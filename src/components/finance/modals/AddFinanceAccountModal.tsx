@@ -12,7 +12,7 @@ interface AddFinanceAccountModalProps {
 }
 
 export const AddFinanceAccountModal: React.FC<AddFinanceAccountModalProps> = ({ onClose, existingAccount, defaultType }) => {
-  const { _t, addFinanceAccount, updateFinanceAccount } = useApp();
+  const { _t, addFinanceAccount, updateFinanceAccount, financeTransactions } = useApp();
   
   const [name, setName] = useState(existingAccount?.name || '');
   const [type, setType] = useState<FinanceAccount['type']>(existingAccount?.type || defaultType || 'bank');
@@ -36,7 +36,16 @@ export const AddFinanceAccountModal: React.FC<AddFinanceAccountModalProps> = ({ 
   const [nextContributionDate, setNextContributionDate] = useState(existingAccount?.nextContributionDate || formatLocalDate());
 
   // When type changes and user hasn't explicitly customized color, suggest matching default
+  // Review16 #2: changing type/currency reinterprets the WHOLE history
+  // (bank→credit flips income sign; USD relabels old EGP txns). Once
+  // transactions exist both are locked — create a new account instead.
+  const hasTransactions = !!existingAccount && (financeTransactions || []).some(
+    tx => tx && !tx.deleted && (tx.accountId === existingAccount.id || tx.toAccountId === existingAccount.id)
+  );
+  const typeCurrencyLocked = hasTransactions;
+
   const handleTypeChange = (newType: FinanceAccount['type']) => {
+    if (typeCurrencyLocked) return;
     setType(newType);
     if (!existingAccount) {
       setColor(getDefaultThemeForType(newType));
@@ -53,8 +62,8 @@ export const AddFinanceAccountModal: React.FC<AddFinanceAccountModalProps> = ({ 
 
     const baseData = {
       name: name.trim(),
-      type,
-      currency,
+      type: typeCurrencyLocked && existingAccount ? existingAccount.type : type,
+      currency: typeCurrencyLocked && existingAccount ? existingAccount.currency : currency,
       bankName: bankName.trim() || undefined,
       color,
       accountNumber: accountNumber.trim() || undefined,
@@ -240,6 +249,8 @@ export const AddFinanceAccountModal: React.FC<AddFinanceAccountModalProps> = ({ 
                     key={t.id}
                     type="button"
                     onClick={() => handleTypeChange(t.id as any)}
+                    disabled={typeCurrencyLocked && !isSelected}
+                    title={typeCurrencyLocked ? _t('لا يمكن تغيير نوع الحساب بعد تسجيل عمليات عليه', 'Account type is locked once transactions exist', 'Kontotyp ist nach Buchungen gesperrt') : undefined}
                     className={`flex flex-col items-center justify-center p-2.5 rounded-2xl border transition-all ${
                       isSelected 
                         ? 'bg-primary text-white border-primary shadow-sm font-bold scale-[1.02]' 
@@ -254,12 +265,20 @@ export const AddFinanceAccountModal: React.FC<AddFinanceAccountModalProps> = ({ 
             </div>
           </div>
 
+          {typeCurrencyLocked && (
+            <p className="text-[11px] font-bold text-amber-600 dark:text-amber-400">
+              {_t('نوع الحساب وعملته مقفولان لأن عليه عمليات مسجلة — تغييرهما كان سيعيد تفسير كل العمليات القديمة. أنشئ حساباً جديداً بالنوع أو العملة المطلوبة.', 'Type and currency are locked because this account has transactions — changing them would reinterpret its whole history. Create a new account instead.', 'Typ und Währung sind gesperrt, da Buchungen existieren. Bitte ein neues Konto anlegen.')}
+            </p>
+          )}
+
           {/* Currency & Balances */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
               <label className="block text-xs font-bold text-text-muted mb-1.5">{_t('العملة', 'Currency', 'Währung')}</label>
-              <select 
-                value={currency} 
+              <select
+                value={currency}
+                disabled={typeCurrencyLocked}
+                title={typeCurrencyLocked ? _t('لا يمكن تغيير عملة الحساب بعد تسجيل عمليات عليه', 'Currency is locked once transactions exist', 'Währung ist nach Buchungen gesperrt') : undefined}
                 onChange={e => setCurrency(e.target.value)}
                 className="w-full px-3 py-2.5 bg-surface-hover border border-surface-border rounded-xl text-sm font-bold focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none"
               >

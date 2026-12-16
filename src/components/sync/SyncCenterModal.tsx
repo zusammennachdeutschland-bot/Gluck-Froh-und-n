@@ -223,7 +223,7 @@ export const SyncCenterModal: React.FC<SyncCenterModalProps> = ({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-2 sm:p-4 backdrop-blur-xs">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-2 pb-[calc(0.5rem+env(safe-area-inset-bottom,0px))] pt-[calc(0.5rem+env(safe-area-inset-top,24px))] sm:px-4 sm:pb-4 backdrop-blur-xs">
       <div className="flex h-full w-full max-w-4xl flex-col overflow-hidden bg-background text-text-main sm:max-h-[90vh] rounded-3xl shadow-2xl border border-surface-border">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-surface-border bg-surface px-4 py-3 sm:px-6">

@@ -24,7 +24,8 @@ export const FinanceStudentPayments: React.FC = () => {
     students, groups, lessons, payments, profile, 
     markCyclePaymentPaid, markCyclePaymentNotYet, updateLessonPaymentStatus,
     recordAdvancePayment, exemptCyclePayment, exemptSingleLesson,
-    t, _t, financeAccounts, reportLanguage, setReportLanguage, triggerToast
+    t, _t, financeAccounts, reportLanguage, setReportLanguage, triggerToast,
+    globalSearchTarget, setGlobalSearchTarget
   } = useApp();
 
   const [selectedGroupForProfile, setSelectedGroupForProfile] = useState<Group | null>(null);
@@ -41,6 +42,21 @@ export const FinanceStudentPayments: React.FC = () => {
 
   const [activeTab, setActiveTab] = useState<'cycles' | 'single_lessons' | 'in_progress' | 'history'>('cycles');
   const [searchTerm, setSearchTerm] = useState('');
+
+  // R15-36: surface the exact payment a global-search result pointed at:
+  // paid ones live in history, open ones in due cycles; filter to its
+  // student so the payment itself is on screen.
+  useEffect(() => {
+    if (globalSearchTarget?.kind !== 'payment') return;
+    const payment = payments.find((pay) => pay.id === globalSearchTarget.id && !pay.deleted);
+    if (payment) {
+      setActiveTab(payment.status === 'paid' ? 'history' : payment.status === 'partial' ? 'in_progress' : 'cycles');
+      setSelectedGroupId('all');
+      setHistoryAccountId('all');
+      setSearchTerm(payment.studentName || payment.groupName || '');
+    }
+    setGlobalSearchTarget(null);
+  }, [globalSearchTarget, payments, setGlobalSearchTarget]);
   const [selectedGroupId, setSelectedGroupId] = useState<string>('all');
   const [selectedAccountId, setSelectedAccountId] = useState<string>('');
   const [historyAccountId, setHistoryAccountId] = useState<string>('all');
@@ -854,6 +870,7 @@ export const FinanceStudentPayments: React.FC = () => {
       <AutoPaymentDetectionCard
         students={students}
         dueCycles={dueCycles}
+        financeAccounts={financeAccounts}
         markCyclePaymentPaid={markCyclePaymentPaid}
         triggerToast={triggerToast}
         _t={_t}
@@ -972,7 +989,7 @@ export const FinanceStudentPayments: React.FC = () => {
             title={_t('تصفية حسب الخزينة', 'Filter by account', 'Nach Konto filtern')}
           >
             <option value="all">{_t('كل الحسابات', 'All Accounts', 'Alle Konten')}</option>
-            {financeAccounts.filter((a) => !a.deleted).map((acc) => (
+            {financeAccounts.filter((a) => !a.deleted && a.isActive !== false).map((acc) => (
               <option key={acc.id} value={acc.id}>
                 {acc.type === 'cash' ? '💵 ' : acc.type === 'wallet' ? '📱 ' : acc.type === 'bank' ? '🏦 ' : '💳 '}
                 {acc.name}
@@ -987,7 +1004,7 @@ export const FinanceStudentPayments: React.FC = () => {
               className="h-7 sm:h-8 px-1.5 bg-background border border-surface-border rounded-lg text-[11px] font-bold text-text-main focus:outline-none focus:ring-1 focus:ring-primary cursor-pointer max-w-[90px] xs:max-w-[115px] sm:max-w-[150px] truncate"
               title={_t('الحساب الافتراضي للتحصيل', 'Default collection account', 'Standard-Konto')}
             >
-              {financeAccounts.filter((a) => !a.deleted).map((acc) => (
+              {financeAccounts.filter((a) => !a.deleted && a.isActive !== false).map((acc) => (
                 <option key={acc.id} value={acc.id}>
                   {acc.type === 'cash' ? '💵 ' : acc.type === 'wallet' ? '📱 ' : acc.type === 'bank' ? '🏦 ' : '💳 '}
                   {acc.name}
@@ -1139,7 +1156,7 @@ export const FinanceStudentPayments: React.FC = () => {
                               className="h-6 pl-1.5 pr-4 bg-surface-hover/80 hover:bg-surface-hover border border-surface-border rounded-lg text-[10.5px] font-bold text-text-muted hover:text-text-main appearance-none cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-primary transition-colors max-w-[130px] truncate"
                               title={_t('تغيير حساب الإيداع', 'Change deposit account', 'Konto ändern')}
                             >
-                              {financeAccounts.filter(a => !a.deleted).map(acc => (
+                              {financeAccounts.filter(a => !a.deleted && a.isActive !== false).map(acc => (
                                 <option key={acc.id} value={acc.id}>
                                   {acc.type === 'cash' ? '💵' : acc.type === 'wallet' ? '📱' : acc.type === 'bank' ? '🏦' : '💳'} {acc.name}
                                 </option>
@@ -1332,7 +1349,7 @@ export const FinanceStudentPayments: React.FC = () => {
                               className="h-6 pl-1.5 pr-4 bg-surface-hover/80 hover:bg-surface-hover border border-surface-border rounded-lg text-[10.5px] font-bold text-text-muted hover:text-text-main appearance-none cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-primary transition-colors max-w-[130px] truncate"
                               title={_t('تغيير حساب الإيداع', 'Change deposit account', 'Konto ändern')}
                             >
-                              {financeAccounts.filter(a => !a.deleted).map(acc => (
+                              {financeAccounts.filter(a => !a.deleted && a.isActive !== false).map(acc => (
                                 <option key={acc.id} value={acc.id}>
                                   {acc.type === 'cash' ? '💵' : acc.type === 'wallet' ? '📱' : acc.type === 'bank' ? '🏦' : '💳'} {acc.name}
                                 </option>
@@ -2027,7 +2044,7 @@ export const FinanceStudentPayments: React.FC = () => {
                     onChange={(e) => setProrateAccountId(e.target.value)}
                     className="w-full px-3 py-2.5 bg-background border border-surface-border rounded-xl text-xs font-bold text-text-main focus:outline-none focus:ring-2 focus:ring-primary cursor-pointer"
                   >
-                    {financeAccounts.filter(a => !a.deleted).map(acc => (
+                    {financeAccounts.filter(a => !a.deleted && a.isActive !== false).map(acc => (
                       <option key={acc.id} value={acc.id}>
                         {acc.type === 'cash' ? '💵 ' : acc.type === 'wallet' ? '📱 ' : acc.type === 'bank' ? '🏦 ' : '💳 '}
                         {acc.name} ({acc.currentBalance.toLocaleString()} {acc.currency || currency})
@@ -2331,7 +2348,7 @@ export const FinanceStudentPayments: React.FC = () => {
                     onChange={(e) => setAdvanceAccountId(e.target.value)}
                     className="w-full px-3 py-2 bg-background border border-surface-border rounded-xl text-xs font-bold text-text-main focus:outline-none focus:ring-2 focus:ring-primary cursor-pointer"
                   >
-                    {financeAccounts.filter(a => !a.deleted).map(acc => (
+                    {financeAccounts.filter(a => !a.deleted && a.isActive !== false).map(acc => (
                       <option key={acc.id} value={acc.id}>
                         {acc.type === 'cash' ? '💵 ' : acc.type === 'wallet' ? '📱 ' : acc.type === 'bank' ? '🏦 ' : '💳 '}
                         {acc.name} ({acc.currentBalance.toLocaleString()} {acc.currency || currency})

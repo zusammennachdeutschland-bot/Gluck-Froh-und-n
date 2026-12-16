@@ -7,8 +7,8 @@ import {
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, PieChart as RePieChart, Pie, Cell } from 'recharts';
 import { Lesson, PaymentRecord } from '../types';
 import { calculateOverallAttendance, filterBillableReportLessons, filterBillableReportPayments } from '../utils/lessonUtils';
-import { formatLocalDate } from '../utils/timeUtils';
-import { getPaymentRecordNetRemaining, isLessonBeforeStudentJoinedGroup, isPaymentRecordDueBy } from '../utils/paymentUtils';
+import { getPaymentRecordNetRemaining, getStudentCyclePricing, isLessonBeforeStudentJoinedGroup, isPaymentRecordDueBy } from '../utils/paymentUtils';
+import { formatLocalDate, normalizeDateToISO } from '../utils/timeUtils';
 
 /**
  * Review 2026-12-16 P2: who the Reports 'سداد' button may actually bill
@@ -22,24 +22,48 @@ import { getPaymentRecordNetRemaining, isLessonBeforeStudentJoinedGroup, isPayme
 export function resolveReportGroupPayTargets(
   lesson: Lesson,
   groupStudents: Array<{ id: string; groupId?: string; [key: string]: any }>,
-  duePerStudent: number
+  duePerStudent: number,
+  group?: { [key: string]: any } | null,
+  todayStr: string = formatLocalDate()
 ): Array<{ studentId: string; amount: number; remaining: number }> {
   const targets: Array<{ studentId: string; amount: number; remaining: number }> = [];
   // Review 2026-12-16 (13th) P7: a cancelled lesson bills nobody.
   if (!lesson || lesson.status === 'cancelled') return targets;
+  // Review17 #1: a future lesson has not been taught — it bills
+  // nobody today (advance money goes through the prepaid path, never
+  // a one-tap 'paid' that books income for a lesson not yet held).
+  const lessonIso = normalizeDateToISO(lesson.date || '');
+  if (lessonIso && lessonIso > todayStr) return targets;
   for (const st of groupStudents) {
-    if (lesson.report?.studentAttendance?.[st.id] === 'absent') continue;
+    // Review18 #17: old reports may carry the absence only in the
+    // GENERAL attendance state, with no per-student map — the settle
+    // button billed the absent group. Same precedence as the portal
+    // billing predicate: the per-student entry wins, the general
+    // state is the fallback.
+    const attendance = lesson.report?.studentAttendance?.[st.id]
+      || lesson.report?.attendanceStatus;
+    if (attendance === 'absent') continue;
     if (isLessonBeforeStudentJoinedGroup(lesson, st as any, lesson.groupId || st.groupId)) continue;
     const entry: any = (lesson.studentPayments as any)?.[st.id]
       || (lesson.report?.studentPayments as any)?.[st.id];
     const entryStatus = entry?.paymentStatus || entry?.status;
     if (entryStatus === 'exempted') continue;
+    // Review17 #2: THIS student's own price, not the group's. The
+    // recorded per-student share wins; otherwise the canonical cycle
+    // pricing (custom-bundle override beats the group price, exactly
+    // as Finance dues and the lesson modal compute it); the lesson's
+    // group amount is only the fallback when no price is recorded.
+    const entryDue = Number(entry?.amountDue) || 0;
+    const ownPrice = entryDue > 0
+      ? entryDue
+      : (getStudentCyclePricing(st as any, group as any).pricePerSession || 0);
+    const studentDue = ownPrice > 0 ? ownPrice : duePerStudent;
     const alreadyPaid = entryStatus === 'paid' || entryStatus === 'partial'
       ? (Number(entry?.amountPaid ?? entry?.amount ?? 0) || 0)
       : 0;
-    const remaining = Math.round((duePerStudent - alreadyPaid) * 100) / 100;
+    const remaining = Math.round((studentDue - alreadyPaid) * 100) / 100;
     if (remaining <= 0) continue;
-    targets.push({ studentId: st.id, amount: duePerStudent, remaining });
+    targets.push({ studentId: st.id, amount: studentDue, remaining });
   }
   return targets;
 }
@@ -65,6 +89,25 @@ export function mergeReportRows<T extends { id: string }>(
     if (!prevIds.has(item.id)) merged.push(item);
   }
   return merged;
+}
+
+/**
+ * Review 15 #20: money actually collected on a record — a partial
+ * payment counts the moment it is collected, not only when the cycle
+ * completes (800 of 1600 used to read as 0 collected). Recorded
+ * amountPaid wins even when 0 (fully discounted); only a legacy PAID
+ * record with none falls back to its net due. An open record with no
+ * amountPaid collected nothing — never invent it. Exempted = 0.
+ */
+export function reportCollectedAmount(p: PaymentRecord): number {
+  if (!p || p.deleted || p.status === 'exempted') return 0;
+  if (p.amountPaid !== undefined && p.amountPaid !== null) {
+    return Math.max(0, Number(p.amountPaid) || 0);
+  }
+  if (p.status === 'paid') {
+    return Math.max(0, (p.amountDue || 0) - (p.discountAmount || 0));
+  }
+  return 0;
 }
 
 export const ReportsView: React.FC = () => {
@@ -241,19 +284,22 @@ export const ReportsView: React.FC = () => {
 
       let rev = 0;
       let unp = 0;
+      const todayStr = formatLocalDate();
       for (let i = 0; i < validPayments.length; i++) {
         const p = validPayments[i];
-        if (p.status === 'paid') {
-          const d = (p.paidDate || p.dueDate || '').substring(0, 10);
+        // #20: collected money (incl. partial) lands in the week it
+        // was paid (paidDate, else due/created as the only evidence).
+        const collected = reportCollectedAmount(p);
+        if (collected > 0) {
+          const d = (p.paidDate || p.dueDate || p.createdAt || '').substring(0, 10);
+          if (d >= wStartStr && d <= wEndStr) rev += collected;
+        }
+        // #20: week unpaid uses the SAME due rule as the main total
+        // (isPaymentRecordDueBy) — not_yet / future-dated records no
+        // longer inflate a week while the headline excludes them.
+        if (isPaymentRecordDueBy(p, todayStr)) {
+          const d = (p.dueDate || p.createdAt || '').substring(0, 10);
           if (d >= wStartStr && d <= wEndStr) {
-            // Recorded amountPaid wins even when 0 (fully discounted);
-            // only a legacy record with none falls back to net due.
-            rev += (p.amountPaid ?? Math.max(0, (p.amountDue || 0) - (p.discountAmount || 0)));
-          }
-        } else {
-          const d = (p.dueDate || '').substring(0, 10);
-          if (d >= wStartStr && d <= wEndStr) {
-            // S8-63: net remaining, not the gross amountDue.
             unp += getPaymentRecordNetRemaining(p);
           }
         }
@@ -265,7 +311,8 @@ export const ReportsView: React.FC = () => {
 
   // Overall Financial & Session Metrics (memoized)
   const totalCollectedRevenue = useMemo(() => {
-    return validPayments.filter(p => p.status === 'paid').reduce((sum, p) => sum + (p.amountPaid ?? Math.max(0, (p.amountDue || 0) - (p.discountAmount || 0))), 0);
+    // #20: partial collections count now, not at cycle completion.
+    return validPayments.reduce((sum, p) => sum + reportCollectedAmount(p), 0);
   }, [validPayments]);
 
   const totalUnpaidAmount = useMemo(() => {
@@ -302,6 +349,12 @@ export const ReportsView: React.FC = () => {
       triggerToast(_t('هذه الحصة ملغاة — لا يمكن تسجيل سداد لها', 'This lesson is cancelled — it cannot be marked paid', 'Diese Stunde ist abgesagt – sie kann nicht als bezahlt markiert werden.'));
       return;
     }
+    // Review17 #1: never book income today for a lesson not yet taught.
+    const lessonIso = normalizeDateToISO(lesson.date || '');
+    if (lessonIso && lessonIso > formatLocalDate()) {
+      triggerToast(_t('هذه الحصة لم تُدرَّس بعد — لا يمكن تسجيل سداد لها قبل موعدها', 'This lesson has not been taught yet — it cannot be marked paid before its date', 'Diese Stunde hat noch nicht stattgefunden – sie kann nicht vor ihrem Termin als bezahlt markiert werden.'));
+      return;
+    }
     if (lesson.amountDue === undefined || lesson.amountDue === null || lesson.amountDue <= 0) {
       triggerToast(_t('لا يوجد سعر مسجّل لهذه الحصة — أدخل السعر قبل تعليمها مدفوعة', 'This lesson has no price recorded — enter its price before marking it paid', 'Für diese Stunde ist kein Preis hinterlegt – bitte zuerst den Preis eintragen.'));
       return;
@@ -323,7 +376,7 @@ export const ReportsView: React.FC = () => {
       // P2: bill only students who were actually in this lesson and
       // still owe — never absent / pre-join / exempt / already-paid,
       // and a partial entry only tops up its remainder.
-      const targets = resolveReportGroupPayTargets(lesson, groupStudents, due);
+      const targets = resolveReportGroupPayTargets(lesson, groupStudents, due, groups.find(g => g.id === lesson.groupId) || null);
       if (targets.length === 0) {
         triggerToast(_t('لا يوجد طالب مستحق للسداد في هذه الحصة — الغائب ومن لم ينضم بعد والمعفى والمسدد لا يُحاسَب', 'No student owes payment for this lesson — absent, not-yet-joined, exempt and already-paid students are not billed', 'Kein Schüler schuldet für diese Stunde – Abwesende, noch nicht Eingetretene, Befreite und bereits Bezahlte werden nicht berechnet.'));
         return;
@@ -345,12 +398,22 @@ export const ReportsView: React.FC = () => {
       triggerToast(_t('لا يمكن تسجيل سداد لحصة غاب عنها الطالب أو معفاة', 'An absent or exempt lesson cannot be marked paid', 'Eine Stunde mit Abwesenheit oder Befreiung kann nicht als bezahlt markiert werden.'));
       return;
     }
-    updateLessonPaymentStatus(lesson.id, 'paid', due);
+    // Review17 #2 (single): the student's own recorded share / cycle
+    // price wins over the lesson's group amount.
+    const singleStudent = lesson.studentId ? students.find(s => s.id === lesson.studentId) : undefined;
+    const singleEntryDue = Number(singleEntry?.amountDue) || 0;
+    const singleOwnPrice = singleEntryDue > 0
+      ? singleEntryDue
+      : (singleStudent
+        ? (getStudentCyclePricing(singleStudent, groups.find(g => g.id === singleStudent.groupId)).pricePerSession || 0)
+        : 0);
+    const singleDue = singleOwnPrice > 0 ? singleOwnPrice : due;
+    updateLessonPaymentStatus(lesson.id, 'paid', singleDue);
     updateLesson(lesson.id, {
       paymentStatus: 'paid',
-      amountPaid: due
+      amountPaid: singleDue
     });
-    setLessons(prev => prev.map(l => l.id === lesson.id ? { ...l, paymentStatus: 'paid', amountPaid: due } : l));
+    setLessons(prev => prev.map(l => l.id === lesson.id ? { ...l, paymentStatus: 'paid', amountPaid: singleDue } : l));
     /* confetti removed */
   };
 
@@ -722,7 +785,8 @@ export const ReportsView: React.FC = () => {
                               </div>
 
                               {/* Action Button to mark paid quickly */}
-                              {l.paymentStatus !== 'paid' && l.status !== 'cancelled' && (
+                              {l.paymentStatus !== 'paid' && l.status !== 'cancelled'
+                                && !(normalizeDateToISO(l.date || '') > formatLocalDate()) && (
                                 <button
                                   onClick={(e) => handleMarkAsPaid(e, l)}
                                   className="px-2.5 py-1 bg-primary hover:bg-primary-hover text-white rounded-lg text-xs font-bold transition-all shadow-2xs flex items-center gap-1 cursor-pointer"

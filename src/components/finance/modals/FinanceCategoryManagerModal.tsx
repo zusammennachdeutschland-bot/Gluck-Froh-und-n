@@ -3,13 +3,14 @@ import { useApp } from '../../../context/AppContext';
 import { X, Save, Plus, Trash2, Edit2, ShieldAlert, ArrowLeftRight, Check, Tag } from 'lucide-react';
 import { FinanceCategory } from '../../../types';
 import { inAppToast } from '../../../shared/inAppDialog';
+import { financeCategoryDeletionBlockers } from '../../../services/financeService';
 
 interface Props {
   onClose: () => void;
 }
 
 export const FinanceCategoryManagerModal: React.FC<Props> = ({ onClose }) => {
-  const { _t, language, financeCategories, addFinanceCategory, updateFinanceCategory, financeTransactions } = useApp();
+  const { _t, language, financeCategories, addFinanceCategory, updateFinanceCategory, financeTransactions, financeRecurring, financeInstallments } = useApp();
 
   const [activeTab, setActiveTab] = useState<'expense' | 'income'>('expense');
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -23,7 +24,12 @@ export const FinanceCategoryManagerModal: React.FC<Props> = ({ onClose }) => {
     financeCategories.filter(c => c.type === activeTab && !c.deleted),
   [financeCategories, activeTab]);
 
-  const parents = useMemo(() => relevantCategories.filter(c => !c.parentId), [relevantCategories]);
+  // Review18 #20: a subcategory whose parent was deleted (legacy
+  // orphan) surfaces as a top-level row instead of vanishing from
+  // the manager entirely.
+  const parents = useMemo(() => relevantCategories.filter(
+    c => !c.parentId || !relevantCategories.some(p => p.id === c.parentId)
+  ), [relevantCategories]);
   const getSubcategories = (parent: string) => relevantCategories.filter(c => c.parentId === parent);
 
   const resetForm = () => {
@@ -66,10 +72,20 @@ export const FinanceCategoryManagerModal: React.FC<Props> = ({ onClose }) => {
   };
 
   const handleDelete = (id: string) => {
-    // Check if used in transactions
-    const isUsed = financeTransactions.some(tx => tx.categoryId === id && !tx.deleted);
-    if (isUsed) {
-      inAppToast(_t('لا يمكن حذف هذا التصنيف لارتباطه بمعاملات مالية، تم إيقافه بدلاً من ذلك.', 'Cannot delete this category as it is used in transactions. It has been deactivated instead.', 'Kategorie wird in Transaktionen verwendet und deaktiviert.'));
+    // Review18 #20: transactions are not the only reference — a live
+    // recurring bill / installment pointing at the category, or a
+    // live subcategory under it, would be orphaned by deletion
+    // (paying the bill later minted a tx on a deleted category; the
+    // subcategory vanished from this manager). Any reference means
+    // deactivate instead, exactly like the transaction rule.
+    const blockers = financeCategoryDeletionBlockers(id, {
+      transactions: financeTransactions,
+      recurring: financeRecurring,
+      installments: financeInstallments,
+      categories: financeCategories,
+    });
+    if (blockers.length > 0) {
+      inAppToast(_t('لا يمكن حذف هذا التصنيف لارتباطه بمعاملات أو فواتير متكررة أو أقساط أو تصنيفات فرعية، تم إيقافه بدلاً من ذلك.', 'Cannot delete this category as it is used by transactions, recurring bills, installments or subcategories. It has been deactivated instead.', 'Kategorie wird von Transaktionen, wiederkehrenden Rechnungen, Raten oder Unterkategorien verwendet und deaktiviert.'));
       updateFinanceCategory(id, { isActive: false });
     } else {
       updateFinanceCategory(id, { deleted: true, isActive: false });

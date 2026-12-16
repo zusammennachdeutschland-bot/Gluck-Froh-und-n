@@ -13,7 +13,7 @@ import { AddFinanceTransactionModal } from './modals/AddFinanceTransactionModal'
 import { BalanceAdjustmentModal } from './modals/BalanceAdjustmentModal';
 import { FinanceAccount } from '../../types';
 import { FinanceCategoryManagerModal } from './modals/FinanceCategoryManagerModal';
-import { calculateTodaysIncome, calculateStudentDueBannerTotals, getSignedTransactionAmount, sumAccountBalancesByCurrency, transactionCurrency } from '../../services/financeService';
+import { calculateTodaysIncome, calculateStudentDueBannerTotals, calendarDayDiff, getSignedTransactionAmount, resolveTransactionDisplayAmount, sumAccountBalancesByCurrency, transactionCurrency, accountCurrencyOf, groupAmountsByCurrency, sortTransactionsByDateDesc } from '../../services/financeService';
 import { calculateDuePaymentCycles, calculateMonthlyIncomeForecast } from '../../utils/paymentUtils';
 import { BankCard } from './BankCard';
 
@@ -150,45 +150,59 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
   // their own bucket and get their own line below.
   const upcomingDues = useMemo(() => {
     let count = 0;
-    let amount = 0;
     let overdueCount = 0;
-    let overdueAmount = 0;
+    // Review 15 #4: EGP amounts headline; other currencies separately.
+    const upcomingEntries: { currency: string; amount: number }[] = [];
+    const overdueEntries: { currency: string; amount: number }[] = [];
 
-    financeInstallments.filter(i => !i.deleted && i.status !== 'completed').forEach(inst => {
+    financeInstallments.filter(i => !i.deleted).forEach(inst => {
+      // #3: remaining debt counts even under a stale 'completed'.
+      const remaining = inst.remainingAmount
+        ?? Math.max(0, (inst.originalAmount || 0) - (inst.paidInstallments || 0) * (inst.installmentAmount || 0));
+      if (remaining <= 0) return;
       if (inst.nextDueDate) {
-        const due = new Date(inst.nextDueDate);
-        const today = new Date(); today.setHours(0,0,0,0);
-        const diff = Math.ceil((due.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
-        // F16 (fourth-pass 2026-12-07): the next due is the remainder
-        // when it is smaller than one installment (last payment).
-        const nextDue = Math.min(inst.installmentAmount || 0, inst.remainingAmount ?? (inst.installmentAmount || 0));
+        // Review17 #17: calendar-day diff — UTC/local midnight mixing
+        // pushed a due date exactly 7 days out to diff 8.
+        const diff = calendarDayDiff(inst.nextDueDate) ?? Number.POSITIVE_INFINITY;
+        // F16: next due is the smaller final remainder when remaining
+        // (incl. the derived fallback above) is under one installment.
+        const nextDue = Math.min(inst.installmentAmount || 0, remaining);
+        const entry = { currency: accountCurrencyOf(inst.accountId, financeAccounts), amount: nextDue };
         if (diff >= 0 && diff <= 7) {
           count++;
-          amount += nextDue;
+          upcomingEntries.push(entry);
         } else if (diff < 0) {
           overdueCount++;
-          overdueAmount += nextDue;
+          overdueEntries.push(entry);
         }
       }
     });
 
     financeRecurring.filter(r => !r.deleted && r.isActive !== false && r.type === 'expense').forEach(rec => {
       if (rec.nextDueDate) {
-        const due = new Date(rec.nextDueDate);
-        const today = new Date(); today.setHours(0,0,0,0);
-        const diff = Math.ceil((due.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+        const diff = calendarDayDiff(rec.nextDueDate) ?? Number.POSITIVE_INFINITY;
+        const entry = { currency: accountCurrencyOf(rec.accountId, financeAccounts), amount: rec.amount };
         if (diff >= 0 && diff <= 7) {
           count++;
-          amount += rec.amount;
+          upcomingEntries.push(entry);
         } else if (diff < 0) {
           overdueCount++;
-          overdueAmount += rec.amount;
+          overdueEntries.push(entry);
         }
       }
     });
 
-    return { count, amount, overdueCount, overdueAmount };
-  }, [financeInstallments, financeRecurring]);
+    const upcomingByCurrency = groupAmountsByCurrency(upcomingEntries);
+    const overdueByCurrency = groupAmountsByCurrency(overdueEntries);
+    return {
+      count,
+      amount: upcomingByCurrency.find(e => e.currency === 'EGP')?.total || 0,
+      otherAmount: upcomingByCurrency.filter(e => e.currency !== 'EGP' && e.total !== 0),
+      overdueCount,
+      overdueAmount: overdueByCurrency.find(e => e.currency === 'EGP')?.total || 0,
+      otherOverdueAmount: overdueByCurrency.filter(e => e.currency !== 'EGP' && e.total !== 0)
+    };
+  }, [financeInstallments, financeRecurring, financeAccounts]);
 
   // --------------------------------------------------------------------------
   // LAST 6 MONTHS DATA FOR THE BAR CHART
@@ -272,8 +286,10 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
     setIsEditingGoal(false);
   };
 
-  const accountTxs = financeTransactions.filter(tx => !tx.deleted && (tx.accountId === viewingTxsAccountId || tx.toAccountId === viewingTxsAccountId));
-  const recentTxs = financeTransactions.filter(tx => !tx.deleted).slice(0, 5);
+  const accountTxs = sortTransactionsByDateDesc(financeTransactions.filter(tx => !tx.deleted && (tx.accountId === viewingTxsAccountId || tx.toAccountId === viewingTxsAccountId)));
+  // Review16 #27: "recent" means newest by DATE — raw array order is
+  // insertion/sync order, so a backdated or synced tx displaced newer ones.
+  const recentTxs = sortTransactionsByDateDesc(financeTransactions.filter(tx => !tx.deleted)).slice(0, 5);
 
   // Custom Chart Tooltip
   const CustomChartTooltip = ({ active, payload, label }: any) => {
@@ -739,6 +755,9 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
                   {upcomingDues.amount.toLocaleString()}
                 </span>
                 <span className="text-[10px] font-bold text-amber-500/80 ms-1">EGP</span>
+                {upcomingDues.otherAmount.map(entry => (
+                  <div key={entry.currency} className="text-[10px] font-bold text-text-muted font-sans">+ {entry.total.toLocaleString()} {entry.currency}</div>
+                ))}
               </div>
             </div>
           )}
@@ -769,6 +788,9 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
                   {upcomingDues.overdueAmount.toLocaleString()}
                 </span>
                 <span className="text-[10px] font-bold text-rose-500/80 ms-1">EGP</span>
+                {upcomingDues.otherOverdueAmount.map(entry => (
+                  <div key={entry.currency} className="text-[10px] font-bold text-text-muted font-sans">+ {entry.total.toLocaleString()} {entry.currency}</div>
+                ))}
               </div>
             </div>
           )}
@@ -986,8 +1008,10 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
           <div className="divide-y divide-surface-border">
             {recentTxs.map(tx => {
               const acc = financeAccounts.find(a => a.id === tx.accountId);
-              const isIncome = tx.type === 'income' || tx.type === 'investment_return';
-              const isExpense = tx.type === 'expense';
+              // Review17 #21: an adjustment keeps its own sign.
+              const displayAmount = resolveTransactionDisplayAmount(tx);
+              const isIncome = tx.type !== 'transfer' && displayAmount > 0;
+              const isExpense = tx.type !== 'transfer' && displayAmount < 0;
               return (
                 <div key={tx.id} className="p-2 sm:p-2.5 flex items-center justify-between hover:bg-surface-hover/30 transition-colors">
                   <div className="flex items-center gap-2.5 min-w-0">
@@ -1010,7 +1034,7 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
                   <div className={`font-black text-xs sm:text-sm font-sans whitespace-nowrap ${
                     isIncome ? 'text-emerald-500' : isExpense ? 'text-rose-500' : 'text-blue-500'
                   }`}>
-                    {isIncome ? '+' : isExpense ? '-' : ''}{tx.amount.toLocaleString()} EGP
+                    {isIncome ? '+' : ''}{displayAmount.toLocaleString()} {transactionCurrency(tx, financeAccounts)}
                   </div>
                 </div>
               );

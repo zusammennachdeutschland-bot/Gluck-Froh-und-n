@@ -3,7 +3,7 @@ import { useApp } from '../context/AppContext';
 import { Group, Student, LessonType, AttendanceStatus, HomeworkStatus, PaymentStatus } from '../types';
 import { getDayNumber } from '../utils/scheduleUtils';
 import { formatLocalDate } from '../utils/timeUtils';
-import { areDuplicateLessons, getGroupCycleInfo } from '../utils/lessonUtils';
+import { areDuplicateLessons, getGroupCycleInfo, filterSelectableGroups } from '../utils/lessonUtils';
 import { getStudentCyclePricing } from '../utils/paymentUtils';
 import { 
   X, Play, Users, User, Clock, Calendar as CalendarIcon, Video, MapPin, 
@@ -41,6 +41,26 @@ export function getDirectRecordingAttendanceStudents(
  * group (if offline) silently created an ONLINE lesson — and
  * LessonControl then asked for a Zoom link to link it to Grain.
  */
+/**
+ * Review18 #12: the attendance actually saved for a directly recorded
+ * lesson. The UI shows every listed student as present until tapped,
+ * but the map only gained entries when the teacher re-tapped the
+ * pre-selected group — recording a completed lesson for that group
+ * saved an EMPTY attendance map and (offline) no paid entries, so the
+ * lesson read unpaid. Unmarked listed students are present, exactly
+ * as shown; explicit marks win; stale ids not in the list are dropped.
+ */
+export function resolveEffectiveStudentAttendance(
+  attendanceStudents: Array<{ id: string }>,
+  marked: Record<string, AttendanceStatus>
+): Record<string, AttendanceStatus> {
+  const effective: Record<string, AttendanceStatus> = {};
+  for (const st of attendanceStudents || []) {
+    effective[st.id] = marked?.[st.id] || 'present';
+  }
+  return effective;
+}
+
 export function resolveStartLessonTypeForTarget(args: {
   group?: Pick<Group, 'type'> | null;
   studentGroup?: Pick<Group, 'type'> | null;
@@ -96,8 +116,9 @@ export const StartLessonNowModal: React.FC<StartLessonNowModalProps> = ({ onClos
   const todayStr = formatLocalDate(now);
   const currentTimeStr = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
 
-  const activeGroups = groups.filter(g => g.status !== 'archived');
-  const activeStudents = students.filter(s => s.status !== 'archived');
+  // Review18 #14: archived AND soft-deleted groups/students are never selectable.
+  const activeGroups = filterSelectableGroups(groups);
+  const activeStudents = students.filter(s => !s.deleted && s.status !== 'archived');
 
   const [selectedGroupId, setSelectedGroupId] = useState<string>(activeGroups[0]?.id || '');
   const [selectedStudentId, setSelectedStudentId] = useState<string>(''); // For 1-on-1 individual
@@ -143,7 +164,14 @@ export const StartLessonNowModal: React.FC<StartLessonNowModalProps> = ({ onClos
   // homework is vocab memorization / exercise solving — never invented
   // partial grades. There are no score inputs in this modal, so these
   // defaults are saved verbatim.
-  const [studentAttendance, setStudentAttendance] = useState<Record<string, AttendanceStatus>>({});
+  // Review18 #12: seed the map for the pre-selected first group so the
+  // shown "all present" is what gets saved even without re-tapping it.
+  const [studentAttendance, setStudentAttendance] = useState<Record<string, AttendanceStatus>>(() =>
+    resolveEffectiveStudentAttendance(
+      activeStudents.filter(s => s.groupId === activeGroups[0]?.id),
+      {}
+    )
+  );
   const [homeworkStatus, setHomeworkStatus] = useState<HomeworkStatus>('assigned');
   const [homeworkTitle, setHomeworkTitle] = useState('Wortschatz lernen & Übungen lösen');
   const [homeworkDescription, setHomeworkDescription] = useState('Neue Wörter lernen und Übungen lösen');
@@ -243,6 +271,13 @@ export const StartLessonNowModal: React.FC<StartLessonNowModalProps> = ({ onClos
       isGroupTarget: targetType === 'group',
     });
 
+    // Review18 #12: save what the UI shows — unmarked listed students
+    // are present (pre-selected group never re-tapped included).
+    const effectiveStudentAttendance = resolveEffectiveStudentAttendance(
+      attendanceStudents,
+      studentAttendance
+    );
+
     // P1-5: an offline lesson is paid by rule (cash collected on the spot).
     // The instant save must carry paid studentPayments entries — without
     // them Finance and the portal read the lesson as pending while this
@@ -253,7 +288,7 @@ export const StartLessonNowModal: React.FC<StartLessonNowModalProps> = ({ onClos
     const instantStudentPayments = (() => {
       if (lessonType !== 'offline') return undefined;
       const entries: Record<string, { status: PaymentStatus; amount: number }> = {};
-      for (const [stId, att] of Object.entries(studentAttendance)) {
+      for (const [stId, att] of Object.entries(effectiveStudentAttendance)) {
         if (att === 'absent') continue;
         const st = activeStudents.find((s) => s.id === stId);
         const grp = selectedGroup || activeGroups.find((g) => g.id === st?.groupId);
@@ -268,7 +303,7 @@ export const StartLessonNowModal: React.FC<StartLessonNowModalProps> = ({ onClos
       return Object.keys(entries).length > 0 ? entries : undefined;
     })();
     const instantPaidCount = instantStudentPayments ? Object.keys(instantStudentPayments).length : 0;
-    const instantTotalCount = Object.keys(studentAttendance).length;
+    const instantTotalCount = Object.keys(effectiveStudentAttendance).length;
     const instantPaymentStatus: PaymentStatus =
       instantPaidCount === 0 ? 'pending' : (instantPaidCount >= instantTotalCount ? 'paid' : 'partial');
     const instantAmountPaid = instantStudentPayments
@@ -280,8 +315,8 @@ export const StartLessonNowModal: React.FC<StartLessonNowModalProps> = ({ onClos
     // as 'present'. An empty map means nobody was marked (the UI shows
     // that as present), so it stays 'present'.
     const recordedAttendance: AttendanceStatus =
-      Object.keys(studentAttendance).length > 0 &&
-      Object.values(studentAttendance).every((att) => att === 'absent')
+      Object.keys(effectiveStudentAttendance).length > 0 &&
+      Object.values(effectiveStudentAttendance).every((att) => att === 'absent')
         ? 'absent'
         : 'present';
 
@@ -302,7 +337,7 @@ export const StartLessonNowModal: React.FC<StartLessonNowModalProps> = ({ onClos
         // Save report to the existing lesson instead of creating duplicate
         saveLessonReport(existingLesson.id, {
           attendanceStatus: recordedAttendance,
-          studentAttendance,
+          studentAttendance: effectiveStudentAttendance,
           homeworkStatus,
           homeworkTitle,
           homeworkDescription,
@@ -383,7 +418,7 @@ export const StartLessonNowModal: React.FC<StartLessonNowModalProps> = ({ onClos
       // teacherCommandExecutors); this was the only one that omitted it.
       saveLessonReport(addedLesson.id, {
         attendanceStatus: recordedAttendance,
-        studentAttendance,
+        studentAttendance: effectiveStudentAttendance,
         homeworkStatus,
         homeworkTitle,
         homeworkDescription,

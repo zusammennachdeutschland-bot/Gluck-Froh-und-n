@@ -10,7 +10,7 @@ import { BankCard } from './BankCard';
 import { AddFinanceAccountModal } from './modals/AddFinanceAccountModal';
 import { BalanceAdjustmentModal } from './modals/BalanceAdjustmentModal';
 import { AddFinanceTransactionModal } from './modals/AddFinanceTransactionModal';
-import { calculateAccountPerformance, getFinanceAccountDeletionImpact, sumAccountBalancesByCurrency } from '../../services/financeService';
+import { calculateAccountPerformance, getFinanceAccountDeletionImpact, resolveTransactionDisplayAmount, sumAccountBalancesByCurrency } from '../../services/financeService';
 import { inAppConfirm } from '../../shared/inAppDialog';
 
 export const FinanceAccounts: React.FC = () => {
@@ -358,7 +358,11 @@ export const FinanceAccounts: React.FC = () => {
 
             <div className="divide-y divide-surface-border/60">
               {selectedAccountTxs.slice(0, 8).map(tx => {
-                const isIncome = tx.type === 'income' || (tx.type === 'transfer' && tx.toAccountId === selectedAccount.id) || tx.type === 'investment_return';
+                // Review17 #21: signed effect on THIS account — a
+                // positive adjustment raised the balance and must read
+                // '+x' green, not '-x' red (and never '--x').
+                const signed = resolveTransactionDisplayAmount(tx, selectedAccount.id, selectedAccount.type);
+                const isIncome = signed >= 0;
                 return (
                   <div key={tx.id} className="py-2 flex items-center justify-between hover:bg-surface-hover/30 transition-colors">
                     <div className="flex items-center gap-2.5 min-w-0">
@@ -378,7 +382,7 @@ export const FinanceAccounts: React.FC = () => {
                       </div>
                     </div>
                     <div className={`font-black text-xs whitespace-nowrap ${isIncome ? 'text-emerald-500' : 'text-rose-500'}`}>
-                      {isIncome ? '+' : '-'}{tx.amount.toLocaleString()} {selectedAccount.currency}
+                      {signed > 0 ? '+' : ''}{signed.toLocaleString()} {selectedAccount.currency}
                     </div>
                   </div>
                 );

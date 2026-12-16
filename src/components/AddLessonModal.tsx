@@ -1,6 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { getFreePeriodsForDate, getBookableSlots, formatTimeDisplay, formatLocalDate } from '../utils/timeUtils';
-import { checkOverlap } from '../utils/lessonUtils';
+import { checkOverlap, filterSelectableGroups, isSelectableGroup } from '../utils/lessonUtils';
 import { getLessonsForDate } from '../utils/dailyLessonUtils';
 import { useApp } from '../context/AppContext';
 import { storage } from '../services/storageService';
@@ -18,13 +18,15 @@ export const AddLessonModal: React.FC<AddLessonModalProps> = ({ onClose }) => {
 
   const todayStr = formatLocalDate();
 
-  const [groupId, setGroupId] = useState(groups[0]?.id || '');
+  // Review18 #14: archived/deleted groups are never selectable here.
+  const selectableGroups = filterSelectableGroups(groups);
+  const [groupId, setGroupId] = useState(selectableGroups[0]?.id || '');
   const [studentId, setStudentId] = useState('');
   const [date, setDate] = useState(todayStr);
   const [time, setTime] = useState('17:00');
   const [durationMinutes, setDurationMinutes] = useState(60);
   const [type, setType] = useState<LessonType>('online');
-  const [grade, setGrade] = useState<GradeLevel>(() => groups[0]?.grade || resolveDefaultGrade(groups, profile.defaultGrade));
+  const [grade, setGrade] = useState<GradeLevel>(() => selectableGroups[0]?.grade || resolveDefaultGrade(selectableGroups, profile.defaultGrade));
   const [recordingLink, setRecordingLink] = useState('');
   const [recordingLink2, setRecordingLink2] = useState('');
   const [showRecordingLink2, setShowRecordingLink2] = useState(false);
@@ -34,7 +36,7 @@ export const AddLessonModal: React.FC<AddLessonModalProps> = ({ onClose }) => {
   const [isWeeklyRecurring, setIsWeeklyRecurring] = useState(true);
   const [repeatWeeks, setRepeatWeeks] = useState(4);
 
-  const selectedGroup = groups.find(g => g.id === groupId);
+  const selectedGroup = selectableGroups.find(g => g.id === groupId);
   const groupStudents = students.filter(s => s.groupId === groupId && !s.deleted && s.status !== 'archived');
 
   // CONFLICT DETECTION ALGORITHM:
@@ -86,18 +88,47 @@ export const AddLessonModal: React.FC<AddLessonModalProps> = ({ onClose }) => {
   // SUGGEST AVAILABLE SLOTS based on Working Hours & existing schedule
   const availableSlots = React.useMemo(() => {
     if (!profile.weeklyWorkingHours) return [];
-    const freePeriods = getFreePeriodsForDate(date, lessons, groups, profile.weeklyWorkingHours, profile);
+    // Review16 #46: suggested free times must see projected recurring
+    // lessons too (same source as conflict detection above) — passing
+    // only materialized `lessons` suggested slots already taken by a
+    // group's weekly projection.
+    const lessonsOnDate = getLessonsForDate(date, getFullLessonsSnapshot(), groups, groupWeeklySessions, {
+      defaultZoomLink: profile.defaultZoomLink,
+    });
+    const freePeriods = getFreePeriodsForDate(date, lessonsOnDate, groups, profile.weeklyWorkingHours, profile);
     const bookable = getBookableSlots(freePeriods, durationMinutes);
     return bookable.map(b => b.start);
-  }, [date, lessons, groups, profile.weeklyWorkingHours, profile, durationMinutes]);
+  }, [date, lessons, groups, profile.weeklyWorkingHours, profile, durationMinutes, groupWeeklySessions, getFullLessonsSnapshot]);
+
+  // Review16 #20: the save effect below must not run before the async
+  // draft load finishes — it overwrote the stored draft with the form
+  // defaults on mount, so the load then read the defaults back and the
+  // draft was never restored.
+  const draftLoadedRef = useRef(false);
 
   // Load draft on mount
   useEffect(() => {
+    let cancelled = false;
     async function loadDraft() {
-      const draft = await storage.getItem<any>('dl_draft_add_lesson');
+      const draft = await storage.getItem<any>('dl_draft_add_lesson').catch(() => null);
+      if (cancelled) return;
       if (draft) {
-        if (draft.groupId) setGroupId(draft.groupId);
-        if (draft.studentId) setStudentId(draft.studentId);
+        // Review18 #14: a draft naming an archived/deleted group must
+        // not resurrect it as the selection.
+        const draftGroupSelectable =
+          draft.groupId && isSelectableGroup(groups.find(g => g.id === draft.groupId));
+        if (draftGroupSelectable) setGroupId(draft.groupId);
+        // Review16 #19: only restore a student who belongs to the
+        // draft's group — a stale pairing must not ride along.
+        // Review18 #14: nor a student of a rejected archived/deleted
+        // draft group (the selection stays on the default group).
+        if (draft.studentId) {
+          const draftStudent = students.find(s => s.id === draft.studentId);
+          const effectiveDraftGroupId = draftGroupSelectable ? draft.groupId : groupId;
+          if (draftStudent && draftStudent.groupId === effectiveDraftGroupId) {
+            setStudentId(draft.studentId);
+          }
+        }
         if (draft.date) setDate(draft.date);
         if (draft.time) setTime(draft.time);
         if (draft.durationMinutes) setDurationMinutes(draft.durationMinutes);
@@ -108,13 +139,19 @@ export const AddLessonModal: React.FC<AddLessonModalProps> = ({ onClose }) => {
           setRecordingLink2(draft.recordingLink2);
           setShowRecordingLink2(true);
         }
+        if (typeof draft.isWeeklyRecurring === 'boolean') setIsWeeklyRecurring(draft.isWeeklyRecurring);
+        if (draft.repeatWeeks) setRepeatWeeks(draft.repeatWeeks);
       }
+      draftLoadedRef.current = true;
     }
     loadDraft();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Save draft on changes
+  // Save draft on changes (only after the stored draft was read, #20)
   useEffect(() => {
+    if (!draftLoadedRef.current) return;
     storage.setItem('dl_draft_add_lesson', {
       groupId, studentId, date, time, durationMinutes, type, grade, isWeeklyRecurring, repeatWeeks, recordingLink, recordingLink2
     });
@@ -122,19 +159,20 @@ export const AddLessonModal: React.FC<AddLessonModalProps> = ({ onClose }) => {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!groupId) {
+    if (!groupId || !selectedGroup) {
       setFormError(_t('مفيش مجموعات أصلاً — اعمل مجموعة الأول وبعدين ضيف الحصة.', 'No groups yet — create a group first, then add the lesson.', 'Keine Gruppen vorhanden — bitte zuerst eine Gruppe erstellen.'));
       return;
     }
     if (hasConflict) return;
     setFormError(null);
 
-    const targetStudent = students.find(s => s.id === studentId);
+    // Review16 #19: never attach a student from another group.
+    const targetStudent = students.find(s => s.id === studentId && s.groupId === groupId);
 
     addLesson({
       groupId,
       groupName: selectedGroup?.name || 'Deutsch Gruppe',
-      studentId: studentId || undefined,
+      studentId: targetStudent?.id || undefined,
       studentName: targetStudent?.name || undefined,
       title: targetStudent?.name || selectedGroup?.name || 'Deutsch Lektion',
       date,
@@ -199,7 +237,13 @@ export const AddLessonModal: React.FC<AddLessonModalProps> = ({ onClose }) => {
               value={groupId}
               onChange={(e) => {
                 setGroupId(e.target.value);
-                const g = groups.find(item => item.id === e.target.value);
+                // Review16 #19: the picked student belongs to the old
+                // group — clear it unless they are in the new group too.
+                setStudentId((prev) => {
+                  const prevStudent = students.find(s => s.id === prev);
+                  return prevStudent && prevStudent.groupId === e.target.value ? prev : '';
+                });
+                const g = selectableGroups.find(item => item.id === e.target.value);
                 if (g) {
                   setType(g.type);
                   setGrade(g.grade);
@@ -208,7 +252,7 @@ export const AddLessonModal: React.FC<AddLessonModalProps> = ({ onClose }) => {
               }}
               className="w-full px-3 py-1.5 bg-surface-hover border border-surface-border dark:border-surface-border-soft rounded-lg text-xs font-semibold focus:outline-none"
             >
-              {groups.map(g => (
+              {selectableGroups.map(g => (
                 <option key={g.id} value={g.id}>
                   {g.name} ({g.grade} • {(g.type || '').toUpperCase()})
                 </option>

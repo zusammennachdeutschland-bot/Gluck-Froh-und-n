@@ -672,8 +672,9 @@ export const GrainRecordingDetailsSheet: React.FC<GrainRecordingDetailsSheetProp
                         <div className="flex flex-wrap gap-2">
                           <button
                             type="button"
+                            disabled={Boolean(draftApprovedMessage)}
                             onClick={() => onApproveLernstudioSet(entry)}
-                            className="min-h-[44px] px-3.5 rounded-xl bg-primary hover:bg-primary-hover text-primary-fg text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors"
+                            className="min-h-[44px] px-3.5 rounded-xl bg-primary hover:bg-primary-hover disabled:opacity-50 text-primary-fg text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors"
                           >
                             <Gamepad2 className="w-3.5 h-3.5" />
                             <span>{tr('إنشاء مجموعة Lernstudio', 'Create Lernstudio Set', 'Lernstudio-Set erstellen')}</span>

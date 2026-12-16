@@ -32,9 +32,14 @@ public class UpcomingLessonsWidget extends AppWidgetProvider {
         try {
             JSONArray arr = new JSONArray(upcomingData);
             String today = new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date());
-            for (int i = 0; i < arr.length(); i++) {
+            long nowMs = System.currentTimeMillis();
+            for (int i = 0; i < arr.length() && count < 5; i++) {
                 JSONObject obj = arr.optJSONObject(i);
-                if (obj != null && obj.optString("date").compareTo(today) >= 0) count++;
+                if (obj == null || obj.optString("date").compareTo(today) < 0) continue;
+                // R17-31: match the factory — ended lessons don't count.
+                long endAt = obj.optLong("endAt", 0);
+                if (endAt > 0 && endAt <= nowMs) continue;
+                count++;
             }
         } catch (Exception ignored) {}
 

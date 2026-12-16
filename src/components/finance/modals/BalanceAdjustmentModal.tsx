@@ -30,6 +30,10 @@ export const BalanceAdjustmentModal: React.FC<BalanceAdjustmentModalProps> = ({ 
     // Create adjustment transaction which updates account balance atomically
     addFinanceTransaction({
       type: 'adjustment',
+      // Review18 #2: marker so deleting/editing this tx folds the
+      // difference back out of an investment account's initialCapital
+      // (legacy records are matched by the note prefix instead).
+      balanceAdjustment: true,
       amount: difference,
       accountId: account.id,
       date: formatLocalDate(), // #26 local date, not UTC (month slip at dawn on the 1st)

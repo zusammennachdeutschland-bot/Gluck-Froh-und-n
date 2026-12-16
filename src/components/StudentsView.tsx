@@ -37,7 +37,8 @@ export const StudentsView: React.FC = () => {
     setIsAddStudentModalOpen, setIsAddGroupModalOpen,
     deleteStudent, deleteStudentsBulk, deleteStudentsByGroup, moveStudent, moveStudentsBulk,
     archiveStudent, deleteGroup, archiveGroup,
-    updateStudent, updateGroup, t, _t
+    updateStudent, updateGroup, t, _t,
+    globalSearchTarget, setGlobalSearchTarget
   } = useApp();
 
   // Helper for inline translations
@@ -64,6 +65,26 @@ export const StudentsView: React.FC = () => {
   const [selectedGroupInitialTab, setSelectedGroupInitialTab] = useState<'details' | 'recordings'>('details');
   const [activeMenuId, setActiveMenuId] = useState<string | null>(null);
   const [selectedGroup, setSelectedGroup] = useState<Group | null>(null);
+
+  // R15-36: a global-search result opens the student/group itself.
+  React.useEffect(() => {
+    if (!globalSearchTarget) return;
+    if (globalSearchTarget.kind === 'student') {
+      const target = students.find((st) => st.id === globalSearchTarget.id && !st.deleted);
+      if (target) {
+        setSelectedStudentTab('overview');
+        setSelectedStudent(target);
+      }
+      setGlobalSearchTarget(null);
+    } else if (globalSearchTarget.kind === 'group') {
+      const target = groups.find((g) => g.id === globalSearchTarget.id && !g.deleted);
+      if (target) {
+        setSelectedGroupInitialTab('details');
+        setSelectedGroup(target);
+      }
+      setGlobalSearchTarget(null);
+    }
+  }, [globalSearchTarget, students, groups, setGlobalSearchTarget]);
   const [isAiImportModalOpen, setIsAiImportModalOpen] = useState(false);
   const [isGenderAssignModalOpen, setIsGenderAssignModalOpen] = useState(false);
   const [isStudentPhoneSyncModalOpen, setIsStudentPhoneSyncModalOpen] = useState(false);

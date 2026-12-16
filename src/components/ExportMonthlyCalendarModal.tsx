@@ -1,6 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { useApp } from '../context/AppContext';
-import { formatLocalDate } from '../utils/timeUtils';
+import { formatLocalDate, parseTime, icsDateTimeRange } from '../utils/timeUtils';
 import { getProjectedLessonsForRange } from '../utils/scheduleUtils';
 import { 
   X, Calendar as CalendarIcon, Download, Share2, CheckCircle2, ArrowRight, 
@@ -107,8 +107,10 @@ export const ExportMonthlyCalendarModal: React.FC<ExportMonthlyCalendarModalProp
       if (isCurrentMonthSelection) {
         if (l.date < todayStr) return false;
         if (l.date === todayStr) {
-          const [hStr, mStr] = (l.time || '00:00').split(':');
-          const lessonStartMins = parseInt(hStr || '0', 10) * 60 + parseInt(mStr || '0', 10);
+          // Review16 #17: parseTime honours 12-hour times — splitting on
+          // ':' read "5:00 PM" as 05:00, so today's afternoon lessons
+          // were dropped as "already ended" every morning.
+          const lessonStartMins = parseTime(l.time || '00:00');
           const duration = l.durationMinutes || 60;
           const lessonEndMins = lessonStartMins + duration;
           if (currentMinutes >= lessonEndMins) {
@@ -160,17 +162,8 @@ export const ExportMonthlyCalendarModal: React.FC<ExportMonthlyCalendarModalProp
         : (l.studentName ? `• ${l.studentName}` : 'No students listed');
 
       const cleanDate = l.date.replace(/-/g, '');
-      const cleanTime = (l.time || '17:00').replace(':', '') + '00';
-      const startDT = `${cleanDate}T${cleanTime}`;
-
-      const endDateObj = new Date(`${l.date}T${l.time || '17:00'}:00`);
-      endDateObj.setMinutes(endDateObj.getMinutes() + duration);
-      const endY = endDateObj.getFullYear();
-      const endMo = String(endDateObj.getMonth() + 1).padStart(2, '0');
-      const endDa = String(endDateObj.getDate()).padStart(2, '0');
-      const endHStr = String(endDateObj.getHours()).padStart(2, '0');
-      const endMStr = String(endDateObj.getMinutes()).padStart(2, '0');
-      const endDT = `${endY}${endMo}${endDa}T${endHStr}${endMStr}00`;
+      // Review16 #17: 12-hour stored times export as 24-hour, DTEND never NaN.
+      const { startDT, endDT } = icsDateTimeRange(l.date, l.time, duration);
 
       const uid = `lesson_${l.id}_${cleanDate}@teacherassistant`;
       const summary = `🇩🇪 German Lesson - ${groupName}`;

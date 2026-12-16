@@ -2,7 +2,7 @@ import { checkOverlap, isEffectivelyOnlineLesson } from "../utils/lessonUtils";
 import React, { useState, useMemo } from 'react';
 import { useApp } from '../context/AppContext';
 import { Lesson, Group, Student } from '../types';
-import { parseLocalDate, formatLocalDate } from '../utils/timeUtils';
+import { parseLocalDate, formatLocalDate, parseTimeForSort, parseTime, formatTime, icsDateTimeRange } from '../utils/timeUtils';
 import { getProjectedLessonsForRange, getCurrentAlternatingWeek, getAlternatingWeek, getRecurrenceLabel, addMonthsClamped } from '../utils/scheduleUtils';
 import { 
   Calendar as CalendarIcon, Clock, ChevronLeft, ChevronRight, ChevronDown,
@@ -46,19 +46,9 @@ export function buildTutoringLessonIcsEvent(params: {
   const l = params.lesson;
   if (l.status === 'cancelled') return null;
 
-  const cleanDate = l.date.replace(/-/g, '');
-  const cleanTime = (l.time || '17:00').replace(':', '') + '00';
-  const startDT = `${cleanDate}T${cleanTime}`;
-  const duration = l.durationMinutes || 60;
-
-  const endDateObj = new Date(`${l.date}T${l.time || '17:00'}:00`);
-  endDateObj.setMinutes(endDateObj.getMinutes() + duration);
-  const endY = endDateObj.getFullYear();
-  const endMo = String(endDateObj.getMonth() + 1).padStart(2, '0');
-  const endDa = String(endDateObj.getDate()).padStart(2, '0');
-  const endHStr = String(endDateObj.getHours()).padStart(2, '0');
-  const endMStr = String(endDateObj.getMinutes()).padStart(2, '0');
-  const endDT = `${endY}${endMo}${endDa}T${endHStr}${endMStr}00`;
+  // Review16 #17: 12-hour stored times ("5:00 PM") must export as 170000,
+  // not "500 PM00" with a NaN DTEND.
+  const { startDT, endDT } = icsDateTimeRange(l.date, l.time, l.durationMinutes || 60);
 
   const lines: string[] = [
     'BEGIN:VEVENT',
@@ -87,6 +77,19 @@ export function buildTutoringLessonIcsEvent(params: {
   );
   // Review16: 75-octet UTF-8-safe folding (Arabic group names).
   return lines.map(foldIcsLine);
+}
+
+/**
+ * Review16 #18: "Export all appointments" must include the projected
+ * recurring lessons, not only materialized rows. Union by id — the
+ * explicit row wins over its projected twin (same id), projected-only
+ * rows (l_auto_*) are added. Pure/exported for tests.
+ */
+export function mergeExportLessons(explicit: Lesson[], projected: Lesson[]): Lesson[] {
+  const byId = new Map<string, Lesson>();
+  for (const l of explicit || []) if (l && l.id) byId.set(l.id, l);
+  for (const l of projected || []) if (l && l.id && !byId.has(l.id)) byId.set(l.id, l);
+  return Array.from(byId.values());
 }
 
 export const ScheduleView: React.FC = () => {
@@ -264,7 +267,7 @@ export const ScheduleView: React.FC = () => {
   const dayLessons = useMemo(() => {
     return activeLessons
       .filter((l) => l.date === selectedDate)
-      .sort((a, b) => a.time.localeCompare(b.time));
+      .sort((a, b) => parseTimeForSort(a.time) - parseTimeForSort(b.time));
   }, [activeLessons, selectedDate]);
 
   // Specific conflicts for the currently selected day only
@@ -305,7 +308,7 @@ export const ScheduleView: React.FC = () => {
       const d = new Date(monday);
       d.setDate(monday.getDate() + i);
       const dateStr = formatLocalDate(d);
-      const lessonsOnDay = activeLessons.filter((l) => l.date === dateStr).sort((a, b) => a.time.localeCompare(b.time));
+      const lessonsOnDay = activeLessons.filter((l) => l.date === dateStr).sort((a, b) => parseTimeForSort(a.time) - parseTimeForSort(b.time));
 
       days.push({
         dateStr,
@@ -544,8 +547,21 @@ export const ScheduleView: React.FC = () => {
     ];
 
     // 1. Export Private / Group Tutoring Lessons
+    // Review16 #18: include projected recurring lessons for the next
+    // 12 months (recurrence is indefinite, so the export is bounded);
+    // explicit rows keep exporting exactly as before, past ones included.
+    const exportTodayStr = formatLocalDate(new Date());
+    const projectedForExport = getProjectedLessonsForRange(
+      exportTodayStr,
+      addMonthsClamped(exportTodayStr, 12),
+      groups,
+      lessons,
+      profile.defaultZoomLink,
+      groupWeeklySessions,
+      getFullLessonsSnapshot()
+    );
     let tutoringLessonsCount = 0;
-    lessons.forEach((l) => {
+    mergeExportLessons(lessons, projectedForExport).forEach((l) => {
       const targetGroup = groups.find(g => g.id === l.groupId);
       const groupName = l.groupName || targetGroup?.name || 'Group';
       const grade = l.grade || targetGroup?.grade || 'General';
@@ -587,8 +603,8 @@ export const ScheduleView: React.FC = () => {
         if (!timing) return;
 
         weeklySchoolClassesCount++;
-        const cleanStartTime = timing.startTime.replace(':', '') + '00';
-        const cleanEndTime = timing.endTime.replace(':', '') + '00';
+        const cleanStartTime = formatTime(parseTime(timing.startTime)).replace(':', '') + '00';
+        const cleanEndTime = formatTime(parseTime(timing.endTime)).replace(':', '') + '00';
         const startDT = `${cleanDate}T${cleanStartTime}`;
         const endDT = `${cleanDate}T${cleanEndTime}`;
 

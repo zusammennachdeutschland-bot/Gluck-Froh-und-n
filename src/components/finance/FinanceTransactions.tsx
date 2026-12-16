@@ -4,6 +4,7 @@ import { Plus, ArrowDownLeft, ArrowUpRight, ArrowLeftRight, Landmark, Search, Fi
 import { AddFinanceTransactionModal } from './modals/AddFinanceTransactionModal';
 import { FinanceTransaction } from '../../types';
 import { inAppConfirm } from '../../shared/inAppDialog';
+import { transactionCurrency, resolveTransactionDisplayAmount } from '../../services/financeService';
 
 // N30 (third-pass 2026-12-07): system transactions carry a real marker
 // field (relatedInstallmentId / relatedRecurringId) instead of being
@@ -122,15 +123,20 @@ export const FinanceTransactions: React.FC = () => {
         
         {filteredTxs.length > 0 ? (
           <div className="divide-y divide-surface-border">
-            {filteredTxs.map(tx => (
+            {filteredTxs.map(tx => {
+              // Review17 #21: an adjustment keeps its own sign/color.
+              const displayAmount = resolveTransactionDisplayAmount(tx);
+              const isPositive = tx.type !== 'transfer' && displayAmount > 0;
+              const isNegative = tx.type !== 'transfer' && displayAmount < 0;
+              return (
               <div key={tx.id} className="p-2.5 sm:p-3 flex items-center justify-between hover:bg-surface-hover/30 transition-colors">
                 <div className="flex items-center gap-2.5 min-w-0">
                   <div className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
-                    tx.type === 'income' || tx.type === 'investment_return' ? 'bg-emerald-500/10 text-emerald-500' : 
-                    tx.type === 'expense' ? 'bg-rose-500/10 text-rose-500' : 'bg-blue-500/10 text-blue-500'
+                    isPositive ? 'bg-emerald-500/10 text-emerald-500' :
+                    isNegative ? 'bg-rose-500/10 text-rose-500' : 'bg-blue-500/10 text-blue-500'
                   }`}>
-                    {tx.type === 'income' || tx.type === 'investment_return' ? <ArrowDownLeft className="w-3.5 h-3.5" /> : 
-                     tx.type === 'expense' ? <ArrowUpRight className="w-3.5 h-3.5" /> : <ArrowLeftRight className="w-3.5 h-3.5" />}
+                    {isPositive ? <ArrowDownLeft className="w-3.5 h-3.5" /> :
+                     isNegative ? <ArrowUpRight className="w-3.5 h-3.5" /> : <ArrowLeftRight className="w-3.5 h-3.5" />}
                   </div>
                   <div className="min-w-0">
                     <h4 className="font-bold text-text-main text-xs truncate">
@@ -151,11 +157,11 @@ export const FinanceTransactions: React.FC = () => {
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
                   <div className={`font-black text-xs sm:text-sm font-sans whitespace-nowrap ${
-                    tx.type === 'income' || tx.type === 'investment_return' ? 'text-emerald-500' : 
-                    tx.type === 'expense' ? 'text-rose-500' : 'text-blue-500'
+                    isPositive ? 'text-emerald-500' :
+                    isNegative ? 'text-rose-500' : 'text-blue-500'
                 }`}>
-                  {tx.type === 'income' || tx.type === 'investment_return' ? '+' : tx.type === 'expense' ? '-' : ''}
-                  {tx.amount.toLocaleString()} EGP
+                  {isPositive ? '+' : ''}
+                  {displayAmount.toLocaleString()} {transactionCurrency(tx, financeAccounts)}
                   </div>
                   {/* M28 (2026-12-06): icon-only edit/delete for MANUAL
                       transactions — system-linked ones have no actions. */}
@@ -185,7 +191,8 @@ export const FinanceTransactions: React.FC = () => {
                   )}
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         ) : (
           <div className="p-8 text-center">
@@ -207,7 +214,7 @@ export const FinanceTransactions: React.FC = () => {
       {editingTx && (
         <AddFinanceTransactionModal
           onClose={() => setEditingTx(null)}
-          type={editingTx.type as 'income' | 'expense' | 'transfer'}
+          type={editingTx.type as 'income' | 'expense' | 'transfer' | 'adjustment'}
           editingTx={editingTx}
         />
       )}

@@ -4,12 +4,15 @@ import { Plus, Repeat, CalendarCheck, CheckCircle2, MoreVertical, Edit2, Trash2,
 import { FinanceRecurring as FinanceRecurringType } from '../../types';
 import { AddFinanceRecurringModal } from './modals/AddFinanceRecurringModal';
 import { parseLocalDate, formatLocalDate } from '../../utils/timeUtils';
-import { resolveFinanceAccountId } from '../../services/financeService';
+import { calendarDayDiff, resolveFinanceAccountId, accountCurrencyOf, groupAmountsByCurrency } from '../../services/financeService';
 import { inAppConfirm } from '../../shared/inAppDialog';
 
 export interface RecurringCatchUpResult {
   /** First due date after today (the schedule's new nextDueDate). */
   nextDueDate: string;
+  /** Most recent due date on/before today — the period a payment now
+   * settles (the base date itself when paying early). */
+  lastDueDate: string;
   /** Overdue periods stepped past without billing — all due dates on/before
    * today except the most recent one, which is the period this payment covers. */
   skippedPeriods: { dueDate: string; amount: number }[];
@@ -68,7 +71,7 @@ export const computeRecurringCatchUp = (
   // payment left nextDueDate unchanged and the bill came due again
   // on the same date as if never paid.
   if (baseDate > todayMidnight) {
-    return { nextDueDate: formatLocalDate(advanceOnce(baseDate)), skippedPeriods: [] };
+    return { nextDueDate: formatLocalDate(advanceOnce(baseDate)), lastDueDate: formatLocalDate(baseDate), skippedPeriods: [] };
   }
 
   const overdueDates: string[] = [];
@@ -85,6 +88,7 @@ export const computeRecurringCatchUp = (
 
   return {
     nextDueDate: formatLocalDate(nextDue),
+    lastDueDate: overdueDates[overdueDates.length - 1] || formatLocalDate(baseDate),
     skippedPeriods: overdueDates.slice(0, -1).map(dueDate => ({ dueDate, amount }))
   };
 };
@@ -97,6 +101,13 @@ export const computeRecurringCatchUp = (
  * weekly/daily/yearly bills never did, and a monthly bill paid early
  * for next month still notified.
  */
+/** Review16 #6: total still owed for skipped periods. Pure. */
+export const skippedPeriodsTotal = (
+  rec: Pick<FinanceRecurringType, 'skippedPeriods'>
+): number => Math.round(((rec?.skippedPeriods || []).reduce(
+  (sum, sp) => sum + (Number(sp?.amount) || 0), 0
+)) * 100) / 100;
+
 export const isRecurringDue = (
   rec: Pick<FinanceRecurringType, 'isActive' | 'nextDueDate' | 'startDate' | 'deleted'>,
   todayStr: string
@@ -183,17 +194,39 @@ export const FinanceRecurring: React.FC = () => {
     setSelectedAccountId('');
   };
 
+  // Review16 #6: skipped periods were a visible count but unpayable
+  // debt. Pay the OLDEST skipped period from the bill's account
+  // (resolved like handleMarkPaid) and drop it from the list.
+  const handlePaySkippedPeriod = (rec: FinanceRecurringType) => {
+    const freshest = financeRecurring.find(r => r.id === rec.id) || rec;
+    const skipped = [...(freshest.skippedPeriods || [])].sort((a, b) => String(a.dueDate).localeCompare(String(b.dueDate)));
+    if (skipped.length === 0) return;
+    if (payingRef.current.has(rec.id)) return;
+    payingRef.current.add(rec.id);
+    setTimeout(() => payingRef.current.delete(rec.id), 1500);
+    const accId = resolveFinanceAccountId(freshest.accountId, financeAccounts);
+    if (!accId) return;
+    const oldest = skipped[0];
+    const amount = Number(oldest.amount) || 0;
+    if (!(amount > 0)) return;
+    addFinanceTransaction({
+      type: freshest.type || 'expense',
+      amount,
+      accountId: accId,
+      categoryId: freshest.categoryId,
+      date: formatLocalDate(),
+      relatedRecurringId: freshest.id,
+      note: freshest.name + ' - ' + _t(`فترة متأخرة ${oldest.dueDate}`, `Skipped period ${oldest.dueDate}`, `Übersprungener Zeitraum ${oldest.dueDate}`)
+    });
+    updateFinanceRecurring(rec.id, { skippedPeriods: skipped.slice(1) });
+  };
+
   const getStatus = (rec: FinanceRecurringType) => {
     if (!rec.isActive) return 'inactive';
     if (!rec.nextDueDate) return 'upcoming';
     
-    const today = new Date();
-    today.setHours(0,0,0,0);
-    const due = new Date(rec.nextDueDate);
-    due.setHours(0,0,0,0);
-    
-    const diffTime = due.getTime() - today.getTime();
-    const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
+    // Review17 #17: exact calendar-day diff in every timezone.
+    const diffDays = calendarDayDiff(rec.nextDueDate) ?? Number.POSITIVE_INFINITY;
     
     if (diffDays < 0) return 'overdue';
     if (diffDays === 0) return 'today';
@@ -212,22 +245,31 @@ export const FinanceRecurring: React.FC = () => {
   };
 
   const summary = useMemo(() => {
-    let totalMonthlyCost = 0;
+    // Review 15 #4: EGP headline is EGP only; bills linked to other-
+    // currency accounts total separately with their own label.
+    const monthlyEntries: { currency: string; amount: number }[] = [];
     let dueSoon = 0;
     let overdue = 0;
 
     activeRecurring.forEach(rec => {
       if (rec.type === 'expense' && rec.isActive !== false) {
-        totalMonthlyCost += calculateMonthlyEquivalent(rec.amount, rec.frequency);
+        monthlyEntries.push({
+          currency: accountCurrencyOf(rec.accountId, financeAccounts),
+          amount: calculateMonthlyEquivalent(rec.amount, rec.frequency)
+        });
       }
-      
       const status = getStatus(rec);
       if (status === 'overdue') overdue++;
       if (status === 'soon' || status === 'today') dueSoon++;
     });
 
-    return { totalMonthlyCost, dueSoon, overdue };
-  }, [activeRecurring]);
+    const byCurrency = groupAmountsByCurrency(monthlyEntries);
+    return {
+      totalMonthlyCost: byCurrency.find(e => e.currency === 'EGP')?.total || 0,
+      otherMonthly: byCurrency.filter(e => e.currency !== 'EGP' && e.total !== 0),
+      dueSoon, overdue
+    };
+  }, [activeRecurring, financeAccounts]);
 
   const getStatusBadge = (status: string, diffDays: number) => {
     switch (status) {
@@ -285,6 +327,11 @@ export const FinanceRecurring: React.FC = () => {
                 EGP / {_t('شهرياً', 'Month', 'Monat')}
               </span>
             </div>
+            {summary.otherMonthly.map(entry => (
+              <div key={entry.currency} className="text-[11px] font-bold text-text-muted font-sans">
+                + {entry.total.toLocaleString()} {entry.currency} / {_t('شهرياً', 'Month', 'Monat')}
+              </div>
+            ))}
           </div>
 
           <button 
@@ -328,12 +375,7 @@ export const FinanceRecurring: React.FC = () => {
           const acc = financeAccounts.find(a => a.id === rec.accountId);
           const status = getStatus(rec);
           
-          let diffDays = 0;
-          if (rec.nextDueDate) {
-            const today = new Date(); today.setHours(0,0,0,0);
-            const due = new Date(rec.nextDueDate); due.setHours(0,0,0,0);
-            diffDays = Math.ceil((due.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
-          }
+          const diffDays = rec.nextDueDate ? (calendarDayDiff(rec.nextDueDate) ?? 0) : 0;
 
           return (
             <div key={rec.id} className="bg-surface border border-surface-border rounded-xl p-3 shadow-2xs relative hover:border-primary/40 transition-all">
@@ -355,7 +397,7 @@ export const FinanceRecurring: React.FC = () => {
                 
                 <div className="flex items-center justify-between sm:justify-end gap-2">
                   <p className={`font-black text-sm sm:text-base font-sans ${rec.type === 'income' ? 'text-emerald-500' : 'text-text-main'}`}>
-                    {rec.type === 'income' ? '+' : ''}{rec.amount.toLocaleString()} EGP
+                    {rec.type === 'income' ? '+' : ''}{rec.amount.toLocaleString()} {accountCurrencyOf(rec.accountId, financeAccounts)}
                   </p>
                   <div>
                     {getStatusBadge(status, diffDays)}
@@ -375,8 +417,19 @@ export const FinanceRecurring: React.FC = () => {
                   </div>
                   {/* N32: skipped overdue periods stay visible on the bill instead of vanishing. */}
                   {rec.skippedPeriods && rec.skippedPeriods.length > 0 && (
-                    <span className="text-amber-600 dark:text-amber-400 font-bold">
-                      {_t(`تم تخطي ${rec.skippedPeriods.length} فترات متأخرة`, `${rec.skippedPeriods.length} overdue periods skipped`, `${rec.skippedPeriods.length} überfällige Zeiträume übersprungen`)}
+                    <span className="text-amber-600 dark:text-amber-400 font-bold flex items-center gap-1.5">
+                      {_t(
+                        `${rec.skippedPeriods.length} فترات متأخرة غير مدفوعة (${skippedPeriodsTotal(rec).toLocaleString()} EGP)`,
+                        `${rec.skippedPeriods.length} unpaid skipped periods (${skippedPeriodsTotal(rec).toLocaleString()} EGP)`,
+                        `${rec.skippedPeriods.length} unbezahlte Zeiträume (${skippedPeriodsTotal(rec).toLocaleString()} EGP)`
+                      )}
+                      <button
+                        onClick={() => handlePaySkippedPeriod(rec)}
+                        className="bg-amber-500/15 hover:bg-amber-500/25 text-amber-700 dark:text-amber-300 text-[10px] font-black px-2 py-0.5 rounded-lg transition-colors cursor-pointer active:scale-95"
+                        title={_t('دفع أقدم فترة متأخرة', 'Pay oldest skipped period', 'Ältesten Zeitraum bezahlen')}
+                      >
+                        {_t('دفع الأقدم', 'Pay oldest', 'Älteste zahlen')}
+                      </button>
                     </span>
                   )}
                 </div>
@@ -416,7 +469,7 @@ export const FinanceRecurring: React.FC = () => {
                 <div className="absolute inset-0 bg-surface/95 backdrop-blur-sm rounded-xl p-3 flex flex-col justify-center border border-primary/30 z-10 animate-in fade-in zoom-in-95">
                   <h4 className="font-bold text-center text-text-main text-xs mb-2">
                     {_t('تأكيد دفع الفاتورة', 'Confirm Bill Payment', 'Zahlung bestätigen')}
-                    <span className="block text-sm text-primary font-black mt-0.5 font-sans">{rec.amount.toLocaleString()} EGP</span>
+                    <span className="block text-sm text-primary font-black mt-0.5 font-sans">{rec.amount.toLocaleString()} {accountCurrencyOf(rec.accountId, financeAccounts)}</span>
                   </h4>
                   <div className="mb-2 max-w-xs mx-auto w-full">
                     <label className="block text-[10px] text-text-muted mb-0.5">{_t('حساب الدفع', 'Account', 'Konto')}</label>
@@ -425,7 +478,7 @@ export const FinanceRecurring: React.FC = () => {
                       onChange={e => setSelectedAccountId(e.target.value)}
                       className="w-full px-2 py-1 bg-surface border border-surface-border rounded-lg text-xs font-bold focus:ring-1 focus:ring-primary outline-none"
                     >
-                      {financeAccounts.filter(a => !a.deleted).map(acc => (
+                      {financeAccounts.filter(a => !a.deleted && (a.isActive !== false || a.id === rec.accountId)).map(acc => (
                         <option key={acc.id} value={acc.id}>{acc.name} ({acc.currentBalance.toLocaleString()} {acc.currency})</option>
                       ))}
                     </select>

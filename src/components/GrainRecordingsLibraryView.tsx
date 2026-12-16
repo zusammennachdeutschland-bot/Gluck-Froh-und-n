@@ -22,6 +22,7 @@ import {
   Upload
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { formatCairoDateTime } from '../utils/timeUtils';
 import {
   GrainDiscoveredRecording,
   GrainEducationalDraft,
@@ -1132,7 +1133,9 @@ export const GrainRecordingsLibraryView: React.FC = () => {
           weeklySessions: groupWeeklySessions || [],
           zoomMeetingHistory: zoomMeetingHistory || [],
           ...(afterDatetime ? { afterDatetime } : {}),
-          maxPages: 20,
+          // Review16 #16: actually forward the flag — without it "Import
+          // all pages" was the same 20-page incremental sync as Sync.
+          ...(forceFull ? { forceFull: true } : { maxPages: 20 }),
           onUpdateLesson: updateLesson
         });
         if (!result.success) {
@@ -1526,6 +1529,7 @@ export const GrainRecordingsLibraryView: React.FC = () => {
       setIsGeneratingDraft(true);
       setDraftError(null);
       setDraftApprovedMessage(null);
+      approvedDraftRef.current = null;
       try {
         const res = await generateEducationalDraftForRecording(entry.primaryRecording, {
           lesson: entry.recognition.lesson,
@@ -1570,9 +1574,17 @@ export const GrainRecordingsLibraryView: React.FC = () => {
     [recordings, students, tr]
   );
 
+  // Review 17 #40: one set per generated draft — the button stayed live
+  // after success and every extra tap saved another copy. The ref guard
+  // is synchronous, so even a double-tap in one frame cannot duplicate;
+  // generating a fresh draft re-arms it.
+  const approvedDraftRef = useRef<string | null>(null);
   const handleApproveLernstudioSet = useCallback(
     (entry: GrainLibraryEntry) => {
       if (!activeDraft) return;
+      const draftKey = `${activeDraft.recordingId}:${entry.id}`;
+      if (approvedDraftRef.current === draftKey) return;
+      approvedDraftRef.current = draftKey;
       const grp = entry.recognition.group;
       const newSet = buildLernstudioDraftFromGrainEducationalDraft(activeDraft, {
         title: `Grain: ${entry.title}`,
@@ -1657,7 +1669,7 @@ export const GrainRecordingsLibraryView: React.FC = () => {
           ) : lastSyncAt ? (
             <span className="tabular-nums">
               {tr('آخر مزامنة:', 'Last synced:', 'Zuletzt:')}{' '}
-              {lastSyncAt.slice(0, 16).replace('T', ' ')}
+              {formatCairoDateTime(lastSyncAt)}
             </span>
           ) : (
             <span>

@@ -4,7 +4,7 @@ import { Plus, CreditCard, CalendarDays, Wallet, AlertCircle, CheckCircle2, More
 import { FinanceInstallment } from '../../types';
 import { AddFinanceInstallmentModal } from './modals/AddFinanceInstallmentModal';
 import { formatLocalDate, advanceDueDateByFrequency } from '../../utils/timeUtils';
-import { resolveFinanceAccountId, installmentBookAmount, monthlyCommitmentForInstallment } from '../../services/financeService';
+import { calendarDayDiff, resolveFinanceAccountId, installmentBookAmount, monthlyCommitmentForInstallment, accountCurrencyOf, groupAmountsByCurrency } from '../../services/financeService';
 import { inAppConfirm } from '../../shared/inAppDialog';
 
 export const FinanceInstallments: React.FC = () => {
@@ -28,7 +28,13 @@ export const FinanceInstallments: React.FC = () => {
     const freshest = financeInstallments.find(i => i.id === inst.id) || inst;
     const totalCount = freshest.totalInstallments || 1;
     const freshPaid = freshest.paidInstallments || 0;
-    if (freshest.status === 'completed' || freshPaid >= totalCount) return;
+    // Review 15 #3: remaining debt decides payability, not the stored
+    // status/count — a completed plan edited up (remaining > 0, paid
+    // already = total) must still be payable; a plan with nothing
+    // left never is.
+    const freshRemaining = freshest.remainingAmount
+      ?? Math.max(0, (freshest.originalAmount || 0) - freshPaid * (freshest.installmentAmount || 0));
+    if (freshRemaining <= 0) return;
     // M40: double-tap guard — two taps within 1.5s must not record the
     // same instalment twice.
     if (payingRef.current.has(inst.id)) return;
@@ -50,7 +56,7 @@ export const FinanceInstallments: React.FC = () => {
     // remainder — never more (2 × 600 on a 1000 plan overpaid 200) and
     // never less (3 × 333.33 left 0.01 stranded on a completed plan). A
     // mid-plan payment never exceeds the remainder either.
-    const bookAmt = installmentBookAmount(instAmt, remAmt, nextPaid >= totalCount);
+    const bookAmt = installmentBookAmount(instAmt, remAmt, nextPaid >= totalCount && paidCount < totalCount);
 
     const todayStr = formatLocalDate();
     if (bookAmt > 0) {
@@ -68,7 +74,7 @@ export const FinanceInstallments: React.FC = () => {
     }
 
     const remaining = Math.max(0, remAmt - bookAmt);
-    const newStatus = nextPaid >= totalCount || remaining === 0 ? 'completed' : 'active';
+    const newStatus = remaining === 0 ? 'completed' : 'active'; // #3: debt left = still active
     
     let nextDue = freshest.nextDueDate || freshest.firstDueDate || todayStr;
     if (newStatus === 'active') {
@@ -93,13 +99,15 @@ export const FinanceInstallments: React.FC = () => {
   };
 
   const getStatus = (inst: FinanceInstallment) => {
-    if (inst.status === 'completed') return 'completed';
+    // #3: 'completed' only when nothing is left — legacy plans edited
+    // up before the status fix carry remaining > 0 under 'completed'.
+    const rem = inst.remainingAmount
+      ?? Math.max(0, (inst.originalAmount || 0) - (inst.paidInstallments || 0) * (inst.installmentAmount || 0));
+    if (rem <= 0) return 'completed';
     const dueDateStr = inst.nextDueDate || inst.firstDueDate;
     if (!dueDateStr) return 'active';
     
-    const today = new Date(); today.setHours(0,0,0,0);
-    const due = new Date(dueDateStr); due.setHours(0,0,0,0);
-    const diffDays = Math.ceil((due.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+    const diffDays = calendarDayDiff(dueDateStr) ?? Number.POSITIVE_INFINITY;
     
     if (diffDays < 0) return 'overdue';
     if (diffDays === 0) return 'today';
@@ -108,28 +116,39 @@ export const FinanceInstallments: React.FC = () => {
   };
 
   const summary = useMemo(() => {
-    let totalRemaining = 0;
-    let monthlyCommitment = 0;
+    // Review 15 #4: EGP headline is EGP only; other currencies total
+    // separately (no invented FX rate). #3: a plan with remaining
+    // debt counts even under a stale 'completed' status.
+    const remainingEntries: { currency: string; amount: number }[] = [];
+    const monthlyEntries: { currency: string; amount: number }[] = [];
     let activeCount = 0;
     let dueSoonCount = 0;
 
     activeInstallments.forEach(inst => {
-      if (inst.status !== 'completed') {
-        const instAmt = inst.installmentAmount || 0;
-        const remAmt = inst.remainingAmount ?? Math.max(0, (inst.originalAmount || 0) - (inst.paidInstallments || 0) * instAmt);
-        
-        totalRemaining += remAmt;
-        activeCount++;
-        
-        monthlyCommitment += monthlyCommitmentForInstallment(inst.frequency, instAmt); // #24
-        
-        const status = getStatus(inst);
-        if (status === 'soon' || status === 'today' || status === 'overdue') dueSoonCount++;
-      }
+      const instAmt = inst.installmentAmount || 0;
+      const remAmt = inst.remainingAmount ?? Math.max(0, (inst.originalAmount || 0) - (inst.paidInstallments || 0) * instAmt);
+      if (remAmt <= 0) return;
+      const currency = accountCurrencyOf(inst.accountId, financeAccounts);
+      remainingEntries.push({ currency, amount: remAmt });
+      // Review18 #19: the final remainder caps the commitment — a
+      // 1000 installment with only 100 left commits 100 this month,
+      // not 1000.
+      monthlyEntries.push({ currency, amount: Math.min(monthlyCommitmentForInstallment(inst.frequency, instAmt), remAmt) });
+      activeCount++;
+      const status = getStatus(inst);
+      if (status === 'soon' || status === 'today' || status === 'overdue') dueSoonCount++;
     });
 
-    return { totalRemaining, monthlyCommitment, activeCount, dueSoonCount };
-  }, [activeInstallments]);
+    const remainingByCurrency = groupAmountsByCurrency(remainingEntries);
+    const monthlyByCurrency = groupAmountsByCurrency(monthlyEntries);
+    return {
+      totalRemaining: remainingByCurrency.find(e => e.currency === 'EGP')?.total || 0,
+      otherRemaining: remainingByCurrency.filter(e => e.currency !== 'EGP' && e.total !== 0),
+      monthlyCommitment: monthlyByCurrency.find(e => e.currency === 'EGP')?.total || 0,
+      otherMonthly: monthlyByCurrency.filter(e => e.currency !== 'EGP' && e.total !== 0),
+      activeCount, dueSoonCount
+    };
+  }, [activeInstallments, financeAccounts]);
 
   return (
     <div className="space-y-3 pb-8 animate-in fade-in">
@@ -153,6 +172,11 @@ export const FinanceInstallments: React.FC = () => {
                 ({_t('المتبقي', 'Remaining', 'Verbleibend')})
               </span>
             </div>
+            {summary.otherRemaining.map(entry => (
+              <div key={entry.currency} className="text-[11px] font-bold text-text-muted font-sans">
+                + {entry.total.toLocaleString()} {entry.currency}
+              </div>
+            ))}
           </div>
 
           <button 
@@ -176,6 +200,9 @@ export const FinanceInstallments: React.FC = () => {
           <div>
             <span className="text-[10px] text-text-muted block font-medium">{_t('التزام شهري', 'Monthly', 'Monatlich')}</span>
             <p className="font-black text-xs sm:text-sm text-text-main mt-0.5">{summary.monthlyCommitment.toLocaleString()} <span className="text-[10px] text-text-muted font-normal">EGP</span></p>
+            {summary.otherMonthly.map(entry => (
+              <p key={entry.currency} className="text-[10px] font-bold text-text-muted font-sans">+ {entry.total.toLocaleString()} {entry.currency}</p>
+            ))}
           </div>
           <div>
             <span className="text-[10px] text-text-muted block font-medium">{_t('مستحق قريباً', 'Due Soon', 'Bald fällig')}</span>
@@ -187,8 +214,10 @@ export const FinanceInstallments: React.FC = () => {
       {/* Installment Cards List */}
       <div className="space-y-2">
         {activeInstallments.sort((a,b) => {
-           if (a.status === 'completed' && b.status !== 'completed') return 1;
-           if (a.status !== 'completed' && b.status === 'completed') return -1;
+           const aDone = getStatus(a) === 'completed';
+           const bDone = getStatus(b) === 'completed';
+           if (aDone && !bDone) return 1;
+           if (!aDone && bDone) return -1;
            return 0;
         }).map(inst => {
           const status = getStatus(inst);
@@ -205,7 +234,7 @@ export const FinanceInstallments: React.FC = () => {
             <div 
               key={inst.id} 
               className={`bg-surface border border-surface-border rounded-xl p-3 shadow-2xs relative transition-all ${
-                inst.status === 'completed' ? 'opacity-60 grayscale-[40%]' : 'hover:border-primary/40'
+                status === 'completed' ? 'opacity-60 grayscale-[40%]' : 'hover:border-primary/40'
               }`}
             >
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-2.5">
@@ -216,10 +245,10 @@ export const FinanceInstallments: React.FC = () => {
                   <div>
                     <h4 className="font-bold text-xs sm:text-sm text-text-main flex items-center gap-1.5">
                       {inst.name}
-                      {inst.notificationsEnabled && inst.status !== 'completed' && <Bell className="w-3 h-3 text-primary opacity-80" />}
+                      {inst.notificationsEnabled && status !== 'completed' && <Bell className="w-3 h-3 text-primary opacity-80" />}
                     </h4>
                     <p className="text-[10px] text-text-muted font-mono">
-                      {paidCount} / {totalCount} {_t('أقساط مسددة', 'paid', 'bezahlt')}
+                      {paidCount} / {totalCount} {_t('أقساط مسددة', 'paid', 'bezahlt')} • {accountCurrencyOf(inst.accountId, financeAccounts)}
                     </p>
                   </div>
                 </div>
@@ -280,7 +309,7 @@ export const FinanceInstallments: React.FC = () => {
               {/* Bottom Actions */}
               <div className="flex items-center justify-between border-t border-surface-border pt-2">
                 <div className="text-[10px] text-text-muted">
-                  {inst.status !== 'completed' && (inst.nextDueDate || inst.firstDueDate) && (
+                  {status !== 'completed' && (inst.nextDueDate || inst.firstDueDate) && (
                     <div className="flex items-center gap-1">
                       <CalendarDays className="w-3 h-3 text-text-muted" />
                       <span>{_t('الاستحقاق:', 'Due:', 'Fällig:')} {new Date(inst.nextDueDate || inst.firstDueDate).toLocaleDateString()}</span>
@@ -307,7 +336,7 @@ export const FinanceInstallments: React.FC = () => {
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
-                  {inst.status !== 'completed' && (
+                  {remAmt > 0 && (
                     <button
                       onClick={() => { setSelectedAccountId(''); setPayingId(inst.id); }}
                       className="bg-primary hover:bg-primary-hover text-white text-[11px] font-bold px-2.5 py-1 rounded-lg transition-all shadow-2xs cursor-pointer active:scale-95 ml-1"
@@ -323,7 +352,7 @@ export const FinanceInstallments: React.FC = () => {
                 <div className="absolute inset-0 bg-surface/95 backdrop-blur-sm rounded-xl p-3 flex flex-col justify-center border border-primary/30 z-10 animate-in fade-in zoom-in-95">
                   <h4 className="font-bold text-center text-text-main text-xs mb-2">
                     {_t('تأكيد سداد القسط', 'Confirm Installment Payment', 'Ratenzahlung bestätigen')}
-                    <span className="block text-sm text-primary font-black mt-0.5 font-sans">{instAmt.toLocaleString()} EGP</span>
+                    <span className="block text-sm text-primary font-black mt-0.5 font-sans">{instAmt.toLocaleString()} {accountCurrencyOf(inst.accountId, financeAccounts)}</span>
                   </h4>
                   <div className="mb-2 max-w-xs mx-auto w-full">
                     <label className="block text-[10px] text-text-muted mb-0.5">{_t('حساب السحب', 'Deduct from Account', 'Konto')}</label>
@@ -332,7 +361,7 @@ export const FinanceInstallments: React.FC = () => {
                       onChange={e => setSelectedAccountId(e.target.value)}
                       className="w-full px-2 py-1 bg-surface border border-surface-border rounded-lg text-xs font-bold focus:ring-1 focus:ring-primary outline-none"
                     >
-                      {financeAccounts.filter(a => !a.deleted).map(acc => (
+                      {financeAccounts.filter(a => !a.deleted && (a.isActive !== false || a.id === inst.accountId)).map(acc => (
                         <option key={acc.id} value={acc.id}>{acc.name} ({acc.currentBalance.toLocaleString()} {acc.currency})</option>
                       ))}
                     </select>

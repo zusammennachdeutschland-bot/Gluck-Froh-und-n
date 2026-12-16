@@ -46,10 +46,11 @@ import {
   getAuthoritativePublishedSet,
   getParentPortalSnapshot,
   listAllSubmissionsByOwner,
-  listAuthoritativeAssignments,
+  listAuthoritativeAssignmentsDetailed,
   listAuthoritativePublishedSets,
   listHomeworkSubmissionConflicts,
-  listPortalTokensByOwner
+  listPortalTokensByOwnerDetailed,
+  listPortalTokensForExport
 } from '../server/firebaseAdmin.js';
 import type { ParentPortalSnapshotDoc } from '../shared/parentPortalTypes.js';
 import { FINANCE_SNAPSHOTS_COLLECTION } from '../shared/financeSnapshotTypes.js';
@@ -267,6 +268,23 @@ function isValidMonth(value: unknown): value is string {
   return typeof value === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(value);
 }
 
+/**
+ * Review17 #29: the teacher's month is the Africa/Cairo month, not UTC.
+ * In the first hours of a Cairo month the UTC month is still the
+ * previous one, so the default finance summary presented last month
+ * as current. en-CA gives YYYY-MM-DD in the given zone.
+ */
+export function cairoMonthString(now: Date = new Date()): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Africa/Cairo',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  })
+    .format(now)
+    .slice(0, 7);
+}
+
 function previousMonth(month: string): string {
   const year = Number(month.slice(0, 4));
   const mon = Number(month.slice(5, 7));
@@ -405,18 +423,24 @@ function stableStringifyForIdempotency(value: unknown): string {
     .join(',')}}`;
 }
 
-/** 10-minute bucket: identical retries inside one bucket dedupe; the
- * same logical action issued later is a genuinely new command. */
-const IDEMPOTENCY_BUCKET_MS = 10 * 60 * 1000;
+/**
+ * Review16 #37: identical retries within 10 minutes of the original
+ * command's createdAt dedupe (sliding window). The old fixed 10-minute
+ * BUCKET in the key broke at the boundary: a retry 1 minute later
+ * across a bucket edge minted a second confirmation card.
+ */
+const IDEMPOTENCY_WINDOW_MS = 10 * 60 * 1000;
 
 /**
  * N9-C2: derive the idempotency key for a queued command. A client may
  * pass its own `idempotencyKey` string in the payload (a future schema
  * addition; zod strips unknown keys today, so clients cannot send one
  * yet — the derived key covers retries until then). Otherwise the key
- * is a hash of type + 10-minute bucket + canonical payload, so an MCP
- * client retry after a timeout — or the AI re-issuing the same call —
- * lands on the same doc instead of a second pending card.
+ * is a hash of type + canonical payload (no time bucket — Review16
+ * #37), so an MCP client retry after a timeout — or the AI re-issuing
+ * the same call — lands on the same doc instead of a second pending
+ * card. The queue handler chains past decided or >10-minute-old
+ * pending docs, so a genuinely new identical action still queues.
  */
 function deriveCommandIdempotencyKey(
   type: TeacherCommandType,
@@ -427,8 +451,7 @@ function deriveCommandIdempotencyKey(
       ? payload.idempotencyKey.trim()
       : null;
   if (clientKey) return `client:${clientKey}`;
-  const bucket = Math.floor(Date.now() / IDEMPOTENCY_BUCKET_MS);
-  const material = `${type}\n${bucket}\n${stableStringifyForIdempotency(payload)}`;
+  const material = `${type}\n${stableStringifyForIdempotency(payload)}`;
   return `auto:${crypto.createHash('sha256').update(material, 'utf8').digest('hex')}`;
 }
 
@@ -458,12 +481,15 @@ async function queueTeacherCommand(
   let idempotencyKey = deriveCommandIdempotencyKey(type, payload);
   try {
     const db = getAuthoritativeFirestore();
-    // At most two passes: pass 2 only when the identical earlier command
-    // was already DECIDED (applied/rejected/failed) — a legit repeat of
-    // e.g. the same payment after the first was confirmed must queue a
-    // fresh card instead of being swallowed as a duplicate forever
-    // (tenth review). While it is still pending, dedupe stands.
-    for (let pass = 0; pass < 2; pass += 1) {
+    // Chain passes: each pass that finds the identical earlier command
+    // DECIDED (applied/rejected/failed), expired, or pending for over
+    // the 10-minute window derives the next key and retries — a legit
+    // repeat of e.g. the same payment after the first was confirmed
+    // must queue a fresh card instead of being swallowed as a
+    // duplicate (tenth review; Review16 #37: the old 2-pass cap
+    // swallowed the legitimate THIRD identical command). A young
+    // pending doc still dedupes. Bounded at 25 chain links.
+    for (let pass = 0; pass < 25; pass += 1) {
       const commandId = `cmd_${crypto.createHash('sha256').update(idempotencyKey, 'utf8').digest('hex').slice(0, 32)}`;
       const ref = db.collection(TEACHER_COMMANDS_COLLECTION).doc(commandId);
       const now = new Date();
@@ -501,15 +527,24 @@ async function queueTeacherCommand(
             existing.status === 'pending' &&
             Number.isFinite(expiresMs) &&
             expiresMs <= now.getTime();
-          if (!expiredPending) {
-            if (existing.status === 'pending' || pass === 1) {
-              return { kind: 'duplicate', existing };
-            }
-            return { kind: 'decided', existing };
+          if (!expiredPending && existing.status === 'claimed') {
+            // Review17 #7: 'claimed' is mid-execution on the device, not
+            // decided — a retry landing then must dedupe, or a second
+            // confirmation card queues and confirming both can execute
+            // the operation twice.
+            return { kind: 'duplicate', existing };
           }
-          if (pass === 0) return { kind: 'decided', existing };
-          // Pass 2 with an expired pending doc under this id: fall
-          // through and overwrite it with the fresh command below.
+          if (existing.status === 'pending' && !expiredPending) {
+            // Sliding window (Review16 #37): dedupe only while the
+            // original is young; an identical action issued later is
+            // a genuinely new command and chains past it. A missing/
+            // unparseable createdAt dedupes (fail safe, no double card).
+            const createdMs = Date.parse(String(existing.createdAt ?? ''));
+            const youngPending =
+              !Number.isFinite(createdMs) || now.getTime() - createdMs < IDEMPOTENCY_WINDOW_MS;
+            if (youngPending) return { kind: 'duplicate', existing };
+          }
+          return { kind: 'decided', existing };
         }
         const pendingSnap = await t.get(
           db
@@ -591,6 +626,35 @@ async function queueTeacherCommand(
 /** Test hook: queue path (pending cap / expiry cleanup) without HTTP. */
 export const __queueTeacherCommandForTesting = queueTeacherCommand;
 
+/**
+ * Review17 #28: live pending commands, oldest first. Expiry is filtered
+ * in the QUERY (expiresAt > now, ISO strings compare chronologically),
+ * not after a limit — the old limit(200)-then-filter let >200 expired
+ * docs fill the window and hide newer live commands. Needs the
+ * teacher_commands (ownerUid, status, expiresAt) composite index in
+ * firestore.indexes.json. The in-memory re-check stays as belt and
+ * braces (unparsable expiresAt never surfaces).
+ */
+export async function listLivePendingTeacherCommands(ownerUid: string): Promise<any[]> {
+  const db = getAuthoritativeFirestore();
+  const now = Date.now();
+  const snap = await db
+    .collection(TEACHER_COMMANDS_COLLECTION)
+    .where('ownerUid', '==', ownerUid)
+    .where('status', '==', 'pending')
+    .where('expiresAt', '>', new Date(now).toISOString())
+    .limit(200)
+    .get();
+  return ((snap.docs || []) as any[])
+    .map((d: any) => d.data())
+    .filter((doc: any) => {
+      if (!doc || doc.ownerUid !== ownerUid) return false;
+      const expiresMs = Date.parse(String(doc.expiresAt ?? ''));
+      return Number.isFinite(expiresMs) && expiresMs > now;
+    })
+    .sort((a: any, b: any) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
+}
+
 // ============================================================================
 // Input schemas
 // ============================================================================
@@ -638,8 +702,9 @@ const WRITE_TOOL_DEFS: Array<{
     inputSchema: z.object({
       exceptStudentIds: z
         .array(z.string().max(500).min(1))
+        .max(500)
         .optional()
-        .describe('Student ids to exclude from the promotion (e.g. students who repeat the grade).')
+        .describe('Student ids to exclude from the promotion (e.g. students who repeat the grade). Max 500.')
     })
   },
   {
@@ -649,7 +714,10 @@ const WRITE_TOOL_DEFS: Array<{
     inputSchema: z.object({
       groupId: z.string().max(200).min(1).describe('Group id (from get_student).'),
       weekday: z.number().int().min(0).max(6).describe('Weekday: 0 = Sunday, 1 = Monday, …, 6 = Saturday.'),
-      time: z.string().max(5).min(1).describe('New lesson time, e.g. "15:00".')
+      time: z
+        .string()
+        .regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Time must be HH:MM (24h), e.g. "15:00".')
+        .describe('New lesson time HH:MM (24h), e.g. "15:00".')
     })
   },
   {
@@ -674,7 +742,7 @@ const WRITE_TOOL_DEFS: Array<{
     inputSchema: z
       .object({
         groupId: z.string().max(200).min(1).optional().describe('Group id (from get_student).'),
-        studentIds: z.array(z.string().max(500).min(1)).optional().describe('Student ids (from list_students) — all must be in ONE group.'),
+        studentIds: z.array(z.string().max(500).min(1)).max(200).optional().describe('Student ids (from list_students) — all must be in ONE group. Max 200.'),
         setId: z.string().max(200).min(1).describe('Learning set id (from search_sets) — vocab or mixed only.'),
         dueDate: dateString('Not applied — homework is created without a deadline; passing dueDate is refused.').optional(),
         title: z.string().max(300).min(1).optional().describe('Homework title.')
@@ -741,6 +809,7 @@ const WRITE_TOOL_DEFS: Array<{
       certificateName: z
         .string()
         .min(1)
+        .max(200)
         .optional()
         .describe('Latin name printed on a German/English certificate (e.g. "Ali Ahmed"). Falls back to the student\'s stored certificate name. Required when the language is German/English and the student has no stored Latin name.'),
       language: z
@@ -1075,6 +1144,9 @@ const WRITE_TOOL_DEFS: Array<{
   }
 ];
 
+/** Test hook: write-tool input schemas (Review16 #40 bounds). */
+export const __writeToolDefsForTesting = WRITE_TOOL_DEFS;
+
 // ============================================================================
 // export_backup (fix #4): sections, summary mode, logging.
 // ============================================================================
@@ -1333,7 +1405,18 @@ function summarizeSnapshot(snap: any): any {
  * capped — enough to identify the command, not to replay it.
  */
 export function redactPendingCommandDetails(value: unknown, depth = 0): unknown {
-  if (typeof value === 'string') return value.length > 200 ? `${value.slice(0, 200)}…` : value;
+  if (typeof value === 'string') {
+    // Review18 #24: key-name redaction alone leaked live links typed
+    // into free-text notes (a Zoom/portal URL under `note`) to every
+    // MCP client. Redact link/phone/token shapes inside the string
+    // itself — the same redactors export_backup uses — plus ANY
+    // remaining URL: pending details only need to identify the
+    // command, never to carry a usable link.
+    const redacted = redactPhonesFromText(redactLiveLinksFromText(value))
+      .replace(/https?:\/\/[^\s"']+/gi, '[link-redacted]')
+      .replace(/\bwww\.[^\s"']+/gi, '[link-redacted]');
+    return redacted.length > 200 ? `${redacted.slice(0, 200)}…` : redacted;
+  }
   if (Array.isArray(value)) {
     if (depth > 3) return `[${value.length} items]`;
     const capped = value.slice(0, 20).map((v) => redactPendingCommandDetails(v, depth + 1));
@@ -1343,7 +1426,11 @@ export function redactPendingCommandDetails(value: unknown, depth = 0): unknown 
     if (depth > 3) return '[…]';
     const out: Record<string, unknown> = {};
     for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
-      if (/phone|link|url|token|secret|password|pwd/i.test(key)) {
+      // Review18 #24: answer-key/credential keys (correctAnswer,
+      // acceptedAnswers, shortId, recordings, explanation*, ...) are
+      // redacted too — a pending create-set/create-homework command
+      // must not hand its answer key to another MCP client.
+      if (/phone|link|url|token|secret|password|pwd/i.test(key) || isCredentialExportKey(key)) {
         out[key] = '[redacted]';
         continue;
       }
@@ -1575,6 +1662,8 @@ export function createMcpServer(clientId: McpClientId): McpServer {
       try {
         // listAuthoritativePublishedSets caps at 100 and pages newest-first;
         // filter the newest 100 in code and say so when there are more.
+        // Review15 #6: published-only filtering happens in Firestore, so
+        // stranger drafts no longer crowd this window to zero.
         const { sets, hasMore } = await listAuthoritativePublishedSets({ limit: 100 });
         const needle = query.toLowerCase();
         const matched = sets
@@ -1775,7 +1864,7 @@ export function createMcpServer(clientId: McpClientId): McpServer {
     {
       title: 'Get Finance Summary',
       description:
-        'Monthly revenue from the last-5-per-student payment history in published snapshots, plus the previous month for comparison. The response carries truncated=true when a student at the 5-record cap may hide older payments in these months — then the total is a lower bound, not the full revenue. Expenses are device-local Finance data the server cannot see, so expenses is null and net equals revenue. Optional month (YYYY-MM, default = current UTC month).',
+        'Monthly revenue from the last-5-per-student payment history in published snapshots, plus the previous month for comparison. The response carries truncated=true when a student at the 5-record cap may hide older payments in these months — then the total is a lower bound, not the full revenue. Expenses are device-local Finance data the server cannot see, so expenses is null and net equals revenue. Optional month (YYYY-MM, default = current Africa/Cairo month).',
       inputSchema: z.object({
         month: z
           .string()
@@ -1786,7 +1875,7 @@ export function createMcpServer(clientId: McpClientId): McpServer {
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }
     },
     async ({ month }) => {
-      const targetMonth = month ?? new Date().toISOString().slice(0, 7);
+      const targetMonth = month ?? cairoMonthString();
       if (!isValidMonth(targetMonth)) {
         return errorResult('Invalid "month" — use a real YYYY-MM month (01-12).');
       }
@@ -1862,7 +1951,7 @@ export function createMcpServer(clientId: McpClientId): McpServer {
     {
       title: 'Get Finance Accounts',
       description:
-        'Per-account Finance balances from the teacher app\'s published snapshot (finance_snapshots/{ownerUid}): stored baseline (initialBalance), true opening balance (openingBalance, null when none is recorded), transaction sum/count, computed balance (initialBalance + transactions) and the balance the app displays, each with a balanceCheck verdict against the TRUE opening (mismatch = suspected legacy doubled balance, N15; inconclusive = no true opening recorded, so the N15 check cannot run — never reported as clean) and the legacy mismatch flag (displayedBalance != computedBalance). inconclusiveAccounts lists the accounts whose N15 check is inconclusive. Returns snapshotMissing:true when the app has not published a snapshot yet — never invents data. Read-only, one doc read.',
+        'Per-account Finance balances from the teacher app\'s published snapshot (finance_snapshots/{ownerUid}): stored baseline (initialBalance), true opening balance (openingBalance, null when none is recorded), transaction sum/count, computed balance (initialBalance + transactions) and the balance the app displays, each with a balanceCheck verdict against the TRUE opening (mismatch = suspected legacy doubled balance, N15; inconclusive = no true opening recorded, so the N15 check cannot run — never reported as clean) and the legacy mismatch flag (displayedBalance != computedBalance). Each account carries its type (credit = debt owed, not an asset) and currency (amounts are in that currency, never assumed EGP; legacy snapshots without them read as bank/EGP). inconclusiveAccounts lists the accounts whose N15 check is inconclusive. Returns snapshotMissing:true when the app has not published a snapshot yet — never invents data. Read-only, one doc read.',
       inputSchema: z.object({}),
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }
     },
@@ -1938,6 +2027,12 @@ export function createMcpServer(clientId: McpClientId): McpServer {
           return {
             id: String(a?.id ?? ''),
             name: String(a?.name ?? ''),
+            // Review16 #25: type/currency — credit = debt owed, amounts
+            // are in `currency`, never assumed EGP. Legacy snapshots
+            // without them read as bank/EGP (the old assumption, now
+            // explicit instead of silent).
+            type: typeof a?.type === 'string' && a.type ? a.type : 'bank',
+            currency: typeof a?.currency === 'string' && a.currency ? a.currency : 'EGP',
             initialBalance,
             openingBalance,
             transactionSum,
@@ -1984,9 +2079,10 @@ export function createMcpServer(clientId: McpClientId): McpServer {
       const ownerUid = getOwnerUidOrError();
       if (isErrorResult(ownerUid)) return ownerUid;
       try {
-        const assignmentsRaw = await listAuthoritativeAssignments(ownerUid, { limit: 501 });
-        const assignmentsTruncated = assignmentsRaw.length > 500;
-        const assignments = assignmentsRaw.slice(0, 500);
+        // Review18 #27: probe past the cap in the query itself; the
+        // old limit-501-then-filter-deleted could hide truncation.
+        const { assignments, truncated: assignmentsTruncated } =
+          await listAuthoritativeAssignmentsDetailed(ownerUid, { limit: 500 });
         const { submissions, truncated, docsRead } = await listAllSubmissionsByOwner(ownerUid, 500);
         let filtered = assignments;
         if (assignmentId) filtered = filtered.filter((a: any) => String(a.id) === assignmentId);
@@ -2247,13 +2343,22 @@ export function createMcpServer(clientId: McpClientId): McpServer {
         // collections are read too when a groupId filter is set, even
         // when the section filter excludes them from the output.
         const allSnaps = want('snapshots') || groupId ? await listAllSnapshots() : [];
-        const allTokens = want('tokens') ? await listPortalTokensByOwner(ownerUid) : [];
-        const assignmentsRaw =
+        // Review16 #13: redaction secrets must be REAL token values,
+        // fetched regardless of the section filter (a bare token in a
+        // snapshot note leaks even when tokens are not exported). One
+        // query serves metadata + values.
+        const {
+          tokens: allTokenMeta,
+          tokenValues: portalTokenValues,
+          truncated: tokensTruncated,
+          docsRead: tokensRead
+        } = await listPortalTokensForExport(ownerUid);
+        const allTokens = want('tokens') ? allTokenMeta : [];
+        // Review18 #27: honest truncation from the query probe.
+        const { assignments: allAssignments, truncated: assignmentsTruncated } =
           want('assignments') || (section === 'submissions' && !!groupId)
-            ? await listAuthoritativeAssignments(ownerUid, { limit: 501 })
-            : [];
-        const assignmentsTruncated = assignmentsRaw.length > 500;
-        const allAssignments = assignmentsRaw.slice(0, 500);
+            ? await listAuthoritativeAssignmentsDetailed(ownerUid, { limit: 500 })
+            : { assignments: [], truncated: false };
         const {
           submissions: allSubmissions,
           truncated: submissionsTruncated,
@@ -2274,6 +2379,8 @@ export function createMcpServer(clientId: McpClientId): McpServer {
           : [];
         const commandsTruncated = commandDocs.length > 200;
         const allCommands = commandDocs.slice(0, 200).map((d: any) => d.data());
+        // Review15 #6: published filtering happens in Firestore, so
+        // stranger drafts cannot crowd the export window to zero.
         const { sets: allSets, hasMore: setsTruncated } = want('sets')
           ? await listAuthoritativePublishedSets({ limit: 100 })
           : { sets: [], hasMore: false };
@@ -2352,9 +2459,11 @@ export function createMcpServer(clientId: McpClientId): McpServer {
           ),
           sets: stripPhoneKeys(sets)
           },
-          // #39: portal token values never enter the output, but a
-          // bare copy inside a note must still be redacted.
-          allTokens.map((t: any) => String(t?.token || ''))
+          // #39 + Review16 #13: portal token values never enter the
+          // output, but a bare copy inside a note must still be
+          // redacted. (The old list read t.token off metadata rows
+          // that never carry it — always empty strings.)
+          portalTokenValues
         ) as {
           snapshots: unknown;
           tokens: unknown;
@@ -2401,11 +2510,13 @@ export function createMcpServer(clientId: McpClientId): McpServer {
           mode,
           filter,
           collections: counts,
-          truncated: { submissions: submissionsTruncated, commands: commandsTruncated, sets: setsTruncated, assignments: assignmentsTruncated },
+          // Review18 #26: tokens join the truncation map — a partial
+          // token list must never present as a complete backup.
+          truncated: { submissions: submissionsTruncated, commands: commandsTruncated, sets: setsTruncated, assignments: assignmentsTruncated, tokens: tokensTruncated },
           data: outData,
           reads: {
             parent_portal_snapshots: allSnaps.length,
-            parent_portal_tokens: allTokens.length,
+            parent_portal_tokens: tokensRead,
             homework_assignments: allAssignments.length,
             homework_submissions: submissionsRead,
             teacher_commands: commandDocs.length,
@@ -2432,7 +2543,10 @@ export function createMcpServer(clientId: McpClientId): McpServer {
       const ownerUid = getOwnerUidOrError();
       if (isErrorResult(ownerUid)) return ownerUid;
       try {
-        const tokens = await listPortalTokensByOwner(ownerUid);
+        // Review18 #26: surface truncation instead of silently
+        // dropping links past the 500-doc cap.
+        const { tokens, truncated: tokensTruncated, docsRead: tokensRead } =
+          await listPortalTokensByOwnerDetailed(ownerUid);
         // Lazy snapshot read, like get_pending_commands: only when at
         // least one token exists, and only to resolve student names.
         let byStudentId: Map<string, ParentPortalSnapshotDoc> | null = null;
@@ -2471,8 +2585,13 @@ export function createMcpServer(clientId: McpClientId): McpServer {
           links,
           count: links.length,
           activeCount: links.filter((l) => l.revoked !== true).length,
-          reads: { parent_portal_tokens: tokens.length, parent_portal_snapshots: snapshotsRead },
-          scope: 'Link metadata only — the token/link itself is never returned.'
+          truncated: tokensTruncated,
+          reads: { parent_portal_tokens: tokensRead, parent_portal_snapshots: snapshotsRead },
+          scope:
+            'Link metadata only — the token/link itself is never returned.' +
+            (tokensTruncated
+              ? ' The token list was capped at 500 docs — older/revoked links beyond the cap are not shown.'
+              : '')
         });
       } catch {
         return errorResult('Could not list portal links right now. Try again later.');
@@ -2499,25 +2618,9 @@ export function createMcpServer(clientId: McpClientId): McpServer {
         );
       }
       try {
-        const db = getAuthoritativeFirestore();
-        // S8-110: owner-scoped + bounded in the query itself (the old
-        // status-only read scanned every teacher's pending commands).
-        const snap = await db
-          .collection(TEACHER_COMMANDS_COLLECTION)
-          .where('ownerUid', '==', ownerUid.trim())
-          .where('status', '==', 'pending')
-          .limit(200)
-          .get();
-        const now = Date.now();
-        const live = ((snap.docs || []) as any[])
-          .map((d: any) => d.data())
-          .filter((doc: any) => {
-            if (!doc || doc.ownerUid !== ownerUid.trim()) return false;
-            // Unexpired only; docs with unparsable expiresAt are skipped.
-            const expiresMs = Date.parse(String(doc.expiresAt ?? ''));
-            return Number.isFinite(expiresMs) && expiresMs > now;
-          })
-          .sort((a: any, b: any) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
+        // S8-110 + Review17 #28: owner-scoped, expiry-filtered and
+        // bounded in the query itself (see listLivePendingTeacherCommands).
+        const live = await listLivePendingTeacherCommands(ownerUid.trim());
         // Resolve payload.studentId -> {id, name} from the snapshots, only
         // when at least one live command actually carries a studentId.
         let byStudentId: Map<string, ParentPortalSnapshotDoc> | null = null;
@@ -2546,7 +2649,10 @@ export function createMcpServer(clientId: McpClientId): McpServer {
             commandId: doc.id,
             type: doc.type,
             student: await resolveStudent(payload),
-            details: redactPendingCommandDetails(stripPhoneKeys(payload)),
+            // Review18 #24: stripCredentialKeys first so credential
+            // VALUES copied bare into a note are redacted too, then
+            // the minimiser caps depth/length and redacts links.
+            details: redactPendingCommandDetails(stripCredentialKeys(stripPhoneKeys(payload))),
             createdAt: doc.createdAt
           });
         }

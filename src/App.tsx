@@ -559,7 +559,11 @@ function MainApp() {
   useEffect(() => {
     const unsub = setupNotificationActionListener(({ actionId, lessonId }) => {
       if (actionId === 'START_LESSON' || actionId === 'tap') {
-        dismissLessonAlarm(lessonId);
+        // R17-30: only a lesson notification dismisses a lesson alarm.
+        // dismissLessonAlarm(undefined) cleared EVERY delivered lesson
+        // alarm, so tapping an update/payment/daily-summary
+        // notification wiped unread lesson alarms from the shade.
+        if (lessonId) dismissLessonAlarm(lessonId);
         if (lessonId) {
           const target = lessons.find(l => l.id === lessonId);
           if (target) {
@@ -569,7 +573,7 @@ function MainApp() {
       } else if (actionId === 'SNOOZE_ALARM') {
         snoozeLessonAlarm(5, lessonId);
       } else if (actionId === 'DISMISS_ALARM') {
-        dismissLessonAlarm(lessonId);
+        if (lessonId) dismissLessonAlarm(lessonId); // R17-30: see above
       }
     });
 
@@ -765,7 +769,8 @@ function MainApp() {
           const cb = callbacksRef.current;
 
           if (alarmActive) {
-            cb.dismissLessonAlarm();
+            // R17-30: dismiss THIS alarm only, not every delivered one.
+            cb.dismissLessonAlarm(alarmActive.id);
             return;
           }
 

@@ -4,7 +4,7 @@ import { PREDEFINED_GRADES, COURSE_LEVELS, SCHOOL_GRADES } from '../data/initial
 import { useApp } from '../context/AppContext';
 import { Video, MapPin, DollarSign, Calendar, Sparkles, Repeat, Check, Info } from 'lucide-react';
 import { isGroupPerLesson, resolveDefaultGrade } from '../utils/lessonUtils';
-import { getCurrentAlternatingWeek } from '../utils/scheduleUtils';
+import { getCurrentAlternatingWeek, biweeklyStartsThisWeek } from '../utils/scheduleUtils';
 import { detectMeetingLinkPlatform, getGroupOnlinePlatform } from '../utils/groupPlatformUtils';
 
 export interface GroupFormData {
@@ -462,7 +462,9 @@ export const GroupForm: React.FC<GroupFormProps> = ({ initialData, onSubmit, isE
                 {scheduleRecurrence === 'biweekly_a' && <Check className="w-3.5 h-3.5" />}
               </div>
               <div className={`text-[10px] mt-0.5 ${scheduleRecurrence === 'biweekly_a' ? 'text-white/80' : 'text-text-muted'}`}>
-                {_t('هذا الأسبوع وكل أسبوعين', 'This week & every 2w', 'Diese Woche & alle 2W')}
+                {biweeklyStartsThisWeek('biweekly_a')
+                  ? _t('هذا الأسبوع وكل أسبوعين', 'This week & every 2w', 'Diese Woche & alle 2W')
+                  : _t('الأسبوع القادم وكل أسبوعين', 'Next week & every 2w', 'Nächste Woche & alle 2W')}
               </div>
             </button>
 
@@ -480,7 +482,9 @@ export const GroupForm: React.FC<GroupFormProps> = ({ initialData, onSubmit, isE
                 {scheduleRecurrence === 'biweekly_b' && <Check className="w-3.5 h-3.5" />}
               </div>
               <div className={`text-[10px] mt-0.5 ${scheduleRecurrence === 'biweekly_b' ? 'text-white/80' : 'text-text-muted'}`}>
-                {_t('الأسبوع القادم وكل أسبوعين', 'Next week & every 2w', 'Nächste Woche & alle 2W')}
+                {biweeklyStartsThisWeek('biweekly_b')
+                  ? _t('هذا الأسبوع وكل أسبوعين', 'This week & every 2w', 'Diese Woche & alle 2W')
+                  : _t('الأسبوع القادم وكل أسبوعين', 'Next week & every 2w', 'Nächste Woche & alle 2W')}
               </div>
             </button>
           </div>
@@ -490,8 +494,12 @@ export const GroupForm: React.FC<GroupFormProps> = ({ initialData, onSubmit, isE
               <Info className="w-3.5 h-3.5 shrink-0 mt-0.5 text-primary" />
               <span>
                 {scheduleRecurrence === 'biweekly_a'
-                  ? _t('الحصص ستُجدول في أسبوع (أ) فقط (يبدأ هذا الأسبوع). يمكنك إضافة طالب أو مجموعة أخرى في أسبوع (ب) لنفس اليوم والساعة دون أي تعارض!', 'Lessons will occur on Week A only (starts this week). You can add another student or group on Week B for the same time slot without conflict!', 'Unterricht findet nur in Woche A statt (beginnt diese Woche). Sie können eine andere Gruppe für Woche B zur selben Zeit anlegen!')
-                  : _t('الحصص ستُجدول في أسبوع (ب) فقط (يبدأ الأسبوع القادم). يتيح لك مشاركة نفس الوقت بالتناوب مع طالب أسبوع (أ)!', 'Lessons will occur on Week B only (starts next week). Allows sharing the exact same time slot alternately with Week A!', 'Unterricht findet nur in Woche B statt (beginnt nächste Woche). Erlaubt das Teilen des Termins mit Woche A!')}
+                  ? (biweeklyStartsThisWeek('biweekly_a')
+                      ? _t('الحصص ستُجدول في أسبوع (أ) فقط (يبدأ هذا الأسبوع). يمكنك إضافة طالب أو مجموعة أخرى في أسبوع (ب) لنفس اليوم والساعة دون أي تعارض!', 'Lessons will occur on Week A only (starts this week). You can add another student or group on Week B for the same time slot without conflict!', 'Unterricht findet nur in Woche A statt (beginnt diese Woche). Sie können eine andere Gruppe für Woche B zur selben Zeit anlegen!')
+                      : _t('الحصص ستُجدول في أسبوع (أ) فقط (يبدأ الأسبوع القادم). يمكنك إضافة طالب أو مجموعة أخرى في أسبوع (ب) لنفس اليوم والساعة دون أي تعارض!', 'Lessons will occur on Week A only (starts next week). You can add another student or group on Week B for the same time slot without conflict!', 'Unterricht findet nur in Woche A statt (beginnt nächste Woche). Sie können eine andere Gruppe für Woche B zur selben Zeit anlegen!'))
+                  : (biweeklyStartsThisWeek('biweekly_b')
+                      ? _t('الحصص ستُجدول في أسبوع (ب) فقط (يبدأ هذا الأسبوع). يتيح لك مشاركة نفس الوقت بالتناوب مع طالب أسبوع (أ)!', 'Lessons will occur on Week B only (starts this week). Allows sharing the exact same time slot alternately with Week A!', 'Unterricht findet nur in Woche B statt (beginnt diese Woche). Erlaubt das Teilen des Termins mit Woche A!')
+                      : _t('الحصص ستُجدول في أسبوع (ب) فقط (يبدأ الأسبوع القادم). يتيح لك مشاركة نفس الوقت بالتناوب مع طالب أسبوع (أ)!', 'Lessons will occur on Week B only (starts next week). Allows sharing the exact same time slot alternately with Week A!', 'Unterricht findet nur in Woche B statt (beginnt nächste Woche). Erlaubt das Teilen des Termins mit Woche A!'))}
               </span>
             </div>
           )}

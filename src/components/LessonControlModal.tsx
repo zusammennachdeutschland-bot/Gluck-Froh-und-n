@@ -28,6 +28,7 @@ import { calculateSequentialSessionNumber, getLessonSessionNumber, computeStarti
 import { getMissingGradesGaps } from '../utils/gradesNudge';
 import { getStudentCyclePricing } from '../utils/paymentUtils';
 import { resolveFinanceAccountId } from '../services/financeService';
+import { formatLocalDate, normalizeDateToISO } from '../utils/timeUtils';
 import { countStudentAttendanceForCertificate } from '../utils/certificateUtils';
 import { isStudentMatchingLessonWeek } from '../utils/scheduleUtils';
 import { resolveCanonicalZoomLinkStatus } from '../services/zoomSessionStandardizer';
@@ -1130,6 +1131,17 @@ export const LessonControlModal: React.FC = () => {
   }, [selectedLesson?.id]);
 
   const handleTogglePaymentPaid = (markPaid: boolean, stId?: string) => {
+    // Review17 #1: a future lesson has not been taught — refuse the
+    // paid toggle here too (the AppContext choke point also refuses),
+    // instead of showing a success toast for money never booked.
+    if (markPaid && selectedLesson) {
+      const lessonIso = normalizeDateToISO(selectedLesson.date || '');
+      if (lessonIso && lessonIso > formatLocalDate()) {
+        setPaymentToastMessage(_t('هذه الحصة لم تُدرَّس بعد — لا يمكن تسجيل سداد لها قبل موعدها', 'This lesson has not been taught yet — it cannot be marked paid before its date', 'Diese Stunde hat noch nicht stattgefunden – sie kann nicht vor ihrem Termin als bezahlt markiert werden.'));
+        setTimeout(() => setPaymentToastMessage(null), 3000);
+        return;
+      }
+    }
     if (stId) {
       const targetSt = students.find(s => s.id === stId);
       const fee = getCollectionFeeForStudent(targetSt);
@@ -3101,7 +3113,7 @@ export const LessonControlModal: React.FC = () => {
                               }}
                               className="w-full px-2.5 py-1.5 bg-surface border border-surface-border rounded-lg text-xs font-bold text-text-main focus:ring-1 focus:ring-primary focus:outline-none"
                             >
-                              {financeAccounts.filter(a => !a.deleted).map(acc => (
+                              {financeAccounts.filter(a => !a.deleted && a.isActive !== false).map(acc => (
                                 <option key={acc.id} value={acc.id}>
                                   {acc.name} ({acc.currentBalance.toLocaleString()} {acc.currency || 'EGP'})
                                 </option>

@@ -2,6 +2,29 @@ import React, { useState, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
 import { Search, X, Users, BookOpen, Calendar, DollarSign, ArrowRight, User } from 'lucide-react';
 import { normalizeSearchText } from '../utils/nameUtils';
+import { normalizeDateToISO } from '../utils/timeUtils';
+
+/**
+ * Review18 #41: lessons/payments are capped at five results, so they
+ * must be the NEWEST five — the unsorted filter returned the oldest
+ * five in storage order and a recent lesson/payment never appeared.
+ */
+export function sortSearchLessonsNewestFirst<T extends { date?: string; time?: string }>(
+  lessons: T[]
+): T[] {
+  return [...(lessons || [])].sort((a, b) => {
+    const byDate = normalizeDateToISO(String(b.date || '')).localeCompare(normalizeDateToISO(String(a.date || '')));
+    if (byDate !== 0) return byDate;
+    return String(b.time || '').localeCompare(String(a.time || ''));
+  });
+}
+
+export function sortSearchPaymentsNewestFirst<
+  T extends { paidDate?: string; dueDate?: string; createdAt?: string }
+>(payments: T[]): T[] {
+  const key = (p: T) => normalizeDateToISO(String(p.paidDate || p.dueDate || p.createdAt || '').slice(0, 10)) || String(p.createdAt || '');
+  return [...(payments || [])].sort((a, b) => key(b).localeCompare(key(a)));
+}
 
 export const GlobalSearchModal: React.FC = () => {
   const { 
@@ -11,23 +34,31 @@ export const GlobalSearchModal: React.FC = () => {
     groups, 
     lessons, 
     payments, 
-    setActiveTab, 
-    openLessonControl 
+    setActiveTab,
+    openLessonControl,
+    setGlobalSearchTarget
   } = useApp();
 
   const [query, setQuery] = useState('');
 
-  // Handle Escape key
+  // R15-36: Escape closes AND clears the query (it used to leave the old
+  // search text behind for the next open).
   useEffect(() => {
     if (!isGlobalSearchOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setIsGlobalSearchOpen(false);
+        setQuery('');
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isGlobalSearchOpen, setIsGlobalSearchOpen]);
+
+  // Any other close path (tab switch, hardware back) also clears the query.
+  useEffect(() => {
+    if (!isGlobalSearchOpen) setQuery('');
+  }, [isGlobalSearchOpen]);
 
   if (!isGlobalSearchOpen) return null;
 
@@ -50,20 +81,20 @@ export const GlobalSearchModal: React.FC = () => {
     normalizeSearchText(g.grade).includes(q))
   ).slice(0, 5) : [];
 
-  const matchedLessons = q ? lessons.filter(l =>
+  const matchedLessons = q ? sortSearchLessonsNewestFirst(lessons.filter(l =>
     !l.deleted && ( // S8-83: never open a deleted lesson
-    normalizeSearchText(l.title).includes(q) || 
-    normalizeSearchText(l.groupName).includes(q) || 
-    normalizeSearchText(l.studentName).includes(q) || 
+    normalizeSearchText(l.title).includes(q) ||
+    normalizeSearchText(l.groupName).includes(q) ||
+    normalizeSearchText(l.studentName).includes(q) ||
     normalizeSearchText(l.date).includes(q))
-  ).slice(0, 5) : [];
+  )).slice(0, 5) : [];
 
-  const matchedPayments = q ? payments.filter(p =>
+  const matchedPayments = q ? sortSearchPaymentsNewestFirst(payments.filter(p =>
     !p.deleted && ( // S8-83
-    normalizeSearchText(p.studentName).includes(q) || 
-    normalizeSearchText(p.groupName).includes(q) || 
+    normalizeSearchText(p.studentName).includes(q) ||
+    normalizeSearchText(p.groupName).includes(q) ||
     normalizeSearchText(p.notes).includes(q))
-  ).slice(0, 5) : [];
+  )).slice(0, 5) : [];
 
   const totalResults = matchedStudents.length + matchedGroups.length + matchedLessons.length + matchedPayments.length;
 
@@ -73,7 +104,10 @@ export const GlobalSearchModal: React.FC = () => {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center pt-[max(2rem,calc(env(safe-area-inset-top,24px)+1rem))] p-2 sm:px-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-200">
+    <div
+      className="fixed inset-0 z-50 flex items-start justify-center pt-[max(2rem,calc(env(safe-area-inset-top,24px)+1rem))] p-2 sm:px-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-200"
+      onClick={handleClose}
+    >
       <div 
         className="w-full max-w-2xl bg-surface dark:bg-slate-800 rounded-2xl sm:rounded-lg shadow-2xl border border-surface-border dark:border-surface-border-soft overflow-hidden flex flex-col max-h-[85vh]"
         onClick={(e) => e.stopPropagation()}
@@ -131,6 +165,8 @@ export const GlobalSearchModal: React.FC = () => {
                       <button
                         key={student.id}
                         onClick={() => {
+                          // R15-36: open the student, not just the tab.
+                          setGlobalSearchTarget({ kind: 'student', id: student.id, nonce: Date.now() });
                           setActiveTab('students');
                           handleClose();
                         }}
@@ -168,13 +204,15 @@ export const GlobalSearchModal: React.FC = () => {
                       <button
                         key={group.id}
                         onClick={() => {
+                          // R15-36: open the group, not just the tab.
+                          setGlobalSearchTarget({ kind: 'group', id: group.id, nonce: Date.now() });
                           setActiveTab('students');
                           handleClose();
                         }}
                         className="w-full text-left p-3 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-700/50 transition flex items-center justify-between group"
                       >
                         <div className="flex items-center gap-3">
-                          <div 
+                          <div
                             className="w-3 h-9 rounded-full" 
                             style={{ backgroundColor: group.color || '#3b82f6' }}
                           />
@@ -243,6 +281,8 @@ export const GlobalSearchModal: React.FC = () => {
                       <button
                         key={payment.id}
                         onClick={() => {
+                          // R15-36: open the payment, not just the tab.
+                          setGlobalSearchTarget({ kind: 'payment', id: payment.id, nonce: Date.now() });
                           setActiveTab('payments');
                           handleClose();
                         }}

@@ -79,12 +79,21 @@ export const CertificateCenter: React.FC = () => {
         }
       );
 
+      // Review18 #22: the summary must name the failures too — saved
+      // count alone hid missing certificates.
+      const failedNote = res.failedCount > 0
+        ? _t(
+            `\n⚠️ فشل حفظ ${res.failedCount} شهادة (${res.failedNames.join('، ')}) — أعد المحاولة لها.`,
+            `\n⚠️ ${res.failedCount} certificate(s) failed (${res.failedNames.join(', ')}) — please retry those.`,
+            `\n⚠️ ${res.failedCount} Zertifikat(e) fehlgeschlagen (${res.failedNames.join(', ')}) – bitte erneut versuchen.`
+          )
+        : '';
       setBatchSummary(
         _t(
           `تم حفظ ${res.savedCount} شهادة بنجاح في مجلد:\n${res.folderPath}`,
           `Successfully saved ${res.savedCount} certificates to:\n${res.folderPath}`,
           `${res.savedCount} Zertifikate wurden im Ordner gespeichert`
-        )
+        ) + failedNote
       );
     } catch (err) {
       console.error('Batch export error:', err);

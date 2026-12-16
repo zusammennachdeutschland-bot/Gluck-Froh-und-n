@@ -3,6 +3,7 @@ import { useApp } from '../../../context/AppContext';
 import { X, Save, CreditCard, Bell } from 'lucide-react';
 import { FinanceInstallment } from '../../../types';
 import { formatLocalDate } from '../../../utils/timeUtils';
+import { resolveInstallmentStatusAfterEdit, recomputeInstallmentRemainingAmount, resolveInstallmentNextDueDateAfterEdit } from '../../../services/financeService';
 
 interface AddFinanceInstallmentModalProps {
   onClose: () => void;
@@ -10,7 +11,7 @@ interface AddFinanceInstallmentModalProps {
 }
 
 export const AddFinanceInstallmentModal: React.FC<AddFinanceInstallmentModalProps> = ({ onClose, existingInstallment }) => {
-  const { _t, addFinanceInstallment, updateFinanceInstallment, financeCategories, financeAccounts } = useApp();
+  const { _t, addFinanceInstallment, updateFinanceInstallment, addFinanceTransaction, financeCategories, financeAccounts } = useApp();
 
   const [name, setName] = useState(existingInstallment?.name || '');
   const [categoryId, setCategoryId] = useState(existingInstallment?.categoryId || (financeCategories.find(c => c.type === 'expense' && !c.deleted)?.id || ''));
@@ -28,6 +29,7 @@ export const AddFinanceInstallmentModal: React.FC<AddFinanceInstallmentModalProp
   const [notificationsEnabled, setNotificationsEnabled] = useState(existingInstallment?.notificationsEnabled !== false);
   // F16 (fourth-pass 2026-12-07): installment × count mismatch warning.
   const [amountWarning, setAmountWarning] = useState<null | { expected: number; remaining: number }>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   // Auto-calculate installment amount if left empty
   useEffect(() => {
@@ -52,6 +54,17 @@ export const AddFinanceInstallmentModal: React.FC<AddFinanceInstallmentModalProp
     // S8-134: reject non-positive amounts/count and a negative down
     // payment — they invert balances and remaining-amount math.
     if (!(orig > 0) || !(instAmt > 0) || !(count >= 1) || !(down >= 0)) return;
+    // Review16 #4: fewer installments than already paid is impossible
+    // history — block instead of leaving a dead active plan.
+    if (existingInstallment && count < (existingInstallment.paidInstallments || 0)) {
+      setSaveError(_t(
+        `عدد الأقساط لا يمكن أن يكون أقل من المدفوع بالفعل (${existingInstallment.paidInstallments || 0})`,
+        `Installment count cannot be less than already paid (${existingInstallment.paidInstallments || 0})`,
+        `Die Ratenanzahl kann nicht kleiner als die bereits bezahlten Raten sein (${existingInstallment.paidInstallments || 0})`
+      ));
+      return;
+    }
+    setSaveError(null);
     const remaining = Math.max(0, orig - down);
     const expectedTotal = Math.round(instAmt * count * 100) / 100;
     // F16 (fourth-pass 2026-12-07): warn when the typed installment does
@@ -68,6 +81,14 @@ export const AddFinanceInstallmentModal: React.FC<AddFinanceInstallmentModalProp
     // S8-134: same guard on the save-anyway path.
     if (!(orig > 0) || !(instAmt > 0) || !(count >= 1) || !(down >= 0)) return;
     if (existingInstallment) {
+      // Review16 #4: count == paid (or nothing remaining) completes the
+      // plan; raising the count above paid reactivates it. The modal
+      // save-anyway path bypasses handleSave, so re-check here too.
+      if (count < (existingInstallment.paidInstallments || 0)) {
+        setSaveError(_t('عدد الأقساط أقل من المدفوع بالفعل', 'Installment count is less than already paid', 'Ratenanzahl kleiner als bereits bezahlt'));
+        return;
+      }
+      const remainingAfterEdit = recomputeInstallmentRemainingAmount(orig, down, existingInstallment.paidInstallments || 0, instAmt);
       updateFinanceInstallment(existingInstallment.id, {
         name,
         categoryId,
@@ -76,13 +97,31 @@ export const AddFinanceInstallmentModal: React.FC<AddFinanceInstallmentModalProp
         downPayment: down,
         installmentAmount: instAmt,
         totalInstallments: count,
+        status: resolveInstallmentStatusAfterEdit(existingInstallment.paidInstallments || 0, count, remainingAfterEdit),
         frequency,
         firstDueDate,
+        // Review17 #20: re-anchoring firstDueDate/frequency must move
+        // nextDueDate too, or the plan stays overdue until paid.
+        nextDueDate: resolveInstallmentNextDueDateAfterEdit(existingInstallment, firstDueDate, frequency),
         notes,
         notificationsEnabled
       });
+      // Review16 #3 (edit path): changing the down payment books the
+      // delta — extra down payment is an expense, a reduced one refunds.
+      const downDelta = Math.round((down - (existingInstallment.downPayment || 0)) * 100) / 100;
+      if (downDelta !== 0) {
+        addFinanceTransaction({
+          type: downDelta > 0 ? 'expense' : 'income',
+          amount: Math.abs(downDelta),
+          accountId,
+          categoryId,
+          date: formatLocalDate(),
+          relatedInstallmentId: existingInstallment.id,
+          note: name + ' - ' + _t('تعديل مقدم قسط', 'Installment down payment adjustment', 'Anzahlung angepasst')
+        });
+      }
     } else {
-      addFinanceInstallment({
+      const created = addFinanceInstallment({
         name,
         categoryId,
         accountId,
@@ -95,16 +134,34 @@ export const AddFinanceInstallmentModal: React.FC<AddFinanceInstallmentModalProp
         frequency,
         firstDueDate,
         nextDueDate: firstDueDate,
-        status: 'active',
+        // Review18 #18: down payment covering (or exceeding) the
+        // principal leaves nothing to pay — the plan is completed at
+        // birth, not active with a phantom monthly commitment.
+        status: remaining <= 0 ? 'completed' : 'active',
         notificationsEnabled,
         notes
       });
+      // Review16 #3: the down payment is money already paid — deduct it
+      // from the account like every installment payment. It was counted
+      // in paid totals (remaining = original − down) with no expense tx,
+      // so the account balance never dropped.
+      if (down > 0) {
+        addFinanceTransaction({
+          type: 'expense',
+          amount: down,
+          accountId,
+          categoryId,
+          date: formatLocalDate(),
+          relatedInstallmentId: created.id,
+          note: name + ' - ' + _t('مقدم قسط', 'Installment down payment', 'Anzahlung')
+        });
+      }
     }
     onClose();
   };
 
   const filteredCategories = financeCategories.filter(c => !c.deleted && c.type === 'expense');
-  const activeAccounts = financeAccounts.filter(a => !a.deleted);
+  const activeAccounts = financeAccounts.filter(a => !a.deleted && (a.isActive !== false || a.id === existingInstallment?.accountId)); // #2: inactive accounts take no new operations
 
   return (
     <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-2 sm:p-4">
@@ -245,7 +302,7 @@ export const AddFinanceInstallmentModal: React.FC<AddFinanceInstallmentModalProp
               />
             </label>
             <p className="text-xs text-text-muted pr-6">
-              {_t('سيتم تذكيرك قبل موعد الدفع بـ 5 أيام ويوم واحد وفي نفس اليوم.', 'You will be reminded 5 days, 1 day before, and on the due date.', 'Sie werden vor dem Fälligkeitsdatum erinnert.')}
+              {_t('سيتم تذكيرك في تاريخ الاستحقاق.', 'You will be reminded on the due date.', 'Sie werden am Fälligkeitsdatum erinnert.')}
             </p>
           </div>
 
@@ -289,7 +346,10 @@ export const AddFinanceInstallmentModal: React.FC<AddFinanceInstallmentModalProp
               </div>
             </div>
           )}
-          <button 
+          {saveError && (
+            <p className="text-xs font-bold text-rose-600 dark:text-rose-400 bg-rose-500/10 border border-rose-500/20 rounded-xl px-3 py-2">{saveError}</p>
+          )}
+          <button
             onClick={handleSave}
             disabled={!name.trim() || !(parseFloat(originalAmount) > 0) || !(parseInt(totalInstallments) >= 1) || !(parseFloat(installmentAmount) > 0) || !((parseFloat(downPayment) || 0) >= 0) || !categoryId || !accountId}
             className="w-full py-3 bg-primary hover:bg-primary-hover text-white rounded-xl font-bold flex items-center justify-center gap-2 transition-colors disabled:opacity-50 shadow-xs"

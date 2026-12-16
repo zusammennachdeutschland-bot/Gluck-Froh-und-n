@@ -17,6 +17,8 @@ import {
   isPlaceholderGrainRecordingUrl
 } from '../services/grainService';
 import type { LectureStudentEvaluation } from '../services/grainSummaryComposer';
+import { parseTime, normalizeDateToISO } from '../utils/timeUtils';
+import { normalizeDigits } from '../utils/phoneUtils';
 import {
   combineLectureTitleSelection,
   combineLectureHomeworkSelection
@@ -45,9 +47,10 @@ export function findTrustedGrainRecordingForLesson(
     );
   if (direct) return direct;
   if (!lesson.groupId || !lesson.date || !lesson.time) return undefined;
-  const [lh, lm] = lesson.time.split(':').map(Number);
-  if (!Number.isFinite(lh) || !Number.isFinite(lm)) return undefined;
-  const lessonMinutes = lh * 60 + lm;
+  // R17-12: 12-hour/Arabic lesson times ("5:00 PM", "٥:٠٠ م") — the raw
+  // split parse read 05:00 / NaN, so the trusted recording never matched.
+  if (!/^\d/.test(normalizeDigits(lesson.time.trim()))) return undefined;
+  const lessonMinutes = parseTime(lesson.time);
   return recs.find((r) => {
     if (r.matchStatus !== 'automatically_matched') return false;
     if (r.suggestedLessonId || r.confirmedLessonId) return false;
@@ -58,7 +61,7 @@ export function findTrustedGrainRecordingForLesson(
     const ymd = `${start.getFullYear()}-${String(start.getMonth() + 1).padStart(2, '0')}-${String(
       start.getDate()
     ).padStart(2, '0')}`;
-    if (ymd !== lesson.date) return false;
+    if (ymd !== (normalizeDateToISO(normalizeDigits(lesson.date)) || lesson.date)) return false;
     const signed = start.getHours() * 60 + start.getMinutes() - lessonMinutes;
     return Math.abs(signed) <= 30 || (signed >= 32 && signed <= 52);
   });
@@ -121,6 +124,32 @@ export function resolveGrainPartLinkUrls(input: {
     (paired && paired.detectedPartSlot !== 'part1' ? clean(paired.recordingUrl) : undefined) ||
     clean(input.grainMetaPart2Url);
   return { part1Url, part2Url };
+}
+
+export type GrainTitlePickerStatus =
+  | 'loading' | 'ready' | 'error' | 'no-recording' | 'not-connected' | 'waiting' | 'summary-not-ready';
+
+/**
+ * Review18 #38: once title/homework options are ready they stay
+ * visible through the 2-minute part-2 retry and through a transient
+ * retry error. The retry used to flip status to 'loading' (hiding
+ * the card every 2 minutes while the teacher was choosing), and one
+ * failed retry flipped it to 'error', trapping the ready options
+ * hidden. A ready draft therefore pins the status to 'ready'; only a
+ * lesson change (draft cleared) unpins it.
+ */
+export function resolveGrainPickerStatus(
+  hasReadyDraft: boolean,
+  next: GrainTitlePickerStatus
+): GrainTitlePickerStatus {
+  return hasReadyDraft ? 'ready' : next;
+}
+
+export function shouldShowGrainTitleOptions(
+  status: GrainTitlePickerStatus,
+  hasComposedSummary: boolean
+): boolean {
+  return hasComposedSummary && (status === 'ready' || status === 'loading' || status === 'error');
 }
 
 interface GrainTitlePickerProps {
@@ -216,7 +245,13 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
   _t,
   triggerToast
 }) => {
-  const [status, setStatus] = useState<'loading' | 'ready' | 'error' | 'no-recording' | 'not-connected' | 'waiting' | 'summary-not-ready'>('loading');
+  const [status, setStatusState] = useState<GrainTitlePickerStatus>('loading');
+  // Review18 #38: true once a composed draft is on screen; while true,
+  // retry loading/error/waiting states never hide the options.
+  const hasReadyDraftRef = useRef(false);
+  const setStatus = (next: GrainTitlePickerStatus) => {
+    setStatusState(resolveGrainPickerStatus(hasReadyDraftRef.current, next));
+  };
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [draft, setDraft] = useState<GrainEducationalDraft | null>(null);
   // Multi-select (Abdo 2026-12-12): he can pick MORE THAN ONE title
@@ -269,6 +304,7 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
     if (ranForLessonRef.current === selectedLesson.id) return;
     ranForLessonRef.current = selectedLesson.id;
     retryCountRef.current = 0;
+    hasReadyDraftRef.current = false;
     setDraft(null);
     setSummaryRetryDone(false);
     let cancelled = false;
@@ -424,7 +460,12 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
           if (!cancelled) setStatus('summary-not-ready');
           return 'draft-not-ready';
         }
-        setDraft(res.draft);
+        // Review18 #38: never replace a ready draft with a
+        // not-yet-composed retry draft (that emptied the options).
+        if (res.draft.composedSummary || !hasReadyDraftRef.current) {
+          setDraft(res.draft);
+        }
+        if (res.draft.composedSummary) hasReadyDraftRef.current = true;
         // The draft is backed by a real lecture, but the AI summary call
         // itself failed (quota / App Check / offline / invalid output):
         // the composer returns null instead of a synthesised text, so
@@ -620,7 +661,7 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
         </p>
       )}
 
-      {status === 'error' && (
+      {status === 'error' && !composed && (
         <p className="text-[11px] font-bold text-amber-700 dark:text-amber-300 flex items-start gap-1.5">
           <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
           <span>{errorMessage}</span>
@@ -639,7 +680,7 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
           ONLY that homework into the homework field. When the lecture
           assigned no homework there are NO homework options — the
           honest line below says so and the field stays untouched. */}
-      {status === 'ready' && composed && (
+      {shouldShowGrainTitleOptions(status, Boolean(composed)) && composed && (
         <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/5 p-2.5 space-y-1.5">
           {/* German title options (Abdo 2026-12-11 17:02 EET): short
               German titles for what was explained — tap one and ONLY that

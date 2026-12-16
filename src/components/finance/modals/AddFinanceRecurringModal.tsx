@@ -3,6 +3,7 @@ import { useApp } from '../../../context/AppContext';
 import { X, Save, Repeat, Bell, Wallet } from 'lucide-react';
 import { FinanceRecurring } from '../../../types';
 import { formatLocalDate } from '../../../utils/timeUtils';
+import { resolveRecurringCategoryId } from '../../../services/financeService';
 
 interface AddFinanceRecurringModalProps {
   onClose: () => void;
@@ -15,7 +16,11 @@ export const AddFinanceRecurringModal: React.FC<AddFinanceRecurringModalProps> =
   const [name, setName] = useState(existingRecurring?.name || '');
   const [type, setType] = useState<FinanceRecurring['type']>(existingRecurring?.type || 'expense');
   const [amount, setAmount] = useState(existingRecurring?.amount?.toString() || '');
-  const [categoryId, setCategoryId] = useState(existingRecurring?.categoryId || (financeCategories.find(c => c.type === 'expense' && !c.deleted)?.id || ''));
+  // Review17 #19: a stored category of the WRONG type (legacy income
+  // carrying an expense category) resolves to a same-type one instead
+  // of silently persisting through every save.
+  const [categoryId, setCategoryId] = useState(() =>
+    resolveRecurringCategoryId(financeCategories, existingRecurring?.type || 'expense', existingRecurring?.categoryId));
   const [accountId, setAccountId] = useState(existingRecurring?.accountId || (financeAccounts.find(a => !a.deleted)?.id || ''));
   const [frequency, setFrequency] = useState<FinanceRecurring['frequency']>(existingRecurring?.frequency || 'monthly');
   const [startDate, setStartDate] = useState(existingRecurring?.startDate || formatLocalDate());
@@ -28,7 +33,10 @@ export const AddFinanceRecurringModal: React.FC<AddFinanceRecurringModalProps> =
     // S8-134: amount must be a positive number — a negative recurring
     // expense/income inverts every balance it touches.
     const parsedAmount = parseFloat(amount);
-    if (!name.trim() || !(parsedAmount > 0) || !categoryId || !accountId) return;
+    // Review17 #19: never save a category whose type differs from the
+    // recurring's type, whatever state holds.
+    const saveCategoryId = resolveRecurringCategoryId(financeCategories, type, categoryId);
+    if (!name.trim() || !(parsedAmount > 0) || !saveCategoryId || !accountId) return;
 
     // Review 2026-12-16 (#7): record the intended due day so paying a
     // Jan-31 bill through February returns to the 31st in March. Only
@@ -46,7 +54,7 @@ export const AddFinanceRecurringModal: React.FC<AddFinanceRecurringModalProps> =
         name,
         type,
         amount: parsedAmount,
-        categoryId,
+        categoryId: saveCategoryId,
         accountId,
         frequency,
         startDate,
@@ -61,7 +69,7 @@ export const AddFinanceRecurringModal: React.FC<AddFinanceRecurringModalProps> =
         name,
         type,
         amount: parsedAmount,
-        categoryId,
+        categoryId: saveCategoryId,
         accountId,
         frequency,
         startDate,
@@ -77,7 +85,7 @@ export const AddFinanceRecurringModal: React.FC<AddFinanceRecurringModalProps> =
   };
 
   const filteredCategories = financeCategories.filter(c => !c.deleted && c.type === type);
-  const activeAccounts = financeAccounts.filter(a => !a.deleted);
+  const activeAccounts = financeAccounts.filter(a => !a.deleted && (a.isActive !== false || a.id === existingRecurring?.accountId)); // #2: inactive accounts take no new operations
 
   return (
     <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-2 sm:p-4">
@@ -110,13 +118,13 @@ export const AddFinanceRecurringModal: React.FC<AddFinanceRecurringModalProps> =
               <label className="block text-xs font-bold text-text-muted mb-1.5">{_t('النوع', 'Type', 'Typ')}</label>
               <div className="flex bg-surface-hover rounded-xl p-1">
                 <button
-                  onClick={() => setType('expense')}
+                  onClick={() => { setType('expense'); setCategoryId(resolveRecurringCategoryId(financeCategories, 'expense', categoryId)); }}
                   className={`flex-1 py-1.5 text-sm font-bold rounded-lg transition-colors ${type === 'expense' ? 'bg-surface shadow-xs text-rose-500' : 'text-text-muted'}`}
                 >
                   {_t('مصروف', 'Expense', 'Ausgabe')}
                 </button>
                 <button
-                  onClick={() => setType('income')}
+                  onClick={() => { setType('income'); setCategoryId(resolveRecurringCategoryId(financeCategories, 'income', categoryId)); }}
                   className={`flex-1 py-1.5 text-sm font-bold rounded-lg transition-colors ${type === 'income' ? 'bg-surface shadow-xs text-emerald-500' : 'text-text-muted'}`}
                 >
                   {_t('دخل', 'Income', 'Einkommen')}
@@ -213,7 +221,7 @@ export const AddFinanceRecurringModal: React.FC<AddFinanceRecurringModalProps> =
               />
             </label>
             <p className="text-xs text-text-muted pr-6">
-              {_t('سيتم تذكيرك قبل موعد الدفع بـ 5 أيام ويوم واحد وفي نفس اليوم.', 'You will be reminded 5 days, 1 day before, and on the due date.', 'Sie werden vor dem Fälligkeitsdatum erinnert.')}
+              {_t('سيتم تذكيرك في تاريخ الاستحقاق.', 'You will be reminded on the due date.', 'Sie werden am Fälligkeitsdatum erinnert.')}
             </p>
           </div>
           

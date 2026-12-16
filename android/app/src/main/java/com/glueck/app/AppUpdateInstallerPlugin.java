@@ -72,16 +72,25 @@ public class AppUpdateInstallerPlugin extends Plugin {
         for (byte b : digest.digest()) hex.append(String.format("%02x", b));
         return hex.toString();
     }
-    // P2-9 (review 2026-12-02): the one-download-at-a-time guard must be
-    // atomic — a plain check-then-set on a volatile boolean races if two
-    // calls land together. compareAndSet makes it one indivisible step.
-    private final AtomicBoolean downloadInProgress = new AtomicBoolean(false);
-    private volatile boolean downloadCancelled = false;
-    // P2-9: set the moment the read loop has written the last chunk, so a
-    // cancel pressed after the download finished cannot delete the
-    // complete APK (the post-loop check below tells the two apart).
-    private volatile boolean downloadCompleted = false;
-    private volatile HttpURLConnection activeDownloadConnection = null;
+    // R16-33: per-download state object. The old shared fields raced
+    // across downloads: the finishing thread's finally cleared the
+    // in-progress flag BEFORE cancelled/completed/connection, so a
+    // new download could start in between and the old cleanup then
+    // wiped the NEW download's cancel flag and connection — a cancel
+    // of the new download was silently undone. Now each download
+    // owns its state; claiming/releasing the slot is one atomic
+    // compareAndSet on the reference, and a thread only ever touches
+    // its own state object.
+    private static final class DownloadState {
+        final AtomicBoolean cancelled = new AtomicBoolean(false);
+        // P2-9: set the moment the read loop has written the last
+        // chunk, so a cancel pressed after the download finished
+        // cannot delete the complete APK.
+        volatile boolean completed = false;
+        volatile HttpURLConnection connection = null;
+    }
+    private final java.util.concurrent.atomic.AtomicReference<DownloadState> activeDownload =
+            new java.util.concurrent.atomic.AtomicReference<>(null);
 
     /**
      * Emit a downloadProgress event to JS ({ bytes, total, percent }).
@@ -122,16 +131,13 @@ public class AppUpdateInstallerPlugin extends Plugin {
         }
         // X-P2-10: one download at a time — a second tap while downloading
         // is rejected instead of racing the same cache file.
-        // P2-9: compareAndSet is the atomic check-and-set; the old
-        // `if (downloadInProgress) ... downloadInProgress = true` could
-        // let two simultaneous calls both pass the check.
-        if (!downloadInProgress.compareAndSet(false, true)) {
+        // R16-33: claim the slot with this download's own state object.
+        final DownloadState state = new DownloadState();
+        if (!activeDownload.compareAndSet(null, state)) {
             call.reject("DOWNLOAD_IN_PROGRESS",
                     "An APK download is already running.");
             return;
         }
-        downloadCancelled = false;
-        downloadCompleted = false;
 
         // Network on a background thread — never on the main thread.
         new Thread(() -> {
@@ -139,7 +145,7 @@ public class AppUpdateInstallerPlugin extends Plugin {
             HttpURLConnection conn = null;
             try {
                 conn = (HttpURLConnection) new URL(url).openConnection();
-                activeDownloadConnection = conn;
+                state.connection = conn;
                 conn.setConnectTimeout(15000);
                 conn.setReadTimeout(60000);
                 conn.setInstanceFollowRedirects(true);
@@ -185,7 +191,7 @@ public class AppUpdateInstallerPlugin extends Plugin {
                         // X-P2-10: cancel is checked every chunk — a tap on
                         // "Cancel" aborts the download mid-stream instead
                         // of waiting for the whole file.
-                        if (downloadCancelled) {
+                        if (state.cancelled.get()) {
                             out.close();
                             outFile.delete();
                             call.reject("DOWNLOAD_CANCELLED",
@@ -237,8 +243,8 @@ public class AppUpdateInstallerPlugin extends Plugin {
                             "Downloaded APK does not match the release hash.");
                     return;
                 }
-                downloadCompleted = true;
-                if (downloadCancelled) {
+                state.completed = true;
+                if (state.cancelled.get()) {
                     Log.i(TAG, "Download finished before late cancel; ignoring cancel.");
                 }
                 if (bytes <= 0 || !outFile.exists()) {
@@ -259,11 +265,11 @@ public class AppUpdateInstallerPlugin extends Plugin {
                 // P2-9: never delete a finished APK — only a partial one
                 // (e.g. the final progress emit failing must not wipe a
                 // complete download).
-                if (!downloadCompleted) outFile.delete();
+                if (!state.completed) outFile.delete();
                 // X-P2-10: a disconnect() from cancelDownload aborts a
                 // blocked read with an IOException — report that as a
                 // cancellation, not a failure.
-                if (downloadCancelled) {
+                if (state.cancelled.get()) {
                     call.reject("DOWNLOAD_CANCELLED",
                             "Download cancelled by the user.");
                 } else {
@@ -271,10 +277,9 @@ public class AppUpdateInstallerPlugin extends Plugin {
                 }
             } finally {
                 if (conn != null) conn.disconnect();
-                activeDownloadConnection = null;
-                downloadInProgress.set(false);
-                downloadCancelled = false;
-                downloadCompleted = false;
+                // R16-33: release ONLY our own slot. If a newer
+                // download somehow holds it, its state is untouched.
+                activeDownload.compareAndSet(state, null);
             }
         }).start();
     }
@@ -289,14 +294,17 @@ public class AppUpdateInstallerPlugin extends Plugin {
      */
     @PluginMethod
     public void cancelDownload(PluginCall call) {
-        if (!downloadInProgress.get()) {
+        // R16-33: cancel the download that is active NOW, via its own
+        // state object — never a shared flag a finishing thread resets.
+        DownloadState state = activeDownload.get();
+        if (state == null) {
             JSObject result = new JSObject();
             result.put("cancelled", false);
             call.resolve(result);
             return;
         }
-        downloadCancelled = true;
-        HttpURLConnection conn = activeDownloadConnection;
+        state.cancelled.set(true);
+        HttpURLConnection conn = state.connection;
         if (conn != null) conn.disconnect();
         JSObject result = new JSObject();
         result.put("cancelled", true);

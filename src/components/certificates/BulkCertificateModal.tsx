@@ -9,7 +9,7 @@ import {
 } from '../../data/certificateTypes';
 import { formatLocalDate } from '../../utils/timeUtils';
 import { getTeacherEnglishName } from '../../utils/teacherUtils';
-import { resolveCertificateRecipientName } from '../../utils/certificateUtils';
+import { resolveCertificateRecipientName, validateCertificateForm } from '../../utils/certificateUtils';
 import { getSavedAIBackgrounds } from '../../utils/aiBackgroundUtils';
 import { CertificateTemplateThumbnail } from './CertificateTemplateThumbnail';
 import { X, Check, Sparkles, CheckCircle2, Layers, AlertTriangle, Image as ImageIcon } from 'lucide-react';
@@ -124,24 +124,46 @@ export const BulkCertificateModal: React.FC<BulkCertificateModalProps> = ({
     const targetStudents = groupStudents.filter(s => selectedStudentIds.has(s.id));
     if (targetStudents.length === 0) return;
 
-    // Check if any students lack Latin names when language is English or German
-    if (language === 'en' || language === 'de') {
-      const missingStudents = targetStudents.filter(student => {
-        const customName = latinNamesEdits[student.id];
-        const effectiveName = customName !== undefined ? customName.trim() : (student.certificateName || '').trim();
-        return !effectiveName;
+    // Review 15 #19: the SAME validation as the individual form, per
+    // selected student — an Arabic-script name on a German/English
+    // certificate and an empty/invalid/future issue date used to be
+    // exported and stored here while the individual form refused.
+    const nameIssues: string[] = [];
+    let dateIssue: string | null = null;
+    for (const student of targetStudents) {
+      const customName = latinNamesEdits[student.id];
+      const effectiveName = customName !== undefined
+        ? customName
+        : (language === 'ar' ? student.name : (student.certificateName || ''));
+      const issue = validateCertificateForm({
+        language,
+        student,
+        recipientName: effectiveName,
+        issueDate
       });
-
-      if (missingStudents.length > 0) {
-        setValidationError(
-          _t(
-            `⚠️ يرجى كتابة اسم الشهادة باللاتينية للطلاب الآتي أسماؤهم قبل الإصدار: ${missingStudents.map(s => s.name).join('، ')}`,
-            `⚠️ Please provide Latin certificate names for: ${missingStudents.map(s => s.name).join(', ')}`,
-            `⚠️ Bitte geben Sie lateinische Namen für folgende Schüler an: ${missingStudents.map(s => s.name).join(', ')}`
-          )
-        );
-        return;
-      }
+      if (!issue) continue;
+      if (issue.startsWith('issue_date')) dateIssue = issue;
+      else nameIssues.push(student.name);
+    }
+    if (nameIssues.length > 0) {
+      setValidationError(
+        _t(
+          `⚠️ يرجى كتابة اسم الشهادة باللاتينية للطلاب الآتي أسماؤهم قبل الإصدار: ${nameIssues.join('، ')}`,
+          `⚠️ Please provide Latin certificate names for: ${nameIssues.join(', ')}`,
+          `⚠️ Bitte geben Sie lateinische Namen für folgende Schüler an: ${nameIssues.join(', ')}`
+        )
+      );
+      return;
+    }
+    if (dateIssue) {
+      setValidationError(
+        dateIssue === 'issue_date_future'
+          ? _t('⚠️ تاريخ الإصدار في المستقبل.', '⚠️ Issue date is in the future.', '⚠️ Ausstellungsdatum liegt in der Zukunft.')
+          : dateIssue === 'issue_date_invalid'
+            ? _t('⚠️ تاريخ الإصدار غير صالح.', '⚠️ Issue date is invalid.', '⚠️ Ausstellungsdatum ist ungültig.')
+            : _t('⚠️ تاريخ الإصدار مطلوب.', '⚠️ Issue date is required.', '⚠️ Ausstellungsdatum ist erforderlich.')
+      );
+      return;
     }
 
     // Apply and persist edited LATIN recipient names — only for

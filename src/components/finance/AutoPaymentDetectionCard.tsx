@@ -19,7 +19,7 @@ import {
   ScanSearch, Check, X, Trash2, AlertTriangle, ShieldCheck,
   Banknote, HelpCircle, BookOpen, Eraser,
 } from 'lucide-react';
-import type { Student } from '../../types';
+import type { FinanceAccount, Student } from '../../types';
 import { freshShareBundleSize, type DuePaymentCycle } from '../../utils/paymentUtils';
 import {
   capacitorSmsReader,
@@ -35,6 +35,7 @@ import {
   markDetectedDismissed,
   parsePastedSmsTextWithAi,
   recordTransferAllocation,
+  suggestTransferAccountId,
   remainingTransferAllocations,
   scanTransferMessages,
   splitAmountAcrossCycles,
@@ -44,6 +45,22 @@ import {
   type DetectionStore,
   type SenderPaymentMapping,
 } from '../../services/autoPaymentDetectionService';
+
+/**
+ * Review18 #4: money from this transfer that was recorded vs still
+ * unrecorded after a partial confirm (one cycle recorded, the next
+ * failed). Dismissing then hid the card forever with no reminder that
+ * part of the transfer was never recorded. Pure.
+ */
+export function partiallyRecordedRemaining(
+  transfer: Pick<DetectedTransfer, 'amount' | 'recordedAllocations'>
+): { recorded: number; remaining: number } {
+  const recorded = Math.round(
+    (transfer.recordedAllocations || []).reduce((sum, r) => sum + (Number(r.amount) || 0), 0) * 100
+  ) / 100;
+  const remaining = Math.max(0, Math.round(((Number(transfer.amount) || 0) - recorded) * 100) / 100);
+  return { recorded, remaining };
+}
 
 export interface AutoPaymentDetectionCardProps {
   students: Student[];
@@ -61,7 +78,10 @@ export interface AutoPaymentDetectionCardProps {
     bundleSize?: number;
     notes?: string;
     accountId?: string;
+    paidDate?: string;
   }) => Promise<{ ok: boolean; error?: unknown }>;
+  /** Review17 #3: receiving-account picker options (live accounts). */
+  financeAccounts?: FinanceAccount[];
   triggerToast: (message: string) => void;
   _t: (ar: string, en: string, de: string) => string;
   /** Injectable store (tests pass a memory store; default is device-local). */
@@ -71,6 +91,7 @@ export interface AutoPaymentDetectionCardProps {
 export const AutoPaymentDetectionCard: React.FC<AutoPaymentDetectionCardProps> = ({
   students,
   dueCycles,
+  financeAccounts,
   markCyclePaymentPaid,
   triggerToast,
   _t,
@@ -85,6 +106,9 @@ export const AutoPaymentDetectionCard: React.FC<AutoPaymentDetectionCardProps> =
   const [pasteOpen, setPasteOpen] = useState(false);
   const [showMappings, setShowMappings] = useState(false);
   const [clearArmed, setClearArmed] = useState(false);
+  // Review18 #4: dismissing a partially-recorded transfer needs a
+  // second, warned tap — the first only arms it.
+  const [dismissArmedRef, setDismissArmedRef] = useState<string | null>(null);
   const [confirmingRef, setConfirmingRef] = useState<string | null>(null);
   const [learningRef, setLearningRef] = useState<string | null>(null);
   // Per-card teacher choices (student + covered cycles), seeded from the suggestion.
@@ -93,6 +117,14 @@ export const AutoPaymentDetectionCard: React.FC<AutoPaymentDetectionCardProps> =
   // Day filter per card (2026-12-11): the picker lists are crowded —
   // a YYYY-MM-DD narrows the student + cycle lists to that day's lessons.
   const [dayFilter, setDayFilter] = useState<Record<string, string>>({});
+  // Review17 #3: receiving account per card (default: channel match).
+  const [chosenAccount, setChosenAccount] = useState<Record<string, string>>({});
+  const liveAccounts = useMemo(
+    () => (financeAccounts || []).filter((a) => a && !a.deleted),
+    [financeAccounts]
+  );
+  const accountFor = (transfer: DetectedTransfer): string =>
+    chosenAccount[transfer.id] ?? suggestTransferAccountId(transfer, liveAccounts) ?? '';
 
   const activeStudents = useMemo(
     () => (students || []).filter((s) => s && !s.deleted && s.status !== 'archived'),
@@ -272,6 +304,10 @@ export const AutoPaymentDetectionCard: React.FC<AutoPaymentDetectionCardProps> =
           existingPaymentRecordId: cycle.existingPaymentRecordId,
           bundleSize: freshShareBundleSize(cycle),
           notes: `تحويل ${transferChannelLabel(transfer.source)} — مرجع ${transfer.reference}`,
+          // Review17 #3/#4: land in the picked account (bank/wallet,
+          // not default cash) on the transfer's own date.
+          accountId: accountFor(transfer) || undefined,
+          paidDate: transfer.transferDateIso ? transfer.transferDateIso.substring(0, 10) : undefined,
         });
         if (res.ok) {
           paidNames.push(cycleStudent.name);
@@ -330,6 +366,20 @@ export const AutoPaymentDetectionCard: React.FC<AutoPaymentDetectionCardProps> =
   };
 
   const handleDismiss = async (transfer: DetectedTransfer) => {
+    // Review18 #4: part recorded + part not — the first tap warns
+    // with the exact unrecorded remainder instead of hiding the card
+    // (and the missing money) forever. Only the second tap dismisses.
+    const { recorded, remaining } = partiallyRecordedRemaining(transfer);
+    if (recorded > 0 && remaining > 0 && dismissArmedRef !== transfer.id) {
+      setDismissArmedRef(transfer.id);
+      triggerToast(_t(
+        `تنبيه: سُجِّل ${recorded} ج من هذا التحويل ويتبقى ${remaining} ج لم تُسجَّل — اضغط «تجاهل» مرة أخرى لإخفاء البطاقة رغم ذلك.`,
+        `Warning: ${recorded} EGP of this transfer was recorded and ${remaining} EGP was not — tap Dismiss again to hide the card anyway.`,
+        `Warnung: ${recorded} EGP dieser Überweisung wurden erfasst, ${remaining} EGP nicht – erneut auf Ignorieren tippen, um die Karte trotzdem auszublenden.`
+      ));
+      return;
+    }
+    setDismissArmedRef(null);
     await markDetectedDismissed(activeStore, transfer.reference);
     await reload();
   };
@@ -573,6 +623,31 @@ export const AutoPaymentDetectionCard: React.FC<AutoPaymentDetectionCardProps> =
                     </select>
                   </label>
 
+                  {/* Review17 #3: receiving account — defaults to the
+                      channel's account (bank/wallet), never silently
+                      the default cash account. */}
+                  {liveAccounts.length > 0 && (
+                    <label className="text-[11px] font-bold space-y-1 block">
+                      <span>{_t('وصل على حساب', 'Received in account', 'Eingegangen auf Konto')}</span>
+                      <select
+                        value={accountFor(transfer)}
+                        onChange={(e) =>
+                          setChosenAccount((prev) => ({ ...prev, [transfer.id]: e.target.value }))
+                        }
+                        className="w-full h-8 text-xs bg-surface border border-surface-border rounded-lg px-2 outline-none"
+                      >
+                        <option value="">
+                          {_t('— الحساب الافتراضي —', '— Default account —', '— Standardkonto —')}
+                        </option>
+                        {liveAccounts.map((a) => (
+                          <option key={a.id} value={a.id}>
+                            {a.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+
                   {/* Covered cycles: checkboxes so the teacher picks which
                       lessons this transfer pays (siblings: both cycles). */}
                   <div className="text-[11px] font-bold space-y-1">
@@ -652,6 +727,23 @@ export const AutoPaymentDetectionCard: React.FC<AutoPaymentDetectionCardProps> =
                   </p>
                 )}
 
+                {/* Review18 #4: a partially recorded transfer keeps its
+                    unrecorded remainder visible on the card itself. */}
+                {(() => {
+                  const partial = partiallyRecordedRemaining(transfer);
+                  if (!(partial.recorded > 0 && partial.remaining > 0)) return null;
+                  return (
+                    <p className="text-[11px] font-bold text-amber-600 dark:text-amber-400 bg-amber-500/10 border border-amber-500/20 rounded-lg px-2 py-1.5 flex items-center gap-1">
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                      {_t(
+                        `سُجِّل ${partial.recorded} ج من ${transfer.amount} ج — يتبقى ${partial.remaining} ج لم تُسجَّل بعد.`,
+                        `${partial.recorded} EGP of ${transfer.amount} EGP recorded — ${partial.remaining} EGP still unrecorded.`,
+                        `${partial.recorded} EGP von ${transfer.amount} EGP erfasst – ${partial.remaining} EGP noch nicht erfasst.`
+                      )}
+                    </p>
+                  );
+                })()}
+
                 <div className="flex items-center gap-1.5 flex-wrap">
                   {hasDueCycles ? (
                     <button
@@ -686,7 +778,9 @@ export const AutoPaymentDetectionCard: React.FC<AutoPaymentDetectionCardProps> =
                     className="h-8 px-3 rounded-lg border border-surface-border text-[11px] font-bold flex items-center gap-1 hover:bg-surface-hover"
                   >
                     <X className="w-3.5 h-3.5" />
-                    {_t('تجاهل', 'Dismiss', 'Ignorieren')}
+                    {dismissArmedRef === transfer.id
+                      ? _t('تجاهل رغم الباقي؟', 'Dismiss despite remainder?', 'Trotz Rest ignorieren?')
+                      : _t('تجاهل', 'Dismiss', 'Ignorieren')}
                   </button>
                 </div>
               </div>

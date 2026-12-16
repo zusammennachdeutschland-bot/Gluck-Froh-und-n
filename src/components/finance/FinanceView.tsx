@@ -4,12 +4,12 @@ import { PieChart, ArrowRightLeft, Landmark, Repeat, CreditCard, Bell, ChevronLe
 import { motion, AnimatePresence } from 'motion/react';
 import { calculateDuePaymentCycles } from '../../utils/paymentUtils';
 import { formatLocalDate } from '../../utils/timeUtils';
-import { cumulativeContributionsAsOf } from '../../services/financeService';
+import { cumulativeContributionsAsOf, investmentCapitalEvents, resolveFinanceAccountId, investmentPeriodKeyFor, findInvestmentPeriodTx, investmentReturnPeriodFraction } from '../../services/financeService';
 
 import { FinanceDashboard } from './FinanceDashboard';
 import { FinanceAccounts } from './FinanceAccounts';
 import { FinanceTransactions } from './FinanceTransactions';
-import { FinanceRecurring, isRecurringDue } from './FinanceRecurring';
+import { FinanceRecurring, isRecurringDue, computeRecurringCatchUp } from './FinanceRecurring';
 import { FinanceInstallments } from './FinanceInstallments';
 import { FinanceStudentPayments } from './FinanceStudentPayments';
 import { FinanceInvestmentsView } from './investments/FinanceInvestmentsView';
@@ -21,8 +21,14 @@ import { FinanceInvestmentsView } from './investments/FinanceInvestmentsView';
 const MAX_INVESTMENT_CATCHUP_PER_MOUNT = 100;
 
 export const FinanceView: React.FC = () => {
-  const { _t, payments, financeRecurring, financeInstallments, financeNotifications, addFinanceNotification, markAllFinanceNotificationsAsRead, updateFinanceAccount, addFinanceTransaction, financeAccounts, financeTransactions, students, groups, lessons } = useApp();
+  const { _t, payments, financeRecurring, financeInstallments, financeNotifications, addFinanceNotification, markAllFinanceNotificationsAsRead, updateFinanceAccount, updateFinanceRecurring, addFinanceTransaction, financeAccounts, financeTransactions, students, groups, lessons, globalSearchTarget } = useApp();
   const [activeTab, setActiveTab] = useState<'dashboard' | 'accounts' | 'investments' | 'transactions' | 'student-payments' | 'recurring' | 'installments'>('dashboard');
+
+  // R15-36: a global-search payment result lands on student payments,
+  // where FinanceStudentPayments surfaces that payment.
+  useEffect(() => {
+    if (globalSearchTarget?.kind === 'payment') setActiveTab('student-payments');
+  }, [globalSearchTarget]);
 
   const pendingPayments = payments.filter(p => p.status === 'not_paid' || p.status === 'partial');
   
@@ -34,10 +40,13 @@ export const FinanceView: React.FC = () => {
   const dueRecurring = financeRecurring.filter(rec => isRecurringDue(rec, formatLocalDate()));
 
   const dueInstallments = financeInstallments.filter(inst => !inst.deleted).filter(inst => {
-    if (inst.status !== 'active') return false;
-    const paidCount = inst.paidInstallments ?? (Array.isArray((inst as any).payments) ? (inst as any).payments.length : 0);
-    const totalCount = inst.totalInstallments ?? (inst as any).totalMonths ?? 1;
-    if (paidCount >= totalCount) return false;
+    // Review 15 #2: notifications switched off means off.
+    if (inst.notificationsEnabled === false) return false;
+    // Review 15 #3: remaining debt is due even under a stale
+    // 'completed' status / paid count already at the total.
+    const remaining = inst.remainingAmount
+      ?? Math.max(0, (inst.originalAmount || 0) - (inst.paidInstallments || 0) * (inst.installmentAmount || 0));
+    if (remaining <= 0) return false;
     const dueDateStr = inst.nextDueDate || inst.firstDueDate || (inst as any).startDate;
     if (!dueDateStr) return false;
     const nextDate = new Date(dueDateStr);
@@ -57,17 +66,18 @@ export const FinanceView: React.FC = () => {
     // M39: shared across every account and both loops below.
     let catchupMinted = 0;
 
-    financeAccounts.filter(a => !a.deleted && a.type === 'investment').forEach(acc => {
+    financeAccounts.filter(a => !a.deleted && a.isActive !== false && a.type === 'investment').forEach(acc => { // #2: inactive = no new operations
       let needsUpdate = false;
       const updates: any = {};
       // S8-62: dated contribution evidence for the return base —
       // past contribution transactions plus any minted in this mount
       // (state has not caught up with those yet).
+      // Review 15 #21: ALL dated capital movements, not contributions
+      // only — a withdrawal/expense/transfer-out reduces the return
+      // base from its date; deposits raise it. Returns and balance
+      // adjustments are excluded inside the helper (no double count).
       const contributionEvents: { date: string; amount: number }[] =
-        (financeTransactions || [])
-          .filter(tx => tx && !tx.deleted && tx.accountId === acc.id &&
-            tx.type === 'adjustment' && tx.note === 'Recurring Contribution')
-          .map(tx => ({ date: formatLocalDate(new Date(tx.date)), amount: tx.amount || 0 }));
+        investmentCapitalEvents(financeTransactions || [], acc.id);
 
       // Process recurring contributions
       if (acc.recurringContributionAmount && acc.nextContributionDate) {
@@ -80,21 +90,30 @@ export const FinanceView: React.FC = () => {
         let newBalance = acc.currentBalance;
         
         while (nextDate <= todayDate && catchupMinted < MAX_INVESTMENT_CATCHUP_PER_MOUNT) {
-          // Add transaction
-          addFinanceTransaction({
-            accountId: acc.id,
-            amount: acc.recurringContributionAmount,
-            type: 'adjustment',
-            note: 'Recurring Contribution',
-            // #26: local date, not UTC — a UTC stamp at dawn on the
-            // 1st falls in the previous month.
-            date: formatLocalDate(nextDate)
-          });
-          catchupMinted++;
-          contributionEvents.push({ date: formatLocalDate(nextDate), amount: acc.recurringContributionAmount });
-
-          newContributions += acc.recurringContributionAmount;
-          newBalance += acc.recurringContributionAmount;
+          // Review16 #1: write the dedupe key + deterministic id, and
+          // skip minting when this period already exists (generated on
+          // another device and synced, or legacy same-day record).
+          const periodDate = formatLocalDate(nextDate);
+          const periodKey = investmentPeriodKeyFor(acc.id, 'contribution', periodDate);
+          const existingTx = findInvestmentPeriodTx(financeTransactions || [], acc.id, 'contribution', periodDate);
+          if (!existingTx) {
+            addFinanceTransaction({
+              id: `ftx_inv_${periodKey.replace(/[^A-Za-z0-9_-]/g, '_')}`,
+              accountId: acc.id,
+              amount: acc.recurringContributionAmount,
+              type: 'adjustment',
+              note: 'Recurring Contribution',
+              investmentPeriodKey: periodKey,
+              // #26: local date, not UTC — a UTC stamp at dawn on the
+              // 1st falls in the previous month.
+              date: periodDate
+            });
+            catchupMinted++;
+            contributionEvents.push({ date: periodDate, amount: acc.recurringContributionAmount });
+          }
+          const bookedAmount = existingTx ? (existingTx.amount || 0) : acc.recurringContributionAmount;
+          newContributions += bookedAmount;
+          newBalance += bookedAmount;
           
           // Advance date
           if (acc.recurringContributionFrequency === 'daily') nextDate.setDate(nextDate.getDate() + 1);
@@ -148,10 +167,19 @@ export const FinanceView: React.FC = () => {
               returnRate = (rate / 100) / 365;
               shouldCalculate = true;
             } else if (acc.compoundingFrequency === 'monthly' && lastDate.getDate() === 1) {
-              returnRate = (rate / 100) / 12;
+              // Review18 #3: pro-rate by the elapsed part of the period
+              // — an investment created on the 31st must not mint a
+              // full month's return the next day.
+              returnRate = ((rate / 100) / 12) * investmentReturnPeriodFraction(
+                'monthly', formatLocalDate(lastDate), acc.createdAt
+              );
               shouldCalculate = true;
             } else if (acc.compoundingFrequency === 'yearly' && lastDate.getMonth() === 0 && lastDate.getDate() === 1) {
-              returnRate = (rate / 100);
+              // Review18 #3: created 31 Dec -> 1/365 of the annual
+              // return on 1 Jan, never the full year for one day.
+              returnRate = (rate / 100) * investmentReturnPeriodFraction(
+                'yearly', formatLocalDate(lastDate), acc.createdAt
+              );
               shouldCalculate = true;
             }
 
@@ -162,23 +190,34 @@ export const FinanceView: React.FC = () => {
               const contributionsAsOf = cumulativeContributionsAsOf(
                 contributionEvents, formatLocalDate(lastDate)
               );
-              const baseCapital = acc.reinvestReturns
+              // #21: never below zero — capital withdrawn in full
+              // earns nothing, and never mints a negative return.
+              const baseCapital = Math.max(0, acc.reinvestReturns
                 ? (acc.initialCapital || acc.initialBalance || 0) + contributionsAsOf + newReturns
-                : (acc.initialCapital || acc.initialBalance || 0) + contributionsAsOf;
+                : (acc.initialCapital || acc.initialBalance || 0) + contributionsAsOf);
                 
               const dailyProfit = baseCapital * returnRate;
               
               if (dailyProfit > 0) {
-                addFinanceTransaction({
-                  accountId: acc.id,
-                  amount: dailyProfit,
-                  type: 'investment_return',
-                  note: 'Investment Return',
-                  date: formatLocalDate(lastDate) // #26 local, not UTC
-                });
-                catchupMinted++;
-
-                newReturns += dailyProfit;
+                // Review16 #1: dedupe key + deterministic id; an
+                // already-generated period (other device) is booked
+                // into the totals once, never minted twice.
+                const periodDate = formatLocalDate(lastDate);
+                const periodKey = investmentPeriodKeyFor(acc.id, 'return', periodDate);
+                const existingTx = findInvestmentPeriodTx(financeTransactions || [], acc.id, 'return', periodDate);
+                if (!existingTx) {
+                  addFinanceTransaction({
+                    id: `ftx_inv_${periodKey.replace(/[^A-Za-z0-9_-]/g, '_')}`,
+                    accountId: acc.id,
+                    amount: dailyProfit,
+                    type: 'investment_return',
+                    note: 'Investment Return',
+                    investmentPeriodKey: periodKey,
+                    date: periodDate // #26 local, not UTC
+                  });
+                  catchupMinted++;
+                }
+                newReturns += existingTx ? (existingTx.amount || 0) : dailyProfit;
                 returnsNeedsUpdate = true;
               }
             }
@@ -212,6 +251,49 @@ export const FinanceView: React.FC = () => {
     });
   }, [financeAccounts, updateFinanceAccount, addFinanceTransaction]);
 
+  // Review 15 #2: auto-register ("تسجيل تلقائي") was written by the
+  // modal and read by nobody. A due bill with the switch on now
+  // registers itself once when Finance opens on/after its due date —
+  // same transaction + catch-up semantics as the manual Pay button
+  // (most recent period settles, earlier missed periods are recorded
+  // as skipped, nextDueDate advances so it can never register twice).
+  const hasAutoRegisteredRef = React.useRef(false);
+  useEffect(() => {
+    if (hasAutoRegisteredRef.current) return;
+    hasAutoRegisteredRef.current = true;
+    const today = formatLocalDate();
+    financeRecurring
+      .filter(rec => rec.autoGenerateTransaction && isRecurringDue(rec, today) && (rec.amount || 0) > 0)
+      .forEach(rec => {
+        const baseDueStr = (rec.nextDueDate || rec.startDate || today).substring(0, 10);
+        // A period after the bill's end date never auto-registers.
+        if (rec.endDate && baseDueStr > rec.endDate.substring(0, 10)) return;
+        const anchorDay = rec.dueDayOfMonth && rec.dueDayOfMonth >= 1 && rec.dueDayOfMonth <= 31
+          ? Math.floor(rec.dueDayOfMonth)
+          : parseInt(baseDueStr.substring(8, 10), 10) || undefined;
+        const { nextDueDate, lastDueDate, skippedPeriods } =
+          computeRecurringCatchUp(baseDueStr, today, rec.frequency, rec.amount, anchorDay);
+        if (rec.endDate && lastDueDate > rec.endDate.substring(0, 10)) return;
+        addFinanceTransaction({
+          type: rec.type || 'expense',
+          amount: rec.amount,
+          accountId: resolveFinanceAccountId(rec.accountId, financeAccounts),
+          categoryId: rec.categoryId,
+          date: lastDueDate,
+          relatedRecurringId: rec.id,
+          note: rec.name + ' - ' + _t('دفع متكرر', 'Recurring Payment', 'Wiederkehrende Zahlung')
+        });
+        updateFinanceRecurring(rec.id, {
+          lastPaidDate: lastDueDate,
+          nextDueDate,
+          dueDayOfMonth: anchorDay,
+          ...(skippedPeriods.length > 0
+            ? { skippedPeriods: [...(rec.skippedPeriods || []), ...skippedPeriods] }
+            : {})
+        });
+      });
+  }, [financeRecurring, financeAccounts, addFinanceTransaction, updateFinanceRecurring]);
+
   // Auto-generate notifications
   const hasCheckedNotificationsRef = React.useRef(false);
   useEffect(() => {
@@ -219,8 +301,11 @@ export const FinanceView: React.FC = () => {
     hasCheckedNotificationsRef.current = true;
     const today = formatLocalDate();
     
-    // Check due recurring
-    dueRecurring.forEach(rec => {
+    // Check due recurring — #2: notifications off means off, and an
+    // auto-registering bill settles itself (no reminder for it).
+    dueRecurring
+      .filter(rec => rec.notificationsEnabled !== false && !rec.autoGenerateTransaction)
+      .forEach(rec => {
       // S8-133: one notification per DUE PERIOD. Monthly bills keep
       // the year-month dedupe; daily/weekly/yearly bills dedupe on
       // their exact due date, so each period can notify once.

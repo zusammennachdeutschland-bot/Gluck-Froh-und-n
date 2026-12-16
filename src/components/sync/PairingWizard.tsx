@@ -17,6 +17,7 @@ import {
   X
 } from 'lucide-react';
 import {
+  PAIRING_PIN_TTL_MS,
   DiscoveredRoomDevice,
   P2pHostStartResult,
   PairedPeer,
@@ -294,8 +295,14 @@ export const PairingWizard: React.FC<PairingWizardProps> = ({
   };
 
   const activePin = hostStatus?.brokerConnected && hostStatus?.pin ? hostStatus.pin : '';
-  const qrSvg = activePin
-    ? generateQrSvg(createPairingPayload(localDevice.id, localDevice.name, activePin), 192)
+  // R18-37: no QR for an expired PIN, and the payload carries the
+  // PIN's real issue time (expiry minus TTL) — re-rendering used to
+  // renew the timestamp so a stale screen scanned as fresh.
+  const pinIssuedAt = hostStatus?.pinExpiresAt
+    ? hostStatus.pinExpiresAt - PAIRING_PIN_TTL_MS
+    : Date.now();
+  const qrSvg = activePin && secondsLeft > 0
+    ? generateQrSvg(createPairingPayload(localDevice.id, localDevice.name, activePin, 2, pinIssuedAt), 192)
     : '';
 
   const tabItems: Array<{ key: PairingTab; label: string; icon: any }> = [

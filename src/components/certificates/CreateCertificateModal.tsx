@@ -155,7 +155,10 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
   // Keep studentId synchronized when filtered list changes
   // (skipped for a one-tap prefill: the certificate is for THIS student)
   useEffect(() => {
-    if (prefill) return;
+    // Review16 #7: editing an existing certificate never auto-swaps the
+    // student — an archived owner is absent from the active-only list,
+    // and swapping silently transferred the certificate.
+    if (prefill || initialCertificate) return;
     if (filteredStudents.length > 0) {
       const isCurrentInFiltered = filteredStudents.some(s => s.id === studentId);
       if (!isCurrentInFiltered) {
@@ -341,11 +344,14 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
       student: selectedStudent,
       recipientName: trimmedCertName,
       issueDate,
-      isEditingExisting: Boolean(initialCertificate)
+      isEditingExisting: Boolean(initialCertificate),
+      originalStudentId: initialCertificate?.studentId,
+      studentId
     });
     if (formIssue) {
       const messages: Record<string, [string, string, string]> = {
         student_missing: ['يرجى اختيار طالب أولاً', 'Please select a student', 'Bitte wählen Sie einen Schüler aus'],
+        student_changed: ['⚠️ لا يمكن نقل الشهادة لطالب آخر — أنشئ شهادة جديدة للطالب الصحيح.', '⚠️ A certificate cannot be transferred to another student — create a new one for the right student.', '⚠️ Ein Zertifikat kann nicht auf einen anderen Schüler übertragen werden.'],
         student_archived: ['⚠️ هذا الطالب مؤرشف — لا يمكن إصدار شهادة جديدة له. أعد تفعيله أولاً.', '⚠️ This student is archived — unarchive them before issuing a new certificate.', '⚠️ Dieser Schüler ist archiviert — bitte zuerst reaktivieren.'],
         latin_name_required: ['⚠️ اسم الشهادة باللاتينية مطلوب للشهادات باللغة الألمانية أو الإنجليزية.', '⚠️ Latin Certificate Name is required for English & German certificates.', '⚠️ Lateinischer Zertifikatsname ist für deutsche/englische Zertifikate erforderlich.'],
         arabic_name_in_latin_certificate: ['⚠️ الاسم مكتوب بالعربية — شهادة ألمانية/إنجليزية تحتاج الاسم بالحروف اللاتينية.', '⚠️ The name is in Arabic script — a German/English certificate needs the Latin-script name.', '⚠️ Der Name ist in arabischer Schrift — für ein deutsches/englisches Zertifikat ist der Name in lateinischer Schrift nötig.'],
@@ -731,11 +737,17 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
                 <select
                   value={studentId}
                   onChange={e => setStudentId(e.target.value)}
-                  disabled={!!prefill}
+                  disabled={!!prefill || !!initialCertificate}
+                  title={initialCertificate ? _t('طالب الشهادة لا يتغير عند التعديل', 'The certificate student cannot change when editing', 'Schüler kann beim Bearbeiten nicht geändert werden') : undefined}
                   className="w-full bg-surface dark:bg-slate-900 border border-surface-border dark:border-slate-700 rounded-xl px-3 py-2.5 text-xs font-bold text-text-main focus:outline-none focus:ring-2 focus:ring-primary"
                   required
                 >
-                  {filteredStudents.length === 0 ? (
+                  {selectedStudent && !filteredStudents.some(s => s.id === selectedStudent.id) && (
+                    <option value={selectedStudent.id}>
+                      {selectedStudent.name}{selectedStudent.status === 'archived' ? ` (${_t('مؤرشف', 'Archived', 'Archiviert')})` : ''}
+                    </option>
+                  )}
+                  {filteredStudents.length === 0 && !selectedStudent ? (
                     <option value="" disabled>
                       {_t('لا يوجد طلاب يطابقون الفلتر المختار', 'No students match selected filter', 'Keine Schüler gefunden')}
                     </option>

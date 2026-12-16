@@ -40,6 +40,7 @@ import {
   openUnknownSourcesSettings,
   readWifiOnlyUpdateSetting,
   isReadyApkForRelease,
+  isReadyApkFileGoneError,
   readReadyApkRecord,
   resolveDownloadTotal,
   shouldWaitForWifi,
@@ -83,6 +84,9 @@ export default function AppUpdateCard() {
   // X-P2-10: set when the user cancels a download, so the card can say so
   // instead of showing a download-failed error.
   const [downloadCancelledNote, setDownloadCancelledNote] = useState(false);
+  // R15-10: cached APK file deleted/changed — ready record dropped,
+  // next tap downloads again instead of looping on install.
+  const [readyApkGoneNote, setReadyApkGoneNote] = useState(false);
   // X-P2-10: seconds since the download started — shown next to the
   // progress % (or on its own while the total is unknown).
   const [downloadSeconds, setDownloadSeconds] = useState(0);
@@ -225,6 +229,7 @@ export default function AppUpdateCard() {
     setPhase('checking');
     setErrorMessage('');
     setDownloadCancelledNote(false);
+    setReadyApkGoneNote(false);
     setDownloadSizeBytes(null);
     const result = await checkForAppUpdate(
       Number.isFinite(currentBuildNumber) ? currentBuildNumber : 0
@@ -270,8 +275,30 @@ export default function AppUpdateCard() {
         setPhase('needs-permission');
       } else if (res.started) {
         setPhase('install-started');
+      } else {
+        // Neither started nor permission: do not sit in a dead phase
+        // whose only tap retries the same install forever.
+        setErrorMessage(
+          _t(
+            'تعذّر فتح شاشة التثبيت — جرّب تاني.',
+            'Could not open the install screen — please try again.',
+            'Der Installationsbildschirm konnte nicht geöffnet werden — bitte erneut versuchen.'
+          )
+        );
+        setPhase('error');
       }
-    } catch {
+    } catch (err) {
+      // R15-10: the downloaded file is gone/changed (cache cleared).
+      // Drop the ready record + tag so the button offers Download
+      // again; keeping them looped check->install->fail forever.
+      if (isReadyApkFileGoneError(err)) {
+        writeReadyApkRecord(null);
+        setDownloadedTag(null);
+        setReadyApkGoneNote(true);
+        setErrorMessage('');
+        setPhase(latest ? 'update-available' : 'idle');
+        return;
+      }
       setErrorMessage(
         _t(
           'تعذّر فتح شاشة التثبيت — جرّب تاني.',
@@ -309,6 +336,7 @@ export default function AppUpdateCard() {
     setPhase('downloading');
     setErrorMessage('');
     setDownloadCancelledNote(false);
+    setReadyApkGoneNote(false);
     // X-P2-10: if the size lookup at check time failed, try once more so the
     // downloading line can still show it; never blocks the download itself.
     let expectedBytes = downloadSizeBytes;
@@ -453,6 +481,11 @@ export default function AppUpdateCard() {
         <p className="text-xs font-bold text-primary flex items-center gap-1.5">
           <CheckCircle2 className="w-4 h-4" />
           <span>{_t('النسخة اللي عندك هي الأحدث.', 'You already have the latest version.', 'Du hast bereits die neueste Version.')}</span>
+        </p>
+      )}
+      {phase === 'update-available' && readyApkGoneNote && (
+        <p className="text-[11px] font-medium text-text-muted">
+          {_t('ملف التحديث اللي اتنزّل اتمسح — دوس تنزيل APK عشان ينزّل تاني.', 'The downloaded update file was deleted — tap Download APK to fetch it again.', 'Die geladene Update-Datei wurde gelöscht — bitte APK erneut laden.')}
         </p>
       )}
       {phase === 'update-available' && downloadCancelledNote && (

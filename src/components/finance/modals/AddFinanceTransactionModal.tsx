@@ -4,10 +4,10 @@ import { ArrowLeftRight, X, Save, Search, ChevronRight, Tag, Clock } from 'lucid
 import { useApp } from '../../../context/AppContext';
 import { FinanceCategory, FinanceTransaction } from '../../../types';
 import { formatLocalDate } from '../../../utils/timeUtils';
-import { resolveFinanceAccountId, isCrossCurrencyTransfer } from '../../../services/financeService';
+import { canSaveFinanceTransactionForm, resolveFinanceAccountId, isCrossCurrencyTransfer, isValidFinanceTransactionInput } from '../../../services/financeService';
 
 interface Props {
-  type: 'income' | 'expense' | 'transfer';
+  type: 'income' | 'expense' | 'transfer' | 'adjustment';
   onClose: () => void;
   /** M28 (2026-12-06): when set, the modal edits this manual transaction
    * in place instead of adding a new one. */
@@ -20,7 +20,7 @@ export const AddFinanceTransactionModal: React.FC<Props> = ({ type, onClose, edi
 
   const [amount, setAmount] = useState(editingTx ? String(editingTx.amount) : '');
   const [categoryId, setCategoryId] = useState(editingTx?.categoryId || '');
-  const activeAccounts = useMemo(() => financeAccounts.filter(a => !a.deleted), [financeAccounts]);
+  const activeAccounts = useMemo(() => financeAccounts.filter(a => !a.deleted && (a.isActive !== false || a.id === editingTx?.accountId || a.id === editingTx?.toAccountId)), [financeAccounts]); // #2: inactive accounts take no new operations
   // N33 (third-pass 2026-12-07): default to the DEFAULT cash account via
   // resolveFinanceAccountId (M22 semantics) — never the first account in
   // the list, which may be a bank or investment account.
@@ -74,9 +74,25 @@ export const AddFinanceTransactionModal: React.FC<Props> = ({ type, onClose, edi
     return relevantCategories.filter(c => c.name.toLowerCase().includes(term) || (c.icon && c.icon.includes(term)));
   }, [categorySearch, relevantCategories]);
 
+  const [saveError, setSaveError] = useState<string | null>(null);
+
   const handleSave = () => {
-    if (!amount || parseFloat(amount) <= 0) return;
-    if (type !== 'transfer' && !categoryId) return;
+    // Review17 #18: an adjustment is signed and category-less — the
+    // old positive-amount + category demands made it unsavable.
+    if (!canSaveFinanceTransactionForm({
+      type, amount, categoryId, accountId, toAccountId,
+      crossCurrency: type === 'transfer' && isCrossCurrencyTransfer(
+        activeAccounts.find(a => a.id === accountId),
+        activeAccounts.find(a => a.id === toAccountId)
+      ),
+    })) return;
+    // Review16 #26: deleted account / empty or invalid date must not
+    // save — the tx would vanish from balances or sort nowhere.
+    if (!isValidFinanceTransactionInput({ type, accountId, toAccountId, date }, activeAccounts.map(a => a.id))) {
+      setSaveError(_t('اختر حساباً موجوداً وتاريخاً صحيحاً قبل الحفظ', 'Choose an existing account and a valid date before saving', 'Bitte ein vorhandenes Konto und ein gültiges Datum wählen'));
+      return;
+    }
+    setSaveError(null);
     if (type === 'transfer' && (!accountId || !toAccountId)) return;
     // N33 (third-pass 2026-12-07): refuse a self-transfer — picking "to"
     // first and then changing "from" to the same account used to save a
@@ -95,7 +111,7 @@ export const AddFinanceTransactionModal: React.FC<Props> = ({ type, onClose, edi
     if (editingTx) {
       updateFinanceTransaction(editingTx.id, {
         amount: parseFloat(amount),
-        categoryId: type !== 'transfer' ? categoryId : '',
+        categoryId: type !== 'transfer' && type !== 'adjustment' ? categoryId : (editingTx.categoryId || ''),
         accountId,
         toAccountId: type === 'transfer' ? toAccountId : undefined,
         date,
@@ -292,7 +308,7 @@ export const AddFinanceTransactionModal: React.FC<Props> = ({ type, onClose, edi
                 />
               </div>
 
-              {type !== 'transfer' && (
+              {type !== 'transfer' && type !== 'adjustment' && (
                 <div>
                   <label className="block text-xs font-bold text-text-muted mb-1.5">{_t('التصنيف', 'Category', 'Kategorie')}</label>
                   <button 
@@ -314,7 +330,7 @@ export const AddFinanceTransactionModal: React.FC<Props> = ({ type, onClose, edi
                     className="w-full px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-sm focus:ring-1 focus:ring-primary outline-none"
                   >
                     <option value="" disabled>{_t('اختر...', 'Select...', 'Wählen...')}</option>
-                    {financeAccounts.filter(a => !a.deleted).map(a => (
+                    {activeAccounts.map(a => (
                       <option key={a.id} value={a.id}>{a.name}</option>
                     ))}
                   </select>
@@ -329,7 +345,7 @@ export const AddFinanceTransactionModal: React.FC<Props> = ({ type, onClose, edi
                       className="w-full px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-sm focus:ring-1 focus:ring-primary outline-none"
                     >
                       <option value="">{_t('اختر...', 'Select...', 'Wählen...')}</option>
-                      {financeAccounts.filter(a => !a.deleted && a.id !== accountId).map(a => (
+                      {activeAccounts.filter(a => a.id !== accountId).map(a => (
                         <option key={a.id} value={a.id}>{a.name}</option>
                       ))}
                     </select>
@@ -378,9 +394,12 @@ export const AddFinanceTransactionModal: React.FC<Props> = ({ type, onClose, edi
                   {_t('لا يمكن التحويل بين عملتين مختلفتين — سجّل كل جهة بعملتها (مصروف من الأول ودخل للثاني بالمبلغ الفعلي).', 'Transfers between different currencies are not supported — record each side in its own currency.', 'Überweisungen zwischen verschiedenen Währungen sind nicht möglich – erfassen Sie jede Seite in ihrer Währung.')}
                 </p>
               )}
-              <button 
-                onClick={handleSave} 
-                disabled={!amount || parseFloat(amount) <= 0 || !accountId || (type === 'transfer' && !toAccountId) || (type === 'transfer' && accountId === toAccountId) || (type === 'transfer' && isCrossCurrencyTransfer(activeAccounts.find(a => a.id === accountId), activeAccounts.find(a => a.id === toAccountId))) || (type !== 'transfer' && !categoryId)}
+              {saveError && (
+                <p className="text-[11px] font-bold text-rose-600 dark:text-rose-400 bg-rose-500/10 border border-rose-500/20 rounded-lg px-2.5 py-2">{saveError}</p>
+              )}
+              <button
+                onClick={handleSave}
+                disabled={!canSaveFinanceTransactionForm({ type, amount, categoryId, accountId, toAccountId, crossCurrency: type === 'transfer' && isCrossCurrencyTransfer(activeAccounts.find(a => a.id === accountId), activeAccounts.find(a => a.id === toAccountId)) })}
                 className="w-full flex items-center justify-center gap-2 py-3 bg-primary hover:bg-primary-hover text-white rounded-xl font-bold disabled:opacity-50 mt-2 transition-colors cursor-pointer shadow-2xs"
               >
                 <Save className="w-5 h-5" />

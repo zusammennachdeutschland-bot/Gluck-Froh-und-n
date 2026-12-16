@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   RefreshCw, AlertTriangle, ExternalLink, Sparkles,
   Check, X, BookOpen, ShieldCheck, Link2, Layers, ChevronDown, ChevronUp, Edit3, Copy
@@ -118,6 +118,7 @@ export const GrainLessonMatcherPanel: React.FC<GrainLessonMatcherPanelProps> = (
   const [activeDraft, setActiveDraft] = useState<GrainEducationalDraft | null>(null);
   const [editableLernstudioTitle, setEditableLernstudioTitle] = useState('');
   const [lernstudioSavedIds, setLernstudioSavedIds] = useState<Record<string, boolean>>({});
+  const lernstudioSavingRef = useRef<Set<string>>(new Set());
 
   // Hydrate cached recordings & connection status
   useEffect(() => {
@@ -463,36 +464,47 @@ export const GrainLessonMatcherPanel: React.FC<GrainLessonMatcherPanelProps> = (
 
   const handleSaveApprovedLernstudioDraft = async () => {
     if (!activeDraft) return;
-    const draftSet = buildLernstudioDraftFromGrainEducationalDraft(activeDraft, {
-      title: editableLernstudioTitle.trim() || undefined,
-      grade: selectedLesson.grade || 'A1',
-      level: 'A1'
-    });
-
-    const raw = await storage.getItem<any>('ags19_lernstudio_data');
-    let parsed: { customSets?: any[]; progress?: any } = { customSets: [], progress: {} };
-    if (raw) {
-      if (typeof raw === 'string') {
-        try {
-          parsed = JSON.parse(raw);
-        } catch {}
-      } else if (typeof raw === 'object') {
-        parsed = raw;
-      }
-    }
-    const existingSets = Array.isArray(parsed.customSets) ? parsed.customSets : [];
-    parsed.customSets = [draftSet, ...existingSets];
-    await storage.setItem('ags19_lernstudio_data', JSON.stringify(parsed));
-
+    // Review 17 #40: claim synchronously — the disabled state only lands
+    // after the storage await, so a fast double-tap saved two copies.
+    if (lernstudioSavingRef.current.has(activeDraft.recordingId)) return;
+    lernstudioSavingRef.current.add(activeDraft.recordingId);
     setLernstudioSavedIds((prev) => ({ ...prev, [activeDraft.recordingId]: true }));
-    if (triggerToast) {
-      triggerToast(
-        _t(
-          'تم حفظ مسودة Lernstudio المعتمدة في مكتبتك بنجاح!',
-          'Approved Lernstudio draft saved to your library!',
-          'Lernstudio-Entwurf in der Bibliothek gespeichert!'
-        )
-      );
+    try {
+      const draftSet = buildLernstudioDraftFromGrainEducationalDraft(activeDraft, {
+        title: editableLernstudioTitle.trim() || undefined,
+        grade: selectedLesson.grade || 'A1',
+        level: 'A1'
+      });
+
+      const raw = await storage.getItem<any>('ags19_lernstudio_data');
+      let parsed: { customSets?: any[]; progress?: any } = { customSets: [], progress: {} };
+      if (raw) {
+        if (typeof raw === 'string') {
+          try {
+            parsed = JSON.parse(raw);
+          } catch {}
+        } else if (typeof raw === 'object') {
+          parsed = raw;
+        }
+      }
+      const existingSets = Array.isArray(parsed.customSets) ? parsed.customSets : [];
+      parsed.customSets = [draftSet, ...existingSets];
+      await storage.setItem('ags19_lernstudio_data', JSON.stringify(parsed));
+
+      setLernstudioSavedIds((prev) => ({ ...prev, [activeDraft.recordingId]: true }));
+      if (triggerToast) {
+        triggerToast(
+          _t(
+            'تم حفظ مسودة Lernstudio المعتمدة في مكتبتك بنجاح!',
+            'Approved Lernstudio draft saved to your library!',
+            'Lernstudio-Entwurf in der Bibliothek gespeichert!'
+          )
+        );
+      }
+    } catch {
+      // Save failed: release the claim so the teacher can retry.
+      lernstudioSavingRef.current.delete(activeDraft.recordingId);
+      setLernstudioSavedIds((prev) => ({ ...prev, [activeDraft.recordingId]: false }));
     }
   };
 

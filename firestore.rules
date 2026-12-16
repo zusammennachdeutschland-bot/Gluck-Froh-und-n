@@ -247,24 +247,33 @@ service cloud.firestore {
       allow get: if isSignedIn() && isValidId(docId);
     }
 
-    // Shared Lernstudio library: every authenticated teacher account reads
-    // EXPLICITLY published sets; unpublished drafts are strictly owner-only.
-    // Review16 #15: a legacy doc with NO 'published' field is NOT public —
-    // the old missing-field branch let any signed-in account read it by id.
-    // Client publish (publishCustomLernstudioSetOnce) and the server both
-    // always write published + createdByUid, so the owner still reads a
-    // legacy doc via createdByUid; republishing stamps published=true.
+    // Shared Lernstudio library. Review15 #5: the raw set document's
+    // payloadJson contains the answer key (correctAnswer), so raw reads
+    // are owner/teacher-only — "published" no longer means readable by
+    // every signed-in account (a student could register and read the
+    // answers to homework built on the set). Students never read this
+    // collection: homework delivery serves the sanitized set snapshot
+    // through the server DTO, and non-teacher API reads get that same
+    // sanitized snapshot. The teacher client (signed in as the pinned
+    // teacher uid) keeps full read access for library sync.
+    // Review16 #15: a legacy doc with NO 'published' field is NOT public;
+    // client publish and the server always write published + createdByUid.
     match /lernstudio_sets/{setId} {
       // S8-72: get/list split. A list rule mentioning isValidId(setId)
       // can never be proved from a collection query's filters, so
-      // Firestore rejected EVERY list. Each list branch below is
-      // provable from one query shape: where('published','==',true),
-      // or where('createdByUid','==',uid).
+      // Firestore rejected EVERY list. isTeacher() depends only on the
+      // caller, so the teacher's published-list query stays provable;
+      // the owner branch is provable from where('createdByUid','==',uid).
+      // resource == null stays allowed for signed-in callers: set ids
+      // are not secrets (they ride the homework DTO), and the publish
+      // dedup check must distinguish "deleted" from "exists" for the
+      // owner. Only the document CONTENTS are owner/teacher-only.
       allow get: if isSignedIn() && isValidId(setId) && (
-        (resource.data.get('published', false) == true) ||
-        (resource.data.get('createdByUid', '') == request.auth.uid)
+        resource == null ||
+        isTeacher() ||
+        resource.data.get('createdByUid', '') == request.auth.uid
       );
-      allow list: if isSignedIn() && resource.data.published == true;
+      allow list: if isTeacher();
       allow list: if isSignedIn() && resource.data.createdByUid == request.auth.uid;
       // Review14 #7: publishing is teacher-only (single-teacher app, see
       // isTeacher). Any self-registered account could otherwise publish
@@ -372,10 +381,15 @@ service cloud.firestore {
     // data ever added to the doc), so get/list are owner-only; the management
     // page lists with where(ownerUid == uid).
     match /parent_portal_tokens/{token} {
-      // A get of a not-yet-existing doc (token collision check at creation)
-      // must be allowed: resource is null then, so the owner check cannot
-      // run — and a missing doc reveals nothing.
-      allow get: if isSignedIn()
+      // Review15 #25: the old rule allowed any signed-in account to get
+      // a NONEXISTENT token doc (resource == null) while an existing
+      // foreign token denied — an existence oracle for portal tokens,
+      // defeating the server's uniform-404 design. Token creation (the
+      // collision check getDoc in createTokenDoc) always runs signed in
+      // as the pinned teacher, so get is teacher-only: strangers get
+      // the same denial whether the token exists or not, and the
+      // teacher's collision check / token-doc read keep working.
+      allow get: if isTeacher()
         && isValidId(token)
         && (resource == null || existing().ownerUid == request.auth.uid);
 

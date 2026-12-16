@@ -638,8 +638,10 @@ async function performElectronZoomFetch(url, init, retriesLeft = 3, opts = {}) {
   // ambiguous failure would mint a duplicate resource (a second Zoom
   // meeting), so POSTs are never retried here unless the caller
   // explicitly opts in (the OAuth token mint creates no duplicate
-  // resource). Retries after a 429/5xx RESPONSE stay safe for every
-  // method: the first attempt definitively failed server-side.
+  // resource). Review17 #26: a 5xx RESPONSE to a create POST is
+  // ambiguous too (gateway 502 after Zoom created the meeting), so
+  // non-idempotent POSTs retry only on 429; idempotent methods keep
+  // the 429/5xx retry.
   const allowAmbiguousRetry = opts.allowAmbiguousRetry === true || method !== 'POST';
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 15000);
@@ -650,7 +652,7 @@ async function performElectronZoomFetch(url, init, retriesLeft = 3, opts = {}) {
     }
     const bodyText = await resp.text();
     const retryAfter = resp.headers.get('retry-after') || undefined;
-    if ((resp.status === 429 || resp.status >= 500) && retriesLeft > 0) {
+    if ((resp.status === 429 || (resp.status >= 500 && allowAmbiguousRetry)) && retriesLeft > 0) {
       const waitMs = retryAfter
         ? Math.min(5000, Math.max(400, Number(retryAfter) * 1000 || 1000))
         : Math.min(3500, 450 * (4 - Math.min(3, retriesLeft)));
@@ -670,7 +672,11 @@ async function performElectronZoomFetch(url, init, retriesLeft = 3, opts = {}) {
 }
 
 async function getElectronZoomAccessToken(creds, forceRefresh = false) {
-  if (!forceRefresh && cachedElectronZoomToken && cachedElectronZoomToken.expiresAtMs > Date.now() + 5 * 60 * 1000) {
+  // Review17 #27: cached token is bound to the account/client it was
+  // minted for; a late fetch for the old account must not pair with
+  // newly connected credentials.
+  const credsKey = `${creds.accountId}\n${creds.clientId}`;
+  if (!forceRefresh && cachedElectronZoomToken && cachedElectronZoomToken.credsKey === credsKey && cachedElectronZoomToken.expiresAtMs > Date.now() + 5 * 60 * 1000) {
     return { ok: true, accessToken: cachedElectronZoomToken.accessToken };
   }
   const basicAuth = Buffer.from(`${creds.clientId}:${creds.clientSecret}`, 'utf8').toString('base64');
@@ -700,7 +706,7 @@ async function getElectronZoomAccessToken(creds, forceRefresh = false) {
     const accessToken = String(parsed.access_token || '').trim();
     const expiresInSec = Math.max(120, Number(parsed.expires_in) || 3600);
     if (!accessToken) return { ok: false, status: 502, error: 'Zoom OAuth response omitted access_token.' };
-    cachedElectronZoomToken = { accessToken, expiresAtMs: Date.now() + expiresInSec * 1000 };
+    cachedElectronZoomToken = { accessToken, expiresAtMs: Date.now() + expiresInSec * 1000, credsKey };
     return { ok: true, accessToken };
   } catch {
     return { ok: false, status: 502, error: 'Invalid JSON response from Zoom OAuth server.' };
@@ -1002,26 +1008,29 @@ function registerZoomSecureIpcHandlers() {
     if (!creds) return { ok: false, httpStatus: 401, error: 'Zoom credentials are not configured.' };
     const tokenRes = await getElectronZoomAccessToken(creds);
     if (!tokenRes.ok || !tokenRes.accessToken) return { ok: false, httpStatus: 502, error: tokenRes.error || 'OAuth token unavailable.' };
+    // Review17 #25: presence-based PATCH (see zoomServerProxy) — only
+    // fields the caller sent go upstream; defaults must not reset
+    // existing meeting settings on a partial edit.
+    const has = (k) => payload?.[k] !== undefined && payload?.[k] !== null && payload?.[k] !== '';
     const topic = String(payload?.topic || '').trim().slice(0, 200);
     const startTime = String(payload?.startTime || '').trim();
     const duration = Math.max(15, Math.min(300, Number(payload?.duration) || 60));
-    const timezone = String(payload?.timezone || creds.defaultTimezone || 'Africa/Cairo').trim() || 'Africa/Cairo';
-    const weeklyDay = Math.max(1, Math.min(7, Number(payload?.weeklyDay) || 2));
-    const repeatInterval = Number(payload?.repeatInterval) === 2 ? 2 : 1;
-    const patchBody = {
-      type: 8,
-      duration,
-      timezone,
-      recurrence: { type: 2, repeat_interval: repeatInterval, weekly_days: String(weeklyDay), end_times: 50 },
-      settings: {
-        waiting_room: payload?.waitingRoom === true
-      }
-    };
+    const patchBody = { settings: {} };
     if (topic) patchBody.topic = topic;
     if (startTime) patchBody.start_time = startTime;
+    if (has('duration')) patchBody.duration = duration;
+    if (has('timezone')) patchBody.timezone = String(payload.timezone).trim().slice(0, 64);
+    if (has('weeklyDay') || has('repeatInterval')) {
+      const weeklyDay = Math.max(1, Math.min(7, Number(payload?.weeklyDay) || 2));
+      const repeatInterval = Number(payload?.repeatInterval) === 2 ? 2 : 1;
+      patchBody.type = 8;
+      patchBody.recurrence = { type: 2, repeat_interval: repeatInterval, weekly_days: String(weeklyDay), end_times: 50 };
+    }
+    if (typeof payload?.waitingRoom === 'boolean') patchBody.settings.waiting_room = payload.waitingRoom;
     // OLD-ZOOM-REC: pass auto-recording through on PATCH (cloud only — never
     // send 'none', which would switch off recording on a meeting that had it).
     if (payload?.autoRecording === 'cloud') patchBody.settings.auto_recording = 'cloud';
+    if (Object.keys(patchBody.settings).length === 0) delete patchBody.settings;
     // F27 (fourth pass): refresh-once-and-retry on 401, exactly like
     // list/get/delete already do — PATCH is idempotent, so the retry is
     // safe. Without this a server-side-revoked cached token fails every

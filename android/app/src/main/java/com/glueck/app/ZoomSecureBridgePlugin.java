@@ -76,6 +76,8 @@ public class ZoomSecureBridgePlugin extends Plugin {
     // Ephemeral in-memory OAuth access token cache (never written to disk or sent to JS)
     private volatile String cachedAccessToken = null;
     private volatile long cachedAccessTokenExpiresAtMs = 0L;
+    // Review17 #27: account/client the cached token was minted for.
+    private volatile String cachedAccessTokenCredsKey = null;
 
     private static class HttpResult {
         final int status;
@@ -246,6 +248,7 @@ public class ZoomSecureBridgePlugin extends Plugin {
     private void clearStoredCredentials(@NonNull Context context) {
         cachedAccessToken = null;
         cachedAccessTokenExpiresAtMs = 0L;
+        cachedAccessTokenCredsKey = null;
         try {
             SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
             prefs.edit().clear().apply();
@@ -326,7 +329,12 @@ public class ZoomSecureBridgePlugin extends Plugin {
                 }
             }
 
-            if ((status == 429 || status >= 500) && retriesLeft > 0) {
+            // Review17 #26: a 5xx to a create POST is ambiguous (gateway
+            // may answer after Zoom created the meeting) — retry only
+            // 429 there; OAuth token mint creates nothing and may retry.
+            boolean allowAmbiguousRetry = !"POST".equalsIgnoreCase(method)
+                || urlString.contains("/oauth/token");
+            if ((status == 429 || (status >= 500 && allowAmbiguousRetry)) && retriesLeft > 0) {
                 long waitMs = Math.min(3500L, 450L * (4L - Math.min(3, retriesLeft)));
                 if (retryAfter != null) {
                     try {
@@ -343,7 +351,9 @@ public class ZoomSecureBridgePlugin extends Plugin {
 
             return new HttpResult(status, sb.toString().trim(), retryAfter);
         } catch (Exception ex) {
-            if (retriesLeft > 0) {
+            boolean allowAmbiguousRetry = !"POST".equalsIgnoreCase(method)
+                || urlString.contains("/oauth/token");
+            if (retriesLeft > 0 && allowAmbiguousRetry) {
                 try {
                     Thread.sleep(Math.min(3000L, 450L * (4L - Math.min(3, retriesLeft))));
                 } catch (InterruptedException ie) {
@@ -361,14 +371,17 @@ public class ZoomSecureBridgePlugin extends Plugin {
     }
 
     private TokenResult getZoomAccessToken(@NonNull JSONObject creds, boolean forceRefresh) {
-        long now = System.currentTimeMillis();
-        if (!forceRefresh && cachedAccessToken != null && cachedAccessTokenExpiresAtMs > now + 5L * 60L * 1000L) {
-            return new TokenResult(true, 200, cachedAccessToken, null);
-        }
-
         String accountId = creds.optString("accountId", "").trim();
         String clientId = creds.optString("clientId", "").trim();
         String clientSecret = creds.optString("clientSecret", "").trim();
+        // Review17 #27: never serve a token minted for other credentials.
+        String credsKey = accountId + "\n" + clientId;
+        long now = System.currentTimeMillis();
+        if (!forceRefresh && cachedAccessToken != null
+            && credsKey.equals(cachedAccessTokenCredsKey)
+            && cachedAccessTokenExpiresAtMs > now + 5L * 60L * 1000L) {
+            return new TokenResult(true, 200, cachedAccessToken, null);
+        }
 
         String rawBasic = clientId + ":" + clientSecret;
         String basicB64 = Base64.encodeToString(rawBasic.getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
@@ -414,6 +427,7 @@ public class ZoomSecureBridgePlugin extends Plugin {
             }
             cachedAccessToken = accessToken;
             cachedAccessTokenExpiresAtMs = System.currentTimeMillis() + expiresInSec * 1000L;
+            cachedAccessTokenCredsKey = credsKey;
             return new TokenResult(true, 200, accessToken, null);
         } catch (Exception e) {
             return new TokenResult(false, 502, null, "Invalid JSON response from Zoom OAuth server.");
@@ -586,6 +600,7 @@ public class ZoomSecureBridgePlugin extends Plugin {
             try {
                 cachedAccessToken = null;
                 cachedAccessTokenExpiresAtMs = 0L;
+                cachedAccessTokenCredsKey = null;
 
                 JSONObject tempCreds = new JSONObject();
                 tempCreds.put("accountId", accountId);
@@ -921,6 +936,15 @@ public class ZoomSecureBridgePlugin extends Plugin {
             return;
         }
 
+        // Review17 #25: presence-based PATCH — defaults must not reset
+        // existing meeting settings on a partial edit.
+        final JSObject callData = call.getData();
+        final boolean hasDuration = callData != null && callData.has("duration") && !callData.isNull("duration");
+        final boolean hasTimezone = callData != null && callData.has("timezone") && !callData.isNull("timezone");
+        final boolean hasRecurrence = callData != null
+            && ((callData.has("weeklyDay") && !callData.isNull("weeklyDay"))
+                || (callData.has("repeatInterval") && !callData.isNull("repeatInterval")));
+        final boolean hasWaitingRoom = callData != null && callData.has("waitingRoom") && !callData.isNull("waitingRoom");
         final String topic = (call.getString("topic", "") != null ? call.getString("topic", "").trim() : "");
         final String startTime = (call.getString("startTime", "") != null ? call.getString("startTime", "").trim() : "");
         Integer durationBoxed = call.getInt("duration", 60);
@@ -946,7 +970,9 @@ public class ZoomSecureBridgePlugin extends Plugin {
                 recurrence.put("end_times", 50);
 
                 JSONObject settings = new JSONObject();
-                settings.put("waiting_room", waitingRoom);
+                if (hasWaitingRoom) {
+                    settings.put("waiting_room", waitingRoom);
+                }
                 // OLD-ZOOM-REC: a pre-existing meeting updated via PATCH must get cloud
                 // auto-recording like a newly created one, or its recording never arrives
                 // via Grain. Only ever ADD it: when the caller does not ask for 'cloud',
@@ -957,11 +983,19 @@ public class ZoomSecureBridgePlugin extends Plugin {
                 }
 
                 JSONObject patchBody = new JSONObject();
-                patchBody.put("type", 8);
-                patchBody.put("duration", duration);
-                patchBody.put("timezone", timezone);
-                patchBody.put("recurrence", recurrence);
-                patchBody.put("settings", settings);
+                if (hasRecurrence) {
+                    patchBody.put("type", 8);
+                    patchBody.put("recurrence", recurrence);
+                }
+                if (hasDuration) {
+                    patchBody.put("duration", duration);
+                }
+                if (hasTimezone) {
+                    patchBody.put("timezone", timezone);
+                }
+                if (settings.length() > 0) {
+                    patchBody.put("settings", settings);
+                }
                 if (!topic.isEmpty()) {
                     patchBody.put("topic", topic.length() > 200 ? topic.substring(0, 200) : topic);
                 }

@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { checkOverlap } from '../utils/lessonUtils';
+import { getLessonsForDate } from '../utils/dailyLessonUtils';
 import { useApp } from '../context/AppContext';
 import { formatLocalDate, getNearestHourTime } from '../utils/timeUtils';
 import { PREDEFINED_GRADES, COURSE_LEVELS, SCHOOL_GRADES } from '../data/initialData';
@@ -10,8 +11,30 @@ interface AddQuickLessonModalProps {
   onClose: () => void;
 }
 
+
+/**
+ * Review18 #39: the paid amount that matches the chosen status.
+ * 'partial' used to have NO amount field: picking it directly saved
+ * paid=0, and switching paid -> partial saved the full amount. Now
+ * partial carries the teacher-entered amount and is only valid
+ * strictly between 0 and the amount due (never an invented figure).
+ */
+export function resolveQuickLessonPayment(
+  status: PaymentStatus,
+  amountDue: number,
+  amountPaid: number
+): { amountPaid: number; valid: boolean } {
+  const due = Math.max(0, Number(amountDue) || 0);
+  const paid = Math.max(0, Number(amountPaid) || 0);
+  if (status === 'paid') return { amountPaid: due, valid: true };
+  if (status === 'partial') {
+    return { amountPaid: paid, valid: paid > 0 && paid < due };
+  }
+  return { amountPaid: 0, valid: true };
+}
+
 export const AddQuickLessonModal: React.FC<AddQuickLessonModalProps> = ({ onClose }) => {
-  const { addQuickLesson, profile, lessons, t, _t } = useApp();
+  const { addQuickLesson, profile, groups, groupWeeklySessions, getFullLessonsSnapshot, t, _t } = useApp();
 
   const todayStr = formatLocalDate();
 
@@ -40,14 +63,24 @@ export const AddQuickLessonModal: React.FC<AddQuickLessonModalProps> = ({ onClos
   
   const findConflict = (checkTime: string) => {
     const dummyLesson = { id: 'dummy', date, time: checkTime, durationMinutes: 60 };
-    return lessons.find(l => l.status !== 'cancelled' && checkOverlap(dummyLesson, l));
+    // Review18 #13: stored lessons PLUS projected weekly-schedule
+    // lessons for that date (same source as AddLessonModal) — a slot
+    // that only exists as a projection still conflicts, and deleted /
+    // cancelled lessons never do (getLessonsForDate drops them;
+    // checkOverlap also refuses deleted rows).
+    const lessonsOnDate = getLessonsForDate(date, getFullLessonsSnapshot(), groups, groupWeeklySessions, {
+      defaultZoomLink: profile.defaultZoomLink,
+    });
+    return lessonsOnDate.find(l => l.status !== 'cancelled' && !l.deleted && checkOverlap(dummyLesson, l));
   };
   const conflictingLesson = findConflict(time);
   const hasConflict = !!conflictingLesson;
 
+  const resolvedPayment = resolveQuickLessonPayment(paymentStatus, amountDue, amountPaid);
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!studentName.trim() || hasConflict) return;
+    if (!studentName.trim() || hasConflict || !resolvedPayment.valid) return;
 
     addQuickLesson({
       studentName: studentName.trim(),
@@ -58,7 +91,7 @@ export const AddQuickLessonModal: React.FC<AddQuickLessonModalProps> = ({ onClos
       type,
       grade,
       amountDue: Number(amountDue),
-      amountPaid: Number(amountPaid),
+      amountPaid: resolvedPayment.amountPaid,
       paymentStatus,
       durationMinutes: 60,
       status: 'scheduled',
@@ -253,6 +286,30 @@ export const AddQuickLessonModal: React.FC<AddQuickLessonModalProps> = ({ onClos
             </div>
           </div>
 
+          {/* Review18 #39: partial payment needs its paid-amount field. */}
+          {paymentStatus === 'partial' && (
+            <div className="space-y-1">
+              <label className="text-xs font-bold text-text-main flex items-center gap-1">
+                <DollarSign className="w-3.5 h-3.5 text-primary" />
+                {_t('المبلغ المدفوع', 'Amount paid', 'Bezahlter Betrag')} ({profile.currency}) *
+              </label>
+              <input
+                type="number"
+                required
+                min="1"
+                max={Math.max(0, amountDue - 1)}
+                value={amountPaid || ''}
+                onChange={(e) => setAmountPaid(Number(e.target.value))}
+                className="w-full bg-surface-hover text-text-main text-xs font-mono font-bold p-2 rounded-lg border border-surface-border/80 dark:border-surface-border-soft/80 focus:bg-surface dark:focus:bg-slate-900 focus:outline-none focus:ring-2 focus:ring-primary/10 focus:border-primary-border transition-colors"
+              />
+              {!resolvedPayment.valid && (
+                <p className="text-[11px] font-bold text-amber-700 dark:text-amber-300">
+                  {_t('اكتب مبلغًا مدفوعًا أكبر من صفر وأقل من المبلغ المستحق.', 'Enter a paid amount above 0 and below the amount due.', 'Bezahlten Betrag über 0 und unter dem fälligen Betrag eingeben.')}
+                </p>
+              )}
+            </div>
+          )}
+
           {/* Grade / Course Level (Optional) */}
           <div className="space-y-1">
             <label className="text-xs font-bold text-text-main">{t('students_grade')}</label>
@@ -290,9 +347,9 @@ export const AddQuickLessonModal: React.FC<AddQuickLessonModalProps> = ({ onClos
 
           <button
             type="submit"
-            disabled={hasConflict}
+            disabled={hasConflict || !resolvedPayment.valid}
             className={`w-full text-white font-black text-xs py-2.5 rounded-lg transition-all flex items-center justify-center gap-2 cursor-pointer mt-2 border ${
-              hasConflict 
+              hasConflict || !resolvedPayment.valid
                 ? 'bg-slate-300 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-500 cursor-not-allowed opacity-70' 
                 : 'bg-primary border-primary-border hover:bg-primary text-white shadow-sm'
             }`}
