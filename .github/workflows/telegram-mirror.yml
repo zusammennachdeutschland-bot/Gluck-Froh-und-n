@@ -44,6 +44,9 @@
 
 name: telegram-mirror
 
+permissions:
+  contents: read
+
 on:
   schedule:
     # Once every hour (UTC). ~40 lessons/week means ~1 upload per run on
@@ -84,7 +87,7 @@ jobs:
         # Telethon pinned (GitHub archived 2026-02-21, moved to Codeberg;
         # PyPI 1.45.0, 2026-09-10) + Firestore client. Runtime deps ONLY —
         # do NOT add them to the app's package.json; the app never uses them.
-        run: pip install "telethon==1.45.0" "google-cloud-firestore"
+        run: pip install "telethon==1.45.0" "google-cloud-firestore==2.34.3"
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
