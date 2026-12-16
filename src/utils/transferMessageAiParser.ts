@@ -33,7 +33,7 @@
 
 import { generateAiText } from '../services/aiLogicService';
 import { normalizeSearchText } from './nameUtils';
-import { normalizeArabicIndicDigits } from './instapaySmsParser';
+import { normalizeArabicIndicDigits, parseAmountText } from './instapaySmsParser';
 import { isEgyptianMobile, normalizePhoneDigits } from './vodafoneCashSmsParser';
 
 export type AiTransferChannel = 'instapay' | 'vodafonecash' | 'bank' | 'unknown';
@@ -173,13 +173,49 @@ export function normalizeTransferReference(raw: unknown): string {
 }
 
 /**
+ * Cross-checks extracted fields against the message text itself
+ * (review16 #2): the model can hallucinate an amount/reference/name
+ * that never appears in the SMS, and the teacher's confirmation tap
+ * must not be the only guard. Amount must equal a number token in
+ * the message (Arabic-Indic digits and ٬/٫ separators normalized the
+ * same way the regex parsers read them); reference must appear in
+ * canonical form; sender name must appear after the same search
+ * normalization used for matching. Returns false on any mismatch.
+ */
+function aiFieldsAppearInMessage(
+  messageText: string,
+  fields: { amount: number; reference: string; senderName: string; senderPhone: string | null }
+): boolean {
+  const normalized = normalizeArabicIndicDigits(messageText)
+    .replace(/[٬]/g, ',')
+    .replace(/[٫]/g, '.');
+  const amountTokens = normalized.match(/\d[\d,]*(?:\.\d+)?/g) || [];
+  if (!amountTokens.some((token) => parseAmountText(token) === fields.amount)) return false;
+  if (!normalizeTransferReference(messageText).includes(fields.reference)) return false;
+  const collapse = (s: string) => normalizeSearchText(s).replace(/\s+/g, ' ').trim();
+  if (!collapse(messageText).includes(collapse(fields.senderName))) return false;
+  // The wallet sender phone is the sender identity — a hallucinated
+  // one would misattribute the transfer, so it must appear too.
+  if (fields.senderPhone && !normalizePhoneDigits(messageText).includes(fields.senderPhone)) {
+    return false;
+  }
+  return true;
+}
+
+/**
  * Validates one parsed model answer. Returns the transfer or null —
- * never a partial/guessed transfer.
+ * never a partial/guessed transfer. When `messageText` is given (the
+ * production path always passes it), the extracted amount /
+ * reference / sender name / sender phone are cross-checked against
+ * the message and a mismatch means null (caller falls to regex).
+ * Optional walletNumber/accountLast4 that do not appear in the
+ * message are dropped, not trusted.
  */
 export function validateAiTransferJson(
   rawText: string,
   senderId: string,
-  receivedAtMs: number = Date.now()
+  receivedAtMs: number = Date.now(),
+  messageText?: string
 ): AiParsedTransfer | null {
   let parsed: Record<string, unknown>;
   try {
@@ -215,12 +251,22 @@ export function validateAiTransferJson(
   if (channel === 'vodafonecash' && !senderPhone) return null;
 
   const walletRaw = cleanAiString(parsed.walletNumber);
-  const walletNumber = walletRaw ? normalizePhoneDigits(walletRaw).slice(0, 11) : null;
+  let walletNumber = walletRaw ? normalizePhoneDigits(walletRaw).slice(0, 11) : null;
   if (walletNumber && !isEgyptianMobile(walletNumber)) return null;
 
   const last4Raw = cleanAiString(parsed.accountLast4);
-  const accountLast4 = last4Raw ? last4Raw.replace(/\D/g, '').slice(-4) : null;
+  let accountLast4 = last4Raw ? normalizeArabicIndicDigits(last4Raw).replace(/\D/g, '').slice(-4) : null;
   if (last4Raw && (!accountLast4 || accountLast4.length !== 4)) return null;
+
+  if (messageText !== undefined) {
+    if (!aiFieldsAppearInMessage(messageText, { amount, reference, senderName, senderPhone })) {
+      return null;
+    }
+    // Optional fields: drop (never trust) values absent from the text.
+    const messageDigits = normalizePhoneDigits(messageText);
+    if (walletNumber && !messageDigits.includes(walletNumber)) walletNumber = null;
+    if (accountLast4 && !messageDigits.includes(accountLast4)) accountLast4 = null;
+  }
 
   return {
     source: channel,
@@ -266,5 +312,5 @@ export async function parseTransferMessageWithAi(
     return null;
   }
   if (!raw || !raw.trim()) return null;
-  return validateAiTransferJson(raw, opts.senderId || '', opts.receivedAtMs ?? Date.now());
+  return validateAiTransferJson(raw, opts.senderId || '', opts.receivedAtMs ?? Date.now(), text);
 }

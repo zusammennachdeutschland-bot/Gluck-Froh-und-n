@@ -225,6 +225,25 @@ export function parseVodafoneCashSms(
   };
 }
 
+/**
+ * Lightweight inbound-transfer markers — the cheap offline gate that
+ * decides whether a Vodafone-sender message may reach the AI layer
+ * at all (review16 #3), mirroring hasInstaPayArabicMarkers. Without
+ * it every Vodafone OTP/balance/promo was sent to the AI (external
+ * exposure + quota burn). Arabic: «تم استلام» + «مبلغ» + a digit.
+ * English: received + Vodafone Cash/wallet + a digit. Outbound
+ * («تم تحويل») and non-transfer mail never pass. NOT a parse — the
+ * full shape is still required by parseVodafoneCashSms / the
+ * validated AI answer.
+ */
+export function hasVodafoneCashTransferMarkers(body: string | undefined | null): boolean {
+  const text = (body || '').trim();
+  if (!text || !/[0-9٠-٩۰-۹]/.test(text)) return false;
+  if (/تم استلام/.test(text) && /مبلغ/.test(text)) return true;
+  const lower = text.toLowerCase();
+  return /received/.test(lower) && /(vodafone cash|wallet)/.test(lower);
+}
+
 /** Convenience wrapper returning the transfer or null. */
 export function parseVodafoneCashSmsOrNull(
   senderId: string | undefined | null,

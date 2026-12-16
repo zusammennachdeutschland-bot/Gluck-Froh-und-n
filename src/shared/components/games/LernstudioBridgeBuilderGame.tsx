@@ -5,7 +5,7 @@ import { ArrowLeft, Volume2, RotateCcw, Navigation, Heart, Clock } from 'lucide-
 import { GameStageBanner, SharedVictoryTrophyArt } from '../GameArtAssets';
 import { useGameEffects } from '../effects/useGameEffects';
 import { GameSetupConfig } from '../LernstudioGameSetupScreen';
-import { decideTemplateGameEnd, TemplateChoice, useTemplateGameSession } from './useTemplateGameQuestions';
+import { decideTemplateGameEnd, TemplateChoice, useTemplateGameSession, pickGameText } from './useTemplateGameQuestions';
 
 interface Props {
   set: LernstudioSet;
@@ -24,6 +24,7 @@ export const LernstudioBridgeBuilderGame: React.FC<Props> = ({
   onBack
 }) => {
   const isRtl = language === 'ar';
+  const tr = (ar: string, en: string, de: string) => pickGameText(language, ar, en, de);
   const displayTitle = getLocalizedSetTitle(set, language);
   const { triggerSparkles, triggerScorePopup, triggerCelebration, EffectsOverlay, SettingsBar } = useGameEffects(language);
 
@@ -123,8 +124,8 @@ export const LernstudioBridgeBuilderGame: React.FC<Props> = ({
   if (!currentQuestion || totalQuestions === 0) {
     return (
       <div className="p-6 text-center space-y-4">
-        <p className="text-text-muted">هذه المجموعة تحتاج إلى كلمات إضافية للعب.</p>
-        <button onClick={onBack} className="px-4 py-2 bg-primary text-white rounded-xl">عودة</button>
+        <p className="text-text-muted">{tr('هذه المجموعة تحتاج إلى كلمات إضافية للعب.', 'This set needs more words to play.', 'Dieses Set braucht mehr Wörter zum Spielen.')}</p>
+        <button onClick={onBack} className="px-4 py-2 bg-primary text-white rounded-xl min-h-[44px]">{tr('عودة', 'Back', 'Zurück')}</button>
       </div>
     );
   }
@@ -155,7 +156,7 @@ export const LernstudioBridgeBuilderGame: React.FC<Props> = ({
             setIsVictory(true);
             safePlaySound('victory');
             safePlayVoiceFeedback('victory');
-            triggerCelebration('اكتمل الجسر وتم العبور بنجاح! 🌉', `النقاط: ${nextScore}`);
+            triggerCelebration(tr('اكتمل الجسر وتم العبور بنجاح! 🌉', 'Bridge complete — you crossed safely! 🌉', 'Brücke fertig — sicher überquert! 🌉'), `${tr('النقاط:', 'Score:', 'Punkte:')} ${nextScore}`);
           } else {
             setIsGameOver(true);
             safePlaySound('wrong');
@@ -225,11 +226,11 @@ export const LernstudioBridgeBuilderGame: React.FC<Props> = ({
       <div className="bg-surface border border-surface-border p-4 rounded-3xl shadow-sm flex items-center justify-between gap-3 flex-wrap">
         <div className="flex items-center gap-3">
           <button type="button" onClick={onBack} aria-label={isRtl ? 'العودة للألعاب' : language === 'de' ? 'Zurück zu den Spielen' : 'Back to games'} title={isRtl ? 'العودة للألعاب' : language === 'de' ? 'Zurück zu den Spielen' : 'Back to games'} className="p-3 min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-2xl bg-surface-hover text-text-muted hover:text-text-main cursor-pointer">
-            <ArrowLeft className={`w-5 h-5 ${isRtl ? '' : 'rotate-180'}`} />
+            <ArrowLeft className={`w-5 h-5 ${isRtl ? 'rotate-180' : ''}`} />
           </button>
           <div className="flex items-center gap-2">
             <span className="text-2xl">🌉</span>
-            <h1 className="text-base sm:text-lg font-black text-text-main">بناء الجسر (Bridge Builder)</h1>
+            <h1 className="text-base sm:text-lg font-black text-text-main">{tr('بناء الجسر', 'Bridge Builder', 'Brückenbauer')}</h1>
           </div>
         </div>
         <div className="flex items-center gap-2 text-xs font-black flex-wrap">
@@ -242,9 +243,9 @@ export const LernstudioBridgeBuilderGame: React.FC<Props> = ({
           <span className="px-3 py-1.5 rounded-xl bg-rose-500/10 text-rose-500 flex items-center gap-1">
             <Heart className="w-3.5 h-3.5 fill-current" /> {lives}/{maxLives}
           </span>
-          <span className="px-3 py-1.5 rounded-xl bg-primary-soft text-primary">النقاط: {score}</span>
+          <span className="px-3 py-1.5 rounded-xl bg-primary-soft text-primary">{tr('النقاط:', 'Score:', 'Punkte:')} {score}</span>
           <span className="px-3 py-1.5 rounded-xl bg-amber-500/10 text-amber-600 dark:text-amber-400">
-            ألواح الجسر: {planksBuilt}/{totalQuestions}
+            {tr('ألواح الجسر:', 'Bridge planks:', 'Brückenplanken:')} {planksBuilt}/{totalQuestions}
           </span>
         </div>
       </div>
@@ -254,22 +255,22 @@ export const LernstudioBridgeBuilderGame: React.FC<Props> = ({
         <div className="max-w-2xl w-full mx-auto my-auto space-y-5">
           <GameStageBanner
             mode="bridge_builder"
-            title="بناء الجسر (Bridge Builder)"
-            subtitle={`${displayTitle} • ابنِ الألواح الخشبية الذهبية للعبور فوق الشلال!`}
+            title={tr('بناء الجسر', 'Bridge Builder', 'Brückenbauer')}
+            subtitle={`${displayTitle} • ${tr('ابنِ الألواح الخشبية الذهبية للعبور فوق الشلال!', 'Build the golden planks to cross the waterfall!', 'Baue die goldenen Planken über den Wasserfall!')}`}
             badgeText={`${planksBuilt}/${totalQuestions} 🌉`}
           />
           <div className="bg-surface border border-surface-border p-6 rounded-3xl text-center space-y-4 shadow-sm relative overflow-hidden">
             <div className="flex justify-center items-center gap-2 text-amber-600 dark:text-amber-400 font-bold text-xs">
               <Navigation className="w-5 h-5 animate-bounce" />
-              <span>ابن الجسر للعبور إلى الضفة الأخرى!</span>
+              <span>{tr('ابن الجسر للعبور إلى الضفة الأخرى!', 'Build the bridge to the other side!', 'Baue die Brücke ans andere Ufer!')}</span>
             </div>
 
             {/* River & Bridge Visual */}
             <div className="bg-gradient-to-b from-sky-400 via-blue-500 to-sky-600 p-6 rounded-2xl text-white relative overflow-hidden shadow-inner space-y-3">
               <div className="flex justify-between items-center text-xs font-bold text-sky-100">
-                <span>⛰️ الضفة الأولى</span>
-                <span>العبور: {progressPct}%</span>
-                <span>🏝️ الضفة الثانية</span>
+                <span>⛰️ {tr('الضفة الأولى', 'First bank', 'Erstes Ufer')}</span>
+                <span>{tr('العبور:', 'Crossing:', 'Überquerung:')} {progressPct}%</span>
+                <span>🏝️ {tr('الضفة الثانية', 'Second bank', 'Zweites Ufer')}</span>
               </div>
               <div className="h-10 bg-amber-800/80 rounded-xl border border-amber-600 flex items-center px-2 gap-1 overflow-hidden">
                 {Array.from({ length: totalQuestions }).map((_, idx) => (
@@ -295,8 +296,8 @@ export const LernstudioBridgeBuilderGame: React.FC<Props> = ({
                 )}
               </div>
               <button
-                onClick={() => safeSpeak(currentQuestion.speakText)}
-                className="p-2 rounded-xl bg-primary text-white hover:bg-primary-hover transition-colors cursor-pointer shrink-0"
+                type="button" aria-label={isRtl ? 'نطق الكلمة' : language === 'de' ? 'Wort aussprechen' : 'Pronounce the word'} onClick={() => safeSpeak(currentQuestion.speakText)}
+                className="p-2 rounded-xl bg-primary text-white hover:bg-primary-hover transition-colors cursor-pointer shrink-0 min-w-[44px] min-h-[44px] inline-flex items-center justify-center"
               >
                 <Volume2 className="w-4 h-4" />
               </button>
@@ -345,20 +346,20 @@ export const LernstudioBridgeBuilderGame: React.FC<Props> = ({
           </div>
           <div className="space-y-2">
             <h2 className="text-2xl font-black text-text-main">
-              {isVictory ? 'اكتمل الجسر وتم العبور بنجاح! 🌉🏃‍♂️' : 'انهار الجسر! حاول مرة أخرى 💔'}
+              {isVictory ? tr('اكتمل الجسر وتم العبور بنجاح! 🌉🏃‍♂️', 'Bridge complete — you crossed safely! 🌉🏃‍♂️', 'Brücke fertig — sicher überquert! 🌉🏃‍♂️') : tr('انهار الجسر! حاول مرة أخرى 💔', 'The bridge collapsed! Try again 💔', 'Die Brücke ist eingestürzt! Versuch es noch einmal 💔')}
             </h2>
             <p className="text-xs text-text-muted font-bold">
               {isVictory
-                ? `جمعت ${score} نقطة وبنيت الألواح الـ ${totalQuestions} للعبور بأمان!`
-                : `جمعت ${score} نقطة وبنيت ${planksBuilt} من أصل ${totalQuestions} ألواح.`}
+                ? tr(`جمعت ${score} نقطة وبنيت الألواح الـ ${totalQuestions} للعبور بأمان!`, `You scored ${score} points and built all ${totalQuestions} planks to cross safely!`, `Du hast ${score} Punkte gesammelt und alle ${totalQuestions} Planken gebaut!`)
+                : tr(`جمعت ${score} نقطة وبنيت ${planksBuilt} من أصل ${totalQuestions} ألواح.`, `You scored ${score} points and built ${planksBuilt} of ${totalQuestions} planks.`, `Du hast ${score} Punkte gesammelt und ${planksBuilt} von ${totalQuestions} Planken gebaut.`)}
             </p>
           </div>
           <div className="flex gap-3 justify-center">
             <button onClick={handleRestart} className="px-6 py-3 bg-amber-600 text-white rounded-2xl font-bold flex items-center gap-2 cursor-pointer">
-              <RotateCcw className="w-4 h-4" /> إعادة اللعب
+              <RotateCcw className="w-4 h-4" /> {tr('إعادة اللعب', 'Play Again', 'Erneut spielen')}
             </button>
-            <button onClick={onBack} className="px-6 py-3 bg-surface-hover text-text-muted rounded-2xl font-bold cursor-pointer">
-              القائمة الرئيسية
+            <button onClick={onBack} className="px-6 py-3 bg-surface-hover text-text-muted rounded-2xl font-bold cursor-pointer min-h-[44px]">
+              {tr('القائمة الرئيسية', 'Main Menu', 'Hauptmenü')}
             </button>
           </div>
         </div>

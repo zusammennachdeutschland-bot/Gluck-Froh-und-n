@@ -1076,6 +1076,22 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
       setCreateError('يرجى اختيار فعل واحد أو مجموعة أفعال واحدة على الأقل من مكتبة الأفعال.');
       return;
     }
+    // Review 12 #22: "has deadline" checked but the date left empty
+    // silently created a homework with NO deadline, and a past date
+    // created one already expired. Both block with an honest message
+    // (today is allowed — the deadline day runs to local end-of-day).
+    if (hasDeadline) {
+      const now = new Date();
+      const todayLocal = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+      if (!deadlineDate) {
+        setCreateError('فعّلتَ «له موعد تسليم» لكن لم تختر تاريخ التسليم — اختر التاريخ أو ألغِ تفعيل الموعد.');
+        return;
+      }
+      if (deadlineDate < todayLocal) {
+        setCreateError('تاريخ التسليم في الماضي — الواجب سيكون منتهياً من لحظة إنشائه. اختر تاريخاً من اليوم فصاعداً.');
+        return;
+      }
+    }
     // B4: a homework with 0 questions must never be created (it would
     // auto-complete at 0%). This also covers the missing vocab-empty guard:
     // an empty vocab set with no verbs/grammar selected configures 0.
@@ -2433,6 +2449,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                     <label className="text-xs font-bold text-text-main">تاريخ التسليم:</label>
                     <input
                       type="date"
+                      min={(() => { const n = new Date(); return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}-${String(n.getDate()).padStart(2, '0')}`; })()}
                       value={deadlineDate}
                       disabled={!hasDeadline}
                       onChange={(e) => setDeadlineDate(e.target.value)}

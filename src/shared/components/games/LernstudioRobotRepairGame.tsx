@@ -5,7 +5,7 @@ import { GameStageBanner, SharedVictoryTrophyArt } from '../GameArtAssets';
 import { useGameEffects } from '../effects/GameEffectsOverlay';
 import { ArrowLeft, Volume2, RotateCcw, Cpu, Heart, Clock } from 'lucide-react';
 import { GameSetupConfig } from '../LernstudioGameSetupScreen';
-import { decideTemplateGameEnd, TemplateChoice, useTemplateGameSession } from './useTemplateGameQuestions';
+import { decideTemplateGameEnd, TemplateChoice, useTemplateGameSession, pickGameText } from './useTemplateGameQuestions';
 
 interface Props {
   set: LernstudioSet;
@@ -16,17 +16,18 @@ interface Props {
   onBack: () => void;
 }
 
-const ROBOT_PARTS = [
-  'الهيكل الخارجي (Main Frame)',
-  'الرأس والمعالج (Robot Head)',
-  'العين الشاشية (Digital Visor)',
-  'الهوائي المضيء (Signal Antenna)',
-  'الذراع الأيمن (Right Arm)',
-  'الذراع الأيسر (Left Arm)',
-  'قلب الطاقة (Power Core)',
-  'بطارية الليثيوم (Energy Battery)',
-  'القدم اليمنى (Right Leg)',
-  'القدم اليسرى (Left Leg)'
+// Review 14 #67: [ar, en, de] per part, picked by app language below.
+const ROBOT_PARTS: Array<[string, string, string]> = [
+  ['الهيكل الخارجي', 'Main Frame', 'Hauptrahmen'],
+  ['الرأس والمعالج', 'Robot Head', 'Roboterkopf'],
+  ['العين الشاشية', 'Digital Visor', 'Digitalvisier'],
+  ['الهوائي المضيء', 'Signal Antenna', 'Signalantenne'],
+  ['الذراع الأيمن', 'Right Arm', 'Rechter Arm'],
+  ['الذراع الأيسر', 'Left Arm', 'Linker Arm'],
+  ['قلب الطاقة', 'Power Core', 'Energiekern'],
+  ['بطارية الليثيوم', 'Energy Battery', 'Energiebatterie'],
+  ['القدم اليمنى', 'Right Leg', 'Rechtes Bein'],
+  ['القدم اليسرى', 'Left Leg', 'Linkes Bein']
 ];
 
 export const LernstudioRobotRepairGame: React.FC<Props> = ({
@@ -37,6 +38,7 @@ export const LernstudioRobotRepairGame: React.FC<Props> = ({
   onBack
 }) => {
   const isRtl = language === 'ar';
+  const tr = (ar: string, en: string, de: string) => pickGameText(language, ar, en, de);
   const displayTitle = getLocalizedSetTitle(set, language);
   const { triggerSparkles, triggerFloatingText, triggerConfetti } = useGameEffects();
 
@@ -132,8 +134,8 @@ export const LernstudioRobotRepairGame: React.FC<Props> = ({
   if (!currentQuestion || totalQuestions === 0) {
     return (
       <div className="p-6 text-center space-y-4">
-        <p className="text-text-muted">هذه المجموعة تحتاج إلى كلمات إضافية للعب.</p>
-        <button onClick={onBack} className="px-4 py-2 bg-primary text-white rounded-xl">عودة</button>
+        <p className="text-text-muted">{tr('هذه المجموعة تحتاج إلى كلمات إضافية للعب.', 'This set needs more words to play.', 'Dieses Set braucht mehr Wörter zum Spielen.')}</p>
+        <button onClick={onBack} className="px-4 py-2 bg-primary text-white rounded-xl min-h-[44px]">{tr('عودة', 'Back', 'Zurück')}</button>
       </div>
     );
   }
@@ -224,8 +226,8 @@ export const LernstudioRobotRepairGame: React.FC<Props> = ({
     <div className="p-4 sm:p-6 rounded-3xl min-h-[85vh] flex flex-col justify-between bg-background text-text-main space-y-4" dir={isRtl ? 'rtl' : 'ltr'}>
       <GameStageBanner
         gameId="robot_repair"
-        title="إصلاح الروبوت (Robot Repair)"
-        subtitle={`${displayTitle} • الأجزاء المجمعة: ${repairedParts}/${totalQuestions}`}
+        title={tr('إصلاح الروبوت', 'Robot Repair', 'Roboter-Werkstatt')}
+        subtitle={`${displayTitle} • ${tr('الأجزاء المجمعة:', 'Parts assembled:', 'Teile montiert:')} ${repairedParts}/${totalQuestions}`}
         emoji="🤖"
       />
 
@@ -233,11 +235,11 @@ export const LernstudioRobotRepairGame: React.FC<Props> = ({
       <div className="bg-surface border border-surface-border p-4 rounded-3xl shadow-sm flex items-center justify-between gap-3 flex-wrap">
         <div className="flex items-center gap-3">
           <button type="button" onClick={onBack} aria-label={isRtl ? 'العودة للألعاب' : language === 'de' ? 'Zurück zu den Spielen' : 'Back to games'} title={isRtl ? 'العودة للألعاب' : language === 'de' ? 'Zurück zu den Spielen' : 'Back to games'} className="p-3 min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-2xl bg-surface-hover text-text-muted hover:text-text-main cursor-pointer">
-            <ArrowLeft className={`w-5 h-5 ${isRtl ? '' : 'rotate-180'}`} />
+            <ArrowLeft className={`w-5 h-5 ${isRtl ? 'rotate-180' : ''}`} />
           </button>
           <div className="flex items-center gap-2">
             <span className="text-2xl">🤖</span>
-            <h1 className="text-base sm:text-lg font-black text-text-main">إصلاح الروبوت (Robot Repair)</h1>
+            <h1 className="text-base sm:text-lg font-black text-text-main">{tr('إصلاح الروبوت', 'Robot Repair', 'Roboter-Werkstatt')}</h1>
           </div>
         </div>
         <div className="flex items-center gap-2 text-xs font-black flex-wrap">
@@ -249,9 +251,9 @@ export const LernstudioRobotRepairGame: React.FC<Props> = ({
           <span className="px-3 py-1.5 rounded-xl bg-rose-500/10 text-rose-500 flex items-center gap-1">
             <Heart className="w-3.5 h-3.5 fill-current" /> {lives}/{maxLives}
           </span>
-          <span className="px-3 py-1.5 rounded-xl bg-primary-soft text-primary">النقاط: {score}</span>
+          <span className="px-3 py-1.5 rounded-xl bg-primary-soft text-primary">{tr('النقاط:', 'Score:', 'Punkte:')} {score}</span>
           <span className="px-3 py-1.5 rounded-xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
-            الأجزاء: {repairedParts}/{totalQuestions}
+            {tr('الأجزاء:', 'Parts:', 'Teile:')} {repairedParts}/{totalQuestions}
           </span>
         </div>
       </div>
@@ -264,7 +266,7 @@ export const LernstudioRobotRepairGame: React.FC<Props> = ({
             <div className="flex justify-center items-center gap-2">
               <Cpu className="w-5 h-5 text-primary animate-pulse" />
               <span className="text-xs font-bold text-text-muted">
-                جاري تجميع الجزء #{repairedParts + 1}: {ROBOT_PARTS[repairedParts % ROBOT_PARTS.length]}
+                {tr('جاري تجميع الجزء', 'Assembling part', 'Montiere Teil')} #{repairedParts + 1}: {tr(...ROBOT_PARTS[repairedParts % ROBOT_PARTS.length])}
               </span>
             </div>
 
@@ -287,8 +289,8 @@ export const LernstudioRobotRepairGame: React.FC<Props> = ({
                 )}
               </div>
               <button
-                onClick={() => safeSpeak(currentQuestion.speakText)}
-                className="p-2 rounded-xl bg-primary text-white hover:bg-primary-hover transition-colors cursor-pointer shrink-0"
+                type="button" aria-label={isRtl ? 'نطق الكلمة' : language === 'de' ? 'Wort aussprechen' : 'Pronounce the word'} onClick={() => safeSpeak(currentQuestion.speakText)}
+                className="p-2 rounded-xl bg-primary text-white hover:bg-primary-hover transition-colors cursor-pointer shrink-0 min-w-[44px] min-h-[44px] inline-flex items-center justify-center"
               >
                 <Volume2 className="w-4 h-4" />
               </button>
@@ -335,20 +337,20 @@ export const LernstudioRobotRepairGame: React.FC<Props> = ({
           </div>
           <div className="space-y-2">
             <h2 className="text-2xl font-black text-text-main">
-              {isVictory ? 'تم إصلاح الروبوت بنجاح! 🤖🎉' : 'توقف الروبوت عن العمل! حاول مرة أخرى 💔'}
+              {isVictory ? tr('تم إصلاح الروبوت بنجاح! 🤖🎉', 'Robot repaired! 🤖🎉', 'Roboter repariert! 🤖🎉') : tr('توقف الروبوت عن العمل! حاول مرة أخرى 💔', 'The robot stopped working! Try again 💔', 'Der Roboter steht still! Versuch es noch einmal 💔')}
             </h2>
             <p className="text-xs text-text-muted font-bold">
               {isVictory
-                ? `جمعت ${score} نقطة وأصلحت جميع الأجزاء الـ ${totalQuestions} بكفاءة عالية!`
-                : `جمعت ${score} نقطة وأصلحت ${repairedParts} من أصل ${totalQuestions} أجزاء.`}
+                ? tr(`جمعت ${score} نقطة وأصلحت جميع الأجزاء الـ ${totalQuestions} بكفاءة عالية!`, `You scored ${score} points and repaired all ${totalQuestions} parts!`, `Du hast ${score} Punkte gesammelt und alle ${totalQuestions} Teile repariert!`)
+                : tr(`جمعت ${score} نقطة وأصلحت ${repairedParts} من أصل ${totalQuestions} أجزاء.`, `You scored ${score} points and repaired ${repairedParts} of ${totalQuestions} parts.`, `Du hast ${score} Punkte gesammelt und ${repairedParts} von ${totalQuestions} Teilen repariert.`)}
             </p>
           </div>
           <div className="flex gap-3 justify-center">
             <button onClick={handleRestart} className="px-6 py-3 bg-primary text-white rounded-2xl font-bold flex items-center gap-2 cursor-pointer">
-              <RotateCcw className="w-4 h-4" /> إعادة اللعب
+              <RotateCcw className="w-4 h-4" /> {tr('إعادة اللعب', 'Play Again', 'Erneut spielen')}
             </button>
-            <button onClick={onBack} className="px-6 py-3 bg-surface-hover text-text-muted rounded-2xl font-bold cursor-pointer">
-              القائمة الرئيسية
+            <button onClick={onBack} className="px-6 py-3 bg-surface-hover text-text-muted rounded-2xl font-bold cursor-pointer min-h-[44px]">
+              {tr('القائمة الرئيسية', 'Main Menu', 'Hauptmenü')}
             </button>
           </div>
         </div>

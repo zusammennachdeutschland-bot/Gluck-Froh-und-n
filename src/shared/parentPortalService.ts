@@ -636,7 +636,6 @@ export async function getParentPortalTokenDoc(
  * Same shape as ParentPaymentNotice in src/api/expressApp.ts (server). */
 export interface ParentPaymentNotice {
   id: string;
-  token: string;
   ownerUid: string;
   studentId: string;
   studentName: string;

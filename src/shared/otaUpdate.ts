@@ -66,6 +66,62 @@ const READY_KEY = 'dl_ota_ready_bundle';
 export const OTA_READY_EVENT = 'gluck-ota-ready';
 export const OTA_PROGRESS_EVENT = 'gluck-ota-progress';
 const FAILED_KEY = 'dl_ota_failed_version';
+/** R13-46: {version,count} of apply attempts that rolled back. */
+const ROLLBACK_ATTEMPTS_KEY = 'dl_ota_rollback_attempts';
+/** Rollbacks tolerated before a version is marked failed (a single
+ * transient app-ready timeout must not poison a good bundle). */
+export const OTA_MAX_ROLLBACK_ATTEMPTS = 2;
+
+/** Pure decision, unit-testable (R13-46): a pending marker naming a
+ * version that is NOT running means the apply rolled back (crash on
+ * open / never confirmed ready). Count it once per boot; at the cap
+ * the version is failed and must not be re-offered automatically. */
+export function nextOtaRollbackState(
+  prev: { version: string; count: number } | null,
+  pendingVersion: string | null,
+  runningVersion: string,
+): { attempts: { version: string; count: number } | null; failedVersion: string | null; rolledBack: boolean } {
+  if (!pendingVersion || pendingVersion === runningVersion) {
+    return { attempts: null, failedVersion: null, rolledBack: false };
+  }
+  const count = (prev && prev.version === pendingVersion ? prev.count : 0) + 1;
+  return {
+    attempts: { version: pendingVersion, count },
+    failedVersion: count >= OTA_MAX_ROLLBACK_ATTEMPTS ? pendingVersion : null,
+    rolledBack: true,
+  };
+}
+let rollbackCountedThisBootFor: string | null = null;
+/** Count a rolled-back apply once per boot; discard + mark failed at
+ * the cap. Runs BEFORE the parked-ready short-circuit, or a crashed
+ * bundle still parked as "ready" is re-offered without ever counting. */
+async function noteOtaRollbackIfAny(running: string, manual: boolean): Promise<void> {
+  const pendingMarker = storageGet(PENDING_KEY);
+  if (!pendingMarker || pendingMarker === running) {
+    if (pendingMarker === running) storageSet(ROLLBACK_ATTEMPTS_KEY, null);
+    return;
+  }
+  if (manual) {
+    // Explicit manual check = retry override for this version.
+    if (storageGet(FAILED_KEY) === pendingMarker) storageSet(FAILED_KEY, null);
+    storageSet(ROLLBACK_ATTEMPTS_KEY, null);
+    rollbackCountedThisBootFor = null;
+    return;
+  }
+  if (rollbackCountedThisBootFor === pendingMarker) return;
+  rollbackCountedThisBootFor = pendingMarker;
+  let prevAttempts: { version: string; count: number } | null = null;
+  try { prevAttempts = JSON.parse(storageGet(ROLLBACK_ATTEMPTS_KEY) || 'null'); } catch {}
+  const rollback = nextOtaRollbackState(prevAttempts, pendingMarker, running);
+  if (rollback.attempts) storageSet(ROLLBACK_ATTEMPTS_KEY, JSON.stringify(rollback.attempts));
+  if (rollback.failedVersion) {
+    storageSet(FAILED_KEY, rollback.failedVersion);
+    const parkedFailed = getPendingOta();
+    if (parkedFailed?.version === rollback.failedVersion) {
+      await discardPendingOta(parkedFailed, 'نسخة التحديث دي فشلت في التشغيل قبل كده — مش هتتعرض تاني تلقائياً');
+    }
+  }
+}
 const DISCARDED_KEY = 'dl_ota_discarded_versions';
 const DOWNLOAD_FAILED_KEY = 'dl_ota_download_failed'; // {version,at} — auto-check cooldown, manual retry overrides
 const STATUS_KEY = 'dl_ota_status';
@@ -78,6 +134,9 @@ const NEWEST_BUILT_AT_KEY = 'dl_ota_newest_built_at';
 export const OTA_AUTO_CHECK_MIN_INTERVAL_MS = 5 * 60 * 1000;
 export function shouldThrottleOtaCheck(manual: boolean, lastCheckAt: number | null, now: number): boolean {
   if (manual || !lastCheckAt || !Number.isFinite(lastCheckAt)) return false;
+  // R14-41: a future last-check stamp (device clock was ahead, then
+  // corrected) throttled auto-checks for the whole skew. Future = expired.
+  if (lastCheckAt > now) return false;
   return now - lastCheckAt < OTA_AUTO_CHECK_MIN_INTERVAL_MS;
 }
 const OTA_NOTIFICATION_ID = 987001;
@@ -263,14 +322,23 @@ function manifestResult(manifest: Partial<OtaManifest> | null | undefined) {
  * freshness fetch) forever. */
 export const OTA_MANIFEST_TIMEOUT_MS = 10000;
 
-export function withOtaTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+export function withOtaTimeout<T>(promise: Promise<T>, ms: number, message = 'ota manifest fetch timeout'): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   return Promise.race([
     promise,
     new Promise<T>((_, reject) => {
-      timer = setTimeout(() => reject(new Error('ota manifest fetch timeout')), ms);
+      timer = setTimeout(() => reject(new Error(message)), ms);
     }),
   ]).finally(() => clearTimeout(timer));
+}
+
+/** R14-11: outer cap for one bundle download attempt. The plugin has
+ * no timeout of its own, so a hung connection held the single OTA
+ * queue (checks AND apply) for the whole session. 10 min is far above
+ * a ~5 MB bundle even on slow mobile data. */
+export const OTA_DOWNLOAD_TIMEOUT_MS = 10 * 60 * 1000;
+export function isOtaDownloadTimeoutError(err: unknown): boolean {
+  return String((err as Error)?.message || err || '').includes('ota download timeout');
 }
 
 /**
@@ -420,8 +488,14 @@ export function getPendingOta(): PendingOta | null {
  * - manifest === running (GitHub): running is latest, pending is an
  *   older bundle left over from before an APK update — stale. A Vercel
  *   manifest saying so proves nothing (it can lag GitHub), keep then.
- * - manifest is something else entirely: pending was superseded by a
- *   newer download-to-be.
+ * - manifest is something else entirely (GitHub): pending was
+ *   superseded by a newer download-to-be. A Vercel manifest naming a
+ *   different version proves nothing either (R12-13): it can lag the
+ *   GitHub publish the downloaded bundle came from, and pruning on it
+ *   deleted that bundle, then the downgrade guard ignored the stale
+ *   manifest — so the same bundle redownloaded next check, in a loop
+ *   through the unverified path. The check flow downloads/parks the
+ *   manifest bundle over the record instead of deleting first.
  * Screenshot 2026-12-14: Build #981 (online 46ca8faf) kept offering the
  * pre-APK bundle 1990e3d7 and apply failed forever.
  */
@@ -435,7 +509,7 @@ export function isPendingOtaStale(
   if (pendingVersion === runningVersion) return true;
   if (!manifestVersion) return false;
   if (pendingVersion === manifestVersion) return false;
-  if (manifestVersion === runningVersion) return manifestSource === 'github';
+  if (manifestSource === 'vercel') return false;
   return true;
 }
 
@@ -801,6 +875,7 @@ async function initOtaUpdatesInner(manual = false): Promise<string> {
     // list here — before Wi-Fi/throttle gates, so the Apply button
     // appears even on mobile data or inside the throttle window.
     await reconcilePendingOtaFromDevice();
+    await noteOtaRollbackIfAny(running, manual);
     // A ready bundle is NEVER re-checked/redownloaded (video
     // 2026-12-15 frame-by-frame: 68% -> ready Apply button -> a
     // queued manual/Wi-Fi check ran, discarded the parked bundle,
@@ -834,10 +909,6 @@ async function initOtaUpdatesInner(manual = false): Promise<string> {
     if (!fetched) { setOtaState({ phase: 'error' }); recordStatus('تعذر جلب نسخة التحديث من GitHub وVercel'); return 'manifest-error'; }
     const manifest = fetched.manifest;
     const bundleUrl = fetched.bundleUrl;
-    // Manifest is authoritative: a parked bundle that is neither the
-    // running version's successor nor the manifest itself is obsolete
-    // (e.g. downloaded before a newer APK shipped something newer).
-    await pruneStalePendingOta(manifest.version, fetched.source);
     // Problem 6 downgrade guard: a manifest older than the newest
     // build ever seen (lagging Vercel fallback, rolled-back publish)
     // is never downloaded/offered. The bar is raised ONLY by a
@@ -845,13 +916,27 @@ async function initOtaUpdatesInner(manual = false): Promise<string> {
     // validation from any source let a Vercel redeploy of old code
     // (builtAt = redeploy time) or a future-dated manifest poison the
     // guard and reject every real update as a downgrade.
+    // R12-13 guard ORDER: judge the manifest BEFORE pruning on it. The
+    // prune used to run first, so a stale Vercel manifest deleted the
+    // downloaded (unverified) bundle and only then did this guard
+    // ignore that same manifest — redownloading the identical bundle
+    // next check. A downgrade manifest now prunes nothing, including
+    // when it names the running version (stale cache of an old
+    // publish while a newer bundle sits downloaded).
+    const manifestIsDowngrade = isOtaDowngrade(manifest, fetched.source, readKnownNewestBuiltAt(), runningBundleBuiltAtMs());
+    if (!manifestIsDowngrade) {
+      // Manifest is authoritative: a parked bundle that is neither the
+      // running version's successor nor the manifest itself is obsolete
+      // (e.g. downloaded before a newer APK shipped something newer).
+      await pruneStalePendingOta(manifest.version, fetched.source);
+    }
     const manifestShapeValid = typeof manifest.checksum === 'string'
       && /^[a-f0-9]{64}$/i.test(manifest.checksum);
     if (manifest.version === running) {
-      if (fetched.source === 'github' && manifestShapeValid) {
+      if (!manifestIsDowngrade && fetched.source === 'github' && manifestShapeValid) {
         rememberNewestBuiltAt(parseOtaBuiltAt(manifest.builtAt));
       }
-    } else if (isOtaDowngrade(manifest, fetched.source, readKnownNewestBuiltAt(), runningBundleBuiltAtMs())) {
+    } else if (manifestIsDowngrade) {
       const parked = getPendingOta();
       if (parked && isOtaDowngrade({ version: parked.version, builtAt: parked.builtAt ?? undefined }, 'github', readKnownNewestBuiltAt(), runningBundleBuiltAtMs())) {
         await discardPendingOta(parked, 'اتشالت حزمة تحديث أقدم من أحدث نسخة معروفة — النسخة الحالية هي الأحدث');
@@ -862,10 +947,11 @@ async function initOtaUpdatesInner(manual = false): Promise<string> {
     } else if (fetched.source === 'github' && manifestShapeValid) {
       rememberNewestBuiltAt(parseOtaBuiltAt(manifest.builtAt));
     }
-    // Un-poison a version whose only "failure" was a rolled-back apply
-    // attempt (see below) so it can be offered again.
-    if (storageGet(FAILED_KEY) === manifest.version && storageGet(PENDING_KEY) === manifest.version) {
+    if (manual && storageGet(FAILED_KEY) === manifest.version) {
+      // Explicit manual retry overrides the failed memory (R13-46).
       storageSet(FAILED_KEY, null);
+      storageSet(ROLLBACK_ATTEMPTS_KEY, null);
+      rollbackCountedThisBootFor = null;
     }
     if (!shouldApplyOta(manifest, running, storageGet(FAILED_KEY))) { setOtaState({ phase: manifest.version === running ? 'up-to-date' : 'error', version: manifest.version ?? null, percent: null }); recordStatus(manifest.version === running ? 'النسخة الحالية هي الأحدث' : 'نسخة التحديث غير صالحة أو فشلت قبل كده'); return 'up-to-date'; }
 
@@ -876,7 +962,9 @@ async function initOtaUpdatesInner(manual = false): Promise<string> {
     // good bundle (2026-12-13). Clear the marker and offer it again.
     if (storageGet(PENDING_KEY) === manifest.version) {
       storageSet(PENDING_KEY, null);
-      if (storageGet(FAILED_KEY) === manifest.version) storageSet(FAILED_KEY, null);
+      // R13-46: FAILED_KEY stands (counted above) — clearing it here
+      // was the re-offer-forever loop. shouldApplyOta above already
+      // refused a failed version on non-manual checks.
       recordStatus('المحاولة اللي فاتت ما كمّلتش — التحديث جاهز تاني');
     }
 
@@ -888,6 +976,13 @@ async function initOtaUpdatesInner(manual = false): Promise<string> {
       // Park unconditionally: a stale record for another version
       // must not block reuse of the manifest bundle already here.
       clearDiscardedVersion(manifest.version);
+      // R12-13: overwriting a different parked record orphans its
+      // bundle on device, where reconcile could resurrect it later
+      // as an unverified ready bundle — discard it properly instead.
+      const superseded = hit?.id ? getPendingOta() : null;
+      if (superseded && superseded.version !== manifest.version && superseded.id !== hit.id) {
+        await discardPendingOta(superseded, 'اتشالت حزمة تحديث أقدم — في نسخة أحدث جاهزة');
+      }
       if (hit?.id) writePendingOta({ id: hit.id, version: manifest.version, sizeBytes: fetched.sizeBytes, builtAt: manifest.builtAt ?? null, verified: true });
     } catch { /* list is best-effort */ }
     const already = getPendingOta();
@@ -899,7 +994,7 @@ async function initOtaUpdatesInner(manual = false): Promise<string> {
     }
     if (!manual) {
       try { const f = JSON.parse(storageGet(DOWNLOAD_FAILED_KEY) || 'null');
-        if (f?.version === manifest.version && Date.now() - Number(f.at) < 30*60*1000) { setOtaState({ phase: 'error', version: manifest.version, percent: null }); recordStatus('فشل تنزيل التحديث قبل كده — دوس فحص للمحاولة تاني'); return 'download-cooldown'; }
+        if (f?.version === manifest.version && Number(f.at) <= Date.now() && Date.now() - Number(f.at) < 30*60*1000) { setOtaState({ phase: 'error', version: manifest.version, percent: null }); recordStatus('فشل تنزيل التحديث قبل كده — دوس فحص للمحاولة تاني'); return 'download-cooldown'; }
       } catch {}
     }
     recordStatus(`بينزّل تحديث ${manifest.version.slice(0, 8)}…`);
@@ -960,13 +1055,21 @@ async function initOtaUpdatesInner(manual = false): Promise<string> {
               }
             } catch { /* keep GitHub */ }
           }
-          bundle = await CapacitorUpdater.download({
+          bundle = await withOtaTimeout(CapacitorUpdater.download({
             url,
             version: manifest.version,
             checksum,
-          });
+          }), OTA_DOWNLOAD_TIMEOUT_MS, 'ota download timeout');
         } catch (e) {
           lastErr = e;
+          // R14-11: a timed-out attempt may still be downloading
+          // natively — retrying would run two downloads at once.
+          // Stop here; the 100% reconcile parks it if it lands.
+          if (isOtaDownloadTimeoutError(e)) {
+            const parked = await reconcilePendingOtaFromDevice(manifest.version, fetched.sizeBytes, manifest.builtAt ?? null);
+            if (parked) bundle = { id: parked.id, version: parked.version };
+            break;
+          }
           // The bundle may already be fully on device (100% reached,
           // promise rejected/lost afterwards) — reuse it instead of
           // redownloading 5MB from zero.
@@ -990,6 +1093,13 @@ async function initOtaUpdatesInner(manual = false): Promise<string> {
       recordStatus('وقف تنزيل التحديث — مستني واي فاي (إعداد الواي فاي فقط شغال وانت على بيانات الموبايل)');
       void onWifiConnected(() => { void initOtaUpdates(true); });
       return 'wifi-wait';
+    }
+    // R12-13: same orphan guard as the reuse path — a different
+    // parked bundle superseded by this download is discarded, not
+    // left on device for reconcile to resurrect after apply.
+    const supersededByDownload = getPendingOta();
+    if (supersededByDownload && supersededByDownload.version !== manifest.version && supersededByDownload.id !== bundle.id) {
+      await discardPendingOta(supersededByDownload, 'اتشالت حزمة تحديث أقدم — في نسخة أحدث جاهزة');
     }
     // Never apply without Abdo's approval: park it and prompt.
     // No toast here: it cannot carry a button. OtaApprovalBanner shows Apply/Later.

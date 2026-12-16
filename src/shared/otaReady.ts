@@ -34,6 +34,24 @@ const ERROR_FALLBACK_MARKER = 'حدث خطأ غير متوقع';
 
 let confirmPromise: Promise<boolean> | null = null;
 
+/** R14-12: any child of #root used to count as ready — including the
+ * full-screen loading skeleton, so a bundle stuck on the skeleton
+ * confirmed itself and cancelled rollback. Ready needs real content:
+ * visible text or an interactive element outside the loading screen. */
+export function isOtaRootReady(root: {
+  childElementCount: number;
+  textContent: string | null;
+  querySelector?: (sel: string) => unknown;
+} | null | undefined): boolean {
+  if (!root || root.childElementCount === 0) return false;
+  const text = (root.textContent || '').trim();
+  let onlyLoading = false;
+  try { onlyLoading = !!root.querySelector?.('[data-loading-screen]') && !text; } catch { onlyLoading = false; }
+  if (onlyLoading) return false;
+  if (text) return true;
+  try { return !!root.querySelector?.('button, a, input, select, textarea, [role="button"]'); } catch { return false; }
+}
+
 /**
  * Confirm the running bundle works, after first render. Idempotent:
  * concurrent/repeat calls share one confirmation. Resolves true when
@@ -77,7 +95,7 @@ export function confirmOtaReadyAfterFirstRender(): Promise<boolean> {
           confirmPromise = null;
           return false;
         }
-        if (root && root.childElementCount > 0) break;
+        if (isOtaRootReady(root)) break;
         if (Date.now() >= deadline) {
           confirmPromise = null;
           return false;

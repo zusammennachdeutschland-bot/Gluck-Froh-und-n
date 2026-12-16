@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { LernstudioSet, LernstudioTheme, LernstudioGameCompletionPayload } from '../../../types/lernstudio';
 import { playLernstudioSound, playGermanVoiceFeedback } from '../../../utils/lernstudioAudioUtils';
-import { computeTemplateGameAccuracy, decideTemplateGameEnd } from './useTemplateGameQuestions';
+import { computeSpaceDefenseMaxScore, computeTemplateGameAccuracy, decideTemplateGameEnd, handleGameKeyActivate } from './useTemplateGameQuestions';
 import { speakGermanText } from '../../../utils/audioSpeechUtils';
 import { getLernstudioTranslations, getLocalizedSetTitle } from '../../../utils/lernstudioTranslations';
 import {
@@ -112,7 +112,7 @@ export const LernstudioSpaceDefenseGame: React.FC<Props> = ({
       onGameComplete({
         gameMode: 'space_defense',
         score: Math.max(nextTeamScores.team1, nextTeamScores.team2),
-        maxScore: total * 150,
+        maxScore: computeSpaceDefenseMaxScore(total),
         accuracy: totalRef.current > 0 ? Math.min(100, Math.round((correctRef.current / totalRef.current) * 100)) : 0,
         passed,
         durationSeconds: Math.max(1, Math.round((Date.now() - startedAtRef.current) / 1000)),
@@ -269,9 +269,9 @@ export const LernstudioSpaceDefenseGame: React.FC<Props> = ({
           <button
             type="button"
             onClick={onBack}
-            className="p-2 rounded-xl bg-slate-800 text-slate-200 hover:bg-primary hover:text-white transition-all cursor-pointer border border-slate-700 inline-flex items-center gap-1.5 text-xs font-bold shrink-0"
+            className="p-2 rounded-xl bg-slate-800 text-slate-200 hover:bg-primary hover:text-white transition-all cursor-pointer border border-slate-700 inline-flex items-center gap-1.5 text-xs font-bold shrink-0 min-h-[44px]"
           >
-            <ArrowLeft className={`w-4 h-4 ${isRtl ? '' : 'rotate-180'}`} />
+            <ArrowLeft className={`w-4 h-4 ${isRtl ? 'rotate-180' : ''}`} />
             <span>{t.gamesPortalBack}</span>
           </button>
 
@@ -353,8 +353,8 @@ export const LernstudioSpaceDefenseGame: React.FC<Props> = ({
           <button
             type="button"
             onClick={handleRestart}
-            className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white transition-colors cursor-pointer"
-            title="إعادة اللعبة"
+            className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white transition-colors cursor-pointer min-w-[44px] min-h-[44px] inline-flex items-center justify-center"
+            title="إعادة اللعبة" aria-label={isRtl ? 'إعادة اللعبة' : language === 'de' ? 'Spiel neu starten' : 'Restart game'}
           >
             <RotateCcw className="w-4 h-4" />
           </button>
@@ -390,8 +390,8 @@ export const LernstudioSpaceDefenseGame: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => speakGermanText(targetItem.german)}
-              className="p-1.5 rounded-xl bg-cyan-500/20 text-cyan-300 hover:bg-cyan-500 hover:text-white transition-colors cursor-pointer"
-              title="نطق الكلمة"
+              className="p-1.5 rounded-xl bg-cyan-500/20 text-cyan-300 hover:bg-cyan-500 hover:text-white transition-colors cursor-pointer min-w-[44px] min-h-[44px] inline-flex items-center justify-center"
+              title="نطق الكلمة" aria-label={isRtl ? 'نطق الكلمة' : language === 'de' ? 'Wort aussprechen' : 'Pronounce the word'}
             >
               <Volume2 className="w-4 h-4" />
             </button>
@@ -436,7 +436,11 @@ export const LernstudioSpaceDefenseGame: React.FC<Props> = ({
             return (
               <div
                 key={ship.id}
+                role="button"
+                tabIndex={0}
+                aria-label={ship.item.german}
                 onClick={() => handleShootShip(ship)}
+                onKeyDown={(e) => handleGameKeyActivate(e, () => handleShootShip(ship))}
                 style={{
                   left: `${ship.xPercent}%`,
                   top: `${ship.yPercent}%`,
@@ -520,7 +524,7 @@ export const LernstudioSpaceDefenseGame: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={onBack}
-                className="px-6 py-3 bg-slate-800 text-white border border-slate-700 rounded-2xl font-bold text-sm hover:bg-slate-700 transition-all cursor-pointer"
+                className="px-6 py-3 bg-slate-800 text-white border border-slate-700 rounded-2xl font-bold text-sm hover:bg-slate-700 transition-all cursor-pointer min-h-[44px]"
               >
                 {t.gamesPortalBack}
               </button>
@@ -550,7 +554,7 @@ export const LernstudioSpaceDefenseGame: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={onBack}
-                className="px-6 py-3 bg-slate-800 text-white border border-slate-700 rounded-2xl font-bold text-sm hover:bg-slate-700 transition-all cursor-pointer"
+                className="px-6 py-3 bg-slate-800 text-white border border-slate-700 rounded-2xl font-bold text-sm hover:bg-slate-700 transition-all cursor-pointer min-h-[44px]"
               >
                 العودة للألعاب
               </button>

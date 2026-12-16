@@ -312,9 +312,9 @@ export const LernstudioSentenceGame: React.FC<Props> = ({
         </p>
         <button
           onClick={onBack}
-          className="px-5 py-2.5 rounded-xl bg-slate-800 text-white font-bold text-xs cursor-pointer hover:bg-slate-700 border border-slate-700 inline-flex items-center gap-1.5"
+          className="px-5 py-2.5 rounded-xl bg-slate-800 text-white font-bold text-xs cursor-pointer hover:bg-slate-700 border border-slate-700 inline-flex items-center gap-1.5 min-h-[44px]"
         >
-          <ArrowLeft className={`w-4 h-4 ${isRtl ? '' : 'rotate-180'}`} />
+          <ArrowLeft className={`w-4 h-4 ${isRtl ? 'rotate-180' : ''}`} />
           <span>{t.gamesPortalBack}</span>
         </button>
       </div>
@@ -376,9 +376,9 @@ export const LernstudioSentenceGame: React.FC<Props> = ({
             </button>
             <button
               onClick={onBack}
-              className="px-6 py-3 rounded-2xl bg-slate-800 hover:bg-slate-700 text-white font-bold text-sm cursor-pointer border border-slate-700 inline-flex items-center gap-2"
+              className="px-6 py-3 rounded-2xl bg-slate-800 hover:bg-slate-700 text-white font-bold text-sm cursor-pointer border border-slate-700 inline-flex items-center gap-2 min-h-[44px]"
             >
-              <ArrowLeft className={`w-4 h-4 ${isRtl ? '' : 'rotate-180'}`} />
+              <ArrowLeft className={`w-4 h-4 ${isRtl ? 'rotate-180' : ''}`} />
               <span>{t.gamesPortalBack}</span>
             </button>
           </div>
@@ -406,7 +406,7 @@ export const LernstudioSentenceGame: React.FC<Props> = ({
             title={t.gamesPortalBack}
             aria-label={t.gamesPortalBack}
           >
-            <ArrowLeft className={`w-5 h-5 ${isRtl ? '' : 'rotate-180'}`} />
+            <ArrowLeft className={`w-5 h-5 ${isRtl ? 'rotate-180' : ''}`} />
           </button>
           <div>
             <div className="flex items-center gap-2">

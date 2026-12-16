@@ -80,17 +80,39 @@ const esc = (s: string): string =>
 /** N9-L12: stars need coverage — fewer rated skills than this hides them. */
 export const MIN_RATED_SKILLS_FOR_STARS = 3;
 
+/**
+ * Review 14 #68: split into grapheme clusters so chunking/truncation
+ * never cuts a surrogate pair or ZWJ emoji sequence in half (the old
+ * UTF-16 length/slice/regex chunking did). Falls back to code points
+ * where Intl.Segmenter is unavailable.
+ */
+export function graphemeClusters(text: string): string[] {
+  const Segmenter = (Intl as any)?.Segmenter;
+  if (typeof Segmenter === 'function') {
+    return Array.from(new Segmenter(undefined, { granularity: 'grapheme' }).segment(text), (s: any) => s.segment);
+  }
+  return Array.from(text);
+}
+
+const clusterLength = (text: string): number => graphemeClusters(text).length;
+
 /** Naive word wrap by character budget (mixed ar/de text). */
 export function wrapCardText(text: string, maxChars: number, maxLines: number): string[] {
   // N9-L6: a single word longer than the budget is chunked — wrapping on
   // spaces only let it overflow the card horizontally.
-  const words = clean(text).split(' ').filter(Boolean).flatMap((w) =>
-    w.length > maxChars ? (w.match(new RegExp(`.{1,${maxChars}}`, 'g')) || [w]) : [w]
-  );
+  const words = clean(text).split(' ').filter(Boolean).flatMap((w) => {
+    const clusters = graphemeClusters(w);
+    if (clusters.length <= maxChars) return [w];
+    const chunks: string[] = [];
+    for (let i = 0; i < clusters.length; i += maxChars) {
+      chunks.push(clusters.slice(i, i + maxChars).join(''));
+    }
+    return chunks;
+  });
   const lines: string[] = [];
   let line = '';
   for (const w of words) {
-    if (line && (line + ' ' + w).length > maxChars) {
+    if (line && clusterLength(line) + 1 + clusterLength(w) > maxChars) {
       lines.push(line);
       line = w;
       if (lines.length === maxLines) break;
@@ -103,7 +125,7 @@ export function wrapCardText(text: string, maxChars: number, maxLines: number): 
     // N9-L6: the ellipsis fits INSIDE the budget — appending it used to
     // push the last line one char past the card edge.
     const last = lines[maxLines - 1].replace(/…?$/, '');
-    lines[maxLines - 1] = `${last.slice(0, Math.max(0, maxChars - 1))}…`;
+    lines[maxLines - 1] = `${graphemeClusters(last).slice(0, Math.max(0, maxChars - 1)).join('')}…`;
   }
   return lines;
 }
@@ -121,7 +143,7 @@ export function buildReportCardSvg(data: ReportCardData, logoDataUrl?: string, f
   // Drop chips from the leftmost end (mode, then grade) until the row
   // fits the 940px available; the date chip is never dropped.
   const chips = [data.dateLabel, data.gradeLabel, data.modeLabel].filter(Boolean);
-  const chipWidths = chips.map((c) => Math.max(140, c.length * 23 + 44));
+  const chipWidths = chips.map((c) => Math.max(140, clusterLength(c) * 23 + 44));
   let chipTotal = chipWidths.reduce((a, b) => a + b, 0) + Math.max(0, chips.length - 1) * 18;
   while (chips.length > 1 && chipTotal > 940) {
     chipTotal -= chipWidths.pop()! + 18;
@@ -131,8 +153,8 @@ export function buildReportCardSvg(data: ReportCardData, logoDataUrl?: string, f
   // A single chip wider than the row is truncated with an ellipsis
   // instead of running past the left edge.
   const chipSvg = chips.map((c) => {
-    const label = c.length > 38 ? `${c.slice(0, 37)}…` : c;
-    const w = Math.max(140, label.length * 23 + 44);
+    const label = clusterLength(c) > 38 ? `${graphemeClusters(c).slice(0, 37).join('')}…` : c;
+    const w = Math.max(140, clusterLength(label) * 23 + 44);
     chipX -= w;
     const x = chipX;
     chipX -= 18;
@@ -222,7 +244,7 @@ let fontCssPromise: Promise<string> | null = null;
  */
 export function loadReportCardFontCss(): Promise<string> {
   if (!fontCssPromise) {
-    fontCssPromise = (async () => {
+    const attempt = (async () => {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 4000);
       try {
@@ -252,13 +274,23 @@ export function loadReportCardFontCss(): Promise<string> {
             `src:url(data:font/${format};base64,${btoa(binary)}) format('${format}');}`
           );
         }
-        return embedded.join('');
+        // Partial embed (a weight failed) counts as failure for caching:
+        // the caller still gets what loaded, the next card retries.
+        return embedded.length >= Math.min(3, blocks.length) ? embedded.join('') : '';
       } catch {
         return '';
       } finally {
         clearTimeout(timer);
       }
     })();
+    fontCssPromise = attempt;
+    // Review 14 #61: a failed first load (offline/timeout) used to be
+    // cached for the whole session — every later card silently fell
+    // back to the system font. Clear the cache on failure so the next
+    // render retries; a successful load stays cached.
+    void attempt.then((css) => {
+      if (!css && fontCssPromise === attempt) fontCssPromise = null;
+    });
   }
   return fontCssPromise;
 }

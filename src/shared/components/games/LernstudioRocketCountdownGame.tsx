@@ -5,7 +5,7 @@ import { ArrowLeft, Volume2, RotateCcw, Rocket, Heart, Clock } from 'lucide-reac
 import { GameStageBanner, SharedVictoryTrophyArt } from '../GameArtAssets';
 import { useGameEffects } from '../effects/useGameEffects';
 import { GameSetupConfig } from '../LernstudioGameSetupScreen';
-import { decideTemplateGameEnd, TemplateChoice, useTemplateGameSession } from './useTemplateGameQuestions';
+import { decideTemplateGameEnd, TemplateChoice, useTemplateGameSession, pickGameText } from './useTemplateGameQuestions';
 
 interface Props {
   set: LernstudioSet;
@@ -24,6 +24,7 @@ export const LernstudioRocketCountdownGame: React.FC<Props> = ({
   onBack
 }) => {
   const isRtl = language === 'ar';
+  const tr = (ar: string, en: string, de: string) => pickGameText(language, ar, en, de);
   const displayTitle = getLocalizedSetTitle(set, language);
   const { triggerSparkles, triggerScorePopup, triggerCelebration, EffectsOverlay, SettingsBar } = useGameEffects(language);
 
@@ -119,8 +120,8 @@ export const LernstudioRocketCountdownGame: React.FC<Props> = ({
   if (!currentQuestion || totalQuestions === 0) {
     return (
       <div className="p-6 text-center space-y-4">
-        <p className="text-text-muted">هذه المجموعة تحتاج إلى كلمات إضافية للعب.</p>
-        <button onClick={onBack} className="px-4 py-2 bg-primary text-white rounded-xl">عودة</button>
+        <p className="text-text-muted">{tr('هذه المجموعة تحتاج إلى كلمات إضافية للعب.', 'This set needs more words to play.', 'Dieses Set braucht mehr Wörter zum Spielen.')}</p>
+        <button onClick={onBack} className="px-4 py-2 bg-primary text-white rounded-xl min-h-[44px]">{tr('عودة', 'Back', 'Zurück')}</button>
       </div>
     );
   }
@@ -149,7 +150,7 @@ export const LernstudioRocketCountdownGame: React.FC<Props> = ({
             setIsVictory(true);
             safePlaySound('victory');
             safePlayVoiceFeedback('victory');
-            triggerCelebration('T-0 BLAST OFF! انطلق الصاروخ! 🚀', `النقاط: ${nextScore}`);
+            triggerCelebration(tr('T-0 BLAST OFF! انطلق الصاروخ! 🚀', 'T-0 BLAST OFF! The rocket launched! 🚀', 'T-0 START! Die Rakete ist gestartet! 🚀'), `${tr('النقاط:', 'Score:', 'Punkte:')} ${nextScore}`);
           } else {
             setIsGameOver(true);
             safePlaySound('wrong');
@@ -210,11 +211,11 @@ export const LernstudioRocketCountdownGame: React.FC<Props> = ({
       <div className="bg-surface border border-surface-border p-4 rounded-3xl shadow-sm flex items-center justify-between gap-3 flex-wrap">
         <div className="flex items-center gap-3">
           <button type="button" onClick={onBack} aria-label={isRtl ? 'العودة للألعاب' : language === 'de' ? 'Zurück zu den Spielen' : 'Back to games'} title={isRtl ? 'العودة للألعاب' : language === 'de' ? 'Zurück zu den Spielen' : 'Back to games'} className="p-3 min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-2xl bg-surface-hover text-text-muted hover:text-text-main cursor-pointer">
-            <ArrowLeft className={`w-5 h-5 ${isRtl ? '' : 'rotate-180'}`} />
+            <ArrowLeft className={`w-5 h-5 ${isRtl ? 'rotate-180' : ''}`} />
           </button>
           <div className="flex items-center gap-2">
             <span className="text-2xl">🚀</span>
-            <h1 className="text-base sm:text-lg font-black text-text-main">إطلاق الصاروخ (Rocket Countdown)</h1>
+            <h1 className="text-base sm:text-lg font-black text-text-main">{tr('إطلاق الصاروخ', 'Rocket Countdown', 'Raketen-Countdown')}</h1>
           </div>
         </div>
         <div className="flex items-center gap-2 text-xs font-black flex-wrap">
@@ -227,9 +228,9 @@ export const LernstudioRocketCountdownGame: React.FC<Props> = ({
           <span className="px-3 py-1.5 rounded-xl bg-rose-500/10 text-rose-500 flex items-center gap-1">
             <Heart className="w-3.5 h-3.5 fill-current" /> {lives}/{maxLives}
           </span>
-          <span className="px-3 py-1.5 rounded-xl bg-primary-soft text-primary">النقاط: {score}</span>
+          <span className="px-3 py-1.5 rounded-xl bg-primary-soft text-primary">{tr('النقاط:', 'Score:', 'Punkte:')} {score}</span>
           <span className="px-3 py-1.5 rounded-xl bg-orange-500/10 text-orange-600 dark:text-orange-400 font-mono">
-            العد التنازلي: T-{countdownLevel}
+            {tr('العد التنازلي:', 'Countdown:', 'Countdown:')} T-{countdownLevel}
           </span>
         </div>
       </div>
@@ -239,14 +240,14 @@ export const LernstudioRocketCountdownGame: React.FC<Props> = ({
         <div className="max-w-2xl w-full mx-auto my-auto space-y-5">
           <GameStageBanner
             mode="rocket_countdown"
-            title="إطلاق الصاروخ (Rocket Countdown)"
-            subtitle={`${displayTitle} • اشحن محرك الصاروخ الفضائي للعد التنازلي الأخير T-0!`}
+            title={tr('إطلاق الصاروخ', 'Rocket Countdown', 'Raketen-Countdown')}
+            subtitle={`${displayTitle} • ${tr('اشحن محرك الصاروخ الفضائي للعد التنازلي الأخير T-0!', 'Charge the rocket engine for the final T-0 countdown!', 'Lade das Raketentriebwerk für den finalen T-0-Countdown!')}`}
             badgeText={`T-${countdownLevel} 🚀`}
           />
           <div className="bg-surface border border-surface-border p-6 rounded-3xl text-center space-y-4 shadow-sm relative overflow-hidden">
             <div className="flex justify-center items-center gap-2 text-orange-500 font-bold text-xs">
               <Rocket className="w-5 h-5 animate-bounce" />
-              <span>شحّن وقود الصاروخ للوصول إلى T-0 BLAST OFF!</span>
+              <span>{tr('شحّن وقود الصاروخ للوصول إلى T-0 BLAST OFF!', 'Fuel the rocket to reach T-0 BLAST OFF!', 'Betanke die Rakete bis T-0 START!')}</span>
             </div>
 
             {/* Space Rocket Launch Pad */}
@@ -255,9 +256,9 @@ export const LernstudioRocketCountdownGame: React.FC<Props> = ({
                 🚀🔥
               </div>
               <div className="flex justify-center items-center gap-2 text-xs font-mono text-orange-400">
-                <span>الوقود: {fuelPct}%</span>
+                <span>{tr('الوقود:', 'Fuel:', 'Treibstoff:')} {fuelPct}%</span>
                 <span>•</span>
-                <span>المرحلة: {currentIndex + 1}/{totalQuestions}</span>
+                <span>{tr('المرحلة:', 'Stage:', 'Stufe:')} {currentIndex + 1}/{totalQuestions}</span>
               </div>
             </div>
 
@@ -272,8 +273,8 @@ export const LernstudioRocketCountdownGame: React.FC<Props> = ({
                 )}
               </div>
               <button
-                onClick={() => safeSpeak(currentQuestion.speakText)}
-                className="p-2 rounded-xl bg-primary text-white hover:bg-primary-hover transition-colors cursor-pointer shrink-0"
+                type="button" aria-label={isRtl ? 'نطق الكلمة' : language === 'de' ? 'Wort aussprechen' : 'Pronounce the word'} onClick={() => safeSpeak(currentQuestion.speakText)}
+                className="p-2 rounded-xl bg-primary text-white hover:bg-primary-hover transition-colors cursor-pointer shrink-0 min-w-[44px] min-h-[44px] inline-flex items-center justify-center"
               >
                 <Volume2 className="w-4 h-4" />
               </button>
@@ -322,20 +323,20 @@ export const LernstudioRocketCountdownGame: React.FC<Props> = ({
           </div>
           <div className="space-y-2">
             <h2 className="text-2xl font-black text-text-main">
-              {isVictory ? 'T-0 BLAST OFF! انطلق الصاروخ! 🚀✨' : 'تعذر إطلاق الصاروخ! حاول مرة أخرى 💔'}
+              {isVictory ? tr('T-0 BLAST OFF! انطلق الصاروخ! 🚀✨', 'T-0 BLAST OFF! The rocket launched! 🚀✨', 'T-0 START! Die Rakete ist gestartet! 🚀✨') : tr('تعذر إطلاق الصاروخ! حاول مرة أخرى 💔', 'Launch failed! Try again 💔', 'Start fehlgeschlagen! Versuch es noch einmal 💔')}
             </h2>
             <p className="text-xs text-text-muted font-bold">
               {isVictory
-                ? `جمعت ${score} نقطة وأكملت مراحل الإطلاق الـ ${totalQuestions} بنجاح باهر!`
-                : `جمعت ${score} نقطة وأكملت ${currentIndex} من أصل ${totalQuestions} مراحل.`}
+                ? tr(`جمعت ${score} نقطة وأكملت مراحل الإطلاق الـ ${totalQuestions} بنجاح باهر!`, `You scored ${score} points and completed all ${totalQuestions} launch stages!`, `Du hast ${score} Punkte gesammelt und alle ${totalQuestions} Startstufen geschafft!`)
+                : tr(`جمعت ${score} نقطة وأكملت ${currentIndex} من أصل ${totalQuestions} مراحل.`, `You scored ${score} points and completed ${currentIndex} of ${totalQuestions} stages.`, `Du hast ${score} Punkte gesammelt und ${currentIndex} von ${totalQuestions} Stufen geschafft.`)}
             </p>
           </div>
           <div className="flex gap-3 justify-center">
             <button onClick={handleRestart} className="px-6 py-3 bg-orange-600 text-white rounded-2xl font-bold flex items-center gap-2 cursor-pointer">
-              <RotateCcw className="w-4 h-4" /> إعادة اللعب
+              <RotateCcw className="w-4 h-4" /> {tr('إعادة اللعب', 'Play Again', 'Erneut spielen')}
             </button>
-            <button onClick={onBack} className="px-6 py-3 bg-surface-hover text-text-muted rounded-2xl font-bold cursor-pointer">
-              القائمة الرئيسية
+            <button onClick={onBack} className="px-6 py-3 bg-surface-hover text-text-muted rounded-2xl font-bold cursor-pointer min-h-[44px]">
+              {tr('القائمة الرئيسية', 'Main Menu', 'Hauptmenü')}
             </button>
           </div>
         </div>

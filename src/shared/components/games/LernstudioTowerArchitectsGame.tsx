@@ -5,7 +5,7 @@ import { ArrowLeft, Volume2, RotateCcw, Building2, Clock } from 'lucide-react';
 import { GameStageBanner, SharedVictoryTrophyArt } from '../GameArtAssets';
 import { useGameEffects } from '../effects/useGameEffects';
 import { GameSetupConfig } from '../LernstudioGameSetupScreen';
-import { TEMPLATE_GAME_PASS_THRESHOLD, TemplateChoice, useTemplateGameSession } from './useTemplateGameQuestions';
+import { TEMPLATE_GAME_PASS_THRESHOLD, TemplateChoice, useTemplateGameSession, pickGameText } from './useTemplateGameQuestions';
 
 interface Props {
   set: LernstudioSet;
@@ -32,6 +32,7 @@ export const LernstudioTowerArchitectsGame: React.FC<Props> = ({
 }) => {
   const t = getLernstudioTranslations(language);
   const isRtl = language === 'ar';
+  const tr = (ar: string, en: string, de: string) => pickGameText(language, ar, en, de);
   const displayTitle = getLocalizedSetTitle(set, language);
   const { triggerSparkles, triggerScorePopup, triggerCelebration, EffectsOverlay, SettingsBar } = useGameEffects(language);
 
@@ -44,7 +45,7 @@ export const LernstudioTowerArchitectsGame: React.FC<Props> = ({
         : 2;
     return Array.from({ length: count }, (_, idx) => {
       const provided = gameConfig?.teamNames?.[idx]?.trim();
-      return provided || (language === 'ar' ? `برج ${idx + 1}` : `Tower ${idx + 1}`);
+      return provided || `${pickGameText(language, 'برج', 'Tower', 'Turm')} ${idx + 1}`;
     });
   }, [gameConfig?.gameMode, gameConfig?.teamNames, language]);
 
@@ -119,7 +120,7 @@ export const LernstudioTowerArchitectsGame: React.FC<Props> = ({
       setIsVictory(true);
       safePlaySound('victory');
       safePlayVoiceFeedback('victory');
-      triggerCelebration('اكتمل بناء الأبراج الشاهقة! 🏙️', 'هندسة معمارية مبدعة!');
+      triggerCelebration(tr('اكتمل بناء الأبراج الشاهقة! 🏙️', 'The skyscrapers are complete! 🏙️', 'Die Wolkenkratzer sind fertig! 🏙️'), tr('هندسة معمارية مبدعة!', 'Creative architecture!', 'Kreative Architektur!'));
     } else {
       setIsGameOver(true);
       safePlaySound('wrong');
@@ -200,7 +201,7 @@ export const LernstudioTowerArchitectsGame: React.FC<Props> = ({
     return (
       <div className="p-6 text-center space-y-4">
         <p className="text-text-muted">{t.notEnoughWords}</p>
-        <button onClick={onBack} className="px-4 py-2 bg-primary text-white rounded-xl cursor-pointer">{t.backToGames}</button>
+        <button onClick={onBack} className="px-4 py-2 bg-primary text-white rounded-xl cursor-pointer min-h-[44px]">{t.backToGames}</button>
       </div>
     );
   }
@@ -259,11 +260,11 @@ export const LernstudioTowerArchitectsGame: React.FC<Props> = ({
       <div className="bg-surface border border-surface-border p-4 rounded-3xl shadow-sm flex items-center justify-between gap-3 flex-wrap">
         <div className="flex items-center gap-3">
           <button type="button" onClick={onBack} aria-label={isRtl ? 'العودة للألعاب' : language === 'de' ? 'Zurück zu den Spielen' : 'Back to games'} title={isRtl ? 'العودة للألعاب' : language === 'de' ? 'Zurück zu den Spielen' : 'Back to games'} className="p-3 min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-2xl bg-surface-hover text-text-muted hover:text-text-main cursor-pointer">
-            <ArrowLeft className={`w-5 h-5 ${isRtl ? '' : 'rotate-180'}`} />
+            <ArrowLeft className={`w-5 h-5 ${isRtl ? 'rotate-180' : ''}`} />
           </button>
           <div className="flex items-center gap-2">
             <span className="text-2xl">🏙️</span>
-            <h1 className="text-base sm:text-lg font-black text-text-main">مهندسو الأبراج (Tower Architects)</h1>
+            <h1 className="text-base sm:text-lg font-black text-text-main">{tr('مهندسو الأبراج', 'Tower Architects', 'Turm-Architekten')}</h1>
           </div>
         </div>
 
@@ -294,7 +295,7 @@ export const LernstudioTowerArchitectsGame: React.FC<Props> = ({
         <div className="max-w-2xl w-full mx-auto my-auto space-y-5">
           <GameStageBanner
             mode="tower_architects"
-            title="مهندسو الأبراج (Tower Architects)"
+            title={tr('مهندسو الأبراج', 'Tower Architects', 'Turm-Architekten')}
             subtitle={`${displayTitle} • ${language === 'ar' ? 'ارفع طوابق ناطحة السحاب عالياً عبر الإجابات الصحيحة!' : language === 'de' ? 'Baue deinen Wolkenkratzer mit richtigen Antworten!' : 'Build the skyscraper higher with correct answers!'}`}
             badgeText={`🏙️ ${towerFloors.join(' : ')}`}
           />
@@ -338,8 +339,8 @@ export const LernstudioTowerArchitectsGame: React.FC<Props> = ({
                 )}
               </div>
               <button
-                onClick={() => safeSpeak(currentQuestion.speakText)}
-                className="p-2 rounded-xl bg-primary text-white hover:bg-primary-hover transition-colors cursor-pointer shrink-0"
+                type="button" aria-label={isRtl ? 'نطق الكلمة' : language === 'de' ? 'Wort aussprechen' : 'Pronounce the word'} onClick={() => safeSpeak(currentQuestion.speakText)}
+                className="p-2 rounded-xl bg-primary text-white hover:bg-primary-hover transition-colors cursor-pointer shrink-0 min-w-[44px] min-h-[44px] inline-flex items-center justify-center"
               >
                 <Volume2 className="w-4 h-4" />
               </button>
@@ -396,7 +397,7 @@ export const LernstudioTowerArchitectsGame: React.FC<Props> = ({
             <button onClick={handleRestart} className="px-6 py-3 bg-primary text-white rounded-2xl font-bold flex items-center gap-2 cursor-pointer">
               <RotateCcw className="w-4 h-4" /> {t.playAgain}
             </button>
-            <button onClick={onBack} className="px-6 py-3 bg-surface-hover text-text-muted rounded-2xl font-bold cursor-pointer">
+            <button onClick={onBack} className="px-6 py-3 bg-surface-hover text-text-muted rounded-2xl font-bold cursor-pointer min-h-[44px]">
               {t.mainMenu}
             </button>
           </div>

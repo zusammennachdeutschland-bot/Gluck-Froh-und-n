@@ -5,7 +5,7 @@ import { ArrowLeft, Volume2, RotateCcw, Clock } from 'lucide-react';
 import { GameStageBanner, SharedVictoryTrophyArt } from '../GameArtAssets';
 import { useGameEffects } from '../effects/useGameEffects';
 import { GameSetupConfig } from '../LernstudioGameSetupScreen';
-import { TEMPLATE_GAME_PASS_THRESHOLD, TemplateChoice, useTemplateGameSession } from './useTemplateGameQuestions';
+import { TEMPLATE_GAME_PASS_THRESHOLD, TemplateChoice, useTemplateGameSession, pickGameText } from './useTemplateGameQuestions';
 
 interface Props {
   set: LernstudioSet;
@@ -31,6 +31,7 @@ export const LernstudioPitStopGame: React.FC<Props> = ({
   onBack
 }) => {
   const isRtl = language === 'ar';
+  const tr = (ar: string, en: string, de: string) => pickGameText(language, ar, en, de);
   const displayTitle = getLocalizedSetTitle(set, language);
   const { triggerSparkles, triggerScorePopup, triggerCelebration, EffectsOverlay, SettingsBar } = useGameEffects(language);
 
@@ -43,9 +44,9 @@ export const LernstudioPitStopGame: React.FC<Props> = ({
         : 2;
     return Array.from({ length: count }, (_, idx) => {
       const provided = gameConfig?.teamNames?.[idx]?.trim();
-      return provided || (isRtl ? `سيارة ${idx + 1}` : `Car ${idx + 1}`);
+      return provided || `${pickGameText(language, 'سيارة', 'Car', 'Auto')} ${idx + 1}`;
     });
-  }, [gameConfig?.gameMode, gameConfig?.teamNames, isRtl]);
+  }, [gameConfig?.gameMode, gameConfig?.teamNames, language]);
 
   const {
     effectiveTimerSeconds,
@@ -119,7 +120,7 @@ export const LernstudioPitStopGame: React.FC<Props> = ({
       setIsVictory(true);
       safePlaySound('victory');
       safePlayVoiceFeedback('victory');
-      triggerCelebration('نهاية سباق الصيانة! 🏎️🏁', 'سباق سريع ومثير!');
+      triggerCelebration(tr('نهاية سباق الصيانة! 🏎️🏁', 'Pit-stop race finished! 🏎️🏁', 'Boxenstopp-Rennen beendet! 🏎️🏁'), tr('سباق سريع ومثير!', 'A fast, exciting race!', 'Ein schnelles, spannendes Rennen!'));
     } else {
       setIsGameOver(true);
       safePlaySound('wrong');
@@ -199,8 +200,8 @@ export const LernstudioPitStopGame: React.FC<Props> = ({
   if (!currentQuestion || totalQuestions === 0) {
     return (
       <div className="p-6 text-center space-y-4">
-        <p className="text-text-muted">هذه المجموعة تحتاج إلى كلمات إضافية للعب.</p>
-        <button onClick={onBack} className="px-4 py-2 bg-primary text-white rounded-xl">عودة</button>
+        <p className="text-text-muted">{tr('هذه المجموعة تحتاج إلى كلمات إضافية للعب.', 'This set needs more words to play.', 'Dieses Set braucht mehr Wörter zum Spielen.')}</p>
+        <button onClick={onBack} className="px-4 py-2 bg-primary text-white rounded-xl min-h-[44px]">{tr('عودة', 'Back', 'Zurück')}</button>
       </div>
     );
   }
@@ -251,7 +252,7 @@ export const LernstudioPitStopGame: React.FC<Props> = ({
   const leaders = teamNames.filter((_, idx) => carProgress[idx] === bestKm);
   const winningTeamName =
     leaders.length > 1
-      ? (isRtl ? 'تعادل الفرق! 🤝' : 'Tie Game! 🤝')
+      ? tr('تعادل الفرق! 🤝', 'Tie Game! 🤝', 'Unentschieden! 🤝')
       : `${leaders[0]} 🏎️`;
 
   return (
@@ -261,11 +262,11 @@ export const LernstudioPitStopGame: React.FC<Props> = ({
       <div className="bg-surface border border-surface-border p-4 rounded-3xl shadow-sm flex items-center justify-between gap-3 flex-wrap">
         <div className="flex items-center gap-3">
           <button type="button" onClick={onBack} aria-label={isRtl ? 'العودة للألعاب' : language === 'de' ? 'Zurück zu den Spielen' : 'Back to games'} title={isRtl ? 'العودة للألعاب' : language === 'de' ? 'Zurück zu den Spielen' : 'Back to games'} className="p-3 min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-2xl bg-surface-hover text-text-muted hover:text-text-main cursor-pointer">
-            <ArrowLeft className={`w-5 h-5 ${isRtl ? '' : 'rotate-180'}`} />
+            <ArrowLeft className={`w-5 h-5 ${isRtl ? 'rotate-180' : ''}`} />
           </button>
           <div className="flex items-center gap-2">
             <span className="text-2xl">🏎️</span>
-            <h1 className="text-base sm:text-lg font-black text-text-main">سباق الصيانة (Pit Stop Challenge)</h1>
+            <h1 className="text-base sm:text-lg font-black text-text-main">{tr('سباق الصيانة', 'Pit Stop Challenge', 'Boxenstopp-Challenge')}</h1>
           </div>
         </div>
 
@@ -284,7 +285,7 @@ export const LernstudioPitStopGame: React.FC<Props> = ({
                 key={idx}
                 className={`px-3 py-1.5 rounded-xl border font-black text-xs ${isActive ? `${theme.badge} shadow-md ring-2` : 'bg-surface text-text-muted border-surface-border'}`}
               >
-                🏎️ {name}: {carProgress[idx] || 0} كم
+                🏎️ {name}: {carProgress[idx] || 0} {tr('كم', 'km', 'km')}
               </div>
             );
           })}
@@ -296,16 +297,16 @@ export const LernstudioPitStopGame: React.FC<Props> = ({
         <div className="max-w-2xl w-full mx-auto my-auto space-y-5">
           <GameStageBanner
             mode="pit_stop"
-            title="سباق الصيانة (Pit Stop Challenge)"
-            subtitle={`${displayTitle} • اشحن التيربو وبدّل الإطارات بأسرع الإجابات الصحيحة!`}
+            title={tr('سباق الصيانة', 'Pit Stop Challenge', 'Boxenstopp-Challenge')}
+            subtitle={`${displayTitle} • ${tr('اشحن التيربو وبدّل الإطارات بأسرع الإجابات الصحيحة!', 'Charge the turbo and change tires with the fastest correct answers!', 'Lade den Turbo und wechsle Reifen mit den schnellsten richtigen Antworten!')}`}
             badgeText={`🏎️ ${carProgress.map((km) => `${km}km`).join(' : ')}`}
           />
           <div className="bg-surface border border-surface-border p-6 rounded-3xl text-center space-y-4 shadow-sm relative">
             <div className="flex items-center justify-between">
               <span className={`px-3 py-1 rounded-full text-xs font-black text-white ${CAR_THEMES[activeTeam % CAR_THEMES.length].bar}`}>
-                دور {teamNames[activeTeam]} ({CAR_THEMES[activeTeam % CAR_THEMES.length].icon})
+                {tr('دور', 'Turn:', 'Zug:')} {teamNames[activeTeam]} ({CAR_THEMES[activeTeam % CAR_THEMES.length].icon})
               </span>
-              <span className="text-xs font-bold text-text-muted">الكلمة {currentIndex + 1} / {totalQuestions}</span>
+              <span className="text-xs font-bold text-text-muted">{tr('الكلمة', 'Word', 'Wort')} {currentIndex + 1} / {totalQuestions}</span>
             </div>
 
             {/* Race Track Graphic */}
@@ -337,8 +338,8 @@ export const LernstudioPitStopGame: React.FC<Props> = ({
                 )}
               </div>
               <button
-                onClick={() => safeSpeak(currentQuestion.speakText)}
-                className="p-2 rounded-xl bg-primary text-white hover:bg-primary-hover transition-colors cursor-pointer shrink-0"
+                type="button" aria-label={isRtl ? 'نطق الكلمة' : language === 'de' ? 'Wort aussprechen' : 'Pronounce the word'} onClick={() => safeSpeak(currentQuestion.speakText)}
+                className="p-2 rounded-xl bg-primary text-white hover:bg-primary-hover transition-colors cursor-pointer shrink-0 min-w-[44px] min-h-[44px] inline-flex items-center justify-center"
               >
                 <Volume2 className="w-4 h-4" />
               </button>
@@ -384,19 +385,19 @@ export const LernstudioPitStopGame: React.FC<Props> = ({
             )}
           </div>
           <div className="space-y-2">
-            <h2 className="text-2xl font-black text-text-main">{isVictory ? `فوز ${winningTeamName}! 🏁🎉` : 'انتهت المباراة — الدقة أقل من 60%، حاولوا مرة أخرى! 💔'}</h2>
+            <h2 className="text-2xl font-black text-text-main">{isVictory ? tr(`فوز ${winningTeamName}! 🏁🎉`, `${winningTeamName} wins! 🏁🎉`, `${winningTeamName} gewinnt! 🏁🎉`) : tr('انتهت المباراة — الدقة أقل من 60%، حاولوا مرة أخرى! 💔', 'Match over — accuracy below 60%, try again! 💔', 'Spiel vorbei — Genauigkeit unter 60%, versucht es noch einmal! 💔')}</h2>
             <div className="text-xs font-bold text-text-muted space-y-1">
               {teamNames.map((name, idx) => (
-                <p key={idx}>مسافة {name}: {carProgress[idx] || 0} كم</p>
+                <p key={idx}>{tr('مسافة', 'Distance', 'Distanz')} {name}: {carProgress[idx] || 0} {tr('كم', 'km', 'km')}</p>
               ))}
             </div>
           </div>
           <div className="flex gap-3 justify-center">
             <button onClick={handleRestart} className="px-6 py-3 bg-primary text-white rounded-2xl font-bold flex items-center gap-2 cursor-pointer">
-              <RotateCcw className="w-4 h-4" /> إعادة اللعب
+              <RotateCcw className="w-4 h-4" /> {tr('إعادة اللعب', 'Play Again', 'Erneut spielen')}
             </button>
-            <button onClick={onBack} className="px-6 py-3 bg-surface-hover text-text-muted rounded-2xl font-bold cursor-pointer">
-              القائمة الرئيسية
+            <button onClick={onBack} className="px-6 py-3 bg-surface-hover text-text-muted rounded-2xl font-bold cursor-pointer min-h-[44px]">
+              {tr('القائمة الرئيسية', 'Main Menu', 'Hauptmenü')}
             </button>
           </div>
         </div>

@@ -1,6 +1,7 @@
 import { SchoolSettings, TeacherProfile, SchoolPeriodRecord } from '../types';
 import { getSchoolSettings, calculatePeriodsTimings, CalculatedPeriod } from './schoolUtils';
 import { formatLocalDate } from './timeUtils';
+import { escapeIcsText, foldIcsLine, ICS_TIMEZONE } from './exportUtils';
 
 export interface SchoolIcsEventItem {
   uid: string;
@@ -25,15 +26,6 @@ export const DAY_KEY_TO_RRULE_BYDAY: Record<string, string> = {
   '5': 'FR',
   '6': 'SA',
 };
-
-function escapeIcsText(text: string): string {
-  if (!text) return '';
-  return text
-    .replace(/\\/g, '\\\\')
-    .replace(/;/g, '\\;')
-    .replace(/,/g, '\\,')
-    .replace(/\r?\n/g, '\\n');
-}
 
 /**
  * Calculates the date of the nearest matching day of week for startDT in recurring events
@@ -61,8 +53,10 @@ export function formatIcsEventBlock(event: SchoolIcsEventItem, reminderMinutes =
   lines.push('BEGIN:VEVENT');
   lines.push(`UID:${event.uid}`);
   lines.push(`DTSTAMP:${new Date().toISOString().replace(/[-:]/g, '').split('.')[0]}Z`);
-  lines.push(`DTSTART:${event.startDT}`);
-  lines.push(`DTEND:${event.endDT}`);
+  // Review16: TZID=Africa/Cairo — floating times were read in whatever
+  // zone the importing calendar assumed.
+  lines.push(`DTSTART;TZID=${ICS_TIMEZONE}:${event.startDT}`);
+  lines.push(`DTEND;TZID=${ICS_TIMEZONE}:${event.endDT}`);
 
   if (event.rrule) {
     lines.push(`RRULE:${event.rrule}`);
@@ -85,7 +79,7 @@ export function formatIcsEventBlock(event: SchoolIcsEventItem, reminderMinutes =
   }
 
   lines.push('END:VEVENT');
-  return lines;
+  return lines.map(foldIcsLine);
 }
 
 /**
@@ -284,7 +278,7 @@ export function generateRecurringSchoolScheduleIcs(
     'PRODID:-//Glück//School Schedule Calendar//EN',
     'CALSCALE:GREGORIAN',
     'METHOD:PUBLISH',
-    `X-WR-CALNAME:${escapeIcsText(calName)}`
+    foldIcsLine(`X-WR-CALNAME:${escapeIcsText(calName)}`)
   ];
 
   let periodsCount = 0;

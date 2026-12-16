@@ -9,7 +9,8 @@ import { playLernstudioSound, playGermanVoiceFeedback } from '../../../utils/ler
 import {
   computeTemplateGameAccuracy,
   computeWordNinjaMaxScore,
-  decideTemplateGameEnd
+  decideTemplateGameEnd,
+  handleGameKeyActivate
 } from './useTemplateGameQuestions';
 import { speakGermanText, stopGermanSpeech } from '../../../utils/audioSpeechUtils';
 import { getLernstudioTranslations, getLocalizedSetTitle } from '../../../utils/lernstudioTranslations';
@@ -403,9 +404,9 @@ export const LernstudioWordNinjaGame: React.FC<Props> = ({
           <button
             type="button"
             onClick={onBack}
-            className="p-2 rounded-xl bg-surface-hover text-text-main hover:bg-primary hover:text-white transition-all cursor-pointer border border-surface-border inline-flex items-center gap-1.5 text-xs font-bold shrink-0"
+            className="p-2 rounded-xl bg-surface-hover text-text-main hover:bg-primary hover:text-white transition-all cursor-pointer border border-surface-border inline-flex items-center gap-1.5 text-xs font-bold shrink-0 min-h-[44px]"
           >
-            <ArrowLeft className={`w-4 h-4 ${isRtl ? '' : 'rotate-180'}`} />
+            <ArrowLeft className={`w-4 h-4 ${isRtl ? 'rotate-180' : ''}`} />
             <span>{t.gamesPortalBack}</span>
           </button>
 
@@ -455,8 +456,8 @@ export const LernstudioWordNinjaGame: React.FC<Props> = ({
           <button
             type="button"
             onClick={restartGame}
-            className="p-2 bg-surface-hover hover:bg-surface-border text-text-main rounded-xl border border-surface-border transition-all cursor-pointer"
-            title="إعادة اللعبة"
+            className="p-2 bg-surface-hover hover:bg-surface-border text-text-main rounded-xl border border-surface-border transition-all cursor-pointer min-w-[44px] min-h-[44px] inline-flex items-center justify-center"
+            title="إعادة اللعبة" aria-label={isRtl ? 'إعادة اللعبة' : language === 'de' ? 'Spiel neu starten' : 'Restart game'}
           >
             <RotateCcw className="w-4 h-4" />
           </button>
@@ -530,7 +531,11 @@ export const LernstudioWordNinjaGame: React.FC<Props> = ({
               return (
                 <div
                   key={fruit.id}
+                  role="button"
+                  tabIndex={0}
+                  aria-label={fruit.text}
                   onClick={() => handleSliceFruit(fruit)}
+                  onKeyDown={(e) => handleGameKeyActivate(e, () => handleSliceFruit(fruit))}
                   onTouchStart={() => handleSliceFruit(fruit)}
                   className={`absolute p-3 sm:p-4 rounded-2xl border shadow-lg cursor-pointer transform -translate-x-1/2 -translate-y-1/2 transition-all hover:scale-110 active:scale-95 group select-none bg-gradient-to-br ${fruit.colorClass}`}
                   style={{
@@ -588,7 +593,7 @@ export const LernstudioWordNinjaGame: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={onBack}
-                  className="py-3 px-4 bg-surface-hover hover:bg-surface-border text-text-main rounded-xl text-xs font-bold border border-surface-border transition-all cursor-pointer"
+                  className="py-3 px-4 bg-surface-hover hover:bg-surface-border text-text-main rounded-xl text-xs font-bold border border-surface-border transition-all cursor-pointer min-h-[44px]"
                 >
                   بوابة الألعاب
                 </button>
@@ -629,7 +634,7 @@ export const LernstudioWordNinjaGame: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={onBack}
-                  className="py-3 px-4 bg-surface-hover hover:bg-surface-border text-text-main rounded-xl text-xs font-bold border border-surface-border transition-all cursor-pointer"
+                  className="py-3 px-4 bg-surface-hover hover:bg-surface-border text-text-main rounded-xl text-xs font-bold border border-surface-border transition-all cursor-pointer min-h-[44px]"
                 >
                   بوابة الألعاب
                 </button>

@@ -327,7 +327,7 @@ check('P2-3: updateLessonPaymentStatus refuses paid-at-0 at the choke point', ()
 
 check('P2-3: markCyclePaymentPaid refuses a zero cycle', () => {
   assert.ok(
-    appContext.includes('if ((data.amountDue ?? 0) <= 0 && (data.amountPaid ?? 0) <= 0)'),
+    appContext.includes('if (!data.accountChangeOnly && (data.amountDue ?? 0) <= 0 && (data.amountPaid ?? 0) <= 0)'),
     'markCyclePaymentPaid must refuse a 0/0 cycle'
   );
 });

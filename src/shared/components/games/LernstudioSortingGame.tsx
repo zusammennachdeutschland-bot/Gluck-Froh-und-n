@@ -184,9 +184,9 @@ export const LernstudioSortingGame: React.FC<Props> = ({
           </p>
           <button
             onClick={onBack}
-            className="px-6 py-2.5 bg-primary text-white font-bold rounded-2xl cursor-pointer hover:bg-primary-hover transition-colors inline-flex items-center gap-2 shadow-xs"
+            className="px-6 py-2.5 bg-primary text-white font-bold rounded-2xl cursor-pointer hover:bg-primary-hover transition-colors inline-flex items-center gap-2 shadow-xs min-h-[44px]"
           >
-            <ArrowLeft className={`w-4 h-4 ${isRtl ? '' : 'rotate-180'}`} />
+            <ArrowLeft className={`w-4 h-4 ${isRtl ? 'rotate-180' : ''}`} />
             <span>{t.gamesPortalBack}</span>
           </button>
         </div>
@@ -201,9 +201,9 @@ export const LernstudioSortingGame: React.FC<Props> = ({
         <div className="flex items-center gap-3">
           <button
             onClick={onBack}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold transition-colors cursor-pointer"
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold transition-colors cursor-pointer min-h-[44px]"
           >
-            <ArrowLeft className={`w-4 h-4 ${isRtl ? '' : 'rotate-180'}`} />
+            <ArrowLeft className={`w-4 h-4 ${isRtl ? 'rotate-180' : ''}`} />
             <span>{t.gamesPortalBack}</span>
           </button>
           <div className="h-6 w-px bg-slate-700 hidden sm:block" />
@@ -242,8 +242,8 @@ export const LernstudioSortingGame: React.FC<Props> = ({
           </div>
 
           <button
-            onClick={() => setSoundEnabled(!soundEnabled)}
-            className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors cursor-pointer"
+            type="button" aria-label={isRtl ? 'تشغيل أو كتم الصوت' : language === 'de' ? 'Ton an oder aus' : 'Toggle sound'} aria-pressed={soundEnabled} onClick={() => setSoundEnabled(!soundEnabled)}
+            className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors cursor-pointer min-w-[44px] min-h-[44px] inline-flex items-center justify-center"
           >
             {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4 text-rose-400" />}
           </button>
@@ -386,7 +386,7 @@ export const LernstudioSortingGame: React.FC<Props> = ({
               </button>
               <button
                 onClick={onBack}
-                className="px-5 py-3 rounded-2xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-sm transition-colors cursor-pointer"
+                className="px-5 py-3 rounded-2xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-sm transition-colors cursor-pointer min-h-[44px]"
               >
                 {t.gamesPortalBack}
               </button>

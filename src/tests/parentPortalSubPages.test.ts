@@ -1082,8 +1082,9 @@ check('PP-F6: home order is level first and payment last', () => {
   const homeAt = PAGE_SRC.indexOf("activeTab === 'home'");
   assert.ok(homeAt > 0, 'home branch exists');
   const home = PAGE_SRC.slice(homeAt, homeAt + 1200);
+  // Review13 #60: child identity/switch renders above every tab, before home.
+  assert.ok(PAGE_SRC.lastIndexOf('{childCard}', homeAt) > 0, 'childCard renders before home branch');
   const order = [
-    '{childCard}',
     '{levelCard}',
     '{nextLessonsSection}',
     '{attendanceSummary}',

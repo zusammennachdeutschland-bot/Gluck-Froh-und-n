@@ -146,6 +146,37 @@ export interface ReplacementAssignment {
   className: string;
   replacementTeacherId?: string;
   replacementTeacherName?: string;
+  /** Review16: teacher picked/cleared this by hand — regeneration keeps it. */
+  manual?: boolean;
+}
+
+/**
+ * Review16: teachers absent on a given date, from the saved attendance
+ * records. Full-day absence blocks every period; a lesson-based absence
+ * blocks only its own period. Returns teacherId -> blocked periods
+ * (null = whole day).
+ */
+export function absentTeachersOnDate(
+  schoolSettings: SchoolSettings | undefined,
+  date: string | undefined,
+  excludeRecordId?: string
+): Map<string, Set<number> | null> {
+  const blocked = new Map<string, Set<number> | null>();
+  if (!date) return blocked;
+  for (const r of schoolSettings?.staffAttendanceRecords || []) {
+    if (r.deleted || r.type !== 'absence' || r.date !== date) continue;
+    if (excludeRecordId && r.id === excludeRecordId) continue;
+    if (r.absenceScope === 'lesson_based' && r.periodNumber) {
+      const prev = blocked.get(r.teacherId);
+      if (prev === null) continue; // already whole-day
+      const set = prev || new Set<number>();
+      set.add(Number(r.periodNumber));
+      blocked.set(r.teacherId, set);
+    } else {
+      blocked.set(r.teacherId, null);
+    }
+  }
+  return blocked;
 }
 
 /**
@@ -188,8 +219,22 @@ export function autoSuggestReplacements(
   dayKey: string,
   periods: Array<{ periodNumber: number; className: string }>,
   teachers: Teacher[],
-  schoolSettings?: SchoolSettings
+  schoolSettings?: SchoolSettings,
+  options: {
+    /** YYYY-MM-DD of the absence — teachers absent that day are excluded. */
+    date?: string;
+    /** Record being edited, so its own absence doesn't block anyone. */
+    excludeRecordId?: string;
+    /** Current assignments; manual ones survive regeneration. */
+    preserveManual?: ReplacementAssignment[];
+  } = {}
 ): ReplacementAssignment[] {
+  // Review16: never suggest a teacher who is absent that same day.
+  const absentThatDay = absentTeachersOnDate(schoolSettings, options.date, options.excludeRecordId);
+  const manualByPeriod = new Map<number, ReplacementAssignment>();
+  for (const a of options.preserveManual || []) {
+    if (a.manual) manualByPeriod.set(Number(a.periodNumber), a);
+  }
   const eligibleTeachers = (teachers || []).filter(
     t => t.id !== absentTeacherId && t.isActive !== false
   );
@@ -198,8 +243,20 @@ export function autoSuggestReplacements(
   eligibleTeachers.forEach(t => assignedCounts.set(t.id, 0));
 
   return (periods || []).map(p => {
-    // Find teachers who do not have a conflict in this period
+    // Review16: a manual choice for this period is kept as-is.
+    const manual = manualByPeriod.get(Number(p.periodNumber));
+    if (manual) {
+      if (manual.replacementTeacherId) {
+        assignedCounts.set(manual.replacementTeacherId, (assignedCounts.get(manual.replacementTeacherId) || 0) + 1);
+      }
+      return { ...manual, periodNumber: p.periodNumber, className: p.className };
+    }
+    // Find teachers who do not have a conflict in this period and are
+    // not absent that day (whole day, or this period for lesson-based).
     const available = eligibleTeachers.filter(t => {
+      const blocked = absentThatDay.get(t.id);
+      if (blocked === null) return false;
+      if (blocked && blocked.has(Number(p.periodNumber))) return false;
       const { isBusy } = isTeacherBusyInPeriod(t.id, dayKey, p.periodNumber, schoolSettings);
       return !isBusy;
     });
@@ -369,6 +426,24 @@ export interface StaffAttendanceMetrics {
 }
 
 /**
+ * Review16: does a record belong to the selected stage? Records saved
+ * without stageName used to pass EVERY stage filter; resolve the stage
+ * from the teacher roster instead.
+ */
+export function recordMatchesStage(
+  record: StaffAttendanceRecord,
+  teachers: Teacher[],
+  schoolSettings: SchoolSettings,
+  stageFilter: string
+): boolean {
+  if (!stageFilter || stageFilter === 'all') return true;
+  if (record.stageName) return record.stageName === stageFilter;
+  const teacher = (teachers || []).find(t => t.id === record.teacherId);
+  if (!teacher) return false;
+  return getTeacherStageName(teacher, schoolSettings) === stageFilter;
+}
+
+/**
  * Computes full attendance and discipline metrics for HOD Dashboard, Weekly & Monthly Reports.
  */
 export function calculateStaffAttendanceMetrics(
@@ -382,7 +457,7 @@ export function calculateStaffAttendanceMetrics(
 
   // Filter records by time period
   const filteredRecords = activeRecords.filter(r => {
-    if (stageFilter !== 'all' && r.stageName && r.stageName !== stageFilter) {
+    if (!recordMatchesStage(r, teachers, schoolSettings, stageFilter)) {
       return false;
     }
     if (filterRange === 'this_week') {
@@ -394,28 +469,65 @@ export function calculateStaffAttendanceMetrics(
     return true;
   });
 
-  // Calculate current week metrics specifically for the compact card
-  const thisWeekRecords = activeRecords.filter(r => isDateInCurrentWeek(r.date));
+  // Calculate current week metrics specifically for the compact card.
+  // Review16: the stage filter must reach the week card too — it used to
+  // read ALL records while the rest of the report was stage-filtered.
+  const thisWeekRecords = activeRecords.filter(
+    r => isDateInCurrentWeek(r.date) && recordMatchesStage(r, teachers, schoolSettings, stageFilter)
+  );
   const weekAbsences = thisWeekRecords.filter(r => r.type === 'absence').length;
   const weekLate = thisWeekRecords.filter(r => r.type === 'late_arrival').length;
   const weekEarly = thisWeekRecords.filter(r => r.type === 'early_leave').length;
   const weekViolatorsSet = new Set(thisWeekRecords.map(r => r.teacherId));
   const weekTeachersWithViolations = weekViolatorsSet.size;
 
-  // Average attendance rate estimation
-  const totalActiveTeachers = Math.max(1, teachers.filter(t => t.isActive).length);
-  // Assuming 5 working days a week per teacher:
-  const possibleDays = totalActiveTeachers * 5;
-  const attendedDays = Math.max(0, possibleDays - weekAbsences);
-  const rawRate = (attendedDays / possibleDays) * 100;
-  const averageAttendanceRate = Math.min(100, Math.max(0, Math.round(rawRate * 10) / 10));
+  // Exact attendance rate for this week so far, from the same filtered
+  // data (was: all teachers x assumed 5 days, minus raw absence-record
+  // count — duplicates, lesson-based absences and future days of the
+  // week all skewed it).
+  // Denominator: stage-filtered active teachers x active school days
+  // already elapsed this week (Sun..today per presence settings,
+  // default Sun-Thu). Numerator subtracts distinct teacher+date
+  // full-day absences only.
+  const stageTeachers = (teachers || []).filter(
+    t => t.isActive !== false &&
+      (stageFilter === 'all' || getTeacherStageName(t, schoolSettings) === stageFilter)
+  );
+  const stageTeacherIds = new Set(stageTeachers.map(t => t.id));
+  const today = new Date();
+  const elapsedSchoolDays: string[] = [];
+  for (let dayKey = 0; dayKey <= today.getDay(); dayKey++) {
+    const presence = schoolSettings?.presence?.[String(dayKey)];
+    const isActiveDay = presence ? presence.active : dayKey <= 4;
+    if (!isActiveDay) continue;
+    const d = new Date(today);
+    d.setDate(today.getDate() - (today.getDay() - dayKey));
+    elapsedSchoolDays.push(
+      `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+    );
+  }
+  const elapsedDaySet = new Set(elapsedSchoolDays);
+  const possibleDays = stageTeachers.length * elapsedSchoolDays.length;
+  const absentTeacherDays = new Set(
+    thisWeekRecords
+      .filter(r =>
+        r.type === 'absence' &&
+        r.absenceScope !== 'lesson_based' &&
+        stageTeacherIds.has(r.teacherId) &&
+        elapsedDaySet.has(r.date)
+      )
+      .map(r => `${r.teacherId}|${r.date}`)
+  ).size;
+  const averageAttendanceRate = possibleDays === 0
+    ? 100
+    : Math.min(100, Math.max(0, Math.round(((possibleDays - absentTeacherDays) / possibleDays) * 1000) / 10));
 
   // Period stats per teacher
   const statsMap = new Map<string, TeacherAttendanceStats>();
 
   // Initialize for all teachers
   teachers.forEach(t => {
-    if (stageFilter !== 'all' && t.stage && t.stage !== stageFilter) return;
+    if (stageFilter !== 'all' && getTeacherStageName(t, schoolSettings) !== stageFilter) return;
     statsMap.set(t.id, {
       teacherId: t.id,
       teacherName: t.name,

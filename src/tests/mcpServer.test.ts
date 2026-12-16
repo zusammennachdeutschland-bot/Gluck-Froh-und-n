@@ -13,7 +13,8 @@
  * Run: ./node_modules/.bin/tsx src/tests/mcpServer.test.ts
  */
 import assert from 'node:assert/strict';
-import expressApp from '../api/expressApp';
+process.env.TRUST_PROXY = '1'; // R14-30 simulate Vercel proxy hop
+const { default: expressApp } = await import('../api/expressApp');
 import {
   getInMemoryAdminFirestore,
   resetAdminFirestoreForTesting,

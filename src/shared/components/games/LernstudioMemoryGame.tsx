@@ -18,7 +18,7 @@ import {
   CheckCircle2
 } from 'lucide-react';
 import { getLernstudioTranslations, getLocalizedSetTitle } from '../../../utils/lernstudioTranslations';
-import { decideTemplateGameEnd } from './useTemplateGameQuestions';
+import { decideTemplateGameEnd, handleGameKeyActivate, resolveMemoryPairCount } from './useTemplateGameQuestions';
 
 interface Props {
   set: LernstudioSet;
@@ -40,19 +40,16 @@ export const LernstudioMemoryGame: React.FC<Props> = ({
   const isRtl = language === 'ar';
   const displaySetTitle = getLocalizedSetTitle(set, language);
   const difficulty = gameConfig?.difficulty || set.difficulty || 'medium';
-  const initialPairs =
-    gameConfig?.questionCount && gameConfig.questionCount <= 4
-      ? 4
-      : difficulty === 'easy'
-      ? 4
-      : difficulty === 'hard'
-      ? 8
-      : 6;
+  // Review 14 #57: pairs = the setup question count, not difficulty size.
+  const initialPairs = resolveMemoryPairCount(gameConfig?.questionCount, difficulty);
 
   const [sessionSeed, setSessionSeed] = useState<number>(() => Date.now());
-  const [cardsCount, setCardsCount] = useState<number>(initialPairs);
   const [cards, setCards] = useState<MemoryCard[]>(() =>
     generateMemoryCardsForSet(set, initialPairs, language, createSeededRandom(sessionSeed))
+  );
+  // Actual pairs on the board (set may hold fewer playable words than asked).
+  const [cardsCount, setCardsCount] = useState<number>(() =>
+    Math.max(1, Math.floor(cards.length / 2))
   );
   const [flippedCards, setFlippedCards] = useState<MemoryCard[]>([]);
   const [movesCount, setMovesCount] = useState(0);
@@ -193,10 +190,10 @@ export const LernstudioMemoryGame: React.FC<Props> = ({
       reportedRef.current = false;
       const nextSeed = Date.now();
       setSessionSeed(nextSeed);
-      setCardsCount(newPairCount);
       const freshCards = generateMemoryCardsForSet(
         set, newPairCount, language, createSeededRandom(nextSeed)
       );
+      setCardsCount(Math.max(1, Math.floor(freshCards.length / 2)));
       cardsRef.current = freshCards;
       flippedCardsRef.current = [];
       setCards(freshCards);
@@ -234,7 +231,7 @@ export const LernstudioMemoryGame: React.FC<Props> = ({
         <div className="flex items-center gap-3">
           <button
             onClick={onBack}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold transition-colors cursor-pointer"
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold transition-colors cursor-pointer min-h-[44px]"
           >
             <ArrowRight className={`w-4 h-4 ${isRtl ? '' : 'rotate-180'}`} />
             <span>{t.gamesPortalBack}</span>
@@ -259,8 +256,8 @@ export const LernstudioMemoryGame: React.FC<Props> = ({
           </div>
 
           <button
-            onClick={() => setSoundEnabled(!soundEnabled)}
-            className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors cursor-pointer"
+            type="button" aria-label={isRtl ? 'تشغيل أو كتم الصوت' : language === 'de' ? 'Ton an oder aus' : 'Toggle sound'} aria-pressed={soundEnabled} onClick={() => setSoundEnabled(!soundEnabled)}
+            className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors cursor-pointer min-w-[44px] min-h-[44px] inline-flex items-center justify-center"
           >
             {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4 text-rose-400" />}
           </button>
@@ -303,11 +300,13 @@ export const LernstudioMemoryGame: React.FC<Props> = ({
         {/* Cards Grid */}
         <div
           className={`grid gap-3 sm:gap-4 w-full ${
-            cardsCount === 4
+            cardsCount <= 4
               ? 'grid-cols-2 sm:grid-cols-4 max-w-2xl'
-              : cardsCount === 6
+              : cardsCount <= 6
               ? 'grid-cols-3 sm:grid-cols-4 max-w-3xl'
-              : 'grid-cols-4 sm:grid-cols-4 max-w-4xl'
+              : cardsCount <= 8
+              ? 'grid-cols-4 sm:grid-cols-4 max-w-4xl'
+              : 'grid-cols-4 sm:grid-cols-5 max-w-5xl'
           }`}
         >
           {cards.map((card) => {
@@ -315,7 +314,12 @@ export const LernstudioMemoryGame: React.FC<Props> = ({
             return (
               <div
                 key={card.id}
+                role="button"
+                tabIndex={card.isMatched ? -1 : 0}
+                aria-label={isShown ? card.content : (isRtl ? 'بطاقة مخفية' : language === 'de' ? 'Verdeckte Karte' : 'Hidden card')}
+                aria-pressed={isShown}
                 onClick={() => handleCardClick(card)}
+                onKeyDown={(e) => handleGameKeyActivate(e, () => handleCardClick(card))}
                 className={`h-28 sm:h-36 rounded-3xl cursor-pointer transition-all duration-300 relative select-none ${
                   card.isMatched
                     ? 'opacity-80 scale-95 pointer-events-none'
@@ -406,7 +410,7 @@ export const LernstudioMemoryGame: React.FC<Props> = ({
               </button>
               <button
                 onClick={onBack}
-                className="px-5 py-3 rounded-2xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-sm transition-colors cursor-pointer"
+                className="px-5 py-3 rounded-2xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-sm transition-colors cursor-pointer min-h-[44px]"
               >
                 خروج
               </button>

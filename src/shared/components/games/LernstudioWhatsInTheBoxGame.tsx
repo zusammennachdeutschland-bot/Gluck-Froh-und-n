@@ -103,7 +103,7 @@ export const LernstudioWhatsInTheBoxGame: React.FC<Props> = ({
     return (
       <div className="p-6 text-center space-y-4">
         <p className="text-text-muted">هذه المجموعة تحتاج إلى كلمات إضافية للعب.</p>
-        <button onClick={onBack} className="px-4 py-2 bg-primary text-white rounded-xl">عودة</button>
+        <button onClick={onBack} className="px-4 py-2 bg-primary text-white rounded-xl min-h-[44px]">عودة</button>
       </div>
     );
   }
@@ -235,7 +235,7 @@ export const LernstudioWhatsInTheBoxGame: React.FC<Props> = ({
       <div className="bg-surface border border-surface-border p-4 rounded-3xl shadow-sm flex items-center justify-between gap-3 flex-wrap">
         <div className="flex items-center gap-3">
           <button type="button" onClick={onBack} aria-label={isRtl ? 'العودة للألعاب' : language === 'de' ? 'Zurück zu den Spielen' : 'Back to games'} title={isRtl ? 'العودة للألعاب' : language === 'de' ? 'Zurück zu den Spielen' : 'Back to games'} className="p-3 min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-2xl bg-surface-hover text-text-muted hover:text-text-main cursor-pointer">
-            <ArrowLeft className={`w-5 h-5 ${isRtl ? '' : 'rotate-180'}`} />
+            <ArrowLeft className={`w-5 h-5 ${isRtl ? 'rotate-180' : ''}`} />
           </button>
           <div className="flex items-center gap-2">
             <span className="text-2xl">📦</span>
@@ -361,7 +361,7 @@ export const LernstudioWhatsInTheBoxGame: React.FC<Props> = ({
             <button onClick={handleRestart} className="px-6 py-3 bg-primary text-white rounded-2xl font-bold flex items-center gap-2 cursor-pointer">
               <RotateCcw className="w-4 h-4" /> إعادة اللعب
             </button>
-            <button onClick={onBack} className="px-6 py-3 bg-surface-hover text-text-muted rounded-2xl font-bold cursor-pointer">
+            <button onClick={onBack} className="px-6 py-3 bg-surface-hover text-text-muted rounded-2xl font-bold cursor-pointer min-h-[44px]">
               القائمة الرئيسية
             </button>
           </div>
@@ -381,7 +381,7 @@ export const LernstudioWhatsInTheBoxGame: React.FC<Props> = ({
             <button onClick={handleRestart} className="px-6 py-3 bg-primary text-white rounded-2xl font-bold flex items-center gap-2 cursor-pointer">
               <RotateCcw className="w-4 h-4" /> إعادة اللعب
             </button>
-            <button onClick={onBack} className="px-6 py-3 bg-surface-hover text-text-muted rounded-2xl font-bold cursor-pointer">
+            <button onClick={onBack} className="px-6 py-3 bg-surface-hover text-text-muted rounded-2xl font-bold cursor-pointer min-h-[44px]">
               القائمة الرئيسية
             </button>
           </div>

@@ -92,6 +92,21 @@ export function getMinPlayableItemsForGame(
   return MIN_PLAYABLE_ITEMS_FOR_GAME;
 }
 
+// Review 14 #58: only the template-session games consume a per-question
+// timer (useTemplateGameSession). Offering the timer for the other games
+// was a dead setting — the card is hidden and 0 is sent for them.
+export const QUESTION_TIMER_GAME_MODES: ReadonlySet<string> = new Set([
+  'bridge_builder', 'color_master', 'factory_machine', 'follow_clues',
+  'island_crossing', 'pit_stop', 'puzzle_masters', 'robot_repair',
+  'rocket_countdown', 'space_fleet', 'submarine_explore', 'target_attack',
+  'team_auction', 'tower_architects', 'vending_machine', 'word_rhythm',
+  'word_wash'
+]);
+
+export function isQuestionTimerSupported(gameModeId: string): boolean {
+  return QUESTION_TIMER_GAME_MODES.has(gameModeId);
+}
+
 // X-P2-14 — the "Start game" button must be disabled when the set has too
 // few playable items to build real multi-choice questions. Exported for tests.
 // (N9-S1: the old 0-only check let 1–3 item vocab sets start and auto-win.)
@@ -313,7 +328,7 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
       questionType,
       gameMode: isSoloGame ? 'single' : gameMode,
       teamNames: isSoloGame ? [selectedStudentObj?.name || 'لاعب فردي'] : teamNames.slice(0, activeTeamsCount),
-      timerSeconds,
+      timerSeconds: isQuestionTimerSupported(gameModeId) ? timerSeconds : 0,
       enableAudio,
       enableSoundFx,
       selectedGroupId,
@@ -421,10 +436,10 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
           <button
             type="button"
             onClick={onBack}
-            className="p-2 rounded-lg bg-surface-hover text-text-main hover:bg-surface border border-surface-border cursor-pointer transition-colors"
+            className="p-2 rounded-lg bg-surface-hover text-text-main hover:bg-surface border border-surface-border cursor-pointer transition-colors min-h-[44px]"
             title={isRtl ? 'رجوع للألعاب' : 'Back to Games Hub'}
           >
-            <ArrowLeft className={`w-4 h-4 ${isRtl ? '' : 'rotate-180'}`} />
+            <ArrowLeft className={`w-4 h-4 ${isRtl ? 'rotate-180' : ''}`} />
           </button>
           <div>
             <div className="flex items-center gap-2 flex-wrap">
@@ -979,8 +994,9 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
         )}
 
         {/* SECTION 4: TIMER & AUDIO CONTROLS */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          {/* Timer Card */}
+        <div className={`grid grid-cols-1 gap-4 ${isQuestionTimerSupported(gameModeId) ? 'sm:grid-cols-2' : ''}`}>
+          {/* Timer Card (template-session games only — review 14 #58) */}
+          {isQuestionTimerSupported(gameModeId) && (
           <div className="bg-surface border border-surface-border rounded-3xl p-5 space-y-3 shadow-2xs">
             <div className="flex items-center gap-2 border-b border-surface-border pb-2.5">
               <Clock className="w-4 h-4 text-rose-500" />
@@ -1013,6 +1029,7 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
               })}
             </div>
           </div>
+          )}
 
           {/* Sound & Voice Card */}
           <div className="bg-surface border border-surface-border rounded-3xl p-5 space-y-3 shadow-2xs">
@@ -1056,7 +1073,7 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
         <button
           type="button"
           onClick={onBack}
-          className="px-4 py-2.5 rounded-xl bg-surface-hover text-text-muted hover:text-text-main text-xs font-bold border border-surface-border cursor-pointer transition-colors"
+          className="px-4 py-2.5 rounded-xl bg-surface-hover text-text-muted hover:text-text-main text-xs font-bold border border-surface-border cursor-pointer transition-colors min-h-[44px]"
         >
           {isRtl ? 'إلغاء وعودة' : 'Cancel'}
         </button>

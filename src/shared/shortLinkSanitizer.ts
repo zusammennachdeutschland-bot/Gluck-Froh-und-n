@@ -9,89 +9,137 @@
  *    (saveShortLinkToFirestore), and
  *  - the server writer in src/server/firebaseAdmin.ts
  *    (encodeShortLinkDocument, via saveAuthoritativeAssignment).
- * Both writers must stay identical here: a second, hand-rolled copy in the
- * server writer once leaked the full answer key (correctAnswer /
- * acceptedAnswers / explanations / teacherNotes) because it only deleted
- * shareToken + ownerEmail. Never sanitize a public short-link payload
- * anywhere else — change this function and both writers change together.
+ * Both writers must stay identical here. Never sanitize a public
+ * short-link payload anywhere else — change this function and both
+ * writers change together.
  *
- * What is stripped:
- *  - shareToken / ownerEmail / cloudCreatePending (never public);
- *  - every answer-key field from every exercise (customExercises and
- *    grammarContent.exercises): correctAnswer, acceptedAnswers, all
- *    explanation* fields, teacherNotes, answerKey. For sentence_ordering
- *    exercises the tokens are deterministically re-scrambled from the answer
- *    (so the player still gets playable tokens, never the answer order);
- *  - heavy grammar media (uploadedImagesBase64 / rawImages);
- *  - the assigned-student list is reduced to { id, name, groupId } only —
- *    no phone numbers, codes or other per-student data.
- *
- * Deliberately NOT stripped: the question content itself (words, prompts,
- * verbSnapshot) — the student player needs it to solve the homework, and
- * the client-written documents already contain it.
+ * Review14 #8: this is an ALLOWLIST, not a denylist. The old
+ * `{ ...hw }` copy leaked every field nobody remembered to delete —
+ * originalShortId (defeating link rotation: anyone holding the new
+ * link learned the original code), linkedRecording, and any future
+ * field added to HomeworkAssignment. Only the student-facing fields
+ * below survive; a new assignment field is private until added here.
+ * Answer keys never survive (exercise allowlist has no correctAnswer /
+ * acceptedAnswers / explanation* / teacherNotes / answerKey), heavy
+ * grammar media is dropped, assignedStudents reduce to
+ * { id, name, groupId }, and external image URLs are dropped
+ * (Review14 #38: an attacker-chosen image host would learn every
+ * student's IP; data:/relative images still work).
  */
 import type { HomeworkAssignment } from './homeworkTypes.js';
 import { scrambleOrderingTokensDeterministic } from './grammarEngine.js';
 
-export function sanitizeShortLinkAssignmentSnapshot(hw: HomeworkAssignment, ownerUid: string): HomeworkAssignment {
-  const copy: any = {
-    ...hw,
-    ownerUid
-  };
-  delete copy.ownerEmail;
-  // Never embed the shareToken in the public short-link payload: the document
-  // is readable without auth, so the token would be public.
-  delete copy.shareToken;
-  delete copy.cloudCreatePending;
-  if (copy.setSnapshot && typeof copy.setSnapshot === 'object') {
-    const cleanSnap = { ...copy.setSnapshot };
-    delete cleanSnap.ownerEmail;
-    delete cleanSnap.ownerUid;
-    const sanitizeExerciseItem = (ex: any, idx: number) => {
-      if (!ex || typeof ex !== 'object') return ex;
-      const cleanEx: any = { ...ex };
-      if (cleanEx.type === 'sentence_ordering') {
-        const expectedOrder = String(ex.correctAnswer || '').trim().split(/\s+/).filter(Boolean);
-        const rawTokens =
-          Array.isArray(ex.tokens) && ex.tokens.length >= 2
-            ? ex.tokens.map((t: any) => String(t || '').trim()).filter(Boolean)
-            : expectedOrder;
-        if (rawTokens.length > 0) {
-          cleanEx.tokens = scrambleOrderingTokensDeterministic(
-            rawTokens,
-            String(ex.id || `ex_${idx}`),
-            expectedOrder.length >= 2 ? expectedOrder : undefined
-          );
-        }
-      }
-      delete cleanEx.correctAnswer;
-      delete cleanEx.acceptedAnswers;
-      delete cleanEx.explanation;
-      delete cleanEx.explanationAr;
-      delete cleanEx.explanationDe;
-      delete cleanEx.explanationEn;
-      delete cleanEx.teacherNotes;
-      delete cleanEx.answerKey;
-      return cleanEx;
-    };
-    if (Array.isArray(cleanSnap.customExercises)) {
-      cleanSnap.customExercises = cleanSnap.customExercises.map(sanitizeExerciseItem);
+const ASSIGNMENT_KEYS = [
+  'id', 'shortId', 'title', 'setTitle', 'description', 'instructions',
+  'setId', 'selectedItemIds', 'selectedGrammarExerciseIds',
+  'includeGrammarStudy', 'contentSource', 'courseLessonId',
+  'selectedVerbGroupIds', 'selectedVerbIds', 'verbSnapshot',
+  'verbSubjectPoolMode', 'flowMode', 'questionTypes', 'questionTypeCounts',
+  'blooketMode', 'allowedGameModes', 'questionCount', 'targetQuestionCount',
+  'timeLimitMinutes', 'maxAttempts', 'allowReplay', 'deadline', 'dueDate',
+  'manualReopenedAt', 'isActive', 'status', 'audienceMode', 'groupId',
+  'groupName', 'createdAt', 'updatedAt', 'createdBy'
+] as const;
+
+const SET_KEYS = [
+  'id', 'title', 'level', 'topic', 'category', 'difficulty', 'setKind',
+  'contentOrigin', 'verbIds', 'hasArticles', 'sentenceBuilderSupported',
+  'createdByTeacherName', 'description'
+] as const;
+
+const ITEM_KEYS = [
+  'id', 'german', 'arabic', 'article', 'english', 'plural',
+  'exampleSentenceGerman', 'exampleSentenceArabic', 'example', 'emoji',
+  'missingLetterWord', 'sentence4Elements', 'wordType', 'conjugation',
+  'category', 'syllables', 'verbId', 'classifications', 'separablePrefix',
+  'preposition', 'prepositionCase'
+] as const;
+
+const EXERCISE_KEYS = [
+  'id', 'type', 'prompt', 'question', 'options', 'sentenceWithBlank',
+  'faultySentence', 'tokens', 'ruleRef', 'itemRefId', 'source',
+  'isUncertain', 'uncertaintyReason', 'german', 'arabic', 'english',
+  'verbId', 'infinitive', 'subject'
+] as const;
+
+const GRAMMAR_KEYS = [
+  'lessonTitle', 'lessonTitleAr', 'lessonTitleDe', 'lessonTitleEn',
+  'grammarTopic', 'grammarTopicAr', 'grammarTopicDe', 'grammarTopicEn',
+  'explanationAr', 'explanationDe', 'explanationEn', 'rules', 'examples',
+  'origin', 'sourceBookInfo'
+] as const;
+
+const PAGE_IMAGE_REF_KEYS = [
+  'id', 'fileName', 'mimeType', 'sizeBytes', 'width', 'height', 'pageOrder',
+  'localStorageKey', 'checksum'
+] as const;
+
+function pick(source: any, keys: readonly string[]): any {
+  const out: any = {};
+  if (!source || typeof source !== 'object') return out;
+  for (const key of keys) {
+    if (source[key] !== undefined) out[key] = source[key];
+  }
+  return out;
+}
+
+/** Only inline/relative images may auto-load for students (#38). */
+export function isSafePublicImageUrl(value: unknown): boolean {
+  const url = typeof value === 'string' ? value.trim() : '';
+  return /^data:image\//i.test(url) || (url.startsWith('/') && !url.startsWith('//'));
+}
+
+function sanitizeExerciseItem(ex: any, idx: number): any {
+  if (!ex || typeof ex !== 'object') return ex;
+  const cleanEx: any = pick(ex, EXERCISE_KEYS);
+  if (cleanEx.type === 'sentence_ordering') {
+    const expectedOrder = String(ex.correctAnswer || '').trim().split(/\s+/).filter(Boolean);
+    const rawTokens =
+      Array.isArray(ex.tokens) && ex.tokens.length >= 2
+        ? ex.tokens.map((t: any) => String(t || '').trim()).filter(Boolean)
+        : expectedOrder;
+    if (rawTokens.length > 0) {
+      cleanEx.tokens = scrambleOrderingTokensDeterministic(
+        rawTokens,
+        String(ex.id || `ex_${idx}`),
+        expectedOrder.length >= 2 ? expectedOrder : undefined
+      );
     }
-    if (cleanSnap.grammarContent && typeof cleanSnap.grammarContent === 'object') {
-      const cleanGc: any = {
-        ...cleanSnap.grammarContent,
-        exercises: Array.isArray(cleanSnap.grammarContent.exercises)
-          ? cleanSnap.grammarContent.exercises.map(sanitizeExerciseItem)
-          : []
+  }
+  return cleanEx;
+}
+
+export function sanitizeShortLinkAssignmentSnapshot(hw: HomeworkAssignment, ownerUid: string): HomeworkAssignment {
+  const copy: any = { ...pick(hw, ASSIGNMENT_KEYS), ownerUid };
+  if (hw?.setSnapshot && typeof hw.setSnapshot === 'object') {
+    const rawSnap: any = hw.setSnapshot;
+    const cleanSnap: any = pick(rawSnap, SET_KEYS);
+    if (Array.isArray(rawSnap.items)) {
+      cleanSnap.items = rawSnap.items.map((item: any) => {
+        const cleanItem = pick(item, ITEM_KEYS);
+        if (isSafePublicImageUrl(item?.imageUrl)) cleanItem.imageUrl = String(item.imageUrl).trim();
+        return cleanItem;
+      });
+    }
+    if (Array.isArray(rawSnap.customExercises)) {
+      cleanSnap.customExercises = rawSnap.customExercises.map(sanitizeExerciseItem);
+    }
+    if (rawSnap.grammarContent && typeof rawSnap.grammarContent === 'object') {
+      const rawGc: any = rawSnap.grammarContent;
+      cleanSnap.grammarContent = {
+        ...pick(rawGc, GRAMMAR_KEYS),
+        exercises: Array.isArray(rawGc.exercises)
+          ? rawGc.exercises.map(sanitizeExerciseItem)
+          : [],
+        ...(Array.isArray(rawGc.pageImageRefs)
+          ? { pageImageRefs: rawGc.pageImageRefs.map((ref: any) => pick(ref, PAGE_IMAGE_REF_KEYS)) }
+          : {})
       };
-      delete cleanGc.uploadedImagesBase64;
-      delete cleanGc.rawImages;
-      cleanSnap.grammarContent = cleanGc;
     }
     copy.setSnapshot = cleanSnap;
   }
-  if (Array.isArray(copy.assignedStudents)) {
-    copy.assignedStudents = copy.assignedStudents.map((st: any) => ({
+  if (Array.isArray(hw?.assignedStudents)) {
+    copy.assignedStudents = hw.assignedStudents.map((st: any) => ({
       id: String(st?.id || ''),
       name: String(st?.name || ''),
       ...(st?.groupId || copy.groupId ? { groupId: String(st?.groupId || copy.groupId || '') } : {})

@@ -187,8 +187,10 @@ export function transliterateArabicNameToEnglish(fullName: string): string {
 
 /**
  * Normalizes text for forgiving search in Arabic, German, and English.
- * Normalizes Arabic letters (أ/إ/آ/ٱ -> ا, ة -> ه, ى -> ي, removes diacritics/tashkeel),
- * converts Eastern Arabic digits (٠-٩) and Persian digits (۰-۹) to standard ASCII (0-9), and lowercases.
+ * Normalizes Arabic letters (أ/إ/آ/ٱ -> ا, ة -> ه, ى -> ي, ؤ -> و, ئ -> ي,
+ * removes diacritics/tashkeel), folds German/Latin diacritics (schön ->
+ * schon, ß -> ss; review 14 #63), converts Eastern Arabic digits (٠-٩)
+ * and Persian digits (۰-۹) to standard ASCII (0-9), and lowercases.
  */
 export function normalizeSearchText(text?: string | null): string {
   if (!text) return '';
@@ -196,6 +198,9 @@ export function normalizeSearchText(text?: string | null): string {
     .toString()
     .trim()
     .toLowerCase()
+    .replace(/ß/g, 'ss')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
     .replace(/[٠۰]/g, '0')
     .replace(/[١۱]/g, '1')
     .replace(/[٢۲]/g, '2')
@@ -209,6 +214,8 @@ export function normalizeSearchText(text?: string | null): string {
     .replace(/[أإآٱ]/g, 'ا')
     .replace(/[ة]/g, 'ه')
     .replace(/[ى]/g, 'ي')
+    .replace(/[ؤ]/g, 'و')
+    .replace(/[ئ]/g, 'ي')
     .replace(/[\u064B-\u065F\u0670]/g, '');
 }
 

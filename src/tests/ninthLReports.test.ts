@@ -22,13 +22,15 @@ const grainTitlePicker = read('src/components/GrainTitlePicker.tsx');
 const appContext = read('src/context/AppContext.tsx');
 
 // --- N9-L1: group "mark as paid" settles every student, not one share. ---
+// Review12 #2 supersedes the raw loop: only owing, present, joined students
+// are billed (partial tops up remainder), still one call per target student.
 assert.ok(
-  reportsView.includes("groupStudentIds.forEach(id => updateLessonPaymentStatus(lesson.id, 'paid', due, undefined, id))"),
-  'L1: group mark-as-paid loops per group student with targetStudentId'
+  reportsView.includes("targets.forEach(t => updateLessonPaymentStatus(lesson.id, 'paid', t.amount, undefined, t.studentId))"),
+  'L1: group mark-as-paid loops per owing target student with targetStudentId'
 );
 assert.ok(
-  reportsView.includes("amountPaid: due * groupStudentIds.length"),
-  'L1: optimistic local total is one share per student, not one share'
+  reportsView.includes("amountPaid: (l.amountPaid || 0) + newMoney"),
+  'L1: optimistic local total adds only newly collected money'
 );
 assert.ok(
   reportsView.includes('This group has no active students'),
@@ -200,11 +202,11 @@ assert.ok(
   'L16: the historical load runs exactly once (no storage re-read racing the write)'
 );
 assert.ok(
-  reportsView.includes('setLessons(prev => mergeById(prev, activeLessons))'),
+  reportsView.includes('setLessons(prev => mergeReportRows(prev, activeLessons,'),
   'L16: local lessons refresh from context state directly after a change'
 );
 assert.ok(
-  reportsView.includes('setPayments(prev => mergeById(prev, activePayments))'),
+  reportsView.includes('setPayments(prev => mergeReportRows(prev, activePayments,'),
   'L16: local payments refresh from context state directly after a change'
 );
 

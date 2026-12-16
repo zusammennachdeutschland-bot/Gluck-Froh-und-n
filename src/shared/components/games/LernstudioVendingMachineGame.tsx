@@ -5,7 +5,7 @@ import { ArrowLeft, Volume2, RotateCcw, ShoppingBag, Heart, Clock } from 'lucide
 import { GameStageBanner, SharedVictoryTrophyArt } from '../GameArtAssets';
 import { useGameEffects } from '../effects/useGameEffects';
 import { GameSetupConfig } from '../LernstudioGameSetupScreen';
-import { decideTemplateGameEnd, TemplateChoice, useTemplateGameSession } from './useTemplateGameQuestions';
+import { decideTemplateGameEnd, TemplateChoice, useTemplateGameSession, pickGameText } from './useTemplateGameQuestions';
 
 interface Props {
   set: LernstudioSet;
@@ -24,6 +24,7 @@ export const LernstudioVendingMachineGame: React.FC<Props> = ({
   onBack
 }) => {
   const isRtl = language === 'ar';
+  const tr = (ar: string, en: string, de: string) => pickGameText(language, ar, en, de);
   const displayTitle = getLocalizedSetTitle(set, language);
   const { triggerSparkles, triggerScorePopup, triggerCelebration, EffectsOverlay, SettingsBar } = useGameEffects(language);
 
@@ -118,8 +119,8 @@ export const LernstudioVendingMachineGame: React.FC<Props> = ({
   if (!currentQuestion || totalQuestions === 0) {
     return (
       <div className="p-6 text-center space-y-4">
-        <p className="text-text-muted">هذه المجموعة تحتاج إلى كلمات إضافية للعب.</p>
-        <button onClick={onBack} className="px-4 py-2 bg-primary text-white rounded-xl">عودة</button>
+        <p className="text-text-muted">{tr('هذه المجموعة تحتاج إلى كلمات إضافية للعب.', 'This set needs more words to play.', 'Dieses Set braucht mehr Wörter zum Spielen.')}</p>
+        <button onClick={onBack} className="px-4 py-2 bg-primary text-white rounded-xl min-h-[44px]">{tr('عودة', 'Back', 'Zurück')}</button>
       </div>
     );
   }
@@ -150,7 +151,7 @@ export const LernstudioVendingMachineGame: React.FC<Props> = ({
             setIsVictory(true);
             safePlaySound('victory');
             safePlayVoiceFeedback('victory');
-            triggerCelebration(`جمعت كافة الهدايا الـ ${totalQuestions}! 🎰`, `النقاط: ${nextScore}`);
+            triggerCelebration(tr(`جمعت كافة الهدايا الـ ${totalQuestions}! 🎰`, `You collected all ${totalQuestions} gifts! 🎰`, `Du hast alle ${totalQuestions} Geschenke gesammelt! 🎰`), `${tr('النقاط:', 'Score:', 'Punkte:')} ${nextScore}`);
           } else {
             setIsGameOver(true);
             safePlaySound('wrong');
@@ -212,11 +213,11 @@ export const LernstudioVendingMachineGame: React.FC<Props> = ({
       <div className="bg-surface border border-surface-border p-4 rounded-3xl shadow-sm flex items-center justify-between gap-3 flex-wrap">
         <div className="flex items-center gap-3">
           <button type="button" onClick={onBack} aria-label={isRtl ? 'العودة للألعاب' : language === 'de' ? 'Zurück zu den Spielen' : 'Back to games'} title={isRtl ? 'العودة للألعاب' : language === 'de' ? 'Zurück zu den Spielen' : 'Back to games'} className="p-3 min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-2xl bg-surface-hover text-text-muted hover:text-text-main cursor-pointer">
-            <ArrowLeft className={`w-5 h-5 ${isRtl ? '' : 'rotate-180'}`} />
+            <ArrowLeft className={`w-5 h-5 ${isRtl ? 'rotate-180' : ''}`} />
           </button>
           <div className="flex items-center gap-2">
             <span className="text-2xl">🎰</span>
-            <h1 className="text-base sm:text-lg font-black text-text-main">آلة الهدايا (Vending Machine)</h1>
+            <h1 className="text-base sm:text-lg font-black text-text-main">{tr('آلة الهدايا', 'Vending Machine', 'Geschenke-Automat')}</h1>
           </div>
         </div>
         <div className="flex items-center gap-2 text-xs font-black flex-wrap">
@@ -229,9 +230,9 @@ export const LernstudioVendingMachineGame: React.FC<Props> = ({
           <span className="px-3 py-1.5 rounded-xl bg-rose-500/10 text-rose-500 flex items-center gap-1">
             <Heart className="w-3.5 h-3.5 fill-current" /> {lives}/{maxLives}
           </span>
-          <span className="px-3 py-1.5 rounded-xl bg-primary-soft text-primary">النقاط: {score}</span>
+          <span className="px-3 py-1.5 rounded-xl bg-primary-soft text-primary">{tr('النقاط:', 'Score:', 'Punkte:')} {score}</span>
           <span className="px-3 py-1.5 rounded-xl bg-rose-500/10 text-rose-600 dark:text-rose-400">
-            الهدايا: {dispensedCount}/{totalQuestions}
+            {tr('الهدايا:', 'Gifts:', 'Geschenke:')} {dispensedCount}/{totalQuestions}
           </span>
         </div>
       </div>
@@ -241,21 +242,21 @@ export const LernstudioVendingMachineGame: React.FC<Props> = ({
         <div className="max-w-2xl w-full mx-auto my-auto space-y-5">
           <GameStageBanner
             mode="vending_machine"
-            title="آلة الهدايا (Vending Machine)"
-            subtitle={`${displayTitle} • اضغط الرمز الصحيح لإخراج كبسولات الهدايا الذهبية!`}
+            title={tr('آلة الهدايا', 'Vending Machine', 'Geschenke-Automat')}
+            subtitle={`${displayTitle} • ${tr('اضغط الرمز الصحيح لإخراج كبسولات الهدايا الذهبية!', 'Press the right code to release the golden gift capsules!', 'Drücke den richtigen Code für die goldenen Geschenkkapseln!')}`}
             badgeText={`${dispensedCount}/${totalQuestions} 🎁`}
           />
           <div className="bg-surface border border-surface-border p-6 rounded-3xl text-center space-y-4 shadow-sm relative overflow-hidden">
             <div className="flex justify-center items-center gap-2 text-rose-500 font-bold text-xs">
               <ShoppingBag className="w-5 h-5 animate-pulse" />
-              <span>اضغط الكود المناسب لإخراج الهدية من الآلة!</span>
+              <span>{tr('اضغط الكود المناسب لإخراج الهدية من الآلة!', 'Enter the right code to get the gift out!', 'Gib den richtigen Code ein, um das Geschenk zu bekommen!')}</span>
             </div>
 
             {/* Vending Machine Cabinet Visual */}
             <div className="bg-slate-900 border-4 border-rose-500/40 p-6 rounded-3xl text-white relative overflow-hidden shadow-2xl space-y-3">
               <div className="flex justify-between items-center text-xs font-mono text-rose-300 border-b border-slate-800 pb-2">
-                <span>آلة الهدايا #07</span>
-                <span>الرمز: A-{currentIndex + 1}/{totalQuestions}</span>
+                <span>{tr('آلة الهدايا', 'Gift Machine', 'Geschenke-Automat')} #07</span>
+                <span>{tr('الرمز:', 'Code:', 'Code:')} A-{currentIndex + 1}/{totalQuestions}</span>
               </div>
               <div className="text-7xl text-center py-3 animate-bounce">
                 {isAnswerSubmitted && isCorrect ? '🎁' : currentQuestion.emoji}
@@ -276,8 +277,8 @@ export const LernstudioVendingMachineGame: React.FC<Props> = ({
                 )}
               </div>
               <button
-                onClick={() => safeSpeak(currentQuestion.speakText)}
-                className="p-2 rounded-xl bg-primary text-white hover:bg-primary-hover transition-colors cursor-pointer shrink-0"
+                type="button" aria-label={isRtl ? 'نطق الكلمة' : language === 'de' ? 'Wort aussprechen' : 'Pronounce the word'} onClick={() => safeSpeak(currentQuestion.speakText)}
+                className="p-2 rounded-xl bg-primary text-white hover:bg-primary-hover transition-colors cursor-pointer shrink-0 min-w-[44px] min-h-[44px] inline-flex items-center justify-center"
               >
                 <Volume2 className="w-4 h-4" />
               </button>
@@ -326,20 +327,20 @@ export const LernstudioVendingMachineGame: React.FC<Props> = ({
           </div>
           <div className="space-y-2">
             <h2 className="text-2xl font-black text-text-main">
-              {isVictory ? `جمعت كافة الهدايا الـ ${totalQuestions}! 🎰🎁` : 'نفدت العملات! حاول مرة أخرى 💔'}
+              {isVictory ? tr(`جمعت كافة الهدايا الـ ${totalQuestions}! 🎰🎁`, `You collected all ${totalQuestions} gifts! 🎰🎁`, `Du hast alle ${totalQuestions} Geschenke gesammelt! 🎰🎁`) : tr('نفدت العملات! حاول مرة أخرى 💔', 'Out of coins! Try again 💔', 'Keine Münzen mehr! Versuch es noch einmal 💔')}
             </h2>
             <p className="text-xs text-text-muted font-bold">
               {isVictory
-                ? `جمعت ${score} نقطة واستخرجت جميع الهدايا من الآلة بنجاح!`
-                : `جمعت ${score} نقطة واستخرجت ${dispensedCount} من أصل ${totalQuestions} هدايا.`}
+                ? tr(`جمعت ${score} نقطة واستخرجت جميع الهدايا من الآلة بنجاح!`, `You scored ${score} points and got every gift out of the machine!`, `Du hast ${score} Punkte gesammelt und alle Geschenke aus dem Automaten geholt!`)
+                : tr(`جمعت ${score} نقطة واستخرجت ${dispensedCount} من أصل ${totalQuestions} هدايا.`, `You scored ${score} points and dispensed ${dispensedCount} of ${totalQuestions} gifts.`, `Du hast ${score} Punkte gesammelt und ${dispensedCount} von ${totalQuestions} Geschenken erhalten.`)}
             </p>
           </div>
           <div className="flex gap-3 justify-center">
             <button onClick={handleRestart} className="px-6 py-3 bg-rose-600 text-white rounded-2xl font-bold flex items-center gap-2 cursor-pointer">
-              <RotateCcw className="w-4 h-4" /> إعادة اللعب
+              <RotateCcw className="w-4 h-4" /> {tr('إعادة اللعب', 'Play Again', 'Erneut spielen')}
             </button>
-            <button onClick={onBack} className="px-6 py-3 bg-surface-hover text-text-muted rounded-2xl font-bold cursor-pointer">
-              القائمة الرئيسية
+            <button onClick={onBack} className="px-6 py-3 bg-surface-hover text-text-muted rounded-2xl font-bold cursor-pointer min-h-[44px]">
+              {tr('القائمة الرئيسية', 'Main Menu', 'Hauptmenü')}
             </button>
           </div>
         </div>

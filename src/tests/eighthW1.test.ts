@@ -109,9 +109,11 @@ check('S8-19 advance allocation inside updater from prev', () => {
   lacks(ctx, 'updateFullPaymentsStorage(() => allocation.updatedPayments)', 'no stale snapshot write');
 });
 
-// S8-20 finance reconcile
+// S8-20 finance reconcile (13th review P1: per-student shortfall planner
+// replaces the per-record mint — collected-only now lives in the planner)
 check('S8-20 income from amountPaid only, defaults not resurrected', () => {
-  has(ctx, '(p.amountPaid || 0) > 0 &&', 'collected only');
+  has(ctx, 'planStartupIncomeReconcile(payments, financeTransactions)', 'reconcile planner wired');
+  has(read('src/utils/paymentUtils.ts'), '(Number(p.amountPaid) || 0) > 0', 'collected only');
   has(ctx, 'if (financeAccounts.length === 0) {', 'account tombstone guard');
   has(ctx, 'financeCategories.length === 0', 'category tombstone guard');
 });

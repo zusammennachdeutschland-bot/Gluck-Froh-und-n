@@ -30,7 +30,7 @@ import {
   getLocalizedTeamName,
   WheelSegment
 } from '../../../utils/lernstudioTranslations';
-import { decideTemplateGameEnd } from './useTemplateGameQuestions';
+import { decideTemplateGameEnd, handleGameKeyActivate } from './useTemplateGameQuestions';
 
 interface Props {
   set: LernstudioSet;
@@ -497,7 +497,7 @@ export const LernstudioWheelGame: React.FC<Props> = ({
         <div className="flex items-center gap-3">
           <button
             onClick={onBack}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold transition-colors cursor-pointer"
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold transition-colors cursor-pointer min-h-[44px]"
           >
             <ArrowRight className={`w-4 h-4 ${isRtl ? '' : 'rotate-180'}`} />
             <span>{t.gamesPortalBack}</span>
@@ -549,8 +549,8 @@ export const LernstudioWheelGame: React.FC<Props> = ({
 
           <SettingsBar />
           <button
-            onClick={() => setSoundEnabled(!soundEnabled)}
-            className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors cursor-pointer"
+            type="button" aria-label={isRtl ? 'تشغيل أو كتم الصوت' : language === 'de' ? 'Ton an oder aus' : 'Toggle sound'} aria-pressed={soundEnabled} onClick={() => setSoundEnabled(!soundEnabled)}
+            className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors cursor-pointer min-w-[44px] min-h-[44px] inline-flex items-center justify-center"
             title={soundEnabled ? t.soundMute : t.soundUnmute}
           >
             {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4 text-rose-400" />}
@@ -744,11 +744,18 @@ export const LernstudioWheelGame: React.FC<Props> = ({
                     sentenceArranged.map((chunk, idx) => (
                       <span
                         key={idx}
+                        role="button"
+                        tabIndex={0}
+                        aria-label={chunk}
                         onClick={() => {
                           if (answeredState) return;
                           setSentenceArranged((prev) => prev.filter((_, i) => i !== idx));
                         }}
-                        className="px-3 py-1.5 rounded-xl bg-primary text-white text-xs font-bold cursor-pointer hover:bg-primary/80"
+                        onKeyDown={(e) => handleGameKeyActivate(e, () => {
+                          if (answeredState) return;
+                          setSentenceArranged((prev) => prev.filter((_, i) => i !== idx));
+                        })}
+                        className="px-3 py-1.5 min-h-[44px] inline-flex items-center rounded-xl bg-primary text-white text-xs font-bold cursor-pointer hover:bg-primary/80"
                       >
                         {chunk}
                       </span>
@@ -897,7 +904,7 @@ export const LernstudioWheelGame: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={onBack}
-                className="px-5 py-3 rounded-2xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-sm cursor-pointer"
+                className="px-5 py-3 rounded-2xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-sm cursor-pointer min-h-[44px]"
               >
                 {t.gamesPortalBack}
               </button>

@@ -80,6 +80,64 @@ export function resolveCertificateRecipientName(
 }
 
 
+export type CertificateFormIssue =
+  | 'student_missing'
+  | 'student_archived'
+  | 'latin_name_required'
+  | 'arabic_name_in_latin_certificate'
+  | 'issue_date_required'
+  | 'issue_date_invalid'
+  | 'issue_date_future';
+
+/**
+ * Review 14 #59: individual-certificate form validation. The old form
+ * only checked a non-empty name for en/de, so an Arabic-script name was
+ * saved onto a German certificate (and overwrote the student's Latin
+ * certificateName), an empty/future issue date saved as-is, and an
+ * archived student arriving via prefill/initial id bypassed the
+ * active-only dropdown. Editing an existing certificate of a student
+ * archived since is still allowed (isEditingExisting).
+ */
+export function validateCertificateForm(input: {
+  language: CertificateLanguage;
+  student?: { status?: string } | null;
+  recipientName: string;
+  issueDate: string;
+  isEditingExisting?: boolean;
+  /** Local today as YYYY-MM-DD; injectable for tests. */
+  today?: string;
+}): CertificateFormIssue | null {
+  if (!input.student) return 'student_missing';
+  if (input.student.status === 'archived' && !input.isEditingExisting) {
+    return 'student_archived';
+  }
+  const name = (input.recipientName || '').trim();
+  if (input.language === 'en' || input.language === 'de') {
+    if (!name) return 'latin_name_required';
+    if (/[؀-ۿݐ-ݿࢠ-ࣿﭐ-﷿ﹰ-﻿]/.test(name)) {
+      return 'arabic_name_in_latin_certificate';
+    }
+  }
+  const date = (input.issueDate || '').trim();
+  if (!date) return 'issue_date_required';
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+  if (!m) return 'issue_date_invalid';
+  const parsed = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  if (
+    parsed.getFullYear() !== Number(m[1]) ||
+    parsed.getMonth() !== Number(m[2]) - 1 ||
+    parsed.getDate() !== Number(m[3])
+  ) {
+    return 'issue_date_invalid';
+  }
+  const now = new Date();
+  const today =
+    input.today ||
+    `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  if (date > today) return 'issue_date_future';
+  return null;
+}
+
 export interface StudentAttendanceCounts {
   presentCount: number;
   lateCount: number;

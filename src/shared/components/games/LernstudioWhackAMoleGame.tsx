@@ -9,7 +9,8 @@ import { playLernstudioSound, playGermanVoiceFeedback } from '../../../utils/ler
 import {
   computeStreakArcadeMaxScore,
   computeTemplateGameAccuracy,
-  decideTemplateGameEnd
+  decideTemplateGameEnd,
+  handleGameKeyActivate
 } from './useTemplateGameQuestions';
 import { speakGermanText, stopGermanSpeech } from '../../../utils/audioSpeechUtils';
 import { getLernstudioTranslations, getLocalizedSetTitle } from '../../../utils/lernstudioTranslations';
@@ -298,9 +299,9 @@ export const LernstudioWhackAMoleGame: React.FC<Props> = ({
           <button
             type="button"
             onClick={onBack}
-            className="p-2 rounded-xl bg-surface-hover text-text-main hover:bg-primary hover:text-white transition-all cursor-pointer border border-surface-border inline-flex items-center gap-1.5 text-xs font-bold shrink-0"
+            className="p-2 rounded-xl bg-surface-hover text-text-main hover:bg-primary hover:text-white transition-all cursor-pointer border border-surface-border inline-flex items-center gap-1.5 text-xs font-bold shrink-0 min-h-[44px]"
           >
-            <ArrowLeft className={`w-4 h-4 ${isRtl ? '' : 'rotate-180'}`} />
+            <ArrowLeft className={`w-4 h-4 ${isRtl ? 'rotate-180' : ''}`} />
             <span>{t.gamesPortalBack}</span>
           </button>
 
@@ -342,8 +343,8 @@ export const LernstudioWhackAMoleGame: React.FC<Props> = ({
           <button
             type="button"
             onClick={handleRestart}
-            className="p-2 rounded-xl bg-surface-hover hover:bg-surface-border text-text-muted hover:text-text-main transition-colors cursor-pointer"
-            title="إعادة اللعبة"
+            className="p-2 rounded-xl bg-surface-hover hover:bg-surface-border text-text-muted hover:text-text-main transition-colors cursor-pointer min-w-[44px] min-h-[44px] inline-flex items-center justify-center"
+            title="إعادة اللعبة" aria-label={isRtl ? 'إعادة اللعبة' : language === 'de' ? 'Spiel neu starten' : 'Restart game'}
           >
             <RotateCcw className="w-4 h-4" />
           </button>
@@ -373,8 +374,8 @@ export const LernstudioWhackAMoleGame: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => speakGermanText(targetItem.german)}
-              className="p-1.5 rounded-xl bg-primary/10 text-primary hover:bg-primary hover:text-white transition-colors cursor-pointer"
-              title="نطق الكلمة"
+              className="p-1.5 rounded-xl bg-primary/10 text-primary hover:bg-primary hover:text-white transition-colors cursor-pointer min-w-[44px] min-h-[44px] inline-flex items-center justify-center"
+              title="نطق الكلمة" aria-label={isRtl ? 'نطق الكلمة' : language === 'de' ? 'Wort aussprechen' : 'Pronounce the word'}
             >
               <Volume2 className="w-4 h-4" />
             </button>
@@ -396,7 +397,11 @@ export const LernstudioWhackAMoleGame: React.FC<Props> = ({
                 {/* Pop-up Mole */}
                 {hole.isVisible && hole.item && (
                   <div
+                    role="button"
+                    tabIndex={0}
+                    aria-label={hole.item.german}
                     onClick={() => handleWhack(hole.holeIndex)}
+                    onKeyDown={(e) => handleGameKeyActivate(e, () => handleWhack(hole.holeIndex))}
                     className="absolute top-0 z-20 cursor-pointer animate-scale-up transition-transform hover:scale-105 active:scale-95 flex flex-col items-center"
                   >
                     <div className="p-3 bg-amber-800 text-amber-100 rounded-3xl border-3 border-amber-600 shadow-xl flex flex-col items-center justify-center text-center min-w-[100px] sm:min-w-[120px]">
@@ -453,7 +458,7 @@ export const LernstudioWhackAMoleGame: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={onBack}
-                className="px-6 py-3 bg-surface-hover text-text-main border border-surface-border rounded-2xl font-bold text-sm hover:bg-surface transition-all cursor-pointer"
+                className="px-6 py-3 bg-surface-hover text-text-main border border-surface-border rounded-2xl font-bold text-sm hover:bg-surface transition-all cursor-pointer min-h-[44px]"
               >
                 العودة للألعاب
               </button>
@@ -483,7 +488,7 @@ export const LernstudioWhackAMoleGame: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={onBack}
-                className="px-6 py-3 bg-surface-hover text-text-main border border-surface-border rounded-2xl font-bold text-sm hover:bg-surface transition-all cursor-pointer"
+                className="px-6 py-3 bg-surface-hover text-text-main border border-surface-border rounded-2xl font-bold text-sm hover:bg-surface transition-all cursor-pointer min-h-[44px]"
               >
                 العودة للألعاب
               </button>

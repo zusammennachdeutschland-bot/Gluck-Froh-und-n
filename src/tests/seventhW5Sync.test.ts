@@ -425,10 +425,10 @@ async function main() {
       await sleep(10);
       presenceService.pulseHeartbeats();
       await sleep(10);
-      assert.equal(deferreds.length, 2);
-      deferreds[1].reject(new Error('offline')); // newer pulse: offline
-      await sleep(10);
-      deferreds[0].resolve({ ok: true }); // older pulse: stale success
+      // R14-49: overlapping pulse is skipped while one is in flight, so the
+      // slow heartbeat's result is applied instead of always superseded.
+      assert.equal(deferreds.length, 1);
+      deferreds[0].reject(new Error('offline'));
       await sleep(10);
       assert.equal(presenceService.getDevicePresence('peer-hb')?.isOnline, false);
       presenceService.stop();

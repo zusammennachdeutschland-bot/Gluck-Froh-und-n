@@ -150,7 +150,9 @@ async function runAll18ServerlessPersistenceTests() {
     assert.equal(failedCreateRes.status, 500);
     const failedCreateData = (await failedCreateRes.json()) as any;
     assert.equal(failedCreateData.success, false);
-    assert.match(failedCreateData.error, /Firestore connection timeout/);
+    // Review13 #45: raw internal errors are logged server-side, never returned.
+    assert.match(failedCreateData.error, /Failed to persist assignment/);
+    assert.doesNotMatch(failedCreateData.error, /Firestore connection timeout/);
     console.log('✅ [HW-P03] Firestore write failure returns HTTP 500 and does NOT claim success');
 
     // -------------------------------------------------------------------------
@@ -282,7 +284,9 @@ async function runAll18ServerlessPersistenceTests() {
     assert.equal(failedSubRes.status, 500);
     const failedSubData = (await failedSubRes.json()) as any;
     assert.equal(failedSubData.success, false);
-    assert.match(failedSubData.error, /Firestore disk quota exceeded/);
+    // Review13 #45: generic client error, raw Firestore detail stays server-side.
+    assert.match(failedSubData.error, /Failed to persist submission/);
+    assert.doesNotMatch(failedSubData.error, /Firestore disk quota exceeded/);
     console.log('✅ [HW-P09] Submission failure in Firestore returns HTTP 500 without false success');
 
     // -------------------------------------------------------------------------

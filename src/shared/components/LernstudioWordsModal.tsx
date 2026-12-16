@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { LernstudioSet } from '../../types/lernstudio';
 import { getLernstudioTranslations, getLocalizedSetTitle, getLocalizedSetTopic } from '../../utils/lernstudioTranslations';
 import { speakGermanText } from '../../utils/audioSpeechUtils';
+import { normalizeSearchText } from '../../utils/nameUtils';
 import {
   hasGrammarContent,
   getGrammarLessonExercises,
@@ -63,47 +64,47 @@ export const LernstudioWordsModal: React.FC<Props> = ({
     speakGermanText(text, rate);
   };
 
-  const q = searchTerm.trim().toLowerCase();
+  const q = normalizeSearchText(searchTerm);
 
   const filteredItems = items.filter((it) => {
     if (!q) return true;
     return (
-      (it.german || '').toLowerCase().includes(q) ||
-      (it.arabic || '').toLowerCase().includes(q) ||
-      ((it as any).example && String((it as any).example).toLowerCase().includes(q)) ||
-      (it.exampleSentenceGerman && it.exampleSentenceGerman.toLowerCase().includes(q))
+      normalizeSearchText(it.german || '').includes(q) ||
+      normalizeSearchText(it.arabic || '').includes(q) ||
+      ((it as any).example && normalizeSearchText(String((it as any).example)).includes(q)) ||
+      (it.exampleSentenceGerman && normalizeSearchText(it.exampleSentenceGerman).includes(q))
     );
   });
 
   const filteredRules = rules.filter((r) => {
     if (!q) return true;
     return (
-      (r.title || '').toLowerCase().includes(q) ||
-      (r.titleAr || '').toLowerCase().includes(q) ||
-      (r.titleDe || '').toLowerCase().includes(q) ||
-      (r.titleEn || '').toLowerCase().includes(q) ||
-      (r.summaryAr || '').toLowerCase().includes(q) ||
-      (r.summaryDe || '').toLowerCase().includes(q) ||
-      (r.summaryEn || '').toLowerCase().includes(q) ||
-      (r.pattern || '').toLowerCase().includes(q)
+      normalizeSearchText(r.title || '').includes(q) ||
+      normalizeSearchText(r.titleAr || '').includes(q) ||
+      normalizeSearchText(r.titleDe || '').includes(q) ||
+      normalizeSearchText(r.titleEn || '').includes(q) ||
+      normalizeSearchText(r.summaryAr || '').includes(q) ||
+      normalizeSearchText(r.summaryDe || '').includes(q) ||
+      normalizeSearchText(r.summaryEn || '').includes(q) ||
+      normalizeSearchText(r.pattern || '').includes(q)
     );
   });
 
   const filteredExamples = examples.filter((ex) => {
     if (!q) return true;
     return (
-      (ex.german || '').toLowerCase().includes(q) ||
-      (ex.arabic || '').toLowerCase().includes(q) ||
-      (ex.english || '').toLowerCase().includes(q)
+      normalizeSearchText(ex.german || '').includes(q) ||
+      normalizeSearchText(ex.arabic || '').includes(q) ||
+      normalizeSearchText(ex.english || '').includes(q)
     );
   });
 
   const filteredExercises = exercises.filter((ex) => {
     if (!q) return true;
     return (
-      (ex.question || '').toLowerCase().includes(q) ||
-      (ex.prompt || '').toLowerCase().includes(q) ||
-      (ex.correctAnswer || '').toLowerCase().includes(q)
+      normalizeSearchText(ex.question || '').includes(q) ||
+      normalizeSearchText(ex.prompt || '').includes(q) ||
+      normalizeSearchText(ex.correctAnswer || '').includes(q)
     );
   });
 

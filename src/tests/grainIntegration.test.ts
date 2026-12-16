@@ -564,14 +564,11 @@ async function runGrainIntegrationTests() {
   );
   assert.deepEqual(aliEval.candidates[0].evidence.matchedStudentIds, ['stu_ali']);
 
-  // Case L1 (2026-12-06): the ambiguity guard ignored a second
-  // candidate scoring 44 even when it was backed by a programmatic
-  // identifier. Two same-group lessons (16:00 / 18:00) share one
-  // calendar UID; the recording (20 min, 16:55, plain title) scores
-  // 52 for 16:00 and exactly 40 for 18:00 — both calendar_uid backed,
-  // gap 12. The old >=45 floor let the top candidate through as a
-  // single suggestion ('needs_confirmation'); the fix must hold both
-  // up for the teacher ('multiple_possible_lessons').
+  // Case L1 (2026-12-06) + review 13 #28: calendar-UID evidence is
+  // SLOT-scoped. Two same-group lessons share one recurring-event UID;
+  // only the lesson whose weekly slot owns that UID may claim it —
+  // the second same-day lesson gets no identifier evidence at all
+  // (previously both were calendar_uid candidates).
   const l1Eval = evaluateRecordingMatchAgainstLessons(
     {
       id: 'rec_l1',
@@ -597,23 +594,18 @@ async function runGrainIntegrationTests() {
     groupStudents,
     undefined,
     undefined,
-    [{ id: 'ws_l1', groupId: 'grp_1', calendarEventUid: 'cal-uid-l1' } as any]
+    [{
+      id: 'ws_l1',
+      groupId: 'grp_1',
+      weekday: new Date(`${recLocalDate}T12:00:00`).getDay(),
+      startTime: recLocalTime,
+      calendarEventUid: 'cal-uid-l1'
+    } as any]
   );
-  assert.equal(l1Eval.candidates.length, 2);
+  assert.equal(l1Eval.candidates.length, 1, 'only the slot-owning lesson is a candidate');
   assert.equal(l1Eval.candidates[0].lessonId, 'lesson_l1_a');
-  assert.equal(l1Eval.candidates[0].confidenceScore, 52);
-  assert.equal(l1Eval.candidates[1].lessonId, 'lesson_l1_b');
-  assert.equal(
-    l1Eval.candidates[1].confidenceScore,
-    40,
-    'second candidate must score below the old 45 floor to pin the new branch'
-  );
-  assert.equal(l1Eval.candidates[1].matchTier, 'calendar_uid');
-  assert.equal(
-    l1Eval.matchStatus,
-    'multiple_possible_lessons',
-    'an identifier-backed second candidate at 40 (gap 12) is ambiguous — teacher picks'
-  );
+  assert.equal(l1Eval.candidates[0].matchTier, 'calendar_uid');
+  assert.notEqual(l1Eval.matchStatus, 'multiple_possible_lessons');
 
   // Case L13 (2026-12-06): with one shared Meet link for the whole
   // group, a recording of an ACTIVE lesson must not be hidden as the
@@ -1293,8 +1285,8 @@ async function runGrainIntegrationTests() {
     path.resolve(process.cwd(), 'android/app/src/main/res/xml/data_extraction_rules.xml'),
     'utf8'
   );
-  assert.equal(backupRulesXml.includes('com.glueck.app.grain_secure_vault.xml'), true);
-  assert.equal(dataExtractionXml.includes('com.glueck.app.grain_secure_vault.xml'), true);
+  assert.equal(backupRulesXml.includes('<exclude domain="sharedpref" path="." />'), true); // R14-54 exclude-all covers vault
+  assert.equal(dataExtractionXml.includes('<exclude domain="sharedpref" path="." />'), true);
 
   // ---------------------------------------------------------------------------
   // 8. PART 7: 4-STEP RECORDING DISCOVERY DIAGNOSTICS & ERROR CLASSIFICATION

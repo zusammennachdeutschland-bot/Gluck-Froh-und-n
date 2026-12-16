@@ -14,7 +14,7 @@ import {
 import { GameSetupConfig } from '../LernstudioGameSetupScreen';
 import { SharedVictoryTrophyArt } from '../GameArtAssets';
 import { useGameEffects } from '../effects/useGameEffects';
-import { decideTemplateGameEnd } from './useTemplateGameQuestions';
+import { capUltimateTicTacToeScore, decideTemplateGameEnd, ULTIMATE_TICTACTOE_MAX_SCORE } from './useTemplateGameQuestions';
 import {
   ArrowLeft,
   RotateCcw,
@@ -699,8 +699,8 @@ export const LernstudioUltimateTicTacToeGame: React.FC<Props> = ({
         if (onGameComplete) {
           onGameComplete({
             gameMode: 'ultimate_tictactoe',
-            score: (sim.macroOutcome.winner === 'X' ? 200 : sim.macroOutcome.winner === 'draw' ? 100 : 50) + vocabCorrectRef.current * 20,
-            maxScore: 400,
+            score: capUltimateTicTacToeScore((sim.macroOutcome.winner === 'X' ? 200 : sim.macroOutcome.winner === 'draw' ? 100 : 50) + vocabCorrectRef.current * 20),
+            maxScore: ULTIMATE_TICTACTOE_MAX_SCORE,
             accuracy: acc,
             passed: matchPassed,
             durationSeconds: Math.max(1, Math.round((Date.now() - startedAtRef.current) / 1000)),
@@ -925,7 +925,7 @@ export const LernstudioUltimateTicTacToeGame: React.FC<Props> = ({
           <button
             type="button"
             onClick={onBack}
-            className="px-4 py-2 rounded-2xl bg-white/10 hover:bg-white/20 border border-white/15 text-xs font-black text-white cursor-pointer inline-flex items-center gap-2 transition-all"
+            className="px-4 py-2 rounded-2xl bg-white/10 hover:bg-white/20 border border-white/15 text-xs font-black text-white cursor-pointer inline-flex items-center gap-2 transition-all min-h-[44px]"
           >
             <ArrowLeft className={`w-4 h-4 ${isRtl ? 'rotate-180' : ''}`} />
             <span>{isRtl ? 'رجوع لبوابة الألعاب' : language === 'de' ? 'Zurück zu den Spielen' : 'Back to Games'}</span>
@@ -944,8 +944,10 @@ export const LernstudioUltimateTicTacToeGame: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => setSoundEnabled((prev) => !prev)}
-              className="p-2 rounded-2xl bg-white/10 hover:bg-white/20 border border-white/15 text-white cursor-pointer"
+              className="p-2 min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-2xl bg-white/10 hover:bg-white/20 border border-white/15 text-white cursor-pointer"
               title={soundEnabled ? 'Mute' : 'Unmute'}
+              aria-label={isRtl ? 'تشغيل أو كتم الصوت' : language === 'de' ? 'Ton an oder aus' : 'Toggle sound'}
+              aria-pressed={soundEnabled}
             >
               {soundEnabled ? <Volume2 className="w-4 h-4 text-emerald-400" /> : <VolumeX className="w-4 h-4 text-slate-400" />}
             </button>
@@ -1290,7 +1292,7 @@ export const LernstudioUltimateTicTacToeGame: React.FC<Props> = ({
           <button
             type="button"
             onClick={onBack}
-            className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-black cursor-pointer inline-flex items-center gap-1.5 transition-all"
+            className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-black cursor-pointer inline-flex items-center gap-1.5 transition-all min-h-[44px]"
           >
             <ArrowLeft className={`w-3.5 h-3.5 ${isRtl ? 'rotate-180' : ''}`} />
             <span>{isRtl ? 'خروج' : 'Exit'}</span>
@@ -1326,7 +1328,9 @@ export const LernstudioUltimateTicTacToeGame: React.FC<Props> = ({
           <button
             type="button"
             onClick={() => setSoundEnabled((prev) => !prev)}
-            className="p-2 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-white cursor-pointer"
+            aria-label={isRtl ? 'تشغيل أو كتم الصوت' : language === 'de' ? 'Ton an oder aus' : 'Toggle sound'}
+            aria-pressed={soundEnabled}
+            className="p-2 min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-white cursor-pointer"
           >
             {soundEnabled ? <Volume2 className="w-3.5 h-3.5 text-emerald-400" /> : <VolumeX className="w-3.5 h-3.5 text-slate-400" />}
           </button>
@@ -1888,7 +1892,8 @@ const UltimateRulesModal: React.FC<{
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-slate-300 cursor-pointer"
+            aria-label={isRtl ? 'إغلاق' : language === 'de' ? 'Schließen' : 'Close'}
+            className="p-1.5 min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl bg-white/10 hover:bg-white/20 text-slate-300 cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>

@@ -130,8 +130,11 @@ check('F5 wiring: fallback guard + paid-record cap + prorate record id', () => {
   assert.ok(appCtx.includes('shouldSkipFallbackPaymentMatch(recordRealIds(p), [...targetIds], data.amountPaid, p.amountDue)'), 'fallback must consult the strict-subset guard');
   assert.ok(appCtx.includes('recordRealIds(p).some(id => targetIds.has(id))'), 'overlap fallback must still exist (P17)');
   assert.ok(appCtx.includes('const cappedByFallback = matchedViaFallback && p.status === \'paid\';'), 'paid fallback match must be capped');
-  assert.ok(appCtx.includes('lessonDates: cappedByFallback ? p.lessonDates : data.lessonDates,'), 'capped record must keep its own lesson set');
-  assert.ok(appCtx.includes('lessonIds: cappedByFallback ? p.lessonIds : data.lessonIds,'), 'capped record must keep its own lesson ids');
+  // 13th review P3: capped record still keeps its own set; non-capped
+  // subset calls now union instead of wiping the other cycle lessons.
+  assert.ok(appCtx.includes('? p.lessonDates'), 'capped record must keep its own lesson set');
+  assert.ok(appCtx.includes('? p.lessonIds'), 'capped record must keep its own lesson ids');
+  assert.ok(appCtx.includes('unionLessonIds'), 'subset calls union lesson ids');
   const pay = read('src/components/finance/FinanceStudentPayments.tsx');
   const occurrences = pay.split('existingPaymentRecordId: prorateModalItem.existingPaymentRecordId').length - 1;
   assert.ok(occurrences >= 2, `prorate modal must pass the record id to both mark-paid and mark-unpaid (found ${occurrences})`);

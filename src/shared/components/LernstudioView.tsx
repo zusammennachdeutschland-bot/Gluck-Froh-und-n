@@ -152,21 +152,21 @@ export function matchesLibrarySearchQuery(
   query: string,
   effectiveTeacher: string
 ): boolean {
-  const q = (query || '').trim().toLowerCase();
+  const q = normalizeSearchText(query);
   if (!q) return true;
   if (!set) return false;
-  if ((set.title || '').toLowerCase().includes(q)) return true;
-  if ((set.topic || '').toLowerCase().includes(q)) return true;
-  if ((set.grade || '').toLowerCase().includes(q)) return true;
-  if ((effectiveTeacher || '').toLowerCase().includes(q)) return true;
-  if ((set.grammarContent?.lessonTitleAr || '').toLowerCase().includes(q)) return true;
-  if ((set.grammarContent?.lessonTitleDe || '').toLowerCase().includes(q)) return true;
+  if (normalizeSearchText(set.title || '').includes(q)) return true;
+  if (normalizeSearchText(set.topic || '').includes(q)) return true;
+  if (normalizeSearchText(set.grade || '').includes(q)) return true;
+  if (normalizeSearchText(effectiveTeacher || '').includes(q)) return true;
+  if (normalizeSearchText(set.grammarContent?.lessonTitleAr || '').includes(q)) return true;
+  if (normalizeSearchText(set.grammarContent?.lessonTitleDe || '').includes(q)) return true;
   if (
     Array.isArray(set.items) &&
     set.items.some(
       (it) =>
-        (it.german || '').toLowerCase().includes(q) ||
-        (it.arabic || '').toLowerCase().includes(q)
+        normalizeSearchText(it.german || '').includes(q) ||
+        normalizeSearchText(it.arabic || '').includes(q)
     )
   ) {
     return true;
@@ -252,6 +252,7 @@ import {
 } from '../homeworkStorageSync';
 import { RandomStudentPickerModal } from '../RandomStudentPickerModal';
 import { speakGermanText } from '../../utils/audioSpeechUtils';
+import { normalizeSearchText } from '../../utils/nameUtils';
 import { buildSeededSessionDeck } from '../lernstudioVocabularyAdapter';
 import { recordLernstudioGameResult, loadLernstudioGameResults, buildSetGameStatsMap, LernstudioSetGameStats } from '../lernstudioGameResults';
 import type { LernstudioGameCompletionPayload } from '../../types/lernstudio';
@@ -748,15 +749,15 @@ export const LernstudioView: React.FC<Props> = ({
   );
 
   const filteredVerbGroups = useMemo(() => {
-    const q = verbGroupSearch.trim().toLowerCase();
+    const q = normalizeSearchText(verbGroupSearch);
     const combined: VerbGroupDefinition[] = [...customVerbGroups, ...BUILTIN_VERB_GROUPS];
     return combined.filter((g) => {
       if (verbGroupCategoryFilter !== 'all' && g.category !== verbGroupCategoryFilter) return false;
       if (!q) return true;
       return (
-        g.titleDe.toLowerCase().includes(q) ||
-        g.titleAr.toLowerCase().includes(q) ||
-        (g.createdByTeacherName || '').toLowerCase().includes(q)
+        normalizeSearchText(g.titleDe).includes(q) ||
+        normalizeSearchText(g.titleAr).includes(q) ||
+        normalizeSearchText(g.createdByTeacherName).includes(q)
       );
     });
   }, [customVerbGroups, verbGroupCategoryFilter, verbGroupSearch]);
@@ -3331,6 +3332,7 @@ export const LernstudioView: React.FC<Props> = ({
             setToEdit={setToEdit}
             groups={groups}
             teacherName={teacherName}
+            language={language}
             onClose={() => setIsSetEditorOpen(false)}
             onSaveSet={handleSaveSetLocal}
           />

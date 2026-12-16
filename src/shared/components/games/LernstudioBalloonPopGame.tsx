@@ -9,7 +9,8 @@ import { playLernstudioSound, playGermanVoiceFeedback } from '../../../utils/ler
 import {
   computeStreakArcadeMaxScore,
   computeTemplateGameAccuracy,
-  decideTemplateGameEnd
+  decideTemplateGameEnd,
+  handleGameKeyActivate
 } from './useTemplateGameQuestions';
 import { speakGermanText, stopGermanSpeech } from '../../../utils/audioSpeechUtils';
 import { getLernstudioTranslations, getLocalizedSetTitle } from '../../../utils/lernstudioTranslations';
@@ -372,7 +373,7 @@ export const LernstudioBalloonPopGame: React.FC<Props> = ({
     return (
       <div className="p-8 text-center bg-surface rounded-3xl border border-surface-border">
         <p className="text-text-muted font-bold">لا توجد كلمات كافية في هذه المجموعة.</p>
-        <button onClick={onBack} className="mt-4 px-4 py-2 bg-primary text-white rounded-xl">
+        <button onClick={onBack} className="mt-4 px-4 py-2 bg-primary text-white rounded-xl min-h-[44px]">
           العودة
         </button>
       </div>
@@ -390,9 +391,9 @@ export const LernstudioBalloonPopGame: React.FC<Props> = ({
           <button
             type="button"
             onClick={onBack}
-            className="p-2 rounded-xl bg-surface-hover text-text-main hover:bg-primary hover:text-white transition-all cursor-pointer border border-surface-border inline-flex items-center gap-1.5 text-xs font-bold shrink-0"
+            className="p-2 rounded-xl bg-surface-hover text-text-main hover:bg-primary hover:text-white transition-all cursor-pointer border border-surface-border inline-flex items-center gap-1.5 text-xs font-bold shrink-0 min-h-[44px]"
           >
-            <ArrowLeft className={`w-4 h-4 ${isRtl ? '' : 'rotate-180'}`} />
+            <ArrowLeft className={`w-4 h-4 ${isRtl ? 'rotate-180' : ''}`} />
             <span>{t.gamesPortalBack}</span>
           </button>
 
@@ -436,8 +437,8 @@ export const LernstudioBalloonPopGame: React.FC<Props> = ({
           <button
             type="button"
             onClick={handleRestart}
-            className="p-2 rounded-xl bg-surface-hover hover:bg-surface-border text-text-muted hover:text-text-main transition-colors cursor-pointer"
-            title="إعادة اللعبة"
+            className="p-2 rounded-xl bg-surface-hover hover:bg-surface-border text-text-muted hover:text-text-main transition-colors cursor-pointer min-w-[44px] min-h-[44px] inline-flex items-center justify-center"
+            title="إعادة اللعبة" aria-label={isRtl ? 'إعادة اللعبة' : language === 'de' ? 'Spiel neu starten' : 'Restart game'}
           >
             <RotateCcw className="w-4 h-4" />
           </button>
@@ -479,8 +480,8 @@ export const LernstudioBalloonPopGame: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => speakGermanText(isArticleMode ? stripLeadingArticle(targetItem.german) : targetItem.german)}
-              className="p-1.5 rounded-xl bg-primary/10 text-primary hover:bg-primary hover:text-white transition-colors cursor-pointer"
-              title="نطق الكلمة"
+              className="p-1.5 rounded-xl bg-primary/10 text-primary hover:bg-primary hover:text-white transition-colors cursor-pointer min-w-[44px] min-h-[44px] inline-flex items-center justify-center"
+              title="نطق الكلمة" aria-label={isRtl ? 'نطق الكلمة' : language === 'de' ? 'Wort aussprechen' : 'Pronounce the word'}
             >
               <Volume2 className="w-4 h-4" />
             </button>
@@ -504,7 +505,11 @@ export const LernstudioBalloonPopGame: React.FC<Props> = ({
             return (
               <div
                 key={balloon.id}
+                role="button"
+                tabIndex={0}
+                aria-label={isArticleMode && balloon.article ? balloon.article : balloon.item.german}
                 onClick={() => handlePopBalloon(balloon)}
+                onKeyDown={(e) => handleGameKeyActivate(e, () => handlePopBalloon(balloon))}
                 style={{
                   left: `${balloon.xPercent}%`,
                   top: `${balloon.yPercent}%`,
@@ -578,7 +583,7 @@ export const LernstudioBalloonPopGame: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={onBack}
-                className="px-6 py-3 bg-surface-hover text-text-main border border-surface-border rounded-2xl font-bold text-sm hover:bg-surface transition-all cursor-pointer"
+                className="px-6 py-3 bg-surface-hover text-text-main border border-surface-border rounded-2xl font-bold text-sm hover:bg-surface transition-all cursor-pointer min-h-[44px]"
               >
                 العودة للألعاب
               </button>
@@ -608,7 +613,7 @@ export const LernstudioBalloonPopGame: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={onBack}
-                className="px-6 py-3 bg-surface-hover text-text-main border border-surface-border rounded-2xl font-bold text-sm hover:bg-surface transition-all cursor-pointer"
+                className="px-6 py-3 bg-surface-hover text-text-main border border-surface-border rounded-2xl font-bold text-sm hover:bg-surface transition-all cursor-pointer min-h-[44px]"
               >
                 العودة للألعاب
               </button>

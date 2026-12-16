@@ -316,9 +316,9 @@ export const LernstudioGamesPortalView: React.FC<Props> = ({
           <button
             type="button"
             onClick={onBack}
-            className="p-2 rounded-lg bg-surface-hover text-text-main hover:bg-surface hover:text-primary transition-colors cursor-pointer border border-surface-border inline-flex items-center gap-1.5 text-xs font-bold shrink-0"
+            className="p-2 rounded-lg bg-surface-hover text-text-main hover:bg-surface hover:text-primary transition-colors cursor-pointer border border-surface-border inline-flex items-center gap-1.5 text-xs font-bold shrink-0 min-h-[44px]"
           >
-            <ArrowLeft className={`w-4 h-4 ${isRtl ? '' : 'rotate-180'}`} />
+            <ArrowLeft className={`w-4 h-4 ${isRtl ? 'rotate-180' : ''}`} />
             <span>{t.gamesPortalBack}</span>
           </button>
 

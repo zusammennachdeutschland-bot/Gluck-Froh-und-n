@@ -275,7 +275,6 @@ async function runPortalPaymentNoticeTests() {
     {
       const n = buildParentPaymentNotice({
         id: 'ppn_1',
-        token: VALID_TOKEN,
         ownerUid: 'teacher_1',
         studentId: 'stu_1',
         studentName: 'Judy Hossam',
@@ -399,7 +398,7 @@ async function runPortalPaymentNoticeTests() {
       assert.equal(n.studentId, 'stu_1');
       assert.equal(n.studentName, 'Judy Hossam');
       assert.equal(n.ownerUid, 'teacher_1');
-      assert.equal(n.token, VALID_TOKEN);
+      assert.ok(!('token' in n), 'review14 #28: raw portal token never stored/returned');
       assert.equal(n.amountDue, 200, 'amount shown on the portal at confirm time');
       assert.equal(n.paymentStatus, 'pending');
       assert.equal(n.parentName, null);

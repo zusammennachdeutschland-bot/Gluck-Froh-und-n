@@ -190,7 +190,10 @@ async function run(): Promise<void> {
       const row = rows.find((r: any) => r.assignmentId === 'hw_f4');
       assert.ok(row, 'conflict row must exist');
       assert.equal(row.conflictingSubmissionId, 'sub_f4_victim');
-      assert.equal(row.rejectionCount, 2, 'repeat rejections bump the count instead of duplicating the row');
+      // Review13 #38: conflict writes are throttled (1 per 10min/instance)
+      // so unauthenticated repeats can't amplify Firestore writes; the
+      // count therefore counts throttle windows, not every rejection.
+      assert.equal(row.rejectionCount, 1, 'repeat rejections in one window write once, no duplicate row');
       assert.equal(row.studentName, 'Victim');
     });
 

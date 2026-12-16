@@ -2,6 +2,7 @@ import { LernstudioSet, LernstudioSetKind, LernstudioItem } from '../types/lerns
 import type { HomeworkContentSource } from './homeworkTypes';
 import { hasGrammarContent, isGrammarSet, isPureGrammarSet } from './grammarEngine';
 import { isVerbGroupSet } from './verbGroupSync';
+import { normalizeSearchText } from '../utils/nameUtils';
 
 export type AppLanguage = 'ar' | 'en' | 'de';
 
@@ -1517,27 +1518,27 @@ export function filterLernstudioSetsByQuery<T extends Partial<LernstudioSet>>(
   sets: readonly T[],
   query: string
 ): T[] {
-  const q = query.trim().toLowerCase();
+  const q = normalizeSearchText(query);
   if (!q) return [...sets];
 
   return sets.filter((set) => {
     if (!set) return false;
-    if ((set.title || '').toLowerCase().includes(q)) return true;
+    if (normalizeSearchText(set.title || '').includes(q)) return true;
     if (set.titleTranslations) {
-      if ((set.titleTranslations.ar || '').toLowerCase().includes(q)) return true;
-      if ((set.titleTranslations.en || '').toLowerCase().includes(q)) return true;
-      if ((set.titleTranslations.de || '').toLowerCase().includes(q)) return true;
+      if (normalizeSearchText(set.titleTranslations.ar || '').includes(q)) return true;
+      if (normalizeSearchText(set.titleTranslations.en || '').includes(q)) return true;
+      if (normalizeSearchText(set.titleTranslations.de || '').includes(q)) return true;
     }
-    if ((set.topic || '').toLowerCase().includes(q)) return true;
-    if ((set.grade || '').toLowerCase().includes(q)) return true;
-    if ((set.level || '').toLowerCase().includes(q)) return true;
-    if ((set.createdByTeacherName || '').toLowerCase().includes(q)) return true;
+    if (normalizeSearchText(set.topic || '').includes(q)) return true;
+    if (normalizeSearchText(set.grade || '').includes(q)) return true;
+    if (normalizeSearchText(set.level || '').includes(q)) return true;
+    if (normalizeSearchText(set.createdByTeacherName || '').includes(q)) return true;
     if (
       Array.isArray(set.items) &&
       set.items.some(
         (it) =>
-          (it.german || '').toLowerCase().includes(q) ||
-          (it.arabic || '').toLowerCase().includes(q)
+          normalizeSearchText(it.german || '').includes(q) ||
+          normalizeSearchText(it.arabic || '').includes(q)
       )
     ) {
       return true;

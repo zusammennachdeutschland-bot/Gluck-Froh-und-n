@@ -984,6 +984,15 @@ export async function signOutTeacherFirebaseAndWipeDeviceData(): Promise<void> {
   } catch (err) {
     console.warn('Device wipe: widget Preferences clear notice:', err);
   }
+  // R14-19: pending reminders carry student names — cancel them too.
+  try {
+    const { cancelAllScheduledNotifications, cancelDeliveredLessonNotifications } =
+      await import('../services/notificationService');
+    await cancelAllScheduledNotifications({ includeSnoozed: true });
+    await cancelDeliveredLessonNotifications();
+  } catch (err) {
+    console.warn('Device wipe: notification cancel notice:', err);
+  }
   // 2. IndexedDB (Firebase Auth persistence + any app databases)
   try {
     const idb: any = typeof indexedDB !== 'undefined' ? indexedDB : (globalThis as any)?.indexedDB;

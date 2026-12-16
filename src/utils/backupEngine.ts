@@ -472,13 +472,17 @@ export function calculateBackupStats(
 }
 
 // Generate formatted Backup filename
-export function generateBackupFilename(isFull: boolean): string {
-  const now = new Date();
+export function generateBackupFilename(isFull: boolean, now: Date = new Date()): string {
   const dateStr = formatLocalDate(now);
   const hours = String(now.getHours()).padStart(2, '0');
   const mins = String(now.getMinutes()).padStart(2, '0');
+  // R13-50: minute precision made two exports in the same minute
+  // overwrite each other on disk — seconds + milliseconds keep every
+  // export a distinct file.
+  const secs = String(now.getSeconds()).padStart(2, '0');
+  const millis = String(now.getMilliseconds()).padStart(3, '0');
   const typeTag = isFull ? 'Full' : 'Partial';
-  return `TeacherAssistant_Backup_${typeTag}_${dateStr}_${hours}-${mins}.json`;
+  return `TeacherAssistant_Backup_${typeTag}_${dateStr}_${hours}-${mins}-${secs}-${millis}.json`;
 }
 
 /**

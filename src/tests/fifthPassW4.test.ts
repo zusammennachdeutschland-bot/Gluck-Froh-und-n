@@ -161,7 +161,9 @@ check('P10.2: conversion leaves real payments and exempted lessons alone', () =>
 check('P19.0: every recording host is accepted', () => {
   assert.equal(pickRecordingLinkFromMessageText('رابط التسجيل https://grain.co/share/abc'), 'https://grain.co/share/abc');
   assert.equal(pickRecordingLinkFromMessageText('https://app.grain.com/share/x'), 'https://app.grain.com/share/x');
-  assert.equal(pickRecordingLinkFromMessageText('https://us02web.zoom.us/j/123456'), 'https://us02web.zoom.us/j/123456');
+  // Review12 #15: a Zoom JOIN link is not a recording — only /rec/ links harvest.
+  assert.equal(pickRecordingLinkFromMessageText('https://us02web.zoom.us/j/123456'), undefined);
+  assert.equal(pickRecordingLinkFromMessageText('https://us02web.zoom.us/rec/share/abc'), 'https://us02web.zoom.us/rec/share/abc');
   assert.equal(pickRecordingLinkFromMessageText('https://www.youtube.com/watch?v=xyz'), 'https://www.youtube.com/watch?v=xyz');
   assert.equal(pickRecordingLinkFromMessageText('https://youtu.be/xyz'), 'https://youtu.be/xyz');
   assert.equal(pickRecordingLinkFromMessageText('https://www.loom.com/share/xyz'), 'https://www.loom.com/share/xyz');

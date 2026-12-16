@@ -65,11 +65,16 @@ export function isTemplateGamePassed(correctAttempts: number, totalAttempts: num
 export function createTemplateAttemptRecorder() {
   let correct = 0;
   let total = 0;
-  let lastKey: string | number | undefined;
+  // Review 13 #67: remember EVERY counted key, not just the last —
+  // a non-consecutive repeat (wrong tap, other question, same key
+  // again) counted as a new first attempt and skewed accuracy.
+  const seenKeys = new Set<string | number>();
   return {
     record(isCorrect: boolean, attemptKey?: string | number): boolean {
-      if (attemptKey !== undefined && attemptKey === lastKey) return false;
-      lastKey = attemptKey;
+      if (attemptKey !== undefined) {
+        if (seenKeys.has(attemptKey)) return false;
+        seenKeys.add(attemptKey);
+      }
       total += 1;
       if (isCorrect) correct += 1;
       return true;
@@ -78,7 +83,7 @@ export function createTemplateAttemptRecorder() {
     reset() {
       correct = 0;
       total = 0;
-      lastKey = undefined;
+      seenKeys.clear();
     }
   };
 }
@@ -124,6 +129,62 @@ export function computeWordNinjaMaxScore(questionCount: number): number {
   let total = 0;
   for (let k = 1; k <= n; k++) total += 20 * Math.min(4, k);
   return total;
+}
+
+/**
+ * Review 14 #56: Space Defense pays 100 + 30k for the k-th consecutive
+ * correct shot, so the old declared max (items * 150) was exceeded from
+ * the second streak shot on. True attainable maximum for n targets.
+ */
+export function computeSpaceDefenseMaxScore(questionCount: number): number {
+  const n = Math.max(0, Math.floor(questionCount) || 0);
+  return n * 100 + 15 * n * (n + 1);
+}
+
+/** Review 14 #56: Ultimate TicTacToe's declared max score. */
+export const ULTIMATE_TICTACTOE_MAX_SCORE = 400;
+
+/**
+ * Review 14 #56: the raw Ultimate score (win 200 / draw 100 / loss 50,
+ * +20 per correct vocab answer) passed the declared 400 max once more
+ * than 10 vocab answers were correct. Cap at the declared maximum.
+ */
+export function capUltimateTicTacToeScore(rawScore: number): number {
+  return Math.min(ULTIMATE_TICTACTOE_MAX_SCORE, Math.max(0, Math.floor(rawScore) || 0));
+}
+
+/**
+ * Review 14 #57: Memory pairs follow the setup question count (one pair
+ * per question). The old code ignored every count above 4 and fell back
+ * to the difficulty size. Board cap 20 pairs (40 cards); without a count
+ * the difficulty sizes (4/6/8) still apply.
+ */
+export function resolveMemoryPairCount(
+  questionCount: number | undefined | null,
+  difficulty: string | undefined | null
+): number {
+  const q = Math.floor(questionCount || 0);
+  if (q > 0) return Math.min(20, Math.max(2, q));
+  return difficulty === 'easy' ? 4 : difficulty === 'hard' ? 8 : 6;
+}
+
+/** Review 14 #67: pick UI text by app language (ar / de / en fallback). */
+export function pickGameText(language: string | undefined, ar: string, en: string, de: string): string {
+  return language === 'ar' ? ar : language === 'de' ? de : en;
+}
+
+/**
+ * Review 14 #66: Enter/Space activation for clickable game elements that
+ * are not native buttons (balloons, cards, ships, moles, fruit).
+ */
+export function handleGameKeyActivate(
+  event: { key: string; preventDefault: () => void },
+  activate: () => void
+): void {
+  if (event.key === 'Enter' || event.key === ' ') {
+    event.preventDefault();
+    activate();
+  }
 }
 
 /** A question is playable only with >=2 choices and a correct one. */

@@ -345,8 +345,8 @@ check('wiring M40: double-tap guard, completed/inactive checks, overdue catch-up
   assert.ok(rec.includes('payingRef.current.has(rec.id)'), 'recurring double-tap guard');
   assert.ok(rec.includes("if (!freshest.isActive) return;"), 'inactive recurring never paid');
   assert.ok(rec.includes('while (nextDue <= todayMidnight && steps < 1200)'), 'overdue due date steps forward');
-  assert.ok(inst.includes('resolveFinanceAccountId(undefined, financeAccounts)'), 'installments account fallback');
-  assert.ok(rec.includes('resolveFinanceAccountId(undefined, financeAccounts)'), 'recurring account fallback');
+  assert.ok(inst.includes('resolveFinanceAccountId(selectedAccountId || freshest.accountId, financeAccounts)'), 'installments account fallback'); // Review16 #1: display==pay account
+  assert.ok(rec.includes('resolveFinanceAccountId(selectedAccountId || freshest.accountId, financeAccounts)'), 'recurring account fallback'); // Review16 #1
 });
 
 console.log('All finance fix batch w2 checks passed.');

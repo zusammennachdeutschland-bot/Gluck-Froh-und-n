@@ -47,7 +47,7 @@ check('toggle: a 0 fee records no Finance income transaction', () => {
   // contains no direct income mint and gates on a positive due cycle.
   const idx = appContext.indexOf('const fee = targetSt.monthlyFee || 0;');
   assert.ok(idx >= 0);
-  const after = appContext.slice(idx, idx + 2500);
+  const after = appContext.slice(idx, idx + 3500);
   assert.ok(after.includes('amountDue: 0,'), '0-fee record must be amountDue 0, never an invented fee');
   assert.ok(after.includes('amountPaid: 0,'), '0-fee record must be amountPaid 0');
   assert.ok(after.includes("status: 'pending'"), '0-fee record must stay pending, never paid');

@@ -155,6 +155,10 @@ export function selectUnpaidSingleLessons(args: {
   const eligible = (lessons || [])
     .filter((l) => {
       if (!l || l.deleted || l.groupId) return false;
+      // Review 2026-12-16 (13th) P7: a cancelled lesson is never
+      // payable — it frees its number and owes nothing, whatever
+      // paymentStatus/amountDue it still carries.
+      if (l.status === 'cancelled') return false;
       if (paidLessonIds.has(l.id)) return false;
       if (l.paymentStatus === 'exempted') return false;
       if (l.paymentStatus === 'paid' || l.report?.paymentStatus === 'paid') return false;

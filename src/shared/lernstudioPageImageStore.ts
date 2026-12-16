@@ -35,6 +35,11 @@ const DB_NAME = 'glueck_lernstudio_page_images_v1';
 const STORE_NAME = 'page_images';
 const memoryFallbackStore = new Map<string, StoredPageImageRecord>();
 export const DEFAULT_PAGE_IMAGE_CHUNK_SIZE = 24576;
+/** R14-45: bundle import caps — a crafted/huge bundle must not fill
+ * IndexedDB or memory. Page images are compressed (~<1 MB each). */
+export const MAX_PAGE_IMAGES_PER_BUNDLE = 200;
+export const MAX_PAGE_IMAGE_BASE64_CHARS = 8 * 1024 * 1024;
+export const MAX_PAGE_IMAGES_BUNDLE_CHARS = 64 * 1024 * 1024;
 
 /**
  * Deterministic 64-bit composite integrity checksum (FNV-1a + DJB2 + length)
@@ -93,29 +98,39 @@ export async function savePageImageRecord(record: StoredPageImageRecord): Promis
     ...record,
     checksum: record.checksum || computePageImageChecksum(record.base64Data)
   };
-  memoryFallbackStore.set(enriched.id, enriched);
   const db = await openPageImagesDb();
   if (!db) {
+    if (hasIndexedDb()) {
+      // R14-14: IndexedDB exists but would not open — reporting success
+      // here lost the image on restart while the UI said saved.
+      throw new Error('Page image storage (IndexedDB) could not be opened; the image was not saved.');
+    }
+    memoryFallbackStore.set(enriched.id, enriched);
     notifyPageImagesUpdated([enriched.id]);
     return;
   }
 
-  await new Promise<void>((resolve) => {
+  await new Promise<void>((resolve, reject) => {
     try {
       const tx = db.transaction(STORE_NAME, 'readwrite');
       tx.objectStore(STORE_NAME).put(enriched);
       tx.oncomplete = () => {
         db.close();
+        memoryFallbackStore.set(enriched.id, enriched);
         notifyPageImagesUpdated([enriched.id]);
         resolve();
       };
       tx.onerror = () => {
         db.close();
-        resolve();
+        reject(tx.error || new Error('Page image could not be saved to IndexedDB.'));
       };
-    } catch {
+      tx.onabort = () => {
+        db.close();
+        reject(tx.error || new Error('Page image save was aborted.'));
+      };
+    } catch (err) {
       db.close();
-      resolve();
+      reject(err);
     }
   });
 }
@@ -333,7 +348,8 @@ export class PageImageChunkAssembler {
     this.height = meta.height;
     this.createdAt = meta.createdAt || Date.now();
     this.checksum = meta.checksum;
-    this.totalChunks = Math.max(1, meta.totalChunks);
+    // R14-45: refuse absurd chunk counts up front (memory DoS via P2P meta).
+    this.totalChunks = Math.max(1, Math.min(Math.floor(meta.totalChunks) || 1, 4096));
   }
 
   public addChunk(chunk: GrammarPageImageChunk): { accepted: boolean; reason?: string } {
@@ -348,6 +364,9 @@ export class PageImageChunkAssembler {
     }
     if (!Number.isInteger(chunk.chunkIndex) || chunk.chunkIndex < 0 || chunk.chunkIndex >= this.totalChunks) {
       return { accepted: false, reason: 'CHUNK_INDEX_OUT_OF_RANGE' };
+    }
+    if (typeof chunk.dataChunk === 'string' && chunk.dataChunk.length > 1024 * 1024) {
+      return { accepted: false, reason: 'CHUNK_TOO_LARGE' };
     }
     this.chunks.set(chunk.chunkIndex, String(chunk.dataChunk ?? ''));
     return { accepted: true };
@@ -424,12 +443,18 @@ export async function exportPageImagesBundle(imageIds?: string[]): Promise<PageI
 export async function importPageImagesBundle(
   rawBundle: string | unknown
 ): Promise<{ importedCount: number; skippedDuplicates: number; invalidCount: number; importedIds: string[] }> {
+  if (typeof rawBundle === 'string' && rawBundle.length > MAX_PAGE_IMAGES_BUNDLE_CHARS) {
+    throw new Error('Page images bundle is too large to import.');
+  }
   let parsed: any = rawBundle;
   if (typeof rawBundle === 'string') {
     parsed = JSON.parse(rawBundle);
   }
   if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.images)) {
     throw new Error('Invalid Glück page images bundle format.');
+  }
+  if (parsed.images.length > MAX_PAGE_IMAGES_PER_BUNDLE) {
+    throw new Error(`Page images bundle has too many images (max ${MAX_PAGE_IMAGES_PER_BUNDLE}).`);
   }
 
   let importedCount = 0;
@@ -449,6 +474,10 @@ export async function importPageImagesBundle(
     }
 
     const cleanBase64 = item.base64Data.includes(',') ? item.base64Data.split(',')[1] : item.base64Data;
+    if (!cleanBase64 || cleanBase64.length > MAX_PAGE_IMAGE_BASE64_CHARS) {
+      invalidCount++;
+      continue;
+    }
     const computedChecksum = computePageImageChecksum(cleanBase64);
     if (item.checksum && String(item.checksum).trim() !== computedChecksum) {
       invalidCount++;
@@ -460,7 +489,8 @@ export async function importPageImagesBundle(
       continue;
     }
 
-    await savePageImageRecord({
+    try {
+      await savePageImageRecord({
       id,
       fileName: String(item.fileName || `${id}.jpg`).trim(),
       mimeType: String(item.mimeType || 'image/jpeg').trim(),
@@ -470,7 +500,11 @@ export async function importPageImagesBundle(
       sizeBytes: Number(item.sizeBytes) || Math.round((cleanBase64.length * 3) / 4),
       createdAt: Number(item.createdAt) || Date.now(),
       checksum: computedChecksum
-    });
+      });
+    } catch {
+      invalidCount++; // R14-14: a failed save is not an import
+      continue;
+    }
     importedIds.push(id);
     importedCount++;
   }

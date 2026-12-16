@@ -5,7 +5,7 @@ import { ArrowLeft, Volume2, RotateCcw, Droplets, Heart, Clock } from 'lucide-re
 import { GameStageBanner, SharedVictoryTrophyArt } from '../GameArtAssets';
 import { useGameEffects } from '../effects/useGameEffects';
 import { GameSetupConfig } from '../LernstudioGameSetupScreen';
-import { decideTemplateGameEnd, TemplateChoice, useTemplateGameSession } from './useTemplateGameQuestions';
+import { decideTemplateGameEnd, TemplateChoice, useTemplateGameSession, pickGameText } from './useTemplateGameQuestions';
 
 interface Props {
   set: LernstudioSet;
@@ -24,6 +24,7 @@ export const LernstudioWordWashGame: React.FC<Props> = ({
   onBack
 }) => {
   const isRtl = language === 'ar';
+  const tr = (ar: string, en: string, de: string) => pickGameText(language, ar, en, de);
   const displayTitle = getLocalizedSetTitle(set, language);
   const { triggerSparkles, triggerScorePopup, triggerCelebration, EffectsOverlay, SettingsBar } = useGameEffects(language);
 
@@ -118,8 +119,8 @@ export const LernstudioWordWashGame: React.FC<Props> = ({
   if (!currentQuestion || totalQuestions === 0) {
     return (
       <div className="p-6 text-center space-y-4">
-        <p className="text-text-muted">هذه المجموعة تحتاج إلى كلمات إضافية للعب.</p>
-        <button onClick={onBack} className="px-4 py-2 bg-primary text-white rounded-xl">عودة</button>
+        <p className="text-text-muted">{tr('هذه المجموعة تحتاج إلى كلمات إضافية للعب.', 'This set needs more words to play.', 'Dieses Set braucht mehr Wörter zum Spielen.')}</p>
+        <button onClick={onBack} className="px-4 py-2 bg-primary text-white rounded-xl min-h-[44px]">{tr('عودة', 'Back', 'Zurück')}</button>
       </div>
     );
   }
@@ -150,7 +151,7 @@ export const LernstudioWordWashGame: React.FC<Props> = ({
             setIsVictory(true);
             safePlaySound('victory');
             safePlayVoiceFeedback('victory');
-            triggerCelebration('جميع المفردات نظيفة ولامعة! 🧼', `النقاط: ${nextScore}`);
+            triggerCelebration(tr('جميع المفردات نظيفة ولامعة! 🧼', 'All words clean and shiny! 🧼', 'Alle Wörter sauber und glänzend! 🧼'), `${tr('النقاط:', 'Score:', 'Punkte:')} ${nextScore}`);
           } else {
             setIsGameOver(true);
             safePlaySound('wrong');
@@ -212,11 +213,11 @@ export const LernstudioWordWashGame: React.FC<Props> = ({
       <div className="bg-surface border border-surface-border p-4 rounded-3xl shadow-sm flex items-center justify-between gap-3 flex-wrap">
         <div className="flex items-center gap-3">
           <button type="button" onClick={onBack} aria-label={isRtl ? 'العودة للألعاب' : language === 'de' ? 'Zurück zu den Spielen' : 'Back to games'} title={isRtl ? 'العودة للألعاب' : language === 'de' ? 'Zurück zu den Spielen' : 'Back to games'} className="p-3 min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-2xl bg-surface-hover text-text-muted hover:text-text-main cursor-pointer">
-            <ArrowLeft className={`w-5 h-5 ${isRtl ? '' : 'rotate-180'}`} />
+            <ArrowLeft className={`w-5 h-5 ${isRtl ? 'rotate-180' : ''}`} />
           </button>
           <div className="flex items-center gap-2">
             <span className="text-2xl">🧼</span>
-            <h1 className="text-base sm:text-lg font-black text-text-main">غسيل الكلمات (Word Wash)</h1>
+            <h1 className="text-base sm:text-lg font-black text-text-main">{tr('غسيل الكلمات', 'Word Wash', 'Wörter-Waschstraße')}</h1>
           </div>
         </div>
         <div className="flex items-center gap-2 text-xs font-black flex-wrap">
@@ -229,9 +230,9 @@ export const LernstudioWordWashGame: React.FC<Props> = ({
           <span className="px-3 py-1.5 rounded-xl bg-rose-500/10 text-rose-500 flex items-center gap-1">
             <Heart className="w-3.5 h-3.5 fill-current" /> {lives}/{maxLives}
           </span>
-          <span className="px-3 py-1.5 rounded-xl bg-primary-soft text-primary">النقاط: {score}</span>
+          <span className="px-3 py-1.5 rounded-xl bg-primary-soft text-primary">{tr('النقاط:', 'Score:', 'Punkte:')} {score}</span>
           <span className="px-3 py-1.5 rounded-xl bg-sky-500/10 text-sky-600 dark:text-sky-400">
-            نظيفة: {cleanCount}/{totalQuestions}
+            {tr('نظيفة:', 'Clean:', 'Sauber:')} {cleanCount}/{totalQuestions}
           </span>
         </div>
       </div>
@@ -241,14 +242,14 @@ export const LernstudioWordWashGame: React.FC<Props> = ({
         <div className="max-w-2xl w-full mx-auto my-auto space-y-5">
           <GameStageBanner
             mode="word_wash"
-            title="غسيل الكلمات (Word Wash)"
-            subtitle={`${displayTitle} • امسح الفقاعات الصابونية لتكشف عن المفردات الألمانية اللامعة!`}
+            title={tr('غسيل الكلمات', 'Word Wash', 'Wörter-Waschstraße')}
+            subtitle={`${displayTitle} • ${tr('امسح الفقاعات الصابونية لتكشف عن المفردات الألمانية اللامعة!', 'Wipe the soap bubbles to reveal the shiny German words!', 'Wische die Seifenblasen weg und enthülle die glänzenden deutschen Wörter!')}`}
             badgeText={`${cleanCount}/${totalQuestions} 🧼`}
           />
           <div className="bg-sky-500/10 border border-sky-500/30 p-6 rounded-3xl text-center space-y-4 relative overflow-hidden shadow-sm">
             <div className="flex justify-center items-center gap-2 text-sky-600 dark:text-sky-400">
               <Droplets className="w-5 h-5 animate-bounce" />
-              <span className="text-xs font-black">نظّف الكلمة باختيار الإجابة الصحيحة!</span>
+              <span className="text-xs font-black">{tr('نظّف الكلمة باختيار الإجابة الصحيحة!', 'Clean the word by picking the correct answer!', 'Reinige das Wort mit der richtigen Antwort!')}</span>
             </div>
 
             {/* Soap & Bubble Covered Emoji */}
@@ -274,8 +275,8 @@ export const LernstudioWordWashGame: React.FC<Props> = ({
                 )}
               </div>
               <button
-                onClick={() => safeSpeak(currentQuestion.speakText)}
-                className="p-2 rounded-xl bg-primary text-white hover:bg-primary-hover transition-colors cursor-pointer shrink-0"
+                type="button" aria-label={isRtl ? 'نطق الكلمة' : language === 'de' ? 'Wort aussprechen' : 'Pronounce the word'} onClick={() => safeSpeak(currentQuestion.speakText)}
+                className="p-2 rounded-xl bg-primary text-white hover:bg-primary-hover transition-colors cursor-pointer shrink-0 min-w-[44px] min-h-[44px] inline-flex items-center justify-center"
               >
                 <Volume2 className="w-4 h-4" />
               </button>
@@ -324,20 +325,20 @@ export const LernstudioWordWashGame: React.FC<Props> = ({
           </div>
           <div className="space-y-2">
             <h2 className="text-2xl font-black text-text-main">
-              {isVictory ? 'جميع المفردات نظيفة ولامعة! 🧼✨' : 'نفد الصابون! حاول مرة أخرى 💔'}
+              {isVictory ? tr('جميع المفردات نظيفة ولامعة! 🧼✨', 'All words clean and shiny! 🧼✨', 'Alle Wörter sauber und glänzend! 🧼✨') : tr('نفد الصابون! حاول مرة أخرى 💔', 'Out of soap! Try again 💔', 'Keine Seife mehr! Versuch es noch einmal 💔')}
             </h2>
             <p className="text-xs text-text-muted font-bold">
               {isVictory
-                ? `جمعت ${score} نقطة ونظفت كافة الكلمات الـ ${totalQuestions} بنجاح!`
-                : `جمعت ${score} نقطة ونظفت ${cleanCount} من أصل ${totalQuestions} كلمات.`}
+                ? tr(`جمعت ${score} نقطة ونظفت كافة الكلمات الـ ${totalQuestions} بنجاح!`, `You scored ${score} points and cleaned all ${totalQuestions} words!`, `Du hast ${score} Punkte gesammelt und alle ${totalQuestions} Wörter gereinigt!`)
+                : tr(`جمعت ${score} نقطة ونظفت ${cleanCount} من أصل ${totalQuestions} كلمات.`, `You scored ${score} points and cleaned ${cleanCount} of ${totalQuestions} words.`, `Du hast ${score} Punkte gesammelt und ${cleanCount} von ${totalQuestions} Wörtern gereinigt.`)}
             </p>
           </div>
           <div className="flex gap-3 justify-center">
             <button onClick={handleRestart} className="px-6 py-3 bg-primary text-white rounded-2xl font-bold flex items-center gap-2 cursor-pointer">
-              <RotateCcw className="w-4 h-4" /> إعادة اللعب
+              <RotateCcw className="w-4 h-4" /> {tr('إعادة اللعب', 'Play Again', 'Erneut spielen')}
             </button>
-            <button onClick={onBack} className="px-6 py-3 bg-surface-hover text-text-muted rounded-2xl font-bold cursor-pointer">
-              القائمة الرئيسية
+            <button onClick={onBack} className="px-6 py-3 bg-surface-hover text-text-muted rounded-2xl font-bold cursor-pointer min-h-[44px]">
+              {tr('القائمة الرئيسية', 'Main Menu', 'Hauptmenü')}
             </button>
           </div>
         </div>

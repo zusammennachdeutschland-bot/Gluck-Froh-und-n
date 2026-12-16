@@ -203,6 +203,10 @@ export interface TeacherSettingsRecord extends SyncableRecord {
   /** S6 (sixth-pass 2026-12-07): Grain recordings the teacher removed
    * from the library — union-merged like prunedLessonIds. */
   grainRemovedLibraryIds?: string[];
+  /** Review 13 #25: per-id removal state ({removed, at}) — LWW-merged
+   * so a restore is not undone by the next sync. grainRemovedLibraryIds
+   * above stays as the derived list for older peers. */
+  grainRemovedLibraryState?: Record<string, { removed: boolean; at: number }>;
   /** S6: Grain group-learning records — merged by id like any other
    * collection. The Grain token/connection store
    * (glueck_grain_integration_meta_v1) is intentionally NOT synced. */
@@ -393,6 +397,9 @@ export interface SyncDeltaPayload {
    * valid standalone exchange.
    */
   chunk?: { index: number; total: number };
+  /** R14-50: which slice of the responder's (chunked) response delta
+   * this request wants back. Absent = slice matching chunk.index / 0. */
+  responseChunkIndex?: number;
   /** S8-37: sender requests a FULL delta back (force-full both ways). */
   requestFullSync?: boolean;
 }

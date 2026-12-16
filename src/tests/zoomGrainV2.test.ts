@@ -1058,13 +1058,13 @@ async function runZoomGrainV2Tests() {
       path.join(rootDir, 'android/app/src/main/res/xml/backup_rules.xml'),
       'utf8'
     );
-    assert.ok(backupRulesXml.includes('com.glueck.app.zoom_secure_vault.xml'));
+    assert.ok(backupRulesXml.includes('<exclude domain="sharedpref" path="." />'));
 
     const dataExtractXml = fs.readFileSync(
       path.join(rootDir, 'android/app/src/main/res/xml/data_extraction_rules.xml'),
       'utf8'
     );
-    assert.ok(dataExtractXml.includes('com.glueck.app.zoom_secure_vault.xml'));
+    assert.ok(dataExtractXml.includes('<exclude domain="sharedpref" path="." />'));
 
     // -------------------------------------------------------------------------
     // 9. AUTOMATIC STANDARDIZED ZOOM LINK RESOLUTION FOR REMINDERS & PROJECTIONS

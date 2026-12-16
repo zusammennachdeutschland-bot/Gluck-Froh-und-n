@@ -13,22 +13,30 @@ import { normalizeDigits } from './phoneUtils';
 export const parseTime = (time: string): number => {
   if (!time) return 0;
   const normalized = normalizeDigits(String(time).trim());
-  const match = normalized.match(/^(\d{1,2})(?::(\d{1,2}))?(?::\d{1,2})?\s*(am|pm|a\.m\.|p\.m\.|ص|م)?$/i);
+  // Review 2026-12-16 (#16): the app itself writes the long Arabic forms
+  // "مساءً" / "صباحاً" (LessonReminderModal, SmartDailySummaryWidget) —
+  // the old suffix list only knew ص/م, so "3:00 مساءً" fell into the
+  // split(':') fallback and parsed as 03:00. Long forms must precede
+  // م/ص in the alternation or م would match first and strand "ساءً".
+  const match = normalized.match(/^(\d{1,2})(?::(\d{1,2}))?(?::\d{1,2})?\s*(مساءً|مساءا|مساء|صباحاً|صباحا|صباح|am|pm|a\.m\.|p\.m\.|ص\.?|م\.?)?$/i);
   if (!match) {
     const parts = normalized.split(':');
-    const h = parseInt(parts[0], 10) || 0;
-    const m = parseInt(parts[1], 10) || 0;
+    const h = Math.min(23, Math.max(0, parseInt(parts[0], 10) || 0));
+    const m = Math.min(59, Math.max(0, parseInt(parts[1], 10) || 0));
     return h * 60 + m;
   }
   let h = parseInt(match[1], 10) || 0;
-  const m = parseInt(match[2] || '0', 10) || 0;
+  // #16: invalid minutes ("3:75") used to pass through as 4:15 worth of
+  // minutes. Clamp like parseTimeForSort below — every caller compares,
+  // sorts or formats, none can use a 75th minute.
+  const m = Math.min(59, Math.max(0, parseInt(match[2] || '0', 10) || 0));
   const period = (match[3] || '').toLowerCase();
   if (period && h <= 12) {
-    const isPm = period === 'pm' || period === 'p.m.' || period === 'م';
+    const isPm = period === 'pm' || period === 'p.m.' || period.startsWith('م');
     if (isPm && h < 12) h += 12;
     if (!isPm && h === 12) h = 0;
   }
-  return h * 60 + m;
+  return Math.min(23, h) * 60 + m;
 };
 
 export const formatTime = (minutes: number): string => {
@@ -307,27 +315,34 @@ export const parseTimeForSort = (time?: string): number => {
 
 export const advanceDueDateByFrequency = (
   baseDateStr: string,
-  frequency: 'daily' | 'weekly' | 'monthly' | 'yearly' | string
+  frequency: 'daily' | 'weekly' | 'monthly' | 'yearly' | string,
+  // Review 2026-12-16 (#7): the ORIGINAL due day (e.g. 31). Without it a
+  // Jan-31 bill clamps to Feb 28 and every later advance anchors on 28,
+  // so March lands on the 28th forever. Callers that know the anchor
+  // (installment firstDueDate, recurring dueDayOfMonth) pass it; the
+  // clamp then applies only inside short months.
+  anchorDay?: number
 ): string => {
   const baseDate = parseLocalDate(baseDateStr || formatLocalDate());
   const nextDue = new Date(baseDate.getTime());
+  const dayOfMonth = anchorDay && anchorDay >= 1 && anchorDay <= 31
+    ? Math.floor(anchorDay)
+    : baseDate.getDate();
 
   if (frequency === 'daily') {
     nextDue.setDate(nextDue.getDate() + 1);
   } else if (frequency === 'weekly') {
     nextDue.setDate(nextDue.getDate() + 7);
   } else if (frequency === 'yearly') {
-    const origMonth = nextDue.getMonth();
-    nextDue.setFullYear(nextDue.getFullYear() + 1);
-    if (nextDue.getMonth() !== origMonth) {
-      nextDue.setDate(0);
-    }
+    const targetYear = nextDue.getFullYear() + 1;
+    const lastDay = new Date(targetYear, nextDue.getMonth() + 1, 0).getDate();
+    return formatLocalDate(new Date(targetYear, nextDue.getMonth(), Math.min(dayOfMonth, lastDay)));
   } else if (frequency === 'monthly') {
-    const dayOfMonth = nextDue.getDate();
-    nextDue.setMonth(nextDue.getMonth() + 1);
-    if (nextDue.getDate() !== dayOfMonth) {
-      nextDue.setDate(0);
-    }
+    const targetMonth = nextDue.getMonth() + 1;
+    const targetYear = nextDue.getFullYear() + Math.floor(targetMonth / 12);
+    const month = ((targetMonth % 12) + 12) % 12;
+    const lastDay = new Date(targetYear, month + 1, 0).getDate();
+    return formatLocalDate(new Date(targetYear, month, Math.min(dayOfMonth, lastDay)));
   }
 
   return formatLocalDate(nextDue);

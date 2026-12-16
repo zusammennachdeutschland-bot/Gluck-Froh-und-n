@@ -236,7 +236,8 @@ check('M42: RecentlyDeletedModal has a sets tab with restore / permanent delete'
 
 check('M42: mergeRecentlyDeleted merges sets and honours set tombstones', () => {
   assert.ok(mergeEngineSrc.includes('const mergedSets = mergeDeletedItems(local.sets, incoming.sets);'), 'merge must union trash sets');
-  assert.ok(mergeEngineSrc.includes('sets: filterSoftDeleted(mergedSets),'), 'merge must return filtered sets');
+  // Review13 #54: filtering is type-aware (kind argument).
+  assert.ok(mergeEngineSrc.includes("sets: filterSoftDeleted(mergedSets, 'set'),"), 'merge must return filtered sets');
   const setA: any = { id: 'set_a', title: 'A', level: 'A1', topic: 'T', difficulty: 'easy', items: [] };
   const setB: any = { id: 'set_b', title: 'B', level: 'A1', topic: 'T', difficulty: 'easy', items: [] };
   const merged = mergeRecentlyDeleted(

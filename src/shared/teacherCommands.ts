@@ -350,6 +350,57 @@ export function isValidTimeStr(value: unknown): value is string {
   return typeof value === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value);
 }
 
+/**
+ * Review13 #9: a meeting link the teacher is asked to approve must be a
+ * real https URL on the platform's own host — never arbitrary text
+ * (phishing link planted in a group, sent to parents as "the lesson
+ * link"). Empty string = clear the link, always allowed.
+ */
+export function isValidMeetingLink(value: unknown, kind: 'zoom' | 'meet' | 'https'): boolean {
+  if (typeof value !== 'string') return false;
+  const raw = value.trim();
+  if (!raw) return true;
+  if (raw.length > 500) return false;
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== 'https:' || url.username || url.password) return false;
+  const host = url.hostname.toLowerCase();
+  if (kind === 'zoom') {
+    return host === 'zoom.us' || host.endsWith('.zoom.us') || host === 'zoom.com' || host.endsWith('.zoom.com');
+  }
+  if (kind === 'meet') return host === 'meet.google.com';
+  return host.includes('.');
+}
+
+/** Review13 #15: no single payload string / whole payload may be huge. */
+export const TEACHER_COMMAND_MAX_STRING_CHARS = 10000;
+export const TEACHER_COMMAND_MAX_PAYLOAD_CHARS = 100000;
+
+function payloadWithinSizeCaps(payload: unknown): boolean {
+  let total = 0;
+  const stack: unknown[] = [payload];
+  let nodes = 0;
+  while (stack.length > 0) {
+    const v = stack.pop();
+    if (++nodes > 5000) return false;
+    if (typeof v === 'string') {
+      if (v.length > TEACHER_COMMAND_MAX_STRING_CHARS) return false;
+      total += v.length;
+      if (total > TEACHER_COMMAND_MAX_PAYLOAD_CHARS) return false;
+    } else if (Array.isArray(v)) {
+      if (v.length > 500) return false;
+      stack.push(...v);
+    } else if (v && typeof v === 'object') {
+      stack.push(...Object.values(v as Record<string, unknown>));
+    }
+  }
+  return true;
+}
+
 export function validateTeacherCommand(doc: unknown): TeacherCommandValidation {
   if (!doc || typeof doc !== 'object' || Array.isArray(doc)) {
     return { ok: false, reason: 'invalid_document' };
@@ -369,6 +420,8 @@ export function validateTeacherCommand(doc: unknown): TeacherCommandValidation {
     return { ok: false, reason: 'invalid_dates' };
   }
   if (expiresMs <= Date.now()) return { ok: false, reason: 'expired' };
+  // Review13 #15: a 100KB note must never reach the confirm card.
+  if (!payloadWithinSizeCaps(d.payload)) return { ok: false, reason: 'payload_too_large' };
 
   const p = d.payload as Record<string, unknown>;
   const missing = (field: string): TeacherCommandValidation => ({ ok: false, reason: `missing_field:${field}` });
@@ -605,6 +658,9 @@ export function validateTeacherCommand(doc: unknown): TeacherCommandValidation {
       for (const f of ['taught', 'homework', 'recordingLink'] as const) {
         if (p[f] !== undefined && typeof p[f] !== 'string') return missing(f);
       }
+      if (p.recordingLink !== undefined && !isValidMeetingLink(p.recordingLink, 'https')) {
+        return { ok: false, reason: 'invalid_link:recordingLink' };
+      }
       return { ok: true };
     }
     case 'publish_portal_snapshot': {
@@ -652,8 +708,12 @@ export function validateTeacherCommand(doc: unknown): TeacherCommandValidation {
           return missing('lessonDurationMinutes');
         }
       }
-      if (p.zoomLink !== undefined && typeof p.zoomLink !== 'string') return missing('zoomLink');
-      if (p.meetLink !== undefined && typeof p.meetLink !== 'string') return missing('meetLink');
+      if (p.zoomLink !== undefined && !isValidMeetingLink(p.zoomLink, 'zoom')) {
+        return { ok: false, reason: 'invalid_link:zoomLink' };
+      }
+      if (p.meetLink !== undefined && !isValidMeetingLink(p.meetLink, 'meet')) {
+        return { ok: false, reason: 'invalid_link:meetLink' };
+      }
       return { ok: true };
     }
   }
@@ -716,7 +776,7 @@ export function getCreateLearningSetSummary(payload: unknown): CreateLearningSet
   };
 }
 
-export type TeacherCommandStatus = 'pending' | 'applied' | 'rejected' | 'failed';
+export type TeacherCommandStatus = 'pending' | 'claimed' | 'applied' | 'rejected' | 'failed';
 
 export interface TeacherCommandResult {
   ok: boolean;

@@ -238,15 +238,19 @@ await check('S8-31 payment reminder fixed 10:00 slot, stable across rebuilds', a
   const second = readSlot();
   assert.equal(second, first, 'rebuild does not push payment reminder another day');
   const slot = new Date(first);
-  assert.equal(slot.getHours(), 10);
+  // R14-17: 10:00 Africa/Cairo wall time, whatever the device zone.
+  const cairoHour = Number(new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Africa/Cairo', hour: 'numeric', hour12: false
+  }).format(slot));
+  assert.equal(cairoHour % 24, 10);
   assert.equal(slot.getMinutes(), 0);
   assert.ok(first > Date.now(), 'slot in future');
   assert.ok(first - Date.now() <= 24 * 3600_000, 'slot within a day (today or tomorrow 10:00)');
 });
 await check('S8-31 daily summary text uses scheduled date', () => {
   const src = read('src/services/notificationService.ts');
-  assert.ok(src.includes('const summaryDateStr = formatLocalDate(summaryDate);'));
-  assert.ok(src.includes('isTomorrowSummary'));
+  // R14-17/47: summary date is the Cairo date it is scheduled for.
+  assert.ok(src.includes('const summaryDateStr = addDaysToDateStr(todayCairo, day);'));
   assert.ok(!src.includes('const todayLessons = lessons.filter(l => l.date === todayStr);'));
 });
 
@@ -254,7 +258,7 @@ await check('S8-31 daily summary text uses scheduled date', () => {
 await check('S8-30 downloaded APK bound to tag; native rejects truncated', () => {
   const card = read('src/components/AppUpdateCard.tsx');
   assert.ok(card.includes('downloadedTag === latest.tag'));
-  assert.ok(card.includes('downloadApkFile(latest.downloadUrl, expectedBytes)'));
+  assert.ok(card.includes('downloadApkFile(latest.downloadUrl, expectedBytes'));
   const java = read('android/app/src/main/java/com/glueck/app/AppUpdateInstallerPlugin.java');
   assert.ok(java.includes('bytes != total'));
   assert.ok(java.includes('bytes != expectedBytes'));

@@ -14,7 +14,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import expressApp from '../api/expressApp';
+process.env.TRUST_PROXY = '1'; // R14-30: simulate the Vercel proxy hop before app creation
+const { default: expressApp } = await import('../api/expressApp');
 import {
   InMemoryAdminFirestore,
   setAdminFirestoreOverrideForTesting,
