@@ -23,6 +23,17 @@ export const SYNC_EVENT_QUEUE_MAX_EVENTS = 200;
 class SyncEventQueue {
   private events: SyncOutgoingEvent[] = [];
   private loaded: boolean = false;
+  // R13-52: load + every mutation run through one chain. Two concurrent
+  // first calls both awaited the stored queue and the second load
+  // overwrote the first call's just-enqueued event (a lost
+  // lesson-cancel); an enqueue racing clearEvents could likewise save
+  // a stale array over the other operation.
+  private chain: Promise<unknown> = Promise.resolve();
+  private runExclusive<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.chain.then(fn, fn);
+    this.chain = run.then(() => undefined, () => undefined);
+    return run;
+  }
 
   private async ensureLoaded() {
     if (this.loaded) return;
@@ -58,6 +69,10 @@ class SyncEventQueue {
   }
 
   public async enqueue(type: string, payload: any, deviceId: string = 'local'): Promise<SyncOutgoingEvent> {
+    return this.runExclusive(() => this.enqueueLocked(type, payload, deviceId));
+  }
+
+  private async enqueueLocked(type: string, payload: any, deviceId: string = 'local'): Promise<SyncOutgoingEvent> {
     await this.ensureLoaded();
     // N39: dedup — cancelling the same lesson twice must not enqueue two
     // `session_cancelled` events; the fresh one replaces the pending one.
@@ -80,15 +95,19 @@ class SyncEventQueue {
   }
 
   public async getPendingEvents(): Promise<SyncOutgoingEvent[]> {
-    await this.ensureLoaded();
-    return [...this.events];
+    return this.runExclusive(async () => {
+      await this.ensureLoaded();
+      return [...this.events];
+    });
   }
 
   public async clearEvents(eventIds: string[]): Promise<void> {
-    await this.ensureLoaded();
-    if (!eventIds || eventIds.length === 0) return;
-    this.events = this.events.filter(e => !eventIds.includes(e.id));
-    await this.save();
+    return this.runExclusive(async () => {
+      await this.ensureLoaded();
+      if (!eventIds || eventIds.length === 0) return;
+      this.events = this.events.filter(e => !eventIds.includes(e.id));
+      await this.save();
+    });
   }
 
   private async save() {

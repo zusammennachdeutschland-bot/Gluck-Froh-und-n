@@ -2,6 +2,14 @@ import { SyncConnectionState, P2pSyncErrorCode } from '../../types';
 
 type ConnectionListener = (state: SyncConnectionState) => void;
 
+/** R14-48: inside Capacitor the page is served from the local bundle
+ * (capacitor://localhost / https://localhost), so probing /favicon.ico
+ * always succeeds offline and announced phantom internet. */
+export function isLocalBundleOrigin(protocol: string, hostname: string): boolean {
+  return protocol === 'capacitor:' || protocol === 'file:' ||
+    hostname === 'localhost' || hostname === '127.0.0.1';
+}
+
 export interface ConnectivityDetails {
   state: SyncConnectionState;
   brokerConnected: boolean;
@@ -247,6 +255,20 @@ class ConnectivityEngine {
 
   private async probeInternetReachability(): Promise<boolean> {
     if (typeof window === 'undefined' || typeof fetch !== 'function') return true;
+    // R14-48: local-bundle origin — the favicon is on-device. Ask the
+    // native network plugin instead; fall back to navigator.onLine.
+    try {
+      const loc = window.location;
+      if (loc && isLocalBundleOrigin(loc.protocol, loc.hostname)) {
+        try {
+          const { Network } = await import('@capacitor/network');
+          const status = await Network.getStatus();
+          return status.connected === true && status.connectionType !== 'none';
+        } catch {
+          return typeof navigator === 'undefined' || navigator.onLine !== false;
+        }
+      }
+    } catch { /* fall through to the web probe */ }
     try {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 3000);

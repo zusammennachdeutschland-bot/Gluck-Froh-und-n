@@ -7,7 +7,7 @@ type PresenceListener = (presences: Map<string, DevicePresenceState>) => void;
 const HEARTBEAT_INTERVAL_MS = 12000;
 const PRESENCE_EXPIRATION_MS = 30000;
 
-class PresenceService {
+export class PresenceService {
   private activePresences: Map<string, DevicePresenceState> = new Map();
   private listeners: Set<PresenceListener> = new Set();
   private heartbeatTimer: any = null;
@@ -16,6 +16,7 @@ class PresenceService {
   // A slow heartbeat resolving after a newer pulse (or after stop()) used
   // to overwrite fresher state / mark a peer online after shutdown.
   private pulseGeneration = 0;
+  private pulseInFlightGeneration = 0;
   private currentGetPeers: (() => PairedPeer[]) | null = null;
 
   constructor() {
@@ -94,7 +95,21 @@ class PresenceService {
   }
 
   private async pulse(getPeers: () => PairedPeer[]) {
+    // R14-49: on a slow network a heartbeat outlived the 12s interval;
+    // every newer pulse superseded it via the generation guard, so its
+    // result was always discarded and the peer never showed online.
+    // Skip ticks while a pulse is in flight instead.
+    if (this.pulseInFlightGeneration === this.pulseGeneration && this.pulseGeneration !== 0) return;
     const generation = ++this.pulseGeneration;
+    this.pulseInFlightGeneration = generation;
+    try {
+      await this.pulseInner(getPeers, generation);
+    } finally {
+      if (this.pulseInFlightGeneration === generation) this.pulseInFlightGeneration = 0;
+    }
+  }
+
+  private async pulseInner(getPeers: () => PairedPeer[], generation: number) {
     const isCurrent = () => generation === this.pulseGeneration && this.isRunning;
     const peers = getPeers() || [];
     const now = Date.now();

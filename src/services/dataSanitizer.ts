@@ -361,11 +361,10 @@ export async function clearAllLocalDataAndReset(): Promise<{
     // 2. Clear IndexedDB
     await storage.clear();
 
-    // 3. Clear localStorage (storage.clear() clears it too) — the
-    // preserved backups are restored from the pre-wipe capture below.
-    if (typeof window !== 'undefined' && window.localStorage) {
-      window.localStorage.clear();
-    }
+    // R13-18: do NOT localStorage.clear() again here — storage.clear()
+    // already cleared it while deliberately preserving dl_ota_* /
+    // dl_update_* (downloaded bundle record + Wi-Fi-only setting); a
+    // second bare clear wiped exactly that preserved OTA state.
 
     // 3b. Restore the preserved on-device backups into IndexedDB /
     // localStorage (includes the emergency backups + legacy blobs).
@@ -378,7 +377,10 @@ export async function clearAllLocalDataAndReset(): Promise<{
     window.location.reload();
   } catch (err) {
     console.error('Failed to reset local data:', err);
+    // A failed wipe may already have destroyed the on-device backups;
+    // put the pre-wipe capture back before reloading either way.
     try {
+      await restoreWipePreservedBackups(preserved);
       await storage.flushPendingWrites();
     } catch {}
     window.location.reload();
@@ -607,6 +609,12 @@ export async function restoreEmergencyBackup(timestamp: string): Promise<{
       ? Object.keys(legacyPayload)
       : await emergencyBackupSavedKeys(timestamp);
 
+  // R13-17: pre-read EVERY backup value (and the live value it would
+  // overwrite) before writing anything. The old loop wrote key by key,
+  // so a failure mid-restore left live data half-overwritten with no
+  // way back. Now a write failure rolls the already-written keys back
+  // to their pre-restore values (the caller also takes a restore point).
+  const toWrite: Array<{ liveKey: string; value: unknown; prior: unknown }> = [];
   for (const liveKey of candidateKeys) {
     try {
       let value: unknown = null;
@@ -622,11 +630,37 @@ export async function restoreEmergencyBackup(timestamp: string): Promise<{
         missingKeys.push(liveKey);
         continue;
       }
-      await storage.setItem(liveKey, value);
-      restoredKeys.push(liveKey);
+      const prior = await storage.getItem(liveKey);
+      toWrite.push({ liveKey, value, prior });
     } catch (err) {
-      console.error(`Failed to restore emergency backup key ${liveKey}:`, err);
+      console.error(`Failed to read emergency backup key ${liveKey}:`, err);
       missingKeys.push(liveKey);
+    }
+  }
+
+  const written: typeof toWrite = [];
+  for (const entry of toWrite) {
+    try {
+      await storage.setItem(entry.liveKey, entry.value);
+      written.push(entry);
+      restoredKeys.push(entry.liveKey);
+    } catch (err) {
+      console.error(`Failed to restore emergency backup key ${entry.liveKey}:`, err);
+      missingKeys.push(entry.liveKey);
+      // Roll back everything already overwritten — never leave a mix.
+      for (const done of written) {
+        try {
+          if (done.prior === null || done.prior === undefined) {
+            await storage.removeItem(done.liveKey);
+          } else {
+            await storage.setItem(done.liveKey, done.prior);
+          }
+        } catch (rollbackErr) {
+          console.error(`Emergency-restore rollback failed for ${done.liveKey}:`, rollbackErr);
+        }
+      }
+      restoredKeys.length = 0;
+      break;
     }
   }
 

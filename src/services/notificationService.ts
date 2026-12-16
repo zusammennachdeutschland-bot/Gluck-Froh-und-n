@@ -8,6 +8,7 @@ import {
 import { formatLocalDate } from '../utils/timeUtils';
 import { getSchoolSettings, calculatePeriodsTimings } from '../utils/schoolUtils';
 import { safeLocalStorageSetItem } from './storageService';
+import { getProjectedLessonsForRange } from '../utils/scheduleUtils';
 
 // Helper to construct Date object for Africa/Cairo wall clock times
 export function getCairoDateWithTime(dateStr: string, timeStr: string): Date {
@@ -43,6 +44,24 @@ export function getCairoDateWithTime(dateStr: string, timeStr: string): Date {
   } catch (err) {
     return targetDate;
   }
+}
+
+/** Today's date (YYYY-MM-DD) in Africa/Cairo, whatever the phone zone. */
+export function getCairoDateStr(now: Date = new Date()): string {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit'
+    }).format(now);
+  } catch {
+    return formatLocalDate(now);
+  }
+}
+
+/** dateStr + n days (pure calendar arithmetic on the date string). */
+export function addDaysToDateStr(dateStr: string, days: number): string {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + days));
+  return dt.toISOString().slice(0, 10);
 }
 
 export interface NotificationActionHandler {
@@ -583,14 +602,24 @@ const updateMediaSessionLockscreen = (
   }
 };
 
-// Deterministic numeric ID generator from string
+// Deterministic numeric ID generator from string.
+// Review16 #8: each purpose (offset) gets a DISJOINT 1,000,000-wide
+// band starting at 1,000,000, so a reminder/start/attendance/school/
+// snooze/system id can never collide with another purpose's id, nor
+// with the fixed ids below 1,000,000 (active timer 9999, payment
+// 40001, daily summary 50001, app-update 777001, OTA 987001) — the
+// old `hash % 800000 + 100000 + offset` ranges overlapped almost
+// completely, so one purpose could replace/cancel another's
+// notification. Same key + purpose still yields the same stable id.
+// Existing callers pass offsets 5000/10000/20000/30000/40000/60000.
 const generateDeterministicId = (str: string, offset: number = 0): number => {
   let hash = 0;
   for (let i = 0; i < str.length; i++) {
     hash = (hash << 5) - hash + str.charCodeAt(i);
     hash |= 0;
   }
-  return Math.abs(hash % 800000) + 100000 + offset;
+  const band = Math.max(1, Math.round(offset / 5000));
+  return band * 1000000 + ((hash >>> 0) % 900000);
 };
 
 /** S8-29: the one id for a lesson's reminder, scheduled or immediate. */
@@ -758,6 +787,7 @@ export const cancelScheduledNotification = async (id: number): Promise<boolean> 
 export const cancelAllScheduledNotifications = async (
   options?: { includeSnoozed?: boolean }
 ): Promise<boolean> => {
+  let nativeOk = true;
   if (Capacitor.isNativePlatform()) {
     try {
       const pending = await LocalNotifications.getPending();
@@ -772,12 +802,13 @@ export const cancelAllScheduledNotifications = async (
       }
     } catch (err) {
       console.warn('Failed to cancel all native notifications:', err);
+      nativeOk = false;
     }
   }
 
   try {
     localStorage.removeItem(WEB_SCHEDULED_NOTIFS_KEY);
-    return true;
+    return nativeOk;
   } catch {
     return false;
   }
@@ -789,8 +820,11 @@ export const cancelAllScheduledNotifications = async (
  */
 export const MAX_SCHEDULED_NOTIFICATIONS = 100;
 export const LESSON_NOTIFICATION_WINDOW_DAYS = 14;
-export const RESERVED_DAILY_SUMMARY_SLOTS = 2;
-export const RESERVED_PAYMENT_DUE_SLOTS = 10;
+export const RESERVED_DAILY_SUMMARY_SLOTS = 7;
+export const RESERVED_PAYMENT_DUE_SLOTS = 7;
+/** R14-47: daily summary + payment reminders are scheduled this many
+ * days ahead, so they keep firing if the app is not opened. */
+export const RECURRING_NOTIFICATION_DAYS = 7;
 
 /**
  * Selects up to `maxLimit` notifications while guaranteeing reserved slots
@@ -823,7 +857,7 @@ export const selectPrioritizedNotificationBatch = <T>(
   return [...reservedSet, ...otherItems].sort((a, b) => getEpoch(a) - getEpoch(b));
 };
 
-let rebuildScheduleQueue: Promise<{ count: number; nextScheduledTime: string | null }> = Promise.resolve({
+let rebuildScheduleQueue: Promise<{ count: number; nextScheduledTime: string | null; error?: string }> = Promise.resolve({
   count: 0,
   nextScheduledTime: null
 });
@@ -841,7 +875,7 @@ export const rebuildAllNotificationSchedules = (
   payments: PaymentRecord[],
   profile?: any,
   language?: string
-): Promise<{ count: number; nextScheduledTime: string | null }> => {
+): Promise<{ count: number; nextScheduledTime: string | null; error?: string }> => {
   const nextTask = rebuildScheduleQueue
     .catch(() => ({ count: 0, nextScheduledTime: null }))
     .then(() =>
@@ -867,12 +901,12 @@ const rebuildAllNotificationSchedulesInternal = async (
   payments: PaymentRecord[],
   profile?: any,
   language?: string
-): Promise<{ count: number; nextScheduledTime: string | null }> => {
-  // 1. First, clear all existing non-timer pending notifications
-  await cancelAllScheduledNotifications();
-
-  // 2. If master switch is OFF, return immediately
+): Promise<{ count: number; nextScheduledTime: string | null; error?: string }> => {
+  // R14-16: build the new batch FIRST. The old order cancelled every
+  // pending reminder up front, then swallowed a schedule failure and
+  // reported the web batch size as success — reminders gone, report fine.
   if (!settings || !settings.masterEnabled) {
+    await cancelAllScheduledNotifications();
     return { count: 0, nextScheduledTime: null };
   }
 
@@ -950,7 +984,18 @@ const rebuildAllNotificationSchedulesInternal = async (
   // -------------------------------------------------------------
   // A. LESSON REMINDERS, LESSON START & ATTENDANCE REMINDERS
   // -------------------------------------------------------------
-  const upcomingLessons = lessons.filter(l => (l.status === 'scheduled' || l.status === 'in_progress') && !l.deleted);
+  // R14-18: projected weekly lessons remind too — only stored lessons
+  // were scheduled, so a group whose next lessons exist only as weekly
+  // projections got no native reminder until a lesson row materialized.
+  let projectedLessons: Lesson[] = [];
+  try {
+    const rangeStart = addDaysToDateStr(getCairoDateStr(new Date(now)), -1);
+    const rangeEnd = addDaysToDateStr(getCairoDateStr(new Date(now)), LESSON_NOTIFICATION_WINDOW_DAYS);
+    projectedLessons = getProjectedLessonsForRange(rangeStart, rangeEnd, groups || [], lessons || [])
+      .filter(l => typeof l.id === 'string' && l.id.startsWith('l_auto_'));
+  } catch { projectedLessons = []; }
+  const upcomingLessons = [...lessons, ...projectedLessons]
+    .filter(l => (l.status === 'scheduled' || l.status === 'in_progress') && !l.deleted);
   const seenLessonSlotKeys = new Set<string>();
 
   for (const lesson of upcomingLessons) {
@@ -958,7 +1003,8 @@ const rebuildAllNotificationSchedulesInternal = async (
 
     // Parse lesson date & time (e.g. "2026-08-11" & "15:00")
     const cleanTime = lesson.time.includes(':') ? lesson.time : `${lesson.time}:00`;
-    const lessonStartEpoch = new Date(`${lesson.date}T${cleanTime.padStart(5, '0')}:00`).getTime();
+    // R14-17: lesson wall time is Africa/Cairo, not the phone zone.
+    const lessonStartEpoch = getCairoDateWithTime(lesson.date, cleanTime).getTime();
 
     if (isNaN(lessonStartEpoch)) continue;
     // Rolling 14-day window check so 365-day lessons don't flood storage or exceed OS alarm limits (#11)
@@ -1057,26 +1103,14 @@ const rebuildAllNotificationSchedulesInternal = async (
   }
 
   // -------------------------------------------------------------
-  // B. PAYMENT DUE REMINDERS
+  // B. PAYMENT DUE REMINDERS (R14-47: 7 days ahead, Cairo 10:00)
   // -------------------------------------------------------------
   if (settings.paymentDue.enabled) {
-    const pendingStudents = students.filter(s => 
-      s.status !== 'archived' && 
+    const pendingStudents = students.filter(s =>
+      s.status !== 'archived' &&
       (s.paymentStatus === 'pending' || (s.packageProgress ?? 0) >= (s.totalLessonsCount ?? 8))
     );
-
-    // Schedule a bulk or individual payment reminder
     if (pendingStudents.length > 0) {
-      // S8-31: fixed 10:00 slot — today if it is still ahead, else
-      // tomorrow. Always-tomorrow meant every rebuild (app open,
-      // foreground, data change) pushed the reminder a day further,
-      // so it could escape forever.
-      const paymentSlot = new Date();
-      paymentSlot.setHours(10, 0, 0, 0);
-      if (paymentSlot.getTime() <= now) {
-        paymentSlot.setDate(paymentSlot.getDate() + 1);
-      }
-
       const payTitle = isAr
         ? `💰 تذكير بالمدفوعات المستحقة (${pendingStudents.length} طلاب)`
         : isDe
@@ -1087,74 +1121,54 @@ const rebuildAllNotificationSchedulesInternal = async (
         : isDe
         ? `Es gibt fällige Zahlungen und Paket-Verlängerungen für ${pendingStudents.length} Schüler.`
         : `There are pending fees and renewals due for ${pendingStudents.length} students.`;
-
-      addNotification(
-        40001,
-        payTitle,
-        payBody,
-        paymentSlot,
-        'payment_due',
-        'paymentDue',
-        { studentCount: pendingStudents.length }
-      );
+      const todayCairo = getCairoDateStr(new Date(now));
+      for (let day = 0; day < RECURRING_NOTIFICATION_DAYS; day++) {
+        const slot = getCairoDateWithTime(addDaysToDateStr(todayCairo, day), '10:00');
+        if (slot.getTime() <= now) continue;
+        addNotification(40001 + day, payTitle, payBody, slot, 'payment_due', 'paymentDue',
+          { studentCount: pendingStudents.length });
+      }
     }
   }
 
   // -------------------------------------------------------------
-  // C. DAILY SUMMARY NOTIFICATION
+  // C. DAILY SUMMARY (R14-47: 7 days ahead, Cairo wall time)
   // -------------------------------------------------------------
   if (settings.dailySummary.enabled) {
     const timeStr = settings.dailySummaryTime || '20:00';
     const [rawHrs, rawMins] = timeStr.split(':').map(Number);
-    const hrs = Number.isFinite(rawHrs) ? rawHrs : undefined;
-    const mins = Number.isFinite(rawMins) ? rawMins : undefined;
-
-    const summaryDate = new Date();
-    summaryDate.setHours(hrs ?? 20, mins ?? 0, 0, 0);
-
-    // If time has passed today, schedule for tomorrow
-    if (summaryDate.getTime() <= now) {
-      summaryDate.setDate(summaryDate.getDate() + 1);
-    }
-
-    // S8-31: describe the day the summary is SCHEDULED for — when the
-    // time already passed today it fires tomorrow, and the text used
-    // to still count today's lessons.
-    const summaryDateStr = formatLocalDate(summaryDate);
-    const isTomorrowSummary = summaryDateStr !== formatLocalDate();
-    const summaryLessons = lessons.filter(
-      l => l.date === summaryDateStr && !l.deleted && l.status !== 'cancelled'
-    );
-
-    let summaryText = isAr ? 'ملخص اليوم: ' : isDe ? 'Tagesübersicht: ' : 'Daily Summary: ';
-    const parts: string[] = [];
-
-    if (settings.dailySummaryIncludeLessons) {
-      parts.push(
-        isAr
-          ? `${summaryLessons.length} حصص ${isTomorrowSummary ? 'غداً' : 'اليوم'}`
-          : isDe
-            ? `${summaryLessons.length} Lektionen ${isTomorrowSummary ? 'morgen' : 'heute'}`
-            : `${summaryLessons.length} lessons ${isTomorrowSummary ? 'tomorrow' : 'today'}`
-      );
-    }
-    if (settings.dailySummaryIncludePendingPayments) {
-      const pendingCount = students.filter(s => s.paymentStatus === 'pending').length;
-      parts.push(isAr ? `${pendingCount} مدفوعات معلقة` : isDe ? `${pendingCount} offene Zahlungen` : `${pendingCount} pending payments`);
-    }
-
-    summaryText += parts.join(' • ') || (isAr ? 'تأكد من مراجعة جدول الغد' : isDe ? 'Morgigen Zeitplan prüfen' : 'Check tomorrow’s schedule');
-
+    const hrs = Number.isFinite(rawHrs) ? rawHrs : 20;
+    const mins = Number.isFinite(rawMins) ? rawMins : 0;
+    const summaryTime = `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}`;
+    const todayCairo = getCairoDateStr(new Date(now));
+    const pendingCount = students.filter(s => s.paymentStatus === 'pending').length;
     const sumTitle = isAr ? `📊 الملخص اليومي للمعلم` : isDe ? `📊 Tägliche Lehrerübersicht` : `📊 Teacher's Daily Summary`;
-
-    addNotification(
-      50001,
-      sumTitle,
-      summaryText,
-      summaryDate,
-      'daily_summary',
-      'dailySummary'
-    );
+    for (let day = 0; day < RECURRING_NOTIFICATION_DAYS; day++) {
+      const summaryDateStr = addDaysToDateStr(todayCairo, day);
+      const summaryDate = getCairoDateWithTime(summaryDateStr, summaryTime);
+      if (summaryDate.getTime() <= now) continue;
+      // Count that day's lessons incl. projected weekly ones.
+      const dayLessons = [...lessons, ...projectedLessons].filter(
+        l => l.date === summaryDateStr && !l.deleted && l.status !== 'cancelled'
+      );
+      const seenSlots = new Set<string>();
+      const summaryLessonCount = dayLessons.filter(l => {
+        const key = `${l.groupId || l.studentId || l.id}_${l.time}`;
+        if (seenSlots.has(key)) return false;
+        seenSlots.add(key);
+        return true;
+      }).length;
+      let summaryText = isAr ? 'ملخص اليوم: ' : isDe ? 'Tagesübersicht: ' : 'Daily Summary: ';
+      const parts: string[] = [];
+      if (settings.dailySummaryIncludeLessons) {
+        parts.push(isAr ? `${summaryLessonCount} حصص` : isDe ? `${summaryLessonCount} Lektionen` : `${summaryLessonCount} lessons`);
+      }
+      if (settings.dailySummaryIncludePendingPayments) {
+        parts.push(isAr ? `${pendingCount} مدفوعات معلقة` : isDe ? `${pendingCount} offene Zahlungen` : `${pendingCount} pending payments`);
+      }
+      summaryText += parts.join(' • ') || (isAr ? 'تأكد من مراجعة جدول الغد' : isDe ? 'Morgigen Zeitplan prüfen' : 'Check tomorrow’s schedule');
+      addNotification(50001 + day, sumTitle, summaryText, summaryDate, 'daily_summary', 'dailySummary');
+    }
   }
 
   // -------------------------------------------------------------
@@ -1181,7 +1195,7 @@ const rebuildAllNotificationSchedulesInternal = async (
           
           const startTime = period.startTime; // "HH:MM"
           const cleanTime = startTime.includes(':') ? startTime : `${startTime}:00`;
-          const lessonStartDate = new Date(`${dateStr}T${cleanTime.padStart(5, '0')}:00`);
+          const lessonStartDate = getCairoDateWithTime(dateStr, cleanTime);
           
           // Reminder should be 5 minutes before start
           const reminderDate = new Date(lessonStartDate.getTime() - 5 * 60 * 1000);
@@ -1226,22 +1240,54 @@ const rebuildAllNotificationSchedulesInternal = async (
     MAX_SCHEDULED_NOTIFICATIONS
   );
 
-  if (Capacitor.isNativePlatform() && sortedNativeBatch.length > 0) {
+  // R14-16: swap old for new only now that the batch is built. If the
+  // native schedule fails, restore the previous pending set and report
+  // the failure — never a success count for reminders that do not exist.
+  let scheduleError: string | null = null;
+  let scheduledCount = sortedWebBatch.length;
+  if (Capacitor.isNativePlatform()) {
+    let previousPending: any[] = [];
     try {
-      await LocalNotifications.schedule({ notifications: sortedNativeBatch });
+      const pending = await LocalNotifications.getPending();
+      previousPending = (pending.notifications || []).filter(
+        (n: any) => n.id !== 9999 && !n.extra?.snoozed
+      );
+    } catch { previousPending = []; }
+    await cancelAllScheduledNotifications();
+    if (sortedNativeBatch.length > 0) {
+      try {
+        await LocalNotifications.schedule({ notifications: sortedNativeBatch });
+        scheduledCount = sortedNativeBatch.length;
+      } catch (err) {
+        console.warn('Native LocalNotifications.schedule error:', err);
+        scheduleError = String((err as Error)?.message || err);
+        scheduledCount = 0;
+        const restorable = previousPending.filter(
+          (n: any) => n.schedule?.at && new Date(n.schedule.at).getTime() > Date.now()
+        );
+        if (restorable.length > 0) {
+          try {
+            await LocalNotifications.schedule({ notifications: restorable });
+            scheduledCount = restorable.length;
+          } catch { /* both failed: count stays 0, error reported */ }
+        }
+      }
+    } else {
+      scheduledCount = 0;
+    }
+  } else {
+    await cancelAllScheduledNotifications();
+  }
+
+  if (!scheduleError) {
+    try {
+      safeLocalStorageSetItem(WEB_SCHEDULED_NOTIFS_KEY, JSON.stringify(sortedWebBatch));
     } catch (err) {
-      console.warn('Native LocalNotifications.schedule error:', err);
+      console.warn('Failed to save web scheduled notifications:', err);
     }
   }
 
-  // Save web fallback queue safely without crashing on QuotaExceededError (#25)
-  try {
-    safeLocalStorageSetItem(WEB_SCHEDULED_NOTIFS_KEY, JSON.stringify(sortedWebBatch));
-  } catch (err) {
-    console.warn('Failed to save web scheduled notifications:', err);
-  }
-
-  const nextScheduledTimeStr = earliestEpoch
+  const nextScheduledTimeStr = !scheduleError && earliestEpoch
     ? new Date(earliestEpoch).toLocaleString('ar-EG', {
         weekday: 'short',
         month: 'numeric',
@@ -1252,8 +1298,9 @@ const rebuildAllNotificationSchedulesInternal = async (
     : null;
 
   return {
-    count: sortedWebBatch.length,
-    nextScheduledTime: nextScheduledTimeStr
+    count: scheduledCount,
+    nextScheduledTime: nextScheduledTimeStr,
+    ...(scheduleError ? { error: scheduleError } : {})
   };
 };
 

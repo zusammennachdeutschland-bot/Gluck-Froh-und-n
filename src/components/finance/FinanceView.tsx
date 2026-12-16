@@ -86,7 +86,9 @@ export const FinanceView: React.FC = () => {
             amount: acc.recurringContributionAmount,
             type: 'adjustment',
             note: 'Recurring Contribution',
-            date: nextDate.toISOString()
+            // #26: local date, not UTC — a UTC stamp at dawn on the
+            // 1st falls in the previous month.
+            date: formatLocalDate(nextDate)
           });
           catchupMinted++;
           contributionEvents.push({ date: formatLocalDate(nextDate), amount: acc.recurringContributionAmount });
@@ -172,7 +174,7 @@ export const FinanceView: React.FC = () => {
                   amount: dailyProfit,
                   type: 'investment_return',
                   note: 'Investment Return',
-                  date: lastDate.toISOString()
+                  date: formatLocalDate(lastDate) // #26 local, not UTC
                 });
                 catchupMinted++;
 
@@ -248,7 +250,9 @@ export const FinanceView: React.FC = () => {
         addFinanceNotification({
           title: 'Installment Due',
           message: inst.name,
-          amount: inst.monthlyAmount,
+          // #24: monthlyAmount is never written — the installment's
+          // own amount (capped at the remainder) is the due amount.
+          amount: Math.min(inst.installmentAmount || 0, inst.remainingAmount ?? (inst.installmentAmount || 0)),
           priority: 'warning',
           read: false,
           relatedId: inst.id,

@@ -23,6 +23,7 @@ import { negotiateProtocol, findAuthenticatedPeer } from './protocolNegotiator';
 import { computePeerAuthProof, isValidPeerAuthNonce } from './peerAuth';
 import { sanitizeSyncStateForStorage } from './syncMigration';
 import { presenceService } from './presenceService';
+import { shouldChunkDelta, splitDeltaByEntityType } from './deltaBuilder';
 import { storage } from '../storageService';
 
 let activeDataSource: SyncDataSource | null = null;
@@ -305,6 +306,142 @@ function authenticateInboundPeer(
 
 let lastPairAttemptAtMs = 0;
 
+let pairAttemptInFlight = false;
+
+/**
+ * R13-51: ONE pairing attempt at a time. The handler awaits lockout
+ * load, peer persistence and PIN rotation; a second attempt arriving
+ * during those awaits validated against the still-live old PIN and
+ * both paired with the same single-use code (the second also wrote
+ * from a stale state snapshot, dropping the first peer). The claim is
+ * taken synchronously before any await.
+ */
+async function handlePairRoute(data: any, state: any): Promise<any> {
+  // Tenth review: bound pair-attempt flood — at most one attempt
+  // processed per second; excess attempts are refused before any PIN
+  // work (and do not count toward the lockout).
+  const nowMs = Date.now();
+  if (nowMs - lastPairAttemptAtMs < 1000) {
+    throw createP2pError('PIN_LOCKED', 'Pairing attempts are coming too fast. Wait a moment and try again.');
+  }
+  lastPairAttemptAtMs = nowMs;
+  if (!activeDataSource || !state) {
+    throw createP2pError('STORAGE_SAVE_FAILED', 'Host storage is not initialized.');
+  }
+
+  if (data?.header) {
+    const neg = negotiateProtocol(data.header);
+    if (neg.status !== 'compatible') {
+      throw createP2pError('PROTOCOL_VERSION_MISMATCH', neg.message || 'Incompatible sync protocol version.');
+    }
+  }
+
+  const submittedPin = String(data?.pairingPin || data?.pin || '').trim();
+  // Global lockout (see header comment): the caller-claimed deviceId
+  // is attacker-controlled, so it must never be the lockout key.
+  if (await isPinLockedOut()) {
+    throw createP2pError(
+      'PIN_LOCKED',
+      'Too many wrong pairing codes. Try again in a minute.'
+    );
+  }
+  const pinCheck = peerNetwork.validatePairingPin(submittedPin);
+  if (pinCheck.ok === false) {
+    // Also check persisted state expiry in case PIN expired between app restarts
+    if (
+      pinCheck.errorCode === 'PIN_INVALID' &&
+      state.pairingPin &&
+      state.pairingPin === submittedPin &&
+      typeof state.pairingPinExpiresAt === 'number' &&
+      Date.now() > state.pairingPinExpiresAt
+    ) {
+      throw createP2pError('PIN_EXPIRED', 'Pairing code has expired. Generate a new code and try again.');
+    }
+    // Only wrong-PIN failures count toward the lockout (expired PINs do
+    // not — they are not guesses).
+    if (pinCheck.errorCode === 'PIN_INVALID' && (await recordPinFailure())) {
+      throw createP2pError(
+        'PIN_LOCKED',
+        'Too many wrong pairing codes. Try again in a minute.'
+      );
+    }
+    throw createP2pError(pinCheck.errorCode, pinCheck.message);
+  }
+  clearPinLockout();
+
+  const remoteDeviceId = String(data?.deviceId || '').trim();
+  const remoteDeviceName = String(data?.deviceName || 'Companion Device').trim();
+  if (!remoteDeviceId) {
+    throw createP2pError('DEVICE_ID_MISSING', 'Client device ID is required for pairing.');
+  }
+
+  const newAuthToken = generateAuthToken();
+  const now = Date.now();
+  const existingPeers = Array.isArray(state.pairedPeers) ? state.pairedPeers : [];
+  const prevPeer = existingPeers.find((p) => p.deviceId === remoteDeviceId);
+
+  const newPeer: PairedPeer = {
+    deviceId: remoteDeviceId,
+    deviceName: remoteDeviceName || prevPeer?.deviceName || 'Companion Device',
+    lastKnownIp: 'P2P (WebRTC)',
+    port: 0,
+    pairingToken: newAuthToken,
+    hasStoredAuthToken: true,
+    requiresRePairing: false,
+    // S8-34: pairing is not an exchange — keep only a real prior stamp.
+    lastSyncedTimestamp: prevPeer?.lastSyncedTimestamp || 0,
+    hasCompletedExchange: prevPeer?.hasCompletedExchange === true,
+    isOnline: true,
+    lastHeartbeat: now,
+    protocolVersion: data?.header?.protocolVersion || CURRENT_SYNC_PROTOCOL_VERSION,
+    capabilities: Array.isArray(data?.header?.capabilities) && data.header.capabilities.length > 0
+      ? data.header.capabilities
+      : DEFAULT_CAPABILITIES,
+    iceCandidateType: peerNetwork.lastIceCandidateType || undefined
+  };
+
+  // Rotate single-use PIN ONLY after persisting the new paired peer succeeds
+  const rotatedPin = generateSixDigitPin();
+  const rotatedExpiresAt = now + PAIRING_PIN_TTL_MS;
+
+  const updatedPeers = [...existingPeers.filter((p) => p.deviceId !== remoteDeviceId), newPeer];
+  await activeDataSource.updateSyncState(
+    sanitizeSyncStateForStorage({
+      ...state,
+      pairedPeers: updatedPeers,
+      pairingPin: rotatedPin,
+      pairingPinExpiresAt: rotatedExpiresAt,
+      pairingPinUpdatedAt: now
+    })
+  );
+
+  presenceService.updatePresenceManually(remoteDeviceId, true);
+
+  // Immediately retire old PIN listener and publish rotated single-use PIN
+  peerNetwork.disablePairingPin();
+  const renewed = await enablePairingPinWithRenewal(rotatedPin, rotatedExpiresAt, activeDataSource || undefined);
+  const enableRes = renewed.enableRes;
+  notifyHostListeners({
+    listening: peerNetwork.brokerConnected,
+    brokerConnected: peerNetwork.brokerConnected,
+    peerId: peerNetwork.myId || '',
+    deviceId: state.localDeviceId,
+    pin: enableRes.ok ? renewed.pin : '',
+    pinExpiresAt: enableRes.ok ? renewed.pinExpiresAt : 0,
+    errorCode: enableRes.errorCode,
+    errorMessage: enableRes.message
+  });
+
+  return {
+    ok: true,
+    authToken: newAuthToken,
+    deviceId: state.localDeviceId,
+    deviceName: state.localDeviceName,
+    protocolVersion: CURRENT_SYNC_PROTOCOL_VERSION,
+    capabilities: DEFAULT_CAPABILITIES
+  };
+}
+
 function attachRouteHandlers(localDeviceName: string, localDeviceId: string) {
   peerNetwork.setRouteHandler(async (route: string, data: any) => {
     const state = getCurrentDataSourceState();
@@ -336,129 +473,17 @@ function attachRouteHandlers(localDeviceName: string, localDeviceId: string) {
     }
 
     if (route === '/api/sync/pair') {
-      // Tenth review: bound pair-attempt flood — at most one attempt
-      // processed per second; excess attempts are refused before any PIN
-      // work (and do not count toward the lockout).
-      const nowMs = Date.now();
-      if (nowMs - lastPairAttemptAtMs < 1000) {
+      if (pairAttemptInFlight) {
         throw createP2pError('PIN_LOCKED', 'Pairing attempts are coming too fast. Wait a moment and try again.');
       }
-      lastPairAttemptAtMs = nowMs;
-      if (!activeDataSource || !state) {
-        throw createP2pError('STORAGE_SAVE_FAILED', 'Host storage is not initialized.');
+      pairAttemptInFlight = true;
+      try {
+        // Fresh state inside the claim: the snapshot captured at route
+        // entry may predate a just-finished pairing/rotation.
+        return await handlePairRoute(data, getCurrentDataSourceState());
+      } finally {
+        pairAttemptInFlight = false;
       }
-
-      if (data?.header) {
-        const neg = negotiateProtocol(data.header);
-        if (neg.status !== 'compatible') {
-          throw createP2pError('PROTOCOL_VERSION_MISMATCH', neg.message || 'Incompatible sync protocol version.');
-        }
-      }
-
-      const submittedPin = String(data?.pairingPin || data?.pin || '').trim();
-      // Global lockout (see header comment): the caller-claimed deviceId
-      // is attacker-controlled, so it must never be the lockout key.
-      if (await isPinLockedOut()) {
-        throw createP2pError(
-          'PIN_LOCKED',
-          'Too many wrong pairing codes. Try again in a minute.'
-        );
-      }
-      const pinCheck = peerNetwork.validatePairingPin(submittedPin);
-      if (pinCheck.ok === false) {
-        // Also check persisted state expiry in case PIN expired between app restarts
-        if (
-          pinCheck.errorCode === 'PIN_INVALID' &&
-          state.pairingPin &&
-          state.pairingPin === submittedPin &&
-          typeof state.pairingPinExpiresAt === 'number' &&
-          Date.now() > state.pairingPinExpiresAt
-        ) {
-          throw createP2pError('PIN_EXPIRED', 'Pairing code has expired. Generate a new code and try again.');
-        }
-        // Only wrong-PIN failures count toward the lockout (expired PINs do
-        // not — they are not guesses).
-        if (pinCheck.errorCode === 'PIN_INVALID' && (await recordPinFailure())) {
-          throw createP2pError(
-            'PIN_LOCKED',
-            'Too many wrong pairing codes. Try again in a minute.'
-          );
-        }
-        throw createP2pError(pinCheck.errorCode, pinCheck.message);
-      }
-      clearPinLockout();
-
-      const remoteDeviceId = String(data?.deviceId || '').trim();
-      const remoteDeviceName = String(data?.deviceName || 'Companion Device').trim();
-      if (!remoteDeviceId) {
-        throw createP2pError('DEVICE_ID_MISSING', 'Client device ID is required for pairing.');
-      }
-
-      const newAuthToken = generateAuthToken();
-      const now = Date.now();
-      const existingPeers = Array.isArray(state.pairedPeers) ? state.pairedPeers : [];
-      const prevPeer = existingPeers.find((p) => p.deviceId === remoteDeviceId);
-
-      const newPeer: PairedPeer = {
-        deviceId: remoteDeviceId,
-        deviceName: remoteDeviceName || prevPeer?.deviceName || 'Companion Device',
-        lastKnownIp: 'P2P (WebRTC)',
-        port: 0,
-        pairingToken: newAuthToken,
-        hasStoredAuthToken: true,
-        requiresRePairing: false,
-        // S8-34: pairing is not an exchange — keep only a real prior stamp.
-        lastSyncedTimestamp: prevPeer?.lastSyncedTimestamp || 0,
-        hasCompletedExchange: prevPeer?.hasCompletedExchange === true,
-        isOnline: true,
-        lastHeartbeat: now,
-        protocolVersion: data?.header?.protocolVersion || CURRENT_SYNC_PROTOCOL_VERSION,
-        capabilities: Array.isArray(data?.header?.capabilities) && data.header.capabilities.length > 0
-          ? data.header.capabilities
-          : DEFAULT_CAPABILITIES,
-        iceCandidateType: peerNetwork.lastIceCandidateType || undefined
-      };
-
-      // Rotate single-use PIN ONLY after persisting the new paired peer succeeds
-      const rotatedPin = generateSixDigitPin();
-      const rotatedExpiresAt = now + PAIRING_PIN_TTL_MS;
-
-      const updatedPeers = [...existingPeers.filter((p) => p.deviceId !== remoteDeviceId), newPeer];
-      await activeDataSource.updateSyncState(
-        sanitizeSyncStateForStorage({
-          ...state,
-          pairedPeers: updatedPeers,
-          pairingPin: rotatedPin,
-          pairingPinExpiresAt: rotatedExpiresAt,
-          pairingPinUpdatedAt: now
-        })
-      );
-
-      presenceService.updatePresenceManually(remoteDeviceId, true);
-
-      // Immediately retire old PIN listener and publish rotated single-use PIN
-      peerNetwork.disablePairingPin();
-      const renewed = await enablePairingPinWithRenewal(rotatedPin, rotatedExpiresAt, activeDataSource || undefined);
-      const enableRes = renewed.enableRes;
-      notifyHostListeners({
-        listening: peerNetwork.brokerConnected,
-        brokerConnected: peerNetwork.brokerConnected,
-        peerId: peerNetwork.myId || '',
-        deviceId: state.localDeviceId,
-        pin: enableRes.ok ? renewed.pin : '',
-        pinExpiresAt: enableRes.ok ? renewed.pinExpiresAt : 0,
-        errorCode: enableRes.errorCode,
-        errorMessage: enableRes.message
-      });
-
-      return {
-        ok: true,
-        authToken: newAuthToken,
-        deviceId: state.localDeviceId,
-        deviceName: state.localDeviceName,
-        protocolVersion: CURRENT_SYNC_PROTOCOL_VERSION,
-        capabilities: DEFAULT_CAPABILITIES
-      };
     }
 
     if (route === '/api/sync/auth-challenge') {
@@ -513,6 +538,21 @@ function attachRouteHandlers(localDeviceName: string, localDeviceId: string) {
           authenticatedPeerDeviceId: peer.deviceId
         });
         void syncMissingPageImagesWithPeer({ peer, dataSource: activeDataSource }).catch(() => {});
+        // R14-50: the RESPONSE is chunked too. Return only the slice
+        // the initiator asked for (responseChunkIndex, else the
+        // outbound chunk index); it fetches the rest with empty-delta
+        // requests. Slices are recomputed per request — merges are
+        // idempotent, so a shifting boundary heals next cycle.
+        if (shouldChunkDelta(outboundDelta)) {
+          const slices = splitDeltaByEntityType(outboundDelta);
+          if (slices.length > 1) {
+            const wanted = typeof inboundDelta.responseChunkIndex === 'number'
+              ? inboundDelta.responseChunkIndex
+              : (inboundDelta.chunk?.index ?? 0);
+            const idx = Math.max(0, Math.min(Math.floor(wanted) || 0, slices.length - 1));
+            return { ok: true, delta: slices[idx] };
+          }
+        }
         return { ok: true, delta: outboundDelta };
       } catch (err: any) {
         throw createP2pError(

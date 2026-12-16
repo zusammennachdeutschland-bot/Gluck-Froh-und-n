@@ -2401,6 +2401,11 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
     currentGold: number,
     currentMaxStreak: number
   ) => {
+    // Review 13 #33: per-question time resets on EVERY advance,
+    // including same-index transitions (single-question retry round)
+    // where the [phase, currentIdx, questionId] effect does not re-run
+    // and the elapsed time kept accumulating from page open.
+    setQuestionStartMs(Date.now());
     setSelectedChoice(null);
     setRemoteCheckError(null);
     setFeedback(null);

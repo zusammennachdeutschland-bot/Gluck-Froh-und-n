@@ -22,13 +22,35 @@ function readPersistedHlc(): { pt: number; c: number } | null {
   } catch {}
   return null;
 }
-function persistHlc(state: HlcState): void {
-  try {
-    (globalThis as any)?.localStorage?.setItem?.(
-      HLC_STORAGE_KEY,
-      JSON.stringify({ pt: state.pt, c: state.c })
-    );
-  } catch {}
+// R13-53: the clock lived only in localStorage and was written on
+// EVERY incoming record during a merge (mergeEntities calls update()
+// per record) — hundreds of writes into Abdo's full localStorage, and
+// a wipe/restore that cleared it rolled the clock back so the next
+// local edit lost its merge. Now: localStorage writes are throttled
+// to 1/s (it is only the synchronous boot seed, and storage.clear()
+// preserves the key), and the global clock also persists to IndexedDB
+// via the storage service (debounced/coalesced there) and re-seeds
+// from it at boot, taking the max of both copies.
+let lastLocalStoragePersistAt = 0;
+let durablePersistEnabled = false;
+function persistHlc(state: HlcState, forceLocalStorage: boolean = false): void {
+  const nowMs = Date.now();
+  const seedMissing = (() => { try { return !(globalThis as any)?.localStorage?.getItem?.(HLC_STORAGE_KEY); } catch { return false; } })();
+  if (forceLocalStorage || seedMissing || nowMs - lastLocalStoragePersistAt >= 1000) {
+    lastLocalStoragePersistAt = nowMs;
+    try {
+      (globalThis as any)?.localStorage?.setItem?.(
+        HLC_STORAGE_KEY,
+        JSON.stringify({ pt: state.pt, c: state.c })
+      );
+    } catch {}
+  }
+  if (durablePersistEnabled) {
+    // Lazy import: storageService must not become a boot-path cycle.
+    void import('../storageService')
+      .then(({ storage }) => storage.setItem(HLC_STORAGE_KEY, { pt: state.pt, c: state.c }))
+      .catch(() => {});
+  }
 }
 
 export class HybridLogicalClock {
@@ -65,6 +87,23 @@ export class HybridLogicalClock {
 
   getState(): HlcState {
     return { ...this.state };
+  }
+
+  /** R13-53: global clock only — persist to IndexedDB + re-seed from it. */
+  enableDurablePersistence(): void {
+    if (durablePersistEnabled) return;
+    durablePersistEnabled = true;
+    persistHlc(this.state, true);
+    void import('../storageService')
+      .then(async ({ storage }) => {
+        const saved = await storage.getItem<{ pt: number; c: number }>(HLC_STORAGE_KEY);
+        if (saved && typeof saved.pt === 'number') {
+          // setState takes the max — a restored/wiped localStorage seed
+          // can never rewind below the IndexedDB copy.
+          this.setState(saved);
+        }
+      })
+      .catch(() => {});
   }
 
   setState(saved: Partial<HlcState>) {
@@ -214,3 +253,4 @@ export class HybridLogicalClock {
 
 // Global default singleton instance for local runtime
 export const globalHlc = new HybridLogicalClock('local_device');
+globalHlc.enableDurablePersistence();

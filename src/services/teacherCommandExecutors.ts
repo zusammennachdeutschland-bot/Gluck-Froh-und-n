@@ -25,9 +25,11 @@
  *   payment is recorded separately via record_payment.
  * - Push 19: update/delete payment record reuse ctx.updateFullPaymentsStorage
  *   (fail honestly when the seam is absent); a 0 amount can NEVER be paid
- *   (it flips the record to pending and clears paidDate); below due on a
- *   paid record -> partial. delete soft-deletes (deleted: true); the
- *   record's lessons become unpaid, but a lesson REPORT that still says
+ *   (it flips the record to pending and clears paidDate); below the net
+ *   due (discount counted) -> partial. delete soft-deletes (deleted:
+ *   true) and clears the student's paid marks on the record's lessons
+ *   (explicit pending entry; zeroing a record does the same), but a
+ *   lesson REPORT that still says
  *   'paid' can make the payment re-appear in the portal snapshot until
  *   the report is re-saved (never rewrite report history).
  * - Push 19: cancel_pending_command re-reads the target's LIVE status
@@ -56,6 +58,7 @@ import {
   deriveLearningSetKind,
   hasLearningSetGrammarContent,
   isNounLikeLearningSetWord,
+  isValidMeetingLink,
   isVerbLikeLearningSetWord,
   normalizeLearningSetSeries,
   resolveLearningSetEdition,
@@ -2245,13 +2248,32 @@ function denylistTokens(text: string): string[] {
 
 /** The denylist entry a word hits, or undefined when the word is clean. */
 export function findLearningSetDenylistHit(de: string, ar: string): string | undefined {
+  return findDenylistHit(de, ar, false);
+}
+
+function findDenylistHit(de: string, ar: string, freeText: boolean): string | undefined {
   const tokens = [...denylistTokens(de), ...denylistTokens(ar)];
   for (const tok of tokens) {
     for (const bad of DENYLIST_GERMAN_PREFIX) if (tok.startsWith(bad)) return bad;
     for (const bad of DENYLIST_ARABIC_PREFIX) if (tok.startsWith(bad)) return bad;
-    for (const bad of DENYLIST_ARABIC_WHOLE) if (tok === bad) return bad;
+    for (const bad of DENYLIST_ARABIC_WHOLE) {
+      // Review13 #40: in free text (grammar explanation) جنس means
+      // grammatical gender ("حسب جنس الاسم") — a legit curriculum term.
+      // It stays blocked as a standalone vocab word, not in sentences.
+      if (freeText && bad === 'جنس') continue;
+      if (tok === bad) return bad;
+    }
   }
   return undefined;
+}
+
+/** Review13 #40: denylist over ANY child-facing text (grammar, sentences, titles). */
+export function findDenylistHitInText(text: unknown): string | undefined {
+  return typeof text === 'string' && text.trim() ? findDenylistHit(text, '', true) : undefined;
+}
+
+function denylistReason(hit: string): string {
+  return `محتوى غير مناسب للأطفال — تم رفض محتوى يحتوي على «${hit}».`;
 }
 
 export type LearningSetValidationResult = { ok: true } | { ok: false; reason: string };
@@ -2325,6 +2347,21 @@ export function validateLearningSetInput(
     const ar = typeof w?.ar === 'string' ? w.ar : '';
     const hit = findLearningSetDenylistHit(de, ar);
     if (hit) return { ok: false, reason: `محتوى غير مناسب للأطفال — تم رفض كلمة تحتوي على «${hit}».` };
+  }
+  // Review13 #40: title + grammar explanation/exercises/options are
+  // child-facing exactly like the words — same denylist.
+  const titleHit = findDenylistHitInText(title);
+  if (titleHit) return { ok: false, reason: denylistReason(titleHit) };
+  const grammar = input.grammar as { explanation?: unknown; exercises?: unknown } | undefined;
+  const explanationHit = findDenylistHitInText(grammar?.explanation);
+  if (explanationHit) return { ok: false, reason: denylistReason(explanationHit) };
+  if (Array.isArray(grammar?.exercises)) {
+    for (const ex of grammar.exercises as Array<Record<string, unknown>>) {
+      for (const field of [ex?.question, ex?.correctAnswer, ...(Array.isArray(ex?.options) ? ex.options : [])]) {
+        const hit = findDenylistHitInText(field);
+        if (hit) return { ok: false, reason: denylistReason(hit) };
+      }
+    }
   }
   return { ok: true };
 }
@@ -2557,7 +2594,7 @@ export function validateSetWordsInput(words: unknown): LearningSetValidationResu
     const de = typeof w?.german === 'string' ? w.german.trim() : '';
     if (!de) return { ok: false, reason: 'كل كلمة تحتاج نصاً ألمانياً (german).' };
     const ar = typeof w?.arabic === 'string' ? w.arabic : '';
-    const hit = findLearningSetDenylistHit(de, ar);
+    const hit = findLearningSetDenylistHit(de, ar) || findDenylistHitInText(w?.sentence);
     if (hit) return { ok: false, reason: `محتوى غير مناسب للأطفال — تم رفض كلمة تحتوي على «${hit}».` };
   }
   return { ok: true };
@@ -2649,6 +2686,8 @@ async function execCreateSet(
   if (title.length > 300) return fail('اسم السيت طويل جداً (الحد الأقصى 300 حرف).');
   const topic = asTrimmed(payload.lesson);
   if (!topic) return fail('موضوع/درس السيت مطلوب.');
+  const nameHit = findDenylistHitInText(title) || findDenylistHitInText(topic);
+  if (nameHit) return fail(denylistReason(nameHit));
   const resolved = resolveSetGradeLevel(payload.grade);
   if (resolved.ok === false) return fail(resolved.reason);
   const saver = getSetSaver(ctx);
@@ -2717,6 +2756,8 @@ async function execUpdateSet(
     const title = asTrimmed(payload.name);
     if (!title) return fail('اسم السيت مطلوب.');
     if (title.length > 300) return fail('اسم السيت طويل جداً (الحد الأقصى 300 حرف).');
+    const hit = findDenylistHitInText(title);
+    if (hit) return fail(denylistReason(hit));
     if (title !== set.title) {
       next.title = title;
       changed = true;
@@ -2738,6 +2779,8 @@ async function execUpdateSet(
   if (payload.lesson !== undefined) {
     const topic = asTrimmed(payload.lesson);
     if (!topic) return fail('موضوع/درس السيت مطلوب.');
+    const hit = findDenylistHitInText(topic);
+    if (hit) return fail(denylistReason(hit));
     if (topic !== set.topic) {
       next.topic = topic;
       changed = true;
@@ -2842,8 +2885,10 @@ async function execUpdateSetWord(
     if (typeof payload.arabic !== 'string') return fail('الترجمة العربية للكلمة يجب أن تكون نصاً.');
     newArabic = payload.arabic.trim();
   }
-  if (hasGerman || hasArabic) {
-    const hit = findLearningSetDenylistHit(newGerman, newArabic);
+  if (hasGerman || hasArabic || hasSentence) {
+    const hit =
+      findLearningSetDenylistHit(newGerman, newArabic) ||
+      (hasSentence ? findDenylistHitInText(payload.sentence) : undefined);
     if (hit) return fail(`محتوى غير مناسب للأطفال — تم رفض كلمة تحتوي على «${hit}».`);
   }
   if (hasArticle) {
@@ -3094,6 +3139,82 @@ function lessonReportSaysPaid(lesson: Lesson | undefined, studentId: string): bo
   return detail?.status === 'paid';
 }
 
+/**
+ * Review 2026-12-16 P4: deleting a payment record (or zeroing it) must
+ * also clear the student's 'paid' marks on its lessons — otherwise the
+ * lessons still read paid, the debt vanishes from due screens and
+ * reminders, and the parent is never billed again. Writes an explicit
+ * top-level pending/0 entry (which beats the stale report entry and
+ * the offline auto-paid default in isLessonEffectivelyPaidForStudent)
+ * and recomputes the lesson's overall status/amount from the entries
+ * that remain. The report history itself is not rewritten (the portal
+ * caveat in the delete message still applies). Lessons still covered
+ * by ANOTHER live paid billing record, and exempted entries, are left
+ * alone. Returns how many lessons were cleared.
+ */
+async function clearRecordLessonPaidMarks(
+  ctx: TeacherCommandContext,
+  record: PaymentRecord,
+): Promise<number> {
+  if (!record.studentId) return 0;
+  let cleared = 0;
+  for (const lessonId of paymentRecordLessonIds(record)) {
+    const lesson = findLesson(ctx, lessonId);
+    if (!lesson || lesson.deleted || lesson.status === 'cancelled') continue;
+    const coveredElsewhere = ctx.payments.some((p) =>
+      p.id !== record.id && !p.deleted && p.studentId === record.studentId
+      && p.status === 'paid' && p.paymentType !== 'advance_payment' && p.paymentType !== 'exemption'
+      && paymentRecordLessonIds(p).includes(lessonId));
+    if (coveredElsewhere) continue;
+    const topEntry: any = (lesson.studentPayments as any)?.[record.studentId];
+    const reportEntry: any = (lesson.report?.studentPayments as any)?.[record.studentId];
+    const entry = topEntry || reportEntry;
+    const entryStatus = entry?.paymentStatus || entry?.status;
+    if (entryStatus === 'exempted') continue;
+    const soloPaidMark = !lesson.groupId
+      && (lesson.studentId === record.studentId || !lesson.studentId)
+      && (lesson.paymentStatus === 'paid' || lesson.paymentStatus === 'partial');
+    if (entryStatus !== 'paid' && entryStatus !== 'partial' && !soloPaidMark) continue;
+    const nextStudentPayments: Record<string, any> = {
+      ...((lesson.studentPayments as Record<string, any>) || {}),
+      [record.studentId]: {
+        studentId: record.studentId,
+        studentName: entry?.studentName || record.studentName || findStudent(ctx, record.studentId)?.name || 'الطالب',
+        paymentStatus: 'pending',
+        amountPaid: 0,
+        amountDue: Number(entry?.amountDue ?? lesson.amountDue ?? 0) || 0,
+      },
+    };
+    const rosterIds = lesson.groupId
+      ? ctx.students.filter((s) => s.groupId === lesson.groupId && !s.deleted && s.status !== 'archived').map((s) => s.id)
+      : [record.studentId];
+    if (!rosterIds.includes(record.studentId)) rosterIds.push(record.studentId);
+    const settledCount = rosterIds.filter((id) => {
+      const e: any = nextStudentPayments[id] || (lesson.report?.studentPayments as any)?.[id];
+      const st = e?.paymentStatus || e?.status;
+      return st === 'paid' || st === 'exempted';
+    }).length;
+    const totalPaid = Math.round(Object.values(nextStudentPayments)
+      .reduce((sum: number, e: any) => sum + (Number(e?.amountPaid ?? e?.amount ?? 0) || 0), 0) * 100) / 100;
+    const overallStatus = rosterIds.length > 0 && settledCount === rosterIds.length
+      ? 'paid'
+      : (settledCount > 0 || totalPaid > 0 ? 'partial' : 'pending');
+    await ctx.updateLesson(lesson.id, {
+      paymentStatus: overallStatus,
+      amountPaid: totalPaid,
+      studentPayments: nextStudentPayments,
+      // Mirror the overall status into the report header (its
+      // per-student history entries stay untouched) so readers that
+      // check report.paymentStatus do not still see 'paid'.
+      ...(lesson.report ? {
+        report: { ...lesson.report, paymentStatus: overallStatus, amountPaid: totalPaid },
+      } : {}),
+    } as Partial<Lesson>);
+    cleared += 1;
+  }
+  return cleared;
+}
+
 async function execUpdatePaymentRecord(
   payload: TeacherCommandPayloads['update_payment_record'],
   ctx: TeacherCommandContext,
@@ -3116,20 +3237,29 @@ async function execUpdatePaymentRecord(
   if (amountChanges && !getFinanceSeams(ctx)) {
     return fail('تعذر تعديل سجل الدفع — مسار تعديل المالية غير متاح في هذا الإصدار من التطبيق.');
   }
-  const newRemaining = Math.max(0, amountDue - newAmount);
-  // Standing rule: a 0 amount can NEVER be paid — it flips the record to
-  // pending AND clears the payment date. Below due on a paid record ->
-  // partial; at/above due -> paid (date = today when it had none).
+  // Review 2026-12-16 P17: the discount is part of settling the record
+  // — remaining/status/message must net it out (due 1600, discount 400,
+  // paid 1200 is settled, not "partial, 400 remaining").
+  const discountAmount = Number(record.discountAmount || 0) || 0;
+  let newRemaining = Math.max(0, Math.round((amountDue - newAmount - discountAmount) * 100) / 100);
+  // Standing rule: a 0 amount can NEVER be paid on its own — it flips
+  // the record to pending AND clears the payment date, unless a
+  // discount settles the due (or the record is an exemption). Below
+  // the net due -> partial; net settled -> paid (date = today when it
+  // had none).
   let newStatus: PaymentRecord['status'] = record.status;
   let newPaidDate: string | undefined = payload.paidDate ?? record.paidDate;
-  if (newAmount === 0) {
-    newStatus = 'pending';
-    newPaidDate = undefined;
-  } else if (newAmount < amountDue) {
-    newStatus = 'partial';
-  } else {
+  if ((record.status === 'exempted' || record.paymentType === 'exemption') && newAmount === 0) {
+    newStatus = 'exempted';
+    newRemaining = 0;
+  } else if (newRemaining <= 0 && (newAmount > 0 || discountAmount > 0)) {
     newStatus = 'paid';
     if (!newPaidDate) newPaidDate = todayLocalDateStr();
+  } else if (newAmount > 0) {
+    newStatus = 'partial';
+  } else {
+    newStatus = 'pending';
+    newPaidDate = undefined;
   }
   const next: PaymentRecord = {
     ...record,
@@ -3163,13 +3293,25 @@ async function execUpdatePaymentRecord(
       return fail('تم حفظ تعديل السجل، لكن تعذّر تعديل معاملة الإيراد المرتبطة — راجع المالية يدويًا.');
     }
   }
+  // Review 2026-12-16 P4: zeroing the record reopens the debt — clear
+  // the lessons' paid marks too, or due screens keep hiding it.
+  let clearedLessons = 0;
+  if (newAmount === 0 && newStatus === 'pending') {
+    try {
+      clearedLessons = await clearRecordLessonPaidMarks(ctx, record);
+    } catch {
+      return fail('تم حفظ تعديل السجل، لكن تعذّر إلغاء علامة السداد من الحصص المرتبطة — راجعها يدويًا.');
+    }
+  }
   const studentName = record.studentName || findStudent(ctx, record.studentId)?.name || 'الطالب';
   const bits = [`تم تعديل سجل دفع الطالب ${studentName}`];
   if (payload.amount !== undefined) bits.push(`المبلغ من ${oldAmount} إلى ${newAmount} جنيه`);
   if (payload.paidDate !== undefined) bits.push(`التاريخ من ${oldDate} إلى ${payload.paidDate}`);
   let consequence: string;
-  if (newAmount === 0) {
-    consequence = 'السجل أصبح غير مدفوع وأُلغي تاريخ الدفع.';
+  if (newAmount === 0 && newStatus === 'pending') {
+    consequence = clearedLessons > 0
+      ? 'السجل أصبح غير مدفوع وأُلغي تاريخ الدفع، وأصبحت الحصص المرتبطة غير مدفوعة الآن.'
+      : 'السجل أصبح غير مدفوع وأُلغي تاريخ الدفع.';
   } else if (newStatus === 'partial') {
     consequence = `الحصة أصبحت مدفوعة جزئيًا — المتبقي ${newRemaining} جنيه.`;
   } else if (newStatus === 'paid' && record.status !== 'paid') {
@@ -3219,6 +3361,14 @@ async function execDeletePaymentRecord(
     } catch {
       return fail('تم حذف السجل، لكن تعذّر تعديل معاملة الإيراد المرتبطة — راجع المالية يدويًا.');
     }
+  }
+  // Review 2026-12-16 P4: actually un-mark the lessons (the message
+  // below already claimed they became unpaid) — a stale 'paid' entry
+  // hid the reopened debt from due screens and reminders.
+  try {
+    await clearRecordLessonPaidMarks(ctx, record);
+  } catch {
+    return fail('تم حذف السجل، لكن تعذّر إلغاء علامة السداد من الحصص المرتبطة — راجعها يدويًا.');
   }
   if (lessons.length > 0) {
     const labels = lessons.map((l) => `${l.date}${l.groupName ? ` (${l.groupName})` : ''}`);
@@ -3471,6 +3621,9 @@ async function execCompleteLesson(
     for (const [id, perf] of Object.entries(payload.performance)) {
       if (perf.level) performanceMap[id] = { level: perf.level };
     }
+  }
+  if (payload.recordingLink !== undefined && !isValidMeetingLink(payload.recordingLink, 'https')) {
+    return fail('لينك التسجيل غير صالح — يجب أن يكون رابط https صحيحاً.');
   }
   const taught = typeof payload.taught === 'string' ? payload.taught.trim() : '';
   const homework = typeof payload.homework === 'string' ? payload.homework.trim() : '';
@@ -3742,8 +3895,15 @@ async function execEditGroup(
   if (payload.monthlyPackagePrice !== undefined) updates.monthlyPackagePrice = payload.monthlyPackagePrice;
   if (payload.pricePerSession !== undefined) updates.pricePerSession = payload.pricePerSession;
   if (payload.lessonDurationMinutes !== undefined) updates.lessonDurationMinutes = payload.lessonDurationMinutes;
-  if (payload.zoomLink !== undefined) updates.zoomLink = payload.zoomLink.trim();
-  if (payload.meetLink !== undefined) updates.meetLink = payload.meetLink.trim();
+  // Review13 #9: refuse non-Zoom/non-Meet destinations outright.
+  if (payload.zoomLink !== undefined) {
+    if (!isValidMeetingLink(payload.zoomLink, 'zoom')) return fail('لينك زوم غير صالح — يجب أن يكون رابط https على zoom.us أو zoom.com.');
+    updates.zoomLink = payload.zoomLink.trim();
+  }
+  if (payload.meetLink !== undefined) {
+    if (!isValidMeetingLink(payload.meetLink, 'meet')) return fail('لينك Meet غير صالح — يجب أن يكون رابط https على meet.google.com.');
+    updates.meetLink = payload.meetLink.trim();
+  }
   const oldName = group.name;
   const oldSessionCount = group.sessionCount ?? 4;
   const oldMonthlyPackagePrice = group.monthlyPackagePrice;

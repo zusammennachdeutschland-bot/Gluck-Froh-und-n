@@ -25,6 +25,7 @@ import {
   generateStableCalendarUid,
   toRRuleByDay
 } from './zoomSessionStandardizer';
+import { escapeIcsText, foldIcsLine } from '../utils/exportUtils';
 
 export interface CalendarSyncPreviewItem {
   sessionId: string;
@@ -2147,25 +2148,8 @@ export function handleCalendarOAuthDeepLinkCallback(rawUrl: string): CalendarDee
   };
 }
 
-function escapeIcsText(value: string): string {
-  return String(value || '')
-    .replace(/\\/g, '\\\\')
-    .replace(/\r?\n/g, '\\n')
-    .replace(/,/g, '\\,')
-    .replace(/;/g, '\\;');
-}
-
-function foldIcsLine(line: string): string {
-  if (line.length <= 74) return line;
-  const parts: string[] = [];
-  let idx = 0;
-  while (idx < line.length) {
-    const chunkSize = idx === 0 ? 74 : 73;
-    parts.push((idx === 0 ? '' : ' ') + line.slice(idx, idx + chunkSize));
-    idx += chunkSize;
-  }
-  return parts.join('\r\n');
-}
+// Review16: escapeIcsText/foldIcsLine come from utils/exportUtils —
+// folding is by UTF-8 octets (75 max), not JS chars, so Arabic survives.
 
 function formatIcsLocalDateTime(dateYmd: string, startTimeHm: string, addMinutes = 0): string {
   const [y, m, d] = dateYmd.split('-').map(Number);

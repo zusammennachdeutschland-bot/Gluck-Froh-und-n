@@ -7,10 +7,9 @@ import {
 } from '../../types';
 import { createProtocolHeader } from './protocolNegotiator';
 import {
-  countDeltaRecords,
   mergeResponseDeltas,
-  splitDeltaByEntityType,
-  SYNC_EXCHANGE_CHUNK_RECORD_THRESHOLD
+  shouldChunkDelta,
+  splitDeltaByEntityType
 } from './deltaBuilder';
 import {
   createP2pError,
@@ -497,6 +496,51 @@ async function exchangeSingleDelta(
   }
 }
 
+/** R14-50: fetch response slices not yet received, via empty-delta
+ * requests naming the wanted slice. Capped; a failed slice fails the
+ * exchange honestly (next cycle re-sends, merges are idempotent). */
+async function fetchRemainingResponseSlices(
+  peer: PairedPeer,
+  outboundDelta: SyncDeltaPayload,
+  responses: SyncDeltaPayload[],
+  startedAt: number,
+  targetPeerId: string,
+  iceCandidateType?: string
+): Promise<ExchangeDeltasResult> {
+  const total = Math.min(200, Math.max(0, ...responses.map(r => r.chunk?.total || 0)));
+  const fetched = new Set(responses.map(r => r.chunk?.index).filter(i => typeof i === 'number'));
+  for (let idx = 0; idx < total; idx++) {
+    if (fetched.has(idx)) continue;
+    const emptyDelta: SyncDeltaPayload = {
+      ...outboundDelta,
+      records: {},
+      purgedRecords: [],
+      responseChunkIndex: idx
+    };
+    delete (emptyDelta as any).chunk;
+    delete (emptyDelta as any).syncEvents;
+    delete (emptyDelta as any).requestFullSync;
+    let res = await exchangeSingleDelta(peer, emptyDelta, startedAt, targetPeerId);
+    if (!res.ok) res = await exchangeSingleDelta(peer, emptyDelta, startedAt, targetPeerId);
+    if (!res.ok || !res.delta) {
+      return {
+        ok: false,
+        errorCode: res.errorCode,
+        message: `Chunked sync response failed at slice ${idx + 1}/${total}: ${res.message || res.errorCode || 'unknown error'}`,
+        latencyMs: Date.now() - startedAt
+      };
+    }
+    responses.push(res.delta);
+    fetched.add(idx);
+  }
+  return {
+    ok: true,
+    delta: mergeResponseDeltas(responses),
+    latencyMs: Date.now() - startedAt,
+    iceCandidateType
+  };
+}
+
 export async function exchangeDeltas(
   peer: PairedPeer,
   outboundDelta: SyncDeltaPayload
@@ -538,13 +582,14 @@ export async function exchangeDeltas(
     });
     return { ok: false, errorCode, message: err?.message || 'Peer authentication failed.', latencyMs };
   }
-  const totalRecords = countDeltaRecords(outboundDelta);
-  const chunks =
-    totalRecords > SYNC_EXCHANGE_CHUNK_RECORD_THRESHOLD
-      ? splitDeltaByEntityType(outboundDelta)
-      : [];
+  const chunks = shouldChunkDelta(outboundDelta)
+    ? splitDeltaByEntityType(outboundDelta)
+    : [];
   if (chunks.length <= 1) {
-    return exchangeSingleDelta(peer, outboundDelta, startedAt, targetPeerId);
+    const single = await exchangeSingleDelta(peer, outboundDelta, startedAt, targetPeerId);
+    if (!single.ok || !single.delta?.chunk || single.delta.chunk.total <= 1) return single;
+    // R14-50: response came back chunked — fetch the remaining slices.
+    return fetchRemainingResponseSlices(peer, outboundDelta, [single.delta], startedAt, targetPeerId, single.iceCandidateType);
   }
   const responses: SyncDeltaPayload[] = [];
   let lastIceCandidateType: string | undefined;
@@ -574,6 +619,13 @@ export async function exchangeDeltas(
     }
     responses.push(res.delta);
     lastIceCandidateType = res.iceCandidateType || lastIceCandidateType;
+  }
+  // R14-50: if the response has more slices than we sent chunks, fetch
+  // the rest before merging.
+  const responseTotal = Math.max(0, ...responses.map(r => r.chunk?.total || 0));
+  const fetchedIndices = new Set(responses.map(r => r.chunk?.index).filter(i => typeof i === 'number'));
+  if (responseTotal > 1 && fetchedIndices.size < responseTotal) {
+    return fetchRemainingResponseSlices(peer, outboundDelta, responses, startedAt, targetPeerId, lastIceCandidateType);
   }
   const mergedDelta = mergeResponseDeltas(responses);
   const latencyMs = Date.now() - startedAt;

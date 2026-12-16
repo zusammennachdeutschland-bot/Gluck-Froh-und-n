@@ -57,6 +57,13 @@ const STORAGE_KEYS = [
 // failed keys instead of never running again.
 export const MIGRATION_QUARANTINE_KEY_PREFIX = 'dl_migration_quarantine_';
 export const MIGRATION_FAILED_KEYS_KEY = 'dl_migration_v2_failed_keys';
+// R13-21: keys added to STORAGE_KEYS after dl_migrated_v2 was set on a
+// device never migrated (dock order, pruned-lesson markers, downloaded-
+// files registry stayed single-copy in quota-prone localStorage). Track
+// WHICH keys migrated; every launch migrates any listed key not yet in
+// the set — filling IndexedDB only where it has no value, so a stale
+// localStorage mirror can never clobber a newer IndexedDB copy (N24).
+export const MIGRATED_KEYS_KEY = 'dl_migrated_keys_v3';
 
 export function quarantineKeyFor(key: string): string {
   return `${MIGRATION_QUARANTINE_KEY_PREFIX}${key}`;
@@ -104,12 +111,16 @@ export async function migrateFromLocalStorageToIndexedDB(): Promise<void> {
 
     if (!isLocalStorageSupported) return;
 
-    const isMigrated = await storage.getItem<boolean>('dl_migrated_v2');
-    if (isMigrated) {
-      return;
+    const migratedKeysRaw = await storage.getItem<string[]>(MIGRATED_KEYS_KEY);
+    const migratedKeys = new Set<string>(
+      Array.isArray(migratedKeysRaw) ? migratedKeysRaw.filter((k) => typeof k === 'string') : []
+    );
+    const pendingFixedKeys = STORAGE_KEYS.filter((k) => !migratedKeys.has(k));
+    if (pendingFixedKeys.length === 0 && migratedKeys.size > 0) {
+      // Still fall through to the dynamic sent-key scan below.
+    } else {
+      console.log('Starting migration from localStorage to IndexedDB...');
     }
-
-    console.log('Starting migration from localStorage to IndexedDB...');
 
     // N24 (review 2026-12-07): the retry used to re-write EVERY key from
     // localStorage on each launch — where a key's localStorage mirror was
@@ -121,8 +132,11 @@ export async function migrateFromLocalStorageToIndexedDB(): Promise<void> {
     const previouslyFailed = await getMigrationFailedKeys();
     const fixedKeysToMigrate =
       previouslyFailed.length > 0
-        ? previouslyFailed.filter((k) => STORAGE_KEYS.includes(k))
-        : STORAGE_KEYS;
+        ? Array.from(new Set([
+            ...previouslyFailed.filter((k) => STORAGE_KEYS.includes(k)),
+            ...pendingFixedKeys
+          ]))
+        : pendingFixedKeys;
     // P17 (fifth-pass 2026-12-07): the dispatched/morning sent keys are
     // dynamic (one per date / per lesson), so no fixed list can enumerate
     // them — discover them by prefix at migration time. They are ALWAYS
@@ -148,6 +162,23 @@ export async function migrateFromLocalStorageToIndexedDB(): Promise<void> {
 
     for (const key of keysToMigrate) {
       const value = window.localStorage.getItem(key);
+      if (value === null) {
+        // Nothing legacy to migrate for this key; a value written later
+        // goes through storage.setItem (IndexedDB) directly.
+        if (STORAGE_KEYS.includes(key)) migratedKeys.add(key);
+        continue;
+      }
+      // R13-21/N24: never overwrite an existing IndexedDB value with the
+      // localStorage mirror — it may be stale (quota-failed mirror write).
+      try {
+        // Dynamic sent keys are exempt: their writers use raw
+        // localStorage only, so the mirror is the newer copy (P17).
+        const existing = STORAGE_KEYS.includes(key) && (await storage.hasPrimaryItem(key));
+        if (existing) {
+          if (STORAGE_KEYS.includes(key)) migratedKeys.add(key);
+          continue;
+        }
+      } catch { /* read failure: fall through and try the copy */ }
       if (value !== null) {
         try {
           // Assume JSON parsing except for theme, language, dl_last_backup_time
@@ -160,6 +191,7 @@ export async function migrateFromLocalStorageToIndexedDB(): Promise<void> {
               await storage.setItem(key, parsed);
             }
           }
+          if (STORAGE_KEYS.includes(key)) migratedKeys.add(key);
         } catch (e) {
           // M14: never silently drop a corrupted value, and never mark
           // the migration done while it failed. Keep the raw bytes in
@@ -176,6 +208,11 @@ export async function migrateFromLocalStorageToIndexedDB(): Promise<void> {
       }
     }
 
+    // Persist progress even on partial failure so finished keys are
+    // never re-copied; failed keys stay out of the set and retry.
+    try {
+      await storage.setItem(MIGRATED_KEYS_KEY, Array.from(migratedKeys));
+    } catch {}
     if (failedKeys.length > 0) {
       // Migration is incomplete: record which keys failed and do NOT set
       // dl_migrated_v2, so the next app launch retries them — only the

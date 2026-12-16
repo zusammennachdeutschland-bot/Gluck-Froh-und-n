@@ -8,6 +8,7 @@ import { SyncHistoryEntry } from '../../types';
 import { CopyableBlock } from './CopyableBlock';
 import { useApp } from '../../context/AppContext';
 import { formatLocalDate } from '../../utils/timeUtils';
+import { buildCsv } from '../../utils/exportUtils';
 
 interface SyncHistoryTimelineProps {
   history: SyncHistoryEntry[];
@@ -48,22 +49,25 @@ export const SyncHistoryTimeline: React.FC<SyncHistoryTimelineProps> = ({
 
   const exportCSV = () => {
     const headers = ['ID', 'Timestamp', 'Date', 'Time', 'Trigger', 'PeerName', 'Status', 'DurationMs', 'Uploaded', 'Downloaded', 'Conflicts', 'Summary'];
-    const rows = history.map(h => [
-      h.id,
-      h.timestamp,
-      new Date(h.timestamp).toLocaleDateString(),
-      new Date(h.timestamp).toLocaleTimeString(),
-      `"${h.trigger}"`,
-      `"${h.peerName}"`,
-      h.status,
-      h.durationMs,
-      h.uploadedCount,
-      h.downloadedCount,
-      h.conflictCount,
-      `"${(h.summary || '').replace(/"/g, '""')}"`
+    // Review16: shared buildCsv — peerName/trigger were quoted without
+    // escaping inner quotes; no formula-injection guard anywhere.
+    const csvContent = buildCsv([
+      headers,
+      ...history.map(h => [
+        h.id,
+        h.timestamp,
+        new Date(h.timestamp).toLocaleDateString(),
+        new Date(h.timestamp).toLocaleTimeString(),
+        h.trigger,
+        h.peerName,
+        h.status,
+        h.durationMs,
+        h.uploadedCount,
+        h.downloadedCount,
+        h.conflictCount,
+        h.summary || ''
+      ])
     ]);
-
-    const csvContent = [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
     const blob = new Blob([csvContent], { type: 'text/csv' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');

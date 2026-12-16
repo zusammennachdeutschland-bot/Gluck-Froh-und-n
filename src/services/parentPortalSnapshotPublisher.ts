@@ -79,6 +79,7 @@ import { publishParentPortalSnapshot } from '../shared/parentPortalService';
 import { recordFirestoreRead } from '../shared/firestoreReadFreshness';
 import type { CertificateRecord, Group, GroupWeeklySession, Lesson, PaymentRecord, Student } from '../types';
 import { resolvePaymentDueTiming } from '../shared/paymentDueTiming';
+import { isZoomJoinLinkUrl } from '../utils/recordingLinkUtils';
 import {
   buildDailymotionEmbedUrl,
   collectLessonGrainRecordingIds,
@@ -436,10 +437,15 @@ export function buildParentPortalSnapshotForStudent(
   // publish grades/notes/homework/a recording today) and it is not from
   // before the student joined the group (pre-join homework/taught used
   // to leak; attendance/recordings/payments already had the join guard).
+  // Review 13 #31: compare NORMALIZED dates — a DD/MM/YYYY future
+  // lesson string-compared as "past" and published early.
+  const isPastLessonDate = (l: Lesson): boolean => {
+    const iso = normalizeDateToISO(l.date || '');
+    return Boolean(iso) && iso <= todayStr;
+  };
   const isEligiblePastLesson = (l: Lesson): boolean =>
     l.status === 'completed' &&
-    !!l.date &&
-    l.date <= todayStr &&
+    isPastLessonDate(l) &&
     !isLessonBeforeStudentJoinedGroup(l, student);
   const isEligibleReportedLesson = (l: Lesson): boolean =>
     !!l.report && isEligiblePastLesson(l);
@@ -462,7 +468,7 @@ export function buildParentPortalSnapshotForStudent(
     // X-P1-5: a group lesson completed before the student joined the group
     // is not theirs — it must not count as 'present' (or absent/late) here.
     // Private lessons name the student explicitly and are never bounded.
-    .filter((l) => l.report && l.date && l.date <= todayStr && !isLessonBeforeStudentJoinedGroup(l, student) && (l.status === 'completed' || l.status === 'cancelled'))
+    .filter((l) => l.report && isPastLessonDate(l) && !isLessonBeforeStudentJoinedGroup(l, student) && (l.status === 'completed' || l.status === 'cancelled'))
     .sort((a, b) => (lessonKey(b) < lessonKey(a) ? -1 : lessonKey(b) > lessonKey(a) ? 1 : 0));
   // P3-45: no recorded entry for this student = UNKNOWN, never a
   // default 'present' shown to parents. Unknown lessons are left
@@ -1071,9 +1077,25 @@ export function buildParentPortalSnapshotForStudent(
         // (status === 'partial' with amountPaid > 0 only — a 0-amount
         // can never look like a payment). Fully-paid records as before.
         if (p.status !== 'paid' && p.status !== 'partial') continue;
-        if (p.status === 'partial' && !(Number(p.amountPaid ?? p.amount ?? 0) > 0)) continue;
+        // Review 13 #32: zero is never a payment — a 0-amount 'paid'
+        // record must not become "last payment: 0 EGP" (partials were
+        // already guarded; fully-paid records were not).
+        const recordAmount = Number(p.amountPaid ?? p.amount ?? 0) || 0;
+        if (!(recordAmount > 0)) continue;
         const date = String(p.paidDate || p.createdAt || p.dueDate || '').slice(0, 10);
         if (!date) continue;
+        // #32: a record covering ONLY cancelled lessons is not payment
+        // history for a lesson that never happened.
+        const coveredIds = [...(p.lessonIds || []), ...(p.lessonId ? [p.lessonId] : [])].filter(Boolean);
+        if (
+          coveredIds.length > 0 &&
+          coveredIds.every((id) => {
+            const covered = studentLessons.find((l) => l.id === id);
+            return covered && covered.status === 'cancelled';
+          })
+        ) {
+          continue;
+        }
         (p.lessonIds || []).forEach((id) => {
           if (id) coveredLessonIds.add(id);
         });
@@ -1089,7 +1111,7 @@ export function buildParentPortalSnapshotForStudent(
         ];
         recordEntries.push({
           date,
-          amount: Number(p.amountPaid ?? p.amount ?? 0) || 0,
+          amount: recordAmount,
           id: p.id,
           lessonIds,
           // Push 19: emit the record's real status so the MCP
@@ -1103,18 +1125,21 @@ export function buildParentPortalSnapshotForStudent(
     }
     const reportEntries: ParentPortalPaymentHistoryEntry[] = [];
     for (const l of byDateDesc) {
+      if (l.status === 'cancelled') continue;
       if (isLessonBeforeStudentJoinedGroup(l, student)) continue;
       if (coveredLessonIds.has(l.id)) continue;
       const detail = l.report?.studentPayments?.[student.id];
-      if (detail && detail.status === 'paid') {
+      if (detail && detail.status === 'paid' && (Number(detail.amount) || 0) > 0) {
         // Push 17: report-derived entries carry the lesson id so the MCP
         // tool can link the payment back to its lesson.
         reportEntries.push({ date: l.date, amount: Number(detail.amount) || 0, lessonIds: [l.id] });
       }
     }
-    const merged = [...recordEntries, ...reportEntries].sort((a, b) =>
-      a.date < b.date ? 1 : a.date > b.date ? -1 : 0
-    );
+    const merged = [...recordEntries, ...reportEntries].sort((a, b) => {
+      const ka = normalizeDateToISO(a.date) || a.date;
+      const kb = normalizeDateToISO(b.date) || b.date;
+      return ka < kb ? 1 : ka > kb ? -1 : 0;
+    });
     // N9-F9: capture the newest fully-paid entry BEFORE the 5-entry cap
     // below — paymentHistory alone can no longer answer this.
     if (!newestFullyPaidEntry) {
@@ -1190,10 +1215,15 @@ export function buildParentPortalSnapshotForStudent(
     // before P19) is not a recording: fall back to the matched Grain
     // URL when grainMeta knows it, else the slot is dropped below.
     const rawUrl1 = String(l.report?.recordingLink || (l as any).recordingLink || '').trim();
+    // Review 12 #14: part 1 known ONLY via grainMeta (report slot empty)
+    // was dropped, so parents saw "part 2" alone. Fall back to the
+    // grainMeta URL whenever the report slot is empty, polluted, or a
+    // Zoom join link (#21) — mirroring the part-2 slot below.
+    const grainUrl1 = String(l.grainMeta?.recordingUrl || '').trim();
     const url1 =
-      rawUrl1 && !isRecordingHostUrl(rawUrl1) && String(l.grainMeta?.recordingUrl || '').trim()
-        ? String(l.grainMeta?.recordingUrl || '').trim()
-        : rawUrl1;
+      rawUrl1 && isRecordingHostUrl(rawUrl1) && !isZoomJoinLinkUrl(rawUrl1)
+        ? rawUrl1
+        : grainUrl1 || rawUrl1;
     if (url1) {
       slots.push({
         url: url1,
@@ -1204,7 +1234,7 @@ export function buildParentPortalSnapshotForStudent(
     }
     const rawUrl2 = String(l.report?.recordingLink2 || '').trim();
     const url2 =
-      rawUrl2 && isRecordingHostUrl(rawUrl2)
+      rawUrl2 && isRecordingHostUrl(rawUrl2) && !isZoomJoinLinkUrl(rawUrl2)
         ? rawUrl2
         : String(l.grainMeta?.recordingUrlPart2 || '').trim() || rawUrl2;
     if (url2 && url2 !== url1) {
@@ -1253,6 +1283,10 @@ export function buildParentPortalSnapshotForStudent(
       // Non-recording URLs (homework/material links) never publish as
       // recordings; a complete mirror still publishes via providerUrls.
       if (Object.keys(providerUrls).length === 0 && !isRecordingHostUrl(rawUrl)) continue;
+      // Review 12 #21: a Zoom join link is on a recording host but is
+      // never a recording — without a complete mirror it must not
+      // publish as one (no Grain metadata used to let it straight in).
+      if (Object.keys(providerUrls).length === 0 && isZoomJoinLinkUrl(rawUrl)) continue;
       if (Object.keys(providerUrls).length === 0 && isGrainRecordingUrl(rawUrl)) {
         const classification = getLessonRecordingShareClassification(
           l,
@@ -1286,9 +1320,10 @@ export function buildParentPortalSnapshotForStudent(
         mirrors: recordingMirrors,
         primaryProvider: 'youtube'
       });
-      const url = isRecordingHostUrl(resolvedUrl)
+      const url = isRecordingHostUrl(resolvedUrl) && !isZoomJoinLinkUrl(resolvedUrl)
         ? resolvedUrl
         : providerUrls.youtube || providerUrls.dailymotion || providerUrls.telegram || resolvedUrl;
+      if (isZoomJoinLinkUrl(url)) continue;
       recordings.push({
         date: l.date,
         title:
@@ -1391,7 +1426,7 @@ export function buildParentPortalSnapshotForStudent(
  * Exported for the auto-pass hook (P7: one read set per tokened
  * student, via loadStudentSnapshotMirrors) and its tests.
  */
-export function collectStudentSnapshotMirrorIds(student: Student, lessons: Lesson[]): string[] {
+export function collectStudentSnapshotMirrorIds(student: Student, lessons: Lesson[], maxIds = 20): string[] {
   const studentLessons = (lessons || []).filter(
     (l) => !l.deleted && isLessonForStudent(l, student)
   );
@@ -1410,9 +1445,9 @@ export function collectStudentSnapshotMirrorIds(student: Student, lessons: Lesso
     ).trim();
     if (!url || !/^https?:\/\//i.test(url)) continue;
     candidates.push(l);
-    if (candidates.length >= 20) break;
+    if (candidates.length >= maxIds) break;
   }
-  return collectLessonGrainRecordingIds(candidates, 20);
+  return collectLessonGrainRecordingIds(candidates, maxIds);
 }
 
 /**
@@ -1431,7 +1466,27 @@ export async function loadStudentSnapshotMirrors(
   lessons: Lesson[]
 ): Promise<Map<string, RecordingMirror>> {
   try {
-    const mirrors = await loadRecordingMirrors(collectStudentSnapshotMirrorIds(student, lessons || []));
+    // Review 13 #59: fetch in batches of 20 until 20 COMPLETE mirrors
+    // are in hand (the snapshot cap) or ids run out. The old fixed
+    // 20-id prefetch starved older publishable recordings when the
+    // newest slots were gated/unmirrored — they were dropped instead
+    // of publishing their mirror. Common case stays one 20-read batch.
+    const allIds = collectStudentSnapshotMirrorIds(student, lessons || [], 100);
+    const mirrors = new Map<string, RecordingMirror>();
+    for (let i = 0; i < allIds.length; i += 20) {
+      let batch: Map<string, RecordingMirror>;
+      try {
+        batch = await loadRecordingMirrors(allIds.slice(i, i + 20));
+      } catch {
+        break; // keep mirrors already loaded; later batches are a bonus
+      }
+      for (const [id, mirror] of batch) mirrors.set(id, mirror);
+      let complete = 0;
+      for (const mirror of mirrors.values()) {
+        if (Object.keys(getCompleteProviderUrls(mirror)).length > 0) complete += 1;
+      }
+      if (complete >= 20) break;
+    }
     // S13: a resolved mirror-doc read is a successful Firestore read of
     // mirror state — stamp it for the staleness indicator.
     recordFirestoreRead('mirror');

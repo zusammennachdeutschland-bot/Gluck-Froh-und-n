@@ -3,6 +3,7 @@ import { Filesystem, Directory, Encoding } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
 import { Toast } from '@capacitor/toast';
 import { buildWhatsAppUrl } from '../utils/phoneUtils';
+import { escapeHtml } from '../utils/securityUtils';
 import { storage } from './storageService';
 
 export const APP_ROOT_FOLDER = 'Gluck_Lernstudio';
@@ -112,6 +113,25 @@ export function sanitizeStorageFileName(rawName: string, ext?: string): string {
 }
 
 /**
+ * Review 14 #60: two certificates for the same student/title, or two
+ * group report cards in the same second, generated the same file name
+ * and the native write silently overwrote the older file (its registry
+ * record then pointed at the newer content). Suffix ` (2)`, ` (3)`…
+ * until the name is free among the taken names.
+ */
+export function uniqueStorageFileName(fileName: string, takenNames: Iterable<string>): string {
+  const taken = new Set(Array.from(takenNames, (n) => n.toLowerCase()));
+  if (!taken.has(fileName.toLowerCase())) return fileName;
+  const dot = fileName.lastIndexOf('.');
+  const base = (dot > 0 ? fileName.slice(0, dot) : fileName).replace(/ \(\d+\)$/, '');
+  const ext = dot > 0 ? fileName.slice(dot) : '';
+  for (let i = 2; ; i++) {
+    const candidate = `${base} (${i})${ext}`;
+    if (!taken.has(candidate.toLowerCase())) return candidate;
+  }
+}
+
+/**
  * Ensures the root folder `Gluck_Lernstudio` and the category subfolder exist on the device.
  */
 export async function ensureAppSubfolderExists(
@@ -193,10 +213,25 @@ export async function ensureAppSubfolderExists(
   }
 }
 
-/**
- * Loads all registered downloaded/printed/shared files from localStorage.
- */
-export function getDownloadedFilesRegistry(): DownloadedFileRecord[] {
+// R14-15/44: the localStorage copy can be a quota-truncated subset
+// (150 of 350, previews stripped) while IndexedDB holds the full
+// registry. Reading only localStorage and saving that back overwrote
+// the fuller IndexedDB copy. Mutations now (a) hydrate from IndexedDB
+// once, (b) run through a serial queue, and (c) base read-modify-write
+// on the full in-memory registry, never the truncated mirror.
+let registryLocalCache: DownloadedFileRecord[] | null = null;
+let registryFullCache: DownloadedFileRecord[] | null = null;
+let registryHydratePromise: Promise<DownloadedFileRecord[]> | null = null;
+let registryHydrated = false;
+let registryQueue: Promise<unknown> = Promise.resolve();
+
+function enqueueRegistryOp<T>(fn: () => Promise<T>): Promise<T> {
+  const run = registryQueue.then(fn, fn);
+  registryQueue = run.catch(() => {});
+  return run;
+}
+
+function readLocalRegistryMirror(): DownloadedFileRecord[] {
   try {
     const raw = localStorage.getItem(STORAGE_KEY_DOWNLOADED_FILES);
     if (!raw) return [];
@@ -206,6 +241,52 @@ export function getDownloadedFilesRegistry(): DownloadedFileRecord[] {
     console.warn('Failed to parse downloaded files registry:', e);
     return [];
   }
+}
+
+function unionRegistryRecords(
+  primary: DownloadedFileRecord[],
+  secondary: DownloadedFileRecord[]
+): DownloadedFileRecord[] {
+  const byId = new Map<string, DownloadedFileRecord>();
+  for (const r of [...primary, ...secondary]) {
+    if (r && typeof r.id === 'string' && r.id && !byId.has(r.id)) byId.set(r.id, r);
+  }
+  return Array.from(byId.values()).slice(0, MAX_STORED_RECORDS);
+}
+
+/** Load the full registry from IndexedDB (once) and return it. */
+export function hydrateDownloadedFilesRegistry(): Promise<DownloadedFileRecord[]> {
+  // After the first hydration the in-memory full cache is authoritative;
+  // returning the first snapshot would resurrect deleted/cleared rows.
+  if (registryHydrated && registryFullCache) return Promise.resolve(registryFullCache);
+  if (!registryHydratePromise) {
+    registryHydratePromise = (async () => {
+      let durable: DownloadedFileRecord[] = [];
+      try {
+        const raw = await storage.getItem(STORAGE_KEY_DOWNLOADED_FILES);
+        const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+        if (Array.isArray(parsed)) durable = parsed;
+      } catch { durable = []; }
+      const known = registryFullCache ?? readLocalRegistryMirror();
+      registryFullCache = unionRegistryRecords(known, durable);
+      registryHydrated = true;
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('gluck_downloaded_files_updated', { detail: { hydrated: true, saved: true, droppedCount: 0, quotaDroppedCount: 0 } }));
+      }
+      return registryFullCache;
+    })();
+  }
+  return registryHydratePromise;
+}
+
+/**
+ * Synchronous registry view (localStorage mirror / last written form).
+ * Authoritative full list: hydrateDownloadedFilesRegistry().
+ */
+export function getDownloadedFilesRegistry(): DownloadedFileRecord[] {
+  void hydrateDownloadedFilesRegistry().catch(() => {});
+  if (registryLocalCache) return [...registryLocalCache];
+  return readLocalRegistryMirror();
 }
 
 /**
@@ -309,7 +390,7 @@ export interface SaveRegistryResult {
  * saveToPhoneSubfolderAndRegister path always adds one more record and
  * the storage-service mirror can overwrite the localStorage result.
  */
-export async function saveDownloadedFilesRegistry(records: DownloadedFileRecord[]): Promise<SaveRegistryResult> {
+async function saveRegistryNow(records: DownloadedFileRecord[]): Promise<SaveRegistryResult> {
   const droppedCount = Math.max(0, records.length - MAX_STORED_RECORDS);
   const trimmed = records.slice(0, MAX_STORED_RECORDS);
   if (droppedCount > 0) {
@@ -319,6 +400,7 @@ export async function saveDownloadedFilesRegistry(records: DownloadedFileRecord[
   }
   let localSaved = false;
   let quotaDroppedCount = 0;
+  let localWrittenForm: DownloadedFileRecord[] = trimmed;
   try {
     localStorage.setItem(STORAGE_KEY_DOWNLOADED_FILES, JSON.stringify(trimmed));
     localSaved = true;
@@ -341,6 +423,7 @@ export async function saveDownloadedFilesRegistry(records: DownloadedFileRecord[
       }));
       localStorage.setItem(STORAGE_KEY_DOWNLOADED_FILES, JSON.stringify(lightweight));
       localSaved = true;
+      localWrittenForm = lightweight;
     } catch {
       try {
         const newestKept = trimmed.slice(0, 150).map(r => ({
@@ -349,6 +432,7 @@ export async function saveDownloadedFilesRegistry(records: DownloadedFileRecord[
         }));
         localStorage.setItem(STORAGE_KEY_DOWNLOADED_FILES, JSON.stringify(newestKept));
         localSaved = true;
+        localWrittenForm = newestKept;
         quotaDroppedCount = trimmed.length - newestKept.length;
         console.warn(
           `Downloaded files registry still over quota after stripping previews — kept the newest 150 entries, dropped ${quotaDroppedCount} oldest (their files stay on disk, unregistered).`
@@ -365,6 +449,8 @@ export async function saveDownloadedFilesRegistry(records: DownloadedFileRecord[
   } catch (err) {
     console.error('Failed to persist downloaded files registry to IndexedDB:', err);
   }
+  registryFullCache = trimmed;
+  registryLocalCache = localWrittenForm;
   const saved = localSaved || durableSaved;
   if (!saved) {
     console.error(
@@ -377,6 +463,21 @@ export async function saveDownloadedFilesRegistry(records: DownloadedFileRecord[
     );
   }
   return { saved, droppedCount, quotaDroppedCount };
+}
+
+/**
+ * Public save = upsert into the full registry (queued + hydrated), so a
+ * caller holding the truncated localStorage view can never overwrite
+ * the fuller IndexedDB registry with its subset (R14-15). Deletions go
+ * through deleteDownloadedFileRecord / clearDownloadedFilesRegistry.
+ */
+export function saveDownloadedFilesRegistry(
+  records: DownloadedFileRecord[]
+): Promise<SaveRegistryResult> {
+  return enqueueRegistryOp(async () => {
+    const full = await hydrateDownloadedFilesRegistry();
+    return saveRegistryNow(unionRegistryRecords(records, full));
+  });
 }
 
 export interface SaveAndRegisterFileInput {
@@ -410,9 +511,30 @@ export async function saveToPhoneSubfolderAndRegister(
   const isoStr = now.toISOString();
   const localDateStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
   const subFolder = SUBFOLDER_BY_CATEGORY[input.category] || 'General';
-  const safeFileName = sanitizeStorageFileName(input.fileName, input.format);
+  // Review 14 #60: never overwrite an earlier file with the same name in
+  // this category folder — uniquify against the registry, then against
+  // the disk itself (a file whose registry record was dropped/capped).
+  let safeFileName = uniqueStorageFileName(
+    sanitizeStorageFileName(input.fileName, input.format),
+    getDownloadedFilesRegistry()
+      .filter((r) => r.category === input.category)
+      .map((r) => r.fileName)
+  );
 
   const folderInfo = await ensureAppSubfolderExists(input.category);
+  if (Capacitor.isNativePlatform()) {
+    for (let attempt = 0; attempt < 50; attempt++) {
+      try {
+        await Filesystem.stat({
+          path: `${folderInfo.folderPath}/${safeFileName}`,
+          directory: folderInfo.directory
+        });
+      } catch {
+        break; // not on disk — name is free
+      }
+      safeFileName = uniqueStorageFileName(safeFileName, [safeFileName]);
+    }
+  }
   const relativeFilePath = `${folderInfo.folderPath}/${safeFileName}`;
   let finalDisplayPath = `${folderInfo.displayPath}/${safeFileName}`;
   let savedNativeUri: string | undefined;
@@ -485,6 +607,14 @@ export async function saveToPhoneSubfolderAndRegister(
     }
   }
 
+  // Review 2026-12-16 (#21): on native, content that reached neither
+  // the subfolder nor the Cache fallback is NOT saved — never toast
+  // «تم الحفظ» and never register a phantom file. Throw so callers
+  // show their failure path (report send already warns and continues).
+  if (Capacitor.isNativePlatform() && (input.base64OrDataUrl || input.textContent) && !savedNativeUri) {
+    throw new Error(`Could not save ${safeFileName} on this device`);
+  }
+
   if (Capacitor.isNativePlatform() && input.showNativeToast) {
     try {
       await Toast.show({
@@ -527,8 +657,10 @@ export async function saveToPhoneSubfolderAndRegister(
     fileSizeBytes: estimatedBytes
   };
 
-  const current = getDownloadedFilesRegistry();
-  const registrySave = await saveDownloadedFilesRegistry([record, ...current]);
+  const registrySave = await enqueueRegistryOp(async () => {
+    const full = await hydrateDownloadedFilesRegistry();
+    return saveRegistryNow([record, ...full.filter(r => r.id !== record.id)]);
+  });
   // N27: surface the cap / a failed registry save instead of reporting
   // success while the file is unregistered (invisible in Downloaded
   // Files). The file itself is already on disk; the record is still
@@ -666,10 +798,12 @@ export async function deleteRegisteredFileFromDisk(record: DownloadedFileRecord)
  * file — named with the child's name — stayed in phone storage.
  */
 export async function deleteDownloadedFileRecord(id: string): Promise<DeleteDownloadedFileResult> {
-  const current = getDownloadedFilesRegistry();
-  const target = current.find(r => r.id === id);
-  const updated = current.filter(r => r.id !== id);
-  await saveDownloadedFilesRegistry(updated);
+  const target = await enqueueRegistryOp(async () => {
+    const full = await hydrateDownloadedFilesRegistry();
+    const found = full.find(r => r.id === id) || null;
+    await saveRegistryNow(full.filter(r => r.id !== id));
+    return found;
+  });
 
   if (!target) {
     return { recordRemoved: false, fileRemoved: false };
@@ -698,16 +832,21 @@ export interface ClearDownloadedFilesResult {
  */
 export function clearDownloadedFilesRegistry(category?: DownloadedFileCategory): Promise<ClearDownloadedFilesResult> {
   const current = getDownloadedFilesRegistry();
-  const toClear = category ? current.filter(r => r.category === category) : current;
-  if (!category) {
-    // Fire-and-forget: the synchronous localStorage mirror inside the
-    // save updates in this tick (callers read it right after clearing),
-    // while the IndexedDB copy follows through the storage service.
-    void saveDownloadedFilesRegistry([]);
-  } else {
-    void saveDownloadedFilesRegistry(current.filter(r => r.category !== category));
-  }
+  const knownToClear = category ? current.filter(r => r.category === category) : current;
+  // Optimistic synchronous clear (callers read the registry right after
+  // clearing); the queued step below re-applies the clear to the full
+  // hydrated registry so truncated-mirror records are cleared too.
+  const optimistic = category ? current.filter(r => r.category !== category) : [];
+  registryLocalCache = optimistic;
+  registryFullCache = optimistic;
+  try { localStorage.setItem(STORAGE_KEY_DOWNLOADED_FILES, JSON.stringify(optimistic)); } catch {}
   return (async () => {
+    const toClear = await enqueueRegistryOp(async () => {
+      const full = await hydrateDownloadedFilesRegistry();
+      const clearing = category ? full.filter(r => r.category === category) : full;
+      await saveRegistryNow(category ? full.filter(r => r.category !== category) : []);
+      return clearing.length > 0 ? clearing : knownToClear;
+    });
     let filesRemoved = 0;
     for (const rec of toClear) {
       // S10: remote-only entries have no file on this device — the
@@ -856,9 +995,9 @@ export function reprintRegisteredFile(record: DownloadedFileRecord): boolean {
       printWin.document.write(`
         <!DOCTYPE html>
         <html>
-          <head><title>${record.title}</title></head>
+          <head><title>${escapeHtml(record.title)}</title></head>
           <body style="margin:0;display:flex;justify-content:center;align-items:center;">
-            <img src="${record.previewDataUrl}" style="max-width:100%;max-height:100vh;" onload="window.print();" />
+            <img src="${escapeHtml(record.previewDataUrl)}" style="max-width:100%;max-height:100vh;" onload="window.print();" />
           </body>
         </html>
       `);
@@ -879,7 +1018,7 @@ export function reprintRegisteredFile(record: DownloadedFileRecord): boolean {
           <html dir="rtl" lang="ar">
             <head>
               <meta charset="utf-8" />
-              <title>${record.title}</title>
+              <title>${escapeHtml(record.title)}</title>
               <style>
                 body { font-family: 'Cairo', 'Segoe UI', Tahoma, sans-serif; direction: rtl; padding: 32px; color: #0f172a; line-height: 1.8; }
                 .box { max-width: 680px; margin: 0 auto; border: 1.5px solid #cbd5e1; border-radius: 12px; padding: 28px; background: #fff; }
@@ -889,8 +1028,8 @@ export function reprintRegisteredFile(record: DownloadedFileRecord): boolean {
             </head>
             <body onload="window.print();">
               <div class="box">
-                <h2>${record.title}</h2>
-                <pre>${record.textContent.replace(/</g, '&lt;').replace(/>/g, '&gt;')}</pre>
+                <h2>${escapeHtml(record.title)}</h2>
+                <pre>${escapeHtml(record.textContent)}</pre>
               </div>
             </body>
           </html>

@@ -30,6 +30,17 @@ export const AddFinanceRecurringModal: React.FC<AddFinanceRecurringModalProps> =
     const parsedAmount = parseFloat(amount);
     if (!name.trim() || !(parsedAmount > 0) || !categoryId || !accountId) return;
 
+    // Review 2026-12-16 (#7): record the intended due day so paying a
+    // Jan-31 bill through February returns to the 31st in March. Only
+    // an explicit change of nextDueDate re-anchors it — editing the
+    // amount of a clamped Feb-28 bill must not reset the anchor to 28.
+    const anchorSource = nextDueDate || startDate || '';
+    const dueDayOfMonth = existingRecurring && nextDueDate === (existingRecurring.nextDueDate || '')
+      ? existingRecurring.dueDayOfMonth
+      : (/^\d{4}-\d{2}-\d{2}/.test(anchorSource)
+        ? parseInt(anchorSource.substring(8, 10), 10) || undefined
+        : undefined);
+
     if (existingRecurring) {
       updateFinanceRecurring(existingRecurring.id, {
         name,
@@ -39,6 +50,7 @@ export const AddFinanceRecurringModal: React.FC<AddFinanceRecurringModalProps> =
         accountId,
         frequency,
         startDate,
+        dueDayOfMonth,
         nextDueDate: nextDueDate || undefined,
         endDate: endDate || undefined,
         autoGenerateTransaction,
@@ -53,6 +65,7 @@ export const AddFinanceRecurringModal: React.FC<AddFinanceRecurringModalProps> =
         accountId,
         frequency,
         startDate,
+        dueDayOfMonth,
         nextDueDate: nextDueDate || undefined,
         endDate: endDate || undefined,
         autoGenerateTransaction,

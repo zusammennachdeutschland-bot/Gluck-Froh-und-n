@@ -75,9 +75,29 @@ export const updateAlertDismissedAtKey = (versionCode: number): string =>
   `gluck_update_alert_dismissed_at_${versionCode}`;
 
 export type AlertStorage =
-  | Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
+  | (Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> &
+      Partial<Pick<Storage, 'length' | 'key'>>)
   | null
   | undefined;
+
+/** R14-46: per-version notified/dismissed keys accumulated forever in
+ * the nearly-full localStorage. Keep only the current version's keys. */
+export function pruneUpdateAlertKeys(
+  currentVersionCode: number,
+  storage: AlertStorage = defaultStorage()
+): void {
+  try {
+    if (!storage || typeof storage.length !== 'number' || typeof storage.key !== 'function') return;
+    const stale: string[] = [];
+    for (let i = 0; i < storage.length; i++) {
+      const k = storage.key(i);
+      if (!k) continue;
+      const m = /^gluck_update_alert_(?:notified|dismissed|dismissed_at)_(\d+)$/.exec(k);
+      if (m && Number(m[1]) !== currentVersionCode) stale.push(k);
+    }
+    stale.forEach((k) => { try { storage.removeItem(k); } catch {} });
+  } catch {}
+}
 
 const defaultStorage = (): AlertStorage =>
   typeof localStorage !== 'undefined' ? localStorage : null;
@@ -127,6 +147,7 @@ export function isUpdateAlertDismissed(
   if (!readFlag(updateAlertDismissedKey(versionCode), storage)) return false;
   const dismissedAt = getUpdateAlertDismissedAt(versionCode, storage);
   if (dismissedAt === null) return false;
+  if (dismissedAt > now) return false; // R14-41: future stamp = expired
   return now - dismissedAt < UPDATE_ALERT_REMINDER_DELAY_MS;
 }
 
@@ -135,6 +156,7 @@ export function markUpdateAlertDismissed(
   storage: AlertStorage = defaultStorage(),
   now: number = Date.now()
 ): void {
+  pruneUpdateAlertKeys(versionCode, storage);
   writeFlag(updateAlertDismissedKey(versionCode), storage);
   try {
     storage?.setItem(updateAlertDismissedAtKey(versionCode), String(now));
@@ -153,6 +175,7 @@ export function markUpdateAlertNotified(
   versionCode: number,
   storage: AlertStorage = defaultStorage()
 ): void {
+  pruneUpdateAlertKeys(versionCode, storage);
   writeFlag(updateAlertNotifiedKey(versionCode), storage);
 }
 
@@ -189,6 +212,7 @@ export function shouldRunUpdateCheck(
     if (
       Number.isFinite(lastErr) &&
       lastErr > 0 &&
+      lastErr <= now &&
       now - lastErr < UPDATE_ALERT_CHECK_ERROR_RETRY_MS
     ) {
       return false;
@@ -196,6 +220,7 @@ export function shouldRunUpdateCheck(
     const raw = storage?.getItem(UPDATE_ALERT_LAST_CHECK_KEY);
     const last = raw ? Number(raw) : 0;
     if (!Number.isFinite(last) || last <= 0) return true;
+    if (last > now) return true; // R14-41: future stamp must not block checks
     return now - last >= UPDATE_ALERT_CHECK_THROTTLE_MS;
   } catch {
     return true;

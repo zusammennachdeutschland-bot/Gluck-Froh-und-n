@@ -1311,7 +1311,12 @@ export async function syncMissingPageImagesWithPeer(params: {
         continue;
       }
 
-      await savePageImageRecord(finalized.record);
+      try {
+        await savePageImageRecord(finalized.record);
+      } catch {
+        failedIds.push(meta.id); // R14-14: unsaved is not transferred
+        continue;
+      }
       transferredIds.push(meta.id);
     }
 

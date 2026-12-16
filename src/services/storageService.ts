@@ -138,10 +138,17 @@ export const safeLocalStorageSetItem = (
   // breaks unrelated writers. Return savedInPrimaryDb so a primary
   // failure still surfaces honestly instead of a quota-filling mirror.
   if (isHeavyStorageKey(key)) {
-    try {
-      localStorage.removeItem(key);
-    } catch {
-      // ignore
+    // R13-47: only drop the localStorage copy once the primary DB
+    // really holds the value. When localforage has no available
+    // storage method (fallback) or the primary write failed, the
+    // localStorage copy may be the ONLY copy — deleting it here
+    // destroyed the old value while the new one saved nowhere.
+    if (savedInPrimaryDb) {
+      try {
+        localStorage.removeItem(key);
+      } catch {
+        // ignore
+      }
     }
     return savedInPrimaryDb;
   }
@@ -221,6 +228,18 @@ interface PendingWrite {
 }
 
 const pendingWrites: Record<string, PendingWrite> = {};
+
+// R13-48: bumped on every setItem/removeItem/clear for a key. getItem
+// captures it before its async primary read; if it changed while the
+// read was in flight, the value read is stale and must neither be
+// served nor cached over the newer memory value.
+const keyWriteGenerations: Record<string, number> = {};
+let storageClearGeneration = 0;
+const bumpKeyGeneration = (key: string): void => {
+  keyWriteGenerations[key] = (keyWriteGenerations[key] || 0) + 1;
+};
+const keyGenerationOf = (key: string): string =>
+  `${storageClearGeneration}:${keyWriteGenerations[key] || 0}`;
 
 // M12 (review 2026-12-06): the old cancelPendingWrite() resolved a
 // superseded setItem promise WITHOUT writing anything — a setItem followed
@@ -414,6 +433,12 @@ export const storage = {
     if (storageFailureHookForTests) {
       storageFailureHookForTests('get', key);
     }
+    const generationAtStart = keyGenerationOf(key);
+    const supersededByNewerWrite = (): boolean => keyGenerationOf(key) !== generationAtStart;
+    const newestKnownValue = (): T | null => {
+      if (pendingWrites[key]) return pendingWrites[key].value as T;
+      return (memoryStore[key] !== undefined ? memoryStore[key] : null) as T | null;
+    };
 
     // A debounced write not yet flushed is still the freshest value.
     if (pendingWrites[key]) {
@@ -452,6 +477,8 @@ export const storage = {
               localStorage.removeItem(divergedMarkerKey(key));
             }
           } catch { /* still diverged; marker stays for the next read */ }
+          // R13-48: a write landed while healing — serve it, not the mirror.
+          if (supersededByNewerWrite() && (pendingWrites[key] || memoryStore[key] !== undefined)) return newestKnownValue();
           return parsed;
         }
         // Mirror gone but marker left: nothing newer exists, drop it.
@@ -464,6 +491,7 @@ export const storage = {
         if (simulatedPrimaryDbStore.has(key)) {
           const val = simulatedPrimaryDbStore.get(key);
           confirmedInPrimaryDb.add(key);
+          if (supersededByNewerWrite() && (pendingWrites[key] || memoryStore[key] !== undefined)) return newestKnownValue();
           memoryStore[key] = val;
           return val;
         }
@@ -471,6 +499,7 @@ export const storage = {
         const val = await localforage.getItem<T>(key);
         if (val !== null && val !== undefined) {
           confirmedInPrimaryDb.add(key);
+          if (supersededByNewerWrite() && (pendingWrites[key] || memoryStore[key] !== undefined)) return newestKnownValue();
           memoryStore[key] = val;
           return val;
         }
@@ -484,6 +513,7 @@ export const storage = {
     }
 
     try {
+      if (supersededByNewerWrite() && (pendingWrites[key] || memoryStore[key] !== undefined)) return newestKnownValue();
       if (hasLocalStorageRuntime()) {
         const val = localStorage.getItem(key);
         if (val !== null) {
@@ -505,6 +535,7 @@ export const storage = {
   },
 
   async setItem<T>(key: string, value: T): Promise<void> {
+    bumpKeyGeneration(key);
     // Latest value is visible to reads immediately (memoryStore + the
     // pending-write check in getItem); the durable write is debounced so
     // rapid successive saves of the same key collapse into one write.
@@ -547,6 +578,21 @@ export const storage = {
       void flushPendingWrite(key).catch(() => {});
     }, waitMs);
     return promise;
+  },
+
+  /** Primary-DB-only presence (no localStorage mirror fallback) —
+   * migration must distinguish "already in IndexedDB" from "only a
+   * (possibly corrupt/stale) mirror exists" (R13-21). */
+  async hasPrimaryItem(key: string): Promise<boolean> {
+    if (pendingWrites[key]) return true;
+    try {
+      if (simulatePrimaryDbForTests) return simulatedPrimaryDbStore.has(key);
+      if (isLocalforageSupported) {
+        const val = await localforage.getItem(key);
+        return val !== null && val !== undefined;
+      }
+    } catch { /* fall through */ }
+    return false;
   },
 
   async flushPendingWrites(): Promise<void> {
@@ -711,6 +757,7 @@ export const storage = {
   },
 
   async removeItem(key: string): Promise<void> {
+    bumpKeyGeneration(key);
     if (storageFailureHookForTests) {
       storageFailureHookForTests('remove', key);
     }
@@ -761,23 +808,34 @@ export const storage = {
       }
     }
 
+    let mirrorRemoveError: unknown = null;
     if (hasLocalStorageRuntime()) {
       try {
         localStorage.removeItem(key);
         localStorage.removeItem(divergedMarkerKey(key));
+        // R13-48: a mirror that survived removal resurrects the deleted
+        // value on the next primary-miss read — verify, don't assume.
+        if (localStorage.getItem(key) !== null) {
+          throw new Error(`localStorage mirror for ${key} survived removal`);
+        }
       } catch (e) {
+        mirrorRemoveError = e;
         console.warn('Error removing from localStorage:', key, e);
       }
     }
     confirmedInPrimaryDb.delete(key);
+    delete memoryStore[key];
 
     if ((simulatePrimaryDbForTests || isLocalforageSupported) && !removedFromPrimary) {
       throw primaryError instanceof Error
         ? primaryError
         : new Error(`Durable storage remove failed for key: ${key}`);
     }
-
-    delete memoryStore[key];
+    if (mirrorRemoveError) {
+      throw mirrorRemoveError instanceof Error
+        ? mirrorRemoveError
+        : new Error(`Durable storage remove failed for key: ${key} (mirror kept)`);
+    }
   },
 
   async clear(): Promise<void> {
@@ -802,6 +860,7 @@ export const storage = {
   },
 
   async clearNow(): Promise<void> {
+    storageClearGeneration++;
     // Update state is not user data: localStorage.clear() used to wipe
     // the parked-OTA record (orphaning the native bundle on device,
     // never offered/applied again) and the Wi-Fi-only setting. Preserve
@@ -811,7 +870,9 @@ export const storage = {
       try {
         for (let i = 0; i < localStorage.length; i++) {
           const k = localStorage.key(i);
-          if (k && (k.startsWith('dl_ota_') || k.startsWith('dl_update_'))) {
+          // R13-53: the HLC state is not user data either — wiping it
+          // rolls the clock back and local edits lose merges.
+          if (k && (k.startsWith('dl_ota_') || k.startsWith('dl_update_') || k === 'dl_hlc_state_v1')) {
             const v = localStorage.getItem(k);
             if (v !== null) preserved[k] = v;
           }

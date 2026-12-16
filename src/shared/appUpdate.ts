@@ -44,6 +44,9 @@ export const VERSION_CODE_BASE = 300;
 export interface GitHubReleaseAsset {
   name: string;
   browser_download_url: string;
+  size?: number;
+  /** GitHub asset digest, e.g. "sha256:<hex>" (newer API responses). */
+  digest?: string;
 }
 
 export interface GitHubRelease {
@@ -59,6 +62,17 @@ export interface ApkReleaseInfo {
   tag: string;
   downloadUrl: string;
   publishedAt: string | null;
+  /** R14-42: asset size + sha256 (when GitHub reports them) so the
+   * downloaded file can be bound to this exact release. */
+  sizeBytes?: number | null;
+  sha256?: string | null;
+}
+
+/** "sha256:<hex>" -> "<hex>", anything else -> null. */
+export function parseAssetSha256(digest: unknown): string | null {
+  if (typeof digest !== 'string') return null;
+  const m = /^sha256:([a-f0-9]{64})$/i.exec(digest.trim());
+  return m ? m[1].toLowerCase() : null;
 }
 
 /**
@@ -119,7 +133,9 @@ export function findLatestApkRelease(releases: unknown): ApkReleaseInfo | null {
         versionCode,
         tag: r.tag_name,
         downloadUrl: apk.browser_download_url,
-        publishedAt: typeof r.published_at === 'string' ? r.published_at : null
+        publishedAt: typeof r.published_at === 'string' ? r.published_at : null,
+        sizeBytes: typeof apk.size === 'number' && apk.size > 0 ? apk.size : null,
+        sha256: parseAssetSha256(apk.digest)
       };
     }
   }

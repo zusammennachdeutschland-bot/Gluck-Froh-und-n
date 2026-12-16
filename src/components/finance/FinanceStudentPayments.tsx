@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
 import { PaymentRecord, Student, Group, Lesson } from '../../types';
-import { getStudentCyclePricing, calculateDuePaymentCycles, DuePaymentCycle, applyAdvanceCreditCoverage, calculateEstimatedPastDate, getRealPricePerSession, isLessonBeforeStudentJoinedGroup, ESTIMATED_LESSON_DATE_MARKER } from '../../utils/paymentUtils';
+import { getStudentCyclePricing, calculateDuePaymentCycles, DuePaymentCycle, applyAdvanceCreditCoverage, calculateEstimatedPastDate, getRealPricePerSession, isLessonBeforeStudentJoinedGroup, ESTIMATED_LESSON_DATE_MARKER, freshShareBundleSize } from '../../utils/paymentUtils';
 import { resolveFinanceAccountId } from '../../services/financeService';
 import { isLessonEffectivelyPaidForStudent } from '../../utils/lessonUtils';
 import { getAdvanceBadgeInfo, selectUnpaidSingleLessons, summarizeDueCyclesForBanner } from '../../utils/moneyUi20261215';
@@ -129,6 +129,11 @@ export const FinanceStudentPayments: React.FC = () => {
   // Flexible Prorate Modal State
   const [prorateModalItem, setProrateModalItem] = useState<DuePaymentCycle | null>(null);
   const [customProrateAmount, setCustomProrateAmount] = useState<number>(0);
+  // Review 2026-12-16 (13th) P2 — Abdo's choice when billing a
+  // half-finished cycle: 'existing' bills only the lessons done so
+  // far (the rest stay billable later), 'whole' bills the full cycle.
+  // Default 'existing' — the prorated amount the card already shows.
+  const [prorateScope, setProrateScope] = useState<'existing' | 'whole'>('existing');
   const [prorateAccountId, setProrateAccountId] = useState<string>('');
 
   const currency = profile.currency || 'EGP';
@@ -179,6 +184,8 @@ export const FinanceStudentPayments: React.FC = () => {
   };
 
   const handleSingleLessonWhatsApp = (lesson: Lesson) => {
+    // P7: never send a payment notice for a cancelled lesson.
+    if (lesson.status === 'cancelled') return;
     const student = students.find(s => Boolean(lesson.studentId) && s.id === lesson.studentId);
     const phone = student?.parentPhone || student?.studentPhone || '';
     // X-P1-7 (extended P2-3, re-review 2026-12-01): never ask a parent for
@@ -233,7 +240,9 @@ export const FinanceStudentPayments: React.FC = () => {
       return d && d.startsWith(currentMonthStr);
     });
 
-    const sumList = (list: PaymentRecord[]) => list.reduce((sum, p) => sum + (p.amountPaid || p.amountDue || 0), 0);
+    // #5: collected money only — a fully-discounted cycle (paid 0) is
+    // not a gain of its amountDue.
+    const sumList = (list: PaymentRecord[]) => list.reduce((sum, p) => sum + (p.amountPaid || 0), 0);
 
     return {
       dailyPayments: daily,
@@ -458,7 +467,8 @@ export const FinanceStudentPayments: React.FC = () => {
           groupId: st.groupId || grp?.id || '',
           groupName: grp?.name || 'Gruppe',
           cycleLength,
-          amountDue: proratedAmount, // default to prorated
+          amountDue: proratedAmount, // default to prorated (lessons done so far)
+          originalAmountDue: amountDue, // full-cycle price, for the whole-cycle choice
           lessonDates,
           lessonIds,
           status: 'not_yet',
@@ -642,6 +652,9 @@ export const FinanceStudentPayments: React.FC = () => {
       lessonDates: item.lessonDates,
       lessonIds: item.lessonIds,
       existingPaymentRecordId: item.existingPaymentRecordId,
+      // P4: a fresh-lesson share shrinks the record to those lessons
+      // so paying it closes the record instead of re-demanding it.
+      bundleSize: freshShareBundleSize(item),
       notes: `سداد اشتراك (${item.cycleLength}/${item.cycleLength} حصص)`,
       accountId: targetAccountId
     });
@@ -653,6 +666,8 @@ export const FinanceStudentPayments: React.FC = () => {
   // explicit error instead of a fictional payment — and a price of 0 IS
   // "no price", so it blocks too instead of marking paid for 0.
   const handleMarkSingleLessonPaid = (lesson: Lesson) => {
+    // P7: a cancelled lesson is never payable.
+    if (lesson.status === 'cancelled') return;
     if (lesson.amountDue === undefined || lesson.amountDue === null || lesson.amountDue <= 0) {
       triggerToast(_t('لا يوجد سعر مسجّل لهذه الحصة — أدخل السعر قبل تعليمها مدفوعة', 'This lesson has no price recorded — enter its price before marking it paid', 'Für diese Stunde ist kein Preis hinterlegt – bitte zuerst den Preis eintragen.'));
       return;
@@ -672,7 +687,8 @@ export const FinanceStudentPayments: React.FC = () => {
       amountDue: item.amountDue,
       lessonDates: item.lessonDates,
       lessonIds: item.lessonIds,
-      existingPaymentRecordId: item.existingPaymentRecordId
+      existingPaymentRecordId: item.existingPaymentRecordId,
+      bundleSize: freshShareBundleSize(item)
     });
   };
 
@@ -1493,6 +1509,7 @@ export const FinanceStudentPayments: React.FC = () => {
                       type="button"
                       onClick={() => {
                         setProrateModalItem(item);
+                        setProrateScope('existing');
                         setCustomProrateAmount(item.amountDue);
                         setProrateAccountId(getCardAccountId(item.id, item.groupId));
                       }}
@@ -1934,7 +1951,7 @@ export const FinanceStudentPayments: React.FC = () => {
                         <div className="text-[10px] text-text-muted/70 mt-0.5">{p.groupName} • {p.paidDate || p.dueDate}</div>
                       </div>
                       <div className="font-black font-mono text-primary text-sm">
-                        +{p.amountPaid || p.amountDue} {currency}
+                        +{p.amountPaid || 0} {currency}
                       </div>
                     </div>
                   ))
@@ -2020,6 +2037,43 @@ export const FinanceStudentPayments: React.FC = () => {
                 </div>
               )}
 
+              {/* P2 — Abdo's choice: bill only the lessons done so far
+                  (remaining lessons stay billable later) or the whole
+                  cycle. The record's bundleSize follows the choice. */}
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProrateScope('existing');
+                    setCustomProrateAmount(prorateModalItem.amountDue);
+                  }}
+                  className={`py-2 px-2 rounded-xl text-[11px] font-black border transition-all cursor-pointer ${prorateScope === 'existing' ? 'bg-primary text-white border-primary' : 'bg-surface-hover text-text-muted border-surface-border hover:text-text-main'}`}
+                >
+                  {_t(
+                    `الحصص المنتهية فقط (${prorateModalItem.lessonIds.length} من ${prorateModalItem.cycleLength}) — ${prorateModalItem.amountDue} ${currency}`,
+                    `Lessons done only (${prorateModalItem.lessonIds.length} of ${prorateModalItem.cycleLength}) — ${prorateModalItem.amountDue} ${currency}`,
+                    `Nur erledigte Stunden (${prorateModalItem.lessonIds.length} von ${prorateModalItem.cycleLength}) — ${prorateModalItem.amountDue} ${currency}`
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProrateScope('whole');
+                    setCustomProrateAmount(
+                      prorateModalItem.originalAmountDue
+                      || Math.round(prorateModalItem.amountDue * prorateModalItem.cycleLength / Math.max(1, prorateModalItem.lessonIds.length))
+                    );
+                  }}
+                  className={`py-2 px-2 rounded-xl text-[11px] font-black border transition-all cursor-pointer ${prorateScope === 'whole' ? 'bg-primary text-white border-primary' : 'bg-surface-hover text-text-muted border-surface-border hover:text-text-main'}`}
+                >
+                  {_t(
+                    `الدورة كاملة (${prorateModalItem.cycleLength} حصص) — ${prorateModalItem.originalAmountDue || Math.round(prorateModalItem.amountDue * prorateModalItem.cycleLength / Math.max(1, prorateModalItem.lessonIds.length))} ${currency}`,
+                    `Whole cycle (${prorateModalItem.cycleLength} lessons) — ${prorateModalItem.originalAmountDue || Math.round(prorateModalItem.amountDue * prorateModalItem.cycleLength / Math.max(1, prorateModalItem.lessonIds.length))} ${currency}`,
+                    `Ganzer Zyklus (${prorateModalItem.cycleLength} Stunden) — ${prorateModalItem.originalAmountDue || Math.round(prorateModalItem.amountDue * prorateModalItem.cycleLength / Math.max(1, prorateModalItem.lessonIds.length))} ${currency}`
+                  )}
+                </button>
+              </div>
+
               {/* Amount editor */}
               <div className="space-y-1.5">
                 <label className="block text-xs font-black text-text-main">
@@ -2058,7 +2112,10 @@ export const FinanceStudentPayments: React.FC = () => {
                     amountDue: customProrateAmount,
                     lessonDates: prorateModalItem.lessonDates,
                     lessonIds: prorateModalItem.lessonIds,
-                    existingPaymentRecordId: prorateModalItem.existingPaymentRecordId
+                    existingPaymentRecordId: prorateModalItem.existingPaymentRecordId,
+                    bundleSize: prorateScope === 'whole'
+                      ? prorateModalItem.cycleLength
+                      : Math.max(1, prorateModalItem.lessonIds.length)
                   });
                   setProrateModalItem(null);
                   /* confetti removed */
@@ -2086,6 +2143,9 @@ export const FinanceStudentPayments: React.FC = () => {
                     // it the overlap fallback could hijack a single-lesson
                     // paid record instead of updating this prorated one.
                     existingPaymentRecordId: prorateModalItem.existingPaymentRecordId,
+                    bundleSize: prorateScope === 'whole'
+                      ? prorateModalItem.cycleLength
+                      : Math.max(1, prorateModalItem.lessonIds.length),
                     notes: t('auto_flexible_prorated_payment_p'),
                     accountId: targetAcc
                   });

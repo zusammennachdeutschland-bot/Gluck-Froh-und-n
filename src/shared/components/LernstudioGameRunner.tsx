@@ -322,6 +322,14 @@ export const LernstudioGameRunner: React.FC<Props> = ({
     attemptCountRef.current = 0;
     completedReportedRef.current = false;
     setIsCompleted(false);
+    // Review 13 #34: wrong/retry state belongs to the old mode's run —
+    // carrying it over showed old wrong words on the new mode's
+    // completion screen, and switching mid-retry turned the new run
+    // into no-points practice.
+    setWrongItems([]);
+    setRetryDeck(null);
+    setRetryDone(false);
+    retryCorrectIdsRef.current = new Set();
     resetQuestionState();
   };
 
@@ -1489,7 +1497,7 @@ export const LernstudioGameRunner: React.FC<Props> = ({
                     onClick={handleNextQuestion}
                     className="px-5 py-2 bg-primary hover:bg-primary-hover text-white rounded-xl text-xs font-black shadow-md cursor-pointer transition-all inline-flex items-center gap-1"
                   >
-                    <span>{currentIndex + 1 < items.length ? (language === 'ar' ? 'السؤال التالي ➔' : language === 'de' ? 'Nächste Frage ➔' : 'Next Question ➔') : (language === 'ar' ? 'إنهاء التدريب 🎉' : language === 'de' ? 'Training beenden 🎉' : 'Finish Practice 🎉')}</span>
+                    <span>{currentIndex + 1 < activeListLength ? (language === 'ar' ? 'السؤال التالي ➔' : language === 'de' ? 'Nächste Frage ➔' : 'Next Question ➔') : (language === 'ar' ? 'إنهاء التدريب 🎉' : language === 'de' ? 'Training beenden 🎉' : 'Finish Practice 🎉')}</span>
                   </button>
                 </div>
               </div>

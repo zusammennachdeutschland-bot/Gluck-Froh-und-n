@@ -47,6 +47,11 @@ export const clearAllWidgetData = async (): Promise<void> => {
       }
     })
   );
+  // R14-19: refresh the home-screen widgets NOW — clearing the keys
+  // alone left names/finances rendered until the next periodic update.
+  try {
+    await WidgetManager.updateWidget();
+  } catch { /* web / older APK: nothing to refresh */ }
 };
 
 const formatTime12h = (timeStr: string) => {
@@ -70,7 +75,7 @@ const getTodayRevenue = (payments: PaymentRecord[]): number => {
     const d = p.paidDate || p.dueDate;
     return d && d.startsWith(todayStr);
   });
-  return dailyPayments.reduce((sum, p) => sum + (p.amountPaid || p.amountDue || 0), 0);
+  return dailyPayments.reduce((sum, p) => sum + (p.amountPaid || 0), 0);
 };
 
 /**
@@ -99,7 +104,7 @@ const getWeeklyRevenue = (payments: PaymentRecord[]): number => {
     const dateOnly = d.substring(0, 10);
     return dateOnly >= friStr && dateOnly <= thuStr;
   });
-  return weeklyPayments.reduce((sum, p) => sum + (p.amountPaid || p.amountDue || 0), 0);
+  return weeklyPayments.reduce((sum, p) => sum + (p.amountPaid || 0), 0);
 };
 
 /**
@@ -113,7 +118,7 @@ const getMonthlyRevenue = (payments: PaymentRecord[]): number => {
     const d = p.paidDate || p.dueDate;
     return d && d.startsWith(currentMonthPrefix);
   });
-  return monthlyPayments.reduce((sum, p) => sum + (p.amountPaid || p.amountDue || 0), 0);
+  return monthlyPayments.reduce((sum, p) => sum + (p.amountPaid || 0), 0);
 };
 
 /**

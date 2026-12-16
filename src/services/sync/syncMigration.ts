@@ -280,22 +280,33 @@ export async function runSyncMigration(): Promise<void> {
   try {
     const existingState = await storage.getItem<SyncStateMetadata>('dl_sync_state');
 
-    if (existingState && existingState.localDeviceId) {
-      await migrateTeacherSettings(existingState.localDeviceId);
+    if (existingState && typeof existingState === 'object') {
+      // R13-22: a state whose localDeviceId is missing/corrupt used to
+      // fall into the full first-run migration below — a NEW identity,
+      // every record re-stamped to it, and dl_sync_state overwritten
+      // without pairedPeers/watermarks/PIN (everything unpaired). Keep
+      // the state and only mint the missing id.
+      const hadDeviceId = typeof existingState.localDeviceId === 'string' && existingState.localDeviceId.trim().length > 0;
+      const localDeviceId = hadDeviceId ? existingState.localDeviceId : generateDeviceId();
+      await migrateTeacherSettings(localDeviceId);
 
       const { migratedState, didChange } = migrateLegacyPeerRecords(existingState);
       const needsProtocolBump =
         !migratedState.protocolVersion || migratedState.protocolVersion < CURRENT_SYNC_PROTOCOL_VERSION;
 
-      if (didChange || needsProtocolBump) {
+      if (didChange || needsProtocolBump || !hadDeviceId) {
         await storage.setItem(
           'dl_sync_state',
           sanitizeSyncStateForStorage({
             ...migratedState,
+            localDeviceId,
             protocolVersion: Math.max(CURRENT_SYNC_PROTOCOL_VERSION, migratedState.protocolVersion || 0)
           })
         );
       }
+      // R13-22: a completed migration's pre-migration snapshot is a
+      // full-dataset copy that was never deleted — drop any leftover.
+      try { await storage.removeItem('dl_backup_premigration_snapshot'); } catch {}
       return;
     }
 
@@ -362,6 +373,10 @@ export async function runSyncMigration(): Promise<void> {
     };
 
     await storage.setItem('dl_sync_state', syncState);
+
+    // R13-22: migration verified + applied — the snapshot has served
+    // its purpose; keeping it forever wastes IndexedDB quota.
+    try { await storage.removeItem('dl_backup_premigration_snapshot'); } catch {}
 
     console.log('Sync migration completed successfully.');
   } catch (error) {

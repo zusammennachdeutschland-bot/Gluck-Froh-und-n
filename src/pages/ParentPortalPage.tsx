@@ -800,15 +800,37 @@ function loadSavedLang(): PortalLang | null {
   return null;
 }
 
+/**
+ * Review 13 #30: a date-only value is a calendar date, not an instant.
+ * Parsing it as LOCAL midnight then formatting in Africa/Cairo shifted
+ * it a day back for parents east of Cairo. Date-only values (ISO or
+ * DD/MM/YYYY) are built at UTC noon and formatted in UTC, so the
+ * printed day is always the stored day; real datetimes keep Cairo.
+ */
+function parsePortalDate(value: string): { date: Date; dateOnly: boolean } | null {
+  const raw = String(value || '').trim();
+  const iso = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
+  const dmy = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(raw);
+  if (iso || dmy) {
+    const [y, m, d] = iso
+      ? [Number(iso[1]), Number(iso[2]), Number(iso[3])]
+      : [Number(dmy![3]), Number(dmy![2]), Number(dmy![1])];
+    const date = new Date(Date.UTC(y, m - 1, d, 12));
+    return Number.isNaN(date.getTime()) ? null : { date, dateOnly: true };
+  }
+  const date = new Date(raw);
+  return Number.isNaN(date.getTime()) ? null : { date, dateOnly: false };
+}
+
 function formatDate(value: string, lang: PortalLang): string {
   try {
-    const d = new Date(value.length === 10 ? `${value}T00:00:00` : value);
-    if (Number.isNaN(d.getTime())) return value;
-    return d.toLocaleDateString(LOCALES[lang], {
+    const parsed = parsePortalDate(value);
+    if (!parsed) return value;
+    return parsed.date.toLocaleDateString(LOCALES[lang], {
       weekday: 'long',
       day: 'numeric',
       month: 'long',
-      timeZone: 'Africa/Cairo',
+      timeZone: parsed.dateOnly ? 'UTC' : 'Africa/Cairo',
       numberingSystem: 'latn'
     });
   } catch {
@@ -818,12 +840,12 @@ function formatDate(value: string, lang: PortalLang): string {
 
 function formatDateShort(value: string, lang: PortalLang): string {
   try {
-    const d = new Date(value.length === 10 ? `${value}T00:00:00` : value);
-    if (Number.isNaN(d.getTime())) return value;
-    return d.toLocaleDateString(LOCALES[lang], {
+    const parsed = parsePortalDate(value);
+    if (!parsed) return value;
+    return parsed.date.toLocaleDateString(LOCALES[lang], {
       day: 'numeric',
       month: 'short',
-      timeZone: 'Africa/Cairo',
+      timeZone: parsed.dateOnly ? 'UTC' : 'Africa/Cairo',
       numberingSystem: 'latn'
     });
   } catch {
@@ -2471,9 +2493,13 @@ export const ParentPortalPage: React.FC = () => {
     <>
       {header}
 
+      {/* Review 13 #60: child identity + switch button on EVERY tab —
+          with siblings, grades/homework must never be readable as the
+          other child's. */}
+      {childCard}
+
       {activeTab === 'home' ? (
         <>
-          {childCard}
           {levelCard}
           {nextLessonsSection}
           <section className="pp-card">

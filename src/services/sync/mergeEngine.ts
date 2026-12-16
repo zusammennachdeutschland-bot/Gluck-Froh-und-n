@@ -145,14 +145,18 @@ export function mergePurgedTombstones(
       originRevision: typeof t.originRevision === 'number' ? t.originRevision : 1
     };
 
-    const existing = map.get(id);
+    // R13-54: key by type+id — an id collision across entity kinds
+    // (student X vs group X) used to merge two tombstones into one and
+    // silently drop the other kind's purge.
+    const mapKey = `${String(validType)}:${id}`;
+    const existing = map.get(mapKey);
     if (!existing) {
-      map.set(id, normalized);
+      map.set(mapKey, normalized);
     } else {
       const existingTime = Math.max(parseTimestampMs(existing.updatedAt), parseTimestampMs(existing.purgedAt), 1);
       const maxTime = Math.max(existingTime, rawTime);
       const maxRev = Math.max(existing.originRevision || 1, normalized.originRevision || 1);
-      map.set(id, {
+      map.set(mapKey, {
         id,
         // L6: when two tombstones for one id disagree on type, prefer a
         // known type over an unknown one (the unknown one is kept only
@@ -191,18 +195,31 @@ export function mergeRecentlyDeleted(
   // the bucket merge as empty).
   const mergedPayments = mergeDeletedItems(local.payments || [], incoming.payments || []);
 
-  const purgedIds = new Set<string>();
-  const purgedGroupIds = new Set<string>();
-  const purgedStudentIds = new Set<string>();
+  // R13-54: purged ids are tracked per entity kind — a student
+  // tombstone must not drop a trashed group/lesson/set that happens to
+  // share its id. Unknown tombstone types keep the L6 fail-closed
+  // behaviour (purge by id in every bucket).
+  const purgedIdsByKind: Record<string, Set<string>> = {
+    student: new Set(), group: new Set(), lesson: new Set(),
+    set: new Set(), payment: new Set(), unknown: new Set()
+  };
+  const purgedGroupIds = purgedIdsByKind.group;
+  const purgedStudentIds = purgedIdsByKind.student;
+  const kindForTombstoneType = (type: unknown): string => {
+    switch (String(type || '')) {
+      case 'student': return 'student';
+      case 'group': return 'group';
+      case 'lesson': return 'lesson';
+      case 'lernstudioSet': case 'lernstudioSets': return 'set';
+      case 'payment': return 'payment';
+      default: return 'unknown';
+    }
+  };
 
   for (const p of mergedPurged) {
     if (p && p.id && typeof p.id === 'string') {
       const pid = p.id.trim();
-      if (pid) {
-        purgedIds.add(pid);
-        if (p.type === 'group') purgedGroupIds.add(pid);
-        if (p.type === 'student') purgedStudentIds.add(pid);
-      }
+      if (pid) purgedIdsByKind[kindForTombstoneType(p.type)].add(pid);
     }
   }
 
@@ -211,7 +228,6 @@ export function mergeRecentlyDeleted(
     if (entry && entry.item && entry.item.id) {
       const grpId = (entry.item.groupId || entry.item.archivedGroupId || '').trim();
       if (grpId && purgedGroupIds.has(grpId)) {
-        purgedIds.add(entry.item.id.trim());
         purgedStudentIds.add(entry.item.id.trim());
       }
     }
@@ -223,7 +239,7 @@ export function mergeRecentlyDeleted(
       const grpId = (entry.item.groupId || '').trim();
       const stId = (entry.item.studentId || '').trim();
       if ((grpId && purgedGroupIds.has(grpId)) || (stId && purgedStudentIds.has(stId))) {
-        purgedIds.add(entry.item.id.trim());
+        purgedIdsByKind.lesson.add(entry.item.id.trim());
       }
     }
   }
@@ -238,26 +254,28 @@ export function mergeRecentlyDeleted(
       const grpId = (entry.item.groupId || '').trim();
       const stId = (entry.item.studentId || '').trim();
       if ((grpId && purgedGroupIds.has(grpId)) || (stId && purgedStudentIds.has(stId))) {
-        purgedIds.add(entry.item.id.trim());
+        purgedIdsByKind.payment.add(entry.item.id.trim());
       }
     }
   }
 
-  const filterSoftDeleted = <T extends { id: string }>(items: DeletedItem<T>[]): DeletedItem<T>[] => {
+  const filterSoftDeleted = <T extends { id: string }>(items: DeletedItem<T>[], kind: string): DeletedItem<T>[] => {
     return items.filter(entry => {
       if (!entry || !entry.item || !entry.item.id) return false;
       const id = entry.item.id.trim();
-      // Terminal tombstone precedence: once an ID is in purgedIds, it never re-enters soft-deleted trash regardless of timestamps
-      return !purgedIds.has(id);
+      // Terminal tombstone precedence: once an ID is purged for this
+      // kind (or by an unknown-type tombstone), it never re-enters
+      // soft-deleted trash regardless of timestamps.
+      return !purgedIdsByKind[kind].has(id) && !purgedIdsByKind.unknown.has(id);
     });
   };
 
   return {
-    students: filterSoftDeleted(mergedStudents),
-    groups: filterSoftDeleted(mergedGroups),
-    lessons: filterSoftDeleted(mergedLessons),
-    sets: filterSoftDeleted(mergedSets),
-    payments: filterSoftDeleted(mergedPayments),
+    students: filterSoftDeleted(mergedStudents, 'student'),
+    groups: filterSoftDeleted(mergedGroups, 'group'),
+    lessons: filterSoftDeleted(mergedLessons, 'lesson'),
+    sets: filterSoftDeleted(mergedSets, 'set'),
+    payments: filterSoftDeleted(mergedPayments, 'payment'),
     purgedRecords: mergedPurged
   };
 }
@@ -438,10 +456,25 @@ export function mergeIdKeyedArrays<T extends { id: string }>(
   localArr: T[],
   incomingArr: T[],
   winner: 'local' | 'remote',
-  baseArr?: T[]
+  baseArr?: T[],
+  // R13-16: this side's array-field stamp is strictly newer, so its
+  // MEMBERSHIP is authoritative — an item only the other side still
+  // has was deleted by this side (production never writes
+  // _baseSnapshot, so the base branch alone never fired and every
+  // deletion, including emptying the list, resurrected). Membership
+  // only: shared items still merge with the record winner primary, so
+  // the other side's edit to a shared item is not lost (N9-S4).
+  membershipSide?: 'local' | 'remote'
 ): { merged: T[]; changed: boolean } {
   const primary = (winner === 'remote' ? incomingArr : localArr) as Record<string, any>[];
   const secondary = (winner === 'remote' ? localArr : incomingArr) as Record<string, any>[];
+  const membership = membershipSide
+    ? ((membershipSide === 'remote' ? incomingArr : localArr) as Record<string, any>[])
+    : null;
+  const primaryById = new Map<string, Record<string, any>>();
+  for (const it of primary) {
+    if (it && typeof it.id === 'string') primaryById.set(it.id, it);
+  }
   const baseById = new Map<string, Record<string, any>>();
   for (const it of Array.isArray(baseArr) ? baseArr : []) {
     if (it && typeof it.id === 'string') baseById.set(it.id, it as Record<string, any>);
@@ -453,6 +486,22 @@ export function mergeIdKeyedArrays<T extends { id: string }>(
 
   const result: Record<string, any>[] = [];
   const seen = new Set<string>();
+  if (membership) {
+    for (const member of membership) {
+      if (!member || typeof member.id !== 'string') {
+        result.push(member);
+        continue;
+      }
+      if (seen.has(member.id)) continue;
+      seen.add(member.id);
+      const prim = primaryById.get(member.id);
+      const sec = secondaryById.get(member.id);
+      result.push(
+        prim && sec ? mergeIdKeyedArrayItem(prim, sec, baseById.get(member.id)) : member
+      );
+    }
+    return { merged: result as T[], changed: !isDeepValueEqual(result, primary) };
+  }
   for (const item of primary) {
     if (!item || typeof item.id !== 'string') {
       result.push(item);
@@ -528,7 +577,25 @@ export function mergeConcurrentEntityFields<T extends SyncableRecord>(
         effectiveBase && Array.isArray(effectiveBase[key])
           ? (effectiveBase[key] as { id: string }[])
           : undefined;
-      const arrMerge = mergeIdKeyedArrays(localVal, incomingVal, winner, baseArr);
+      // R13-16: stampFieldTimestamps stamps this key on every array
+      // change (add/delete/empty), so the side with the strictly newer
+      // stamp for THIS key owns membership — even when it lost the
+      // whole-record merge on another field. Equal/missing stamps keep
+      // the legacy union (a concurrent add must not be dropped).
+      const localArrTs = typeof localFieldTimes[key] === 'number' ? localFieldTimes[key] : 0;
+      const incomingArrTs = typeof incomingFieldTimes[key] === 'number' ? incomingFieldTimes[key] : 0;
+      let arrMerge: { merged: { id: string }[]; changed: boolean };
+      if (localArrTs > 0 && incomingArrTs > 0 && localArrTs !== incomingArrTs) {
+        const arrWinner = localArrTs > incomingArrTs ? 'local' : 'remote';
+        arrMerge = mergeIdKeyedArrays(localVal, incomingVal, winner, baseArr, arrWinner);
+        // Hybrid only when the result actually differs from the record
+        // winner's array — identical membership needs no re-stamp.
+        arrMerge = { ...arrMerge, changed: !isDeepValueEqual(arrMerge.merged, winner === 'remote' ? incomingVal : localVal) };
+      } else {
+        // One-sided/missing stamps (legacy records) cannot prove a
+        // deletion vs a concurrent add — union, never drop.
+        arrMerge = mergeIdKeyedArrays(localVal, incomingVal, winner, baseArr);
+      }
       result[key] = arrMerge.merged;
       if (arrMerge.changed) usedFieldMerge = true;
       continue;
@@ -678,7 +745,16 @@ export function mergeConcurrentEntityFields<T extends SyncableRecord>(
   // the status when either side stamped _fieldUpdatedAt.status (archive
   // paths stamp it now); this backstop covers legacy unstamped records —
   // with no status timestamp on either side, the archive stands.
-  if (localStatus === 'archived' && incomingStatus !== 'archived' && localStatusFieldTs === 0 && incomingStatusFieldTs === 0) {
+  // R13-24: symmetric — an INCOMING archive with no status stamps used
+  // to lose to a newer local edit and silently un-archive, while a
+  // local archive always stood. Either side's unstamped archive stands;
+  // a deliberate un-archive proves itself with a newer status stamp
+  // (handled by the per-field merge above).
+  if (
+    (localStatus === 'archived') !== (incomingStatus === 'archived') &&
+    localStatusFieldTs === 0 && incomingStatusFieldTs === 0
+  ) {
+    if (result.status !== 'archived') usedFieldMerge = true;
     result.status = 'archived';
   }
 
@@ -806,6 +882,30 @@ function scoreLessonAuthority(l: any): number {
   return score;
 }
 
+/** R13-54: does a purge tombstone of `type` apply to entities merged as
+ * `entityTypeName`? Kinds are compared singularised/lowercased so
+ * 'student' matches 'students', 'lernstudioSet' matches 'lernstudioSets'.
+ * Unknown tombstone types match everything (L6 fail-closed: purge by id,
+ * no cascade); an unspecified entity kind ('entity') also matches all. */
+export function tombstoneMatchesEntityKind(type: unknown, entityTypeName: string): boolean {
+  const norm = (v: string) => v.toLowerCase().replace(/s$/, '');
+  const kind = norm(String(entityTypeName || ''));
+  if (!kind || kind === 'entity' || kind === 'setting') return true;
+  const t = norm(String(type || ''));
+  const known = new Set([
+    'student', 'group', 'lesson', 'schoolnote', 'notification',
+    'homeworkassignment', 'homeworksubmission', 'certificate',
+    'hodstudent', 'hodcomplaint', 'hodactionplan', 'hodvisit',
+    'customaibackground', 'lernstudioset', 'payment'
+  ]);
+  if (!known.has(t)) return true;
+  // Finance collections have no tombstone kind of their own; the
+  // id-based payment sweep is their established mechanism (P1-12), so a
+  // payment tombstone still sweeps them by id.
+  if (t === 'payment' && kind.startsWith('finance')) return true;
+  return t === kind;
+}
+
 export function mergeEntities<T extends SyncableRecord>(
   localArray: T[],
   incomingArray: T[],
@@ -835,6 +935,16 @@ export function mergeEntities<T extends SyncableRecord>(
     if (p && p.id && typeof p.id === 'string') {
       const pid = p.id.trim();
       if (!pid) continue;
+      // R13-54: a tombstone only purges its own entity kind (aliases
+      // singular/plural normalised). Unknown tombstone types and an
+      // unspecified entity kind keep the legacy purge-by-id (L6).
+      if (!tombstoneMatchesEntityKind(p.type, entityTypeName)) {
+        if (p.type === 'group') purgedGroupIds.add(pid);
+        if (p.type === 'student') purgedStudentIds.add(pid);
+        if (p.type === 'lesson') purgedLessonIds.add(pid);
+        if (p.type === 'homeworkAssignments' || p.type === 'homeworkAssignment') purgedAssignmentIds.add(pid);
+        continue;
+      }
       const pTime = Math.max(parseTimestampMs(p.purgedAt), parseTimestampMs(p.updatedAt), 1);
       const existing = purgedMap.get(pid);
       const maxTime = Math.max(existing?.purgedTime || 0, pTime);
@@ -1847,9 +1957,30 @@ export function mergeTeacherSettings(
         )
       : undefined;
 
-  // S6: Grain library removal flags — union-merged like prunedLessonIds.
-  const mergedGrainRemovedLibraryIds = Array.isArray(baseRecord?.grainRemovedLibraryIds) || Array.isArray(fallbackRecord?.grainRemovedLibraryIds)
-    ? Array.from(new Set([...(baseRecord?.grainRemovedLibraryIds || []), ...(fallbackRecord?.grainRemovedLibraryIds || [])].filter(Boolean)))
+  // S6 + review 13 #25: Grain library removal state — per-id
+  // last-writer-wins, NOT union. Union could only grow the removed
+  // set, so restoring deleted recordings was undone by the next sync.
+  // Legacy plain id lists count as removals at time 0.
+  const mergedGrainRemovedLibraryState = (() => {
+    const state: Record<string, { removed: boolean; at: number }> = {};
+    const apply = (id: string, removed: boolean, at: number) => {
+      if (!id) return;
+      const existing = state[id];
+      if (!existing || at > existing.at) state[id] = { removed, at };
+    };
+    for (const record of [fallbackRecord, baseRecord]) {
+      for (const id of record?.grainRemovedLibraryIds || []) apply(String(id || ''), true, 0);
+      const map = record?.grainRemovedLibraryState;
+      if (map && typeof map === 'object') {
+        for (const [id, v] of Object.entries(map)) {
+          if (v && typeof v === 'object') apply(id, Boolean((v as any).removed), Number((v as any).at) || 0);
+        }
+      }
+    }
+    return Object.keys(state).length > 0 ? state : undefined;
+  })();
+  const mergedGrainRemovedLibraryIds = mergedGrainRemovedLibraryState
+    ? Object.entries(mergedGrainRemovedLibraryState).filter(([, v]) => v.removed).map(([id]) => id)
     : undefined;
 
   // S6/S7-47: Grain group-learning records — winner-takes-all array
@@ -1906,6 +2037,7 @@ export function mergeTeacherSettings(
     mirrorProvider: baseRecord?.mirrorProvider ?? fallbackRecord?.mirrorProvider,
     dispatchedSentState: mergedDispatchedSentState,
     grainRemovedLibraryIds: mergedGrainRemovedLibraryIds,
+    grainRemovedLibraryState: mergedGrainRemovedLibraryState,
     grainGroupLearningRecords: mergedGrainGroupLearningRecords,
     theme: baseRecord?.theme ?? fallbackRecord?.theme,
     accentColor: baseRecord?.accentColor ?? fallbackRecord?.accentColor,

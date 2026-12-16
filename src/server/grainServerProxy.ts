@@ -29,6 +29,31 @@ export interface EncryptedEntry {
   updatedAt: string;
 }
 
+/**
+ * Review13 #43: atomic file write (tmp in same dir + fsync + rename) —
+ * a crash mid-write can no longer truncate the vault/key file.
+ * Residual (architectural): the local master-key file still sits
+ * beside the ciphertext in .aistudio/; env key on Vercel avoids that.
+ */
+export function writeFileAtomicSync(filePath: string, data: string): void {
+  const dir = path.dirname(filePath);
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const tmp = path.join(dir, `.${path.basename(filePath)}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`);
+  try {
+    const fd = fs.openSync(tmp, 'w', 0o600);
+    try {
+      fs.writeFileSync(fd, data, 'utf8');
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(tmp, filePath);
+  } catch (err) {
+    try { fs.unlinkSync(tmp); } catch {}
+    throw err;
+  }
+}
+
 function isVercelRuntime(): boolean {
   return process.env.VERCEL === '1' || Boolean(process.env.VERCEL_ENV);
 }
@@ -39,11 +64,14 @@ function parseGrainMasterKeyFromEnv(): Buffer | null {
   if (/^[0-9a-fA-F]{64}$/.test(envKey)) {
     return Buffer.from(envKey, 'hex');
   }
-  const b64 = Buffer.from(envKey, 'base64');
-  if (b64.length === 32) {
-    return b64;
+  // Review14 #36: a weak passphrase env value was silently SHA-256'd
+  // into a key (offline-brute-forceable). Only a real 32-byte key in
+  // hex or canonical base64 is accepted; anything else = not configured.
+  if (/^[A-Za-z0-9+/]{43}=$/.test(envKey)) {
+    const b64 = Buffer.from(envKey, 'base64');
+    if (b64.length === 32 && b64.toString('base64') === envKey) return b64;
   }
-  return crypto.createHash('sha256').update(envKey, 'utf8').digest();
+  return null;
 }
 
 export function isGrainVercelMissingEnvKey(): boolean {
@@ -96,7 +124,7 @@ function loadOrCreateVaultMasterKey(): Buffer | null {
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     }
     const randomKey = crypto.randomBytes(32);
-    fs.writeFileSync(keyPath, randomKey.toString('hex'), { encoding: 'utf8', mode: 0o600 });
+    writeFileAtomicSync(keyPath, randomKey.toString('hex'));
     return randomKey;
   } catch {
     if (isVercelRuntime()) {
@@ -267,7 +295,7 @@ function persistVaultToDisk(): boolean {
     for (const [uid, entry] of inMemoryEncryptedVault.entries()) {
       obj[uid] = entry;
     }
-    fs.writeFileSync(filePath, JSON.stringify(obj, null, 2), { encoding: 'utf8', mode: 0o600 });
+    writeFileAtomicSync(filePath, JSON.stringify(obj, null, 2));
     return !isVercelRuntime();
   } catch {
     return false;
@@ -321,7 +349,7 @@ export function isServerVaultEncryptionAvailable(): boolean {
   return Boolean(vaultMasterKey && vaultMasterKey.length === 32);
 }
 
-export function encryptGrainTokenForVault(rawToken: string): EncryptedEntry {
+export function encryptGrainTokenForVault(rawToken: string, uid?: string): EncryptedEntry {
   if (!isServerVaultEncryptionAvailable() || !vaultMasterKey) {
     const err = new Error('Server encryption master key is unavailable; refusing to store plaintext token.');
     (err as any).code = 'ENCRYPTION_UNAVAILABLE';
@@ -330,6 +358,9 @@ export function encryptGrainTokenForVault(rawToken: string): EncryptedEntry {
   const clean = String(rawToken || '').trim();
   const iv = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv('aes-256-gcm', vaultMasterKey, iv);
+  // Review14 #36: bind the entry to its owner uid (AAD) so vault
+  // entries cannot be swapped between accounts.
+  if (uid) cipher.setAAD(Buffer.from(`gluck-vault-v1:${uid}`, 'utf8'));
   const encrypted = Buffer.concat([cipher.update(clean, 'utf8'), cipher.final()]);
   const authTag = cipher.getAuthTag();
   return {
@@ -341,21 +372,36 @@ export function encryptGrainTokenForVault(rawToken: string): EncryptedEntry {
   };
 }
 
-export function decryptGrainTokenFromVault(entry: EncryptedEntry): string | null {
+export function decryptGrainTokenFromVault(entry: EncryptedEntry, uid?: string): string | null {
   if (!isServerVaultEncryptionAvailable() || !vaultMasterKey) {
     return null;
   }
-  try {
-    const iv = Buffer.from(entry.ivB64, 'base64');
-    const authTag = Buffer.from(entry.authTagB64, 'base64');
-    const ciphertext = Buffer.from(entry.ciphertextB64, 'base64');
-    const decipher = crypto.createDecipheriv('aes-256-gcm', vaultMasterKey, iv);
-    decipher.setAuthTag(authTag);
-    const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
-    return decrypted.toString('utf8');
-  } catch {
-    return null;
+  const tryDecrypt = (aadUid?: string): string | null => {
+    try {
+      const iv = Buffer.from(entry.ivB64, 'base64');
+      const authTag = Buffer.from(entry.authTagB64, 'base64');
+      const ciphertext = Buffer.from(entry.ciphertextB64, 'base64');
+      const decipher = crypto.createDecipheriv('aes-256-gcm', vaultMasterKey!, iv);
+      if (aadUid) decipher.setAAD(Buffer.from(`gluck-vault-v1:${aadUid}`, 'utf8'));
+      decipher.setAuthTag(authTag);
+      return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+    } catch {
+      return null;
+    }
+  };
+  if (uid) {
+    const bound = tryDecrypt(uid);
+    if (bound !== null) return bound;
+    // Legacy pre-AAD entry: accept once, then re-encrypt bound to the
+    // owner so the swap window closes on first read.
+    const legacy = tryDecrypt(undefined);
+    if (legacy !== null && inMemoryEncryptedVault.get(uid) === entry) {
+      inMemoryEncryptedVault.set(uid, encryptGrainTokenForVault(legacy, uid));
+      persistVaultToDisk();
+    }
+    return legacy;
   }
+  return tryDecrypt(undefined);
 }
 
 /**
@@ -574,7 +620,14 @@ export function migrateLegacyLocalGrainVaultEntry(
     );
     const source = legacy[0] || (localKeys.length === 1 ? localKeys[0] : undefined);
     if (source) {
-      inMemoryEncryptedVault.set(uid, inMemoryEncryptedVault.get(source)!);
+      // #36 AAD: rebind to the target uid (raw move would not decrypt).
+      const movedToken = decryptGrainTokenFromVault(inMemoryEncryptedVault.get(source)!, source);
+      inMemoryEncryptedVault.set(
+        uid,
+        movedToken !== null
+          ? encryptGrainTokenForVault(movedToken, uid)
+          : inMemoryEncryptedVault.get(source)!
+      );
       inMemoryEncryptedVault.delete(source);
       changed = true;
     }
@@ -680,7 +733,7 @@ async function resolveAuthenticatedGrainUser(
 function getDecryptedTokenForUser(uid: string): { token: string | null; maskedToken: string | null } {
   const entry = inMemoryEncryptedVault.get(uid);
   if (entry) {
-    const decrypted = decryptGrainTokenFromVault(entry);
+    const decrypted = decryptGrainTokenFromVault(entry, uid);
     if (decrypted) {
       return { token: decrypted, maskedToken: entry.maskedToken };
     }
@@ -759,7 +812,7 @@ export function sanitizeGrainRecordingFilter(rawFilter: unknown): Record<string,
   }
 
   if (typeof f.title_search === 'string' && f.title_search.trim()) {
-    out.title_search = f.title_search.trim();
+    out.title_search = f.title_search.trim().slice(0, 200); // #35 bounded upstream field
   }
 
   if (typeof f.team === 'string' && UUID_REGEX.test(f.team.trim())) {
@@ -798,7 +851,8 @@ export function sanitizeGrainRecordingInclude(rawInclude: unknown): Record<strin
     if (Array.isArray(ats.allowed_sections)) {
       const sections = ats.allowed_sections
         .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
-        .map((s) => s.trim());
+        .slice(0, 20) // #35 bounded count + length
+        .map((s) => s.trim().slice(0, 100));
       if (sections.length > 0) {
         cleanAts.allowed_sections = sections;
       }
@@ -926,6 +980,9 @@ export function buildWhitelistedGrainTarget(options: {
       }
     }
 
+    if (typeof p.cursor === 'string' && p.cursor.trim().length > 512) {
+      return { valid: false, code: 'INVALID_CURSOR', error: 'Cursor is too long.' }; // #35
+    }
     sanitizedBody = {};
     if (typeof p.cursor === 'string' && p.cursor.trim()) {
       sanitizedBody.cursor = p.cursor.trim();
@@ -1232,7 +1289,7 @@ export function registerGrainServerRoutes(
       });
     }
 
-    const encrypted = encryptGrainTokenForVault(rawToken);
+    const encrypted = encryptGrainTokenForVault(rawToken, authResult.uid);
     const previousEntry = inMemoryEncryptedVault.get(authResult.uid);
     inMemoryEncryptedVault.set(authResult.uid, encrypted);
     if (!persistVaultToDisk()) {

@@ -790,6 +790,16 @@ class PeerNetwork {
     const targetId = conn.peer;
 
     conn.on('open', () => {
+      // R12-12: a connection abandoned before it opened (connect
+      // timeout / peer-unavailable / destroy) must not register itself
+      // over a newer live connection when it finally opens late.
+      if ((conn as any).__gluckAbandoned) {
+        if (this.connections.get(targetId) === conn) {
+          this.connections.delete(targetId);
+        }
+        try { conn.close(); } catch {}
+        return;
+      }
       this.connections.set(targetId, conn);
       this.captureIceCandidateStats(conn);
     });
@@ -846,6 +856,8 @@ class PeerNetwork {
     });
 
     conn.on('data', async (payload: any) => {
+      // R12-12: never serve requests on an abandoned connection.
+      if ((conn as any).__gluckAbandoned) return;
       if (payload?.type === 'request' && this.activeRouteHandler) {
         try {
           const responseData = await this.activeRouteHandler(payload.route, payload.data);
@@ -1028,13 +1040,32 @@ class PeerNetwork {
       const pendingEntry: { reject: (err: any) => void; timeout: any; conn?: DataConnection } = {
         reject: (err: any) => {
           clearTimeout(pendingEntry.timeout);
+          // Settle FIRST: closing the connection below can synchronously
+          // fire its 'close' handler, which must not mask this error
+          // (e.g. TIMEOUT) with a generic PEER_OFFLINE.
           safeReject(err);
+          // R12-12: every reject of a pending connect is terminal for
+          // its connection (timeout, peer-unavailable, ICE failure,
+          // destroy). Mark + close it so a late 'open' cannot send the
+          // request anyway or clobber the live connection registered
+          // under this target by a newer attempt.
+          const conn = pendingEntry.conn;
+          if (conn) {
+            (conn as any).__gluckAbandoned = true;
+            if (this.connections.get(targetId) === conn) {
+              this.connections.delete(targetId);
+            }
+            if (this.authenticatedConnections.get(targetId) === conn) {
+              this.authenticatedConnections.delete(targetId);
+            }
+            try { conn.close(); } catch {}
+          }
         },
         timeout: null
       };
       pendingEntry.timeout = setTimeout(() => {
         this.removePendingConnect(targetId, pendingEntry);
-        safeReject(createP2pError('TIMEOUT', `Connection to ${friendlyName} timed out (device may be offline).`));
+        pendingEntry.reject(createP2pError('TIMEOUT', `Connection to ${friendlyName} timed out (device may be offline).`));
       }, timeoutMs);
       const connectTimeout = pendingEntry.timeout;
 
@@ -1049,6 +1080,20 @@ class PeerNetwork {
         this.setupConnection(conn);
 
         conn.on('open', () => {
+          // R12-12: opened after the attempt already settled (connect
+          // timeout / peer-unavailable / destroy) — abort: never send
+          // the request, never register over a newer live connection.
+          if (isSettled || (conn as any).__gluckAbandoned) {
+            (conn as any).__gluckAbandoned = true;
+            if (this.connections.get(targetId) === conn) {
+              this.connections.delete(targetId);
+            }
+            if (this.authenticatedConnections.get(targetId) === conn) {
+              this.authenticatedConnections.delete(targetId);
+            }
+            try { conn.close(); } catch {}
+            return;
+          }
           clearTimeout(connectTimeout);
           this.removePendingConnect(targetId, pendingEntry);
           this.connections.set(targetId, conn);

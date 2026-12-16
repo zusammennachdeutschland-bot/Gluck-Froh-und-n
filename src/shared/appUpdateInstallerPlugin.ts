@@ -39,9 +39,10 @@ import { APK_ASSET_NAME, GITHUB_RELEASES_API_URL } from './appUpdate';
 export const APK_FILE_NAME = 'app-release.apk';
 
 export interface AppUpdateInstallerPlugin {
-  downloadApk(options: { url: string; fileName: string; expectedBytes?: number }): Promise<{
+  downloadApk(options: { url: string; fileName: string; expectedBytes?: number; expectedSha256?: string }): Promise<{
     fileName: string;
     bytes: number;
+    sha256?: string;
   }>;
   /**
    * X-P2-10: abort the in-progress download, if any. Resolves at once
@@ -50,7 +51,7 @@ export interface AppUpdateInstallerPlugin {
    * download running resolves { cancelled: false }.
    */
   cancelDownload(): Promise<{ cancelled: boolean }>;
-  installApk(options: { fileName: string }): Promise<{
+  installApk(options: { fileName: string; expectedBytes?: number; expectedSha256?: string }): Promise<{
     started: boolean;
     needsUnknownSourcesPermission: boolean;
   }>;
@@ -81,15 +82,103 @@ const NativeAppUpdateInstaller =
 /** Download the release APK (URL already validated by appUpdate.ts) to cache. */
 export async function downloadApkFile(
   url: string,
-  expectedBytes?: number | null
-): Promise<{ fileName: string; bytes: number }> {
+  expectedBytes?: number | null,
+  expectedSha256?: string | null
+): Promise<{ fileName: string; bytes: number; sha256?: string }> {
   // S8-30: pass the release asset size so native can reject a
-  // truncated download instead of installing it.
+  // truncated download instead of installing it. R14-42: same for hash.
   return NativeAppUpdateInstaller.downloadApk({
     url,
     fileName: APK_FILE_NAME,
-    ...(typeof expectedBytes === 'number' && expectedBytes > 0 ? { expectedBytes } : {})
+    ...(typeof expectedBytes === 'number' && expectedBytes > 0 ? { expectedBytes } : {}),
+    ...(expectedSha256 ? { expectedSha256 } : {})
   });
+}
+
+/** R14-42: persisted ready-APK record. The downloaded file lives in the
+ * cache dir across restarts, but the tag binding used to be in-memory
+ * only, so a restart forgot it and redownloaded the same APK. */
+export interface ReadyApkRecord {
+  tag: string;
+  versionCode: number;
+  bytes: number;
+  sha256: string | null;
+}
+export const READY_APK_STORAGE_KEY = 'dl_apk_ready_record';
+
+export function writeReadyApkRecord(
+  record: ReadyApkRecord | null,
+  storage: Pick<Storage, 'setItem' | 'removeItem'> | null | undefined =
+    typeof localStorage !== 'undefined' ? localStorage : null
+): void {
+  try {
+    if (!storage) return;
+    if (record) storage.setItem(READY_APK_STORAGE_KEY, JSON.stringify(record));
+    else storage.removeItem(READY_APK_STORAGE_KEY);
+  } catch {}
+}
+
+export function readReadyApkRecord(
+  storage: Pick<Storage, 'getItem'> | null | undefined =
+    typeof localStorage !== 'undefined' ? localStorage : null
+): ReadyApkRecord | null {
+  try {
+    const raw = storage?.getItem(READY_APK_STORAGE_KEY);
+    if (!raw) return null;
+    const j = JSON.parse(raw);
+    if (!j || typeof j.tag !== 'string' || !j.tag) return null;
+    if (typeof j.bytes !== 'number' || !(j.bytes > 0)) return null;
+    return {
+      tag: j.tag,
+      versionCode: typeof j.versionCode === 'number' ? j.versionCode : 0,
+      bytes: j.bytes,
+      sha256: typeof j.sha256 === 'string' && /^[a-f0-9]{64}$/i.test(j.sha256) ? j.sha256.toLowerCase() : null
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** A ready record only counts for the exact release it was downloaded
+ * for, with matching size/hash when the release reports them. */
+export function isReadyApkForRelease(
+  record: ReadyApkRecord | null,
+  release: { tag: string; sizeBytes?: number | null; sha256?: string | null }
+): boolean {
+  if (!record || record.tag !== release.tag) return false;
+  if (release.sizeBytes && record.bytes !== release.sizeBytes) return false;
+  if (release.sha256 && record.sha256 !== release.sha256.toLowerCase()) return false;
+  return true;
+}
+
+/** R14-43: watch the connection DURING an APK download. Wi-Fi-only was
+ * checked once before starting; dropping to mobile data mid-download
+ * kept burning cellular. Calls onViolation once, returns unsubscribe. */
+export function watchWifiOnlyDuringDownload(
+  wifiOnly: boolean,
+  allowCellular: boolean,
+  onViolation: () => void
+): () => void {
+  if (!wifiOnly || allowCellular || !Capacitor.isNativePlatform()) return () => {};
+  let handle: { remove: () => Promise<void> } | null = null;
+  let stopped = false;
+  Network.addListener('networkStatusChange', (status) => {
+    if (stopped) return;
+    const type = !status.connected ? 'unknown'
+      : status.connectionType === 'wifi' ? 'wifi'
+      : status.connectionType === 'cellular' ? 'cellular' : 'other';
+    if (shouldWaitForWifi(true, type as UpdateConnectionType)) {
+      stopped = true;
+      onViolation();
+    }
+  }).then((h) => {
+    handle = h;
+    if (stopped) void h.remove().catch(() => {});
+  }).catch(() => {});
+  return () => {
+    stopped = true;
+    if (handle) void handle.remove().catch(() => {});
+  };
 }
 
 /**
@@ -372,12 +461,19 @@ export function writeWifiOnlyUpdateSetting(
   } catch {}
 }
 
-/** Open the Android install intent for the downloaded APK. */
-export async function installDownloadedApk(): Promise<{
+/** Open the Android install intent for the downloaded APK, verifying
+ * it is still the exact file downloaded for this release (R14-42). */
+export async function installDownloadedApk(
+  expected?: { bytes?: number | null; sha256?: string | null }
+): Promise<{
   started: boolean;
   needsUnknownSourcesPermission: boolean;
 }> {
-  return NativeAppUpdateInstaller.installApk({ fileName: APK_FILE_NAME });
+  return NativeAppUpdateInstaller.installApk({
+    fileName: APK_FILE_NAME,
+    ...(expected?.bytes && expected.bytes > 0 ? { expectedBytes: expected.bytes } : {}),
+    ...(expected?.sha256 ? { expectedSha256: expected.sha256 } : {})
+  });
 }
 
 /** Open the system "install unknown apps" screen for this app (API 26+). */

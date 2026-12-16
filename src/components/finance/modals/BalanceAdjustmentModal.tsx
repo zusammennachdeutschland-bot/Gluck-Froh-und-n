@@ -3,6 +3,7 @@ import { useApp } from '../../../context/AppContext';
 import { X, Save, Edit2 } from 'lucide-react';
 import { FinanceAccount } from '../../../types';
 import { computeAccountBalance } from '../../../services/financeService';
+import { formatLocalDate } from '../../../utils/timeUtils';
 import { v4 as uuidv4 } from 'uuid';
 
 interface BalanceAdjustmentModalProps {
@@ -31,7 +32,7 @@ export const BalanceAdjustmentModal: React.FC<BalanceAdjustmentModalProps> = ({ 
       type: 'adjustment',
       amount: difference,
       accountId: account.id,
-      date: new Date().toISOString(),
+      date: formatLocalDate(), // #26 local date, not UTC (month slip at dawn on the 1st)
       note: _t('تسوية رصيد', 'Balance Adjustment', 'Kontenabstimmung') + ` (${difference > 0 ? '+' : ''}${difference.toLocaleString()} ${account.currency})`
     });
 

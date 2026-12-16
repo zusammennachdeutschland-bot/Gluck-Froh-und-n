@@ -9,7 +9,8 @@ import {
   LEGACY_LOCAL_VAULT_UIDS,
   readBoundedUpstreamText,
   resolveTeacherUid,
-  VerifyFirebaseIdTokenFn
+  VerifyFirebaseIdTokenFn,
+  writeFileAtomicSync
 } from './grainServerProxy.js';
 
 export const ZOOM_OAUTH_TOKEN_URL = 'https://zoom.us/oauth/token';
@@ -122,9 +123,13 @@ function parseZoomMasterKeyFromEnv(): Buffer | null {
   if (/^[0-9a-fA-F]{64}$/.test(envKey)) {
     return Buffer.from(envKey, 'hex');
   }
-  const b64 = Buffer.from(envKey, 'base64');
-  if (b64.length === 32) return b64;
-  return crypto.createHash('sha256').update(envKey, 'utf8').digest();
+  // Review14 #36: weak passphrase env values are refused, not hashed
+  // into a brute-forceable key (see grainServerProxy).
+  if (/^[A-Za-z0-9+/]{43}=$/.test(envKey)) {
+    const b64 = Buffer.from(envKey, 'base64');
+    if (b64.length === 32 && b64.toString('base64') === envKey) return b64;
+  }
+  return null;
 }
 
 export function isZoomVercelMissingEnvKey(): boolean {
@@ -174,7 +179,7 @@ function loadOrCreateZoomMasterKey(): Buffer | null {
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     }
     const randomKey = crypto.randomBytes(32);
-    fs.writeFileSync(keyPath, randomKey.toString('hex'), { encoding: 'utf8', mode: 0o600 });
+    writeFileAtomicSync(keyPath, randomKey.toString('hex'));
     return randomKey;
   } catch {
     if (isZoomVercelRuntime()) {
@@ -230,7 +235,7 @@ function maskCredentialValue(val: string): string {
   return `${clean.slice(0, 3)}••••••••${clean.slice(-4)}`;
 }
 
-function encryptZoomPayloadForVault(payload: ZoomServerCredentialsPayload): EncryptedZoomVaultEntry {
+function encryptZoomPayloadForVault(payload: ZoomServerCredentialsPayload, uid?: string): EncryptedZoomVaultEntry {
   if (!isZoomVaultEncryptionAvailable() || !zoomMasterKey) {
     const err = new Error('Zoom server encryption master key unavailable.');
     (err as any).code = 'ENCRYPTION_UNAVAILABLE';
@@ -238,6 +243,7 @@ function encryptZoomPayloadForVault(payload: ZoomServerCredentialsPayload): Encr
   }
   const iv = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv('aes-256-gcm', zoomMasterKey, iv);
+  if (uid) cipher.setAAD(Buffer.from(`gluck-vault-v1:${uid}`, 'utf8')); // #36 owner binding
   const jsonText = JSON.stringify(payload);
   const encrypted = Buffer.concat([cipher.update(jsonText, 'utf8'), cipher.final()]);
   const authTag = cipher.getAuthTag();
@@ -255,19 +261,36 @@ function encryptZoomPayloadForVault(payload: ZoomServerCredentialsPayload): Encr
   };
 }
 
-function decryptZoomPayloadFromVault(entry: EncryptedZoomVaultEntry): ZoomServerCredentialsPayload | null {
+function decryptZoomPayloadFromVault(
+  entry: EncryptedZoomVaultEntry,
+  uid?: string
+): ZoomServerCredentialsPayload | null {
   if (!isZoomVaultEncryptionAvailable() || !zoomMasterKey) return null;
-  try {
-    const iv = Buffer.from(entry.ivB64, 'base64');
-    const authTag = Buffer.from(entry.authTagB64, 'base64');
-    const ciphertext = Buffer.from(entry.ciphertextB64, 'base64');
-    const decipher = crypto.createDecipheriv('aes-256-gcm', zoomMasterKey, iv);
-    decipher.setAuthTag(authTag);
-    const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
-    return JSON.parse(decrypted.toString('utf8')) as ZoomServerCredentialsPayload;
-  } catch {
-    return null;
+  const tryDecrypt = (aadUid?: string): ZoomServerCredentialsPayload | null => {
+    try {
+      const iv = Buffer.from(entry.ivB64, 'base64');
+      const authTag = Buffer.from(entry.authTagB64, 'base64');
+      const ciphertext = Buffer.from(entry.ciphertextB64, 'base64');
+      const decipher = crypto.createDecipheriv('aes-256-gcm', zoomMasterKey!, iv);
+      if (aadUid) decipher.setAAD(Buffer.from(`gluck-vault-v1:${aadUid}`, 'utf8'));
+      decipher.setAuthTag(authTag);
+      const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+      return JSON.parse(decrypted.toString('utf8')) as ZoomServerCredentialsPayload;
+    } catch {
+      return null;
+    }
+  };
+  if (uid) {
+    const bound = tryDecrypt(uid);
+    if (bound) return bound;
+    const legacy = tryDecrypt(undefined);
+    if (legacy && inMemoryZoomVault.get(uid) === entry) {
+      inMemoryZoomVault.set(uid, encryptZoomPayloadForVault(legacy, uid));
+      persistZoomVaultToDisk();
+    }
+    return legacy;
   }
+  return tryDecrypt(undefined);
 }
 
 function loadZoomVaultFromDisk(): void {
@@ -305,7 +328,7 @@ function persistZoomVaultToDisk(): boolean {
     for (const [uid, entry] of inMemoryZoomVault.entries()) {
       obj[uid] = entry;
     }
-    fs.writeFileSync(filePath, JSON.stringify(obj, null, 2), { encoding: 'utf8', mode: 0o600 });
+    writeFileAtomicSync(filePath, JSON.stringify(obj, null, 2));
     return !isZoomVercelRuntime();
   } catch {
     return false;
@@ -349,7 +372,11 @@ export function migrateLegacyLocalZoomVaultEntry(
     );
     const source = legacy[0] || (localKeys.length === 1 ? localKeys[0] : undefined);
     if (source) {
-      inMemoryZoomVault.set(uid, inMemoryZoomVault.get(source)!);
+      const movedCreds = decryptZoomPayloadFromVault(inMemoryZoomVault.get(source)!, source);
+      inMemoryZoomVault.set(
+        uid,
+        movedCreds ? encryptZoomPayloadForVault(movedCreds, uid) : inMemoryZoomVault.get(source)!
+      );
       inMemoryZoomVault.delete(source);
       cachedZoomAccessTokens.delete(source);
       changed = true;
@@ -384,6 +411,16 @@ export function createLocalZoomSessionToken(deviceId: string): string {
     revoked: false
   });
   return `${payload}.${sig}`;
+}
+
+/** Review13 #44: disconnect must invalidate local sessions (Grain twin). */
+export function revokeZoomSessionsForUser(uid: string): void {
+  for (const [sid, record] of activeZoomSessions.entries()) {
+    if (record.uid === uid) {
+      record.revoked = true;
+      activeZoomSessions.delete(sid);
+    }
+  }
 }
 
 function verifyLocalZoomSessionToken(token: string): { valid: boolean; uid?: string } {
@@ -726,7 +763,7 @@ export function registerZoomServerRoutes(
     }
 
     const entry = inMemoryZoomVault.get(authResult.uid);
-    const decrypted = entry ? decryptZoomPayloadFromVault(entry) : null;
+    const decrypted = entry ? decryptZoomPayloadFromVault(entry, authResult.uid) : null;
     if (!entry || !decrypted) {
       return res.status(200).json({
         secureStorageAvailable: vaultReady && durableStorage,
@@ -772,8 +809,12 @@ export function registerZoomServerRoutes(
     // credential-guessing / quota-burn oracle. Same per-uid bucket
     // pattern as Grain connect and Zoom meeting creation.
     const connectRate = checkZoomRateLimit(`connect:${authResult.uid}`);
-    if (!connectRate.allowed) {
-      res.setHeader('Retry-After', String(connectRate.retryAfterSeconds || 30));
+    // Review14 #34: per-uid alone is bypassed by rotating accounts.
+    const connectIpRate = checkZoomRateLimit(
+      `connect-ip:${String((req as any).ip || req.socket?.remoteAddress || 'unknown')}`
+    );
+    if (!connectRate.allowed || !connectIpRate.allowed) {
+      res.setHeader('Retry-After', String(connectRate.retryAfterSeconds || connectIpRate.retryAfterSeconds || 30));
       return res.status(429).json({
         saved: false,
         connected: false,
@@ -851,7 +892,7 @@ export function registerZoomServerRoutes(
       hostUserId: profileRes.userId
     };
 
-    const encrypted = encryptZoomPayloadForVault(finalCreds);
+    const encrypted = encryptZoomPayloadForVault(finalCreds, authResult.uid);
     const previousEntry = inMemoryZoomVault.get(authResult.uid);
     inMemoryZoomVault.set(authResult.uid, encrypted);
     if (!persistZoomVaultToDisk()) {
@@ -904,7 +945,7 @@ export function registerZoomServerRoutes(
     if (!entry) {
       return res.status(404).json({ connected: false, error: 'Zoom credentials are not configured.' });
     }
-    const creds = decryptZoomPayloadFromVault(entry);
+    const creds = decryptZoomPayloadFromVault(entry, authResult.uid);
     if (!creds) {
       return res.status(500).json({ connected: false, error: 'Failed to decrypt Zoom credentials.' });
     }
@@ -926,7 +967,7 @@ export function registerZoomServerRoutes(
         hostEmail: profileRes.email || creds.hostEmail,
         hostUserId: profileRes.userId || creds.hostUserId
       };
-      inMemoryZoomVault.set(authResult.uid, encryptZoomPayloadForVault(updatedCreds));
+      inMemoryZoomVault.set(authResult.uid, encryptZoomPayloadForVault(updatedCreds, authResult.uid));
       persistZoomVaultToDisk();
     }
 
@@ -970,7 +1011,7 @@ export function registerZoomServerRoutes(
         code: 'CREDENTIALS_MISSING'
       });
     }
-    const creds = decryptZoomPayloadFromVault(entry);
+    const creds = decryptZoomPayloadFromVault(entry, authResult.uid);
     if (!creds) {
       return res.status(500).json({ saved: false, error: 'Failed to update settings in vault.' });
     }
@@ -979,7 +1020,7 @@ export function registerZoomServerRoutes(
       defaultTimezone,
       updatedAt: new Date().toISOString()
     };
-    inMemoryZoomVault.set(authResult.uid, encryptZoomPayloadForVault(nextCreds));
+    inMemoryZoomVault.set(authResult.uid, encryptZoomPayloadForVault(nextCreds, authResult.uid));
     if (!persistZoomVaultToDisk()) {
       inMemoryZoomVault.set(authResult.uid, entry);
       return res.status(503).json({
@@ -1000,6 +1041,7 @@ export function registerZoomServerRoutes(
       return res.status(authResult.status || 401).json({ error: authResult.error || 'Unauthorized' });
     }
     if (zoomRateLimited(res, authResult.uid, 'disconnect')) return;
+    revokeZoomSessionsForUser(authResult.uid);
     inMemoryZoomVault.delete(authResult.uid);
     cachedZoomAccessTokens.delete(authResult.uid);
     persistZoomVaultToDisk();
@@ -1029,7 +1071,7 @@ export function registerZoomServerRoutes(
     }
 
     const entry = inMemoryZoomVault.get(authResult.uid);
-    const creds = entry ? decryptZoomPayloadFromVault(entry) : null;
+    const creds = entry ? decryptZoomPayloadFromVault(entry, authResult.uid) : null;
     if (!creds) {
       return res.status(401).json({ error: 'Zoom credentials are not configured.', code: 'CREDENTIALS_MISSING' });
     }
@@ -1126,7 +1168,7 @@ export function registerZoomServerRoutes(
     }
 
     const entry = inMemoryZoomVault.get(authResult.uid);
-    const creds = entry ? decryptZoomPayloadFromVault(entry) : null;
+    const creds = entry ? decryptZoomPayloadFromVault(entry, authResult.uid) : null;
     if (!creds) {
       return res.status(401).json({ error: 'Zoom credentials are not configured.', code: 'CREDENTIALS_MISSING' });
     }
@@ -1253,6 +1295,8 @@ export function registerZoomServerRoutes(
     if (!authResult.authenticated || !authResult.uid) {
       return res.status(authResult.status || 401).json({ error: authResult.error || 'Unauthorized' });
     }
+    // Review13 #35: same per-uid limit as sibling meeting routes.
+    if (zoomRateLimited(res, authResult.uid, 'meetings-patch')) return;
 
     const meetingId = String(req.params?.meetingId || '').replace(/[^0-9]/g, '');
     if (!meetingId || meetingId.length < 8 || meetingId.length > 20) {
@@ -1268,7 +1312,7 @@ export function registerZoomServerRoutes(
     }
 
     const entry = inMemoryZoomVault.get(authResult.uid);
-    const creds = entry ? decryptZoomPayloadFromVault(entry) : null;
+    const creds = entry ? decryptZoomPayloadFromVault(entry, authResult.uid) : null;
     if (!creds) {
       return res.status(401).json({ error: 'Zoom credentials are not configured.' });
     }
@@ -1360,7 +1404,7 @@ export function registerZoomServerRoutes(
     }
 
     const entry = inMemoryZoomVault.get(authResult.uid);
-    const creds = entry ? decryptZoomPayloadFromVault(entry) : null;
+    const creds = entry ? decryptZoomPayloadFromVault(entry, authResult.uid) : null;
     if (!creds) {
       return res.status(401).json({ error: 'Zoom credentials are not configured.' });
     }
@@ -1472,7 +1516,7 @@ export function registerZoomServerRoutes(
     }
 
     const entry = inMemoryZoomVault.get(authResult.uid);
-    const creds = entry ? decryptZoomPayloadFromVault(entry) : null;
+    const creds = entry ? decryptZoomPayloadFromVault(entry, authResult.uid) : null;
     if (!creds) {
       return res.status(401).json({ error: 'Zoom credentials are not configured.' });
     }

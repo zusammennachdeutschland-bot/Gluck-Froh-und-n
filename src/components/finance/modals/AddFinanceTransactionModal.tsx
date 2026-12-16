@@ -4,7 +4,7 @@ import { ArrowLeftRight, X, Save, Search, ChevronRight, Tag, Clock } from 'lucid
 import { useApp } from '../../../context/AppContext';
 import { FinanceCategory, FinanceTransaction } from '../../../types';
 import { formatLocalDate } from '../../../utils/timeUtils';
-import { resolveFinanceAccountId } from '../../../services/financeService';
+import { resolveFinanceAccountId, isCrossCurrencyTransfer } from '../../../services/financeService';
 
 interface Props {
   type: 'income' | 'expense' | 'transfer';
@@ -82,6 +82,13 @@ export const AddFinanceTransactionModal: React.FC<Props> = ({ type, onClose, edi
     // first and then changing "from" to the same account used to save a
     // net-zero transfer that performance reporting counted as +amount.
     if (type === 'transfer' && accountId === toAccountId) return;
+    // #4: no FX rate exists — a cross-currency transfer must not book
+    // 100 USD as 100 EGP. Block it; record each side in its own
+    // currency instead.
+    if (type === 'transfer' && isCrossCurrencyTransfer(
+      activeAccounts.find(a => a.id === accountId),
+      activeAccounts.find(a => a.id === toAccountId)
+    )) return;
 
     // M28 (2026-12-06): editing a manual transaction updates it in place
     // (amount/category/account/date/note) instead of adding a duplicate.
@@ -363,9 +370,17 @@ export const AddFinanceTransactionModal: React.FC<Props> = ({ type, onClose, edi
                 />
               </div>
 
+              {type === 'transfer' && isCrossCurrencyTransfer(
+                activeAccounts.find(a => a.id === accountId),
+                activeAccounts.find(a => a.id === toAccountId)
+              ) && (
+                <p className="text-[11px] font-bold text-rose-600 dark:text-rose-400 bg-rose-500/10 border border-rose-500/20 rounded-lg px-2.5 py-2">
+                  {_t('لا يمكن التحويل بين عملتين مختلفتين — سجّل كل جهة بعملتها (مصروف من الأول ودخل للثاني بالمبلغ الفعلي).', 'Transfers between different currencies are not supported — record each side in its own currency.', 'Überweisungen zwischen verschiedenen Währungen sind nicht möglich – erfassen Sie jede Seite in ihrer Währung.')}
+                </p>
+              )}
               <button 
                 onClick={handleSave} 
-                disabled={!amount || parseFloat(amount) <= 0 || !accountId || (type === 'transfer' && !toAccountId) || (type === 'transfer' && accountId === toAccountId) || (type !== 'transfer' && !categoryId)}
+                disabled={!amount || parseFloat(amount) <= 0 || !accountId || (type === 'transfer' && !toAccountId) || (type === 'transfer' && accountId === toAccountId) || (type === 'transfer' && isCrossCurrencyTransfer(activeAccounts.find(a => a.id === accountId), activeAccounts.find(a => a.id === toAccountId))) || (type !== 'transfer' && !categoryId)}
                 className="w-full flex items-center justify-center gap-2 py-3 bg-primary hover:bg-primary-hover text-white rounded-xl font-bold disabled:opacity-50 mt-2 transition-colors cursor-pointer shadow-2xs"
               >
                 <Save className="w-5 h-5" />

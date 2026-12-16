@@ -31,6 +31,23 @@ export function isBuiltinCurriculumSetId(setId: string): boolean {
   );
 }
 
+/** Review14 #31: a doc id containing '/' becomes a subcollection path in
+ * Firestore (collection.doc('a/b') addresses a/b), so ids reaching .doc()
+ * must be single-segment. Legacy ids with dots/colons stay readable. */
+export function isSafeFirestoreDocId(id: unknown): boolean {
+  const clean = String(id ?? '').trim();
+  return clean.length >= 1 && clean.length <= 256 && !clean.includes('/') &&
+    !/[\u0000-\u001f\u007f]/.test(clean) && clean !== '.' && clean !== '..' &&
+    !/^__.*__$/.test(clean);
+}
+function assertSafeFirestoreDocId(id: string, label: string): void {
+  if (!isSafeFirestoreDocId(id)) {
+    const err: any = new Error(`Invalid ${label} id`);
+    err.status = 400;
+    throw err;
+  }
+}
+
 // ============================================================================
 // IN-MEMORY FIRESTORE TEST DOUBLE (Explicit test environments only)
 // ============================================================================
@@ -185,6 +202,23 @@ export class InMemoryAdminFirestore {
         this.createQueryChain(store, collectionName, filters, orders, cursor, limitCount),
       limit: (n: number) =>
         this.createQueryChain(store, collectionName, filters, orders, cursorVal, n),
+      // Count aggregation (Admin SDK AggregateQuery): returns only the
+      // count, no document data — mirrors real billing (not a doc read),
+      // so queryDocReadCounts is deliberately not incremented.
+      count: () => ({
+        get: async () => {
+          let count = 0;
+          for (const data of store.values()) {
+            let matches = true;
+            for (const f of filters) {
+              if (f.op === '==' && data[f.field] !== f.value) { matches = false; break; }
+              if (f.op === '!=' && data[f.field] === f.value) { matches = false; break; }
+            }
+            if (matches) count += 1;
+          }
+          return { data: () => ({ count }) };
+        }
+      }),
       get: async () => {
         let rows: { id: string; raw: any }[] = [];
         for (const [id, data] of store.entries()) {
@@ -382,6 +416,56 @@ const serverAssignmentLookupCache = new Map<
   string,
   { assignment: any; cachedAtMs: number }
 >();
+// Declared with the other warm caches (used by listAssignmentsByGroup).
+const serverGroupAssignmentsCache = new Map<
+  string,
+  { assignments: any[]; cachedAtMs: number }
+>();
+
+// Review12 #20: every warm-instance cache is size-bounded. TTL expiry
+// alone never shrank these Maps — expired entries were only deleted
+// when that exact key was accessed again, so distinct set/assignment/
+// group ids accumulated for the life of the instance (each entry can
+// carry a full set/assignment snapshot). Caps are far above one
+// teacher's active sets/assignments/groups; eviction drops expired
+// entries first, then oldest-inserted.
+export const SERVER_PUBLISHED_SET_CACHE_MAX_ENTRIES = 100;
+export const SERVER_ASSIGNMENT_CACHE_MAX_ENTRIES = 200;
+export const SERVER_GROUP_ASSIGNMENTS_CACHE_MAX_ENTRIES = 100;
+
+/** Insert into a TTL cache, sweeping expired + oldest beyond the cap. */
+export function setBoundedServerCacheEntry<V extends { cachedAtMs: number }>(
+  cache: Map<string, V>,
+  key: string,
+  value: V,
+  ttlMs: number,
+  maxEntries: number,
+  nowMs: number = Date.now()
+): void {
+  cache.delete(key); // re-insert refreshes recency
+  for (const [existingKey, entry] of cache) {
+    if (nowMs - entry.cachedAtMs >= ttlMs) cache.delete(existingKey);
+  }
+  while (cache.size >= Math.max(1, maxEntries)) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey === undefined) break;
+    cache.delete(oldestKey);
+  }
+  cache.set(key, value);
+}
+
+/** Test hook: current warm-cache sizes (bounded-cache verification). */
+export function __getServerCacheSizesForTesting(): {
+  publishedSets: number;
+  assignments: number;
+  groupAssignments: number;
+} {
+  return {
+    publishedSets: serverPublishedSetCache.size,
+    assignments: serverAssignmentLookupCache.size,
+    groupAssignments: serverGroupAssignmentsCache.size
+  };
+}
 
 function isCacheableServerAssignment(assignment: any): boolean {
   if (!assignment || typeof assignment !== 'object' || !assignment.id) return false;
@@ -453,12 +537,14 @@ export function setAdminFirestoreOverrideForTesting(db: any): void {
   customAdminDbOverride = db;
   serverPublishedSetCache.clear();
   serverAssignmentLookupCache.clear();
+  serverGroupAssignmentsCache.clear();
 }
 
 export function resetAdminFirestoreForTesting(): void {
   customAdminDbOverride = null;
   serverPublishedSetCache.clear();
   serverAssignmentLookupCache.clear();
+  serverGroupAssignmentsCache.clear();
   if (defaultInMemoryDb) {
     defaultInMemoryDb.clear();
   }
@@ -608,12 +694,22 @@ export function getAuthoritativeFirestore(): any {
   return cachedAdminFirestore;
 }
 
-export function cleanForFirestore<T extends Record<string, any>>(obj: T): T {
+const MAX_NESTED_DEPTH = 100;
+function assertNestedDepth(depth: number): void {
+  if (depth > MAX_NESTED_DEPTH) {
+    const err: any = new Error('Payload nesting is too deep');
+    err.status = 400;
+    throw err;
+  }
+}
+
+export function cleanForFirestore<T extends Record<string, any>>(obj: T, depth = 0): T {
+  assertNestedDepth(depth);
   const result: Record<string, any> = {};
   for (const [key, val] of Object.entries(obj)) {
     if (val !== undefined) {
       if (val !== null && typeof val === 'object' && !Array.isArray(val) && !(val instanceof Date)) {
-        result[key] = cleanForFirestore(val);
+        result[key] = cleanForFirestore(val, depth + 1);
       } else {
         result[key] = val;
       }
@@ -622,17 +718,21 @@ export function cleanForFirestore<T extends Record<string, any>>(obj: T): T {
   return result as T;
 }
 
-function stableCanonicalStringify(value: any): string {
+function stableCanonicalStringify(value: any, depth = 0): string {
+  // Review14 #32: deeply nested client JSON used to recurse until the
+  // process died with a stack overflow; reject past a sane depth.
+  assertNestedDepth(depth);
   if (value === null || value === undefined) return 'null';
   if (typeof value !== 'object') return JSON.stringify(value);
   if (Array.isArray(value)) {
-    return `[${value.map((item) => stableCanonicalStringify(item)).join(',')}]`;
+    return `[${value.map((item) => stableCanonicalStringify(item, depth + 1)).join(',')}]`;
   }
   const keys = Object.keys(value)
     .filter((k) => value[k] !== undefined)
     .sort();
-  return `{${keys.map((k) => `${JSON.stringify(k)}:${stableCanonicalStringify(value[k])}`).join(',')}}`;
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${stableCanonicalStringify(value[k], depth + 1)}`).join(',')}}`;
 }
+export const __stableCanonicalStringifyForTesting = stableCanonicalStringify;
 
 function decodeAssignmentDocument(raw: any): any {
   if (!raw || typeof raw !== 'object') return null;
@@ -760,8 +860,20 @@ function encodeShortLinkDocument(assignment: any, verifiedOwnerUid: string): Rec
   });
 }
 
+/** Review14 #37: sanitizing + truncating set ids at 120 chars made
+ * distinct ids collide on one doc. Ids that survive sanitizing intact
+ * keep their id; altered/overlong ids get a deterministic hash suffix
+ * of the ORIGINAL id, so distinct originals stay distinct docs. */
+export function sanitizeSetIdForStorage(rawId: unknown): string {
+  const raw = String(rawId || '').trim();
+  const clean = raw.replace(/[^a-zA-Z0-9_-]/g, '_');
+  if (clean === raw && clean.length <= 120) return clean;
+  const hash = crypto.createHash('sha256').update(raw, 'utf8').digest('hex').slice(0, 16);
+  return `${clean.slice(0, 103)}_${hash}`;
+}
+
 function sanitizeSetForStorage(rawSet: any, verifiedUid: string): any {
-  const cleanId = String(rawSet.id || '').trim().replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
+  const cleanId = sanitizeSetIdForStorage(rawSet.id);
   const copy = cleanForFirestore({
     ...rawSet,
     id: cleanId,
@@ -792,16 +904,18 @@ export async function getAuthoritativePublishedSet(
   setId: string,
   options?: { includeUnpublished?: boolean }
 ): Promise<any | null> {
-  const cleanId = String(setId || '').trim();
-  if (!cleanId) return null;
+  const rawId = String(setId || '').trim();
+  if (!rawId) return null;
 
   // 1. Built-in curriculum sets are served from bundle with 0 Firestore reads
-  const builtin = BUILTIN_CURRICULUM_SET_MAP.get(cleanId);
+  const builtin = BUILTIN_CURRICULUM_SET_MAP.get(rawId);
   if (builtin) {
     return JSON.parse(JSON.stringify(builtin));
   }
 
-  // 2. Warm server cache check
+  const cleanId = sanitizeSetIdForStorage(rawId);
+  // 2. Warm server cache check (expired entry swept on access, #20 —
+  // otherwise a deleted/unpublished set's stale entry lived forever).
   const cached = serverPublishedSetCache.get(cleanId);
   if (cached && Date.now() - cached.cachedAtMs < SET_CACHE_TTL_MS) {
     if (cached.set?.published === false && !options?.includeUnpublished) {
@@ -809,6 +923,7 @@ export async function getAuthoritativePublishedSet(
     }
     return JSON.parse(JSON.stringify(cached.set));
   }
+  if (cached) serverPublishedSetCache.delete(cleanId);
 
   const db = getAuthoritativeFirestore();
   const snap = await db.collection('lernstudio_sets').doc(cleanId).get();
@@ -827,7 +942,9 @@ export async function getAuthoritativePublishedSet(
     id: String(raw.id || parsed.id || cleanId),
     title: String(raw.title || parsed.title || 'Set'),
     ...(raw.category || parsed.category ? { category: String(raw.category || parsed.category) } : {}),
-    published: raw.published !== false && parsed.published !== false,
+    // Review16 #15: missing `published` (legacy doc) is NOT public —
+    // only an explicit true counts, matching the Firestore rules.
+    published: (raw.published === true || parsed.published === true) && raw.published !== false && parsed.published !== false,
     ...(raw.createdByUid || parsed.createdByUid ? { createdByUid: String(raw.createdByUid || parsed.createdByUid) } : {}),
     ...(raw.createdByTeacherName || parsed.createdByTeacherName
       ? { createdByTeacherName: String(raw.createdByTeacherName || parsed.createdByTeacherName) }
@@ -842,12 +959,12 @@ export async function getAuthoritativePublishedSet(
     return null;
   }
 
-  serverPublishedSetCache.set(cleanId, {
+  setBoundedServerCacheEntry(serverPublishedSetCache, cleanId, {
     set: merged,
     updatedAtIso: merged.updatedAtIso || '',
     hash: computePublishedSetHash(merged),
     cachedAtMs: Date.now()
-  });
+  }, SET_CACHE_TTL_MS, SERVER_PUBLISHED_SET_CACHE_MAX_ENTRIES);
 
   return JSON.parse(JSON.stringify(merged));
 }
@@ -862,6 +979,7 @@ export async function listAuthoritativePublishedSets(options?: {
 
   let q: any = db.collection('lernstudio_sets').orderBy('updatedAtIso', 'desc');
   if (options?.cursor) {
+    if (!isSafeFirestoreDocId(options.cursor)) return { sets: [], nextCursor: null, hasMore: false };
     const cursorSnap = await db.collection('lernstudio_sets').doc(String(options.cursor).trim()).get();
     if (cursorSnap.exists) {
       q = q.startAfter(cursorSnap);
@@ -883,7 +1001,7 @@ export async function listAuthoritativePublishedSets(options?: {
       try { parsed = JSON.parse(raw.payloadJson); } catch { parsed = {}; }
     }
     if (parsed.deleted === true || parsed.isArchived === true) continue;
-    const isPublished = raw.published !== false && parsed.published !== false;
+    const isPublished = (raw.published === true || parsed.published === true) && raw.published !== false && parsed.published !== false; // Review16 #15
     const creatorUid = String(raw.createdByUid || parsed.createdByUid || '').trim();
     if (!isPublished && (!options?.requesterUid || creatorUid !== options.requesterUid)) {
       continue;
@@ -1023,22 +1141,22 @@ export async function saveAuthoritativePublishedSet(
   });
 
   if (dedupedSet) {
-    serverPublishedSetCache.set(clean.id, {
+    setBoundedServerCacheEntry(serverPublishedSetCache, clean.id, {
       set: dedupedSet,
       updatedAtIso: dedupedUpdatedAtIso,
       hash: contentHash,
       cachedAtMs: Date.now()
-    });
+    }, SET_CACHE_TTL_MS, SERVER_PUBLISHED_SET_CACHE_MAX_ENTRIES);
     return { set: dedupedSet, deduplicated: true, wrote: false };
   }
 
   const storedSet = { ...clean, updatedAtIso: nowIso };
-  serverPublishedSetCache.set(clean.id, {
+  setBoundedServerCacheEntry(serverPublishedSetCache, clean.id, {
     set: storedSet,
     updatedAtIso: nowIso,
     hash: contentHash,
     cachedAtMs: Date.now()
-  });
+  }, SET_CACHE_TTL_MS, SERVER_PUBLISHED_SET_CACHE_MAX_ENTRIES);
 
   return { set: storedSet, deduplicated: false, wrote: true };
 }
@@ -1053,7 +1171,7 @@ export async function getAuthoritativeAssignment(
 ): Promise<any | null> {
   if (!id || typeof id !== 'string') return null;
   const cleanId = id.trim();
-  if (!cleanId) return null;
+  if (!isSafeFirestoreDocId(cleanId)) return null;
 
   if (!options?.bypassCache) {
     const cached = serverAssignmentLookupCache.get(cleanId);
@@ -1078,10 +1196,10 @@ export async function getAuthoritativeAssignment(
   }
   const decoded = decodeAssignmentDocument(snap.data());
   if (isCacheableServerAssignment(decoded)) {
-    serverAssignmentLookupCache.set(cleanId, {
+    setBoundedServerCacheEntry(serverAssignmentLookupCache, cleanId, {
       assignment: JSON.parse(JSON.stringify(decoded)),
       cachedAtMs: Date.now()
-    });
+    }, SERVER_ASSIGNMENT_CACHE_TTL_MS, SERVER_ASSIGNMENT_CACHE_MAX_ENTRIES);
   } else {
     serverAssignmentLookupCache.delete(cleanId);
   }
@@ -1317,7 +1435,7 @@ export async function getParentPortalSnapshot(
   ownerUid?: string
 ): Promise<ParentPortalSnapshotDoc | null> {
   const cleanId = String(studentId || '').trim();
-  if (!cleanId) return null;
+  if (!isSafeFirestoreDocId(cleanId)) return null;
   const db = getAuthoritativeFirestore();
   const snap = await db.collection('parent_portal_snapshots').doc(cleanId).get();
   if (!snap.exists) return null;
@@ -1450,11 +1568,6 @@ export async function listSubmissionsByStudentId(
   return out;
 }
 
-const serverGroupAssignmentsCache = new Map<
-  string,
-  { assignments: any[]; cachedAtMs: number }
->();
-
 /**
  * Group homework assignments (ownerUid + groupId), 5-minute in-memory cache.
  * Source of truth for group homework, including assignments not linked to
@@ -1488,10 +1601,10 @@ export async function listAssignmentsByGroup(
   const assignments = (page.assignments || []).filter(
     (a: any) => String(a?.groupId || '').trim() === cleanGroupId
   );
-  serverGroupAssignmentsCache.set(key, {
+  setBoundedServerCacheEntry(serverGroupAssignmentsCache, key, {
     assignments: JSON.parse(JSON.stringify(assignments)),
     cachedAtMs: Date.now()
-  });
+  }, SERVER_GROUP_ASSIGNMENTS_CACHE_TTL_MS, SERVER_GROUP_ASSIGNMENTS_CACHE_MAX_ENTRIES);
   return assignments;
 }
 
@@ -1510,6 +1623,7 @@ export async function listAuthoritativeAssignmentsPage(
     .where('ownerUid', '==', ownerUid.trim())
     .orderBy('createdAt', 'desc');
   if (options?.cursor) {
+    if (!isSafeFirestoreDocId(options.cursor)) return { assignments: [], nextCursor: null, hasMore: false };
     const cursorSnap = await db.collection('homework_assignments').doc(String(options.cursor).trim()).get();
     if (cursorSnap.exists) {
       q = q.startAfter(cursorSnap);
@@ -1539,14 +1653,17 @@ export async function listAuthoritativeAssignments(
 ): Promise<any[]> {
   if (!ownerUid || typeof ownerUid !== 'string') return [];
   const db = getAuthoritativeFirestore();
+  // Review14 #9: never an unbounded list — repeated calls burned the
+  // Firestore quota. Default cap 500 newest (MCP already probes 501);
+  // paginated callers use listAuthoritativeAssignmentsPage.
   let q: any = db
     .collection('homework_assignments')
-    .where('ownerUid', '==', ownerUid.trim());
-  // S8-110: MCP callers pass a cap so an export/status read is bounded;
-  // the teacher API path keeps the full list it has always returned.
-  if (options?.limit && Number.isFinite(options.limit)) {
-    q = q.limit(Math.max(1, Math.floor(options.limit)));
-  }
+    .where('ownerUid', '==', ownerUid.trim())
+    .orderBy('createdAt', 'desc');
+  const cap = options?.limit && Number.isFinite(options.limit)
+    ? Math.min(1000, Math.max(1, Math.floor(options.limit)))
+    : 500;
+  q = q.limit(cap);
   const snap = await q.get();
   return snap.docs
     .map((d: any) => decodeAssignmentDocument(d.data()))
@@ -1562,6 +1679,7 @@ export async function saveAuthoritativeAssignment(assignment: any, verifiedOwner
   }
 
   const cleanId = String(assignment.id).trim();
+  assertSafeFirestoreDocId(cleanId, 'assignment');
   const cleanShortId = assignment.shortId ? String(assignment.shortId).trim() : '';
   if (cleanShortId && !/^[A-Za-z0-9]{6,10}$/.test(cleanShortId)) {
     const err: any = new Error('Invalid shortId format: must be 6-10 alphanumeric characters');
@@ -1679,10 +1797,10 @@ export async function saveAuthoritativeAssignment(assignment: any, verifiedOwner
   });
 
   if (isCacheableServerAssignment(cleaned)) {
-    serverAssignmentLookupCache.set(cleanId, {
+    setBoundedServerCacheEntry(serverAssignmentLookupCache, cleanId, {
       assignment: JSON.parse(JSON.stringify(cleaned)),
       cachedAtMs: Date.now()
-    });
+    }, SERVER_ASSIGNMENT_CACHE_TTL_MS, SERVER_ASSIGNMENT_CACHE_MAX_ENTRIES);
   } else {
     invalidateServerAssignmentCache(cleanId);
   }
@@ -1729,6 +1847,7 @@ export async function restoreAuthoritativeHomeworkShortLink(
 }> {
   const cleanId = String(assignmentId || '').trim();
   const cleanOwnerUid = String(verifiedOwnerUid || '').trim();
+  assertSafeFirestoreDocId(cleanId, 'assignment');
   if (!cleanId) {
     const err: any = new Error('Assignment id is required');
     err.status = 400;
@@ -1853,10 +1972,10 @@ export async function restoreAuthoritativeHomeworkShortLink(
   });
 
   if (restoredAssignment && isCacheableServerAssignment(restoredAssignment)) {
-    serverAssignmentLookupCache.set(cleanId, {
+    setBoundedServerCacheEntry(serverAssignmentLookupCache, cleanId, {
       assignment: JSON.parse(JSON.stringify(restoredAssignment)),
       cachedAtMs: Date.now()
-    });
+    }, SERVER_ASSIGNMENT_CACHE_TTL_MS, SERVER_ASSIGNMENT_CACHE_MAX_ENTRIES);
   } else {
     invalidateServerAssignmentCache(cleanId);
   }
@@ -1885,6 +2004,7 @@ export async function regenerateAuthoritativeHomeworkShortLink(
 }> {
   const cleanId = String(assignmentId || '').trim();
   const cleanOwnerUid = String(verifiedOwnerUid || '').trim();
+  assertSafeFirestoreDocId(cleanId, 'assignment');
   if (!cleanId) {
     const err: any = new Error('Assignment id is required');
     err.status = 400;
@@ -2012,10 +2132,10 @@ export async function regenerateAuthoritativeHomeworkShortLink(
   }
 
   if (updatedAssignment && isCacheableServerAssignment(updatedAssignment)) {
-    serverAssignmentLookupCache.set(cleanId, {
+    setBoundedServerCacheEntry(serverAssignmentLookupCache, cleanId, {
       assignment: JSON.parse(JSON.stringify(updatedAssignment)),
       cachedAtMs: Date.now()
-    });
+    }, SERVER_ASSIGNMENT_CACHE_TTL_MS, SERVER_ASSIGNMENT_CACHE_MAX_ENTRIES);
   } else {
     invalidateServerAssignmentCache(cleanId);
   }
@@ -2051,6 +2171,7 @@ export async function deleteAuthoritativeAssignmentCanonical(id: string, verifie
   }
 
   const cleanId = String(id).trim();
+  assertSafeFirestoreDocId(cleanId, 'assignment');
   const db = getAuthoritativeFirestore();
   const docRef = db.collection('homework_assignments').doc(cleanId);
 
@@ -2075,6 +2196,7 @@ export async function deleteAuthoritativeAssignmentCanonical(id: string, verifie
   const linkedShortSnap = await db
     .collection('homework_short_links')
     .where('assignmentId', '==', cleanId)
+    .limit(50)
     .get();
   for (const sDoc of linkedShortSnap.docs || []) {
     const sData = sDoc.data() || {};
@@ -2207,7 +2329,7 @@ export async function softDeleteAuthoritativeAssignment(id: string, verifiedOwne
 // ============================================================================
 
 export async function getAuthoritativeSubmission(id: string): Promise<any | null> {
-  if (!id || typeof id !== 'string') return null;
+  if (!id || typeof id !== 'string' || !isSafeFirestoreDocId(id)) return null;
   const db = getAuthoritativeFirestore();
   const snap = await db.collection('homework_submissions').doc(id.trim()).get();
   if (!snap.exists) return null;
@@ -2233,6 +2355,7 @@ export async function listAuthoritativeSubmissionsPage(
   }
   q = q.orderBy('completedAt', 'desc');
   if (options?.cursor) {
+    if (!isSafeFirestoreDocId(options.cursor)) return { submissions: [], nextCursor: null, hasMore: false };
     const cursorSnap = await db.collection('homework_submissions').doc(String(options.cursor).trim()).get();
     if (!cursorSnap.exists) {
       // S7-40: a vanished cursor must terminate pagination, not restart at
@@ -2265,13 +2388,15 @@ export async function listAuthoritativeSubmissions(
 ): Promise<any[]> {
   if (!ownerUid || typeof ownerUid !== 'string') return [];
   const db = getAuthoritativeFirestore();
+  // Review14 #9: bounded like listAllSubmissionsByOwner (500 newest);
+  // paginated callers use listAuthoritativeSubmissionsPage.
   let q: any = db
     .collection('homework_submissions')
     .where('ownerUid', '==', ownerUid.trim());
   if (assignmentId) {
     q = q.where('assignmentId', '==', String(assignmentId).trim());
   }
-  const snap = await q.get();
+  const snap = await q.orderBy('completedAt', 'desc').limit(500).get();
   return snap.docs.map((d: any) => decodeSubmissionDocument(d.data())).filter(Boolean);
 }
 
@@ -2417,6 +2542,22 @@ export function studentDataTombstoneId(ownerUid: string, assignmentId: string, k
   return crypto.createHash('sha256').update(`${ownerUid}::${assignmentId}::${kind}::${value}`).digest('hex');
 }
 
+/**
+ * Review12 #9: hard cap on completed submissions per OPEN assignment.
+ * Open mode has no roster — rotating participantId/name minted
+ * unlimited completed docs (up to ~900KB each), burning Firestore
+ * quota and growing the teacher's submission list without bound; the
+ * per-student maxAttempts cap cannot see rotating identities. 500 is
+ * far above a real open class (dozens of participants × a few
+ * attempts). Group assignments are roster-bounded already and exempt.
+ * Uses the existing (ownerUid, assignmentId, status) composite index
+ * (firestore.indexes.json, same index as the in-progress cap); while
+ * that index is not yet deployed in the console, the fallback counts
+ * all statuses with a threshold raised by the in-progress cap, so the
+ * effective bound is 500 with the index and ≤700 without it.
+ */
+export const MAX_COMPLETED_SUBMISSIONS_PER_OPEN_ASSIGNMENT = 500;
+
 export async function saveAuthoritativeSubmission(
   submission: any,
   parentAssignment: any
@@ -2438,6 +2579,7 @@ export async function saveAuthoritativeSubmission(
   }
 
   const subId = String(submission.id).trim();
+  assertSafeFirestoreDocId(subId, 'submission');
   const db = getAuthoritativeFirestore();
   const docRef = db.collection('homework_submissions').doc(subId);
 
@@ -2539,6 +2681,9 @@ export async function saveAuthoritativeSubmission(
   const maxAttemptsEnforced = Number.isFinite(effectiveMaxAttempts) && effectiveMaxAttempts >= 1;
   const incomingIsCompleted =
     cleaned.status === 'completed' || (!cleaned.status && Boolean(cleaned.completedAt));
+  // Review12 #9: store an explicit status so status=='completed'
+  // counts (below) can never be evaded by omitting the field.
+  if (incomingIsCompleted && !cleaned.status) cleaned.status = 'completed';
   // Tenth review: legacy/open submissions carry neither studentId nor
   // participantId — keying attempt checks on those alone let name-only
   // submissions bypass maxAttempts/duplicate checks entirely. Fall back
@@ -2656,6 +2801,72 @@ export async function saveAuthoritativeSubmission(
       }
     }
 
+    // Review12 #9: completed-per-assignment cap for open homework
+    // (see MAX_COMPLETED_SUBMISSIONS_PER_OPEN_ASSIGNMENT). Counted
+    // inside the transaction with a count aggregation (no document
+    // data read; ~1 billed read per 1000 index entries) so concurrent
+    // rotating-identity submissions cannot all pass a stale count.
+    // An idempotent retry of an already-completed doc is exempt (it
+    // is already inside the count); a checkpoint transitioning to
+    // completed is counted.
+    const isOpenAudience =
+      String(cleaned.audienceMode || parentAssignment.audienceMode || 'open') !== 'group';
+    if (incomingIsCompleted && !existingIsCompleted && isOpenAudience) {
+      const cap = MAX_COMPLETED_SUBMISSIONS_PER_OPEN_ASSIGNMENT;
+      const buildCountQuery = (filtered: boolean) => {
+        let q: any = db
+          .collection('homework_submissions')
+          .where('ownerUid', '==', assignmentOwnerUid)
+          .where('assignmentId', '==', String(parentAssignment.id).trim());
+        if (filtered) q = q.where('status', '==', 'completed');
+        return q;
+      };
+      const isMissingIndex = (err: any) =>
+        err?.code === 9 || /index/i.test(String(err?.message || ''));
+      let overCap = false;
+      try {
+        const countSnap = await t.get(buildCountQuery(true).count());
+        overCap = Number(countSnap?.data?.()?.count || 0) >= cap;
+      } catch (err: any) {
+        if (!isMissingIndex(err)) throw err;
+        try {
+          // Index not deployed yet: count every status and raise the
+          // threshold by the per-assignment in-progress cap (200), so
+          // in-progress checkpoints alone can never trip this.
+          const totalSnap = await t.get(buildCountQuery(false).count());
+          overCap = Number(totalSnap?.data?.()?.count || 0) >= cap + 200;
+        } catch (fallbackErr: any) {
+          if (!isMissingIndex(fallbackErr)) throw fallbackErr;
+          // Last resort: bounded doc scan. A full window means the
+          // assignment already holds cap+200 submissions — over cap
+          // by any accounting.
+          const scanSnap = await t.get(buildCountQuery(false).limit(cap + 201));
+          const docs = scanSnap?.docs || [];
+          if (docs.length >= cap + 201) {
+            overCap = true;
+          } else {
+            let completedTotal = 0;
+            for (const priorDoc of docs) {
+              const prior = decodeSubmissionDocument(priorDoc.data());
+              if (!prior || String(prior.id || priorDoc.id) === subId) continue;
+              if (prior.status === 'completed' || (!prior.status && Boolean(prior.completedAt))) {
+                completedTotal += 1;
+              }
+            }
+            overCap = completedTotal >= cap;
+          }
+        }
+      }
+      if (overCap) {
+        const limitErr: any = new Error(
+          `Too many completed submissions for this homework (limit ${cap}). Ask the teacher to create a new homework link.`
+        );
+        limitErr.status = 429;
+        limitErr.code = 'COMPLETED_LIMIT_REACHED';
+        throw limitErr;
+      }
+    }
+
     // S7-29: count completions also when an in-progress checkpoint doc
     // transitions to completed (the normal player path), not only for a
     // brand-new completed doc.
@@ -2749,8 +2960,38 @@ export async function saveAuthoritativeSubmission(
         outcome.sawInProgress &&
         outcome.completedCount < effectiveMaxAttempts
       ) {
-        priorSnap = await t.get(buildPriorQuery(false));
-        outcome = countPriorCompletions(priorSnap);
+        // Review13 #39: BOUNDED rescan — completed-only via the
+        // (ownerUid, assignmentId, status) index, never an unbounded
+        // scan of every submission. With a student filter the window
+        // is this student's completions (exact); name-only identity
+        // gets a 501-doc completed window (the open-assignment
+        // completed cap is 500, so that window is exhaustive there;
+        // group rosters are far smaller in practice).
+        const buildCompletedQuery = (withStudent: boolean) => {
+          let q: any = db
+            .collection('homework_submissions')
+            .where('ownerUid', '==', assignmentOwnerUid)
+            .where('assignmentId', '==', String(parentAssignment.id).trim())
+            .where('status', '==', 'completed');
+          if (withStudent && studentFilterField && studentFilterValue) {
+            q = q.where(studentFilterField, '==', studentFilterValue);
+            return q.limit(priorLimit);
+          }
+          return q.limit(Math.max(priorLimit, MAX_COMPLETED_SUBMISSIONS_PER_OPEN_ASSIGNMENT + 1));
+        };
+        try {
+          priorSnap = await t.get(buildCompletedQuery(true));
+        } catch (err: any) {
+          const missingIndex = err?.code === 9 || /index/i.test(String(err?.message || ''));
+          if (!missingIndex) throw err;
+          priorSnap = await t.get(buildCompletedQuery(false));
+        }
+        const rescanned = countPriorCompletions(priorSnap);
+        // Legacy completed docs without a status field are invisible
+        // to the status query — keep whichever view saw more.
+        if (rescanned.conflictingDoc || rescanned.completedCount > outcome.completedCount) {
+          outcome = rescanned;
+        }
       }
       if (outcome.conflictingDoc) {
         const dupErr: any = new Error(
@@ -2875,6 +3116,16 @@ export async function saveAuthoritativeSubmission(
  * Server-side only (Admin SDK) — no Firestore rules change. Never throws:
  * conflict logging must never fail the submission response.
  */
+// Review13 #38: one conflict write per (assignment, student, attempt)
+// per 10 minutes per instance — a duplicate-rejection flood must not
+// become a Firestore write per request. rejectionCount therefore
+// counts windows, not raw rejections (teacher signal unchanged).
+const duplicateConflictLastWriteMs = new Map<string, number>();
+const DUPLICATE_CONFLICT_WRITE_THROTTLE_MS = 10 * 60 * 1000;
+export function __resetDuplicateConflictThrottleForTesting(): void {
+  duplicateConflictLastWriteMs.clear();
+}
+
 export async function recordDuplicateAttemptConflict(conflict: {
   ownerUid: string;
   assignmentId: string;
@@ -2896,6 +3147,10 @@ export async function recordDuplicateAttemptConflict(conflict: {
   const safe = (v: string): string =>
     String(v || '').replace(/[^A-Za-z0-9_-]+/g, '_').slice(0, 120) || 'unknown';
   const docId = `${safe(assignmentId)}__${safe(studentKey)}__attempt${attemptNumber}`;
+  const lastWrite = duplicateConflictLastWriteMs.get(docId) || 0;
+  if (Date.now() - lastWrite < DUPLICATE_CONFLICT_WRITE_THROTTLE_MS) return;
+  if (duplicateConflictLastWriteMs.size > 5000) duplicateConflictLastWriteMs.clear();
+  duplicateConflictLastWriteMs.set(docId, Date.now());
   try {
     const db = getAuthoritativeFirestore();
     const ref = db.collection('homework_submission_conflicts').doc(docId);
@@ -3007,6 +3262,7 @@ export async function deleteAuthoritativeSubmissionsForStudent(
     .collection('homework_submissions')
     .where('ownerUid', '==', cleanOwner)
     .where('assignmentId', '==', cleanAssignmentId)
+    .limit(1000)
     .get();
   const deletedIds: string[] = [];
   for (const docSnap of snap.docs || []) {
@@ -3016,8 +3272,9 @@ export async function deleteAuthoritativeSubmissionsForStudent(
       (cleanStudentId && String(decoded.studentId || '').trim() === cleanStudentId) ||
       (cleanParticipantId && String(decoded.participantId || '').trim() === cleanParticipantId);
     if (!matchesStudent) continue;
-    await db.collection('homework_submissions').doc(String(decoded.id || docSnap.id)).delete();
-    deletedIds.push(String(decoded.id || docSnap.id));
+    // Delete by the actual doc id, never a stored id field (#31).
+    await db.collection('homework_submissions').doc(docSnap.id).delete();
+    deletedIds.push(docSnap.id);
   }
   return { deletedCount: deletedIds.length, deletedIds };
 }

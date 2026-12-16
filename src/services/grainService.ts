@@ -36,6 +36,7 @@ import {
   parseStandardizedZoomTopic
 } from './zoomSessionStandardizer';
 import { getGroupMeetingLink } from '../utils/groupPlatformUtils';
+import { normalizeDateToISO, parseTime } from '../utils/timeUtils';
 import { isDateMatchingGroupRecurrence } from '../utils/scheduleUtils';
 import {
   loadGrainRecordingMatches,
@@ -134,7 +135,8 @@ interface EphemeralTranscriptEntry {
 
 const ephemeralTranscriptCache = new Map<string, EphemeralTranscriptEntry>();
 let inMemoryGroupLearningRecordsFallback: GrainGroupLearningRecord[] = [];
-let inMemoryRemovedLibraryIdsFallback = new Set<string>();
+export type GrainRemovedLibraryState = Record<string, { removed: boolean; at: number }>;
+let inMemoryRemovedLibraryStateFallback: GrainRemovedLibraryState = {};
 let inMemoryDiscoveredRecordingsFallback: GrainDiscoveredRecording[] = [];
 
 export function clearEphemeralTranscriptCache(): void {
@@ -335,18 +337,83 @@ export function saveGrainIntegrationMeta(next: Partial<GrainIntegrationMetaState
   return merged;
 }
 
-export function loadRemovedGrainLibraryIds(): string[] {
+/**
+ * Review 13 #25: removal state is per-id last-writer-wins
+ * ({removed, at}), not a union-only id set. The old set could only
+ * grow, so restoring deleted recordings locally was undone by the
+ * next sync unioning the peer's copy back in. A restore now writes
+ * {removed:false, at:now}, which beats the peer's older removal;
+ * re-deleting writes a newer {removed:true}. Legacy stored/synced
+ * plain id arrays read as removals at time 0, so any real restore
+ * (at > 0) wins over them.
+ */
+export function loadGrainRemovedLibraryState(): GrainRemovedLibraryState {
   if (typeof window === 'undefined' || typeof localStorage === 'undefined') {
-    return Array.from(inMemoryRemovedLibraryIdsFallback);
+    return { ...inMemoryRemovedLibraryStateFallback };
   }
   try {
     const raw = localStorage.getItem(GRAIN_REMOVED_LIBRARY_IDS_KEY);
-    if (!raw) return Array.from(inMemoryRemovedLibraryIdsFallback);
+    if (!raw) return { ...inMemoryRemovedLibraryStateFallback };
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : [];
+    if (Array.isArray(parsed)) {
+      const state: GrainRemovedLibraryState = {};
+      for (const id of parsed) {
+        if (typeof id === 'string' && id) state[id] = { removed: true, at: 0 };
+      }
+      return state;
+    }
+    if (parsed && typeof parsed === 'object') {
+      const state: GrainRemovedLibraryState = {};
+      for (const [id, v] of Object.entries(parsed as Record<string, any>)) {
+        if (id && v && typeof v === 'object') {
+          state[id] = { removed: Boolean(v.removed), at: Number(v.at) || 0 };
+        }
+      }
+      return state;
+    }
+    return {};
   } catch {
-    return Array.from(inMemoryRemovedLibraryIdsFallback);
+    return { ...inMemoryRemovedLibraryStateFallback };
   }
+}
+
+function saveGrainRemovedLibraryState(state: GrainRemovedLibraryState): void {
+  inMemoryRemovedLibraryStateFallback = { ...state };
+  if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
+    try {
+      localStorage.setItem(GRAIN_REMOVED_LIBRARY_IDS_KEY, JSON.stringify(state));
+    } catch {
+      // Ignore storage errors — the in-memory state already holds it.
+    }
+  }
+}
+
+export function loadRemovedGrainLibraryIds(): string[] {
+  return Object.entries(loadGrainRemovedLibraryState())
+    .filter(([, v]) => v.removed)
+    .map(([id]) => id);
+}
+
+/** Merge a peer's removal state per id (newer `at` wins). Returns true on change. */
+export function applyGrainRemovedLibraryState(
+  incoming: GrainRemovedLibraryState | null | undefined
+): boolean {
+  if (!incoming || typeof incoming !== 'object') return false;
+  const current = loadGrainRemovedLibraryState();
+  let changed = false;
+  for (const [id, v] of Object.entries(incoming)) {
+    if (!id || !v || typeof v !== 'object') continue;
+    const at = Number(v.at) || 0;
+    const existing = current[id];
+    if (!existing || at > existing.at) {
+      current[id] = { removed: Boolean(v.removed), at };
+      changed = true;
+    }
+  }
+  if (!changed) return false;
+  saveGrainRemovedLibraryState(current);
+  dispatchGrainLibraryChanged();
+  return true;
 }
 
 /**
@@ -382,39 +449,25 @@ function dispatchGrainLibraryChanged(): void {
  * time, so the library view hides them on the peer as well.
  */
 export function addRemovedGrainLibraryIds(ids: Iterable<string>): boolean {
-  const clean = Array.from(ids || [])
-    .map((id) => String(id || '').trim())
-    .filter(Boolean);
-  if (clean.length === 0) return false;
-  const current = new Set(loadRemovedGrainLibraryIds());
-  const beforeSize = current.size;
-  for (const id of clean) current.add(id);
-  if (current.size === beforeSize) return false;
-  inMemoryRemovedLibraryIdsFallback = current;
-  if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
-    try {
-      localStorage.setItem(GRAIN_REMOVED_LIBRARY_IDS_KEY, JSON.stringify(Array.from(current)));
-    } catch {
-      // Ignore storage errors — the in-memory set already holds them.
-    }
+  // Legacy peer payload (plain id list, no timestamps): removals at
+  // time 0 — they apply where nothing is known, but never undo a
+  // restore recorded with a real timestamp (#25).
+  const state: GrainRemovedLibraryState = {};
+  for (const id of ids || []) {
+    const clean = String(id || '').trim();
+    if (clean) state[clean] = { removed: true, at: 0 };
   }
-  dispatchGrainLibraryChanged();
-  return true;
+  return applyGrainRemovedLibraryState(state);
 }
 
 export function removeGrainRecordingFromLocalLibrary(recordingId: string): GrainDiscoveredRecording[] {
   const cleanId = String(recordingId || '').trim();
   if (!cleanId) return loadDiscoveredGrainRecordings();
   const alreadyRemoved = loadRemovedGrainLibraryIds().includes(cleanId);
-  inMemoryRemovedLibraryIdsFallback.add(cleanId);
-  if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
-    try {
-      const currentRemoved = new Set(loadRemovedGrainLibraryIds());
-      currentRemoved.add(cleanId);
-      localStorage.setItem(GRAIN_REMOVED_LIBRARY_IDS_KEY, JSON.stringify(Array.from(currentRemoved)));
-    } catch {
-      // Ignore storage errors
-    }
+  if (!alreadyRemoved) {
+    const state = loadGrainRemovedLibraryState();
+    state[cleanId] = { removed: true, at: Date.now() };
+    saveGrainRemovedLibraryState(state);
   }
   const existing = loadDiscoveredGrainRecordings({ includeRemoved: true });
   const updated = existing.map((r) => (r.id === cleanId ? { ...r, removedFromLibrary: true } : r));
@@ -448,15 +501,44 @@ export function buildGrainRecordingUnlinkPatch(
   const cleanId = String(recordingId || '').trim();
   const cleanUrl = String(recordingUrl || '').trim();
   if (!cleanId && !cleanUrl) return null;
-  const meta = lesson.grainMeta;
-  const url1 = (lesson.recordingLink || lesson.report?.recordingLink || '').trim();
-  const url2 = (lesson.recordingLink2 || lesson.report?.recordingLink2 || '').trim();
+  // Review 13 #26: lesson-level and report-level links are checked
+  // SEPARATELY. The old `lesson.recordingLink || report.recordingLink`
+  // mask meant a deleted recording linked only in the report (which
+  // the portal reads first) survived when the lesson link differed;
+  // conversely an id match cleared a teacher-pasted manual link that
+  // pointed somewhere else. A link field is cleared only when it
+  // actually points at this recording (the passed URL or the URL
+  // grainMeta recorded for the slot).
+  const metas = [lesson.grainMeta, lesson.report?.grainMeta].filter(Boolean) as GrainLessonMetadata[];
+  const meta = metas[0];
+  const slotUrls = (part2: boolean): string[] =>
+    [
+      cleanUrl,
+      ...metas.map((m) => String((part2 ? m.recordingUrlPart2 : m.recordingUrl) || '').trim())
+    ].filter(Boolean);
+  const linkMatches = (link: string | undefined, part2: boolean): boolean => {
+    const clean = String(link || '').trim();
+    return clean !== '' && slotUrls(part2).includes(clean);
+  };
+  const idMatches = (part2: boolean): boolean =>
+    cleanId !== '' &&
+    metas.some((m) => (part2 ? m.recordingIdPart2 : m.recordingId) === cleanId);
+  // Detection is by id or by the passed URL only — a slot's own
+  // grainMeta URL matching its own link is a tautology that would
+  // mark BOTH slots. The meta URL is used below only to decide
+  // whether a link field points at this recording (clear vs keep).
+  const linkIsCleanUrl = (link: string | undefined): boolean =>
+    cleanUrl !== '' && String(link || '').trim() === cleanUrl;
   const isPart1 =
-    (cleanId !== '' && meta?.recordingId === cleanId) ||
-    (cleanUrl !== '' && (meta?.recordingUrl === cleanUrl || (url1 !== '' && url1 === cleanUrl)));
+    idMatches(false) ||
+    linkIsCleanUrl(lesson.recordingLink) ||
+    linkIsCleanUrl(lesson.report?.recordingLink) ||
+    metas.some((m) => cleanUrl !== '' && m.recordingUrl === cleanUrl);
   const isPart2 =
-    (cleanId !== '' && meta?.recordingIdPart2 === cleanId) ||
-    (cleanUrl !== '' && (meta?.recordingUrlPart2 === cleanUrl || (url2 !== '' && url2 === cleanUrl)));
+    idMatches(true) ||
+    linkIsCleanUrl(lesson.recordingLink2) ||
+    linkIsCleanUrl(lesson.report?.recordingLink2) ||
+    metas.some((m) => cleanUrl !== '' && m.recordingUrlPart2 === cleanUrl);
   if (!isPart1 && !isPart2) return null;
   const clearedMeta: GrainLessonMetadata = {
     ...(meta || {
@@ -495,22 +577,26 @@ export function buildGrainRecordingUnlinkPatch(
     ),
     lastSyncedAt: new Date().toISOString()
   };
-  // Never write `undefined` into a patch (Firestore rejects undefined
-  // values): drop the slot's classification key instead of nulling it.
   if (isPart1) delete clearedMeta.shareAccessClassification;
   if (isPart2) delete clearedMeta.shareAccessClassificationPart2;
-  const clearedLinks = {
-    ...(isPart1 ? { recordingLink: '' } : {}),
-    ...(isPart2 ? { recordingLink2: '' } : {})
+  // Clear each link field only if it points at this recording; a
+  // differing manual link in the other copy stays untouched.
+  const lessonLinks = {
+    ...(isPart1 && linkMatches(lesson.recordingLink, false) ? { recordingLink: '' } : {}),
+    ...(isPart2 && linkMatches(lesson.recordingLink2, true) ? { recordingLink2: '' } : {})
+  };
+  const reportLinks = {
+    ...(isPart1 && linkMatches(lesson.report?.recordingLink, false) ? { recordingLink: '' } : {}),
+    ...(isPart2 && linkMatches(lesson.report?.recordingLink2, true) ? { recordingLink2: '' } : {})
   };
   const patch: Partial<Lesson> = {
-    ...clearedLinks,
+    ...lessonLinks,
     grainMeta: clearedMeta,
     ...(lesson.report
       ? {
           report: {
             ...lesson.report,
-            ...clearedLinks,
+            ...reportLinks,
             grainMeta: clearedMeta
           }
         }
@@ -526,13 +612,15 @@ export function restoreRemovedGrainLibraryEntries(): GrainDiscoveredRecording[] 
   // were actually hidden (in the removed set) — the caller reports that
   // count.
   const removedSet = new Set(loadRemovedGrainLibraryIds());
-  inMemoryRemovedLibraryIdsFallback.clear();
-  if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
-    try {
-      localStorage.removeItem(GRAIN_REMOVED_LIBRARY_IDS_KEY);
-    } catch {
-      // Ignore
-    }
+  if (removedSet.size > 0) {
+    // #25: record the restore with a timestamp (not a bare clear) so
+    // it survives the next sync instead of being unioned back, and
+    // dispatch so the settings record carrying it is re-sent.
+    const state = loadGrainRemovedLibraryState();
+    const now = Date.now();
+    for (const id of removedSet) state[id] = { removed: false, at: now };
+    saveGrainRemovedLibraryState(state);
+    dispatchGrainLibraryChanged();
   }
   const existing = loadDiscoveredGrainRecordings({ includeRemoved: true }).map((r) => ({
     ...r,
@@ -2510,7 +2598,7 @@ export function deleteGrainLearningRule(
 
 export function __resetGrainGroupLearningForTesting(): void {
   inMemoryGroupLearningRecordsFallback = [];
-  inMemoryRemovedLibraryIdsFallback.clear();
+  inMemoryRemovedLibraryStateFallback = {};
   if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
     try {
       localStorage.removeItem(GRAIN_GROUP_LEARNING_STORAGE_KEY);
@@ -2972,29 +3060,23 @@ function parseLessonDateTimeMinutes(dateStr: string, timeStr?: string): {
   weekday: number;
   epochMsLocal: number;
 } {
-  const cleanDate = String(dateStr || '').trim();
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
+  // Review 13 #27: reuse timeUtils — the old local regex read Arabic
+  // numerals, seconds and "p.m." forms as midnight, so those lessons
+  // never matched their recordings. normalizeDateToISO also accepts
+  // DD/MM/YYYY and Arabic-numeral dates.
+  const cleanDate = normalizeDateToISO(String(dateStr || ''));
+  if (!cleanDate) {
     return { valid: false, dateYmd: '', minutesOfDay: 0, weekday: 0, epochMsLocal: 0 };
   }
-
-  let hours = 0;
-  let minutes = 0;
-  const rawTime = String(timeStr || '00:00').trim();
-  const amPmMatch = /^(\d{1,2}):(\d{2})\s*(AM|PM|ص|م)?$/i.exec(rawTime);
-  if (amPmMatch) {
-    hours = parseInt(amPmMatch[1], 10);
-    minutes = parseInt(amPmMatch[2], 10);
-    const mer = (amPmMatch[3] || '').toUpperCase();
-    if ((mer === 'PM' || mer === 'م') && hours < 12) hours += 12;
-    if ((mer === 'AM' || mer === 'ص') && hours === 12) hours = 0;
-  }
-
+  const minutesOfDay = parseTime(String(timeStr || '00:00'));
+  const hours = Math.floor(minutesOfDay / 60);
+  const minutes = minutesOfDay % 60;
   const [y, m, d] = cleanDate.split('-').map(Number);
   const dt = new Date(y, m - 1, d, hours, minutes, 0, 0);
   return {
     valid: !isNaN(dt.getTime()),
     dateYmd: cleanDate,
-    minutesOfDay: hours * 60 + minutes,
+    minutesOfDay,
     weekday: !isNaN(dt.getTime()) ? dt.getDay() : 0,
     epochMsLocal: dt.getTime()
   };
@@ -3175,11 +3257,7 @@ export function findCancelledLessonForRecording(
     const slotSession = groupSessions.find(
       (s) =>
         s.weekday === lessonTime.weekday &&
-        Math.abs(
-          Number(s.startTime.slice(0, 2)) * 60 +
-            Number(s.startTime.slice(3, 5)) -
-            lessonTime.minutesOfDay
-        ) <= 30
+        Math.abs(parseTime(s.startTime || '') - lessonTime.minutesOfDay) <= 30
     );
 
     // 1. Zoom meeting ID: the lesson's slot session, the lesson/group link,
@@ -3473,7 +3551,7 @@ export function evaluateRecordingMatchAgainstLessons(
     const group = activeGroups.find((g) => g.id === lesson.groupId);
     const groupSessions = weeklySessions.filter((s) => s.groupId === lesson.groupId);
     const matchedActiveSessionBySlot = groupSessions.find(
-      (s) => s.weekday === lessonTime.weekday && Math.abs(Number(s.startTime.slice(0, 2)) * 60 + Number(s.startTime.slice(3, 5)) - lessonTime.minutesOfDay) <= 30
+      (s) => s.weekday === lessonTime.weekday && Math.abs(parseTime(s.startTime || '') - lessonTime.minutesOfDay) <= 30
     );
 
     const rawLessonZoom =
@@ -3726,8 +3804,7 @@ export function evaluateRecordingMatchAgainstLessons(
         const [topicH, topicM] = parsedStdTopic.startTime.split(':').map(Number);
         const topicMinutes = topicH * 60 + topicM;
         const slotMinutes = matchedActiveSessionBySlot
-          ? Number(matchedActiveSessionBySlot.startTime.slice(0, 2)) * 60 +
-            Number(matchedActiveSessionBySlot.startTime.slice(3, 5))
+          ? parseTime(matchedActiveSessionBySlot.startTime || '')
           : -1;
         if (
           topicWeekday === lessonTime.weekday &&
@@ -3738,11 +3815,15 @@ export function evaluateRecordingMatchAgainstLessons(
       }
     }
 
-    // Tier 4 Calendar Event UID Match
+    // Tier 4 Calendar Event UID Match. Review 13 #28: the UID must
+    // belong to THIS lesson's slot session — a recurring event shares
+    // one UID, and group-level matching gave the second same-day
+    // lesson the first slot's UID evidence.
     let calendarUidMatched = false;
-    const matchedCalendarSession = cleanRecCalendarUid
-      ? groupSessions.find(sessionMatchesCalendarUid)
-      : undefined;
+    const matchedCalendarSession =
+      cleanRecCalendarUid && matchedActiveSessionBySlot && sessionMatchesCalendarUid(matchedActiveSessionBySlot)
+        ? matchedActiveSessionBySlot
+        : undefined;
     if (matchedCalendarSession) {
       calendarUidMatched = true;
       matchedZoomSession = matchedZoomSession || matchedCalendarSession;
@@ -4431,9 +4512,18 @@ export function detectGrainTwoPartRecordingPairs(options: {
     };
 
     if (lessonRecordings.length >= 2) {
+      // Review 12 #27: with >=3 candidates (A,B,C each ~40m apart) the
+      // all-pairs loop paired A-B, then B-C, clobbering B into part 1
+      // of C while A still pointed at B — asymmetric pairings. A
+      // recording paired for this lesson is out of later pairs
+      // (disjoint pairs among 4+ recordings still form).
+      const pairedThisLesson = new Set<string>();
       // Find a pair (earlier, later) separated by [cfg.minGapMinutes, cfg.maxGapMinutes] (e.g. 40, 41, 42 minutes)
       for (let i = 0; i < lessonRecordings.length; i++) {
         for (let j = i + 1; j < lessonRecordings.length; j++) {
+          if (pairedThisLesson.has(lessonRecordings[i].id) || pairedThisLesson.has(lessonRecordings[j].id)) {
+            continue;
+          }
           const earlier = byId.get(lessonRecordings[i].id)!;
           const later = byId.get(lessonRecordings[j].id)!;
 
@@ -4512,6 +4602,8 @@ export function detectGrainTwoPartRecordingPairs(options: {
               ])
             )
           });
+          pairedThisLesson.add(earlier.id);
+          pairedThisLesson.add(later.id);
         }
       }
     } else if (lessonRecordings.length === 1 && existingPart1Id && existingPart1Timestamp) {

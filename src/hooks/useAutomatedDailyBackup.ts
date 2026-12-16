@@ -41,7 +41,7 @@ import {
   AUTO_BACKUP_HISTORY_INDEX_KEY,
   autoBackupSnapshotKey,
   pruneAutoBackupSnapshotMetas,
-  readAutoBackupSnapshotIndex
+  readAutoBackupSnapshotIndexDetailed
 } from '../services/autoBackupSnapshots';
 import type { AutoBackupSnapshotMeta } from '../services/autoBackupSnapshots';
 
@@ -165,6 +165,21 @@ export const useAutomatedDailyBackup = () => {
               );
             }
 
+            // R12-11: read the index FIRST, in its detailed form. A
+            // corrupt index reads back as [] — merging into that and
+            // rewriting it unlisted EVERY old snapshot, orphaning their
+            // per-date data keys (same refusal deleteAutoBackupSnapshot
+            // already makes). Write nothing, delete nothing, and throw
+            // so the failure flag surfaces it instead of silently
+            // losing the whole snapshot history.
+            const { metas: existingMetas, corrupt: indexCorrupt } =
+              await readAutoBackupSnapshotIndexDetailed();
+            if (indexCorrupt) {
+              throw new Error(
+                'Auto-backup snapshot index is corrupt — refusing to overwrite it so existing snapshots are not orphaned. Free up storage and try again.'
+              );
+            }
+
             // H1: one IndexedDB key per snapshot (dl_auto_backup_snapshot_<date>);
             // the history key is only the metadata index. Write the data key
             // BEFORE the index, so the index never points at a missing key.
@@ -175,13 +190,19 @@ export const useAutomatedDailyBackup = () => {
             };
             await storage.setItem(autoBackupSnapshotKey(todayStr), dataStr);
 
-            const existingMetas = await readAutoBackupSnapshotIndex();
             const mergedMetas = [newMeta, ...existingMetas.filter((m) => m.date !== todayStr)];
 
             // Enforce retention limit: the user-configured count AND the
             // 20 MB total size cap (P2-21) — oldest snapshots drop first.
             const keptMetas = pruneAutoBackupSnapshotMetas(mergedMetas, retentionCount);
             const droppedMetas = mergedMetas.filter((m) => !keptMetas.includes(m));
+            // R12-11: write the new index BEFORE deleting dropped
+            // snapshots. The old order deleted first — an index-write
+            // failure then left the old index listing snapshots whose
+            // data was already gone (listed but unrestorable). Now an
+            // index failure leaves every listed snapshot intact, and a
+            // delete failure only leaves a harmless orphan key.
+            await storage.setItem(AUTO_BACKUP_HISTORY_INDEX_KEY, JSON.stringify(keptMetas));
             for (const dropped of droppedMetas) {
               try {
                 await storage.removeItem(autoBackupSnapshotKey(dropped.date));
@@ -189,7 +210,6 @@ export const useAutomatedDailyBackup = () => {
                 // A leftover orphan key is harmless; the index no longer lists it.
               }
             }
-            await storage.setItem(AUTO_BACKUP_HISTORY_INDEX_KEY, JSON.stringify(keptMetas));
           }
 
           // 3. Update last auto backup date marker

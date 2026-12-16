@@ -83,8 +83,14 @@ export async function readAutoBackupSnapshotIndexDetailed(): Promise<{
   );
   if (hasLegacyPayload) {
     const metas: AutoBackupSnapshotMeta[] = [];
+    const seenDates = new Set<string>();
+    let allPayloadsStored = true;
     for (const entry of parsed as any[]) {
       if (!entry || typeof entry.date !== 'string') continue;
+      // Duplicate dates share one per-date key: keep the first (newest)
+      // entry only, or a later duplicate would overwrite its payload.
+      if (seenDates.has(entry.date)) continue;
+      seenDates.add(entry.date);
       metas.push({
         date: entry.date,
         timestamp: typeof entry.timestamp === 'string' ? entry.timestamp : '',
@@ -93,16 +99,25 @@ export async function readAutoBackupSnapshotIndexDetailed(): Promise<{
       if (typeof entry.data === 'string') {
         try {
           await storage.setItem(autoBackupSnapshotKey(entry.date), entry.data);
+          // Read back: a write that silently landed nowhere must not
+          // let the index rewrite below destroy the only copy.
+          const stored = await storage.getItem(autoBackupSnapshotKey(entry.date));
+          if (stored !== entry.data) allPayloadsStored = false;
         } catch {
-          // One snapshot failing to split out must not block the rest.
+          allPayloadsStored = false;
         }
       }
     }
-    try {
-      await storage.setItem(AUTO_BACKUP_HISTORY_INDEX_KEY, JSON.stringify(metas));
-    } catch {
-      // The per-date keys are already written; the index rewrite retries
-      // on the next read (legacy entries are detected again).
+    // R14-1: only replace the legacy blob (the sole copy of every
+    // payload) with metadata once EVERY payload is verified stored
+    // under its own key. On any failure the legacy blob stays intact
+    // and migration retries on the next read.
+    if (allPayloadsStored) {
+      try {
+        await storage.setItem(AUTO_BACKUP_HISTORY_INDEX_KEY, JSON.stringify(metas));
+      } catch {
+        // Per-date keys are written; index rewrite retries next read.
+      }
     }
     return { metas, corrupt: false };
   }

@@ -8,6 +8,7 @@ import {
   Student,
   ZoomMeetingHistory
 } from '../types';
+import { normalizeSearchText } from '../utils/nameUtils';
 import {
   classifyGrainRecordingShareAccess,
   normalizeZoomMeetingUrl
@@ -899,7 +900,7 @@ export function filterGrainLibraryEntries(
     students?: Student[];
   }
 ): GrainLibraryEntry[] {
-  const q = (filters.searchQuery || '').trim().toLowerCase();
+  const q = normalizeSearchText(filters.searchQuery);
   const statusFilter = filters.statusFilter || 'all';
   const groupFilter = filters.groupFilter || 'all';
   const studentFilter = filters.studentFilter || 'all';
@@ -949,21 +950,50 @@ export function filterGrainLibraryEntries(
     }
 
     if (studentFilter !== 'all') {
-      const matchesStudentLesson = entry.recognition.lesson?.studentId === studentFilter;
-      const matchesStudentGroup = Boolean(targetStudent?.groupId) && entryGroupId === targetStudent?.groupId;
-      if (!matchesStudentLesson && !matchesStudentGroup) {
+      const lesson = entry.recognition.lesson;
+      // Review 14 #64: membership at recording time, not only the
+      // student's CURRENT group — a student who moved groups (or was
+      // archived from it) vanished from their old recordings. Evidence:
+      // the lesson's own student/attendance/payment records, then
+      // current + previous + history + archived group ids.
+      const inLessonRecords =
+        lesson?.studentId === studentFilter ||
+        Boolean(lesson?.report?.studentAttendance?.[studentFilter]) ||
+        Boolean(lesson?.studentPayments?.[studentFilter]) ||
+        Boolean(lesson?.whatsAppDispatchedStudents?.[studentFilter]);
+      const memberGroupIds = new Set(
+        [
+          targetStudent?.groupId,
+          targetStudent?.archivedGroupId,
+          ...(targetStudent?.previousGroupIds || []),
+          ...(targetStudent?.groupHistory || []).map((h) => h.groupId)
+        ].filter(Boolean)
+      );
+      const matchesStudentGroup = Boolean(entryGroupId) && memberGroupIds.has(entryGroupId);
+      if (!inLessonRecords && !matchesStudentGroup) {
         return false;
       }
     }
 
     if (q) {
-      const titleHit = entry.title.toLowerCase().includes(q);
-      const groupHit = (entry.recognition.groupName || '').toLowerCase().includes(q);
-      const sessionHit = (entry.recognition.session?.sessionCode || '').toLowerCase().includes(q);
-      const dateHit = entry.dateYmd.toLowerCase().includes(q);
-      const zoomHit = (entry.zoomMeetingId || '').toLowerCase().includes(q);
-      const partHit = entry.participantNames.some((p) => p.toLowerCase().includes(q));
-      if (!titleHit && !groupHit && !sessionHit && !dateHit && !zoomHit && !partHit) {
+      // Review 14 #64: search every segment title/Zoom id (Part 2 often
+      // carries a different title), the linked lesson/group names, with
+      // the shared Arabic/German-folding normalizer (#63).
+      const lesson = entry.recognition.lesson;
+      const haystacks = [
+        entry.title,
+        ...entry.segments.flatMap((seg) => [seg.title, seg.zoomMeetingId || '']),
+        entry.recognition.groupName || '',
+        entry.recognition.group?.name || '',
+        entry.recognition.session?.sessionCode || '',
+        lesson?.title || '',
+        lesson?.groupName || '',
+        lesson?.studentName || '',
+        entry.dateYmd,
+        entry.zoomMeetingId || '',
+        ...entry.participantNames
+      ];
+      if (!haystacks.some((h) => normalizeSearchText(h).includes(q))) {
         return false;
       }
     }

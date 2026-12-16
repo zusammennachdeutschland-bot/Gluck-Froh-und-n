@@ -36,7 +36,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
-import { collection, doc, getDocFromServer, onSnapshot, orderBy, query, updateDoc, where } from 'firebase/firestore';
+import { collection, doc, getDocFromServer, onSnapshot, orderBy, query, runTransaction, where } from 'firebase/firestore';
 import { auth, db } from '../shared/firebaseCloudSync';
 import {
   TEACHER_COMMANDS_COLLECTION,
@@ -65,6 +65,16 @@ export interface TeacherCommandStore {
    * approve() keeps its previous behaviour (execute without re-reading).
    */
   getCommand?: (id: string) => Promise<TeacherCommandDoc | null>;
+  /**
+   * Review13 #10: atomically claim a pending command (pending ->
+   * claimed in one transaction) BEFORE executing it, so two devices
+   * approving at once cannot both execute. Returns the claimed doc,
+   * or null when it was no longer pending (the other device won).
+   * Optional for old test fakes; throws on transport/rules failure —
+   * approve() then falls back to the re-read guard (pre-claim-rules
+   * deployments keep working, race residual until rules publish).
+   */
+  claimCommand?: (id: string) => Promise<TeacherCommandDoc | null>;
 }
 
 /**
@@ -109,10 +119,31 @@ export function createFirestoreTeacherCommandStore(uid: string): TeacherCommandS
       );
     },
     async updateStatus(id, status, result) {
-      // Truncate the message to the rules cap (see
+      // Review13 #10: transactional write-back — only pending/claimed
+      // docs transition; a doc another device already decided (or
+      // claimed and finished) is never overwritten. Truncate the
+      // message to the rules cap (see
       // TEACHER_COMMAND_RESULT_MESSAGE_MAX_CHARS above) so a long
       // executor message can never deny this write.
-      await updateDoc(doc(db, TEACHER_COMMANDS_COLLECTION, id), { status, result: truncateTeacherCommandResult(result) });
+      const ref = doc(db, TEACHER_COMMANDS_COLLECTION, id);
+      await runTransaction(db, async (t) => {
+        const snap = await t.get(ref);
+        if (!snap.exists()) return;
+        const current = (snap.data() as TeacherCommandDoc).status;
+        if (current !== 'pending' && current !== 'claimed') return;
+        t.update(ref, { status, result: truncateTeacherCommandResult(result) });
+      });
+    },
+    async claimCommand(id) {
+      const ref = doc(db, TEACHER_COMMANDS_COLLECTION, id);
+      return runTransaction(db, async (t) => {
+        const snap = await t.get(ref);
+        if (!snap.exists()) return null;
+        const data = snap.data() as Omit<TeacherCommandDoc, 'id'>;
+        if (data.status !== 'pending') return null;
+        t.update(ref, { status: 'claimed', result: { ok: false, message: 'executing' } });
+        return { id: snap.id, ...data };
+      });
     },
     async getCommand(id) {
       // P2-32: server-only re-read. Default getDoc may serve the
@@ -348,8 +379,10 @@ export class TeacherCommandInbox {
           return;
         }
         if (!live || live.status !== 'pending') {
-          if (live && live.status !== 'pending') {
+          if (live && live.status !== 'pending' && live.status !== 'claimed') {
             this.markDecided(cmd.id, live.status, live.result ?? { ok: live.status === 'applied', message: 'already decided' });
+          } else if (live?.status === 'claimed') {
+            this.markDecided(cmd.id, 'failed', { ok: false, message: 'already claimed by another device' });
           }
           return;
         }
@@ -376,6 +409,22 @@ export class TeacherCommandInbox {
           return;
         }
       }
+      // Review13 #10: atomic claim before execution. Null = another
+      // device claimed/decided first — do not execute. A throw (old
+      // rules without 'claimed', offline) falls back to the re-read
+      // guard above so approval never breaks pre-publish.
+      if (this.opts.store.claimCommand) {
+        try {
+          const claimed = await this.opts.store.claimCommand(cmd.id);
+          if (!claimed) {
+            this.markDecided(cmd.id, 'failed', { ok: false, message: 'already claimed by another device' });
+            return;
+          }
+          toExecute = claimed;
+        } catch (err) {
+          console.warn('[teacherCommands] claim failed, falling back to re-read guard:', cmd.id, err);
+        }
+      }
       const executor = this.opts.executor ?? (await loadExecutor());
       const result = await executor(toExecute, this.ctx);
       // M2: re-read BEFORE writing back (see git history): if another
@@ -384,7 +433,7 @@ export class TeacherCommandInbox {
       if (this.opts.store.getCommand) {
         try {
           const live = await this.opts.store.getCommand(cmd.id);
-          stillPending = !!live && live.status === 'pending';
+          stillPending = !!live && (live.status === 'pending' || live.status === 'claimed');
         } catch {
           stillPending = true;
         }
@@ -417,6 +466,22 @@ export class TeacherCommandInbox {
     if (!cmd || this.busy) return;
     this.busy = true;
     this.executedIds.add(cmd.id);
+    // Review13 #10: claim first — if another device already claimed it
+    // for execution, this reject must not pretend it stopped anything.
+    if (this.opts.store.claimCommand) {
+      try {
+        const claimed = await this.opts.store.claimCommand(cmd.id);
+        if (!claimed) {
+          this.markDecided(cmd.id, 'failed', { ok: false, message: 'already claimed by another device' });
+          this.queue = this.queue.filter((d) => d.id !== cmd.id);
+          this.busy = false;
+          this.emit();
+          return;
+        }
+      } catch {
+        // Old rules/offline: fall through to the plain write-back.
+      }
+    }
     this.markDecided(cmd.id, 'rejected', { ok: false, message: 'rejected by teacher' });
     try {
       await this.opts.store.updateStatus(cmd.id, 'rejected', { ok: false, message: 'rejected by teacher' });

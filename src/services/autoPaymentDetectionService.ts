@@ -32,6 +32,7 @@ import {
   hasInstaPayEnglishMarkers,
 } from '../utils/instapaySmsParser';
 import {
+  hasVodafoneCashTransferMarkers,
   isKnownVodafoneCashSender,
   normalizePhoneDigits,
   parseVodafoneCashSms,
@@ -125,6 +126,11 @@ export interface DetectedTransfer {
   coverageKind?: CoverageKind;
   /** PaymentRecord id created on confirmation, when confirmed. */
   confirmedPaymentId?: string;
+  /** Review 2026-12-16 (#6): allocations already recorded for this
+   * transfer before a partial failure. A retry must skip these cycles
+   * and split only the unrecorded remainder — re-splitting the full
+   * amount over the remaining cycle recorded 1800 for a 1200 transfer. */
+  recordedAllocations?: { cycleId: string; studentId: string; amount: number }[];
 }
 
 export interface SenderPaymentMapping {
@@ -601,6 +607,38 @@ export async function clearAllSenderMappings(store: DetectionStore): Promise<voi
   await store.saveMappings([]);
 }
 
+/** #6: what a (re)confirm still has to record for this transfer. */
+export function remainingTransferAllocations(
+  transfer: Pick<DetectedTransfer, 'amount' | 'recordedAllocations'>,
+  selected: DuePaymentCycle[]
+): { amountLeft: number; cycles: DuePaymentCycle[] } {
+  const recorded = transfer.recordedAllocations || [];
+  const recordedCycleIds = new Set(recorded.map(r => r.cycleId));
+  const recordedTotal = recorded.reduce((sum, r) => sum + (Number(r.amount) || 0), 0);
+  return {
+    amountLeft: Math.max(0, Math.round(((Number(transfer.amount) || 0) - recordedTotal) * 100) / 100),
+    cycles: (selected || []).filter(c => !recordedCycleIds.has(c.id)),
+  };
+}
+
+/** #6: persist one recorded allocation immediately, before the next. */
+export async function recordTransferAllocation(
+  store: DetectionStore,
+  reference: string,
+  allocation: { cycleId: string; studentId: string; amount: number }
+): Promise<void> {
+  const list = await store.loadDetected();
+  const refKey = normalizeTransferReference(reference);
+  await store.saveDetected(
+    list.map((d) => {
+      if (normalizeTransferReference(d.id) !== refKey && normalizeTransferReference(d.reference) !== refKey) return d;
+      const existing = d.recordedAllocations || [];
+      if (existing.some(r => r.cycleId === allocation.cycleId)) return d;
+      return { ...d, recordedAllocations: [...existing, allocation] };
+    })
+  );
+}
+
 export async function markDetectedConfirmed(
   store: DetectionStore,
   reference: string,
@@ -759,7 +797,13 @@ export async function parseTransferMessage(
   const isVfCash = isKnownVodafoneCashSender(sender);
   if (isVfCash) {
     const expected: TransferSource = 'vodafonecash';
-    const aiEnabled = aiOpts !== null && aiOpts?.enabled !== false;
+    // Content gate (review16 #3), mirroring the InstaPay marker gate:
+    // only transfer-like Vodafone mail may reach the AI — OTP /
+    // balance / promo / outbound messages from a Vodafone sender are
+    // never sent externally. They still fall to the regex below,
+    // which rejects anything that is not the strict transfer shape.
+    const aiEnabled =
+      aiOpts !== null && aiOpts?.enabled !== false && hasVodafoneCashTransferMarkers(body);
     if (aiEnabled) {
       let ai: AiParsedTransfer | null = null;
       try {

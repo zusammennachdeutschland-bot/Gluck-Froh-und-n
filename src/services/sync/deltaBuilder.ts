@@ -246,6 +246,10 @@ export function splitDeltaByEntityType(delta: SyncDeltaPayload): SyncDeltaPayloa
       delete (chunk as any).deferredRecordIds;
       // S8-37: full-response request rides the first chunk only.
       delete (chunk as any).requestFullSync;
+      // R14-50: tombstones + watermark acks ride the first chunk only —
+      // repeating them in every slice defeated the byte cap.
+      chunk.purgedRecords = [];
+      chunk.peerWatermarks = {};
     }
     return chunk;
   });
@@ -336,6 +340,27 @@ export function mergeResponseDeltas(deltas: SyncDeltaPayload[]): SyncDeltaPayloa
  * own 25 s budget instead of sharing one.
  */
 export const SYNC_EXCHANGE_CHUNK_RECORD_THRESHOLD = 250;
+
+/** Approximate JSON size of a delta's payload parts. */
+export function estimateDeltaBytes(delta: SyncDeltaPayload): number {
+  let bytes = 0;
+  const add = (v: unknown) => {
+    try { bytes += JSON.stringify(v)?.length || 0; } catch { /* unserializable: ignore */ }
+  };
+  for (const items of Object.values(delta?.records || {})) {
+    if (Array.isArray(items)) items.forEach(add);
+  }
+  add(delta?.purgedRecords || []);
+  add(delta?.syncEvents || []);
+  return bytes;
+}
+
+/** R14-50: chunk by SIZE as well as count — a few huge records (sets
+ * with embedded data) used to ride one 25s request unchunked. */
+export function shouldChunkDelta(delta: SyncDeltaPayload): boolean {
+  return countDeltaRecords(delta) > SYNC_EXCHANGE_CHUNK_RECORD_THRESHOLD ||
+    estimateDeltaBytes(delta) > SYNC_CHUNK_MAX_BYTES;
+}
 
 export function countDeltaRecords(delta: SyncDeltaPayload): number {
   return Object.values(delta.records || {}).reduce(

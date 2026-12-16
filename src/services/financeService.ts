@@ -1,4 +1,4 @@
-import { FinanceAccount, FinanceTransaction, PaymentRecord } from '../types';
+import { FinanceAccount, FinanceInstallment, FinanceRecurring, FinanceTransaction, PaymentRecord } from '../types';
 import { v4 as uuidv4 } from 'uuid';
 
 /**
@@ -155,6 +155,98 @@ export const resolveFinanceAccountId = (
   return live[0]?.id || defaultId;
 };
 
+/**
+ * Review 2026-12-16 (#6): what deleting a finance account actually
+ * costs, so the delete confirm can name it instead of a generic
+ * "are you sure?". Deletion is a soft delete: the balance drops out of
+ * every total (lists filter `deleted`), and any still-live recurring
+ * bill / installment pointing at the account resolves to the DEFAULT
+ * account at pay time (resolveFinanceAccountId) — silently, unless the
+ * teacher was warned here. Counts only records that can still pay:
+ * active recurring bills and uncompleted installments. Pure.
+ */
+export interface FinanceAccountDeletionImpact {
+  balance: number;
+  transactionCount: number;
+  recurringCount: number;
+  installmentCount: number;
+  hasImpact: boolean;
+}
+
+export const getFinanceAccountDeletionImpact = (
+  account: FinanceAccount,
+  transactions: FinanceTransaction[] = [],
+  recurring: FinanceRecurring[] = [],
+  installments: FinanceInstallment[] = []
+): FinanceAccountDeletionImpact => {
+  const balance = Number(account?.currentBalance) || 0;
+  const transactionCount = (transactions || []).filter(
+    tx => tx && !tx.deleted && (tx.accountId === account?.id || tx.toAccountId === account?.id)
+  ).length;
+  const recurringCount = (recurring || []).filter(
+    r => r && !r.deleted && r.isActive !== false && r.accountId === account?.id
+  ).length;
+  const installmentCount = (installments || []).filter(
+    i => i && !i.deleted && i.status !== 'completed' && i.accountId === account?.id
+  ).length;
+  return {
+    balance,
+    transactionCount,
+    recurringCount,
+    installmentCount,
+    hasImpact: Math.abs(balance) > 0.004 || transactionCount > 0 || recurringCount > 0 || installmentCount > 0,
+  };
+};
+
+/**
+ * Review 2026-12-16 (#24): one installment's monthly-equivalent
+ * commitment. Yearly plans used to contribute 0 to the monthly total.
+ */
+export const monthlyCommitmentForInstallment = (frequency: string, installmentAmount: number): number => {
+  const amt = Math.max(0, Number(installmentAmount) || 0);
+  if (frequency === 'weekly') return amt * 4;
+  if (frequency === 'yearly') return Math.round((amt / 12) * 100) / 100;
+  if (frequency === 'daily') return amt * 30;
+  return amt; // monthly (and legacy unknown frequencies read as monthly)
+};
+
+/**
+ * Review 2026-12-16 (#4): balances grouped by currency. Summing every
+ * account and labelling the total EGP counted a 100 USD balance as
+ * 100 EGP. No FX rate exists in the app and none may be invented —
+ * each currency totals separately.
+ */
+export const sumAccountBalancesByCurrency = (
+  accounts: FinanceAccount[],
+  valueOf: (acc: FinanceAccount) => number
+): { currency: string; total: number }[] => {
+  const byCurrency = new Map<string, number>();
+  for (const acc of accounts || []) {
+    if (!acc || acc.deleted) continue;
+    const currency = (acc.currency || 'EGP').toUpperCase();
+    byCurrency.set(currency, Math.round(((byCurrency.get(currency) || 0) + (Number(valueOf(acc)) || 0)) * 100) / 100);
+  }
+  return [...byCurrency.entries()]
+    .map(([currency, total]) => ({ currency, total }))
+    .sort((a, b) => (a.currency === 'EGP' ? -1 : b.currency === 'EGP' ? 1 : a.currency.localeCompare(b.currency)));
+};
+
+/** #4: a transfer between different currencies has no honest 1:1 amount. */
+export const isCrossCurrencyTransfer = (
+  from: { currency?: string } | undefined | null,
+  to: { currency?: string } | undefined | null
+): boolean => !!from && !!to
+  && (from.currency || 'EGP').toUpperCase() !== (to.currency || 'EGP').toUpperCase();
+
+/** #4: currency of the account a transaction belongs to (EGP when unknown). */
+export const transactionCurrency = (
+  tx: { accountId?: string },
+  accounts: FinanceAccount[]
+): string => {
+  const acc = (accounts || []).find(a => a && !a.deleted && a.id === tx?.accountId);
+  return (acc?.currency || 'EGP').toUpperCase();
+};
+
 export const calculateAccountPerformance = (
   accountId: string,
   transactions: FinanceTransaction[],
@@ -198,13 +290,16 @@ export const calculateAccountPerformance = (
   return { todayChange, monthChange };
 };
 
-export const calculateTodaysIncome = (transactions: FinanceTransaction[]) => {
+export const calculateTodaysIncome = (transactions: FinanceTransaction[], accounts?: FinanceAccount[]) => {
   const now = new Date();
   const cairoNow = new Date(now.toLocaleString('en-US', { timeZone: 'Africa/Cairo' }));
   const todayPrefix = `${cairoNow.getFullYear()}-${String(cairoNow.getMonth() + 1).padStart(2, '0')}-${String(cairoNow.getDate()).padStart(2, '0')}`;
 
   let todayIncome = 0;
   for (const tx of transactions) {
+    // #4: with accounts known, only EGP income counts toward the EGP
+    // headline — a USD account's income is not pounds.
+    if (accounts && transactionCurrency(tx, accounts) !== 'EGP') continue;
     if (!tx.deleted && tx.date && tx.date.startsWith(todayPrefix)) {
       if (tx.type === 'income' || tx.type === 'investment_return') {
         todayIncome += tx.amount;
