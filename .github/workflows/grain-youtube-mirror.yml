@@ -34,6 +34,9 @@
 
 name: grain-youtube-mirror
 
+permissions:
+  contents: read
+
 on:
   schedule:
     # Every 15 minutes (UTC). 15-min polling catches part 1 of a lesson at
@@ -72,7 +75,7 @@ jobs:
       - name: Install mirror runtime dependencies
         # Runtime deps ONLY — do NOT add googleapis / firebase-admin to the
         # app's package.json; the app never uses them.
-        run: npm install --no-save googleapis firebase-admin @google-cloud/firestore
+        run: npm install --no-save googleapis@191.0.0 firebase-admin@14.5.1 @google-cloud/firestore@9.4.1
 
       - name: Mirror new Grain recordings to YouTube
         env:
