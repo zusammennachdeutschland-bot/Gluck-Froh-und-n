@@ -51,7 +51,7 @@ export const SmartDailySummaryWidget: React.FC = () => {
       const d = p.paidDate || p.dueDate;
       return d && d.startsWith(todayStr);
     });
-    const collectedToday = dailyPayments.reduce((sum, p) => sum + (p.amountPaid || p.amountDue || 0), 0);
+    const collectedToday = dailyPayments.reduce((sum, p) => sum + (p.amountPaid || 0), 0);
 
     // Overdue students count
     const dueCycles = calculateDuePaymentCycles(students, groups, lessons, payments);

@@ -14,6 +14,7 @@ import {
 } from '../utils/printObservationUtils';
 import { calculateStaffAttendanceMetrics } from '../utils/staffAttendanceUtils';
 import { formatLocalDate } from '../utils/timeUtils';
+import { buildWhatsAppUrl, cleanPhoneNumberForTel } from '../utils/phoneUtils';
 
 export const StageCommunicationView: React.FC = () => {
   const { profile, updateProfile, language, _t, reportLanguage, hodVisits } = useApp();
@@ -608,7 +609,7 @@ export const StageCommunicationView: React.FC = () => {
           <div className="flex items-center gap-2">
             {selectedManager.phone && (
               <a
-                href={`tel:${selectedManager.phone}`}
+                href={`tel:${cleanPhoneNumberForTel(selectedManager.phone)}`}
                 className="px-2 py-1 bg-surface hover:bg-slate-200 dark:hover:bg-slate-800 text-text-main rounded-xl border border-surface-border text-[11px] font-bold transition-all flex items-center gap-1.5"
               >
                 <Phone className="w-3.5 h-3.5 text-primary" />
@@ -616,7 +617,7 @@ export const StageCommunicationView: React.FC = () => {
               </a>
             )}
             <a
-              href={`https://wa.me/${(selectedManager.phone || '').replace(/\D/g, '')}`}
+              href={buildWhatsAppUrl(selectedManager.phone)}
               target="_blank"
               rel="noreferrer"
               className="p-2.5 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 rounded-xl border border-emerald-500/20 transition-all"

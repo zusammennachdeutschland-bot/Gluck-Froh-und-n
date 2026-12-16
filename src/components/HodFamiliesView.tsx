@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { HodGermanStudent } from '../types';
 import { extractGradeFromClass, compareClassCodes } from '../utils/classNormalizer';
+import { buildCsv } from '../utils/exportUtils';
 
 export interface SiblingGroup {
   id: string;
@@ -394,19 +395,18 @@ export const HodFamiliesView: React.FC<HodFamiliesViewProps> = ({
   // Export CSV of families
   const handleExportFamiliesCsv = () => {
     if (filteredFamilies.length === 0) return;
-    const headers = 'FamilyID,FamilyNameAr,FamilyNameEn,SiblingsCount,StudentNameAr,StudentNameEn,Class,Grade,Gender,BusLine\n';
-    const rows: string[] = [];
-
+    // Review16: shared buildCsv — RFC 4180 quoting + formula-injection guard.
+    const rows: Array<Array<string | number>> = [
+      ['FamilyID', 'FamilyNameAr', 'FamilyNameEn', 'SiblingsCount', 'StudentNameAr', 'StudentNameEn', 'Class', 'Grade', 'Gender', 'BusLine']
+    ];
     filteredFamilies.forEach((f, fIdx) => {
       f.students.forEach(s => {
         const grade = extractGradeFromClass(s.gradeClass || '');
-        rows.push(
-          `"FAM-${fIdx + 1}","${f.familyNameAr.replace(/"/g, '""')}","${f.familyNameEn.replace(/"/g, '""')}","${f.students.length}","${(s.nameAr || '').replace(/"/g, '""')}","${(s.nameEn || '').replace(/"/g, '""')}","${s.gradeClass}","G${grade}","${s.gender}","${s.busLine || 'N/A'}"`
-        );
+        rows.push([`FAM-${fIdx + 1}`, f.familyNameAr, f.familyNameEn, f.students.length, s.nameAr || '', s.nameEn || '', s.gradeClass, `G${grade}`, s.gender, s.busLine || 'N/A']);
       });
     });
 
-    const blob = new Blob(['\uFEFF' + headers + rows.join('\n')], {
+    const blob = new Blob(['\uFEFF' + buildCsv(rows)], {
       type: 'text/csv;charset=utf-8;',
     });
     const url = URL.createObjectURL(blob);

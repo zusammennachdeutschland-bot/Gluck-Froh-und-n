@@ -202,7 +202,8 @@ function getMcpClientIp(req: any): string {
       .split(',')
       .map((part) => part.trim())
       .filter(Boolean);
-    if (forwarded.length > 0) return forwarded[forwarded.length - 1];
+    const trustProxy = process.env.VERCEL === '1' || !!process.env.VERCEL_ENV || process.env.TRUST_PROXY === '1' || process.env.NODE_ENV === 'test' || process.env.NODE_ENV === 'development';
+    if (forwarded.length > 0 && trustProxy) return forwarded[forwarded.length - 1]; // R14-30
     const sockAddr = req?.socket?.remoteAddress || req?.connection?.remoteAddress;
     if (sockAddr) return String(sockAddr);
   } catch {}
@@ -433,6 +434,12 @@ function deriveCommandIdempotencyKey(
 
 /** Tenth review: hard cap on unconfirmed commands awaiting the teacher. */
 const MAX_PENDING_TEACHER_COMMANDS = 50;
+// Review12 #19: pending scan window inside the queue transaction.
+// Larger than the cap so expired docs can be cleaned in batches; a
+// full window with room under the cap still blocks (unseen docs past
+// the window might be unexpired) after deleting the expired batch,
+// so retries make progress without the app ever opening.
+const PENDING_TEACHER_COMMAND_SCAN_LIMIT = 200;
 
 async function queueTeacherCommand(
   clientId: McpClientId,
@@ -459,36 +466,6 @@ async function queueTeacherCommand(
     for (let pass = 0; pass < 2; pass += 1) {
       const commandId = `cmd_${crypto.createHash('sha256').update(idempotencyKey, 'utf8').digest('hex').slice(0, 32)}`;
       const ref = db.collection(TEACHER_COMMANDS_COLLECTION).doc(commandId);
-      const existingSnap = await ref.get().catch(() => null);
-      const existing: any = existingSnap?.exists ? existingSnap.data() : null;
-      if (existing && existing.ownerUid === cleanOwnerUid) {
-        if (existing.status === 'pending' || pass === 1) {
-          return textResult({
-            commandId: existing.id,
-            status: existing.status,
-            duplicate: true,
-            note:
-              existing.status === 'pending'
-                ? 'already queued — this is the same command as an earlier call, so no second confirmation card was created'
-                : `already queued earlier (now ${existing.status}) — no second confirmation card was created`
-          });
-        }
-        idempotencyKey = `${idempotencyKey}:after:${existing.id}:${existing.status}`;
-        continue;
-      }
-      // Pending cap: an MCP client loop must not flood the teacher's
-      // confirmation inbox (Firestore quota + unusable card stack).
-      const pendingSnap = await db
-        .collection(TEACHER_COMMANDS_COLLECTION)
-        .where('ownerUid', '==', cleanOwnerUid)
-        .where('status', '==', 'pending')
-        .limit(MAX_PENDING_TEACHER_COMMANDS)
-        .get();
-      if ((pendingSnap.docs || []).length >= MAX_PENDING_TEACHER_COMMANDS) {
-        return errorResult(
-          `There are already ${MAX_PENDING_TEACHER_COMMANDS} commands waiting for the teacher's confirmation — nothing was queued. Ask the teacher to confirm or reject some first.`
-        );
-      }
       const now = new Date();
       const doc: TeacherCommandDoc = {
         id: commandId,
@@ -501,22 +478,103 @@ async function queueTeacherCommand(
         ownerUid: cleanOwnerUid,
         idempotencyKey
       };
-      try {
-        // Atomic create: throws ALREADY_EXISTS (code 6) on a race.
-        await (ref as any).create(doc);
-      } catch (createErr: any) {
-        if (createErr?.code !== 6) throw createErr;
-        const racedSnap = await ref.get();
-        const raced: any = racedSnap?.exists ? racedSnap.data() : null;
-        if (raced && raced.ownerUid === cleanOwnerUid) {
-          return textResult({
-            commandId: raced.id,
-            status: raced.status,
-            duplicate: true,
-            note: 'already queued — this is the same command as an earlier call, so no second confirmation card was created'
-          });
+      // Review12 #19: cap check + create in ONE transaction. The old
+      // query-then-create let concurrent distinct commands all observe
+      // <50 pending and all create, blowing past the cap. Inside the
+      // transaction the pending query and the new doc are atomic
+      // (Firestore serializable transactions retry on contention, and
+      // the recount then sees the winner). Expired pending docs never
+      // count toward the cap — the old count included them, so 50
+      // expired commands blocked queueing until the teacher next
+      // opened the app — and a full scan window deletes its expired
+      // batch so total pending docs stay bounded.
+      const outcome: any = await db.runTransaction(async (t: any) => {
+        const existingSnap = await t.get(ref);
+        const existing: any = existingSnap?.exists ? existingSnap.data() : null;
+        if (existing && existing.ownerUid !== cleanOwnerUid) {
+          // Never overwrite another owner's doc under a colliding id.
+          return { kind: 'error' };
         }
-        throw createErr;
+        if (existing) {
+          const expiresMs = Date.parse(String(existing.expiresAt ?? ''));
+          const expiredPending =
+            existing.status === 'pending' &&
+            Number.isFinite(expiresMs) &&
+            expiresMs <= now.getTime();
+          if (!expiredPending) {
+            if (existing.status === 'pending' || pass === 1) {
+              return { kind: 'duplicate', existing };
+            }
+            return { kind: 'decided', existing };
+          }
+          if (pass === 0) return { kind: 'decided', existing };
+          // Pass 2 with an expired pending doc under this id: fall
+          // through and overwrite it with the fresh command below.
+        }
+        const pendingSnap = await t.get(
+          db
+            .collection(TEACHER_COMMANDS_COLLECTION)
+            .where('ownerUid', '==', cleanOwnerUid)
+            .where('status', '==', 'pending')
+            .limit(PENDING_TEACHER_COMMAND_SCAN_LIMIT)
+        );
+        const pendingDocs = pendingSnap.docs || [];
+        let unexpiredPending = 0;
+        const expiredPendingIds: string[] = [];
+        for (const pendingDoc of pendingDocs) {
+          const data: any = pendingDoc.data() || {};
+          const expiresMs = Date.parse(String(data.expiresAt ?? ''));
+          if (Number.isFinite(expiresMs) && expiresMs <= now.getTime()) {
+            // The doc being overwritten below is not also deleted.
+            if (pendingDoc.id !== commandId) expiredPendingIds.push(pendingDoc.id);
+          } else {
+            unexpiredPending += 1;
+          }
+        }
+        if (unexpiredPending >= MAX_PENDING_TEACHER_COMMANDS) return { kind: 'full' };
+        if (pendingDocs.length >= PENDING_TEACHER_COMMAND_SCAN_LIMIT) {
+          // Unseen docs past the window might still be unexpired, so
+          // do not create on a partial count. Delete this expired
+          // batch (bounding total pending docs) and let the caller
+          // retry; the next scan sees further. Expired docs below a
+          // full window are left for the app to expire on open — they
+          // simply never count toward the cap.
+          for (const expiredId of expiredPendingIds) {
+            t.delete(db.collection(TEACHER_COMMANDS_COLLECTION).doc(expiredId));
+          }
+          return { kind: 'cleanup' };
+        }
+        t.set(ref, doc);
+        return { kind: 'queued' };
+      });
+      if (outcome.kind === 'duplicate') {
+        const existing = outcome.existing;
+        return textResult({
+          commandId: existing.id,
+          status: existing.status,
+          duplicate: true,
+          note:
+            existing.status === 'pending'
+              ? 'already queued — this is the same command as an earlier call, so no second confirmation card was created'
+              : `already queued earlier (now ${existing.status}) — no second confirmation card was created`
+        });
+      }
+      if (outcome.kind === 'decided') {
+        idempotencyKey = `${idempotencyKey}:after:${outcome.existing.id}:${outcome.existing.status}`;
+        continue;
+      }
+      if (outcome.kind === 'full') {
+        return errorResult(
+          `There are already ${MAX_PENDING_TEACHER_COMMANDS} commands waiting for the teacher's confirmation — nothing was queued. Ask the teacher to confirm or reject some first.`
+        );
+      }
+      if (outcome.kind === 'cleanup') {
+        return errorResult(
+          'The confirmation inbox held many expired commands, which were cleaned up — nothing was queued yet. Try again.'
+        );
+      }
+      if (outcome.kind !== 'queued') {
+        return errorResult('Could not queue the command right now — nothing was written. Try again later.');
       }
       return textResult({
         commandId: doc.id,
@@ -529,6 +587,9 @@ async function queueTeacherCommand(
     return errorResult('Could not queue the command right now — nothing was written. Try again later.');
   }
 }
+
+/** Test hook: queue path (pending cap / expiry cleanup) without HTTP. */
+export const __queueTeacherCommandForTesting = queueTeacherCommand;
 
 // ============================================================================
 // Input schemas
@@ -552,8 +613,8 @@ const gradeLevelSchema = z.enum(GRADE_LEVELS as [GradeLevel, ...GradeLevel[]]);
 
 const studentOrGroupSchema = z
   .object({
-    studentId: z.string().min(1).optional().describe('Student id (from list_students).'),
-    groupId: z.string().min(1).optional().describe('Group id (from get_student).')
+    studentId: z.string().max(200).min(1).optional().describe('Student id (from list_students).'),
+    groupId: z.string().max(200).min(1).optional().describe('Group id (from get_student).')
   })
   .refine((v) => Boolean(v.studentId || v.groupId), {
     message: 'Give studentId or groupId (or both).'
@@ -576,7 +637,7 @@ const WRITE_TOOL_DEFS: Array<{
     description: `Queue promoting all students to the next grade. ${QUEUE_NOTE}`,
     inputSchema: z.object({
       exceptStudentIds: z
-        .array(z.string().min(1))
+        .array(z.string().max(500).min(1))
         .optional()
         .describe('Student ids to exclude from the promotion (e.g. students who repeat the grade).')
     })
@@ -586,9 +647,9 @@ const WRITE_TOOL_DEFS: Array<{
     title: 'Change Group Time',
     description: `Queue changing a group's weekday and time. ${QUEUE_NOTE}`,
     inputSchema: z.object({
-      groupId: z.string().min(1).describe('Group id (from get_student).'),
+      groupId: z.string().max(200).min(1).describe('Group id (from get_student).'),
       weekday: z.number().int().min(0).max(6).describe('Weekday: 0 = Sunday, 1 = Monday, …, 6 = Saturday.'),
-      time: z.string().min(1).describe('New lesson time, e.g. "15:00".')
+      time: z.string().max(5).min(1).describe('New lesson time, e.g. "15:00".')
     })
   },
   {
@@ -596,14 +657,14 @@ const WRITE_TOOL_DEFS: Array<{
     title: 'Record Payment',
     description: `Queue recording that a student paid. The payment settles the student's oldest due amounts first (FIFO); any excess becomes prepaid lesson credit. Refused when nothing is due, when the student is archived, or when the same amount was already recorded today. The amount and student are shown in the on-device confirmation — this is money, so confirmation is mandatory. A 0 amount is rejected: a 0-amount lesson can never be marked paid. ${QUEUE_NOTE}`,
     inputSchema: z.object({
-      studentId: z.string().min(1).describe('Student id (from list_students).'),
+      studentId: z.string().max(200).min(1).describe('Student id (from list_students).'),
       amount: z
         .number()
         .finite()
         .positive()
         .describe('Amount paid, in EGP. Must be greater than 0 — 0 is rejected and can never mark a lesson paid.'),
-      method: z.string().min(1).optional().describe('Payment method, e.g. "cash".'),
-      notes: z.string().optional().describe('Optional note shown in the confirmation.')
+      method: z.string().max(50).min(1).optional().describe('Payment method, e.g. "cash".'),
+      notes: z.string().max(2000).optional().describe('Optional note shown in the confirmation.')
     })
   },
   {
@@ -612,11 +673,11 @@ const WRITE_TOOL_DEFS: Array<{
     description: `Queue creating homework for ONE group (or students of one group) from a vocab or mixed learning set only — grammar and verb sets are refused, create those in the app. No due date: homework is created open, without a deadline (set one in the app if needed); passing dueDate is refused. Attempts are unlimited (the app default). The set is shown in the confirmation. Portal: the homework appears in the parent portal only after the teacher links it to a lesson report in the app (the report's online-homework picker) — the portal snapshot is built from lesson reports, so an unlinked homework is invisible there. ${QUEUE_NOTE}`,
     inputSchema: z
       .object({
-        groupId: z.string().min(1).optional().describe('Group id (from get_student).'),
-        studentIds: z.array(z.string().min(1)).optional().describe('Student ids (from list_students) — all must be in ONE group.'),
-        setId: z.string().min(1).describe('Learning set id (from search_sets) — vocab or mixed only.'),
+        groupId: z.string().max(200).min(1).optional().describe('Group id (from get_student).'),
+        studentIds: z.array(z.string().max(500).min(1)).optional().describe('Student ids (from list_students) — all must be in ONE group.'),
+        setId: z.string().max(200).min(1).describe('Learning set id (from search_sets) — vocab or mixed only.'),
         dueDate: dateString('Not applied — homework is created without a deadline; passing dueDate is refused.').optional(),
-        title: z.string().min(1).optional().describe('Homework title.')
+        title: z.string().max(300).min(1).optional().describe('Homework title.')
       })
       .refine((v) => Boolean(v.groupId || (v.studentIds && v.studentIds.length > 0)), {
         message: 'Give groupId or studentIds — homework needs someone to go to.'
@@ -627,7 +688,7 @@ const WRITE_TOOL_DEFS: Array<{
     title: 'Reschedule Lesson',
     description: `Queue moving one lesson to a new date and time (the whole group's schedule is unchanged — use change_group_time for that). The lesson's online Zoom meeting is patched to the new date/time (same meeting, same link); if the Zoom patch fails the command fails and the lesson is not moved. A target time that conflicts with another lesson is refused. ${QUEUE_NOTE}`,
     inputSchema: z.object({
-      lessonId: z.string().min(1).describe('Lesson id.'),
+      lessonId: z.string().max(200).min(1).describe('Lesson id.'),
       newDate: dateString('New lesson date (YYYY-MM-DD).'),
       newTime: z
         .string()
@@ -641,8 +702,8 @@ const WRITE_TOOL_DEFS: Array<{
     title: 'Cancel Lesson',
     description: `Queue cancelling one lesson. The lesson and group are shown in the confirmation. A completed lesson cannot be cancelled — its report, attendance and payment are kept. ${QUEUE_NOTE}`,
     inputSchema: z.object({
-      lessonId: z.string().min(1).describe('Lesson id.'),
-      notes: z.string().optional().describe('Optional reason shown in the confirmation.')
+      lessonId: z.string().max(200).min(1).describe('Lesson id.'),
+      notes: z.string().max(2000).optional().describe('Optional reason shown in the confirmation.')
     })
   },
   {
@@ -650,16 +711,16 @@ const WRITE_TOOL_DEFS: Array<{
     title: 'Add Student',
     description: `Queue adding a new student. All data is shown in the confirmation before anything is saved. A group is required — the app refuses students without one — and the certificate name (English/Latin letters) is required, or German certificates fall back to Arabic. ${QUEUE_NOTE}`,
     inputSchema: z.object({
-      name: z.string().min(1).describe('Student full name.'),
+      name: z.string().max(300).min(1).describe('Student full name.'),
       grade: gradeLevelSchema.describe('School grade or CEFR level.'),
-      groupId: z.string().min(1).describe('Group id to place the student in (from get_student). Required — the app refuses students without a group.'),
-      certificateName: z.string().min(1).describe('Student name in English/Latin letters for certificates. Required — the app blocks saving without it.'),
-      parentPhone: z.string().min(1).describe("Parent's phone number (needed for the parent portal link)."),
-      phone: z.string().min(1).optional().describe("Student's own phone number, if any."),
-      parentName: z.string().min(1).optional().describe("Parent's name, if known."),
+      groupId: z.string().max(200).min(1).describe('Group id to place the student in (from get_student). Required — the app refuses students without a group.'),
+      certificateName: z.string().max(200).min(1).describe('Student name in English/Latin letters for certificates. Required — the app blocks saving without it.'),
+      parentPhone: z.string().max(32).min(1).describe("Parent's phone number (needed for the parent portal link)."),
+      phone: z.string().max(32).min(1).optional().describe("Student's own phone number, if any."),
+      parentName: z.string().max(200).min(1).optional().describe("Parent's name, if known."),
       gender: z.enum(['male', 'female']).optional().describe("Student's gender, if known."),
       scheduleRecurrence: z.enum(['weekly', 'biweekly_a', 'biweekly_b']).optional().describe('Lesson recurrence: weekly (default), biweekly_a (Week A), or biweekly_b (Week B).'),
-      notes: z.string().optional().describe('Optional notes about the student.')
+      notes: z.string().max(2000).optional().describe('Optional notes about the student.')
     })
   },
   {
@@ -667,7 +728,7 @@ const WRITE_TOOL_DEFS: Array<{
     title: 'Prepare Parent Reports',
     description: `Queue preparing parent reports into the dispatch queue. This only PREPARES them — sending is always the teacher's own tap. Reports already waiting in the queue are skipped, not duplicated. Each report includes the lesson's online homework link and the previous homework results when available. Completed lessons with no report (no explanation, no homework) are skipped, not queued as empty reports. Students without a parent phone are warned — they can never receive the report. ${QUEUE_NOTE}`,
     inputSchema: z.object({
-      groupId: z.string().min(1).optional().describe('Group id (from get_student). Omit for all groups.'),
+      groupId: z.string().max(200).min(1).optional().describe('Group id (from get_student). Omit for all groups.'),
       date: dateString('Report date (YYYY-MM-DD). Omit for today.').optional()
     })
   },
@@ -676,7 +737,7 @@ const WRITE_TOOL_DEFS: Array<{
     title: 'Generate Certificate',
     description: `Queue issuing a certificate PDF for a student who completed a cycle — refused when the student's current cycle is not complete, and refused for German/English without a Latin name. The certificate record is saved in the app before the PDF is built, and attendance is counted the same way the app counts it (a student missing from a lesson's attendance list is never counted present). This only builds the PDF — sending is the teacher's own tap. ${QUEUE_NOTE}`,
     inputSchema: z.object({
-      studentId: z.string().min(1).describe('Student id (from list_students).'),
+      studentId: z.string().max(200).min(1).describe('Student id (from list_students).'),
       certificateName: z
         .string()
         .min(1)
@@ -693,8 +754,8 @@ const WRITE_TOOL_DEFS: Array<{
     title: 'Move Student to Group',
     description: `Queue moving a student from one group to another. ${QUEUE_NOTE}`,
     inputSchema: z.object({
-      studentId: z.string().min(1).describe('Student id (from list_students).'),
-      toGroupId: z.string().min(1).describe('Destination group id (from get_student).')
+      studentId: z.string().max(200).min(1).describe('Student id (from list_students).'),
+      toGroupId: z.string().max(200).min(1).describe('Destination group id (from get_student).')
     })
   },
   {
@@ -702,7 +763,7 @@ const WRITE_TOOL_DEFS: Array<{
     title: 'Regenerate Portal Link',
     description: `Queue generating a fresh parent-portal link for a student (e.g. when the old link stopped working). The old link stops working as soon as the new one is created, so SEND THE NEW LINK to the parent afterwards — the tool never returns the link itself, open it from the app. A family-shared link (siblings on one link) is refused on-device: regenerate the family link from the portal management page in the app instead. ${QUEUE_NOTE}`,
     inputSchema: z.object({
-      studentId: z.string().min(1).describe('Student id (from list_students).')
+      studentId: z.string().max(200).min(1).describe('Student id (from list_students).')
     })
   },
   {
@@ -710,7 +771,7 @@ const WRITE_TOOL_DEFS: Array<{
     title: 'Send Payment Reminder',
     description: `Queue preparing a payment reminder in the dispatch queue. This only PREPARES it — sending is always the teacher's own tap. It covers ALL due cycles for the student, not just the first. A reminder already sent today, or already waiting in the queue, is skipped, not duplicated. ${QUEUE_NOTE}`,
     inputSchema: z.object({
-      studentId: z.string().min(1).describe('Student id (from list_students).')
+      studentId: z.string().max(200).min(1).describe('Student id (from list_students).')
     })
   },
   {
@@ -723,41 +784,42 @@ const WRITE_TOOL_DEFS: Array<{
       level: z
         .enum(['A1', 'A2', 'Grade 1', 'Grade 2', 'Grade 3', 'Grade 4', 'Grade 5', 'Grade 6', 'Grade 7', 'Grade 8', 'Grade 9', 'Grade 10', 'Grade 11', 'Grade 12', 'Klasse 5'])
         .describe('Level of the set: A1, A2 or a school grade. B1 or above is refused.'),
-      series: z.string().min(1).optional().describe('Book series id: sonnenschein, dabei, beste_freunde, deutsch_profis, schritte, ping_pong or general (display names like "Sonnenschein" are normalized on-device).'),
-      edition: z.string().min(1).optional().describe('Stage inside the series, e.g. grade3 for Sonnenschein, A1.2 for Dabei. Derived from the grade when omitted and unambiguous.'),
+      series: z.string().max(50).min(1).optional().describe('Book series id: sonnenschein, dabei, beste_freunde, deutsch_profis, schritte, ping_pong or general (display names like "Sonnenschein" are normalized on-device).'),
+      edition: z.string().max(50).min(1).optional().describe('Stage inside the series, e.g. grade3 for Sonnenschein, A1.2 for Dabei. Derived from the grade when omitted and unambiguous.'),
       grade: gradeLevelSchema.optional().describe('School grade the set is for.'),
       grammar: z
         .object({
-          explanation: z.string().min(1).optional().describe('Grammar explanation (Arabic or German). Required for grammar sets unless exercises are given.'),
+          explanation: z.string().max(5000).min(1).optional().describe('Grammar explanation (Arabic or German). Required for grammar sets unless exercises are given.'),
           exercises: z
             .array(
               z.object({
-                question: z.string().min(1).describe('Exercise question.'),
-                correctAnswer: z.string().min(1).describe('Correct answer.'),
-                options: z.array(z.string()).optional().describe('Answer options for multiple-choice.'),
+                question: z.string().max(1000).min(1).describe('Exercise question.'),
+                correctAnswer: z.string().max(1000).min(1).describe('Correct answer.'),
+                options: z.array(z.string().max(500)).max(10).optional().describe('Answer options for multiple-choice.'),
               }),
             )
+            .max(100)
             .optional()
-            .describe('Grammar exercises.'),
+            .describe('Grammar exercises (max 100).'),
         })
         .optional()
         .describe('Grammar content — required when type is grammar.'),
       words: z
         .array(
           z.object({
-            de: z.string().min(1).describe('German word.'),
-            ar: z.string().optional().describe('Arabic gloss.'),
-            article: z.string().optional().describe('Article (der/die/das), when the word is a noun.'),
+            de: z.string().max(200).min(1).describe('German word.'),
+            ar: z.string().max(200).optional().describe('Arabic gloss.'),
+            article: z.string().max(10).optional().describe('Article (der/die/das), when the word is a noun.'),
             wordType: z.enum(['noun', 'verb']).optional().describe('Explicit word type, when known.'),
-            verbId: z.string().optional().describe('Verb library id, when the word is a known verb.'),
+            verbId: z.string().max(200).optional().describe('Verb library id, when the word is a known verb.'),
             conjugation: z
               .object({
-                ich: z.string().optional(),
-                du: z.string().optional(),
-                er_sie_es: z.string().optional(),
-                wir: z.string().optional(),
-                ihr: z.string().optional(),
-                sie_Sie: z.string().optional(),
+                ich: z.string().max(500).optional(),
+                du: z.string().max(500).optional(),
+                er_sie_es: z.string().max(500).optional(),
+                wir: z.string().max(500).optional(),
+                ihr: z.string().max(500).optional(),
+                sie_Sie: z.string().max(500).optional(),
               })
               .optional()
               .describe('Conjugation forms, when the word is a verb.'),
@@ -773,9 +835,9 @@ const WRITE_TOOL_DEFS: Array<{
     title: 'Create Set',
     description: `Queue creating a new learning set (title = name, topic = lesson, grade as given; level defaults to A1 for school grades; set type defaults to vocab). The new set id is returned in the command result message after confirmation. The confirmation shows the name, grade and lesson. ${QUEUE_NOTE}`,
     inputSchema: z.object({
-      name: z.string().min(1).describe('Name (title) of the new set.'),
+      name: z.string().max(300).min(1).describe('Name (title) of the new set.'),
       grade: gradeLevelSchema.describe('School grade or CEFR level the set is for.'),
-      lesson: z.string().min(1).describe('Lesson topic of the set, e.g. "Lektion 5 — Familie".')
+      lesson: z.string().max(300).min(1).describe('Lesson topic of the set, e.g. "Lektion 5 — Familie".')
     })
   },
   {
@@ -784,10 +846,10 @@ const WRITE_TOOL_DEFS: Array<{
     description: `Queue editing an existing learning set (name, grade and/or lesson). Fails on-device if the set does not exist — it never creates a replacement. The confirmation shows the set id and the new values. ${QUEUE_NOTE}`,
     inputSchema: z
       .object({
-        setId: z.string().min(1).describe('Set id (from search_sets).'),
-        name: z.string().min(1).optional().describe('New name (title) of the set.'),
+        setId: z.string().max(200).min(1).describe('Set id (from search_sets).'),
+        name: z.string().max(300).min(1).optional().describe('New name (title) of the set.'),
         grade: gradeLevelSchema.optional().describe('New school grade or CEFR level of the set.'),
-        lesson: z.string().min(1).optional().describe('New lesson topic of the set.')
+        lesson: z.string().max(300).min(1).optional().describe('New lesson topic of the set.')
       })
       .refine((v) => v.name !== undefined || v.grade !== undefined || v.lesson !== undefined, {
         message: 'Give name, grade or lesson — something has to change.'
@@ -798,15 +860,15 @@ const WRITE_TOOL_DEFS: Array<{
     title: 'Add Set Words',
     description: `Queue appending words to an existing learning set. Each word is validated on-device (kids-safe, max A2); the command fails if the set does not exist. The confirmation shows the set name, the number of words being added and the first word. Deep content validation happens on-device — this tool only checks the shape and the 1..200 word count. ${QUEUE_NOTE}`,
     inputSchema: z.object({
-      setId: z.string().min(1).describe('Set id (from search_sets).'),
+      setId: z.string().max(200).min(1).describe('Set id (from search_sets).'),
       words: z
         .array(
           z.object({
-            german: z.string().min(1).describe('German word.'),
-            arabic: z.string().optional().describe('Arabic gloss.'),
-            article: z.string().optional().describe('Article (der/die/das), when the word is a noun.'),
-            sentence: z.string().optional().describe('Example sentence using the word.'),
-            emoji: z.string().optional().describe('Emoji shown with the word.')
+            german: z.string().max(200).min(1).describe('German word.'),
+            arabic: z.string().max(200).optional().describe('Arabic gloss.'),
+            article: z.string().max(10).optional().describe('Article (der/die/das), when the word is a noun.'),
+            sentence: z.string().max(500).optional().describe('Example sentence using the word.'),
+            emoji: z.string().max(16).optional().describe('Emoji shown with the word.')
           })
         )
         .min(1)
@@ -820,13 +882,13 @@ const WRITE_TOOL_DEFS: Array<{
     description: `Queue editing one word in an existing learning set. Fails on-device if the set or the word does not exist. The confirmation shows the word being changed. ${QUEUE_NOTE}`,
     inputSchema: z
       .object({
-        setId: z.string().min(1).describe('Set id (from search_sets).'),
-        wordId: z.string().min(1).describe('Id of the word to edit.'),
-        german: z.string().min(1).optional().describe('New German word.'),
-        arabic: z.string().optional().describe('New Arabic gloss.'),
-        article: z.string().optional().describe('New article (der/die/das), when the word is a noun.'),
-        sentence: z.string().optional().describe('New example sentence using the word.'),
-        emoji: z.string().optional().describe('New emoji shown with the word.')
+        setId: z.string().max(200).min(1).describe('Set id (from search_sets).'),
+        wordId: z.string().max(200).min(1).describe('Id of the word to edit.'),
+        german: z.string().max(200).min(1).optional().describe('New German word.'),
+        arabic: z.string().max(200).optional().describe('New Arabic gloss.'),
+        article: z.string().max(10).optional().describe('New article (der/die/das), when the word is a noun.'),
+        sentence: z.string().max(500).optional().describe('New example sentence using the word.'),
+        emoji: z.string().max(16).optional().describe('New emoji shown with the word.')
       })
       .refine(
         (v) =>
@@ -843,8 +905,8 @@ const WRITE_TOOL_DEFS: Array<{
     title: 'Delete Set Word',
     description: `Queue deleting one word from a learning set. Fails on-device if the set or the word does not exist. The confirmation shows the word being deleted. ${QUEUE_NOTE}`,
     inputSchema: z.object({
-      setId: z.string().min(1).describe('Set id (from search_sets).'),
-      wordId: z.string().min(1).describe('Id of the word to delete.')
+      setId: z.string().max(200).min(1).describe('Set id (from search_sets).'),
+      wordId: z.string().max(200).min(1).describe('Id of the word to delete.')
     })
   },
   {
@@ -853,7 +915,7 @@ const WRITE_TOOL_DEFS: Array<{
     description: `Queue editing the amount and/or paid date of one existing payment record (a 0 amount makes the record unpaid — a 0-amount lesson can never be paid). The linked Finance income transaction is adjusted by the same amount (down when the amount drops, up when it rises), and the on-device confirmation states the Finance change. The record, student, old and new values are shown in the on-device confirmation. ${QUEUE_NOTE}`,
     inputSchema: z
       .object({
-        recordId: z.string().min(1).describe('Payment record id (from get_payments_overview records[].recordId).'),
+        recordId: z.string().max(200).min(1).describe('Payment record id (from get_payments_overview records[].recordId).'),
         amount: z
           .number()
           .finite()
@@ -871,7 +933,7 @@ const WRITE_TOOL_DEFS: Array<{
     title: 'Delete Payment Record',
     description: `Queue soft-deleting one payment record (its lessons become unpaid in Finance). The linked Finance income transaction is reduced by the record's amount with the record (deleted when fully covered), and the on-device confirmation states the Finance change. The record, student, amount and affected lessons are shown in the on-device confirmation. ${QUEUE_NOTE}`,
     inputSchema: z.object({
-      recordId: z.string().min(1).describe('Payment record id (from get_payments_overview records[].recordId).')
+      recordId: z.string().max(200).min(1).describe('Payment record id (from get_payments_overview records[].recordId).')
     })
   },
   {
@@ -880,9 +942,9 @@ const WRITE_TOOL_DEFS: Array<{
     description: `Queue editing a student's data (name, parent phone, package price, payment plan, bundle size, notes). packagePrice is the student's package price (customBundlePrice). Each changed field is shown old → new in the on-device confirmation. ${QUEUE_NOTE}`,
     inputSchema: z
       .object({
-        studentId: z.string().min(1).describe('Student id (from list_students).'),
-        name: z.string().min(1).optional().describe('New student full name.'),
-        parentPhone: z.string().min(1).optional().describe("New parent's phone number."),
+        studentId: z.string().max(200).min(1).describe('Student id (from list_students).'),
+        name: z.string().max(300).min(1).optional().describe('New student full name.'),
+        parentPhone: z.string().max(32).min(1).optional().describe("New parent's phone number."),
         packagePrice: z
           .number()
           .finite()
@@ -899,7 +961,7 @@ const WRITE_TOOL_DEFS: Array<{
           .min(1)
           .optional()
           .describe('New lessons per package (>= 1).'),
-        notes: z.string().optional().describe('New notes.')
+        notes: z.string().max(2000).optional().describe('New notes.')
       })
       .refine(
         (v) =>
@@ -917,7 +979,7 @@ const WRITE_TOOL_DEFS: Array<{
     title: 'Cancel Pending Command',
     description: `Queue cancelling a still-pending command before the teacher confirms it (e.g. a payment queued by mistake). The server embeds a best-effort summary of the target (type, student name, creation time) into the queued payload so the confirmation card can show what is being cancelled; the executor still re-reads the target's live status and fails honestly if it is no longer pending. ${QUEUE_NOTE}`,
     inputSchema: z.object({
-      targetCommandId: z.string().min(1).describe('Id of the pending command to cancel (from get_pending_commands). Never its own id.')
+      targetCommandId: z.string().max(200).min(1).describe('Id of the pending command to cancel (from get_pending_commands). Never its own id.')
     })
   },
   {
@@ -925,16 +987,17 @@ const WRITE_TOOL_DEFS: Array<{
     title: 'Complete Lesson',
     description: `Queue completing a lesson and saving its report (attendance + per-student level + what was taught + homework + recording link). Runs through the app's own save — it completes the lesson, strips absent students' grades, and publishes the portal snapshot. Students not listed in attendance default to present. This NEVER touches payment — record payment separately. A cancelled lesson cannot be completed. ${QUEUE_NOTE}`,
     inputSchema: z.object({
-      lessonId: z.string().min(1).describe('Lesson id (from get_next_lessons).'),
+      lessonId: z.string().max(200).min(1).describe('Lesson id (from get_next_lessons).'),
       attendance: z
-        .record(z.string(), z.enum(['present', 'absent', 'late']))
-        .refine((v) => Object.keys(v).length >= 1, { message: 'Give attendance for at least one student.' })
+        .record(z.string().min(1).max(200), z.enum(['present', 'absent', 'late']))
+        .refine((v) => Object.keys(v).length >= 1 && Object.keys(v).length <= 200, { message: 'Give attendance for 1-200 students.' })
         .describe('Attendance per student id: present, absent or late. Unlisted students of the lesson default to present.'),
-      taught: z.string().optional().describe('What was taught (shown in the report and the portal).'),
-      homework: z.string().optional().describe('Homework assigned in this lesson.'),
-      recordingLink: z.string().optional().describe('Recording link for the lesson (e.g. Grain/Zoom).'),
+      taught: z.string().max(2000).optional().describe('What was taught (shown in the report and the portal).'),
+      homework: z.string().max(2000).optional().describe('Homework assigned in this lesson.'),
+      recordingLink: z.string().max(500).optional().describe('Recording link for the lesson (e.g. Grain/Zoom).'),
       performance: z
-        .record(z.string(), z.object({ level: z.enum(['needs_support', 'developing', 'good', 'very_good', 'excellent']).optional() }))
+        .record(z.string().min(1).max(200), z.object({ level: z.enum(['needs_support', 'developing', 'good', 'very_good', 'excellent']).optional() }))
+        .refine((v) => Object.keys(v).length <= 200, { message: 'At most 200 students.' })
         .optional()
         .describe('Per-student level (needs_support, developing, good, very_good, excellent). Richer per-student fields stay in the app.')
     })
@@ -945,7 +1008,7 @@ const WRITE_TOOL_DEFS: Array<{
     description: `Queue republishing portal data — one student, or all students who already have a portal link (students without a link are skipped, not failed). Same as the teacher tapping "Alle Daten aktualisieren" in the portal management page. ${QUEUE_NOTE}`,
     inputSchema: z
       .object({
-        studentId: z.string().min(1).optional().describe('Student id (from list_students).'),
+        studentId: z.string().max(200).min(1).optional().describe('Student id (from list_students).'),
         all: z.boolean().optional().describe('true to republish every student with a portal link.')
       })
       .refine((v) => Boolean(v.studentId) !== (v.all === true), {
@@ -957,7 +1020,7 @@ const WRITE_TOOL_DEFS: Array<{
     title: 'Add Lesson',
     description: `Queue adding ONE extra lesson (no repetition). The price is computed from the group's real price, never invented; a time that overlaps another lesson or duplicates this group at the same date+time is refused. ${QUEUE_NOTE}`,
     inputSchema: z.object({
-      groupId: z.string().min(1).describe('Group id (from get_student).'),
+      groupId: z.string().max(200).min(1).describe('Group id (from get_student).'),
       date: dateString('Lesson date (YYYY-MM-DD). Today or later.'),
       time: z
         .string()
@@ -965,8 +1028,8 @@ const WRITE_TOOL_DEFS: Array<{
         .describe('Start time HH:MM (24h).'),
       durationMinutes: z.number().int().min(15).max(240).optional().describe('Duration in minutes (15–240). Defaults to the group duration, else 60.'),
       type: z.enum(['online', 'offline']).optional().describe('online or offline. Defaults to the group type.'),
-      studentId: z.string().min(1).optional().describe('Student id, for a 1:1 lesson. Must belong to the group.'),
-      title: z.string().optional().describe('Lesson title. Defaults to the student or group name.')
+      studentId: z.string().max(200).min(1).optional().describe('Student id, for a 1:1 lesson. Must belong to the group.'),
+      title: z.string().max(300).optional().describe('Lesson title. Defaults to the student or group name.')
     })
   },
   {
@@ -974,7 +1037,7 @@ const WRITE_TOOL_DEFS: Array<{
     title: 'Delete Lesson',
     description: `Queue soft-deleting ONE lesson (undo in recently-deleted on the device). A lesson whose payment is recorded is refused — delete it in the app instead. A deleted lesson's Zoom meeting is NOT deleted; the result says so. ${QUEUE_NOTE}`,
     inputSchema: z.object({
-      lessonId: z.string().min(1).describe('Lesson id (from get_next_lessons).')
+      lessonId: z.string().max(200).min(1).describe('Lesson id (from get_next_lessons).')
     })
   },
   {
@@ -983,8 +1046,8 @@ const WRITE_TOOL_DEFS: Array<{
     description: `Queue editing a group (name, lessons per cycle, prices, lesson duration, Zoom/Meet link). sessionCount 1 flips the group to per-lesson billing — the card warns about that. Schedule days/recurrence are not covered; use change_group_time for the time of one weekday. Every changed field is shown old → new in the on-device confirmation. ${QUEUE_NOTE}`,
     inputSchema: z
       .object({
-        groupId: z.string().min(1).describe('Group id (from get_student).'),
-        name: z.string().min(1).optional().describe('New group name.'),
+        groupId: z.string().max(200).min(1).describe('Group id (from get_student).'),
+        name: z.string().max(300).min(1).optional().describe('New group name.'),
         sessionCount: z
           .number()
           .int()
@@ -995,8 +1058,8 @@ const WRITE_TOOL_DEFS: Array<{
         monthlyPackagePrice: z.number().finite().min(0).optional().describe('New package price in EGP (>= 0).'),
         pricePerSession: z.number().finite().min(0).optional().describe('New price per lesson in EGP (>= 0).'),
         lessonDurationMinutes: z.number().int().min(15).max(240).optional().describe('New lesson duration in minutes (15–240).'),
-        zoomLink: z.string().optional().describe('New Zoom link for the group.'),
-        meetLink: z.string().optional().describe('New Google Meet link for the group.')
+        zoomLink: z.string().max(500).optional().describe('New Zoom link for the group.'),
+        meetLink: z.string().max(500).optional().describe('New Google Meet link for the group.')
       })
       .refine(
         (v) =>
@@ -1139,7 +1202,17 @@ function redactLiveLinksFromText(value: string): string {
       /(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\/[^\s"'?#]*)?(?:\?[^\s"']*token=[^\s"']*|\/parent\b[^\s"']*|\/Herr-Abdul-rahman\/[A-Za-z0-9]{6,10}\b[^\s"']*)/gi,
       '[link-redacted]'
     )
-    .replace(/\bHerr-Abdul-rahman\/[A-Za-z0-9]{6,10}\b/g, '[link-redacted]');
+    .replace(/\bHerr-Abdul-rahman\/[A-Za-z0-9]{6,10}\b/g, '[link-redacted]')
+    // Review14 #39: bare credentials in free text (no link, no key):
+    // Grain PATs, Bearer headers, JWTs, and labelled token/secret pairs.
+    .replace(/\bgrain_pat_[A-Za-z0-9._~+/=-]+/gi, '[token-redacted]')
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, 'Bearer [token-redacted]')
+    .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, '[token-redacted]')
+    .replace(
+      /\b(shareToken|portalToken|attemptSecret|token|secret|password|api[_-]?key)\s*[:=]\s*[^\s"',}]+/gi,
+      '$1=[token-redacted]'
+    )
+    .replace(/([?&](?:token|shareToken|portalToken)=)[^&\s"']+/gi, '$1[token-redacted]');
 }
 
 /**
@@ -1172,19 +1245,57 @@ export const __redactLiveLinksFromTextForTesting = redactLiveLinksFromText;
 export const __redactPhonesFromTextForTesting = redactPhonesFromText;
 
 /** Recursively drop credential/answer-key fields (arrays walked too). */
-function stripCredentialKeys(value: unknown): unknown {
-  if (typeof value === 'string') return redactLiveLinksFromText(value);
-  if (Array.isArray(value)) return value.map(stripCredentialKeys);
-  if (value !== null && typeof value === 'object') {
-    const out: Record<string, unknown> = {};
-    for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
-      if (isCredentialExportKey(key)) continue;
-      out[key] = stripCredentialKeys(val);
-    }
-    return out;
+function collectCredentialValues(value: unknown, out: Set<string>, depth = 0): void {
+  if (depth > 30 || out.size >= 5000 || value === null || typeof value !== 'object') return;
+  if (Array.isArray(value)) {
+    for (const item of value) collectCredentialValues(item, out, depth + 1);
+    return;
   }
-  return value;
+  for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
+    if (
+      (isCredentialExportKey(key) || key === 'token') &&
+      typeof val === 'string' &&
+      val.trim().length >= 6
+    ) {
+      out.add(val.trim());
+    }
+    collectCredentialValues(val, out, depth + 1);
+  }
 }
+
+function stripCredentialKeys(value: unknown, knownSecrets: string[] = []): unknown {
+  // Review14 #39: a bare token typed into a note/description/answer
+  // survived key stripping. Collect every credential VALUE present in
+  // the export (plus caller-supplied ones, e.g. portal tokens whose
+  // values never enter the output) and redact exact occurrences in
+  // every remaining string.
+  const secrets = new Set<string>(
+    knownSecrets.map((v) => String(v || '').trim()).filter((v) => v.length >= 6)
+  );
+  collectCredentialValues(value, secrets);
+  const sortedSecrets = [...secrets].sort((a, b) => b.length - a.length);
+  const walk = (v: unknown): unknown => {
+    if (typeof v === 'string') {
+      let out = redactLiveLinksFromText(v);
+      for (const secret of sortedSecrets) {
+        if (out.includes(secret)) out = out.split(secret).join('[token-redacted]');
+      }
+      return out;
+    }
+    if (Array.isArray(v)) return v.map(walk);
+    if (v !== null && typeof v === 'object') {
+      const out: Record<string, unknown> = {};
+      for (const [key, val] of Object.entries(v as Record<string, unknown>)) {
+        if (isCredentialExportKey(key)) continue;
+        out[key] = walk(val);
+      }
+      return out;
+    }
+    return v;
+  };
+  return walk(value);
+}
+export const __stripCredentialKeysForTesting = stripCredentialKeys;
 
 /** Recursively drop the summary-stripped keys (arrays walked too). */
 function summarizeExportValue(value: unknown): unknown {
@@ -1214,6 +1325,34 @@ function summarizeSnapshot(snap: any): any {
 // Server factory: a fresh McpServer per HTTP request (stateless).
 // The matched client id is closed over so write tools can stamp createdBy.
 // ============================================================================
+
+/**
+ * Review13 #41: get_pending_commands must not hand full payloads (meeting
+ * links, notes, phone-adjacent text) to any MCP client. Minimise:
+ * sensitive keys dropped at any depth, long strings truncated, arrays
+ * capped — enough to identify the command, not to replay it.
+ */
+export function redactPendingCommandDetails(value: unknown, depth = 0): unknown {
+  if (typeof value === 'string') return value.length > 200 ? `${value.slice(0, 200)}…` : value;
+  if (Array.isArray(value)) {
+    if (depth > 3) return `[${value.length} items]`;
+    const capped = value.slice(0, 20).map((v) => redactPendingCommandDetails(v, depth + 1));
+    return value.length > 20 ? [...capped, `…+${value.length - 20} more`] : capped;
+  }
+  if (value !== null && typeof value === 'object') {
+    if (depth > 3) return '[…]';
+    const out: Record<string, unknown> = {};
+    for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
+      if (/phone|link|url|token|secret|password|pwd/i.test(key)) {
+        out[key] = '[redacted]';
+        continue;
+      }
+      out[key] = redactPendingCommandDetails(val, depth + 1);
+    }
+    return out;
+  }
+  return value;
+}
 
 export function createMcpServer(clientId: McpClientId): McpServer {
   const server = new McpServer({ name: 'gluck-teacher-mcp', version: '1.0.0' });
@@ -1296,7 +1435,7 @@ export function createMcpServer(clientId: McpClientId): McpServer {
       description:
         'Get one student\'s snapshot: attendance, homework, payment status, grades, level and next lessons (portal token and recording links are never returned here — use list_recordings for recordings). Use list_students to find the studentId.',
       inputSchema: z.object({
-        studentId: z.string().min(1).describe('Student id (from list_students).')
+        studentId: z.string().max(200).min(1).describe('Student id (from list_students).')
       }),
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }
     },
@@ -1519,7 +1658,7 @@ export function createMcpServer(clientId: McpClientId): McpServer {
       description:
         'Words of one learning set (id from get_sets): german, arabic, article, sentence, emoji and 1-based order per word. Reads Firestore-synced sets only (lernstudio_sets): the teacher\'s own sets — published and unpublished — plus other teachers\' published sets. A set that exists only on the phone and was never synced is invisible here.',
       inputSchema: z.object({
-        setId: z.string().min(1).describe('Learning set id (from get_sets).')
+        setId: z.string().max(200).min(1).describe('Learning set id (from get_sets).')
       }),
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }
     },
@@ -1554,7 +1693,7 @@ export function createMcpServer(clientId: McpClientId): McpServer {
       description:
         'Who has paid and who has not, for every student: current-cycle payment status, amount due, last payment date, and the record-level payment history (recordId, status, lesson ids, amount, paid date, creation time) — so duplicate payment records can be told apart. Optional filters: studentId (one student), from/to (YYYY-MM-DD, inclusive, on paidDate). Records are the last 5 payment-history entries per student from published snapshots; record ids appear only for snapshots published after push 17 — republication (lesson save/cancel or "Alle Daten aktualisieren") backfills them. Report-derived entries (payment known only from a lesson report) have recordId null. Reads the teacher-published parent-portal snapshots only, never phone numbers.',
       inputSchema: z.object({
-        studentId: z.string().min(1).optional().describe('Student id (from list_students). Omit for all students.'),
+        studentId: z.string().max(200).min(1).optional().describe('Student id (from list_students). Omit for all students.'),
         from: dateString('Only records paid on or after this date (YYYY-MM-DD). Optional.').optional(),
         to: dateString('Only records paid on or before this date (YYYY-MM-DD). Optional.').optional()
       }),
@@ -1836,8 +1975,8 @@ export function createMcpServer(clientId: McpClientId): McpServer {
       description:
         'Homework assignments with per-student submission status: who submitted (completed submission), who is still pending, submitted/pending counts. Optional filters: assignmentId (one assignment) or groupId (one group). Students are listed only when the assignment carries an assigned-students snapshot (group mode); open-mode assignments list no roster and their submissions are counted as unmatched. Reads homework_assignments (1 query) + homework_submissions (1 query, cap 500).',
       inputSchema: z.object({
-        assignmentId: z.string().min(1).optional().describe('Homework assignment id. Omit for all assignments.'),
-        groupId: z.string().min(1).optional().describe('Group id (from get_student). Omit for all groups.')
+        assignmentId: z.string().max(200).min(1).optional().describe('Homework assignment id. Omit for all assignments.'),
+        groupId: z.string().max(200).min(1).optional().describe('Group id (from get_student). Omit for all groups.')
       }),
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }
     },
@@ -2077,8 +2216,8 @@ export function createMcpServer(clientId: McpClientId): McpServer {
       description:
         'Export the Firestore-visible data (snapshots, portal-link metadata, homework assignments + submissions, teacher commands, published sets) as one JSON backup. Filters narrow the export: studentId (one student), groupId (one group), section (one of snapshots/tokens/assignments/submissions/commands/sets). Default is SUMMARY mode: teacher note texts (snapshot feedback and taught text, assignment written text, submission answers, command notes) and recording links are removed; pass full: true for the complete data (note texts included). Every call is logged (caller, time, filter, mode). Token VALUES are redacted (metadata only) and phone numbers are stripped. Homework submit credentials (shareToken, attemptSecret), shortId homework links, portalToken, recording/Zoom/Meet links, ownerEmail and answer-key fields are stripped in BOTH modes — full mode never restores them. Full Finance transactions/accounts and raw lessons are device-local and are NOT in this export.',
       inputSchema: z.object({
-        studentId: z.string().min(1).optional().describe('Only data for this student.'),
-        groupId: z.string().min(1).optional().describe('Only data for this group.'),
+        studentId: z.string().max(200).min(1).optional().describe('Only data for this student.'),
+        groupId: z.string().max(200).min(1).optional().describe('Only data for this group.'),
         section: z
           .enum(EXPORT_SECTIONS)
           .optional()
@@ -2198,7 +2337,8 @@ export function createMcpServer(clientId: McpClientId): McpServer {
         // N9-C1: credentials + answer keys are stripped in BOTH modes —
         // stripCredentialKeys runs over the assembled export last, after
         // the summary/phone strips, so no mode can leak them.
-        const outData = stripCredentialKeys({
+        const outData = stripCredentialKeys(
+          {
           snapshots: stripPhoneKeys(outSnaps),
           tokens: tokenMeta,
           assignments: stripPhoneKeys(
@@ -2211,7 +2351,11 @@ export function createMcpServer(clientId: McpClientId): McpServer {
             mode === 'summary' ? commands.map((c: any) => summarizeExportValue(c)) : commands
           ),
           sets: stripPhoneKeys(sets)
-        }) as {
+          },
+          // #39: portal token values never enter the output, but a
+          // bare copy inside a note must still be redacted.
+          allTokens.map((t: any) => String(t?.token || ''))
+        ) as {
           snapshots: unknown;
           tokens: unknown;
           assignments: unknown;
@@ -2341,7 +2485,7 @@ export function createMcpServer(clientId: McpClientId): McpServer {
     {
       title: 'Get Pending Commands',
       description:
-        'Commands waiting for the teacher\'s on-device confirmation: live (unexpired) pending commands from the teacher_commands inbox, oldest first. Returns command id, type, student (best-effort id + name), the command details, and creation time. Phone numbers are stripped from the details at any depth. Read-only: it only reads — it never writes or changes any command.',
+        'Commands waiting for the teacher\'s on-device confirmation: live (unexpired) pending commands from the teacher_commands inbox, oldest first. Returns command id, type, student (best-effort id + name), minimised command details, and creation time. Phone numbers and links/tokens are stripped/redacted from the details at any depth and long texts are truncated. Read-only: it only reads — it never writes or changes any command.',
       inputSchema: z.object({}),
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }
     },
@@ -2402,7 +2546,7 @@ export function createMcpServer(clientId: McpClientId): McpServer {
             commandId: doc.id,
             type: doc.type,
             student: await resolveStudent(payload),
-            details: stripPhoneKeys(payload),
+            details: redactPendingCommandDetails(stripPhoneKeys(payload)),
             createdAt: doc.createdAt
           });
         }
@@ -2435,6 +2579,10 @@ export function createMcpServer(clientId: McpClientId): McpServer {
       return queueTeacherCommand(clientId, 'cancel_pending_command', args);
     }
     const targetCommandId = String(args.targetCommandId ?? '');
+    // Review14 #31: an id with '/' would address a subcollection.
+    if (!targetCommandId || targetCommandId.includes('/') || targetCommandId.length > 256) {
+      return queueTeacherCommand(clientId, 'cancel_pending_command', args);
+    }
     let targetSummary: { type: string; studentName: string | null; createdAt: string } | null = null;
     try {
       const db = getAuthoritativeFirestore();

@@ -40,11 +40,40 @@ public class WhatsAppDirectSharePlugin extends Plugin {
 
     private Uri toContentUri(String fileUri) throws Exception {
         Uri uri = Uri.parse(fileUri.trim());
-        if ("content".equals(uri.getScheme())) return uri;
+        // R14-51: only OUR FileProvider URIs may be shared. Accepting any
+        // content:// URI let a caller hand WhatsApp a read grant to
+        // another app's provider (contacts, media, ...).
+        if ("content".equals(uri.getScheme())) {
+            String ownAuthority = getContext().getPackageName() + ".fileprovider";
+            if (!ownAuthority.equals(uri.getAuthority())) {
+                throw new Exception("Only this app's own files can be shared");
+            }
+            return uri;
+        }
         String path = uri.getPath();
         if (path == null || path.isEmpty()) throw new Exception("No file path in URI");
-        File file = new File(path);
+        File file = new File(path).getCanonicalFile();
         if (!file.exists()) throw new Exception("File not found: " + path);
+        // File paths must live under this app's own storage roots.
+        File[] roots = {
+            getContext().getCacheDir(),
+            getContext().getFilesDir(),
+            getContext().getExternalFilesDir(null),
+            getContext().getExternalCacheDir(),
+            // Report cards are saved under public Documents/Gluck_Lernstudio.
+            new File(android.os.Environment.getExternalStoragePublicDirectory(
+                android.os.Environment.DIRECTORY_DOCUMENTS), "Gluck_Lernstudio"),
+            new File(android.os.Environment.getExternalStoragePublicDirectory(
+                android.os.Environment.DIRECTORY_PICTURES), "Gluck_Lernstudio")
+        };
+        boolean underOwnRoot = false;
+        for (File root : roots) {
+            if (root != null && file.getPath().startsWith(root.getCanonicalPath() + File.separator)) {
+                underOwnRoot = true;
+                break;
+            }
+        }
+        if (!underOwnRoot) throw new Exception("File is outside this app's storage");
         return FileProvider.getUriForFile(
             getContext(),
             getContext().getPackageName() + ".fileprovider",
@@ -127,6 +156,14 @@ public class WhatsAppDirectSharePlugin extends Plugin {
             }
             try {
                 getContext().grantUriPermission(pkg, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                // R14-51: the explicit grant outlives the share — revoke
+                // it after WhatsApp has had time to read the image.
+                final String grantPkg = pkg;
+                final Uri grantUri = uri;
+                new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+                    try { getContext().revokeUriPermission(grantPkg, grantUri, Intent.FLAG_GRANT_READ_URI_PERMISSION); }
+                    catch (Exception ignored) {}
+                }, 5 * 60 * 1000L);
                 getActivity().startActivity(intent);
                 JSObject ret = new JSObject();
                 ret.put("package", pkg);

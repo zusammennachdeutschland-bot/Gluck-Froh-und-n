@@ -28,7 +28,10 @@ export const BottomNav: React.FC = () => {
     payments
   } = useApp();
   
-  const [seenDueCount, setSeenDueCount] = useState(0);
+  // Review 12 #23: track WHICH due cycles were seen, not how many —
+  // a count baseline hid a genuinely new cycle whenever the count
+  // dropped (one paid) and rose again (new cycle due) back to/below it.
+  const [seenDueIds, setSeenDueIds] = useState<ReadonlySet<string>>(() => new Set());
 
   // WhatsApp-style dock morph (2026-12-12): scroll down -> dock shrinks
   // to ~74% width and slides down toward the bottom edge; scroll up /
@@ -97,15 +100,29 @@ export const BottomNav: React.FC = () => {
   const pendingUpdate = usePendingUpdateAlert();
 
   const dueCycles = calculateDuePaymentCycles(students, groups, lessons, payments);
-  const dueCount = dueCycles.length;
+  const dueIdsKey = dueCycles.map((c) => c.id).join('|');
 
   useEffect(() => {
+    const ids = dueIdsKey ? dueIdsKey.split('|') : [];
     if (activeTab === 'payments' || activeTab === 'finance') {
-      setSeenDueCount(dueCount);
+      setSeenDueIds((prev) =>
+        prev.size === ids.length && ids.every((id) => prev.has(id)) ? prev : new Set(ids)
+      );
+    } else {
+      // Prune seen ids that are no longer due, so a cycle that later
+      // becomes due again counts as new instead of staying hidden.
+      setSeenDueIds((prev) => {
+        if (prev.size === 0) return prev;
+        const current = new Set(ids);
+        const next = new Set([...prev].filter((id) => current.has(id)));
+        return next.size === prev.size ? prev : next;
+      });
     }
-  }, [activeTab, dueCount]);
+  }, [activeTab, dueIdsKey]);
 
-  const unreadDueCount = (activeTab === 'payments' || activeTab === 'finance') ? 0 : Math.max(0, dueCount - seenDueCount);
+  const unreadDueCount = (activeTab === 'payments' || activeTab === 'finance')
+    ? 0
+    : dueCycles.filter((c) => !seenDueIds.has(c.id)).length;
 
   // Tab definitions dictionary with clean dynamic translation according to active language
   const allTabDefs: Record<string, { label: string; icon: any; badge?: number | null }> = {

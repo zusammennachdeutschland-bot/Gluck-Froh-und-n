@@ -36,7 +36,7 @@ public class ScheduleDayWidgetFactory implements RemoteViewsService.RemoteViewsF
     private void loadData() {
         lessonItems.clear();
         SharedPreferences prefs = context.getSharedPreferences("CapacitorStorage", Context.MODE_PRIVATE);
-        int offset = prefs.getInt("widget_schedule_day_offset_" + widgetId, 0);
+        int offset = ScheduleDayWidget.resolveDayOffset(context, widgetId);
         String targetDate = ScheduleDayWidget.getTargetDateString(offset);
 
         String data = prefs.getString("widget_all_schedule_lessons", "[]");

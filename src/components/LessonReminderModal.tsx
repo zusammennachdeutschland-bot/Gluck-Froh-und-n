@@ -14,6 +14,7 @@ import { getTimeBasedGreeting } from '../utils/greetingUtils';
 import { resolveCanonicalZoomLinkStatus } from '../services/zoomSessionStandardizer';
 import { diagnoseZoomReminderResolution, logZoomReminderPipeline, resolveReminderGroupIdentity, shouldShowZoomSyncWarning } from '../utils/zoomReminderDiagnostics';
 import { inAppToast } from '../shared/inAppDialog';
+import { resolveGroupInviteLink } from '../utils/reportCardShare';
 
 interface LessonReminderModalProps {
   lesson?: Lesson | null;
@@ -560,8 +561,16 @@ export const LessonReminderModal: React.FC<LessonReminderModalProps> = ({
   // Save WhatsApp group link
   const handleSaveWhatsAppGroupLink = () => {
     if (!targetGroup || !whatsAppGroupLinkInput.trim()) return;
+    // Review 13 #64: a wrong link must not save as success — validate
+    // (and normalize) exactly like the send path does.
+    const validLink = resolveGroupInviteLink(whatsAppGroupLinkInput.trim());
+    if (!validLink) {
+      setWhatsAppSaveSuccess(false);
+      inAppToast(_t('رابط مجموعة واتساب غير صالح — يجب أن يكون رابط دعوة chat.whatsapp.com. لم يُحفظ شيء.', 'The WhatsApp group link is invalid — it must be a chat.whatsapp.com invite link. Nothing was saved.', 'Der WhatsApp-Gruppenlink ist ungültig — es muss ein chat.whatsapp.com-Einladungslink sein. Nichts wurde gespeichert.'));
+      return;
+    }
     setIsSavingWhatsAppLink(true);
-    updateGroup(targetGroup.id, { whatsAppGroupLink: whatsAppGroupLinkInput.trim() });
+    updateGroup(targetGroup.id, { whatsAppGroupLink: validLink });
     setTimeout(() => {
       setIsSavingWhatsAppLink(false);
       setWhatsAppSaveSuccess(true);
@@ -571,14 +580,17 @@ export const LessonReminderModal: React.FC<LessonReminderModalProps> = ({
 
   // Zoom links are read-only here; Zoom API sync is the sole source of truth.
 
-  const handleCopyText = () => {
-    navigator.clipboard.writeText(activeMessage);
-    setCopied(true);
+  const handleCopyText = async () => {
+    // Review 13 #64: 'copied' only after the clipboard write actually
+    // succeeds — a rejected write used to report success.
     try {
-      /* confetti removed */
-    } catch (e) {
-      // ignore
+      await navigator.clipboard.writeText(activeMessage);
+    } catch {
+      setCopied(false);
+      inAppToast(_t('تعذّر النسخ — انسخ النص يدوياً.', 'Copy failed — please copy the text manually.', 'Kopieren fehlgeschlagen — bitte Text manuell kopieren.'));
+      return;
     }
+    setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
 
@@ -608,7 +620,16 @@ export const LessonReminderModal: React.FC<LessonReminderModalProps> = ({
     const isGroupMode = isMultiStudentGroup || (targetGroup && sendMode === 'group');
 
     if (isGroupMode) {
-      const activeLink = whatsAppGroupLinkInput.trim() || groupWhatsAppLink;
+      // Review 12 #16: normalize (add https://) and validate the
+      // invite link — a schemeless link opened a blank page. A stored
+      // but invalid link fails honestly instead of opening blank;
+      // no link keeps the wa.me picker fallback.
+      const storedLink = (whatsAppGroupLinkInput.trim() || groupWhatsAppLink).trim();
+      const activeLink = resolveGroupInviteLink(storedLink);
+      if (storedLink && !activeLink) {
+        inAppToast(_t('رابط مجموعة واتساب غير صالح — يجب أن يكون رابط دعوة chat.whatsapp.com. لم يُفتح شيء.', 'The WhatsApp group link is invalid — it must be a chat.whatsapp.com invite link. Nothing was opened.', 'Der WhatsApp-Gruppenlink ist ungültig — es muss ein chat.whatsapp.com-Einladungslink sein. Es wurde nichts geöffnet.'));
+        return;
+      }
       try {
         navigator.clipboard.writeText(activeMessage);
       } catch (e) {

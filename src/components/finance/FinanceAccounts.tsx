@@ -10,11 +10,11 @@ import { BankCard } from './BankCard';
 import { AddFinanceAccountModal } from './modals/AddFinanceAccountModal';
 import { BalanceAdjustmentModal } from './modals/BalanceAdjustmentModal';
 import { AddFinanceTransactionModal } from './modals/AddFinanceTransactionModal';
-import { calculateAccountPerformance } from '../../services/financeService';
+import { calculateAccountPerformance, getFinanceAccountDeletionImpact, sumAccountBalancesByCurrency } from '../../services/financeService';
 import { inAppConfirm } from '../../shared/inAppDialog';
 
 export const FinanceAccounts: React.FC = () => {
-  const { _t, financeAccounts, financeTransactions, deleteFinanceAccount } = useApp();
+  const { _t, financeAccounts, financeTransactions, financeRecurring, financeInstallments, deleteFinanceAccount } = useApp();
   
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [editingAccount, setEditingAccount] = useState<FinanceAccount | undefined>();
@@ -23,9 +23,15 @@ export const FinanceAccounts: React.FC = () => {
   const [selectedAccountId, setSelectedAccountId] = useState<string | null>(null);
 
   const activeAccounts = financeAccounts.filter(a => !a.deleted);
+  // #4: headline totals are EGP only; other currencies list separately.
+  const egpAccounts = activeAccounts.filter(a => (a.currency || 'EGP').toUpperCase() === 'EGP');
+  const otherCurrencyNet = sumAccountBalancesByCurrency(
+    activeAccounts.filter(a => (a.currency || 'EGP').toUpperCase() !== 'EGP'),
+    acc => acc.type === 'credit' ? -(acc.currentBalance || 0) : (acc.currentBalance || 0)
+  ).filter(entry => entry.total !== 0);
 
   // Financial calculations
-  const totalAssets = activeAccounts.reduce((sum, acc) => {
+  const totalAssets = egpAccounts.reduce((sum, acc) => {
     if (acc.type === 'credit') return sum; // don't count credit limit as asset
     if (acc.type === 'investment') {
       const current = typeof acc.currentBalance === 'number' ? acc.currentBalance : null;
@@ -38,11 +44,11 @@ export const FinanceAccounts: React.FC = () => {
     return sum + (acc.currentBalance || 0);
   }, 0);
 
-  const totalCreditDebt = activeAccounts
+  const totalCreditDebt = egpAccounts
     .filter(a => a.type === 'credit')
     .reduce((sum, acc) => sum + (acc.currentBalance || 0), 0);
 
-  const totalTraditionalInvestments = activeAccounts
+  const totalTraditionalInvestments = egpAccounts
     .filter(a => a.type === 'investment')
     .reduce((sum, acc) => {
       const current = typeof acc.currentBalance === 'number' ? acc.currentBalance : null;
@@ -92,9 +98,14 @@ export const FinanceAccounts: React.FC = () => {
                 {netBalance.toLocaleString()}
               </span>
               <span className="text-xs font-bold text-text-muted">
-                {activeAccounts[0]?.currency || 'EGP'}
+                EGP
               </span>
             </div>
+            {otherCurrencyNet.length > 0 && (
+              <div className="text-[11px] font-bold text-text-muted mt-0.5">
+                {otherCurrencyNet.map(entry => `${entry.total.toLocaleString()} ${entry.currency}`).join(' • ')}
+              </div>
+            )}
             <div className="flex flex-wrap items-center gap-2 mt-1.5 text-xs text-text-muted">
               <span>{activeAccounts.length} {_t('حسابات', 'accounts', 'Konten')}</span>
               {totalTraditionalInvestments > 0 && (
@@ -249,7 +260,40 @@ export const FinanceAccounts: React.FC = () => {
               </button>
               <button
                 onClick={async () => {
-                  if (await inAppConfirm(_t('هل أنت متأكد من حذف هذا الحساب؟', 'Are you sure you want to delete this account?', 'Möchten Sie dieses Konto löschen?'))) {
+                  // Review 2026-12-16 (#6): name the cost before deleting —
+                  // the balance leaves every total and linked bills/plans
+                  // would silently pay from the default account.
+                  const impact = getFinanceAccountDeletionImpact(
+                    selectedAccount, financeTransactions, financeRecurring, financeInstallments
+                  );
+                  let message = _t('هل أنت متأكد من حذف هذا الحساب؟', 'Are you sure you want to delete this account?', 'Möchten Sie dieses Konto löschen?');
+                  if (impact.hasImpact) {
+                    const lines = [message];
+                    if (Math.abs(impact.balance) > 0.004) {
+                      lines.push(_t(
+                        `رصيده ${impact.balance.toLocaleString()} ${selectedAccount.currency} سيختفي من الإجماليات.`,
+                        `Its balance of ${impact.balance.toLocaleString()} ${selectedAccount.currency} will disappear from the totals.`,
+                        `Sein Saldo von ${impact.balance.toLocaleString()} ${selectedAccount.currency} verschwindet aus den Summen.`
+                      ));
+                    }
+                    if (impact.transactionCount > 0) {
+                      lines.push(_t(
+                        `عليه ${impact.transactionCount} معاملة مسجلة.`,
+                        `It has ${impact.transactionCount} recorded transaction(s).`,
+                        `Es hat ${impact.transactionCount} erfasste Transaktion(en).`
+                      ));
+                    }
+                    const linked = impact.recurringCount + impact.installmentCount;
+                    if (linked > 0) {
+                      lines.push(_t(
+                        `${linked} فاتورة/قسط مرتبط به سيدفع بعد الحذف من الحساب الافتراضي.`,
+                        `${linked} linked bill(s)/installment(s) will pay from the default account after deletion.`,
+                        `${linked} verknüpfte Rechnung(en)/Rate(n) zahlen nach dem Löschen vom Standardkonto.`
+                      ));
+                    }
+                    message = lines.join('\n');
+                  }
+                  if (await inAppConfirm(message)) {
                     deleteFinanceAccount(selectedAccount.id);
                     setSelectedAccountId(null);
                   }

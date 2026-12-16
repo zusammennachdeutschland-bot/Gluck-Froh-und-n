@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { Group, Lesson, Student } from '../types';
 import { GrainLibraryEntry } from '../services/grainRecordingStatus';
+import { normalizeDateToISO } from '../utils/timeUtils';
 
 type Translator = (ar: string, en: string, de: string) => string;
 
@@ -51,7 +52,7 @@ export const GrainOverflowActionSheet: React.FC<OverflowSheetProps> = ({
       aria-label={tr('خيارات التسجيل', 'Recording actions', 'Aufzeichnungsaktionen')}
     >
       <div
-        className="w-full md:max-w-sm rounded-t-3xl md:rounded-2xl bg-surface border-t md:border border-surface-border shadow-xl overflow-hidden pb-[max(1rem,env(safe-area-inset-bottom,16px))] md:pb-3"
+        className="w-full md:max-w-sm max-h-[88dvh] overflow-y-auto rounded-t-3xl md:rounded-2xl bg-surface border-t md:border border-surface-border shadow-xl pb-[max(1rem,env(safe-area-inset-bottom,16px))] md:pb-3"
         onClick={(e) => e.stopPropagation()}
       >
         <div data-sheet-handle className="md:hidden w-10 h-1 bg-surface-border rounded-full mx-auto mt-2.5 mb-1" />
@@ -163,6 +164,7 @@ export const GrainOverflowActionSheet: React.FC<OverflowSheetProps> = ({
 interface DeleteConfirmDialogProps {
   entry: GrainLibraryEntry | null;
   tr: Translator;
+  isBusy?: boolean;
   onCancel: () => void;
   onConfirm: (entry: GrainLibraryEntry) => void;
 }
@@ -170,6 +172,7 @@ interface DeleteConfirmDialogProps {
 export const GrainDeleteConfirmDialog: React.FC<DeleteConfirmDialogProps> = ({
   entry,
   tr,
+  isBusy = false,
   onCancel,
   onConfirm
 }) => {
@@ -178,13 +181,13 @@ export const GrainDeleteConfirmDialog: React.FC<DeleteConfirmDialogProps> = ({
   return (
     <div
       className="fixed inset-0 z-[70] bg-black/55 backdrop-blur-[2px] flex items-end md:items-center justify-center p-0 md:p-4"
-      onClick={onCancel}
+      onClick={() => { if (!isBusy) onCancel(); }}
       role="alertdialog"
       aria-modal="true"
       aria-labelledby="grain-delete-dialog-title"
     >
       <div
-        className="w-full md:max-w-md rounded-t-3xl md:rounded-2xl bg-surface border-t md:border border-surface-border shadow-xl p-5 pb-[max(1.25rem,env(safe-area-inset-bottom,16px))] md:pb-5 space-y-4"
+        className="w-full md:max-w-md max-h-[88dvh] overflow-y-auto rounded-t-3xl md:rounded-2xl bg-surface border-t md:border border-surface-border shadow-xl p-5 pb-[max(1.25rem,env(safe-area-inset-bottom,16px))] md:pb-5 space-y-4"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start gap-3">
@@ -195,7 +198,7 @@ export const GrainDeleteConfirmDialog: React.FC<DeleteConfirmDialogProps> = ({
             <h3 id="grain-delete-dialog-title" className="text-base font-semibold text-text-main">
               {tr('حذف التسجيل من مكتبة Glück؟', 'Remove recording from Glück?', 'Aufzeichnung aus Glück entfernen?')}
             </h3>
-            <p className="text-sm text-text-muted mt-1 leading-relaxed">
+            <p className="text-sm text-text-muted mt-1 leading-relaxed break-words">
               {tr(
                 `سيتم إزالة "${entry.title}" من مكتبة Glück المحلية فقط. سيبقى التسجيل محفوظاً في حساب Grain الخاص بك ولن يتم حذف أي بيانات حصص أو حضور.`,
                 `"${entry.title}" will be removed from the local Glück library only. The recording remains safe in your Grain account and no lesson or attendance data is deleted.`,
@@ -217,17 +220,21 @@ export const GrainDeleteConfirmDialog: React.FC<DeleteConfirmDialogProps> = ({
         <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2 pt-2 border-t border-surface-border">
           <button
             type="button"
+            disabled={isBusy}
             onClick={onCancel}
-            className="min-h-[44px] px-4 rounded-xl border border-surface-border bg-background hover:bg-surface-hover text-sm font-medium text-text-main cursor-pointer transition-colors"
+            className="min-h-[44px] px-4 rounded-xl border border-surface-border bg-background hover:bg-surface-hover disabled:opacity-50 text-sm font-medium text-text-main cursor-pointer transition-colors"
           >
             {tr('إلغاء', 'Cancel', 'Abbrechen')}
           </button>
           <button
             type="button"
-            onClick={() => onConfirm(entry)}
-            className="min-h-[44px] px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold cursor-pointer transition-colors"
+            disabled={isBusy}
+            onClick={() => { if (!isBusy) onConfirm(entry); }}
+            className="min-h-[44px] px-4 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-sm font-semibold cursor-pointer transition-colors"
           >
-            {tr('حذف من المكتبة', 'Delete Recording', 'Aufzeichnung löschen')}
+            {isBusy
+              ? tr('جارٍ الحذف...', 'Deleting...', 'Wird gelöscht...')
+              : tr('حذف من المكتبة', 'Delete Recording', 'Aufzeichnung löschen')}
           </button>
         </div>
       </div>
@@ -279,7 +286,7 @@ export const GrainAdvancedFiltersSheet: React.FC<AdvancedFiltersSheetProps> = ({
       aria-label={tr('تصفية متقدمة', 'Filter recordings', 'Aufzeichnungen filtern')}
     >
       <div
-        className="w-full md:max-w-md rounded-t-3xl md:rounded-2xl bg-surface border-t md:border border-surface-border shadow-xl overflow-hidden pb-[max(1rem,env(safe-area-inset-bottom,16px))] md:pb-4"
+        className="w-full md:max-w-md max-h-[88dvh] overflow-y-auto rounded-t-3xl md:rounded-2xl bg-surface border-t md:border border-surface-border shadow-xl pb-[max(1rem,env(safe-area-inset-bottom,16px))] md:pb-4"
         onClick={(e) => e.stopPropagation()}
       >
         <div data-sheet-handle className="md:hidden w-10 h-1 bg-surface-border rounded-full mx-auto mt-2.5 mb-1" />
@@ -398,12 +405,35 @@ export const GrainReviewResolveSheet: React.FC<ReviewResolveSheetProps> = ({
 }) => {
   const [selectedLessonId, setSelectedLessonId] = useState<string>('');
   const [lessonSearch, setLessonSearch] = useState('');
+  const [confirmOverwrite, setConfirmOverwrite] = useState(false);
+
+  // Review 13 #29: a new recording must never inherit the previous
+  // recording's selection/search — one tap would link it to the
+  // wrong lesson. Reset during render on entry change (an effect
+  // would leave the stale selection tappable for one frame).
+  const entryId = entry?.id || null;
+  const [lastEntryId, setLastEntryId] = useState<string | null>(entryId);
+  if (entryId !== lastEntryId) {
+    setLastEntryId(entryId);
+    setSelectedLessonId('');
+    setLessonSearch('');
+    setConfirmOverwrite(false);
+  }
 
   const availableLessons = useMemo(() => {
     if (!entry) return [];
     const q = lessonSearch.trim().toLowerCase();
     return lessons
-      .filter((l) => l && !l.deleted && l.status !== 'cancelled')
+      // Review 13 #55: offline lessons have no recording, and a lesson
+      // after the recording date cannot be its target.
+      .filter(
+        (l) =>
+          l &&
+          !l.deleted &&
+          l.status !== 'cancelled' &&
+          l.type !== 'offline' &&
+          (normalizeDateToISO(l.date || '') || '9999-12-31') <= entry.dateYmd
+      )
       .filter((l) => {
         if (!q) return true;
         return (
@@ -545,7 +575,7 @@ export const GrainReviewResolveSheet: React.FC<ReviewResolveSheetProps> = ({
                     <button
                       key={lesson.id}
                       type="button"
-                      onClick={() => setSelectedLessonId(lesson.id)}
+                      onClick={() => { setSelectedLessonId(lesson.id); setConfirmOverwrite(false); }}
                       className={`w-full min-h-[48px] px-3 py-2.5 text-start flex items-center justify-between gap-2 cursor-pointer transition-colors ${
                         isSelected
                           ? 'bg-primary-soft text-primary'
@@ -560,6 +590,9 @@ export const GrainReviewResolveSheet: React.FC<ReviewResolveSheetProps> = ({
                           {lesson.date} · {lesson.time || '—'}
                           {lesson.date === entry.dateYmd
                             ? ` · ${tr('نفس التاريخ', 'Same date', 'Gleiches Datum')}`
+                            : ''}
+                          {lesson.recordingLink || lesson.report?.recordingLink
+                            ? ` · ${tr('مرتبطة بتسجيل', 'Has a recording', 'Hat Aufzeichnung')}`
                             : ''}
                         </div>
                       </div>
@@ -585,15 +618,32 @@ export const GrainReviewResolveSheet: React.FC<ReviewResolveSheetProps> = ({
             disabled={!selectedLessonId || isSubmitting}
             onClick={async () => {
               if (!selectedLessonId) return;
+              // #55: overwriting an existing recording link needs an
+              // explicit second tap.
+              const target = lessons.find((l) => l.id === selectedLessonId);
+              const existingLink = String(
+                target?.recordingLink || target?.report?.recordingLink || ''
+              ).trim();
+              if (existingLink && existingLink !== entry.primaryRecording.recordingUrl && !confirmOverwrite) {
+                setConfirmOverwrite(true);
+                return;
+              }
               await onResolveToLesson(entry, selectedLessonId);
               setSelectedLessonId('');
               setLessonSearch('');
+              setConfirmOverwrite(false);
             }}
-            className="min-h-[44px] px-4 rounded-xl bg-primary hover:bg-primary-hover disabled:opacity-50 text-primary-fg text-sm font-semibold cursor-pointer transition-colors"
+            className={`min-h-[44px] px-4 rounded-xl disabled:opacity-50 text-sm font-semibold cursor-pointer transition-colors ${
+              confirmOverwrite
+                ? 'bg-rose-600 hover:bg-rose-700 text-white'
+                : 'bg-primary hover:bg-primary-hover text-primary-fg'
+            }`}
           >
             {isSubmitting
               ? tr('جارٍ الحفظ...', 'Saving...', 'Wird gespeichert...')
-              : tr('حفظ وربط الحصة', 'Assign Lesson', 'Lektion zuweisen')}
+              : confirmOverwrite
+                ? tr('استبدال التسجيل الحالي؟ اضغط للتأكيد', 'Replace current recording? Tap to confirm', 'Aktuelle Aufzeichnung ersetzen? Tippen zum Bestätigen')
+                : tr('حفظ وربط الحصة', 'Assign Lesson', 'Lektion zuweisen')}
           </button>
         </div>
       </div>

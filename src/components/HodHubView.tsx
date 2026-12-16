@@ -36,6 +36,7 @@ import { TermVisitPlannerView } from './TermVisitPlannerView';
 import { calculateStaffAttendanceMetrics } from '../utils/staffAttendanceUtils';
 import { normalizeClassCode, generateUnifiedScheduleImportPrompt } from '../utils/classNormalizer';
 import { formatLocalDate } from '../utils/timeUtils';
+import { buildWhatsAppUrl, cleanPhoneNumberForTel } from '../utils/phoneUtils';
 import { inAppConfirm } from '../shared/inAppDialog';
 
 const QUICK_TEACHER_NOTE_TAGS = [
@@ -2247,9 +2248,9 @@ export const HodHubView: React.FC = () => {
     const band = targetPlan.gradeBand;
     const sec = getSecretaryForGradeBand(band, schoolSettings, targetPlan.secretaryName, targetPlan.secretaryPhone);
     const text = generateWeeklyPlanMessage(targetPlan, weekNum, sec.name, schoolSettings.hodName);
-    const rawPhoneDigits = (sec.phone || targetPlan.secretaryPhone || '').replace(/[^0-9]/g, '');
-    const cleanPhone = rawPhoneDigits.length === 11 && rawPhoneDigits.startsWith('0') ? `20${rawPhoneDigits.slice(1)}` : rawPhoneDigits;
-    const url = cleanPhone ? `https://wa.me/${cleanPhone}?text=${encodeURIComponent(text)}` : `https://wa.me/?text=${encodeURIComponent(text)}`;
+    // Review 14 #62: shared normalizer (local 01…, +20 011…, Eastern
+    // Arabic digits) — the inline digit strip broke all three.
+    const url = buildWhatsAppUrl(sec.phone || targetPlan.secretaryPhone, text);
     
     const freshSentAt = formatLocalDate();
     const targetId = `${band}_w${weekNum}`;
@@ -4351,11 +4352,11 @@ export const HodHubView: React.FC = () => {
                 {/* Contact Actions */}
                 {t.phone && (
                   <div className="flex gap-2">
-                    <a href={`tel:${t.phone}`} className="flex-1 py-2.5 bg-surface-hover hover:bg-surface-border/50 border border-surface-border rounded-xl text-[11px] font-bold text-text-main transition-colors flex items-center justify-center gap-2">
+                    <a href={`tel:${cleanPhoneNumberForTel(t.phone)}`} className="flex-1 py-2.5 bg-surface-hover hover:bg-surface-border/50 border border-surface-border rounded-xl text-[11px] font-bold text-text-main transition-colors flex items-center justify-center gap-2">
                       <Phone className="w-4 h-4 text-emerald-500" />
                       <span>{t.phone}</span>
                     </a>
-                    <a href={`https://wa.me/${(() => { const d = t.phone.replace(/[^0-9]/g, ''); return d.length === 11 && d.startsWith('0') ? `20${d.slice(1)}` : d; })()}`} target="_blank" rel="noopener noreferrer" className="flex-1 py-2.5 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-900/20 dark:border-emerald-800 text-emerald-700 dark:text-emerald-400 border border-emerald-200 rounded-xl text-[11px] font-bold transition-colors flex items-center justify-center gap-2">
+                    <a href={buildWhatsAppUrl(t.phone)} target="_blank" rel="noopener noreferrer" className="flex-1 py-2.5 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-900/20 dark:border-emerald-800 text-emerald-700 dark:text-emerald-400 border border-emerald-200 rounded-xl text-[11px] font-bold transition-colors flex items-center justify-center gap-2">
                       <MessageCircle className="w-4 h-4" />
                       <span>WhatsApp</span>
                     </a>

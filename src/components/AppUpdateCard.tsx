@@ -11,7 +11,7 @@
  * under the button. Rendered only on native Android (on the web version
  * there is nothing to install).
  */
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -39,8 +39,12 @@ import {
   isDownloadCancelledError,
   openUnknownSourcesSettings,
   readWifiOnlyUpdateSetting,
+  isReadyApkForRelease,
+  readReadyApkRecord,
   resolveDownloadTotal,
   shouldWaitForWifi,
+  watchWifiOnlyDuringDownload,
+  writeReadyApkRecord,
   subscribeApkDownloadProgress,
   writeWifiOnlyUpdateSetting
 } from '../shared/appUpdateInstallerPlugin';
@@ -66,6 +70,7 @@ export default function AppUpdateCard() {
   // S8-30: the downloaded APK is bound to its release tag — a bare
   // boolean let a later check install the previous version's file.
   const [downloadedTag, setDownloadedTag] = useState<string | null>(null);
+  const wifiViolationRef = useRef(false);
   const [errorMessage, setErrorMessage] = useState('');
   // X-P2-10: real APK size (bytes) from the release metadata; null = unknown.
   const [downloadSizeBytes, setDownloadSizeBytes] = useState<number | null>(null);
@@ -225,13 +230,22 @@ export default function AppUpdateCard() {
       Number.isFinite(currentBuildNumber) ? currentBuildNumber : 0
     );
     if (result.status === 'update-available') {
-      if (downloadedTag !== result.latest.tag) setDownloadedTag(null);
+      // R14-42: a ready APK from before a restart is reused, not
+      // redownloaded — only when tag/size/hash all match this release.
+      const ready = readReadyApkRecord();
+      if (isReadyApkForRelease(ready, result.latest)) {
+        setDownloadedTag(result.latest.tag);
+        setDownloadSizeBytes(ready!.bytes);
+      } else {
+        if (ready && ready.tag !== result.latest.tag) writeReadyApkRecord(null);
+        if (downloadedTag !== result.latest.tag) setDownloadedTag(null);
+        fetchApkAssetSize(result.latest.tag).then(setDownloadSizeBytes);
+      }
       setLatest(result.latest);
       setPhase('update-available');
-      // X-P2-10: fetch the APK size from the release metadata (never throws).
-      fetchApkAssetSize(result.latest.tag).then(setDownloadSizeBytes);
     } else if (result.status === 'up-to-date') {
       setDownloadedTag(null);
+      writeReadyApkRecord(null);
       setLatest(result.latest);
       setPhase('up-to-date');
     } else {
@@ -246,7 +260,12 @@ export default function AppUpdateCard() {
 
   const handleInstall = async () => {
     try {
-      const res = await installDownloadedApk();
+      const ready = readReadyApkRecord();
+      const res = await installDownloadedApk(
+        ready && latest && ready.tag === latest.tag
+          ? { bytes: ready.bytes, sha256: ready.sha256 }
+          : { bytes: downloadSizeBytes, sha256: latest?.sha256 }
+      );
       if (res.needsUnknownSourcesPermission) {
         setPhase('needs-permission');
       } else if (res.started) {
@@ -297,11 +316,28 @@ export default function AppUpdateCard() {
       expectedBytes = await fetchApkAssetSize(latest.tag);
       setDownloadSizeBytes(expectedBytes);
     }
+    wifiViolationRef.current = false;
+    const stopWifiWatch = watchWifiOnlyDuringDownload(wifiOnly, allowCellular, () => {
+      wifiViolationRef.current = true;
+      void cancelApkDownload();
+    });
     try {
-      await downloadApkFile(latest.downloadUrl, expectedBytes);
+      const res = await downloadApkFile(latest.downloadUrl, expectedBytes ?? latest.sizeBytes, latest.sha256);
+      writeReadyApkRecord({
+        tag: latest.tag,
+        versionCode: latest.versionCode,
+        bytes: res.bytes,
+        sha256: res.sha256 || latest.sha256 || null
+      });
       setDownloadedTag(latest.tag);
       await handleInstall();
     } catch (err) {
+      if (wifiViolationRef.current) {
+        // R14-43: connection dropped to mobile data mid-download.
+        setDownloadProgress(null);
+        setPhase('waiting-wifi');
+        return;
+      }
       // X-P2-10: a user cancel is not a failure — back to update-available
       // with a short note, ready to retry. Anything else is a real error.
       if (isDownloadCancelledError(err)) {
@@ -319,6 +355,8 @@ export default function AppUpdateCard() {
         )
       );
       setPhase('error');
+    } finally {
+      stopWifiWatch();
     }
   };
 

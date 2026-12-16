@@ -8,8 +8,64 @@ import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, PieChart as 
 import { Lesson, PaymentRecord } from '../types';
 import { calculateOverallAttendance, filterBillableReportLessons, filterBillableReportPayments } from '../utils/lessonUtils';
 import { formatLocalDate } from '../utils/timeUtils';
-import { getPaymentRecordNetRemaining } from '../utils/paymentUtils';
+import { getPaymentRecordNetRemaining, isLessonBeforeStudentJoinedGroup, isPaymentRecordDueBy } from '../utils/paymentUtils';
+
+/**
+ * Review 2026-12-16 P2: who the Reports 'سداد' button may actually bill
+ * for a group lesson. Absent students, students who had not joined the
+ * group yet on the lesson date, exempted entries and entries already
+ * paid in full are NEVER billed; a partial entry is topped up to the
+ * full share (`amount` is the lesson total — updateLessonPaymentStatus
+ * swaps the partial share already inside the record, so only the
+ * remainder is new money). `remaining` is that new money.
+ */
+export function resolveReportGroupPayTargets(
+  lesson: Lesson,
+  groupStudents: Array<{ id: string; groupId?: string; [key: string]: any }>,
+  duePerStudent: number
+): Array<{ studentId: string; amount: number; remaining: number }> {
+  const targets: Array<{ studentId: string; amount: number; remaining: number }> = [];
+  // Review 2026-12-16 (13th) P7: a cancelled lesson bills nobody.
+  if (!lesson || lesson.status === 'cancelled') return targets;
+  for (const st of groupStudents) {
+    if (lesson.report?.studentAttendance?.[st.id] === 'absent') continue;
+    if (isLessonBeforeStudentJoinedGroup(lesson, st as any, lesson.groupId || st.groupId)) continue;
+    const entry: any = (lesson.studentPayments as any)?.[st.id]
+      || (lesson.report?.studentPayments as any)?.[st.id];
+    const entryStatus = entry?.paymentStatus || entry?.status;
+    if (entryStatus === 'exempted') continue;
+    const alreadyPaid = entryStatus === 'paid' || entryStatus === 'partial'
+      ? (Number(entry?.amountPaid ?? entry?.amount ?? 0) || 0)
+      : 0;
+    const remaining = Math.round((duePerStudent - alreadyPaid) * 100) / 100;
+    if (remaining <= 0) continue;
+    targets.push({ studentId: st.id, amount: duePerStudent, remaining });
+  }
+  return targets;
+}
 import { Pagination } from './common/Pagination';
+
+/**
+ * Review 13 #65: merge fresh context rows over the loaded history.
+ * A row that WAS in the active context set (`seenActiveIds`) and is
+ * gone from `fresh` was deleted — drop it. A history-only row (older
+ * than the context RAM window, never seen active) is kept.
+ */
+export function mergeReportRows<T extends { id: string }>(
+  prev: T[],
+  fresh: T[],
+  seenActiveIds: ReadonlySet<string>
+): T[] {
+  const freshById = new Map(fresh.map((item) => [item.id, item]));
+  const merged = prev
+    .filter((item) => freshById.has(item.id) || !seenActiveIds.has(item.id))
+    .map((item) => freshById.get(item.id) ?? item);
+  const prevIds = new Set(prev.map((item) => item.id));
+  for (const item of fresh) {
+    if (!prevIds.has(item.id)) merged.push(item);
+  }
+  return merged;
+}
 
 export const ReportsView: React.FC = () => {
   const { lessons: activeLessons, payments: activePayments, getHistoricalLessons, getHistoricalPayments, updateLesson, updateLessonPaymentStatus, profile, openLessonControl, t, _t, groups, students, triggerToast } = useApp();
@@ -18,18 +74,10 @@ export const ReportsView: React.FC = () => {
   const [payments, setPayments] = useState<PaymentRecord[]>(activePayments);
   const [loadingHistory, setLoadingHistory] = useState(true);
 
-  // N9-L16: merge fresh context rows over a local list by id — fresh rows
-  // replace stale ones, history-only rows are kept.
-  const mergeById = <T extends { id: string }>(prev: T[], fresh: T[]): T[] => {
-    if (fresh.length === 0) return prev;
-    const freshById = new Map(fresh.map(item => [item.id, item]));
-    const merged = prev.map(item => freshById.get(item.id) ?? item);
-    const prevIds = new Set(prev.map(item => item.id));
-    for (const item of fresh) {
-      if (!prevIds.has(item.id)) merged.push(item);
-    }
-    return merged;
-  };
+  // #65: ids ever seen in the active context set. A seen id missing
+  // from a later fresh set was deleted; history-only ids never enter.
+  const seenActiveLessonIdsRef = React.useRef<Set<string>>(new Set(activeLessons.map(l => l.id)));
+  const seenActivePaymentIdsRef = React.useRef<Set<string>>(new Set(activePayments.map(p => p.id)));
 
   const historyLoadedRef = React.useRef(false);
   React.useEffect(() => {
@@ -41,13 +89,20 @@ export const ReportsView: React.FC = () => {
     if (historyLoadedRef.current) return;
     historyLoadedRef.current = true;
     let isMounted = true;
-    Promise.all([getHistoricalLessons(), getHistoricalPayments()]).then(([histLessons, histPayments]) => {
-      if (isMounted) {
-        if (histLessons && histLessons.length > 0) setLessons(histLessons);
-        if (histPayments && histPayments.length > 0) setPayments(histPayments);
-        setLoadingHistory(false);
-      }
-    });
+    Promise.all([getHistoricalLessons(), getHistoricalPayments()])
+      .then(([histLessons, histPayments]) => {
+        if (isMounted) {
+          if (histLessons && histLessons.length > 0) setLessons(histLessons);
+          if (histPayments && histPayments.length > 0) setPayments(histPayments);
+        }
+      })
+      .catch(() => {
+        // #65: a rejected load must not freeze on 'loading' forever —
+        // fall back to the active context rows already on screen.
+      })
+      .finally(() => {
+        if (isMounted) setLoadingHistory(false);
+      });
     return () => { isMounted = false; };
   }, [getHistoricalLessons, getHistoricalPayments]);
 
@@ -56,8 +111,10 @@ export const ReportsView: React.FC = () => {
   // write, so it can never lag behind it the way a storage re-read can.
   React.useEffect(() => {
     if (loadingHistory) return;
-    setLessons(prev => mergeById(prev, activeLessons));
-    setPayments(prev => mergeById(prev, activePayments));
+    setLessons(prev => mergeReportRows(prev, activeLessons, seenActiveLessonIdsRef.current));
+    setPayments(prev => mergeReportRows(prev, activePayments, seenActivePaymentIdsRef.current));
+    for (const l of activeLessons) seenActiveLessonIdsRef.current.add(l.id);
+    for (const p of activePayments) seenActivePaymentIdsRef.current.add(p.id);
   }, [activeLessons, activePayments, loadingHistory]);
   const [showDebugModal, setShowDebugModal] = useState(false);
 
@@ -213,14 +270,20 @@ export const ReportsView: React.FC = () => {
 
   const totalUnpaidAmount = useMemo(() => {
     // S8-63: net remaining (gross − paid − discount), not gross.
-    return validPayments.filter(p => p.status !== 'paid').reduce((sum, p) => sum + getPaymentRecordNetRemaining(p), 0);
+    // #23: only money already due — not_yet / future-dated records
+    // are not remaining debt yet.
+    const todayStr = formatLocalDate();
+    return validPayments.filter(p => isPaymentRecordDueBy(p, todayStr)).reduce((sum, p) => sum + getPaymentRecordNetRemaining(p), 0);
   }, [validPayments]);
 
   const completedSessionsCount = useMemo(() => validLessons.filter(l => l.status === 'completed').length, [validLessons]);
 
   const unpaidLastSessionsCount = useMemo(() => {
+    // #23: only lessons already taught — a future scheduled last
+    // lesson is not an unpaid alert yet.
     return validLessons.filter(
-      l => l.status !== 'cancelled' && l.paymentStatus !== 'paid' && l.sessionNumber === l.totalSessionsInPackage
+      l => l.status === 'completed' && l.paymentStatus !== 'paid' && l.paymentStatus !== 'exempted'
+        && l.sessionNumber === l.totalSessionsInPackage
     ).length;
   }, [validLessons]);
 
@@ -231,6 +294,14 @@ export const ReportsView: React.FC = () => {
   // marking paid for 0.
   const handleMarkAsPaid = (e: React.MouseEvent, lesson: Lesson) => {
     e.stopPropagation();
+    // Review 2026-12-16 (13th) P7: a cancelled lesson is never
+    // payable. updateLessonPaymentStatus already refuses it, but the
+    // single-student branch below then wrote a fake 'paid' via
+    // updateLesson — refuse here, before any write.
+    if (lesson.status === 'cancelled') {
+      triggerToast(_t('هذه الحصة ملغاة — لا يمكن تسجيل سداد لها', 'This lesson is cancelled — it cannot be marked paid', 'Diese Stunde ist abgesagt – sie kann nicht als bezahlt markiert werden.'));
+      return;
+    }
     if (lesson.amountDue === undefined || lesson.amountDue === null || lesson.amountDue <= 0) {
       triggerToast(_t('لا يوجد سعر مسجّل لهذه الحصة — أدخل السعر قبل تعليمها مدفوعة', 'This lesson has no price recorded — enter its price before marking it paid', 'Für diese Stunde ist kein Preis hinterlegt – bitte zuerst den Preis eintragen.'));
       return;
@@ -243,15 +314,35 @@ export const ReportsView: React.FC = () => {
     // The per-student calls derive the top-level status themselves, so
     // no direct updateLesson paid write happens here for groups.
     if (lesson.groupId) {
-      const groupStudentIds = students
-        .filter(s => s.groupId === lesson.groupId && !s.deleted && s.status !== 'archived')
-        .map(s => s.id);
-      if (groupStudentIds.length === 0) {
+      const groupStudents = students
+        .filter(s => s.groupId === lesson.groupId && !s.deleted && s.status !== 'archived');
+      if (groupStudents.length === 0) {
         triggerToast(_t('لا يوجد طلاب نشطون في هذه المجموعة — لا يمكن تعليم الحصة مدفوعة', 'This group has no active students — the lesson cannot be marked paid', 'Diese Gruppe hat keine aktiven Schüler – die Stunde kann nicht als bezahlt markiert werden.'));
         return;
       }
-      groupStudentIds.forEach(id => updateLessonPaymentStatus(lesson.id, 'paid', due, undefined, id));
-      setLessons(prev => prev.map(l => l.id === lesson.id ? { ...l, paymentStatus: 'paid', amountPaid: due * groupStudentIds.length } : l));
+      // P2: bill only students who were actually in this lesson and
+      // still owe — never absent / pre-join / exempt / already-paid,
+      // and a partial entry only tops up its remainder.
+      const targets = resolveReportGroupPayTargets(lesson, groupStudents, due);
+      if (targets.length === 0) {
+        triggerToast(_t('لا يوجد طالب مستحق للسداد في هذه الحصة — الغائب ومن لم ينضم بعد والمعفى والمسدد لا يُحاسَب', 'No student owes payment for this lesson — absent, not-yet-joined, exempt and already-paid students are not billed', 'Kein Schüler schuldet für diese Stunde – Abwesende, noch nicht Eingetretene, Befreite und bereits Bezahlte werden nicht berechnet.'));
+        return;
+      }
+      targets.forEach(t => updateLessonPaymentStatus(lesson.id, 'paid', t.amount, undefined, t.studentId));
+      const newMoney = targets.reduce((sum, t) => sum + t.remaining, 0);
+      setLessons(prev => prev.map(l => l.id === lesson.id ? { ...l, paymentStatus: 'paid', amountPaid: (l.amountPaid || 0) + newMoney } : l));
+      return;
+    }
+    // P2 (single student): an absent student is never billed, and a
+    // partial lesson tops up to the full amount (the partial share
+    // already in the record is swapped, not added to).
+    const singleEntry: any = lesson.studentId
+      ? ((lesson.studentPayments as any)?.[lesson.studentId] || (lesson.report?.studentPayments as any)?.[lesson.studentId])
+      : undefined;
+    const singleAbsent = lesson.report?.attendanceStatus === 'absent'
+      || (lesson.studentId ? lesson.report?.studentAttendance?.[lesson.studentId] === 'absent' : false);
+    if (singleAbsent || (singleEntry?.paymentStatus || singleEntry?.status) === 'exempted') {
+      triggerToast(_t('لا يمكن تسجيل سداد لحصة غاب عنها الطالب أو معفاة', 'An absent or exempt lesson cannot be marked paid', 'Eine Stunde mit Abwesenheit oder Befreiung kann nicht als bezahlt markiert werden.'));
       return;
     }
     updateLessonPaymentStatus(lesson.id, 'paid', due);
@@ -569,6 +660,10 @@ export const ReportsView: React.FC = () => {
                                   <span className="text-[9px] font-bold text-primary bg-primary-soft px-1.5 py-0.5 rounded flex items-center gap-0.5 border border-primary-border/40">
                                     <CheckCircle2 className="w-2.5 h-2.5" /> {_t('مكتملة', 'Completed', 'Absolviert')}
                                   </span>
+                                ) : l.status === 'cancelled' ? (
+                                  <span className="text-[9px] font-bold text-text-muted bg-surface-hover px-1.5 py-0.5 rounded flex items-center gap-0.5 border border-surface-border">
+                                    <Clock className="w-2.5 h-2.5" /> {_t('ملغاة', 'Cancelled', 'Abgesagt')}
+                                  </span>
                                 ) : (
                                   <span className="text-[9px] font-bold text-text-muted bg-surface-hover px-1.5 py-0.5 rounded flex items-center gap-0.5 border border-surface-border active:scale-95 transition-all">
                                     <Clock className="w-2.5 h-2.5" /> {_t('مجدولة', 'Scheduled', 'Geplant')}
@@ -627,7 +722,7 @@ export const ReportsView: React.FC = () => {
                               </div>
 
                               {/* Action Button to mark paid quickly */}
-                              {l.paymentStatus !== 'paid' && (
+                              {l.paymentStatus !== 'paid' && l.status !== 'cancelled' && (
                                 <button
                                   onClick={(e) => handleMarkAsPaid(e, l)}
                                   className="px-2.5 py-1 bg-primary hover:bg-primary-hover text-white rounded-lg text-xs font-bold transition-all shadow-2xs flex items-center gap-1 cursor-pointer"

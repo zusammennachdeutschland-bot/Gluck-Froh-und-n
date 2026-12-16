@@ -13,7 +13,7 @@ import { AddFinanceTransactionModal } from './modals/AddFinanceTransactionModal'
 import { BalanceAdjustmentModal } from './modals/BalanceAdjustmentModal';
 import { FinanceAccount } from '../../types';
 import { FinanceCategoryManagerModal } from './modals/FinanceCategoryManagerModal';
-import { calculateTodaysIncome, calculateStudentDueBannerTotals, getSignedTransactionAmount } from '../../services/financeService';
+import { calculateTodaysIncome, calculateStudentDueBannerTotals, getSignedTransactionAmount, sumAccountBalancesByCurrency, transactionCurrency } from '../../services/financeService';
 import { calculateDuePaymentCycles, calculateMonthlyIncomeForecast } from '../../utils/paymentUtils';
 import { BankCard } from './BankCard';
 
@@ -83,12 +83,14 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
   const thisMonthTransactions = useMemo(() => {
     return financeTransactions.filter(tx => {
       if (tx.deleted) return false;
+      // #4: headline sums are EGP — other currencies never fold in 1:1.
+      if (transactionCurrency(tx, financeAccounts) !== 'EGP') return false;
       if (!tx.date) return false;
       if (tx.date.startsWith(currentMonthPrefix)) return true;
       const txDate = new Date(tx.date);
       return !isNaN(txDate.getTime()) && txDate.getMonth() === currentMonth && txDate.getFullYear() === currentYear;
     });
-  }, [financeTransactions, currentMonthPrefix, currentMonth, currentYear]);
+  }, [financeTransactions, financeAccounts, currentMonthPrefix, currentMonth, currentYear]);
 
   const incomeThisMonth = useMemo(() => {
     return thisMonthTransactions
@@ -108,33 +110,37 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
   // made an unset goal look like a thirty-thousand EGP target.
   const currentGoal = profile.monthlyIncomeGoal || 0;
   const progressPercent = currentGoal > 0 ? Math.min(100, Math.round((incomeThisMonth / currentGoal) * 100)) : 0;
-  const todaysIncome = calculateTodaysIncome(financeTransactions);
+  const todaysIncome = calculateTodaysIncome(financeTransactions, financeAccounts);
 
   const activeAccounts = financeAccounts.filter(a => !a.deleted);
 
-  const totalCardsBalance = activeAccounts.reduce((sum, acc) => {
-    if (acc.type === 'credit') return sum;
-    return sum + (acc.currentBalance || 0);
-  }, 0);
-
-  const totalAssets = activeAccounts.reduce((sum, acc) => {
-    if (acc.type === 'credit') return sum;
+  // #4: headline totals are EGP only; other currencies total
+  // separately (no invented FX rate) and list under the headline.
+  const isEgp = (acc: FinanceAccount) => (acc.currency || 'EGP').toUpperCase() === 'EGP';
+  const accountAssetValue = (acc: FinanceAccount): number => {
+    if (acc.type === 'credit') return 0;
     if (acc.type === 'investment') {
       const current = typeof acc.currentBalance === 'number' ? acc.currentBalance : null;
-      if (current !== null) return sum + current;
-      const init = acc.initialCapital || acc.initialBalance || 0;
-      const contrib = acc.totalContributions || 0;
-      const ret = acc.accumulatedReturns || 0;
-      return sum + (init + contrib + ret);
+      if (current !== null) return current;
+      return (acc.initialCapital || acc.initialBalance || 0)
+        + (acc.totalContributions || 0) + (acc.accumulatedReturns || 0);
     }
+    return acc.currentBalance || 0;
+  };
+  const egpAccounts = activeAccounts.filter(isEgp);
+  const totalCardsBalance = egpAccounts.reduce((sum, acc) => {
+    if (acc.type === 'credit') return sum;
     return sum + (acc.currentBalance || 0);
   }, 0);
-
-  const totalDebt = activeAccounts
+  const totalAssets = egpAccounts.reduce((sum, acc) => sum + accountAssetValue(acc), 0);
+  const totalDebt = egpAccounts
     .filter(a => a.type === 'credit')
     .reduce((sum, acc) => sum + (acc.currentBalance || 0), 0);
-
   const netWorth = totalAssets - totalDebt;
+  const otherCurrencyNet = sumAccountBalancesByCurrency(
+    activeAccounts.filter(acc => !isEgp(acc)),
+    acc => acc.type === 'credit' ? -(acc.currentBalance || 0) : accountAssetValue(acc)
+  ).filter(entry => entry.total !== 0);
 
   // Upcoming Obligations (Bills & Installments due within next 7 days)
   // G7 (sixth-pass 2026-12-07): the old filter admitted `diff <= 7` with no
@@ -207,6 +213,7 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
 
       const monthTxs = financeTransactions.filter(tx => {
         if (tx.deleted) return false;
+        if (transactionCurrency(tx, financeAccounts) !== 'EGP') return false; // #4
         if (!tx.date) return false;
         if (tx.date.startsWith(prefix)) return true;
         const txD = new Date(tx.date);
@@ -230,7 +237,7 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
       });
     }
     return result;
-  }, [financeTransactions, now, _t]);
+  }, [financeTransactions, financeAccounts, now, _t]);
 
   const sixMonthTotals = useMemo(() => {
     const totalInc = last6MonthsData.reduce((sum, item) => sum + item.income, 0);
@@ -386,6 +393,11 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
               </span>
               <span className="text-xs font-bold text-text-muted">EGP</span>
             </div>
+            {otherCurrencyNet.length > 0 && (
+              <div className="text-[11px] font-bold text-text-muted mt-0.5">
+                {otherCurrencyNet.map(entry => `${entry.total.toLocaleString()} ${entry.currency}`).join(' • ')}
+              </div>
+            )}
 
             {/* Asset Breakdown Badges */}
             <div className="flex flex-wrap items-center gap-2 mt-2 text-xs">

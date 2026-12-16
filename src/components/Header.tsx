@@ -211,8 +211,23 @@ export const Header: React.FC = () => {
     return parts[0];
   }, [language, profile?.displayName, profile?.displayNameAr, profile?.displayNameEn, profile?.nameAr, profile?.nameEn]);
 
+  // Review 12 #24: the greeting hour was frozen at first render
+  // ("صباح الخير" all afternoon). Recompute on a minute tick and when
+  // the app returns to the foreground; state only changes on the hour.
+  const [cairoHour, setCairoHour] = useState(getCairoHour);
+  useEffect(() => {
+    const check = () => setCairoHour((prev) => {
+      const next = getCairoHour();
+      return next === prev ? prev : next;
+    });
+    const timer = setInterval(check, 60000);
+    const onVisible = () => { if (document.visibilityState === 'visible') check(); };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => { clearInterval(timer); document.removeEventListener('visibilitychange', onVisible); };
+  }, []);
+
   const greetingPrefix = useMemo(() => {
-    const hour = getCairoHour();
+    const hour = cairoHour;
     if (hour < 12) {
       return _t('صباح الخير', 'Good Morning', 'Guten Morgen');
     } else if (hour < 17) {
@@ -220,7 +235,7 @@ export const Header: React.FC = () => {
     } else {
       return _t('مساء الخير', 'Good Evening', 'Guten Abend');
     }
-  }, [_t]);
+  }, [_t, cairoHour]);
 
   // Dynamically adapt font size to fit screen width and name length up to the buttons without clipping
   const greetingFontSize = useMemo(() => {
@@ -238,7 +253,7 @@ export const Header: React.FC = () => {
   }, [greetingPrefix, teacherFirstName]);
 
   const greetingText = useMemo(() => {
-    const hour = getCairoHour();
+    const hour = cairoHour;
     const name = teacherFirstName;
     const enName = name ? `, ${name}!` : '';
     const arName = name ? `، ${name}!` : '';
@@ -251,7 +266,7 @@ export const Header: React.FC = () => {
     } else {
       return _t(`مساء الخير${arName} 👋 ✨`, `Good Evening${enName} 👋 ✨`, `Guten Abend${deName} 👋 ✨`);
     }
-  }, [_t, teacherFirstName]);
+  }, [_t, teacherFirstName, cairoHour]);
 
   // Today's Date String (updates across midnight)
   const todayStr = useLocalDateKey(0);

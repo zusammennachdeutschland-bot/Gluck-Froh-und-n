@@ -25,8 +25,9 @@ import { shareFileNative } from '../services/downloadedFilesService';
 import { resolveActiveMeetingLinkForLesson, resolveActiveWeeklySessionForLesson, resolveCanonicalZoomLinkStatus } from '../services/zoomSessionStandardizer';
 import { patchZoomMeetingForLessonReschedule } from '../services/zoomService';
 import { isMeetGroup } from '../utils/groupPlatformUtils';
+import { escapeIcsText, foldIcsLine, ICS_TIMEZONE } from '../utils/exportUtils';
 
-export const SCHEDULE_ICS_TIMEZONE = 'Africa/Cairo';
+export const SCHEDULE_ICS_TIMEZONE = ICS_TIMEZONE;
 
 /**
  * X-P2-5 — Pure ICS VEVENT builder for one tutoring lesson.
@@ -63,28 +64,29 @@ export function buildTutoringLessonIcsEvent(params: {
     'BEGIN:VEVENT',
     `UID:lesson_${l.id}@teacherassistant`,
     `DTSTAMP:${new Date().toISOString().replace(/[-:]/g, '').split('.')[0]}Z`,
-    `SUMMARY:🇩🇪 German - ${params.groupName} (${params.grade})`,
-    `DESCRIPTION:Lesson ${l.sessionNumber || 1}/${l.totalSessionsInPackage || 8} - Type: ${(l.type || '').toUpperCase()}`,
+    `SUMMARY:${escapeIcsText(`🇩🇪 German - ${params.groupName} (${params.grade})`)}`,
+    `DESCRIPTION:${escapeIcsText(`Lesson ${l.sessionNumber || 1}/${l.totalSessionsInPackage || 8} - Type: ${(l.type || '').toUpperCase()}`)}`,
     `DTSTART;TZID=${SCHEDULE_ICS_TIMEZONE}:${startDT}`,
     `DTEND;TZID=${SCHEDULE_ICS_TIMEZONE}:${endDT}`
   ];
-  if (params.location) lines.push(`LOCATION:${params.location}`);
+  if (params.location) lines.push(`LOCATION:${escapeIcsText(params.location)}`);
 
   // Alarms
   lines.push(
     'BEGIN:VALARM',
     'TRIGGER:-PT30M',
     'ACTION:DISPLAY',
-    `DESCRIPTION:Reminder: German Lesson with ${params.groupName} in 30 minutes`,
+    `DESCRIPTION:${escapeIcsText(`Reminder: German Lesson with ${params.groupName} in 30 minutes`)}`,
     'END:VALARM',
     'BEGIN:VALARM',
     'TRIGGER:-PT10M',
     'ACTION:DISPLAY',
-    `DESCRIPTION:Reminder: German Lesson with ${params.groupName} in 10 minutes`,
+    `DESCRIPTION:${escapeIcsText(`Reminder: German Lesson with ${params.groupName} in 10 minutes`)}`,
     'END:VALARM',
     'END:VEVENT'
   );
-  return lines;
+  // Review16: 75-octet UTF-8-safe folding (Arabic group names).
+  return lines.map(foldIcsLine);
 }
 
 export const ScheduleView: React.FC = () => {
@@ -538,7 +540,7 @@ export const ScheduleView: React.FC = () => {
       'PRODID:-//Glück//Teacher Assistant Complete Calendar//EN',
       'CALSCALE:GREGORIAN',
       'METHOD:PUBLISH',
-      'X-WR-CALNAME:Glück Schedule & School Calendar'
+      foldIcsLine('X-WR-CALNAME:Glück Schedule & School Calendar')
     ];
 
     // 1. Export Private / Group Tutoring Lessons

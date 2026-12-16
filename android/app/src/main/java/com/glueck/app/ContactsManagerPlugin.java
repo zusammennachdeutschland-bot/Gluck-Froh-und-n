@@ -277,64 +277,88 @@ public class ContactsManagerPlugin extends Plugin {
         call.resolve(result);
     }
 
-    private boolean applyContactNameUpdate(String contactId, String newDisplayName, String note) 
+    /**
+     * R14-20: update ONE raw contact, not every merged raw contact
+     * across accounts. The old selection (CONTACT_ID + mimetype)
+     * rewrote the name in Google, WhatsApp, SIM, ... rows alike, and
+     * success was reported even when zero rows changed. Now: pick the
+     * first writable raw contact (skip read-only sources), update its
+     * name row by _ID (insert if missing), scope the note to the same
+     * raw contact, and verify the batch actually changed a row.
+     */
+    private boolean applyContactNameUpdate(String contactId, String newDisplayName, String note)
             throws RemoteException, OperationApplicationException {
         ContentResolver resolver = getContext().getContentResolver();
-        ArrayList<ContentProviderOperation> ops = new ArrayList<>();
 
-        // 1. Update StructuredName
-        String nameWhere = Data.CONTACT_ID + " = ? AND " + Data.MIMETYPE + " = ?";
-        String[] nameArgs = new String[] {
-            contactId,
-            StructuredName.CONTENT_ITEM_TYPE
-        };
-
-        ops.add(ContentProviderOperation.newUpdate(Data.CONTENT_URI)
-            .withSelection(nameWhere, nameArgs)
-            .withValue(StructuredName.DISPLAY_NAME, newDisplayName)
-            .withValue(StructuredName.GIVEN_NAME, newDisplayName)
-            .withValue(StructuredName.FAMILY_NAME, "")
-            .build());
-
-        // 2. Update Note if provided
-        if (note != null && !note.trim().isEmpty()) {
-            String noteWhere = Data.CONTACT_ID + " = ? AND " + Data.MIMETYPE + " = ?";
-            String[] noteArgs = new String[] {
-                contactId,
-                Note.CONTENT_ITEM_TYPE
-            };
-
-            // Check if note exists
-            boolean noteExists = false;
-            try (Cursor c = resolver.query(Data.CONTENT_URI, new String[] { BaseColumns._ID }, noteWhere, noteArgs, null)) {
-                if (c != null && c.moveToFirst()) {
-                    noteExists = true;
-                }
-            }
-
-            if (noteExists) {
-                ops.add(ContentProviderOperation.newUpdate(Data.CONTENT_URI)
-                    .withSelection(noteWhere, noteArgs)
-                    .withValue(Note.NOTE, note.trim())
-                    .build());
-            } else {
-                // Find a valid RAW_CONTACT_ID
-                String rawContactId = getRawContactIdForContact(contactId);
-                if (rawContactId != null) {
-                    try {
-                        long rawIdLong = Long.parseLong(rawContactId);
-                        ops.add(ContentProviderOperation.newInsert(Data.CONTENT_URI)
-                            .withValue(Data.RAW_CONTACT_ID, rawIdLong)
-                            .withValue(Data.MIMETYPE, Note.CONTENT_ITEM_TYPE)
-                            .withValue(Note.NOTE, note.trim())
-                            .build());
-                    } catch (NumberFormatException ignored) {}
+        long rawContactId = -1;
+        String rawWhere = RawContacts.CONTACT_ID + " = ? AND " + RawContacts.DELETED + " = 0";
+        try (Cursor c = resolver.query(RawContacts.CONTENT_URI,
+                new String[] { BaseColumns._ID, RawContacts.ACCOUNT_TYPE },
+                rawWhere, new String[] { contactId }, BaseColumns._ID + " ASC")) {
+            if (c != null) {
+                while (c.moveToNext()) {
+                    String accountType = c.getString(1);
+                    if (accountType != null && (accountType.contains("whatsapp")
+                            || accountType.contains("telegram"))) {
+                        continue; // read-only source: writes are rejected/ignored
+                    }
+                    rawContactId = c.getLong(0);
+                    break;
                 }
             }
         }
+        if (rawContactId < 0) return false;
 
-        resolver.applyBatch(ContactsContract.AUTHORITY, ops);
-        return true;
+        ArrayList<ContentProviderOperation> ops = new ArrayList<>();
+
+        long nameRowId = -1;
+        String nameWhere = Data.RAW_CONTACT_ID + " = ? AND " + Data.MIMETYPE + " = ?";
+        try (Cursor c = resolver.query(Data.CONTENT_URI, new String[] { BaseColumns._ID },
+                nameWhere, new String[] { String.valueOf(rawContactId), StructuredName.CONTENT_ITEM_TYPE }, null)) {
+            if (c != null && c.moveToFirst()) nameRowId = c.getLong(0);
+        }
+        if (nameRowId >= 0) {
+            ops.add(ContentProviderOperation.newUpdate(Data.CONTENT_URI)
+                .withSelection(BaseColumns._ID + " = ?", new String[] { String.valueOf(nameRowId) })
+                .withValue(StructuredName.DISPLAY_NAME, newDisplayName)
+                .withValue(StructuredName.GIVEN_NAME, newDisplayName)
+                .withValue(StructuredName.FAMILY_NAME, "")
+                .build());
+        } else {
+            ops.add(ContentProviderOperation.newInsert(Data.CONTENT_URI)
+                .withValue(Data.RAW_CONTACT_ID, rawContactId)
+                .withValue(Data.MIMETYPE, StructuredName.CONTENT_ITEM_TYPE)
+                .withValue(StructuredName.DISPLAY_NAME, newDisplayName)
+                .withValue(StructuredName.GIVEN_NAME, newDisplayName)
+                .withValue(StructuredName.FAMILY_NAME, "")
+                .build());
+        }
+
+        if (note != null && !note.trim().isEmpty()) {
+            long noteRowId = -1;
+            try (Cursor c = resolver.query(Data.CONTENT_URI, new String[] { BaseColumns._ID },
+                    nameWhere, new String[] { String.valueOf(rawContactId), Note.CONTENT_ITEM_TYPE }, null)) {
+                if (c != null && c.moveToFirst()) noteRowId = c.getLong(0);
+            }
+            if (noteRowId >= 0) {
+                ops.add(ContentProviderOperation.newUpdate(Data.CONTENT_URI)
+                    .withSelection(BaseColumns._ID + " = ?", new String[] { String.valueOf(noteRowId) })
+                    .withValue(Note.NOTE, note.trim())
+                    .build());
+            } else {
+                ops.add(ContentProviderOperation.newInsert(Data.CONTENT_URI)
+                    .withValue(Data.RAW_CONTACT_ID, rawContactId)
+                    .withValue(Data.MIMETYPE, Note.CONTENT_ITEM_TYPE)
+                    .withValue(Note.NOTE, note.trim())
+                    .build());
+            }
+        }
+
+        android.content.ContentProviderResult[] results =
+            resolver.applyBatch(ContactsContract.AUTHORITY, ops);
+        // Honest success: the name op must have changed/inserted a row.
+        return results != null && results.length > 0
+            && (results[0].count == null || results[0].count > 0 || results[0].uri != null);
     }
 
     /**

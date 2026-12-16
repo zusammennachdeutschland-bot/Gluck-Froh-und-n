@@ -204,7 +204,7 @@ service cloud.firestore {
         && data.id is string && data.id.size() >= 1 && data.id.size() <= 128
         && data.type is string && data.type in ['promote_students', 'change_group_time', 'record_payment', 'create_homework', 'reschedule_lesson', 'cancel_lesson', 'add_student', 'prepare_parent_reports', 'generate_certificate', 'move_student_to_group', 'extend_homework_deadline', 'regenerate_portal_link', 'send_payment_reminder', 'block_date', 'create_learning_set', 'update_payment_record', 'delete_payment_record', 'update_student', 'cancel_pending_command', 'create_set', 'update_set', 'add_set_words', 'update_set_word', 'delete_set_word', 'complete_lesson', 'publish_portal_snapshot', 'add_lesson', 'delete_lesson', 'edit_group']
         && data.payload is map
-        && data.status is string && data.status in ['pending', 'applied', 'rejected', 'failed']
+        && data.status is string && data.status in ['pending', 'claimed', 'applied', 'rejected', 'failed']
         && data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 64
         && data.expiresAt is string && data.expiresAt.size() >= 1 && data.expiresAt.size() <= 64
         && data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128
@@ -219,12 +219,15 @@ service cloud.firestore {
     }
 
     function isTeacherCommandStatusTransition(existingData, incomingData) {
-      // The ONLY client write allowed on this collection: pending ->
-      // applied / rejected / failed, changing status + result and nothing
-      // else. This is the single-use guard: once the status leaves
-      // 'pending' the doc can never transition again.
-      return existingData.status == 'pending'
-        && incomingData.status in ['applied', 'rejected', 'failed']
+      // The ONLY client writes allowed on this collection: pending ->
+      // claimed (Review13 #10 atomic claim before execution, so two
+      // devices cannot both execute) / applied / rejected / failed, and
+      // claimed -> applied / rejected / failed, changing status +
+      // result and nothing else. Once terminal, never transitions again.
+      return ((existingData.status == 'pending'
+          && incomingData.status in ['claimed', 'applied', 'rejected', 'failed'])
+        || (existingData.status == 'claimed'
+          && incomingData.status in ['applied', 'rejected', 'failed']))
         && incomingData.id == existingData.id
         && incomingData.type == existingData.type
         && incomingData.payload == existingData.payload
@@ -244,31 +247,42 @@ service cloud.firestore {
       allow get: if isSignedIn() && isValidId(docId);
     }
 
-    // Shared Lernstudio library: every authenticated teacher account reads published or legacy sets; unpublished drafts are strictly owner-only.
+    // Shared Lernstudio library: every authenticated teacher account reads
+    // EXPLICITLY published sets; unpublished drafts are strictly owner-only.
+    // Review16 #15: a legacy doc with NO 'published' field is NOT public —
+    // the old missing-field branch let any signed-in account read it by id.
+    // Client publish (publishCustomLernstudioSetOnce) and the server both
+    // always write published + createdByUid, so the owner still reads a
+    // legacy doc via createdByUid; republishing stamps published=true.
     match /lernstudio_sets/{setId} {
       // S8-72: get/list split. A list rule mentioning isValidId(setId)
-      // (or the legacy missing-'published' branch) can never be proved
-      // from a collection query's filters, so Firestore rejected EVERY
-      // list. Each list branch below is provable from one query shape:
-      // where('published','==',true), or where('createdByUid','==',uid).
+      // can never be proved from a collection query's filters, so
+      // Firestore rejected EVERY list. Each list branch below is
+      // provable from one query shape: where('published','==',true),
+      // or where('createdByUid','==',uid).
       allow get: if isSignedIn() && isValidId(setId) && (
-        (resource.data.published == true) ||
-        (resource.data.createdByUid == request.auth.uid) ||
-        (!('published' in resource.data))
+        (resource.data.get('published', false) == true) ||
+        (resource.data.get('createdByUid', '') == request.auth.uid)
       );
       allow list: if isSignedIn() && resource.data.published == true;
       allow list: if isSignedIn() && resource.data.createdByUid == request.auth.uid;
+      // Review14 #7: publishing is teacher-only (single-teacher app, see
+      // isTeacher). Any self-registered account could otherwise publish
+      // a set on the official domain under a teacher-suggesting
+      // createdByTeacherName. Unpublished own drafts stay allowed.
       allow create: if isSignedIn()
         && isValidId(setId)
         && isValidLernstudioSet(incoming())
         && incoming().id == setId
-        && incoming().createdByUid == request.auth.uid;
+        && incoming().createdByUid == request.auth.uid
+        && (incoming().get('published', false) != true || isTeacher());
       allow update: if isSignedIn()
         && isValidId(setId)
         && isValidLernstudioSet(incoming())
         && incoming().id == setId
         && existing().createdByUid == request.auth.uid
-        && incoming().createdByUid == existing().createdByUid;
+        && incoming().createdByUid == existing().createdByUid
+        && (incoming().get('published', false) != true || isTeacher());
       allow delete: if isSignedIn()
         && isValidId(setId)
         && existing().createdByUid == request.auth.uid;
@@ -280,13 +294,15 @@ service cloud.firestore {
 
       allow list: if isSignedIn() && existing().ownerUid == request.auth.uid;
 
-      allow create: if isSignedIn()
+      // Review14 #7: creating homework (served on the official domain)
+      // is teacher-only, like portal tokens.
+      allow create: if isTeacher()
         && isValidId(assignmentId)
         && isValidHomeworkAssignment(incoming())
         && incoming().id == assignmentId
         && incoming().ownerUid == request.auth.uid;
 
-      allow update: if isSignedIn()
+      allow update: if isTeacher()
         && isValidId(assignmentId)
         && (!('deleted' in existing()) || existing().deleted != true)
         && isValidHomeworkAssignment(incoming())
@@ -294,7 +310,14 @@ service cloud.firestore {
         && (
           (existing().ownerUid == request.auth.uid && incoming().ownerUid == existing().ownerUid)
           || (
-            (!('ownerUid' in existing()) || existing().ownerUid == '')
+            // Review16 #5: claiming a legacy ownerless doc is teacher-only.
+            // The server already rejects ownerless claims for everyone
+            // (saveAuthoritativeAssignment: ownerUid mismatch -> 403), but
+            // this branch let ANY signed-in account take the doc over
+            // directly when ownerEmail was missing/empty. isTeacher() is
+            // the Dec-15 uid pin above; the email check below stays.
+            isTeacher()
+            && (!('ownerUid' in existing()) || existing().ownerUid == '')
             && incoming().ownerUid == request.auth.uid
             && (!('ownerEmail' in existing()) || existing().ownerEmail == '' || (request.auth.token.email != null && request.auth.token.email_verified == true && existing().ownerEmail == request.auth.token.email))
           )
@@ -319,7 +342,8 @@ service cloud.firestore {
       // not-yet-existing assignmentId is still allowed (publish order
       // may write the link first; ids are unguessable and the server
       // deletion now skips foreign squats regardless).
-      allow create: if isSignedIn()
+      // Review14 #7: minting a public short link is teacher-only.
+      allow create: if isTeacher()
         && isValidShortId(shortId)
         && !exists(/databases/$(database)/documents/homework_short_links/$(shortId))
         && isValidHomeworkShortLink(incoming())
@@ -328,7 +352,7 @@ service cloud.firestore {
         && (!exists(/databases/$(database)/documents/homework_assignments/$(incoming().assignmentId))
           || get(/databases/$(database)/documents/homework_assignments/$(incoming().assignmentId)).data.ownerUid == request.auth.uid);
 
-      allow update: if isSignedIn()
+      allow update: if isTeacher()
         && isValidShortId(shortId)
         && isValidHomeworkShortLink(incoming())
         && incoming().shortId == shortId

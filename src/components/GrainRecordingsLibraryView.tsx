@@ -776,7 +776,14 @@ export const GrainRecordingsLibraryView: React.FC = () => {
     auto: number;
   } | null>(null);
   const [showHeaderMenu, setShowHeaderMenu] = useState(false);
-  const [feedbackNotice, setFeedbackNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
+  const [feedbackNotice, setFeedbackNotice] = useState<{
+    kind: 'success' | 'error';
+    text: string;
+    // Review 12 #25: segments whose mirror retraction failed, so the
+    // notice itself can retry — the item is already gone from the
+    // library, so "delete it again" was impossible advice.
+    retryRetract?: Array<{ recordingId: string; title?: string; startDatetime?: string }>;
+  } | null>(null);
   // Auto-sync on open when stale (Abdo 2026-12-10: page showed Zuletzt
   // 20:13 with an old top item — it only ever loaded the local cache).
   const autoSyncOnOpenRef = useRef(false);
@@ -890,6 +897,9 @@ export const GrainRecordingsLibraryView: React.FC = () => {
   const [overflowEntryId, setOverflowEntryId] = useState<string | null>(null);
   const [resolveEntryId, setResolveEntryId] = useState<string | null>(null);
   const [deleteTargetEntryId, setDeleteTargetEntryId] = useState<string | null>(null);
+  // Review 13 #57: delete busy guard (ref flips synchronously).
+  const deletingRef = useRef(false);
+  const [isDeleting, setIsDeleting] = useState(false);
   const [viewingGroup, setViewingGroup] = useState<Group | null>(null);
   const [isResolvingIssue, setIsResolvingIssue] = useState(false);
 
@@ -1050,10 +1060,18 @@ export const GrainRecordingsLibraryView: React.FC = () => {
       .catch(() => undefined);
     void loadRecordingMirrors(ids)
       .then((found) => {
-        if (cancelled || found.size === 0) return;
+        if (cancelled) return;
+        // Review 13 #56: evict mirrors withdrawn while the page is
+        // open — merging only ever added, so a retracted mirror's
+        // buttons stayed alive. Ids just re-read and not found are
+        // gone; ids from other pages are untouched.
         setRecordingMirrors((prev) => {
           const next = new Map(prev);
-          for (const [id, mirror] of found) next.set(id, mirror);
+          for (const id of ids) {
+            const mirror = found.get(id);
+            if (mirror) next.set(id, mirror);
+            else next.delete(id);
+          }
           return next;
         });
       })
@@ -1326,6 +1344,11 @@ export const GrainRecordingsLibraryView: React.FC = () => {
 
   const handleConfirmDelete = useCallback(
     async (entry: GrainLibraryEntry) => {
+      // #57: a double tap must not re-unlink / re-withdraw.
+      if (deletingRef.current) return;
+      deletingRef.current = true;
+      setIsDeleting(true);
+      try {
       for (const seg of entry.segments) {
         removeGrainRecordingFromLocalLibrary(seg.recordingId);
       }
@@ -1354,24 +1377,37 @@ export const GrainRecordingsLibraryView: React.FC = () => {
       // their next run. Best-effort: a failed call leaves the local
       // delete in place, but the teacher is told the mirrors were NOT
       // retracted so he can try again.
-      let retractFailed = false;
+      const retractFailedSegs: Array<{ recordingId: string; title?: string; startDatetime?: string }> = [];
       for (const seg of entry.segments) {
         const ok = await setRecordingMirrorRemoved(seg.recordingId, true, {
           title: seg.title || entry.title,
           startDatetime: seg.startDatetime || entry.startDatetime
         });
-        if (!ok) retractFailed = true;
+        if (!ok) {
+          retractFailedSegs.push({
+            recordingId: seg.recordingId,
+            title: seg.title || entry.title,
+            startDatetime: seg.startDatetime || entry.startDatetime
+          });
+        }
       }
+      const retractFailed = retractFailedSegs.length > 0;
       if (detailsEntryId === entry.id) setDetailsEntryId(null);
       setDeleteTargetEntryId(null);
+      setRecordingMirrors((prev) => {
+        const next = new Map(prev);
+        for (const seg of entry.segments) next.delete(seg.recordingId);
+        return next;
+      });
       refreshLocalLibrary();
       setFeedbackNotice({
         kind: retractFailed ? 'error' : 'success',
+        ...(retractFailed ? { retryRetract: retractFailedSegs } : {}),
         text: retractFailed
           ? tr(
-              'تمت إزالة التسجيل من المكتبة المحلية، لكن تعذّر سحب نسخه المنشورة (YouTube / Dailymotion / Telegram) — حاول حذفه مرة أخرى.',
-              'Removed from the local library, but its published copies (YouTube / Dailymotion / Telegram) could not be retracted — try deleting it again.',
-              'Aus der lokalen Bibliothek entfernt, aber die veröffentlichten Kopien (YouTube / Dailymotion / Telegram) konnten nicht zurückgezogen werden — bitte erneut löschen.'
+              'تمت إزالة التسجيل من المكتبة المحلية، لكن تعذّر سحب نسخه المنشورة (YouTube / Dailymotion / Telegram) — اضغط زر إعادة المحاولة.',
+              'Removed from the local library, but its published copies (YouTube / Dailymotion / Telegram) could not be retracted — tap the retry button.',
+              'Aus der lokalen Bibliothek entfernt, aber die veröffentlichten Kopien (YouTube / Dailymotion / Telegram) konnten nicht zurückgezogen werden — bitte die Wiederholen-Schaltfläche antippen.'
             )
           : tr(
               'تمت إزالة التسجيل من مكتبة Glück، وسيتم سحب نسخه المنشورة (YouTube / Dailymotion / Telegram) — ويبقى محفوظاً في Grain.',
@@ -1379,8 +1415,49 @@ export const GrainRecordingsLibraryView: React.FC = () => {
               'Aus der lokalen Glück-Bibliothek entfernt; die veröffentlichten Kopien (YouTube / Dailymotion / Telegram) werden zurückgezogen — in Grain weiterhin vorhanden.'
             )
       });
+      } finally {
+        deletingRef.current = false;
+        setIsDeleting(false);
+      }
     },
     [detailsEntryId, lessons, refreshLocalLibrary, tr, updateLesson]
+  );
+
+  // Review 12 #25: retry ONLY the failed mirror retractions from the
+  // notice; success clears it, another failure keeps the (shrunk)
+  // retry payload so the teacher can try again when back online.
+  const handleRetryRetract = useCallback(
+    async (segs: Array<{ recordingId: string; title?: string; startDatetime?: string }>) => {
+      const stillFailed: typeof segs = [];
+      for (const seg of segs) {
+        const ok = await setRecordingMirrorRemoved(seg.recordingId, true, {
+          title: seg.title,
+          startDatetime: seg.startDatetime
+        });
+        if (!ok) stillFailed.push(seg);
+      }
+      setFeedbackNotice(
+        stillFailed.length === 0
+          ? {
+              kind: 'success',
+              text: tr(
+                'تم سحب النسخ المنشورة (YouTube / Dailymotion / Telegram) بنجاح.',
+                'Published copies (YouTube / Dailymotion / Telegram) retracted.',
+                'Veröffentlichte Kopien (YouTube / Dailymotion / Telegram) wurden zurückgezogen.'
+              )
+            }
+          : {
+              kind: 'error',
+              retryRetract: stillFailed,
+              text: tr(
+                'ما زال تعذّر سحب النسخ المنشورة (YouTube / Dailymotion / Telegram) — تحقق من الاتصال واضغط زر إعادة المحاولة.',
+                'Still could not retract the published copies (YouTube / Dailymotion / Telegram) — check the connection and tap retry.',
+                'Veröffentlichte Kopien konnten weiterhin nicht zurückgezogen werden — Verbindung prüfen und erneut versuchen.'
+              )
+            }
+      );
+    },
+    [tr]
   );
 
   const handleRestoreRemoved = useCallback(() => {
@@ -1713,7 +1790,18 @@ export const GrainRecordingsLibraryView: React.FC = () => {
               : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300'
           }`}
         >
-          <span className="leading-snug">{feedbackNotice.text}</span>
+          <span className="leading-snug flex-1">{feedbackNotice.text}</span>
+          {feedbackNotice.retryRetract && feedbackNotice.retryRetract.length > 0 && (
+            <button
+              type="button"
+              onClick={() => void handleRetryRetract(feedbackNotice.retryRetract!)}
+              title={tr('إعادة محاولة سحب النسخ المنشورة', 'Retry retracting published copies', 'Zurückziehen erneut versuchen')}
+              aria-label={tr('إعادة محاولة سحب النسخ المنشورة', 'Retry retracting published copies', 'Zurückziehen erneut versuchen')}
+              className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg cursor-pointer shrink-0 hover:bg-surface-hover"
+            >
+              <RotateCcw className="w-4 h-4" />
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setFeedbackNotice(null)}
@@ -1998,6 +2086,7 @@ export const GrainRecordingsLibraryView: React.FC = () => {
       <GrainDeleteConfirmDialog
         entry={activeDeleteEntry}
         tr={tr}
+        isBusy={isDeleting}
         onCancel={() => setDeleteTargetEntryId(null)}
         onConfirm={handleConfirmDelete}
       />

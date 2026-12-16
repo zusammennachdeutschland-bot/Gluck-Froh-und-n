@@ -16,7 +16,7 @@ import {
   shareCertificate,
   saveCertificateToPhoneFolder
 } from '../../utils/certificateExportUtils';
-import { resolveCertificateRecipientName } from '../../utils/certificateUtils';
+import { resolveCertificateRecipientName, validateCertificateForm } from '../../utils/certificateUtils';
 import { formatLocalDate } from '../../utils/timeUtils';
 import { getTeacherEnglishName } from '../../utils/teacherUtils';
 import { getSavedAIBackgrounds } from '../../utils/aiBackgroundUtils';
@@ -332,24 +332,32 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
     e.preventDefault();
     setValidationError(null);
 
-    if (!selectedStudent) {
-      setValidationError(_t('يرجى اختيار طالب أولاً', 'Please select a student', 'Bitte wählen Sie einen Schüler aus'));
-      return;
-    }
-
     const trimmedCertName = studentCertificateName.trim();
 
-    // Validation: English / German certificates require non-empty Latin certificate name
-    if ((language === 'en' || language === 'de') && !trimmedCertName) {
-      setValidationError(
-        _t(
-          '⚠️ اسم الشهادة باللاتينية مطلوب للشهادات باللغة الألمانية أو الإنجليزية.',
-          '⚠️ Latin Certificate Name is required for English & German certificates.',
-          '⚠️ Lateinischer Zertifikatsname ist für deutsche/englische Zertifikate erforderlich.'
-        )
-      );
+    // Review 14 #59: archived student (prefill bypass), Arabic-script name
+    // on a Latin certificate, and empty/invalid/future issue date.
+    const formIssue = validateCertificateForm({
+      language,
+      student: selectedStudent,
+      recipientName: trimmedCertName,
+      issueDate,
+      isEditingExisting: Boolean(initialCertificate)
+    });
+    if (formIssue) {
+      const messages: Record<string, [string, string, string]> = {
+        student_missing: ['يرجى اختيار طالب أولاً', 'Please select a student', 'Bitte wählen Sie einen Schüler aus'],
+        student_archived: ['⚠️ هذا الطالب مؤرشف — لا يمكن إصدار شهادة جديدة له. أعد تفعيله أولاً.', '⚠️ This student is archived — unarchive them before issuing a new certificate.', '⚠️ Dieser Schüler ist archiviert — bitte zuerst reaktivieren.'],
+        latin_name_required: ['⚠️ اسم الشهادة باللاتينية مطلوب للشهادات باللغة الألمانية أو الإنجليزية.', '⚠️ Latin Certificate Name is required for English & German certificates.', '⚠️ Lateinischer Zertifikatsname ist für deutsche/englische Zertifikate erforderlich.'],
+        arabic_name_in_latin_certificate: ['⚠️ الاسم مكتوب بالعربية — شهادة ألمانية/إنجليزية تحتاج الاسم بالحروف اللاتينية.', '⚠️ The name is in Arabic script — a German/English certificate needs the Latin-script name.', '⚠️ Der Name ist in arabischer Schrift — für ein deutsches/englisches Zertifikat ist der Name in lateinischer Schrift nötig.'],
+        issue_date_required: ['⚠️ تاريخ الإصدار مطلوب.', '⚠️ Issue date is required.', '⚠️ Ausstellungsdatum ist erforderlich.'],
+        issue_date_invalid: ['⚠️ تاريخ الإصدار غير صالح.', '⚠️ Issue date is invalid.', '⚠️ Ausstellungsdatum ist ungültig.'],
+        issue_date_future: ['⚠️ تاريخ الإصدار في المستقبل.', '⚠️ Issue date is in the future.', '⚠️ Ausstellungsdatum liegt in der Zukunft.']
+      };
+      const [ar, en, de] = messages[formIssue];
+      setValidationError(_t(ar, en, de));
       return;
     }
+    if (!selectedStudent) return; // unreachable: student_missing handled above
 
     // Also update student's certificateName on student entity if changed.
     // S8-92: only for en/de certificates — an Arabic certificate's name
@@ -1026,6 +1034,7 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
                 </label>
                 <input
                   type="date"
+                  max={formatLocalDate()}
                   value={issueDate}
                   onChange={e => setIssueDate(e.target.value)}
                   className="w-full bg-surface dark:bg-slate-900 border border-surface-border dark:border-slate-700 rounded-xl px-2.5 py-2 text-xs font-bold text-text-main focus:outline-none focus:ring-2 focus:ring-primary"

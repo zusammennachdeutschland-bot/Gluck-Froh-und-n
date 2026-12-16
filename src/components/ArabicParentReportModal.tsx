@@ -967,7 +967,13 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
     // pasted worksheet / LearningApps / Drive material link became the
     // lesson's "recording". No recording-host URL => no auto-save.
     if (!finalR1 && textToCheck) {
-      const match = pickRecordingLinkFromMessageText(textToCheck);
+      // Review 12 #15: exclude the part-2 link (field + grainMeta) so
+      // it is never harvested into the part-1 slot; join/playlist
+      // links are skipped inside the picker.
+      const match = pickRecordingLinkFromMessageText(textToCheck, [
+        finalR2,
+        lesson.grainMeta?.recordingUrlPart2
+      ]);
 
       if (match) {
         finalR1 = match;

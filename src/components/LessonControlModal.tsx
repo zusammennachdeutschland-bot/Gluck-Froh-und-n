@@ -3071,9 +3071,18 @@ export const LessonControlModal: React.FC = () => {
                                   const groupName = targetGroup?.name || selectedLesson.groupName || 'Gruppe';
                                   const existingPaymentRecord = payments.find(p =>
                                     !p.deleted &&
+                                    p.paymentType !== 'advance_payment' &&
+                                    p.paymentType !== 'exemption' &&
+                                    p.status !== 'exempted' &&
                                     (p.studentId === studentId || !p.studentId) &&
                                     (p.lessonId === selectedLesson.id || (Array.isArray(p.lessonIds) && p.lessonIds.includes(selectedLesson.id)))
                                   );
+                                  // P3: changing the receiving account is
+                                  // not a new payment — move only the
+                                  // account on the existing record + its
+                                  // income tx. Re-running the payment
+                                  // math inflated partially-paid cycle
+                                  // records and wiped their other lessons.
                                   markCyclePaymentPaid({
                                     studentId,
                                     studentName,
@@ -3085,6 +3094,7 @@ export const LessonControlModal: React.FC = () => {
                                     lessonIds: [selectedLesson.id],
                                     existingPaymentRecordId: existingPaymentRecord?.id,
                                     accountId: e.target.value,
+                                    accountChangeOnly: Boolean(existingPaymentRecord),
                                     notes: `سداد حصة: ${studentName} (${selectedLesson.date})`
                                   });
                                 }

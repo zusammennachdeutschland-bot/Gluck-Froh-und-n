@@ -251,11 +251,21 @@ function reportStillShowsPayment(
   });
 }
 
-function truncateNote(value: string, max = 60): string {
+// Review13 #9/#15: show the FULL text the teacher is approving (payload
+// strings are capped in validateTeacherCommand and the card scrolls) —
+// a 60-char truncation hid exactly the part that mattered.
+function truncateNote(value: string): string {
   const t = (value || '').trim();
-  if (!t) return '—';
-  return t.length > max ? `${t.slice(0, max)}…` : t;
+  return t || '—';
 }
+
+const PERFORMANCE_LABELS_AR: Record<string, string> = {
+  needs_support: 'يحتاج دعم',
+  developing: 'في تطور',
+  good: 'جيد',
+  very_good: 'جيد جداً',
+  excellent: 'ممتاز',
+};
 
 /**
  * MCP8 portal (G3-A/G3-B): what kind of portal link this student has,
@@ -285,6 +295,27 @@ function portalLinkKind(
   return siblings.length > 0
     ? { kind: 'family', siblings }
     : { kind: 'solo', siblings: [] };
+}
+
+/** Grammar explanation/exercises as card lines (Review13 #40). */
+function grammarContentLines(grammar: unknown): CommandDetailLine[] {
+  if (!grammar || typeof grammar !== 'object' || Array.isArray(grammar)) return [];
+  const g = grammar as Record<string, unknown>;
+  const lines: CommandDetailLine[] = [];
+  if (typeof g.explanation === 'string' && g.explanation.trim()) {
+    lines.push({ label: 'شرح القواعد', value: g.explanation.trim() });
+  }
+  if (Array.isArray(g.exercises)) {
+    g.exercises.forEach((ex, i) => {
+      if (!ex || typeof ex !== 'object') return;
+      const e = ex as Record<string, unknown>;
+      const q = typeof e.question === 'string' ? e.question.trim() : '';
+      const a = typeof e.correctAnswer === 'string' ? e.correctAnswer.trim() : '';
+      const opts = Array.isArray(e.options) ? e.options.map(String).join(' / ') : '';
+      if (q || a) lines.push({ label: `تمرين ${i + 1}`, value: `${q} ← ${a}${opts ? ` (${opts})` : ''}` });
+    });
+  }
+  return lines;
 }
 
 /**
@@ -544,6 +575,8 @@ export function buildTeacherCommandDetailLines(
         ...(coverage
           ? [{ label: 'مفردات A1/A2', value: `${coverage.known} من ${coverage.total} كلمة معروفة في منهج الجهاز` }]
           : []),
+        // Review13 #40: grammar content is child-facing too — show it.
+        ...grammarContentLines(p.grammar),
       ];
     }
     case 'create_set': {
@@ -583,6 +616,14 @@ export function buildTeacherCommandDetailLines(
         lines.push({ label: 'ملاحظة', value: 'السيت غير موجود في بيانات الجهاز' });
       }
       lines.push({ label: 'أول كلمة مضافة', value: summary.firstWord ?? '—' });
+      // Review13 #40: example sentences are child-facing — show them all.
+      if (Array.isArray(p.words)) {
+        for (const w of p.words as Array<Record<string, unknown>>) {
+          if (w && typeof w.sentence === 'string' && w.sentence.trim()) {
+            lines.push({ label: `جملة ${typeof w.german === 'string' ? w.german : ''}`, value: w.sentence.trim() });
+          }
+        }
+      }
       return lines;
     }
     case 'update_set_word': {
@@ -761,7 +802,16 @@ export function buildTeacherCommandDetailLines(
       lines.push({ label: 'الحضور', value: `${present} حاضر${absent.length > 0 ? ` • الغائب: ${absent.map((s) => s.name).join('، ')}` : ''}${late.length > 0 ? ` • المتأخر: ${late.map((s) => s.name).join('، ')}` : ''}` });
       if (typeof p.taught === 'string' && p.taught.trim()) lines.push({ label: 'ما تم شرحه', value: truncateNote(p.taught) });
       if (typeof p.homework === 'string' && p.homework.trim()) lines.push({ label: 'الواجب', value: truncateNote(p.homework) });
-      if (typeof p.recordingLink === 'string' && p.recordingLink.trim()) lines.push({ label: 'لينك التسجيل', value: truncateNote(p.recordingLink) });
+      if (typeof p.recordingLink === 'string' && p.recordingLink.trim()) lines.push({ label: 'لينك التسجيل', value: p.recordingLink.trim() });
+      // Review13 #9: performance levels were applied unseen — show each.
+      if (p.performance && typeof p.performance === 'object' && !Array.isArray(p.performance)) {
+        for (const [studentId, v] of Object.entries(p.performance as Record<string, unknown>)) {
+          const level = v && typeof v === 'object' ? (v as Record<string, unknown>).level : undefined;
+          if (typeof level === 'string' && level) {
+            lines.push({ label: `أداء ${studentName(ctx, studentId)}`, value: PERFORMANCE_LABELS_AR[level] || level });
+          }
+        }
+      }
       lines.push({ label: 'ملاحظة', value: 'الدفع لا يتأثر — سجّل الدفع بأمر منفصل إن دُفع' });
       return lines;
     }
@@ -839,8 +889,13 @@ export function buildTeacherCommandDetailLines(
       if (typeof p.lessonDurationMinutes === 'number') {
         oldNew('مدة الحصة', group?.lessonDurationMinutes != null ? `${group.lessonDurationMinutes} دقيقة` : '60 دقيقة', `${p.lessonDurationMinutes} دقيقة`);
       }
-      if (typeof p.zoomLink === 'string') lines.push({ label: 'لينك زوم', value: p.zoomLink.trim() ? 'يتم تحديثه' : 'يتم مسحه' });
-      if (typeof p.meetLink === 'string') lines.push({ label: 'لينك Meet', value: p.meetLink.trim() ? 'يتم تحديثه' : 'يتم مسحه' });
+      // Review13 #9: show the exact destination, never just "updated".
+      if (typeof p.zoomLink === 'string') {
+        lines.push({ label: 'لينك زوم', value: p.zoomLink.trim() ? `من ${group?.zoomLink || '—'} إلى ${p.zoomLink.trim()}` : 'يتم مسحه' });
+      }
+      if (typeof p.meetLink === 'string') {
+        lines.push({ label: 'لينك Meet', value: p.meetLink.trim() ? `من ${group?.meetLink || '—'} إلى ${p.meetLink.trim()}` : 'يتم مسحه' });
+      }
       return lines;
     }
     default:
@@ -867,7 +922,7 @@ export const TeacherCommandConfirmModal: React.FC<TeacherCommandConfirmModalProp
       aria-label={label}
       dir="rtl"
     >
-      <div className="bg-surface border border-surface-border w-full max-w-md rounded-2xl shadow-2xl overflow-hidden animate-scale-up">
+      <div className="bg-surface border border-surface-border w-full max-w-md max-h-[88dvh] flex flex-col rounded-2xl shadow-2xl overflow-hidden animate-scale-up">
         <div className="px-4 py-3 border-b border-surface-border">
           <h2 className="text-sm font-black text-text-main">طلب من المساعد الذكي</h2>
           <p className="text-xs font-bold text-primary mt-0.5">{label}</p>
@@ -876,7 +931,7 @@ export const TeacherCommandConfirmModal: React.FC<TeacherCommandConfirmModalProp
           )}
         </div>
 
-        <div className="px-4 py-3 space-y-2">
+        <div className="px-4 py-3 space-y-2 overflow-y-auto min-h-0">
           {lines.map((line) => (
             <div key={line.label} className="flex items-start justify-between gap-3 text-xs">
               <span className="text-text-muted font-bold shrink-0">{line.label}</span>
@@ -889,7 +944,7 @@ export const TeacherCommandConfirmModal: React.FC<TeacherCommandConfirmModalProp
           يتنفذ بعد موافقتك فقط — لن يتم تنفيذ أي شيء تلقائيًا.
         </p>
 
-        <div className="px-4 py-3 flex gap-2">
+        <div className="px-4 py-3 flex gap-2 shrink-0">
           <button
             type="button"
             onClick={onApprove}

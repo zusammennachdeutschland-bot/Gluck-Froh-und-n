@@ -41,6 +41,7 @@ import {
   saveAuthoritativePublishedSet,
   isBuiltinCurriculumSetId,
   invalidateServerAssignmentCache,
+  isSafeFirestoreDocId,
   resetAdminFirestoreForTesting
 } from '../server/firebaseAdmin.js';
 import { registerGrainServerRoutes } from '../server/grainServerProxy.js';
@@ -64,14 +65,68 @@ import {
 } from '../shared/recordingMirrorCore.js';
 import { parseMirrorSettings } from '../shared/mirrorSettingsCore.js';
 import { isHomeworkClosedByDate } from '../shared/homeworkDeadline.js';
+import { isSafePublicImageUrl } from '../shared/shortLinkSanitizer.js';
 
 const app = express();
-// Trust exactly ONE proxy hop (the Vercel edge). With this, Express's req.ip
-// is the address the edge appended to X-Forwarded-For — a client-supplied
-// first XFF entry can no longer pick a fresh rate-limit bucket per request.
-// Never raise this: more trusted hops would let a spoofed XFF entry count
-// as the client again.
-app.set('trust proxy', 1);
+// Review14 #30: trust exactly ONE proxy hop ONLY where a proxy actually
+// exists (Vercel edge, or explicit TRUST_PROXY=1 behind a reverse
+// proxy). Unconditional `trust proxy: 1` on a directly-exposed
+// self-hosted server let any client spoof X-Forwarded-For and pick a
+// fresh rate-limit bucket per request. Never raise above 1.
+export function shouldTrustProxy(env: NodeJS.ProcessEnv = process.env): boolean {
+  if (env.VERCEL === '1' || env.VERCEL_ENV || env.TRUST_PROXY === '1') return true;
+  // Local test/dev only (tests simulate the proxy hop via XFF). A
+  // production or bundled self-hosted server without a proxy must NOT
+  // trust X-Forwarded-For — it is client-spoofable there.
+  return (env.NODE_ENV === 'test' || env.NODE_ENV === 'development') && !String(process.argv[1] || '').endsWith('server.cjs');
+}
+app.set('trust proxy', shouldTrustProxy() ? 1 : false);
+// Review14 #29: every API response is authenticated or capability-
+// bearing — no-store by default (handlers may still tighten). TTS
+// overrides to private caching below, never public.
+app.use('/api', (_req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  next();
+});
+
+/**
+ * Review14 #7: publishing authority (create homework/short link,
+ * publish a set) is the teacher account only — any self-registered
+ * Firebase account could otherwise publish on the official domain
+ * under a teacher-suggesting name. Same enforcement pattern as the
+ * recordings retract route: always when a teacher uid env is set or
+ * in production/Vercel/bundled server; bare local dev stays open so
+ * local testing is not silently broken. Firestore rules pin the
+ * direct-write path unconditionally (isTeacher).
+ */
+export function isTeacherPublishAllowed(uid: string): boolean {
+  const teacherUid =
+    String(process.env.MCP_TEACHER_UID || '').trim() ||
+    String(process.env.TEACHER_UID || '').trim() ||
+    'oGDnAuh9HMYRklNcfTmlGpkyT3r1';
+  const enforce =
+    Boolean(String(process.env.MCP_TEACHER_UID || process.env.TEACHER_UID || '').trim()) ||
+    process.env.NODE_ENV === 'production' ||
+    process.env.VERCEL === '1' ||
+    Boolean(process.env.VERCEL_ENV) ||
+    String(process.argv[1] || '').endsWith('server.cjs');
+  return !enforce || uid === teacherUid;
+}
+
+/**
+ * Review13 #45: never return raw internal error messages to clients.
+ * Curated 4xx messages (validation/conflict/limit, thrown with an
+ * explicit status) pass through; anything else (Firestore/network
+ * internals) is logged server-side and answered generically.
+ */
+export function clientErrorMessage(err: any, fallback: string): string {
+  const status = Number(err?.status);
+  if (Number.isFinite(status) && status >= 400 && status < 500 && typeof err?.message === 'string' && err.message) {
+    return err.message;
+  }
+  if (err) console.error('[expressApp]', fallback, err);
+  return fallback;
+}
 // S7-68: body size scoped by path. The old global 50mb parser ran
 // before every limiter/auth check, so an unauthenticated 50MB body was
 // fully parsed before any rejection. Public/portal/homework-submit
@@ -79,11 +134,14 @@ app.set('trust proxy', 1);
 // authenticated bulk paths keep a large limit — workspace delta
 // legitimately carries up to 10M chars of chunks, teacher assignments
 // and published sets can embed set snapshots/media.
+// Review13 #14: homework submissions are unauthenticated student
+// traffic — they no longer get the 25mb parser (answers are small;
+// 2mb is generous). Remaining large paths all require a Bearer token,
+// gated below BEFORE parsing.
 const LARGE_BODY_PATHS = [
   '/api/workspace/delta',
   '/api/teacher/assignments',
-  '/api/homework/sets',
-  '/api/homework/submissions'
+  '/api/homework/sets'
 ];
 const smallJsonParser = express.json({ limit: '2mb' });
 const largeJsonParser = express.json({ limit: '25mb' });
@@ -93,8 +151,31 @@ app.use((req, res, next) => {
   // (checked again cryptographically in the handlers); reject the
   // tokenless case before any body parsing. Student submission paths
   // stay unauthenticated by design and are not gated here.
+  // Review13 #14: per-IP rate limits run BEFORE body parsing, so a
+  // flood of huge bodies is rejected without parsing them first.
+  // (Bucket maps/functions are declared below; handlers run after
+  // module init, so referencing them here is safe.)
+  try {
+    const ip = getHomeworkClientIp(req);
+    const limited = req.method === 'OPTIONS' ? null :
+      req.path.startsWith('/api/homework')
+        ? checkHomeworkRateLimit(ip)
+        : req.path.startsWith('/api/parent')
+          ? checkParentPortalRateLimit(ip)
+          : req.path.startsWith('/api/teacher')
+            ? checkSlidingWindowLimit(teacherRateLimitBuckets, ip, teacherRateLimitMaxRequests)
+            : null;
+    if (limited && !limited.allowed) {
+      res.setHeader('Retry-After', String(limited.retryAfterSeconds || 60));
+      return res.status(429).json({ success: false, error: 'Too many requests. Please wait a minute.' });
+    }
+  } catch (err) {
+    console.warn('Early rate limit check failed (failing open):', err);
+  }
   if (
-    (req.path === '/api/workspace/delta' || req.path === '/api/teacher/assignments') &&
+    (req.path === '/api/workspace/delta' ||
+      req.path === '/api/teacher/assignments' ||
+      req.path === '/api/homework/sets') &&
     req.method !== 'GET' &&
     req.method !== 'HEAD' &&
     req.method !== 'OPTIONS' &&
@@ -264,29 +345,12 @@ function getHomeworkClientIp(req: any): string {
       .split(',')
       .map((part) => part.trim())
       .filter(Boolean);
-    if (forwarded.length > 0) return forwarded[forwarded.length - 1];
+    if (forwarded.length > 0 && shouldTrustProxy()) return forwarded[forwarded.length - 1]; // R14-30: XFF only behind a real proxy
     const sockAddr = req?.socket?.remoteAddress || req?.connection?.remoteAddress;
     if (sockAddr) return String(sockAddr);
   } catch {}
   return 'unknown';
 }
-
-app.use('/api/homework', (req, res, next) => {
-  // Fail open: a limiter bug must never take the homework API down.
-  try {
-    const check = checkHomeworkRateLimit(getHomeworkClientIp(req));
-    if (!check.allowed) {
-      res.setHeader('Retry-After', String(check.retryAfterSeconds || 60));
-      return res.status(429).json({
-        success: false,
-        error: 'طلبات كثيرة جداً — يرجى الانتظار دقيقة ثم المحاولة مرة أخرى.'
-      });
-    }
-  } catch (err) {
-    console.warn('Homework rate limit check failed (failing open):', err);
-  }
-  next();
-});
 
 // Tighter per-IP sliding-window limiter for the parent portal (60/min/IP):
 // parent traffic is a handful of families, not a whole class behind one NAT.
@@ -310,23 +374,6 @@ function checkParentPortalRateLimit(bucketKey: string): { allowed: boolean; retr
   parentPortalRateLimitBuckets.set(bucketKey, existing);
   return { allowed: true };
 }
-
-app.use('/api/parent', (req, res, next) => {
-  // Fail open: a limiter bug must never take the parent portal down.
-  try {
-    const check = checkParentPortalRateLimit(getHomeworkClientIp(req));
-    if (!check.allowed) {
-      res.setHeader('Retry-After', String(check.retryAfterSeconds || 60));
-      return res.status(429).json({
-        success: false,
-        error: 'طلبات كثيرة جداً — يرجى الانتظار دقيقة ثم المحاولة مرة أخرى.'
-      });
-    }
-  } catch (err) {
-    console.warn('Parent portal rate limit check failed (failing open):', err);
-  }
-  next();
-});
 
 // S7-68: rate limits for /api/tts (per Firebase uid, checked in the
 // handler after verification) and /api/teacher/* (per IP here, before
@@ -372,23 +419,6 @@ function checkSlidingWindowLimit(
   return { allowed: true };
 }
 
-app.use('/api/teacher', (req, res, next) => {
-  try {
-    const check = checkSlidingWindowLimit(
-      teacherRateLimitBuckets,
-      getHomeworkClientIp(req),
-      teacherRateLimitMaxRequests
-    );
-    if (!check.allowed) {
-      res.setHeader('Retry-After', String(check.retryAfterSeconds || 60));
-      return res.status(429).json({ success: false, error: 'Too many requests. Please wait a minute.' });
-    }
-  } catch (err) {
-    console.warn('Teacher rate limit check failed (failing open):', err);
-  }
-  next();
-});
-
 // MCP server for Muse / Gemini / Instinct (POST /api/mcp only; Bearer
 // token auth + its own 60/min/IP rate limit inside the handler).
 app.use('/api/mcp', handleMcpRequest);
@@ -423,7 +453,7 @@ function checkAttemptBucket(
   buckets: Map<string, number[]>,
   bucketKey: string,
   maxAttempts: number
-): { allowed: boolean; retryAfterSeconds?: number } {
+): { allowed: boolean; retryAfterSeconds?: number; consumedAt?: number } {
   const now = Date.now();
   const cutoff = now - checkAnswerWindowMs;
   evictStaleRateLimitBuckets(buckets, cutoff);
@@ -436,14 +466,24 @@ function checkAttemptBucket(
   }
   existing.push(now);
   buckets.set(bucketKey, existing);
-  return { allowed: true };
+  return { allowed: true, consumedAt: now };
 }
 
-function checkCheckAnswerAttemptCap(bucketKey: string): { allowed: boolean; retryAfterSeconds?: number } {
+/** Review13 #37: give back a consumed attempt (empty/invalid probe). */
+function refundAttemptBucket(buckets: Map<string, number[]>, bucketKey: string, consumedAt?: number): void {
+  if (!consumedAt) return;
+  const existing = buckets.get(bucketKey);
+  if (!existing) return;
+  const idx = existing.indexOf(consumedAt);
+  if (idx >= 0) existing.splice(idx, 1);
+  buckets.set(bucketKey, existing);
+}
+
+function checkCheckAnswerAttemptCap(bucketKey: string): { allowed: boolean; retryAfterSeconds?: number; consumedAt?: number } {
   return checkAttemptBucket(checkAnswerAttemptBuckets, bucketKey, checkAnswerMaxAttemptsPerWindow);
 }
 
-function checkCheckAnswerPerQuestionCap(bucketKey: string): { allowed: boolean; retryAfterSeconds?: number } {
+function checkCheckAnswerPerQuestionCap(bucketKey: string): { allowed: boolean; retryAfterSeconds?: number; consumedAt?: number } {
   return checkAttemptBucket(checkAnswerPerQuestionBuckets, bucketKey, checkAnswerMaxAttemptsPerQuestionPerWindow);
 }
 
@@ -516,7 +556,7 @@ app.get('/api/tts', async (req, res) => {
   const verification = await verifyFirebaseIdToken(bearerToken);
   if (!verification.isValid || !verification.payload) {
     return res.status(401).json({
-      error: `Unauthorized: ${verification.error || 'Invalid Firebase ID token'}`
+      error: 'Unauthorized: Invalid Firebase ID token'
     });
   }
 
@@ -529,6 +569,17 @@ app.get('/api/tts', async (req, res) => {
   );
   if (!ttsRate.allowed) {
     res.setHeader('Retry-After', String(ttsRate.retryAfterSeconds || 60));
+    return res.status(429).json({ error: 'Too many TTS requests. Please wait a minute.' });
+  }
+  // Review14 #34: per-uid alone is bypassed by rotating self-registered
+  // accounts — a per-IP ceiling (2x the uid cap, NAT-friendly) binds too.
+  const ttsIpRate = checkSlidingWindowLimit(
+    ttsRateLimitBuckets,
+    `tts-ip:${getHomeworkClientIp(req)}`,
+    ttsRateLimitMaxRequests * 2
+  );
+  if (!ttsIpRate.allowed) {
+    res.setHeader('Retry-After', String(ttsIpRate.retryAfterSeconds || 60));
     return res.status(429).json({ error: 'Too many TTS requests. Please wait a minute.' });
   }
 
@@ -559,7 +610,7 @@ app.get('/api/tts', async (req, res) => {
     }
     const buffer = await response.arrayBuffer();
     res.setHeader('Content-Type', 'audio/mpeg');
-    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.setHeader('Cache-Control', 'private, max-age=86400'); // #29: authenticated, never shared-cache
     res.send(Buffer.from(buffer));
   } catch (err: any) {
     console.error('TTS endpoint error:', err);
@@ -661,7 +712,7 @@ export function sanitizePublicSetSnapshot(rawSnapshot: any): any {
     if (item.plural) cleanItem.plural = String(item.plural);
     if (item.exampleSentenceGerman) cleanItem.exampleSentenceGerman = String(item.exampleSentenceGerman);
     if (item.exampleSentenceArabic) cleanItem.exampleSentenceArabic = String(item.exampleSentenceArabic);
-    if (item.imageUrl) cleanItem.imageUrl = String(item.imageUrl);
+    if (isSafePublicImageUrl(item.imageUrl)) cleanItem.imageUrl = String(item.imageUrl).trim(); // #38 external hosts learn student IPs
     if (item.emoji) cleanItem.emoji = String(item.emoji);
     if (item.missingLetterWord) cleanItem.missingLetterWord = String(item.missingLetterWord);
     if (Array.isArray(item.sentence4Elements)) {
@@ -776,7 +827,17 @@ export function sanitizePublicSetSnapshot(rawSnapshot: any): any {
       examples: Array.isArray(gc.examples) ? gc.examples : [],
       exercises: cleanGrammarExercises,
       origin: gc.origin === 'builtin' ? 'builtin' : 'teacher_created',
-      ...(Array.isArray(gc.pageImageRefs) ? { pageImageRefs: gc.pageImageRefs } : {}),
+      ...(Array.isArray(gc.pageImageRefs)
+        ? {
+            pageImageRefs: gc.pageImageRefs.map((ref: any) => {
+              const cleanRef: any = {};
+              for (const k of ['id','fileName','mimeType','sizeBytes','width','height','pageOrder','localStorageKey','checksum']) {
+                if (ref && ref[k] !== undefined) cleanRef[k] = ref[k];
+              }
+              return cleanRef;
+            })
+          }
+        : {}),
       ...(gc.sourceBookInfo ? { sourceBookInfo: String(gc.sourceBookInfo) } : {})
     };
   }
@@ -990,7 +1051,7 @@ app.all('/api/homework/sets', async (req, res) => {
   const verification = await verifyFirebaseIdToken(bearerToken);
   if (!verification.isValid || !verification.payload) {
     return res.status(401).json({
-      error: `Unauthorized: ${verification.error || 'Invalid Firebase ID token'}`,
+      error: 'Unauthorized: Invalid Firebase ID token',
       sets: []
     });
   }
@@ -1009,7 +1070,7 @@ app.all('/api/homework/sets', async (req, res) => {
         }
         return res.json({ set: foundSet });
       } catch (err: any) {
-        return res.status(err?.status || 500).json({ error: err?.message || 'Failed to fetch learning set' });
+        return res.status(err?.status || 500).json({ error: clientErrorMessage(err, 'Failed to fetch learning set') });
       }
     }
     const limit = req.query.limit ? Number(req.query.limit) : undefined;
@@ -1023,7 +1084,7 @@ app.all('/api/homework/sets', async (req, res) => {
       return res.json(page);
     } catch (err: any) {
       return res.status(err?.status || 500).json({
-        error: err?.message || 'Failed to list published learning sets',
+        error: clientErrorMessage(err, 'Failed to list published learning sets'),
         sets: []
       });
     }
@@ -1048,6 +1109,14 @@ app.all('/api/homework/sets', async (req, res) => {
     // createdByUid is never trusted (an attacker would simply omit it or send
     // their own uid). saveAuthoritativePublishedSet also rejects overwriting a
     // set owned by a different teacher, published or not.
+    // Review14 #7: publishing a set is teacher-only; an unpublished
+    // own draft (published === false) stays allowed for any account.
+    if (setPayload.published !== false && !isTeacherPublishAllowed(verifiedUid)) {
+      return res.status(403).json({
+        success: false,
+        error: 'Forbidden: only the teacher account can publish learning sets'
+      });
+    }
     setPayload.createdByUid = verifiedUid;
     try {
       const result = await saveAuthoritativePublishedSet(setPayload, verifiedUid);
@@ -1055,7 +1124,7 @@ app.all('/api/homework/sets', async (req, res) => {
     } catch (err: any) {
       return res.status(err?.status || 500).json({
         success: false,
-        error: err?.message || 'Failed to publish custom learning set'
+        error: clientErrorMessage(err, 'Failed to publish custom learning set')
       });
     }
   }
@@ -1077,7 +1146,7 @@ app.get('/api/homework/sets/:setId', async (req, res) => {
   const verification = await verifyFirebaseIdToken(bearerToken);
   if (!verification.isValid || !verification.payload) {
     return res.status(401).json({
-      error: `Unauthorized: ${verification.error || 'Invalid Firebase ID token'}`
+      error: 'Unauthorized: Invalid Firebase ID token'
     });
   }
   const verifiedUid = verification.payload.sub;
@@ -1097,7 +1166,7 @@ app.get('/api/homework/sets/:setId', async (req, res) => {
     }
     return res.json({ set: foundSet });
   } catch (err: any) {
-    return res.status(err?.status || 500).json({ error: err?.message || 'Failed to fetch learning set' });
+    return res.status(err?.status || 500).json({ error: clientErrorMessage(err, 'Failed to fetch learning set') });
   }
 });
 
@@ -1115,7 +1184,7 @@ app.all('/api/teacher/assignments', async (req, res) => {
   const verification = await verifyFirebaseIdToken(bearerToken);
   if (!verification.isValid || !verification.payload) {
     return res.status(401).json({
-      error: `Unauthorized: ${verification.error || 'Invalid Firebase ID token'}`,
+      error: 'Unauthorized: Invalid Firebase ID token',
       assignments: []
     });
   }
@@ -1146,7 +1215,7 @@ app.all('/api/teacher/assignments', async (req, res) => {
       return res.json({ assignments: filtered.map(normalizeServerAssignment) });
     } catch (err: any) {
       return res.status(err?.status || 500).json({
-        error: err?.message || 'Failed to list teacher assignments',
+        error: clientErrorMessage(err, 'Failed to list teacher assignments'),
         assignments: []
       });
     }
@@ -1165,10 +1234,18 @@ app.all('/api/teacher/assignments', async (req, res) => {
         submissionsPreserved: true
       });
     } catch (err: any) {
-      return res.status(err?.status || 500).json({ success: false, error: err?.message || 'Failed to delete homework' });
+      return res.status(err?.status || 500).json({ success: false, error: clientErrorMessage(err, 'Failed to delete homework') });
     }
   }
   if (req.method === 'POST') {
+    // Review14 #7: creating/updating homework + its short link is
+    // teacher-only (see isTeacherPublishAllowed).
+    if (!isTeacherPublishAllowed(verifiedUid)) {
+      return res.status(403).json({
+        success: false,
+        error: 'Forbidden: only the teacher account can publish homework'
+      });
+    }
     const body = req.body || {};
     const bodyOwnerUid = String(body.ownerUid || req.headers['x-owner-uid'] || '').trim();
     if (bodyOwnerUid && bodyOwnerUid !== verifiedUid) {
@@ -1202,7 +1279,7 @@ app.all('/api/teacher/assignments', async (req, res) => {
         return res.status(err?.status || 500).json({
           success: false,
           code: err?.code,
-          error: err?.message || 'Failed to restore original short link'
+          error: clientErrorMessage(err, 'Failed to restore original short link')
         });
       }
     }
@@ -1230,7 +1307,7 @@ app.all('/api/teacher/assignments', async (req, res) => {
         return res.status(err?.status || 500).json({
           success: false,
           code: err?.code,
-          error: err?.message || 'Failed to generate new short link'
+          error: clientErrorMessage(err, 'Failed to generate new short link')
         });
       }
     }
@@ -1303,7 +1380,7 @@ app.all('/api/teacher/assignments', async (req, res) => {
         if (explicitSetId || !hasCallerSnapshot) {
           return res.status(err?.status || 500).json({
             success: false,
-            error: err?.message || 'Failed to resolve published learning set'
+            error: clientErrorMessage(err, 'Failed to resolve published learning set')
           });
         }
       }
@@ -1319,7 +1396,7 @@ app.all('/api/teacher/assignments', async (req, res) => {
     } catch (err: any) {
       return res.status(err?.status || 500).json({
         success: false,
-        error: err?.message || 'Failed to persist assignment to database'
+        error: clientErrorMessage(err, 'Failed to persist assignment to database')
       });
     }
   }
@@ -1341,7 +1418,7 @@ app.all('/api/homework/submissions', async (req, res) => {
     const verification = await verifyFirebaseIdToken(bearerToken);
     if (!verification.isValid || !verification.payload) {
       return res.status(401).json({
-        error: `Unauthorized: ${verification.error || 'Invalid Firebase ID token'}`,
+        error: 'Unauthorized: Invalid Firebase ID token',
         submissions: []
       });
     }
@@ -1383,7 +1460,7 @@ app.all('/api/homework/submissions', async (req, res) => {
       return res.json({ submissions: list });
     } catch (err: any) {
       return res.status(err?.status || 500).json({
-        error: err?.message || 'Failed to list submissions',
+        error: clientErrorMessage(err, 'Failed to list submissions'),
         submissions: []
       });
     }
@@ -1398,7 +1475,7 @@ app.all('/api/homework/submissions', async (req, res) => {
     } catch (err: any) {
       return res.status(err?.status || 500).json({
         success: false,
-        error: err?.message || 'Failed to load assignment from database'
+        error: clientErrorMessage(err, 'Failed to load assignment from database')
       });
     }
     if (!targetHw) {
@@ -1480,8 +1557,12 @@ app.all('/api/homework/submissions', async (req, res) => {
       serverTotalQ > 0
         ? Math.round((serverRewards.correctCount / serverTotalQ) * 100)
         : 0;
-    const cleanSub = {
-      ...body,
+    const cleanSub: any = {
+      ...pickClientSubmissionFields(body, routeIsInProgress),
+      // Review12 #9: always store an explicit status — a completed
+      // submission with status omitted (completedAt only) evaded every
+      // status=='completed' count, including the per-assignment cap.
+      status: routeIsInProgress ? 'in_progress' : 'completed',
       ...(resolvedOwnerUid ? { ownerUid: resolvedOwnerUid } : {}),
       audienceMode: check.audienceMode,
       studentId: check.normalizedStudentId,
@@ -1503,7 +1584,6 @@ app.all('/api/homework/submissions', async (req, res) => {
           ? Math.floor(body.attemptNumber)
           : 1
     };
-    delete cleanSub.assignmentFallback;
 
     // S8-117: never report success for a submission that was not saved.
     if (!cleanSub.id || !String(cleanSub.id).trim()) {
@@ -1519,7 +1599,7 @@ app.all('/api/homework/submissions', async (req, res) => {
     } catch (err: any) {
       return res.status(err?.status || 500).json({
         success: false,
-        error: err?.message || 'Failed to persist submission to database',
+        error: clientErrorMessage(err, 'Failed to persist submission to database'),
         // N9-F4: name the submission that already holds this attempt, so
         // the caller (and the teacher, via the conflict record) can tell
         // the child which submission blocks them instead of a bare 409.
@@ -1548,7 +1628,7 @@ app.delete('/api/homework/student-data', async (req, res) => {
   if (!verification.isValid || !verification.payload) {
     return res.status(401).json({
       success: false,
-      error: `Unauthorized: ${verification.error || 'Invalid Firebase ID token'}`
+      error: 'Unauthorized: Invalid Firebase ID token'
     });
   }
   const verifiedUid = verification.payload.sub;
@@ -1571,7 +1651,7 @@ app.delete('/api/homework/student-data', async (req, res) => {
   } catch (err: any) {
     return res.status(err?.status || 500).json({
       success: false,
-      error: err?.message || 'Failed to delete student homework data'
+      error: clientErrorMessage(err, 'Failed to delete student homework data')
     });
   }
 });
@@ -1618,7 +1698,7 @@ app.get('/api/homework/short/:shortId', async (req, res) => {
     });
   } catch (err: any) {
     return res.status(err?.status || 500).json({
-      error: err?.message || 'Short link lookup unavailable',
+      error: clientErrorMessage(err, 'Short link lookup unavailable'),
       status: 'network_error'
     });
   }
@@ -1647,7 +1727,7 @@ app.get('/api/homework/info', async (req, res) => {
       }
       return res.json(sanitizePublicAssignmentInfo({ ...resolved.assignment, shortId: shortIdParam }));
     } catch (err: any) {
-      return res.status(err?.status || 500).json({ error: err?.message || 'Assignment lookup unavailable' });
+      return res.status(err?.status || 500).json({ error: clientErrorMessage(err, 'Assignment lookup unavailable') });
     }
   }
 
@@ -1657,7 +1737,7 @@ app.get('/api/homework/info', async (req, res) => {
   try {
     found = await getServerAssignment(id);
   } catch (err: any) {
-    return res.status(err?.status || 500).json({ error: err?.message || 'Assignment lookup unavailable' });
+    return res.status(err?.status || 500).json({ error: clientErrorMessage(err, 'Assignment lookup unavailable') });
   }
   if (!found) {
     let wasRevoked = false;
@@ -1795,7 +1875,7 @@ app.post('/api/parent/resolve', async (req, res) => {
           // http(s) only, re-checked here (the snapshot already filters,
           // but the picker reads the raw snapshot field).
           ...(typeof (snap as any)?.student?.avatarUrl === 'string' &&
-          /^https?:\/\//i.test((snap as any).student.avatarUrl)
+          isSafePublicImageUrl((snap as any).student.avatarUrl)
             ? { avatarUrl: String((snap as any).student.avatarUrl) }
             : {})
         });
@@ -1837,8 +1917,8 @@ export const PARENT_PAYMENT_NOTICES_COLLECTION = 'parent_payment_notices';
 /** One parent "I paid" notice — Firestore parent_payment_notices/{id}. */
 export interface ParentPaymentNotice {
   id: string;
-  /** Portal token the confirmation came through (lets the teacher trace the link). */
-  token: string;
+  // Review14 #28: the raw portal token is NEVER stored on the notice
+  // (it leaked back in the teacher list); studentId traces the link.
   ownerUid: string;
   studentId: string;
   studentName: string;
@@ -1859,7 +1939,6 @@ export interface ParentPaymentNotice {
 /** Build the notice document for one confirmed payment (pure, testable). */
 export function buildParentPaymentNotice(input: {
   id: string;
-  token: string;
   ownerUid: string;
   studentId: string;
   studentName: string;
@@ -1872,7 +1951,6 @@ export function buildParentPaymentNotice(input: {
 }): ParentPaymentNotice {
   return {
     id: String(input.id),
-    token: String(input.token),
     ownerUid: String(input.ownerUid),
     studentId: String(input.studentId),
     studentName: String(input.studentName || ''),
@@ -1902,7 +1980,6 @@ export function normalizeParentPaymentNotice(raw: any): ParentPaymentNotice | nu
   if (!id || !studentId || !ownerUid) return null;
   return {
     id,
-    token: String(raw.token || ''),
     ownerUid,
     studentId,
     studentName: String(raw.studentName || ''),
@@ -1961,7 +2038,10 @@ export async function listAllParentPaymentNoticesForOwner(
     const snap = await q.get();
     const docs = snap.docs || [];
     for (const d of docs) out.push({ id: d.id, data: d.data() || {} });
-    if (docs.length < 500) break;
+    // Review14 #9: hard total cap — handled notices are deleted, so
+    // 500 live notices is far beyond one teacher; paging forever let
+    // repeated calls burn the Firestore quota.
+    if (docs.length < 500 || out.length >= 500) break;
     cursor = docs[docs.length - 1];
   }
   return out;
@@ -2109,7 +2189,6 @@ app.post('/api/parent/confirm-payment', async (req, res) => {
           ...scope,
           snapshotUpdatedAt: String(snapshot?.lastUpdatedAt || '')
         }),
-        token,
         ownerUid: resolved.doc.ownerUid,
         studentId: targetStudentId,
         studentName,
@@ -2124,7 +2203,7 @@ app.post('/api/parent/confirm-payment', async (req, res) => {
         await db.collection(PARENT_PAYMENT_NOTICES_COLLECTION).doc(notice.id).create(notice);
       } catch (err: any) {
         const code = String(err?.code ?? '');
-        if (code !== '6' && !/already.?exists/i.test(String(err?.message || ''))) throw err;
+        if (code !== '6' && !/already.?exists/i.test(String(clientErrorMessage(err, '')))) throw err;
         // Same deterministic id exists: if it was already handled, this
         // is a fresh confirmation for a still-due amount — file a new
         // notice under a random id; if unhandled, it is the dedupe hit.
@@ -2163,7 +2242,7 @@ app.get('/api/parent/payment-notices', async (req, res) => {
   const verification = await verifyFirebaseIdToken(bearerToken);
   if (!verification.isValid || !verification.payload) {
     return res.status(401).json({
-      error: `Unauthorized: ${verification.error || 'Invalid Firebase ID token'}`,
+      error: 'Unauthorized: Invalid Firebase ID token',
       notices: []
     });
   }
@@ -2180,7 +2259,7 @@ app.get('/api/parent/payment-notices', async (req, res) => {
     return res.json({ notices: sortParentPaymentNotices(notices) });
   } catch (err: any) {
     return res.status(err?.status || 500).json({
-      error: err?.message || 'Failed to list payment notices',
+      error: clientErrorMessage(err, 'Failed to list payment notices'),
       notices: []
     });
   }
@@ -2206,12 +2285,12 @@ app.post('/api/parent/payment-notices/:id/handle', async (req, res) => {
   if (!verification.isValid || !verification.payload) {
     return res.status(401).json({
       success: false,
-      error: `Unauthorized: ${verification.error || 'Invalid Firebase ID token'}`
+      error: 'Unauthorized: Invalid Firebase ID token'
     });
   }
   const ownerUid = verification.payload.sub;
   const noticeId = String(req.params.id || '').trim();
-  if (!noticeId) {
+  if (!isSafeFirestoreDocId(noticeId)) {
     return res.status(400).json({ success: false, error: 'Notice id is required' });
   }
   try {
@@ -2234,7 +2313,7 @@ app.post('/api/parent/payment-notices/:id/handle', async (req, res) => {
   } catch (err: any) {
     return res.status(err?.status || 500).json({
       success: false,
-      error: err?.message || 'Failed to mark notice handled'
+      error: clientErrorMessage(err, 'Failed to mark notice handled')
     });
   }
 });
@@ -2270,7 +2349,7 @@ app.post('/api/teacher/recordings/:grainId/retract', async (req, res) => {
   if (!verification.isValid || !verification.payload) {
     return res.status(401).json({
       success: false,
-      error: `Unauthorized: ${verification.error || 'Invalid Firebase ID token'}`
+      error: 'Unauthorized: Invalid Firebase ID token'
     });
   }
   const ownerUid = verification.payload.sub;
@@ -2299,7 +2378,7 @@ app.post('/api/teacher/recordings/:grainId/retract', async (req, res) => {
     });
   }
   const grainId = String(req.params.grainId || '').trim();
-  if (!grainId || grainId.length > 256) {
+  if (!isSafeFirestoreDocId(grainId)) {
     return res.status(400).json({ success: false, error: 'Recording id is required' });
   }
   const removed = req.body?.removed;
@@ -2343,7 +2422,7 @@ app.post('/api/teacher/recordings/:grainId/retract', async (req, res) => {
   } catch (err: any) {
     return res.status(err?.status || 500).json({
       success: false,
-      error: err?.message || 'Failed to retract recording mirrors'
+      error: clientErrorMessage(err, 'Failed to retract recording mirrors')
     });
   }
 });
@@ -2445,6 +2524,31 @@ export function isLiveAssignmentVisibleToPortalStudent(a: any, studentId: string
 }
 
 /**
+ * Review14 #40: a snapshot homework row keeps its shortId link only
+ * while the LIVE assignment still admits this student. Snapshot rows
+ * for assignments outside the newest-50 group list (or after a group
+ * move) were never re-checked, so a student removed from the roster
+ * still saw a working homework link in the portal.
+ */
+export function isPortalHomeworkRowStillVisible(
+  a: any,
+  studentId: string,
+  ownerUid: string,
+  groupId: string
+): boolean {
+  if (!a || a.deleted === true || a.isActive === false || a.status === 'closed' || a.status === 'deleted') return false;
+  if (ownerUid && String(a.ownerUid || '').trim() !== ownerUid) return false;
+  if (!isLiveAssignmentVisibleToPortalStudent(a, studentId)) return false;
+  const roster = Array.isArray(a.assignedStudents) ? a.assignedStudents : [];
+  const hasRoster = roster.some((st: any) => String(st?.id || '').trim());
+  const assignmentGroupId = String(a.groupId || '').trim();
+  // Rostered rows are governed by the roster; unrostered group rows
+  // only while the student is still in that group.
+  if (!hasRoster && assignmentGroupId && groupId && assignmentGroupId !== groupId) return false;
+  return true;
+}
+
+/**
  * S7-25 (seventh-pass 2026-12-09): a live unlinked assignment reads
  * "upcoming" only while it is recent or its deadline is still ahead;
  * a months-old undone assignment is pending, not upcoming.
@@ -2521,7 +2625,7 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
         : {}),
       groupName: String(snapshot.student?.groupName || ''),
       ...(snapGrade ? { grade: snapGrade } : {}),
-      ...(snapAvatar && /^https?:\/\//i.test(snapAvatar) ? { avatarUrl: snapAvatar } : {})
+      ...(isSafePublicImageUrl(snapAvatar) ? { avatarUrl: snapAvatar } : {}) // #38
     };
     const att = snapshot.attendance || ({} as any);
     dto.attendance = {
@@ -2754,7 +2858,7 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
       ...new Set(
         (dto.recordings as any[])
           .map((r) => String(r.grainRecordingId || ''))
-          .filter(Boolean)
+          .filter((id) => isSafeFirestoreDocId(id))
       )
     ];
     if (liveMirrorIds.length > 0) {
@@ -2864,7 +2968,7 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
     const tgSlug = tgGroupName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64);
     const tgKeys = groupId ? [groupId, `name:${tgSlug}`] : [`name:${tgSlug}`];
     for (const tgKey of tgKeys) {
-      if (!tgKey || tgKey === 'name:') continue;
+      if (!tgKey || tgKey === 'name:' || !isSafeFirestoreDocId(tgKey)) continue; // #31
       const tgSnap = await getAuthoritativeFirestore().collection('telegram_channels').doc(tgKey).get();
       if (!tgSnap.exists) continue;
       // N9-F13: the slug key is a legacy fallback for channels created
@@ -2883,6 +2987,7 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
     console.warn('Parent portal telegram invite lookup failed:', err);
     dto.telegramInviteLink = null;
   }
+  const liveSeenAssignmentIds = new Set<string>();
   if (groupId) {
     let groupAssignments: any[] = [];
     try {
@@ -2894,6 +2999,7 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
     for (const a of groupAssignments) {
       const assignmentId = String(a?.id || '');
       if (!assignmentId) continue;
+      liveSeenAssignmentIds.add(assignmentId);
       // S7-20: rostered assignment for other students only — skip it and
       // drop any snapshot row linked to it (its entry link would 403).
       if (!isLiveAssignmentVisibleToPortalStudent(a, studentId)) {
@@ -2915,7 +3021,11 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
       if (existing) {
         existing.title = title;
         existing.deadline = deadline;
-        existing.shortId = shortId;
+        // #40: a closed/deleted live assignment keeps its history row
+        // but loses the entry link.
+        existing.shortId = isPortalHomeworkRowStillVisible(a, studentId, ownerUid, groupId)
+          ? shortId
+          : null;
         if (linkedRecording) existing.linkedRecording = linkedRecording;
       } else {
         rowsByAssignmentId.set(assignmentId, {
@@ -2936,6 +3046,29 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
       }
     }
   }
+
+  // Review14 #40: snapshot rows the live group list did not cover
+  // (older than newest 50, group moved, no group) get one live check
+  // each before their shortId link is served; unverifiable rows keep
+  // the written text but lose the link.
+  await Promise.all(
+    [...rowsByAssignmentId.entries()]
+      .filter(([assignmentId, row]) => row.shortId && !liveSeenAssignmentIds.has(assignmentId))
+      .map(async ([assignmentId, row]) => {
+        let live: any = null;
+        try {
+          live = await getAuthoritativeAssignment(assignmentId);
+        } catch {
+          live = null;
+        }
+        if (!isPortalHomeworkRowStillVisible(live, studentId, ownerUid, groupId)) {
+          row.shortId = null;
+          delete row.linkedRecording;
+        } else if (live?.shortId) {
+          row.shortId = String(live.shortId);
+        }
+      })
+  );
 
   // Live submissions (defense in depth: enforce token.ownerUid === submission.ownerUid).
   let submissions: any[] = [];
@@ -3018,7 +3151,9 @@ async function resolveAuthoritativeAssignmentSnapshot(targetHw: any): Promise<an
     (!Array.isArray(setSnapshot?.grammarContent?.exercises) || setSnapshot.grammarContent.exercises.length === 0)
   ) {
     try {
-      const hydratedSet = await getAuthoritativePublishedSet(fallbackSetId);
+      // Assignment already references this set (teacher-assigned), so a
+      // legacy set without explicit published still hydrates for its students.
+      const hydratedSet = await getAuthoritativePublishedSet(fallbackSetId, { includeUnpublished: true });
       if (hydratedSet) setSnapshot = hydratedSet;
     } catch {
       // Keep existing empty snapshot fallback
@@ -3309,11 +3444,110 @@ function deriveMissingLetterAcceptedAnswers(
   return { verifiable: false, accepted: [] };
 }
 
+/** Review13 #14: hard cap on answers per submission (real homework << this). */
+export const MAX_HOMEWORK_RESPONSES = 1000;
+
+const RESPONSE_STRING_FIELDS: Record<string, number> = {
+  questionId: 200, questionType: 100, type: 100, mode: 100, germanWord: 500,
+  promptText: 2000, studentAnswer: 2000, selectedAnswer: 2000, answer: 2000,
+  submittedAnswer: 2000, text: 2000, correctAnswer: 2000, verbId: 200,
+  infinitive: 200, subject: 100, sentence: 2000, exerciseId: 200, itemId: 200,
+  expectedField: 100, grammarType: 100, explanation: 2000, id: 200
+};
+
+/**
+ * Review13 #12: stored responses are allowlisted + length-capped — a
+ * client field can no longer bloat the submission doc toward 900KB.
+ */
+export function sanitizeHomeworkResponse(r: any): any {
+  if (!r || typeof r !== 'object') return r;
+  const out: Record<string, any> = {};
+  for (const [field, cap] of Object.entries(RESPONSE_STRING_FIELDS)) {
+    if (typeof r[field] === 'string') out[field] = r[field].slice(0, cap);
+  }
+  if (typeof r.isCorrect === 'boolean') out.isCorrect = r.isCorrect;
+  if (typeof r.isVerbQuestion === 'boolean') out.isVerbQuestion = r.isVerbQuestion;
+  if (typeof r.serverVerified === 'boolean') out.serverVerified = r.serverVerified;
+  if (typeof r.clientIsCorrect === 'boolean') out.clientIsCorrect = r.clientIsCorrect;
+  if (Number.isFinite(r.timeSpentSeconds)) out.timeSpentSeconds = Math.max(0, Math.min(14400, Number(r.timeSpentSeconds)));
+  if (Number.isInteger(r.missingIndex)) out.missingIndex = r.missingIndex;
+  if (Array.isArray(r.missingIndices)) {
+    out.missingIndices = r.missingIndices.filter((i: any) => Number.isInteger(i)).slice(0, 20);
+  }
+  return out;
+}
+
+/** Review13 #12: gamification snapshot allowlist (no arbitrary blob). */
+export function sanitizeGamificationSnapshot(value: any): any | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const out: Record<string, any> = {};
+  for (const f of ['points', 'streak', 'maxStreak', 'timeRemainingSeconds', 'initialTimerSeconds', 'freezeRemainingSeconds', 'slowMotionRemainingSeconds', 'slowMotionTickParity']) {
+    if (Number.isFinite(value[f])) out[f] = Math.max(-100000, Math.min(100000, Number(value[f])));
+  }
+  for (const f of ['doublePointsActive', 'pendingBonusRound']) {
+    if (typeof value[f] === 'boolean') out[f] = value[f];
+  }
+  for (const f of ['processedQuestionIds', 'appliedBonusRoundIds']) {
+    if (Array.isArray(value[f])) out[f] = value[f].filter((v: any) => typeof v === 'string').map((v: string) => v.slice(0, 200)).slice(0, 500);
+  }
+  if (Array.isArray(value.bonusHistory)) {
+    out.bonusHistory = value.bonusHistory.slice(0, 50).map((entry: any) => {
+      if (!entry || typeof entry !== 'object') return {};
+      const clean: Record<string, any> = {};
+      for (const [k, v] of Object.entries(entry)) {
+        if (typeof v === 'string') clean[k] = v.slice(0, 200);
+        else if (Number.isFinite(v)) clean[k] = Number(v);
+      }
+      return clean;
+    });
+  }
+  return out;
+}
+
+/**
+ * Review13 #12/#13: client submission fields are allowlisted and
+ * timestamps clamped — arbitrary fields (up to ~900KB) and year-2999
+ * completedAt can no longer be stored.
+ */
+export function pickClientSubmissionFields(body: any, isInProgress: boolean): Record<string, any> {
+  const nowIso = new Date().toISOString();
+  const gamification = sanitizeGamificationSnapshot(body?.gamification);
+  return {
+    ...(typeof body?.id === 'string' && body.id.trim() ? { id: body.id.trim().slice(0, 200) } : {}),
+    ...(typeof body?.assignmentId === 'string' ? { assignmentId: body.assignmentId.slice(0, 200) } : {}),
+    ...(typeof body?.assignmentTitle === 'string' ? { assignmentTitle: body.assignmentTitle.slice(0, 300) } : {}),
+    ...(typeof body?.groupName === 'string' ? { groupName: body.groupName.slice(0, 200) } : {}),
+    ...(typeof body?.attemptSecret === 'string' && body.attemptSecret.trim()
+      ? { attemptSecret: body.attemptSecret.trim().slice(0, 120) }
+      : {}),
+    startedAt: body?.startedAt ? clampClientTimestamp(body.startedAt) : nowIso,
+    completedAt: isInProgress ? '' : body?.completedAt ? clampClientTimestamp(body.completedAt) : nowIso,
+    updatedAt: nowIso,
+    timeSpentSeconds: Number.isFinite(body?.timeSpentSeconds)
+      ? Math.max(0, Math.min(14400, Math.round(Number(body.timeSpentSeconds))))
+      : 0,
+    completedStudyPhase: Boolean(body?.completedStudyPhase),
+    ...(gamification ? { gamification } : {})
+  };
+}
+
+/** Review13 #13: future client timestamps clamp to server time. */
+export function clampClientTimestamp(value: unknown, nowMs: number = Date.now()): string {
+  const ms = typeof value === 'string' ? Date.parse(value) : NaN;
+  if (!Number.isFinite(ms)) return new Date(nowMs).toISOString();
+  // 5-minute clock-skew allowance, then clamp (year-2999 poison).
+  return new Date(Math.min(ms, nowMs + 5 * 60 * 1000)).toISOString();
+}
+
 async function gradeServerHomeworkResponses(
   targetHw: any,
   responses: any[],
   options?: { requireKnownQuestion?: boolean }
 ): Promise<{ valid: boolean; status?: number; error?: string; verifiedResponses: any[] }> {
+  // Review13 #14: cap before any grading work (quadratic blow-up guard).
+  if (Array.isArray(responses) && responses.length > MAX_HOMEWORK_RESPONSES) {
+    return { valid: false, status: 413, error: 'Too many answers in submission', verifiedResponses: [] };
+  }
   const setSnapshot = await resolveAuthoritativeAssignmentSnapshot(targetHw);
   const serverCustomExercises = Array.isArray(setSnapshot?.customExercises) ? setSnapshot.customExercises : [];
   const serverGrammarExercises = Array.isArray(setSnapshot?.grammarContent?.exercises)
@@ -3325,19 +3559,15 @@ async function gradeServerHomeworkResponses(
   const selectedGrammarIds = Array.isArray(targetHw?.selectedGrammarExerciseIds)
     ? targetHw.selectedGrammarExerciseIds.map((id: any) => String(id).trim()).filter(Boolean)
     : [];
-  const allowedExerciseIds =
-    selectedGrammarIds.length > 0 && allExercises.some((ex: any) => selectedGrammarIds.includes(String(ex.id)))
-      ? new Set(selectedGrammarIds)
-      : null;
+  // Review13 #42: fail CLOSED — a selection matching nothing means
+  // nothing is gradeable, not everything.
+  const allowedExerciseIds = selectedGrammarIds.length > 0 ? new Set(selectedGrammarIds) : null;
 
   const serverItems = Array.isArray(setSnapshot?.items) ? setSnapshot.items : [];
   const selectedItemIds = Array.isArray(targetHw?.selectedItemIds)
     ? targetHw.selectedItemIds.map((id: any) => String(id).trim()).filter(Boolean)
     : [];
-  const allowedItemIds =
-    selectedItemIds.length > 0 && serverItems.some((it: any) => selectedItemIds.includes(String(it.id)))
-      ? new Set(selectedItemIds)
-      : null;
+  const allowedItemIds = selectedItemIds.length > 0 ? new Set(selectedItemIds) : null;
 
   const selectedVerbIds = Array.isArray(targetHw?.selectedVerbIds)
     ? targetHw.selectedVerbIds.map((id: any) => String(id).trim()).filter(Boolean)
@@ -3350,23 +3580,80 @@ async function gradeServerHomeworkResponses(
       ? new Set([...selectedVerbIds, ...snapshotVerbIds])
       : null;
 
+  // Review13 #11: verified answers from a content source the teacher
+  // never assigned must not count (vocab-only homework + 20 easy verb
+  // conjugations from the library = 20/20). Sources: grammar exercises,
+  // verbs, vocab items. Legacy assignments without questionTypes keep
+  // the old behaviour (nothing to check against).
+  const listedQuestionTypes = Array.isArray(targetHw?.questionTypes)
+    ? targetHw.questionTypes.map((t: any) => String(t).trim().toLowerCase()).filter(Boolean)
+    : [];
+  const VOCAB_QUESTION_TYPES = [
+    'true_false', 'choice_2', 'choice_all', 'syllables', 'missing_letter',
+    'missing_two_letters', 'full_word', 'mc_de_ar', 'listen_choose',
+    'mc_ar_de', 'article_quiz'
+  ];
+  const grammarAssigned =
+    listedQuestionTypes.length === 0 ||
+    listedQuestionTypes.includes('grammar_exercise') ||
+    selectedGrammarIds.length > 0;
+  const verbAssigned =
+    listedQuestionTypes.length === 0 ||
+    listedQuestionTypes.includes('verb_conjugation') ||
+    listedQuestionTypes.includes('verb_sentence') ||
+    selectedVerbIds.length > 0 ||
+    snapshotVerbIds.length > 0;
+  const vocabAssigned =
+    listedQuestionTypes.length === 0 ||
+    listedQuestionTypes.some((t: string) => VOCAB_QUESTION_TYPES.includes(t)) ||
+    selectedItemIds.length > 0;
+  const unassignedType = (): { valid: false; status: number; error: string; verifiedResponses: any[] } => ({
+    valid: false,
+    status: 400,
+    error: 'Question type was not assigned in this homework',
+    verifiedResponses: []
+  });
+
+  // Review13 #14: indexed lookups — grading was O(answers x items).
+  const exerciseById = new Map<string, any>();
+  for (const ex of allExercises) {
+    const idStr = String(ex.id).trim();
+    if (idStr && !exerciseById.has(idStr)) exerciseById.set(idStr, ex);
+  }
+  const itemById = new Map<string, any>();
+  const itemByWord = new Map<string, any>();
+  for (const it of serverItems) {
+    if (!it || typeof it !== 'object') continue;
+    const idStr = String(it.id ?? '').trim();
+    if (idStr && !itemById.has(idStr)) itemById.set(idStr, it);
+    const word = normalizeGermanWordForMatch(String(it.german || ''));
+    if (word && !itemByWord.has(word)) itemByWord.set(word, it);
+  }
   const findExerciseMatch = (r: any): any | undefined => {
     const exId = r.exerciseId !== undefined && r.exerciseId !== null ? String(r.exerciseId).trim() : '';
     const itId = r.itemId !== undefined && r.itemId !== null ? String(r.itemId).trim() : '';
     const qId = r.questionId !== undefined && r.questionId !== null ? String(r.questionId).trim() : '';
     const fallbackId = r.id !== undefined && r.id !== null ? String(r.id).trim() : '';
-
-    return allExercises.find((ex: any) => {
-      const idStr = String(ex.id).trim();
-      if (!idStr) return false;
-      if (exId && exId === idStr) return true;
-      if (itId && itId === idStr) return true;
-      if (qId) {
-        if (qId === idStr || qId === `gram_${idStr}` || qId.startsWith(`gram_${idStr}_`)) return true;
+    if (exId && exerciseById.has(exId)) return exerciseById.get(exId);
+    if (itId && exerciseById.has(itId)) return exerciseById.get(itId);
+    if (qId) {
+      if (exerciseById.has(qId)) return exerciseById.get(qId);
+      if (qId.startsWith('gram_')) {
+        const rest = qId.slice('gram_'.length);
+        if (exerciseById.has(rest)) return exerciseById.get(rest);
+        // gram_<id>_<suffix>: longest known id that prefixes rest.
+        let best: any;
+        for (const [idStr, ex] of exerciseById) {
+          if (rest.startsWith(`${idStr}_`) && (!best || idStr.length > String(best.id).trim().length)) best = ex;
+        }
+        if (best) return best;
       }
-      if (fallbackId && (fallbackId === idStr || fallbackId === `gram_${idStr}`)) return true;
-      return false;
-    });
+    }
+    if (fallbackId) {
+      if (exerciseById.has(fallbackId)) return exerciseById.get(fallbackId);
+      if (fallbackId.startsWith('gram_')) return exerciseById.get(fallbackId.slice('gram_'.length));
+    }
+    return undefined;
   };
 
   // S7-31 + tenth review #6: dedupe on the CANONICAL question identity
@@ -3374,18 +3661,31 @@ async function gradeServerHomeworkResponses(
   // The old code deduped by questionId when present and only used the
   // content identity when it was absent, so repeating one known-correct
   // answer with fabricated rotating questionIds scored N/N = 100%.
-  // Identity = server-resolved exercise/item/verb + the answer-field
-  // category grading derives (type synonyms like choice_2/mc_ar_de/
-  // full_word all derive the same expected german answer, so they are
-  // ONE question) + missing-letter slot (missing only) + verb subject
-  // slot (verb_conjugation only; sentence is ignored by grading).
-  // Distinct items, distinct answer fields, distinct missing slots and
-  // distinct verb subjects still count separately.
+  // Identity = server-resolved exercise/item/verb + canonical answer,
+  // plus only the dimensions grading itself uses to derive a DIFFERENT
+  // expected answer: the answer-field category for item/verb questions
+  // (type synonyms like choice_2/mc_ar_de/full_word all derive the same
+  // expected german answer, so they are ONE question) and the verb
+  // subject slot (verb_conjugation only).
+  // Review12 #3: client-chosen type/letter indices must never mint a
+  // fresh identity where grading ignores them. Exercise grading reads
+  // only correctAnswer (type/category/missing indices are ignored), so
+  // an exercise identity is exercise + canonical answer ONLY — rotating
+  // article/missing/sentence/... types (with rotating indices) used to
+  // count one known answer many times. Missing-letter indices are
+  // client-chosen and missing_two grading accepts the full word for ANY
+  // indices, so indices are dropped for items too: rotating them with
+  // the known word scored 40/40. Distinct items, distinct answer-field
+  // stages and distinct verb subjects still count separately.
   const answerCategoryOf = (r: any): string => {
     const t = String(r.questionType || r.type || r.mode || '').trim().toLowerCase();
     const field = String(r.expectedField || '').trim();
-    if (r.isVerbQuestion || t === 'verb_conjugation') return 'verb_conjugation';
+    // Review14 #33: gradeVerbResponse checks verb_sentence FIRST, so
+    // the category must too — toggling isVerbQuestion on a sentence
+    // probe minted a parallel verb_conjugation bucket (per subject!)
+    // for the same sentence answer key.
     if (t === 'verb_sentence') return 'verb_sentence';
+    if (r.isVerbQuestion || t === 'verb_conjugation') return 'verb_conjugation';
     if (t.includes('article') || t.includes('der_die_das') || t === 'article_quiz' || field === 'article') return 'article';
     if (t.includes('missing') || field === 'missingLetterWord') return 'missing';
     if (t.includes('sentence') || t.includes('order') || field === 'exampleSentenceGerman') return 'sentence';
@@ -3416,25 +3716,28 @@ async function gradeServerHomeworkResponses(
       const verb = resolveServerVerb(r, targetHw, setSnapshot);
       base = `verb:${verb ? verb.id : String(r.verbId || r.itemId || r.infinitive || '').trim().toLowerCase()}`;
     } else {
-      const itemById = r.itemId
-        ? serverItems.find((it: any) => String(it.id) === String(r.itemId))
-        : undefined;
+      const byId = r.itemId ? itemById.get(String(r.itemId).trim()) : undefined;
       const wanted = r.germanWord ? normalizeGermanWordForMatch(r.germanWord) : '';
-      const itemByWord =
-        !itemById && wanted
-          ? serverItems.find((it: any) => normalizeGermanWordForMatch(it.german) === wanted)
-          : undefined;
-      const item = itemById || itemByWord;
+      const item = byId || (wanted ? itemByWord.get(wanted) : undefined);
       base = item
         ? `item:${String(item.id).trim()}`
         : `raw:${String(r.exerciseId || r.itemId || r.verbId || r.id || '').trim()}:${wanted}`;
     }
     const identity = [
       base,
-      category,
-      category === 'missing' && Number.isInteger(r.missingIndex) ? String(r.missingIndex) : '',
-      category === 'missing' && Array.isArray(r.missingIndices) ? r.missingIndices.join(',') : '',
-      category === 'verb_conjugation' ? resolveVerbSubjectSlot(r) || '' : '',
+      // Exercise grading ignores the claimed type entirely (see above).
+      exercise ? '' : category,
+      // Missing indices themselves never key identity (rotation), but
+      // an indexed (server-verifiable) missing answer and a legacy
+      // no-index (unverifiable) one are different grading paths, so
+      // they stay distinct — at most one extra identity, never N.
+      !exercise && category === 'missing'
+        ? Number.isInteger(r.missingIndex) ||
+          (Array.isArray(r.missingIndices) && r.missingIndices.length > 0)
+          ? 'indexed'
+          : 'legacy'
+        : '',
+      !exercise && category === 'verb_conjugation' ? resolveVerbSubjectSlot(r) || '' : '',
       // Same canonical question with a DIFFERENT answer is a legit
       // repeat attempt and counts; repeating the same (correct) answer
       // is the forgery and counts once. Case/space variants collapse.
@@ -3485,6 +3788,7 @@ async function gradeServerHomeworkResponses(
     const isVerbQ = Boolean(r.isVerbQuestion || qType === 'verb_conjugation' || qType === 'verb_sentence');
 
     const matchedExercise = findExerciseMatch(r);
+    if (matchedExercise && !grammarAssigned) return unassignedType();
     if (matchedExercise) {
       if (allowedExerciseIds && !allowedExerciseIds.has(String(matchedExercise.id).trim())) {
         return {
@@ -3504,7 +3808,7 @@ async function gradeServerHomeworkResponses(
             ? matchedExercise.acceptedAnswers.map(String)
             : undefined
         });
-        const cleanedR = { ...r, isCorrect: isActuallyCorrect, serverVerified: true };
+        const cleanedR = { ...sanitizeHomeworkResponse(r), isCorrect: isActuallyCorrect, serverVerified: true };
         delete cleanedR.pendingServerGrading;
         verifiedResponses.push(cleanedR);
         continue;
@@ -3529,6 +3833,16 @@ async function gradeServerHomeworkResponses(
     // (not in the assignment snapshot, the verb library, or the set) rejects
     // the whole submission instead of silently trusting the client.
     if (isVerbQ) {
+      if (!verbAssigned) return unassignedType();
+      // Exact verb stage when verb stages are listed (conjugation-only
+      // homework must not be answered with verb_sentence, or vice versa).
+      const verbStage = qType === 'verb_sentence' ? 'verb_sentence' : 'verb_conjugation';
+      if (
+        (listedQuestionTypes.includes('verb_conjugation') || listedQuestionTypes.includes('verb_sentence')) &&
+        !listedQuestionTypes.includes(verbStage)
+      ) {
+        return unassignedType();
+      }
       const verb = resolveServerVerb(r, targetHw, setSnapshot);
       if (!verb) {
         return {
@@ -3559,7 +3873,7 @@ async function gradeServerHomeworkResponses(
         };
       }
       const cleanedR = {
-        ...r,
+        ...sanitizeHomeworkResponse(r),
         isCorrect: Boolean(graded.isCorrect),
         serverVerified: true,
         isVerbQuestion: true,
@@ -3578,12 +3892,13 @@ async function gradeServerHomeworkResponses(
     // word the question asked about. A claimed itemId that does not exist is
     // rejected.
     const type = String(r.type || r.questionType || r.mode || '').toLowerCase();
+    if (!matchedExercise && !vocabAssigned) return unassignedType();
     const studentAns = String(
       r.selectedAnswer ?? r.studentAnswer ?? r.answer ?? r.submittedAnswer ?? r.text ?? ''
     ).trim();
     let itemMatch: any = undefined;
     if (r.itemId && serverItems.length > 0) {
-      itemMatch = serverItems.find((it: any) => String(it.id) === String(r.itemId));
+      itemMatch = itemById.get(String(r.itemId).trim());
       if (!itemMatch) {
         return {
           valid: false,
@@ -3594,9 +3909,7 @@ async function gradeServerHomeworkResponses(
       }
     } else if (!r.itemId && r.germanWord && serverItems.length > 0) {
       const wanted = normalizeGermanWordForMatch(r.germanWord);
-      if (wanted) {
-        itemMatch = serverItems.find((it: any) => normalizeGermanWordForMatch(it.german) === wanted);
-      }
+      if (wanted) itemMatch = itemByWord.get(wanted);
     }
     if (itemMatch) {
       if (allowedItemIds && !allowedItemIds.has(String(itemMatch.id).trim())) {
@@ -3621,7 +3934,7 @@ async function gradeServerHomeworkResponses(
           .filter(Boolean)
           .map((v) => v.trim().toLowerCase());
         const cleanedR = {
-          ...r,
+          ...sanitizeHomeworkResponse(r),
           isCorrect: accepted.includes(studentAns.trim().toLowerCase()),
           serverVerified: true
         };
@@ -3633,7 +3946,7 @@ async function gradeServerHomeworkResponses(
         const missing = deriveMissingLetterAcceptedAnswers(itemMatch, r, type || 'missing_letter');
         if (missing.verifiable) {
           const cleanedR = {
-            ...r,
+            ...sanitizeHomeworkResponse(r),
             isCorrect: missing.accepted.includes(studentAns.trim().toLowerCase()),
             serverVerified: true
           };
@@ -3647,7 +3960,7 @@ async function gradeServerHomeworkResponses(
       const expected = deriveExpectedVocabAnswer(itemMatch, type, r.expectedField);
       if (expected !== undefined && expected !== null) {
         const isActuallyCorrect = studentAns.toLowerCase() === String(expected).trim().toLowerCase();
-        const cleanedR = { ...r, isCorrect: isActuallyCorrect, serverVerified: true };
+        const cleanedR = { ...sanitizeHomeworkResponse(r), isCorrect: isActuallyCorrect, serverVerified: true };
         delete cleanedR.pendingServerGrading;
         verifiedResponses.push(cleanedR);
         continue;
@@ -3690,7 +4003,7 @@ async function gradeServerHomeworkResponses(
     // (used by the submit routes) rejects every other unresolvable response
     // instead of trusting it, and the cap below bounds how many claimed
     // correct answers can count.
-    verifiedResponses.push({ ...r, serverVerified: false });
+    verifiedResponses.push({ ...sanitizeHomeworkResponse(r), serverVerified: false });
   }
 
   // Review 2026-12-14 #7: bound client-claimed (serverVerified:false)
@@ -3707,29 +4020,82 @@ async function gradeServerHomeworkResponses(
   const listedTypes = Array.isArray(targetHw?.questionTypes)
     ? targetHw.questionTypes.map((t: any) => String(t).trim().toLowerCase()).filter(Boolean)
     : [];
+  // Review12 #3 (same class): bucket by the grading CATEGORY, never the
+  // exact client type string — rotating missing_1/missing_2/... (or any
+  // invented synonym) used to mint a fresh cap bucket per claim.
+  // Declared counts of every listed type mapping to the category are
+  // summed, so legit stage shares are unchanged in total.
+  const declaredCapByCategory = new Map<string, number>();
+  if (targetHw?.questionTypeCounts && typeof targetHw.questionTypeCounts === 'object') {
+    for (const [declaredType, declaredValue] of Object.entries(targetHw.questionTypeCounts)) {
+      const count = Number(declaredValue);
+      if (!Number.isFinite(count) || count < 0) continue;
+      const declaredCategory = answerCategoryOf({ questionType: declaredType });
+      declaredCapByCategory.set(
+        declaredCategory,
+        (declaredCapByCategory.get(declaredCategory) || 0) + Math.floor(count)
+      );
+    }
+  }
+  const listedCategories = new Set(listedTypes.map((t: string) => answerCategoryOf({ questionType: t })));
   const unverifiedCorrectByType = new Map<string, number>();
   for (const r of verifiedResponses) {
     if (!r || typeof r !== 'object' || r.serverVerified !== false || !r.isCorrect) continue;
     const type = String(r.questionType || r.type || r.mode || '').trim().toLowerCase() || 'unknown';
-    const declaredCount = Number(targetHw?.questionTypeCounts?.[type]);
+    const category = answerCategoryOf(r);
     let cap: number;
-    if (Number.isFinite(declaredCount) && declaredCount >= 0 && targetHw?.questionTypeCounts?.[type] !== undefined) {
-      cap = Math.floor(declaredCount);
-    } else if (listedTypes.length > 0 && !listedTypes.includes(type)) {
+    if (declaredCapByCategory.has(category)) {
+      cap = declaredCapByCategory.get(category)!;
+    } else if (listedTypes.length > 0 && !listedCategories.has(category)) {
       // Grammar exercises without a key are not a listed stage type; cap
-      // them at the exercise count instead of zero.
-      cap = type === 'grammar_exercise' || r.exerciseId ? allExercises.length : 0;
+      // them at the exercise count instead of zero. Only the grammar
+      // category (grammar_exercise maps to 'german') gets that allowance:
+      // rotating into article/missing/... categories must not multiply it.
+      cap =
+        (type === 'grammar_exercise' || r.exerciseId) && category === 'german'
+          ? allExercises.length
+          : 0;
     } else if (assignmentTotal > 0) {
       cap = Math.ceil(assignmentTotal / Math.max(1, stageCount));
     } else {
       cap = Math.max(serverItems.length, allExercises.length, 1);
     }
-    const used = unverifiedCorrectByType.get(type) || 0;
+    const used = unverifiedCorrectByType.get(category) || 0;
     if (used >= cap) {
       r.clientIsCorrect = true;
       r.isCorrect = false;
     } else {
-      unverifiedCorrectByType.set(type, used + 1);
+      unverifiedCorrectByType.set(category, used + 1);
+    }
+  }
+
+  // Review13 #11 (counts): when the assignment declares per-type
+  // counts, verified correct answers beyond that exact type's declared
+  // share stop counting (easy-type substitution cannot fill the
+  // grade), and a type that is neither declared nor listed gets zero.
+  if (targetHw?.questionTypeCounts && typeof targetHw.questionTypeCounts === 'object') {
+    const declaredCaps = new Map<string, number>();
+    for (const [declaredType, declaredValue] of Object.entries(targetHw.questionTypeCounts)) {
+      const count = Number(declaredValue);
+      if (!Number.isFinite(count) || count < 0) continue;
+      const key = String(declaredType).trim().toLowerCase();
+      declaredCaps.set(key, (declaredCaps.get(key) || 0) + Math.floor(count));
+    }
+    const usedByKey = new Map<string, number>();
+    for (const r of verifiedResponses) {
+      if (!r || typeof r !== 'object' || r.serverVerified !== true || !r.isCorrect) continue;
+      const key = String(r.questionType || r.type || r.mode || '').trim().toLowerCase();
+      let cap: number | undefined;
+      if (declaredCaps.has(key)) cap = declaredCaps.get(key);
+      else if (listedQuestionTypes.length > 0 && !listedQuestionTypes.includes(key)) cap = 0;
+      if (cap === undefined) continue;
+      const used = usedByKey.get(key) || 0;
+      if (used >= cap) {
+        r.clientIsCorrect = true;
+        r.isCorrect = false;
+      } else {
+        usedByKey.set(key, used + 1);
+      }
     }
   }
 
@@ -3787,7 +4153,7 @@ app.post('/api/homework/check-answer', async (req, res) => {
   } catch (err: any) {
     return res.status(err?.status || 500).json({
       success: false,
-      error: err?.message || 'Failed to load assignment from database'
+      error: clientErrorMessage(err, 'Failed to load assignment from database')
     });
   }
 
@@ -3825,6 +4191,14 @@ app.post('/api/homework/check-answer', async (req, res) => {
   // providedShortId first, so rotating a fake shortId (with the real
   // assignmentId) minted a fresh bucket per probe; alternating
   // shortId/assignmentId addressing did the same.
+  // Review13 #37: empty answers never burn the check limit (a class
+  // behind one school NAT must not lock itself out for an hour).
+  const studentAnswer = String(
+    body.selectedAnswer ?? body.studentAnswer ?? body.answer ?? body.submittedAnswer ?? ''
+  ).trim();
+  if (!studentAnswer) {
+    return res.status(400).json({ success: false, error: 'Student answer is required' });
+  }
   const linkBucketKey = `${String(targetHw.id || assignmentId || providedShortId)}:${getHomeworkClientIp(req)}`;
   const oracleCheck = checkCheckAnswerAttemptCap(linkBucketKey);
   if (!oracleCheck.allowed) {
@@ -3876,10 +4250,10 @@ app.post('/api/homework/check-answer', async (req, res) => {
   const probeType = String(body.questionType || body.type || '').trim().toLowerCase();
   const probeField = String(body.expectedField || '').trim();
   const probeCategory =
-    probeType === 'verb_conjugation'
-      ? 'verb_conjugation'
-      : probeType === 'verb_sentence'
-        ? 'verb_sentence'
+    probeType === 'verb_sentence'
+      ? 'verb_sentence'
+      : probeType === 'verb_conjugation' || body.isVerbQuestion
+        ? 'verb_conjugation'
         : probeType.includes('article') || probeType.includes('der_die_das') || probeType === 'article_quiz' || probeField === 'article'
       ? 'article'
       : probeType.includes('missing') || probeField === 'missingLetterWord'
@@ -3895,36 +4269,55 @@ app.post('/api/homework/check-answer', async (req, res) => {
                 : probeType === 'true_false'
                   ? 'true_false'
                   : 'german';
+  // Review12 #7: the bucket suffix must match grading semantics, like
+  // the dedupe identity (#3). A probe resolving to a known exercise is
+  // graded ONLY against that exercise's correctAnswer — claimed type
+  // and letter indices are ignored, so they must not key the bucket
+  // (rotating them bought ~29 probes against a cap of 3). Missing
+  // indices never key a bucket (client-chosen; missing_two accepts the
+  // full word for any indices). Categories grading accepts the german
+  // word for (syllables, sentence fallback, missing_two) share the
+  // 'german' bucket instead of minting parallel buckets for one key.
+  const knownExerciseIdSet = new Set(knownExerciseIds.map((id) => id.toLowerCase()));
+  const isExerciseProbe = canonicalProbeIds.some((id) => knownExerciseIdSet.has(id));
+  const probeBucketCategory = isExerciseProbe
+    ? ''
+    : probeCategory === 'syllables' ||
+        probeCategory === 'sentence' ||
+        probeType.includes('missing_two')
+      ? 'german'
+      : probeCategory;
   const probeKeySuffix = [
-    probeCategory,
-    probeCategory === 'missing' && body.missingIndex !== undefined ? String(body.missingIndex) : '',
-    probeCategory === 'missing' && Array.isArray(body.missingIndices) ? body.missingIndices.join(',') : '',
+    probeBucketCategory,
     // Tenth review #7: subject/sentence used to be in the bucket key
     // while grading never received them — rotating a fake subject
     // minted a fresh per-question bucket for the same answer key.
     // Grading distinguishes verb_conjugation probes ONLY by the
     // canonical subject slot (aliases collapse); verb_sentence grading
     // ignores the client sentence entirely, so it never keys a bucket.
-    probeType === 'verb_conjugation' ? resolveVerbSubjectSlot(body) || '' : ''
+    !isExerciseProbe && probeCategory === 'verb_conjugation'
+      ? resolveVerbSubjectSlot(body) || ''
+      : ''
   ].join(':');
+  const consumedPerQuestion: Array<{ key: string; consumedAt?: number }> = [];
+  const refundCheckAnswerAttempts = () => {
+    refundAttemptBucket(checkAnswerAttemptBuckets, linkBucketKey, oracleCheck.consumedAt);
+    for (const c of consumedPerQuestion) {
+      refundAttemptBucket(checkAnswerPerQuestionBuckets, c.key, c.consumedAt);
+    }
+  };
   for (const probeId of canonicalProbeIds.length > 0 ? canonicalProbeIds : ['']) {
-    const perQuestionCheck = checkCheckAnswerPerQuestionCap(
-      `${linkBucketKey}:${probeId}:${probeKeySuffix}`
-    );
+    const key = `${linkBucketKey}:${probeId}:${probeKeySuffix}`;
+    const perQuestionCheck = checkCheckAnswerPerQuestionCap(key);
     if (!perQuestionCheck.allowed) {
+      refundCheckAnswerAttempts();
       res.setHeader('Retry-After', String(perQuestionCheck.retryAfterSeconds || 3600));
       return res.status(429).json({
         success: false,
         error: 'تم تجاوز عدد محاولات التحقق المسموح به لهذا السؤال — يرجى المحاولة لاحقاً.'
       });
     }
-  }
-
-  const studentAnswer = String(
-    body.selectedAnswer ?? body.studentAnswer ?? body.answer ?? body.submittedAnswer ?? ''
-  ).trim();
-  if (!studentAnswer) {
-    return res.status(400).json({ success: false, error: 'Student answer is required' });
+    consumedPerQuestion.push({ key, consumedAt: perQuestionCheck.consumedAt });
   }
 
   const graded = await gradeServerHomeworkResponses(
@@ -3951,6 +4344,9 @@ app.post('/api/homework/check-answer', async (req, res) => {
   );
 
   if (!graded.valid) {
+    // Review13 #37: an invalid/unresolvable probe reveals no answer
+    // key — it must not burn the class's shared limit.
+    refundCheckAnswerAttempts();
     return res.status(graded.status || 400).json({
       success: false,
       error: graded.error || 'Unknown or unassigned question'
@@ -4024,7 +4420,7 @@ app.post('/api/homework/submit', async (req, res) => {
   } catch (err: any) {
     return res.status(err?.status || 500).json({
       success: false,
-      error: err?.message || 'Failed to load assignment from database'
+      error: clientErrorMessage(err, 'Failed to load assignment from database')
     });
   }
   if (!targetHw) {
@@ -4111,7 +4507,7 @@ app.post('/api/homework/submit', async (req, res) => {
     typeof body.timeSpentSeconds === 'number' &&
     Number.isFinite(body.timeSpentSeconds) &&
     body.timeSpentSeconds > 0;
-  const effectiveCompletedAt = isInProgress ? '' : (hasExplicitCompletedAt ? String(body.completedAt).trim() : nowIso);
+  const effectiveCompletedAt = isInProgress ? '' : (hasExplicitCompletedAt ? clampClientTimestamp(body.completedAt) : nowIso);
   const startMs = hasExplicitStartedAt ? new Date(body.startedAt).getTime() : Date.now() - totalQ * 4000;
   const endMs = !isInProgress && hasExplicitCompletedAt ? new Date(effectiveCompletedAt).getTime() : Date.now();
   // N9-F14: never trust the client's timeSpentSeconds on its own — see
@@ -4133,7 +4529,7 @@ app.post('/api/homework/submit', async (req, res) => {
   const serverRewards = computeServerRewards(verifiedResponses);
 
   const submission: any = {
-    id: body.id || `sub_${body.assignmentId || 'hw'}_${Date.now()}`,
+    id: (typeof body.id === 'string' && body.id.trim() ? body.id.trim().slice(0, 200) : `sub_${body.assignmentId || 'hw'}_${Date.now()}`),
     assignmentId: body.assignmentId,
     ...(resolvedOwnerUid ? { ownerUid: resolvedOwnerUid } : {}),
     ...(body.attemptSecret ? { attemptSecret: String(body.attemptSecret).trim() } : {}),
@@ -4142,9 +4538,9 @@ app.post('/api/homework/submit', async (req, res) => {
     participantId: check.normalizedParticipantId,
     groupId: check.normalizedGroupId,
     studentName: check.normalizedStudentName,
-    attemptNumber: body.attemptNumber || 1,
+    attemptNumber: Math.max(1, Math.min(1000, Math.floor(Number(body.attemptNumber) || 1))),
     status: isInProgress ? 'in_progress' : 'completed',
-    startedAt: hasExplicitStartedAt ? String(body.startedAt).trim() : nowIso,
+    startedAt: hasExplicitStartedAt ? clampClientTimestamp(body.startedAt) : nowIso,
     completedAt: effectiveCompletedAt,
     updatedAt: nowIso,
     timeSpentSeconds,
@@ -4158,8 +4554,8 @@ app.post('/api/homework/submit', async (req, res) => {
     xpEarned: serverRewards.xpEarned,
     maxStreak: serverRewards.maxStreak,
     completedStudyPhase: Boolean(body.completedStudyPhase),
-    ...(body.gamification && typeof body.gamification === 'object'
-      ? { gamification: body.gamification }
+    ...(sanitizeGamificationSnapshot(body.gamification)
+      ? { gamification: sanitizeGamificationSnapshot(body.gamification) }
       : {}),
     responses: verifiedResponses,
     _serverDefaultedStartedAt: !hasExplicitStartedAt,
@@ -4177,7 +4573,7 @@ app.post('/api/homework/submit', async (req, res) => {
   } catch (err: any) {
     return res.status(err?.status || 500).json({
       success: false,
-      error: err?.message || 'Failed to persist submission to database',
+      error: clientErrorMessage(err, 'Failed to persist submission to database'),
       // N9-F4: name the submission that already holds this attempt, so
       // the player (and the teacher, via the conflict record) can tell
       // the child which submission blocks them instead of a bare 409.
@@ -4200,7 +4596,46 @@ const WORKSPACE_RELAY_MAX_WORKSPACES = 100;
 const WORKSPACE_RELAY_MAX_BYTES_PER_WORKSPACE = 32 * 1024 * 1024;
 const WORKSPACE_RELAY_MAX_TOTAL_BYTES = 96 * 1024 * 1024;
 const workspaceRelayRateLimitBuckets = new Map<string, number[]>();
-const WORKSPACE_RELAY_MAX_POSTS_PER_MINUTE = 120;
+let workspaceRelayMaxPostsPerMinute = 120;
+// Review14 #27: GET (up to 32MB per response) and DELETE were
+// unrate-limited; only POST had a bucket.
+let workspaceRelayMaxReadsPerMinute = 60;
+export function __setWorkspaceRelayRateLimitForTesting(maxPosts: number, maxReads: number): void {
+  workspaceRelayMaxPostsPerMinute = Math.max(1, maxPosts);
+  workspaceRelayMaxReadsPerMinute = Math.max(1, maxReads);
+  workspaceRelayRateLimitBuckets.clear();
+}
+
+/**
+ * Review12 #8: strip a relay chunk to EXACTLY the fields
+ * isValidWorkspaceChunk allows (firestore.rules hasOnly list). The
+ * relay used to store the raw client object while counting only
+ * payloadChunk bytes, so one chunk carrying a ~24MB extra field
+ * counted as ~0 bytes and a self-registered account could flood the
+ * warm instance past every byte cap. Unknown fields are dropped
+ * (never stored, never returned on GET); ownerUid/ownerEmail survive
+ * only as bounded strings. Returns null for a non-object chunk.
+ */
+export function sanitizeWorkspaceRelayChunk(chunk: any): Record<string, any> | null {
+  if (!chunk || typeof chunk !== 'object' || Array.isArray(chunk)) return null;
+  const clean: Record<string, any> = {
+    id: chunk.id,
+    categoryKey: chunk.categoryKey,
+    chunkIndex: chunk.chunkIndex,
+    totalChunks: chunk.totalChunks,
+    updatedAtMs: chunk.updatedAtMs,
+    updatedAtIso: chunk.updatedAtIso,
+    deviceId: chunk.deviceId,
+    payloadChunk: chunk.payloadChunk
+  };
+  if (typeof chunk.ownerUid === 'string' && chunk.ownerUid.length <= 128) {
+    clean.ownerUid = chunk.ownerUid;
+  }
+  if (typeof chunk.ownerEmail === 'string' && chunk.ownerEmail.length <= 254) {
+    clean.ownerEmail = chunk.ownerEmail;
+  }
+  return clean;
+}
 
 function pruneWorkspaceRelayStore(nowMs: number = Date.now()): void {
   for (const [wsId, docsMap] of workspaceChunksRelayStore) {
@@ -4523,7 +4958,7 @@ app.all('/api/workspace/delta', async (req, res) => {
   const verification = await verifyFirebaseIdToken(token);
   if (!verification.isValid || !verification.payload) {
     return res.status(401).json({
-      error: `Unauthorized: ${verification.error || 'Invalid Firebase ID token'}`
+      error: 'Unauthorized: Invalid Firebase ID token'
     });
   }
 
@@ -4541,6 +4976,15 @@ app.all('/api/workspace/delta', async (req, res) => {
 
   // 3. Handle GET
   if (req.method === 'GET') {
+    const relayReadCheck = checkSlidingWindowLimit(
+      workspaceRelayRateLimitBuckets,
+      `${authenticatedUid}:get`,
+      workspaceRelayMaxReadsPerMinute
+    );
+    if (!relayReadCheck.allowed) {
+      res.setHeader('Retry-After', String(relayReadCheck.retryAfterSeconds || 60));
+      return res.status(429).json({ error: 'Too many workspace relay reads. Please wait a minute.' });
+    }
     const workspaceId = String(req.query.workspaceId || '').trim();
     if (!workspaceId) {
       return res.status(400).json({ error: 'Missing workspaceId' });
@@ -4548,18 +4992,46 @@ app.all('/api/workspace/delta', async (req, res) => {
     if (!allowedWorkspaceIds.has(workspaceId)) {
       return res.status(403).json({ error: 'Forbidden: You do not have permission to read this workspace relay.' });
     }
+    // Review13 #36: GETs are rate-limited like POSTs, and callers may
+    // page with ?limit=&cursor= (chunk id) instead of pulling the
+    // whole ~32MB workspace every time. No limit = legacy full read
+    // (the current sync client expects every chunk in one response;
+    // truncating it silently would lose sync data).
+    const relayGetCheck = checkSlidingWindowLimit(
+      workspaceRelayRateLimitBuckets,
+      `get:${authenticatedUid}`,
+      workspaceRelayMaxPostsPerMinute
+    );
+    if (!relayGetCheck.allowed) {
+      res.setHeader('Retry-After', String(relayGetCheck.retryAfterSeconds || 60));
+      return res.status(429).json({ error: 'Too many workspace relay reads. Please wait a minute.' });
+    }
     pruneWorkspaceRelayStore();
     const docsMap = workspaceChunksRelayStore.get(workspaceId);
-    const docs = docsMap ? Array.from(docsMap.values()).map((entry) => entry.chunk) : [];
-    return res.json({ success: true, docs });
+    const allDocs = docsMap ? Array.from(docsMap.values()).map((entry) => entry.chunk) : [];
+    if (req.query.limit !== undefined || req.query.cursor !== undefined) {
+      const limit = Math.max(1, Math.min(200, Math.floor(Number(req.query.limit) || 50)));
+      const cursor = String(req.query.cursor || '');
+      const start = cursor ? allDocs.findIndex((d: any) => String(d?.id || '') === cursor) + 1 : 0;
+      const docs = allDocs.slice(start, start + limit);
+      const hasMore = start + docs.length < allDocs.length;
+      return res.json({
+        success: true,
+        docs,
+        hasMore,
+        nextCursor: hasMore && docs.length > 0 ? String(docs[docs.length - 1]?.id || '') : null,
+        total: allDocs.length
+      });
+    }
+    return res.json({ success: true, docs: allDocs });
   }
 
   // 4. Handle POST
   if (req.method === 'POST') {
     const relayCheck = checkSlidingWindowLimit(
       workspaceRelayRateLimitBuckets,
-      authenticatedUid,
-      WORKSPACE_RELAY_MAX_POSTS_PER_MINUTE
+      `${authenticatedUid}:post`,
+      workspaceRelayMaxPostsPerMinute
     );
     if (!relayCheck.allowed) {
       res.setHeader('Retry-After', String(relayCheck.retryAfterSeconds || 60));
@@ -4593,13 +5065,13 @@ app.all('/api/workspace/delta', async (req, res) => {
         typeof chunk.categoryKey === 'string' &&
         chunk.categoryKey.length >= 1 &&
         chunk.categoryKey.length <= 100 &&
-        typeof chunk.chunkIndex === 'number' &&
+        Number.isFinite(chunk.chunkIndex) &&
         chunk.chunkIndex >= 0 &&
         chunk.chunkIndex <= 200 &&
-        typeof chunk.totalChunks === 'number' &&
+        Number.isFinite(chunk.totalChunks) &&
         chunk.totalChunks >= 1 &&
         chunk.totalChunks <= 200 &&
-        typeof chunk.updatedAtMs === 'number' &&
+        Number.isFinite(chunk.updatedAtMs) &&
         chunk.updatedAtMs >= 0 &&
         typeof chunk.updatedAtIso === 'string' &&
         chunk.updatedAtIso.length >= 1 &&
@@ -4630,11 +5102,14 @@ app.all('/api/workspace/delta', async (req, res) => {
     }
     const nowMs = Date.now();
     for (const chunk of chunks) {
-      if (chunk && chunk.id) {
-        docsMap.set(chunk.id, {
-          chunk,
+      // Review12 #8: store ONLY the allowlisted fields and count the
+      // actual serialized size of what is retained.
+      const cleanChunk = sanitizeWorkspaceRelayChunk(chunk);
+      if (cleanChunk && cleanChunk.id) {
+        docsMap.set(cleanChunk.id, {
+          chunk: cleanChunk,
           storedAtMs: nowMs,
-          bytes: Buffer.byteLength(String(chunk.payloadChunk || ''), 'utf8')
+          bytes: Buffer.byteLength(JSON.stringify(cleanChunk), 'utf8')
         });
       }
     }
@@ -4661,6 +5136,15 @@ app.all('/api/workspace/delta', async (req, res) => {
 
   // 5. Handle DELETE
   if (req.method === 'DELETE') {
+    const relayDeleteCheck = checkSlidingWindowLimit(
+      workspaceRelayRateLimitBuckets,
+      `${authenticatedUid}:delete`,
+      workspaceRelayMaxReadsPerMinute
+    );
+    if (!relayDeleteCheck.allowed) {
+      res.setHeader('Retry-After', String(relayDeleteCheck.retryAfterSeconds || 60));
+      return res.status(429).json({ error: 'Too many workspace relay deletes. Please wait a minute.' });
+    }
     const workspaceId = String(req.query.workspaceId || '').trim();
     if (!workspaceId) {
       return res.status(400).json({ error: 'Missing workspaceId' });

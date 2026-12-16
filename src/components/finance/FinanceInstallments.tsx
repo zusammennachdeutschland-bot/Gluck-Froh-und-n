@@ -4,7 +4,7 @@ import { Plus, CreditCard, CalendarDays, Wallet, AlertCircle, CheckCircle2, More
 import { FinanceInstallment } from '../../types';
 import { AddFinanceInstallmentModal } from './modals/AddFinanceInstallmentModal';
 import { formatLocalDate, advanceDueDateByFrequency } from '../../utils/timeUtils';
-import { resolveFinanceAccountId, installmentBookAmount } from '../../services/financeService';
+import { resolveFinanceAccountId, installmentBookAmount, monthlyCommitmentForInstallment } from '../../services/financeService';
 import { inAppConfirm } from '../../shared/inAppDialog';
 
 export const FinanceInstallments: React.FC = () => {
@@ -36,7 +36,10 @@ export const FinanceInstallments: React.FC = () => {
     setTimeout(() => payingRef.current.delete(inst.id), 1500);
 
     // M22 (2026-12-06): no explicit account → the DEFAULT cash account.
-    const accId = selectedAccountId || inst.accountId || resolveFinanceAccountId(undefined, financeAccounts);
+    // Review 2026-12-16 (#1/#6): resolve through the same helper the
+    // select displays, so a deleted linked account pays from — and
+    // shows — the default, never a hidden different account.
+    const accId = resolveFinanceAccountId(selectedAccountId || freshest.accountId, financeAccounts);
     if (!accId) return;
 
     const instAmt = freshest.installmentAmount || 0;
@@ -69,7 +72,12 @@ export const FinanceInstallments: React.FC = () => {
     
     let nextDue = freshest.nextDueDate || freshest.firstDueDate || todayStr;
     if (newStatus === 'active') {
-      nextDue = advanceDueDateByFrequency(nextDue, inst.frequency);
+      // #7: anchor on the first due day so a Jan-31 plan returns to the
+      // 31st after February instead of sticking to the 28th.
+      const anchorDay = freshest.firstDueDate && /^\d{4}-\d{2}-\d{2}/.test(freshest.firstDueDate)
+        ? parseInt(freshest.firstDueDate.substring(8, 10), 10) || undefined
+        : undefined;
+      nextDue = advanceDueDateByFrequency(nextDue, inst.frequency, anchorDay);
     }
 
     updateFinanceInstallment(inst.id, {
@@ -80,6 +88,8 @@ export const FinanceInstallments: React.FC = () => {
     });
 
     setPayingId(null);
+    // #1: the chosen account must not stick to the next plan's panel.
+    setSelectedAccountId('');
   };
 
   const getStatus = (inst: FinanceInstallment) => {
@@ -111,8 +121,7 @@ export const FinanceInstallments: React.FC = () => {
         totalRemaining += remAmt;
         activeCount++;
         
-        if (inst.frequency === 'monthly') monthlyCommitment += instAmt;
-        else if (inst.frequency === 'weekly') monthlyCommitment += instAmt * 4;
+        monthlyCommitment += monthlyCommitmentForInstallment(inst.frequency, instAmt); // #24
         
         const status = getStatus(inst);
         if (status === 'soon' || status === 'today' || status === 'overdue') dueSoonCount++;
@@ -299,8 +308,8 @@ export const FinanceInstallments: React.FC = () => {
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
                   {inst.status !== 'completed' && (
-                    <button 
-                      onClick={() => setPayingId(inst.id)}
+                    <button
+                      onClick={() => { setSelectedAccountId(''); setPayingId(inst.id); }}
                       className="bg-primary hover:bg-primary-hover text-white text-[11px] font-bold px-2.5 py-1 rounded-lg transition-all shadow-2xs cursor-pointer active:scale-95 ml-1"
                     >
                       {_t('دفع القسط', 'Pay Rate', 'Zahlen')}
@@ -318,8 +327,8 @@ export const FinanceInstallments: React.FC = () => {
                   </h4>
                   <div className="mb-2 max-w-xs mx-auto w-full">
                     <label className="block text-[10px] text-text-muted mb-0.5">{_t('حساب السحب', 'Deduct from Account', 'Konto')}</label>
-                    <select 
-                      value={selectedAccountId || inst.accountId} 
+                    <select
+                      value={resolveFinanceAccountId(selectedAccountId || inst.accountId, financeAccounts)}
                       onChange={e => setSelectedAccountId(e.target.value)}
                       className="w-full px-2 py-1 bg-surface border border-surface-border rounded-lg text-xs font-bold focus:ring-1 focus:ring-primary outline-none"
                     >
@@ -329,8 +338,8 @@ export const FinanceInstallments: React.FC = () => {
                     </select>
                   </div>
                   <div className="flex gap-1.5 max-w-xs mx-auto w-full">
-                    <button 
-                      onClick={() => setPayingId(null)}
+                    <button
+                      onClick={() => { setPayingId(null); setSelectedAccountId(''); }}
                       className="flex-1 py-1 bg-surface-hover hover:bg-surface-border text-text-main rounded-lg text-xs font-bold transition-colors cursor-pointer"
                     >
                       {_t('إلغاء', 'Cancel', 'Abbrechen')}

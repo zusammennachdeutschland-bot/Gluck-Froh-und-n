@@ -1,7 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- R14-54: allowBackup is false; these rules are latent. They used to
+     include ALL shared preferences (only vaults excluded), so merely
+     re-enabling backup would have shipped student data. Exclude all. -->
 <full-backup-content>
-    <include domain="sharedpref" path="." />
-    <exclude domain="sharedpref" path="com.glueck.app.grain_secure_vault.xml" />
-    <exclude domain="sharedpref" path="com.glueck.app.zoom_secure_vault.xml" />
-    <exclude domain="sharedpref" path="com.glueck.app.lan_sync_vault.xml" />
+    <exclude domain="root" path="." />
+    <exclude domain="file" path="." />
+    <exclude domain="database" path="." />
+    <exclude domain="sharedpref" path="." />
+    <exclude domain="external" path="." />
 </full-backup-content>

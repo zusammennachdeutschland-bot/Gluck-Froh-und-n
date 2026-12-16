@@ -20,7 +20,7 @@ import {
   Banknote, HelpCircle, BookOpen, Eraser,
 } from 'lucide-react';
 import type { Student } from '../../types';
-import type { DuePaymentCycle } from '../../utils/paymentUtils';
+import { freshShareBundleSize, type DuePaymentCycle } from '../../utils/paymentUtils';
 import {
   capacitorSmsReader,
   clearAllSenderMappings,
@@ -34,6 +34,8 @@ import {
   markDetectedConfirmed,
   markDetectedDismissed,
   parsePastedSmsTextWithAi,
+  recordTransferAllocation,
+  remainingTransferAllocations,
   scanTransferMessages,
   splitAmountAcrossCycles,
   transferChannelLabel,
@@ -56,6 +58,7 @@ export interface AutoPaymentDetectionCardProps {
     lessonDates: string[];
     lessonIds: string[];
     existingPaymentRecordId?: string;
+    bundleSize?: number;
     notes?: string;
     accountId?: string;
   }) => Promise<{ ok: boolean; error?: unknown }>;
@@ -243,8 +246,13 @@ export const AutoPaymentDetectionCard: React.FC<AutoPaymentDetectionCardProps> =
     }
     const student = activeStudents.find((s) => s.id === studentId);
     if (!student) return;
-    const allocations = splitAmountAcrossCycles(transfer.amount, selected);
-    const coveredTotal = allocations.reduce((sum, a) => sum + a.amountPaid, 0);
+    // #6: a retry after a partial failure records only what is left —
+    // already-recorded sibling cycles are skipped and their money is
+    // not split again over the remaining cycle.
+    const remaining = remainingTransferAllocations(transfer, selected);
+    const allocations = splitAmountAcrossCycles(remaining.amountLeft, remaining.cycles);
+    const coveredTotal = allocations.reduce((sum, a) => sum + a.amountPaid, 0)
+      + (transfer.recordedAllocations || []).reduce((sum, r) => sum + (Number(r.amount) || 0), 0);
     if (coveredTotal <= 0) return;
     setConfirmingRef(transfer.id);
     try {
@@ -262,14 +270,22 @@ export const AutoPaymentDetectionCard: React.FC<AutoPaymentDetectionCardProps> =
           lessonDates: cycle.lessonDates,
           lessonIds: cycle.lessonIds,
           existingPaymentRecordId: cycle.existingPaymentRecordId,
+          bundleSize: freshShareBundleSize(cycle),
           notes: `تحويل ${transferChannelLabel(transfer.source)} — مرجع ${transfer.reference}`,
         });
-        if (res.ok) paidNames.push(cycleStudent.name);
-        else failed += 1;
+        if (res.ok) {
+          paidNames.push(cycleStudent.name);
+          // #6: persist this allocation before attempting the next,
+          // so a failure (or crash) mid-loop cannot double-record it.
+          await recordTransferAllocation(activeStore, transfer.reference, {
+            cycleId: cycle.id, studentId: cycle.studentId, amount: amountPaid,
+          });
+        } else failed += 1;
       }
       if (failed > 0) {
+        await reload(); // #6: refresh recordedAllocations for the retry
         triggerToast(_t(
-          'تعذّر تسجيل بعض الدورات — لم يُسجَّل شيء كامل، أعد المحاولة.',
+          'تعذّر تسجيل بعض الدورات — ما سُجِّل محفوظ ولن يتكرر، أعد المحاولة للباقي.',
           'Some cycles could not be recorded — nothing was fully recorded, please try again.',
           'Einige Zyklen konnten nicht erfasst werden – nichts wurde vollständig erfasst, bitte erneut versuchen.'
         ));

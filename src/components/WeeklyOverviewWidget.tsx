@@ -43,7 +43,7 @@ export const WeeklyOverviewWidget: React.FC = () => {
       const dateOnly = normalizeDateToISO(d);
       return Boolean(dateOnly && dateOnly >= friStr && dateOnly <= thuStr);
     });
-    const revenue = weeklyPayments.reduce((sum, p) => sum + (p.amountPaid || p.amountDue || 0), 0);
+    const revenue = weeklyPayments.reduce((sum, p) => sum + (p.amountPaid || 0), 0);
 
     const pendingOnly = payments.filter(p => p.status !== 'paid' && !p.deleted);
     const weeklyPending = pendingOnly.filter(p => {

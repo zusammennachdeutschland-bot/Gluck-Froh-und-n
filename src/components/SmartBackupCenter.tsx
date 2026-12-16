@@ -10,6 +10,7 @@ import { storage } from '../services/storageService';
 import { Capacitor } from '@capacitor/core';
 import { Filesystem, Directory, Encoding } from '@capacitor/filesystem';
 import { shareFileNative } from '../services/downloadedFilesService';
+import { inAppConfirm } from '../shared/inAppDialog';
 import {
   AUTO_BACKUP_LAST_EXTERNAL_EXPORT_KEY,
   AUTO_BACKUP_EXPORT_REMINDER_DUE_KEY,
@@ -46,6 +47,10 @@ import {
 // state afterwards so restored records are actually re-sent to peers.
 import { mergeEntities, mergeRecentlyDeleted, mergeDismissedDashboardLessons } from '../services/sync/mergeEngine';
 import { applyRestoreSyncSafeguards } from '../services/sync/backupSafetyService';
+// R13-20: restores/undo run inside the sync merge lock — an inbound
+// sync merging mid-restore mixed the two states and advanced its
+// watermarks as if the mixed result were clean.
+import { runSyncMergeExclusive } from '../services/sync/syncOrchestrator';
 // F1/F7: homework lives outside the context state (per-owner local
 // storage) — the export/restore paths read it with the same helpers
 // performBackup / importBackupFile use.
@@ -76,6 +81,117 @@ import { exportPageImagesBundle, importPageImagesBundle } from '../shared/lernst
 
 interface SmartBackupCenterProps {
   onBack?: () => void;
+}
+
+/**
+ * R13-50: one honest export-save path. The old duplicated blocks set
+ * nativeSaved=true for a Cache write (not Documents), treated a share
+ * timeout as success, and then claimed "saved to Documents/Downloads"
+ * even when the Documents write had failed and the web download threw.
+ * Success now means the file really landed in Documents or a browser
+ * download really started; anything else throws.
+ */
+export async function saveBackupFileHonestly(
+  fileName: string,
+  jsonString: string,
+  shareTitle: string
+): Promise<{ documents: boolean; downloaded: boolean }> {
+  let documents = false;
+  let downloaded = false;
+  if (Capacitor.isNativePlatform()) {
+    try {
+      await Filesystem.writeFile({
+        path: fileName,
+        data: jsonString,
+        directory: Directory.Documents,
+        encoding: Encoding.UTF8
+      });
+      documents = true;
+    } catch (docErr) {
+      console.warn('Could not save directly to Documents, continuing with Cache:', docErr);
+    }
+    try {
+      const savedFile = await Filesystem.writeFile({
+        path: fileName,
+        data: jsonString,
+        directory: Directory.Cache,
+        encoding: Encoding.UTF8
+      });
+      // Share is a convenience copy; its dismissal/timeout neither
+      // proves nor negates the Documents/download save above/below.
+      await Promise.race([
+        shareFileNative(savedFile.uri, fileName, shareTitle),
+        new Promise((resolve) => setTimeout(resolve, 2500))
+      ]).catch((shareErr) => console.warn('Native share dismissed or failed:', shareErr));
+    } catch (cacheErr) {
+      console.warn('Native cache export failed:', cacheErr);
+    }
+  }
+  try {
+    const blob = new Blob([jsonString], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    downloaded = true;
+  } catch (webDownloadErr) {
+    console.error('Web download failed:', webDownloadErr);
+    if (!documents) throw webDownloadErr;
+  }
+  if (!documents && !downloaded) {
+    throw new Error('Backup file could not be saved to Documents or Downloads');
+  }
+  return { documents, downloaded };
+}
+
+/**
+ * R12-10: the restore-history entry is a LOG, written after the restore
+ * itself already applied. It used to be a bare localStorage.setItem
+ * inside the commit try — on a full localStorage (the user's phone) the
+ * quota throw rolled back a SUCCESSFUL advanced restore, told the
+ * simple-restore user it failed, and told the undo user "nothing was
+ * changed" when everything had. Best-effort only, never throws: evict
+ * dead legacy Firestore multi-tab keys and retry (same pattern as the
+ * OTA ready record in shared/otaUpdate.ts), then shrink the log
+ * newest-first until it fits. Returns false only when even the single
+ * newest entry cannot be stored.
+ */
+export function persistRestoreHistoryBestEffort(logs: RestoreHistoryEntry[]): boolean {
+  const attempts = [logs, logs.slice(0, 5), logs.slice(0, 1)];
+  for (let i = 0; i < attempts.length; i++) {
+    try {
+      localStorage.setItem('dl_restore_history', JSON.stringify(attempts[i]));
+      return true;
+    } catch {
+      if (i === 0 && Capacitor.isNativePlatform()) {
+        // Free dead keys once (native only, like the OTA ready
+        // record), then the same-size retry may fit.
+        try {
+          for (let k = localStorage.length - 1; k >= 0; k--) {
+            const key = localStorage.key(k);
+            if (key && /^(firestore_clients_|firestore_targets_|firestore_mutations_|firestore_online_state_|firestore_sequence_number_|firestore_zombie_)/.test(key)) {
+              localStorage.removeItem(key);
+            }
+          }
+          localStorage.setItem('dl_restore_history', JSON.stringify(logs));
+          return true;
+        } catch { /* fall through to the shrunk attempts */ }
+      }
+    }
+  }
+  try {
+    // Last resort: the old log itself is what does not fit alongside
+    // everything else — drop it and keep only the newest entry.
+    localStorage.removeItem('dl_restore_history');
+    localStorage.setItem('dl_restore_history', JSON.stringify(logs.slice(0, 1)));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) => {
@@ -178,6 +294,25 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
 
   // History Log
   const [historyLogs, setHistoryLogs] = useState<RestoreHistoryEntry[]>([]);
+
+  // R12-10: record a restore/undo in the history log without ever
+  // failing (or rolling back) the operation that already succeeded.
+  // If even the shrunk log cannot be stored, say so honestly as an
+  // addendum to the success message — never as a failure.
+  const logRestoreHistory = (
+    logs: RestoreHistoryEntry[],
+    setMsg: React.Dispatch<React.SetStateAction<string | null>>
+  ) => {
+    setHistoryLogs(logs);
+    if (!persistRestoreHistoryBestEffort(logs)) {
+      const note = _t(
+        '⚠️ تمت العملية بنجاح، لكن تعذّر حفظ سجلّها في السجل (مساحة التخزين ممتلئة).',
+        '⚠️ The operation succeeded, but its history entry could not be saved (storage is full).',
+        '⚠️ Der Vorgang war erfolgreich, aber der Verlaufseintrag konnte nicht gespeichert werden (Speicher voll).'
+      );
+      setMsg((prev) => (prev ? `${prev}\n${note}` : note));
+    }
+  };
 
   // H1/H5: on-device snapshots restorable from this tab (automatic daily
   // snapshots + emergency backups). Loaded when the auto tab opens.
@@ -353,7 +488,9 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
   // yesterday's snapshot after today's bad edit could never revert the
   // edit — the H6 defect, on the auto path. Auto snapshots restore with
   // the simple restore's replace semantics for lessons/payments.
-  const handleRestoreAutoSnapshot = async (date: string) => {
+  const handleRestoreAutoSnapshot = (date: string) =>
+    runSyncMergeExclusive(() => handleRestoreAutoSnapshotLocked(date));
+  const handleRestoreAutoSnapshotLocked = async (date: string) => {
     setRestoringAutoSnapshot(date);
     setAutoTabMsg(null);
     try {
@@ -383,7 +520,7 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
         });
         return;
       }
-      const ok = await importBackupFile(data, { replaceLessonsAndPayments: true });
+      const ok = await importBackupFile(data, { replaceLessonsAndPayments: true, alreadyLocked: true });
       if (ok) {
         setAutoTabMsg({
           kind: 'ok',
@@ -438,10 +575,27 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
 
   // H5: restore an emergency backup — writes the snapshotted collections
   // back, then reloads so the app rehydrates from them.
-  const handleRestoreEmergencyBackup = async (timestamp: string) => {
+  const handleRestoreEmergencyBackup = (timestamp: string) =>
+    runSyncMergeExclusive(() => handleRestoreEmergencyBackupLocked(timestamp));
+  const handleRestoreEmergencyBackupLocked = async (timestamp: string) => {
     setRestoringEmergency(timestamp);
     setAutoTabMsg(null);
     try {
+      // R13-17: emergency restore overwrote live collections with no
+      // restore point — a partial/wrong restore had no undo. Same rule
+      // as every other restore path: no restore point, no restore.
+      const restorePointSaved = await saveRestorePointBeforeAutoRestore();
+      if (!restorePointSaved) {
+        setAutoTabMsg({
+          kind: 'err',
+          text: _t(
+            'تعذّر حفظ نقطة الاستعادة — أُلغيت الاستعادة لحماية بياناتك الحالية. حرّر مساحة ثم أعد المحاولة.',
+            'Could not save a restore point — the restore was cancelled to protect your current data. Free up space and try again.',
+            'Wiederherstellungspunkt konnte nicht gespeichert werden — die Wiederherstellung wurde abgebrochen, um Ihre Daten zu schützen.'
+          )
+        });
+        return;
+      }
       const res = await restoreEmergencyBackup(timestamp);
       if (!res.restored) {
         setAutoTabMsg({
@@ -716,76 +870,11 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
 
         setExportProgress(90);
 
-        if (Capacitor.isNativePlatform()) {
-          let nativeSaved = false;
-          try {
-            // 1. Try saving directly into device Documents directory
-            try {
-              await Filesystem.writeFile({
-                path: fileName,
-                data: jsonString,
-                directory: Directory.Documents,
-                encoding: Encoding.UTF8
-              });
-              nativeSaved = true;
-            } catch (docErr) {
-              console.warn('Could not save directly to Documents, continuing with Cache:', docErr);
-            }
+        await saveBackupFileHonestly(fileName, jsonString, 'Export Backup JSON');
 
-            // 2. Write to Cache for sharing
-            const savedFile = await Filesystem.writeFile({
-              path: fileName,
-              data: jsonString,
-              directory: Directory.Cache,
-              encoding: Encoding.UTF8
-            });
-            nativeSaved = true;
-
-            // 3. Prompt native share sheet with safe timeout race (never hang)
-            try {
-              await Promise.race([
-                shareFileNative(savedFile.uri, fileName, 'Export Backup JSON'),
-                new Promise((resolve) => setTimeout(resolve, 2500))
-              ]);
-            } catch (shareErr) {
-              console.warn('Native share dismissed or failed:', shareErr);
-            }
-          } catch (nativeErr) {
-            console.warn('Native export failed, falling back to blob:', nativeErr);
-          }
-
-          // 4. Always trigger standard web download as guaranteed file export
-          try {
-            const blob = new Blob([jsonString], { type: 'application/json' });
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = fileName;
-            document.body.appendChild(a);
-            a.click();
-            document.body.removeChild(a);
-            URL.revokeObjectURL(url);
-          } catch (webDownloadErr) {
-            console.error('Web fallback download failed:', webDownloadErr);
-            if (!nativeSaved) {
-              throw webDownloadErr;
-            }
-          }
-        } else {
-          // Download JSON
-          const blob = new Blob([jsonString], { type: 'application/json' });
-          const url = URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = fileName;
-          document.body.appendChild(a);
-          a.click();
-          document.body.removeChild(a);
-          URL.revokeObjectURL(url);
-        }
-
-        // Update last backup time
-        await performBackup();
+        // Update last backup time — R13-50: the file already saved; a
+        // failure here must not re-report the export as failed.
+        try { await performBackup(); } catch (e) { console.warn('performBackup after export failed:', e); }
 
         setExportProgress(100);
         setExportStatusMsg(t('auto_backup_file_created_and_down'));
@@ -869,76 +958,12 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
         // F9 (fourth-pass review 2026-12-07): date-only names collide
         // when two quick backups are saved the same day — the second
         // overwrites the first on disk.
-        const fileName = `Glueck_Quick_Backup_${formatLocalDate()}_${formatLocalTimeCompact()}.json`;
+        // R13-50: seconds+millis — same-second exports overwrote.
+        const fileName = `Glueck_Quick_Backup_${formatLocalDate()}_${formatLocalTimeCompact()}-${String(new Date().getMilliseconds()).padStart(3, '0')}.json`;
 
-        if (Capacitor.isNativePlatform()) {
-          let nativeSaved = false;
-          try {
-            // 1. Save directly into device Documents directory
-            try {
-              await Filesystem.writeFile({
-                path: fileName,
-                data: jsonString,
-                directory: Directory.Documents,
-                encoding: Encoding.UTF8
-              });
-              nativeSaved = true;
-            } catch (docErr) {
-              console.warn('Could not save to Documents, continuing with Cache:', docErr);
-            }
+        await saveBackupFileHonestly(fileName, jsonString, 'Save Backup File');
 
-            // 2. Write to Cache for sharing
-            const savedFile = await Filesystem.writeFile({
-              path: fileName,
-              data: jsonString,
-              directory: Directory.Cache,
-              encoding: Encoding.UTF8
-            });
-            nativeSaved = true;
-
-            // 3. Prompt native share sheet with safe timeout race (never hang)
-            try {
-              await Promise.race([
-                shareFileNative(savedFile.uri, fileName, 'Save Backup File'),
-                new Promise((resolve) => setTimeout(resolve, 2500))
-              ]);
-            } catch (shareErr) {
-              console.warn('Native share dismissed or failed:', shareErr);
-            }
-          } catch (nativeErr) {
-            console.warn('Native simple export failed, falling back to blob:', nativeErr);
-          }
-
-          // 4. Always trigger standard web download as guaranteed file export
-          try {
-            const blob = new Blob([jsonString], { type: 'application/json' });
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = fileName;
-            document.body.appendChild(a);
-            a.click();
-            document.body.removeChild(a);
-            URL.revokeObjectURL(url);
-          } catch (webDownloadErr) {
-            console.error('Simple backup web fallback download failed:', webDownloadErr);
-            if (!nativeSaved) {
-              throw webDownloadErr;
-            }
-          }
-        } else {
-          const blob = new Blob([jsonString], { type: 'application/json' });
-          const url = URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = fileName;
-          document.body.appendChild(a);
-          a.click();
-          document.body.removeChild(a);
-          URL.revokeObjectURL(url);
-        }
-
-        await performBackup(); // update last backup time
+        try { await performBackup(); } catch (e) { console.warn('performBackup after export failed:', e); } // update last backup time
         setSimpleSuccessMsg(
           _t(
             'تم حفظ النسخة الاحتياطية بنجاح في مجلد المستندات / التنزيلات على جهازك!',
@@ -980,7 +1005,8 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
     reader.onload = async (evt) => {
       const content = evt.target?.result as string;
       if (!content) return;
-
+      // R13-20: snapshot + import inside the sync merge lock.
+      await runSyncMergeExclusive(async () => {
       setIsSimpleRestoring(true);
 
       // Safety step: create the automatic restore point first (full
@@ -1007,7 +1033,7 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
         return;
       }
 
-      setTimeout(async () => {
+      await (async () => {
         try {
           // F7 (fourth-pass review 2026-12-07): the simple restore used
           // to rebuild/apply exactly 23 sections inline — homework,
@@ -1027,7 +1053,7 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
           // disaster-recovery restore over empty local data the two are
           // identical; over existing data the merge is the safer,
           // non-destructive choice.
-          const ok = await importBackupFile(content, { replaceLessonsAndPayments: true, forceSettings: true });
+          const ok = await importBackupFile(content, { replaceLessonsAndPayments: true, forceSettings: true, alreadyLocked: true });
 
           if (ok) {
             setSimpleSuccessMsg(t('auto_all_data_restored_successful'));
@@ -1052,8 +1078,7 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
               notes: 'Simple 1-Tap Complete Restore'
             };
             const updatedLogs = [newLog, ...historyLogs].slice(0, retentionCount);
-            setHistoryLogs(updatedLogs);
-            localStorage.setItem('dl_restore_history', JSON.stringify(updatedLogs));
+            logRestoreHistory(updatedLogs, setSimpleSuccessMsg);
           } else {
             // N9: importBackupFile writes section by section, so a
             // failure can leave earlier sections already applied — say
@@ -1077,7 +1102,8 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
             simpleFileInputRef.current.value = '';
           }
         }
-      }, 600);
+      })();
+      });
     };
     reader.readAsText(file);
   };
@@ -1156,7 +1182,9 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
   };
 
   // Execute Selective Restore
-  const triggerExecuteRestore = async () => {
+  const triggerExecuteRestore = () =>
+    runSyncMergeExclusive(() => triggerExecuteRestoreLocked());
+  const triggerExecuteRestoreLocked = async () => {
     if (!analysis || !analysis.isValid || !restoreFileContent) return;
 
     if (restoreMode === 'replace' && !showReplaceWarning) {
@@ -1198,7 +1226,7 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
     }
     setRestoreProgress(30);
 
-    setTimeout(async () => {
+    await (async () => {
       try {
         let parsed = JSON.parse(restoreFileContent);
         if (parsed.encrypted && parsed.encryptedData) {
@@ -1362,8 +1390,11 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
 
         // F7: pruned-lesson tombstones + active lesson session (schedule).
         if (selectedRestoreCategories.includes('schedule')) {
-          if (hasBackupSection(parsed, 'prunedLessonIds') && Array.isArray((parsed as any).prunedLessonIds)) {
-            const incomingPruned = (parsed as any).prunedLessonIds.filter((id: any) => typeof id === 'string');
+          // R13-19: wrapped backups carry prunedLessonIds under .data —
+          // reading parsed.prunedLessonIds dropped the trimmed-lesson
+          // markers, so pruned lessons resurrected after the restore.
+          if (hasBackupSection(parsed, 'prunedLessonIds') && Array.isArray((data as any).prunedLessonIds)) {
+            const incomingPruned = (data as any).prunedLessonIds.filter((id: any) => typeof id === 'string');
             // Merge keeps local tombstones (a pruned lesson never comes
             // back); replace takes the file's list as the whole set.
             finalPrunedLessonIds = restoreMode === 'replace'
@@ -1881,8 +1912,7 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
         };
 
           const updatedLogs = [newLog, ...historyLogs];
-          setHistoryLogs(updatedLogs);
-          localStorage.setItem('dl_restore_history', JSON.stringify(updatedLogs));
+          logRestoreHistory(updatedLogs, setRestoreSuccessMsg);
         } catch (commitErr: any) {
           if (startedAdvancedCommit) {
             // M10: every failed rollback write used to be swallowed
@@ -1930,13 +1960,25 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
       } finally {
         setIsRestoring(false);
       }
-    }, 400);
+    })();
   };
 
   // Rollback Action
-  const handleUndoLastRestore = () => {
+  const handleUndoLastRestore = async () => {
+    // R13-49: undo stayed armed after use — a second tap re-applied
+    // the same snapshot and wiped every edit made since the undo, with
+    // no confirmation. Confirm first; a successful undo disarms below.
+    const confirmed = await inAppConfirm(_t(
+      'التراجع هيستبدل بياناتك الحالية بالنسخة اللي قبل آخر استعادة. متأكد؟',
+      'Undo will replace your current data with the snapshot from before the last restore. Continue?',
+      'Rückgängig ersetzt Ihre aktuellen Daten durch den Stand vor der letzten Wiederherstellung. Fortfahren?'
+    ));
+    if (!confirmed) return;
+    void runSyncMergeExclusive(() => handleUndoLastRestoreLocked());
+  };
+  const handleUndoLastRestoreLocked = async () => {
     setIsRollingBack(true);
-    setTimeout(async () => {
+    await (async () => {
       try {
         // H3: read the authoritative IndexedDB copy FIRST — the old code
         // read the localStorage copy first, and that write routinely throws
@@ -2128,6 +2170,11 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
           return;
         }
 
+        // R13-49: disarm — the restore point is consumed. (Partial
+        // undo above returns earlier and stays armed for a retry.)
+        try { await storage.removeItem('dl_restore_point_snapshot'); } catch {}
+        try { localStorage.removeItem('dl_restore_point_snapshot'); } catch {}
+        setHasRestorePoint(false);
         setRestoreSuccessMsg(t('auto_rollback_successful_restore'));
 
         // Log rollback
@@ -2144,8 +2191,7 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
         };
 
         const updatedLogs = [newLog, ...historyLogs];
-        setHistoryLogs(updatedLogs);
-        localStorage.setItem('dl_restore_history', JSON.stringify(updatedLogs));
+        logRestoreHistory(updatedLogs, setRestoreSuccessMsg);
 
       } catch (e) {
         // M10: the old catch only did console.error — the spinner stopped
@@ -2161,7 +2207,7 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
       } finally {
         setIsRollingBack(false);
       }
-    }, 300);
+    })();
   };
 
   return (

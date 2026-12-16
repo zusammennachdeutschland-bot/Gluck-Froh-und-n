@@ -57,7 +57,14 @@ import com.getcapacitor.annotation.Permission;
 )
 public class SmsReaderPlugin extends Plugin {
     private static final String TAG = "SmsReaderPlugin";
+    // Cap on MATCHING messages returned (review16 #12). The old code
+    // put LIMIT 500 on the raw inbox query BEFORE the sender/content
+    // filter, so 500 newer non-transfer SMS silently pushed older
+    // transfers out of the scan. Now the filter runs while scanning
+    // and only matches count toward the cap; MAX_SCANNED bounds the
+    // total rows walked so a huge inbox cannot stall the scan.
     private static final int MAX_MESSAGES = 500;
+    private static final int MAX_SCANNED = 5000;
 
     private static boolean isWhitelistedSender(String address) {
         if (address == null) return false;
@@ -122,14 +129,19 @@ public class SmsReaderPlugin extends Plugin {
         };
         String selection = Telephony.Sms.DATE + " >= ?";
         String[] selectionArgs = new String[] { String.valueOf(sinceMs) };
-        String sortOrder = Telephony.Sms.DATE + " DESC LIMIT " + MAX_MESSAGES;
+        // No LIMIT here: filtering happens row-by-row below, and a
+        // pre-filter limit dropped older transfers (review16 #12).
+        String sortOrder = Telephony.Sms.DATE + " DESC";
         try (Cursor cursor = getContext().getContentResolver().query(
                 inbox, projection, selection, selectionArgs, sortOrder)) {
             if (cursor != null) {
                 int addressIdx = cursor.getColumnIndex(Telephony.Sms.ADDRESS);
                 int bodyIdx = cursor.getColumnIndex(Telephony.Sms.BODY);
                 int dateIdx = cursor.getColumnIndex(Telephony.Sms.DATE);
+                int scanned = 0;
                 while (cursor.moveToNext()) {
+                    if (messages.length() >= MAX_MESSAGES) break;
+                    if (++scanned > MAX_SCANNED) break;
                     String address = addressIdx >= 0 ? cursor.getString(addressIdx) : null;
                     String body = bodyIdx >= 0 ? cursor.getString(bodyIdx) : null;
                     if (body == null || body.trim().isEmpty()) continue;

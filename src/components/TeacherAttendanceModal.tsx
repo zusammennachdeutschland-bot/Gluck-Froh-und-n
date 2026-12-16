@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { 
   X, Calendar, Clock, AlertTriangle, UserCheck, CheckCircle2, 
   ArrowRight, ArrowLeft, Shield, Bell, FileText, UserMinus, LogOut,
@@ -20,11 +20,13 @@ import {
   formatSecretaryNotification,
   formatAbsenceReplacementMessage,
   autoSuggestReplacements,
+  absentTeachersOnDate,
   isTeacherBusyInPeriod,
   ReplacementAssignment,
   SYSTEM_STAGES 
 } from '../utils/staffAttendanceUtils';
 import { formatLocalDate } from '../utils/timeUtils';
+import { formatWhatsAppPhone } from '../utils/phoneUtils';
 
 const WEEKDAY_NAMES_MAP: Record<string, string> = {
   '0': 'الأحد',
@@ -187,6 +189,12 @@ export const TeacherAttendanceModal: React.FC<TeacherAttendanceModalProps> = ({
     return [];
   });
 
+  // Review16: manual substitute choices belong to one absent-teacher+date;
+  // regeneration for that same context must not wipe them.
+  const manualContextRef = useRef<string>('');
+  const replacementAssignmentsRef = useRef<ReplacementAssignment[]>([]);
+  replacementAssignmentsRef.current = replacementAssignments;
+
   // Automatically suggest replacements when teacher, date, or schedule changes
   useEffect(() => {
     if (editingRecord?.replacementAssignments && editingRecord.replacementAssignments.length > 0) {
@@ -208,7 +216,14 @@ export const TeacherAttendanceModal: React.FC<TeacherAttendanceModalProps> = ({
         targetDayKey,
         periods,
         teachers,
-        schoolSettings
+        schoolSettings,
+        {
+          date,
+          excludeRecordId: editingRecord?.id,
+          preserveManual: manualContextRef.current === `${selectedTeacherId}|${date}`
+            ? replacementAssignmentsRef.current
+            : []
+        }
       );
       setReplacementAssignments(suggested);
     } else if (absenceScope === 'lesson_based' && periodNumber) {
@@ -217,13 +232,20 @@ export const TeacherAttendanceModal: React.FC<TeacherAttendanceModalProps> = ({
         targetDayKey,
         [{ periodNumber: periodNumber, className: lessonClass || `حصة ${periodNumber}` }],
         teachers,
-        schoolSettings
+        schoolSettings,
+        {
+          date,
+          excludeRecordId: editingRecord?.id,
+          preserveManual: manualContextRef.current === `${selectedTeacherId}|${date}`
+            ? replacementAssignmentsRef.current
+            : []
+        }
       );
       setReplacementAssignments(suggested);
     } else {
       setReplacementAssignments([]);
     }
-  }, [selectedTeacherId, targetDayKey, teacherScheduledLessonsToday, attendanceType, absenceScope, editingRecord]);
+  }, [selectedTeacherId, targetDayKey, teacherScheduledLessonsToday, attendanceType, absenceScope, editingRecord, date, periodNumber, lessonClass, teachers, schoolSettings]);
 
   // Handler to re-run auto suggestion balancing
   const handleReAutoSuggest = () => {
@@ -239,7 +261,8 @@ export const TeacherAttendanceModal: React.FC<TeacherAttendanceModalProps> = ({
       targetDayKey,
       periods,
       teachers,
-      schoolSettings
+      schoolSettings,
+      { date, excludeRecordId: editingRecord?.id, preserveManual: replacementAssignments }
     );
     setReplacementAssignments(suggested);
   };
@@ -249,18 +272,22 @@ export const TeacherAttendanceModal: React.FC<TeacherAttendanceModalProps> = ({
     setReplacementAssignments(prev => {
       const updated = [...prev];
       if (field === 'teacherId') {
+        // Review16: hand-picked (or hand-cleared) — regeneration keeps it.
+        manualContextRef.current = `${selectedTeacherId}|${date}`;
         if (!value) {
           updated[index] = {
             ...updated[index],
             replacementTeacherId: '',
-            replacementTeacherName: ''
+            replacementTeacherName: '',
+            manual: true
           };
         } else {
           const t = teachers.find(item => item.id === value);
           updated[index] = {
             ...updated[index],
             replacementTeacherId: value,
-            replacementTeacherName: t?.name || ''
+            replacementTeacherName: t?.name || '',
+            manual: true
           };
         }
       } else if (field === 'className') {
@@ -297,10 +324,12 @@ export const TeacherAttendanceModal: React.FC<TeacherAttendanceModalProps> = ({
   };
 
   const handleClearAllReplacements = () => {
+    manualContextRef.current = `${selectedTeacherId}|${date}`;
     setReplacementAssignments(prev => prev.map(r => ({
       ...r,
       replacementTeacherId: '',
-      replacementTeacherName: ''
+      replacementTeacherName: '',
+      manual: true
     })));
   };
 
@@ -323,9 +352,8 @@ export const TeacherAttendanceModal: React.FC<TeacherAttendanceModalProps> = ({
   }, [selectedTeacher, replacementAssignments]);
 
   const secretaryPhone = useMemo(() => {
-    if (!linkedSecretary?.phone) return '';
-    const digits = linkedSecretary.phone.replace(/[^0-9]/g, '');
-    return digits.length === 11 && digits.startsWith('0') ? `20${digits.slice(1)}` : digits;
+    // Review 14 #62: shared normalizer (local/Eastern-Arabic numbers).
+    return formatWhatsAppPhone(linkedSecretary?.phone);
   }, [linkedSecretary]);
 
   const whatsAppShareUrl = useMemo(() => {
@@ -367,10 +395,16 @@ export const TeacherAttendanceModal: React.FC<TeacherAttendanceModalProps> = ({
     }
   };
 
-  // Replacement teacher options (excluding absent teacher)
+  // Replacement teacher options (excluding the absent teacher and anyone
+  // absent that same day; a current manual pick stays visible).
   const replacementOptions = useMemo(() => {
-    return teachers.filter(t => t.id !== selectedTeacherId && t.isActive);
-  }, [teachers, selectedTeacherId]);
+    const absentThatDay = absentTeachersOnDate(schoolSettings, date, editingRecord?.id);
+    const currentlyAssigned = new Set(replacementAssignments.map(a => a.replacementTeacherId).filter(Boolean));
+    return teachers.filter(t =>
+      t.id !== selectedTeacherId && t.isActive &&
+      (absentThatDay.get(t.id) !== null || currentlyAssigned.has(t.id))
+    );
+  }, [teachers, selectedTeacherId, schoolSettings, date, editingRecord, replacementAssignments]);
 
   // Suggested reasons
   const suggestedReasons: Record<StaffAttendanceType, string[]> = {

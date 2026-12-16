@@ -16,7 +16,9 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.FileInputStream;
 import java.io.InputStream;
+import java.security.MessageDigest;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -54,6 +56,22 @@ public class AppUpdateInstallerPlugin extends Plugin {
     // download runs at a time — a second downloadApk while one is in
     // progress is rejected.
     private static final long PROGRESS_EMIT_INTERVAL_MS = 250;
+    // R14-13: hard streaming cap. The APK is ~9 MB; anything past this
+    // is not our APK and must not fill the cache dir before the
+    // post-download size check gets a chance to run.
+    private static final long MAX_APK_BYTES = 100L * 1024 * 1024;
+
+    private static String sha256Hex(File file) throws Exception {
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        try (InputStream in = new FileInputStream(file)) {
+            byte[] buffer = new byte[8192];
+            int read;
+            while ((read = in.read(buffer)) != -1) digest.update(buffer, 0, read);
+        }
+        StringBuilder hex = new StringBuilder();
+        for (byte b : digest.digest()) hex.append(String.format("%02x", b));
+        return hex.toString();
+    }
     // P2-9 (review 2026-12-02): the one-download-at-a-time guard must be
     // atomic — a plain check-then-set on a volatile boolean races if two
     // calls land together. compareAndSet makes it one indivisible step.
@@ -91,6 +109,7 @@ public class AppUpdateInstallerPlugin extends Plugin {
         String fileName = call.getString("fileName");
         // S8-30: expected size from the release metadata (0 = unknown).
         long expectedBytes = call.getData().optLong("expectedBytes", 0L);
+        String expectedSha256 = call.getString("expectedSha256");
         if (url == null || !url.startsWith(ALLOWED_URL_PREFIX)
                 || !url.endsWith("/" + APK_FILE_NAME)) {
             call.reject("INVALID_URL",
@@ -147,6 +166,14 @@ public class AppUpdateInstallerPlugin extends Plugin {
                 // X-P2-10: total bytes for the progress % (-1 when the
                 // server sends no Content-Length; the UI then shows bytes).
                 long total = conn.getContentLengthLong();
+                long capBytes = Math.min(MAX_APK_BYTES,
+                        expectedBytes > 0 ? expectedBytes : MAX_APK_BYTES);
+                if (total > capBytes || expectedBytes > MAX_APK_BYTES) {
+                    if (outFile.exists()) outFile.delete();
+                    call.reject("DOWNLOAD_TOO_LARGE",
+                            "APK is larger than expected (" + total + " bytes).");
+                    return;
+                }
                 if (outFile.exists()) outFile.delete();
                 long bytes = 0;
                 long lastEmitMs = 0;
@@ -165,8 +192,15 @@ public class AppUpdateInstallerPlugin extends Plugin {
                                     "Download cancelled by the user.");
                             return;
                         }
-                        out.write(buffer, 0, read);
                         bytes += read;
+                        if (bytes > capBytes) {
+                            out.close();
+                            outFile.delete();
+                            call.reject("DOWNLOAD_TOO_LARGE",
+                                    "APK download exceeded the size cap.");
+                            return;
+                        }
+                        out.write(buffer, 0, read);
                         long nowMs = System.currentTimeMillis();
                         if (nowMs - lastEmitMs >= PROGRESS_EMIT_INTERVAL_MS) {
                             lastEmitMs = nowMs;
@@ -193,6 +227,16 @@ public class AppUpdateInstallerPlugin extends Plugin {
                                     + (expectedBytes > 0 ? expectedBytes : total) + ".");
                     return;
                 }
+                // R14-42: bind the file to the release hash when GitHub
+                // reported one — a swapped/truncated file never installs.
+                String actualSha256 = sha256Hex(outFile);
+                if (expectedSha256 != null && !expectedSha256.isEmpty()
+                        && !expectedSha256.equalsIgnoreCase(actualSha256)) {
+                    outFile.delete();
+                    call.reject("DOWNLOAD_CHECKSUM_MISMATCH",
+                            "Downloaded APK does not match the release hash.");
+                    return;
+                }
                 downloadCompleted = true;
                 if (downloadCancelled) {
                     Log.i(TAG, "Download finished before late cancel; ignoring cancel.");
@@ -208,6 +252,7 @@ public class AppUpdateInstallerPlugin extends Plugin {
                 JSObject result = new JSObject();
                 result.put("fileName", APK_FILE_NAME);
                 result.put("bytes", bytes);
+                result.put("sha256", actualSha256);
                 call.resolve(result);
             } catch (Exception e) {
                 Log.e(TAG, "APK download failed", e);
@@ -269,6 +314,25 @@ public class AppUpdateInstallerPlugin extends Plugin {
         if (!apkFile.exists() || apkFile.length() <= 0) {
             call.reject("FILE_MISSING", "Downloaded APK not found. Download it first.");
             return;
+        }
+        // R14-42: install only the exact file that was downloaded for
+        // this release — size and (when known) sha256 must still match.
+        long expectedBytes = call.getData().optLong("expectedBytes", 0L);
+        String expectedSha256 = call.getString("expectedSha256");
+        if (expectedBytes > 0 && apkFile.length() != expectedBytes) {
+            call.reject("FILE_MISMATCH", "Downloaded APK size changed. Download it again.");
+            return;
+        }
+        if (expectedSha256 != null && !expectedSha256.isEmpty()) {
+            try {
+                if (!expectedSha256.equalsIgnoreCase(sha256Hex(apkFile))) {
+                    call.reject("FILE_MISMATCH", "Downloaded APK hash changed. Download it again.");
+                    return;
+                }
+            } catch (Exception e) {
+                call.reject("FILE_MISMATCH", "Could not verify the downloaded APK.");
+                return;
+            }
         }
 
         // API 26+: the user must allow "install unknown apps" for THIS app.

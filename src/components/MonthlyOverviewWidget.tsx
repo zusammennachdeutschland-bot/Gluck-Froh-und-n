@@ -34,7 +34,7 @@ export const MonthlyOverviewWidget: React.FC = () => {
       const d = p.paidDate || p.dueDate;
       return d && normalizeDateToISO(d).startsWith(monthPrefix);
     });
-    const collected = monthlyPayments.reduce((sum, p) => sum + (p.amountPaid || p.amountDue || 0), 0);
+    const collected = monthlyPayments.reduce((sum, p) => sum + (p.amountPaid || 0), 0);
 
     const pendingOnly = payments.filter(p => p.status !== 'paid' && !p.deleted);
     const monthlyPending = pendingOnly.filter(p => {

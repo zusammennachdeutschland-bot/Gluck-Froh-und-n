@@ -12,6 +12,7 @@ import { shareFileNative } from '../services/downloadedFilesService';
 import { getSchoolSettings } from '../utils/schoolUtils';
 import { generateMonthlySchoolScheduleIcsEvents } from '../utils/schoolScheduleIcsUtils';
 import { resolveActiveMeetingLinkForLesson } from '../services/zoomSessionStandardizer';
+import { escapeIcsText, foldIcsLine, ICS_TIMEZONE } from '../utils/exportUtils';
 
 interface ExportMonthlyCalendarModalProps {
   onClose: () => void;
@@ -125,7 +126,7 @@ export const ExportMonthlyCalendarModal: React.FC<ExportMonthlyCalendarModalProp
       'PRODID:-//Glück//Teacher Assistant Calendar//EN',
       'CALSCALE:GREGORIAN',
       'METHOD:PUBLISH',
-      'X-WR-CALNAME:Glück Schedule - ' + MONTH_NAMES_DISPLAY[selectedMonth] + ' ' + selectedYear
+      foldIcsLine('X-WR-CALNAME:Glück Schedule - ' + MONTH_NAMES_DISPLAY[selectedMonth] + ' ' + selectedYear)
     ];
 
     const exportedGroupIds = new Set<string>();
@@ -155,7 +156,7 @@ export const ExportMonthlyCalendarModal: React.FC<ExportMonthlyCalendarModalProp
       const paymentCycle = targetGroup?.paymentCycle || 'Per Lesson';
 
       const studentListText = groupStudents.length > 0 
-        ? groupStudents.map(s => `• ${s.name} (${s.grade || grade})`).join('\\n')
+        ? groupStudents.map(s => `• ${s.name} (${s.grade || grade})`).join('\n')
         : (l.studentName ? `• ${l.studentName}` : 'No students listed');
 
       const cleanDate = l.date.replace(/-/g, '');
@@ -174,37 +175,39 @@ export const ExportMonthlyCalendarModal: React.FC<ExportMonthlyCalendarModalProp
       const uid = `lesson_${l.id}_${cleanDate}@teacherassistant`;
       const summary = `🇩🇪 German Lesson - ${groupName}`;
 
-      let desc = `Group: ${groupName}\\n\\nStudents:\\n${studentListText}\\n\\nGrade: ${grade}\\nType: ${lessonType.toUpperCase()}\\nPayment: ${price} EGP (${paymentCycle})`;
+      let desc = `Group: ${groupName}\n\nStudents:\n${studentListText}\n\nGrade: ${grade}\nType: ${lessonType.toUpperCase()}\nPayment: ${price} EGP (${paymentCycle})`;
       if (lessonType === 'online' && zoomLink) {
-        desc += `\\n\\nZoom Link:\\n${zoomLink}`;
+        desc += `\n\nZoom Link:\n${zoomLink}`;
       } else if (address) {
-        desc += `\\n\\nAddress:\\n${address}`;
+        desc += `\n\nAddress:\n${address}`;
       }
 
+      // Review16: TZID=Africa/Cairo (was floating), escaped text, and
+      // 75-octet UTF-8-safe folding for Arabic names.
       icsLines.push('BEGIN:VEVENT');
-      icsLines.push(`UID:${uid}`);
+      icsLines.push(foldIcsLine(`UID:${uid}`));
       icsLines.push(`DTSTAMP:${new Date().toISOString().replace(/[-:]/g, '').split('.')[0]}Z`);
-      icsLines.push(`DTSTART:${startDT}`);
-      icsLines.push(`DTEND:${endDT}`);
-      icsLines.push(`SUMMARY:${summary}`);
-      icsLines.push(`DESCRIPTION:${desc}`);
+      icsLines.push(`DTSTART;TZID=${ICS_TIMEZONE}:${startDT}`);
+      icsLines.push(`DTEND;TZID=${ICS_TIMEZONE}:${endDT}`);
+      icsLines.push(foldIcsLine(`SUMMARY:${escapeIcsText(summary)}`));
+      icsLines.push(foldIcsLine(`DESCRIPTION:${escapeIcsText(desc)}`));
       if (zoomLink) {
-        icsLines.push(`LOCATION:${zoomLink}`);
+        icsLines.push(foldIcsLine(`LOCATION:${escapeIcsText(zoomLink)}`));
       } else if (address) {
-        icsLines.push(`LOCATION:${address}`);
+        icsLines.push(foldIcsLine(`LOCATION:${escapeIcsText(address)}`));
       }
 
       // Reminders: 30 mins before, 10 mins before
       icsLines.push('BEGIN:VALARM');
       icsLines.push('TRIGGER:-PT30M');
       icsLines.push('ACTION:DISPLAY');
-      icsLines.push(`DESCRIPTION:Reminder: ${summary} in 30 minutes`);
+      icsLines.push(foldIcsLine(`DESCRIPTION:${escapeIcsText(`Reminder: ${summary} in 30 minutes`)}`));
       icsLines.push('END:VALARM');
 
       icsLines.push('BEGIN:VALARM');
       icsLines.push('TRIGGER:-PT10M');
       icsLines.push('ACTION:DISPLAY');
-      icsLines.push(`DESCRIPTION:Reminder: ${summary} in 10 minutes`);
+      icsLines.push(foldIcsLine(`DESCRIPTION:${escapeIcsText(`Reminder: ${summary} in 10 minutes`)}`));
       icsLines.push('END:VALARM');
 
       icsLines.push('END:VEVENT');

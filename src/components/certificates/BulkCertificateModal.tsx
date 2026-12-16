@@ -144,13 +144,21 @@ export const BulkCertificateModal: React.FC<BulkCertificateModalProps> = ({
       }
     }
 
-    // Apply and persist any edited recipient names to the students
-    const namesToUpdate = Object.entries(latinNamesEdits)
-      .filter(([_, certName]) => typeof certName === 'string' && certName.trim().length > 0)
-      .map(([studentId, certificateName]) => ({
-        studentId,
-        certificateName: (certificateName as string).trim()
-      }));
+    // Apply and persist edited LATIN recipient names — only for
+    // students actually selected, and only in a Latin language.
+    // #22: in Arabic the input holds the Arabic name; persisting it
+    // overwrote the saved Latin certificateName, and edits of
+    // deselected students were saved too.
+    const targetIds = new Set(targetStudents.map(st => st.id));
+    const namesToUpdate = (language === 'en' || language === 'de')
+      ? Object.entries(latinNamesEdits)
+          .filter(([studentId, certName]) => targetIds.has(studentId)
+            && typeof certName === 'string' && certName.trim().length > 0)
+          .map(([studentId, certificateName]) => ({
+            studentId,
+            certificateName: (certificateName as string).trim()
+          }))
+      : [];
     
     if (namesToUpdate.length > 0) {
       updateStudentCertificateNamesBulk(namesToUpdate);
@@ -174,7 +182,10 @@ export const BulkCertificateModal: React.FC<BulkCertificateModalProps> = ({
         studentId: student.id,
         studentName: student.name,
         recipientName: recipientName,
-        studentCertificateName: (customVal || student.certificateName || recipientName).trim(),
+        // #22: the Latin name field never takes the Arabic recipient.
+        studentCertificateName: ((language === 'en' || language === 'de') && customVal?.trim()
+          ? customVal.trim()
+          : (student.certificateName || '')).trim() || undefined,
         groupId: student.groupId,
         groupName: grp?.name,
         type,

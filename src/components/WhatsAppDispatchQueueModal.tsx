@@ -46,6 +46,7 @@ import {
 } from '../utils/whatsappQueueUtils';
 import { DuePaymentCycle } from '../utils/paymentUtils';
 import { getDuePaymentRemindersUi } from '../utils/moneyUi20261215';
+import { resolveGroupInviteLink } from '../utils/reportCardShare';
 import { findReminderPreviousHomework } from './LessonReminderModal';
 import { resolveCanonicalZoomLinkStatus } from '../services/zoomSessionStandardizer';
 import { 
@@ -499,6 +500,9 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
   const [saveError, setSaveError] = useState<string | null>(null);
   const [editedPreviewText, setEditedPreviewText] = useState<string>('');
   const [isEditingActiveMessage, setIsEditingActiveMessage] = useState<boolean>(false);
+  // Review 13 #62: edited text is kept per student+template+recipient
+  // — switching away and back must not silently discard the edit.
+  const editedByKeyRef = useRef<Map<string, string>>(new Map());
 
   // Sync to localStorage
   const syncToStorage = (newSent: Record<string, string>, newSkipped: Set<string>) => {
@@ -913,11 +917,17 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
     [pendingDispatchEntries, effectiveDateStr, morningMode]
   );
 
-  // Reset custom edit when active student changes
-  useEffect(() => {
-    setIsEditingActiveMessage(false);
-    setEditedPreviewText('');
-  }, [currentIndex, templateType, recipientTarget]);
+  const editedMessageKey = `${activeStudent?.id || ''}|${templateType}|${recipientTarget}`;
+  // Restore this student/template/recipient's edit (if any) on switch,
+  // during render so the previous student's edit is never sendable
+  // for the new student, even for one frame.
+  const [lastEditedMessageKey, setLastEditedMessageKey] = useState(editedMessageKey);
+  if (editedMessageKey !== lastEditedMessageKey) {
+    setLastEditedMessageKey(editedMessageKey);
+    const saved = editedByKeyRef.current.get(editedMessageKey);
+    setIsEditingActiveMessage(Boolean(saved));
+    setEditedPreviewText(saved || '');
+  }
 
   // Idea 13 — one contact resolution for the whole queue, honouring the
   // current recipient target exactly like the send button does: when the
@@ -1191,6 +1201,17 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
   const handleSendGroup = async () => {
     if (!activeLessonGroup || groupSendEntries.length < 2) return;
     if (isSendingRef.current || isSending || pendingSendConfirm || pendingGroupSendConfirm) return;
+    // Review 12 #16: normalize/validate the stored invite BEFORE any
+    // side effect — a schemeless link opened a blank page and the
+    // confirm prompt could still mark the group sent. A stored but
+    // invalid link fails honestly here; no link keeps the wa.me
+    // picker fallback below.
+    const storedGroupLink = (activeLessonGroup.whatsAppGroupLink || '').trim();
+    const groupLink = resolveGroupInviteLink(storedGroupLink);
+    if (storedGroupLink && !groupLink) {
+      inAppToast(_t('رابط مجموعة واتساب المحفوظ غير صالح — صحّحه من بيانات المجموعة (يجب أن يكون رابط دعوة chat.whatsapp.com) ثم حاول مرة أخرى. لم يُرسَل شيء.', 'The saved WhatsApp group link is invalid — fix it in the group details (it must be a chat.whatsapp.com invite link) and try again. Nothing was sent.', 'Der gespeicherte WhatsApp-Gruppenlink ist ungültig — bitte in den Gruppendetails korrigieren (chat.whatsapp.com-Einladungslink). Es wurde nichts gesendet.'));
+      return;
+    }
     isSendingRef.current = true;
     setIsSending(true);
     try {
@@ -1227,7 +1248,6 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
 
       // 3. Open the WhatsApp group (stored invite link, else wa.me with
       // the prefilled text so the teacher picks the group by hand).
-      const groupLink = (activeLessonGroup.whatsAppGroupLink || '').trim();
       window.open(groupLink || buildWhatsAppUrl('', textToSend), '_blank');
 
       const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -2128,7 +2148,10 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                       type="button"
                       onClick={() => {
                         if (!isEditingActiveMessage) {
-                          setEditedPreviewText(activeMessageText);
+                          setEditedPreviewText(editedByKeyRef.current.get(editedMessageKey) ?? activeMessageText);
+                        } else {
+                          editedByKeyRef.current.delete(editedMessageKey);
+                          setEditedPreviewText('');
                         }
                         setIsEditingActiveMessage(!isEditingActiveMessage);
                       }}
@@ -2142,7 +2165,10 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                   {isEditingActiveMessage ? (
                     <textarea
                       value={editedPreviewText}
-                      onChange={(e) => setEditedPreviewText(e.target.value)}
+                      onChange={(e) => {
+                        setEditedPreviewText(e.target.value);
+                        editedByKeyRef.current.set(editedMessageKey, e.target.value);
+                      }}
                       rows={6}
                       className="w-full p-2.5 bg-surface border-2 border-primary/50 rounded-xl text-xs leading-relaxed text-text-main focus:outline-none focus:ring-2 focus:ring-primary/40 font-sans"
                     />
@@ -2701,11 +2727,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                 return (
                   <div
                     key={st.id}
-                    onClick={() => {
-                      setCurrentIndex(idx);
-                      setShowStudentsListDrawer(false);
-                    }}
-                    className={`p-2 rounded-xl border transition-all flex items-center justify-between gap-2 cursor-pointer ${
+                    className={`p-2 rounded-xl border transition-all flex items-center justify-between gap-2 ${
                       isCurrent
                         ? 'bg-primary/10 dark:bg-primary/20 border-primary/50 shadow-xs ring-2 ring-primary/20'
                         : isSent
@@ -2715,7 +2737,19 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                             : 'bg-surface border-surface-border hover:bg-slate-50'
                     }`}
                   >
-                    <div className="flex items-center gap-2 min-w-0">
+                    {/* Review 13 #63: the row's main area is a real
+                        button (keyboard + screen-reader reachable);
+                        the copy button stays a sibling, not nested. */}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCurrentIndex(idx);
+                        setShowStudentsListDrawer(false);
+                      }}
+                      aria-label={st.name}
+                      aria-current={isCurrent ? 'true' : undefined}
+                      className="flex items-center gap-2 min-w-0 flex-1 text-start cursor-pointer rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
+                    >
                       <div className={`w-5 h-5 rounded-md flex items-center justify-center font-black text-[10px] shrink-0 ${
                         isCurrent
                           ? 'bg-primary text-white'
@@ -2746,7 +2780,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                           </span>
                         </div>
                       </div>
-                    </div>
+                    </button>
 
                     <div className="flex items-center gap-1 shrink-0">
                       {/* Idea 12 — "copy only" for this row: copies the row's

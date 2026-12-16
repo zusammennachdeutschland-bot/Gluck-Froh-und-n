@@ -34,6 +34,7 @@ import {
   APP_ROOT_FOLDER,
   SUBFOLDER_BY_CATEGORY,
   getDownloadedFilesRegistry,
+  hydrateDownloadedFilesRegistry,
   deleteDownloadedFileRecord,
   clearDownloadedFilesRegistry,
   reshareRegisteredFileToWhatsApp,
@@ -57,6 +58,9 @@ export const DownloadedFilesSection: React.FC = () => {
 
   const refreshRegistry = () => {
     setRecords(getDownloadedFilesRegistry());
+    // R14-15: show the full IndexedDB registry, not the possibly
+    // quota-truncated localStorage mirror.
+    void hydrateDownloadedFilesRegistry().then((full) => setRecords([...full])).catch(() => {});
   };
 
   useEffect(() => {

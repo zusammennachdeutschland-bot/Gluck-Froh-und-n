@@ -14,7 +14,18 @@ public class MainActivity extends BridgeActivity {
         final Thread.UncaughtExceptionHandler defaultHandler = Thread.getDefaultUncaughtExceptionHandler();
         Thread.setDefaultUncaughtExceptionHandler((thread, throwable) -> {
             Log.e(TAG, "Caught unexpected background exception in thread " + thread.getName(), throwable);
-            // If it's a fatal main thread exception, defer to default handler only if strictly needed
+            // R14-55: never swallow silently — persist the last crash so
+            // it is diagnosable, and let fatal Errors (OOM etc.) crash.
+            try {
+                getSharedPreferences("CapacitorStorage", MODE_PRIVATE).edit()
+                    .putString("last_background_crash",
+                        System.currentTimeMillis() + " " + thread.getName() + ": " + throwable)
+                    .apply();
+            } catch (Throwable ignored) {}
+            if (throwable instanceof Error) {
+                if (defaultHandler != null) defaultHandler.uncaughtException(thread, throwable);
+                return;
+            }
             if (thread.getId() != android.os.Looper.getMainLooper().getThread().getId()) {
                 Log.w(TAG, "Suppressed background thread crash to keep UI alive.");
                 return;
@@ -26,39 +37,39 @@ public class MainActivity extends BridgeActivity {
 
         try {
             SplashScreen.installSplashScreen(this);
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) { Log.e(TAG, "SplashScreen install failed", t); }
 
         try {
             registerPlugin(WidgetManagerPlugin.class);
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) { Log.e(TAG, \"Plugin registration failed: WidgetManagerPlugin\", t); }
 
         try {
             registerPlugin(LiveTimerPlugin.class);
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) { Log.e(TAG, \"Plugin registration failed: LiveTimerPlugin\", t); }
 
         try {
             registerPlugin(ContactsManagerPlugin.class);
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) { Log.e(TAG, \"Plugin registration failed: ContactsManagerPlugin\", t); }
 
         try {
             registerPlugin(GoogleCredentialAuthPlugin.class);
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) { Log.e(TAG, \"Plugin registration failed: GoogleCredentialAuthPlugin\", t); }
 
         try {
             registerPlugin(GrainSecureBridgePlugin.class);
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) { Log.e(TAG, \"Plugin registration failed: GrainSecureBridgePlugin\", t); }
 
         try {
             registerPlugin(ZoomSecureBridgePlugin.class);
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) { Log.e(TAG, \"Plugin registration failed: ZoomSecureBridgePlugin\", t); }
 
         try {
             registerPlugin(AppUpdateInstallerPlugin.class);
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) { Log.e(TAG, \"Plugin registration failed: AppUpdateInstallerPlugin\", t); }
 
         try {
             registerPlugin(WhatsAppDirectSharePlugin.class);
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) { Log.e(TAG, \"Plugin registration failed: WhatsAppDirectSharePlugin\", t); }
 
         try {
             // Auto Payment Detection (2026-12-11): SmsReaderPlugin is a
@@ -68,7 +79,7 @@ public class MainActivity extends BridgeActivity {
             // call throws Unimplemented, which the TS side swallows as
             // "permission not granted" and no system dialog ever appears.
             registerPlugin(SmsReaderPlugin.class);
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) { Log.e(TAG, \"Plugin registration failed: SmsReaderPlugin\", t); }
 
         super.onCreate(savedInstanceState);
 
@@ -80,7 +91,7 @@ public class MainActivity extends BridgeActivity {
             settings.setSupportZoom(false);
             settings.setBuiltInZoomControls(false);
             settings.setDisplayZoomControls(false);
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) { Log.e(TAG, "WebView zoom settings failed", t); }
     }
 }
 

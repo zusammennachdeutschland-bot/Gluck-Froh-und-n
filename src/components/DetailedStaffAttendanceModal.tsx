@@ -11,6 +11,7 @@ import {
 } from '../types';
 import {
   calculateStaffAttendanceMetrics,
+  recordMatchesStage,
   isDateInCurrentWeek,
   isDateInCurrentMonth,
   SYSTEM_STAGES
@@ -102,13 +103,13 @@ export const DetailedStaffAttendanceModal: React.FC<DetailedStaffAttendanceModal
   const filteredRecords = useMemo(() => {
     return attendanceRecords.filter(r => {
       if (r.deleted) return false;
-      if (selectedStage !== 'all' && r.stageName && r.stageName !== selectedStage) return false;
+      if (!recordMatchesStage(r, teachers, schoolSettings, selectedStage)) return false;
       // S8-163: detailed logs must honour the selected period too.
       if (activeRange === 'this_week' && !isDateInCurrentWeek(r.date)) return false;
       if (activeRange === 'this_month' && !isDateInCurrentMonth(r.date)) return false;
       return true;
     }).sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-  }, [attendanceRecords, selectedStage, activeRange]);
+  }, [attendanceRecords, selectedStage, activeRange, teachers, schoolSettings]);
 
   // S8-163: print a standalone document. Bare window.print() produced a
   // blank page because the global print CSS only reveals

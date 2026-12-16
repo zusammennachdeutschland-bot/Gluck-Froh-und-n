@@ -48,11 +48,42 @@ public class ScheduleDayWidget extends AppWidgetProvider {
         }
     }
 
+    static final int MAX_DAY_OFFSET = 31;
+
+    /**
+     * R14-53: the day offset is anchored to the date it was set. When
+     * the calendar day changes it resets to today instead of silently
+     * pointing at a different day forever; it is also clamped, since
+     * the receiver is exported and any app can broadcast the actions.
+     */
+    static int resolveDayOffset(Context context, int appWidgetId) {
+        SharedPreferences prefs = context.getSharedPreferences("CapacitorStorage", Context.MODE_PRIVATE);
+        String today = getTargetDateString(0);
+        String anchoredDate = prefs.getString("widget_schedule_day_offset_date_" + appWidgetId, null);
+        int offset = prefs.getInt("widget_schedule_day_offset_" + appWidgetId, 0);
+        if (anchoredDate == null || !anchoredDate.equals(today)) {
+            offset = 0;
+            prefs.edit()
+                .putInt("widget_schedule_day_offset_" + appWidgetId, 0)
+                .putString("widget_schedule_day_offset_date_" + appWidgetId, today)
+                .apply();
+        }
+        return Math.max(-MAX_DAY_OFFSET, Math.min(MAX_DAY_OFFSET, offset));
+    }
+
+    static void storeDayOffset(Context context, int appWidgetId, int offset) {
+        SharedPreferences prefs = context.getSharedPreferences("CapacitorStorage", Context.MODE_PRIVATE);
+        int clamped = Math.max(-MAX_DAY_OFFSET, Math.min(MAX_DAY_OFFSET, offset));
+        prefs.edit()
+            .putInt("widget_schedule_day_offset_" + appWidgetId, clamped)
+            .putString("widget_schedule_day_offset_date_" + appWidgetId, getTargetDateString(0))
+            .apply();
+    }
+
     static void updateAppWidget(Context context, AppWidgetManager appWidgetManager, int appWidgetId) {
         RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.widget_interactive_schedule);
 
-        SharedPreferences prefs = context.getSharedPreferences("CapacitorStorage", Context.MODE_PRIVATE);
-        int offset = prefs.getInt("widget_schedule_day_offset_" + appWidgetId, 0);
+        int offset = resolveDayOffset(context, appWidgetId);
 
         String headerText = getFormattedDateHeader(context, offset);
         views.setTextViewText(R.id.tv_schedule_date_title, headerText);
@@ -127,32 +158,33 @@ public class ScheduleDayWidget extends AppWidgetProvider {
     }
     
     @Override
+    public void onDeleted(Context context, int[] appWidgetIds) {
+        SharedPreferences prefs = context.getSharedPreferences("CapacitorStorage", Context.MODE_PRIVATE);
+        SharedPreferences.Editor editor = prefs.edit();
+        for (int id : appWidgetIds) {
+            editor.remove("widget_schedule_day_offset_" + id);
+            editor.remove("widget_schedule_day_offset_date_" + id);
+        }
+        editor.apply();
+    }
+
+    @Override
     public void onReceive(Context context, Intent intent) {
         super.onReceive(context, intent);
         String action = intent.getAction();
         AppWidgetManager appWidgetManager = AppWidgetManager.getInstance(context);
 
-        if (ACTION_SCHEDULE_PREV_DAY.equals(action)) {
+        if (ACTION_SCHEDULE_PREV_DAY.equals(action)
+                || ACTION_SCHEDULE_NEXT_DAY.equals(action)
+                || ACTION_SCHEDULE_TODAY.equals(action)) {
             int widgetId = intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID);
-            if (widgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
-                SharedPreferences prefs = context.getSharedPreferences("CapacitorStorage", Context.MODE_PRIVATE);
-                int currentOffset = prefs.getInt("widget_schedule_day_offset_" + widgetId, 0);
-                prefs.edit().putInt("widget_schedule_day_offset_" + widgetId, currentOffset - 1).apply();
-                updateAppWidget(context, appWidgetManager, widgetId);
-            }
-        } else if (ACTION_SCHEDULE_NEXT_DAY.equals(action)) {
-            int widgetId = intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID);
-            if (widgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
-                SharedPreferences prefs = context.getSharedPreferences("CapacitorStorage", Context.MODE_PRIVATE);
-                int currentOffset = prefs.getInt("widget_schedule_day_offset_" + widgetId, 0);
-                prefs.edit().putInt("widget_schedule_day_offset_" + widgetId, currentOffset + 1).apply();
-                updateAppWidget(context, appWidgetManager, widgetId);
-            }
-        } else if (ACTION_SCHEDULE_TODAY.equals(action)) {
-            int widgetId = intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID);
-            if (widgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
-                SharedPreferences prefs = context.getSharedPreferences("CapacitorStorage", Context.MODE_PRIVATE);
-                prefs.edit().putInt("widget_schedule_day_offset_" + widgetId, 0).apply();
+            // R14-53: only real widgets of this provider may be moved.
+            if (widgetId != AppWidgetManager.INVALID_APPWIDGET_ID
+                    && appWidgetManager.getAppWidgetInfo(widgetId) != null) {
+                int currentOffset = resolveDayOffset(context, widgetId);
+                int next = ACTION_SCHEDULE_TODAY.equals(action) ? 0
+                    : currentOffset + (ACTION_SCHEDULE_NEXT_DAY.equals(action) ? 1 : -1);
+                storeDayOffset(context, widgetId, next);
                 updateAppWidget(context, appWidgetManager, widgetId);
             }
         } else if (AppWidgetManager.ACTION_APPWIDGET_UPDATE.equals(action)) {

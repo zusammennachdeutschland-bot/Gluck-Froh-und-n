@@ -301,6 +301,7 @@ function MainApp() {
 
   const [quickTransactionType, setQuickTransactionType] = useState<'income' | 'expense' | 'transfer' | null>(null);
   const [pendingLessonId, setPendingLessonId] = useState<string | null>(null);
+  const pendingLessonAtRef = useRef(0);
 
   const openSettingsIntegrations = useCallback(() => {
     try {
@@ -414,6 +415,9 @@ function MainApp() {
         if (targetLesson) {
           openLessonControl(targetLesson);
         } else {
+          // R14-52: arm with a timestamp — a lesson that only appears
+          // much later (sync/restore) must not pop open unexpectedly.
+          pendingLessonAtRef.current = Date.now();
           setPendingLessonId(lessonId);
         }
       }
@@ -531,15 +535,24 @@ function MainApp() {
     handleDeepLinkRef.current = handleDeepLink;
   }, [handleDeepLink]);
 
-  // Check pending lesson once lessons load
+  // Check pending lesson once lessons load (R14-52: expires after 60s)
   useEffect(() => {
-    if (pendingLessonId && lessons.length > 0) {
+    if (!pendingLessonId) return;
+    const expiresIn = 60000 - (Date.now() - pendingLessonAtRef.current);
+    if (expiresIn <= 0) {
+      setPendingLessonId(null);
+      return;
+    }
+    if (lessons.length > 0) {
       const target = lessons.find(l => l.id === pendingLessonId);
       if (target) {
         openLessonControl(target);
         setPendingLessonId(null);
+        return;
       }
     }
+    const timer = setTimeout(() => setPendingLessonId(null), expiresIn);
+    return () => clearTimeout(timer);
   }, [pendingLessonId, lessons, openLessonControl]);
 
   // Handle outside-the-app notification actions and clicks (Start lesson, Snooze, Dismiss)

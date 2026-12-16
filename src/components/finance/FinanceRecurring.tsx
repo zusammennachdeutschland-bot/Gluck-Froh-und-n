@@ -25,10 +25,16 @@ export const computeRecurringCatchUp = (
   baseDueStr: string,
   todayStr: string,
   frequency: FinanceRecurringType['frequency'],
-  amount: number
+  amount: number,
+  // Review 2026-12-16 (#7): the bill's ORIGINAL due day (dueDayOfMonth).
+  // Anchoring on the base date alone loses it across payments: Jan 31
+  // pays to Feb 28, and the next payment then anchors on 28 forever.
+  anchorDay?: number
 ): RecurringCatchUpResult => {
   const baseDate = parseLocalDate(baseDueStr);
-  const dayOfMonth = baseDate.getDate();
+  const dayOfMonth = anchorDay && anchorDay >= 1 && anchorDay <= 31
+    ? Math.floor(anchorDay)
+    : baseDate.getDate();
   const todayMidnight = parseLocalDate(todayStr);
 
   const advanceOnce = (d: Date): Date => {
@@ -127,7 +133,10 @@ export const FinanceRecurring: React.FC = () => {
     setTimeout(() => payingRef.current.delete(rec.id), 1500);
 
     // M22 (2026-12-06): no explicit account → the DEFAULT cash account.
-    const accId = selectedAccountId || rec.accountId || resolveFinanceAccountId(undefined, financeAccounts);
+    // Review 2026-12-16 (#1/#6): resolve through the same helper the
+    // select displays, so a deleted linked account pays from — and
+    // shows — the default, never a hidden different account.
+    const accId = resolveFinanceAccountId(selectedAccountId || freshest.accountId, financeAccounts);
     if (!accId) return;
 
     const todayStr = formatLocalDate();
@@ -153,17 +162,25 @@ export const FinanceRecurring: React.FC = () => {
     // as skipped on the bill — one payment settles the most recent period
     // only; the missed ones are NOT silently forgiven.
     const baseDueStr = freshest.nextDueDate || freshest.startDate || todayStr;
-    const { nextDueDate, skippedPeriods } = computeRecurringCatchUp(baseDueStr, todayStr, rec.frequency, rec.amount);
+    // #7: keep the original due day across the February clamp — persist
+    // it on the bill the first time we pay, then anchor on it forever.
+    const anchorDay = freshest.dueDayOfMonth && freshest.dueDayOfMonth >= 1 && freshest.dueDayOfMonth <= 31
+      ? Math.floor(freshest.dueDayOfMonth)
+      : parseLocalDate(baseDueStr).getDate();
+    const { nextDueDate, skippedPeriods } = computeRecurringCatchUp(baseDueStr, todayStr, rec.frequency, rec.amount, anchorDay);
 
     updateFinanceRecurring(rec.id, {
       lastPaidDate: todayStr,
       nextDueDate,
+      dueDayOfMonth: anchorDay,
       ...(skippedPeriods.length > 0
         ? { skippedPeriods: [...(freshest.skippedPeriods || []), ...skippedPeriods] }
         : {})
     });
 
     setPayingId(null);
+    // #1: the chosen account must not stick to the next bill's panel.
+    setSelectedAccountId('');
   };
 
   const getStatus = (rec: FinanceRecurringType) => {
@@ -384,8 +401,8 @@ export const FinanceRecurring: React.FC = () => {
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
                   {status !== 'inactive' && (
-                    <button 
-                      onClick={() => setPayingId(rec.id)}
+                    <button
+                      onClick={() => { setSelectedAccountId(''); setPayingId(rec.id); }}
                       className="bg-primary hover:bg-primary-hover text-white text-[11px] font-bold px-2.5 py-1 rounded-lg transition-all shadow-2xs ml-1 cursor-pointer active:scale-95"
                     >
                       {_t('دفع الآن', 'Pay', 'Zahlen')}
@@ -403,8 +420,8 @@ export const FinanceRecurring: React.FC = () => {
                   </h4>
                   <div className="mb-2 max-w-xs mx-auto w-full">
                     <label className="block text-[10px] text-text-muted mb-0.5">{_t('حساب الدفع', 'Account', 'Konto')}</label>
-                    <select 
-                      value={selectedAccountId || rec.accountId} 
+                    <select
+                      value={resolveFinanceAccountId(selectedAccountId || rec.accountId, financeAccounts)}
                       onChange={e => setSelectedAccountId(e.target.value)}
                       className="w-full px-2 py-1 bg-surface border border-surface-border rounded-lg text-xs font-bold focus:ring-1 focus:ring-primary outline-none"
                     >
@@ -414,8 +431,8 @@ export const FinanceRecurring: React.FC = () => {
                     </select>
                   </div>
                   <div className="flex gap-1.5 max-w-xs mx-auto w-full">
-                    <button 
-                      onClick={() => setPayingId(null)}
+                    <button
+                      onClick={() => { setPayingId(null); setSelectedAccountId(''); }}
                       className="flex-1 py-1 bg-surface-hover hover:bg-surface-border text-text-main rounded-lg text-xs font-bold transition-colors cursor-pointer"
                     >
                       {_t('إلغاء', 'Cancel', 'Abbrechen')}

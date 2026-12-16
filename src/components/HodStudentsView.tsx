@@ -10,6 +10,7 @@ import {
 import { useApp } from '../context/AppContext';
 import { HodGermanStudent, Complaint, StudentActionPlan } from '../types';
 import { storage } from '../services/storageService';
+import { buildCsv } from '../utils/exportUtils';
 import { ActionPlansView } from './ActionPlansView';
 import { HodFamiliesView, findSiblingGroups, SiblingGroup } from './HodFamiliesView';
 import { 
@@ -747,11 +748,13 @@ export const HodStudentsView: React.FC = () => {
   // Export CSV
   const handleExportCsv = () => {
     if (filteredStudents.length === 0) return;
-    const headers = 'ID,NameArabic,NameEnglish,Class,Gender,SecondLanguage,BusLine\n';
-    const rows = filteredStudents.map(s => 
-      `"${s.id}","${s.nameAr}","${s.nameEn}","${s.gradeClass}","${s.gender}","German","${s.busLine}"`
-    ).join('\n');
-    const blob = new Blob(['\uFEFF' + headers + rows], { type: 'text/csv;charset=utf-8;' });
+    // Review16: shared buildCsv — names were interpolated raw (quotes/
+    // commas/newlines broke rows; leading =/+/-/@ ran as Excel formulas).
+    const csv = buildCsv([
+      ['ID', 'NameArabic', 'NameEnglish', 'Class', 'Gender', 'SecondLanguage', 'BusLine'],
+      ...filteredStudents.map(s => [s.id, s.nameAr, s.nameEn, s.gradeClass, s.gender, 'German', s.busLine])
+    ]);
+    const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
