@@ -189,6 +189,22 @@ export function clampOtaPercent(v: unknown): number | null {
   if (!Number.isFinite(n) || n < 0) return null;
   return Math.min(100, Math.round(n));
 }
+/**
+ * What the plugin percent actually means (Capgo DownloadService /
+ * CapgoUpdater, verified in the bundled native source 2026-12-16):
+ * the zip download reports its real fraction but CLAMPED to 10–70, so
+ * the number sits at 70 while the last ~30% still downloads; unzipping
+ * then reports 75–90, and 100 = done. Abdo asked why it "stops at 70%
+ * with 3.x of 4 MB downloaded" — the UI must name the stage instead of
+ * showing a bare percent that looks stuck.
+ */
+export type OtaProgressStage = 'downloading' | 'downloading-tail' | 'unpacking' | 'finishing';
+export function otaProgressStage(percent: number | null): OtaProgressStage {
+  if (percent === null || percent < 70) return 'downloading';
+  if (percent < 75) return 'downloading-tail';
+  if (percent <= 90) return 'unpacking';
+  return 'finishing';
+}
 function setOtaState(patch: Partial<OtaDownloadState>): void {
   otaState = { ...otaState, ...patch };
   try { window.dispatchEvent(new CustomEvent(OTA_PROGRESS_EVENT, { detail: otaState })); } catch { /* ignore */ }

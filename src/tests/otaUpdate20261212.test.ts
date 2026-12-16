@@ -1,6 +1,6 @@
 import assert from 'node:assert';
 // @ts-ignore - pure helper only; plugin import is side-effect free under tsx
-import { shouldApplyOta, clampOtaPercent, OTA_GITHUB_API_URL, OTA_GITHUB_BUNDLE_URL, OTA_GITHUB_MANIFEST_URL, shouldThrottleOtaCheck } from '../shared/otaUpdate';
+import { shouldApplyOta, clampOtaPercent, otaProgressStage, OTA_GITHUB_API_URL, OTA_GITHUB_BUNDLE_URL, OTA_GITHUB_MANIFEST_URL, shouldThrottleOtaCheck } from '../shared/otaUpdate';
 
 const sum = 'a'.repeat(64);
 assert.equal(shouldApplyOta({ version: 'abc', url: '/ota/bundle.zip', checksum: sum }, 'bundled', null), true);
@@ -124,4 +124,19 @@ assert.ok(!otaSrc.includes('hit?.id && !getPendingOta()'), 'stale record cannot 
 assert.ok(otaSrc.includes('bundleExistsOnDevice(pending.id, pending.version)'), 'existence check is version-aware');
 assert.ok(otaSrc.includes('let pendingMemory'), 'ready record held in memory when localStorage full');
 assert.ok(otaSrc.includes('if (pendingMemory) return pendingMemory'), 'getPending reads memory first');
+// Stage wording (Abdo 2026-12-16): plugin clamps download at 70%
+// while the last part downloads, unzips 75–90% — the card names the
+// stage so 70% does not look stuck at "3.x of 4 MB".
+assert.equal(otaProgressStage(null), 'downloading');
+assert.equal(otaProgressStage(0), 'downloading');
+assert.equal(otaProgressStage(69), 'downloading');
+assert.equal(otaProgressStage(70), 'downloading-tail');
+assert.equal(otaProgressStage(74), 'downloading-tail');
+assert.equal(otaProgressStage(75), 'unpacking');
+assert.equal(otaProgressStage(90), 'unpacking');
+assert.equal(otaProgressStage(91), 'finishing');
+assert.equal(otaProgressStage(100), 'finishing');
+assert.ok(card.includes('otaProgressStage(otaDl.percent)'), 'update card names the OTA stage');
+assert.ok(card.includes('النسبة بتقف عند 70%'), 'card explains the 70% plateau');
+assert.ok(card.includes('بيفك التحديث ويثبّته'), 'card says unpacking/installing after download');
 console.log('otaUpdate20261212 ready-state: all assertions passed');

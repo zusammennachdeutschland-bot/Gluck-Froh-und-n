@@ -48,7 +48,7 @@ import {
   subscribeApkDownloadProgress,
   writeWifiOnlyUpdateSetting
 } from '../shared/appUpdateInstallerPlugin';
-import { applyPendingOta, getOtaDiagnostic, getOtaDownloadState, getPendingOta, initOtaUpdates, OTA_PROGRESS_EVENT, OTA_READY_EVENT, reconcilePendingOtaFromDevice, type OtaDiagnostic, type OtaDownloadState } from '../shared/otaUpdate';
+import { applyPendingOta, getOtaDiagnostic, getOtaDownloadState, getPendingOta, initOtaUpdates, otaProgressStage, OTA_PROGRESS_EVENT, OTA_READY_EVENT, reconcilePendingOtaFromDevice, type OtaDiagnostic, type OtaDownloadState } from '../shared/otaUpdate';
 
 type Phase =
   | 'idle'
@@ -420,7 +420,19 @@ export default function AppUpdateCard() {
     (otaPending || otaDl.phase === 'ready')
       ? `${_t('النسخة الأونلاين', 'Online version', 'Online-Version')}: ${(otaPending?.version ?? otaDl.version)?.slice(0, 8) ?? '—'} · ${_t('جاهزة — دوس «طبّق الأونلاين»', 'ready — tap “Apply online update”', 'bereit — „Online-Update anwenden“ tippen')}${(otaPending?.sizeBytes ?? otaDl.sizeBytes) ? ` · ${formatDownloadSize((otaPending?.sizeBytes ?? otaDl.sizeBytes) as number)}` : ''}`
       : otaDl.phase === 'downloading'
-        ? `${_t('بينزّل التحديث الأونلاين', 'Downloading the online update', 'Online-Update wird heruntergeladen')}${otaDl.version ? ` · ${otaDl.version.slice(0, 8)}` : ''}${otaDl.downloadedBytes !== null && otaDl.sizeBytes ? ` · ${formatDownloadSize(otaDl.downloadedBytes)} / ${formatDownloadSize(otaDl.sizeBytes)}` : otaDl.sizeBytes ? ` · ${formatDownloadSize(otaDl.sizeBytes)}` : ''}${otaDl.percent !== null ? ` · ${otaDl.percent}%` : ''}`
+        // Stage wording (Abdo 2026-12-16: "ليه بيقف عند 70%… بيقول
+        // 4 ميجا ويحمل 3 وشوية"): the plugin clamps download progress
+        // at 70% while the last part still downloads, then unzips at
+        // 75–90% — say which stage it is in instead of a bare percent.
+        ? (() => {
+            const stage = otaProgressStage(otaDl.percent);
+            const ver = otaDl.version ? ` · ${otaDl.version.slice(0, 8)}` : '';
+            const pct = otaDl.percent !== null ? ` · ${otaDl.percent}%` : '';
+            if (stage === 'downloading-tail') return `${_t('بينزّل آخر جزء من التحديث — النسبة بتقف عند 70% لحد ما التنزيل يخلص، وبعدين يفك ويثبّت', 'Downloading the last part — the percent stays at 70% until the download finishes, then it unpacks and installs', 'Letzter Teil wird geladen — die Prozentzahl bleibt bei 70%, bis der Download fertig ist, dann wird entpackt und installiert')}${ver}${otaDl.sizeBytes ? ` · ${formatDownloadSize(otaDl.sizeBytes)}` : ''}`;
+            if (stage === 'unpacking') return `${_t('التنزيل خلص — بيفك التحديث ويثبّته', 'Download finished — unpacking and installing the update', 'Download fertig — Update wird entpackt und installiert')}${ver}${pct}`;
+            if (stage === 'finishing') return `${_t('بيجهّز التحديث للتطبيق', 'Preparing the update to apply', 'Update wird zum Anwenden vorbereitet')}${ver}${pct}`;
+            return `${_t('بينزّل التحديث الأونلاين', 'Downloading the online update', 'Online-Update wird heruntergeladen')}${ver}${otaDl.downloadedBytes !== null && otaDl.sizeBytes ? ` · ${formatDownloadSize(otaDl.downloadedBytes)} / ${formatDownloadSize(otaDl.sizeBytes)}` : otaDl.sizeBytes ? ` · ${formatDownloadSize(otaDl.sizeBytes)}` : ''}${pct}`;
+          })()
         : `${_t('النسخة الأونلاين', 'Online version', 'Online-Version')}: ${otaDiag?.version ?? '—'} · ${otaDl.phase === 'error' ? _t('تعذّر فحص الأونلاين', 'online check failed', 'Online-Prüfung fehlgeschlagen') : otaDl.phase === 'wifi-wait' ? _t('مستني واي فاي', 'waiting for Wi-Fi', 'wartet auf WLAN') : otaDl.phase === 'up-to-date' ? _t('محدث', 'up to date', 'aktuell') : otaDl.phase === 'checking' || otaChecking ? _t('جارٍ التحقق…', 'Checking…', 'Wird geprüft…') : _t('لم يتم الفحص بعد', 'Not checked yet', 'Noch nicht geprüft')}`;
 
   return (
