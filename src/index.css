@@ -280,6 +280,28 @@ html {
      light and dark (white/black accents: --primary is white in dark,
      icon flips via --primary-fg). Moves between tabs with a light
      140 ms shift (2026-12-03) — no glide, no trail. */
+  /* Drawer pushes the screen (2026-12-16): opening the side menu
+     slides + slightly scales the whole app shell away from the
+     drawer edge, so the page visibly moves instead of being covered.
+     Drawer sits on the trailing edge: right in LTR, left in RTL. */
+  [data-app-shell] {
+    transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1), border-radius 260ms ease;
+    will-change: transform;
+  }
+  html.drawer-push-open [data-app-shell] {
+    transform: translateX(-64px) scale(0.965);
+    border-radius: 24px;
+    overflow: hidden;
+  }
+  html[dir='rtl'].drawer-push-open [data-app-shell] {
+    transform: translateX(64px) scale(0.965);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    [data-app-shell] { transition: none; }
+    html.drawer-push-open [data-app-shell],
+    html[dir='rtl'].drawer-push-open [data-app-shell] { transform: none; }
+  }
+
   .liquid-glass-pill {
     background: var(--primary);
     box-shadow:

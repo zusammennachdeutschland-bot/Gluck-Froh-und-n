@@ -111,7 +111,15 @@ export async function migrateFromLocalStorageToIndexedDB(): Promise<void> {
 
     if (!isLocalStorageSupported) return;
 
-    const migratedKeysRaw = await storage.getItem<string[]>(MIGRATED_KEYS_KEY);
+    // Boot-speed (2026-12-16): the bookkeeping reads run in parallel —
+    // sequential awaits here (plus one debounced write per dynamic sent
+    // key below) held the boot skeleton for tens of seconds on a device
+    // with hundreds of accumulated sent markers.
+    const [migratedKeysRaw, previouslyFailed, migratedV2] = await Promise.all([
+      storage.getItem<string[]>(MIGRATED_KEYS_KEY),
+      getMigrationFailedKeys(),
+      storage.getItem<boolean>('dl_migrated_v2')
+    ]);
     const migratedKeys = new Set<string>(
       Array.isArray(migratedKeysRaw) ? migratedKeysRaw.filter((k) => typeof k === 'string') : []
     );
@@ -129,7 +137,6 @@ export async function migrateFromLocalStorageToIndexedDB(): Promise<void> {
     // IndexedDB value with the stale localStorage value, every launch,
     // forever. Retry ONLY the keys that failed last time; keys that
     // migrated cleanly are never touched again.
-    const previouslyFailed = await getMigrationFailedKeys();
     const fixedKeysToMigrate =
       previouslyFailed.length > 0
         ? Array.from(new Set([
@@ -159,14 +166,15 @@ export async function migrateFromLocalStorageToIndexedDB(): Promise<void> {
     }
 
     const failedKeys: string[] = [];
+    const migratedKeysSizeBefore = migratedKeys.size;
 
-    for (const key of keysToMigrate) {
+    const migrateKey = async (key: string): Promise<void> => {
       const value = window.localStorage.getItem(key);
       if (value === null) {
         // Nothing legacy to migrate for this key; a value written later
         // goes through storage.setItem (IndexedDB) directly.
         if (STORAGE_KEYS.includes(key)) migratedKeys.add(key);
-        continue;
+        return;
       }
       // R13-21/N24: never overwrite an existing IndexedDB value with the
       // localStorage mirror — it may be stale (quota-failed mirror write).
@@ -176,7 +184,7 @@ export async function migrateFromLocalStorageToIndexedDB(): Promise<void> {
         const existing = STORAGE_KEYS.includes(key) && (await storage.hasPrimaryItem(key));
         if (existing) {
           if (STORAGE_KEYS.includes(key)) migratedKeys.add(key);
-          continue;
+          return;
         }
       } catch { /* read failure: fall through and try the copy */ }
       if (value !== null) {
@@ -206,13 +214,24 @@ export async function migrateFromLocalStorageToIndexedDB(): Promise<void> {
           }
         }
       }
+    };
+
+    for (const key of fixedKeysToMigrate) {
+      await migrateKey(key);
     }
+    // Dynamic sent markers: parallel, so the whole set costs one
+    // debounce window instead of 250 ms per accumulated marker.
+    await Promise.all(dynamicSentKeys.map((key) => migrateKey(key)));
 
     // Persist progress even on partial failure so finished keys are
     // never re-copied; failed keys stay out of the set and retry.
-    try {
-      await storage.setItem(MIGRATED_KEYS_KEY, Array.from(migratedKeys));
-    } catch {}
+    // Skip the bookkeeping write entirely when nothing changed —
+    // it is another debounced write on every single boot otherwise.
+    if (migratedKeys.size !== migratedKeysSizeBefore) {
+      try {
+        await storage.setItem(MIGRATED_KEYS_KEY, Array.from(migratedKeys));
+      } catch {}
+    }
     if (failedKeys.length > 0) {
       // Migration is incomplete: record which keys failed and do NOT set
       // dl_migrated_v2, so the next app launch retries them — only the
@@ -227,10 +246,14 @@ export async function migrateFromLocalStorageToIndexedDB(): Promise<void> {
       return;
     }
 
-    try {
-      await storage.removeItem(MIGRATION_FAILED_KEYS_KEY);
-    } catch {}
-    await storage.setItem('dl_migrated_v2', true);
+    if (previouslyFailed.length > 0) {
+      try {
+        await storage.removeItem(MIGRATION_FAILED_KEYS_KEY);
+      } catch {}
+    }
+    if (migratedV2 !== true) {
+      await storage.setItem('dl_migrated_v2', true);
+    }
     console.log('Migration completed successfully.');
   } catch (err) {
     console.error('Migration failed with error:', err);

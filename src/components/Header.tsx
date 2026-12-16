@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { useApp } from '../context/AppContext';
 import { Lesson } from '../types';
 import { formatLocalDate, parseLocalDate } from '../utils/timeUtils';
@@ -64,7 +65,13 @@ export const Header: React.FC = () => {
       if (e.key === 'Escape') setShowMainMenuDrawer(false);
     };
     document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
+    // Drawer pushes the whole screen aside (Abdo, 2026-12-16) instead
+    // of only overlaying it — CSS in index.css transforms the shell.
+    document.documentElement.classList.add('drawer-push-open');
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      document.documentElement.classList.remove('drawer-push-open');
+    };
   }, [showMainMenuDrawer]);
 
   const isRtl = language === 'ar' || (typeof document !== 'undefined' && document.documentElement.dir === 'rtl');
@@ -417,7 +424,9 @@ export const Header: React.FC = () => {
         </div>
       </header>
 
-      {/* Main Menu Side Drawer (Opened by 3-Bars button) */}
+      {/* Main Menu Side Drawer — portalled to body so the pushed
+          shell transform cannot drag the drawer with it. */}
+      {createPortal(
       <AnimatePresence>
         {showMainMenuDrawer && (
           <div id="main-menu-drawer" role="dialog" aria-modal="true" aria-label="Main Menu" className="fixed inset-0 z-50 flex">
@@ -572,6 +581,7 @@ export const Header: React.FC = () => {
           </div>
         )}
       </AnimatePresence>
+      , document.body)}
  
       {/* Refresh Toast Notification */}
       {showToast && (

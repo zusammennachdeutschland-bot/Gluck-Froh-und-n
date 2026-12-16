@@ -3,8 +3,14 @@ import { useApp } from '../context/AppContext';
 import { 
   Home, Calendar, Users, Wallet, BarChart2, Settings, 
   History, Clock, Award, BookOpen, Layers, 
-  Gamepad2, Video, ShieldCheck
+  Gamepad2, Video, ShieldCheck, ChevronUp, ChevronDown, Plus, SlidersHorizontal, UserPlus, CalendarPlus
 } from 'lucide-react';
+import { motion, AnimatePresence } from 'motion/react';
+import {
+  DOCK_LONG_PRESS_MS,
+  DOCK_LONG_PRESS_MOVE_TOLERANCE_PX,
+  dockShortcutTabs,
+} from '../utils/dockGestures';
 import { calculateDuePaymentCycles } from '../utils/paymentUtils';
 import { ReorderBottomNavModal } from './ReorderBottomNavModal';
 import { usePendingUpdateAlert } from '../shared/appUpdateAlert';
@@ -25,7 +31,10 @@ export const BottomNav: React.FC = () => {
     students,
     groups,
     lessons,
-    payments
+    payments,
+    setIsAddStudentModalOpen,
+    setIsAddLessonModalOpen,
+    setIsAddGroupModalOpen
   } = useApp();
   
   // Review 12 #23: track WHICH due cycles were seen, not how many —
@@ -38,6 +47,42 @@ export const BottomNav: React.FC = () => {
   // near top -> expands and rises back. Icons, badges and the
   // selected pill stay visible in both states.
   const [dockCompact, setDockCompact] = useState(false);
+  // Dock upgrades (Abdo, 2026-12-16): long-press a tab for shortcuts,
+  // chevron expands the dock into the full menu. No search tab.
+  const [dockExpanded, setDockExpanded] = useState(false);
+  const [shortcutTab, setShortcutTab] = useState<string | null>(null);
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressStartRef = useRef<{ x: number; y: number } | null>(null);
+  const suppressClickUntilRef = useRef(0);
+  const cancelLongPress = () => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    longPressStartRef.current = null;
+  };
+  const startLongPress = (tabId: string, e: React.PointerEvent) => {
+    cancelLongPress();
+    longPressStartRef.current = { x: e.clientX, y: e.clientY };
+    longPressTimerRef.current = window.setTimeout(() => {
+      longPressTimerRef.current = null;
+      suppressClickUntilRef.current = Date.now() + 400;
+      setDockExpanded(false);
+      setDockCompact(false);
+      setShortcutTab(tabId);
+      try { navigator.vibrate?.(15); } catch { /* haptics optional */ }
+    }, DOCK_LONG_PRESS_MS);
+  };
+  const moveLongPress = (e: React.PointerEvent) => {
+    const start = longPressStartRef.current;
+    if (!start) return;
+    if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > DOCK_LONG_PRESS_MOVE_TOLERANCE_PX) {
+      cancelLongPress();
+    }
+  };
+  useEffect(() => cancelLongPress, []);
+  // Page switch closes any open dock panel.
+  useEffect(() => { setDockExpanded(false); setShortcutTab(null); }, [activeTab]);
   const dockMorphRef = useRef(initialDockMorphState);
   const scrollElRef = useRef<HTMLElement | null>(null);
   const ignoreScrollUntilRef = useRef(0);
@@ -200,21 +245,37 @@ export const BottomNav: React.FC = () => {
   // is outside the chosen dock tabs.
   const pill = dockPillGeometry(dockTabs.length, dockTabIds.indexOf(activeTab));
 
+  // Animated icons (2026-12-16): each tab's icon moves its own way on
+  // tap — gear spins, calendar flips, gamepad wiggles, home bounces.
+  const ICON_KEYFRAMES: Record<string, Keyframe[]> = {
+    home: [{ transform: 'translateY(0) scale(1)' }, { transform: 'translateY(-4px) scale(1.12)', offset: 0.45 }, { transform: 'translateY(0) scale(1)' }],
+    schedule: [{ transform: 'rotateX(0deg)' }, { transform: 'rotateX(70deg) scale(1.1)', offset: 0.5 }, { transform: 'rotateX(0deg)' }],
+    students: [{ transform: 'rotate(0deg)' }, { transform: 'rotate(-10deg) scale(1.12)', offset: 0.35 }, { transform: 'rotate(8deg)', offset: 0.7 }, { transform: 'rotate(0deg)' }],
+    payments: [{ transform: 'translateX(0)' }, { transform: 'translateX(-3px) rotate(-6deg)', offset: 0.3 }, { transform: 'translateX(3px) rotate(6deg)', offset: 0.65 }, { transform: 'translateX(0)' }],
+    settings: [{ transform: 'rotate(0deg)' }, { transform: 'rotate(120deg) scale(1.1)' }],
+    lernstudio: [{ transform: 'rotate(0deg) scale(1)' }, { transform: 'rotate(-14deg) scale(1.18)', offset: 0.4 }, { transform: 'rotate(10deg)', offset: 0.75 }, { transform: 'rotate(0deg) scale(1)' }],
+    grainRecordings: [{ transform: 'scale(1)' }, { transform: 'scale(1.22)', offset: 0.4 }, { transform: 'scale(0.94)', offset: 0.7 }, { transform: 'scale(1)' }],
+    reports: [{ transform: 'translateY(0)' }, { transform: 'translateY(3px) scaleY(0.85)', offset: 0.4 }, { transform: 'translateY(-2px) scaleY(1.08)', offset: 0.75 }, { transform: 'translateY(0)' }],
+  };
+  const animateIcon = (tabId: string, btn: HTMLElement) => {
+    if (prefersReducedMotion()) return;
+    const svg = btn.querySelector('svg');
+    svg?.animate(
+      ICON_KEYFRAMES[tabId] || [
+        { transform: 'scale(1)' },
+        { transform: 'scale(1.18)', offset: 0.5 },
+        { transform: 'scale(1)' },
+      ],
+      { duration: 340, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
+    );
+  };
+
   const handleTabClick = (tabId: string, btn: HTMLButtonElement) => {
+    if (Date.now() < suppressClickUntilRef.current) return;
+    animateIcon(tabId, btn);
+    setShortcutTab(null);
+    setDockExpanded(false);
     if (tabId === activeTab) return;
-    // Tapped icon gives a quick subtle pulse (2026-12-03: the old 420 ms
-    // spring pop went with the rejected travelling pill).
-    if (!prefersReducedMotion()) {
-      const svg = btn.querySelector('svg');
-      svg?.animate(
-        [
-          { transform: 'scale(1)' },
-          { transform: 'scale(1.15)', offset: 0.5 },
-          { transform: 'scale(1)' },
-        ],
-        { duration: 200, easing: 'ease-out' }
-      );
-    }
     setActiveTab(tabId as any);
   };
 
@@ -234,6 +295,107 @@ export const BottomNav: React.FC = () => {
       />
       <div className="absolute bottom-[calc(12px+env(safe-area-inset-bottom,0px))] left-1 sm:left-4 right-1 sm:right-4 z-40 max-w-lg mx-auto select-none pointer-events-none">
         <div className="relative w-full flex justify-center">
+          {/* Expand handle: dock grows into the full menu (2026-12-16) */}
+          <button
+            type="button"
+            aria-label={_t('كل الأقسام', 'All sections', 'Alle Bereiche')}
+            aria-expanded={dockExpanded}
+            onClick={() => { setShortcutTab(null); setDockCompact(false); setDockExpanded(v => !v); }}
+            className="absolute -top-5 left-1/2 -translate-x-1/2 z-[3] w-11 h-5 min-h-[20px] rounded-full bg-white/85 dark:bg-black/70 backdrop-blur-md border border-white/40 dark:border-white/10 shadow flex items-center justify-center text-text-muted pointer-events-auto cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+            style={{ WebkitTapHighlightColor: 'transparent' }}
+          >
+            {dockExpanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
+          </button>
+
+          {(dockExpanded || shortcutTab) && (
+            <button
+              type="button"
+              aria-label={_t('إغلاق', 'Close', 'Schließen')}
+              onClick={() => { setDockExpanded(false); setShortcutTab(null); }}
+              className="fixed inset-x-0 top-0 bottom-24 z-[2] cursor-default pointer-events-auto"
+              style={{ WebkitTapHighlightColor: 'transparent' }}
+            />
+          )}
+          <AnimatePresence>
+            {(dockExpanded || shortcutTab) && (
+              <motion.div
+                key={dockExpanded ? 'dock-expanded' : `dock-shortcuts-${shortcutTab}`}
+                initial={{ opacity: 0, y: 14, scale: 0.96 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: 10, scale: 0.97 }}
+                transition={prefersReducedMotion() ? { duration: 0 } : { type: 'spring', stiffness: 420, damping: 30 }}
+                className="absolute bottom-full mb-7 left-[4%] z-[4] w-[92%] pointer-events-auto"
+                style={{ transformOrigin: 'bottom center' }}
+              >
+                <div className="bg-white/90 dark:bg-black/80 backdrop-blur-md backdrop-saturate-125 border border-white/40 dark:border-white/10 rounded-[26px] shadow-[0_18px_44px_-8px_rgba(0,0,0,0.35)] p-2.5">
+                  {dockExpanded ? (
+                    <div className="grid grid-cols-4 gap-1" role="menu" aria-label={_t('كل الأقسام', 'All sections', 'Alle Bereiche')}>
+                      {(bottomNavOrder || Object.keys(allTabDefs)).map((id) => {
+                        const def = allTabDefs[id];
+                        if (!def) return null;
+                        const Icon = def.icon;
+                        const isActive = activeTab === id;
+                        return (
+                          <button
+                            key={id}
+                            type="button"
+                            role="menuitem"
+                            aria-label={def.label}
+                            title={def.label}
+                            aria-current={isActive ? 'page' : undefined}
+                            onClick={(e) => handleTabClick(id, e.currentTarget)}
+                            className={`min-h-[44px] rounded-2xl flex items-center justify-center px-1 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-primary ${isActive ? 'bg-primary text-primary-fg' : 'text-text-main hover:bg-surface-hover'}`}
+                            style={{ WebkitTapHighlightColor: 'transparent' }}
+                          >
+                            <span className="relative">
+                              <Icon className="w-6 h-6" />
+                              {def.badge ? (
+                                <span className={`absolute -top-1.5 -right-2 text-[10px] font-bold px-1 min-w-[16px] h-[16px] rounded-full flex items-center justify-center ${isActive ? 'bg-primary-fg text-primary' : 'bg-primary text-primary-fg'}`}>{def.badge}</span>
+                              ) : null}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : shortcutTab ? (
+                    <div className="flex flex-wrap items-center justify-center gap-1.5" role="menu" aria-label={allTabDefs[shortcutTab]?.label}>
+                      {shortcutTab === 'students' && (
+                        <>
+                          <button type="button" role="menuitem" aria-label={_t('طالب جديد', 'New student', 'Neuer Schüler')} title={_t('طالب جديد', 'New student', 'Neuer Schüler')} onClick={() => { setShortcutTab(null); setIsAddStudentModalOpen(true); }} className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-full bg-primary text-primary-fg flex items-center justify-center cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"><UserPlus className="w-5 h-5" /></button>
+                          <button type="button" role="menuitem" aria-label={_t('مجموعة جديدة', 'New group', 'Neue Gruppe')} title={_t('مجموعة جديدة', 'New group', 'Neue Gruppe')} onClick={() => { setShortcutTab(null); setIsAddGroupModalOpen(true); }} className="relative w-11 h-11 min-w-[44px] min-h-[44px] rounded-full bg-primary/10 text-primary flex items-center justify-center cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"><Users className="w-5 h-5" /><Plus className="absolute -top-0.5 -right-0.5 w-3.5 h-3.5" /></button>
+                        </>
+                      )}
+                      {(shortcutTab === 'schedule' || shortcutTab === 'home') && (
+                        <button type="button" role="menuitem" aria-label={_t('حصة جديدة', 'New lesson', 'Neue Lektion')} title={_t('حصة جديدة', 'New lesson', 'Neue Lektion')} onClick={() => { setShortcutTab(null); setIsAddLessonModalOpen(true); }} className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-full bg-primary text-primary-fg flex items-center justify-center cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"><CalendarPlus className="w-5 h-5" /></button>
+                      )}
+                      {shortcutTab === 'settings' && (
+                        <button type="button" role="menuitem" aria-label={_t('ترتيب الشريط', 'Reorder dock', 'Leiste anpassen')} title={_t('ترتيب الشريط', 'Reorder dock', 'Leiste anpassen')} onClick={() => { setShortcutTab(null); setIsReorderBottomNavOpen(true); }} className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-full bg-primary text-primary-fg flex items-center justify-center cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"><SlidersHorizontal className="w-5 h-5" /></button>
+                      )}
+                      {dockShortcutTabs(shortcutTab).map((id) => {
+                        const def = allTabDefs[id];
+                        if (!def) return null;
+                        const Icon = def.icon;
+                        return (
+                          <button
+                            key={id}
+                            type="button"
+                            role="menuitem"
+                            aria-label={def.label}
+                            title={def.label}
+                            onClick={(e) => handleTabClick(id, e.currentTarget)}
+                            className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-full bg-surface-hover text-text-main flex items-center justify-center cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                            style={{ WebkitTapHighlightColor: 'transparent' }}
+                          >
+                            <Icon className="w-5 h-5 text-primary" />
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : null}
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
           {/* Floating Dock near-transparent pure glass container */}
           <div
             dir="ltr"
@@ -275,6 +437,12 @@ export const BottomNav: React.FC = () => {
                 <button
                   key={tab.id}
                   onClick={(e) => handleTabClick(tab.id, e.currentTarget)}
+                  onPointerDown={(e) => startLongPress(tab.id, e)}
+                  onPointerMove={moveLongPress}
+                  onPointerUp={cancelLongPress}
+                  onPointerLeave={cancelLongPress}
+                  onPointerCancel={cancelLongPress}
+                  onContextMenu={(e) => e.preventDefault()}
                   className="relative z-[2] flex flex-1 min-w-0 items-center justify-center min-h-[44px] rounded-full cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                   style={{ WebkitTapHighlightColor: 'transparent' }}
                   title={tab.label}
