@@ -128,8 +128,15 @@ export function buildFinanceSnapshot(
         const openingBalance = resolveSnapshotTrueOpeningBalance(acc);
         let transactionSum = 0;
         let transactionCount = 0;
+        // Review16 #1: same generated period minted on two devices
+        // counts once (mirrors computeAccountBalance).
+        const seenPeriodKeys = new Set<string>();
         for (const tx of safeTxs) {
           if (!touchesAccount(tx, acc.id)) continue;
+          if (tx.investmentPeriodKey) {
+            if (seenPeriodKeys.has(tx.investmentPeriodKey)) continue;
+            seenPeriodKeys.add(tx.investmentPeriodKey);
+          }
           transactionCount += 1;
           transactionSum += getSignedTransactionAmount(tx, acc.id, acc.type);
         }
@@ -146,6 +153,9 @@ export function buildFinanceSnapshot(
         return {
           id: acc.id,
           name: acc.name || '',
+          // Review16 #25: type + currency travel with the amounts.
+          type: acc.type || 'bank',
+          currency: acc.currency || 'EGP',
           initialBalance,
           openingBalance,
           transactionSum,

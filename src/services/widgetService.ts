@@ -1,7 +1,7 @@
-import { Preferences } from '@capacitor/preferences';
+import { Preferences as CapacitorPreferences } from '@capacitor/preferences';
 import { registerPlugin } from '@capacitor/core';
 import { Lesson, Student, PaymentRecord, TodoItem, Group, TeacherProfile, FinanceInstallment, FinanceRecurring } from '../types';
-import { formatLocalDate } from '../utils/timeUtils';
+import { formatLocalDate, parseTime, formatTimeDisplay, parseLocalDate } from '../utils/timeUtils';
 import { calculateDuePaymentCycles } from '../utils/paymentUtils';
 import { calculateOverallAttendance } from '../utils/lessonUtils';
 import { buildWhatsAppUrl, formatWhatsAppPhone } from '../utils/phoneUtils';
@@ -11,6 +11,43 @@ export interface WidgetManagerPlugin {
 }
 
 const WidgetManager = registerPlugin<WidgetManagerPlugin>('WidgetManager');
+
+/**
+ * R15-33: widget writes are generation-guarded and serialized.
+ * clearAllWidgetData bumps the generation BEFORE removing keys; a
+ * sync that started before the wipe/logout has its writes either
+ * already queued ahead of the removes (so they are removed) or
+ * refused by the generation check inside the queue — an in-flight
+ * sync can no longer restore names/phones/finances after the wipe.
+ * All sub-syncs enqueue their Preferences.set synchronously (no
+ * await before it), so capturing the generation at enqueue time is
+ * capturing it at sync start. Keep it that way: an await before a
+ * set would need the generation captured at function entry.
+ */
+let widgetSyncGeneration = 0;
+let widgetOpChain: Promise<void> = Promise.resolve();
+function enqueueWidgetOp(op: () => Promise<void>): Promise<void> {
+  const run = widgetOpChain.then(op, op);
+  widgetOpChain = run.catch(() => {});
+  return run;
+}
+const Preferences = {
+  set(options: { key: string; value: string }): Promise<void> {
+    const generationAtEnqueue = widgetSyncGeneration;
+    return enqueueWidgetOp(async () => {
+      if (generationAtEnqueue !== widgetSyncGeneration) return;
+      await CapacitorPreferences.set(options);
+    });
+  },
+  remove(options: { key: string }): Promise<void> {
+    return enqueueWidgetOp(async () => {
+      await CapacitorPreferences.remove(options);
+    });
+  }
+};
+export function __getWidgetSyncGenerationForTests(): number {
+  return widgetSyncGeneration;
+}
 
 /**
  * M16: every SharedPreferences key the widget sync writes. Children's
@@ -38,6 +75,10 @@ export const WIDGET_PREFERENCE_KEYS = [
  * one failing remove must not leave the rest behind.
  */
 export const clearAllWidgetData = async (): Promise<void> => {
+  // R15-33: bump FIRST — any sync write enqueued from now on with
+  // pre-wipe data is refused; writes already queued run before
+  // these removes on the serialized chain and are wiped by them.
+  widgetSyncGeneration++;
   await Promise.all(
     WIDGET_PREFERENCE_KEYS.map(async (key) => {
       try {
@@ -54,16 +95,17 @@ export const clearAllWidgetData = async (): Promise<void> => {
   } catch { /* web / older APK: nothing to refresh */ }
 };
 
-const formatTime12h = (timeStr: string) => {
+// R17-32: a stored 12-hour time ("3:00 PM") used to come out mangled
+// ("3:00 PM AM" — evening flipped to AM) and Arabic numerals passed
+// through raw. Go through parseTime like every other display path.
+export const formatTime12h = (timeStr: string) => {
   if (!timeStr) return '';
-  const parts = timeStr.split(':');
-  let h = parseInt(parts[0], 10);
-  const m = parts[1] || '00';
-  if (isNaN(h)) return timeStr;
-  const period = h >= 12 ? 'PM' : 'AM';
-  h = h % 12 || 12;
-  return `${h}:${m} ${period}`;
+  return formatTimeDisplay(timeStr, 'en');
 };
+
+/** Chronological compare that honours 12-hour/Arabic stored times. */
+const byDateTime = (a: Lesson, b: Lesson) =>
+  a.date.localeCompare(b.date) || parseTime(a.time || '') - parseTime(b.time || '');
 
 /**
  * Helper to calculate today's revenue from genuinely paid payment records.
@@ -139,7 +181,7 @@ export const syncTodayLessonsToWidget = async (lessons: Lesson[]) => {
     const todayStr = formatLocalDate();
     const todaysLessons = lessons
       .filter(l => l.date === todayStr && !l.deleted && l.status !== 'cancelled')
-      .sort((a, b) => a.time.localeCompare(b.time))
+      .sort(byDateTime)
       .map(l => ({
         id: l.id,
         // S8-33: date stamp lets the native widget drop yesterday's
@@ -213,9 +255,19 @@ export const syncPaymentsDueToWidget = async (
 /**
  * 5. Sync To-Do Tasks ('widget_todos')
  */
+/**
+ * R16-30: only open tasks belong in the widget. Completed/deleted
+ * todos used to stay listed forever, and tapping one did nothing
+ * (the deep-link handler rightly refuses to re-complete a done task).
+ */
+export const selectWidgetTodos = (todos: TodoItem[]): { id: string; text: string }[] =>
+  (Array.isArray(todos) ? todos : [])
+    .filter(t => t && !t.completed && !t.deleted)
+    .map(t => ({ id: t.id, text: t.text }));
+
 export const syncTodosToWidget = async (todos: TodoItem[]) => {
   try {
-    const items = todos.map(t => ({ id: t.id, text: t.text }));
+    const items = selectWidgetTodos(todos);
     await Preferences.set({
       key: 'widget_todos',
       value: JSON.stringify(items)
@@ -278,17 +330,32 @@ export const syncMiniDashboardToWidget = async (
 /**
  * 8. Sync Upcoming Lessons ('widget_upcoming_lessons')
  */
-export const syncUpcomingLessonsToWidget = async (lessons: Lesson[], students: Student[]) => {
+// R17-31: store a deeper bench than the widget displays. The old
+// slice(0, 5) kept today's already-ended lessons crowding out
+// tomorrow, and once those five passed without the app opening the
+// widget went empty despite future lessons existing. The native
+// factory drops entries whose endAt has passed and shows the first
+// few survivors, so the bench refills itself between app opens.
+export const WIDGET_UPCOMING_STORED_MAX = 30;
+
+export const syncUpcomingLessonsToWidget = async (lessons: Lesson[], students: Student[], now: Date = new Date()) => {
   try {
-    const todayStr = formatLocalDate();
+    const todayStr = formatLocalDate(now);
     const upcoming = lessons
       .filter(l => l.date >= todayStr && l.status === 'scheduled' && !l.deleted)
-      .sort((a, b) => a.date.localeCompare(b.date) || a.time.localeCompare(b.time))
-      .slice(0, 5)
-      .map(l => ({
+      .map(l => {
+        const start = parseLocalDate(l.date);
+        start.setMinutes(parseTime(l.time || '00:00'), 0, 0);
+        return { l, endAt: start.getTime() + (l.durationMinutes || 60) * 60 * 1000 };
+      })
+      .filter(({ endAt }) => endAt > now.getTime())
+      .sort((a, b) => byDateTime(a.l, b.l))
+      .slice(0, WIDGET_UPCOMING_STORED_MAX)
+      .map(({ l, endAt }) => ({
         id: l.id,
-        time: l.time,
+        time: formatTime12h(l.time),
         date: l.date,
+        endAt,
         title: l.title || l.groupName || l.studentName || 'Lektion',
         studentCount: l.groupId ? students.filter(s => s.groupId === l.groupId).length : 1
       }));
@@ -314,7 +381,7 @@ export const syncContactRemindersToWidget = async (
     const todayStr = formatLocalDate();
     const todayLessons = lessons
       .filter(l => l.date === todayStr && !l.deleted && l.status !== 'cancelled')
-      .sort((a, b) => a.time.localeCompare(b.time));
+      .sort(byDateTime);
 
     const contactItems: Array<{
       id: string;
@@ -396,6 +463,34 @@ export const WIDGET_SCHEDULE_WINDOW_DAYS = 60;
 export const WIDGET_SCHEDULE_MAX_ENTRIES = 300;
 
 /**
+ * R16-10: choose which in-window lessons fit the cap. Sorting the
+ * whole ±60d window ascending and slicing kept the 300 OLDEST —
+ * with a busy schedule the future (the part the widget exists for)
+ * was truncated away entirely. Today/future lessons win the slots
+ * first (nearest first); any remaining slots fill with the most
+ * recent past lessons. Result stays chronological for display.
+ */
+export const selectWidgetScheduleLessons = (
+  lessons: Lesson[],
+  startStr: string,
+  endStr: string,
+  todayStr: string,
+  maxEntries: number = WIDGET_SCHEDULE_MAX_ENTRIES
+): Lesson[] => {
+  const byDateTime = (a: Lesson, b: Lesson) =>
+    a.date.localeCompare(b.date) || (a.time || '').localeCompare(b.time || '');
+  const inWindow = (Array.isArray(lessons) ? lessons : [])
+    .filter((l) => l && l.date >= startStr && l.date <= endStr && !l.deleted && l.status !== 'cancelled')
+    .sort(byDateTime);
+  if (inWindow.length <= maxEntries) return inWindow;
+  const upcoming = inWindow.filter((l) => l.date >= todayStr);
+  const past = inWindow.filter((l) => l.date < todayStr);
+  const keptUpcoming = upcoming.slice(0, maxEntries);
+  const keptPast = past.slice(Math.max(0, past.length - (maxEntries - keptUpcoming.length)));
+  return [...keptPast, ...keptUpcoming].sort(byDateTime);
+};
+
+/**
  * 10. Sync Interactive Full Schedule ('widget_all_schedule_lessons')
  */
 export const syncInteractiveScheduleToWidget = async (
@@ -411,11 +506,12 @@ export const syncInteractiveScheduleToWidget = async (
     end.setDate(end.getDate() + WIDGET_SCHEDULE_WINDOW_DAYS);
     const startStr = formatLocalDate(start);
     const endStr = formatLocalDate(end);
-    const scheduleItems = lessons
-      .filter((l) => l.date >= startStr && l.date <= endStr && !l.deleted && l.status !== 'cancelled')
-      .sort((a, b) => a.date.localeCompare(b.date) || (a.time || '').localeCompare(b.time || ''))
-      .slice(0, WIDGET_SCHEDULE_MAX_ENTRIES)
-      .map(l => {
+    // selectWidgetScheduleLessons applies the deleted/cancelled filter
+    // and, when truncating, keeps upcoming lessons instead of the
+    // oldest ones in the window.
+    const scheduleItems = selectWidgetScheduleLessons(
+      lessons, startStr, endStr, formatLocalDate(today)
+    ).map(l => {
       let details = l.notes || l.grade || '';
       if (!details) {
         if (l.groupId) {
@@ -496,6 +592,13 @@ export const syncFinanceTrackerToWidget = async (
   }
 };
 
+/** R18-36: mini-dashboard total counts ACTIVE students only —
+ * archived/deleted students inflated the home-screen total. */
+export const countActiveStudentsForWidget = (students: Student[]): number =>
+  (Array.isArray(students) ? students : []).filter(
+    (s) => s && !s.deleted && s.status !== 'archived'
+  ).length;
+
 /**
  * Master Sync All Widgets & Trigger Native Android Refresh Broadcast
  */
@@ -536,7 +639,7 @@ export const syncAllWidgetsToNative = async (data: {
       syncPaymentsDueToWidget(students, groups, lessons, payments),
       syncTodosToWidget(todos),
       syncRevenueToWidget(payments, profile),
-      syncMiniDashboardToWidget(todayLessons.length, students.length, attendanceRate, monthlyRev, overdueCount),
+      syncMiniDashboardToWidget(todayLessons.length, countActiveStudentsForWidget(students), attendanceRate, monthlyRev, overdueCount),
       syncUpcomingLessonsToWidget(lessons, students),
       syncContactRemindersToWidget(lessons, students, groups),
       syncInteractiveScheduleToWidget(lessons, groups, students),
@@ -547,6 +650,8 @@ export const syncAllWidgetsToNative = async (data: {
     if (WidgetManager && WidgetManager.updateWidget) {
       await WidgetManager.updateWidget().catch(() => {});
     }
+    // (A wipe during the sync already refreshed the widgets after
+    // clearing; this refresh only re-renders whatever keys remain.)
   } catch (error) {
     console.warn('Failed master widget sync:', error);
   }

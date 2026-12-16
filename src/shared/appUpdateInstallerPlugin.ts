@@ -461,6 +461,20 @@ export function writeWifiOnlyUpdateSetting(
   } catch {}
 }
 
+/** R15-10: native installApk rejects FILE_MISSING / FILE_MISMATCH
+ * when the cached APK was deleted (cache cleared) or changed. That
+ * is not a transient failure: the ready record must be dropped so
+ * the next tap downloads again instead of looping install->fail. */
+export function isReadyApkFileGoneError(err: unknown): boolean {
+  const code = String((err as any)?.code || '');
+  if (code === 'FILE_MISSING' || code === 'FILE_MISMATCH') return true;
+  const msg = String((err as Error)?.message || err || '').toLowerCase();
+  return msg.includes('downloaded apk not found')
+    || msg.includes('downloaded apk size changed')
+    || msg.includes('downloaded apk hash changed')
+    || msg.includes('could not verify the downloaded apk');
+}
+
 /** Open the Android install intent for the downloaded APK, verifying
  * it is still the exact file downloaded for this release (R14-42). */
 export async function installDownloadedApk(

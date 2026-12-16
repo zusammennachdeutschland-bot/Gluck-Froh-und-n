@@ -27,6 +27,52 @@ import { shouldChunkDelta, splitDeltaByEntityType } from './deltaBuilder';
 import { storage } from '../storageService';
 
 let activeDataSource: SyncDataSource | null = null;
+
+// R18-10: response slices are computed ONCE per exchange and cached
+// per peer. Recomputing per slice request let the ack fold between
+// requests shrink the outbound delta, shifting slice boundaries: a
+// record could move into an already-fetched slice and vanish while
+// the initiator's watermark advanced past it — permanently, until a
+// force-full sync. Continuation requests (responseChunkIndex set,
+// or outbound chunk index > 0) serve the cached snapshot; a fresh
+// exchange (no responseChunkIndex, chunk 0/absent) recomputes.
+export const RESPONSE_SLICE_CACHE_TTL_MS = 5 * 60 * 1000;
+const responseSliceCache = new Map<string, { slices: SyncDeltaPayload[]; at: number }>();
+
+export function resolveResponseSlice(args: {
+  peerId: string;
+  outboundDelta: SyncDeltaPayload;
+  wantedIndex: number;
+  isContinuation: boolean;
+  now?: number;
+}): SyncDeltaPayload | null {
+  const now = args.now ?? Date.now();
+  const cached = responseSliceCache.get(args.peerId);
+  if (
+    args.isContinuation && cached &&
+    now - cached.at <= RESPONSE_SLICE_CACHE_TTL_MS &&
+    args.wantedIndex >= 0 && args.wantedIndex < cached.slices.length
+  ) {
+    cached.at = now; // sliding TTL while slices are being fetched
+    return cached.slices[args.wantedIndex];
+  }
+  if (!shouldChunkDelta(args.outboundDelta)) {
+    if (!args.isContinuation) responseSliceCache.delete(args.peerId);
+    return null;
+  }
+  const slices = splitDeltaByEntityType(args.outboundDelta);
+  if (slices.length <= 1) {
+    if (!args.isContinuation) responseSliceCache.delete(args.peerId);
+    return null;
+  }
+  responseSliceCache.set(args.peerId, { slices, at: now });
+  const idx = Math.max(0, Math.min(Math.floor(args.wantedIndex) || 0, slices.length - 1));
+  return slices[idx];
+}
+
+export function __clearResponseSliceCacheForTests(): void {
+  responseSliceCache.clear();
+}
 let lastKnownHostStatus: P2pHostStartResult | null = null;
 const hostStatusListeners = new Set<(status: P2pHostStartResult) => void>();
 
@@ -51,23 +97,63 @@ const PIN_LOCKOUT_MS = 60 * 1000;
 const PIN_LOCKOUT_STORAGE_KEY = 'dl_pin_lockout';
 let pinLockoutState: { failures: number; lockedUntilMs: number } = { failures: 0, lockedUntilMs: 0 };
 let pinLockoutLoadedFromStorage = false;
+let pinLockoutLoadInFlight: Promise<void> | null = null;
+// R16-31: bumped whenever the lockout is cleared/reset. A storage
+// load that started BEFORE a clear ("New Code") used to land after
+// it and revive the cancelled lock from the stale stored copy.
+let pinLockoutGeneration = 0;
+
+/** R16-31: clamp a stored lockout to sane bounds — a far-future
+ * lockedUntilMs (clock skew / tampered storage) locked pairing
+ * effectively forever; the lock is 60 s by design, never more. */
+export function sanitizePinLockoutState(
+  stored: { failures?: unknown; lockedUntilMs?: unknown } | null | undefined,
+  nowMs: number
+): { failures: number; lockedUntilMs: number } {
+  const rawFailures = typeof stored?.failures === 'number' && Number.isFinite(stored.failures)
+    ? Math.floor(stored.failures) : 0;
+  const failures = Math.min(PIN_LOCKOUT_MAX_ATTEMPTS, Math.max(0, rawFailures));
+  const rawLockedUntil = typeof stored?.lockedUntilMs === 'number' && Number.isFinite(stored.lockedUntilMs)
+    ? stored.lockedUntilMs : 0;
+  if (rawLockedUntil > 0 && rawLockedUntil <= nowMs) {
+    return { failures: 0, lockedUntilMs: 0 };
+  }
+  return {
+    failures,
+    lockedUntilMs: rawLockedUntil > 0
+      ? Math.min(rawLockedUntil, nowMs + PIN_LOCKOUT_MS)
+      : 0
+  };
+}
 
 async function loadPinLockoutState(): Promise<void> {
   if (pinLockoutLoadedFromStorage) return;
-  pinLockoutLoadedFromStorage = true;
-  try {
-    const stored = await storage.getItem<{ failures: number; lockedUntilMs: number }>(PIN_LOCKOUT_STORAGE_KEY);
-    if (!stored) return;
-    const lockedUntilMs = typeof stored.lockedUntilMs === 'number' ? stored.lockedUntilMs : 0;
-    // F22: restore the failure count even when not locked yet — failures
-    // 1–4 are persisted on every recordPinFailure now, so an app restart
-    // must not reset the count. An expired lockout is discarded (the
-    // count resets with it, same as the in-memory expiry path).
-    if (lockedUntilMs > 0 && lockedUntilMs <= Date.now()) return;
-    pinLockoutState = { failures: stored.failures || 0, lockedUntilMs };
-  } catch {
-    // In-memory state stands; a storage failure must never unlock pairing.
-  }
+  // R16-31: concurrent callers JOIN the in-flight load instead of
+  // reading the default (unlocked) state while it is still reading.
+  if (pinLockoutLoadInFlight) return pinLockoutLoadInFlight;
+  const generationAtStart = pinLockoutGeneration;
+  pinLockoutLoadInFlight = (async () => {
+    try {
+      const stored = await storage.getItem<{ failures: number; lockedUntilMs: number }>(PIN_LOCKOUT_STORAGE_KEY);
+      // R16-31: cleared/reset while loading — the stored copy is
+      // stale and must not revive the cancelled lock.
+      if (generationAtStart !== pinLockoutGeneration) return;
+      if (!stored) return;
+      // F22: restore the failure count even when not locked yet —
+      // failures 1–4 are persisted on every recordPinFailure now, so
+      // an app restart must not reset the count. An expired lockout
+      // is discarded (the count resets with it, same as the
+      // in-memory expiry path) — sanitizePinLockoutState does both,
+      // plus the far-future clamp.
+      pinLockoutState = sanitizePinLockoutState(stored, Date.now());
+    } catch {
+      // In-memory state stands; a storage failure must never unlock pairing.
+    } finally {
+      pinLockoutLoadedFromStorage = true;
+      pinLockoutLoadInFlight = null;
+    }
+  })();
+  return pinLockoutLoadInFlight;
 }
 
 async function persistPinLockoutState(): Promise<void> {
@@ -75,7 +161,8 @@ async function persistPinLockoutState(): Promise<void> {
     // F22: persist whenever there is anything to remember (failures or a
     // live lockout); remove the key only when the slate is clean.
     if (pinLockoutState.failures > 0 || pinLockoutState.lockedUntilMs > 0) {
-      await storage.setItem(PIN_LOCKOUT_STORAGE_KEY, pinLockoutState);
+      // Snapshot: storage writes are debounced, the live object mutates.
+      await storage.setItem(PIN_LOCKOUT_STORAGE_KEY, { ...pinLockoutState });
     } else {
       await storage.removeItem(PIN_LOCKOUT_STORAGE_KEY);
     }
@@ -96,7 +183,14 @@ async function isPinLockedOut(): Promise<boolean> {
 }
 
 async function recordPinFailure(): Promise<boolean> {
+  const generationAtStart = pinLockoutGeneration;
   await loadPinLockoutState();
+  // R16-31: the PIN was rotated / lockout cleared while this failure
+  // was loading — it was a guess against the dead PIN and must not
+  // count against the new one.
+  if (generationAtStart !== pinLockoutGeneration) {
+    return pinLockoutState.lockedUntilMs > 0 && Date.now() < pinLockoutState.lockedUntilMs;
+  }
   pinLockoutState.failures += 1;
   if (pinLockoutState.failures >= PIN_LOCKOUT_MAX_ATTEMPTS) {
     pinLockoutState.lockedUntilMs = Date.now() + PIN_LOCKOUT_MS;
@@ -110,12 +204,14 @@ async function recordPinFailure(): Promise<boolean> {
 }
 
 function clearPinLockout(): void {
+  pinLockoutGeneration++;
   pinLockoutState = { failures: 0, lockedUntilMs: 0 };
   void persistPinLockoutState();
 }
 
 /** Test hook: clears all PIN lockout state. */
 export function __resetPinLockoutForTests(): void {
+  pinLockoutGeneration++;
   pinLockoutState = { failures: 0, lockedUntilMs: 0 };
   pinLockoutLoadedFromStorage = true;
   void persistPinLockoutState();
@@ -337,6 +433,13 @@ async function handlePairRoute(data: any, state: any): Promise<any> {
   }
 
   const submittedPin = String(data?.pairingPin || data?.pin || '').trim();
+  // R18-32: pairing claiming THIS device's own id created a paired
+  // self-record with a valid token (identity confusion, self-sync
+  // loops). Refuse before any PIN work so the PIN is not burned.
+  const claimedDeviceId = String(data?.deviceId || '').trim();
+  if (claimedDeviceId && state?.localDeviceId && claimedDeviceId === String(state.localDeviceId).trim()) {
+    throw createP2pError('UNAUTHORIZED_DEVICE', 'A device cannot pair with itself.');
+  }
   // Global lockout (see header comment): the caller-claimed deviceId
   // is attacker-controlled, so it must never be the lockout key.
   if (await isPinLockedOut()) {
@@ -541,18 +644,21 @@ function attachRouteHandlers(localDeviceName: string, localDeviceId: string) {
         // R14-50: the RESPONSE is chunked too. Return only the slice
         // the initiator asked for (responseChunkIndex, else the
         // outbound chunk index); it fetches the rest with empty-delta
-        // requests. Slices are recomputed per request — merges are
-        // idempotent, so a shifting boundary heals next cycle.
-        if (shouldChunkDelta(outboundDelta)) {
-          const slices = splitDeltaByEntityType(outboundDelta);
-          if (slices.length > 1) {
-            const wanted = typeof inboundDelta.responseChunkIndex === 'number'
-              ? inboundDelta.responseChunkIndex
-              : (inboundDelta.chunk?.index ?? 0);
-            const idx = Math.max(0, Math.min(Math.floor(wanted) || 0, slices.length - 1));
-            return { ok: true, delta: slices[idx] };
-          }
-        }
+        // requests. R18-10: slices come from the per-exchange cache
+        // (resolveResponseSlice), never recomputed mid-exchange.
+        const wanted = typeof inboundDelta.responseChunkIndex === 'number'
+          ? inboundDelta.responseChunkIndex
+          : (inboundDelta.chunk?.index ?? 0);
+        const isContinuation =
+          typeof inboundDelta.responseChunkIndex === 'number' ||
+          (typeof inboundDelta.chunk?.index === 'number' && inboundDelta.chunk.index > 0);
+        const slice = resolveResponseSlice({
+          peerId: peer.deviceId,
+          outboundDelta,
+          wantedIndex: Math.floor(wanted) || 0,
+          isContinuation
+        });
+        if (slice) return { ok: true, delta: slice };
         return { ok: true, delta: outboundDelta };
       } catch (err: any) {
         throw createP2pError(
@@ -687,6 +793,7 @@ export async function regeneratePairingPin(
 }
 
 export function stopLocalServer(): void {
+  responseSliceCache.clear();
   peerNetwork.destroy();
   const stopped: P2pHostStartResult = {
     listening: false,

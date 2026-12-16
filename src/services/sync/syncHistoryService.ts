@@ -7,8 +7,22 @@ const RETENTION_PERIOD_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 
 class SyncHistoryService {
   private inMemoryCache: SyncHistoryEntry[] | null = null;
+  // R17-36: every read-modify-write runs through one chain. Two
+  // concurrent cycles both computed `updated` from the same snapshot
+  // and the second write silently dropped the first entry; a clear
+  // racing an add resurrected the cleared log the same way.
+  private chain: Promise<unknown> = Promise.resolve();
+  private runExclusive<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.chain.then(fn, fn);
+    this.chain = run.then(() => undefined, () => undefined);
+    return run;
+  }
 
   public async getHistory(): Promise<SyncHistoryEntry[]> {
+    return this.runExclusive(async () => [...(await this.getHistoryLocked())]);
+  }
+
+  private async getHistoryLocked(): Promise<SyncHistoryEntry[]> {
     if (this.inMemoryCache !== null) {
       return this.inMemoryCache;
     }
@@ -53,7 +67,16 @@ class SyncHistoryService {
     uploadedCount: number = 0,
     downloadedCount: number = 0
   ): Promise<SyncHistoryEntry> {
-    const existing = await this.getHistory();
+    return this.runExclusive(() => this.addEntryLocked(report, trigger, uploadedCount, downloadedCount));
+  }
+
+  private async addEntryLocked(
+    report: SyncCycleReport,
+    trigger: SyncTriggerSource = 'Manual Sync',
+    uploadedCount: number = 0,
+    downloadedCount: number = 0
+  ): Promise<SyncHistoryEntry> {
+    const existing = await this.getHistoryLocked();
     const entryId = report.id || ('hist_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7));
 
     // Check if an entry for the same report ID or identical peer + timestamp window already exists (#18)
@@ -106,9 +129,11 @@ class SyncHistoryService {
   }
 
   public async clearHistory(): Promise<void> {
-    this.inMemoryCache = [];
-    await storage.removeItem(SYNC_HISTORY_STORAGE_KEY);
-    await storage.removeItem('dl_sync_history');
+    return this.runExclusive(async () => {
+      this.inMemoryCache = [];
+      await storage.removeItem(SYNC_HISTORY_STORAGE_KEY);
+      await storage.removeItem('dl_sync_history');
+    });
   }
 
   private pruneRecords(records: SyncHistoryEntry[]): SyncHistoryEntry[] {

@@ -7,6 +7,7 @@ import {
 } from '../../types';
 import { createProtocolHeader } from './protocolNegotiator';
 import {
+  assessChunkedResponseCompleteness,
   mergeResponseDeltas,
   shouldChunkDelta,
   splitDeltaByEntityType
@@ -47,14 +48,22 @@ export async function authenticateResponder(args: {
   }
   const nonce = generatePeerAuthNonce();
   let res: any;
+  // R15-28: remember the exact connection that answered the
+  // challenge; only that object may be marked authenticated.
+  let challengedConnection: unknown;
   try {
     res = await peerNetwork.fetch(
       targetDeviceId,
       '/api/sync/auth-challenge',
       { deviceId: myDeviceId, nonce, header: createProtocolHeader() },
-      args.timeoutMs ?? 8000
+      args.timeoutMs ?? 8000,
+      { captureConnection: (conn) => { challengedConnection = conn; } }
     );
   } catch (err: any) {
+    // R18-8: whoever answered could not prove itself — evict that
+    // (possibly inbound-squatted) connection so the next attempt
+    // dials out to the real device instead of reusing it forever.
+    peerNetwork.evictUnverifiedConnection(targetDeviceId, challengedConnection);
     // Unsupported-route / unauthorized from an old or foreign holder
     // of the id: normalize to UNAUTHORIZED so callers never fall back
     // to sending the token. Genuine offline/timeout stays as-is.
@@ -79,12 +88,15 @@ export async function authenticateResponder(args: {
       proof: res.proof
     }));
   if (!ok) {
+    // R18-8: proof failed — evict the unverified connection.
+    peerNetwork.evictUnverifiedConnection(targetDeviceId, challengedConnection);
     throw createP2pError(
       'UNAUTHORIZED_DEVICE',
       'The device answering is not the paired device. Nothing was sent.'
     );
   }
-  if (!peerNetwork.markConnectionAuthenticated(targetDeviceId)) {
+  if (!peerNetwork.markConnectionAuthenticated(targetDeviceId, challengedConnection)) {
+    peerNetwork.evictUnverifiedConnection(targetDeviceId, challengedConnection);
     throw createP2pError(
       'UNAUTHORIZED_DEVICE',
       'Sync peer connection dropped during authentication. Nothing was sent.'
@@ -206,6 +218,15 @@ export async function pairWithPeer(
     };
   }
 
+  // R18-32: never pair with ourselves (own QR scanned / own id typed).
+  if (cleanTargetId && cleanTargetId === String(localDevice.deviceId).trim()) {
+    return {
+      ok: false,
+      errorCode: 'UNAUTHORIZED_DEVICE',
+      message: 'A device cannot pair with itself.'
+    };
+  }
+
   if (cleanPin.length !== 6) {
     return {
       ok: false,
@@ -262,6 +283,17 @@ export async function pairWithPeer(
           ok: false,
           errorCode: 'UNAUTHORIZED_DEVICE',
           message: 'Pairing responder is not the expected device.',
+          latencyMs
+        };
+      }
+
+      // R18-32: the responder claims to BE this device — refuse the
+      // self-pairing record even with a valid-looking token.
+      if (res && res.ok && String(res.deviceId || '') === String(localDevice.deviceId).trim()) {
+        return {
+          ok: false,
+          errorCode: 'UNAUTHORIZED_DEVICE',
+          message: 'A device cannot pair with itself.',
           latencyMs
         };
       }
@@ -507,7 +539,18 @@ async function fetchRemainingResponseSlices(
   targetPeerId: string,
   iceCandidateType?: string
 ): Promise<ExchangeDeltasResult> {
-  const total = Math.min(200, Math.max(0, ...responses.map(r => r.chunk?.total || 0)));
+  // R16-28: never truncate an over-cap/inconsistent total into a
+  // partial merge — fail the exchange, next cycle retries whole.
+  const initial = assessChunkedResponseCompleteness(responses);
+  if (initial.inconsistent || initial.total === null) {
+    return {
+      ok: false,
+      errorCode: 'STORAGE_SAVE_FAILED',
+      message: 'Chunked sync response had inconsistent or over-cap slice metadata; nothing was applied.',
+      latencyMs: Date.now() - startedAt
+    };
+  }
+  const total = initial.total;
   const fetched = new Set(responses.map(r => r.chunk?.index).filter(i => typeof i === 'number'));
   for (let idx = 0; idx < total; idx++) {
     if (fetched.has(idx)) continue;
@@ -520,18 +563,33 @@ async function fetchRemainingResponseSlices(
     delete (emptyDelta as any).chunk;
     delete (emptyDelta as any).syncEvents;
     delete (emptyDelta as any).requestFullSync;
+    // R16-28: the returned slice must BE the slice asked for, from
+    // the same total — a repeated/clamped/unchunked reply used to
+    // count as fetched while its records never arrived.
+    const isWantedSlice = (r: ExchangeDeltasResult): boolean =>
+      Boolean(r.ok && r.delta && r.delta.chunk
+        && r.delta.chunk.index === idx && r.delta.chunk.total === total);
     let res = await exchangeSingleDelta(peer, emptyDelta, startedAt, targetPeerId);
-    if (!res.ok) res = await exchangeSingleDelta(peer, emptyDelta, startedAt, targetPeerId);
-    if (!res.ok || !res.delta) {
+    if (!isWantedSlice(res)) res = await exchangeSingleDelta(peer, emptyDelta, startedAt, targetPeerId);
+    if (!isWantedSlice(res) || !res.delta) {
       return {
         ok: false,
-        errorCode: res.errorCode,
-        message: `Chunked sync response failed at slice ${idx + 1}/${total}: ${res.message || res.errorCode || 'unknown error'}`,
+        errorCode: res.errorCode || 'STORAGE_SAVE_FAILED',
+        message: `Chunked sync response failed at slice ${idx + 1}/${total}: ${res.message || res.errorCode || 'peer returned the wrong slice'}`,
         latencyMs: Date.now() - startedAt
       };
     }
     responses.push(res.delta);
     fetched.add(idx);
+  }
+  const finalCheck = assessChunkedResponseCompleteness(responses);
+  if (!finalCheck.complete) {
+    return {
+      ok: false,
+      errorCode: 'STORAGE_SAVE_FAILED',
+      message: `Chunked sync response incomplete (${total - finalCheck.missingIndices.length}/${total} slices); nothing was applied.`,
+      latencyMs: Date.now() - startedAt
+    };
   }
   return {
     ok: true,
@@ -587,7 +645,8 @@ export async function exchangeDeltas(
     : [];
   if (chunks.length <= 1) {
     const single = await exchangeSingleDelta(peer, outboundDelta, startedAt, targetPeerId);
-    if (!single.ok || !single.delta?.chunk || single.delta.chunk.total <= 1) return single;
+    if (!single.ok || !single.delta?.chunk) return single;
+    if (assessChunkedResponseCompleteness([single.delta]).complete) return single;
     // R14-50: response came back chunked — fetch the remaining slices.
     return fetchRemainingResponseSlices(peer, outboundDelta, [single.delta], startedAt, targetPeerId, single.iceCandidateType);
   }
@@ -622,9 +681,11 @@ export async function exchangeDeltas(
   }
   // R14-50: if the response has more slices than we sent chunks, fetch
   // the rest before merging.
-  const responseTotal = Math.max(0, ...responses.map(r => r.chunk?.total || 0));
-  const fetchedIndices = new Set(responses.map(r => r.chunk?.index).filter(i => typeof i === 'number'));
-  if (responseTotal > 1 && fetchedIndices.size < responseTotal) {
+  // R16-28: any chunk metadata means the set must prove complete;
+  // incomplete/inconsistent goes through the validating fetch path
+  // (which fails honestly) instead of merging partial as success.
+  const completeness = assessChunkedResponseCompleteness(responses);
+  if (!completeness.complete) {
     return fetchRemainingResponseSlices(peer, outboundDelta, responses, startedAt, targetPeerId, lastIceCandidateType);
   }
   const mergedDelta = mergeResponseDeltas(responses);

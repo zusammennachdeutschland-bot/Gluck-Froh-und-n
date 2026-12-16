@@ -5,10 +5,17 @@ import os from 'os';
 import path from 'path';
 import {
   isStrictLoopbackRequest,
+  isTeacherProxyAllowed,
   isTrustedPreviewSessionRequest,
   LEGACY_LOCAL_VAULT_UIDS,
+  loadOrCreateMasterKeyFile,
+  PROXY_RATE_BUCKET_MAX_KEYS,
+  PROXY_SESSION_MAX_ENTRIES,
+  PROXY_VAULT_MAX_ENTRIES,
+  pruneBoundedProxyMap,
   readBoundedUpstreamText,
   resolveTeacherUid,
+  VaultPersistResult,
   VerifyFirebaseIdTokenFn,
   writeFileAtomicSync
 } from './grainServerProxy.js';
@@ -76,16 +83,67 @@ interface ActiveZoomSessionRecord {
 
 const activeZoomSessions = new Map<string, ActiveZoomSessionRecord>();
 const inMemoryZoomVault = new Map<string, EncryptedZoomVaultEntry>();
-const cachedZoomAccessTokens = new Map<string, { accessToken: string; expiresAtMs: number }>();
+// Review17 #27: cache entries carry a fingerprint of the credentials
+// they were minted from. A slow token fetch for the OLD account that
+// finishes after a new account is connected must not pair the new
+// credentials with the old account's token (meetings would be created
+// in the old account until expiry).
+const cachedZoomAccessTokens = new Map<
+  string,
+  { accessToken: string; expiresAtMs: number; credsFingerprint: string }
+>();
+
+function zoomCredsFingerprint(creds: ZoomServerCredentialsPayload): string {
+  return crypto
+    .createHash('sha256')
+    .update(`${creds.accountId}\n${creds.clientId}\n${creds.clientSecret}`, 'utf8')
+    .digest('hex');
+}
 
 // Per-UID sliding-window rate limiter & sequential queue support
 const zoomRateLimitBuckets = new Map<string, number[]>();
 const ZOOM_RATE_LIMIT_MAX = 40;
 const ZOOM_RATE_LIMIT_WINDOW_MS = 60 * 1000;
 
+// Review15 #23: bound every Zoom in-memory map (see grainServerProxy).
+const ZOOM_CACHED_TOKEN_MAX_ENTRIES = 1000;
+let zoomRateBucketMaxKeys = PROXY_RATE_BUCKET_MAX_KEYS;
+let zoomSessionMaxEntries = PROXY_SESSION_MAX_ENTRIES;
+let zoomVaultMaxEntries = PROXY_VAULT_MAX_ENTRIES;
+let zoomCachedTokenMaxEntries = ZOOM_CACHED_TOKEN_MAX_ENTRIES;
+
+/** Test hook: shrink Zoom map caps so eviction is observable. */
+export function __setZoomMapCapsForTesting(caps: {
+  rateBuckets?: number;
+  sessions?: number;
+  vault?: number;
+  cachedTokens?: number;
+}): void {
+  if (caps.rateBuckets !== undefined) zoomRateBucketMaxKeys = Math.max(1, caps.rateBuckets);
+  if (caps.sessions !== undefined) zoomSessionMaxEntries = Math.max(1, caps.sessions);
+  if (caps.vault !== undefined) zoomVaultMaxEntries = Math.max(1, caps.vault);
+  if (caps.cachedTokens !== undefined) zoomCachedTokenMaxEntries = Math.max(1, caps.cachedTokens);
+}
+
+/** Test hook: current Zoom in-memory map sizes. */
+export function __getZoomMapSizesForTesting(): {
+  rateBuckets: number;
+  sessions: number;
+  vault: number;
+  cachedTokens: number;
+} {
+  return {
+    rateBuckets: zoomRateLimitBuckets.size,
+    sessions: activeZoomSessions.size,
+    vault: inMemoryZoomVault.size,
+    cachedTokens: cachedZoomAccessTokens.size
+  };
+}
+
 function checkZoomRateLimit(bucketKey: string): { allowed: boolean; retryAfterSeconds?: number } {
   const now = Date.now();
   const cutoff = now - ZOOM_RATE_LIMIT_WINDOW_MS;
+  pruneBoundedProxyMap(zoomRateLimitBuckets, zoomRateBucketMaxKeys, (ts) => !ts.some((t) => t > cutoff));
   const existing = (zoomRateLimitBuckets.get(bucketKey) || []).filter((ts) => ts > cutoff);
   if (existing.length >= ZOOM_RATE_LIMIT_MAX) {
     const oldest = existing[0] || now;
@@ -166,21 +224,9 @@ function loadOrCreateZoomMasterKey(): Buffer | null {
       return null;
     }
 
-    const keyPath = getZoomMasterKeyFilePath();
-    if (fs.existsSync(keyPath)) {
-      const existingHex = fs.readFileSync(keyPath, 'utf8').trim();
-      if (/^[0-9a-fA-F]{64}$/.test(existingHex)) {
-        return Buffer.from(existingHex, 'hex');
-      }
-    }
-
-    const dir = path.dirname(keyPath);
-    if (!fs.existsSync(dir)) {
-      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    }
-    const randomKey = crypto.randomBytes(32);
-    writeFileAtomicSync(keyPath, randomKey.toString('hex'));
-    return randomKey;
+    // Review17 #10: corrupt existing key file = unavailable, never
+    // overwritten (see loadOrCreateMasterKeyFile).
+    return loadOrCreateMasterKeyFile(getZoomMasterKeyFilePath());
   } catch {
     if (isZoomVercelRuntime()) {
       return null;
@@ -202,6 +248,11 @@ export function __resetZoomServerVaultForTesting(): void {
   activeZoomSessions.clear();
   zoomRateLimitBuckets.clear();
   forceZoomMasterKeyUnavailableForTesting = false;
+  forceZoomVaultPersistFailureForTesting = false;
+  zoomRateBucketMaxKeys = PROXY_RATE_BUCKET_MAX_KEYS;
+  zoomSessionMaxEntries = PROXY_SESSION_MAX_ENTRIES;
+  zoomVaultMaxEntries = PROXY_VAULT_MAX_ENTRIES;
+  zoomCachedTokenMaxEntries = ZOOM_CACHED_TOKEN_MAX_ENTRIES;
 }
 
 export function isZoomVaultEncryptionAvailable(): boolean {
@@ -316,8 +367,18 @@ function loadZoomVaultFromDisk(): void {
  * vault file lives in os.tmpdir() (gone on instance recycle), so it is
  * never durable there; a failed write is not durable anywhere. Callers
  * reporting "saved" must check this.
+ * Review15 #24: detailed result distinguishes a failed write (old
+ * file still holds the credential) from ephemeral tmpdir storage.
  */
-function persistZoomVaultToDisk(): boolean {
+let forceZoomVaultPersistFailureForTesting = false;
+
+/** Test hook: make vault persists fail like a disk error. */
+export function __setZoomVaultPersistFailureForTesting(fail: boolean): void {
+  forceZoomVaultPersistFailureForTesting = fail;
+}
+
+function persistZoomVaultToDiskDetailed(): VaultPersistResult {
+  if (forceZoomVaultPersistFailureForTesting) return 'failed';
   try {
     const filePath = getZoomVaultFilePath();
     const dir = path.dirname(filePath);
@@ -329,10 +390,14 @@ function persistZoomVaultToDisk(): boolean {
       obj[uid] = entry;
     }
     writeFileAtomicSync(filePath, JSON.stringify(obj, null, 2));
-    return !isZoomVercelRuntime();
+    return isZoomVercelRuntime() ? 'ephemeral' : 'durable';
   } catch {
-    return false;
+    return 'failed';
   }
+}
+
+function persistZoomVaultToDisk(): boolean {
+  return persistZoomVaultToDiskDetailed() === 'durable';
 }
 
 export function isZoomVaultStorageDurable(): boolean {
@@ -403,6 +468,7 @@ export function createLocalZoomSessionToken(deviceId: string): string {
   const payload = `${cleanDevice}.${sessionId}.${issuedAt}`;
   const sig = crypto.createHmac('sha256', LOCAL_ZOOM_SESSION_HMAC_SECRET).update(payload).digest('hex');
 
+  pruneBoundedProxyMap(activeZoomSessions, zoomSessionMaxEntries, (r) => r.revoked || r.expiresAt <= issuedAt);
   activeZoomSessions.set(sessionId, {
     sessionId,
     uid,
@@ -482,6 +548,15 @@ async function resolveAuthenticatedZoomUser(
     if (requestedOwnerUid && requestedOwnerUid !== verifiedUid) {
       return { authenticated: false, status: 403, error: 'Forbidden: UID mismatch' };
     }
+    // Review18 #29: teacher-only proxy/vault (see isTeacherProxyAllowed
+    // in grainServerProxy — one gate for both proxies).
+    if (!isTeacherProxyAllowed(verifiedUid)) {
+      return {
+        authenticated: false,
+        status: 403,
+        error: 'Forbidden: the Zoom proxy is available to the teacher account only'
+      };
+    }
     migrateLegacyLocalZoomVaultEntry(verifiedUid);
     return { authenticated: true, uid: verifiedUid };
   }
@@ -531,7 +606,10 @@ async function performZoomFetch(
   // while the response was lost. Retrying a POST then mints a duplicate
   // Zoom meeting, so POSTs are never retried after an ambiguous failure
   // unless the caller opts in (OAuth token mint creates nothing).
-  // Retries after a 429/5xx RESPONSE stay safe: that attempt failed.
+  // Review17 #26: a 5xx RESPONSE to a create POST is ambiguous too —
+  // a gateway 502 can arrive after Zoom already created the meeting —
+  // so non-idempotent POSTs retry only on 429 (rejected, nothing
+  // created). Idempotent methods keep the 429/5xx retry.
   const method = String(init.method || 'GET').toUpperCase();
   const allowAmbiguousRetry = opts.allowAmbiguousRetry === true || method !== 'POST';
   const controller = new AbortController();
@@ -573,7 +651,9 @@ async function performZoomFetch(
           : (resp.headers as Record<string, string>)['retry-after'];
     }
 
-    if ((resp.status === 429 || resp.status >= 500) && retriesLeft > 0) {
+    const retryableStatus =
+      resp.status === 429 || (resp.status >= 500 && allowAmbiguousRetry);
+    if (retryableStatus && retriesLeft > 0) {
       const parsedRetrySec = retryAfter ? Number(retryAfter) : NaN;
       const backoffMs = Number.isFinite(parsedRetrySec) && parsedRetrySec > 0
         ? Math.min(5000, Math.max(250, parsedRetrySec * 1000))
@@ -604,8 +684,14 @@ async function getZoomAccessTokenForUid(
   creds: ZoomServerCredentialsPayload,
   forceRefresh = false
 ): Promise<{ ok: boolean; accessToken?: string; status?: number; error?: string }> {
+  const fingerprint = zoomCredsFingerprint(creds);
   const cached = cachedZoomAccessTokens.get(uid);
-  if (!forceRefresh && cached && cached.expiresAtMs > Date.now() + 5 * 60 * 1000) {
+  if (
+    !forceRefresh &&
+    cached &&
+    cached.credsFingerprint === fingerprint &&
+    cached.expiresAtMs > Date.now() + 5 * 60 * 1000
+  ) {
     return { ok: true, accessToken: cached.accessToken };
   }
 
@@ -642,9 +728,11 @@ async function getZoomAccessTokenForUid(
     if (!accessToken) {
       return { ok: false, status: 502, error: 'Zoom OAuth response omitted access_token.' };
     }
+    pruneBoundedProxyMap(cachedZoomAccessTokens, zoomCachedTokenMaxEntries, (t) => t.expiresAtMs <= Date.now());
     cachedZoomAccessTokens.set(uid, {
       accessToken,
-      expiresAtMs: Date.now() + expiresInSec * 1000
+      expiresAtMs: Date.now() + expiresInSec * 1000,
+      credsFingerprint: fingerprint
     });
     return { ok: true, accessToken };
   } catch {
@@ -892,6 +980,17 @@ export function registerZoomServerRoutes(
       hostUserId: profileRes.userId
     };
 
+    // Review15 #23: refuse a NEW uid at the vault cap rather than
+    // evicting an existing credential.
+    if (!inMemoryZoomVault.has(authResult.uid) && inMemoryZoomVault.size >= zoomVaultMaxEntries) {
+      restoreCachedToken();
+      return res.status(503).json({
+        saved: false,
+        connected: false,
+        error: 'Server vault is full; disconnect an unused account first.',
+        code: 'VAULT_FULL'
+      });
+    }
     const encrypted = encryptZoomPayloadForVault(finalCreds, authResult.uid);
     const previousEntry = inMemoryZoomVault.get(authResult.uid);
     inMemoryZoomVault.set(authResult.uid, encrypted);
@@ -959,6 +1058,19 @@ export function registerZoomServerRoutes(
     }
 
     const profileRes = await probeZoomHostUserProfile(tokenRes.accessToken);
+    // Review16 #15: disconnect during the token/profile awaits deleted
+    // the vault entry — the unconditional set below resurrected the
+    // credentials the user had just purged. Only write back when the
+    // entry is still the exact one this test started from; a changed
+    // or deleted entry means disconnect/reconnect won the race.
+    if (inMemoryZoomVault.get(authResult.uid) !== entry) {
+      cachedZoomAccessTokens.delete(authResult.uid);
+      return res.status(409).json({
+        connected: false,
+        error: 'Zoom credentials changed while testing; test again.',
+        code: 'CREDENTIALS_CHANGED'
+      });
+    }
     if (profileRes.ok) {
       const updatedCreds: ZoomServerCredentialsPayload = {
         ...creds,
@@ -967,8 +1079,13 @@ export function registerZoomServerRoutes(
         hostEmail: profileRes.email || creds.hostEmail,
         hostUserId: profileRes.userId || creds.hostUserId
       };
-      inMemoryZoomVault.set(authResult.uid, encryptZoomPayloadForVault(updatedCreds, authResult.uid));
-      persistZoomVaultToDisk();
+      // Review17 #27 (same race): only write back when the vault still
+      // holds the entry this test started from — a connect that landed
+      // meanwhile must not be overwritten with the old credentials.
+      if (inMemoryZoomVault.get(authResult.uid) === entry) {
+        inMemoryZoomVault.set(authResult.uid, encryptZoomPayloadForVault(updatedCreds, authResult.uid));
+        persistZoomVaultToDisk();
+      }
     }
 
     return res.status(200).json({
@@ -1044,8 +1161,24 @@ export function registerZoomServerRoutes(
     revokeZoomSessionsForUser(authResult.uid);
     inMemoryZoomVault.delete(authResult.uid);
     cachedZoomAccessTokens.delete(authResult.uid);
-    persistZoomVaultToDisk();
-    return res.status(200).json({ disconnected: true, hasCredentials: false });
+    const persistResult = persistZoomVaultToDiskDetailed();
+    // Review15 #24: never claim disconnected when the delete did not
+    // reach disk (credential returns on restart). In-memory copies
+    // stay deleted; the client is told to retry.
+    if (persistResult === 'failed') {
+      return res.status(503).json({
+        disconnected: false,
+        hasCredentials: false,
+        durable: false,
+        error: 'Disconnect could not be saved to the server vault; the saved credentials may return after a server restart. Please retry.',
+        code: 'VAULT_PERSIST_FAILED'
+      });
+    }
+    return res.status(200).json({
+      disconnected: true,
+      hasCredentials: false,
+      durable: persistResult === 'durable'
+    });
   });
 
   // 7. Create recurring fixed-time Zoom meeting (type = 8)
@@ -1322,29 +1455,39 @@ export function registerZoomServerRoutes(
       return res.status(502).json({ error: tokenRes.error || 'OAuth token unavailable.' });
     }
 
-    const topic = String(req.body?.topic || '').trim().slice(0, 200);
-    const startTime = String(req.body?.startTime || '').trim();
-    const duration = Math.max(15, Math.min(300, Number(req.body?.duration) || 60));
-    const timezone = String(req.body?.timezone || creds.defaultTimezone || 'Africa/Cairo').trim() || 'Africa/Cairo';
-    const weeklyDay = Math.max(1, Math.min(7, Number(req.body?.weeklyDay) || 2));
-    const repeatInterval = Number(req.body?.repeatInterval) === 2 ? 2 : 1;
+    // Review17 #25: presence-based PATCH — only fields the caller
+    // actually sent go upstream. The old body always carried default
+    // duration/timezone/recurrence/waiting_room, so a topic-only edit
+    // silently reset the meeting's real settings. (The app's own
+    // callers send every field, so their behaviour is unchanged;
+    // recurrence is sent only when weeklyDay/repeatInterval is given,
+    // and type:8 only alongside recurrence, as Zoom requires the pair
+    // for recurring meetings.)
+    const body = req.body || {};
+    const has = (k: string) => body[k] !== undefined && body[k] !== null && body[k] !== '';
+    const topic = String(body.topic || '').trim().slice(0, 200);
+    const startTime = String(body.startTime || '').trim();
+    const duration = Math.max(15, Math.min(300, Number(body.duration) || 60));
 
-    const patchBody: Record<string, any> = {
-      type: 8,
-      duration,
-      timezone,
-      recurrence: {
+    const patchBody: Record<string, any> = { settings: {} };
+    if (topic) patchBody.topic = topic;
+    if (startTime) patchBody.start_time = startTime;
+    if (has('duration')) patchBody.duration = duration;
+    if (has('timezone')) patchBody.timezone = String(body.timezone).trim().slice(0, 64);
+    if (has('weeklyDay') || has('repeatInterval')) {
+      const weeklyDay = Math.max(1, Math.min(7, Number(body.weeklyDay) || 2));
+      const repeatInterval = Number(body.repeatInterval) === 2 ? 2 : 1;
+      patchBody.type = 8;
+      patchBody.recurrence = {
         type: 2,
         repeat_interval: repeatInterval,
         weekly_days: String(weeklyDay),
         end_times: 50
-      },
-      settings: {
-        waiting_room: req.body?.waitingRoom === true
-      }
-    };
-    if (topic) patchBody.topic = topic;
-    if (startTime) patchBody.start_time = startTime;
+      };
+    }
+    if (typeof body.waitingRoom === 'boolean') {
+      patchBody.settings.waiting_room = body.waitingRoom;
+    }
     // OLD-ZOOM-REC: a pre-existing meeting updated via PATCH must get cloud
     // auto-recording like a newly created one, or its recording never arrives
     // via Grain. Only ever ADD it: when the caller does not ask for 'cloud',
@@ -1353,6 +1496,7 @@ export function registerZoomServerRoutes(
     if (req.body?.autoRecording === 'cloud') {
       patchBody.settings.auto_recording = 'cloud';
     }
+    if (Object.keys(patchBody.settings).length === 0) delete patchBody.settings;
 
     const apiRes = await performZoomFetch(`${ZOOM_API_BASE_URL}/meetings/${encodeURIComponent(meetingId)}`, {
       method: 'PATCH',

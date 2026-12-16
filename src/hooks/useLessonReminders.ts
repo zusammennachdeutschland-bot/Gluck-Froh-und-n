@@ -1,8 +1,9 @@
 import { isPendingStatus } from "../utils/lessonUtils";
 import { useEffect, useRef } from 'react';
 import { useApp } from '../context/AppContext';
-import { sendSystemNotification, getNotificationPermission, requestNotificationPermission, lessonReminderNotificationId } from '../services/notificationService';
-import { formatLocalDate } from '../utils/timeUtils';
+import { sendSystemNotification, getNotificationPermission, requestNotificationPermission, instantLessonReminderNotificationId, getCairoNowParts } from '../services/notificationService';
+import { parseTime } from '../utils/timeUtils';
+import { normalizeDigits } from '../utils/phoneUtils';
 import { getLessonsForDate } from '../utils/dailyLessonUtils';
 
 export const useLessonReminders = () => {
@@ -26,9 +27,9 @@ export const useLessonReminders = () => {
       const checkReminders = async () => {
         if (typeof document !== 'undefined' && document.hidden) return;
         try {
-          const now = new Date();
-          const todayStr = formatLocalDate(now);
-          const nowMins = now.getHours() * 60 + now.getMinutes();
+          // R18-34: lesson wall times are Africa/Cairo, not the
+          // device zone — a phone in another zone rang hours off.
+          const { dateStr: todayStr, minutes: nowMins } = getCairoNowParts();
           const minutesBefore = notificationSettings.lessonReminderMinutesBefore ?? 15;
 
           // 1. All upcoming lessons starting soon (e.g. within minutesBefore)
@@ -43,9 +44,10 @@ export const useLessonReminders = () => {
           const upcomingLessons = todaysLessons.filter(l => {
             if (!l || l.deleted || !l.time || typeof l.time !== 'string') return false;
             if (l.date !== todayStr || l.status !== 'scheduled') return false;
-            const parts = l.time.split(':').map(n => parseInt(n, 10));
-            if (parts.length < 2 || isNaN(parts[0]) || isNaN(parts[1])) return false;
-            const lMins = parts[0] * 60 + parts[1];
+            // R17-12: 12-hour/Arabic times ("5:00 PM") read as 05:00 /
+            // NaN by the raw split parse, so no reminder ever fired.
+            if (!/^\d/.test(normalizeDigits(l.time.trim()))) return false;
+            const lMins = parseTime(l.time);
             const diff = lMins - nowMins;
             return diff >= 0 && diff <= minutesBefore;
           });
@@ -78,9 +80,9 @@ export const useLessonReminders = () => {
                   title,
                   body,
                   `upcoming-${upcoming.id}`,
-                  // S8-29: same id as the scheduled T-15 reminder, so
-                  // this catch-up replaces it instead of duplicating.
-                  { lessonId: upcoming.id, groupName: displayName, isAlarm: true, notificationId: lessonReminderNotificationId(upcoming.id) },
+                  // R18-34: own id — sharing the scheduled reminder's
+                  // id consumed it, so it never rang at its own time.
+                  { lessonId: upcoming.id, groupName: displayName, isAlarm: true, notificationId: instantLessonReminderNotificationId(upcoming.id) },
                   'LESSON_ALARM_ACTIONS'
                 );
                 if (sent) {
@@ -91,7 +93,10 @@ export const useLessonReminders = () => {
           }
 
           // 2. Pending past lessons reminder (once a day)
-          const pastPending = lessons?.filter(
+          // R17-34: the master switch must silence this too — it only
+          // gated the upcoming-lesson reminders above, so turning
+          // notifications off still left the daily pending alert firing.
+          const pastPending = notificationSettings.masterEnabled === false ? [] : lessons?.filter(
             l => l && !l.deleted && l.status !== 'cancelled' && l.date && l.date < todayStr && isPendingStatus(l.status)
           ) || [];
           if (pastPending.length > 0) {

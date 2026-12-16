@@ -332,6 +332,56 @@ export function mergeResponseDeltas(deltas: SyncDeltaPayload[]): SyncDeltaPayloa
   return merged;
 }
 
+/** R16-28: hard cap on response slices per exchange. */
+export const MAX_SYNC_RESPONSE_SLICES = 200;
+
+export interface ChunkedResponseCompleteness {
+  complete: boolean;
+  /** Agreed slice total, or null when no chunk metadata / inconsistent. */
+  total: number | null;
+  missingIndices: number[];
+  inconsistent: boolean;
+}
+
+/**
+ * R16-28: is a set of chunked response slices actually complete?
+ * Every slice must agree on one integer total within the cap, carry
+ * an in-range integer index, and together cover 0..total-1. The old
+ * fetch loop truncated total at 200 and counted a returned slice as
+ * fetched without checking its index, so a partial response merged
+ * as silent success and watermarks advanced past unreceived records.
+ */
+export function assessChunkedResponseCompleteness(
+  deltas: SyncDeltaPayload[]
+): ChunkedResponseCompleteness {
+  const chunked = (Array.isArray(deltas) ? deltas : []).filter((d) => d && d.chunk);
+  if (chunked.length === 0) {
+    return { complete: true, total: null, missingIndices: [], inconsistent: false };
+  }
+  // Mixed chunked + unchunked responses cannot be trusted as one set.
+  if (chunked.length !== deltas.length) {
+    return { complete: false, total: null, missingIndices: [], inconsistent: true };
+  }
+  const totals = new Set(chunked.map((d) => d.chunk!.total));
+  const total = chunked[0].chunk!.total;
+  if (totals.size !== 1 || !Number.isInteger(total) || total < 1 || total > MAX_SYNC_RESPONSE_SLICES) {
+    return { complete: false, total: null, missingIndices: [], inconsistent: true };
+  }
+  const indices = new Set<number>();
+  for (const d of chunked) {
+    const idx = d.chunk!.index;
+    if (!Number.isInteger(idx) || idx < 0 || idx >= total) {
+      return { complete: false, total, missingIndices: [], inconsistent: true };
+    }
+    indices.add(idx);
+  }
+  const missingIndices: number[] = [];
+  for (let i = 0; i < total; i++) {
+    if (!indices.has(i)) missingIndices.push(i);
+  }
+  return { complete: missingIndices.length === 0, total, missingIndices, inconsistent: false };
+}
+
 /**
  * F24: an exchange is chunked by entity type once the outbound delta
  * passes this many records. Below it the single-request path is

@@ -6104,6 +6104,16 @@ export function syncGrainRecordingsIncrementally(
   return run;
 }
 
+/** Review16 #16: page cap for a normal incremental sync vs "Import all pages". */
+export const GRAIN_INCREMENTAL_MAX_PAGES = 20;
+export const GRAIN_FULL_IMPORT_MAX_PAGES = 500;
+export function resolveGrainSyncMaxPages(forceFull?: boolean, maxPages?: number): number {
+  if (forceFull) {
+    return Math.min(GRAIN_FULL_IMPORT_MAX_PAGES, Math.max(1, maxPages || GRAIN_FULL_IMPORT_MAX_PAGES));
+  }
+  return Math.min(GRAIN_INCREMENTAL_MAX_PAGES, Math.max(1, maxPages || GRAIN_INCREMENTAL_MAX_PAGES));
+}
+
 async function syncGrainRecordingsIncrementallyInner(options: {
   lessons: Lesson[];
   groups: Group[];
@@ -6114,6 +6124,14 @@ async function syncGrainRecordingsIncrementallyInner(options: {
   beforeDatetime?: string;
   titleSearch?: string;
   maxPages?: number;
+  /**
+   * Review16 #16: "Import all pages" — ignore the incremental
+   * lastSuccessfulSyncAt window AND page past the 20-page cap until the
+   * cursor is exhausted (bounded by GRAIN_FULL_IMPORT_MAX_PAGES). The old
+   * button passed a flag the view never forwarded, so it ran the exact
+   * same incremental sync as the Sync button.
+   */
+  forceFull?: boolean;
   part2Config?: Partial<GrainPart2DetectionConfig>;
   autoExtractContent?: boolean;
   onUpdateLesson?: (lessonId: string, patch: Partial<Lesson>) => void;
@@ -6167,7 +6185,7 @@ async function syncGrainRecordingsIncrementallyInner(options: {
   // filter makes the window order-independent; dedupe by id makes the
   // overlap harmless, and 7 days covers Grain processing delays.
   const incrementalCutoffMs =
-    !options.afterDatetime && !options.beforeDatetime && !options.titleSearch && meta.lastSuccessfulSyncAt
+    !options.forceFull && !options.afterDatetime && !options.beforeDatetime && !options.titleSearch && meta.lastSuccessfulSyncAt
       ? Date.parse(meta.lastSuccessfulSyncAt) - 7 * 24 * 60 * 60 * 1000
       : NaN;
   if (Number.isFinite(incrementalCutoffMs)) {
@@ -6180,7 +6198,8 @@ async function syncGrainRecordingsIncrementallyInner(options: {
   // stop before reaching today once the 7-day window held more than
   // 3 pages of recordings — the report then never saw its link. Page
   // until the cursor is exhausted, bounded at 20 pages.
-  const maxPages = Math.min(20, Math.max(1, options.maxPages || 20));
+  const maxPages = resolveGrainSyncMaxPages(options.forceFull, options.maxPages);
+  const seenCursors = new Set<string>();
   let cursor: string | undefined = undefined;
   // Payload ladder (2026-12-12, recent recordings missing + slow sync):
   // the old fallback dropped the date filter entirely on ANY first-page
@@ -6288,6 +6307,9 @@ async function syncGrainRecordingsIncrementallyInner(options: {
 
     const rawNextCursor = res.data?.cursor ?? res.data?.next_cursor;
     const nextCursor = typeof rawNextCursor === 'string' ? rawNextCursor.trim() : '';
+    // A repeating cursor would page forever on a full import — stop.
+    if (nextCursor && seenCursors.has(nextCursor)) break;
+    if (nextCursor) seenCursors.add(nextCursor);
     if (nextCursor && pageItems.length > 0) {
       cursor = nextCursor;
     } else {
@@ -7932,13 +7954,17 @@ export function buildLernstudioDraftFromGrainEducationalDraft(
   }));
 
   const hasGrammar = grammarRules.length > 0;
-  const setKind = hasGrammar && vocabItems.length > 0 ? 'mixed' : hasGrammar ? 'grammar' : 'vocabulary';
+  // Review 17 #41: the editor's vocab kind is 'vocab' ('vocabulary' showed
+  // no kind selected), and sets are capped at A2 — a B1 group level must
+  // not create a B1 set.
+  const setKind = hasGrammar && vocabItems.length > 0 ? 'mixed' : hasGrammar ? 'grammar' : 'vocab';
+  const cappedLevel = options.level === 'A2' || (options.level && options.level !== 'A1') ? 'A2' : 'A1';
 
   return normalizeLernstudioSet({
     id: `draft_grain_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     title: options.title || `مراجعة الحصة: ${draft.mainLearningObjectives[0] || 'Deutsch'}`,
     topic: draft.mainLearningObjectives[0] || 'Wiederholung',
-    level: options.level || 'A1',
+    level: cappedLevel,
     difficulty: 'medium',
     grade: options.grade as any,
     createdByTeacherName: options.teacherName,

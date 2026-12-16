@@ -91,6 +91,29 @@ export function transferChannelLabel(source: TransferSource): string {
   return 'InstaPay';
 }
 
+/**
+ * Review17 #3: which finance account a detected transfer most likely
+ * landed in — the confirmation card's picker default. An account
+ * whose number ends with the transfer's last-4 wins; otherwise the
+ * channel decides (Vodafone Cash → wallet, InstaPay/bank → bank).
+ * Undefined when nothing matches: the caller falls back to the
+ * default account, and the teacher can always pick another.
+ */
+export function suggestTransferAccountId(
+  transfer: Pick<DetectedTransfer, 'source' | 'accountLast4'>,
+  accounts: Array<{ id: string; type?: string; accountNumber?: string; deleted?: boolean }>
+): string | undefined {
+  const live = (accounts || []).filter(a => a && !a.deleted);
+  const last4 = String(transfer?.accountLast4 || '').replace(/\D/g, '');
+  if (last4.length === 4) {
+    const byNumber = live.find(a =>
+      String(a.accountNumber || '').replace(/\D/g, '').endsWith(last4));
+    if (byNumber) return byNumber.id;
+  }
+  const wantedType = transfer?.source === 'vodafonecash' ? 'wallet' : 'bank';
+  return live.find(a => a.type === wantedType)?.id;
+}
+
 /** Sender-ID check (legacy for InstaPay + Vodafone Cash). NOTE: this
  * is NO LONGER sufficient for InstaPay — InstaPay notices arrive from
  * the bank (CIB), so the scan never pre-filters on it; content decides

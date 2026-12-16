@@ -33,6 +33,8 @@ import {
   VALID_GRAMMAR_EXERCISE_TYPES
 } from '../grammarEngine';
 import { deletePageImageRecord } from '../lernstudioPageImageStore';
+import { partitionSaveableSetItems } from '../lernstudioVocabularyAdapter';
+import { inAppConfirm } from '../inAppDialog';
 import { SERIES_LIST, SERIES_META, isSeriesId } from '../seriesMeta';
 
 export type GrammarExtractionExerciseMode = 'original_only' | 'original_and_similar';
@@ -569,7 +571,7 @@ export const LernstudioAiModal: React.FC<Props> = ({
     });
   };
 
-  const handleSaveExtractedDraft = () => {
+  const handleSaveExtractedDraft = async () => {
     if (!extractedDraft) return;
     const resolvedTeacherName =
       creatorTeacherName.trim() ||
@@ -578,11 +580,42 @@ export const LernstudioAiModal: React.FC<Props> = ({
       auth?.currentUser?.displayName?.trim() ||
       undefined;
 
-    const validItems = (extractedDraft.items || []).filter((it) => it.german?.trim());
+    // Review 17 #47: same save rules as the set editor — words without a
+    // translation are named in a confirm instead of vanishing silently
+    // from questions later, and a draft with nothing left cannot save.
+    const { validItems, droppedCount } = partitionSaveableSetItems(extractedDraft.items || []);
+    if (
+      droppedCount > 0 &&
+      !(await inAppConfirm(
+        isRtl
+          ? `فيه ${droppedCount} عنصر ناقص (بدون كلمة ألمانية أو بدون معنى عربي/إنجليزي) وهيتحذف عند الحفظ. تكمل الحفظ؟`
+          : `${droppedCount} incomplete item(s) (no German word, or no Arabic/English meaning) will be removed on save. Continue?`
+      ))
+    ) {
+      return;
+    }
 
     const validExercises = (extractedDraft.grammarContent?.exercises || []).filter(
       (ex) => ex.question.trim() && ex.correctAnswer.trim()
     );
+    const gc = extractedDraft.grammarContent;
+    const hasGrammarContent = Boolean(
+      gc &&
+        (validExercises.length > 0 ||
+          (gc.rules || []).some((r) => r.title?.trim() || r.summaryAr?.trim()) ||
+          (gc.examples || []).some((ex) => ex.german?.trim()) ||
+          gc.explanationAr?.trim() ||
+          gc.explanationDe?.trim())
+    );
+    if (validItems.length === 0 && !hasGrammarContent) {
+      setExtractionError(
+        isRtl
+          ? 'المجموعة فاضية — ضيف كلمة بترجمتها أو تمرين واحد على الأقل قبل الحفظ.'
+          : 'The set is empty — add at least one word with its translation or one exercise before saving.'
+      );
+      return;
+    }
+    setExtractionError(null);
 
     // Grammar is normalised only when the draft actually has grammar
     // content — a pure vocab/verb set keeps grammarContent undefined

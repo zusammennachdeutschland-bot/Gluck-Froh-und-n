@@ -639,8 +639,15 @@ export function buildParentPortalSnapshotForStudent(
 
   // Anchor = newest non-cancelled reported lesson, fallback = next lesson.
   // (Used by the payment fallback below and by the cycle block.)
+  // Review17 #5: a COMPLETED lesson without a report still happened —
+  // Finance bills it, so it must anchor the portal's cycle position
+  // too. The newest completed past lesson (report or not) wins over
+  // an older reported one; attendance/feedback stay report-only.
+  const newestCompleted = [...studentLessons]
+    .filter((l) => isEligiblePastLesson(l))
+    .sort((a, b) => (lessonKey(b) < lessonKey(a) ? -1 : lessonKey(b) > lessonKey(a) ? 1 : 0))[0];
   const anchorLesson =
-    counted.find((l) => l.status !== 'cancelled') || firstUpcoming || null;
+    newestCompleted || counted.find((l) => l.status !== 'cancelled') || firstUpcoming || null;
   const safeCycleResolution = (
     l: Lesson
   ): ReturnType<typeof resolveLessonCycleNumber> | null => {
@@ -675,7 +682,15 @@ export function buildParentPortalSnapshotForStudent(
   // payment.cyclePaid below. currentCycleFullyPaid is set by the PP-F
   // fallback when every completed lesson of the current cycle is paid.
   let dueCyclePaidSum = 0;
+  // Review18 #21: gross total of ALL due cycles — amountDue already
+  // sums every due cycle, so the fee line beside it must too (two
+  // unpaid 1600 cycles showed fee 1600 / paid 0 / due 3200).
+  let dueCycleGrossSum = 0;
   let currentCycleFullyPaid = false;
+  // Review 15 #18: paid-so-far inside the PP-F fallback (fully paid
+  // lessons' slices + partial entries on billable ones) — cyclePaid
+  // used to stay 0 here while amountDue already netted the partial.
+  let fallbackCyclePaid = 0;
   try {
     cyclePricing = getStudentCyclePricing(student, group);
     if (cyclePricing.cycleLength > 1 && payments) {
@@ -700,6 +715,11 @@ export function buildParentPortalSnapshotForStudent(
         hasDueCycle = true;
         dueCyclePaidSum = currentDueCycles
           .reduce((sum, c) => sum + (Number(c.amountPaid) || 0), 0);
+        dueCycleGrossSum = currentDueCycles.reduce((sum, c) => sum + (
+          Number(c.originalAmountDue) > 0
+            ? Number(c.originalAmountDue)
+            : (Number(c.amountDue) || 0) + (Number(c.amountPaid) || 0) + (Number(c.discountAmount) || 0)
+        ), 0);
         cycleAmount = currentDueCycles.reduce((sum, c) => sum + (c.amountDue || 0), 0);
         paymentStatus = currentDueCycles.some((c) => (c.amountPaid || 0) > 0)
           ? 'partial'
@@ -775,9 +795,20 @@ export function buildParentPortalSnapshotForStudent(
           'present';
         return att !== 'absent';
       };
+      // Review 15 #1 + Review17 #5: billing uses the SAME eligibility
+      // as every other portal section (not pre-join, not future-dated)
+      // but a completed lesson counts with OR without a report
+      // (Finance's due derivation never required one). An explicitly
+      // exempted lesson/entry still owes nothing.
       const completed = studentLessons
         .filter(inCurrentCycle)
-        .filter((l) => l.status === 'completed' && l.report && isAttended(l));
+        .filter((l) => {
+          if (!isEligiblePastLesson(l) || !isAttended(l)) return false;
+          if (l.paymentStatus === 'exempted') return false;
+          const entry: any = (l.studentPayments as any)?.[student.id]
+            || (l.report?.studentPayments as any)?.[student.id];
+          return (entry?.paymentStatus || entry?.status) !== 'exempted';
+        });
       const billable = completed.filter((l) => !isPaidForStudent(l));
       if (billable.length > 0) {
         // W2: the current cycle has started (billable completed lessons)
@@ -795,6 +826,9 @@ export function buildParentPortalSnapshotForStudent(
         };
         const paidCompletedCount = completed.length - billable.length;
         const partialPaidOnBillable = billable.reduce((sum, l) => sum + entryPaidOf(l), 0);
+        // #18: same two terms amountDue nets out below, so
+        // cyclePaid + amountDue = cycleTotal on a partial cycle.
+        fallbackCyclePaid = paidCompletedCount * perSession + partialPaidOnBillable;
         if (!cyclePricing || cyclePricing.cycleLength <= 1) {
           amountDue = Math.max(0, billable.length * perSession - partialPaidOnBillable);
           paymentStatus = partialPaidOnBillable > 0 ? 'partial' : 'pending';
@@ -841,15 +875,21 @@ export function buildParentPortalSnapshotForStudent(
   let cycleTotal: number | undefined;
   let cyclePaid: number | undefined;
   if (cyclePricing && cyclePricing.cycleLength > 1 && (cyclePricing.amountDue || 0) > 0) {
-    cycleTotal = cyclePricing.amountDue;
+    // Review18 #21: while cycles are due, the fee total is the gross
+    // of those same due cycles (amountDue sums them all) — fee, paid
+    // and due then add up instead of mixing two cycles of debt with
+    // one cycle of fee. Mid-cycle (nothing due yet) it stays the
+    // current cycle's price.
+    cycleTotal = hasDueCycle && dueCycleGrossSum > 0
+      ? dueCycleGrossSum
+      : cyclePricing.amountDue;
     cyclePaid = hasDueCycle
-      // N9-F10: never show more paid than the current cycle costs — the
-      // paid amounts of several due cycles can otherwise exceed one
-      // cycle's total and read as nonsense to a parent.
+      // N9-F10: never show more paid than the displayed total costs.
       ? Math.min(cycleTotal, Math.max(0, dueCyclePaidSum))
       : currentCycleFullyPaid
         ? cycleTotal
-        : 0;
+        // #18: mid-cycle partial — show what was actually paid.
+        : Math.min(cycleTotal, Math.max(0, fallbackCyclePaid));
   }
 
   // --- Latest feedback text (newest report first) + note history (A4).

@@ -18,6 +18,7 @@ import {
   buildDynamicQuestionPool,
   evaluateGameQuestionAnswer,
   extractMissingLetterChar,
+  isValidMissingLetterMask,
   GameQuestion
 } from '../lernstudioQuestionAdapter';
 import {
@@ -35,6 +36,44 @@ import {
   isItemVerb,
   resolveVerbFromLernstudioItem
 } from '../verbEngine';
+import { FALLBACK_NOUN_DISTRACTORS, FALLBACK_VERB_DISTRACTORS } from '../lernstudioDistractors';
+
+/**
+ * Review18 #42: a one-word set (or all synonyms) gave a multiple
+ * choice with ONE option — the correct one — a free point and a
+ * saved 100% pass with no real test. Top the distractors up from the
+ * built-in A1/A2 fallback pool (excluding the target itself, with or
+ * without article, and anything with the target's meaning) so every
+ * MC question has real alternatives. Deterministic given the pool
+ * order the caller shuffled.
+ */
+export function topUpMcDistractors(
+  correct: string,
+  existing: string[],
+  targetArabic: string | undefined,
+  fallbackPool: Array<{ german: string; arabic: string }>,
+  wanted: number = 3
+): string[] {
+  const norm = (v: string) => (v || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  const stripArticle = (v: string) => norm(v).replace(/^(der|die|das)\s+/, '');
+  const seen = new Set<string>([norm(correct), stripArticle(correct)]);
+  const out = [...existing];
+  for (const d of out) {
+    seen.add(norm(d));
+    seen.add(stripArticle(d));
+  }
+  const targetMeaning = norm(targetArabic || '');
+  for (const cand of fallbackPool || []) {
+    if (out.length >= wanted) break;
+    const g = (cand.german || '').trim();
+    if (!g || seen.has(norm(g)) || seen.has(stripArticle(g))) continue;
+    if (targetMeaning && norm(cand.arabic) === targetMeaning) continue;
+    seen.add(norm(g));
+    seen.add(stripArticle(g));
+    out.push(g);
+  }
+  return out;
+}
 
 type GameRunnerMode = LernstudioExerciseType | 'verb_conjugation' | 'verb_sentence' | 'grammar';
 
@@ -222,7 +261,19 @@ export const LernstudioGameRunner: React.FC<Props> = ({
       uniquePool.push(g);
       if (uniquePool.length >= 3) break;
     }
-    return seededShuffle([correct, ...uniquePool], rng);
+    const toppedUp = topUpMcDistractors(
+      correct,
+      uniquePool,
+      currentItem.arabic,
+      seededShuffle(
+        [
+          ...FALLBACK_NOUN_DISTRACTORS.map((d) => ({ german: d.german, arabic: d.arabic })),
+          ...FALLBACK_VERB_DISTRACTORS.map((d) => ({ german: d.infinitive, arabic: d.arabic }))
+        ],
+        rng
+      )
+    );
+    return seededShuffle([correct, ...toppedUp], rng);
   }, [currentItem, rawItems, selectedGameType, currentIndex, sessionSeed, language]);
 
   // Prepare Scrambled Letters
@@ -434,8 +485,12 @@ export const LernstudioGameRunner: React.FC<Props> = ({
   // A20: mask the noun itself, not the article — 'die Katze' used to show
   // 'd_e Katze' and test the article's vowel instead of the noun.
   const activeMaskedWord = currentItem
-    ? currentItem.missingLetterWord ||
-      currentItem.german.replace(/^(der|die|das)\s+/i, '').replace(/[aeiouäöü]/i, '_')
+    ? // Review 17 #48: a stored fake mask (Ei_) falls back to masking a
+      // real letter instead of drilling a non-existent word.
+      (currentItem.missingLetterWord &&
+      isValidMissingLetterMask(currentItem.german, currentItem.missingLetterWord)
+        ? currentItem.missingLetterWord
+        : currentItem.german.replace(/^(der|die|das)\s+/i, '').replace(/[aeiouäöü]/i, '_'))
     : '';
 
   const handleCheckMissingLetter = () => {

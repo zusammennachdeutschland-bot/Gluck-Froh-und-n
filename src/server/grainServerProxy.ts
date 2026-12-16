@@ -100,6 +100,48 @@ function getMasterKeyFilePath(): string {
  * - In local/desktop runtimes, persists in `.aistudio/grain-vault-master.key` (mode 0o600).
  * - Never hardcoded in source code, never logged, stable across server restarts.
  */
+/**
+ * Review17 #10: load the local master-key file, creating it ONLY when
+ * absent. An existing but corrupt/unreadable key file returns null
+ * (vault unavailable, surfaced to the teacher) and is NEVER
+ * overwritten — the old code silently replaced it with a fresh key,
+ * making every credential encrypted under the previous key
+ * unrecoverable. Creation is exclusive ('wx') so a racing process
+ * cannot clobber a key another process just created; the loser
+ * re-reads the winner's key.
+ */
+export function loadOrCreateMasterKeyFile(keyPath: string): Buffer | null {
+  const readExisting = (): Buffer | null => {
+    const existingHex = fs.readFileSync(keyPath, 'utf8').trim();
+    return /^[0-9a-fA-F]{64}$/.test(existingHex) ? Buffer.from(existingHex, 'hex') : null;
+  };
+  if (fs.existsSync(keyPath)) {
+    try {
+      return readExisting();
+    } catch {
+      return null;
+    }
+  }
+  const dir = path.dirname(keyPath);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  }
+  const randomKey = crypto.randomBytes(32);
+  try {
+    fs.writeFileSync(keyPath, randomKey.toString('hex'), { flag: 'wx', mode: 0o600 });
+    return randomKey;
+  } catch (err: any) {
+    if (err?.code === 'EEXIST') {
+      try {
+        return readExisting();
+      } catch {
+        return null;
+      }
+    }
+    throw err;
+  }
+}
+
 function loadOrCreateVaultMasterKey(): Buffer | null {
   try {
     const envKeyBuf = parseGrainMasterKeyFromEnv();
@@ -111,21 +153,7 @@ function loadOrCreateVaultMasterKey(): Buffer | null {
       return null;
     }
 
-    const keyPath = getMasterKeyFilePath();
-    if (fs.existsSync(keyPath)) {
-      const existingHex = fs.readFileSync(keyPath, 'utf8').trim();
-      if (/^[0-9a-fA-F]{64}$/.test(existingHex)) {
-        return Buffer.from(existingHex, 'hex');
-      }
-    }
-
-    const dir = path.dirname(keyPath);
-    if (!fs.existsSync(dir)) {
-      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    }
-    const randomKey = crypto.randomBytes(32);
-    writeFileAtomicSync(keyPath, randomKey.toString('hex'));
-    return randomKey;
+    return loadOrCreateMasterKeyFile(getMasterKeyFilePath());
   } catch {
     if (isVercelRuntime()) {
       return null;
@@ -160,6 +188,66 @@ const rateLimitBuckets = new Map<string, number[]>();
 let rateLimitMaxRequestsPerWindow = 60;
 let rateLimitWindowMs = 60 * 1000;
 
+/**
+ * Review15 #23: the Grain/Zoom in-memory maps grew without bound for
+ * the life of an instance — rotating self-registered accounts minted
+ * fresh rate-limit buckets, local sessions, vault entries and cached
+ * tokens forever. Every map is now capped: expired entries sweep
+ * first, then oldest-inserted. Caps are far above the real
+ * single-teacher population, so eviction only drops cold entries.
+ * Shared with zoomServerProxy.
+ */
+export const PROXY_RATE_BUCKET_MAX_KEYS = 5000;
+export const PROXY_SESSION_MAX_ENTRIES = 1000;
+export const PROXY_VAULT_MAX_ENTRIES = 100;
+let grainRateBucketMaxKeys = PROXY_RATE_BUCKET_MAX_KEYS;
+let grainSessionMaxEntries = PROXY_SESSION_MAX_ENTRIES;
+let grainVaultMaxEntries = PROXY_VAULT_MAX_ENTRIES;
+
+/** Evict expired (per predicate), then oldest, until size < maxEntries. */
+export function pruneBoundedProxyMap<K, V>(
+  map: Map<K, V>,
+  maxEntries: number,
+  isExpired?: (value: V) => boolean
+): void {
+  if (map.size < maxEntries) return;
+  if (isExpired) {
+    for (const [key, value] of map) {
+      if (isExpired(value)) map.delete(key);
+      if (map.size < maxEntries) return;
+    }
+  }
+  while (map.size >= maxEntries) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
+/** Test hook: shrink Grain map caps so eviction is observable. */
+export function __setGrainMapCapsForTesting(caps: {
+  rateBuckets?: number;
+  sessions?: number;
+  vault?: number;
+}): void {
+  if (caps.rateBuckets !== undefined) grainRateBucketMaxKeys = Math.max(1, caps.rateBuckets);
+  if (caps.sessions !== undefined) grainSessionMaxEntries = Math.max(1, caps.sessions);
+  if (caps.vault !== undefined) grainVaultMaxEntries = Math.max(1, caps.vault);
+}
+
+/** Test hook: current Grain in-memory map sizes. */
+export function __getGrainMapSizesForTesting(): {
+  rateBuckets: number;
+  sessions: number;
+  vault: number;
+} {
+  return {
+    rateBuckets: rateLimitBuckets.size,
+    sessions: activeGrainSessions.size,
+    vault: inMemoryEncryptedVault.size
+  };
+}
+
 export function __setGrainProxyRateLimitForTesting(maxRequests: number, windowMs = 60000): void {
   rateLimitMaxRequestsPerWindow = Math.max(1, maxRequests);
   rateLimitWindowMs = Math.max(100, windowMs);
@@ -169,6 +257,8 @@ export function __setGrainProxyRateLimitForTesting(maxRequests: number, windowMs
 export function checkGrainProxyRateLimit(bucketKey: string): { allowed: boolean; retryAfterSeconds?: number } {
   const now = Date.now();
   const cutoff = now - rateLimitWindowMs;
+  // Review15 #23: bound the bucket map (rotating uids/IPs).
+  pruneBoundedProxyMap(rateLimitBuckets, grainRateBucketMaxKeys, (ts) => !ts.some((t) => t > cutoff));
   const existing = (rateLimitBuckets.get(bucketKey) || []).filter((ts) => ts > cutoff);
   if (existing.length >= rateLimitMaxRequestsPerWindow) {
     const oldest = existing[0] || now;
@@ -251,8 +341,12 @@ export function __resetGrainServerVaultForTesting(): void {
   activeGrainSessions.clear();
   rateLimitBuckets.clear();
   forceMasterKeyUnavailableForTesting = false;
+  forceVaultPersistFailureForTesting = false;
   rateLimitMaxRequestsPerWindow = 60;
   rateLimitWindowMs = 60 * 1000;
+  grainRateBucketMaxKeys = PROXY_RATE_BUCKET_MAX_KEYS;
+  grainSessionMaxEntries = PROXY_SESSION_MAX_ENTRIES;
+  grainVaultMaxEntries = PROXY_VAULT_MAX_ENTRIES;
 }
 
 function getVaultFilePath(): string {
@@ -283,8 +377,23 @@ function loadVaultFromDisk(): void {
  * so a write there is never durable, and a failed write anywhere is
  * not durable either. Callers that report "saved" must check this
  * instead of claiming success from the in-memory copy alone.
+ *
+ * Review15 #24: disconnect needs to tell a FAILED write (old vault
+ * file still holds the credential; it returns on restart) apart from
+ * an ephemeral-tmpdir write (memory + tmp copy both deleted; nothing
+ * survives a recycle). persistVaultToDiskDetailed exposes that;
+ * the boolean wrapper keeps the connect-path semantics.
  */
-function persistVaultToDisk(): boolean {
+export type VaultPersistResult = 'durable' | 'ephemeral' | 'failed';
+let forceVaultPersistFailureForTesting = false;
+
+/** Test hook: make the next vault persists fail like a disk error. */
+export function __setGrainVaultPersistFailureForTesting(fail: boolean): void {
+  forceVaultPersistFailureForTesting = fail;
+}
+
+function persistVaultToDiskDetailed(): VaultPersistResult {
+  if (forceVaultPersistFailureForTesting) return 'failed';
   try {
     const filePath = getVaultFilePath();
     const dir = path.dirname(filePath);
@@ -296,10 +405,14 @@ function persistVaultToDisk(): boolean {
       obj[uid] = entry;
     }
     writeFileAtomicSync(filePath, JSON.stringify(obj, null, 2));
-    return !isVercelRuntime();
+    return isVercelRuntime() ? 'ephemeral' : 'durable';
   } catch {
-    return false;
+    return 'failed';
   }
+}
+
+function persistVaultToDisk(): boolean {
+  return persistVaultToDiskDetailed() === 'durable';
 }
 
 export function isGrainVaultStorageDurable(): boolean {
@@ -423,6 +536,8 @@ export function createLocalTeacherSessionToken(deviceId: string): string {
     .update(payload)
     .digest('hex');
 
+  // Review15 #23: sweep expired sessions and cap the map before insert.
+  pruneBoundedProxyMap(activeGrainSessions, grainSessionMaxEntries, (r) => r.revoked || r.expiresAt <= issuedAt);
   activeGrainSessions.set(sessionId, {
     sessionId,
     uid,
@@ -548,6 +663,32 @@ export function resolveTeacherUid(): string {
 
 /** Predictable pre-S7-64 local-session vault keys (fixed client device ids). */
 export const LEGACY_LOCAL_VAULT_UIDS = ['local_web_teacher', 'local_local_teacher'] as const;
+
+/**
+ * Review18 #29: the Grain/Zoom proxy + vault on the teacher's server
+ * accepted ANY self-registered Firebase account — a stranger could
+ * store their own credentials in the teacher's vault and burn the
+ * official domain as a free proxy (no access to the teacher's own
+ * credentials, but quota/abuse on his host). Teacher-only, with the
+ * same enforcement pattern as homework publishing
+ * (isTeacherPublishAllowed): enforced whenever a teacher uid env is
+ * set, in production, on Vercel, or in the bundled server; bare
+ * local dev stays open so local testing is not silently broken.
+ * Local loopback/preview sessions (local_* uids, mintable only from
+ * a verified loopback socket or the env-gated preview path) are the
+ * teacher's own device flow and always pass.
+ */
+export function isTeacherProxyAllowed(uid: string): boolean {
+  const cleanUid = String(uid || '').trim();
+  if (!cleanUid) return false;
+  if (cleanUid.startsWith('local_')) return true;
+  const enforce =
+    Boolean(String(process.env.MCP_TEACHER_UID || process.env.TEACHER_UID || '').trim()) ||
+    process.env.NODE_ENV === 'production' ||
+    isVercelRuntime() ||
+    String(process.argv[1] || '').endsWith('server.cjs');
+  return !enforce || cleanUid === resolveTeacherUid();
+}
 
 /**
  * S7-64: trusted-preview sessions are OFF by default. The old branch
@@ -690,6 +831,14 @@ async function resolveAuthenticatedGrainUser(
         authenticated: false,
         status: 403,
         error: 'Forbidden: requested ownerUid does not match authenticated Firebase user'
+      };
+    }
+    // Review18 #29: teacher-only proxy/vault (see isTeacherProxyAllowed).
+    if (!isTeacherProxyAllowed(verifiedUid)) {
+      return {
+        authenticated: false,
+        status: 403,
+        error: 'Forbidden: the Grain proxy is available to the teacher account only'
       };
     }
     migrateLegacyLocalGrainVaultEntry(verifiedUid);
@@ -1259,7 +1408,12 @@ export function registerGrainServerRoutes(
     }
 
     const rate = checkGrainProxyRateLimit(`connect:${authResult.uid}`);
-    if (!rate.allowed) {
+    // Review15 #23: per-uid alone is bypassed by rotating accounts
+    // (Zoom connect already binds per-IP; Grain did not).
+    const connectIpRate = checkGrainProxyRateLimit(
+      `connect-ip:${String((req as any).ip || req.socket?.remoteAddress || 'unknown')}`
+    );
+    if (!rate.allowed || !connectIpRate.allowed) {
       res.setHeader('Retry-After', String(rate.retryAfterSeconds || 60));
       return res.status(429).json({
         saved: false,
@@ -1279,6 +1433,17 @@ export function registerGrainServerRoutes(
       });
     }
 
+    // S8-140 + Review16 #41 order: on ephemeral (Vercel tmpdir) storage
+    // the connect can never persist — refuse BEFORE sending the token
+    // upstream for verification.
+    if (!isGrainVaultStorageDurable()) {
+      return res.status(503).json({
+        saved: false,
+        error: 'Server vault storage is not durable on this host; connect Grain from the Android or desktop app instead.',
+        code: 'VAULT_STORAGE_EPHEMERAL'
+      });
+    }
+
     const rawToken = normalizeServerGrainTokenInput(req.body?.token);
     // Tenth review: bound the vault input (real PATs are < 200 chars).
     if (!rawToken || rawToken.length < 6 || rawToken.length > 500) {
@@ -1289,8 +1454,61 @@ export function registerGrainServerRoutes(
       });
     }
 
-    const encrypted = encryptGrainTokenForVault(rawToken, authResult.uid);
+    // Review15 #23: bound vault entries. Refuse a NEW uid at the cap
+    // rather than evicting an existing credential (the teacher's entry
+    // must never silently vanish); re-connecting an existing uid is
+    // always allowed. Re-checked after verification below, since the
+    // verify await lets concurrent new uids pass this check together.
+    if (!inMemoryEncryptedVault.has(authResult.uid) && inMemoryEncryptedVault.size >= grainVaultMaxEntries) {
+      return res.status(503).json({
+        saved: false,
+        error: 'Server vault is full; disconnect an unused account first.',
+        code: 'VAULT_FULL'
+      });
+    }
+    // Review16 #41: the token was saved unverified and the UI showed
+    // "connected" for any 6+ char string. Verify against Grain's
+    // token-info endpoint BEFORE saving; an invalid token (401/403)
+    // or an unreachable Grain (5xx/network) saves nothing.
     const previousEntry = inMemoryEncryptedVault.get(authResult.uid);
+    const verifyTarget = buildWhitelistedGrainTarget({ operation: 'token_info' });
+    const verifyRes = verifyTarget.valid && verifyTarget.url
+      ? await executeUpstreamGrainRequest({ url: verifyTarget.url, method: 'GET', token: rawToken })
+      : { httpStatus: 502, bodyText: '' };
+    if (verifyRes.httpStatus === 401 || verifyRes.httpStatus === 403) {
+      return res.status(401).json({
+        saved: false,
+        error: 'Grain rejected this token. Check the Personal Access Token and try again.',
+        code: 'TOKEN_INVALID'
+      });
+    }
+    if (verifyRes.httpStatus < 200 || verifyRes.httpStatus >= 300) {
+      return res.status(502).json({
+        saved: false,
+        error: 'Could not verify the token with Grain right now; nothing was saved. Try again later.',
+        code: 'TOKEN_VERIFY_FAILED'
+      });
+    }
+    // Disconnect/reconnect during verification wins (same race class
+    // as Zoom Review16 #15): never overwrite a changed vault entry.
+    if (inMemoryEncryptedVault.get(authResult.uid) !== previousEntry) {
+      return res.status(409).json({
+        saved: false,
+        error: 'Grain connection changed while verifying; connect again.',
+        code: 'CREDENTIALS_CHANGED'
+      });
+    }
+
+    // Review15 #23 re-check (merge): concurrent new uids could all
+    // pass the pre-verify cap check during the verify await.
+    if (!inMemoryEncryptedVault.has(authResult.uid) && inMemoryEncryptedVault.size >= grainVaultMaxEntries) {
+      return res.status(503).json({
+        saved: false,
+        error: 'Server vault is full; disconnect an unused account first.',
+        code: 'VAULT_FULL'
+      });
+    }
+    const encrypted = encryptGrainTokenForVault(rawToken, authResult.uid);
     inMemoryEncryptedVault.set(authResult.uid, encrypted);
     if (!persistVaultToDisk()) {
       // S8-140: never report saved:true for a vault that only lives in
@@ -1331,11 +1549,26 @@ export function registerGrainServerRoutes(
 
     inMemoryEncryptedVault.delete(authResult.uid);
     revokeGrainSessionsForUser(authResult.uid);
-    persistVaultToDisk();
+    const persistResult = persistVaultToDiskDetailed();
+    // Review15 #24: never claim disconnected when the delete did not
+    // reach disk — the old vault file still holds the credential and
+    // it returns on restart. The in-memory copy stays deleted (this
+    // instance stops using it); the error tells the client the
+    // disconnect is not durable and must be retried.
+    if (persistResult === 'failed') {
+      return res.status(503).json({
+        disconnected: false,
+        hasToken: false,
+        durable: false,
+        error: 'Disconnect could not be saved to the server vault; the saved token may return after a server restart. Please retry.',
+        code: 'VAULT_PERSIST_FAILED'
+      });
+    }
 
     return res.status(200).json({
       disconnected: true,
-      hasToken: false
+      hasToken: false,
+      durable: persistResult === 'durable'
     });
   });
 

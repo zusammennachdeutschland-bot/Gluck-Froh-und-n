@@ -5,13 +5,24 @@ import {
   NotificationSettings, Lesson, Group, Student, PaymentRecord, 
   ScheduledNotificationItem, NotificationPriority, NotificationSound 
 } from '../types';
-import { formatLocalDate } from '../utils/timeUtils';
+import { formatLocalDate, parseTime, formatTime, normalizeDateToISO } from '../utils/timeUtils';
+import { normalizeDigits } from '../utils/phoneUtils';
 import { getSchoolSettings, calculatePeriodsTimings } from '../utils/schoolUtils';
 import { safeLocalStorageSetItem } from './storageService';
 import { getProjectedLessonsForRange } from '../utils/scheduleUtils';
+import { alarmAudioService } from './alarmAudioService';
 
 // Helper to construct Date object for Africa/Cairo wall clock times
 export function getCairoDateWithTime(dateStr: string, timeStr: string): Date {
+  // R17-12: stored times may be 12-hour / Arabic-numeral ("5:00 PM",
+  // "٥:٠٠ م") and dates Arabic-numeral — interpolating them raw built
+  // an Invalid Date, so no reminder was ever scheduled for the lesson.
+  // Normalise both to canonical YYYY-MM-DD / HH:MM first.
+  const isoDate = normalizeDateToISO(normalizeDigits(String(dateStr || '').trim())) || String(dateStr || '');
+  if (!/^\d/.test(normalizeDigits(String(timeStr || '').trim()))) return new Date(NaN);
+  const cleanTime = formatTime(parseTime(String(timeStr || '00:00')));
+  dateStr = isoDate;
+  timeStr = cleanTime;
   const localDateStr = `${dateStr}T${timeStr.padStart(5, '0')}:00`;
   const targetDate = new Date(localDateStr);
   try {
@@ -57,6 +68,26 @@ export function getCairoDateStr(now: Date = new Date()): string {
   }
 }
 
+/** R18-34: today + minutes-since-midnight in Africa/Cairo. The
+ * instant lesson reminder used the DEVICE zone, so a phone abroad
+ * rang at the wrong hour (lesson times are Cairo wall time). */
+export function getCairoNowParts(now: Date = new Date()): { dateStr: string; minutes: number } {
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', hour12: false
+    }).formatToParts(now);
+    const get = (t: string) => parts.find((p) => p.type === t)?.value || '';
+    const hour = Number(get('hour')) % 24;
+    return {
+      dateStr: `${get('year')}-${get('month')}-${get('day')}`,
+      minutes: hour * 60 + Number(get('minute'))
+    };
+  } catch {
+    return { dateStr: formatLocalDate(now), minutes: now.getHours() * 60 + now.getMinutes() };
+  }
+}
+
 /** dateStr + n days (pure calendar arithmetic on the date string). */
 export function addDaysToDateStr(dateStr: string, days: number): string {
   const [y, m, d] = dateStr.split('-').map(Number);
@@ -84,19 +115,82 @@ const getImportanceFromPriority = (priority: NotificationPriority): Importance =
   }
 };
 
-// Helper to convert sound option to sound filename or default.
-// Returning undefined instructs Android to use the device's default system sound reliably.
-const getSoundFilename = (_sound: NotificationSound): string | undefined => {
-  return undefined;
+let activeChannelSettings: NotificationSettings | undefined;
+
+// R18-33: sound choices were dead settings — every channel was
+// created with sound: undefined (Android default) whatever Abdo
+// picked. Map each choice to its bundled raw resource name
+// (android/app/src/main/res/raw/<name>.wav); 'default' stays
+// undefined so Android uses the device default. A missing resource
+// also falls back to the default sound, never silence.
+export const getSoundFilename = (sound: NotificationSound): string | undefined => {
+  switch (sound) {
+    case 'beep': return 'notif_beep';
+    case 'chime': return 'notif_chime';
+    case 'bell': return 'notif_bell';
+    case 'gentle': return 'notif_gentle';
+    default: return undefined;
+  }
 };
 
-let activeChannelSettings: NotificationSettings | undefined;
+/** R18-33: alarm-tone choice -> bundled raw resource for the
+ * lesson-alarm channel (the tone used to play only in the preview). */
+export const getAlarmToneFilename = (tone: string | undefined): string => {
+  switch (tone) {
+    case 'loud_bell': return 'alarm_loud_bell';
+    case 'radar': return 'alarm_radar';
+    case 'gentle_chime': return 'alarm_gentle_chime';
+    default: return 'alarm_digital';
+  }
+};
+
+/** R18-33: in-app playback mapping — when a notification is
+ * delivered while the app is alive, ring the CHOSEN sound/tone via
+ * the synthesizer instead of relying on the one-shot system sound. */
+export const notificationSoundToAlarmTone = (
+  sound: NotificationSound | undefined
+): 'digital' | 'loud_bell' | 'gentle_chime' | null => {
+  switch (sound) {
+    case 'beep': return 'digital';
+    case 'bell': return 'loud_bell';
+    case 'chime': return 'gentle_chime';
+    case 'gentle': return 'gentle_chime';
+    default: return null;
+  }
+};
+
+export function playChosenNotificationSound(channelId: string, isAlarm: boolean): void {
+  const eff = activeChannelSettings;
+  if (!eff || eff.masterEnabled === false) return;
+  try {
+    if (isAlarm || channelId.startsWith('lesson_alarm')) {
+      if (eff.alarmModeEnabled === false) {
+        const tone = notificationSoundToAlarmTone(eff.lessonReminder?.sound);
+        if (tone) alarmAudioService.startAlarm(tone, 5);
+        return;
+      }
+      alarmAudioService.startAlarm(
+        eff.alarmTone || 'digital',
+        eff.alarmDurationSeconds || 60
+      );
+      return;
+    }
+    const category = channelId.startsWith('lesson_start') ? eff.lessonStart
+      : channelId.startsWith('payment_due') ? eff.paymentDue
+      : channelId.startsWith('daily_summary') ? eff.dailySummary
+      : channelId.startsWith('attendance_reminder') ? eff.attendanceReminder
+      : eff.lessonReminder;
+    const tone = notificationSoundToAlarmTone(category?.sound);
+    if (tone) alarmAudioService.startAlarm(tone, 5);
+  } catch { /* audio is best-effort */ }
+}
+
 let lastChannelSettingsSignature: string | null = null;
 
 export const getNotificationChannelSettingsSignature = (settings?: NotificationSettings): string => {
   if (!settings) return 'default';
   return [
-    `alarm:${settings.alarmModeEnabled !== false ? '1' : '0'}`,
+    `alarm:${settings.alarmModeEnabled !== false ? '1' : '0'}:${settings.alarmTone || 'digital'}`,
     `rem:${settings.lessonReminder?.priority || 'high'}:${settings.lessonReminder?.sound || 'default'}`,
     `start:${settings.lessonStart?.priority || 'high'}:${settings.lessonStart?.sound || 'default'}`,
     `pay:${settings.paymentDue?.priority || 'default'}:${settings.paymentDue?.sound || 'default'}`,
@@ -114,17 +208,17 @@ export const resolveNotificationChannelId = (
 
   switch (baseChannelId) {
     case 'lesson_alarm':
-      return `lesson_alarm_v_${eff.alarmModeEnabled !== false ? 'max' : (eff.lessonReminder?.priority || 'high')}_${eff.lessonReminder?.sound || 'default'}`;
+      return `lesson_alarm_v2_${eff.alarmModeEnabled !== false ? 'max' : (eff.lessonReminder?.priority || 'high')}_${eff.alarmModeEnabled !== false ? (eff.alarmTone || 'digital') : (eff.lessonReminder?.sound || 'default')}`;
     case 'lessons_reminders':
-      return `lessons_reminders_v_${eff.lessonReminder?.priority || 'high'}_${eff.lessonReminder?.sound || 'default'}`;
+      return `lessons_reminders_v2_${eff.lessonReminder?.priority || 'high'}_${eff.lessonReminder?.sound || 'default'}`;
     case 'lesson_start':
-      return `lesson_start_v_${eff.lessonStart?.priority || 'high'}_${eff.lessonStart?.sound || 'default'}`;
+      return `lesson_start_v2_${eff.lessonStart?.priority || 'high'}_${eff.lessonStart?.sound || 'default'}`;
     case 'payment_due':
-      return `payment_due_v_${eff.paymentDue?.priority || 'default'}_${eff.paymentDue?.sound || 'default'}`;
+      return `payment_due_v2_${eff.paymentDue?.priority || 'default'}_${eff.paymentDue?.sound || 'default'}`;
     case 'daily_summary':
-      return `daily_summary_v_${eff.dailySummary?.priority || 'default'}_${eff.dailySummary?.sound || 'default'}`;
+      return `daily_summary_v2_${eff.dailySummary?.priority || 'default'}_${eff.dailySummary?.sound || 'default'}`;
     case 'attendance_reminder':
-      return `attendance_reminder_v_${eff.attendanceReminder?.priority || 'default'}_${eff.attendanceReminder?.sound || 'default'}`;
+      return `attendance_reminder_v2_${eff.attendanceReminder?.priority || 'default'}_${eff.attendanceReminder?.sound || 'default'}`;
     default:
       return baseChannelId;
   }
@@ -153,7 +247,12 @@ export const initNotificationChannels = async (settings?: NotificationSettings) 
         vibration: true,
         lights: true,
         lightColor: '#EF4444',
-        sound: eff ? getSoundFilename(eff.lessonReminder.sound) : undefined
+        // R18-33: alarm mode rings the chosen alarm tone, not default.
+        sound: eff
+          ? (eff.alarmModeEnabled !== false
+              ? getAlarmToneFilename(eff.alarmTone)
+              : getSoundFilename(eff.lessonReminder.sound))
+          : undefined
       });
 
       // 1. Lesson Reminders Channel
@@ -626,6 +725,62 @@ const generateDeterministicId = (str: string, offset: number = 0): number => {
 export const lessonReminderNotificationId = (lessonId: string): number =>
   generateDeterministicId(`rem_${lessonId}`, 10000);
 
+/** R18-34: the INSTANT (in-app catch-up) reminder gets its OWN id
+ * band. Sharing the scheduled reminder's id meant the instant one
+ * replaced/cancelled the pending scheduled notification, which then
+ * never rang at its correct time. */
+export const instantLessonReminderNotificationId = (lessonId: string): number =>
+  generateDeterministicId(`rem_instant_${lessonId}`, 70000);
+
+/** R15-32: the one id for a lesson's snoozed alarm. */
+export const snoozedLessonAlarmId = (lessonId: string): number =>
+  generateDeterministicId(`snooze_${lessonId}`, 60000);
+
+// R15-32: web snoozes are plain timers — track them so turning
+// notifications off / cancelling the lesson can actually stop them
+// (previously the timer was untracked and always fired).
+const webSnoozeTimers = new Map<string, ReturnType<typeof setTimeout>>();
+export function __hasWebSnoozeTimerForTests(lessonId: string): boolean {
+  return webSnoozeTimers.has(lessonId);
+}
+
+/** R15-32: cancel pending snoozed alarms. With lessonIds, only
+ * those lessons'; without, all of them. Native: by pending extra
+ * (and deterministic id when lessonIds are known, in case the
+ * extra was lost). Web: clear the tracked timers. */
+export const cancelSnoozedLessonAlarms = async (
+  lessonIds?: string[] | null
+): Promise<void> => {
+  const wanted = lessonIds ? new Set(lessonIds.map(String)) : null;
+  for (const [lessonId, timer] of Array.from(webSnoozeTimers.entries())) {
+    if (!wanted || wanted.has(lessonId)) {
+      clearTimeout(timer);
+      webSnoozeTimers.delete(lessonId);
+    }
+  }
+  if (!Capacitor.isNativePlatform()) return;
+  try {
+    const pending = await LocalNotifications.getPending();
+    const ids = new Set<number>();
+    for (const n of pending.notifications || []) {
+      const extra: any = (n as any).extra || {};
+      if (!extra.snoozed) continue;
+      if (wanted && !wanted.has(String(extra.lessonId || ''))) continue;
+      ids.add(n.id);
+    }
+    if (wanted) {
+      for (const lessonId of wanted) ids.add(snoozedLessonAlarmId(lessonId));
+    }
+    if (ids.size > 0) {
+      await LocalNotifications.cancel({
+        notifications: Array.from(ids).map((id) => ({ id }))
+      });
+    }
+  } catch (err) {
+    console.warn('cancelSnoozedLessonAlarms failed:', err);
+  }
+};
+
 /**
  * S8-28: remove already-delivered lesson alarm notifications (the
  * scheduled ones previously had no autoCancel, so Snooze/Dismiss left
@@ -654,6 +809,33 @@ export const cancelDeliveredLessonNotifications = async (lessonId?: string): Pro
 };
 
 /**
+ * R15-32: cancel snoozed alarms whose lesson is no longer active
+ * (cancelled / deleted / completed / gone). Active = scheduled or
+ * in-progress in the current rebuild's lesson set.
+ */
+export const pruneStaleSnoozedAlarms = async (
+  activeLessonIds: Set<string>
+): Promise<void> => {
+  const staleWebIds = Array.from(webSnoozeTimers.keys())
+    .filter((lessonId) => !activeLessonIds.has(lessonId));
+  if (staleWebIds.length > 0) {
+    await cancelSnoozedLessonAlarms(staleWebIds);
+  }
+  if (!Capacitor.isNativePlatform()) return;
+  try {
+    const pending = await LocalNotifications.getPending();
+    const staleIds = (pending.notifications || [])
+      .filter((n: any) => n.extra?.snoozed && !activeLessonIds.has(String(n.extra?.lessonId || '')))
+      .map((n: any) => ({ id: n.id }));
+    if (staleIds.length > 0) {
+      await LocalNotifications.cancel({ notifications: staleIds });
+    }
+  } catch (err) {
+    console.warn('pruneStaleSnoozedAlarms failed:', err);
+  }
+};
+
+/**
  * S8-28: actually reschedule a snoozed lesson alarm. Previously snooze
  * only wrote an in-memory map nothing read, so it never re-fired.
  */
@@ -673,7 +855,7 @@ export const scheduleSnoozedLessonAlarm = async (params: {
             // Distinct from the original reminder id so the rebuild
             // cancelling scheduled reminders does not eat the snooze…
             // (rebuild cancels by pending list; see note in AppContext).
-            id: generateDeterministicId(`snooze_${params.lessonId}`, 60000),
+            id: snoozedLessonAlarmId(params.lessonId),
             title: params.title,
             body: params.body,
             channelId: resolveNotificationChannelId('lesson_alarm'),
@@ -695,12 +877,16 @@ export const scheduleSnoozedLessonAlarm = async (params: {
     }
   }
   // Web: no scheduled-notification API — re-fire while the page lives.
-  setTimeout(() => {
+  const existing = webSnoozeTimers.get(params.lessonId);
+  if (existing) clearTimeout(existing);
+  const timer = setTimeout(() => {
+    webSnoozeTimers.delete(params.lessonId);
     void sendSystemNotification(params.title, params.body, `upcoming-${params.lessonId}`, {
       lessonId: params.lessonId,
       isAlarm: true
     }, 'LESSON_ALARM_ACTIONS');
   }, delayMs);
+  webSnoozeTimers.set(params.lessonId, timer);
   return true;
 };
 
@@ -782,20 +968,47 @@ export const cancelScheduledNotification = async (id: number): Promise<boolean> 
 };
 
 /**
- * Cancel all pending scheduled notifications (excluding running active timer #9999)
+ * R16-29: notifications owned by other subsystems, scheduled to fire
+ * ~immediately (APK update 777001, OTA update 987001, active-lesson
+ * timer 9999). A schedule rebuild landing in that sub-second window
+ * used to cancel them before delivery — and the APK alert's
+ * once-per-version flag was already set, so it never re-fired.
+ * Rebuilds preserve them; only an explicit cancel-all / wipe
+ * (includeReserved) removes them.
+ */
+export const RESERVED_NOTIFICATION_IDS: ReadonlySet<number> = new Set([9999, 777001, 987001]);
+
+export const shouldCancelPendingNotification = (
+  n: { id: number; extra?: any },
+  options?: { includeSnoozed?: boolean; includeReserved?: boolean }
+): boolean => {
+  if (RESERVED_NOTIFICATION_IDS.has(n.id) && options?.includeReserved !== true) return false;
+  if ((n as any).extra?.snoozed && options?.includeSnoozed !== true) return false;
+  return true;
+};
+
+/**
+ * Cancel all pending scheduled notifications (excluding reserved
+ * update/timer notifications and snoozes, unless explicitly included)
  */
 export const cancelAllScheduledNotifications = async (
-  options?: { includeSnoozed?: boolean }
+  options?: { includeSnoozed?: boolean; includeReserved?: boolean }
 ): Promise<boolean> => {
+  // R15-32: an explicit cancel-all (settings / wipe / master off)
+  // must also stop web snooze timers, not only native pending ones.
+  if (options?.includeSnoozed === true) {
+    await cancelSnoozedLessonAlarms();
+  }
   let nativeOk = true;
   if (Capacitor.isNativePlatform()) {
     try {
       const pending = await LocalNotifications.getPending();
       // S8-28: a pending snooze survives schedule rebuilds (which run
       // on app open / foreground / data change); only an explicit
-      // cancel-all from settings includes it.
+      // cancel-all from settings includes it. R16-29: same for the
+      // reserved update/timer notifications.
       const toCancel = pending.notifications
-        .filter(n => n.id !== 9999 && (options?.includeSnoozed === true || !(n as any).extra?.snoozed))
+        .filter(n => shouldCancelPendingNotification(n as any, options))
         .map(n => ({ id: n.id }));
       if (toCancel.length > 0) {
         await LocalNotifications.cancel({ notifications: toCancel });
@@ -906,7 +1119,10 @@ const rebuildAllNotificationSchedulesInternal = async (
   // pending reminder up front, then swallowed a schedule failure and
   // reported the web batch size as success — reminders gone, report fine.
   if (!settings || !settings.masterEnabled) {
-    await cancelAllScheduledNotifications();
+    // R15-32: master OFF means off — a snoozed alarm used to survive
+    // this rebuild (cancel-all excluded snoozed by default) and ring
+    // anyway minutes later.
+    await cancelAllScheduledNotifications({ includeSnoozed: true });
     return { count: 0, nextScheduledTime: null };
   }
 
@@ -996,13 +1212,17 @@ const rebuildAllNotificationSchedulesInternal = async (
   } catch { projectedLessons = []; }
   const upcomingLessons = [...lessons, ...projectedLessons]
     .filter(l => (l.status === 'scheduled' || l.status === 'in_progress') && !l.deleted);
+  // R15-32: a snooze for a lesson that has since been cancelled,
+  // deleted or completed must not ring. Rebuilds run on data change
+  // (debounced) and on foreground, well inside the 5-minute snooze.
+  await pruneStaleSnoozedAlarms(new Set(upcomingLessons.map(l => String(l.id))));
   const seenLessonSlotKeys = new Set<string>();
 
   for (const lesson of upcomingLessons) {
     if (!lesson.date || !lesson.time) continue;
 
     // Parse lesson date & time (e.g. "2026-08-11" & "15:00")
-    const cleanTime = lesson.time.includes(':') ? lesson.time : `${lesson.time}:00`;
+    const cleanTime = formatTime(parseTime(lesson.time)); // R17-12 canonical HH:MM
     // R14-17: lesson wall time is Africa/Cairo, not the phone zone.
     const lessonStartEpoch = getCairoDateWithTime(lesson.date, cleanTime).getTime();
 
@@ -1136,12 +1356,14 @@ const rebuildAllNotificationSchedulesInternal = async (
   // -------------------------------------------------------------
   if (settings.dailySummary.enabled) {
     const timeStr = settings.dailySummaryTime || '20:00';
-    const [rawHrs, rawMins] = timeStr.split(':').map(Number);
-    const hrs = Number.isFinite(rawHrs) ? rawHrs : 20;
-    const mins = Number.isFinite(rawMins) ? rawMins : 0;
-    const summaryTime = `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}`;
+    // R17-12: "8:00 PM" / Arabic numerals must not collapse to 08:00/NaN.
+    const summaryTime = /^\d/.test(normalizeDigits(String(timeStr).trim()))
+      ? formatTime(parseTime(String(timeStr)))
+      : '20:00';
     const todayCairo = getCairoDateStr(new Date(now));
-    const pendingCount = students.filter(s => s.paymentStatus === 'pending').length;
+    // R17-37: archived students are gone — the payment-due section above
+    // already excludes them; the daily summary count must too.
+    const pendingCount = students.filter(s => s.status !== 'archived' && s.paymentStatus === 'pending').length;
     const sumTitle = isAr ? `📊 الملخص اليومي للمعلم` : isDe ? `📊 Tägliche Lehrerübersicht` : `📊 Teacher's Daily Summary`;
     for (let day = 0; day < RECURRING_NOTIFICATION_DAYS; day++) {
       const summaryDateStr = addDaysToDateStr(todayCairo, day);
@@ -1180,21 +1402,25 @@ const rebuildAllNotificationSchedulesInternal = async (
     const periods = calculatePeriodsTimings(schoolSettings.periodSettings);
     
     for (let dayOffset = 0; dayOffset < 7; dayOffset++) {
-      const futureDate = new Date(now + dayOffset * 24 * 60 * 60 * 1000);
-      const dayKey = String(futureDate.getDay());
+      // R17-33: the school day is a Cairo day. Deriving the weekday /
+      // date from the phone zone picked the wrong school day near
+      // midnight on a phone set to another zone, then scheduled that
+      // wrong day at Cairo wall time.
+      const dateStr = addDaysToDateStr(getCairoDateStr(new Date(now)), dayOffset);
+      const [cy, cm, cd] = dateStr.split('-').map(Number);
+      const dayKey = String(new Date(Date.UTC(cy, cm - 1, cd)).getUTCDay());
       const isDayActive = schoolSettings.presence[dayKey]?.active;
       const todayRecords = schoolSettings.schedule[dayKey] || [];
       const scheduledRecords = todayRecords.filter(r => r.subjectName || r.className);
       
       if (isDayActive && scheduledRecords.length > 0) {
-        const dateStr = formatLocalDate(futureDate); // YYYY-MM-DD
-        
+
         for (const record of scheduledRecords) {
           const period = periods.find(p => p.periodNumber === record.periodNumber);
           if (!period) continue;
           
           const startTime = period.startTime; // "HH:MM"
-          const cleanTime = startTime.includes(':') ? startTime : `${startTime}:00`;
+          const cleanTime = formatTime(parseTime(startTime)); // R17-12 canonical HH:MM
           const lessonStartDate = getCairoDateWithTime(dateStr, cleanTime);
           
           // Reminder should be 5 minutes before start
@@ -1250,7 +1476,7 @@ const rebuildAllNotificationSchedulesInternal = async (
     try {
       const pending = await LocalNotifications.getPending();
       previousPending = (pending.notifications || []).filter(
-        (n: any) => n.id !== 9999 && !n.extra?.snoozed
+        (n: any) => shouldCancelPendingNotification(n)
       );
     } catch { previousPending = []; }
     await cancelAllScheduledNotifications();
@@ -1323,8 +1549,11 @@ export const setupNotificationActionListener = (
 
       const recSub = LocalNotifications.addListener('localNotificationReceived', (notification) => {
         const extra = notification.extra || {};
+        const channelId = String(notification.channelId || '');
+        // R18-33: ring the chosen sound/alarm tone in-app.
+        playChosenNotificationSound(channelId, Boolean(extra.isAlarm));
         // If an alarm notification is received
-        if (extra.isAlarm || notification.channelId === 'lesson_alarm') {
+        if (extra.isAlarm || channelId.startsWith('lesson_alarm')) {
           onAction({ actionId: 'ALARM_RECEIVED', lessonId: extra.lessonId, extra });
         }
       });

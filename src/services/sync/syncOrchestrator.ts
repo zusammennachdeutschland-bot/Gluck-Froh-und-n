@@ -27,6 +27,9 @@ import { isLegacyLanOnlyPeer, sanitizeSyncStateForStorage } from './syncMigratio
 import {
   DEFAULT_PAGE_IMAGE_CHUNK_SIZE,
   GrammarPageImageChunk,
+  MAX_PAGE_IMAGE_BASE64_CHARS,
+  MAX_PAGE_IMAGES_BUNDLE_CHARS,
+  MAX_PAGE_IMAGES_PER_BUNDLE,
   PageImageChunkAssembler,
   computePageImageChecksum,
   getAllStoredPageImageRecords,
@@ -113,6 +116,12 @@ function peekPendingPeerExtras(peerId: string): PendingPeerExtras {
     : { appliedEventIds: [], deferredByMe: [], deferredByPeer: [] };
 }
 
+// R17-35: peers whose extras were cleared this session. If the clear's
+// persist fails, the stored snapshot still holds the old extras and
+// the next restore unioned them back (stale acks, repeated resends).
+// The restore now skips cleared peers and re-persists to heal storage.
+const clearedPendingPeerExtras = new Map<string, Set<string>>();
+
 function rememberPendingPeerExtras(peerId: string, extras: Partial<PendingPeerExtras>): void {
   if (!peerId) return;
   const existing = pendingPeerExtras.get(peerId) || { appliedEventIds: [], deferredByMe: [], deferredByPeer: [] };
@@ -126,6 +135,16 @@ function rememberPendingPeerExtras(peerId: string, extras: Partial<PendingPeerEx
 }
 
 function clearPendingPeerExtras(peerId: string): void {
+  const existing = pendingPeerExtras.get(peerId);
+  let clearedIds = clearedPendingPeerExtras.get(peerId) || new Set<string>();
+  // Bound the session tombstone set; the newest clear is what a stale
+  // snapshot could resurrect, ancient ids are long healed in storage.
+  if (clearedIds.size > 5000) clearedIds = new Set<string>();
+  if (existing) {
+    [...existing.appliedEventIds, ...existing.deferredByMe, ...existing.deferredByPeer]
+      .forEach(id => clearedIds.add(id));
+  }
+  clearedPendingPeerExtras.set(peerId, clearedIds);
   pendingPeerExtras.delete(peerId);
   persistPendingPeerExtras();
 }
@@ -155,8 +174,15 @@ function persistPendingPeerExtras(): void {
         deferredByPeer: [...extras.deferredByPeer]
       };
     });
-    pendingPeerExtrasPersistPromise = storage
-      .setItem(PENDING_PEER_EXTRAS_STORAGE_KEY, snapshot)
+    // R17-35: serialize writes — a slow earlier snapshot landing after
+    // a later clear resurrects the cleared extras the same way a
+    // failed clear-write does. Each write snapshots at call time and
+    // runs after the previous one settles; a failure leaves the
+    // in-memory map + cleared set authoritative for the next restore,
+    // which re-persists (heals) instead of unioning the stale copy.
+    const write = () => storage.setItem(PENDING_PEER_EXTRAS_STORAGE_KEY, snapshot);
+    pendingPeerExtrasPersistPromise = pendingPeerExtrasPersistPromise
+      .then(write, write)
       .catch(() => {});
   } catch {
     // In-memory only from here on; sync must never fail on persistence.
@@ -169,16 +195,32 @@ async function restorePendingPeerExtrasFromStorage(): Promise<void> {
       PENDING_PEER_EXTRAS_STORAGE_KEY
     );
     if (!snapshot || typeof snapshot !== 'object') return;
+    let skippedCleared = false;
     for (const [peer, extras] of Object.entries(snapshot)) {
       if (!extras || typeof extras !== 'object') continue;
+      // R17-35: never resurrect extras cleared this session (their
+      // clear-write may have failed, leaving this stale snapshot).
+      // Ids remembered again since the clear live in the in-memory
+      // map already; filtering the stored copy cannot drop them.
+      const clearedIds = clearedPendingPeerExtras.get(peer);
+      const fresh = (ids: unknown): string[] =>
+        (Array.isArray(ids) ? ids : []).filter(id => !clearedIds?.has(id));
+      if (clearedIds && fresh(extras.appliedEventIds).length !== (extras.appliedEventIds?.length || 0)) skippedCleared = true;
       // remember() unions with whatever is already in memory, so a
       // restore never clobbers extras remembered since the last persist.
-      rememberPendingPeerExtras(peer, {
-        appliedEventIds: Array.isArray(extras.appliedEventIds) ? extras.appliedEventIds : [],
-        deferredByMe: Array.isArray(extras.deferredByMe) ? extras.deferredByMe : [],
-        deferredByPeer: Array.isArray(extras.deferredByPeer) ? extras.deferredByPeer : []
-      });
+      const restored = {
+        appliedEventIds: fresh(extras.appliedEventIds),
+        deferredByMe: fresh(extras.deferredByMe),
+        deferredByPeer: fresh(extras.deferredByPeer)
+      };
+      if (restored.appliedEventIds.length || restored.deferredByMe.length || restored.deferredByPeer.length) {
+        rememberPendingPeerExtras(peer, restored);
+      } else if (clearedIds) {
+        skippedCleared = true;
+      }
     }
+    // Heal storage so the stale cleared extras do not survive a restart.
+    if (skippedCleared) persistPendingPeerExtras();
   } catch {
     // Missing/corrupt snapshot: keep the in-memory map as-is.
   }
@@ -187,9 +229,11 @@ async function restorePendingPeerExtrasFromStorage(): Promise<void> {
 /** Test hook: clears in-memory pending peer extras (and the persisted copy). */
 export function __resetPendingPeerExtrasForTests(): void {
   pendingPeerExtras.clear();
+  clearedPendingPeerExtras.clear();
   try {
-    pendingPeerExtrasPersistPromise = storage
-      .removeItem(PENDING_PEER_EXTRAS_STORAGE_KEY)
+    const remove = () => storage.removeItem(PENDING_PEER_EXTRAS_STORAGE_KEY);
+    pendingPeerExtrasPersistPromise = pendingPeerExtrasPersistPromise
+      .then(remove, remove)
       .catch(() => {});
   } catch {
     // Ignore — the in-memory map is already cleared.
@@ -208,6 +252,7 @@ export async function __flushPendingPeerExtrasForTests(): Promise<void> {
  */
 export function __simulatePendingPeerExtrasRestartForTests(): void {
   pendingPeerExtras.clear();
+  clearedPendingPeerExtras.clear();
 }
 
 /**
@@ -421,6 +466,18 @@ async function ingestAndSweepPurgedTombstonesOnDataSource(
       'groups',
       'students',
       'lessons',
+      // R17-14: payments + finance were missing — a payment tombstone
+      // arriving in a delta with no finance records left the deleted
+      // record (and its balance) in place until some later delta.
+      // financeTransactions first: its save recalculates account
+      // balances, so the swept transaction's money leaves the balance.
+      'payments',
+      'financeTransactions',
+      'financeAccounts',
+      'financeCategories',
+      'financeRecurring',
+      'financeInstallments',
+      'financeNotifications',
       'schoolNotes',
       'notifications',
       'certificates',
@@ -457,6 +514,55 @@ async function ingestAndSweepPurgedTombstonesOnDataSource(
     activePurgedRecords,
     hasAuthoritativeTombstones
   };
+}
+
+/**
+ * R17-11: apply an inbound `session_cancelled` event to the local
+ * lessons — but only when the event is not stale. Cancel-then-restore
+ * (or cancel-then-complete) before syncing left the queued cancel
+ * event behind; applying it unconditionally cancelled the restored /
+ * completed lesson here, stamped `updatedAt: Date.now()`, and that
+ * fresh stamp then won the record merge that followed. Guards:
+ *  - a completed / in-progress / pending-action lesson is never
+ *    cancelled by an event (a genuine cancel of such a lesson travels
+ *    as the lesson record itself and the merge decides);
+ *  - a lesson edited after the event's timestamp (restore stamps
+ *    `_fieldUpdatedAt.status`, any edit bumps `updatedAt`) is newer
+ *    than the cancel — the record merge carries the true state;
+ *  - when applied, stamps carry the EVENT time, not now, so a newer
+ *    restored record still wins the merge afterwards.
+ * Returns the updated array, or null when nothing changed. The event
+ * is acked either way by the caller: a stale cancel must not be
+ * re-sent forever.
+ */
+export function applySessionCancelledEvent(
+  lessons: any[],
+  lessonId: string,
+  eventTimestamp: number
+): any[] | null {
+  const evtTs = typeof eventTimestamp === 'number' && eventTimestamp > 0 ? eventTimestamp : 0;
+  let updated = false;
+  const next = (lessons || []).map((l: any) => {
+    if (!l || l.id !== lessonId || l.status === 'cancelled' || l.deleted) return l;
+    if (l.status === 'completed' || l.status === 'in_progress' || l.status === 'pending_action') return l;
+    if (evtTs > 0) {
+      const statusTs = typeof l._fieldUpdatedAt?.status === 'number' ? l._fieldUpdatedAt.status : 0;
+      const updatedAt = typeof l.updatedAt === 'number' ? l.updatedAt : 0;
+      if (statusTs > evtTs || updatedAt > evtTs) return l;
+    }
+    updated = true;
+    const stamp = evtTs || Date.now();
+    return {
+      ...l,
+      status: 'cancelled',
+      updatedAt: Math.max(typeof l.updatedAt === 'number' ? l.updatedAt : 0, stamp),
+      _fieldUpdatedAt: { ...(l._fieldUpdatedAt || {}), status: stamp }
+      // No version bump: applying a peer's event is not a new local
+      // edit, and a bumped version could win a merge tie-break over
+      // the peer's newer restored record.
+    };
+  });
+  return updated ? next : null;
 }
 
 export async function runSyncCycle(
@@ -667,24 +773,24 @@ export async function runSyncCycle(
       for (const evt of inboundDelta.syncEvents) {
         if (evt.type === 'session_cancelled' && evt.payload?.lessonId) {
           const lessonId = String(evt.payload.lessonId).trim();
-          if (purgedIdSet.has(lessonId)) continue;
+          // R18-31: ack even when the lesson is permanently purged —
+          // skipping the ack left the event in the sender's queue,
+          // resent on every sync forever.
+          if (purgedIdSet.has(lessonId)) {
+            appliedInboundEventIds.push(String(evt.id || ''));
+            continue;
+          }
           appliedInboundEventIds.push(String(evt.id || ''));
           // P2-29: fresh lessons, not the pre-exchange snapshot.
+          // R17-11: guarded apply — a stale cancel never overrides a
+          // restored/completed lesson (see applySessionCancelledEvent).
           const lessons = dataSource.getLocalData()['lessons'] || [];
-          let updated = false;
-          const updatedLessons = lessons.map((l: any) => {
-            if (l.id === lessonId && l.status !== 'cancelled') {
-              updated = true;
-              return {
-                ...l,
-                status: 'cancelled',
-                updatedAt: Date.now(),
-                version: (l.version || 1) + 1
-              };
-            }
-            return l;
-          });
-          if (updated) {
+          const updatedLessons = applySessionCancelledEvent(
+            lessons,
+            lessonId,
+            Number(evt.payload?.timestamp || evt.timestamp || 0)
+          );
+          if (updatedLessons) {
             localData['lessons'] = updatedLessons;
             await dataSource.saveMergedData('lessons', updatedLessons);
           }
@@ -916,23 +1022,22 @@ async function handleInboundExchangeLocked(
     for (const evt of inboundDelta.syncEvents) {
       if (evt.type === 'session_cancelled' && evt.payload?.lessonId) {
         const lessonId = String(evt.payload.lessonId).trim();
-        if (purgedIdSet.has(lessonId)) continue;
+        // R18-31: ack even when the lesson is permanently purged —
+        // skipping the ack left the event in the sender's queue,
+        // resent on every sync forever.
+        if (purgedIdSet.has(lessonId)) {
+          appliedInboundEventIds.push(String(evt.id || ''));
+          continue;
+        }
         appliedInboundEventIds.push(String(evt.id || ''));
         const lessons = dataSource.getLocalData()['lessons'] || [];
-        let updated = false;
-        const updatedLessons = lessons.map((l: any) => {
-          if (l.id === lessonId && l.status !== 'cancelled') {
-            updated = true;
-            return {
-              ...l,
-              status: 'cancelled',
-              updatedAt: Date.now(),
-              version: (l.version || 1) + 1
-            };
-          }
-          return l;
-        });
-        if (updated) {
+        // R17-11: guarded apply (see applySessionCancelledEvent).
+        const updatedLessons = applySessionCancelledEvent(
+          lessons,
+          lessonId,
+          Number(evt.payload?.timestamp || evt.timestamp || 0)
+        );
+        if (updatedLessons) {
           localData['lessons'] = updatedLessons;
           await dataSource.saveMergedData('lessons', updatedLessons);
         }
@@ -1260,13 +1365,37 @@ export async function syncMissingPageImagesWithPeer(params: {
       requestedImageIds: missingIds,
       existingImageIds: existingIds
     });
-    const availableImages = Array.isArray(manifestResp?.availableImages) ? manifestResp.availableImages : [];
+    const manifestImages = Array.isArray(manifestResp?.availableImages) ? manifestResp.availableImages : [];
+    // R16-11: only images we actually requested (referenced locally
+    // and missing), deduped, capped per sync — a peer manifest could
+    // otherwise push unreferenced images until IndexedDB filled.
+    // Anything over the caps stays missing and is retried next sync,
+    // so a legitimately large library still converges in batches.
+    const requestedMissing = new Set(missingIds);
+    const seenManifestIds = new Set<string>();
+    const availableImages = manifestImages.filter((meta: any) => {
+      if (!meta?.id || !requestedMissing.has(meta.id) || seenManifestIds.has(meta.id)) return false;
+      seenManifestIds.add(meta.id);
+      return true;
+    }).slice(0, MAX_PAGE_IMAGES_PER_BUNDLE);
     if (availableImages.length === 0) {
       return { transferredIds, skippedExistingIds, failedIds };
     }
 
+    let transferredCharsThisSync = 0;
     for (const meta of availableImages) {
       if (!meta?.id) continue;
+      // R16-11: declared-size and cumulative caps before fetching a
+      // single chunk (the assembler enforces the actual payload).
+      if (typeof meta.sizeBytes === 'number'
+        && meta.sizeBytes > (MAX_PAGE_IMAGE_BASE64_CHARS * 3) / 4) {
+        failedIds.push(meta.id);
+        continue;
+      }
+      if (transferredCharsThisSync >= MAX_PAGE_IMAGES_BUNDLE_CHARS) {
+        failedIds.push(meta.id);
+        continue;
+      }
       if (await hasPageImageRecord(meta.id)) {
         skippedExistingIds.push(meta.id);
         continue;
@@ -1311,12 +1440,19 @@ export async function syncMissingPageImagesWithPeer(params: {
         continue;
       }
 
+      // R16-11: actual payload counts toward the per-sync total,
+      // whatever the manifest declared.
+      if (transferredCharsThisSync + finalized.record.base64Data.length > MAX_PAGE_IMAGES_BUNDLE_CHARS) {
+        failedIds.push(meta.id);
+        continue;
+      }
       try {
         await savePageImageRecord(finalized.record);
       } catch {
         failedIds.push(meta.id); // R14-14: unsaved is not transferred
         continue;
       }
+      transferredCharsThisSync += finalized.record.base64Data.length;
       transferredIds.push(meta.id);
     }
 

@@ -117,6 +117,32 @@ export function isGameStartDisabled(
   return playablePoolCount < minPlayable;
 }
 
+/** Colour-team default names for the custom_colors roster mode. */
+export function getCustomColorTeamNames(isRtl: boolean): string[] {
+  return isRtl
+    ? ['الفريق الأحمر (🔴)', 'الفريق الأزرق (🔵)', 'الفريق الأخضر (🟢)', 'الفريق الأصفر (🟡)']
+    : ['Red Team (🔴)', 'Blue Team (🔵)', 'Green Team (🟢)', 'Yellow Team (🟡)'];
+}
+
+/**
+ * Review16 #23: the team names a game actually starts with, per roster
+ * mode. 'individual' = every student is their own team (student names);
+ * 'custom_colors'/'split_teams' = the (editable) team name inputs.
+ * Before this, handleStart always sent teamNames.slice(0, activeTeamsCount)
+ * — the split-teams names — so individual/custom had no effect in game.
+ */
+export function resolveGameSetupTeamNames(params: {
+  rosterMode: 'split_teams' | 'individual' | 'custom_colors';
+  groupStudentNames: string[];
+  teamNames: string[];
+  activeTeamsCount: number;
+}): string[] {
+  if (params.rosterMode === 'individual' && params.groupStudentNames.length > 0) {
+    return [...params.groupStudentNames];
+  }
+  return params.teamNames.slice(0, params.activeTeamsCount);
+}
+
 export const LernstudioGameSetupScreen: React.FC<Props> = ({
   set,
   gameModeId,
@@ -271,7 +297,12 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
       }));
     }
 
-    return [];
+    // custom_colors: colour teams with no auto-assigned students — the
+    // teacher assigns students to colours in class.
+    return Array.from({ length: activeTeamsCount }).map((_, teamIdx) => ({
+      teamIdx,
+      students: []
+    }));
   }, [isSoloGame, groupStudents, rosterMode, activeTeamsCount]);
 
   // Sync team names with class roster when class or roster mode changes
@@ -327,7 +358,14 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
       questionCount,
       questionType,
       gameMode: isSoloGame ? 'single' : gameMode,
-      teamNames: isSoloGame ? [selectedStudentObj?.name || 'لاعب فردي'] : teamNames.slice(0, activeTeamsCount),
+      teamNames: isSoloGame
+        ? [selectedStudentObj?.name || 'لاعب فردي']
+        : resolveGameSetupTeamNames({
+            rosterMode,
+            groupStudentNames: groupStudents.map((s) => s.name),
+            teamNames,
+            activeTeamsCount
+          }),
       timerSeconds: isQuestionTimerSupported(gameModeId) ? timerSeconds : 0,
       enableAudio,
       enableSoundFx,
@@ -851,7 +889,12 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
 
               <button
                 type="button"
-                onClick={() => setRosterMode('custom_colors')}
+                onClick={() => {
+                  setRosterMode('custom_colors');
+                  // Review16 #23: custom colours start from colour team
+                  // names, not the split-teams student-name lists.
+                  setTeamNames(getCustomColorTeamNames(isRtl));
+                }}
                 className={`p-3 rounded-2xl border transition-all text-center cursor-pointer ${
                   rosterMode === 'custom_colors'
                     ? 'bg-primary text-white border-primary shadow-sm font-black'
@@ -889,7 +932,8 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
             </div>
 
             {/* Custom Team Names Inputs */}
-            {gameMode !== 'single' && (
+            {/* Review16 #23: in individual mode teams are the students — name inputs would be dead. */}
+            {gameMode !== 'single' && rosterMode !== 'individual' && (
               <div className="space-y-3 pt-2">
                 <label className="text-xs font-bold text-text-muted block">
                   {isRtl ? 'أسماء الفرق للمنافسة:' : 'Customize Team Names:'}
@@ -914,14 +958,14 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
             )}
 
             {/* Assigned Student Roster Badges Preview if Group Selected */}
-            {selectedGroupId && groupStudents.length > 0 && rosterMode === 'split_teams' && (
+            {selectedGroupId && groupStudents.length > 0 && rosterMode !== 'custom_colors' && (
               <div className="pt-2 space-y-2 border-t border-surface-border/60">
                 <label className="text-[11px] font-black text-primary block">
                   👥 {isRtl ? 'توزيع أعضاء الفصل على الفرق:' : 'Class Roster Distribution:'}
                 </label>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   {assignedStudents.map((groupTeam) => {
-                    if (groupTeam.teamIdx >= activeTeamsCount) return null;
+                    if (rosterMode === 'split_teams' && groupTeam.teamIdx >= activeTeamsCount) return null;
                     return (
                       <div
                         key={groupTeam.teamIdx}

@@ -19,15 +19,27 @@ export const RandomStudentPickerModal: React.FC<RandomStudentPickerModalProps> =
 }) => {
   const [isSpinning, setIsSpinning] = useState(false);
   const [winner, setWinner] = useState<string | null>(null);
-  const [candidates, setCandidates] = useState<string[]>([]);
+  // Review 17 #43: archived/deleted students are never candidates, an
+  // empty roster shows nobody (no invented names as if real), and manual
+  // names live apart from the roster so a students refresh cannot wipe
+  // them.
+  const [manualCandidates, setManualCandidates] = useState<string[]>([]);
+  const [rosterHidden, setRosterHidden] = useState(false);
   const [customInput, setCustomInput] = useState('');
+  const candidates = [
+    ...(rosterHidden ? [] : students || [])
+      .filter((s) => s && s.status !== 'archived' && !(s as any).deleted && s.name?.trim())
+      .map((s) => s.name),
+    ...manualCandidates
+  ];
 
   useEffect(() => {
-    if (students && students.length > 0) {
-      setCandidates(students.map((s) => s.name));
-    } else {
-      setCandidates(['Max', 'Mia', 'Felix', 'Emma', 'Leon', 'Sophie']);
-    }
+    if (isOpen) setRosterHidden(false);
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (winner && !candidates.includes(winner)) setWinner(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [students]);
 
   if (!isOpen) return null;
@@ -54,7 +66,7 @@ export const RandomStudentPickerModal: React.FC<RandomStudentPickerModalProps> =
   const addName = (e: React.FormEvent) => {
     e.preventDefault();
     if (!customInput.trim()) return;
-    setCandidates((prev) => [...prev, customInput.trim()]);
+    setManualCandidates((prev) => [...prev, customInput.trim()]);
     setCustomInput('');
   };
 
@@ -102,7 +114,7 @@ export const RandomStudentPickerModal: React.FC<RandomStudentPickerModalProps> =
           <div className="flex items-center justify-between text-xs text-slate-400 mb-2">
             <span>Kandidaten ({candidates.length})</span>
             <button
-              onClick={() => setCandidates([])}
+              onClick={() => { setManualCandidates([]); setRosterHidden(true); setWinner(null); }}
               className="text-red-400 hover:underline text-[10px]"
             >
               Leeren

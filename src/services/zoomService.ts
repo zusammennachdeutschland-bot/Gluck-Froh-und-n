@@ -754,19 +754,27 @@ async function callNativeOrElectronZoomBridge(
     if (meetingMatch) {
       const meetingId = decodeURIComponent(meetingMatch[1]);
       if (method === 'PATCH') {
+        // Review17 #25: forward field ABSENCE as undefined — filling in
+        // defaults here reset duration/timezone/recurrence/waiting-room
+        // on partial edits before the native bridge ever saw them.
         const payload = {
           meetingId,
           topic: bodyObj.topic ? String(bodyObj.topic) : undefined,
           startTime: bodyObj.startTime ? String(bodyObj.startTime) : undefined,
-          duration: Number(bodyObj.duration) || 60,
-          timezone: String(bodyObj.timezone || DEFAULT_ZOOM_TIMEZONE),
-          weeklyDay: Number(bodyObj.weeklyDay) || 2,
-          repeatInterval: Number(bodyObj.repeatInterval) === 2 ? 2 : 1,
-          waitingRoom: bodyObj.waitingRoom === true,
+          duration: bodyObj.duration !== undefined && bodyObj.duration !== null ? Number(bodyObj.duration) : undefined,
+          timezone: bodyObj.timezone ? String(bodyObj.timezone) : undefined,
+          weeklyDay: bodyObj.weeklyDay !== undefined && bodyObj.weeklyDay !== null ? Number(bodyObj.weeklyDay) : undefined,
+          repeatInterval:
+            bodyObj.repeatInterval !== undefined && bodyObj.repeatInterval !== null
+              ? Number(bodyObj.repeatInterval) === 2
+                ? 2
+                : 1
+              : undefined,
+          waitingRoom: typeof bodyObj.waitingRoom === 'boolean' ? bodyObj.waitingRoom : undefined,
           // OLD-ZOOM-REC: forward the cloud auto-recording request to the
           // native bridge, like the create path does — otherwise a
           // pre-existing meeting updated via PATCH never gets recorded.
-          autoRecording: bodyObj.autoRecording === 'cloud' ? 'cloud' : 'none'
+          autoRecording: bodyObj.autoRecording === 'cloud' ? 'cloud' : undefined
         };
         const res =
           runtime === 'android' ? await invokeAndroidZoomUpdateMeeting(payload) : await electronZoom.updateMeeting(payload);

@@ -1,4 +1,5 @@
-import { FinanceAccount, FinanceInstallment, FinanceRecurring, FinanceTransaction, PaymentRecord } from '../types';
+import { FinanceAccount, FinanceCategory, FinanceInstallment, FinanceRecurring, FinanceTransaction, PaymentRecord } from '../types';
+import { advanceDueDateByFrequency, formatLocalDate, normalizeDateToISO } from '../utils/timeUtils';
 import { v4 as uuidv4 } from 'uuid';
 
 /**
@@ -93,7 +94,15 @@ export const computeAccountBalance = (
 
   // Iterate deterministically through all non-deleted transactions.
   // Credit mirroring lives in getSignedTransactionAmount (S8-57).
+  // Review16 #1: a period key identifies ONE generated investment
+  // contribution/return. Two devices generating the same period before
+  // syncing must count once in the balance even if both records survive.
+  const seenPeriodKeys = new Set<string>();
   for (const tx of transactions) {
+    if (tx && !tx.deleted && tx.investmentPeriodKey) {
+      if (seenPeriodKeys.has(tx.investmentPeriodKey)) continue;
+      seenPeriodKeys.add(tx.investmentPeriodKey);
+    }
     balance += getSignedTransactionAmount(tx, account.id, account.type);
   }
 
@@ -149,10 +158,130 @@ export const resolveFinanceAccountId = (
   accounts: FinanceAccount[],
   defaultId = 'acc_main_cash'
 ): string => {
-  const live = (accounts || []).filter(a => !a.deleted);
+  // Review 15 #2: an account switched inactive ("يظهر في العمليات
+  // المالية" off) must not receive new operations — neither as the
+  // explicit choice nor as the default/first-live fallback. Its
+  // balance still exists and lists/totals still show it; only new
+  // money movement resolves elsewhere.
+  const live = (accounts || []).filter(a => !a.deleted && a.isActive !== false);
   if (requestedId && live.some(a => a.id === requestedId)) return requestedId;
   if (live.some(a => a.id === defaultId)) return defaultId;
   return live[0]?.id || defaultId;
+};
+
+/**
+ * Review17 #17: whole CALENDAR days from today to a due date. Parsing
+ * 'YYYY-MM-DD' with `new Date()` yields UTC midnight while "today" was
+ * local midnight — east of UTC that made a due date exactly 7 days out
+ * measure 7.x days, Math.ceil pushed it to 8, and the "next 7 days"
+ * obligations window silently became 6. Both sides are normalized to
+ * ISO calendar dates and compared in UTC, so the result is exact in
+ * every timezone. Null when either date is unusable.
+ */
+export const calendarDayDiff = (
+  dateStr: string | undefined | null,
+  todayStr: string = formatLocalDate()
+): number | null => {
+  const dueIso = normalizeDateToISO(String(dateStr || ''));
+  const todayIso = normalizeDateToISO(String(todayStr || ''));
+  if (!dueIso || !todayIso) return null;
+  const toUtc = (iso: string) => Date.UTC(
+    Number(iso.substring(0, 4)), Number(iso.substring(5, 7)) - 1, Number(iso.substring(8, 10))
+  );
+  return Math.round((toUtc(dueIso) - toUtc(todayIso)) / 86400000);
+};
+
+/**
+ * Review17 #21: the signed amount a transaction LIST should show.
+ * An adjustment carries its own sign (a +500 correction raised the
+ * balance) — lists that treated "not income" as negative showed it
+ * red as '-500', and a -500 correction as '--500'. With an account
+ * context this is exactly getSignedTransactionAmount; without one,
+ * income/return read +, expense -, adjustment keeps its sign, and a
+ * transfer stays unsigned (it moves money between own accounts).
+ */
+export const resolveTransactionDisplayAmount = (
+  tx: FinanceTransaction,
+  accountId?: string,
+  accountType?: string
+): number => {
+  if (!tx) return 0;
+  if (accountId) return getSignedTransactionAmount(tx, accountId, accountType);
+  const amount = Number(tx.amount) || 0;
+  if (tx.type === 'income' || tx.type === 'investment_return') return Math.abs(amount);
+  if (tx.type === 'expense') return -Math.abs(amount);
+  return amount;
+};
+
+/**
+ * Review17 #18: can the transaction form save? An adjustment is a
+ * signed correction with NO category — the old form demanded a
+ * positive amount and a category, so editing a negative adjustment
+ * could never save. Income/expense still need amount > 0 + category;
+ * a transfer needs two different accounts and one currency.
+ */
+export const canSaveFinanceTransactionForm = (form: {
+  type: string;
+  amount: string;
+  categoryId?: string;
+  accountId?: string;
+  toAccountId?: string;
+  crossCurrency?: boolean;
+}): boolean => {
+  const amount = parseFloat(form.amount);
+  if (!form.accountId || !Number.isFinite(amount)) return false;
+  if (form.type === 'adjustment') return amount !== 0;
+  if (!(amount > 0)) return false;
+  if (form.type === 'transfer') {
+    return Boolean(form.toAccountId) && form.toAccountId !== form.accountId && !form.crossCurrency;
+  }
+  return Boolean(form.categoryId);
+};
+
+/**
+ * Review17 #19: the category a recurring form may keep for its type.
+ * Switching a new recurring from expense to income kept the default
+ * EXPENSE category id (the select no longer listed it, but state held
+ * it), so every generated income carried an expense category. A
+ * category of the wrong type resolves to the first live category of
+ * the right type, or '' when none exists (save stays blocked).
+ */
+export const resolveRecurringCategoryId = (
+  categories: FinanceCategory[],
+  type: 'income' | 'expense',
+  currentId?: string
+): string => {
+  const live = (categories || []).filter(c => c && !c.deleted && c.type === type);
+  if (currentId && live.some(c => c.id === currentId)) return currentId;
+  return live[0]?.id || '';
+};
+
+/**
+ * Review17 #20: nextDueDate after editing a plan's first due date or
+ * frequency. The edit used to save firstDueDate/frequency only, so an
+ * overdue plan re-anchored to a future first date stayed overdue
+ * forever (only paying moved it). The next due is the NEW first date
+ * advanced one period per installment already paid; an unchanged
+ * schedule (or a completed plan) keeps its stored nextDueDate.
+ */
+export const resolveInstallmentNextDueDateAfterEdit = (
+  existing: Pick<FinanceInstallment, 'firstDueDate' | 'frequency' | 'nextDueDate' | 'paidInstallments' | 'status'>,
+  firstDueDate: string,
+  frequency: string
+): string => {
+  if (!existing || existing.status === 'completed') return existing?.nextDueDate || firstDueDate;
+  if (firstDueDate === existing.firstDueDate && frequency === existing.frequency) {
+    return existing.nextDueDate || firstDueDate;
+  }
+  let next = firstDueDate;
+  const anchorDay = /^\d{4}-\d{2}-\d{2}/.test(firstDueDate)
+    ? parseInt(firstDueDate.substring(8, 10), 10) || undefined
+    : undefined;
+  const paid = Math.max(0, Math.floor(Number(existing.paidInstallments) || 0));
+  for (let i = 0; i < paid; i++) {
+    next = advanceDueDateByFrequency(next, frequency, anchorDay);
+  }
+  return next;
 };
 
 /**
@@ -211,6 +340,96 @@ export const monthlyCommitmentForInstallment = (frequency: string, installmentAm
 };
 
 /**
+ * Review18 #2: a balance-adjustment transaction (BalanceAdjustmentModal)
+ * folds its difference into an investment account's initialCapital, so
+ * deleting/editing it must fold the difference back out — otherwise
+ * returns keep compounding on money that no longer exists. Identified
+ * by the marker the modal now stamps, or (legacy records) by the
+ * modal's own note prefix in any UI language. A manual 'adjustment'
+ * from the transaction form and the generated 'Recurring
+ * Contribution' never folded into capital and are NOT matched. Pure.
+ */
+export const isBalanceAdjustmentTransaction = (
+  tx: { type?: string; note?: string; balanceAdjustment?: boolean } | null | undefined
+): boolean => {
+  if (!tx || tx.type !== 'adjustment') return false;
+  if (tx.balanceAdjustment === true) return true;
+  const note = String(tx.note || '');
+  return note.startsWith('تسوية رصيد')
+    || note.startsWith('Balance Adjustment')
+    || note.startsWith('Kontenabstimmung');
+};
+
+/** Review18 #2: initialCapital after applying a signed capital delta
+ * (adjustment created +diff, deleted -amount, edited new-old). Never
+ * below zero — capital cannot be negative. Pure. */
+export const investmentCapitalAfterDelta = (capital: number, delta: number): number =>
+  Math.max(0, Math.round(((Number(capital) || 0) + (Number(delta) || 0)) * 100) / 100);
+
+/**
+ * Review18 #3: fraction of a monthly/yearly return period the capital
+ * actually existed. A yearly investment created 31 Dec used to mint a
+ * FULL year's return on 1 Jan (12% of 100000 = 12000 for one day), and
+ * a monthly one a full month for one day. The trigger date pays for
+ * the period ENDING on it (monthly: the previous month, yearly: the
+ * previous year); the fraction is elapsed days from the accrual start
+ * (account creation) to the trigger, over the period's days, clamped
+ * to [0,1]. Daily returns are already per-day (fraction 1). An
+ * unknown/unparseable accrual start keeps the legacy full period —
+ * no rate or date is invented. Pure.
+ */
+export const investmentReturnPeriodFraction = (
+  frequency: string,
+  triggerDateStr: string,
+  accrualStartStr: string | undefined | null
+): number => {
+  if (frequency !== 'monthly' && frequency !== 'yearly') return 1;
+  const triggerIso = normalizeDateToISO(String(triggerDateStr || '').substring(0, 10));
+  const startIso = normalizeDateToISO(String(accrualStartStr || '').substring(0, 10));
+  if (!triggerIso || !startIso) return 1;
+  const toUtc = (iso: string) => Date.UTC(
+    Number(iso.substring(0, 4)), Number(iso.substring(5, 7)) - 1, Number(iso.substring(8, 10))
+  );
+  const trigger = toUtc(triggerIso);
+  const year = Number(triggerIso.substring(0, 4));
+  const month = Number(triggerIso.substring(5, 7));
+  const periodStart = frequency === 'yearly'
+    ? Date.UTC(year - 1, 0, 1)
+    : Date.UTC(year, month - 2, 1);
+  const periodDays = Math.round((trigger - periodStart) / 86400000);
+  if (periodDays <= 0) return 1;
+  const elapsedDays = Math.round((trigger - Math.max(periodStart, toUtc(startIso))) / 86400000);
+  return Math.min(1, Math.max(0, elapsedDays / periodDays));
+};
+
+/**
+ * Review18 #20: what still references a finance category, so deleting
+ * it cannot orphan the references. The delete guard used to check
+ * transactions only — a parent category used by a recurring bill and
+ * owning a subcategory deleted cleanly: the subcategory vanished from
+ * the manager (parents list only) and paying the bill later minted a
+ * transaction linked to a deleted category. Any blocker means
+ * deactivate instead of delete (same as the transaction rule). Pure.
+ */
+export const financeCategoryDeletionBlockers = (
+  categoryId: string,
+  refs: {
+    transactions?: { categoryId?: string; deleted?: boolean }[];
+    recurring?: { categoryId?: string; deleted?: boolean }[];
+    installments?: { categoryId?: string; deleted?: boolean }[];
+    categories?: { id: string; parentId?: string; deleted?: boolean }[];
+  }
+): string[] => {
+  const blockers: string[] = [];
+  if (!categoryId) return blockers;
+  if ((refs.transactions || []).some(tx => tx && !tx.deleted && tx.categoryId === categoryId)) blockers.push('transactions');
+  if ((refs.recurring || []).some(r => r && !r.deleted && r.categoryId === categoryId)) blockers.push('recurring');
+  if ((refs.installments || []).some(i => i && !i.deleted && i.categoryId === categoryId)) blockers.push('installments');
+  if ((refs.categories || []).some(c => c && !c.deleted && c.parentId === categoryId)) blockers.push('subcategories');
+  return blockers;
+};
+
+/**
  * Review 2026-12-16 (#4): balances grouped by currency. Summing every
  * account and labelling the total EGP counted a 100 USD balance as
  * 100 EGP. No FX rate exists in the app and none may be invented —
@@ -242,10 +461,71 @@ export const isCrossCurrencyTransfer = (
 export const transactionCurrency = (
   tx: { accountId?: string },
   accounts: FinanceAccount[]
+): string => accountCurrencyOf(tx?.accountId, accounts);
+
+/**
+ * Review 15 #4: currency of the account a recurring bill / installment
+ * / transaction is linked to (EGP when the account is unknown). A
+ * deleted account keeps its currency for labelling historical rows.
+ */
+export const accountCurrencyOf = (
+  accountId: string | undefined | null,
+  accounts: FinanceAccount[]
 ): string => {
-  const acc = (accounts || []).find(a => a && !a.deleted && a.id === tx?.accountId);
+  const acc = (accounts || []).find(a => a && a.id === accountId);
   return (acc?.currency || 'EGP').toUpperCase();
 };
+
+/**
+ * Review 15 #4: amounts grouped by currency, EGP first. Headline
+ * totals read the EGP entry only; other currencies list separately
+ * with their own label — never folded in 1:1 (no invented FX rate).
+ */
+export const groupAmountsByCurrency = (
+  entries: { currency: string; amount: number }[]
+): { currency: string; total: number }[] => {
+  const byCurrency = new Map<string, number>();
+  for (const entry of entries || []) {
+    if (!entry) continue;
+    const currency = (entry.currency || 'EGP').toUpperCase();
+    byCurrency.set(currency, Math.round(((byCurrency.get(currency) || 0) + (Number(entry.amount) || 0)) * 100) / 100);
+  }
+  return [...byCurrency.entries()]
+    .map(([currency, total]) => ({ currency, total }))
+    .sort((a, b) => (a.currency === 'EGP' ? -1 : b.currency === 'EGP' ? 1 : a.currency.localeCompare(b.currency)));
+};
+
+/**
+ * Review 15 #21: dated capital movements of an investment account —
+ * deposits (income / transfer in / recurring contribution) add to the
+ * return base, withdrawals (expense / transfer out) reduce it, each
+ * from its own date. `investment_return` is excluded (reinvested
+ * returns enter the base through accumulatedReturns, never twice) and
+ * balance-adjustment corrections are excluded (that modal already
+ * folds them into initialCapital). Pure.
+ */
+export const investmentCapitalEvents = (
+  transactions: FinanceTransaction[],
+  accountId: string
+): { date: string; amount: number }[] => (transactions || [])
+  .filter(tx => tx && !tx.deleted && tx.date && (
+    tx.type === 'income' || tx.type === 'expense' || tx.type === 'transfer'
+    || (tx.type === 'adjustment' && tx.note === 'Recurring Contribution')
+  ))
+  .map(tx => ({
+    date: String(tx.date).substring(0, 10),
+    amount: getSignedTransactionAmount(tx, accountId),
+  }))
+  .filter(event => event.amount !== 0);
+
+/**
+ * Review 15 #3: an installment plan's status after its money terms
+ * are edited. Remaining debt > 0 is never 'completed' (the debt hid
+ * with no pay button); a remainder edited down to 0 completes it.
+ */
+export const installmentStatusForRemaining = (
+  remainingAmount: number
+): 'active' | 'completed' => (Number(remainingAmount) || 0) > 0 ? 'active' : 'completed';
 
 export const calculateAccountPerformance = (
   accountId: string,
@@ -356,6 +636,76 @@ export const recomputeInstallmentRemainingAmount = (
  * a completed plan). A mid-plan payment never exceeds the remainder
  * either. Pure.
  */
+/** Review16 #1: deterministic identity of one generated investment
+ * contribution/return period — same on every device, so the generated
+ * transaction id and dedupe key collide instead of doubling. Pure. */
+export const investmentPeriodKeyFor = (
+  accountId: string,
+  kind: 'contribution' | 'return',
+  dateStr: string
+): string => `${accountId}:${kind}:${String(dateStr || '').substring(0, 10)}`;
+
+/** Review16 #1: the already-generated tx for a period, if any. Legacy
+ * records carry no key, so fall back to account+type+note+date. Pure. */
+export const findInvestmentPeriodTx = (
+  transactions: FinanceTransaction[],
+  accountId: string,
+  kind: 'contribution' | 'return',
+  dateStr: string
+): FinanceTransaction | undefined => {
+  const key = investmentPeriodKeyFor(accountId, kind, dateStr);
+  const day = String(dateStr || '').substring(0, 10);
+  return (transactions || []).find(tx => tx && !tx.deleted && tx.accountId === accountId && (
+    tx.investmentPeriodKey === key ||
+    (!tx.investmentPeriodKey && String(tx.date || '').substring(0, 10) === day && (
+      kind === 'return'
+        ? tx.type === 'investment_return'
+        : tx.type === 'adjustment' && tx.note === 'Recurring Contribution'
+    ))
+  ));
+};
+
+/** Review16 #27: newest first by transaction date (createdAt breaks
+ * same-day ties). Pure — returns a copy, never mutates state. */
+export const sortTransactionsByDateDesc = <T extends { date?: string; createdAt?: string }>(
+  transactions: T[]
+): T[] => [...(transactions || [])].sort((a, b) => {
+  const byDate = String(b?.date || '').substring(0, 10).localeCompare(String(a?.date || '').substring(0, 10));
+  if (byDate !== 0) return byDate;
+  return String(b?.createdAt || '').localeCompare(String(a?.createdAt || ''));
+});
+
+/** Review16 #4: status after editing an installment's count/terms.
+ * count == paid completes the plan (pay button was dead yet status
+ * stayed active forever); count > paid (re)activates it. count < paid
+ * is rejected by the modal before save. Pure. */
+export const resolveInstallmentStatusAfterEdit = (
+  paidInstallments: number,
+  totalInstallments: number,
+  remainingAmount: number
+): 'active' | 'completed' =>
+  (Number(totalInstallments) || 0) <= (Number(paidInstallments) || 0) || (Number(remainingAmount) || 0) <= 0
+    ? 'completed'
+    : 'active';
+
+/** Review16 #26: a transaction save is valid only with a real calendar
+ * date and LIVE account(s) — editing a tx whose account was deleted
+ * (or clearing the date) used to save silently. Pure. */
+export const isValidFinanceTransactionInput = (
+  input: { type: string; accountId?: string; toAccountId?: string; date?: string },
+  liveAccountIds: string[]
+): boolean => {
+  const date = String(input?.date || '').trim();
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+  if (!m) return false;
+  const parsed = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  if (parsed.getFullYear() !== Number(m[1]) || parsed.getMonth() !== Number(m[2]) - 1 || parsed.getDate() !== Number(m[3])) return false;
+  const live = new Set(liveAccountIds || []);
+  if (!input.accountId || !live.has(input.accountId)) return false;
+  if (input.type === 'transfer' && (!input.toAccountId || !live.has(input.toAccountId))) return false;
+  return true;
+};
+
 export const installmentBookAmount = (
   installmentAmount: number,
   remainingAmount: number,

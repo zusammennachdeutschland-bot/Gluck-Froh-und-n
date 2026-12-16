@@ -585,7 +585,16 @@ export function mergeConcurrentEntityFields<T extends SyncableRecord>(
       const localArrTs = typeof localFieldTimes[key] === 'number' ? localFieldTimes[key] : 0;
       const incomingArrTs = typeof incomingFieldTimes[key] === 'number' ? incomingFieldTimes[key] : 0;
       let arrMerge: { merged: { id: string }[]; changed: boolean };
-      if (localArrTs > 0 && incomingArrTs > 0 && localArrTs !== incomingArrTs) {
+      // R18-11: documents are the exception to the one-sided-stamp
+      // union below — deleting the LAST document stamps `documents`
+      // on the deleting side, while the stale copy may carry no
+      // stamp at all (legacy). A concurrent ADD would stamp too, so
+      // a one-sided stamp proves membership for documents.
+      if (key === 'documents' && localArrTs !== incomingArrTs && (localArrTs > 0 || incomingArrTs > 0)) {
+        const arrWinner = localArrTs > incomingArrTs ? 'local' : 'remote';
+        arrMerge = mergeIdKeyedArrays(localVal, incomingVal, winner, baseArr, arrWinner);
+        arrMerge = { ...arrMerge, changed: !isDeepValueEqual(arrMerge.merged, winner === 'remote' ? incomingVal : localVal) };
+      } else if (localArrTs > 0 && incomingArrTs > 0 && localArrTs !== incomingArrTs) {
         const arrWinner = localArrTs > incomingArrTs ? 'local' : 'remote';
         arrMerge = mergeIdKeyedArrays(localVal, incomingVal, winner, baseArr, arrWinner);
         // Hybrid only when the result actually differs from the record
@@ -729,14 +738,20 @@ export function mergeConcurrentEntityFields<T extends SyncableRecord>(
   if (result.certificateName === undefined || result.certificateName === '') {
     result.certificateName = (localItem as any).certificateName || (incomingItem as any).certificateName || '';
   }
-  if (!Array.isArray(result.documents) || result.documents.length === 0) {
+  // R18-11: rescue documents only when the merged record has no
+  // documents ARRAY at all (legacy record missing the field). An
+  // empty array is a deliberate state — deleting the last document
+  // — and the old fallback resurrected it from the stale peer on
+  // every sync. (The id-keyed array merge above already unions a
+  // non-empty side into an unstamped empty side.)
+  if (!Array.isArray(result.documents)) {
     const fallbackDocs =
       Array.isArray((localItem as any).documents) && (localItem as any).documents.length > 0
         ? (localItem as any).documents
         : Array.isArray((incomingItem as any).documents)
         ? (incomingItem as any).documents
         : [];
-    if (result.documents !== undefined || fallbackDocs.length > 0) {
+    if (fallbackDocs.length > 0) {
       result.documents = fallbackDocs;
     }
   }

@@ -272,6 +272,35 @@ function performWriteSerialized(key: string, value: unknown): Promise<void> {
   return run;
 }
 
+/** R15-13/R15-29: like performWriteSerialized, but the guard is
+ * re-checked when the write actually runs on the per-key chain —
+ * a wipe or a newer write that landed while this write queued
+ * makes it a no-op (returns false) instead of resurrecting stale
+ * data after the wipe / over the newer value. */
+function performWriteSerializedIf(
+  key: string,
+  value: unknown,
+  guard: () => boolean
+): Promise<boolean> {
+  const prev = keyWriteChains[key] || Promise.resolve();
+  const barrier = storageClearBarrier;
+  const base = barrier ? Promise.allSettled([prev, barrier]) : prev;
+  const run = base.then(
+    async () => {
+      if (!guard()) return false;
+      await performWrite(key, value);
+      return true;
+    },
+    async () => {
+      if (!guard()) return false;
+      await performWrite(key, value);
+      return true;
+    }
+  );
+  keyWriteChains[key] = run.then(() => {}, () => {});
+  return run;
+}
+
 async function performWrite(key: string, value: unknown): Promise<void> {
   let savedInForage = false;
   let forageError: unknown = null;
@@ -456,29 +485,39 @@ export const storage = {
         if (raw !== null) {
           let parsed: T;
           try { parsed = JSON.parse(raw) as T; } catch { parsed = raw as unknown as T; }
-          memoryStore[key] = parsed;
+          // R15-29: do NOT overwrite memoryStore yet — a newer write
+          // may already own it, and newestKnownValue() below would
+          // then serve this stale mirror value as if it were new.
           try {
             // Only clear the marker when the primary really got the
             // value. If localforage support flipped off since the
             // divergence, nothing was healed — clearing the marker
             // (and marking confirmed-in-primary) let quota eviction
             // later delete the mirror, the sole copy.
+            // R15-29: heal THROUGH the per-key write chain with a
+            // generation guard re-checked at run time. The direct
+            // localforage.setItem bypassed the chain, so a heal
+            // queued behind a newer write landed after it and
+            // restored the stale mirror value as the primary copy.
             let healed = false;
-            if (simulatePrimaryDbForTests) {
-              if (simulatePrimaryDbWriteFailureForTests) throw new Error('Simulated primary DB write failure (quota)');
-              simulatedPrimaryDbStore.set(key, parsed);
-              healed = true;
-            } else if (isLocalforageSupported) {
-              await localforage.setItem(key, parsed);
-              healed = true;
+            if (simulatePrimaryDbForTests || isLocalforageSupported) {
+              if (simulatePrimaryDbForTests && simulatePrimaryDbWriteFailureForTests) {
+                throw new Error('Simulated primary DB write failure (quota)');
+              }
+              healed = await performWriteSerializedIf(
+                key,
+                parsed,
+                () => !supersededByNewerWrite() && !pendingWrites[key]
+              );
             }
             if (healed) {
               confirmedInPrimaryDb.add(key);
-              localStorage.removeItem(divergedMarkerKey(key));
+              try { localStorage.removeItem(divergedMarkerKey(key)); } catch {}
             }
           } catch { /* still diverged; marker stays for the next read */ }
           // R13-48: a write landed while healing — serve it, not the mirror.
           if (supersededByNewerWrite() && (pendingWrites[key] || memoryStore[key] !== undefined)) return newestKnownValue();
+          memoryStore[key] = parsed;
           return parsed;
         }
         // Mirror gone but marker left: nothing newer exists, drop it.
@@ -593,6 +632,49 @@ export const storage = {
       }
     } catch { /* fall through */ }
     return false;
+  },
+
+  /** R15-13: wipe epoch. Background work that captured data before
+   * a wipe (migration) compares this before writing it back. */
+  clearGeneration(): number {
+    return storageClearGeneration;
+  },
+
+  /** R15-13: write only if no wipe has happened (or is in progress)
+   * since `generation` was captured. Returns false when the write
+   * was refused because a wipe superseded it — the caller must
+   * abort instead of resurrecting wiped data. Atomic w.r.t. clear():
+   * a write queued before clear() is flushed/awaited then wiped; a
+   * write attempted during/after clear() is refused. */
+  async setItemIfClearGeneration<T>(
+    key: string,
+    value: T,
+    generation: number
+  ): Promise<boolean> {
+    if (generation !== storageClearGeneration || storageClearBarrier) {
+      return false;
+    }
+    bumpKeyGeneration(key);
+    return performWriteSerializedIf(
+      key,
+      value,
+      () => generation === storageClearGeneration
+    );
+  },
+
+  /** R16-32: keys present in the primary DB (IndexedDB), for orphan
+   * cleanup of copies whose localStorage original is gone. Pending
+   * debounced writes count as present. Best-effort: [] on failure. */
+  async primaryKeys(): Promise<string[]> {
+    const keys = new Set<string>(Object.keys(pendingWrites));
+    try {
+      if (simulatePrimaryDbForTests) {
+        for (const k of simulatedPrimaryDbStore.keys()) keys.add(k);
+      } else if (isLocalforageSupported) {
+        for (const k of await localforage.keys()) keys.add(k);
+      }
+    } catch { /* best-effort */ }
+    return Array.from(keys);
   },
 
   async flushPendingWrites(): Promise<void> {
@@ -879,6 +961,41 @@ export const storage = {
         }
       } catch { /* preservation best-effort */ }
     }
+    // R16-34: the HLC clock lives in BOTH stores (localStorage boot
+    // seed, throttled/quota-prone, + IndexedDB durable copy), but the
+    // wipe only preserved the localStorage copy and localforage.clear()
+    // destroyed the durable one — a missing/stale seed lost or rolled
+    // back the clock despite the preserve intent. Read every copy
+    // BEFORE wiping and keep the max.
+    const HLC_KEY = 'dl_hlc_state_v1';
+    let preservedHlc: { pt: number; c: number } | null = null;
+    const considerHlc = (raw: unknown): void => {
+      try {
+        const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+        if (parsed && typeof parsed.pt === 'number' && Number.isFinite(parsed.pt)) {
+          const candidate = {
+            pt: parsed.pt,
+            c: typeof parsed.c === 'number' && Number.isFinite(parsed.c) ? Math.max(0, parsed.c) : 0
+          };
+          if (!preservedHlc
+            || candidate.pt > preservedHlc.pt
+            || (candidate.pt === preservedHlc.pt && candidate.c > preservedHlc.c)) {
+            preservedHlc = candidate;
+          }
+        }
+      } catch { /* unparseable copy ignored */ }
+    };
+    considerHlc(preserved[HLC_KEY]);
+    considerHlc(memoryStore[HLC_KEY]);
+    considerHlc(pendingWrites[HLC_KEY]?.value);
+    try {
+      if (simulatePrimaryDbForTests) {
+        considerHlc(simulatedPrimaryDbStore.get(HLC_KEY));
+      } else if (isLocalforageSupported) {
+        considerHlc(await localforage.getItem(HLC_KEY));
+      }
+    } catch { /* best-effort; other copies still considered */ }
+    if (preservedHlc) preserved[HLC_KEY] = JSON.stringify(preservedHlc);
     // Durable stores first, and FAIL LOUDLY: a silently failed clear
     // resurrects the wiped data on next read while the caller believes
     // the device was erased.
@@ -904,6 +1021,21 @@ export const storage = {
         errors.push(e);
       }
     }
+    // R16-34: restore the HLC clock into the PRIMARY store too, not
+    // only the localStorage seed — a quota-full localStorage restore
+    // (swallowed above) must not be the clock's only surviving copy.
+    if (preservedHlc) {
+      try {
+        if (simulatePrimaryDbForTests) {
+          simulatedPrimaryDbStore.set(HLC_KEY, preservedHlc);
+        } else if (isLocalforageSupported) {
+          await localforage.setItem(HLC_KEY, preservedHlc);
+        }
+      } catch (e) {
+        console.warn('Error restoring HLC clock after clear:', e);
+        errors.push(e);
+      }
+    }
     if (errors.length > 0) {
       throw errors[0] instanceof Error
         ? errors[0]
@@ -913,6 +1045,7 @@ export const storage = {
     for (const key in memoryStore) {
       delete memoryStore[key];
     }
+    if (preservedHlc) memoryStore[HLC_KEY] = preservedHlc;
     confirmedInPrimaryDb.clear();
   }
 };

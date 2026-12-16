@@ -163,15 +163,16 @@ const playAudioFallback = (
 /**
  * Immediately stop any active speech to prevent voice overlap
  */
-export const stopGermanSpeech = async () => {
-  // S8-156: invalidate any in-flight utterance and settle its fallback
-  // promise (pause() fires neither onended nor onerror, so it hung).
-  speechGeneration += 1;
+const settleActiveFallback = () => {
   if (activeFallbackResolve) {
     const settleFallback = activeFallbackResolve;
     activeFallbackResolve = null;
     settleFallback(false);
   }
+};
+
+/** Stop every speech engine without touching the generation token. */
+const stopSpeechEngines = async () => {
   if (typeof window === 'undefined') return;
 
   if (activeAudio) {
@@ -201,6 +202,30 @@ export const stopGermanSpeech = async () => {
   }
 };
 
+export const stopGermanSpeech = async () => {
+  // S8-156: invalidate any in-flight utterance and settle its fallback
+  // promise (pause() fires neither onended nor onerror, so it hung).
+  speechGeneration += 1;
+  settleActiveFallback();
+  await stopSpeechEngines();
+};
+
+/**
+ * Review 17 #45: claim a generation SYNCHRONOUSLY before awaiting the
+ * engine stop. The old flow awaited stopGermanSpeech() first and only
+ * then read speechGeneration, so a stop (or a newer utterance) issued
+ * during that await was adopted as its own generation and the stale
+ * word still spoke — over the new word, or after the game closed.
+ * Returns the claimed generation, or -1 when superseded while stopping.
+ */
+const claimSpeechGeneration = async (): Promise<number> => {
+  speechGeneration += 1;
+  const generation = speechGeneration;
+  settleActiveFallback();
+  await stopSpeechEngines();
+  return generation === speechGeneration ? generation : -1;
+};
+
 /**
  * Primary function to pronounce German text automatically across all platforms (Native APK, Web, Vercel).
  */
@@ -210,9 +235,9 @@ export const speakGermanText = async (text: string, rate: number = 0.85) => {
   const cleanText = text.trim();
   if (!cleanText) return;
 
-  // Prevent overlapping speech
-  await stopGermanSpeech();
-  const generation = speechGeneration;
+  // Prevent overlapping speech (generation claimed before the await)
+  const generation = await claimSpeechGeneration();
+  if (generation < 0) return;
 
   const isCapacitorNative =
     (window as any).Capacitor?.isNativePlatform?.() ||
@@ -320,8 +345,12 @@ export const speakGermanTextAndWait = (text: string, rate: number = 0.85): Promi
       finish();
     }, timeoutMs);
 
-    await stopGermanSpeech();
-    const generation = speechGeneration;
+    const generation = await claimSpeechGeneration();
+    if (generation < 0) {
+      clearTimeout(safetyTimer);
+      finish();
+      return;
+    }
 
     const isCapacitorNative =
       (window as any).Capacitor?.isNativePlatform?.() ||

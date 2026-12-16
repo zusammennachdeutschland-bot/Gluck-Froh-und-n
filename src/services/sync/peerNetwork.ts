@@ -185,7 +185,7 @@ class PeerNetwork {
   // reconnect, the new holder of the deterministic id is
   // unauthenticated and the fetch fails closed instead.
   private authenticatedConnections: Map<string, DataConnection> = new Map();
-  private resolvers: Map<string, { resolve: (val: any) => void; reject: (err: any) => void; timeout: any }> = new Map();
+  private resolvers: Map<string, { resolve: (val: any) => void; reject: (err: any) => void; timeout: any; connection?: DataConnection }> = new Map();
   // S7-48: a SET per target — one entry per in-flight connect attempt,
   // each tied to its own connection, so attempts never overwrite or
   // settle each other.
@@ -205,6 +205,7 @@ class PeerNetwork {
   private activeRouteHandler: ((route: string, data: any) => Promise<any>) | null = null;
   private reconnectTimer: any = null;
   private pairingPinTimer: any = null;
+  private pairingPinActivationSeq = 0;
   private startHostPromise: Promise<StartHostResult> | null = null;
   private startHostDeviceKey: string | null = null;
   private isDestroyed = false;
@@ -446,7 +447,7 @@ class PeerNetwork {
 
       candidatePeer.on('connection', (conn: DataConnection) => {
         if (suppressLifecycleEvents || this.peer !== candidatePeer) return;
-        this.setupConnection(conn);
+        this.setupConnection(conn, true);
       });
 
       candidatePeer.on('error', (err: any) => {
@@ -571,6 +572,13 @@ class PeerNetwork {
       this.pairingPeer = null;
     }
 
+    // R15-30: identity of THIS activation. A concurrent newer
+    // activation replaces pin/expiry/timer; this attempt failing
+    // later must not clear the newer PIN's expiry timer (it stayed
+    // looking alive past its TTL) or its pin fields.
+    const myPinExpiresAt = expiresAt;
+    const myPinTimer = this.pairingPinTimer;
+    const myActivationSeq = ++this.pairingPinActivationSeq;
     return new Promise((resolve) => {
       let settled = false;
       let pPeer: PeerLike | null = null;
@@ -589,13 +597,18 @@ class PeerNetwork {
             } catch {}
             this.pairingPeer = null;
           }
-          if (this.currentPairingPin === cleanPin) {
+          const stillCurrentActivation =
+            this.currentPairingPin === cleanPin &&
+            this.currentPairingPinExpiresAt === myPinExpiresAt &&
+            this.pairingPinTimer === myPinTimer &&
+            this.pairingPinActivationSeq === myActivationSeq;
+          if (stillCurrentActivation) {
             this.currentPairingPin = null;
             this.currentPairingPinExpiresAt = 0;
-          }
-          if (this.pairingPinTimer) {
-            clearTimeout(this.pairingPinTimer);
-            this.pairingPinTimer = null;
+            if (this.pairingPinTimer) {
+              clearTimeout(this.pairingPinTimer);
+              this.pairingPinTimer = null;
+            }
           }
         }
         resolve(res);
@@ -627,7 +640,7 @@ class PeerNetwork {
 
         pPeer.on('connection', (conn: DataConnection) => {
           if (settled && this.pairingPeer !== pPeer) return;
-          this.setupConnection(conn);
+          this.setupConnection(conn, true);
         });
 
         pPeer.on('error', (err: any) => {
@@ -786,8 +799,13 @@ class PeerNetwork {
     try { conn.close(); } catch {}
   }
 
-  private setupConnection(conn: DataConnection) {
+  private setupConnection(conn: DataConnection, inbound = false) {
     const targetId = conn.peer;
+    // R18-8: remember direction. An INBOUND connection is whoever
+    // dialed us claiming this peer id — unverified until it proves
+    // the pairing token; it must never squat the paired device's
+    // slot in the outbound-reuse map.
+    if (inbound) (conn as any).__gluckInbound = true;
 
     conn.on('open', () => {
       // R12-12: a connection abandoned before it opened (connect
@@ -798,6 +816,21 @@ class PeerNetwork {
           this.connections.delete(targetId);
         }
         try { conn.close(); } catch {}
+        return;
+      }
+      // R18-8: an unverified inbound connection does not overwrite
+      // an existing usable (outbound or authenticated) connection
+      // for the same id — the impersonator dialing in as the paired
+      // device used to take over its slot, and every later sync
+      // reused the impersonator and failed auth without evicting it.
+      const existing = this.connections.get(targetId);
+      if (
+        inbound && existing && existing !== conn &&
+        this.isConnectionUsable(existing) &&
+        (!(existing as any).__gluckInbound ||
+          this.authenticatedConnections.get(targetId) === existing)
+      ) {
+        this.captureIceCandidateStats(conn);
         return;
       }
       this.connections.set(targetId, conn);
@@ -870,6 +903,28 @@ class PeerNetwork {
             errorCode,
             error: error?.message || 'Remote sync error'
           });
+          // R18-8: an inbound connection that just failed
+          // authentication is evicted from the reuse map (and
+          // closed) instead of squatting the paired device's slot.
+          // Pairing routes are exempt: a wrong PIN is not proof the
+          // dialer is an impersonator of a paired device, and the
+          // pairing flow may retry on the same connection.
+          if (
+            errorCode === 'UNAUTHORIZED_DEVICE' &&
+            (conn as any).__gluckInbound &&
+            payload.route !== '/api/sync/pair'
+          ) {
+            // Remove from the reuse map NOW, close after a short
+            // delay so the error response above actually flushes
+            // (closing a DataChannel can drop queued messages).
+            if (this.connections.get(targetId) === conn) {
+              this.connections.delete(targetId);
+            }
+            if (this.authenticatedConnections.get(targetId) === conn) {
+              this.authenticatedConnections.delete(targetId);
+            }
+            setTimeout(() => { try { conn.close(); } catch {} }, 300);
+          }
         }
       } else if (payload?.type === 'response') {
         const resolver = this.resolvers.get(payload.id);
@@ -906,12 +961,38 @@ class PeerNetwork {
     return formatDevicePeerId(cleaned);
   }
 
-  /** P1-3: bind the current open connection to a target as authenticated. */
-  public markConnectionAuthenticated(targetIdentifier: string): boolean {
+  /** P1-3: bind the current open connection to a target as authenticated.
+   * R15-28: when expectedConnection is given (the exact connection
+   * that answered the auth challenge), bind ONLY that object — a
+   * replacement connection that took over the id while the proof was
+   * being verified must not inherit the authenticated mark. */
+  public markConnectionAuthenticated(
+    targetIdentifier: string,
+    expectedConnection?: unknown
+  ): boolean {
     const targetId = this.resolveTargetPeerId(String(targetIdentifier || '').trim());
     const conn = this.connections.get(targetId);
     if (!conn || !conn.open) return false;
+    if (expectedConnection !== undefined && conn !== expectedConnection) return false;
     this.authenticatedConnections.set(targetId, conn);
+    return true;
+  }
+
+  /** R18-8: evict the connection registered for a target when it
+   * is NOT the authenticated one (auth-challenge proof failed).
+   * Without this the impersonator's inbound connection stayed in
+   * the reuse map and every later sync reused it and failed, even
+   * after the real device returned. Returns true when evicted. */
+  public evictUnverifiedConnection(
+    targetIdentifier: string,
+    expectedConnection?: unknown
+  ): boolean {
+    const targetId = this.resolveTargetPeerId(String(targetIdentifier || '').trim());
+    const conn = this.connections.get(targetId);
+    if (!conn) return false;
+    if (expectedConnection !== undefined && conn !== expectedConnection) return false;
+    if (this.authenticatedConnections.get(targetId) === conn) return false;
+    this.evictConnection(targetId, conn);
     return true;
   }
 
@@ -920,7 +1001,11 @@ class PeerNetwork {
     route: string,
     data: any,
     timeoutMs = 8000,
-    opts?: { requireAuthenticatedConnection?: boolean }
+    opts?: {
+      requireAuthenticatedConnection?: boolean;
+      /** R15-28: receives the exact connection this request travels on. */
+      captureConnection?: (connection: DataConnection) => void;
+    }
   ): Promise<any> {
     if (!this.myDeviceId) {
       throw createP2pError('DEVICE_ID_MISSING', 'Local device ID is missing; cannot send P2P request.');
@@ -967,15 +1052,18 @@ class PeerNetwork {
 
         const timeout = setTimeout(() => {
           this.resolvers.delete(reqId);
-          // P2-28: no answer within the budget = this connection is
-          // dead even if it still reports open. Evict + close it so
-          // the next request opens a fresh connection instead of
-          // reusing the corpse forever.
-          this.evictConnection(targetId, connection);
+          // P2-28/R15-11: evict the dead-but-open connection — but
+          // only when no other request is in flight on it; one slow
+          // ping must not close the shared connection under an
+          // exchange. The last pending request cleans up.
+          const othersInFlight = Array.from(this.resolvers.values())
+            .some((r) => r.connection === connection);
+          if (!othersInFlight) this.evictConnection(targetId, connection);
           safeReject(createP2pError('TIMEOUT', `Request to ${friendlyName} timed out.`));
         }, timeoutMs);
 
-        this.resolvers.set(reqId, { resolve: safeResolve, reject: safeReject, timeout });
+        this.resolvers.set(reqId, { resolve: safeResolve, reject: safeReject, timeout, connection });
+        try { opts?.captureConnection?.(connection); } catch {}
 
         try {
           connection.send({

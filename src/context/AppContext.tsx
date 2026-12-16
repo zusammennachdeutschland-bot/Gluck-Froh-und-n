@@ -14,7 +14,7 @@ import {
   GroupWeeklySession, ZoomMeetingRecord, ZoomMeetingHistory, GrainRecordingMatch,
   P2pHostStartResult, PresenceRoomState
 } from '../types';
-import { recalculateAllAccountBalances, computeAccountBalance, shouldSettlePendingCycleRecord, splitPaymentAcrossLessons, resolveFinanceAccountId, recomputeInstallmentRemainingAmount } from '../services/financeService';
+import { recalculateAllAccountBalances, computeAccountBalance, shouldSettlePendingCycleRecord, splitPaymentAcrossLessons, resolveFinanceAccountId, recomputeInstallmentRemainingAmount, installmentStatusForRemaining, isBalanceAdjustmentTransaction, investmentCapitalAfterDelta } from '../services/financeService';
 import { scheduleFinanceSnapshotPublish } from '../services/financeSnapshotService';
 import { maybeScheduleFinanceSnapshot } from '../services/financeSnapshotAuthTrigger';
 import { 
@@ -191,11 +191,19 @@ export const removeLessonPaymentFromRecord = (prevAmountPaid: number, lessonCont
  * still due on the surviving lessons (due 1600, discount 400, remove
  * one of 4: remaining read 800 instead of 900).
  */
-export const scaleDiscountAfterLessonRemoval = (discountAmount: number, lessonCountBefore: number): number => {
+export const scaleDiscountAfterLessonRemoval = (
+  discountAmount: number,
+  lessonCountBefore: number,
+  lessonsRemoved: number = 1
+): number => {
   const discount = Math.max(0, Number(discountAmount) || 0);
   const n = Math.floor(Number(lessonCountBefore) || 0);
-  if (discount <= 0 || n <= 1) return discount;
-  return round2(discount * (n - 1) / n);
+  const removed = Math.max(0, Math.floor(Number(lessonsRemoved) || 0));
+  if (discount <= 0 || n <= 1 || removed <= 0) return discount;
+  // Review17 #6: a partial exemption removes SEVERAL lessons at once —
+  // the discount shrinks by the same proportion (1600 due, 400
+  // discount, 1 of 4 exempted: discount 300, remaining 900, not 800).
+  return round2(discount * Math.max(0, n - removed) / n);
 };
 
 /**
@@ -613,6 +621,13 @@ interface AppContextType {
   // Global Search & Recently Deleted Modals
   isGlobalSearchOpen: boolean;
   setIsGlobalSearchOpen: (open: boolean) => void;
+  // R15-36: transient "open this item" target from a global-search result.
+  // The destination view (Students / Finance) consumes and clears it, so a
+  // result opens the student/group/payment itself, not just its tab.
+  globalSearchTarget: { kind: 'student' | 'group' | 'payment'; id: string; nonce: number } | null;
+  setGlobalSearchTarget: (
+    target: { kind: 'student' | 'group' | 'payment'; id: string; nonce: number } | null
+  ) => void;
   isRecentlyDeletedModalOpen: boolean;
   setIsRecentlyDeletedModalOpen: (open: boolean) => void;
 
@@ -712,6 +727,10 @@ interface AppContextType {
     // not a new payment — move the record + its income tx to the new
     // account only, amounts/lessons/status untouched.
     accountChangeOnly?: boolean;
+    // Review17 #4: the day the money actually arrived (detected
+    // transfer date). Defaults to today; a future/invalid date clamps
+    // to today so income never books into a future month.
+    paidDate?: string;
     // F-P2-18: resolves when the payment + lesson storage writes settle —
     // ok:false (never a rejection) when a storage write fails, so the
     // "mark all paid" toast can count real outcomes.
@@ -893,7 +912,7 @@ interface AppContextType {
 
   financeTransactions: FinanceTransaction[];
   setFinanceTransactions: React.Dispatch<React.SetStateAction<FinanceTransaction[]>>;
-  addFinanceTransaction: (transaction: Omit<FinanceTransaction, 'id' | 'createdAt' | 'updatedAt' | 'originRevision' | 'originDeviceId' | 'updatedByDeviceId' | 'deleted' | 'version'>) => FinanceTransaction;
+  addFinanceTransaction: (transaction: Omit<FinanceTransaction, 'id' | 'createdAt' | 'updatedAt' | 'originRevision' | 'originDeviceId' | 'updatedByDeviceId' | 'deleted' | 'version'> & { id?: string }) => FinanceTransaction;
   updateFinanceTransaction: (id: string, updates: Partial<FinanceTransaction>) => void;
   deleteFinanceTransaction: (id: string) => void;
 
@@ -3119,7 +3138,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   }, [refreshPendingScheduledNotifications]);
 
   const cancelAllPendingScheduledNotifications = useCallback(async () => {
-    await cancelAllScheduledNotifications({ includeSnoozed: true });
+    await cancelAllScheduledNotifications({ includeSnoozed: true, includeReserved: true });
     await refreshPendingScheduledNotifications();
   }, [refreshPendingScheduledNotifications]);
 
@@ -3204,7 +3223,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
     const timer = setTimeout(runRebuild, 5000);
     return () => clearTimeout(timer);
-  }, [lessons, students.length, groups.length, profile, language]);
+    // R17-15: full collections + settings/payments, not just lengths —
+    // a synced edit that kept list lengths (group time moved, payment
+    // status flipped, notifications switched off) never rebuilt the
+    // schedules, leaving stale reminders until the app reopened.
+  }, [lessons, students, groups, payments, notificationSettings, profile, language]);
 
   useEffect(() => {
     const handleVisibility = () => {
@@ -3284,6 +3307,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
   // Global Search & Recently Deleted modals
   const [isGlobalSearchOpen, setIsGlobalSearchOpen] = useState(false);
+  const [globalSearchTarget, setGlobalSearchTarget] = useState<{
+    kind: 'student' | 'group' | 'payment';
+    id: string;
+    nonce: number;
+  } | null>(null);
   const [isRecentlyDeletedModalOpen, setIsRecentlyDeletedModalOpen] = useState(false);
 
   // Recently Deleted State (including persistent PurgedRecordTombstones)
@@ -5820,7 +5848,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     setFinanceCategories(prev => (prev || []).map(cat => cat.id === id ? wrapDeletion(cat) : cat));
   }, []);
 
-  const addFinanceTransaction = useCallback((transactionData: Omit<FinanceTransaction, 'id' | 'createdAt' | 'updatedAt' | 'originRevision' | 'originDeviceId' | 'updatedByDeviceId' | 'deleted' | 'version'>): FinanceTransaction => {
+  const addFinanceTransaction = useCallback((transactionData: Omit<FinanceTransaction, 'id' | 'createdAt' | 'updatedAt' | 'originRevision' | 'originDeviceId' | 'updatedByDeviceId' | 'deleted' | 'version'> & { id?: string }): FinanceTransaction => {
+    // Review16 #1: a caller-supplied deterministic id (generated
+    // investment periods) is honoured by the spread below, so two
+    // devices minting the same period produce ONE merged record.
     // M22 (2026-12-06): resolve the account(s) first — a transaction must
     // never resurrect an arbitrary unknown/deleted account id. Unknown ids
     // land on the default cash account; only the default itself is ever
@@ -5879,6 +5910,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
   const updateFinanceTransaction = useCallback((id: string, updates: Partial<FinanceTransaction>) => {
     setFinanceTransactions(prev => {
+      const target = (prev || []).find(tx => tx.id === id);
       const nextTxs = (prev || []).map(tx => {
         if (tx.id === id) {
           return wrapMutation({ ...tx, ...updates, updatedAt: Date.now(), version: (tx.version || 1) + 1 });
@@ -5888,7 +5920,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
       setFinanceAccounts(prevAccs => {
         const recalculated = recalculateAllAccountBalances(prevAccs || [], nextTxs);
-        return recalculated;
+        // Review18 #2: editing a balance adjustment's amount/account
+        // must move initialCapital by the same delta — the modal
+        // folded the original difference into capital, so a stale
+        // capital would compound returns on nonexistent money.
+        if (!target || target.deleted || !isBalanceAdjustmentTransaction(target)) return recalculated;
+        const next = nextTxs.find(tx => tx.id === id);
+        if (!next) return recalculated;
+        const oldAmount = Number(target.amount) || 0;
+        const newAmount = isBalanceAdjustmentTransaction(next) ? (Number(next.amount) || 0) : 0;
+        return recalculated.map(acc => {
+          if (acc.type !== 'investment') return acc;
+          let delta = 0;
+          if (acc.id === target.accountId && acc.id === next.accountId) delta = newAmount - oldAmount;
+          else if (acc.id === target.accountId) delta = -oldAmount;
+          else if (acc.id === next.accountId) delta = newAmount;
+          if (delta === 0) return acc;
+          const capital = acc.initialCapital !== undefined ? acc.initialCapital : (acc.initialBalance || 0);
+          return wrapMutation({
+            ...acc,
+            initialCapital: investmentCapitalAfterDelta(capital, delta),
+            updatedAt: Date.now(),
+            version: (acc.version || 1) + 1
+          });
+        });
       });
 
       return nextTxs;
@@ -5906,8 +5961,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         const recalculated = recalculateAllAccountBalances(prevAccs || [], nextTxs);
         return recalculated.map(acc => {
           if (acc.id === target.accountId || (target.type === 'transfer' && acc.id === target.toAccountId)) {
+            // Review18 #2: deleting a balance adjustment reverses the
+            // initialCapital fold the modal made — balance AND capital
+            // return to the pre-adjustment values, so returns are
+            // never computed on money that no longer exists.
+            const capitalReversal = acc.id === target.accountId
+              && acc.type === 'investment'
+              && !target.deleted
+              && isBalanceAdjustmentTransaction(target)
+              ? investmentCapitalAfterDelta(
+                  acc.initialCapital !== undefined ? acc.initialCapital : (acc.initialBalance || 0),
+                  -(Number(target.amount) || 0)
+                )
+              : undefined;
             return wrapMutation({
               ...acc,
+              ...(capitalReversal !== undefined ? { initialCapital: capitalReversal } : {}),
               updatedAt: Date.now(),
               version: (acc.version || 1) + 1
             });
@@ -5974,6 +6043,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           updates.installmentAmount !== undefined || updates.totalInstallments !== undefined;
         if (moneyChanged && updates.remainingAmount === undefined) {
           next.remainingAmount = recomputeInstallmentRemainingAmount(next.originalAmount, next.downPayment, next.paidInstallments, next.installmentAmount);
+        }
+        // Review 15 #3: status follows the recomputed remainder when
+        // the caller did not set it explicitly (handleMarkPaid does).
+        // Editing a completed plan up used to leave status 'completed'
+        // with remaining > 0 — real debt, no pay button, excluded
+        // from every total. Editing down to 0 completes the plan.
+        if (moneyChanged && updates.status === undefined) {
+          next.status = installmentStatusForRemaining(next.remainingAmount ?? 0);
         }
         return wrapMutation({ ...next, updatedAt: Date.now(), version: (inst.version || 1) + 1 });
       }
@@ -9013,6 +9090,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     bundleSize?: number;
     cycleLength?: number;
     accountChangeOnly?: boolean;
+    paidDate?: string;
   }): Promise<{ ok: boolean; error?: unknown }> => {
     // P2-3 (re-review 2026-12-01): a cycle with no amount due is "no
     // price", never "0 due" — it must never be markable as paid. (Due
@@ -9023,6 +9101,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       return Promise.resolve({ ok: false, error: 'no-price' });
     }
     const today = formatLocalDate();
+    // Review17 #4: income/paidDate book on the transfer's own date,
+    // not the confirmation date (month-end transfers confirmed next
+    // month distorted both months' income).
+    const paidDateIso = normalizeDateToISO(data.paidDate || '');
+    const effectivePaidDate = paidDateIso && paidDateIso <= today ? paidDateIso : today;
     // M22 (2026-12-06): no explicit account → the DEFAULT cash account.
     const targetAccountId = resolveFinanceAccountId(data.accountId, financeAccounts);
     const targetIds = new Set((data.lessonIds || []).filter(id => !id.startsWith('virtual_')));
@@ -9170,7 +9253,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
               amount: excessCash,
               accountId: targetAccountId,
               notes: data.notes,
-              todayStr: today,
+              todayStr: effectivePaidDate,
               paymentId: `pay_adv_${data.studentId}_${Date.now()}_overpay`
             }, list, students, groups, lessonSource, wrapMutation).updatedPayments
           : list;
@@ -9229,7 +9312,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
             // must not make the payment look freshly paid. A first
             // completion (no paid date yet) still stamps today.
             status: derivePaymentRecordStatus(totalPaid, effectiveDue, discount),
-            paidDate: p.paidDate || today,
+            paidDate: p.paidDate || effectivePaidDate,
             lessonDates: cappedByFallback
               ? p.lessonDates
               : scope.shrink
@@ -9241,7 +9324,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
                 ? data.lessonIds
                 : unionLessonIds,
             financeAccountId: targetAccountId,
-            notes: data.notes || `Bezahlt am ${today}`
+            notes: data.notes || `Bezahlt am ${effectivePaidDate}`
           } as PaymentRecord);
         }
         // Settle any duplicate or lingering pending record for the same student whose lesson IDs are covered
@@ -9261,7 +9344,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
             // gross invented money the discount had waived.
             amountPaid: Math.max(0, round2((Number(p.amountDue) || 0) - (Number(p.discountAmount) || 0))),
             remainingBalance: 0,
-            paidDate: p.paidDate || today,
+            paidDate: p.paidDate || effectivePaidDate,
             notes: `${p.notes || ''} (مسدد بالكامل)`.trim()
           } as PaymentRecord);
         }
@@ -9290,12 +9373,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           amountPaid: cappedPaid,
           remainingBalance: newRemaining,
           dueDate: today,
-          paidDate: newStatus === 'paid' ? today : undefined,
+          paidDate: cappedPaid > 0 ? effectivePaidDate : undefined,
           status: newStatus,
           financeAccountId: targetAccountId,
           lessonDates: data.lessonDates,
           lessonIds: data.lessonIds,
-          notes: data.notes || `Bezahlt am ${today}`,
+          notes: data.notes || `Bezahlt am ${effectivePaidDate}`,
           createdAt: new Date().toISOString()
         } as PaymentRecord);
         const lessonSource = (fullLessonsRef.current && fullLessonsRef.current.length > 0) ? fullLessonsRef.current : lessons;
@@ -9472,7 +9555,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
             amount: totalPaidForTx,
             accountId: targetAccountId,
             categoryId: 'cat_student_fees',
-            date: today,
+            date: effectivePaidDate,
             note: txNote,
             relatedStudentId: data.studentId,
             relatedPaymentId: finalPaymentId
@@ -9822,7 +9905,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       if (fullyCovered) {
         collectedAmount = exemptTarget.amountPaid || 0;
       } else if (exemptTarget.status === 'paid' && targetIds.length > 0 && exemptedCount > 0) {
-        const share = Math.round(((Number(exemptTarget.amountDue) || 0) / targetIds.length) * exemptedCount * 100) / 100;
+        // Review17 #6: the collected share is NET of discount — the
+        // parent paid (due − discount), so exempting refunds that
+        // slice, not the gross slice.
+        const netDue = Math.max(0, (Number(exemptTarget.amountDue) || 0) - (Number(exemptTarget.discountAmount) || 0));
+        const share = Math.round((netDue / targetIds.length) * exemptedCount * 100) / 100;
         collectedAmount = Math.min(exemptTarget.amountPaid || 0, share);
       }
     }
@@ -9846,17 +9933,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           const exemptedCount = targetIds.filter(id => (data.lessonIds || []).includes(id)).length;
           const share = Math.round(((Number(liveTarget.amountDue) || 0) / targetIds.length) * exemptedCount * 100) / 100;
           const nextDue = Math.max(0, round2((Number(liveTarget.amountDue) || 0) - share));
+          // Review17 #6: discount shrinks with the exempted lessons
+          // and a paid record gives back only the NET share.
+          const discount = scaleDiscountAfterLessonRemoval(
+            Number(liveTarget.discountAmount || 0), targetIds.length, exemptedCount
+          );
+          const netShare = Math.max(0, round2(share - (Number(liveTarget.discountAmount || 0) - discount)));
           const nextPaid = liveTarget.status === 'paid'
-            ? Math.max(0, round2((Number(liveTarget.amountPaid) || 0) - share))
+            ? Math.max(0, round2((Number(liveTarget.amountPaid) || 0) - netShare))
             : (Number(liveTarget.amountPaid) || 0);
-          const discount = Number(liveTarget.discountAmount || 0);
           const remainingIds = (liveTarget.lessonIds || []).filter(id => !(data.lessonIds || []).includes(id));
           remainingPayments = prev.map(p => p.id === resolvedExemptId ? wrapMutation({
             ...p,
             amountDue: nextDue,
             amountPaid: nextPaid,
             discountAmount: discount > 0 ? discount : p.discountAmount,
-            bundleSize: p.bundleSize ? Math.max(1, p.bundleSize - 1) : p.bundleSize,
+            bundleSize: p.bundleSize ? Math.max(1, p.bundleSize - exemptedCount) : p.bundleSize,
             remainingBalance: computePaymentRemainingBalance(nextDue, nextPaid, discount),
             status: derivePaymentRecordStatus(nextPaid, nextDue, discount),
             lessonId: p.lessonId && (data.lessonIds || []).includes(p.lessonId) ? (remainingIds[0] || undefined) : p.lessonId,
@@ -9980,9 +10072,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       if (!ids.includes(lessonId)) return;
       // S8-18: single-lesson records get a reversal plan too — they used
       // to be hard-deleted with their collected income left in Finance.
+      // Review17 #6: reversal share is NET of the lesson's discount
+      // slice (what was actually collected for it).
+      const netDue = Math.max(0, (Number(p.amountDue) || 0) - (Number(p.discountAmount) || 0));
       const share = ids.length <= 1
         ? (Number(p.amountPaid) || 0)
-        : Math.round(((Number(p.amountDue) || 0) / ids.length) * 100) / 100;
+        : Math.round((netDue / ids.length) * 100) / 100;
       exemptPlans.push({ recordId: p.id, share, wasPaid: p.status === 'paid' || (Number(p.amountPaid) || 0) > 0 });
     });
 
@@ -10000,11 +10095,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           // income reversed via exemptPlans) instead of hard-filtering it.
           if (ids.length <= 1) return wrapDeletion(p);
           const plan = exemptPlans.find(r => r.recordId === p.id);
-          const share = plan ? plan.share : Math.round(((Number(p.amountDue) || 0) / ids.length) * 100) / 100;
+          const netShare = plan ? plan.share : Math.round((Math.max(0, (Number(p.amountDue) || 0) - (Number(p.discountAmount) || 0)) / ids.length) * 100) / 100;
+          const grossShare = Math.round(((Number(p.amountDue) || 0) / ids.length) * 100) / 100;
           const remainingIds = (p.lessonIds || []).filter(id => id !== lessonId);
           const lessonIdGone = p.lessonId === lessonId || !p.lessonId;
-          const nextDue = Math.max(0, round2((Number(p.amountDue) || 0) - share));
-          const nextPaid = p.status === 'paid' ? Math.max(0, round2((Number(p.amountPaid) || 0) - share)) : (Number(p.amountPaid) || 0);
+          const nextDue = Math.max(0, round2((Number(p.amountDue) || 0) - grossShare));
+          const nextPaid = p.status === 'paid' ? Math.max(0, round2((Number(p.amountPaid) || 0) - netShare)) : (Number(p.amountPaid) || 0);
           // #25/#3: scale discount + bundleSize with the removed lesson.
           const discount = scaleDiscountAfterLessonRemoval(Number(p.discountAmount || 0), ids.length);
           const remainingDates = (p.lessonDates || []).filter(d => {
@@ -10016,6 +10112,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
             ...p,
             amountDue: nextDue,
             amountPaid: nextPaid,
+            // Review17 #6: PERSIST the scaled discount (it was only
+            // used for remainingBalance, so every recompute read the
+            // full discount again: 800 remaining instead of 900) and
+            // shrink bundleSize with the removed lesson.
+            discountAmount: discount > 0 ? discount : p.discountAmount,
+            bundleSize: p.bundleSize ? Math.max(1, p.bundleSize - 1) : p.bundleSize,
             remainingBalance: computePaymentRemainingBalance(nextDue, nextPaid, discount),
             status: derivePaymentRecordStatus(nextPaid, nextDue, discount),
             lessonId: lessonIdGone ? (remainingIds[0] || undefined) : p.lessonId,
@@ -10351,6 +10453,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       || (lessonSnapshot?.id === lessonId ? lessonSnapshot : undefined);
     if (!targetLesson) return;
     if (status === 'paid' && targetLesson.status === 'cancelled') return;
+    // Review17 #1: a future lesson has not been taught — marking it
+    // paid books income today for a lesson that has not happened and
+    // bills the group's CURRENT roster. Advance money has its own
+    // prepaid path; un-paying a future lesson stays allowed.
+    if (status === 'paid') {
+      const lessonIso = normalizeDateToISO(targetLesson.date || '');
+      if (lessonIso && lessonIso > formatLocalDate()) return;
+    }
 
     // BUG-09 fix (extended P2-3, re-review 2026-12-01): a lesson with no
     // recorded price is NEVER assumed to cost 200 EGP — and a price of 0
@@ -11008,7 +11118,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // R14-19: pending reminders must not fire after a wipe (they carry
     // student names), and delivered lesson alarms leave the shade too.
     try {
-      await cancelAllScheduledNotifications({ includeSnoozed: true });
+      await cancelAllScheduledNotifications({ includeSnoozed: true, includeReserved: true });
       await cancelDeliveredLessonNotifications();
     } catch (notifErr) {
       console.error('Cancelling notifications during wipe failed:', notifErr);
@@ -12800,7 +12910,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           break;
         }
         case 'lessons': {
-          await new Promise<void>((resolve) => {
+          await new Promise<void>((resolve, reject) => {
             const nextOp = lessonSyncQueue.then(async () => {
               const existingFull = (fullLessonsRef.current && fullLessonsRef.current.length > 0)
                 ? fullLessonsRef.current
@@ -12822,13 +12932,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
               fullLessonsRef.current = deduped;
               // DIAG-FLIP (temporary): every ref assignment, with today's lessons.
               diagFlipRefAssign('saveMergedData', deduped);
-              await storage.setItem('dl_lessons', deduped);
+              try {
+                await storage.setItem('dl_lessons', deduped);
+              } catch (saveErr) {
+                // R16-8: a failed durable save must not leave the ref
+                // claiming data the disk does not hold.
+                fullLessonsRef.current = existingFull;
+                throw saveErr;
+              }
               setLessons(filterActiveLessons(deduped));
               resolve();
             });
             lessonSyncQueue = nextOp.catch((err) => {
+              // R16-8: REJECT, never resolve — resolving here told the
+              // sync cycle the merge persisted, so watermarks/markers
+              // advanced past lessons that were never saved (silent
+              // data loss). The queue chain itself stays alive via
+              // this catch; the caller sees the failure and retries.
               console.error('Cloud lessons merge error:', err);
-              resolve();
+              reject(err);
             });
           });
           break;
@@ -13456,6 +13578,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         setActiveTab,
         isGlobalSearchOpen,
         setIsGlobalSearchOpen,
+        globalSearchTarget,
+        setGlobalSearchTarget,
         isRecentlyDeletedModalOpen,
         setIsRecentlyDeletedModalOpen,
         profile,
@@ -13713,7 +13837,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     deleteFinanceCategory, deleteFinanceInstallment, deleteFinanceNotification, deleteFinanceRecurring, deleteFinanceTransaction, deleteFutureGroupLessons, deleteGroup, deleteInspirationMessage,
     deleteLernstudioSet, deleteLesson, deleteSchoolNote, deleteStudent, deleteStudentDocument, deleteStudentsBulk, deleteStudentsByGroup, deleteTodo,
     devicePresences, dismissInspirationCard, dismissLessonAlarm, dismissLessonFromDashboard, dismissedDashboardLessonIds, duplicateGroup, endActiveLessonTimer, executeSmartLessonCleanup,
-    exemptCyclePayment, exemptSingleLesson, exportBackupFile, externalDataVersion, forceSyncPeer, generateGroupScheduleLessons, getFullLessonsSnapshot, getHistoricalLessons,
+    exemptCyclePayment, exemptSingleLesson, exportBackupFile, externalDataVersion, forceSyncPeer, generateGroupScheduleLessons, getFullLessonsSnapshot, globalSearchTarget, getHistoricalLessons,
     getHistoricalPayments, getNotesForClass, getNotesForLesson, getNotesForStudent, getPendingOutbox, getSyncHistory, hodActionPlans, hodComplaints,
     hodStudents, hodVisits, importBackupFile, inspirationMessages, inspirationSettings, isAddGroupModalOpen, isAddLessonModalOpen, isAddQuickLessonModalOpen,
     isAddStudentModalOpen, isBackupModalOpen, isControlModalOpen, isGlobalSearchOpen, isRecentlyDeletedModalOpen, isReorderBottomNavOpen, isStartLessonNowModalOpen, isSyncReady,

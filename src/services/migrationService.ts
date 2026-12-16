@@ -111,6 +111,27 @@ export async function migrateFromLocalStorageToIndexedDB(): Promise<void> {
 
     if (!isLocalStorageSupported) return;
 
+    // R15-13: migration now runs in the BACKGROUND (boot must not
+    // wait on it). If the user wipes all data while it is running,
+    // values captured from localStorage before the wipe must never
+    // be written back after it — that resurrected whole collections.
+    // Every write below is conditional on the wipe epoch captured
+    // here; a wipe aborts the migration (next launch re-runs it
+    // against whatever legitimately exists then).
+    const clearGenerationAtStart = storage.clearGeneration();
+    let abortedByWipe = false;
+    const wipeHappened = () =>
+      abortedByWipe || storage.clearGeneration() !== clearGenerationAtStart;
+    const writeIfNoWipe = async (key: string, value: unknown): Promise<boolean> => {
+      const written = await storage.setItemIfClearGeneration(
+        key,
+        value,
+        clearGenerationAtStart
+      );
+      if (!written) abortedByWipe = true;
+      return written;
+    };
+
     // Boot-speed (2026-12-16): the bookkeeping reads run in parallel —
     // sequential awaits here (plus one debounced write per dynamic sent
     // key below) held the boot skeleton for tens of seconds on a device
@@ -154,11 +175,13 @@ export async function migrateFromLocalStorageToIndexedDB(): Promise<void> {
     // is re-discovered by the scan on the next launch, so it is retried
     // even though it never appears in STORAGE_KEYS.
     const dynamicSentKeys: string[] = [];
+    let dynamicScanOk = false;
     try {
       for (let i = 0; i < window.localStorage.length; i++) {
         const candidate = window.localStorage.key(i);
         if (candidate && isDispatchedSentKey(candidate)) dynamicSentKeys.push(candidate);
       }
+      dynamicScanOk = true;
     } catch {}
     const keysToMigrate = [...fixedKeysToMigrate, ...dynamicSentKeys];
     if (previouslyFailed.length > 0) {
@@ -169,6 +192,7 @@ export async function migrateFromLocalStorageToIndexedDB(): Promise<void> {
     const migratedKeysSizeBefore = migratedKeys.size;
 
     const migrateKey = async (key: string): Promise<void> => {
+      if (wipeHappened()) return;
       const value = window.localStorage.getItem(key);
       if (value === null) {
         // Nothing legacy to migrate for this key; a value written later
@@ -188,19 +212,42 @@ export async function migrateFromLocalStorageToIndexedDB(): Promise<void> {
         }
       } catch { /* read failure: fall through and try the copy */ }
       if (value !== null) {
+        // R15-13: the mirror changed under us (edit or wipe) while
+        // hasPrimaryItem was in flight — the captured value is stale.
+        // Skip this key; a later launch migrates the current value
+        // if IndexedDB still lacks it. Never write the stale copy.
+        if (window.localStorage.getItem(key) !== value) return;
         try {
+          let written = true;
           // Assume JSON parsing except for theme, language, dl_last_backup_time
           if (key === 'dl_theme' || key === 'dl_language' || key === 'dl_last_backup_time' || key === 'dl_local_backup_data') {
-            await storage.setItem(key, value);
+            written = await writeIfNoWipe(key, value);
           } else {
             const parsed = JSON.parse(value);
             // Only set if valid non-null parsed object/array
             if (parsed !== null && parsed !== undefined) {
-              await storage.setItem(key, parsed);
+              // R16-32: dynamic sent markers were re-copied into
+              // IndexedDB on EVERY boot (a debounced write each,
+              // hundreds of them) although nothing reads that copy
+              // back. Skip the write when the primary copy already
+              // holds the identical value; changed markers still copy.
+              let unchanged = false;
+              if (!STORAGE_KEYS.includes(key)) {
+                try {
+                  if (await storage.hasPrimaryItem(key)) {
+                    const existingValue = await storage.getItem(key);
+                    unchanged = JSON.stringify(existingValue) === JSON.stringify(parsed);
+                  }
+                } catch { /* fall through and copy */ }
+              }
+              // R15-13: the copy itself stays wipe-guarded.
+              if (!unchanged) written = await writeIfNoWipe(key, parsed);
             }
           }
+          if (!written) return; // wipe superseded this migration
           if (STORAGE_KEYS.includes(key)) migratedKeys.add(key);
         } catch (e) {
+          if (wipeHappened()) return;
           // M14: never silently drop a corrupted value, and never mark
           // the migration done while it failed. Keep the raw bytes in
           // IndexedDB under a quarantine key (so a later fix/manual
@@ -208,7 +255,7 @@ export async function migrateFromLocalStorageToIndexedDB(): Promise<void> {
           console.warn(`Failed to parse legacy JSON for key ${key}, quarantining raw value for retry:`, e);
           failedKeys.push(key);
           try {
-            await storage.setItem(quarantineKeyFor(key), value);
+            await writeIfNoWipe(quarantineKeyFor(key), value);
           } catch (quarantineErr) {
             console.error(`Failed to quarantine corrupted legacy value for key ${key}:`, quarantineErr);
           }
@@ -217,19 +264,38 @@ export async function migrateFromLocalStorageToIndexedDB(): Promise<void> {
     };
 
     for (const key of fixedKeysToMigrate) {
+      if (wipeHappened()) return;
       await migrateKey(key);
     }
+    if (wipeHappened()) return;
     // Dynamic sent markers: parallel, so the whole set costs one
     // debounce window instead of 250 ms per accumulated marker.
     await Promise.all(dynamicSentKeys.map((key) => migrateKey(key)));
+
+    // R16-32: delete orphaned IndexedDB sent-marker copies whose
+    // localStorage original was cleared/pruned — they were never
+    // deleted and accumulated forever. Only when the local scan
+    // actually succeeded (a failed scan must not wipe the copies),
+    // and in parallel so boot stays non-blocking.
+    if (dynamicScanOk) {
+      try {
+        const liveSentKeys = new Set(dynamicSentKeys);
+        const orphanSentKeys = (await storage.primaryKeys())
+          .filter((k) => isDispatchedSentKey(k) && !liveSentKeys.has(k));
+        await Promise.all(orphanSentKeys.map(async (key) => {
+          try { await storage.removeItem(key); } catch { /* best-effort */ }
+        }));
+      } catch { /* best-effort cleanup */ }
+    }
 
     // Persist progress even on partial failure so finished keys are
     // never re-copied; failed keys stay out of the set and retry.
     // Skip the bookkeeping write entirely when nothing changed —
     // it is another debounced write on every single boot otherwise.
+    if (wipeHappened()) return;
     if (migratedKeys.size !== migratedKeysSizeBefore) {
       try {
-        await storage.setItem(MIGRATED_KEYS_KEY, Array.from(migratedKeys));
+        if (!(await writeIfNoWipe(MIGRATED_KEYS_KEY, Array.from(migratedKeys)))) return;
       } catch {}
     }
     if (failedKeys.length > 0) {
@@ -237,7 +303,7 @@ export async function migrateFromLocalStorageToIndexedDB(): Promise<void> {
       // dl_migrated_v2, so the next app launch retries them — only the
       // failed keys (N24), never the ones that already migrated.
       try {
-        await storage.setItem(MIGRATION_FAILED_KEYS_KEY, failedKeys);
+        await writeIfNoWipe(MIGRATION_FAILED_KEYS_KEY, failedKeys);
       } catch {}
       console.warn(
         `Migration partially completed — ${failedKeys.length} key(s) failed and will be retried on next launch:`,
@@ -246,13 +312,16 @@ export async function migrateFromLocalStorageToIndexedDB(): Promise<void> {
       return;
     }
 
+    if (wipeHappened()) return;
     if (previouslyFailed.length > 0) {
       try {
-        await storage.removeItem(MIGRATION_FAILED_KEYS_KEY);
+        // Guarded: removing after a wipe could delete a failed-keys
+        // list written by a post-wipe migration.
+        if (!wipeHappened()) await storage.removeItem(MIGRATION_FAILED_KEYS_KEY);
       } catch {}
     }
     if (migratedV2 !== true) {
-      await storage.setItem('dl_migrated_v2', true);
+      await writeIfNoWipe('dl_migrated_v2', true);
     }
     console.log('Migration completed successfully.');
   } catch (err) {

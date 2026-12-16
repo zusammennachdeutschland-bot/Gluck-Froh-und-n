@@ -209,15 +209,102 @@ function resolveHomeworkExpectedField(questionType: string | undefined): string 
   return undefined;
 }
 
-function deterministicShuffle<T>(arr: T[], seedOffset: number): T[] {
+/**
+ * Review16 #22: true/false pattern for one stage — balanced (~half true)
+ * but shuffled, so the answer is not perfectly alternating and a student
+ * cannot score by tapping صح/خطأ in turn. Seeded by assignment + stage +
+ * item ids, so the pattern is stable across reloads/resume of the same
+ * assignment while differing between assignments.
+ */
+export function buildTrueFalsePattern(count: number, seedKey: string): boolean[] {
+  const n = Math.max(0, Math.floor(count) || 0);
+  if (n === 0) return [];
+  let hash = 2166136261;
+  for (let i = 0; i < seedKey.length; i++) {
+    hash ^= seedKey.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  let state = hash >>> 0;
+  const rand = () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const trueCount = Math.floor(n / 2) + (n % 2 === 1 && rand() < 0.5 ? 1 : 0);
+  const pattern = Array.from({ length: n }, (_, i) => i < trueCount);
+  for (let i = n - 1; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1));
+    const tmp = pattern[i];
+    pattern[i] = pattern[j];
+    pattern[j] = tmp;
+  }
+  // A perfectly alternating shuffle would reintroduce the predictability.
+  if (n > 2 && pattern.every((v, i) => i === 0 || v !== pattern[i - 1])) {
+    const tmp = pattern[1];
+    pattern[1] = pattern[2];
+    pattern[2] = tmp;
+  }
+  return pattern;
+}
+
+
+/**
+ * R15-34: the old arithmetic shuffle (j = (i*31 + seed*17 + 7) % (i+1))
+ * was heavily biased — the correct option landed first ~33% of the time
+ * in 4-option questions instead of 25%. Use a real seeded PRNG
+ * (mulberry-style, same family as createSeededRandom) so positions are
+ * uniform while staying deterministic per question seed.
+ */
+export function deterministicShuffle<T>(arr: T[], seedOffset: number): T[] {
+  let hash = (Math.floor(seedOffset) * 2654435761) | 0;
+  const random = (): number => {
+    hash = (hash + 0x6d2b79f5) | 0;
+    let t = Math.imul(hash ^ (hash >>> 15), 1 | hash);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
   const copy = [...arr];
   for (let i = copy.length - 1; i > 0; i--) {
-    const j = Math.abs((i * 31 + seedOffset * 17 + 7) % (i + 1));
+    const j = Math.floor(random() * (i + 1));
     const tmp = copy[i];
     copy[i] = copy[j];
     copy[j] = tmp;
   }
   return copy;
+}
+
+/**
+ * R15-34: ordering pieces (sentence tokens, syllables, full-word letters)
+ * must never be presented already solved — even an unbiased shuffle
+ * leaves a 2-piece ordering solved 50% of the time. If the shuffle lands
+ * on the original visible sequence, swap the first piece with the first
+ * visibly different one.
+ */
+export function deterministicOrderingShuffle<T extends { text: string }>(
+  arr: T[],
+  seedOffset: number
+): T[] {
+  const shuffled = deterministicShuffle(arr, seedOffset);
+  if (arr.length < 2) return shuffled;
+  const alreadySolved = shuffled.every((piece, i) => piece.text === arr[i].text);
+  if (!alreadySolved) return shuffled;
+  const swapIdx = shuffled.findIndex((piece) => piece.text !== shuffled[0].text);
+  if (swapIdx > 0) {
+    [shuffled[0], shuffled[swapIdx]] = [shuffled[swapIdx], shuffled[0]];
+  }
+  return shuffled;
+}
+
+/**
+ * R15-40: 'ß'.toUpperCase() is 'SS' — the missing-letter correct option
+ * became the only two-letter oddity while 'ß' itself stayed in the
+ * distractor pool competing with it. Keep ß as ß everywhere a letter
+ * tile/option is displayed; grading already compares case-insensitively.
+ */
+export function homeworkLetterDisplay(char: string): string {
+  return char === 'ß' ? 'ß' : char.toUpperCase();
 }
 
 // S8-124: two different German words can share one Arabic meaning; such an
@@ -1111,7 +1198,7 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
                     id: `gram_tok_${ex.id}_${tIdx}`,
                     text: tok
                   }))
-                : deterministicShuffle(
+                : deterministicOrderingShuffle(
                     baseTokens.map((tok, tIdx) => ({
                       id: `gram_tok_${ex.id}_${tIdx}`,
                       text: tok
@@ -1217,6 +1304,14 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
               return vocabPoolForStages[rotatedIdx];
             });
 
+      const trueFalsePattern =
+        qType === 'true_false'
+          ? buildTrueFalsePattern(
+              stageItems.length,
+              `${assignment?.id || ''}:${stageIdx}:${stageItems.map((it: any) => it.id).join(',')}`
+            )
+          : null;
+
       stageItems.forEach((item, itemIdx) => {
         const qId = `${item.id}_${qType}_${itemIdx}`;
         const isVerbStageItem = isItemVerb(item) || contentSource === 'verb';
@@ -1248,7 +1343,7 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
 
         // 1. Stage: true_false (صح أم خطأ — Richtig / Falsch)
         if (qType === 'true_false') {
-          const isTrue = (itemIdx + stageIdx) % 2 === 0 || otherItems.length === 0;
+          const isTrue = (trueFalsePattern?.[itemIdx] ?? false) || otherItems.length === 0;
           const distinctMeaningOthers = otherItems.filter((o) => normalizeArabicMeaning(o.arabic) !== targetMeaning);
           const distractorPool = distinctMeaningOthers.length > 0 ? distinctMeaningOthers : otherItems;
           const wrongItem = distractorPool[(itemIdx + 1) % Math.max(1, distractorPool.length)];
@@ -1399,7 +1494,7 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
                   )
               : splitGermanIntoSyllables(wordOnly);
 
-          const tileChoices: HomeworkTileChoice[] = deterministicShuffle(
+          const tileChoices: HomeworkTileChoice[] = deterministicOrderingShuffle(
             expectedSyllables.map((syl: string, idx: number) => ({
               id: `syl_${qId}_${idx}`,
               text: syl
@@ -1445,7 +1540,7 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
               ? validIndices[(itemIdx + stageIdx) % validIndices.length]
               : 0;
           const missingChar = wordOnly[missingIndex] || 'A';
-          const correctUpper = missingChar.toUpperCase();
+          const correctUpper = homeworkLetterDisplay(missingChar);
           const distractorPool = GERMAN_DISTRACTOR_LETTERS.filter((c) => c !== correctUpper);
           const distractors = deterministicShuffle(distractorPool, seed).slice(0, 4);
           const options = deterministicShuffle([correctUpper, ...distractors], seed + 3);
@@ -1510,9 +1605,9 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
           const expectedChars = missingIndices.map((idx) => chars[idx]);
           const expectedChoices: HomeworkTileChoice[] = expectedChars.map((ch, idx) => ({
             id: `seq_exp_${qId}_${idx}`,
-            text: ch.toUpperCase()
+            text: homeworkLetterDisplay(ch)
           }));
-          const expSet = new Set(expectedChars.map((c) => c.toUpperCase()));
+          const expSet = new Set(expectedChars.map((c) => homeworkLetterDisplay(c)));
           const distractorPool = GERMAN_DISTRACTOR_LETTERS.filter((c) => !expSet.has(c));
           const distractorChoices: HomeworkTileChoice[] = deterministicShuffle(distractorPool, seed)
             .slice(0, 3)
@@ -1566,10 +1661,10 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
               chars.push(ch);
             }
           }
-          const tileChoices: HomeworkTileChoice[] = deterministicShuffle(
+          const tileChoices: HomeworkTileChoice[] = deterministicOrderingShuffle(
             chars.map((ch, idx) => ({
               id: `fw_${qId}_${idx}`,
-              text: ch.toUpperCase()
+              text: homeworkLetterDisplay(ch)
             })),
             seed + 11
           );

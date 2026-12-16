@@ -32,7 +32,11 @@ export function createPairingPayload(
   deviceId: string,
   deviceName: string,
   pin: string,
-  version = 2
+  version = 2,
+  // R18-37: the PIN's real issue time. The host screen re-rendered the
+  // payload with Date.now() on every render, so an expired PIN kept
+  // producing a QR that looked freshly issued.
+  issuedAtMs: number = Date.now()
 ): string {
   const data: QrPairingData = {
     app: 'glueck',
@@ -40,9 +44,22 @@ export function createPairingPayload(
     deviceId: deviceId.trim(),
     deviceName: deviceName.trim(),
     pin: pin.replace(/\D/g, '').slice(0, 6),
-    ts: Date.now()
+    ts: issuedAtMs
   };
   return JSON.stringify(data);
+}
+
+/** R18-37: expired when missing/invalid, older than maxAgeMs, or
+ * stamped further in the future than the clock-skew allowance. */
+export const PAIRING_QR_CLOCK_SKEW_MS = 60_000;
+export function isPairingTimestampExpired(
+  timestamp: number,
+  maxAgeMs: number = PAIRING_PIN_TTL_MS,
+  now: number = Date.now()
+): boolean {
+  if (!Number.isFinite(timestamp) || timestamp <= 0) return true;
+  if (timestamp - now > PAIRING_QR_CLOCK_SKEW_MS) return true;
+  return now - timestamp > maxAgeMs;
 }
 
 export function parsePairingPayload(raw: string, maxAgeMs = PAIRING_PIN_TTL_MS): ParseResult {
@@ -79,8 +96,11 @@ export function parsePairingPayload(raw: string, maxAgeMs = PAIRING_PIN_TTL_MS):
     const deviceId = (parsed.deviceId || parsed.id || '').toString().trim();
     const deviceName = (parsed.deviceName || parsed.name || 'Companion Device').toString().trim();
     const version = Number(parsed.v || parsed.version || 2);
-    const timestamp = Number(parsed.ts || parsed.timestamp || Date.now());
-    const isExpired = Date.now() - timestamp > maxAgeMs;
+    const timestamp = Number(parsed.ts || parsed.timestamp);
+    // R18-37: a future timestamp never expired (age stayed negative),
+    // and a missing/invalid one defaulted to now. Both are expired;
+    // small clock skew between the two devices is tolerated.
+    const isExpired = isPairingTimestampExpired(timestamp, maxAgeMs);
 
     return {
       valid: true,
@@ -101,12 +121,12 @@ export function parsePairingPayload(raw: string, maxAgeMs = PAIRING_PIN_TTL_MS):
         const pin = (url.searchParams.get('pin') || '').replace(/\D/g, '').slice(0, 6);
         const deviceId = url.searchParams.get('id') || url.searchParams.get('deviceId') || '';
         const deviceName = url.searchParams.get('name') || 'Companion Device';
-        const ts = Number(url.searchParams.get('ts') || Date.now());
+        const ts = Number(url.searchParams.get('ts'));
 
         if (/^\d{6}$/.test(pin)) {
           return {
             valid: true,
-            expired: Date.now() - ts > maxAgeMs,
+            expired: isPairingTimestampExpired(ts, maxAgeMs),
             payload: {
               deviceId,
               deviceName,

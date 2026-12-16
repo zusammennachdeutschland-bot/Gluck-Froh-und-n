@@ -44,7 +44,7 @@ import { MirrorPortalStalenessNote } from '../components/MirrorPortalStalenessNo
 import { runBulkPublish } from '../shared/bulkPublish';
 import {
   buildNoticePaymentInput,
-  hasSameDayPaidRecord,
+  shouldSkipNoticeAsAlreadyRecorded,
   listParentPaymentNotices,
   markParentPaymentNoticeHandled,
   syncLocalParentPortalTokens,
@@ -208,8 +208,11 @@ export const ParentPortalManagementPage: React.FC = () => {
         return;
       }
       // Retry guard: a notice left over after a failed dismiss must not
-      // record the same payment twice in Finance.
-      if (hasSameDayPaidRecord(payments || [], notice.studentId, notice.amountDue, formatLocalDate())) {
+      // record the same payment twice in Finance. Review16 #5: only
+      // when no open record remains. Review18 #1: and only when the
+      // same-amount payment was recorded at/after this notice was
+      // created — an earlier manual record is a different cycle.
+      if (shouldSkipNoticeAsAlreadyRecorded(payments || [], notice.studentId, notice.amountDue, formatLocalDate(), !!built.input.existingPaymentRecordId, notice.createdAt)) {
         const dismissed = await markParentPaymentNoticeHandled(notice.id);
         if (dismissed) setPaymentNotices((prev) => prev.filter((n) => n.id !== notice.id));
         toast(

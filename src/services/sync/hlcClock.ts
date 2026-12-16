@@ -13,12 +13,31 @@ export interface HlcState {
 
 export const HLC_STORAGE_KEY = 'dl_hlc_state_v1';
 
+/** R15-12: a remote/persisted stamp must be finite and sane. Infinity
+ * wins every merge forever, NaN makes comparisons arbitrary, and both
+ * survive IndexedDB structured clone (unlike JSON) — one poisoned
+ * stamp used to infect both devices and re-seed every boot. pt is
+ * capped at 2100 (far beyond any real clock skew we adopt, M5) and
+ * the counter at a value no real device reaches by incrementing. */
+export const HLC_MAX_PT_MS = Date.UTC(2100, 0, 1);
+export const HLC_MAX_COUNTER = 1_000_000_000;
+export function isValidHlcPt(pt: unknown): pt is number {
+  return typeof pt === 'number' && Number.isFinite(pt) && pt > 0 && pt <= HLC_MAX_PT_MS;
+}
+export function isValidHlcCounter(c: unknown): c is number {
+  return typeof c === 'number' && Number.isFinite(c) && c >= 0 && c <= HLC_MAX_COUNTER;
+}
+export function isValidHlcStamp(s: { pt?: unknown; c?: unknown } | null | undefined): boolean {
+  return !!s && isValidHlcPt(s.pt) && isValidHlcCounter(s.c);
+}
+
 function readPersistedHlc(): { pt: number; c: number } | null {
   try {
     const raw = (globalThis as any)?.localStorage?.getItem?.(HLC_STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
-    if (typeof parsed?.pt === 'number' && typeof parsed?.c === 'number') return parsed;
+    // JSON.parse('1e999') yields Infinity — never re-seed from poison.
+    if (isValidHlcStamp(parsed)) return parsed;
   } catch {}
   return null;
 }
@@ -34,6 +53,7 @@ function readPersistedHlc(): { pt: number; c: number } | null {
 let lastLocalStoragePersistAt = 0;
 let durablePersistEnabled = false;
 function persistHlc(state: HlcState, forceLocalStorage: boolean = false): void {
+  if (!isValidHlcStamp(state)) return; // R15-12: never persist poison
   const nowMs = Date.now();
   const seedMissing = (() => { try { return !(globalThis as any)?.localStorage?.getItem?.(HLC_STORAGE_KEY); } catch { return false; } })();
   if (forceLocalStorage || seedMissing || nowMs - lastLocalStoragePersistAt >= 1000) {
@@ -92,25 +112,43 @@ export class HybridLogicalClock {
   /** R13-53: global clock only — persist to IndexedDB + re-seed from it. */
   enableDurablePersistence(): void {
     if (durablePersistEnabled) return;
-    durablePersistEnabled = true;
-    persistHlc(this.state, true);
+    // R17-13: READ the durable copy before writing anything. The old
+    // order persisted the current (possibly rewound, localStorage-wiped)
+    // state first — storage.getItem then returned that just-written
+    // pending value instead of the higher stored seed, erasing it, so
+    // the clock went backwards and local edits lost their merges.
+    // Durable writes stay gated off until the read lands; mutations in
+    // the meantime live in memory and are covered by the persist below
+    // (setState takes the max of both copies first).
     void import('../storageService')
       .then(async ({ storage }) => {
-        const saved = await storage.getItem<{ pt: number; c: number }>(HLC_STORAGE_KEY);
-        if (saved && typeof saved.pt === 'number') {
+        let saved: { pt: number; c: number } | null = null;
+        try {
+          saved = await storage.getItem<{ pt: number; c: number }>(HLC_STORAGE_KEY);
+        } catch {
+          // One retry: persisting after a failed read could erase a
+          // higher stored seed we never saw.
+          await new Promise(r => setTimeout(r, 1000));
+          saved = await storage.getItem<{ pt: number; c: number }>(HLC_STORAGE_KEY).catch(() => null);
+        }
+        if (isValidHlcStamp(saved)) {
           // setState takes the max — a restored/wiped localStorage seed
           // can never rewind below the IndexedDB copy.
           this.setState(saved);
         }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        durablePersistEnabled = true;
+        persistHlc(this.state, true);
+      });
   }
 
   setState(saved: Partial<HlcState>) {
-    if (saved && typeof saved.pt === 'number') {
+    if (saved && isValidHlcPt(saved.pt)) {
       this.state.pt = Math.max(this.state.pt, saved.pt);
     }
-    if (saved && typeof saved.c === 'number') {
+    if (saved && isValidHlcCounter(saved.c)) {
       // M5: restoring saved state must never rewind the counter — a
       // stale snapshot would let a later local edit reuse a counter value
       // an earlier edit already spent, breaking the causal order.
@@ -126,6 +164,13 @@ export class HybridLogicalClock {
    * Generates a new HLC timestamp for a local mutation.
    */
   now(): HlcState {
+    // R15-12 self-heal: a state poisoned before this guard existed
+    // (in-memory only — persisted copies are rejected on read) resets
+    // to wall time instead of stamping Infinity/NaN forever.
+    if (!isValidHlcStamp(this.state)) {
+      this.state.pt = Date.now();
+      this.state.c = 0;
+    }
     const wallTime = Date.now();
     const ptOld = this.state.pt;
     const cOld = this.state.c;
@@ -144,7 +189,9 @@ export class HybridLogicalClock {
    * Updates local HLC state upon receiving a remote HLC timestamp.
    */
   update(remote: { pt: number; c: number; nodeId?: string }): HlcState {
-    if (!remote || typeof remote.pt !== 'number' || typeof remote.c !== 'number') {
+    if (!isValidHlcStamp(remote)) {
+      // R15-12: Infinity/NaN/absurd remote stamps are ignored, never
+      // adopted — adopting one poisoned this clock and every merge.
       return this.now();
     }
 
@@ -218,14 +265,14 @@ export class HybridLogicalClock {
    */
   static toHlc(record: { pt?: number; c?: number; nodeId?: string; updatedAt?: any; originRevision?: any; deviceId?: any; hlc?: { pt?: number; c?: number; nodeId?: string } }): HlcState {
     const nested = (record as any)?.hlc;
-    if (nested && typeof nested.pt === 'number' && typeof nested.c === 'number') {
+    if (isValidHlcStamp(nested)) {
       return {
         pt: nested.pt,
         c: nested.c,
         nodeId: nested.nodeId || record.nodeId || record.deviceId || String(record.originRevision || 'legacy')
       };
     }
-    if (record && typeof record.pt === 'number' && typeof record.c === 'number') {
+    if (isValidHlcStamp(record)) {
       return {
         pt: record.pt,
         c: record.c,
@@ -236,11 +283,11 @@ export class HybridLogicalClock {
     // Fallback to parsing legacy updatedAt (string or number)
     const rawUpdatedAt = record?.updatedAt;
     let parsedPt = 0;
-    if (typeof rawUpdatedAt === 'number' && !isNaN(rawUpdatedAt)) {
+    if (isValidHlcPt(rawUpdatedAt)) {
       parsedPt = rawUpdatedAt;
     } else if (typeof rawUpdatedAt === 'string' && rawUpdatedAt.trim()) {
-      parsedPt = Date.parse(rawUpdatedAt);
-      if (isNaN(parsedPt)) parsedPt = 0;
+      const parsed = Date.parse(rawUpdatedAt);
+      parsedPt = isValidHlcPt(parsed) ? parsed : 0;
     }
 
     return {
@@ -249,6 +296,11 @@ export class HybridLogicalClock {
       nodeId: record?.nodeId || record?.deviceId || String(record?.originRevision || 'legacy')
     };
   }
+}
+
+/** Test hook: re-arm the durable re-seed (simulates a fresh boot). */
+export function __resetHlcDurablePersistenceForTests(): void {
+  durablePersistEnabled = false;
 }
 
 // Global default singleton instance for local runtime

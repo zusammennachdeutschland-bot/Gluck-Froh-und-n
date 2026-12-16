@@ -688,8 +688,32 @@ export function buildGrainLibraryEntries(options: {
       linkedGroup?.lessonDurationMinutes ||
       0;
     const part1Duration = segments[0]?.durationMinutes || 0;
+    // R15-15: the library now lists Teil 1 / Teil 2 as separate rows
+    // (mergeParts: false), so gating pending-part2 on mergeParts made the
+    // tab permanently zero. Pending means: no Part 2 is known anywhere —
+    // not merged as a segment, not in the lesson's grainMeta, and no
+    // Part-2 recording for this lesson / paired to this Part 1 exists in
+    // the store (it would be its own row when mergeParts is off).
+    const hasKnownPart2 = Boolean(
+      secondary ||
+        (effectiveLesson?.grainMeta?.recordingIdPart2 &&
+          effectiveLesson.grainMeta.recordingIdPart2 !== primary.id) ||
+        (primary.pairedRecordingId &&
+          recById.has(primary.pairedRecordingId) &&
+          recById.get(primary.pairedRecordingId)!.detectedPartSlot !== 'part1') ||
+        Array.from(recById.values()).some((candidate) => {
+          if (candidate.id === primary.id || candidate.detectedPartSlot !== 'part2') return false;
+          if (candidate.pairedRecordingId === primary.id) return true;
+          const candidateLessonId = candidate.confirmedLessonId || candidate.suggestedLessonId;
+          if (!effectiveLesson || candidateLessonId !== effectiveLesson.id) return false;
+          const gapMin =
+            (Date.parse(candidate.startDatetime || '') - Date.parse(primary.startDatetime || '')) /
+            60000;
+          return Number.isFinite(gapMin) && gapMin >= 15 && gapMin <= 120;
+        })
+    );
     const isPendingPart2 = Boolean(
-      mergeParts &&
+      !hasKnownPart2 &&
       isRecognized &&
         segmentCount === 1 &&
         segments[0]?.slot === 'part1' &&
@@ -961,15 +985,39 @@ export function filterGrainLibraryEntries(
         Boolean(lesson?.report?.studentAttendance?.[studentFilter]) ||
         Boolean(lesson?.studentPayments?.[studentFilter]) ||
         Boolean(lesson?.whatsAppDispatchedStudents?.[studentFilter]);
-      const memberGroupIds = new Set(
-        [
-          targetStudent?.groupId,
-          targetStudent?.archivedGroupId,
-          ...(targetStudent?.previousGroupIds || []),
-          ...(targetStudent?.groupHistory || []).map((h) => h.groupId)
-        ].filter(Boolean)
+      // Review 17 #38: group membership is date-bounded. A recording from
+      // before the student joined that group (or after they left it) is
+      // not theirs, even though the group id matches. Lesson records
+      // above remain direct evidence and override the dates.
+      const entryYmd = (entry.dateYmd || String(entry.startDatetime || '').slice(0, 10)).slice(0, 10);
+      const historyForGroup = (targetStudent?.groupHistory || []).filter(
+        (h) => h && h.groupId === entryGroupId
       );
-      const matchesStudentGroup = Boolean(entryGroupId) && memberGroupIds.has(entryGroupId);
+      let matchesStudentGroup = false;
+      if (entryGroupId && targetStudent) {
+        if (historyForGroup.length > 0) {
+          matchesStudentGroup = historyForGroup.some((h) => {
+            const joinedYmd = String(h.joinedDate || '').slice(0, 10);
+            const leftYmd = String(h.leftDate || '').slice(0, 10);
+            if (joinedYmd && entryYmd && entryYmd < joinedYmd) return false;
+            if (leftYmd && entryYmd && entryYmd > leftYmd) return false;
+            return true;
+          });
+        }
+        if (!matchesStudentGroup && entryGroupId === targetStudent.groupId) {
+          const joinedYmd = String(targetStudent.joinedDate || '').slice(0, 10);
+          matchesStudentGroup = !joinedYmd || !entryYmd || entryYmd >= joinedYmd;
+        } else if (
+          historyForGroup.length === 0 &&
+          (entryGroupId === targetStudent.archivedGroupId ||
+          (targetStudent.previousGroupIds || []).includes(entryGroupId))
+        ) {
+          // No dated history for this old group: the join/leave dates are
+          // unknown, so keep the legacy match rather than hiding the
+          // student's old recordings entirely.
+          matchesStudentGroup = true;
+        }
+      }
       if (!inLessonRecords && !matchesStudentGroup) {
         return false;
       }
