@@ -1298,9 +1298,19 @@ export const calculateDuePaymentCycles = (
       paidLessonIds: studentPaidLessons.get(st.id) || new Set<string>()
     });
 
+    // Review 15 #1: a future-dated lesson already marked completed has
+    // not happened yet — it must not complete a cycle or bill anyone
+    // today (portal charged it; Finance due list did too).
+    const todayIsoForBilling = formatLocalDate();
+    const isFutureDatedLesson = (l: Lesson): boolean => {
+      const iso = normalizeDateToISO(l.date || '');
+      return Boolean(iso) && iso > todayIsoForBilling;
+    };
+
     // Collect all completed attended lessons for this student in their CURRENT group (or 1-on-1) that have NOT been paid or exempted
     const rawCompletedLessons = activeLessons.filter(l => {
       if (l.status !== 'completed') return false;
+      if (isFutureDatedLesson(l)) return false;
       if (l.paymentStatus === 'exempted') return false;
       const matchesGroup = grp ? l.groupId === grp.id : (Boolean(st.groupId) && l.groupId === st.groupId);
       const matchesStudent = !l.groupId && (l.studentId ? l.studentId === st.id : (!!l.studentName && l.studentName === st.name));
@@ -1334,6 +1344,7 @@ export const calculateDuePaymentCycles = (
     const billedPendingSet = studentBilledPendingLessons.get(st.id) || new Set<string>();
     const rawOldGroupCompletedLessons = activeLessons.filter(l => {
       if (l.status !== 'completed') return false;
+      if (isFutureDatedLesson(l)) return false; // #1: not happened yet
       if (l.paymentStatus === 'exempted') return false;
       if (!l.groupId || l.groupId === currentGroupId) return false;
       if (paidIds.has(l.id) || billedPendingSet.has(l.id)) return false;

@@ -636,12 +636,13 @@ async function runTests(): Promise<void> {
       assert.equal(firstRes.isIdempotentRetry, false);
 
       // Identical semantic retry -> 200 isIdempotentRetry: true
-      const exactRetryRes = await saveSubmissionToFirestoreWithDetails({ ...completedSub });
+      // Review17 #9: submit requires the link credential (shortId/token).
+      const exactRetryRes = await saveSubmissionToFirestoreWithDetails({ ...completedSub }, undefined, { shortId: hw.shortId });
       // Client dedupe cache prevents unnecessary network write; also verify API directly returns 200 idempotent retry
       const apiRetry = await expressFetch(`${baseUrl}/api/homework/submit`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(completedSub)
+        body: JSON.stringify({ ...completedSub, shortId: hw.shortId })
       });
       assert.equal(apiRetry.status, 200);
       const retryData = await apiRetry.json();
@@ -654,7 +655,7 @@ async function runTests(): Promise<void> {
       const goldConflict = await expressFetch(`${baseUrl}/api/homework/submit`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...completedSub, goldEarned: 999 })
+        body: JSON.stringify({ ...completedSub, goldEarned: 999, shortId: hw.shortId })
       });
       assert.equal(goldConflict.status, 200);
       const goldRetryData = await goldConflict.json();
@@ -666,6 +667,7 @@ async function runTests(): Promise<void> {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           ...completedSub,
+          shortId: hw.shortId,
           responses: [{ ...completedSub.responses[0], studentAnswer: 'ذئب' }, completedSub.responses[1]]
         })
       });
@@ -677,6 +679,7 @@ async function runTests(): Promise<void> {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           ...completedSub,
+          shortId: hw.shortId,
           gamification: { ...completedSub.gamification!, doublePointsActive: true }
         })
       });
@@ -686,7 +689,7 @@ async function runTests(): Promise<void> {
       const downgradeConflict = await expressFetch(`${baseUrl}/api/homework/submit`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...completedSub, status: 'in_progress', completedAt: '' })
+        body: JSON.stringify({ ...completedSub, status: 'in_progress', completedAt: '', shortId: hw.shortId })
       });
       assert.equal(downgradeConflict.status, 409);
 

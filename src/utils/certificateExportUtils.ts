@@ -963,13 +963,17 @@ export async function saveAllCertificatesToPhoneFolder(
   certificatesList: CertificateRecord[],
   format: 'pdf' | 'png' = 'pdf',
   onProgress?: (current: number, total: number, studentName: string) => void
-): Promise<{ success: boolean; savedCount: number; folderPath: string }> {
+): Promise<{ success: boolean; savedCount: number; failedCount: number; failedNames: string[]; folderPath: string }> {
   if (!certificatesList || certificatesList.length === 0) {
-    return { success: false, savedCount: 0, folderPath: '' };
+    return { success: false, savedCount: 0, failedCount: 0, failedNames: [], folderPath: '' };
   }
 
   const folderInfo = await ensureCertificatesFolderExists();
   let savedCount = 0;
+  // Review18 #22: failures were swallowed — the summary mentioned
+  // only the saved count, so 3 missing certificates out of 10 went
+  // unnoticed. Count and name them for the summary.
+  const failedNames: string[] = [];
 
   for (let i = 0; i < certificatesList.length; i++) {
     const cert = certificatesList[i];
@@ -989,6 +993,7 @@ export async function saveAllCertificatesToPhoneFolder(
       }
       savedCount++;
     } catch (err) {
+      failedNames.push(recipient);
       console.warn(`Failed to export certificate for ${recipient}:`, err);
     }
 
@@ -997,8 +1002,10 @@ export async function saveAllCertificatesToPhoneFolder(
   }
 
   return {
-    success: savedCount > 0,
+    success: savedCount > 0 && failedNames.length === 0,
     savedCount,
+    failedCount: failedNames.length,
+    failedNames,
     folderPath: folderInfo.path
   };
 }

@@ -72,8 +72,14 @@ async function run(): Promise<void> {
   const owner = 'teacher_w4';
   __setHomeworkAuthUserForTests({ uid: owner, email: 't@example.com' } as any);
 
-  // S7-28 missing letter / two letters + legacy checkpoint compat
-  const target = hwBase('hw_grade', owner);
+  // S7-28 missing letter / two letters + legacy checkpoint compat.
+  // Declared stage counts (as real assignments carry): Review17 #8
+  // caps correct answers per canonical question only when counts are
+  // absent, and q1/q3 are the same canonical missing question.
+  const target = hwBase('hw_grade', owner, {
+    questionTypes: ['missing_letter', 'missing_two_letters'],
+    questionTypeCounts: { missing_letter: 3, missing_two_letters: 1 }
+  });
   let graded = await __gradeServerHomeworkResponsesForTesting(target, [
     { questionId: 'q1', itemId: 'w1', questionType: 'missing_letter', expectedField: 'missingLetterWord', missingIndex: 3, studentAnswer: 'U', isCorrect: true },
     { questionId: 'q2', itemId: 'w1', questionType: 'missing_letter', expectedField: 'missingLetterWord', missingIndex: 3, studentAnswer: 'X', isCorrect: true },
@@ -81,8 +87,12 @@ async function run(): Promise<void> {
     { questionId: 'q4', itemId: 'w1', questionType: 'missing_letter', expectedField: 'missingLetterWord', studentAnswer: 'U', isCorrect: true }
   ], { requireKnownQuestion: true });
   assert.equal(graded.valid, true, graded.error);
-  assert.deepEqual(graded.verifiedResponses.map((r: any) => r.isCorrect), [true, false, true, true], 'S7-28');
-  assert.equal(graded.verifiedResponses[3].serverVerified, false, 'S7-28 legacy missingIndex unverifiable, not wrong');
+  // Review18 #6 superseded the legacy leg: an index-less missing-letter
+  // claim never counts correct (deleting the index minted claimed-
+  // correct answers); the client claim survives for the teacher view.
+  assert.deepEqual(graded.verifiedResponses.map((r: any) => r.isCorrect), [true, false, true, false], 'S7-28');
+  assert.equal(graded.verifiedResponses[3].serverVerified, false, 'S7-28 legacy missingIndex unverifiable');
+  assert.equal(graded.verifiedResponses[3].clientIsCorrect, true, 'Review18 #6 client claim preserved');
 
   // S7-31 duplicate questionId deduped (first wins)
   graded = await __gradeServerHomeworkResponsesForTesting(target, [

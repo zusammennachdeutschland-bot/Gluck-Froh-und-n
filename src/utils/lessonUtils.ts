@@ -1089,8 +1089,30 @@ export const normalizeName = (name?: string): string => {
   return name.trim().toLowerCase().replace(/[_–—\-]+/g, ' ').replace(/\s+/g, ' ');
 };
 
+/**
+ * Review18 #14: a group the teacher may still pick in add-lesson /
+ * homework / set-link / start-lesson lists. Archived and soft-deleted
+ * (tombstoned) groups are never selectable — picking one created a
+ * lesson/homework/link for a group that no longer exists on the
+ * filtered screens, so the record silently vanished.
+ */
+export function isSelectableGroup(
+  group: { status?: string; deleted?: boolean } | null | undefined
+): boolean {
+  return Boolean(group) && !group!.deleted && group!.status !== 'archived';
+}
+
+export function filterSelectableGroups<T extends { status?: string; deleted?: boolean }>(
+  groups: T[] | null | undefined
+): T[] {
+  return (groups || []).filter((g) => isSelectableGroup(g));
+}
+
 export const checkOverlap = (l1: any, l2: any) => {
   if (!l1 || !l2) return false;
+  // Review18 #13: a soft-deleted lesson never conflicts — it blocked
+  // saving a real lesson in its old slot with a phantom conflict.
+  if (l1.deleted || l2.deleted) return false;
   if (l1.id === l2.id) return false;
   if (l1.date !== l2.date) return false;
   

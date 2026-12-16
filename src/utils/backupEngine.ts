@@ -633,6 +633,54 @@ export interface ValidationResult {
   };
 }
 
+/** R18-35: student documents restored from a backup used to pass
+ * through untouched — oversized data URLs (upload cap is 2 MB),
+ * unbounded counts, and exotic URL schemes (javascript:, file:)
+ * reached the download button as-is. Mirror the upload rules here:
+ * per-document size cap, count cap, scheme + type whitelists. */
+export const MAX_STUDENT_DOCUMENTS_PER_STUDENT = 100;
+export const MAX_STUDENT_DOCUMENT_BYTES = 2 * 1024 * 1024;
+// base64 inflates by 4/3; allow the data: header on top.
+const MAX_DOCUMENT_DATA_URL_CHARS = Math.ceil(MAX_STUDENT_DOCUMENT_BYTES * 4 / 3) + 256;
+const SAFE_DOCUMENT_DATA_MIME = /^data:(application\/pdf|image\/(png|jpe?g|gif|webp)|application\/msword|application\/vnd\.openxmlformats-officedocument\.[a-z.]+|text\/plain);base64,/i;
+
+export function sanitizeStudentDocuments(raw: unknown): any[] {
+  if (!Array.isArray(raw)) return [];
+  const out: any[] = [];
+  const seenIds = new Set<string>();
+  for (const doc of raw) {
+    if (out.length >= MAX_STUDENT_DOCUMENTS_PER_STUDENT) break;
+    if (!doc || typeof doc !== 'object' || Array.isArray(doc)) continue;
+    const url = typeof doc.url === 'string' ? doc.url.trim() : '';
+    const dataUrl = typeof doc.dataUrl === 'string' ? doc.dataUrl.trim() : '';
+    const isSafeUrl = (u: string): boolean =>
+      SAFE_DOCUMENT_DATA_MIME.test(u) && u.length <= MAX_DOCUMENT_DATA_URL_CHARS ||
+      (/^https?:\/\//i.test(u) && u.length <= 4096);
+    // The download href is doc.url; dataUrl is the stored copy. Either
+    // one present must be safe, and at least one must exist.
+    if (!url && !dataUrl) continue;
+    if (url && !isSafeUrl(url)) continue;
+    if (dataUrl && !isSafeUrl(dataUrl)) continue;
+    const id = typeof doc.id === 'string' && doc.id.trim() ? doc.id.trim().slice(0, 128) : '';
+    if (!id || seenIds.has(id)) continue;
+    seenIds.add(id);
+    out.push({
+      id,
+      fileName: (typeof doc.fileName === 'string' ? doc.fileName : 'document')
+        .replace(/[\\/\u0000-\u001f]/g, '_').slice(0, 200) || 'document',
+      fileType: ['pdf', 'image', 'doc'].includes(doc.fileType) ? doc.fileType : 'doc',
+      fileSize: typeof doc.fileSize === 'string' ? doc.fileSize.slice(0, 32) : '',
+      uploadedAt: typeof doc.uploadedAt === 'string' ? doc.uploadedAt.slice(0, 64) : '',
+      url: url || dataUrl,
+      ...(dataUrl ? { dataUrl } : {}),
+      ...(typeof doc.storageKey === 'string' && doc.storageKey ? { storageKey: doc.storageKey.slice(0, 256) } : {}),
+      ...(typeof doc.mimeType === 'string' && doc.mimeType ? { mimeType: doc.mimeType.slice(0, 128) } : {}),
+      category: ['homework', 'exam', 'doc'].includes(doc.category) ? doc.category : 'doc'
+    });
+  }
+  return out;
+}
+
 /**
  * P17 (fifth-pass 2026-12-07): sanitize the backup's dispatched-sent-state
  * section — a Record<key, raw JSON string>. Only known sent-state keys
@@ -826,7 +874,7 @@ export function validateAndSanitizeBackupPayload(rawParsed: any): ValidationResu
       examAverage: sanitizeOptionalNumber(s.examAverage),
       customBalance: sanitizeOptionalNumber(s.customBalance),
       completedLessonsCount: sanitizeOptionalNumber(s.completedLessonsCount),
-      documents: Array.isArray(s.documents) ? s.documents : []
+      documents: sanitizeStudentDocuments(s.documents)
     });
   }
 

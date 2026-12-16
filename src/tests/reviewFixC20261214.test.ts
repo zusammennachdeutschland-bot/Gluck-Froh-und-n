@@ -34,7 +34,10 @@ async function run(): Promise<void> {
     audienceMode: 'open',
     questionCount: 14,
     targetQuestionCount: 14,
-    questionTypes: ['true_false', 'syllables'],
+    // Review16 #12: a claimed stage not listed here now rejects the
+    // whole submission, so mc_ar_de (the anonymous-repeat case below)
+    // must be an assigned stage — as it is in a real assignment.
+    questionTypes: ['true_false', 'syllables', 'mc_ar_de'],
     setSnapshot: {
       id: 'set_c7',
       items: [

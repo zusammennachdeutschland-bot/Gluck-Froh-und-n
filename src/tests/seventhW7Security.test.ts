@@ -212,6 +212,11 @@ try {
 
   await check('S7-64 legacy vault: other Firebase user cannot claim, teacher migrates, legacy purged', async () => {
     const session = (globalThis as any).__w7GrainSession;
+    // Review16 #41: connect verifies the token with Grain first —
+    // stub the upstream token-info call for this fake token.
+    grainProxy.__setGrainServerUpstreamFetchForTesting(async () =>
+      new Response(JSON.stringify({ ok: true }), { status: 200 })
+    );
     const connect = await fetch(`${baseUrl}/api/grain/connect`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Grain-Session-Token': session },
@@ -222,7 +227,11 @@ try {
     const other = await fetch(`${baseUrl}/api/grain/status`, {
       headers: { Authorization: `Bearer ${bearer('teacher_2')}` }
     });
-    assert.equal((await other.json()).hasToken, false, 'stranger does not inherit legacy token');
+    // Review18 #29: teacher-only proxy gate — a stranger is refused
+    // outright (403, no hasToken field at all), which is strictly
+    // stronger than the old hasToken:false. Never assert it away.
+    assert.equal(other.status, 403, 'stranger refused by teacher-only gate');
+    assert.notEqual((await other.json()).hasToken, true, 'stranger does not inherit legacy token');
 
     const teacher = await fetch(`${baseUrl}/api/grain/status`, {
       headers: { Authorization: `Bearer ${bearer('teacher_1')}` }
@@ -238,6 +247,7 @@ try {
       method: 'POST',
       headers: { Authorization: `Bearer ${bearer('teacher_1')}` }
     });
+    grainProxy.__setGrainServerUpstreamFetchForTesting(null);
   });
 
   await check('S7-66 retract: non-teacher cannot pre-claim a mirror doc; teacher can', async () => {

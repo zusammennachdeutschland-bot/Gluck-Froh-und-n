@@ -66,6 +66,20 @@ export function getAlternatingWeek(dateInput: Date | string): 'A' | 'B' {
 /**
  * Returns whether a date matches the group's schedule recurrence
  */
+/**
+ * Review16 #44: does a biweekly recurrence fall in the CURRENT week?
+ * Week A/B parity is fixed by the reference Monday, so "biweekly_a
+ * starts this week" is only true half the time — the group form must
+ * ask this instead of hard-coding "this week" for A / "next week" for B.
+ */
+export function biweeklyStartsThisWeek(
+  recurrence: ScheduleRecurrence | undefined,
+  dateInput: Date | string = new Date()
+): boolean {
+  if (!recurrence || recurrence === 'weekly') return true;
+  return isDateMatchingGroupRecurrence(recurrence, dateInput);
+}
+
 export function isDateMatchingGroupRecurrence(
   recurrence: ScheduleRecurrence | undefined,
   dateInput: Date | string

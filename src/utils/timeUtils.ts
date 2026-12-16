@@ -57,6 +57,28 @@ export const formatTimeDisplay = (time: string, language: string): string => {
   return `${h}:${String(minutes).padStart(2, '0')} ${ampm}`;
 };
 
+/**
+ * Review16 #17: ICS DTSTART/DTEND pair (YYYYMMDDTHHMMSS, local wall time)
+ * for a stored lesson date/time. Stored times may be 12-hour ("5:00 PM",
+ * "٥:٠٠ م") — the old export stripped ':' ("500 PM00") and built the end
+ * from `new Date(date + 'T' + time)`, which is Invalid Date for 12-hour
+ * strings, so DTEND came out as NaNNaNNaNTNaNNaN00. parseTime honours
+ * AM/PM; the end rolls over midnight via the Date constructor.
+ */
+export const icsDateTimeRange = (
+  dateStr: string,
+  timeStr: string | undefined,
+  durationMinutes: number
+): { startDT: string; endDT: string } => {
+  const base = parseLocalDate(normalizeDateToISO(dateStr) || dateStr);
+  const startMin = parseTime(timeStr || '17:00');
+  const fmt = (d: Date) =>
+    `${String(d.getFullYear()).padStart(4, '0')}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}T${String(d.getHours()).padStart(2, '0')}${String(d.getMinutes()).padStart(2, '0')}00`;
+  const start = new Date(base.getFullYear(), base.getMonth(), base.getDate(), 0, startMin);
+  const end = new Date(base.getFullYear(), base.getMonth(), base.getDate(), 0, startMin + (durationMinutes || 60));
+  return { startDT: fmt(start), endDT: fmt(end) };
+};
+
 export const getDayOfWeekIndex = (dateStr: string): number => {
   const d = parseLocalDate(dateStr);
   return d.getDay(); // 0 = Sun, 1 = Mon ... 6 = Sat
@@ -172,6 +194,28 @@ export const formatLocalTimeCompact = (date: Date = new Date()): string => {
 };
 
 export const getLocalDateStr = formatLocalDate;
+
+/**
+ * R15-37: format an ISO timestamp as 'YYYY-MM-DD HH:mm' in Africa/Cairo.
+ * Slicing the ISO string showed raw UTC — ~2h behind Cairo and the wrong
+ * date after midnight. Returns '' for unparseable input.
+ */
+export const formatCairoDateTime = (iso: string | null | undefined): string => {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Africa/Cairo',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23'
+  }).formatToParts(date);
+  const get = (type: string): string => parts.find((part) => part.type === type)?.value || '';
+  return `${get('year')}-${get('month')}-${get('day')} ${get('hour')}:${get('minute')}`;
+};
 
 export interface TimeSlot {
   start: string;
@@ -305,12 +349,11 @@ export const getFreePeriodsForDate = (
 
 export const parseTimeForSort = (time?: string): number => {
   if (!time || typeof time !== 'string') return 0;
-  const normalized = normalizeDigits(time.trim());
-  const match = normalized.match(/^(\d{1,2}):(\d{1,2})/);
-  if (!match) return 0;
-  const h = Math.min(23, Math.max(0, parseInt(match[1], 10) || 0));
-  const m = Math.min(59, Math.max(0, parseInt(match[2], 10) || 0));
-  return h * 60 + m;
+  // R15-38/R17-12: delegate to parseTime so PM / Arabic-numeral / ص-م
+  // forms sort by real time of day, not by their raw 12-hour digits
+  // ("5:00 PM" must not sort as 05:00). Non-time strings sort first.
+  if (!/^\d/.test(normalizeDigits(time.trim()))) return 0;
+  return parseTime(time);
 };
 
 export const advanceDueDateByFrequency = (

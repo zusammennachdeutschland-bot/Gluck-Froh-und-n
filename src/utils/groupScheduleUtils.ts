@@ -1,5 +1,7 @@
 import { Group, Student } from '../types';
 import { isDateMatchingGroupRecurrence } from './scheduleUtils';
+import { parseTime } from './timeUtils';
+import { normalizeDigits } from './phoneUtils';
 
 export interface GroupScheduleMatchResult {
   group: Group | null;
@@ -17,6 +19,25 @@ const DAY_NAME_MAP: Record<string, string[]> = {
   saturday: ['saturday', 'سبت', 'السبت', 'sat', 'sa', 'samstag']
 };
 
+/**
+ * R15-16: match a stored day value against a weekday by whole token, never
+ * substring — the Saturday alias 'sa' used to match inside
+ * Tuesday/Wednesday/Thursday (and 'do'/'di' style aliases are equally
+ * unsafe), so the Saturday filter and current-lesson pick chose wrong
+ * groups. Stored values are full names ('Tuesday', 'الثلاثاء',
+ * 'Dienstag'), German shorts ('Sa'), or comma/space-joined lists.
+ */
+export function dayValueMatchesDayKey(dayValue: string | undefined, dayKey: string): boolean {
+  if (!dayValue) return false;
+  const aliases = DAY_NAME_MAP[dayKey] || [];
+  if (aliases.length === 0) return false;
+  const tokens = String(dayValue)
+    .toLowerCase()
+    .split(/[^\p{L}]+/u)
+    .filter(Boolean);
+  return tokens.some((token) => aliases.includes(token));
+}
+
 export function getDayKeyFromDate(date: Date = new Date()): string {
   const days = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
   return days[date.getDay()];
@@ -24,12 +45,11 @@ export function getDayKeyFromDate(date: Date = new Date()): string {
 
 function timeToMinutes(timeStr?: string): number {
   if (!timeStr) return -1;
-  const parts = timeStr.trim().split(':');
-  if (parts.length < 2) return -1;
-  const h = parseInt(parts[0], 10);
-  const m = parseInt(parts[1], 10);
-  if (isNaN(h) || isNaN(m)) return -1;
-  return h * 60 + m;
+  // R17-12: 12-hour / Arabic-numeral group times ("5:00 PM", "٥:٠٠ م")
+  // must read as 17:00 — the raw split parse read them as 05:00 / NaN,
+  // so the current-group detection missed the evening group entirely.
+  if (!/^\d/.test(normalizeDigits(timeStr.trim()))) return -1;
+  return parseTime(timeStr);
 }
 
 function groupHasDay(group: Group, dayKey: string): boolean {
@@ -37,32 +57,20 @@ function groupHasDay(group: Group, dayKey: string): boolean {
 
   // 1. Check schedules array
   if (Array.isArray(group.schedules) && group.schedules.length > 0) {
-    const hasMatch = group.schedules.some((s) => {
-      const sDay = (s.day || '').toLowerCase();
-      const matchAliases = DAY_NAME_MAP[dayKey] || [];
-      return matchAliases.some((alias) => sDay.includes(alias));
-    });
+    const hasMatch = group.schedules.some((s) => dayValueMatchesDayKey(s.day, dayKey));
     if (hasMatch) return true;
   }
 
   // 2. Check scheduleDays
   if (Array.isArray(group.scheduleDays) && group.scheduleDays.length > 0) {
-    const matchAliases = DAY_NAME_MAP[dayKey] || [];
-    const hasMatch = group.scheduleDays.some((sd) => {
-      const lower = sd.toLowerCase();
-      return matchAliases.some((alias) => lower.includes(alias));
-    });
+    const hasMatch = group.scheduleDays.some((sd) => dayValueMatchesDayKey(sd, dayKey));
     if (hasMatch) return true;
   }
 
   // 3. Check scheduleDayTimes
   if (group.scheduleDayTimes && typeof group.scheduleDayTimes === 'object') {
-    const matchAliases = DAY_NAME_MAP[dayKey] || [];
     const keys = Object.keys(group.scheduleDayTimes);
-    const hasMatch = keys.some((k) => {
-      const lower = k.toLowerCase();
-      return matchAliases.some((alias) => lower.includes(alias));
-    });
+    const hasMatch = keys.some((k) => dayValueMatchesDayKey(k, dayKey));
     if (hasMatch) return true;
   }
 
@@ -76,12 +84,10 @@ function getGroupDayTimeMinutes(group: Group, dayKey: string): number {
 
 /** S8-137: ALL of the group's slots that day, not just the first. */
 function getGroupDayTimesMinutes(group: Group, dayKey: string): number[] {
-  const matchAliases = DAY_NAME_MAP[dayKey] || [];
   const times: number[] = [];
   if (group.schedules && group.schedules.length > 0) {
     for (const s of group.schedules) {
-      const sDay = (s.day || '').toLowerCase();
-      if (s.time && matchAliases.some((alias) => sDay.includes(alias))) {
+      if (s.time && dayValueMatchesDayKey(s.day, dayKey)) {
         const mins = timeToMinutes(s.time);
         if (mins >= 0) times.push(mins);
       }
@@ -91,7 +97,7 @@ function getGroupDayTimesMinutes(group: Group, dayKey: string): number[] {
 
   if (group.scheduleDayTimes) {
     for (const key of Object.keys(group.scheduleDayTimes)) {
-      if (matchAliases.some((alias) => key.toLowerCase().includes(alias)) && group.scheduleDayTimes[key]) {
+      if (dayValueMatchesDayKey(key, dayKey) && group.scheduleDayTimes[key]) {
         const mins = timeToMinutes(group.scheduleDayTimes[key]);
         if (mins >= 0) times.push(mins);
       }

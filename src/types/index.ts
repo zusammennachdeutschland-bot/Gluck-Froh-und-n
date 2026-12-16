@@ -1480,6 +1480,8 @@ export interface FinanceTransaction extends SyncableRecord {
   relatedRecurringId?: string;
   createdAt: string;
   investmentPeriodKey?: string; // used to prevent duplicate returns
+  // Review18 #2: balance-adjustment marker (legacy records matched by note prefix)
+  balanceAdjustment?: boolean;
 }
 
 export interface FinanceRecurring extends SyncableRecord {

@@ -83,6 +83,7 @@ export function resolveCertificateRecipientName(
 export type CertificateFormIssue =
   | 'student_missing'
   | 'student_archived'
+  | 'student_changed'
   | 'latin_name_required'
   | 'arabic_name_in_latin_certificate'
   | 'issue_date_required'
@@ -104,10 +105,18 @@ export function validateCertificateForm(input: {
   recipientName: string;
   issueDate: string;
   isEditingExisting?: boolean;
+  /** Review16 #7: editing must never move a certificate to another
+   * student (the archived owner vanished from the active-only list and
+   * the form silently swapped in the first active student). */
+  originalStudentId?: string;
+  studentId?: string;
   /** Local today as YYYY-MM-DD; injectable for tests. */
   today?: string;
 }): CertificateFormIssue | null {
   if (!input.student) return 'student_missing';
+  if (input.isEditingExisting && input.originalStudentId && input.studentId && input.studentId !== input.originalStudentId) {
+    return 'student_changed';
+  }
   if (input.student.status === 'archived' && !input.isEditingExisting) {
     return 'student_archived';
   }

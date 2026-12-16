@@ -31,7 +31,10 @@ async function run(): Promise<void> {
     audienceMode: 'open',
     questionCount: 10,
     targetQuestionCount: 10,
-    questionTypes: ['mc_ar_de'],
+    // Review16 #12: a claimed stage not listed here now rejects the
+    // whole submission, so the distinct-fields case below (mc_de_ar)
+    // must be an assigned stage — as it is in a real assignment.
+    questionTypes: ['mc_ar_de', 'mc_de_ar'],
     setSnapshot: {
       id: 'set_t6',
       items: [

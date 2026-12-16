@@ -21,7 +21,7 @@ import {
   type DuePaymentCycle,
 } from './paymentUtils';
 import { isLessonEffectivelyPaidForStudent } from './lessonUtils';
-import { normalizeDateToISO } from './timeUtils';
+import { formatLocalDate, normalizeDateToISO } from './timeUtils';
 
 export { hasExplicitStudentPrice };
 
@@ -129,6 +129,7 @@ export function selectUnpaidSingleLessons(args: {
   students?: Student[];
   searchTerm?: string;
   selectedGroupId?: string;
+  todayStr?: string;
 }): Lesson[] {
   const { lessons, payments, groups } = args;
   const paidLessonIds = new Set<string>();
@@ -159,6 +160,11 @@ export function selectUnpaidSingleLessons(args: {
       // payable — it frees its number and owes nothing, whatever
       // paymentStatus/amountDue it still carries.
       if (l.status === 'cancelled') return false;
+      // Review17 #1: a future lesson has not been taught — creation
+      // stamps it 'pending' with a price, which listed it in dues
+      // with a one-tap Pay that booked income before the lesson.
+      const lessonIso = normalizeDateToISO(l.date || '');
+      if (lessonIso && lessonIso > (args.todayStr || formatLocalDate())) return false;
       if (paidLessonIds.has(l.id)) return false;
       if (l.paymentStatus === 'exempted') return false;
       if (l.paymentStatus === 'paid' || l.report?.paymentStatus === 'paid') return false;

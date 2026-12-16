@@ -1,6 +1,6 @@
 import { Lesson, Group, Student } from '../types';
 import { HomeworkAssignment, HomeworkSubmission } from '../shared/homeworkTypes';
-import { parseLocalDate, formatLocalDate } from './timeUtils';
+import { parseLocalDate, formatLocalDate, parseTime } from './timeUtils';
 import {
   OnlineHomeworkFollowUpSummary,
   OnlineHomeworkValidationResult,
@@ -74,9 +74,10 @@ export function getPendingHomeworkFollowUps(lessons: Lesson[], groups: Group[]):
     visibilityStart.setHours(0, 0, 0, 0);
 
     // Stop being visible when the next lesson starts
-    const [h, m] = (nextLesson.time || '00:00').split(':').map(Number);
+    // R17-12: parseTime honours 12-hour/Arabic forms — "5:00 PM" used
+    // to end the follow-up window at 05:00 (dawn) instead of 17:00.
     const lessonStart = new Date(nextLessonDate);
-    lessonStart.setHours(h || 0, m || 0, 0, 0);
+    lessonStart.setMinutes(parseTime(nextLesson.time || '00:00'), 0, 0);
 
     if (now >= visibilityStart && now < lessonStart) {
       const diffTime = nextLessonDate.getTime() - todayStart.getTime();

@@ -3,7 +3,7 @@ import { HomeworkAssignment, HomeworkSubmission } from '../shared/homeworkTypes'
 import {
   buildHomeworkShareUrl,
   deduplicateSubmissions,
-  getAuthorizedGroupStudentsForAssignment,
+  getHomeworkFollowUpRoster,
   getSubmissionIdentityKey,
   isAssignmentDeletedLocally,
   isHomeworkAssignmentOpenForStudents,
@@ -563,13 +563,9 @@ export function evaluateOnlineHomeworkFollowUp(
 
   // Build target student list depending on audienceMode & lesson scope
   if (mode === 'group') {
-    const activeRoster = rosterStudents.filter((s) => s && !s.deleted && s.status !== 'archived');
-    const deletedOrArchivedIds = new Set(
-      rosterStudents.filter((s) => s && (s.deleted || s.status === 'archived')).map((s) => s.id)
-    );
-    const groupRoster = getAuthorizedGroupStudentsForAssignment(assignment, activeRoster).filter(
-      (st) => !deletedOrArchivedIds.has(st.id)
-    );
+    // Review 17 #39: follow-up counts the assigned roster (snapshot /
+    // membership at creation), not today's group members.
+    const groupRoster = getHomeworkFollowUpRoster(assignment, rosterStudents);
 
     const nameCounts = new Map<string, number>();
     groupRoster.forEach((st) => {

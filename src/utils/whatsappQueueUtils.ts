@@ -671,8 +671,14 @@ export function saveQueueProgress(queueKey: string, state: QueueProgressState): 
  * Clears saved queue state
  */
 export function clearQueueProgress(queueKey: string): void {
+  const key = `gluck_queue_${queueKey}`;
   try {
-    localStorage.removeItem(`gluck_queue_${queueKey}`);
+    localStorage.removeItem(key);
+  } catch {}
+  // R16-32: drop the migration copy in IndexedDB too — it was never
+  // deleted and orphaned copies accumulated forever.
+  try {
+    void storage.removeItem(key).catch(() => {});
   } catch {}
 }
 
