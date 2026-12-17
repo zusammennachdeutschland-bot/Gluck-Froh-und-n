@@ -3,7 +3,7 @@ import { useApp } from '../context/AppContext';
 import { 
   Home, Calendar, Users, Wallet, BarChart2, Settings, 
   History, Award, Clock, BookOpen, Layers, Gamepad2, Video,
-  SlidersHorizontal, ArrowUp, ArrowDown, RotateCcw, X, Check, ArrowUpToLine, ArrowDownToLine, ShieldCheck
+  SlidersHorizontal, ArrowUp, ArrowDown, RotateCcw, X, Check, ArrowUpToLine, ArrowDownToLine, ShieldCheck, MoonStar
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { BOTTOM_NAV_TAB_COUNT_OPTIONS } from '../utils/bottomNavTabs';
@@ -92,6 +92,11 @@ export const ReorderBottomNavModal: React.FC<ReorderBottomNavModalProps> = ({ is
       label: language === 'ar' ? 'جدول المدرسة' : language === 'de' ? 'Stundenplan' : 'School Schedule', 
       icon: BookOpen,
       colorClass: 'text-sky-500 bg-sky-500/10'
+    },
+    worship: {
+      label: language === 'ar' ? 'العبادة' : language === 'de' ? 'Gebet' : 'Worship',
+      icon: MoonStar,
+      colorClass: 'text-emerald-600 bg-emerald-600/10'
     },
     settings: { 
       label: t('nav_settings') || (language === 'ar' ? 'الإعدادات' : language === 'de' ? 'Einstellungen' : 'Settings'), 

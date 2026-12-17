@@ -983,6 +983,10 @@ export const shouldCancelPendingNotification = (
   options?: { includeSnoozed?: boolean; includeReserved?: boolean }
 ): boolean => {
   if (RESERVED_NOTIFICATION_IDS.has(n.id) && options?.includeReserved !== true) return false;
+  // Worship (prayer/azkar) notifications own the 20M id band and are
+  // rescheduled by worshipSync; lesson rebuilds must not eat them.
+  if (n.id >= 20000000 && n.id <= 20999999 && options?.includeReserved !== true) return false;
+  if ((n as any).extra?.worship && options?.includeReserved !== true) return false;
   if ((n as any).extra?.snoozed && options?.includeSnoozed !== true) return false;
   return true;
 };

@@ -207,6 +207,36 @@
                 android:value="Live Lesson Stopwatch Timer"
             />
         </service>
+        <!-- Worship: prayer widget + full adhan (er4 ideas 5+6).
+             AdhanReceiver exported=false: only own alarms trigger it. -->
+        <receiver
+            android:name=".PrayerTimesWidget"
+            android:label="@string/widget_name_prayer_times"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/prayer_times_widget_info" />
+        </receiver>
+        <receiver
+            android:name=".AdhanReceiver"
+            android:enabled="true"
+            android:exported="false" />
+        <activity
+            android:name=".AdhanActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true" />
+        <service
+            android:name=".AdhanService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Prayer Adhan Playback" />
+        </service>
     </application>
 
     <!-- S8-7: QR camera scanning (PairingWizard getUserMedia) needs
@@ -244,4 +274,8 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Worship: "draw over other apps" so the full adhan screen can
+         appear over other apps. Granted by the user in Android
+         settings from Worship settings; never auto-requested. -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 </manifest>

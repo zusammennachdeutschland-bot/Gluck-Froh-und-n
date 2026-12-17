@@ -3,7 +3,7 @@ import { useApp } from '../context/AppContext';
 import { 
   Home, Calendar, Users, Wallet, BarChart2, Settings, 
   History, Clock, Award, BookOpen, Layers, 
-  Gamepad2, Video, ShieldCheck
+  Gamepad2, Video, ShieldCheck, MoonStar
 } from 'lucide-react';
 import { calculateDuePaymentCycles } from '../utils/paymentUtils';
 import { ReorderBottomNavModal } from './ReorderBottomNavModal';
@@ -178,6 +178,10 @@ export const BottomNav: React.FC = () => {
     schoolSchedule: { 
       label: _t('المدرسة', 'School', 'Schule'), 
       icon: BookOpen 
+    },
+    worship: {
+      label: _t('العبادة', 'Worship', 'Gebet'),
+      icon: MoonStar
     },
     settings: { 
       label: t('nav_settings') || (language === 'ar' ? 'الإعدادات' : language === 'de' ? 'Einstellungen' : 'Settings'), 

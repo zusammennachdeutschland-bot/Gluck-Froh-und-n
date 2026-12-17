@@ -32,4 +32,6 @@
     <string name="widget_desc_interactive_schedule">Browse full lesson schedules and change displayed days directly from your home screen.</string>
     <string name="widget_desc_installments_payments">Monitor due installments, monthly recurring bills, and overdue student payments.</string>
     <string name="widget_desc_quick_transactions">Instant shortcuts to record income, deposits, expenses, and student payments.</string>
+    <string name="widget_name_prayer_times">مواقيت الصلاة</string>
+    <string name="widget_desc_prayer_times">الصلاة الجاية ووقتها والعد التنازلي</string>
 </resources>

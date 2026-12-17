@@ -1,0 +1,400 @@
+/**
+ * Worship local notifications (worship core, 2026-12-17):
+ * adhan + before-prayer reminders (3-day horizon), periodic azkar
+ * (next 24h, quiet-mode aware) and a Ramadan sahoor alarm.
+ *
+ * Follows notificationService.ts patterns: own versioned channels
+ * with the bundled raw sounds (notif_* / alarm_*), smallIcon
+ * ic_stat_glueck, extra payload, registerActionTypes.
+ * Native Android only — on web every entry point is a no-op
+ * (planning still works, for UI/tests).
+ *
+ * ID band: notificationService uses 1,000,000-wide bands
+ * (1,2,4,6,8,12,14 million) plus fixed ids < 1,000,000.
+ * Worship owns 20,000,000–20,999,999, disjoint from all of those.
+ *
+ * INTEGRATION NOTE: rebuildAllNotificationSchedules cancels every
+ * pending notification except snoozed/reserved ones, so it would eat
+ * worship notifications too. Whoever wires this in must either exempt
+ * ids in this band / extra.worship === true in
+ * shouldCancelPendingNotification, or call
+ * rescheduleWorshipNotifications() after each rebuild. Rescheduling
+ * is idempotent (deterministic ids, cancel-then-schedule), so calling
+ * it on app open / foreground / settings change is always safe.
+ * Notification permission is NOT requested here — the UI toggle
+ * should use the existing requestNotificationPermission() first.
+ */
+import { Capacitor } from '@capacitor/core';
+import { LocalNotifications } from '@capacitor/local-notifications';
+import type { Importance, LocalNotificationSchema } from '@capacitor/local-notifications';
+import {
+  ADHAN_PRAYERS,
+  PRAYER_LABELS_AR,
+  PrayerName,
+  addDaysToDateStr,
+  cairoDateStr,
+  cairoInstant,
+  cairoMinutesOfDay,
+  computePrayerTimes,
+  formatPrayerTimeAr,
+  getCityById,
+  isRamadanDateStr,
+} from './prayerTimes';
+import { WorshipSettings, getWorshipSettings, normalizeWorshipSettings } from './worshipSettings';
+
+export const WORSHIP_NOTIFICATION_ID_BASE = 20000000;
+export const WORSHIP_NOTIFICATION_ID_MAX = 20999999;
+
+export function isWorshipNotificationId(id: number): boolean {
+  return Number.isInteger(id)
+    && id >= WORSHIP_NOTIFICATION_ID_BASE
+    && id <= WORSHIP_NOTIFICATION_ID_MAX;
+}
+
+export type WorshipNotificationKind = 'adhan' | 'beforePrayer' | 'sahoor' | 'azkar';
+
+export const WORSHIP_CHANNELS: Record<WorshipNotificationKind, string> = {
+  adhan: 'worship_adhan_v1',
+  beforePrayer: 'worship_reminder_v1',
+  sahoor: 'worship_sahoor_v1',
+  azkar: 'worship_azkar_v1',
+};
+
+export const WORSHIP_ACTION_TYPE_ID = 'WORSHIP_ACTIONS';
+
+/** Adhan/before/sahoor horizon: today + the next two Cairo days. */
+export const WORSHIP_HORIZON_DAYS = 3;
+/** Azkar horizon: the next 24 hours, hard-capped. */
+export const AZKAR_HORIZON_HOURS = 24;
+export const MAX_AZKAR_NOTIFICATIONS = 120;
+
+export interface PlannedWorshipNotification {
+  id: number;
+  kind: WorshipNotificationKind;
+  title: string;
+  body: string;
+  at: Date;
+  channelId: string;
+  prayer?: PrayerName;
+  dateStr: string;
+  extra: { worship: true; kind: WorshipNotificationKind; prayer?: PrayerName; dateStr: string };
+}
+
+/** Small built-in rotation: salawat, istighfar, short duas. */
+export const AZKAR_TEXTS: readonly { title: string; body: string }[] = [
+  { title: 'صلِّ على النبي ﷺ', body: 'اللهم صلِّ وسلم وبارك على سيدنا محمد' },
+  { title: 'استغفر الله', body: 'أستغفر الله العظيم الذي لا إله إلا هو الحي القيوم وأتوب إليه' },
+  { title: 'سبحان الله وبحمده', body: 'سبحان الله وبحمده، سبحان الله العظيم' },
+  { title: 'لا إله إلا الله', body: 'لا إله إلا الله وحده لا شريك له، له الملك وله الحمد وهو على كل شيء قدير' },
+  { title: 'الحمد لله', body: 'الحمد لله على كل حال، ونعوذ بالله من حال أهل النار' },
+  { title: 'الله أكبر', body: 'الله أكبر كبيرًا، والحمد لله كثيرًا، وسبحان الله بكرةً وأصيلًا' },
+  { title: 'لا حول ولا قوة إلا بالله', body: 'لا حول ولا قوة إلا بالله العلي العظيم — كنز من كنوز الجنة' },
+  { title: 'دعاء', body: 'اللهم إني أسألك العفو والعافية في الدنيا والآخرة' },
+  { title: 'دعاء', body: 'ربنا آتنا في الدنيا حسنة وفي الآخرة حسنة وقنا عذاب النار' },
+  { title: 'يا مقلب القلوب', body: 'يا مقلب القلوب ثبت قلبي على دينك' },
+  { title: 'حسبنا الله', body: 'حسبنا الله ونعم الوكيل' },
+  { title: 'اللهم أعني', body: 'اللهم أعني على ذكرك وشكرك وحسن عبادتك' },
+];
+
+const KIND_ID_OFFSET: Record<WorshipNotificationKind, number> = {
+  adhan: 0,
+  beforePrayer: 200000,
+  sahoor: 400000,
+  azkar: 600000,
+};
+
+function dayNumber(dateStr: string): number {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  return Math.floor(Date.UTC(y, m - 1, d) / 86400000);
+}
+
+/**
+ * Deterministic id inside the worship band: same kind+date+slot
+ * always yields the same id, so rescheduling replaces, never dupes.
+ * slot: prayer index (adhan/before), 0 (sahoor), or the Cairo
+ * minute-of-day (azkar).
+ */
+export function worshipNotificationId(
+  kind: WorshipNotificationKind,
+  dateStr: string,
+  slot: number,
+): number {
+  if (kind === 'azkar') {
+    // minute-of-day slot needs a wider stride; 1000-day cycle is far
+    // beyond the 24h horizon and cancel-by-band cleans up old ids.
+    return WORSHIP_NOTIFICATION_ID_BASE + KIND_ID_OFFSET.azkar
+      + (dayNumber(dateStr) % 1000) * 288 + Math.floor(slot / 5);
+  }
+  return WORSHIP_NOTIFICATION_ID_BASE + KIND_ID_OFFSET[kind]
+    + (dayNumber(dateStr) % 9000) * 16 + slot;
+}
+
+function isAzkarHour(hour: number, startHour: number, endHour: number): boolean {
+  if (startHour === endHour) return true; // all day
+  if (startHour < endHour) return hour >= startHour && hour < endHour;
+  return hour >= startHour || hour < endHour; // wraps past midnight
+}
+
+/**
+ * Pure planner: everything that should be pending from `now`,
+ * given settings. Quiet mode suppresses azkar slots before
+ * quietUntil only — adhan, before-prayer and sahoor always plan.
+ * Sahoor plans only on Ramadan dates.
+ */
+export function planWorshipNotifications(
+  settingsInput: Partial<WorshipSettings> | WorshipSettings,
+  now: Date = new Date(),
+): PlannedWorshipNotification[] {
+  const settings = normalizeWorshipSettings(settingsInput);
+  const city = getCityById(settings.cityId);
+  const planned: PlannedWorshipNotification[] = [];
+  const todayStr = cairoDateStr(now);
+
+  for (let offset = 0; offset < WORSHIP_HORIZON_DAYS; offset += 1) {
+    const dateStr = addDaysToDateStr(todayStr, offset);
+    const day = computePrayerTimes(dateStr, {
+      cityId: settings.cityId, asrMethod: settings.asrMethod,
+    });
+
+    ADHAN_PRAYERS.forEach((prayer, prayerIndex) => {
+      const time = day.times[prayer];
+      const label = PRAYER_LABELS_AR[prayer];
+      if (settings.adhanEnabled && time.getTime() > now.getTime()) {
+        planned.push({
+          id: worshipNotificationId('adhan', dateStr, prayerIndex),
+          kind: 'adhan',
+          title: `🕌 حان وقت صلاة ${label}`,
+          body: `صلاة ${label} الآن (${formatPrayerTimeAr(time)}) — ${city.nameAr}`,
+          at: time,
+          channelId: WORSHIP_CHANNELS.adhan,
+          prayer, dateStr,
+          extra: { worship: true, kind: 'adhan', prayer, dateStr },
+        });
+      }
+      if (settings.beforePrayerEnabled) {
+        const at = new Date(time.getTime() - settings.beforePrayerMinutes * 60000);
+        if (at.getTime() > now.getTime()) {
+          planned.push({
+            id: worshipNotificationId('beforePrayer', dateStr, prayerIndex),
+            kind: 'beforePrayer',
+            title: `اقترب وقت صلاة ${label}`,
+            body: `صلاة ${label} بعد ${settings.beforePrayerMinutes} دقيقة (${formatPrayerTimeAr(time)})`,
+            at,
+            channelId: WORSHIP_CHANNELS.beforePrayer,
+            prayer, dateStr,
+            extra: { worship: true, kind: 'beforePrayer', prayer, dateStr },
+          });
+        }
+      }
+    });
+
+    if (settings.sahoorEnabled && isRamadanDateStr(dateStr)) {
+      const at = new Date(
+        day.times.fajr.getTime() - settings.sahoorMinutesBeforeFajr * 60000,
+      );
+      if (at.getTime() > now.getTime()) {
+        planned.push({
+          id: worshipNotificationId('sahoor', dateStr, 0),
+          kind: 'sahoor',
+          title: '🌙 وقت السحور',
+          body: `الفجر بعد ${settings.sahoorMinutesBeforeFajr} دقيقة (${formatPrayerTimeAr(day.times.fajr)}) — تسحّروا فإن في السحور بركة`,
+          at,
+          channelId: WORSHIP_CHANNELS.sahoor,
+          prayer: 'fajr', dateStr,
+          extra: { worship: true, kind: 'sahoor', prayer: 'fajr', dateStr },
+        });
+      }
+    }
+  }
+
+  if (settings.azkarEnabled) {
+    const interval = settings.azkarIntervalMinutes;
+    const horizonEnd = now.getTime() + AZKAR_HORIZON_HOURS * 3600000;
+    // Slots align to Cairo wall-clock interval boundaries so the
+    // cadence (and text rotation) is stable across reschedules.
+    let dateStr = todayStr;
+    let minute = Math.floor(cairoMinutesOfDay(now) / interval) * interval + interval;
+    let azkarCount = 0;
+    // At most ~2 days of slots are examined; the cap bounds the rest.
+    for (let guard = 0; guard < 600 && azkarCount < MAX_AZKAR_NOTIFICATIONS; guard += 1) {
+      if (minute >= 1440) {
+        minute -= 1440;
+        dateStr = addDaysToDateStr(dateStr, 1);
+      }
+      const at = cairoInstant(dateStr, minute);
+      if (at.getTime() > horizonEnd) break;
+      const hour = Math.floor(minute / 60);
+      const quiet = settings.quietUntil > at.getTime();
+      if (at.getTime() > now.getTime()
+        && isAzkarHour(hour, settings.azkarStartHour, settings.azkarEndHour)
+        && !quiet) {
+        const slotNumber = Math.floor(at.getTime() / (interval * 60000));
+        const text = AZKAR_TEXTS[((slotNumber % AZKAR_TEXTS.length) + AZKAR_TEXTS.length) % AZKAR_TEXTS.length];
+        planned.push({
+          id: worshipNotificationId('azkar', dateStr, minute),
+          kind: 'azkar',
+          title: text.title,
+          body: text.body,
+          at,
+          channelId: WORSHIP_CHANNELS.azkar,
+          dateStr,
+          extra: { worship: true, kind: 'azkar', dateStr },
+        });
+        azkarCount += 1;
+      }
+      minute += interval;
+    }
+  }
+
+  const byId = new Map<number, PlannedWorshipNotification>();
+  for (const item of planned) byId.set(item.id, item);
+  return Array.from(byId.values()).sort((a, b) => a.at.getTime() - b.at.getTime());
+}
+
+// ---------------------------------------------------------------- native side
+
+let channelsCreated = false;
+
+export async function initWorshipNotificationChannels(): Promise<void> {
+  if (!Capacitor.isNativePlatform() || channelsCreated) return;
+  try {
+    await LocalNotifications.createChannel({
+      id: WORSHIP_CHANNELS.adhan,
+      name: 'الأذان (Adhan)',
+      description: 'تنبيه عند دخول وقت كل صلاة',
+      importance: 5 as Importance,
+      visibility: 1 as any, // VISIBILITY_PUBLIC
+      vibration: true,
+      lights: true,
+      lightColor: '#D4AF37',
+      sound: 'notif_bell',
+    });
+    await LocalNotifications.createChannel({
+      id: WORSHIP_CHANNELS.beforePrayer,
+      name: 'التذكير قبل الصلاة (Before Prayer)',
+      description: 'تذكير قبل وقت الصلاة بعدد دقائق تختاره',
+      importance: 4 as Importance,
+      visibility: 1 as any, // VISIBILITY_PUBLIC
+      vibration: true,
+      lights: true,
+      lightColor: '#D4AF37',
+      sound: 'notif_chime',
+    });
+    await LocalNotifications.createChannel({
+      id: WORSHIP_CHANNELS.sahoor,
+      name: 'منبه السحور (Sahoor)',
+      description: 'منبه السحور قبل الفجر في رمضان',
+      importance: 5 as Importance,
+      visibility: 1 as any, // VISIBILITY_PUBLIC
+      vibration: true,
+      lights: true,
+      lightColor: '#D4AF37',
+      sound: 'alarm_gentle_chime',
+    });
+    await LocalNotifications.createChannel({
+      id: WORSHIP_CHANNELS.azkar,
+      name: 'الأذكار الدورية (Azkar)',
+      description: 'تذكير دوري بالأذكار والأدعية',
+      importance: 3 as Importance,
+      visibility: 1 as any, // VISIBILITY_PUBLIC
+      vibration: false,
+      lights: false,
+      sound: 'notif_gentle',
+    });
+    try {
+      await LocalNotifications.registerActionTypes({
+        types: [{
+          id: WORSHIP_ACTION_TYPE_ID,
+          actions: [
+            { id: 'OPEN_WORSHIP', title: '🕌 فتح', foreground: true },
+            { id: 'DISMISS_WORSHIP', title: '✖️ إيقاف', destructive: true, foreground: false },
+          ],
+        }],
+      });
+    } catch (e) {
+      console.warn('worship registerActionTypes notice:', e);
+    }
+    channelsCreated = true;
+  } catch (err) {
+    console.warn('Failed to create worship notification channels:', err);
+  }
+}
+
+/** Cancel every pending worship notification (native only). */
+export async function cancelWorshipNotifications(): Promise<number> {
+  if (!Capacitor.isNativePlatform()) return 0;
+  try {
+    const pending = await LocalNotifications.getPending();
+    const ids = (pending.notifications || [])
+      .filter((n) => isWorshipNotificationId(n.id) || (n as { extra?: { worship?: boolean } }).extra?.worship === true)
+      .map((n) => ({ id: n.id }));
+    if (ids.length > 0) {
+      await LocalNotifications.cancel({ notifications: ids });
+    }
+    return ids.length;
+  } catch (err) {
+    console.warn('cancelWorshipNotifications failed:', err);
+    return 0;
+  }
+}
+
+export interface WorshipScheduleResult {
+  /** Notifications handed to the OS (0 on web). */
+  scheduled: number;
+  /** Notifications in the plan (also on web, for UI display). */
+  planned: number;
+  native: boolean;
+  error?: string;
+}
+
+/**
+ * Cancel-then-schedule the full plan. Idempotent; safe to call on
+ * app open/foreground and after every settings change. Web: no-op.
+ */
+export async function rescheduleWorshipNotifications(
+  settings: Partial<WorshipSettings> | WorshipSettings = getWorshipSettings(),
+  now: Date = new Date(),
+): Promise<WorshipScheduleResult> {
+  const plan = planWorshipNotifications(settings, now);
+  if (!Capacitor.isNativePlatform()) {
+    return { scheduled: 0, planned: plan.length, native: false };
+  }
+  try {
+    await initWorshipNotificationChannels();
+    await cancelWorshipNotifications();
+    if (plan.length === 0) return { scheduled: 0, planned: 0, native: true };
+    const notifications: LocalNotificationSchema[] = plan.map((item) => ({
+      id: item.id,
+      title: item.title,
+      body: item.body,
+      channelId: item.channelId,
+      smallIcon: 'ic_stat_glueck',
+      largeIcon: 'ic_notif_large',
+      iconColor: '#D4AF37',
+      schedule: { at: item.at, allowWhileIdle: true },
+      actionTypeId: item.kind === 'adhan' || item.kind === 'sahoor'
+        ? WORSHIP_ACTION_TYPE_ID : undefined,
+      extra: item.extra,
+      autoCancel: true,
+      ongoing: false,
+    }));
+    // Chunked so one oversized batch cannot fail the whole schedule.
+    for (let i = 0; i < notifications.length; i += 64) {
+      await LocalNotifications.schedule({ notifications: notifications.slice(i, i + 64) });
+    }
+    return { scheduled: notifications.length, planned: plan.length, native: true };
+  } catch (err) {
+    console.warn('rescheduleWorshipNotifications failed:', err);
+    return {
+      scheduled: 0, planned: plan.length, native: true,
+      error: String((err as Error)?.message || err),
+    };
+  }
+}
+
+/** Convenience: reschedule from the stored settings. */
+export async function refreshWorshipNotifications(
+  now: Date = new Date(),
+): Promise<WorshipScheduleResult> {
+  return rescheduleWorshipNotifications(getWorshipSettings(), now);
+}

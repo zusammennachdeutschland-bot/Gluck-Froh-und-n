@@ -45,6 +45,7 @@ public class MainActivity extends BridgeActivity {
 
         try {
             registerPlugin(LiveTimerPlugin.class);
+            registerPlugin(WorshipPlugin.class);
         } catch (Throwable t) { Log.e(TAG, \"Plugin registration failed: LiveTimerPlugin\", t); }
 
         try {

@@ -14,6 +14,8 @@ import { SmartDailySummaryWidget } from './components/SmartDailySummaryWidget';
 import { QuickTodoWidget } from './components/QuickTodoWidget';
 import { InspirationCardWidget } from './components/InspirationCardWidget';
 import { SchoolTodayCard } from './components/SchoolTodayCard';
+import { PrayerHomeCard } from './components/PrayerHomeCard';
+import { initWorshipSync } from './services/worship/worshipSync';
 import { ScheduleView } from './components/ScheduleView';
 import { StudentsView } from './components/StudentsView';
 import { DesktopSidebar } from './components/desktop/DesktopSidebar';
@@ -33,6 +35,7 @@ const ReportsView = React.lazy(() => import('./components/ReportsView').then(m =
 const HodHubView = React.lazy(() => import('./components/HodHubView').then(m => ({ default: m.HodHubView })));
 const LernstudioView = React.lazy(() => import('./shared/components/LernstudioView').then(m => ({ default: m.LernstudioView })));
 const GrainRecordingsLibraryView = React.lazy(() => import('./components/GrainRecordingsLibraryView').then(m => ({ default: m.GrainRecordingsLibraryView })));
+const WorshipView = React.lazy(() => import('./components/WorshipView').then(m => ({ default: m.WorshipView })));
 import { SessionHistoryView } from './components/SessionHistoryView';
 import { SettingsView } from './components/SettingsView';
 import { FreeTimeSlotsView } from './components/FreeTimeSlotsView';
@@ -258,6 +261,9 @@ function MainApp() {
               requestOpenUpdater();
               setActiveTab('settings');
             }
+            if (extra?.worship) {
+              setActiveTab('worship');
+            }
           }
         );
       } catch {}
@@ -278,6 +284,8 @@ function MainApp() {
       } catch {}
     };
   }, []);
+
+  useEffect(() => { initWorshipSync(); }, []);
 
   // Ensure notification channels and system permissions are properly configured for outside-the-app alerts
   useEffect(() => {
@@ -888,6 +896,7 @@ function MainApp() {
               {activeTab === 'home' && (
                 <>
                   {/* Daily Inspiration & Gratitude Card */}
+                  <PrayerHomeCard />
                   <InspirationCardWidget />
 
                   {/* School Today Card */}
@@ -930,6 +939,7 @@ function MainApp() {
               {activeTab === 'payments' && <FinanceView />}
               {activeTab === 'reports' && <ReportsView />}
               {activeTab === 'settings' && <SettingsView />}
+              {activeTab === 'worship' && <WorshipView />}
               {activeTab === 'freeTime' && <FreeTimeSlotsView />}
               {activeTab === 'certificates' && <CertificateCenter />}
               {activeTab === 'schoolSchedule' && <SchoolScheduleView />}

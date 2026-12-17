@@ -4,7 +4,7 @@ import {
   Home, Calendar, Users, Wallet, BarChart2, Settings, 
   History, Award, Clock, Plus, Zap, UserPlus, Layers,
   Search, Moon, Sun, BookOpen, Sparkles, Gamepad2, Video,
-  PanelLeftClose, PanelLeftOpen, SlidersHorizontal, ArrowUp, ArrowDown, RotateCcw, X, ShieldCheck
+  PanelLeftClose, PanelLeftOpen, SlidersHorizontal, ArrowUp, ArrowDown, RotateCcw, X, ShieldCheck, MoonStar
 } from 'lucide-react';
 import { AvatarImage } from '../AvatarImage';
 import { SyncHeaderButton } from '../sync/SyncHeaderButton';
@@ -21,7 +21,7 @@ interface DesktopSidebarProps {
 
 export const ALL_NAV_IDS = [
   'home', 'schedule', 'students', 'parentPortal', 'payments', 'history',
-  'reports', 'certificates', 'freeTime', 'schoolSchedule', 'hod', 'lernstudio', 'grainRecordings', 'settings'
+  'reports', 'certificates', 'freeTime', 'schoolSchedule', 'hod', 'lernstudio', 'grainRecordings', 'settings', 'worship'
 ];
 
 export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal }) => {
@@ -259,6 +259,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
     hod: { label: _t('إدارة القسم (HOD Hub)', 'HOD Hub', 'Fachleiter Hub'), icon: Layers, badge: null },
     lernstudio: { label: 'Glück Lernstudio 🇩🇪', icon: Gamepad2, badge: 'NEU' },
     grainRecordings: { label: _t('تسجيلات الحصص (Grain)', 'Grain Recordings', 'Grain-Aufzeichnungen'), icon: Video, badge: null },
+    worship: { label: _t('العبادة', 'Worship', 'Gebet'), icon: MoonStar, badge: null },
     settings: { label: t('nav_settings') || 'Einstellungen', icon: Settings, badge: pendingUpdate ? '1' : null },
   };
 

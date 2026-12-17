@@ -6,7 +6,7 @@ import { isPendingStatus, pickAuthoritativeLesson, normalizeTime } from '../util
 import { getGroupScheduleSlots, getDayNumber, isDateMatchingGroupRecurrence } from '../utils/scheduleUtils';
 import { useLocalDateKey } from '../utils/dailyLessonUtils';
 import { getDashboardTodaySummary } from '../utils/dashboardStatsUtils';
-import { Bell, CheckCircle2, Clock, Trash2, Award, History, BarChart2, Settings, Menu, Sparkles, BookOpen, Layers, X, Users, Gamepad2, Video, SlidersHorizontal, ShieldCheck } from 'lucide-react';
+import { Bell, CheckCircle2, Clock, Trash2, Award, History, BarChart2, Settings, Menu, Sparkles, BookOpen, Layers, X, Users, Gamepad2, Video, SlidersHorizontal, ShieldCheck, MoonStar } from 'lucide-react';
 import { NotificationsModal } from './NotificationsModal';
 import { motion, AnimatePresence } from 'motion/react';
 import { SyncHeaderButton } from './sync/SyncHeaderButton';
@@ -355,6 +355,7 @@ export const Header: React.FC = () => {
                      : activeTab === 'hod' ? _t('القسم', 'HOD', 'Fachleiter')
                      : activeTab === 'lernstudio' ? 'Lernstudio 🇩🇪'
                      : activeTab === 'grainRecordings' ? _t('تسجيلات الحصص (Grain)', 'Grain Recordings', 'Grain-Aufzeichnungen')
+                     : activeTab === 'worship' ? _t('العبادة', 'Worship', 'Gebet')
                      : activeTab}
                   </h1>
                 </>
@@ -505,6 +506,7 @@ export const Header: React.FC = () => {
                       certificates: { label: t('nav_certificates') || (language === 'ar' ? 'الشهادات' : language === 'de' ? 'Zertifikate' : 'Certificates'), icon: Award },
                       freeTime: { label: t('nav_free_time') || (language === 'ar' ? 'أوقات الفراغ' : language === 'de' ? 'Free Time' : 'Free Time'), icon: Clock },
                       schoolSchedule: { label: _t('جدول المدرسة', 'School Schedule', 'Stundenplan'), icon: BookOpen },
+                      worship: { label: _t('العبادة — الصلاة والأذكار والقرآن', 'Worship — prayer, azkar, Quran', 'Gebet'), icon: MoonStar },
                       settings: { label: t('nav_settings') || (language === 'ar' ? 'الإعدادات' : language === 'de' ? 'Einstellungen' : 'Settings'), icon: Settings },
                     };
 
