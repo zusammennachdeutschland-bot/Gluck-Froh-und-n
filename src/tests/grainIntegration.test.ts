@@ -569,6 +569,11 @@ async function runGrainIntegrationTests() {
   // only the lesson whose weekly slot owns that UID may claim it —
   // the second same-day lesson gets no identifier evidence at all
   // (previously both were calendar_uid candidates).
+  // Second lesson sits 2h after the slot-owning one in LOCAL time.
+  // Hardcoding '18:00' collided with lesson A under TZ=Africa/Cairo
+  // (CI), where recLocalTime is already 18:00 — both lessons then
+  // owned the slot and the assertion flaked by timezone.
+  const l1SecondTime = `${String((recStart.getHours() + 2) % 24).padStart(2, '0')}:${String(recStart.getMinutes()).padStart(2, '0')}`;
   const l1Eval = evaluateRecordingMatchAgainstLessons(
     {
       id: 'rec_l1',
@@ -585,7 +590,7 @@ async function runGrainIntegrationTests() {
       {
         ...sampleLessons[0],
         id: 'lesson_l1_b',
-        time: '18:00',
+        time: l1SecondTime,
         durationMinutes: 120,
         zoomMeetingLink: undefined
       }
