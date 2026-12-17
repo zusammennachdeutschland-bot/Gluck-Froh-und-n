@@ -171,6 +171,26 @@ export function setWhatsAppExternalAppEnabled(enabled: boolean): void {
   } catch { /* storage full/blocked: setting just does not stick */ }
 }
 
+/**
+ * Strict RFC 3986 encoding for WhatsApp text. encodeURIComponent
+ * leaves ! ' ( ) * unescaped; those survive wa.me but can be mangled
+ * on the whatsapp:// path (browser -> xdg-open -> desktop entry ->
+ * ZapFast), and WhatsApp formatting itself uses *bold* / _italic_.
+ * Escape them too so the composer receives the exact text. Lone
+ * surrogates (broken emoji in stored text) become U+FFFD instead of
+ * encodeURIComponent throwing URIError and killing the send.
+ */
+export function encodeWhatsAppText(text: string): string {
+  const safe = text.replace(
+    /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g,
+    '\uFFFD',
+  );
+  return encodeURIComponent(safe).replace(
+    /[!'()*]/g,
+    (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0'),
+  );
+}
+
 function useExternalWhatsAppApp(options?: { electronDesktop?: boolean; externalApp?: boolean }): boolean {
   return (options?.electronDesktop ?? isElectronDesktop())
     || (options?.externalApp ?? isWhatsAppExternalAppEnabled());
@@ -192,7 +212,7 @@ export function buildWhatsAppUrl(
   options?: { electronDesktop?: boolean; externalApp?: boolean },
 ): string {
   const formattedPhone = formatWhatsAppPhone(phone);
-  const encodedText = text ? encodeURIComponent(text) : '';
+  const encodedText = text ? encodeWhatsAppText(text) : '';
 
   if (formattedPhone && useExternalWhatsAppApp(options) && /^\d{6,15}$/.test(formattedPhone)) {
     return encodedText

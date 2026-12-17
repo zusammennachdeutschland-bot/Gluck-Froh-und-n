@@ -37,33 +37,37 @@ for (const count of [4, 5, 6, 7, 8]) {
   assert.equal(visibleBottomNavIds(order, count).length, count);
 }
 
-// Rapid scroll direction changes: no full<->compact flip-flop. Simulate
-// aggressive alternating scroll for 3 seconds. Hysteresis: shrink is
-// fast (36px, Abdo's request) but expand needs 96px sustained up, so
-// these +-90px reversals shrink once and can never re-expand it.
-let s = initialDockMorphState;
-let flips = 0;
+// Rapid scroll direction changes: progress unwinds/rewinds gradually,
+// never flips full<->compact in one step. Every 50ms step moves at
+// most the scroll delta / 120px of progress.
+let s = nextDockMorphState(initialDockMorphState, 500);
 let y = 500;
+let maxStep = 0;
 for (let t = 0; t <= 3000; t += 50) {
-  y += (t / 50) % 2 === 0 ? 90 : -90;
-  const next = nextDockMorphState(s, y, 100_000 + t);
-  if (next.compact !== s.compact) flips++;
+  y += (t / 50) % 2 === 0 ? 30 : -30;
+  const next = nextDockMorphState(s, y);
+  maxStep = Math.max(maxStep, Math.abs(next.progress - s.progress));
+  assert.ok(next.progress >= 0 && next.progress <= 1, 'progress clamped');
   s = next;
 }
-assert.ok(flips <= 2, `rapid reversals bounded, got ${flips} flips in 3s`);
+assert.ok(maxStep <= 30 / 120 + 1e-9, `no one-step jump, max step ${maxStep}`);
 
-// Sustained directions still morph both ways.
-s = nextDockMorphState(initialDockMorphState, 300, 200_000);
-assert.equal(s.compact, true, 'scroll down shrinks');
-s = nextDockMorphState(s, 100, 202_000);
-assert.equal(s.compact, false, 'scroll up expands');
+// Sustained directions morph both ways, through intermediates.
+s = nextDockMorphState(initialDockMorphState, 0);
+s = nextDockMorphState(s, 60);
+assert.equal(s.progress, 0.5, 'halfway scroll = halfway dock');
+s = nextDockMorphState(s, 300);
+assert.equal(s.progress, 1, 'scroll down shrinks fully');
+s = nextDockMorphState(s, 240);
+assert.equal(s.progress, 0.5, 'scroll up expands gradually');
+s = nextDockMorphState(s, 100);
+assert.equal(s.progress, 0, 'sustained scroll up expands fully');
 
-// Page switch reset: expanded, and the settling scroll position of the
-// new page cannot immediately shrink it (cooldown from reset time).
-const r = resetDockMorphState(300_000);
-assert.equal(r.compact, false);
-assert.equal(nextDockMorphState({ ...r, anchorY: 600 }, 800, 300_200).compact, false,
-  'no shrink during page-switch settle');
+// Page switch reset: expanded, first event only anchors.
+const r = resetDockMorphState();
+assert.equal(r.progress, 0);
+assert.equal(nextDockMorphState(r, 800).progress, 0,
+  'preserved scrollTop cannot shrink a fresh page');
 
 // Wiring: single equal row, dir pinned, page-switch ignore window,
 // container-identity guard, badges, light+dark surfaces.
@@ -76,7 +80,7 @@ assert.ok(nav.includes('scrollElRef'), 'scroll container identity guard');
 assert.ok(nav.includes('bg-white/95') && nav.includes('dark:bg-black/85'), 'light+dark dock surface');
 assert.ok(nav.includes("'bg-primary-fg text-primary'"), 'badge inverts on selected');
 assert.ok(nav.includes('shadow-[0_14px_36px'), 'shadow kept');
-assert.ok(nav.includes('DOCK_COMPACT_SCALE'), 'WhatsApp shrink kept (transform scaleX)');
+assert.ok(nav.includes('dockScaleForProgress'), 'WhatsApp shrink kept (interpolated scaleX)');
 
 // Lernstudio flicker: no transition-all repaint storm, off-screen set
 // cards skip rendering, page wrapper has no permanent transform layer.

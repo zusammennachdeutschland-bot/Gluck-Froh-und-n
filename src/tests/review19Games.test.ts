@@ -24,7 +24,7 @@ import {
 import {
   DOCK_COMPACT_SCALE,
   DOCK_ICON_COUNTER_SCALE,
-  DOCK_MORPH_MS,
+  DOCK_MORPH_SCROLL_PX,
 } from '../utils/dockMorph';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -124,13 +124,13 @@ assert.ok(
   Math.abs(DOCK_COMPACT_SCALE * DOCK_ICON_COUNTER_SCALE - 1) < 1e-9,
   'icon counter-scale exactly cancels dock scale'
 );
-assert.ok(DOCK_MORPH_MS >= 180 && DOCK_MORPH_MS <= 260, 'morph duration snappy');
+assert.equal(DOCK_MORPH_SCROLL_PX, 120, 'full shrink over 120px of scroll');
 const nav = read('../components/BottomNav.tsx');
-assert.ok(nav.includes('scaleX(${dockCompact ? DOCK_COMPACT_SCALE : 1})'), 'dock shrinks via scaleX');
-assert.ok(nav.includes('scaleX(${dockCompact ? DOCK_ICON_COUNTER_SCALE : 1})'), 'icons counter-scaled');
-assert.ok(!nav.includes('width ${DOCK_MORPH_MS}'), 'no width/layout transition (jank source)');
+assert.ok(nav.includes('dockScaleForProgress(progress)'), 'dock shrinks via interpolated scaleX');
+assert.ok(nav.includes('dockIconScaleForProgress(progress)'), 'icons counter-scaled');
+assert.ok(!/transition:[^}]*width/.test(nav), 'no width/layout transition (jank source)');
 assert.ok(nav.includes('width: DOCK_FULL_WIDTH'), 'dock width never animates');
 assert.ok(!nav.includes('backdrop-blur') && !nav.includes('BackdropFilter'), 'no backdrop blur over scroll');
-assert.ok(nav.includes('if (flipped) setDockCompact'), 'scroll setState only on real flip');
+assert.ok(!nav.includes('setDockCompact'), 'scroll never re-renders dock');
 
 console.log('review19Games: all assertions passed');

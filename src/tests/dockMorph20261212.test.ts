@@ -5,112 +5,104 @@ import { fileURLToPath } from 'node:url';
 import {
   initialDockMorphState,
   nextDockMorphState,
+  anchorDockMorphState,
+  resetDockMorphState,
+  dockScaleForProgress,
+  dockIconScaleForProgress,
   DOCK_FULL_WIDTH,
   DOCK_COMPACT_WIDTH,
-  DOCK_MORPH_MS,
+  DOCK_COMPACT_SCALE,
+  DOCK_MORPH_SCROLL_PX,
   DOCK_COMPACT_DROP_PX,
   DOCK_BASE_BOTTOM_PX,
 } from '../utils/dockMorph.js';
 
-console.log('--- Dock morph (WhatsApp-style) tests ---');
+console.log('--- Dock morph (WhatsApp scroll-linked) tests ---');
 
-// Starts expanded at the top.
-assert.equal(initialDockMorphState.compact, false);
+// Starts expanded, unanchored: first event only anchors, never jumps
+// (preserved scrollTop on a new page must not shrink the dock).
+assert.equal(initialDockMorphState.progress, 0);
+let s = nextDockMorphState(initialDockMorphState, 600);
+assert.equal(s.progress, 0, 'first event anchors only');
+assert.equal(s.lastY, 600);
 
-// Small movements never toggle — threshold 36px (Abdo: shrink sooner;
-// cooldown still stops flicker).
-let s = nextDockMorphState(initialDockMorphState, 20, 10_000);
-assert.equal(s.compact, false);
-s = nextDockMorphState(s, 30, 10_100);
-assert.equal(s.compact, false);
+// Gradual from the first movement (Abdo video 2026-12-17: old dock
+// waited, then jumped once; WhatsApp passes every intermediate width).
+s = nextDockMorphState(resetDockMorphState(), 0);
+s = nextDockMorphState(s, 30);
+assert.ok(Math.abs(s.progress - 0.25) < 1e-9, `30px scroll = quarter shrink, got ${s.progress}`);
+s = nextDockMorphState(s, 60);
+assert.ok(Math.abs(s.progress - 0.5) < 1e-9, '60px = half shrink (intermediate width held)');
+s = nextDockMorphState(s, 90);
+assert.ok(Math.abs(s.progress - 0.75) < 1e-9, '90px = three-quarter shrink');
+s = nextDockMorphState(s, 120);
+assert.equal(s.progress, 1, '120px = fully compact');
+s = nextDockMorphState(s, 900);
+assert.equal(s.progress, 1, 'stays compact scrolling further');
 
-// Scrolling down past the threshold shrinks the dock.
-s = nextDockMorphState(s, 120, 10_200);
-assert.equal(s.compact, true);
+// Scrolling up expands gradually too — no threshold/cooldown wait.
+s = nextDockMorphState(s, 870);
+assert.ok(Math.abs(s.progress - 0.75) < 1e-9, '30px up immediately expands a quarter');
+s = nextDockMorphState(s, 780);
+assert.equal(s.progress, 0, '120px up fully expands');
+s = nextDockMorphState(s, 500);
+assert.equal(s.progress, 0, 'never below full');
 
-// Continuing down keeps it compact.
-s = nextDockMorphState(s, 400, 11_000);
-assert.equal(s.compact, true);
+// Reversal mid-morph reverses from the intermediate width, smoothly.
+let r = nextDockMorphState(resetDockMorphState(), 0);
+r = nextDockMorphState(r, 60);
+r = nextDockMorphState(r, 30);
+assert.ok(Math.abs(r.progress - 0.25) < 1e-9, 'reversal unwinds progress, no flip');
+r = nextDockMorphState(r, 0);
+assert.equal(r.progress, 0, 'top is always fully expanded');
 
-// Small upward wiggle does not expand it.
-s = nextDockMorphState(s, 390, 11_100);
-assert.equal(s.compact, true);
+// Negative overscroll = top.
+assert.equal(nextDockMorphState({ progress: 1, lastY: 500 }, -20).progress, 0);
 
-// Scrolling up past the threshold expands it again (after cooldown).
-s = nextDockMorphState(s, 300, 12_000);
-assert.equal(s.compact, false);
+// Anchor (page/container switch) moves nothing.
+const a = anchorDockMorphState({ progress: 0.5, lastY: 100 }, 800);
+assert.equal(a.progress, 0.5);
+assert.equal(nextDockMorphState(a, 830).progress, 0.75);
 
-// Hysteresis: shrink fast (36px) but a 90px scroll up does NOT
-// re-expand; only a sustained >96px scroll up does (CI #669 flip-flop).
-let h = nextDockMorphState(initialDockMorphState, 500, 40_000);
-assert.equal(h.compact, true, 'fast shrink at 36px threshold');
-h = nextDockMorphState(h, 410, 42_000); // up 90px, past cooldown
-assert.equal(h.compact, true, 'short reversal does not expand (hysteresis)');
-h = nextDockMorphState(h, 400, 42_100); // up 100px total from peak
-assert.equal(h.compact, false, 'sustained scroll up expands');
+// Scale interpolation: full -> compact, icons exactly counter-scaled.
+assert.equal(dockScaleForProgress(0), 1);
+assert.ok(Math.abs(dockScaleForProgress(1) - DOCK_COMPACT_SCALE) < 1e-12);
+assert.ok(Math.abs(dockScaleForProgress(0.5) - (1 + DOCK_COMPACT_SCALE) / 2) < 1e-12);
+for (const p of [0, 0.25, 0.5, 0.75, 1]) {
+  assert.ok(Math.abs(dockScaleForProgress(p) * dockIconScaleForProgress(p) - 1) < 1e-12,
+    `icon counter-scale cancels at progress ${p}`);
+}
 
-// Down again re-compacts; reaching the top always expands.
-s = nextDockMorphState(s, 500, 13_500);
-assert.equal(s.compact, true);
-s = nextDockMorphState(s, 10, 13_600);
-assert.equal(s.compact, false);
-
-// Negative overscroll (iOS bounce) is treated as top.
-s = nextDockMorphState({ compact: true, anchorY: 500, flippedAt: 0 }, -20, 20_000);
-assert.equal(s.compact, false);
-
-// Glitch regression: a reversal inside the 1100ms cooldown is swallowed,
-// and must re-accumulate after it — no full<->compact flicker loop.
-let g = nextDockMorphState(initialDockMorphState, 200, 30_000);
-assert.equal(g.compact, true);
-g = nextDockMorphState(g, 100, 30_200); // up 100px, 200ms after flip
-assert.equal(g.compact, true, 'cooldown swallows quick reversal');
-g = nextDockMorphState(g, 90, 30_800); // only 10px more after cooldown
-assert.equal(g.compact, true, 'reversal must re-accumulate');
-g = nextDockMorphState(g, 30, 31_100); // near top always expands
-assert.equal(g.compact, false);
-
-// Morph constants match the analysed WhatsApp bar (~74%, 300-400 ms).
 assert.equal(DOCK_FULL_WIDTH, '92%');
 assert.equal(DOCK_COMPACT_WIDTH, '70%');
-assert.ok(DOCK_MORPH_MS >= 180 && DOCK_MORPH_MS <= 260);
-// Approved preview numbers: full dock 12px from bottom, compact drops
-// 6px more (6px gap) — never touching/clipping the bottom edge.
+assert.equal(DOCK_MORPH_SCROLL_PX, 120);
 assert.equal(DOCK_BASE_BOTTOM_PX, 12);
 assert.equal(DOCK_COMPACT_DROP_PX, 9);
 
-// Wiring: BottomNav listens to the app scroll container, animates width,
-// keeps a soft shadow behind the dock in both themes, and respects
-// reduced motion.
+// Wiring: scroll-linked, direct-DOM rAF, no binary state, no CSS
+// transition on the dock transform (that lagged behind the finger).
 const here = dirname(fileURLToPath(import.meta.url));
 const nav = readFileSync(join(here, '../components/BottomNav.tsx'), 'utf8');
 assert.ok(nav.includes('nextDockMorphState'), 'BottomNav uses the morph helper');
 assert.ok(nav.includes('data-app-scroll-container'), 'listens to app scroll container');
-assert.ok(nav.includes('DOCK_COMPACT_SCALE'), 'compact scale applied');
-assert.ok(!/transition:[^}]*width/.test(nav), 'no width (layout) transition — transform only');
-assert.ok(nav.includes('DOCK_ICON_COUNTER_SCALE'), 'icons counter-scaled, undistorted');
+assert.ok(nav.includes('applyDockProgress'), 'writes transform directly per frame');
+assert.ok(nav.includes('dockScaleForProgress'), 'interpolated dock scale');
+assert.ok(nav.includes('dockIconScaleForProgress'), 'interpolated icon counter-scale');
+assert.ok(!nav.includes('dockCompact'), 'no binary compact state (the jump)');
+assert.ok(!/transition:[^}]*transform/.test(nav), 'no CSS transform transition lagging scroll');
+assert.ok(!/transition:[^}]*width/.test(nav), 'no width (layout) transition');
+assert.ok(nav.includes('width: DOCK_FULL_WIDTH'), 'dock width never animates');
 assert.ok(nav.includes('prefersReducedMotion'), 'reduced motion respected');
-// Soft shadow behind the floating dock (light + dark).
 assert.ok(/shadow-\[0_1[0-9]px_3[0-9]px/.test(nav), 'soft drop shadow present');
 assert.ok(nav.includes('dark:shadow-'), 'dark-mode shadow present');
-// Glitch fix: dock on its own layer; mostly-opaque surface so the
-// width morph does not ghost the cards behind it.
 assert.ok(nav.includes('translateZ(0)'), 'dock layer isolated');
-// Slide-down while shrinking rides the same morph transition.
-assert.ok(nav.includes('DOCK_COMPACT_DROP_PX'), 'compact drop applied');
+assert.ok(nav.includes('DOCK_COMPACT_DROP_PX'), 'compact drop interpolated');
 assert.ok(nav.includes('bottom-[calc(12px+env(safe-area-inset-bottom,0px))]'), 'full dock 12px from bottom');
-assert.ok(nav.includes('translateY(${dockCompact ? DOCK_COMPACT_DROP_PX : 0}px)'), 'drop only when compact');
-assert.ok(/transform \$\{DOCK_MORPH_MS\}ms/.test(nav), 'transform transition matches morph');
 assert.ok(nav.includes('bg-white/95'), 'dock surface mostly opaque (light)');
 assert.ok(nav.includes('dark:bg-black/85'), 'dock surface mostly opaque (dark)');
-assert.ok(!nav.includes('bg-white/[0.06]'), 'near-transparent glass gone');
-
-// Lag fix 2026-12-17 (Abdo: dock "بيلاج اووي" on device): no
-// backdrop-filter over scrolling content, due-cycle math memoized,
-// scroll handler only setStates on a real flip.
 assert.ok(!nav.includes('backdrop-blur'), 'no backdrop blur on dock');
 assert.ok(!nav.includes('BackdropFilter'), 'no WebkitBackdropFilter on dock');
 assert.ok(/useMemo\(\s*\(\) => calculateDuePaymentCycles/.test(nav), 'due cycles memoized');
-assert.ok(nav.includes('if (flipped) setDockCompact'), 'scroll setState only on flip');
+assert.ok(!nav.includes('setDockCompact'), 'scroll never re-renders the dock');
 
 console.log('dockMorph20261212: all assertions passed');

@@ -89,11 +89,20 @@ function isLocalDevUrl(rawUrl) {
 // scheme is accepted ONLY in this validated, reconstructed form —
 // never passed through raw. Text-only picker links (no phone) and
 // username links stay on wa.me: the desktop handler needs a number.
+function encodeWhatsAppText(text) {
+  // Strict RFC 3986: encodeURIComponent leaves ! ' ( ) * raw, which
+  // can be mangled between browser, xdg-open and ZapFast; escape
+  // them (WhatsApp *bold* included) so text arrives exact.
+  return encodeURIComponent(text).replace(
+    /[!'()*]/g,
+    (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0'),
+  );
+}
 function toDesktopWhatsAppUrl(parsed) {
   const buildSend = (phone, text) => {
     if (!/^\d{6,15}$/.test(phone || '')) return null;
     const base = 'whatsapp://send?phone=' + phone;
-    return text ? base + '&text=' + encodeURIComponent(text) : base;
+    return text ? base + '&text=' + encodeWhatsAppText(text) : base;
   };
   if (parsed.protocol === 'whatsapp:' && parsed.hostname === 'send') {
     return buildSend(parsed.searchParams.get('phone'), parsed.searchParams.get('text'));

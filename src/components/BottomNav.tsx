@@ -8,7 +8,7 @@ import {
 import { calculateDuePaymentCycles } from '../utils/paymentUtils';
 import { ReorderBottomNavModal } from './ReorderBottomNavModal';
 import { usePendingUpdateAlert } from '../shared/appUpdateAlert';
-import { initialDockMorphState, nextDockMorphState, resetDockMorphState, DOCK_FULL_WIDTH, DOCK_COMPACT_SCALE, DOCK_ICON_COUNTER_SCALE, DOCK_MORPH_MS, DOCK_MORPH_EASING, DOCK_COMPACT_DROP_PX } from '../utils/dockMorph';
+import { initialDockMorphState, nextDockMorphState, anchorDockMorphState, resetDockMorphState, dockScaleForProgress, dockIconScaleForProgress, DOCK_FULL_WIDTH, DOCK_MORPH_SMOOTH_MS, DOCK_COMPACT_DROP_PX } from '../utils/dockMorph';
 import { visibleBottomNavIds, dockPillGeometry } from '../utils/bottomNavTabs';
 
 export const BottomNav: React.FC = () => {
@@ -33,14 +33,72 @@ export const BottomNav: React.FC = () => {
   // dropped (one paid) and rose again (new cycle due) back to/below it.
   const [seenDueIds, setSeenDueIds] = useState<ReadonlySet<string>>(() => new Set());
 
-  // WhatsApp-style dock morph (2026-12-12): scroll down -> dock shrinks
-  // to ~74% width and slides down toward the bottom edge; scroll up /
-  // near top -> expands and rises back. Icons, badges and the
-  // selected pill stay visible in both states.
-  const [dockCompact, setDockCompact] = useState(false);
+  // Cached once (+ live updates) instead of matchMedia on every render.
+  const [prefersReducedMotion, setPrefersReducedMotion] = useState(
+    () => typeof window !== 'undefined' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  );
+  const reducedMotionRef = useRef(prefersReducedMotion);
+  useEffect(() => {
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const onChange = () => {
+      reducedMotionRef.current = mq.matches;
+      setPrefersReducedMotion(mq.matches);
+    };
+    mq.addEventListener?.('change', onChange);
+    return () => mq.removeEventListener?.('change', onChange);
+  }, []);
+
+  // WhatsApp-style dock morph, scroll-linked (2026-12-17 video
+  // comparison): progress follows scroll delta directly — shrink
+  // starts with the first movement and passes through every
+  // intermediate width, no threshold/cooldown/binary flip. Rendered
+  // progress eases toward the target in rAF and writes transforms
+  // straight to the DOM: zero React re-renders while scrolling.
   const dockMorphRef = useRef(initialDockMorphState);
+  const dockElRef = useRef<HTMLDivElement | null>(null);
+  const dockIconElsRef = useRef<Array<HTMLElement | null>>([]);
+  const renderedProgressRef = useRef(0);
+  const morphRafRef = useRef(0);
   const scrollElRef = useRef<HTMLElement | null>(null);
   const ignoreScrollUntilRef = useRef(0);
+
+  const applyDockProgress = (progress: number) => {
+    const dock = dockElRef.current;
+    if (dock) {
+      dock.style.transform =
+        `translateY(${(progress * DOCK_COMPACT_DROP_PX).toFixed(2)}px) ` +
+        `scaleX(${dockScaleForProgress(progress).toFixed(4)}) translateZ(0)`;
+    }
+    const iconScale = dockIconScaleForProgress(progress).toFixed(4);
+    for (const el of dockIconElsRef.current) {
+      if (el) el.style.transform = `scaleX(${iconScale})`;
+    }
+  };
+
+  const animateDockProgress = () => {
+    if (morphRafRef.current) return;
+    let last = performance.now();
+    const step = (now: number) => {
+      morphRafRef.current = 0;
+      const target = reducedMotionRef.current ? 0 : dockMorphRef.current.progress;
+      const current = renderedProgressRef.current;
+      const dt = Math.min(64, Math.max(1, now - last));
+      last = now;
+      const alpha = 1 - Math.exp(-dt / DOCK_MORPH_SMOOTH_MS);
+      const next = current + (target - current) * alpha;
+      if (Math.abs(target - next) < 0.001) {
+        renderedProgressRef.current = target;
+        applyDockProgress(target);
+        return;
+      }
+      renderedProgressRef.current = next;
+      applyDockProgress(next);
+      morphRafRef.current = requestAnimationFrame(step);
+    };
+    morphRafRef.current = requestAnimationFrame(step);
+  };
+
   useEffect(() => {
     let raf = 0;
     let pending: { el: HTMLElement; y: number } | null = null;
@@ -50,27 +108,23 @@ export const BottomNav: React.FC = () => {
       const { el, y } = pending;
       pending = null;
       if (Date.now() < ignoreScrollUntilRef.current) {
-        // Page switch settling: re-anchor only, never flip.
+        // Page switch settling: re-anchor only, never move.
         scrollElRef.current = el;
-        dockMorphRef.current = { ...dockMorphRef.current, anchorY: Math.max(0, y) };
+        dockMorphRef.current = anchorDockMorphState(dockMorphRef.current, y);
         return;
       }
       if (scrollElRef.current !== el) {
-        // A different scroll container (page switch): its scrollTop is
-        // not comparable to the previous page's — reset, don't flip.
+        // Different scroll container: scrollTop not comparable — reset
+        // expanded and anchor here.
         scrollElRef.current = el;
-        const wasCompact = dockMorphRef.current.compact;
-        dockMorphRef.current = { ...resetDockMorphState(), anchorY: Math.max(0, y) };
-        if (wasCompact) setDockCompact(false);
+        dockMorphRef.current = anchorDockMorphState(resetDockMorphState(), y);
+        animateDockProgress();
         return;
       }
       const next = nextDockMorphState(dockMorphRef.current, y);
       if (next !== dockMorphRef.current) {
-        // Anchor-only updates must not re-render the dock (lag fix
-        // 2026-12-17): setState only on a real full<->compact flip.
-        const flipped = next.compact !== dockMorphRef.current.compact;
         dockMorphRef.current = next;
-        if (flipped) setDockCompact(next.compact);
+        animateDockProgress();
       }
     };
     const onScroll = (e: Event) => {
@@ -84,29 +138,31 @@ export const BottomNav: React.FC = () => {
     return () => {
       document.removeEventListener('scroll', onScroll, { capture: true });
       if (raf) cancelAnimationFrame(raf);
+      if (morphRafRef.current) cancelAnimationFrame(morphRafRef.current);
+      morphRafRef.current = 0;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Page switch: dock starts expanded on the new page and ignores the
-  // settling scroll events, so switching pages never flickers it.
+  // Page switch: dock starts expanded and ignores settling scroll.
   useEffect(() => {
-    const wasCompact = dockMorphRef.current.compact;
     dockMorphRef.current = resetDockMorphState();
     ignoreScrollUntilRef.current = Date.now() + 450;
-    if (wasCompact) setDockCompact(false);
+    animateDockProgress();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTab]);
 
-  // Cached once (+ live updates) instead of matchMedia on every render.
-  const [prefersReducedMotion, setPrefersReducedMotion] = useState(
-    () => typeof window !== 'undefined' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches
-  );
+  // Re-assert the manual transform after any re-render (tab count /
+  // badge changes mount fresh icon spans at scaleX(1)).
   useEffect(() => {
-    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
-    const onChange = () => setPrefersReducedMotion(mq.matches);
-    mq.addEventListener?.('change', onChange);
-    return () => mq.removeEventListener?.('change', onChange);
-  }, []);
+    applyDockProgress(renderedProgressRef.current);
+  });
+
+  // Reduced motion turning on: settle back to full width.
+  useEffect(() => {
+    if (prefersReducedMotion) animateDockProgress();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [prefersReducedMotion]);
 
   // App-update alert (2026-12-01): a pending newer build puts a badge on
   // the Settings tab so he sees it without opening About & Version.
@@ -259,28 +315,21 @@ export const BottomNav: React.FC = () => {
         <div className="relative w-full flex justify-center">
           {/* Floating Dock container (mostly opaque, no backdrop blur) */}
           <div
+            ref={dockElRef}
             dir="ltr"
             className="bg-white/95 dark:bg-black/85 border border-white/40 dark:border-white/10 rounded-[26px] shadow-[0_14px_36px_-6px_rgba(0,0,0,0.28),0_4px_12px_-2px_rgba(0,0,0,0.16),inset_0_1px_1px_0_rgba(255,255,255,0.4)] dark:shadow-[0_14px_36px_-6px_rgba(0,0,0,0.65),0_4px_12px_-2px_rgba(0,0,0,0.5),inset_0_1px_1px_0_rgba(255,255,255,0.08)] py-1.5 flex items-center pointer-events-auto relative overflow-hidden"
             style={{
-              // NO backdrop-filter (lag fix 2026-12-17, Abdo: dock
-              // "بيلاج اووي"): a blurred fixed bar over scrolling cards
-              // forces Android WebView to re-blur its whole area every
-              // scroll frame. The surface was already mostly opaque, so
-              // dropping the blur and raising opacity keeps the look.
-                            // Smooth shrink (2026-12-17): transform scaleX only —
-              // animating width re-laid-out the row and repainted the
-              // shadows every frame over scrolling cards (jank/slow).
-              // Width stays full; scaleX gives the same visual 70%
-              // size, icons counter-scale so only spacing compresses.
-              // Drop rides the same transition, so shrink+slide-down /
-              // expand+rise are one smooth motion. translateZ(0) keeps
-              // the dock on its own compositor layer (glitch fix).
-              transform: `translateY(${dockCompact ? DOCK_COMPACT_DROP_PX : 0}px) scaleX(${dockCompact ? DOCK_COMPACT_SCALE : 1}) translateZ(0)`,
+              // NO backdrop-filter (lag fix 2026-12-17): blurred bar
+              // over scrolling cards re-blurs every frame in WebView.
+              // Scroll-linked morph: transform is written directly by
+              // applyDockProgress per rAF — NO CSS transition here (a
+              // transition restarts/lags behind the finger, which is
+              // what made it feel delayed then jump). Width never
+              // animates; scaleX only, icons counter-scale.
+              transform: 'translateY(0px) scaleX(1) translateZ(0)',
               transformOrigin: 'center',
               width: DOCK_FULL_WIDTH,
-              transition: prefersReducedMotion
-                ? 'none'
-                : `transform ${DOCK_MORPH_MS}ms ${DOCK_MORPH_EASING}`,
+              willChange: 'transform',
             }}
           >
             {/* Filled pill (A): theme-filled, 34px tall inside the dock,
@@ -301,7 +350,7 @@ export const BottomNav: React.FC = () => {
               }}
             />
 
-            {dockTabs.map((tab) => {
+            {dockTabs.map((tab, tabIndex) => {
               const IconComponent = tab.icon;
               const isActive = activeTab === tab.id;
               return (
@@ -315,16 +364,9 @@ export const BottomNav: React.FC = () => {
                   aria-current={isActive ? 'page' : undefined}
                 >
                   <span
+                    ref={(el) => { dockIconElsRef.current[tabIndex] = el; }}
                     className="relative inline-flex"
-                    style={{
-                      // Counter-scale against the dock's scaleX shrink
-                      // so icons/badges keep their exact size and shape;
-                      // same duration/easing = one smooth motion.
-                      transform: `scaleX(${dockCompact ? DOCK_ICON_COUNTER_SCALE : 1})`,
-                      transition: prefersReducedMotion
-                        ? 'none'
-                        : `transform ${DOCK_MORPH_MS}ms ${DOCK_MORPH_EASING}`,
-                    }}
+                    style={{ transform: 'scaleX(1)', willChange: 'transform' }}
                   >
                     <IconComponent
                       className={`w-5 h-5 transition-colors duration-150 ${

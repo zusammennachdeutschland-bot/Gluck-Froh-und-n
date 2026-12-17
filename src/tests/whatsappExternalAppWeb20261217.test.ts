@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import {
   buildWhatsAppGroupUrl,
   buildWhatsAppUrl,
+  encodeWhatsAppText,
   isWhatsAppExternalAppEnabled,
   setWhatsAppExternalAppEnabled,
   whatsAppLinkTarget,
@@ -38,6 +39,23 @@ check('web setting ON: numeric phone -> whatsapp://send with %20/%23 encoding', 
     'whatsapp://send?phone=201120980854&text=Invoice%20%23123%20is%20attached',
   );
   assert.equal(buildWhatsAppUrl('01120980854', undefined, on), 'whatsapp://send?phone=201120980854');
+});
+
+check('strict encoding: formatting/specials survive whatsapp:// exact', () => {
+  const text = "*Bold* _italic_ ~strike~\nLine 2 & # + % 'quoted' (x) ! 🎉";
+  const url = buildWhatsAppUrl('01120980854', text, on);
+  assert.ok(!/[!'()*]/.test(url.split('&text=')[1]), 'no raw !\'()* in query');
+  assert.equal(decodeURIComponent(url.split('&text=')[1]), text, 'round-trips exact');
+  assert.ok(url.includes('%2ABold%2A'), 'asterisks escaped');
+  assert.ok(url.includes('%0A'), 'newline escaped');
+  assert.ok(url.includes('%26') && url.includes('%23') && url.includes('%2B') && url.includes('%25'));
+  // Arabic + German round-trip.
+  const ar = 'مرحباً يا بودي، Übung für morgen';
+  assert.equal(decodeURIComponent(encodeWhatsAppText(ar)), ar);
+  // Broken emoji (lone surrogate) must not throw URIError.
+  assert.equal(decodeURIComponent(encodeWhatsAppText('a\uD800b')), 'a\uFFFD'+'b');
+  // Electron main uses the same strict encoder.
+  assert.ok(read('electron/main.cjs').includes('function encodeWhatsAppText(text)'));
 });
 
 check('web setting OFF (default): wa.me unchanged', () => {

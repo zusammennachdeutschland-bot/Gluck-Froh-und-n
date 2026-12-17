@@ -31,7 +31,7 @@ assert.ok(nav.includes("'bg-primary-fg text-primary'"), 'badge inverts on active
 assert.ok(nav.includes("'bg-primary text-primary-fg'"), 'badge theme-filled when inactive');
 
 // Morph + shadow preserved.
-assert.ok(nav.includes('DOCK_COMPACT_SCALE'), 'shrunk state preserved (transform scaleX)');
+assert.ok(nav.includes('dockScaleForProgress'), 'shrunk state preserved (interpolated transform scaleX)');
 assert.ok(nav.includes('shadow-[0_14px_36px'), 'dock shadow preserved');
 
 console.log('dock selected pill tests passed');
