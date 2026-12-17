@@ -999,6 +999,7 @@ function MainApp() {
                     {activeTab === 'payments' && <FinanceView />}
                     {activeTab === 'reports' && <ReportsView />}
                     {activeTab === 'settings' && <SettingsView />}
+                    {activeTab === 'worship' && <WorshipView />}
                     {activeTab === 'freeTime' && <FreeTimeSlotsView />}
                     {activeTab === 'certificates' && <CertificateCenter />}
                     {activeTab === 'schoolSchedule' && <SchoolScheduleView />}

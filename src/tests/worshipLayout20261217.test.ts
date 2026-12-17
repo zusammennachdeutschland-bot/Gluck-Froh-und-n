@@ -187,6 +187,10 @@ check('dashboard card: next prayer + countdown + hijri, themed, opens worship', 
   assert.match(home, /setActiveTab\('worship'\)/);
   const app = read('src/App.tsx');
   assert.match(app, /<PrayerHomeCard \/>/);
+  // PC/Vercel uses the separate desktop layout: card + worship route there too.
+  const desktop = read('src/components/desktop/DesktopDashboard.tsx');
+  assert.match(desktop, /<PrayerHomeCard \/>/, 'desktop dashboard shows prayer card');
+  assert.equal((app.match(/activeTab === 'worship'/g) || []).length, 2, 'worship route in mobile + desktop layouts');
 });
 
 check('overlay permission: settings row + native bridge + manifest declaration', () => {
