@@ -15,6 +15,19 @@
 export const DOCK_FULL_WIDTH = '92%';
 export const DOCK_COMPACT_WIDTH = '70%';
 export const DOCK_MORPH_MS = 220;
+// Smooth shrink (2026-12-17, Abdo: "الشريط بيصغر ببطء"): the morph used
+// to animate `width` 92%->70%, so every frame re-laid-out the flex row
+// (buttons, pill geometry) and repainted the big blurred shadows over
+// scrolling cards — dropped frames made a 220ms morph feel slow/janky.
+// The dock now keeps its full width and shrinks with transform scaleX
+// (compositor-only, no layout/paint per frame) to the same visual
+// 70/92 size; icons counter-scale by the inverse so they keep their
+// exact size/shape and only their spacing compresses, as before.
+export const DOCK_COMPACT_SCALE = 70 / 92;
+export const DOCK_ICON_COUNTER_SCALE = 92 / 70;
+// iOS-style ease: quick start, smooth settle, no long slow tail (the old
+// easeOutQuint tail is part of why the shrink felt slow).
+export const DOCK_MORPH_EASING = 'cubic-bezier(0.32, 0.72, 0, 1)';
 // Abdo (2026-12-12, approved preview): full dock sits 12px + safe-area
 // above the bottom (8px lower than the old 20px); as it shrinks it slides
 // DOWN 6px more (6px gap, never touching the edge), rising back as it

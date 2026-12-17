@@ -289,6 +289,11 @@ export function clampSnapshotToRules(snapshot: ParentPortalSnapshotDoc): ParentP
         : {}),
       ...(typeof snapshot.payment?.cyclePaid === 'number'
         ? { cyclePaid: clampAmount(snapshot.payment.cyclePaid) }
+        : {}),
+      // Review19 #35: discount travels with fee/paid/due so the
+      // portal numbers add up (1600 fee − 400 discount = 1200 due).
+      ...(typeof snapshot.payment?.cycleDiscount === 'number'
+        ? { cycleDiscount: clampAmount(snapshot.payment.cycleDiscount) }
         : {})
     },
     level: snapshot.level
@@ -682,6 +687,9 @@ export function buildParentPortalSnapshotForStudent(
   // payment.cyclePaid below. currentCycleFullyPaid is set by the PP-F
   // fallback when every completed lesson of the current cycle is paid.
   let dueCyclePaidSum = 0;
+  // Review19 #35: discounts on the due cycles — without this the
+  // portal fee/paid/due line never added up when a discount existed.
+  let dueCycleDiscountSum = 0;
   // Review18 #21: gross total of ALL due cycles — amountDue already
   // sums every due cycle, so the fee line beside it must too (two
   // unpaid 1600 cycles showed fee 1600 / paid 0 / due 3200).
@@ -715,6 +723,8 @@ export function buildParentPortalSnapshotForStudent(
         hasDueCycle = true;
         dueCyclePaidSum = currentDueCycles
           .reduce((sum, c) => sum + (Number(c.amountPaid) || 0), 0);
+        dueCycleDiscountSum = currentDueCycles
+          .reduce((sum, c) => sum + Math.max(0, Number(c.discountAmount) || 0), 0);
         dueCycleGrossSum = currentDueCycles.reduce((sum, c) => sum + (
           Number(c.originalAmountDue) > 0
             ? Number(c.originalAmountDue)
@@ -874,6 +884,7 @@ export function buildParentPortalSnapshotForStudent(
   // current cycle is fully paid, and 0 while nothing is paid yet.
   let cycleTotal: number | undefined;
   let cyclePaid: number | undefined;
+  let cycleDiscount: number | undefined;
   if (cyclePricing && cyclePricing.cycleLength > 1 && (cyclePricing.amountDue || 0) > 0) {
     // Review18 #21: while cycles are due, the fee total is the gross
     // of those same due cycles (amountDue sums them all) — fee, paid
@@ -890,6 +901,10 @@ export function buildParentPortalSnapshotForStudent(
         ? cycleTotal
         // #18: mid-cycle partial — show what was actually paid.
         : Math.min(cycleTotal, Math.max(0, fallbackCyclePaid));
+    // Review19 #35: fee − discount − paid = due must hold on screen.
+    cycleDiscount = hasDueCycle
+      ? Math.min(cycleTotal, Math.max(0, dueCycleDiscountSum))
+      : 0;
   }
 
   // --- Latest feedback text (newest report first) + note history (A4).
@@ -1432,7 +1447,7 @@ export function buildParentPortalSnapshotForStudent(
       cycleDue,
       // A3: full cycle fee + paid-so-far — only when a real cycle price
       // exists; absent otherwise (never invented).
-      ...(cycleTotal !== undefined ? { cycleTotal, cyclePaid: cyclePaid ?? 0 } : {})
+      ...(cycleTotal !== undefined ? { cycleTotal, cyclePaid: cyclePaid ?? 0, cycleDiscount: cycleDiscount ?? 0 } : {})
     },
     feedback,
     lastUpdatedAt: new Date().toISOString(),

@@ -159,9 +159,122 @@ export const notificationSoundToAlarmTone = (
   }
 };
 
+/**
+ * Spontaneous-alarm guard (2026-12-17, "صوت منبه بيشتغل مرة لوحده"):
+ * Capacitor's LocalNotifications plugin fires
+ * localNotificationReceived with retainUntilConsumed=true, so a
+ * notification delivered while no JS listener was registered (app
+ * starting, listener re-registering) is REPLAYED to the next
+ * listener — and this in-app ring then played the alarm on app
+ * open, long after the notification itself. The old fallback also
+ * mapped every unknown channel (worship adhan/before-prayer/azkar,
+ * app-update, OTA's channel-less notification, generic system
+ * notifications on the reminders channel) to the lesson-reminder
+ * sound, so those rang the digital alarm in-app on top of their
+ * own channel sound. Only a FRESH delivery on a known lesson
+ * channel may ring in-app now; channel sounds and the native
+ * full-adhan exact alarm are untouched.
+ */
+export const IN_APP_NOTIFICATION_SOUND_FRESH_MS = 180000;
+
+const IN_APP_SOUND_CHANNEL_PREFIXES = [
+  'lesson_alarm',
+  'lessons_reminders',
+  'lesson_start',
+  'payment_due',
+  'daily_summary',
+  'attendance_reminder'
+] as const;
+
+export interface InAppNotificationSoundInput {
+  id?: number;
+  title?: string;
+  body?: string;
+  channelId?: string;
+  extra?: Record<string, any>;
+  schedule?: { at?: string | number | Date };
+}
+
+function notificationScheduledAtMs(
+  notification: InAppNotificationSoundInput
+): number {
+  const raw = notification.extra?.atEpoch ?? notification.schedule?.at;
+  if (raw instanceof Date) return raw.getTime();
+  if (typeof raw === 'number') return raw;
+  if (typeof raw === 'string' && raw) return new Date(raw).getTime();
+  return NaN;
+}
+
+export function shouldPlayInAppNotificationSound(
+  notification: InAppNotificationSoundInput | null | undefined,
+  nowMs: number = Date.now()
+): boolean {
+  if (!notification) return false;
+  const channelId = String(notification.channelId || '');
+  const extra = notification.extra || {};
+  // Worship rings through its own channels / the native adhan
+  // alarm — never through the lesson-alarm synthesizer.
+  if (extra.worship === true || channelId.startsWith('worship_')) return false;
+  if (typeof notification.id === 'number'
+    && ((notification.id >= 20000000 && notification.id <= 20999999)
+      // Reserved update/timer ids (RESERVED_NOTIFICATION_IDS below).
+      || notification.id === 9999
+      || notification.id === 777001
+      || notification.id === 987001)) {
+    return false;
+  }
+  if (!IN_APP_SOUND_CHANNEL_PREFIXES.some(prefix => channelId.startsWith(prefix))) {
+    return false;
+  }
+  // Generic system notifications (daily inspiration, past-pending
+  // lessons) ride the lessons_reminders channel but are not lesson
+  // reminders — their short channel sound is enough, no alarm tone.
+  if (channelId.startsWith('lessons_reminders')
+    && !extra.category && !extra.lessonId && !extra.isAlarm) {
+    return false;
+  }
+  // Retained/stale replay: the notification already rang at its
+  // scheduled time; opening the app must not ring it again.
+  const atMs = notificationScheduledAtMs(notification);
+  if (Number.isFinite(atMs)
+    && (nowMs - atMs > IN_APP_NOTIFICATION_SOUND_FRESH_MS
+      || atMs - nowMs > 60000)) {
+    return false;
+  }
+  return true;
+}
+
+const claimedInAppSoundAt = new Map<string, number>();
+
+/** shouldPlay + one ring per delivery (duplicate listeners from
+ * effect re-registration used to restart the alarm). */
+export function claimInAppNotificationSound(
+  notification: InAppNotificationSoundInput | null | undefined,
+  nowMs: number = Date.now()
+): boolean {
+  if (!shouldPlayInAppNotificationSound(notification, nowMs)) return false;
+  const n = notification as InAppNotificationSoundInput;
+  const atMs = notificationScheduledAtMs(n);
+  const key = [
+    typeof n.id === 'number' ? n.id : `${n.title || ''}|${n.body || ''}`,
+    Number.isFinite(atMs) ? atMs : '',
+    String(n.channelId || '')
+  ].join('|');
+  for (const [claimedKey, claimedAt] of Array.from(claimedInAppSoundAt.entries())) {
+    if (nowMs - claimedAt > 30000) claimedInAppSoundAt.delete(claimedKey);
+  }
+  const lastClaimedAt = claimedInAppSoundAt.get(key);
+  if (lastClaimedAt !== undefined && nowMs - lastClaimedAt < 5000) return false;
+  claimedInAppSoundAt.set(key, nowMs);
+  return true;
+}
+
 export function playChosenNotificationSound(channelId: string, isAlarm: boolean): void {
   const eff = activeChannelSettings;
   if (!eff || eff.masterEnabled === false) return;
+  // Defense in depth (see guard above): unknown/worship/update
+  // channels never fall back to the lesson-reminder alarm tone.
+  if (!IN_APP_SOUND_CHANNEL_PREFIXES.some(prefix => channelId.startsWith(prefix))) return;
   try {
     if (isAlarm || channelId.startsWith('lesson_alarm')) {
       if (eff.alarmModeEnabled === false) {
@@ -750,7 +863,7 @@ export function __hasWebSnoozeTimerForTests(lessonId: string): boolean {
  * extra was lost). Web: clear the tracked timers. */
 export const cancelSnoozedLessonAlarms = async (
   lessonIds?: string[] | null
-): Promise<void> => {
+): Promise<boolean> => {
   const wanted = lessonIds ? new Set(lessonIds.map(String)) : null;
   for (const [lessonId, timer] of Array.from(webSnoozeTimers.entries())) {
     if (!wanted || wanted.has(lessonId)) {
@@ -758,7 +871,7 @@ export const cancelSnoozedLessonAlarms = async (
       webSnoozeTimers.delete(lessonId);
     }
   }
-  if (!Capacitor.isNativePlatform()) return;
+  if (!Capacitor.isNativePlatform()) return true;
   try {
     const pending = await LocalNotifications.getPending();
     const ids = new Set<number>();
@@ -776,8 +889,10 @@ export const cancelSnoozedLessonAlarms = async (
         notifications: Array.from(ids).map((id) => ({ id }))
       });
     }
+    return true;
   } catch (err) {
     console.warn('cancelSnoozedLessonAlarms failed:', err);
+    return false;
   }
 };
 
@@ -1000,8 +1115,9 @@ export const cancelAllScheduledNotifications = async (
 ): Promise<boolean> => {
   // R15-32: an explicit cancel-all (settings / wipe / master off)
   // must also stop web snooze timers, not only native pending ones.
+  let snoozeOk = true;
   if (options?.includeSnoozed === true) {
-    await cancelSnoozedLessonAlarms();
+    snoozeOk = await cancelSnoozedLessonAlarms();
   }
   let nativeOk = true;
   if (Capacitor.isNativePlatform()) {
@@ -1023,12 +1139,19 @@ export const cancelAllScheduledNotifications = async (
     }
   }
 
+  let webOk = true;
   try {
-    localStorage.removeItem(WEB_SCHEDULED_NOTIFS_KEY);
-    return nativeOk;
+    // No web store at all (non-browser runtime) = nothing to cancel.
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(WEB_SCHEDULED_NOTIFS_KEY);
+    }
   } catch {
-    return false;
+    webOk = false;
   }
+  // R19-22: report the failure that matters on this platform —
+  // a web-store cleanup failure on native must not read as a
+  // failed native cancel (and vice versa).
+  return snoozeOk && (Capacitor.isNativePlatform() ? nativeOk : webOk);
 };
 
 /**
@@ -1126,8 +1249,12 @@ const rebuildAllNotificationSchedulesInternal = async (
     // R15-32: master OFF means off — a snoozed alarm used to survive
     // this rebuild (cancel-all excluded snoozed by default) and ring
     // anyway minutes later.
-    await cancelAllScheduledNotifications({ includeSnoozed: true });
-    return { count: 0, nextScheduledTime: null };
+    const cancelled = await cancelAllScheduledNotifications({ includeSnoozed: true });
+    // R19-22: master OFF with a failed cancel means old reminders
+    // may still ring — report it, never a clean "off".
+    return cancelled
+      ? { count: 0, nextScheduledTime: null }
+      : { count: 0, nextScheduledTime: null, error: 'Failed to cancel existing notifications; some reminders may still fire.' };
   }
 
   // 3. Re-init native channels with configured priority & sound
@@ -1483,7 +1610,18 @@ const rebuildAllNotificationSchedulesInternal = async (
         (n: any) => shouldCancelPendingNotification(n)
       );
     } catch { previousPending = []; }
-    await cancelAllScheduledNotifications();
+    const cancelledOld = await cancelAllScheduledNotifications();
+    if (!cancelledOld) {
+      // R19-22: scheduling the new batch over a failed cancel
+      // left cancelled/rescheduled lessons' old reminders in the
+      // OS queue to ring later, beside the new set. Keep the old
+      // set (still mostly valid), schedule nothing, report it.
+      return {
+        count: 0,
+        nextScheduledTime: null,
+        error: 'Failed to cancel existing notifications; new schedule was not applied.'
+      };
+    }
     if (sortedNativeBatch.length > 0) {
       try {
         await LocalNotifications.schedule({ notifications: sortedNativeBatch });
@@ -1506,7 +1644,11 @@ const rebuildAllNotificationSchedulesInternal = async (
       scheduledCount = 0;
     }
   } else {
-    await cancelAllScheduledNotifications();
+    const cancelledOld = await cancelAllScheduledNotifications();
+    if (!cancelledOld) {
+      scheduleError = 'Failed to cancel existing notifications; new schedule was not applied.';
+      scheduledCount = 0;
+    }
   }
 
   if (!scheduleError) {
@@ -1554,8 +1696,14 @@ export const setupNotificationActionListener = (
       const recSub = LocalNotifications.addListener('localNotificationReceived', (notification) => {
         const extra = notification.extra || {};
         const channelId = String(notification.channelId || '');
-        // R18-33: ring the chosen sound/alarm tone in-app.
-        playChosenNotificationSound(channelId, Boolean(extra.isAlarm));
+        // R18-33: ring the chosen sound/alarm tone in-app — but only
+        // for a fresh lesson-channel delivery. Capacitor retains
+        // this event until a listener registers, so an unguarded
+        // ring replayed the alarm spontaneously on app open, and
+        // worship/update notifications rang the lesson alarm too.
+        if (claimInAppNotificationSound(notification as any)) {
+          playChosenNotificationSound(channelId, Boolean(extra.isAlarm));
+        }
         // If an alarm notification is received
         if (extra.isAlarm || channelId.startsWith('lesson_alarm')) {
           onAction({ actionId: 'ALARM_RECEIVED', lessonId: extra.lessonId, extra });

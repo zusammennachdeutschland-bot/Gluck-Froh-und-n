@@ -130,6 +130,20 @@ export function applySetItemGermanEdit(
       item.exampleSentenceGerman.toLowerCase().includes(bareWord.toLowerCase())
         ? item.exampleSentenceArabic
         : undefined,
+    // Review19 #30: the sentence-builder elements (and the legacy
+    // `example` / embedded verbEntry) describe the OLD word too —
+    // Katze -> Hund kept a builder sentence built around Katze.
+    sentence4Elements:
+      bareWord &&
+      item.sentence4Elements &&
+      item.sentence4Elements.join(' ').toLowerCase().includes(bareWord.toLowerCase())
+        ? item.sentence4Elements
+        : undefined,
+    example:
+      bareWord && item.example && item.example.toLowerCase().includes(bareWord.toLowerCase())
+        ? item.example
+        : undefined,
+    verbEntry: undefined,
     ...(isVerb
       ? verbMatch
         ? {

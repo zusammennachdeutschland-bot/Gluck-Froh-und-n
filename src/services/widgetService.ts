@@ -1,7 +1,7 @@
 import { Preferences as CapacitorPreferences } from '@capacitor/preferences';
 import { registerPlugin } from '@capacitor/core';
 import { Lesson, Student, PaymentRecord, TodoItem, Group, TeacherProfile, FinanceInstallment, FinanceRecurring } from '../types';
-import { formatLocalDate, parseTime, formatTimeDisplay, parseLocalDate } from '../utils/timeUtils';
+import { formatLocalDate, parseTime, formatTime, formatTimeDisplay, parseLocalDate } from '../utils/timeUtils';
 import { calculateDuePaymentCycles } from '../utils/paymentUtils';
 import { calculateOverallAttendance } from '../utils/lessonUtils';
 import { buildWhatsAppUrl, formatWhatsAppPhone } from '../utils/phoneUtils';
@@ -477,8 +477,11 @@ export const selectWidgetScheduleLessons = (
   todayStr: string,
   maxEntries: number = WIDGET_SCHEDULE_MAX_ENTRIES
 ): Lesson[] => {
+  // R19-21: chronological, not textual — "10:00 AM" < "3:00 PM"
+  // as strings is false ("1" < "3" puts 3 PM first), so the cap
+  // kept/dropped the wrong lessons. parseTime honours 12h/Arabic.
   const byDateTime = (a: Lesson, b: Lesson) =>
-    a.date.localeCompare(b.date) || (a.time || '').localeCompare(b.time || '');
+    a.date.localeCompare(b.date) || parseTime(a.time || '') - parseTime(b.time || '');
   const inWindow = (Array.isArray(lessons) ? lessons : [])
     .filter((l) => l && l.date >= startStr && l.date <= endStr && !l.deleted && l.status !== 'cancelled')
     .sort(byDateTime);
@@ -526,7 +529,9 @@ export const syncInteractiveScheduleToWidget = async (
         id: l.id,
         date: l.date,
         time: formatTime12h(l.time),
-        rawTime: l.time,
+        // R19-21: canonical 24h sort key — the native widget sorted
+        // rawTime as text, so 12h times ordered wrong on device.
+        rawTime: formatTime(parseTime(l.time || '')),
         title: l.title || l.studentName || l.groupName || 'حصة',
         status: l.status,
         details: details.trim()

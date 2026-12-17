@@ -352,7 +352,10 @@ export const FinanceInstallments: React.FC = () => {
                 <div className="absolute inset-0 bg-surface/95 backdrop-blur-sm rounded-xl p-3 flex flex-col justify-center border border-primary/30 z-10 animate-in fade-in zoom-in-95">
                   <h4 className="font-bold text-center text-text-main text-xs mb-2">
                     {_t('تأكيد سداد القسط', 'Confirm Installment Payment', 'Ratenzahlung bestätigen')}
-                    <span className="block text-sm text-primary font-black mt-0.5 font-sans">{instAmt.toLocaleString()} {accountCurrencyOf(inst.accountId, financeAccounts)}</span>
+                    {/* Review19 #9: show what will actually be booked
+                        (the capped remainder, e.g. 100 of a 1000
+                        installment), never the nominal installment. */}
+                    <span className="block text-sm text-primary font-black mt-0.5 font-sans">{installmentBookAmount(instAmt, remAmt, paidCount + 1 >= totalCount && paidCount < totalCount).toLocaleString()} {accountCurrencyOf(inst.accountId, financeAccounts)}</span>
                   </h4>
                   <div className="mb-2 max-w-xs mx-auto w-full">
                     <label className="block text-[10px] text-text-muted mb-0.5">{_t('حساب السحب', 'Deduct from Account', 'Konto')}</label>

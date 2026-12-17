@@ -71,6 +71,24 @@ const divergedMarkerKey = (key: string): string => `${DIVERGED_MARKER_PREFIX}${k
 // evicting an unconfirmed key can delete its sole copy (problem 5).
 const confirmedInPrimaryDb = new Set<string>();
 
+/** R19-5: a mirror carrying a divergence marker is NEWER than the
+ * primary copy (its primary write failed) — it is the sole copy of
+ * the newest value, never redundant. `confirmedInPrimaryDb` alone
+ * said otherwise: the key was confirmed by an EARLIER write, then
+ * diverged, and a later quota eviction deleted the newest mirror
+ * and resurrected the stale primary value. Eviction must check the
+ * marker, not just the session confirmation. */
+const hasDivergedMirror = (key: string): boolean => {
+  try {
+    return typeof localStorage !== 'undefined'
+      && localStorage.getItem(divergedMarkerKey(key)) !== null;
+  } catch {
+    return true; // cannot prove redundancy — do not evict
+  }
+};
+const isEvictableMirror = (key: string): boolean =>
+  confirmedInPrimaryDb.has(key) && !hasDivergedMirror(key);
+
 export const isQuotaExceededError = (err: unknown): boolean => {
   if (!err || typeof err !== 'object') return false;
   const e = err as any;
@@ -171,7 +189,7 @@ export const safeLocalStorageSetItem = (
       // copy may be the sole copy and eviction destroys it (problem 5).
       for (const evictKey of HEAVY_EVICTABLE_LOCALSTORAGE_KEYS) {
         if (evictKey === key) continue;
-        if (!confirmedInPrimaryDb.has(evictKey)) continue;
+        if (!isEvictableMirror(evictKey)) continue; // R19-5: diverged mirror is the newest copy
         try {
           localStorage.removeItem(evictKey);
         } catch {
@@ -342,6 +360,11 @@ async function performWrite(key: string, value: unknown): Promise<void> {
   // serves + heals from it, and still throw: the caller must know the
   // primary copy is not durable instead of believing the save landed.
   if (primaryDbActive && !savedInForage && savedInLocalStorage && forageError) {
+    // R19-5: the primary copy just became the STALE one — drop the
+    // session confirmation so no eviction path treats the mirror as
+    // redundant (the marker check in isEvictableMirror is the belt;
+    // this is the braces for a marker write that itself failed).
+    confirmedInPrimaryDb.delete(key);
     // The marker itself can fail on the same quota that just bit us.
     // Retry after evicting confirmed-redundant heavy keys; if it still
     // cannot persist, delete the STALE primary copy instead so the
@@ -354,7 +377,7 @@ async function performWrite(key: string, value: unknown): Promise<void> {
         markerSaved = true;
       } catch {
         for (const evictKey of HEAVY_EVICTABLE_LOCALSTORAGE_KEYS) {
-          if (evictKey === key || !confirmedInPrimaryDb.has(evictKey)) continue;
+          if (evictKey === key || !isEvictableMirror(evictKey)) continue; // R19-5
           try { localStorage.removeItem(evictKey); } catch { /* ignore */ }
         }
       }

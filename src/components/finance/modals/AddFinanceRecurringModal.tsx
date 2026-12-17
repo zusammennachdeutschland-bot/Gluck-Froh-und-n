@@ -3,7 +3,7 @@ import { useApp } from '../../../context/AppContext';
 import { X, Save, Repeat, Bell, Wallet } from 'lucide-react';
 import { FinanceRecurring } from '../../../types';
 import { formatLocalDate } from '../../../utils/timeUtils';
-import { resolveRecurringCategoryId } from '../../../services/financeService';
+import { defaultNewFinanceAccountId, resolveRecurringCategoryId } from '../../../services/financeService';
 
 interface AddFinanceRecurringModalProps {
   onClose: () => void;
@@ -21,7 +21,9 @@ export const AddFinanceRecurringModal: React.FC<AddFinanceRecurringModalProps> =
   // of silently persisting through every save.
   const [categoryId, setCategoryId] = useState(() =>
     resolveRecurringCategoryId(financeCategories, existingRecurring?.type || 'expense', existingRecurring?.categoryId));
-  const [accountId, setAccountId] = useState(existingRecurring?.accountId || (financeAccounts.find(a => !a.deleted)?.id || ''));
+  // Review19 #36: a NEW bill preselects only a live account — never a
+  // suspended one the select does not list.
+  const [accountId, setAccountId] = useState(existingRecurring?.accountId || defaultNewFinanceAccountId(financeAccounts));
   const [frequency, setFrequency] = useState<FinanceRecurring['frequency']>(existingRecurring?.frequency || 'monthly');
   const [startDate, setStartDate] = useState(existingRecurring?.startDate || formatLocalDate());
   const [nextDueDate, setNextDueDate] = useState(existingRecurring?.nextDueDate || formatLocalDate());
@@ -36,7 +38,10 @@ export const AddFinanceRecurringModal: React.FC<AddFinanceRecurringModalProps> =
     // Review17 #19: never save a category whose type differs from the
     // recurring's type, whatever state holds.
     const saveCategoryId = resolveRecurringCategoryId(financeCategories, type, categoryId);
-    if (!name.trim() || !(parsedAmount > 0) || !saveCategoryId || !accountId) return;
+    // Review19 #36: the saved account must be one the select offers.
+    const accountSelectable = financeAccounts.some(a =>
+      a.id === accountId && !a.deleted && (a.isActive !== false || a.id === existingRecurring?.accountId));
+    if (!name.trim() || !(parsedAmount > 0) || !saveCategoryId || !accountId || !accountSelectable) return;
 
     // Review 2026-12-16 (#7): record the intended due day so paying a
     // Jan-31 bill through February returns to the 31st in March. Only

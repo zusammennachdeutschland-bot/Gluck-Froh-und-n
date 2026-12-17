@@ -278,4 +278,12 @@
          appear over other apps. Granted by the user in Android
          settings from Worship settings; never auto-requested. -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- Worship (2026-12-17 heads-up fix): full-screen intent for
+         the adhan notification (AdhanService). Without this the
+         intent is ignored; with it, locked/off screen launches
+         the adhan screen and unlocked floats as heads-up.
+         Android 14+ may still require the user grant under
+         Special app access > Full-screen notifications, in which
+         case it degrades to heads-up, never shade-only. -->
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
 </manifest>

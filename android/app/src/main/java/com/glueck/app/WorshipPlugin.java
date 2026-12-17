@@ -46,10 +46,29 @@ public class WorshipPlugin extends Plugin {
                             ALARM_CODE_BASE + scheduled, intent,
                             PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
                     if (am != null) {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                            am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi);
+                        // 2026-12-17: setExactAndAllowWhileIdle throws
+                        // SecurityException when exact alarms are not
+                        // granted (Android 12+, SCHEDULE_EXACT_ALARM
+                        // is user-granted) — the old code swallowed
+                        // it per alarm, scheduled 0, and JS had
+                        // already suppressed the Capacitor adhan, so
+                        // no adhan alert existed at all. Fall back
+                        // to an inexact allow-while-idle alarm (may
+                        // drift minutes in Doze) so the adhan still
+                        // fires; granting "Alarms & reminders"
+                        // restores exactness.
+                        boolean exactAllowed = Build.VERSION.SDK_INT < Build.VERSION_CODES.S
+                                || am.canScheduleExactAlarms();
+                        if (exactAllowed) {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi);
+                            } else {
+                                am.setExact(AlarmManager.RTC_WAKEUP, at, pi);
+                            }
+                        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi);
                         } else {
-                            am.setExact(AlarmManager.RTC_WAKEUP, at, pi);
+                            am.set(AlarmManager.RTC_WAKEUP, at, pi);
                         }
                         scheduled++;
                     }
@@ -58,6 +77,9 @@ public class WorshipPlugin extends Plugin {
         }
         JSObject ret = new JSObject();
         ret.put("scheduled", scheduled);
+        AlarmManager am = (AlarmManager) getContext().getSystemService(Context.ALARM_SERVICE);
+        ret.put("exactAllowed", Build.VERSION.SDK_INT < Build.VERSION_CODES.S
+                || (am != null && am.canScheduleExactAlarms()));
         call.resolve(ret);
     }
 

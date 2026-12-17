@@ -77,11 +77,6 @@ function groupHasDay(group: Group, dayKey: string): boolean {
   return false;
 }
 
-function getGroupDayTimeMinutes(group: Group, dayKey: string): number {
-  const all = getGroupDayTimesMinutes(group, dayKey);
-  return all.length > 0 ? all[0] : -1;
-}
-
 /** S8-137: ALL of the group's slots that day, not just the first. */
 function getGroupDayTimesMinutes(group: Group, dayKey: string): number[] {
   const times: number[] = [];
@@ -163,6 +158,28 @@ export function detectCurrentScheduledGroup(
   };
 }
 
+/** Every slot time the group has on any day (minutes since midnight). */
+function getAllGroupTimesMinutes(group: Group): number[] {
+  const times: number[] = [];
+  if (group.schedules && group.schedules.length > 0) {
+    for (const s of group.schedules) {
+      const mins = timeToMinutes(s.time);
+      if (mins >= 0) times.push(mins);
+    }
+    if (times.length > 0) return times;
+  }
+  if (group.scheduleDayTimes) {
+    for (const key of Object.keys(group.scheduleDayTimes)) {
+      const mins = timeToMinutes(group.scheduleDayTimes[key]);
+      if (mins >= 0) times.push(mins);
+    }
+    if (times.length > 0) return times;
+  }
+  const mins = timeToMinutes(group.scheduleTime);
+  if (mins >= 0) times.push(mins);
+  return times;
+}
+
 export function filterGroupsByDayAndTime(
   groups: Group[] = [],
   filterDay: string = 'all',
@@ -177,14 +194,24 @@ export function filterGroupsByDayAndTime(
     }
 
     // Time filter ('morning': 8-12, 'afternoon': 12-17, 'evening': 17+)
+    // Review19 #33: (a) a group with NO slot in the chosen range must
+    // not pass — the old code skipped the check when no time matched
+    // today, so "evening" listed morning groups from other days;
+    // (b) EVERY slot counts, not just the first — a group whose
+    // second slot that day is in the evening belongs in "evening".
+    // With no day chosen, slots on any day count.
     if (filterTime !== 'all') {
-      const mins = getGroupDayTimeMinutes(g, filterDay !== 'all' ? filterDay : getDayKeyFromDate());
-      if (mins >= 0) {
+      const candidateMinutes = filterDay !== 'all'
+        ? getGroupDayTimesMinutes(g, filterDay)
+        : getAllGroupTimesMinutes(g);
+      const inRange = candidateMinutes.some((mins) => {
         const hours = mins / 60;
-        if (filterTime === 'morning' && (hours < 8 || hours >= 12)) return false;
-        if (filterTime === 'afternoon' && (hours < 12 || hours >= 17)) return false;
-        if (filterTime === 'evening' && hours < 17) return false;
-      }
+        if (filterTime === 'morning') return hours >= 8 && hours < 12;
+        if (filterTime === 'afternoon') return hours >= 12 && hours < 17;
+        if (filterTime === 'evening') return hours >= 17;
+        return true;
+      });
+      if (!inRange) return false;
     }
 
     return true;

@@ -62,6 +62,22 @@ export function partiallyRecordedRemaining(
   return { recorded, remaining };
 }
 
+/**
+ * Review19 #3: cycles a confirm tap may record under the day filter.
+ * The filter narrows what the teacher SEES — a selected cycle hidden
+ * by it must never be confirmed unseen. No filter = the whole
+ * selection. Pure.
+ */
+export function confirmableCyclesForDayFilter<T extends { id: string }>(
+  selected: T[],
+  visible: T[],
+  day: string
+): T[] {
+  if (!day) return selected;
+  const visibleIds = new Set((visible || []).map((c) => c.id));
+  return (selected || []).filter((c) => visibleIds.has(c.id));
+}
+
 export interface AutoPaymentDetectionCardProps {
   students: Student[];
   dueCycles: DuePaymentCycle[];
@@ -119,12 +135,23 @@ export const AutoPaymentDetectionCard: React.FC<AutoPaymentDetectionCardProps> =
   const [dayFilter, setDayFilter] = useState<Record<string, string>>({});
   // Review17 #3: receiving account per card (default: channel match).
   const [chosenAccount, setChosenAccount] = useState<Record<string, string>>({});
+  // Review19 #7: only an active EGP account may receive a detected
+  // (EGP) transfer — suspended/foreign-currency accounts are not even
+  // offered, so the money can never land somewhere other than the
+  // account the card shows.
   const liveAccounts = useMemo(
-    () => (financeAccounts || []).filter((a) => a && !a.deleted),
+    () => (financeAccounts || []).filter((a) =>
+      a && !a.deleted && a.isActive !== false
+      && (a.currency || 'EGP').toUpperCase() === 'EGP'),
     [financeAccounts]
   );
-  const accountFor = (transfer: DetectedTransfer): string =>
-    chosenAccount[transfer.id] ?? suggestTransferAccountId(transfer, liveAccounts) ?? '';
+  const accountFor = (transfer: DetectedTransfer): string => {
+    const chosen = chosenAccount[transfer.id];
+    if (chosen && liveAccounts.some((a) => a.id === chosen)) return chosen;
+    // Channel suggestion, else the first eligible account — either way
+    // the select SHOWS it; there is no hidden "default" destination.
+    return suggestTransferAccountId(transfer, liveAccounts) ?? liveAccounts[0]?.id ?? '';
+  };
 
   const activeStudents = useMemo(
     () => (students || []).filter((s) => s && !s.deleted && s.status !== 'archived'),
@@ -270,8 +297,25 @@ export const AutoPaymentDetectionCard: React.FC<AutoPaymentDetectionCardProps> =
   // call fails, nothing is marked confirmed and the card stays pending.
   const handleConfirm = async (transfer: DetectedTransfer) => {
     const studentId = studentFor(transfer);
-    const selected = selectedCyclesFor(transfer);
+    // Review19 #3: confirm records only the selected cycles the day
+    // filter currently SHOWS — never a hidden one.
+    const day = dayFilter[transfer.id] || '';
+    const visible = day
+      ? familyCyclesFor(studentId).filter((c) => cycleHasLessonOnDay(c, day))
+      : selectedCyclesFor(transfer);
+    const selected = confirmableCyclesForDayFilter(selectedCyclesFor(transfer), visible, day);
     if (!studentId || selected.length === 0) return;
+    // Review19 #7: with accounts known, the money must land in the
+    // exact account the card shows — no eligible account, no confirm
+    // (never a silent redirect to the default).
+    if (financeAccounts !== undefined && !accountFor(transfer)) {
+      triggerToast(_t(
+        'لا يوجد حساب جنيه نشط لاستلام التحويل — فعّل حساباً بالجنيه أولاً.',
+        'No active EGP account to receive this transfer — activate an EGP account first.',
+        'Kein aktives EGP-Konto für diese Überweisung – bitte zuerst ein EGP-Konto aktivieren.'
+      ));
+      return;
+    }
     // Defence in depth: a 0 amount never records (ingest already rejects it).
     for (const cycle of selected) {
       if (transfer.amount <= 0 || cycle.amountDue <= 0) return;
@@ -493,12 +537,20 @@ export const AutoPaymentDetectionCard: React.FC<AutoPaymentDetectionCardProps> =
               ? familyAll.filter((c) => cycleHasLessonOnDay(c, day))
               : familyAll;
             const coverage = coverageFor(transfer);
-            const selected = selectedCyclesFor(transfer);
+            // Review19 #3: totals/confirm read the VISIBLE selection;
+            // hidden selected cycles stay chosen but unconfirmed, and
+            // the confirm button never vanishes just because the
+            // filter hides everything (it disables with a note).
+            const rawSelected = selectedCyclesFor(transfer);
+            const selected = confirmableCyclesForDayFilter(rawSelected, familyCycles, day);
+            const hiddenSelectedCount = rawSelected.length - selected.length;
             const selectedTotal = selected.reduce((sum, c) => sum + (Number(c.amountDue) || 0), 0);
-            const hasDueCycles = familyCycles.length > 0;
+            const hasDueCycles = familyAll.length > 0;
             // Confirm stays possible for a partial amount (old behaviour:
             // one cycle selected, amount < its due → partial payment).
-            const canConfirm = Boolean(studentId && selected.length > 0 && transfer.amount > 0);
+            // Review19 #7: and only into a shown eligible account.
+            const canConfirm = Boolean(studentId && selected.length > 0 && transfer.amount > 0
+              && (financeAccounts === undefined || accountFor(transfer)));
             const studentOptions = day
               ? activeStudents.filter(
                   (s) =>
@@ -626,6 +678,15 @@ export const AutoPaymentDetectionCard: React.FC<AutoPaymentDetectionCardProps> =
                   {/* Review17 #3: receiving account — defaults to the
                       channel's account (bank/wallet), never silently
                       the default cash account. */}
+                  {financeAccounts !== undefined && liveAccounts.length === 0 && (
+                    <p className="text-[11px] font-bold text-amber-600">
+                      {_t(
+                        'لا يوجد حساب جنيه نشط لاستلام التحويل — فعّل حساباً بالجنيه أولاً.',
+                        'No active EGP account to receive this transfer — activate an EGP account first.',
+                        'Kein aktives EGP-Konto für diese Überweisung – bitte zuerst ein EGP-Konto aktivieren.'
+                      )}
+                    </p>
+                  )}
                   {liveAccounts.length > 0 && (
                     <label className="text-[11px] font-bold space-y-1 block">
                       <span>{_t('وصل على حساب', 'Received in account', 'Eingegangen auf Konto')}</span>
@@ -636,9 +697,6 @@ export const AutoPaymentDetectionCard: React.FC<AutoPaymentDetectionCardProps> =
                         }
                         className="w-full h-8 text-xs bg-surface border border-surface-border rounded-lg px-2 outline-none"
                       >
-                        <option value="">
-                          {_t('— الحساب الافتراضي —', '— Default account —', '— Standardkonto —')}
-                        </option>
                         {liveAccounts.map((a) => (
                           <option key={a.id} value={a.id}>
                             {a.name}
@@ -666,6 +724,26 @@ export const AutoPaymentDetectionCard: React.FC<AutoPaymentDetectionCardProps> =
                       </p>
                     ) : (
                       <div className="space-y-1">
+                        {/* Review19 #3: hidden-by-filter selections are
+                            named, never silently confirmed. */}
+                        {day && familyCycles.length === 0 && (
+                          <p className="font-normal text-amber-600">
+                            {_t(
+                              'فلتر اليوم يخفي كل الدورات — امسح الفلتر لعرضها وتأكيدها.',
+                              'The day filter hides every cycle — clear it to see and confirm them.',
+                              'Der Tagesfilter blendet alle Zyklen aus – bitte löschen, um sie zu sehen und zu bestätigen.'
+                            )}
+                          </p>
+                        )}
+                        {hiddenSelectedCount > 0 && (
+                          <p className="font-normal text-amber-600">
+                            {_t(
+                              `${hiddenSelectedCount} دورة مختارة مخفية بالفلتر — لن تُؤكَّد الآن.`,
+                              `${hiddenSelectedCount} selected cycle(s) hidden by the filter — they will not be confirmed now.`,
+                              `${hiddenSelectedCount} ausgewählte(r) Zyklus/Zyklen durch den Filter ausgeblendet – sie werden jetzt nicht bestätigt.`
+                            )}
+                          </p>
+                        )}
                         {familyCycles.map((c) => {
                           const checked = selected.some((s) => s.id === c.id);
                           return (
@@ -678,7 +756,9 @@ export const AutoPaymentDetectionCard: React.FC<AutoPaymentDetectionCardProps> =
                                 checked={checked}
                                 onChange={() =>
                                   setChosenCycles((prev) => {
-                                    const current = prev[transfer.id] ?? selected.map((s) => s.id);
+                                    // #3: toggle against the FULL selection,
+                                    // so filtering never drops hidden picks.
+                                    const current = prev[transfer.id] ?? rawSelected.map((s) => s.id);
                                     const next = checked
                                       ? current.filter((id) => id !== c.id)
                                       : [...current, c.id];

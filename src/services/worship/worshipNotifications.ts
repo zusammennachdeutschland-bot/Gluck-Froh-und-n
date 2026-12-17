@@ -53,12 +53,74 @@ export function isWorshipNotificationId(id: number): boolean {
 
 export type WorshipNotificationKind = 'adhan' | 'beforePrayer' | 'sahoor' | 'azkar';
 
+/**
+ * Channel ids are v2 (2026-12-17 heads-up fix, "مش بتظهر عائمة"):
+ * Android freezes a channel's importance/sound/vibration at first
+ * creation — re-creating a v1 id with new values is silently
+ * ignored, and a v1 channel the user/OEM demoted stays demoted.
+ * The v1 azkar channel was IMPORTANCE_DEFAULT (3) with vibration
+ * off, which NEVER peeks/heads-up by design; fresh v2 ids are the
+ * only way to guarantee every worship kind floats. Legacy v1 ids
+ * are deleted in initWorshipNotificationChannels so Android
+ * settings shows only the live channels.
+ */
 export const WORSHIP_CHANNELS: Record<WorshipNotificationKind, string> = {
-  adhan: 'worship_adhan_v1',
-  beforePrayer: 'worship_reminder_v1',
-  sahoor: 'worship_sahoor_v1',
-  azkar: 'worship_azkar_v1',
+  adhan: 'worship_adhan_v2',
+  beforePrayer: 'worship_reminder_v2',
+  sahoor: 'worship_sahoor_v2',
+  azkar: 'worship_azkar_v2',
 };
+
+export const LEGACY_WORSHIP_CHANNEL_IDS: readonly string[] = [
+  'worship_adhan_v1',
+  'worship_reminder_v1',
+  'worship_sahoor_v1',
+  'worship_azkar_v1',
+];
+
+export interface WorshipChannelSpec {
+  kind: WorshipNotificationKind;
+  id: string;
+  name: string;
+  description: string;
+  /** Android importance: heads-up/peek requires >= 4 (HIGH). */
+  importance: Importance;
+  sound: string;
+  vibration: boolean;
+}
+
+/**
+ * Every worship channel is HIGH-or-above with a sound AND
+ * vibration: importance >= 4 is what makes Android float the
+ * notification (heads-up) instead of only filing it in the shade,
+ * and sound/vibration is the alert that accompanies the peek.
+ * (Capacitor hardcodes PRIORITY_DEFAULT on the notification
+ * itself, so on Android 8+ the channel is the only lever.)
+ */
+export const WORSHIP_CHANNEL_SPECS: readonly WorshipChannelSpec[] = [
+  {
+    kind: 'adhan', id: WORSHIP_CHANNELS.adhan,
+    name: 'الأذان (Adhan)', description: 'تنبيه عند دخول وقت كل صلاة',
+    importance: 5 as Importance, sound: 'notif_bell', vibration: true,
+  },
+  {
+    kind: 'beforePrayer', id: WORSHIP_CHANNELS.beforePrayer,
+    name: 'التذكير قبل الصلاة (Before Prayer)',
+    description: 'تذكير قبل وقت الصلاة بعدد دقائق تختاره',
+    importance: 4 as Importance, sound: 'notif_chime', vibration: true,
+  },
+  {
+    kind: 'sahoor', id: WORSHIP_CHANNELS.sahoor,
+    name: 'منبه السحور (Sahoor)', description: 'منبه السحور قبل الفجر في رمضان',
+    importance: 5 as Importance, sound: 'alarm_gentle_chime', vibration: true,
+  },
+  {
+    kind: 'azkar', id: WORSHIP_CHANNELS.azkar,
+    name: 'الأذكار الدورية (Azkar)', description: 'تذكير دوري بالأذكار والأدعية',
+    // Was importance 3 + vibration false: shade-only, never floating.
+    importance: 4 as Importance, sound: 'notif_gentle', vibration: true,
+  },
+];
 
 export const WORSHIP_ACTION_TYPE_ID = 'WORSHIP_ACTIONS';
 
@@ -258,49 +320,28 @@ let channelsCreated = false;
 export async function initWorshipNotificationChannels(): Promise<void> {
   if (!Capacitor.isNativePlatform() || channelsCreated) return;
   try {
-    await LocalNotifications.createChannel({
-      id: WORSHIP_CHANNELS.adhan,
-      name: 'الأذان (Adhan)',
-      description: 'تنبيه عند دخول وقت كل صلاة',
-      importance: 5 as Importance,
-      visibility: 1 as any, // VISIBILITY_PUBLIC
-      vibration: true,
-      lights: true,
-      lightColor: '#D4AF37',
-      sound: 'notif_bell',
-    });
-    await LocalNotifications.createChannel({
-      id: WORSHIP_CHANNELS.beforePrayer,
-      name: 'التذكير قبل الصلاة (Before Prayer)',
-      description: 'تذكير قبل وقت الصلاة بعدد دقائق تختاره',
-      importance: 4 as Importance,
-      visibility: 1 as any, // VISIBILITY_PUBLIC
-      vibration: true,
-      lights: true,
-      lightColor: '#D4AF37',
-      sound: 'notif_chime',
-    });
-    await LocalNotifications.createChannel({
-      id: WORSHIP_CHANNELS.sahoor,
-      name: 'منبه السحور (Sahoor)',
-      description: 'منبه السحور قبل الفجر في رمضان',
-      importance: 5 as Importance,
-      visibility: 1 as any, // VISIBILITY_PUBLIC
-      vibration: true,
-      lights: true,
-      lightColor: '#D4AF37',
-      sound: 'alarm_gentle_chime',
-    });
-    await LocalNotifications.createChannel({
-      id: WORSHIP_CHANNELS.azkar,
-      name: 'الأذكار الدورية (Azkar)',
-      description: 'تذكير دوري بالأذكار والأدعية',
-      importance: 3 as Importance,
-      visibility: 1 as any, // VISIBILITY_PUBLIC
-      vibration: false,
-      lights: false,
-      sound: 'notif_gentle',
-    });
+    for (const spec of WORSHIP_CHANNEL_SPECS) {
+      await LocalNotifications.createChannel({
+        id: spec.id,
+        name: spec.name,
+        description: spec.description,
+        importance: spec.importance,
+        visibility: 1 as any, // VISIBILITY_PUBLIC
+        vibration: spec.vibration,
+        lights: true,
+        lightColor: '#D4AF37',
+        sound: spec.sound,
+      });
+    }
+    // One-time migration cleanup: drop the frozen v1 channels so
+    // they cannot be mistaken for the live ones in Android
+    // settings (and their shade entries go with them). Best
+    // effort — a missing legacy channel is not an error.
+    for (const legacyId of LEGACY_WORSHIP_CHANNEL_IDS) {
+      try {
+        await LocalNotifications.deleteChannel({ id: legacyId });
+      } catch { /* already gone */ }
+    }
     try {
       await LocalNotifications.registerActionTypes({
         types: [{

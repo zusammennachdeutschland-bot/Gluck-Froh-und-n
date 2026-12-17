@@ -731,6 +731,27 @@ export function validateAndSanitizeBackupPayload(rawParsed: any): ValidationResu
     };
   }
 
+  // R19-6: a present-but-corrupt wrapper (`data: "…"`, `data: []`,
+  // `data: 42`, `data: null`) with valid collections BESIDE it used
+  // to pass as a valid backup of empty lists: `data` became the
+  // corrupt value, every collection read as absent, and a replace
+  // restore applied the emptiness — wiping students/groups/lessons
+  // instead of refusing the file. A wrapper that is present must be
+  // a plain object; only a genuinely absent wrapper means the
+  // legacy flat shape.
+  if (
+    Object.prototype.hasOwnProperty.call(rawParsed, 'data') &&
+    rawParsed.data !== undefined &&
+    (!rawParsed.data || typeof rawParsed.data !== 'object' || Array.isArray(rawParsed.data))
+  ) {
+    return {
+      isValid: false,
+      errorMessage: 'Invalid backup file structure: the data section is corrupted.',
+      version,
+      data: { groups: [], students: [], lessons: [], payments: [], notifications: [] }
+    };
+  }
+
   const data = rawParsed.data || rawParsed;
 
   // Collection array type checks
@@ -1503,6 +1524,14 @@ export function validateAndSanitizeBackupPayload(rawParsed: any): ValidationResu
  */
 export function hasBackupSection(rawPayload: any, key: string): boolean {
   if (!rawPayload || typeof rawPayload !== 'object' || Array.isArray(rawPayload)) return false;
+  // R19-6: a corrupt wrapper must not fall back to sibling keys —
+  // validation reads collections from the wrapper (empty), so
+  // claiming the sibling section present applied that emptiness.
+  if (
+    Object.prototype.hasOwnProperty.call(rawPayload, 'data') &&
+    rawPayload.data !== undefined &&
+    (!rawPayload.data || typeof rawPayload.data !== 'object' || Array.isArray(rawPayload.data))
+  ) return false;
   const rawData = (rawPayload.data && typeof rawPayload.data === 'object' && !Array.isArray(rawPayload.data))
     ? rawPayload.data
     : rawPayload;

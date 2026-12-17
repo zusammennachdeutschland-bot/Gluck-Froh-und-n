@@ -568,7 +568,14 @@ async function fetchRemainingResponseSlices(
     // count as fetched while its records never arrived.
     const isWantedSlice = (r: ExchangeDeltasResult): boolean =>
       Boolean(r.ok && r.delta && r.delta.chunk
-        && r.delta.chunk.index === idx && r.delta.chunk.total === total);
+        && r.delta.chunk.index === idx && r.delta.chunk.total === total
+        // R19-17: the slice must belong to THIS exchange. A slice
+        // stamped with another exchange's id is a different
+        // exchange's records, however well the index lines up.
+        // Unstamped = old-build responder (accepted; its cache is
+        // still per-peer, so updating both devices closes this).
+        && (!r.delta.exchangeId || !outboundDelta.exchangeId
+          || r.delta.exchangeId === outboundDelta.exchangeId));
     let res = await exchangeSingleDelta(peer, emptyDelta, startedAt, targetPeerId);
     if (!isWantedSlice(res)) res = await exchangeSingleDelta(peer, emptyDelta, startedAt, targetPeerId);
     if (!isWantedSlice(res) || !res.delta) {
@@ -601,8 +608,19 @@ async function fetchRemainingResponseSlices(
 
 export async function exchangeDeltas(
   peer: PairedPeer,
-  outboundDelta: SyncDeltaPayload
+  outboundDeltaIn: SyncDeltaPayload
 ): Promise<ExchangeDeltasResult> {
+  // R19-17: one exchange id for the whole call — every chunk and
+  // slice-continuation request carries it (spreads below), and
+  // the responder keys its response-slice cache by it, so two
+  // overlapping exchanges with the same peer cannot serve each
+  // other's slices.
+  const exchangeId = 'xchg_' + Date.now().toString(36) + '_'
+    + Math.random().toString(36).slice(2, 10)
+    + Math.random().toString(36).slice(2, 6);
+  const outboundDelta: SyncDeltaPayload = { ...outboundDeltaIn, exchangeId };
+  const isForeignDelta = (d?: SyncDeltaPayload): boolean =>
+    Boolean(d?.exchangeId && d.exchangeId !== exchangeId);
   const startedAt = Date.now();
   const targetPeerId = formatDevicePeerId(peer.deviceId);
   // F24 (fourth pass): a force-full sync is a single unchunked request
@@ -645,6 +663,14 @@ export async function exchangeDeltas(
     : [];
   if (chunks.length <= 1) {
     const single = await exchangeSingleDelta(peer, outboundDelta, startedAt, targetPeerId);
+    if (single.ok && isForeignDelta(single.delta)) {
+      return {
+        ok: false,
+        errorCode: 'STORAGE_SAVE_FAILED',
+        message: 'Peer returned a slice from a different sync exchange; nothing was applied.',
+        latencyMs: Date.now() - startedAt
+      };
+    }
     if (!single.ok || !single.delta?.chunk) return single;
     if (assessChunkedResponseCompleteness([single.delta]).complete) return single;
     // R14-50: response came back chunked — fetch the remaining slices.
@@ -674,6 +700,14 @@ export async function exchangeDeltas(
         errorCode: res.errorCode,
         message: `Chunked sync exchange failed at chunk ${i + 1}/${chunks.length}: ${res.message || res.errorCode || 'unknown error'}`,
         latencyMs
+      };
+    }
+    if (isForeignDelta(res.delta)) {
+      return {
+        ok: false,
+        errorCode: 'STORAGE_SAVE_FAILED',
+        message: 'Peer returned a slice from a different sync exchange; nothing was applied.',
+        latencyMs: Date.now() - startedAt
       };
     }
     responses.push(res.delta);

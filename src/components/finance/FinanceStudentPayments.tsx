@@ -1,8 +1,8 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
 import { PaymentRecord, Student, Group, Lesson } from '../../types';
-import { getStudentCyclePricing, calculateDuePaymentCycles, DuePaymentCycle, applyAdvanceCreditCoverage, calculateEstimatedPastDate, getRealPricePerSession, isLessonBeforeStudentJoinedGroup, ESTIMATED_LESSON_DATE_MARKER, freshShareBundleSize } from '../../utils/paymentUtils';
-import { resolveFinanceAccountId } from '../../services/financeService';
+import { getStudentCyclePricing, calculateDuePaymentCycles, DuePaymentCycle, applyAdvanceCreditCoverage, calculateEstimatedPastDate, getRealPricePerSession, isLessonBeforeStudentJoinedGroup, ESTIMATED_LESSON_DATE_MARKER, freshShareBundleSize, whatsappNoticeLessonCount, whatsappNoticeLessonDates } from '../../utils/paymentUtils';
+import { computeStudentPaymentGains, resolveFinanceAccountId } from '../../services/financeService';
 import { isLessonEffectivelyPaidForStudent } from '../../utils/lessonUtils';
 import { getAdvanceBadgeInfo, selectUnpaidSingleLessons, summarizeDueCyclesForBanner } from '../../utils/moneyUi20261215';
 import { formatLocalDate, formatLocalTimeCompact, normalizeDateToISO } from '../../utils/timeUtils';
@@ -232,43 +232,12 @@ export const FinanceStudentPayments: React.FC = () => {
   // --------------------------------------------------------------------------
   // GAIN COMPUTATIONS (DAILY, WEEKLY, MONTHLY)
   // --------------------------------------------------------------------------
-  const { dailyPayments, weeklyPayments, monthlyPayments, dailyTotal, weeklyTotal, monthlyTotal } = useMemo(() => {
-    const paidOnly = payments.filter(p => p.status === 'paid');
-    const currentMonthStr = todayStr.substring(0, 7); // e.g., "2026-08"
-
-    const now = new Date();
-    const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-
-    const daily = paidOnly.filter(p => {
-      const d = p.paidDate || p.dueDate;
-      return d && d.startsWith(todayStr);
-    });
-
-    const weekly = paidOnly.filter(p => {
-      const dStr = p.paidDate || p.dueDate;
-      if (!dStr) return false;
-      const d = new Date(dStr);
-      return d >= sevenDaysAgo && d <= now;
-    });
-
-    const monthly = paidOnly.filter(p => {
-      const d = p.paidDate || p.dueDate;
-      return d && d.startsWith(currentMonthStr);
-    });
-
-    // #5: collected money only — a fully-discounted cycle (paid 0) is
-    // not a gain of its amountDue.
-    const sumList = (list: PaymentRecord[]) => list.reduce((sum, p) => sum + (p.amountPaid || 0), 0);
-
-    return {
-      dailyPayments: daily,
-      weeklyPayments: weekly,
-      monthlyPayments: monthly,
-      dailyTotal: sumList(daily),
-      weeklyTotal: sumList(weekly),
-      monthlyTotal: sumList(monthly)
-    };
-  }, [payments, todayStr]);
+  // Review19 #10: partial payments are collected money — gains count
+  // them on their paidDate instead of showing 0 until completion.
+  const { dailyPayments, weeklyPayments, monthlyPayments, dailyTotal, weeklyTotal, monthlyTotal } = useMemo(
+    () => computeStudentPaymentGains(payments, todayStr),
+    [payments, todayStr]
+  );
 
   // --------------------------------------------------------------------------
   // CALCULATE DUE PAYMENT CYCLES (ONLY STUDENTS WHO REACHED END OF CYCLE)
@@ -346,6 +315,10 @@ export const FinanceStudentPayments: React.FC = () => {
       // Collect all completed attended lessons for this student that have NOT been billed yet (neither paid nor unpaid)
       const stCompletedLessons = activeLessons.filter(l => {
         if (l.status !== 'completed') return false;
+        // Review19 #4: a future-dated "completed" lesson has not
+        // happened — same exclusion as calculateDuePaymentCycles.
+        const lessonIso = normalizeDateToISO(l.date || '');
+        if (lessonIso && lessonIso > todayStr) return false;
         if (l.paymentStatus === 'exempted') return false;
         // S8-58: due-cycle matching — a group lesson belongs via its
         // group (or an explicit studentId inside that group); the NAME
@@ -381,7 +354,17 @@ export const FinanceStudentPayments: React.FC = () => {
       const hasUnpaidRec = activePayments.some(p => p.studentId === st.id && p.status !== 'paid');
 
       // Determine if we need to apply starting session number offset
-      const hasPaidPayments = activePayments.some(p => p.studentId === st.id && p.status === 'paid');
+      // Review19 #4: mirror calculateDuePaymentCycles — only a paid
+      // BILLING record for THIS group ends first-cycle prorating. An
+      // old payment outside the group used to zero the virtual offset
+      // here while the due list kept it, so the same lessons showed
+      // as a due cycle AND a billable in-progress cycle (double bill).
+      const prorateGroupId = grp?.id || st.groupId || '';
+      const hasPaidPayments = activePayments.some(p =>
+        p.studentId === st.id && p.status === 'paid'
+        && p.paymentType !== 'advance_payment' && p.paymentType !== 'exemption'
+        && (Number(p.amountPaid) || 0) > 0
+        && (prorateGroupId ? p.groupId === prorateGroupId : !p.groupId));
       const startSess = grp?.startingSessionNumber || 1;
       // Review 2026-12-14: cap the virtual offset inside the cycle
       // (same bound as calculateDuePaymentCycles) — a starting session
@@ -394,7 +377,15 @@ export const FinanceStudentPayments: React.FC = () => {
       // dated on/after its purchase (applyAdvanceCreditCoverage, the
       // due-cycle H7/N11 rule) — never slice the oldest lessons off
       // regardless of date, which swallowed pre-purchase lessons.
-      const billableLessons = applyAdvanceCreditCoverage(st.id, activePayments, activeLessons, stCompletedLessons);
+      // Review19 #4: lessons already in a DUE cycle for this student
+      // are never billable again here — the in-progress list must not
+      // duplicate a due cycle.
+      const dueLessonIds = new Set(
+        dueCycles.filter(c => c.studentId === st.id)
+          .flatMap(c => (c.lessonIds || []).filter(id => id && !id.startsWith('virtual_')))
+      );
+      const billableLessons = applyAdvanceCreditCoverage(st.id, activePayments, activeLessons, stCompletedLessons)
+        .filter(l => !dueLessonIds.has(l.id));
 
       // Review 2026-12-14 (#2 mirror): a virtual slot may borrow a real
       // lesson's DATE only, from a bounded donor — completed, attended,
@@ -487,6 +478,9 @@ export const FinanceStudentPayments: React.FC = () => {
           originalAmountDue: amountDue, // full-cycle price, for the whole-cycle choice
           lessonDates,
           lessonIds,
+          // Review19 #11: real completed lessons only (no virtual slots).
+          completedLessonDates: billableLessons.map(l =>
+            `${formatDateDisplay(l.date)} (Session ${l.sessionNumber || 1}/${cycleLength})`),
           status: 'not_yet',
           parentPhone: st.parentPhone || st.studentPhone || '',
         });
@@ -494,7 +488,7 @@ export const FinanceStudentPayments: React.FC = () => {
     });
 
     return list;
-  }, [students, groups, lessons, payments]);
+  }, [students, groups, lessons, payments, dueCycles, todayStr]);
 
   const filteredInProgressCycles = useMemo(() => {
     return inProgressCycles.filter(item => {
@@ -795,8 +789,13 @@ export const FinanceStudentPayments: React.FC = () => {
 
   // WhatsApp Parent Message Generator with dynamic language selection
   const generateWhatsAppMessage = (item: DuePaymentCycle, lang: 'ar' | 'en' | 'de' = noticeLanguage) => {
-    const datesFormatted = item.lessonDates.length > 0 
-      ? item.lessonDates.map(d => {
+    // Review19 #11: only REAL completed lessons reach the parent —
+    // virtual mid-package slots (estimated dates) never pose as
+    // completed, and the lesson count matches the amount.
+    const noticeDates = whatsappNoticeLessonDates(item);
+    const noticeLessonCount = whatsappNoticeLessonCount(item);
+    const datesFormatted = noticeDates.length > 0
+      ? noticeDates.map(d => {
           const chip = formatLessonDateChip(d);
           if (lang === 'ar') {
             return `• ${chip.replace(/Session/gi, 'حصة')}`;
@@ -808,7 +807,7 @@ export const FinanceStudentPayments: React.FC = () => {
         }).join('\n')
       : (lang === 'ar' ? 'تواريخ الحصص المكتملة' : lang === 'en' ? 'Completed lesson dates' : 'Abgeschlossene Lektionstermine');
 
-    const isSingle = item.cycleLength <= 1;
+    const isSingle = noticeLessonCount <= 1;
     const stObj = students.find(s => Boolean(item.studentId) && s.id === item.studentId);
     const targetGrp = groups.find(g => g.id === item.groupId);
     const effRecurrence = stObj?.scheduleRecurrence || targetGrp?.scheduleRecurrence;
@@ -823,16 +822,16 @@ export const FinanceStudentPayments: React.FC = () => {
 
     if (lang === 'en') {
       const enG = getTimeBasedGreeting('en', { recipientName: 'Dear Parent' });
-      return `${enG}\n\nNotice of ${isSingle ? 'Lesson Payment Due' : 'Course Cycle Completion & Payment Due'} 📚\n\nStudent: ${studentDisplayName}\n${item.groupName ? `Group: ${item.groupName}${recTagEn}\n` : ''}Amount Due: ${item.amountDue} ${currency} (${item.cycleLength} lesson${item.cycleLength > 1 ? 's' : ''})\n\nCompleted Lesson Dates:\n${datesFormatted}\n\nThank you for your cooperation!`;
+      return `${enG}\n\nNotice of ${isSingle ? 'Lesson Payment Due' : 'Course Cycle Completion & Payment Due'} 📚\n\nStudent: ${studentDisplayName}\n${item.groupName ? `Group: ${item.groupName}${recTagEn}\n` : ''}Amount Due: ${item.amountDue} ${currency} (${noticeLessonCount} lesson${noticeLessonCount > 1 ? 's' : ''})\n\nCompleted Lesson Dates:\n${datesFormatted}\n\nThank you for your cooperation!`;
     }
 
     if (lang === 'de') {
       const deG = getTimeBasedGreeting('de', { recipientName: 'Sehr geehrte Eltern' });
-      return `${deG}\n\nBenachrichtigung über ${isSingle ? 'Lektionsfälligkeit' : 'Kurssitzungsabschluss & Fälligkeit'} 📚\n\nSchüler/in: ${studentDisplayName}\n${item.groupName ? `Gruppe: ${item.groupName}${recTagDe}\n` : ''}Fälliger Betrag: ${item.amountDue} ${currency} (${item.cycleLength} Lektion${item.cycleLength > 1 ? 'en' : ''})\n\nAbgeschlossene Termine:\n${datesFormatted}\n\nVielen Dank für Ihre Zusammenarbeit!`;
+      return `${deG}\n\nBenachrichtigung über ${isSingle ? 'Lektionsfälligkeit' : 'Kurssitzungsabschluss & Fälligkeit'} 📚\n\nSchüler/in: ${studentDisplayName}\n${item.groupName ? `Gruppe: ${item.groupName}${recTagDe}\n` : ''}Fälliger Betrag: ${item.amountDue} ${currency} (${noticeLessonCount} Lektion${noticeLessonCount > 1 ? 'en' : ''})\n\nAbgeschlossene Termine:\n${datesFormatted}\n\nVielen Dank für Ihre Zusammenarbeit!`;
     }
 
     const arG = getTimeBasedGreeting('ar', { style: 'egyptian' });
-    return `${arG}\n\nإشعار ${isSingle ? 'استحقاق سداد الحصة الدراسية' : 'اكتمال الدورة الدراسية واستحقاق السداد'} 📚\n\nالطالب/ة: ${studentDisplayName}\n${item.groupName ? `المجموعة: ${item.groupName}${recTagAr}\n` : ''}المبلغ المستحق: ${item.amountDue} ${currency} (${item.cycleLength > 1 ? `عدد ${item.cycleLength} حصص` : 'حصة واحدة'})\n\nتاريخ الحصص المكتملة:\n${datesFormatted}\n\nشاكرين ومقدرين حسن تعاونكم معنا للتسديد.`;
+    return `${arG}\n\nإشعار ${isSingle ? 'استحقاق سداد الحصة الدراسية' : 'اكتمال الدورة الدراسية واستحقاق السداد'} 📚\n\nالطالب/ة: ${studentDisplayName}\n${item.groupName ? `المجموعة: ${item.groupName}${recTagAr}\n` : ''}المبلغ المستحق: ${item.amountDue} ${currency} (${noticeLessonCount > 1 ? `عدد ${noticeLessonCount} حصص` : 'حصة واحدة'})\n\nتاريخ الحصص المكتملة:\n${datesFormatted}\n\nشاكرين ومقدرين حسن تعاونكم معنا للتسديد.`;
   };
 
   const handleCopyMessage = (msg: string) => {

@@ -1128,15 +1128,11 @@ export const checkOverlap = (l1: any, l2: any) => {
     return false;
   }
 
-  // If one lesson is strictly Week A and the other is strictly Week B, they occur in alternate weeks and never conflict!
-  const rec1 = l1.scheduleRecurrence;
-  const rec2 = l2.scheduleRecurrence;
-  if (
-    (rec1 === 'biweekly_a' && rec2 === 'biweekly_b') ||
-    (rec1 === 'biweekly_b' && rec2 === 'biweekly_a')
-  ) {
-    return false;
-  }
+  // Review19 #34: no week-A/week-B exemption here. This function only
+  // reaches this point when both lessons share the SAME actual date
+  // (different dates returned false above), so an A-tagged and a
+  // B-tagged makeup lesson at the same date+time really do collide —
+  // the old exemption silenced exactly that warning.
 
   const getMins = (t: string) => {
     if (!t) return 0;

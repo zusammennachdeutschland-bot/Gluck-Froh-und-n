@@ -270,6 +270,17 @@ export function createFinanceSnapshotScheduler(
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
   let retrySnapshot: FinanceSnapshot | null = null;
   let slowRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  // Review19 #8: publishes are SERIALIZED through this chain. A slow
+  // older write used to finish after a newer one and overwrite it in
+  // Firestore (both reported success), so the MCP read stale balances.
+  // Chaining attempts makes writes land in attempt order — the newest
+  // snapshot always writes last.
+  let publishChain: Promise<unknown> = Promise.resolve();
+  const enqueuePublish = <T>(run: () => Promise<T>): Promise<T> => {
+    const result = publishChain.then(run, run);
+    publishChain = result.then(() => undefined, () => undefined);
+    return result;
+  };
 
   const clearSlowRetry = (): void => {
     if (slowRetryTimer) clearTimeout(slowRetryTimer);
@@ -290,7 +301,7 @@ export function createFinanceSnapshotScheduler(
    * newer snapshot is already pending — the pending debounced publish
    * supersedes the retry and starts its own chain if it fails).
    */
-  const attemptPublish = async (snapshot: FinanceSnapshot, attempt: number): Promise<boolean> => {
+  const attemptPublishNow = async (snapshot: FinanceSnapshot, attempt: number): Promise<boolean> => {
     const key = snapshotContentKey(snapshot);
     if (key === lastPublishedKey) return true;
     let ok = false;
@@ -343,6 +354,12 @@ export function createFinanceSnapshotScheduler(
     }
     return false;
   };
+
+  // Every attempt (initial, retry, slow retry) goes through the
+  // serial chain (#8) — retry timers inside attemptPublishNow call
+  // this wrapper, never the raw attempt.
+  const attemptPublish = (snapshot: FinanceSnapshot, attempt: number): Promise<boolean> =>
+    enqueuePublish(() => attemptPublishNow(snapshot, attempt));
 
   const publishNow = (snapshot: FinanceSnapshot): Promise<boolean> => attemptPublish(snapshot, 0);
 

@@ -285,7 +285,8 @@ html {
     box-shadow:
       inset 0 1px 1px rgba(255, 255, 255, 0.25),
       0 4px 14px color-mix(in srgb, var(--primary) 35%, transparent);
-    will-change: transform;
+    /* No will-change: the pill animates `left`, not transform, and a
+       permanent layer here only costs memory (dock lag fix 2026-12-17). */
   }
 }
 

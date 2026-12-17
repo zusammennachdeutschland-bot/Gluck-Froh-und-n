@@ -1046,60 +1046,74 @@ export async function listAuthoritativePublishedSets(options?: {
     return id > cursorTuple.id;
   };
 
-  let publishedQuery: any = db
-    .collection('lernstudio_sets')
-    .where('published', '==', true)
-    .orderBy('updatedAtIso', 'desc');
-  if (cursorSnap) publishedQuery = publishedQuery.startAfter(cursorSnap);
-  // One extra row proves hasMore for the published stream. Deleted /
-  // archived rows are filtered below, so fetch a small buffer beyond the
-  // page rather than letting a few tombstones shrink it to nothing.
-  publishedQuery = publishedQuery.limit(safeLimit + 51);
+  const byId = new Map<string, any>();
+  const acceptRow = (d: any): boolean => {
+    const raw = d.data() || {};
+    if (raw.deleted === true) return false;
+    let parsed: any = {};
+    if (typeof raw.payloadJson === 'string') {
+      try { parsed = JSON.parse(raw.payloadJson); } catch { parsed = {}; }
+    }
+    if (parsed.deleted === true || parsed.isArchived === true) return false;
+    const isPublished = (raw.published === true || parsed.published === true) && raw.published !== false && parsed.published !== false; // Review16 #15
+    const creatorUid = String(raw.createdByUid || parsed.createdByUid || '').trim();
+    // Defence in depth: never surface another account's draft, whatever
+    // a query returned (e.g. a legacy doc whose raw published flag and
+    // payload disagree).
+    if (!isPublished && creatorUid !== requesterUid) return false;
+    const updatedAtIso = String(raw.updatedAtIso || parsed.updatedAtIso || '');
+    const setId = String(raw.id || parsed.id || d.id);
+    if (!isAfterCursor(updatedAtIso, setId)) return false;
+    if (byId.has(setId)) return false;
+    const clean = cleanForFirestore({
+      ...parsed,
+      id: setId,
+      title: String(raw.title || parsed.title || 'Set'),
+      published: isPublished,
+      ...(creatorUid ? { createdByUid: creatorUid } : {}),
+      ...(raw.createdByTeacherName || parsed.createdByTeacherName
+        ? { createdByTeacherName: String(raw.createdByTeacherName || parsed.createdByTeacherName) }
+        : {}),
+      updatedAtIso
+    });
+    delete clean.ownerEmail;
+    byId.set(setId, clean);
+    return true;
+  };
 
-  const queries: Promise<any>[] = [publishedQuery.get()];
+  // Review19 #39: deleted/archived rows are filtered in memory, so a
+  // single limit+51 window full of recent tombstones returned a short
+  // page with hasMore=false and older live sets became unreachable.
+  // Page the published stream until safeLimit+1 LIVE rows are in hand
+  // (one extra proves hasMore) or the stream is exhausted (a short
+  // batch). Tombstones can delay the answer, never falsify it.
+  const batchLimit = safeLimit + 51;
+  let livePublished = 0;
+  let batchCursor: any = cursorSnap;
+  for (;;) {
+    let publishedQuery: any = db
+      .collection('lernstudio_sets')
+      .where('published', '==', true)
+      .orderBy('updatedAtIso', 'desc');
+    if (batchCursor) publishedQuery = publishedQuery.startAfter(batchCursor);
+    const snap = await publishedQuery.limit(batchLimit).get();
+    const docs = snap.docs || [];
+    for (const d of docs) {
+      if (acceptRow(d)) livePublished += 1;
+    }
+    if (docs.length < batchLimit || livePublished > safeLimit) break;
+    batchCursor = docs[docs.length - 1];
+  }
+
   if (requesterUid) {
     // Bounded own-sets read (a teacher's library is dozens of sets; 1000
     // is far above it). Unordered on purpose — see index note above.
-    queries.push(
-      db.collection('lernstudio_sets').where('createdByUid', '==', requesterUid).limit(1000).get()
-    );
-  }
-  const snaps = await Promise.all(queries);
-
-  const byId = new Map<string, any>();
-  for (const snap of snaps) {
-    for (const d of snap.docs || []) {
-      const raw = d.data() || {};
-      if (raw.deleted === true) continue;
-      let parsed: any = {};
-      if (typeof raw.payloadJson === 'string') {
-        try { parsed = JSON.parse(raw.payloadJson); } catch { parsed = {}; }
-      }
-      if (parsed.deleted === true || parsed.isArchived === true) continue;
-      const isPublished = (raw.published === true || parsed.published === true) && raw.published !== false && parsed.published !== false; // Review16 #15
-      const creatorUid = String(raw.createdByUid || parsed.createdByUid || '').trim();
-      // Defence in depth: never surface another account's draft, whatever
-      // a query returned (e.g. a legacy doc whose raw published flag and
-      // payload disagree).
-      if (!isPublished && creatorUid !== requesterUid) continue;
-      const updatedAtIso = String(raw.updatedAtIso || parsed.updatedAtIso || '');
-      const setId = String(raw.id || parsed.id || d.id);
-      if (!isAfterCursor(updatedAtIso, setId)) continue;
-      if (byId.has(setId)) continue;
-      const clean = cleanForFirestore({
-        ...parsed,
-        id: setId,
-        title: String(raw.title || parsed.title || 'Set'),
-        published: isPublished,
-        ...(creatorUid ? { createdByUid: creatorUid } : {}),
-        ...(raw.createdByTeacherName || parsed.createdByTeacherName
-          ? { createdByTeacherName: String(raw.createdByTeacherName || parsed.createdByTeacherName) }
-          : {}),
-        updatedAtIso
-      });
-      delete clean.ownerEmail;
-      byId.set(setId, clean);
-    }
+    const ownSnap = await db
+      .collection('lernstudio_sets')
+      .where('createdByUid', '==', requesterUid)
+      .limit(1000)
+      .get();
+    for (const d of ownSnap.docs || []) acceptRow(d);
   }
 
   const merged = [...byId.values()].sort((a, b) => {
@@ -1910,7 +1924,12 @@ export async function saveAuthoritativeAssignment(assignment: any, verifiedOwner
 
   const db = getAuthoritativeFirestore();
   const docRef = db.collection('homework_assignments').doc(cleanId);
-  const shortRef = cleanShortId ? db.collection('homework_short_links').doc(cleanShortId) : null;
+  // Review19 #41: an update that omits shortId (a stale second device
+  // syncing a pre-link copy) must not revoke the live link or strip
+  // the id — the existing shortId is preserved inside the transaction
+  // below. Only an explicit different shortId rotates the link.
+  let effectiveShortId = cleanShortId;
+  let preservedShortId = false;
   let cleaned = cleanForFirestore({
     ...assignment,
     id: cleanId,
@@ -1940,6 +1959,11 @@ export async function saveAuthoritativeAssignment(assignment: any, verifiedOwner
         throw err;
       }
       previousShortId = existing?.shortId ? String(existing.shortId).trim() : '';
+      if (!cleanShortId && previousShortId && /^[A-Za-z0-9]{6,10}$/.test(previousShortId)) {
+        effectiveShortId = previousShortId;
+        preservedShortId = true;
+        cleaned = { ...cleaned, shortId: previousShortId };
+      }
       const preservedOriginalShortId = String(
         existing?.originalShortId || previousShortId || cleaned.originalShortId || cleanShortId || ''
       ).trim();
@@ -1962,6 +1986,10 @@ export async function saveAuthoritativeAssignment(assignment: any, verifiedOwner
         }
       }
     }
+    const shortRef = effectiveShortId
+      ? db.collection('homework_short_links').doc(effectiveShortId)
+      : null;
+    let preservedLinkTombstoned = false;
     if (shortRef) {
       const existingShortSnap = await transaction.get(shortRef);
       if (existingShortSnap.exists) {
@@ -1975,6 +2003,10 @@ export async function saveAuthoritativeAssignment(assignment: any, verifiedOwner
           err.code = 'SHORT_ID_COLLISION';
           throw err;
         }
+        // A preserved (omitted-in-update) id must not resurrect a
+        // link the teacher deliberately revoked: keep the id on the
+        // assignment, leave the tombstone doc untouched.
+        if (preservedShortId && shortData.deleted === true) preservedLinkTombstoned = true;
         // If this short link was permanently deleted (as opposed to merely closed/paused), never allow recreating a deleted assignment under it
         if (!existingSnap.exists && shortData.deleted === true && String(shortData.assignmentId || '').trim() === cleanId) {
           const err: any = new Error('This homework was deleted and its short link is permanently revoked.');
@@ -1985,14 +2017,14 @@ export async function saveAuthoritativeAssignment(assignment: any, verifiedOwner
     }
     // S7-37: read the previous short link BEFORE the writes below.
     const oldShortRef =
-      previousShortId && previousShortId !== cleanShortId && /^[A-Za-z0-9]{6,10}$/.test(previousShortId)
+      previousShortId && previousShortId !== effectiveShortId && /^[A-Za-z0-9]{6,10}$/.test(previousShortId)
         ? db.collection('homework_short_links').doc(previousShortId)
         : null;
     const oldShortSnap = oldShortRef ? await transaction.get(oldShortRef) : null;
     const oldShortData = oldShortSnap?.exists ? oldShortSnap.data() || {} : null;
     const encoded = encodeAssignmentDocument(cleaned);
     transaction.set(docRef, encoded);
-    if (shortRef) {
+    if (shortRef && !preservedLinkTombstoned) {
       transaction.set(shortRef, encodeShortLinkDocument(cleaned, verifiedOwnerUid));
     }
     if (oldShortRef) {
@@ -3498,12 +3530,13 @@ export async function deleteAuthoritativeSubmissionsForStudent(
     throw err;
   }
   const parentHw = await getAuthoritativeAssignment(cleanAssignmentId);
-  if (!parentHw) {
-    const err: any = new Error('Assignment not found');
-    err.status = 404;
-    throw err;
-  }
-  if (String(parentHw.ownerUid || '').trim() !== cleanOwner) {
+  // Review19 #16: deleting a homework deliberately RETAINS its
+  // submissions, but erasure then 404'd on the missing assignment —
+  // the retained data could never be erased. A missing assignment no
+  // longer blocks erasure: the scan below is already scoped to
+  // ownerUid == caller, so only the caller's own submissions can be
+  // deleted, and the tombstone is keyed by the caller's uid too.
+  if (parentHw && String(parentHw.ownerUid || '').trim() !== cleanOwner) {
     const err: any = new Error('Forbidden: Assignment belongs to another teacher account');
     err.status = 403;
     throw err;

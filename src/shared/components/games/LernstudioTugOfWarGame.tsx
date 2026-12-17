@@ -109,6 +109,9 @@ export const LernstudioTugOfWarGame: React.FC<Props> = ({
 
   const [isGameOver, setIsGameOver] = useState<boolean>(false);
   const [winner, setWinner] = useState<1 | 2 | 'draw' | null>(null);
+  // Review19 #45: cup/praise on the end screen only at >=60% accuracy,
+  // same decision as the fanfare/`passed` (the winner name stays factual).
+  const [gamePassed, setGamePassed] = useState(false);
   const [pullAnimation, setPullAnimation] = useState<'left' | 'right' | null>(null);
 
   // Question State
@@ -252,6 +255,7 @@ export const LernstudioTugOfWarGame: React.FC<Props> = ({
       // N21: victory sound + celebration only on a real pass (>= 60%
       // accuracy) — a rope won with sloppy answers stays quiet.
       const passed = decideTemplateGameEnd(computeAccuracy()).passed;
+      setGamePassed(passed);
       if (passed) {
         if (enableSoundFx) {
           playLernstudioSound('victory');
@@ -274,7 +278,9 @@ export const LernstudioTugOfWarGame: React.FC<Props> = ({
     setWinner(victor);
     // N21: same gate as triggerGameOver — no victory fanfare/celebration
     // below 60% accuracy, even when a team leads on position.
-    if (decideTemplateGameEnd(computeAccuracy()).passed) {
+    const passed = decideTemplateGameEnd(computeAccuracy()).passed;
+    setGamePassed(passed);
+    if (passed) {
       if (enableSoundFx) {
         playLernstudioSound('victory');
         playGermanVoiceFeedback('victory');
@@ -428,6 +434,7 @@ export const LernstudioTugOfWarGame: React.FC<Props> = ({
     setRoundNumber(1);
     setIsGameOver(false);
     setWinner(null);
+    setGamePassed(false);
     setQuestionIndex(0);
     setIsAnswered(false);
     setSelectedOption(null);
@@ -821,20 +828,28 @@ export const LernstudioTugOfWarGame: React.FC<Props> = ({
         ) : (
           /* Game Over Victory Screen */
           <div className="max-w-md mx-auto text-center p-6 bg-surface rounded-3xl border border-surface-border space-y-5 shadow-lg">
-            <div className="flex justify-center">
-              <SharedVictoryTrophyArt className="w-28 h-28 rounded-3xl shadow-xl border-2 border-amber-400/50" />
-            </div>
+            {gamePassed && (
+              <div className="flex justify-center">
+                <SharedVictoryTrophyArt className="w-28 h-28 rounded-3xl shadow-xl border-2 border-amber-400/50" />
+              </div>
+            )}
 
             <div className="space-y-1">
               <h2 className="text-xl sm:text-2xl font-black text-text-main">
                 {winner === 1
-                  ? (language === 'ar' ? `فاز ${team1Name}! 🎉` : language === 'de' ? `${team1Name} hat gewonnen! 🎉` : `${team1Name} won! 🎉`)
+                  ? (language === 'ar' ? `فاز ${team1Name}!${gamePassed ? ' 🎉' : ''}` : language === 'de' ? `${team1Name} hat gewonnen!${gamePassed ? ' 🎉' : ''}` : `${team1Name} won!${gamePassed ? ' 🎉' : ''}`)
                   : winner === 2
-                  ? (language === 'ar' ? `فاز ${gameMode === 'vs_bot' ? t.smartBot : team2Name}! 🎉` : language === 'de' ? `${gameMode === 'vs_bot' ? t.smartBot : team2Name} hat gewonnen! 🎉` : `${gameMode === 'vs_bot' ? t.smartBot : team2Name} won! 🎉`)
+                  ? (language === 'ar' ? `فاز ${gameMode === 'vs_bot' ? t.smartBot : team2Name}!${gamePassed ? ' 🎉' : ''}` : language === 'de' ? `${gameMode === 'vs_bot' ? t.smartBot : team2Name} hat gewonnen!${gamePassed ? ' 🎉' : ''}` : `${gameMode === 'vs_bot' ? t.smartBot : team2Name} won!${gamePassed ? ' 🎉' : ''}`)
                   : t.tieGame}
               </h2>
               <p className="text-xs font-bold text-text-muted">
-                {language === 'ar'
+                {!gamePassed
+                  ? (language === 'ar'
+                    ? 'الدقة أقل من 60% — حاولوا مرة أخرى!'
+                    : language === 'de'
+                    ? 'Genauigkeit unter 60% – versucht es noch einmal!'
+                    : 'Accuracy below 60% – try again!')
+                  : language === 'ar'
                   ? `تم سحب الحبل بنجاح بعد ${roundNumber} جولة من التحديات والمفردات الألمانية!`
                   : language === 'de'
                   ? `Das Seil wurde nach ${roundNumber} Runden erfolgreich gezogen!`

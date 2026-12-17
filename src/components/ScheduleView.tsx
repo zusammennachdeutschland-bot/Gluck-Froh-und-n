@@ -44,7 +44,9 @@ export function buildTutoringLessonIcsEvent(params: {
   location: string;
 }): string[] | null {
   const l = params.lesson;
-  if (l.status === 'cancelled') return null;
+  // Review19 #31: a soft-deleted lesson must not resurrect in the
+  // exported calendar (cancelled already returned null).
+  if (l.deleted || l.status === 'cancelled') return null;
 
   // Review16 #17: 12-hour stored times ("5:00 PM") must export as 170000,
   // not "500 PM00" with a NaN DTEND.
@@ -89,7 +91,9 @@ export function mergeExportLessons(explicit: Lesson[], projected: Lesson[]): Les
   const byId = new Map<string, Lesson>();
   for (const l of explicit || []) if (l && l.id) byId.set(l.id, l);
   for (const l of projected || []) if (l && l.id && !byId.has(l.id)) byId.set(l.id, l);
-  return Array.from(byId.values());
+  // Review19 #31: deleted rows stay in the map only as tombstones
+  // suppressing their projected twin — they never export themselves.
+  return Array.from(byId.values()).filter((l) => !l.deleted);
 }
 
 export const ScheduleView: React.FC = () => {
@@ -256,12 +260,33 @@ export const ScheduleView: React.FC = () => {
 
   const findConflictingLesson = (date: string, time: string, excludeLessonId?: string, durationMinutes?: number) => {
     const dummy = { id: 'dummy', date, time, durationMinutes: durationMinutes || 60 };
-    return activeLessons.find(l => l.id !== excludeLessonId && l.status !== 'cancelled' && l.status !== 'completed' && checkOverlap(dummy, l));
+    const inWindow = activeLessons.find(l => l.id !== excludeLessonId && l.status !== 'cancelled' && l.status !== 'completed' && checkOverlap(dummy, l));
+    if (inWindow || !date) return inWindow;
+    // Review19 #32: activeLessons only projects -2..+4 months around
+    // the viewed date, so rescheduling 6 months out onto another
+    // group's weekly slot showed no conflict and enabled save.
+    // Project the target date itself, however far out it is.
+    const projectedOnDate = getProjectedLessonsForRange(
+      date,
+      date,
+      groups,
+      lessons,
+      profile.defaultZoomLink,
+      groupWeeklySessions,
+      getFullLessonsSnapshot()
+    );
+    return projectedOnDate.find(l => l.id !== excludeLessonId && !l.deleted && l.status !== 'cancelled' && l.status !== 'completed' && checkOverlap(dummy, l));
   };
 
-  const checkTimeConflict = (date: string, time: string, excludeLessonId?: string, durationMinutes?: number) => {
-    return !!findConflictingLesson(date, time, excludeLessonId, durationMinutes);
-  };
+  // Review19 #32: one memoized conflict for the reschedule modal
+  // (the far-date projection above must not run 3× per render).
+  const rescheduleConflict = useMemo(
+    () => (rescheduleLesson && newDate && newTime
+      ? findConflictingLesson(newDate, newTime, rescheduleLesson.id, rescheduleLesson.durationMinutes)
+      : undefined),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [rescheduleLesson, newDate, newTime, activeLessons, groups, lessons, groupWeeklySessions]
+  );
 
   // DAY VIEW CALCULATIONS
   const dayLessons = useMemo(() => {
@@ -370,6 +395,12 @@ export const ScheduleView: React.FC = () => {
 
   const handleSaveReschedule = async () => {
     if (!rescheduleLesson || !newDate || !newTime) return;
+    // Review19 #32: never save into a known conflict, even if the
+    // disabled button state was somehow bypassed.
+    if (rescheduleConflict) {
+      setRescheduleZoomWarning(t('schedule_conflict_alert'));
+      return;
+    }
 
     const lessonBefore = rescheduleLesson;
     const dateChanged = newDate !== lessonBefore.date;
@@ -1753,7 +1784,7 @@ export const ScheduleView: React.FC = () => {
               </div>
 
               {(() => {
-                const conflictingWith = findConflictingLesson(newDate, newTime, rescheduleLesson?.id, rescheduleLesson?.durationMinutes);
+                const conflictingWith = rescheduleConflict;
                 if (!conflictingWith) return null;
                 return (
                   <div className="bg-amber-500/10 dark:bg-amber-500/20 text-amber-900 dark:text-amber-200 text-xs font-bold p-3 rounded-xl border border-amber-500/30 flex items-start gap-2">
@@ -1779,8 +1810,8 @@ export const ScheduleView: React.FC = () => {
               </button>
               <button
                 onClick={handleSaveReschedule}
-                disabled={checkTimeConflict(newDate, newTime, rescheduleLesson?.id, rescheduleLesson?.durationMinutes)}
-                className={`px-4 py-2 min-h-11 inline-flex items-center justify-center text-xs font-bold rounded-xl transition-all shadow-xs ${checkTimeConflict(newDate, newTime, rescheduleLesson?.id, rescheduleLesson?.durationMinutes) ? 'bg-surface-border text-text-muted cursor-not-allowed' : 'bg-primary hover:bg-primary-hover text-white cursor-pointer active:scale-95'}`}
+                disabled={!!rescheduleConflict}
+                className={`px-4 py-2 min-h-11 inline-flex items-center justify-center text-xs font-bold rounded-xl transition-all shadow-xs ${rescheduleConflict ? 'bg-surface-border text-text-muted cursor-not-allowed' : 'bg-primary hover:bg-primary-hover text-white cursor-pointer active:scale-95'}`}
               >
                 {t('save')}
               </button>

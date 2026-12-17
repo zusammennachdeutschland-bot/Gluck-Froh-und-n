@@ -297,7 +297,9 @@ async function verifyPresenceAnnounce(msg: any, device: any): Promise<boolean> {
   if (typeof ts !== 'number' || typeof pub !== 'string' || typeof sig !== 'string' || !pub || !sig) {
     return pinned ? false : true;
   }
-  if (Math.abs(Date.now() - ts) > PRESENCE_SIGNATURE_MAX_AGE_MS) return false;
+  // R19-44: NaN/Infinity ts slipped the age check (NaN comparisons
+  // are false) — a proof timestamp must be a finite, fresh number.
+  if (!Number.isFinite(ts) || Math.abs(Date.now() - ts) > PRESENCE_SIGNATURE_MAX_AGE_MS) return false;
   // P2-33: different key than pinned — rejected while the pinned key
   // is alive. If the pinned key has been unseen past the stale window
   // (poisoned first-announce, or the real device reinstalled), a
@@ -502,22 +504,33 @@ export interface StartPresenceRoomOptions {
  * stale, wrong-key or bad-signature entries are dropped. The self
  * entry is kept as-is (it is us). Exported for tests.
  */
+/** R19-44: `lastSeen` is NOT covered by the signed proof, so a
+ * holder rebroadcasting a valid proof could attach a far-future
+ * lastSeen — `now - lastSeen` stayed negative forever and the
+ * ghost never went stale in discovery or pruning. Clamp it to the
+ * receipt time: presence can only ever be as fresh as now. */
+export function clampPresenceLastSeen(seenMs: number, nowMs: number = Date.now()): number {
+  if (!Number.isFinite(seenMs) || seenMs <= 0) return nowMs;
+  return Math.min(seenMs, nowMs);
+}
+
 export async function filterVerifiedPresenceMembers(
   rawDevices: any[],
   selfDeviceId: string
 ): Promise<DiscoveredRoomDevice[]> {
   const out: DiscoveredRoomDevice[] = [];
+  const nowMs = Date.now();
   for (const rawDev of (Array.isArray(rawDevices) ? rawDevices : []).slice(0, PRESENCE_ROOM_MAX_MEMBERS)) {
     if (!rawDev?.deviceId || typeof rawDev.deviceId !== 'string') continue;
     const deviceId = rawDev.deviceId.trim();
     if (!deviceId || deviceId.length > 128) continue;
     const seenMs = Number(rawDev.lastSeen) || 0;
-    if (seenMs > 0 && Date.now() - seenMs > ROOM_STALE_TIMEOUT_MS && deviceId !== selfDeviceId) continue;
+    if (seenMs > 0 && nowMs - seenMs > ROOM_STALE_TIMEOUT_MS && deviceId !== selfDeviceId) continue;
     const clean: DiscoveredRoomDevice = {
       deviceId,
       deviceName: String(rawDev.deviceName || 'Companion Device').trim().slice(0, 80),
       permanentPeerId: String(rawDev.permanentPeerId || formatDevicePeerId(deviceId)).trim().slice(0, 160),
-      lastSeen: seenMs || Date.now(),
+      lastSeen: clampPresenceLastSeen(seenMs, nowMs),
       platform: rawDev.platform === 'android' || rawDev.platform === 'web' ? rawDev.platform : undefined
     };
     if (deviceId === selfDeviceId) {
@@ -595,6 +608,8 @@ class PresenceRoomService {
     const now = Date.now();
     return Array.from(this.membersMap.values())
       .filter((d) => d.deviceId && d.deviceId !== selfId &&
+        // R19-44: a far-future lastSeen is a ghost, not fresh.
+        !(d.lastSeen > now + PRESENCE_SIGNATURE_MAX_AGE_MS) &&
         !(d.lastSeen > 0 && now - d.lastSeen > ROOM_STALE_TIMEOUT_MS))
       .sort((a, b) => b.lastSeen - a.lastSeen);
   }
@@ -952,7 +967,8 @@ class PresenceRoomService {
     let changed = false;
     for (const [devId, dev] of this.membersMap.entries()) {
       if (devId === this.localIdentity?.deviceId) continue;
-      if (now - dev.lastSeen > ROOM_STALE_TIMEOUT_MS) {
+      // R19-44: prune far-future ghosts too — they never age out.
+      if (dev.lastSeen > now + PRESENCE_SIGNATURE_MAX_AGE_MS || now - dev.lastSeen > ROOM_STALE_TIMEOUT_MS) {
         this.membersMap.delete(devId);
         this.memberProofs.delete(devId);
         this.holderConnections.delete(devId);

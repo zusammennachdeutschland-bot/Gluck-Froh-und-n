@@ -4,7 +4,7 @@ import { storage } from '../services/storageService';
 import { PREDEFINED_GRADES, COURSE_LEVELS, SCHOOL_GRADES } from '../data/initialData';
 import { GradeLevel, ScheduleRecurrence, PaymentDueTiming } from '../types';
 import { DEFAULT_PAYMENT_DUE_TIMING } from '../shared/paymentDueTiming';
-import { resolveDefaultGrade } from '../utils/lessonUtils';
+import { filterSelectableGroups, isSelectableGroup, resolveDefaultGrade } from '../utils/lessonUtils';
 import { X, UserPlus, Info, Phone, AtSign, Sparkles, Repeat, RotateCcw } from 'lucide-react';
 import { isWhatsAppUsername, cleanWhatsAppUsername } from '../utils/phoneUtils';
 import { isLikelyFemaleStudent } from '../utils/genderUtils';
@@ -29,13 +29,18 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
   // overwrite certificateName while it still equals that suggestion (or
   // is empty), never a manual correction.
   const lastAutoCertNameRef = useRef('');
-  const [groupId, setGroupId] = useState(initialGroupId || groups[0]?.id || '');
+  // Review19 #29: archived/deleted groups are never offered or chosen
+  // by default — a student saved into one gets no expected lessons and
+  // vanishes from the active group views.
+  const selectableGroups = filterSelectableGroups(groups);
+  const initialSelectableGroup =
+    (initialGroupId && isSelectableGroup(groups.find(x => x.id === initialGroupId))
+      ? groups.find(x => x.id === initialGroupId)
+      : undefined) || selectableGroups[0];
+  const [groupId, setGroupId] = useState(initialSelectableGroup?.id || '');
   const [grade, setGrade] = useState<GradeLevel>(() => {
-    if (initialGroupId) {
-      const g = groups.find(x => x.id === initialGroupId);
-      if (g?.grade) return g.grade;
-    }
-    return groups[0]?.grade || resolveDefaultGrade(groups, profile.defaultGrade);
+    if (initialSelectableGroup?.grade) return initialSelectableGroup.grade;
+    return resolveDefaultGrade(groups, profile.defaultGrade);
   });
   const [parentName, setParentName] = useState('');
   // Q35: explicit father/mother choice — the auto-generated contact name follows it ("أبو {name}" vs "أم {name}").
@@ -47,9 +52,8 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
   const [notes, setNotes] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [scheduleRecurrence, setScheduleRecurrence] = useState<ScheduleRecurrence>(() => {
-    if (initialGroupId) {
-      const g = groups.find(x => x.id === initialGroupId);
-      if (g?.scheduleRecurrence && g.scheduleRecurrence !== 'weekly') return g.scheduleRecurrence;
+    if (initialSelectableGroup?.scheduleRecurrence && initialSelectableGroup.scheduleRecurrence !== 'weekly') {
+      return initialSelectableGroup.scheduleRecurrence;
     }
     return 'weekly';
   });
@@ -101,7 +105,7 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
         if (draft.certificateName) setCertificateName(draft.certificateName);
         // S8-158: the group this modal was opened for wins over a stale
         // draft's group; also ignore a draft group that no longer exists.
-        if (!initialGroupId && draft.groupId && groups.some(g => g.id === draft.groupId)) setGroupId(draft.groupId);
+        if (!initialGroupId && draft.groupId && isSelectableGroup(groups.find(g => g.id === draft.groupId))) setGroupId(draft.groupId);
         if (draft.scheduleRecurrence) setScheduleRecurrence(draft.scheduleRecurrence);
         if (draft.paymentDueTiming === 'upfront' || draft.paymentDueTiming === 'on_completion') setPaymentDueTiming(draft.paymentDueTiming);
         if (!initialGroupId && draft.grade) setGrade(draft.grade); // S8-158 keep opening group's grade
@@ -152,11 +156,11 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim() || !groupId) {
+    if (!name.trim() || !groupId || !isSelectableGroup(selectedGroup)) {
       setFormError(
-        groups.length === 0
-          ? _t('مفيش مجموعات أصلاً — اعمل مجموعة الأول وبعدين ضيف الطالب.', 'No groups yet — create a group first, then add the student.', 'Keine Gruppen vorhanden — bitte zuerst eine Gruppe erstellen.')
-          : _t('اكتب اسم الطالب واختار المجموعة الأول.', 'Enter the student name and pick a group first.', 'Bitte Schülername eingeben und Gruppe wählen.')
+        selectableGroups.length === 0
+          ? _t('مفيش مجموعات نشطة — اعمل مجموعة الأول وبعدين ضيف الطالب.', 'No active groups yet — create a group first, then add the student.', 'Keine aktiven Gruppen vorhanden — bitte zuerst eine Gruppe erstellen.')
+          : _t('اكتب اسم الطالب واختار مجموعة نشطة الأول.', 'Enter the student name and pick an active group first.', 'Bitte Schülername eingeben und eine aktive Gruppe wählen.')
       );
       return;
     }
@@ -453,7 +457,7 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
               }}
               className="w-full px-3.5 py-2.5 bg-surface-hover border border-surface-border dark:border-surface-border-soft rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-primary"
             >
-              {groups.map(g => {
+              {selectableGroups.map(g => {
                 const recBadge = g.scheduleRecurrence === 'biweekly_a'
                   ? ' • 🅰️ أسبوع وآسبوع (أ)'
                   : g.scheduleRecurrence === 'biweekly_b'

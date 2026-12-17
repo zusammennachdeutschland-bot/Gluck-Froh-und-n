@@ -3,7 +3,7 @@ import { useApp } from '../../../context/AppContext';
 import { X, Save, CreditCard, Bell } from 'lucide-react';
 import { FinanceInstallment } from '../../../types';
 import { formatLocalDate } from '../../../utils/timeUtils';
-import { resolveInstallmentStatusAfterEdit, recomputeInstallmentRemainingAmount, resolveInstallmentNextDueDateAfterEdit } from '../../../services/financeService';
+import { defaultNewFinanceAccountId, resolveInstallmentStatusAfterEdit, recomputeInstallmentRemainingAmount, resolveInstallmentNextDueDateAfterEdit } from '../../../services/financeService';
 
 interface AddFinanceInstallmentModalProps {
   onClose: () => void;
@@ -15,7 +15,9 @@ export const AddFinanceInstallmentModal: React.FC<AddFinanceInstallmentModalProp
 
   const [name, setName] = useState(existingInstallment?.name || '');
   const [categoryId, setCategoryId] = useState(existingInstallment?.categoryId || (financeCategories.find(c => c.type === 'expense' && !c.deleted)?.id || ''));
-  const [accountId, setAccountId] = useState(existingInstallment?.accountId || (financeAccounts.find(a => !a.deleted)?.id || ''));
+  // Review19 #36: a NEW plan preselects only a live account — never a
+  // suspended one the select does not list.
+  const [accountId, setAccountId] = useState(existingInstallment?.accountId || defaultNewFinanceAccountId(financeAccounts));
   
   const [originalAmount, setOriginalAmount] = useState(existingInstallment?.originalAmount?.toString() || '');
   const [downPayment, setDownPayment] = useState(existingInstallment?.downPayment?.toString() || '0');
@@ -44,8 +46,13 @@ export const AddFinanceInstallmentModal: React.FC<AddFinanceInstallmentModalProp
     }
   }, [originalAmount, downPayment, totalInstallments, existingInstallment]);
 
+  // Review19 #36: the saved account must be one the select offers
+  // (live, or the plan's own existing account on edit).
+  const accountSelectable = financeAccounts.some(a =>
+    a.id === accountId && !a.deleted && (a.isActive !== false || a.id === existingInstallment?.accountId));
+
   const handleSave = () => {
-    if (!name.trim() || !originalAmount || !totalInstallments || !installmentAmount || !categoryId || !accountId) return;
+    if (!name.trim() || !originalAmount || !totalInstallments || !installmentAmount || !categoryId || !accountId || !accountSelectable) return;
 
     const orig = parseFloat(originalAmount);
     const down = parseFloat(downPayment) || 0;
@@ -78,8 +85,8 @@ export const AddFinanceInstallmentModal: React.FC<AddFinanceInstallmentModalProp
   };
 
   const doSave = (orig: number, down: number, count: number, instAmt: number, remaining: number) => {
-    // S8-134: same guard on the save-anyway path.
-    if (!(orig > 0) || !(instAmt > 0) || !(count >= 1) || !(down >= 0)) return;
+    // S8-134: same guard on the save-anyway path. #36: account too.
+    if (!(orig > 0) || !(instAmt > 0) || !(count >= 1) || !(down >= 0) || !accountSelectable) return;
     if (existingInstallment) {
       // Review16 #4: count == paid (or nothing remaining) completes the
       // plan; raising the count above paid reactivates it. The modal

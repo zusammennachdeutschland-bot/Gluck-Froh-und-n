@@ -101,9 +101,15 @@ export function transferChannelLabel(source: TransferSource): string {
  */
 export function suggestTransferAccountId(
   transfer: Pick<DetectedTransfer, 'source' | 'accountLast4'>,
-  accounts: Array<{ id: string; type?: string; accountNumber?: string; deleted?: boolean }>
+  accounts: Array<{ id: string; type?: string; accountNumber?: string; deleted?: boolean; isActive?: boolean; currency?: string }>
 ): string | undefined {
-  const live = (accounts || []).filter(a => a && !a.deleted);
+  // Review19 #7: a detected transfer is EGP money. A suspended account
+  // takes no new operations (pay-time resolution would silently move
+  // the money to a different account than the card shows), and a
+  // foreign-currency account must never book the EGP amount 1:1.
+  const live = (accounts || []).filter(a =>
+    a && !a.deleted && a.isActive !== false
+    && (a.currency || 'EGP').toUpperCase() === 'EGP');
   const last4 = String(transfer?.accountLast4 || '').replace(/\D/g, '');
   if (last4.length === 4) {
     const byNumber = live.find(a =>

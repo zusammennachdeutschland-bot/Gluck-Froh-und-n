@@ -47,14 +47,25 @@ export const GroupForm: React.FC<GroupFormProps> = ({ initialData, onSubmit, isE
   const [grade, setGrade] = useState<GradeLevel>(initialData?.grade || resolveDefaultGrade(groups, profile.defaultGrade));
   const [type, setType] = useState<LessonType>(initialData?.type || 'online');
   const isInitialPerLesson = isGroupPerLesson(initialData);
-  const [paymentCycle, setPaymentCycle] = useState<PaymentCycle>(isInitialPerLesson ? 'per_lesson' : (initialData?.paymentCycle || 'monthly'));
+  // Review19 #28: a group stored with paymentCycle '4_lessons' /
+  // '8_lessons' / '12_lessons' fell into the per-session branch (the
+  // form only knew 'monthly' vs 'per_lesson'), hiding the package
+  // price; saving then converted the cycle to monthly while the
+  // visible per-session edit never touched the package amount. Every
+  // non-per-lesson cycle is a package here — sessionCount (8/12/…)
+  // carries the cycle length and the package price stays visible
+  // and editable.
+  const [paymentCycle, setPaymentCycle] = useState<PaymentCycle>(isInitialPerLesson ? 'per_lesson' : 'monthly');
   const [monthlyPackagePrice, setMonthlyPackagePrice] = useState(initialData?.monthlyPackagePrice || 0);
-  const [pricePerSession, setPricePerSession] = useState(initialData?.pricePerSession || (initialData?.monthlyPackagePrice ? Math.round(initialData.monthlyPackagePrice / (initialData.sessionCount || 4)) : 0));
   const initialSessionCount = isInitialPerLesson
     ? 1
-    : ((initialData?.sessionCount && initialData.sessionCount > 1) 
-        ? initialData.sessionCount 
+    : ((initialData?.sessionCount && initialData.sessionCount > 1)
+        ? initialData.sessionCount
+        // Review19 #28: cycle length may live only in paymentCycle.
+        : initialData?.paymentCycle === '8_lessons' ? 8
+        : initialData?.paymentCycle === '12_lessons' ? 12
         : 4);
+  const [pricePerSession, setPricePerSession] = useState(initialData?.pricePerSession || (initialData?.monthlyPackagePrice ? Math.round(initialData.monthlyPackagePrice / Math.max(1, initialSessionCount)) : 0));
   const [sessionCount, setSessionCount] = useState<number>(initialSessionCount);
   const [startingSessionNumber, setStartingSessionNumber] = useState(initialData?.startingSessionNumber || 1);
   const { financeAccounts } = useApp();

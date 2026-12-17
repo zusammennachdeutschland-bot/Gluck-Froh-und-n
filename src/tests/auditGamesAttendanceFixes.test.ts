@@ -148,7 +148,8 @@ export function runAuditGamesAttendanceFixesTests(): void {
     assert.ok(fnEnd > fnStart, 'L17: handleNextQuestion closes before handleRestartGame');
     const fnBody = runnerSrc.slice(fnStart, fnEnd);
     const accIdx = fnBody.indexOf('const accuracy = Math.min(100');
-    const gateIdx = fnBody.indexOf('if (accuracy >= 60) {');
+    const gateIdx = fnBody.indexOf('if (end.showVictory) {');
+    assert.ok(fnBody.includes('const end = decideTemplateGameEnd(accuracy);'), 'L17: gate is the shared >=60% decision');
     const fanfareIdx = fnBody.indexOf("playSfx('fanfare_victory')");
     const voiceIdx = fnBody.indexOf("playVoice('gewonnen')");
     const confettiIdx = fnBody.indexOf('triggerConfetti()');
@@ -157,7 +158,7 @@ export function runAuditGamesAttendanceFixesTests(): void {
     assert.ok(fanfareIdx > gateIdx && voiceIdx > gateIdx && confettiIdx > gateIdx, 'L17: fanfare, voice and confetti are inside the accuracy >= 60 gate');
     assert.ok(reportIdx > fanfareIdx, 'L17: the completion report still follows the fanfare');
     assert.ok(
-      fnBody.indexOf('passed: accuracy >= 60') > 0,
+      fnBody.indexOf('passed: end.passed') > 0,
       'L17: the reported passed flag still uses the same 60% rule'
     );
   }

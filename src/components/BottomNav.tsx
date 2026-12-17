@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useApp } from '../context/AppContext';
 import { 
   Home, Calendar, Users, Wallet, BarChart2, Settings, 
@@ -8,7 +8,7 @@ import {
 import { calculateDuePaymentCycles } from '../utils/paymentUtils';
 import { ReorderBottomNavModal } from './ReorderBottomNavModal';
 import { usePendingUpdateAlert } from '../shared/appUpdateAlert';
-import { initialDockMorphState, nextDockMorphState, resetDockMorphState, DOCK_FULL_WIDTH, DOCK_COMPACT_WIDTH, DOCK_MORPH_MS, DOCK_COMPACT_DROP_PX } from '../utils/dockMorph';
+import { initialDockMorphState, nextDockMorphState, resetDockMorphState, DOCK_FULL_WIDTH, DOCK_COMPACT_SCALE, DOCK_ICON_COUNTER_SCALE, DOCK_MORPH_MS, DOCK_MORPH_EASING, DOCK_COMPACT_DROP_PX } from '../utils/dockMorph';
 import { visibleBottomNavIds, dockPillGeometry } from '../utils/bottomNavTabs';
 
 export const BottomNav: React.FC = () => {
@@ -59,14 +59,18 @@ export const BottomNav: React.FC = () => {
         // A different scroll container (page switch): its scrollTop is
         // not comparable to the previous page's — reset, don't flip.
         scrollElRef.current = el;
+        const wasCompact = dockMorphRef.current.compact;
         dockMorphRef.current = { ...resetDockMorphState(), anchorY: Math.max(0, y) };
-        setDockCompact(false);
+        if (wasCompact) setDockCompact(false);
         return;
       }
       const next = nextDockMorphState(dockMorphRef.current, y);
       if (next !== dockMorphRef.current) {
+        // Anchor-only updates must not re-render the dock (lag fix
+        // 2026-12-17): setState only on a real full<->compact flip.
+        const flipped = next.compact !== dockMorphRef.current.compact;
         dockMorphRef.current = next;
-        setDockCompact(next.compact);
+        if (flipped) setDockCompact(next.compact);
       }
     };
     const onScroll = (e: Event) => {
@@ -86,20 +90,35 @@ export const BottomNav: React.FC = () => {
   // Page switch: dock starts expanded on the new page and ignores the
   // settling scroll events, so switching pages never flickers it.
   useEffect(() => {
+    const wasCompact = dockMorphRef.current.compact;
     dockMorphRef.current = resetDockMorphState();
     ignoreScrollUntilRef.current = Date.now() + 450;
-    setDockCompact(false);
+    if (wasCompact) setDockCompact(false);
   }, [activeTab]);
 
-  const prefersReducedMotion = () =>
-    typeof window !== 'undefined' &&
-    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  // Cached once (+ live updates) instead of matchMedia on every render.
+  const [prefersReducedMotion, setPrefersReducedMotion] = useState(
+    () => typeof window !== 'undefined' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  );
+  useEffect(() => {
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const onChange = () => setPrefersReducedMotion(mq.matches);
+    mq.addEventListener?.('change', onChange);
+    return () => mq.removeEventListener?.('change', onChange);
+  }, []);
 
   // App-update alert (2026-12-01): a pending newer build puts a badge on
   // the Settings tab so he sees it without opening About & Version.
   const pendingUpdate = usePendingUpdateAlert();
 
-  const dueCycles = calculateDuePaymentCycles(students, groups, lessons, payments);
+  // Memoized (lag fix 2026-12-17): this is the full finance due-cycle
+  // computation; running it on every AppContext render made the dock
+  // (and tab taps) stutter. It only depends on these four arrays.
+  const dueCycles = useMemo(
+    () => calculateDuePaymentCycles(students, groups, lessons, payments),
+    [students, groups, lessons, payments]
+  );
   const dueIdsKey = dueCycles.map((c) => c.id).join('|');
 
   useEffect(() => {
@@ -208,7 +227,7 @@ export const BottomNav: React.FC = () => {
     if (tabId === activeTab) return;
     // Tapped icon gives a quick subtle pulse (2026-12-03: the old 420 ms
     // spring pop went with the rejected travelling pill).
-    if (!prefersReducedMotion()) {
+    if (!prefersReducedMotion) {
       const svg = btn.querySelector('svg');
       svg?.animate(
         [
@@ -238,20 +257,30 @@ export const BottomNav: React.FC = () => {
       />
       <div className="absolute bottom-[calc(12px+env(safe-area-inset-bottom,0px))] left-1 sm:left-4 right-1 sm:right-4 z-40 max-w-lg mx-auto select-none pointer-events-none">
         <div className="relative w-full flex justify-center">
-          {/* Floating Dock near-transparent pure glass container */}
+          {/* Floating Dock container (mostly opaque, no backdrop blur) */}
           <div
             dir="ltr"
-            className="bg-white/85 dark:bg-black/70 backdrop-blur-md backdrop-saturate-125 border border-white/40 dark:border-white/10 rounded-[26px] shadow-[0_14px_36px_-6px_rgba(0,0,0,0.28),0_4px_12px_-2px_rgba(0,0,0,0.16),inset_0_1px_1px_0_rgba(255,255,255,0.4)] dark:shadow-[0_14px_36px_-6px_rgba(0,0,0,0.65),0_4px_12px_-2px_rgba(0,0,0,0.5),inset_0_1px_1px_0_rgba(255,255,255,0.08)] py-1.5 flex items-center pointer-events-auto relative overflow-hidden"
+            className="bg-white/95 dark:bg-black/85 border border-white/40 dark:border-white/10 rounded-[26px] shadow-[0_14px_36px_-6px_rgba(0,0,0,0.28),0_4px_12px_-2px_rgba(0,0,0,0.16),inset_0_1px_1px_0_rgba(255,255,255,0.4)] dark:shadow-[0_14px_36px_-6px_rgba(0,0,0,0.65),0_4px_12px_-2px_rgba(0,0,0,0.5),inset_0_1px_1px_0_rgba(255,255,255,0.08)] py-1.5 flex items-center pointer-events-auto relative overflow-hidden"
             style={{
-              WebkitBackdropFilter: 'blur(12px) saturate(125%)',
-              // Drop rides the same transition as the width morph, so
-              // shrink+slide-down / expand+rise are one smooth motion.
-              // translateZ(0) keeps the dock on its own layer (glitch fix).
-              transform: `translateY(${dockCompact ? DOCK_COMPACT_DROP_PX : 0}px) translateZ(0)`,
-              width: dockCompact ? DOCK_COMPACT_WIDTH : DOCK_FULL_WIDTH,
-              transition: prefersReducedMotion()
+              // NO backdrop-filter (lag fix 2026-12-17, Abdo: dock
+              // "بيلاج اووي"): a blurred fixed bar over scrolling cards
+              // forces Android WebView to re-blur its whole area every
+              // scroll frame. The surface was already mostly opaque, so
+              // dropping the blur and raising opacity keeps the look.
+                            // Smooth shrink (2026-12-17): transform scaleX only —
+              // animating width re-laid-out the row and repainted the
+              // shadows every frame over scrolling cards (jank/slow).
+              // Width stays full; scaleX gives the same visual 70%
+              // size, icons counter-scale so only spacing compresses.
+              // Drop rides the same transition, so shrink+slide-down /
+              // expand+rise are one smooth motion. translateZ(0) keeps
+              // the dock on its own compositor layer (glitch fix).
+              transform: `translateY(${dockCompact ? DOCK_COMPACT_DROP_PX : 0}px) scaleX(${dockCompact ? DOCK_COMPACT_SCALE : 1}) translateZ(0)`,
+              transformOrigin: 'center',
+              width: DOCK_FULL_WIDTH,
+              transition: prefersReducedMotion
                 ? 'none'
-                : `width ${DOCK_MORPH_MS}ms cubic-bezier(0.22, 1, 0.36, 1), transform ${DOCK_MORPH_MS}ms cubic-bezier(0.22, 1, 0.36, 1)`,
+                : `transform ${DOCK_MORPH_MS}ms ${DOCK_MORPH_EASING}`,
             }}
           >
             {/* Filled pill (A): theme-filled, 34px tall inside the dock,
@@ -266,7 +295,7 @@ export const BottomNav: React.FC = () => {
                 width: pill.widthCss,
                 opacity: pill.visible ? 1 : 0,
                 transform: 'translateX(-50%)',
-                transition: prefersReducedMotion()
+                transition: prefersReducedMotion
                   ? 'none'
                   : 'left 180ms ease-out, opacity 120ms ease-out',
               }}
@@ -285,7 +314,18 @@ export const BottomNav: React.FC = () => {
                   aria-label={tab.label}
                   aria-current={isActive ? 'page' : undefined}
                 >
-                  <span className="relative">
+                  <span
+                    className="relative inline-flex"
+                    style={{
+                      // Counter-scale against the dock's scaleX shrink
+                      // so icons/badges keep their exact size and shape;
+                      // same duration/easing = one smooth motion.
+                      transform: `scaleX(${dockCompact ? DOCK_ICON_COUNTER_SCALE : 1})`,
+                      transition: prefersReducedMotion
+                        ? 'none'
+                        : `transform ${DOCK_MORPH_MS}ms ${DOCK_MORPH_EASING}`,
+                    }}
+                  >
                     <IconComponent
                       className={`w-5 h-5 transition-colors duration-150 ${
                         isActive

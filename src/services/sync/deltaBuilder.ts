@@ -362,6 +362,14 @@ export function assessChunkedResponseCompleteness(
   if (chunked.length !== deltas.length) {
     return { complete: false, total: null, missingIndices: [], inconsistent: true };
   }
+  // R19-17: slices from two different exchanges (same peer,
+  // overlapping calls) are not one set, however well their indices
+  // line up. Old-build slices carry no exchangeId; a set where
+  // only some slices carry one is likewise mixed.
+  const exchangeIds = new Set(chunked.map((d) => d.exchangeId || ''));
+  if (exchangeIds.size > 1) {
+    return { complete: false, total: null, missingIndices: [], inconsistent: true };
+  }
   const totals = new Set(chunked.map((d) => d.chunk!.total));
   const total = chunked[0].chunk!.total;
   if (totals.size !== 1 || !Number.isInteger(total) || total < 1 || total > MAX_SYNC_RESPONSE_SLICES) {

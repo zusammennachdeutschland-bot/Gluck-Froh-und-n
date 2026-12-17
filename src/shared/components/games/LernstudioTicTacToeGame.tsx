@@ -110,6 +110,10 @@ export const LernstudioTicTacToeGame: React.FC<Props> = ({
 
   // Winner state
   const [winner, setWinner] = useState<Player | 'draw' | null>(null);
+  // Review19 #45: trophy/🎉 in the winner banner only on a real pass
+  // (>=60% accuracy, same decision as fanfare/`passed`); a draw or a
+  // sloppy board win shows the factual result without the cup.
+  const [showVictory, setShowVictory] = useState(false);
   const [winningLine, setWinningLine] = useState<number[] | null>(null);
 
   const timeoutsRef = useRef<ReturnType<typeof setTimeout>[]>([]);
@@ -155,6 +159,20 @@ export const LernstudioTicTacToeGame: React.FC<Props> = ({
       });
     },
     [onGameComplete, opponentMode, teamXName, teamOName, difficulty]
+  );
+
+  const markVictory = useCallback(
+    (matchWinner: Player | 'draw') => {
+      const accuracy = Math.min(
+        100,
+        Math.round((correctAnswersRef.current / Math.max(1, totalAnswersRef.current)) * 100)
+      );
+      setShowVictory(
+        matchWinner !== 'draw' &&
+          decideTicTacToeMatchPassed({ matchWinner, opponentMode, accuracy })
+      );
+    },
+    [opponentMode]
   );
 
   // Check winning lines
@@ -231,6 +249,7 @@ export const LernstudioTicTacToeGame: React.FC<Props> = ({
       if (result) {
         if (result.winner === 'draw') {
           setWinner('draw');
+          markVictory('draw');
           setScores((s) => {
             const next = { ...s, draws: s.draws + 1 };
             reportMatchComplete('draw', next);
@@ -238,6 +257,7 @@ export const LernstudioTicTacToeGame: React.FC<Props> = ({
           });
         } else {
           setWinner(result.winner);
+          markVictory(result.winner);
           setWinningLine(result.line);
           setScores((s) => {
             const next = { ...s, [result.winner]: s[result.winner] + 1 };
@@ -287,6 +307,7 @@ export const LernstudioTicTacToeGame: React.FC<Props> = ({
         if (result) {
           if (result.winner === 'draw') {
             setWinner('draw');
+            markVictory('draw');
             setScores((s) => {
               const next = { ...s, draws: s.draws + 1 };
               reportMatchComplete('draw', next);
@@ -294,6 +315,7 @@ export const LernstudioTicTacToeGame: React.FC<Props> = ({
             });
           } else {
             setWinner(result.winner);
+            markVictory(result.winner);
             setWinningLine(result.line);
             setScores((s) => {
               const next = { ...s, [result.winner]: s[result.winner] + 1 };
@@ -368,6 +390,7 @@ export const LernstudioTicTacToeGame: React.FC<Props> = ({
     setBoard(Array(9).fill(null));
     setCurrentPlayer('X');
     setWinner(null);
+    setShowVictory(false);
     setWinningLine(null);
     setActiveCellIndex(null);
     setActiveQuestion(null);
@@ -481,11 +504,11 @@ export const LernstudioTicTacToeGame: React.FC<Props> = ({
         <div className="p-3 bg-surface border border-surface-border rounded-2xl flex flex-col items-center justify-center text-center">
           {winner ? (
             <div className="text-amber-500 font-black text-sm flex items-center gap-1.5">
-              <Trophy className="w-4 h-4" />
+              {showVictory && <Trophy className="w-4 h-4" />}
               <span>
                 {winner === 'draw'
                   ? 'تعادل! لا يوجد فائز'
-                  : `الفائز: ${winner === 'X' ? teamXName : teamOName} 🎉`}
+                  : `الفائز: ${winner === 'X' ? teamXName : teamOName}${showVictory ? ' 🎉' : ''}`}
               </span>
             </div>
           ) : (

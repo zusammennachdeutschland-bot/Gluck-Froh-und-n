@@ -1,6 +1,7 @@
 import React from 'react';
 import { Landmark, Banknote, Wallet, CreditCard, TrendingUp, Wifi, ArrowUpRight } from 'lucide-react';
 import { FinanceAccount } from '../../types';
+import { investmentCapitalBase } from '../../services/financeService';
 
 export interface CardTheme {
   id: string;
@@ -189,7 +190,8 @@ export const BankCard: React.FC<BankCardProps> = ({
   const availableCredit = isCredit && account.creditLimit ? Math.max(0, account.creditLimit - (account.currentBalance || 0)) : null;
 
   // Investment values
-  const initialCapital = account.initialCapital || account.initialBalance || 0;
+  // Review19 #2: a recorded capital of 0 is real — never fall back.
+  const initialCapital = investmentCapitalBase(account);
   const contributions = account.totalContributions || 0;
   const returns = account.accumulatedReturns || 0;
   // Always prioritize authoritative currentBalance if defined, otherwise fallback to component sum

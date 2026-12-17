@@ -53,6 +53,7 @@ import {
   type LectureStudentEvaluation,
   type LectureSummaryGenerateText
 } from './grainSummaryComposer';
+import { clearGrainCardCache } from './grainCardCache';
 import { auth } from '../shared/firebaseCloudSync';
 import { isAndroidNativePlatform } from '../shared/googleCredentialAuthPlugin';
 import {
@@ -1071,6 +1072,9 @@ export async function saveGrainPersonalToken(rawToken: string): Promise<{
 export async function disconnectGrainAccount(): Promise<GrainIntegrationMetaState> {
   const runtime = detectGrainRuntime();
   clearEphemeralTranscriptCache();
+  // Cached AI card options belong to this Grain account's recordings;
+  // disconnecting wipes them with the discovered list below.
+  clearGrainCardCache();
   cachedWebLoopbackSessionToken = null;
 
   try {
@@ -4414,6 +4418,37 @@ export function detectGrainTwoPartRecordingPairs(options: {
     });
   }
 
+  // Review19 #14: pairing must never promote a recording the matcher
+  // left AMBIGUOUS between lessons. A multiple_possible_lessons
+  // recording whose top candidate was this lesson used to become
+  // automatically_matched as its Part 2 on timing alone, bypassing
+  // the ambiguity guard. Mirror that guard here: a rival candidate
+  // (identifier-backed from 30, any from 45) within 14 points of this
+  // lesson's candidate means ambiguity — teacher confirmation only.
+  const IDENTIFIER_TIERS = new Set([
+    'zoom_meeting_id',
+    'meet_code',
+    'standardized_topic',
+    'calendar_uid'
+  ]);
+  const isAmbiguousForLesson = (
+    rec: GrainDiscoveredRecording,
+    lessonId: string
+  ): boolean => {
+    if (rec.confirmedLessonId === lessonId) return false;
+    if (rec.matchStatus === 'multiple_possible_lessons') return true;
+    const candidates = Array.isArray(rec.candidates) ? rec.candidates : [];
+    const own = candidates.find((c) => c.lessonId === lessonId);
+    if (!own) return false;
+    return candidates.some(
+      (c) =>
+        c.lessonId !== lessonId &&
+        (c.confidenceScore >= 45 ||
+          (IDENTIFIER_TIERS.has(c.matchTier) && c.confidenceScore >= 30)) &&
+        Math.abs(c.confidenceScore - own.confidenceScore) <= 14
+    );
+  };
+
   // Group recordings by candidate/confirmed lessonId
   for (const lesson of activeLessons) {
     // Offline (in-person) lessons have no recording: never pair a Part 2 to them.
@@ -4555,13 +4590,15 @@ export function detectGrainTwoPartRecordingPairs(options: {
           const laterStatuses = new Set<GrainWorkflowStatusBadge>(later.workflowStatuses || []);
           laterStatuses.add('part2_detected');
 
+          const laterAmbiguous = isAmbiguousForLesson(later, lesson.id);
           let nextLaterMatchStatus: GrainMatchStatus = later.matchStatus;
-          if (conflictCheck.ambiguousWithAnotherLesson) {
+          if (conflictCheck.ambiguousWithAnotherLesson || laterAmbiguous) {
             nextLaterMatchStatus = 'needs_confirmation';
             laterStatuses.delete('automatically_matched');
             laterStatuses.add('needs_teacher_confirmation');
           } else if (
             later.matchStatus !== 'already_linked' &&
+            !isAmbiguousForLesson(earlier, lesson.id) &&
             (earlier.matchStatus === 'already_linked' || earlier.matchStatus === 'automatically_matched')
           ) {
             nextLaterMatchStatus = 'automatically_matched';
@@ -4596,8 +4633,8 @@ export function detectGrainTwoPartRecordingPairs(options: {
             matchReasons: Array.from(
               new Set([
                 ...later.matchReasons,
-                conflictCheck.ambiguousWithAnotherLesson
-                  ? `Potential Part 2 (+${gapMinutes}m after Part 1), but overlaps another scheduled lesson — teacher confirmation required`
+                conflictCheck.ambiguousWithAnotherLesson || laterAmbiguous
+                  ? `Potential Part 2 (+${gapMinutes}m after Part 1), but the recording is ambiguous between lessons — teacher confirmation required`
                   : `Part 2 detected (+${gapMinutes}m after Part 1 on ${lesson.date})`
               ])
             )
@@ -4620,7 +4657,10 @@ export function detectGrainTwoPartRecordingPairs(options: {
               const statuses = new Set<GrainWorkflowStatusBadge>(rec.workflowStatuses || []);
               statuses.add('part2_detected');
               let nextStatus: GrainMatchStatus = rec.matchStatus;
-              if (conflictCheck.ambiguousWithAnotherLesson) {
+              if (
+                conflictCheck.ambiguousWithAnotherLesson ||
+                isAmbiguousForLesson(rec, lesson.id)
+              ) {
                 nextStatus = 'needs_confirmation';
                 statuses.delete('automatically_matched');
                 statuses.add('needs_teacher_confirmation');

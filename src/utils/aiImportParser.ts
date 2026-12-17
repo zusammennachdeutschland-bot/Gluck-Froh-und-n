@@ -1,5 +1,5 @@
 import { GradeLevel, LessonType, PaymentCycle, ScheduleRecurrence } from '../types';
-import { normalizeDayToShortKey } from './scheduleUtils';
+import { getDayNumber, normalizeDayToShortKey } from './scheduleUtils';
 import { normalizeEgyptianPhone } from './contactsStandardizer';
 
 export interface ParsedScheduleSlot {
@@ -400,10 +400,14 @@ export interface ImportGroupMatch {
 
 export function matchImportGroupsToExisting(
   parsedGroups: ParsedGroupWithStudents[],
-  existingGroups: Array<{ id: string; name: string }>
+  existingGroups: Array<{ id: string; name: string; status?: string; deleted?: boolean }>
 ): ImportGroupMatch[] {
   const byName = new Map<string, string>();
   for (const g of existingGroups || []) {
+    // Review19 #29: never add imported students to an archived/deleted
+    // group — they would vanish from the active group views with no
+    // expected lessons. A same-named live group later in the list wins.
+    if (!g || g.deleted || g.status === 'archived') continue;
     const key = normalizeGroupNameForMatch(g.name);
     if (key && !byName.has(key)) byName.set(key, g.id);
   }
@@ -411,6 +415,47 @@ export function matchImportGroupsToExisting(
     parsedGroup,
     existingGroupId: byName.get(normalizeGroupNameForMatch(parsedGroup.group.name)) || null
   }));
+}
+
+/**
+ * Review19 #25: parse a recurrence value by its A/B marker only.
+ * The old substring checks matched the ب inside «أسبوع» itself (and the
+ * b inside "biweekly"), so «أسبوع أ» / a student field of biweekly_a
+ * silently became week B. Strip the words that contain the marker
+ * letters first, then read the remaining standalone marker.
+ * Returns undefined when the value carries no recurrence at all.
+ */
+export function parseImportRecurrence(raw: string | undefined | null): ScheduleRecurrence | undefined {
+  const value = String(raw || '').trim().toLowerCase();
+  if (!value) return undefined;
+  // A bare marker (student line's 5th field is often just "a" / "ب").
+  if (value === 'a' || value === 'أ') return 'biweekly_a';
+  if (value === 'b' || value === 'ب') return 'biweekly_b';
+  const isBiweekly =
+    /biweekly|bi-weekly|every\s*2\s*weeks|أسبوع\s*وأسبوع|اسبوع\s*واسبوع|أسبوع\s*آه|كل\s*أسبوعين|كل\s*اسبوعين/.test(value) ||
+    /week[\s_-]*[ab]\b/.test(value) ||
+    /أسبوع\s*[أب]/.test(value) ||
+    /اسبوع\s*[اب]/.test(value) ||
+    value.includes('🅰') ||
+    value.includes('🅱') ||
+    /\([abأب]\)/.test(value);
+  if (!isBiweekly) {
+    return /weekly|أسبوعي|اسبوعي|كل\s*أسبوع|كل\s*اسبوع/.test(value) ? 'weekly' : undefined;
+  }
+  if (value.includes('🅰')) return 'biweekly_a';
+  if (value.includes('🅱')) return 'biweekly_b';
+  // Remove every word that itself contains an a/b/أ/ب letter so only the
+  // standalone week marker remains («أسبوع» contains ب, "biweekly"
+  // contains b, "week" is neutral but goes too).
+  const marker = value
+    .replace(/biweekly|bi-weekly|week|أسبوع|اسبوع|وأسبوع|واسبوع|آه|كل|every|2|weeks/g, ' ')
+    .replace(/[^a-zأب]/g, ' ')
+    .trim();
+  if (/(^|\s)(a|أ)(\s|$)/.test(` ${marker} `) || /أول|اول/.test(value)) return 'biweekly_a';
+  if (/(^|\s)(b|ب)(\s|$)/.test(` ${marker} `) || /ثاني|قادم|تالي/.test(value)) return 'biweekly_b';
+  // Biweekly with no A/B marker: keep the old default (week A) rather
+  // than guessing B.
+  return 'biweekly_a';
 }
 
 /**
@@ -505,12 +550,8 @@ function parseIndividualGroupBlock(
   const rawWhatsappLink = groupKv['whatsapp_link'] || groupKv['whatsapplink'] || groupKv['whatsapp'] || groupKv['whatsapp_group_link'] || groupKv['whatsapp_group'] || groupKv['chat_link'] || '';
   const rawRecurrence = (groupKv['recurrence'] || groupKv['frequency'] || groupKv['repeat'] || groupKv['التكرار'] || '').toLowerCase();
 
-  let parsedRecurrence: ScheduleRecurrence = 'weekly';
-  if (rawRecurrence.includes('biweekly_b') || rawRecurrence.includes('week_b') || rawRecurrence.includes('(b)') || rawRecurrence.includes('ب') || rawRecurrence.includes('ثاني') || rawRecurrence.includes('قادم')) {
-    parsedRecurrence = 'biweekly_b';
-  } else if (rawRecurrence.includes('biweekly') || rawRecurrence.includes('week_a') || rawRecurrence.includes('(a)') || rawRecurrence.includes('أ') || rawRecurrence.includes('أول') || rawRecurrence.includes('اول') || rawRecurrence.includes('اسبوع_واسبوع') || rawRecurrence.includes('أسبوع_وأسبوع')) {
-    parsedRecurrence = 'biweekly_a';
-  }
+  // Review19 #25: marker-based parse — «أسبوع أ» must stay week A.
+  const parsedRecurrence: ScheduleRecurrence = parseImportRecurrence(rawRecurrence) || 'weekly';
 
   const displayGroupName = name.trim() ? `"${name.trim()}"` : `المجموعة ${groupIndex + 1}`;
   const gTag = totalGroups > 1 ? `[${displayGroupName}] ` : '';
@@ -578,6 +619,13 @@ function parseIndividualGroupBlock(
         continue;
       }
 
+      // Review19 #27: an unknown day ("Funday") used to import cleanly
+      // and then never project a single lesson, with no warning.
+      if (getDayNumber(dayStr) === -1) {
+        errors.push(`${gTag}اليوم "${dayStr}" غير معروف. الأيام الصالحة: Saturday, Sunday, Monday, Tuesday, Wednesday, Thursday, Friday (أو السبت، الأحد، الإثنين، الثلاثاء، الأربعاء، الخميس، الجمعة).`);
+        continue;
+      }
+
       const formattedTime = normalizeTimeStr(timeStr);
       const normDay = normalizeDayToShortKey(dayStr);
       parsedSchedules.push({ day: normDay, time: formattedTime });
@@ -597,7 +645,10 @@ function parseIndividualGroupBlock(
         if (item.includes('@') || item.includes('|')) {
           const sep = item.includes('@') ? '@' : '|';
           const [dStr, tStr] = item.split(sep).map((s) => s.trim());
-          if (dStr && isValidTimeStr(tStr)) {
+          if (dStr && getDayNumber(dStr) === -1) {
+            // Review19 #27: unknown day in days=/schedule= too.
+            errors.push(`${gTag}اليوم "${dStr}" غير معروف. الأيام الصالحة: Saturday, Sunday, Monday, Tuesday, Wednesday, Thursday, Friday.`);
+          } else if (dStr && isValidTimeStr(tStr)) {
             const formattedTime = normalizeTimeStr(tStr);
             const normDay = normalizeDayToShortKey(dStr);
             parsedSchedules.push({ day: normDay, time: formattedTime });
@@ -606,6 +657,9 @@ function parseIndividualGroupBlock(
           } else {
             errors.push(`${gTag}تنسيق اليوم/التوقيت "${item}" غير صالح. الصيغة: Day@HH:MM.`);
           }
+        } else if (getDayNumber(item) === -1) {
+          // Review19 #27: unknown bare day in days=.
+          errors.push(`${gTag}اليوم "${item}" غير معروف. الأيام الصالحة: Saturday, Sunday, Monday, Tuesday, Wednesday, Thursday, Friday.`);
         } else {
           const fallbackTime = rawTimeKey && isValidTimeStr(rawTimeKey) ? normalizeTimeStr(rawTimeKey) : '18:00';
           const normDay = normalizeDayToShortKey(item);
@@ -686,17 +740,44 @@ function parseIndividualGroupBlock(
       finalPaymentAmount = parsedAmt;
     }
   } else if (parsedLessonPrice !== undefined) {
+    // Review19 #26: 12_lessons was missing here, so a 12-lesson cycle
+    // priced per lesson imported as a valid group owing 0. The amount
+    // is plain arithmetic on the teacher's own per-lesson price —
+    // never an invented price.
     if (mappedPaymentCycle === 'per_lesson') {
       finalPaymentAmount = parsedLessonPrice;
     } else if (mappedPaymentCycle === '4_lessons') {
       finalPaymentAmount = parsedLessonPrice * 4;
     } else if (mappedPaymentCycle === '8_lessons') {
       finalPaymentAmount = parsedLessonPrice * 8;
+    } else if (mappedPaymentCycle === '12_lessons') {
+      finalPaymentAmount = parsedLessonPrice * 12;
     } else if (mappedPaymentCycle === 'monthly') {
       finalPaymentAmount = parsedLessonPrice * 8;
     }
   } else {
     errors.push(`${gTag}بيانات التسعير مفقودة: يرجى تحديد "lesson_price" أو "payment_amount".`);
+  }
+
+  // Review19 #26 (explicit-zero variant): payment_amount=0 next to a
+  // real per-lesson price is a placeholder, not a free package — derive
+  // the cycle amount from the teacher's own price and say so.
+  if (
+    finalPaymentAmount === 0 &&
+    parsedLessonPrice !== undefined &&
+    parsedLessonPrice > 0 &&
+    mappedPaymentCycle
+  ) {
+    const multiplier =
+      mappedPaymentCycle === 'per_lesson' ? 1
+      : mappedPaymentCycle === '4_lessons' ? 4
+      : mappedPaymentCycle === '8_lessons' ? 8
+      : mappedPaymentCycle === '12_lessons' ? 12
+      : 8;
+    finalPaymentAmount = parsedLessonPrice * multiplier;
+    warnings.push(
+      `${gTag}مبلغ الباقة كان صفرًا مع سعر حصة ${parsedLessonPrice} — تم حسابه ${finalPaymentAmount} (${parsedLessonPrice} × ${multiplier}). راجعه قبل الحفظ.`
+    );
   }
 
   // Parse Students
@@ -737,14 +818,8 @@ function parseIndividualGroupBlock(
         parentPhone = parts[2] ? parts[2].trim() : '';
         studentPhone = parts[3] ? parts[3].trim() : '';
         if (parts.length >= 5) {
-          const rawR = parts[4].toLowerCase().trim();
-          if (rawR.includes('b') || rawR.includes('ب') || rawR.includes('ثاني') || rawR.includes('قادم')) {
-            studentRecurrence = 'biweekly_b';
-          } else if (rawR.includes('a') || rawR.includes('أ') || rawR.includes('اول') || rawR.includes('أول')) {
-            studentRecurrence = 'biweekly_a';
-          } else if (rawR.includes('week') || rawR.includes('أسبوع')) {
-            studentRecurrence = 'weekly';
-          }
+          // Review19 #25: "biweekly_a" contains a b — marker parse only.
+          studentRecurrence = parseImportRecurrence(parts[4]);
         }
       } else {
         const isLatin = !/[\u0600-\u06FF]/.test(studentName);

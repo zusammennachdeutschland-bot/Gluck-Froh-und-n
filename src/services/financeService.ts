@@ -367,6 +367,61 @@ export const investmentCapitalAfterDelta = (capital: number, delta: number): num
   Math.max(0, Math.round(((Number(capital) || 0) + (Number(delta) || 0)) * 100) / 100);
 
 /**
+ * Review19 #1/#2: an investment account's capital base. `initialCapital`
+ * is authoritative WHEN RECORDED — including 0. The old
+ * `initialCapital || initialBalance` fell back to the opening balance
+ * after a balance adjustment zeroed the capital, so an empty account
+ * kept minting returns on the phantom old capital. Only a legacy
+ * account with no initialCapital at all falls back. Pure.
+ */
+export const investmentCapitalBase = (
+  account: { initialCapital?: number; initialBalance?: number } | null | undefined
+): number => {
+  if (!account) return 0;
+  if (account.initialCapital !== undefined && account.initialCapital !== null) {
+    return Math.max(0, Number(account.initialCapital) || 0);
+  }
+  return Math.max(0, Number(account.initialBalance) || 0);
+};
+
+/**
+ * Review19 #1: saving the account-edit form for an investment account.
+ * The form's capital field shows the CURRENT capital (initialCapital,
+ * which balance adjustments fold into — e.g. 110000 after a +10000
+ * adjustment on 100000). Only the DELTA against that current capital
+ * moves initialBalance: an unchanged field (renaming the account)
+ * changes nothing, and typing the current capital can never double it
+ * (the adjustment transaction already carries the +10000 in the
+ * ledger). Capital never goes below zero. Pure.
+ */
+export const resolveInvestmentCapitalEdit = (
+  existing: { initialCapital?: number; initialBalance?: number },
+  enteredCapital: number
+): { initialCapital: number; initialBalance: number } => {
+  const currentCapital = investmentCapitalBase(existing);
+  const nextCapital = Math.max(0, Math.round((Number(enteredCapital) || 0) * 100) / 100);
+  const delta = Math.round((nextCapital - currentCapital) * 100) / 100;
+  return {
+    initialCapital: nextCapital,
+    initialBalance: Math.round(((Number(existing?.initialBalance) || 0) + delta) * 100) / 100,
+  };
+};
+
+/**
+ * Review19 #36: default account for a NEW installment/recurring form.
+ * Only a live (non-deleted, active) account may be preselected — the
+ * old first-non-deleted pick could seed a suspended account that the
+ * select did not even list, silently linking the plan to it (pay time
+ * then resolved elsewhere). '' when no live account exists, so save
+ * stays blocked instead of linking a phantom. Pure.
+ */
+export const defaultNewFinanceAccountId = (accounts: FinanceAccount[]): string => {
+  const live = (accounts || []).filter(a => a && !a.deleted && a.isActive !== false);
+  if (live.length === 0) return '';
+  return resolveFinanceAccountId(undefined, accounts);
+};
+
+/**
  * Review18 #3: fraction of a monthly/yearly return period the capital
  * actually existed. A yearly investment created 31 Dec used to mint a
  * FULL year's return on 1 Jan (12% of 100000 = 12000 for one day), and
@@ -775,15 +830,22 @@ export const calculateStudentDueBannerTotals = (
     if (p?.id && p.studentId) studentIdByRecordIdEarly.set(p.id, p.studentId);
   }
   let cycleTotal = 0;
+  // Review19 #37: a cycle contributing 0 (unresolved historical price,
+  // fully covered share) is a pricing problem, not a student to
+  // collect from — it must not inflate the banner's student count
+  // ("1 student to collect — 0 EGP").
+  const positiveCycleStudentIds: (string | undefined)[] = [];
   for (const cycle of safeCycles) {
     const sid = cycle.studentId
       || (cycle.existingPaymentRecordId ? studentIdByRecordIdEarly.get(cycle.existingPaymentRecordId) : undefined)
       || studentIdByRecordIdEarly.get(cycle.id);
-    cycleTotal += proratedShare(
+    const share = proratedShare(
       sid,
       (cycle.lessonIds || []).filter(id => id && !id.startsWith('virtual_')),
       Math.max(0, Number(cycle.amountDue) || 0)
     );
+    cycleTotal += share;
+    if (share > 0) positiveCycleStudentIds.push(sid || `cycle:${cycle.id}`);
   }
 
   const standalonePendingList = safePayments.filter(p => {
@@ -829,16 +891,10 @@ export const calculateStudentDueBannerTotals = (
   // record) is one student needing payment. A cycle without a
   // studentId resolves through its backing payment record; only a
   // cycle/record with no student identity at all counts on its own.
-  const studentIdByRecordId = new Map<string, string>();
-  for (const p of safePayments) {
-    if (p?.id && p.studentId) studentIdByRecordId.set(p.id, p.studentId);
-  }
+  // (Identity resolution happens in the cycle loop above, #37.)
   const studentKeys = new Set<string>();
-  for (const cycle of safeCycles) {
-    const studentId = cycle.studentId
-      || (cycle.existingPaymentRecordId ? studentIdByRecordId.get(cycle.existingPaymentRecordId) : undefined)
-      || studentIdByRecordId.get(cycle.id);
-    studentKeys.add(studentId ? `student:${studentId}` : `cycle:${cycle.id}`);
+  for (const sid of positiveCycleStudentIds) {
+    studentKeys.add(sid && !sid.startsWith('cycle:') ? `student:${sid}` : sid || 'cycle:unknown');
   }
   for (const p of dedupedStandalonePendingList) {
     studentKeys.add(p.studentId ? `student:${p.studentId}` : `payment:${p.id}`);
@@ -887,5 +943,51 @@ export const splitPaymentAcrossLessons = (amountPaid: number, count: number): nu
   }
   shares.push(round2(safeTotal - allocated));
   return shares;
+};
+
+/**
+ * Review19 #10: day/week/month student-payment gains. A PARTIAL
+ * payment is money collected — the old paid-only filter showed 0 for
+ * an 800-of-1600 payment today and dumped the whole 1600 into the
+ * completion day. Any live record that actually collected money
+ * (amountPaid > 0, status paid or partial) counts on its paidDate;
+ * exemptions/refunds collected nothing and never count, and a
+ * 0-paid record contributes 0. Pure.
+ */
+export const computeStudentPaymentGains = (
+  payments: PaymentRecord[],
+  todayStr: string = formatLocalDate()
+): {
+  dailyPayments: PaymentRecord[];
+  weeklyPayments: PaymentRecord[];
+  monthlyPayments: PaymentRecord[];
+  dailyTotal: number;
+  weeklyTotal: number;
+  monthlyTotal: number;
+} => {
+  const collected = (payments || []).filter(p =>
+    p && !p.deleted
+    && (p.status === 'paid' || p.status === 'partial')
+    && p.paymentType !== 'exemption' && p.paymentType !== 'refund'
+    && (Number(p.amountPaid) || 0) > 0
+  );
+  const dateOf = (p: PaymentRecord): string =>
+    normalizeDateToISO(String(p.paidDate || p.dueDate || '').substring(0, 10)) || '';
+  const daily = collected.filter(p => dateOf(p) === todayStr);
+  const weekly = collected.filter(p => {
+    const diff = calendarDayDiff(dateOf(p), todayStr);
+    return diff !== null && diff <= 0 && diff >= -6; // last 7 calendar days incl. today
+  });
+  const monthly = collected.filter(p => dateOf(p).startsWith(todayStr.substring(0, 7)));
+  const sumList = (list: PaymentRecord[]): number =>
+    Math.round(list.reduce((sum, p) => sum + (Number(p.amountPaid) || 0), 0) * 100) / 100;
+  return {
+    dailyPayments: daily,
+    weeklyPayments: weekly,
+    monthlyPayments: monthly,
+    dailyTotal: sumList(daily),
+    weeklyTotal: sumList(weekly),
+    monthlyTotal: sumList(monthly),
+  };
 };
 

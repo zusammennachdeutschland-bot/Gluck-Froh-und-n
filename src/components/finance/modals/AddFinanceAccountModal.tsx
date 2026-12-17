@@ -4,6 +4,7 @@ import { X, Save, Landmark, CreditCard, Wallet, Banknote, TrendingUp, RefreshCw,
 import { FinanceAccount } from '../../../types';
 import { BankCard, CARD_THEMES, getDefaultThemeForType } from '../BankCard';
 import { formatLocalDate } from '../../../utils/timeUtils';
+import { investmentCapitalBase, resolveInvestmentCapitalEdit } from '../../../services/financeService';
 
 interface AddFinanceAccountModalProps {
   onClose: () => void;
@@ -21,7 +22,15 @@ export const AddFinanceAccountModal: React.FC<AddFinanceAccountModalProps> = ({ 
   const [color, setColor] = useState<string>(existingAccount?.color || getDefaultThemeForType(existingAccount?.type || defaultType || 'bank'));
   
   // Standard fields
-  const [initialBalance, setInitialBalance] = useState(existingAccount?.initialBalance?.toString() || (existingAccount ? existingAccount.currentBalance.toString() : ''));
+  // Review19 #1: for an existing investment account the field is the
+  // CURRENT capital (initialCapital — balance adjustments fold into
+  // it), not the stale initialBalance. Seeding initialBalance made a
+  // rename wipe a +10000 adjustment back to the opening capital.
+  const [initialBalance, setInitialBalance] = useState(
+    existingAccount?.type === 'investment'
+      ? investmentCapitalBase(existingAccount).toString()
+      : (existingAccount?.initialBalance?.toString() || (existingAccount ? existingAccount.currentBalance.toString() : ''))
+  );
   const [accountNumber, setAccountNumber] = useState(existingAccount?.accountNumber || '');
   const [creditLimit, setCreditLimit] = useState(existingAccount?.creditLimit?.toString() || '');
   const [isActive, setIsActive] = useState(existingAccount?.isActive !== false);
@@ -71,10 +80,16 @@ export const AddFinanceAccountModal: React.FC<AddFinanceAccountModalProps> = ({ 
     };
 
     if (existingAccount) {
+      // Review19 #1: only the delta vs the current capital moves the
+      // opening balance — typing the current capital (110000 after a
+      // +10000 adjustment) must not double the balance to 120000.
+      const capitalEdit = type === 'investment'
+        ? resolveInvestmentCapitalEdit(existingAccount, balanceNum)
+        : null;
       updateFinanceAccount(existingAccount.id, {
         ...baseData,
-        initialCapital: type === 'investment' ? balanceNum : existingAccount.initialCapital,
-        initialBalance: type === 'investment' ? balanceNum : existingAccount.initialBalance,
+        initialCapital: capitalEdit ? capitalEdit.initialCapital : existingAccount.initialCapital,
+        initialBalance: capitalEdit ? capitalEdit.initialBalance : existingAccount.initialBalance,
         creditLimit: type === 'credit' ? limitNum : undefined,
         annualInterestRate: type === 'investment' ? returnRateNum : undefined,
         compoundingFrequency: type === 'investment' ? compoundingFrequency : undefined,
@@ -292,8 +307,10 @@ export const AddFinanceAccountModal: React.FC<AddFinanceAccountModalProps> = ({ 
             </div>
             <div>
               <label className="block text-xs font-bold text-text-muted mb-1.5">
-                {type === 'investment' 
-                  ? _t('رأس المال الأولي', 'Initial Capital', 'Anfangskapital')
+                {type === 'investment'
+                  ? (existingAccount
+                    ? _t('رأس المال الحالي', 'Current Capital', 'Aktuelles Kapital')
+                    : _t('رأس المال الأولي', 'Initial Capital', 'Anfangskapital'))
                   : (existingAccount ? _t('الرصيد الحالي', 'Current Balance', 'Aktueller Saldo') : _t('الرصيد الافتتاحي', 'Initial Balance', 'Anfangssaldo'))}
               </label>
               <input 

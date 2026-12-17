@@ -10,7 +10,7 @@ import { BankCard } from './BankCard';
 import { AddFinanceAccountModal } from './modals/AddFinanceAccountModal';
 import { BalanceAdjustmentModal } from './modals/BalanceAdjustmentModal';
 import { AddFinanceTransactionModal } from './modals/AddFinanceTransactionModal';
-import { calculateAccountPerformance, getFinanceAccountDeletionImpact, resolveTransactionDisplayAmount, sumAccountBalancesByCurrency } from '../../services/financeService';
+import { calculateAccountPerformance, getFinanceAccountDeletionImpact, investmentCapitalBase, resolveTransactionDisplayAmount, sumAccountBalancesByCurrency } from '../../services/financeService';
 import { inAppConfirm } from '../../shared/inAppDialog';
 
 export const FinanceAccounts: React.FC = () => {
@@ -36,7 +36,7 @@ export const FinanceAccounts: React.FC = () => {
     if (acc.type === 'investment') {
       const current = typeof acc.currentBalance === 'number' ? acc.currentBalance : null;
       if (current !== null) return sum + current;
-      const init = acc.initialCapital || acc.initialBalance || 0;
+      const init = investmentCapitalBase(acc); // Review19 #2
       const contrib = acc.totalContributions || 0;
       const ret = acc.accumulatedReturns || 0;
       return sum + (init + contrib + ret);
@@ -53,7 +53,7 @@ export const FinanceAccounts: React.FC = () => {
     .reduce((sum, acc) => {
       const current = typeof acc.currentBalance === 'number' ? acc.currentBalance : null;
       if (current !== null) return sum + current;
-      const init = acc.initialCapital || acc.initialBalance || 0;
+      const init = investmentCapitalBase(acc); // Review19 #2
       const contrib = acc.totalContributions || 0;
       const ret = acc.accumulatedReturns || 0;
       return sum + (init + contrib + ret);
@@ -322,7 +322,7 @@ export const FinanceAccounts: React.FC = () => {
                   {(
                     selectedAccount.currentBalance !== undefined && selectedAccount.accumulatedReturns !== undefined
                       ? Math.max(0, Math.round((selectedAccount.currentBalance - (selectedAccount.totalContributions || 0) - (selectedAccount.accumulatedReturns || 0)) * 100) / 100)
-                      : (selectedAccount.initialCapital || selectedAccount.initialBalance || 0)
+                      : investmentCapitalBase(selectedAccount)
                   ).toLocaleString()} {selectedAccount.currency}
                 </span>
               </div>

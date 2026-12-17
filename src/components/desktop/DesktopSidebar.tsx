@@ -46,6 +46,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
     clearSyncHistory,
     updateSyncState,
     unpairPeer,
+    addPairedPeer,
     startHosting,
     regeneratePin,
     rediscoverPeers,
@@ -193,11 +194,10 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
       throw new Error(msg);
     }
     const pairedPeer = res.peer;
-    const updatedPeers = [
-      ...(syncState.pairedPeers || []).filter((p) => p.deviceId !== pairedPeer.deviceId),
-      pairedPeer
-    ];
-    await updateSyncState({ ...syncState, pairedPeers: updatedPeers });
+    // R19-18: merge into fresh state — the syncState closure here
+    // predates the pairWithPeer await and would resurrect a peer
+    // unpaired (or a PIN regenerated) during the wait.
+    await addPairedPeer(pairedPeer);
     addLog(`Paired with ${pairedPeer.deviceName} via P2P (WebRTC)`);
   };
 

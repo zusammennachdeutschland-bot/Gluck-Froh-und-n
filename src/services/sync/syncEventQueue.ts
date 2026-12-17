@@ -23,6 +23,12 @@ export const SYNC_EVENT_QUEUE_MAX_EVENTS = 200;
 class SyncEventQueue {
   private events: SyncOutgoingEvent[] = [];
   private loaded: boolean = false;
+  // R19-19: ids cleared while the stored queue could not be loaded.
+  // Applied to the stored queue when a load finally succeeds, so a
+  // clear during the outage neither resurrects acked events nor —
+  // the original bug — saves an empty in-memory queue over the
+  // stored one, wiping undelivered session_cancelled events.
+  private pendingClearIds = new Set<string>();
   // R13-52: load + every mutation run through one chain. Two concurrent
   // first calls both awaited the stored queue and the second load
   // overwrote the first call's just-enqueued event (a lost
@@ -35,22 +41,65 @@ class SyncEventQueue {
     return run;
   }
 
-  private async ensureLoaded() {
-    if (this.loaded) return;
+  /** R19-19: returns false when the stored queue could not be read.
+   * The queue then stays UNloaded: events enqueued meanwhile are
+   * retained in memory only and NOTHING is saved — saving the
+   * in-memory subset over the unread stored queue destroyed every
+   * stored event that had not been delivered yet. The next call
+   * retries the load and merges retained + stored. */
+  private async ensureLoaded(): Promise<boolean> {
+    if (this.loaded) return true;
+    let stored: unknown;
     try {
-      const stored = await storage.getItem<SyncOutgoingEvent[]>(OUTGOING_EVENTS_KEY);
-      if (stored && Array.isArray(stored)) {
-        this.events = stored;
-      }
+      stored = await storage.getItem<SyncOutgoingEvent[]>(OUTGOING_EVENTS_KEY);
     } catch (err) {
-      console.warn('[SyncEventQueue] Failed to load outgoing events:', err);
+      console.warn('[SyncEventQueue] Failed to load outgoing events (retaining in memory, not saving):', err);
+      return false;
     }
+    // A double-encoded stored value is still the queue; anything
+    // else non-array is unreadable, not empty — fail closed the
+    // same way instead of overwriting it with the retained subset.
+    if (typeof stored === 'string') {
+      try { stored = JSON.parse(stored); } catch { stored = undefined; }
+    }
+    if (stored !== null && stored !== undefined && !Array.isArray(stored)) {
+      console.warn('[SyncEventQueue] Stored outgoing events are not a list (retaining in memory, not saving).');
+      return false;
+    }
+    const storedEvents: SyncOutgoingEvent[] = Array.isArray(stored) ? stored : [];
+    // Merge: stored first (older), retained events enqueued during
+    // the outage after; dedupe by id, apply clears recorded during
+    // the outage, and let a retained session_cancelled replace a
+    // stored one for the same lesson (the N39 dedup rule).
+    const retained = this.events;
+    const retainedCancelLessons = new Set(
+      retained
+        .filter((e) => e.type === 'session_cancelled' && typeof e.payload?.lessonId === 'string')
+        .map((e) => e.payload.lessonId)
+    );
+    const seenIds = new Set<string>();
+    const merged: SyncOutgoingEvent[] = [];
+    for (const e of [...storedEvents, ...retained]) {
+      if (!e || typeof e.id !== 'string' || seenIds.has(e.id)) continue;
+      if (this.pendingClearIds.has(e.id)) continue;
+      if (
+        retainedCancelLessons.has(e.payload?.lessonId) &&
+        e.type === 'session_cancelled' &&
+        !retained.includes(e)
+      ) continue;
+      seenIds.add(e.id);
+      merged.push(e);
+    }
+    this.events = merged;
+    this.pendingClearIds.clear();
     this.loaded = true;
-    // N39: drop expired / over-cap events found on disk, and persist the
-    // trimmed queue so the stored value shrinks instead of growing back.
-    if (this.prune()) {
+    // N39: drop expired / over-cap events found on disk, and persist
+    // the merged/trimmed queue so the stored value is current.
+    const pruned = this.prune();
+    if (pruned || retained.length > 0) {
       await this.save();
     }
+    return true;
   }
 
   /**
@@ -73,7 +122,7 @@ class SyncEventQueue {
   }
 
   private async enqueueLocked(type: string, payload: any, deviceId: string = 'local'): Promise<SyncOutgoingEvent> {
-    await this.ensureLoaded();
+    const loaded = await this.ensureLoaded();
     // N39: dedup — cancelling the same lesson twice must not enqueue two
     // `session_cancelled` events; the fresh one replaces the pending one.
     if (type === 'session_cancelled' && payload && typeof payload.lessonId === 'string') {
@@ -90,7 +139,9 @@ class SyncEventQueue {
     };
     this.events.push(event);
     this.prune();
-    await this.save();
+    // R19-19: unloaded = retained in memory only; saving now would
+    // overwrite the unread stored queue.
+    if (loaded) await this.save();
     return event;
   }
 
@@ -103,14 +154,21 @@ class SyncEventQueue {
 
   public async clearEvents(eventIds: string[]): Promise<void> {
     return this.runExclusive(async () => {
-      await this.ensureLoaded();
+      const loaded = await this.ensureLoaded();
       if (!eventIds || eventIds.length === 0) return;
       this.events = this.events.filter(e => !eventIds.includes(e.id));
-      await this.save();
+      if (loaded) {
+        await this.save();
+      } else {
+        // R19-19: remember the clear for the stored queue; do not
+        // save the retained subset over it.
+        for (const id of eventIds) this.pendingClearIds.add(id);
+      }
     });
   }
 
   private async save() {
+    if (!this.loaded) return; // R19-19: never overwrite an unread queue
     try {
       await storage.setItem(OUTGOING_EVENTS_KEY, this.events);
     } catch (err) {
@@ -120,3 +178,12 @@ class SyncEventQueue {
 }
 
 export const syncEventQueue = new SyncEventQueue();
+
+/** Test hook: forget in-memory queue state (stored value untouched). */
+export function __resetSyncEventQueueForTests(): void {
+  const q = syncEventQueue as any;
+  q.events = [];
+  q.loaded = false;
+  q.pendingClearIds = new Set<string>();
+  q.chain = Promise.resolve();
+}

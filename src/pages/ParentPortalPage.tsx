@@ -531,6 +531,7 @@ const T: Record<PortalLang, Record<string, string>> = {
     amountDue: 'المبلغ المستحق',
     cycleFee: 'رسوم الدورة',
     cyclePaid: 'المدفوع منها',
+    cycleDiscount: 'الخصم',
     partial: 'دفعة جزئية',
     paymentNoPrice: 'الرسوم لم تُحدَّد بعد',
     paymentNoPriceSub: 'المعلم لسه ما حدّدش رسوم الدورة — هتظهر هنا أول ما تتحدد.',
@@ -638,6 +639,7 @@ const T: Record<PortalLang, Record<string, string>> = {
     amountDue: 'Offener Betrag',
     cycleFee: 'Kursgebühr',
     cyclePaid: 'Bereits gezahlt',
+    cycleDiscount: 'Rabatt',
     partial: 'Teilzahlung',
     paymentNoPrice: 'Gebühr noch nicht festgelegt',
     paymentNoPriceSub: 'Der Lehrer hat die Kursgebühr noch nicht festgelegt — sie erscheint hier, sobald sie gesetzt ist.',
@@ -745,6 +747,7 @@ const T: Record<PortalLang, Record<string, string>> = {
     amountDue: 'Amount due',
     cycleFee: 'Cycle fee',
     cyclePaid: 'Paid so far',
+    cycleDiscount: 'Discount',
     partial: 'Partial payment',
     paymentNoPrice: 'Fee not set yet',
     paymentNoPriceSub: 'The teacher hasn\'t set the cycle fee yet — it will appear here as soon as it is set.',
@@ -2341,6 +2344,10 @@ export const ParentPortalPage: React.FC = () => {
             <p className="pp-status" style={{ margin: '8px 0 0' }}>
               <span className="pp-muted">
                 {t.cycleFee}: {dto.payment.cycleTotal} {t.currency} ·{' '}
+                {/* Review19 #35: discount shown so the numbers add up. */}
+                {dto.payment.cycleDiscount !== undefined && dto.payment.cycleDiscount > 0 ? (
+                  <>{t.cycleDiscount}: {dto.payment.cycleDiscount} {t.currency} ·{' '}</>
+                ) : null}
                 {t.cyclePaid}: {dto.payment.cyclePaid ?? 0} {t.currency} ·{' '}
                 {t.amountDue}: {paymentAmountDue} {t.currency}
               </span>

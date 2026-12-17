@@ -22,10 +22,14 @@ export async function syncWorshipSchedules(): Promise<void> {
   const native = isWorshipNativeAvailable();
   const fullAdhan = native && settings.fullAdhanEnabled && settings.adhanEnabled;
 
-  await rescheduleWorshipNotifications(
-    fullAdhan ? { ...settings, adhanEnabled: false } : settings,
-  ).catch(() => undefined);
-
+  // Native alarms first (2026-12-17 heads-up fix): the Capacitor
+  // adhan notification used to be suppressed unconditionally when
+  // full-adhan was on, so if the native side scheduled nothing —
+  // old APK without WorshipPlugin receiving this JS over OTA, or
+  // exact-alarm permission denied — there was NO adhan alert at
+  // all, floating or otherwise. Only suppress the (heads-up)
+  // Capacitor adhan when native alarms actually landed.
+  let nativeAdhanScheduled = 0;
   if (fullAdhan) {
     const today = cairoDateStr();
     const alarms: Array<{ at: number; prayerName: string }> = [];
@@ -38,10 +42,18 @@ export async function syncWorshipSchedules(): Promise<void> {
         if (at > Date.now()) alarms.push({ at, prayerName: PRAYER_LABELS_AR[name] });
       }
     }
-    await scheduleFullAdhanAlarms(alarms);
+    nativeAdhanScheduled = alarms.length > 0
+      ? await scheduleFullAdhanAlarms(alarms)
+      : 0;
   } else if (native) {
     await cancelFullAdhanAlarms();
   }
+
+  await rescheduleWorshipNotifications(
+    fullAdhan && nativeAdhanScheduled > 0
+      ? { ...settings, adhanEnabled: false }
+      : settings,
+  ).catch(() => undefined);
 
   const next = getNextPrayer(new Date(), {
     cityId: settings.cityId, asrMethod: settings.asrMethod, includeSunrise: false,

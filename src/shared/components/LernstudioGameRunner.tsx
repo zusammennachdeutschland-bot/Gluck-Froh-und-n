@@ -37,6 +37,7 @@ import {
   resolveVerbFromLernstudioItem
 } from '../verbEngine';
 import { FALLBACK_NOUN_DISTRACTORS, FALLBACK_VERB_DISTRACTORS } from '../lernstudioDistractors';
+import { decideTemplateGameEnd } from './games/useTemplateGameQuestions';
 
 /**
  * Review18 #42: a one-word set (or all synonyms) gave a multiple
@@ -184,6 +185,12 @@ export const LernstudioGameRunner: React.FC<Props> = ({
     scoreRef.current = score;
   }, [score]);
   const [isCompleted, setIsCompleted] = useState(false);
+  // Review19 #45: the completion screen's cup/praise follow the same
+  // >=60% decision as `passed`/fanfare — a 0-59% run used to end with
+  // the victory trophy and "ممتاز! أكملت التدريب بنجاح". Null until the
+  // real (non-retry) run finishes; the practice retry round keeps the
+  // original verdict on screen.
+  const [finalResult, setFinalResult] = useState<{ accuracy: number; passed: boolean } | null>(null);
 
   // Game specific states
   const [userAnswerText, setUserAnswerText] = useState('');
@@ -373,6 +380,7 @@ export const LernstudioGameRunner: React.FC<Props> = ({
     attemptCountRef.current = 0;
     completedReportedRef.current = false;
     setIsCompleted(false);
+    setFinalResult(null);
     // Review 13 #34: wrong/retry state belongs to the old mode's run —
     // carrying it over showed old wrong words on the new mode's
     // completion screen, and switching mid-retry turned the new run
@@ -406,7 +414,9 @@ export const LernstudioGameRunner: React.FC<Props> = ({
       // the fanfare, the "gewonnen" voice, or confetti.
       const attempts = Math.max(1, attemptCountRef.current);
       const accuracy = Math.min(100, Math.round((correctCountRef.current / attempts) * 100));
-      if (accuracy >= 60) {
+      const end = decideTemplateGameEnd(accuracy);
+      setFinalResult({ accuracy, passed: end.passed });
+      if (end.showVictory) {
         playSfx('fanfare_victory');
         playVoice('gewonnen');
         triggerConfetti();
@@ -420,7 +430,7 @@ export const LernstudioGameRunner: React.FC<Props> = ({
           score: scoreRef.current,
           maxScore: activeListLength * pointsPerQuestion,
           accuracy,
-          passed: accuracy >= 60,
+          passed: end.passed,
           difficulty: gameConfig?.difficulty
         });
       }
@@ -440,6 +450,7 @@ export const LernstudioGameRunner: React.FC<Props> = ({
     setScore(0);
     setStreak(0);
     setIsCompleted(false);
+    setFinalResult(null);
     resetQuestionState();
   };
 
@@ -896,12 +907,29 @@ export const LernstudioGameRunner: React.FC<Props> = ({
       {/* Game Area */}
       {isCompleted ? (
         <div className={`p-8 rounded-3xl text-center space-y-5 ${activeTheme.cardBg}`}>
-          <div className="w-24 h-24 rounded-2xl overflow-hidden border border-amber-500/40 mx-auto shadow-lg">
-            <SharedVictoryTrophyArt className="w-full h-full object-cover" />
-          </div>
-          <h2 className="text-2xl font-black text-text-main">{t.completedGameTitle}</h2>
+          {finalResult?.passed && (
+            <div className="w-24 h-24 rounded-2xl overflow-hidden border border-amber-500/40 mx-auto shadow-lg">
+              <SharedVictoryTrophyArt className="w-full h-full object-cover" />
+            </div>
+          )}
+          <h2 className="text-2xl font-black text-text-main">
+            {finalResult?.passed
+              ? t.completedGameTitle
+              : language === 'ar'
+                ? 'انتهى التدريب — حاول مرة أخرى'
+                : language === 'de'
+                  ? 'Übung beendet – versuch es noch einmal'
+                  : 'Practice finished – try again'}
+          </h2>
           <p className="text-sm text-text-muted">
-            {t.completedGameDesc} (<strong className="text-primary font-black">{score} {t.pointsLabel}</strong>)
+            {finalResult?.passed
+              ? t.completedGameDesc
+              : language === 'ar'
+                ? `الدقة ${finalResult?.accuracy ?? 0}% — أقل من 60%. راجع الكلمات وحاول مرة أخرى.`
+                : language === 'de'
+                  ? `Genauigkeit ${finalResult?.accuracy ?? 0}% – unter 60%. Wiederhole die Wörter und versuch es noch einmal.`
+                  : `Accuracy ${finalResult?.accuracy ?? 0}% – below 60%. Review the words and try again.`}{' '}
+            (<strong className="text-primary font-black">{score} {t.pointsLabel}</strong>)
           </p>
 
           {/* Q25: real review of the words answered wrong + "practice these" */}

@@ -195,7 +195,14 @@ export const useAutomatedDailyBackup = () => {
             // Enforce retention limit: the user-configured count AND the
             // 20 MB total size cap (P2-21) — oldest snapshots drop first.
             const keptMetas = pruneAutoBackupSnapshotMetas(mergedMetas, retentionCount);
-            const droppedMetas = mergedMetas.filter((m) => !keptMetas.includes(m));
+            // R19-43: never delete a date the kept index still lists
+            // (a duplicated index entry for a kept date shares its
+            // data key — deleting it left the kept snapshot listed
+            // but unrestorable).
+            const keptDates = new Set(keptMetas.map((m) => m.date));
+            const droppedMetas = mergedMetas.filter(
+              (m) => !keptMetas.includes(m) && !keptDates.has(m.date)
+            );
             // R12-11: write the new index BEFORE deleting dropped
             // snapshots. The old order deleted first — an index-write
             // failure then left the old index listing snapshots whose

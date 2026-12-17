@@ -536,6 +536,10 @@ export const LernstudioUltimateTicTacToeGame: React.FC<Props> = ({
 
   // Match Outcome State
   const [gameWinner, setGameWinner] = useState<Player | 'draw' | null>(null);
+  // Review19 #45: cup/champion praise only on a real victory — accuracy
+  // >=60% AND a human winner (X, or either player in PvP; never the AI,
+  // never a draw). Payload `passed` keeps its stricter X-only rule.
+  const [matchVictory, setMatchVictory] = useState(false);
   const [macroWinningLine, setMacroWinningLine] = useState<[number, number, number] | null>(null);
 
   // Overall Match Scoreboard
@@ -683,6 +687,11 @@ export const LernstudioUltimateTicTacToeGame: React.FC<Props> = ({
         const attempts = Math.max(1, vocabTotalRef.current);
         const acc = vocabTotalRef.current > 0 ? Math.round((vocabCorrectRef.current / attempts) * 100) : 0;
         const matchPassed = decideTemplateGameEnd(acc).passed && sim.macroOutcome.winner === 'X';
+        setMatchVictory(
+          decideTemplateGameEnd(acc).showVictory &&
+            (sim.macroOutcome.winner === 'X' ||
+              (opponentMode === 'pvp' && sim.macroOutcome.winner === 'O'))
+        );
 
         if (sim.macroOutcome.winner === 'X' || sim.macroOutcome.winner === 'O') {
           const w = sim.macroOutcome.winner;
@@ -711,7 +720,7 @@ export const LernstudioUltimateTicTacToeGame: React.FC<Props> = ({
         setCurrentPlayer(player === 'X' ? 'O' : 'X');
       }
     },
-    [subBoards, macroBoard, items, playGameSfx, soundEnabled, enableAudio, triggerSparkles, triggerScorePopup, triggerCelebration, onGameComplete, aiDifficulty]
+    [subBoards, macroBoard, items, playGameSfx, soundEnabled, enableAudio, triggerSparkles, triggerScorePopup, triggerCelebration, onGameComplete, aiDifficulty, opponentMode]
   );
 
   // Start / Restart Match cleanly
@@ -743,6 +752,7 @@ export const LernstudioUltimateTicTacToeGame: React.FC<Props> = ({
       setActiveBoardIndex(null);
       setLastMove(null);
       setGameWinner(null);
+      setMatchVictory(false);
       setMacroWinningLine(null);
       setConqueredVocabBanner(null);
       setPendingMove(null);
@@ -1773,14 +1783,16 @@ export const LernstudioUltimateTicTacToeGame: React.FC<Props> = ({
               className="bg-gradient-to-b from-slate-900 via-indigo-950 to-slate-950 border-2 border-amber-400 rounded-3xl p-6 sm:p-8 max-w-md w-full text-center space-y-5 shadow-2xl text-white"
               dir={isRtl ? 'rtl' : 'ltr'}
             >
-              <div className="w-24 h-24 rounded-3xl overflow-hidden border-2 border-amber-400 mx-auto shadow-xl">
-                <SharedVictoryTrophyArt className="w-full h-full object-cover" />
-              </div>
+              {matchVictory && (
+                <div className="w-24 h-24 rounded-3xl overflow-hidden border-2 border-amber-400 mx-auto shadow-xl">
+                  <SharedVictoryTrophyArt className="w-full h-full object-cover" />
+                </div>
+              )}
 
               {gameWinner === 'draw' ? (
                 <div className="space-y-2">
                   <span className="text-xs font-black uppercase tracking-widest text-amber-400 block">
-                    {isRtl ? 'تعادل ملحمي!' : language === 'de' ? 'Unentschieden!' : 'Epic Draw!'}
+                    {isRtl ? 'تعادل!' : language === 'de' ? 'Unentschieden!' : 'Draw!'}
                   </span>
                   <h2 className="text-2xl sm:text-3xl font-black text-white">
                     🤝 {isRtl ? 'تساوت القوى في اللوحة الرئيسية!' : 'Both Strategists Tied!'}
@@ -1794,13 +1806,23 @@ export const LernstudioUltimateTicTacToeGame: React.FC<Props> = ({
               ) : (
                 <div className="space-y-2">
                   <span className="text-xs font-black uppercase tracking-widest text-amber-400 block">
-                    {isRtl ? 'بطل Ultimate XO!' : language === 'de' ? 'Ultimate XO Champion!' : 'Ultimate XO Champion!'}
+                    {matchVictory
+                      ? isRtl
+                        ? 'بطل Ultimate XO!'
+                        : language === 'de'
+                          ? 'Ultimate XO Champion!'
+                          : 'Ultimate XO Champion!'
+                      : isRtl
+                        ? 'انتهت المباراة'
+                        : language === 'de'
+                          ? 'Spiel beendet'
+                          : 'Match over'}
                   </span>
                   <div className="flex justify-center py-1">
                     {gameWinner === 'X' ? <AnimatedMarkX size="lg" /> : <AnimatedMarkO size="lg" />}
                   </div>
                   <h2 className="text-2xl sm:text-3xl font-black text-white">
-                    🎉{' '}
+                    {matchVictory ? '🎉 ' : ''}
                     {gameWinner === 'X'
                       ? playerXName
                       : opponentMode === 'ai'
@@ -1810,11 +1832,17 @@ export const LernstudioUltimateTicTacToeGame: React.FC<Props> = ({
                       : playerOName}
                   </h2>
                   <p className="text-xs font-bold text-amber-200">
-                    {isRtl
-                      ? 'حقق ٣ انتصارات متتالية في اللوحات الصغيرة على اللوحة الرئيسية!'
-                      : language === 'de'
-                      ? '3 kleine Spielfelder in einer Reihe auf dem Hauptbrett gewonnen!'
-                      : 'Conquered 3 mini-boards in a row on the main board!'}
+                    {matchVictory
+                      ? isRtl
+                        ? 'حقق ٣ انتصارات متتالية في اللوحات الصغيرة على اللوحة الرئيسية!'
+                        : language === 'de'
+                          ? '3 kleine Spielfelder in einer Reihe auf dem Hauptbrett gewonnen!'
+                          : 'Conquered 3 mini-boards in a row on the main board!'
+                      : isRtl
+                        ? 'الدقة أقل من 60% أو فاز الخصم — حاول مرة أخرى!'
+                        : language === 'de'
+                          ? 'Genauigkeit unter 60% oder der Gegner hat gewonnen – versuch es noch einmal!'
+                          : 'Accuracy below 60% or the opponent won – try again!'}
                   </p>
                 </div>
               )}

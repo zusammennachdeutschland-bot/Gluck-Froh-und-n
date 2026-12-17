@@ -468,7 +468,9 @@ check('PP-T9: clampSnapshotToRules keeps dueTiming + cycleDue', () => {
     // A3 (sixth-pass W3 2026-12-07): full cycle fee + paid-so-far ride
     // the payment map whenever a real cycle price exists.
     cycleTotal: 1200,
-    cyclePaid: 0
+    cyclePaid: 0,
+    // R19-35: discount rides along so portal numbers add up.
+    cycleDiscount: 0
   });
 });
 

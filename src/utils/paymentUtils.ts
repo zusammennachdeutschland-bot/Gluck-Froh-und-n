@@ -25,6 +25,10 @@ export interface DuePaymentCycle {
   discountAmount?: number;
   lessonDates: string[];
   lessonIds: string[];
+  /** Review19 #11: date labels of the REAL completed lessons only
+   * (lessonDates may carry virtual mid-package slots). Parent-facing
+   * notices list these, never the virtual ones. */
+  completedLessonDates?: string[];
   status: 'due' | 'not_yet';
   parentPhone?: string;
   existingPaymentRecordId?: string;
@@ -497,6 +501,42 @@ export const sanitizePaymentLessonDates = (
     }
     return item;
   });
+};
+
+/**
+ * Review19 #11: what a parent WhatsApp payment notice may claim.
+ * A student who started at session 3 has VIRTUAL slots 1–2 — the
+ * notice listed estimated dates for them as completed lessons and
+ * described a half-cycle amount as "4 lessons". Only real completed
+ * lessons are listed/counted: the cycle's completedLessonDates when
+ * present, else lessonDates minus virtual/estimated placeholders.
+ * Pure.
+ */
+export const whatsappNoticeLessonDates = (
+  cycle: Pick<DuePaymentCycle, 'lessonDates' | 'completedLessonDates'>
+): string[] => {
+  if (cycle.completedLessonDates && cycle.completedLessonDates.length > 0) {
+    return [...cycle.completedLessonDates];
+  }
+  return (cycle.lessonDates || []).filter(d =>
+    typeof d === 'string'
+    && !d.includes(ESTIMATED_LESSON_DATE_MARKER.trim())
+    && !d.includes('حصة سابقة')
+    && !/prior session/i.test(d)
+  );
+};
+
+export const whatsappNoticeLessonCount = (
+  cycle: Pick<DuePaymentCycle, 'lessonDates' | 'lessonIds' | 'completedLessonDates' | 'cycleLength'>
+): number => {
+  const realIds = (cycle.lessonIds || []).filter(id => id && !id.startsWith('virtual_'));
+  if (cycle.completedLessonDates && cycle.completedLessonDates.length > 0) {
+    return cycle.completedLessonDates.length;
+  }
+  if (realIds.length > 0) return realIds.length;
+  const dates = whatsappNoticeLessonDates(cycle);
+  if (dates.length > 0) return dates.length;
+  return Math.max(1, Math.floor(Number(cycle.cycleLength) || 1));
 };
 
 export const doesLessonIncludeMovedStudent = (lesson: Lesson, student: Student): boolean => {
@@ -1419,6 +1459,7 @@ export const calculateDuePaymentCycles = (
           originalAmountDue: Math.round(totalHistoricalDue * 100) / 100,
           lessonDates,
           lessonIds,
+          completedLessonDates: [...lessonDates],
           status: 'due',
           parentPhone: resolveStudentWhatsAppContact(st).contact || '',
           needsPricingReview: hasUnresolvedFee,
@@ -1808,6 +1849,8 @@ export const calculateDuePaymentCycles = (
               discountAmount: linkedRec?.discountAmount || 0,
               lessonDates,
               lessonIds,
+              // Review19 #11: real lessons only, for parent notices.
+              completedLessonDates: currentChunk.filter(cl => !cl.isVirtual).map(cl => cl.dateLabel),
               // Review 2026-12-14 (#11): a full chunk is a COMPLETE
               // cycle — 'due' whether or not an open record backs it.
               // The old linkedRec -> 'not_yet' made the monthly income

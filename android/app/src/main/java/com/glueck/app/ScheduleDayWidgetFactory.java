@@ -58,11 +58,16 @@ public class ScheduleDayWidgetFactory implements RemoteViewsService.RemoteViewsF
                 }
             }
 
-            // Sort by time
+            // R19-21: sort chronologically, not as text — with
+            // 12-hour times ("10:00 AM", "3:00 PM") string order
+            // put the afternoon lesson first. Stored data written
+            // before the canonical-24h rawTime may still be 12h.
             Collections.sort(lessonItems, new Comparator<LessonItem>() {
                 @Override
                 public int compare(LessonItem a, LessonItem b) {
-                    return a.rawTime.compareTo(b.rawTime);
+                    return Integer.compare(
+                            parseTimeToMinutes(a.rawTime),
+                            parseTimeToMinutes(b.rawTime));
                 }
             });
         } catch (Exception e) {
@@ -127,6 +132,55 @@ public class ScheduleDayWidgetFactory implements RemoteViewsService.RemoteViewsF
 
     @Override
     public boolean hasStableIds() { return true; }
+
+    /**
+     * R19-21: minutes since midnight for a stored time string,
+     * honouring 12-hour suffixes (AM/PM, ص/م, صباح/مساء) and
+     * Arabic-Indic digits — mirroring parseTime in timeUtils.ts.
+     * Unparseable values sort as midnight rather than crashing.
+     */
+    static int parseTimeToMinutes(String raw) {
+        if (raw == null) return 0;
+        String s = raw.trim();
+        StringBuilder normalized = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c >= '٠' && c <= '٩') {
+                normalized.append((char) ('0' + (c - '٠')));
+            } else if (c >= '۰' && c <= '۹') {
+                normalized.append((char) ('0' + (c - '۰')));
+            } else {
+                normalized.append(c);
+            }
+        }
+        s = normalized.toString().trim();
+        String lower = s.toLowerCase(java.util.Locale.ROOT);
+        boolean isPm = lower.endsWith("pm") || lower.endsWith("p.m.")
+                || s.endsWith("م") || s.contains("مساء");
+        boolean isAm = lower.endsWith("am") || lower.endsWith("a.m.")
+                || s.endsWith("ص") || s.contains("صباح");
+        String digits = s.replaceAll("[^0-9:]", "");
+        String[] parts = digits.split(":");
+        int hour = 0;
+        int minute = 0;
+        try {
+            if (parts.length > 0 && !parts[0].isEmpty()) {
+                hour = Integer.parseInt(parts[0]);
+            }
+            if (parts.length > 1 && !parts[1].isEmpty()) {
+                minute = Integer.parseInt(parts[1]);
+            }
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+        minute = Math.max(0, Math.min(59, minute));
+        if ((isPm || isAm) && hour <= 12) {
+            if (isPm && hour < 12) hour += 12;
+            if (isAm && hour == 12) hour = 0;
+        }
+        hour = Math.max(0, Math.min(23, hour));
+        return hour * 60 + minute;
+    }
 
     public static class LessonItem {
         public String id;

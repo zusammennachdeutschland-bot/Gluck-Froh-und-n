@@ -16,6 +16,11 @@ import {
   isDraftSummaryReady,
   isPlaceholderGrainRecordingUrl
 } from '../services/grainService';
+import {
+  getCachedGrainCard,
+  putCachedGrainCard,
+  grainCardCacheEntryToDraft
+} from '../services/grainCardCache';
 import type { LectureStudentEvaluation } from '../services/grainSummaryComposer';
 import { parseTime, normalizeDateToISO } from '../utils/timeUtils';
 import { normalizeDigits } from '../utils/phoneUtils';
@@ -428,6 +433,23 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
         const part2Known = Boolean(currentLinksRef.current.link2?.trim() || part2Url);
         const part2Pending =
           !part2Known && (selectedLesson.durationMinutes || 0) > 45;
+        // Card cache (Abdo 2026-12-17): a COMPLETE cached card for this
+        // exact lesson + recording set is served as-is — no Grain
+        // detail/transcript fetch, no AI call. An incomplete entry
+        // (part 2 was pending when it was generated) does NOT stop
+        // this attempt: regenerating is how part 2 gets discovered.
+        // The key deliberately excludes student evaluations: the
+        // options are grounded in the lecture, and keying on
+        // evaluations would refetch on every reopen after he saves
+        // them — the exact refetch this cache exists to kill.
+        const cardRecordingIds = [matched.id, ...(paired ? [paired.id] : [])];
+        const cachedCard = getCachedGrainCard(selectedLesson.id, cardRecordingIds);
+        if (cachedCard?.complete) {
+          setDraft(grainCardCacheEntryToDraft(cachedCard));
+          hasReadyDraftRef.current = true;
+          setStatus('ready');
+          return 'found';
+        }
         const res = await generateEducationalDraftForRecording(matched, {
           lesson: selectedLesson,
           students,
@@ -475,6 +497,21 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
           if (!cancelled) setStatus('summary-not-ready');
           return 'draft-not-ready';
         }
+        // Cache the card options for the next reopen (tiny, bounded —
+        // see grainCardCache). Complete only when no part-2 material
+        // is outstanding: part 2 still undiscovered, a part-2 link
+        // known but its recording not in hand (its homework would be
+        // missing), or the paired part's summary/transcript not ready
+        // all keep the entry incomplete so a reopen re-checks Grain
+        // instead of freezing a half-lesson card.
+        const part2MaterialMissing =
+          !paired && (part2Pending || (part2Known && (selectedLesson.durationMinutes || 0) > 45));
+        putCachedGrainCard({
+          lessonId: selectedLesson.id,
+          recordingIds: cardRecordingIds,
+          draft: res.draft,
+          complete: !part2MaterialMissing && res.pairedMaterialReady !== false
+        });
         setStatus('ready');
         return part2Pending || res.pairedMaterialReady === false ? 'part2-pending' : 'found';
       } catch (err: any) {
@@ -519,6 +556,45 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
         }
       }, RETRY_INTERVAL_MS);
     };
+
+    // Card cache first (Abdo 2026-12-17): resolve the trusted
+    // recording from the LOCALLY stored discovered list (no network)
+    // and serve a cached card for that exact lesson + recording set
+    // before any Grain sync. A complete hit skips the sync, the
+    // detail/transcript fetch and the AI call entirely — reopening
+    // the report is instant and free. An incomplete hit (part 2 was
+    // pending) renders instantly too, but the normal attempt still
+    // runs underneath to hunt for part 2. The trusted-match rules are
+    // unchanged: no identifier-backed local match, no cache serve.
+    let servedCompleteFromCache = false;
+    try {
+      const localRecs = loadDiscoveredGrainRecordings();
+      const localMatched = findTrustedGrainRecordingForLesson(localRecs, selectedLesson);
+      if (localMatched) {
+        const localPaired = findPairedGrainRecording(localRecs, localMatched, selectedLesson);
+        const localCard = getCachedGrainCard(selectedLesson.id, [
+          localMatched.id,
+          ...(localPaired ? [localPaired.id] : [])
+        ]);
+        if (localCard) {
+          fillRecordingLink(localMatched, undefined, localPaired);
+          setDraft(grainCardCacheEntryToDraft(localCard));
+          hasReadyDraftRef.current = true;
+          setStatus('ready');
+          servedCompleteFromCache = localCard.complete;
+        }
+      }
+    } catch {
+      // Cache is an optimization only — any failure falls through to
+      // the normal Grain fetch below.
+    }
+    if (servedCompleteFromCache) {
+      return () => {
+        cancelled = true;
+        abortController.abort();
+        if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+      };
+    }
 
     (async () => {
       const outcome = await runAttempt(false);

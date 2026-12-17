@@ -2043,15 +2043,57 @@ export async function saveAssignmentToFirestore(
   // Slice to 120 chars so multi-byte Arabic UTF-8 strings never exceed 300 bytes in firestore.rules
   const title = (assignment.title || 'واجب منزلي').slice(0, 120);
   const shareToken = assignment.shareToken?.trim() ? assignment.shareToken.trim().slice(0, 128) : undefined;
-  const cleanShortId =
+  let cleanShortId =
     assignment.shortId && /^[A-Za-z0-9]{6,10}$/.test(assignment.shortId.trim())
       ? assignment.shortId.trim()
       : undefined;
+  // Review19 #41: a stale second device syncing a pre-link copy (no
+  // shortId) overwrote the assignment doc without the id. When this
+  // copy was already cloud-synced, check the live doc first and
+  // preserve its shortId/originalShortId. Best-effort: a failed read
+  // proceeds as before (the server save path preserves it too).
+  let preservedOriginalShortId: string | undefined;
+  if (!cleanShortId && assignment.cloudSynced) {
+    try {
+      const existingSnap = await withFirestoreReadTimeout(
+        getDocFromServer(doc(db, 'homework_assignments', safeId)),
+        4000
+      );
+      const existingData: any = existingSnap?.exists?.() ? existingSnap.data() : null;
+      if (existingData && String(existingData.ownerUid || '').trim() === ownerUid) {
+        let parsedExisting: any = null;
+        try {
+          parsedExisting =
+            typeof existingData.payloadJson === 'string'
+              ? JSON.parse(existingData.payloadJson)
+              : null;
+        } catch {
+          parsedExisting = null;
+        }
+        const liveShortId = String(parsedExisting?.shortId || '').trim();
+        if (
+          liveShortId &&
+          /^[A-Za-z0-9]{6,10}$/.test(liveShortId) &&
+          parsedExisting?.deleted !== true &&
+          existingData.deleted !== true
+        ) {
+          cleanShortId = liveShortId;
+          const liveOriginal = String(parsedExisting?.originalShortId || '').trim();
+          if (liveOriginal && /^[A-Za-z0-9]{6,10}$/.test(liveOriginal)) {
+            preservedOriginalShortId = liveOriginal;
+          }
+        }
+      }
+    } catch {
+      // Proceed without preservation — server path still guards.
+    }
+  }
 
   const normalized: HomeworkAssignment = {
     ...assignment,
     id: safeId,
     ...(cleanShortId ? { shortId: cleanShortId } : {}),
+    ...(preservedOriginalShortId ? { originalShortId: preservedOriginalShortId } : {}),
     ownerUid,
     title,
     createdAt,

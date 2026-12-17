@@ -33,12 +33,30 @@ function utf8ByteSize(data: string): number {
 }
 
 /** Newest first. Same count+size pruning as the hook's pruneAutoBackupSnapshots, but over the lightweight metadata index. */
+/** R19-43: one entry per date (first/newest wins). A duplicated
+ * date in the index shared ONE per-date data key: pruning kept one
+ * entry and dropped the other, and the caller then deleted the
+ * dropped entry's data key — the same key the kept entry lists —
+ * leaving a listed-but-unrestorable snapshot. */
+export function dedupeAutoBackupSnapshotMetas(
+  metas: AutoBackupSnapshotMeta[]
+): AutoBackupSnapshotMeta[] {
+  const seen = new Set<string>();
+  const out: AutoBackupSnapshotMeta[] = [];
+  for (const m of metas || []) {
+    if (!m || typeof m.date !== 'string' || seen.has(m.date)) continue;
+    seen.add(m.date);
+    out.push(m);
+  }
+  return out;
+}
+
 export function pruneAutoBackupSnapshotMetas(
   metas: AutoBackupSnapshotMeta[],
   maxCount: number,
   maxTotalBytes: number = AUTO_BACKUP_MAX_TOTAL_BYTES
 ): AutoBackupSnapshotMeta[] {
-  const kept = metas.slice(0, Math.max(1, maxCount));
+  const kept = dedupeAutoBackupSnapshotMetas(metas).slice(0, Math.max(1, maxCount));
   let total = kept.reduce((sum, m) => sum + (m.byteSize || 0), 0);
   while (kept.length > 1 && total > maxTotalBytes) {
     const dropped = kept.pop();
@@ -123,13 +141,17 @@ export async function readAutoBackupSnapshotIndexDetailed(): Promise<{
   }
 
   return {
-    metas: (parsed as any[])
-      .filter((entry) => entry && typeof entry.date === 'string')
-      .map((entry) => ({
-        date: entry.date,
-        timestamp: typeof entry.timestamp === 'string' ? entry.timestamp : '',
-        byteSize: typeof entry.byteSize === 'number' ? entry.byteSize : 0
-      })),
+    // R19-43: dedupe on read too — a duplicated date must never
+    // reach the prune/delete paths as two entries for one data key.
+    metas: dedupeAutoBackupSnapshotMetas(
+      (parsed as any[])
+        .filter((entry) => entry && typeof entry.date === 'string')
+        .map((entry) => ({
+          date: entry.date,
+          timestamp: typeof entry.timestamp === 'string' ? entry.timestamp : '',
+          byteSize: typeof entry.byteSize === 'number' ? entry.byteSize : 0
+        }))
+    ),
     corrupt: false
   };
 }

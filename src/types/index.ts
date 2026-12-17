@@ -323,6 +323,13 @@ export interface SchoolNote extends SyncableRecord {
 
 export interface SyncDeltaPayload {
   header?: ProtocolHeader;
+  /** R19-17: one id per exchangeDeltas call, carried by every
+   * chunk/continuation request and stamped on every response
+   * slice. Two overlapping exchanges with the same peer used to
+   * share one per-peer response-slice cache and could receive
+   * each other's slices — records never delivered while the
+   * watermark advanced. Absent from old-build peers. */
+  exchangeId?: string;
   senderDeviceId: string;
   senderDeviceName: string;
   peerWatermarks: PeerWatermarkTable;

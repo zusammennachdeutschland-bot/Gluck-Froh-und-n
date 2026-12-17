@@ -1034,6 +1034,19 @@ export function toPublicAssignmentDto(hw: any): any {
     ...(typeof normalized.deadline === 'string' && normalized.deadline.trim()
       ? { deadline: normalized.deadline.trim() }
       : {}),
+    // Review19 #13: the student player applies the SAME
+    // isHomeworkClosedByDate rule to this DTO. Carrying `deadline`
+    // without `dueDate`/`manualReopenedAt` made a manually reopened
+    // assignment read as closed on the device (server served it
+    // open), and the player marked the link revoked locally.
+    ...(typeof normalized.dueDate === 'string' && normalized.dueDate.trim()
+      ? { dueDate: normalized.dueDate.trim() }
+      : {}),
+    ...(typeof normalized.manualReopenedAt === 'number' &&
+    Number.isFinite(normalized.manualReopenedAt) &&
+    normalized.manualReopenedAt > 0
+      ? { manualReopenedAt: normalized.manualReopenedAt }
+      : {}),
     ...(typeof normalized.timeLimitMinutes === 'number' &&
     Number.isFinite(normalized.timeLimitMinutes) &&
     normalized.timeLimitMinutes > 0
@@ -2903,7 +2916,13 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
       Number((snapshot as any).payment?.cyclePaid) >= 0
         ? {
             cycleTotal: Number((snapshot as any).payment.cycleTotal),
-            cyclePaid: Number((snapshot as any).payment.cyclePaid)
+            cyclePaid: Number((snapshot as any).payment.cyclePaid),
+            // Review19 #35: discount passes through so fee − discount
+            // − paid = due adds up on the portal.
+            ...(Number.isFinite(Number((snapshot as any).payment?.cycleDiscount)) &&
+            Number((snapshot as any).payment?.cycleDiscount) > 0
+              ? { cycleDiscount: Number((snapshot as any).payment.cycleDiscount) }
+              : {})
           }
         : {})
     };
@@ -3204,6 +3223,13 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
     dto.telegramInviteLink = null;
   }
   const liveSeenAssignmentIds = new Set<string>();
+  // Review19 #40: assignments first seen live (no snapshot row yet)
+  // that are already locked/closed/deleted. If no completed
+  // submission turns up below, their row is dropped before the cap —
+  // a homework created and locked before the next snapshot publish
+  // showed as undone with no link, crowded the newest-10 cap and
+  // skewed the done/total ratio. Snapshot rows keep their history.
+  const lockedNewAssignmentIds = new Set<string>();
   if (groupId) {
     let groupAssignments: any[] = [];
     try {
@@ -3244,6 +3270,8 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
           : null;
         if (linkedRecording) existing.linkedRecording = linkedRecording;
       } else {
+        const stillVisible = isPortalHomeworkRowStillVisible(a, studentId, ownerUid, groupId);
+        if (!stillVisible) lockedNewAssignmentIds.add(assignmentId);
         rowsByAssignmentId.set(assignmentId, {
           assignmentId,
           title,
@@ -3350,6 +3378,13 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
     }
   }
 
+  // Review19 #40: drop locked-before-snapshot rows that no completed
+  // submission redeemed (see lockedNewAssignmentIds above).
+  for (const assignmentId of lockedNewAssignmentIds) {
+    const row = rowsByAssignmentId.get(assignmentId);
+    if (row && !row.done) rowsByAssignmentId.delete(assignmentId);
+  }
+
   // R1-18 (2026-12-06): newest first. Snapshot rows used to come first
   // (in snapshot order) with live unlinked assignments appended AFTER
   // them — so the newest homework (a live assignment not yet in any
@@ -3361,6 +3396,9 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
 
   return dto;
 }
+
+/** Test hook: portal DTO builder (Review19 #40 locked-row drop). */
+export const __buildParentPortalDtoForTesting = buildParentPortalDto;
 
 async function resolveAuthoritativeAssignmentSnapshot(targetHw: any): Promise<any> {
   let setSnapshot = targetHw?.setSnapshot || {};
@@ -3919,20 +3957,37 @@ async function gradeServerHomeworkResponses(
   // the known word scored 40/40. Distinct items, distinct answer-field
   // stages and distinct verb subjects still count separately.
   const answerCategoryOf = (r: any): string => {
-    const t = String(r.questionType || r.type || r.mode || '').trim().toLowerCase();
-    const field = String(r.expectedField || '').trim();
+    // Review19 #12: the category must mirror the fields GRADING reads,
+    // in grading's precedence — vocab grading reads `type` first
+    // (then questionType, then mode) and ignores expectedField for
+    // canonical vocab types, while this used to read questionType
+    // first and always honour expectedField. Rotating the ignored
+    // questionType/expectedField spellings (article/missing/arabic/
+    // listen/syllables/true_false/...) around one fixed type minted a
+    // fresh dedupe identity per spelling, so one known correct word
+    // filled a whole stage.
+    // Verb branch precedence is questionType-first (gradeVerbResponse
+    // and isVerbQ both read questionType || type, exact spelling).
+    const verbType = String(r.questionType || r.type || '');
     // Review14 #33: gradeVerbResponse checks verb_sentence FIRST, so
     // the category must too — toggling isVerbQuestion on a sentence
     // probe minted a parallel verb_conjugation bucket (per subject!)
     // for the same sentence answer key.
-    if (t === 'verb_sentence') return 'verb_sentence';
-    if (r.isVerbQuestion || t === 'verb_conjugation') return 'verb_conjugation';
-    if (t.includes('article') || t.includes('der_die_das') || t === 'article_quiz' || field === 'article') return 'article';
+    if (verbType === 'verb_sentence') return 'verb_sentence';
+    if (r.isVerbQuestion || verbType === 'verb_conjugation') return 'verb_conjugation';
+    const t = String(r.type || r.questionType || r.mode || '').trim().toLowerCase();
+    const field = VOCAB_QUESTION_TYPES.includes(t)
+      ? ''
+      : String(r.expectedField || '').trim();
+    // Order mirrors grading: syllables first, then the missing-letter
+    // branch, then deriveExpectedVocabAnswer's article/sentence/
+    // arabic/listen chain.
+    if (t === 'syllables') return 'syllables';
     if (t.includes('missing') || field === 'missingLetterWord') return 'missing';
+    if (t.includes('article') || t.includes('der_die_das') || t === 'article_quiz' || field === 'article') return 'article';
     if (t.includes('sentence') || t.includes('order') || field === 'exampleSentenceGerman') return 'sentence';
     if (t === 'mc_de_ar' || t.includes('arabic') || field === 'arabic') return 'arabic';
     if (t === 'listen_choose') return 'listen';
-    if (t === 'syllables') return 'syllables';
     if (t === 'true_false') return 'true_false';
     return 'german';
   };
@@ -4607,6 +4662,7 @@ app.post('/api/homework/check-answer', async (req, res) => {
   const providedShortId = String(body.shortId || req.query.shortId || '').trim();
   const assignmentId = String(body.assignmentId || body.homeworkId || '').trim();
   let targetHw: any = null;
+  let shortLinkAssignmentId = '';
   try {
     if (assignmentId) {
       targetHw = await getServerAssignment(assignmentId);
@@ -4614,6 +4670,7 @@ app.post('/api/homework/check-answer', async (req, res) => {
       const resolved = await getAuthoritativeShortLink(providedShortId);
       if (resolved.status === 'resolved' && resolved.assignment) {
         targetHw = resolved.assignment;
+        shortLinkAssignmentId = String(resolved.assignmentId || resolved.assignment.id || '').trim();
       } else if (resolved.status === 'revoked') {
         return res.status(403).json({ success: false, error: 'Assignment link revoked' });
       }
@@ -4645,6 +4702,42 @@ app.post('/api/homework/check-answer', async (req, res) => {
       success: false,
       error: 'Forbidden: Valid share token is required'
     });
+  }
+
+  // Review19 #42: a short-link-only probe graded against the SANITIZED
+  // public snapshot, whose grammar exercises carry no correctAnswer —
+  // every grammar answer came back wrong, while the same probe with
+  // an assignmentId (parent doc, answer keys intact) graded fine.
+  // The link is authorized above; now hydrate the parent assignment
+  // for grading only (never served). The parent must be the same
+  // assignment, still open, and still own this shortId (or authorize
+  // via its shareToken); otherwise the sanitized copy stands.
+  if (shortLinkAssignmentId) {
+    try {
+      const parentHw = await getServerAssignment(shortLinkAssignmentId);
+      if (
+        parentHw &&
+        String(parentHw.id || '').trim() === shortLinkAssignmentId &&
+        isServerAssignmentOpen(parentHw) &&
+        isHomeworkLinkAuthorized(
+          { ...parentHw, shortId: parentHw.shortId || providedShortId },
+          providedShortId,
+          String(body.token || body.shareToken || req.query.token || '').trim()
+        )
+      ) {
+        targetHw = {
+          ...parentHw,
+          shortId: String(parentHw.shortId || providedShortId).trim(),
+          // Legacy parent whose questions live only in the short-link
+          // snapshot keeps that snapshot (vocab still grades).
+          ...(parentHw.setSnapshot === undefined && targetHw.setSnapshot
+            ? { setSnapshot: targetHw.setSnapshot }
+            : {})
+        };
+      }
+    } catch {
+      // Sanitized copy stands — vocab/verb probes still grade.
+    }
   }
 
   // Answer-key oracle cap: one probe per question is legitimate, enumerating

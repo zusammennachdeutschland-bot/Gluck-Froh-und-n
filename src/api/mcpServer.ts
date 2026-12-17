@@ -450,7 +450,14 @@ function deriveCommandIdempotencyKey(
     typeof payload.idempotencyKey === 'string' && payload.idempotencyKey.trim()
       ? payload.idempotencyKey.trim()
       : null;
-  if (clientKey) return `client:${clientKey}`;
+  if (clientKey) {
+    // Review19 #15: firestore.rules caps idempotencyKey at 512 chars —
+    // a long client key would make every device write-back fail. Keep
+    // short keys readable, hash long ones to a bounded form.
+    return clientKey.length <= 128
+      ? `client:${clientKey}`
+      : `client:${crypto.createHash('sha256').update(clientKey, 'utf8').digest('hex')}`;
+  }
   const material = `${type}\n${stableStringifyForIdempotency(payload)}`;
   return `auto:${crypto.createHash('sha256').update(material, 'utf8').digest('hex')}`;
 }
@@ -527,7 +534,16 @@ async function queueTeacherCommand(
             existing.status === 'pending' &&
             Number.isFinite(expiresMs) &&
             expiresMs <= now.getTime();
-          if (!expiredPending && existing.status === 'claimed') {
+          // Review19 #38: a 'claimed' doc whose expiry has passed is
+          // dead — the app died mid-execution and will never finish
+          // it. Chain past it like a decided doc instead of deduping
+          // every re-issue as "duplicate" forever. An unparseable
+          // expiresAt still dedupes (fail safe, no double execution).
+          const expiredClaimed =
+            existing.status === 'claimed' &&
+            Number.isFinite(expiresMs) &&
+            expiresMs <= now.getTime();
+          if (!expiredPending && !expiredClaimed && existing.status === 'claimed') {
             // Review17 #7: 'claimed' is mid-execution on the device, not
             // decided — a retry landing then must dedupe, or a second
             // confirmation card queues and confirming both can execute
@@ -595,7 +611,17 @@ async function queueTeacherCommand(
         });
       }
       if (outcome.kind === 'decided') {
-        idempotencyKey = `${idempotencyKey}:after:${outcome.existing.id}:${outcome.existing.status}`;
+        // Review19 #15: hash the chain link instead of appending
+        // `:after:<id>:<status>` — appending grew the key ~45 chars
+        // per repeat, and past the 512-char firestore.rules cap the
+        // device's status write-back was rejected, leaving the
+        // command pending and re-executable from another device.
+        // The hashed key is bounded (~69 chars) at any chain depth
+        // and still deterministic for the same predecessor.
+        idempotencyKey = `auto:${crypto
+          .createHash('sha256')
+          .update(`${idempotencyKey}:after:${outcome.existing.id}:${outcome.existing.status}`, 'utf8')
+          .digest('hex')}`;
         continue;
       }
       if (outcome.kind === 'full') {

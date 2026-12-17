@@ -434,7 +434,7 @@ async function main() {
     await cancelSnoozedLessonAlarms(['lesson-3']);
     assert.equal(__hasWebSnoozeTimerForTests('lesson-3'), false);
     const src = read('src/services/notificationService.ts');
-    assert.match(src, /masterEnabled\) \{\s*\n(?:.*\n)*?\s*await cancelAllScheduledNotifications\(\{ includeSnoozed: true \}\);/);
+    assert.match(src, /masterEnabled\) \{\s*\n(?:.*\n)*?\s*(?:const cancelled = )?await cancelAllScheduledNotifications\(\{ includeSnoozed: true \}\);/);
     assert.match(src, /pruneStaleSnoozedAlarms\(new Set\(upcomingLessons/);
   });
 

@@ -47,6 +47,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class AppUpdateInstallerPlugin extends Plugin {
     private static final String TAG = "AppUpdateInstaller";
     private static final String APK_FILE_NAME = "app-release.apk";
+    // R19-23: downloads land in a temp file and only replace the
+    // ready APK after size+hash verification. Writing straight
+    // over app-release.apk meant a failed/cancelled re-download
+    // destroyed the previously ready, installable APK.
+    private static final String APK_TEMP_FILE_NAME = "app-release.apk.part";
     private static final String ALLOWED_URL_PREFIX =
             "https://github.com/zusammennachdeutschland-bot/Gluck-Froh-und-n/releases/download/";
     private static final String APK_MIME_TYPE = "application/vnd.android.package-archive";
@@ -142,6 +147,7 @@ public class AppUpdateInstallerPlugin extends Plugin {
         // Network on a background thread — never on the main thread.
         new Thread(() -> {
             File outFile = new File(getContext().getCacheDir(), APK_FILE_NAME);
+            File tempFile = new File(getContext().getCacheDir(), APK_TEMP_FILE_NAME);
             HttpURLConnection conn = null;
             try {
                 conn = (HttpURLConnection) new URL(url).openConnection();
@@ -160,11 +166,12 @@ public class AppUpdateInstallerPlugin extends Plugin {
                 conn.setRequestProperty("Accept-Encoding", "identity");
                 conn.connect();
                 if (conn.getResponseCode() != HttpURLConnection.HTTP_OK) {
-                    // P2-9 (review 2026-12-02): delete any stale APK from a
-                    // previous download before returning — the old code
-                    // returned here WITHOUT deleting, so a later installApk
-                    // could silently install the stale version.
-                    if (outFile.exists()) outFile.delete();
+                    // R19-23: a failed re-download must not destroy
+                    // the ready APK — only the temp file is dropped.
+                    // (The ready file is bound to its release by the
+                    // size/hash check in installApk, so keeping it
+                    // cannot install a wrong version silently.)
+                    if (tempFile.exists()) tempFile.delete();
                     call.reject("DOWNLOAD_FAILED",
                             "Server returned HTTP " + conn.getResponseCode());
                     return;
@@ -175,16 +182,16 @@ public class AppUpdateInstallerPlugin extends Plugin {
                 long capBytes = Math.min(MAX_APK_BYTES,
                         expectedBytes > 0 ? expectedBytes : MAX_APK_BYTES);
                 if (total > capBytes || expectedBytes > MAX_APK_BYTES) {
-                    if (outFile.exists()) outFile.delete();
+                    if (tempFile.exists()) tempFile.delete();
                     call.reject("DOWNLOAD_TOO_LARGE",
                             "APK is larger than expected (" + total + " bytes).");
                     return;
                 }
-                if (outFile.exists()) outFile.delete();
+                if (tempFile.exists()) tempFile.delete();
                 long bytes = 0;
                 long lastEmitMs = 0;
                 try (InputStream in = conn.getInputStream();
-                     FileOutputStream out = new FileOutputStream(outFile)) {
+                     FileOutputStream out = new FileOutputStream(tempFile)) {
                     byte[] buffer = new byte[8192];
                     int read;
                     while ((read = in.read(buffer)) != -1) {
@@ -193,7 +200,7 @@ public class AppUpdateInstallerPlugin extends Plugin {
                         // of waiting for the whole file.
                         if (state.cancelled.get()) {
                             out.close();
-                            outFile.delete();
+                            tempFile.delete();
                             call.reject("DOWNLOAD_CANCELLED",
                                     "Download cancelled by the user.");
                             return;
@@ -201,7 +208,7 @@ public class AppUpdateInstallerPlugin extends Plugin {
                         bytes += read;
                         if (bytes > capBytes) {
                             out.close();
-                            outFile.delete();
+                            tempFile.delete();
                             call.reject("DOWNLOAD_TOO_LARGE",
                                     "APK download exceeded the size cap.");
                             return;
@@ -227,7 +234,7 @@ public class AppUpdateInstallerPlugin extends Plugin {
                 // (when sent) and the release asset size (when known).
                 if ((total > 0 && bytes != total)
                         || (expectedBytes > 0 && bytes != expectedBytes)) {
-                    outFile.delete();
+                    tempFile.delete();
                     call.reject("DOWNLOAD_INCOMPLETE",
                             "Downloaded " + bytes + " bytes, expected "
                                     + (expectedBytes > 0 ? expectedBytes : total) + ".");
@@ -235,22 +242,35 @@ public class AppUpdateInstallerPlugin extends Plugin {
                 }
                 // R14-42: bind the file to the release hash when GitHub
                 // reported one — a swapped/truncated file never installs.
-                String actualSha256 = sha256Hex(outFile);
+                String actualSha256 = sha256Hex(tempFile);
                 if (expectedSha256 != null && !expectedSha256.isEmpty()
                         && !expectedSha256.equalsIgnoreCase(actualSha256)) {
-                    outFile.delete();
+                    tempFile.delete();
                     call.reject("DOWNLOAD_CHECKSUM_MISMATCH",
                             "Downloaded APK does not match the release hash.");
                     return;
                 }
+                if (bytes <= 0 || !tempFile.exists()) {
+                    tempFile.delete();
+                    call.reject("DOWNLOAD_FAILED", "Downloaded file is empty.");
+                    return;
+                }
+                // R19-23: verified — now replace the ready APK.
+                // Same-directory rename replaces atomically on
+                // Android; the delete-then-rename fallback runs
+                // only if the atomic rename refused.
+                if (!tempFile.renameTo(outFile)) {
+                    if (outFile.exists()) outFile.delete();
+                    if (!tempFile.renameTo(outFile)) {
+                        tempFile.delete();
+                        call.reject("DOWNLOAD_FAILED",
+                                "Could not store the downloaded APK.");
+                        return;
+                    }
+                }
                 state.completed = true;
                 if (state.cancelled.get()) {
                     Log.i(TAG, "Download finished before late cancel; ignoring cancel.");
-                }
-                if (bytes <= 0 || !outFile.exists()) {
-                    outFile.delete();
-                    call.reject("DOWNLOAD_FAILED", "Downloaded file is empty.");
-                    return;
                 }
                 // Final 100% event — the throttled loop may not have
                 // emitted the last chunk.
@@ -262,10 +282,10 @@ public class AppUpdateInstallerPlugin extends Plugin {
                 call.resolve(result);
             } catch (Exception e) {
                 Log.e(TAG, "APK download failed", e);
-                // P2-9: never delete a finished APK — only a partial one
-                // (e.g. the final progress emit failing must not wipe a
-                // complete download).
-                if (!state.completed) outFile.delete();
+                // R19-23: never delete the ready APK on failure —
+                // only the partial temp file (a finished download
+                // already replaced the ready file atomically).
+                if (!state.completed) tempFile.delete();
                 // X-P2-10: a disconnect() from cancelDownload aborts a
                 // blocked read with an IOException — report that as a
                 // cancellation, not a failure.
@@ -316,6 +336,13 @@ public class AppUpdateInstallerPlugin extends Plugin {
         String fileName = call.getString("fileName");
         if (!APK_FILE_NAME.equals(fileName)) {
             call.reject("INVALID_FILE", "Unexpected file name.");
+            return;
+        }
+        // R19-23: never install while a download is running — the
+        // ready file is about to be replaced under the installer.
+        if (activeDownload.get() != null) {
+            call.reject("DOWNLOAD_IN_PROGRESS",
+                    "An APK download is still running. Wait for it to finish, then install.");
             return;
         }
         File apkFile = new File(getContext().getCacheDir(), APK_FILE_NAME);

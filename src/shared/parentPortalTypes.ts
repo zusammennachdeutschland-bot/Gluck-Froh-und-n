@@ -230,6 +230,9 @@ export interface ParentPortalSnapshotDoc {
      */
     cycleTotal?: number;
     cyclePaid?: number;
+    /** Review19 #35: discount on the due cycles, so fee − discount −
+     * paid = due adds up on the portal. Absent on old snapshots. */
+    cycleDiscount?: number;
   };
   feedback: { text: string } | null;
   lastUpdatedAt: string;
@@ -340,6 +343,8 @@ export interface ParentPortalDto {
      */
     cycleTotal?: number;
     cyclePaid?: number;
+    /** Review19 #35: see snapshot payment.cycleDiscount. */
+    cycleDiscount?: number;
   };
   feedback: { text: string } | null;
   lastUpdatedAt: string;

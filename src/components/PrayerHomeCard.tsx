@@ -10,6 +10,35 @@ import { pushPrayerWidgetData } from '../services/worship/adhanNative';
 import { requestWorshipSection } from '../services/worship/worshipNav';
 
 /**
+ * Decorative mihrab arch (chosen design 6) rising from the bottom-right
+ * corner: two nested arches, an eight-pointed star inside, and a small
+ * circle above it. Pure inline SVG, stroke = currentColor, so it inherits
+ * text-primary-fg and follows every accent in light/dark — including
+ * white/black, where --primary-fg flips against --primary. Fixed 150px,
+ * offset -18px past the corner and clipped by the card; no fade mask.
+ * pointer-events-none so tap/long-press are untouched.
+ */
+const PrayerCardPattern: React.FC = () => (
+  <svg
+    aria-hidden="true"
+    focusable="false"
+    viewBox="0 0 144 144"
+    className="pointer-events-none absolute -bottom-[18px] -right-[18px] h-[150px] w-[150px] opacity-[0.22]"
+  >
+    <g fill="none" stroke="currentColor" strokeWidth="1.25">
+      <path d="M22 144 V74 Q22 30 72 14 Q122 30 122 74 V144" />
+      <path d="M36 144 V78 Q36 42 72 29 Q108 42 108 78 V144" />
+      <g transform="translate(72 86)">
+        <rect x="-17" y="-17" width="34" height="34" />
+        <rect x="-17" y="-17" width="34" height="34" transform="rotate(45)" />
+        <circle r="3" />
+      </g>
+      <circle cx="72" cy="52" r="3" />
+    </g>
+  </svg>
+);
+
+/**
  * Home card: next prayer + countdown + Hijri date.
  * Tap expands the rest of today's prayer times inline (todo-card style);
  * long-press opens the worship page (tracker).
@@ -59,7 +88,8 @@ export const PrayerHomeCard: React.FC = () => {
   }, [next.name, next.time.getTime(), settings.cityId]);
 
   return (
-    <div className="w-full bg-primary text-primary-fg border border-primary rounded-xl shadow-2xs overflow-hidden transition-all">
+    <div className="relative w-full bg-primary text-primary-fg border border-primary rounded-xl shadow-2xs overflow-hidden transition-all">
+      <PrayerCardPattern />
       <button
         type="button"
         aria-expanded={expanded}
@@ -81,7 +111,7 @@ export const PrayerHomeCard: React.FC = () => {
         onPointerLeave={clearPressTimer}
         onPointerCancel={clearPressTimer}
         onContextMenu={(e) => e.preventDefault()}
-        className="w-full min-h-[44px] text-start p-3 flex items-center gap-3 cursor-pointer select-none [-webkit-touch-callout:none]"
+        className="relative w-full min-h-[44px] text-start p-3 flex items-center gap-3 cursor-pointer select-none [-webkit-touch-callout:none]"
         aria-label={_t('مواقيت الصلاة — دوسة طويلة لصفحة العبادة', 'Prayer times — long-press for worship page', 'Gebetszeiten — lang drücken für Gebetsseite')}
         title={_t('دوسة: باقي المواقيت · دوسة طويلة: صفحة العبادة', 'Tap: all prayer times · Long-press: worship page', 'Tippen: alle Gebetszeiten · Lang drücken: Gebetsseite')}
       >
@@ -99,7 +129,7 @@ export const PrayerHomeCard: React.FC = () => {
         <ChevronDown className={`w-5 h-5 shrink-0 transition-transform ${expanded ? 'rotate-180' : ''}`} />
       </button>
       {expanded && (
-        <ul dir="rtl" className="px-3 pb-3 space-y-1">
+        <ul dir="rtl" className="relative px-3 pb-3 space-y-1">
           {today.list.map((p) => {
             const isNext = !next.isTomorrow && p.name === next.name;
             const isPast = p.time.getTime() <= now.getTime();

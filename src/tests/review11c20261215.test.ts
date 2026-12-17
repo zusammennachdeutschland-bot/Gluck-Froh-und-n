@@ -81,8 +81,11 @@ async function main() {
     ];
     assert.equal(pickReadyBundleFromDevice(bundles, 'run', null, ['discarded-sha'])?.id, 'b',
       'discarded version never re-parked by reconcile');
-    assert.equal(pickReadyBundleFromDevice(bundles, 'run', 'discarded-sha', ['discarded-sha'])?.id, 'a',
-      'manifest-expected version may park again (rollback publish)');
+    // R19-20: excluded wins even when expected (100% timers reconcile
+    // seconds after exclusion); a rollback publish un-excludes at
+    // download start and re-parks after re-download instead.
+    assert.equal(pickReadyBundleFromDevice(bundles, 'run', 'discarded-sha', ['discarded-sha'])?.id, undefined,
+      'excluded version never re-parked by reconcile timers');
     const ota = src('src/shared/otaUpdate.ts');
     assert.ok(ota.includes('if (parkedReady?.verified)'), 'only verified bundle short-circuits check');
     assert.ok(ota.includes('fetched.manifest.version !== pending.version'),

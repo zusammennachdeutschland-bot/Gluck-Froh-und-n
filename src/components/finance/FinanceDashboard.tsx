@@ -13,7 +13,7 @@ import { AddFinanceTransactionModal } from './modals/AddFinanceTransactionModal'
 import { BalanceAdjustmentModal } from './modals/BalanceAdjustmentModal';
 import { FinanceAccount } from '../../types';
 import { FinanceCategoryManagerModal } from './modals/FinanceCategoryManagerModal';
-import { calculateTodaysIncome, calculateStudentDueBannerTotals, calendarDayDiff, getSignedTransactionAmount, resolveTransactionDisplayAmount, sumAccountBalancesByCurrency, transactionCurrency, accountCurrencyOf, groupAmountsByCurrency, sortTransactionsByDateDesc } from '../../services/financeService';
+import { calculateTodaysIncome, calculateStudentDueBannerTotals, calendarDayDiff, getSignedTransactionAmount, investmentCapitalBase, resolveTransactionDisplayAmount, sumAccountBalancesByCurrency, transactionCurrency, accountCurrencyOf, groupAmountsByCurrency, sortTransactionsByDateDesc } from '../../services/financeService';
 import { calculateDuePaymentCycles, calculateMonthlyIncomeForecast } from '../../utils/paymentUtils';
 import { BankCard } from './BankCard';
 
@@ -122,7 +122,7 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
     if (acc.type === 'investment') {
       const current = typeof acc.currentBalance === 'number' ? acc.currentBalance : null;
       if (current !== null) return current;
-      return (acc.initialCapital || acc.initialBalance || 0)
+      return investmentCapitalBase(acc) // Review19 #2: recorded 0 stays 0
         + (acc.totalContributions || 0) + (acc.accumulatedReturns || 0);
     }
     return acc.currentBalance || 0;

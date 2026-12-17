@@ -34,6 +34,7 @@ import {
 } from '../grammarEngine';
 import { deletePageImageRecord } from '../lernstudioPageImageStore';
 import { partitionSaveableSetItems } from '../lernstudioVocabularyAdapter';
+import { applySetItemGermanEdit } from './LernstudioSetEditorModal';
 import { inAppConfirm } from '../inAppDialog';
 import { SERIES_LIST, SERIES_META, isSeriesId } from '../seriesMeta';
 
@@ -559,7 +560,13 @@ export const LernstudioAiModal: React.FC<Props> = ({
     if (!extractedDraft) return;
     setExtractedDraft({
       ...extractedDraft,
-      items: (extractedDraft.items || []).map((it, i) => (i === idx ? { ...it, ...patch } : it))
+      // Review19 #30: editing the German word in the photo/AI draft
+      // must regenerate/clear the old word's article, missing-letter
+      // mask, plural, examples and sentence-builder elements — the
+      // same rule as the set editor, not a plain spread.
+      items: (extractedDraft.items || []).map((it, i) =>
+        i === idx ? applySetItemGermanEdit(it, patch) : it
+      )
     });
   };
 

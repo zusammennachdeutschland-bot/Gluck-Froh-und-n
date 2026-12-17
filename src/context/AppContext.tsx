@@ -973,6 +973,7 @@ interface AppContextType {
   clearSyncHistory: () => Promise<void>;
   updateSyncState: (newState: SyncStateMetadata) => Promise<void>;
   unpairPeer: (peerId: string) => Promise<void>;
+  addPairedPeer: (peer: PairedPeer) => Promise<void>;
   startHosting: () => Promise<P2pHostStartResult>;
   regeneratePin: () => Promise<P2pHostStartResult>;
   rediscoverPeers: () => Promise<{ onlinePeerIds: string[]; checkedCount: number }>;
@@ -13514,6 +13515,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     return await rediscoverPairedPeers(peers);
   }, []);
 
+  // R19-18: merge a freshly paired peer into the FRESHEST sync
+  // state. The pair handlers used to write {...syncState,
+  // pairedPeers: stalePeers + newPeer} from a closure captured
+  // before the up-to-12s pairWithPeer await — an unpair or PIN
+  // regeneration during that wait was overwritten by the stale
+  // snapshot, resurrecting the unpaired device with its old token.
+  const addPairedPeer = useCallback(async (peer: PairedPeer): Promise<void> => {
+    const current = syncStateRef.current;
+    if (!current || !peer?.deviceId) return;
+    const updatedPeers = [
+      ...(current.pairedPeers || []).filter((p) => p.deviceId !== peer.deviceId),
+      peer
+    ];
+    await syncDataSource.updateSyncState({ ...current, pairedPeers: updatedPeers });
+  }, [syncDataSource]);
+
   const unpairPeer = useCallback(async (peerId: string): Promise<void> => {
     const current = syncStateRef.current;
     if (!current) return;
@@ -13810,6 +13827,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         clearSyncHistory,
         updateSyncState: syncDataSource.updateSyncState,
         unpairPeer,
+        addPairedPeer,
         startHosting,
         regeneratePin,
         rediscoverPeers,
@@ -13854,7 +13872,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     setNotificationSettings, setNotifications, setPayments, setProfile, setReportLanguage, setRecentlyDeletedState, setSchoolNotes, setSelectedLesson, setShowAbsentNamesInGroupReport, setSidebarNavOrder, setStudents,
     setTheme, setTodos, setZoomMeetingHistory, setZoomMeetingRecords, sidebarNavOrder, snoozeLessonAlarm, snoozedLessonAlarmMap, startActiveLessonTimer, startHosting,
     syncAllPeers, syncDataSource, syncState, t, theme, toggleFavoriteInspirationMessage, toggleQuickPaymentStatus, toggleStudentPaymentStatus,
-    toggleTheme, toggleTodo, triggerLessonAlarm, triggerSync, triggerToast, unpairPeer, updateCertificate, updateFinanceAccount,
+    toggleTheme, toggleTodo, triggerLessonAlarm, triggerSync, triggerToast, unpairPeer, addPairedPeer, updateCertificate, updateFinanceAccount,
     updateFinanceCategory, updateFinanceInstallment, updateFinanceNotification, updateFinanceRecurring, updateFinanceTransaction, updateFullLessonsStorage, updateFullPaymentsStorage, updateFullStudentsStorage,
     updateGroup, updateInspirationMessage, updateInspirationSettings, updateLesson, updateLessonPaymentStatus, updateNotificationSettings, updateProfile, updateSchoolNote,
     updateStudent, updateStudentCertificateName, updateStudentCertificateNamesBulk, updateStudentPaymentPlan, updateTodo, uploadStudentDocument, verifyBackupIntegrity,

@@ -4,7 +4,7 @@ import { PieChart, ArrowRightLeft, Landmark, Repeat, CreditCard, Bell, ChevronLe
 import { motion, AnimatePresence } from 'motion/react';
 import { calculateDuePaymentCycles } from '../../utils/paymentUtils';
 import { formatLocalDate } from '../../utils/timeUtils';
-import { cumulativeContributionsAsOf, investmentCapitalEvents, resolveFinanceAccountId, investmentPeriodKeyFor, findInvestmentPeriodTx, investmentReturnPeriodFraction } from '../../services/financeService';
+import { cumulativeContributionsAsOf, investmentCapitalBase, investmentCapitalEvents, resolveFinanceAccountId, investmentPeriodKeyFor, findInvestmentPeriodTx, investmentReturnPeriodFraction } from '../../services/financeService';
 
 import { FinanceDashboard } from './FinanceDashboard';
 import { FinanceAccounts } from './FinanceAccounts';
@@ -192,9 +192,12 @@ export const FinanceView: React.FC = () => {
               );
               // #21: never below zero — capital withdrawn in full
               // earns nothing, and never mints a negative return.
+              // Review19 #2: capital zeroed by an adjustment is 0 —
+              // the old `|| initialBalance` minted returns on the
+              // phantom opening capital of an empty account.
               const baseCapital = Math.max(0, acc.reinvestReturns
-                ? (acc.initialCapital || acc.initialBalance || 0) + contributionsAsOf + newReturns
-                : (acc.initialCapital || acc.initialBalance || 0) + contributionsAsOf);
+                ? investmentCapitalBase(acc) + contributionsAsOf + newReturns
+                : investmentCapitalBase(acc) + contributionsAsOf);
                 
               const dailyProfit = baseCapital * returnRate;
               

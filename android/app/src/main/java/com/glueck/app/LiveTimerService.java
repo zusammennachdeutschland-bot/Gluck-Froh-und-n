@@ -7,6 +7,7 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
 import android.graphics.BitmapFactory;
 import android.os.Build;
@@ -41,6 +42,52 @@ public class LiveTimerService extends Service {
     private boolean paused = false;
     private long pausedElapsedMillis = 0;
 
+    // R19-24: timer state persisted so a START_STICKY restart after
+    // Android kills the process can rebuild the foreground
+    // notification + ticker. The restart delivers a null intent;
+    // the old code returned START_STICKY without startForeground
+    // or a ticker — a silent zombie service until the next
+    // start/stop. Cleared on deliberate stop (onDestroy runs for
+    // stopService/stopSelf, not for a process kill).
+    private static final String PREFS_NAME = "live_timer_state";
+    private static final String KEY_RUNNING = "running";
+    private static final String KEY_TITLE = "title";
+    private static final String KEY_START_TIME = "startTime";
+    private static final String KEY_DURATION_MINS = "durationMins";
+    private static final String KEY_PAUSED = "paused";
+    private static final String KEY_PAUSED_ELAPSED = "pausedElapsedMillis";
+
+    private void persistState() {
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                .putBoolean(KEY_RUNNING, running)
+                .putString(KEY_TITLE, title)
+                .putLong(KEY_START_TIME, startTime)
+                .putInt(KEY_DURATION_MINS, durationMins)
+                .putBoolean(KEY_PAUSED, paused)
+                .putLong(KEY_PAUSED_ELAPSED, pausedElapsedMillis)
+                .apply();
+    }
+
+    private void clearPersistedState() {
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().clear().apply();
+    }
+
+    /** Restore persisted state after a process kill. False when
+     * there is no live timer to restore. */
+    private boolean restorePersistedState() {
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        if (!prefs.getBoolean(KEY_RUNNING, false)) return false;
+        title = prefs.getString(KEY_TITLE, "Live Unterricht");
+        if (title == null || title.trim().isEmpty()) title = "Live Unterricht";
+        startTime = prefs.getLong(KEY_START_TIME, System.currentTimeMillis());
+        int rawDuration = prefs.getInt(KEY_DURATION_MINS, 60);
+        durationMins = rawDuration > 0 ? rawDuration : 60;
+        paused = prefs.getBoolean(KEY_PAUSED, false);
+        pausedElapsedMillis = Math.max(0, prefs.getLong(KEY_PAUSED_ELAPSED, 0));
+        running = true;
+        return true;
+    }
+
     @Override
     public void onCreate() {
         super.onCreate();
@@ -49,6 +96,17 @@ public class LiveTimerService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent == null) {
+            // R19-24: sticky restart after a kill — rebuild the
+            // foreground notification and ticker from persisted
+            // state, or stop cleanly when nothing was running.
+            if (restorePersistedState()) {
+                startTicker();
+                return START_STICKY;
+            }
+            stopSelf();
+            return START_NOT_STICKY;
+        }
         if (intent != null) {
             String action = intent.getAction();
             if (ACTION_STOP.equals(action)) {
@@ -56,7 +114,7 @@ public class LiveTimerService extends Service {
                 return START_NOT_STICKY;
             }
             if (ACTION_PAUSE.equals(action)) {
-                if (!running) {
+                if (!running && !restorePersistedState()) {
                     stopSelf();
                     return START_NOT_STICKY;
                 }
@@ -68,7 +126,7 @@ public class LiveTimerService extends Service {
                 return START_STICKY;
             }
             if (ACTION_RESUME.equals(action)) {
-                if (!running) {
+                if (!running && !restorePersistedState()) {
                     stopSelf();
                     return START_NOT_STICKY;
                 }
@@ -98,6 +156,7 @@ public class LiveTimerService extends Service {
     }
 
     private void startTicker() {
+        persistState();
         if (timerRunnable != null) {
             handler.removeCallbacks(timerRunnable);
         }
@@ -218,6 +277,7 @@ public class LiveTimerService extends Service {
     }
 
     private void stopForegroundAndSelf() {
+        clearPersistedState();
         running = false;
         paused = false;
         if (handler != null && timerRunnable != null) {
@@ -248,6 +308,10 @@ public class LiveTimerService extends Service {
 
     @Override
     public void onDestroy() {
+        // Deliberate stop (stopService/stopSelf) — a process kill
+        // does not run onDestroy, so persisted state survives a
+        // kill for the sticky restart but not a real stop.
+        clearPersistedState();
         if (handler != null && timerRunnable != null) {
             handler.removeCallbacks(timerRunnable);
         }

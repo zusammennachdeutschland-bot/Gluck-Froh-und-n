@@ -561,15 +561,15 @@ async function runAppUpdateTests() {
     javaSrc.includes('Download finished before late cancel'),
     'a cancel after the last chunk is ignored, not treated as a cancel'
   );
-  assert.ok(javaSrc.includes('if (!state.completed) outFile.delete()'), 'failure path never deletes a finished APK (R16-33)');
+  assert.ok(javaSrc.includes('if (!state.completed) tempFile.delete()'), 'failure path never deletes a finished APK (R16-33)');
   // The non-200 branch deletes the stale file: the delete must sit in the
   // same branch as the HTTP-code reject.
   const non200Idx = javaSrc.indexOf('Server returned HTTP');
   assert.ok(non200Idx > 0, 'non-200 branch exists');
   assert.ok(
-    javaSrc.lastIndexOf('outFile.delete()', non200Idx) >
+    javaSrc.lastIndexOf('tempFile.delete()', non200Idx) >
       javaSrc.lastIndexOf('HTTP_OK', non200Idx),
-    'non-200 branch deletes any stale APK before returning'
+    'non-200 branch deletes the temp file, never the ready APK (R19-23)'
   );
   console.log('✅ [AU-11] Failed check retries after minutes; Java edges pinned (non-200 stale delete, atomic guard, single Activity capture, late cancel ignored)');
 

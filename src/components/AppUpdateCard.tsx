@@ -369,11 +369,20 @@ export default function AppUpdateCard() {
       // X-P2-10: a user cancel is not a failure — back to update-available
       // with a short note, ready to retry. Anything else is a real error.
       if (isDownloadCancelledError(err)) {
-        setDownloadedTag(null);
+        // R19-23: a cancelled re-download no longer destroys the
+        // ready APK (native temp file) — keep it installable.
+        const ready = readReadyApkRecord();
+        setDownloadedTag(ready && ready.tag === latest.tag ? ready.tag : null);
         setDownloadProgress(null);
         setDownloadCancelledNote(true);
         setPhase('update-available');
         return;
+      }
+      // R19-23: same for a failed re-download — the ready record
+      // still names an intact file.
+      const readyAfterFailure = readReadyApkRecord();
+      if (readyAfterFailure && readyAfterFailure.tag === latest.tag) {
+        setDownloadedTag(readyAfterFailure.tag);
       }
       setErrorMessage(
         _t(

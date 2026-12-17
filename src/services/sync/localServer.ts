@@ -37,17 +37,29 @@ let activeDataSource: SyncDataSource | null = null;
 // or outbound chunk index > 0) serve the cached snapshot; a fresh
 // exchange (no responseChunkIndex, chunk 0/absent) recomputes.
 export const RESPONSE_SLICE_CACHE_TTL_MS = 5 * 60 * 1000;
+// R19-17: keyed by peer AND exchange. Keyed by peer alone, a
+// second overlapping exchange with the same device overwrote the
+// first exchange's slices; its continuations then received the
+// other exchange's records while watermarks advanced past the
+// undelivered ones. Old-build initiators send no exchangeId and
+// keep the per-peer key (their slices stay unstamped).
 const responseSliceCache = new Map<string, { slices: SyncDeltaPayload[]; at: number }>();
+const RESPONSE_SLICE_CACHE_MAX_ENTRIES = 16;
 
 export function resolveResponseSlice(args: {
   peerId: string;
   outboundDelta: SyncDeltaPayload;
   wantedIndex: number;
   isContinuation: boolean;
+  exchangeId?: string;
   now?: number;
 }): SyncDeltaPayload | null {
   const now = args.now ?? Date.now();
-  const cached = responseSliceCache.get(args.peerId);
+  const exchangeId = typeof args.exchangeId === 'string' && args.exchangeId
+    ? args.exchangeId.slice(0, 128)
+    : '';
+  const cacheKey = exchangeId ? `${args.peerId}\n${exchangeId}` : args.peerId;
+  const cached = responseSliceCache.get(cacheKey);
   if (
     args.isContinuation && cached &&
     now - cached.at <= RESPONSE_SLICE_CACHE_TTL_MS &&
@@ -57,15 +69,29 @@ export function resolveResponseSlice(args: {
     return cached.slices[args.wantedIndex];
   }
   if (!shouldChunkDelta(args.outboundDelta)) {
-    if (!args.isContinuation) responseSliceCache.delete(args.peerId);
+    if (!args.isContinuation) responseSliceCache.delete(cacheKey);
     return null;
   }
   const slices = splitDeltaByEntityType(args.outboundDelta);
   if (slices.length <= 1) {
-    if (!args.isContinuation) responseSliceCache.delete(args.peerId);
+    if (!args.isContinuation) responseSliceCache.delete(cacheKey);
     return null;
   }
-  responseSliceCache.set(args.peerId, { slices, at: now });
+  // Stamp every slice with the exchange it belongs to so the
+  // initiator can refuse a foreign slice outright.
+  if (exchangeId) {
+    for (const slice of slices) slice.exchangeId = exchangeId;
+  }
+  // Bound the cache: drop expired entries, then oldest first.
+  for (const [key, entry] of responseSliceCache) {
+    if (now - entry.at > RESPONSE_SLICE_CACHE_TTL_MS) responseSliceCache.delete(key);
+  }
+  while (responseSliceCache.size >= RESPONSE_SLICE_CACHE_MAX_ENTRIES) {
+    const oldest = responseSliceCache.keys().next().value;
+    if (oldest === undefined) break;
+    responseSliceCache.delete(oldest);
+  }
+  responseSliceCache.set(cacheKey, { slices, at: now });
   const idx = Math.max(0, Math.min(Math.floor(args.wantedIndex) || 0, slices.length - 1));
   return slices[idx];
 }
@@ -472,6 +498,21 @@ async function handlePairRoute(data: any, state: any): Promise<any> {
   }
   clearPinLockout();
 
+  // R19-18: re-read FRESH state before writing. The snapshot from
+  // route entry predates the lockout/PIN awaits above; writing
+  // {...staleState, pairedPeers: stalePeers + newPeer} resurrected
+  // a device unpaired during the wait (with its old token valid
+  // again) and overwrote a PIN regenerated meanwhile. A PIN that
+  // changed under us is dead — refuse instead of pairing under it.
+  const freshState = getCurrentDataSourceState() || state;
+  if (
+    typeof freshState.pairingPin === 'string' && freshState.pairingPin &&
+    freshState.pairingPin !== submittedPin
+  ) {
+    throw createP2pError('PIN_INVALID', 'Pairing code was regenerated. Enter the new code.');
+  }
+  state = freshState;
+
   const remoteDeviceId = String(data?.deviceId || '').trim();
   const remoteDeviceName = String(data?.deviceName || 'Companion Device').trim();
   if (!remoteDeviceId) {
@@ -656,9 +697,17 @@ function attachRouteHandlers(localDeviceName: string, localDeviceId: string) {
           peerId: peer.deviceId,
           outboundDelta,
           wantedIndex: Math.floor(wanted) || 0,
-          isContinuation
+          isContinuation,
+          // R19-17: slices are cached/served per exchange, never
+          // shared between overlapping exchanges with this peer.
+          exchangeId: typeof inboundDelta.exchangeId === 'string'
+            ? inboundDelta.exchangeId
+            : undefined
         });
         if (slice) return { ok: true, delta: slice };
+        if (typeof inboundDelta.exchangeId === 'string' && inboundDelta.exchangeId) {
+          outboundDelta.exchangeId = inboundDelta.exchangeId.slice(0, 128);
+        }
         return { ok: true, delta: outboundDelta };
       } catch (err: any) {
         throw createP2pError(

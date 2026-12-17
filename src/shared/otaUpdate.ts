@@ -754,7 +754,13 @@ export function pickReadyBundleFromDevice(
     const status = typeof b?.status === 'string' ? b.status : '';
     if (!id || id === 'builtin' || !version || version === runningVersion) return false;
     if (expectedVersion && version !== expectedVersion) return false;
-    if (!expectedVersion && excludedVersions?.includes(version)) return false;
+    // R19-20: excluded wins even when expected — the 100% timers
+    // reconcile with expectedVersion seconds after completion, and
+    // a discard landing in between was undone by the timer parking
+    // the bundle again (and clearing its exclusion). A manifest
+    // naming the version again clears the exclusion BEFORE the
+    // download/reuse paths, so legitimate re-offers still park.
+    if (excludedVersions?.includes(version)) return false;
     return status !== 'error' && status !== 'deleted' && status !== 'deleting' && status !== 'downloading';
   });
   if (!usable.length) return null;
@@ -779,6 +785,13 @@ export async function reconcilePendingOtaFromDevice(
   builtAt: string | null = null,
 ): Promise<PendingOta | null> {
   const existing = getPendingOta();
+  if (existing && readDiscardedVersions().includes(existing.version)) {
+    // R19-20: excluded after parking (e.g. superseded within
+    // seconds of the download finishing) — a late reconcile timer
+    // must not re-announce it as ready or clear the exclusion.
+    await discardPendingOta(existing, 'اتشالت حزمة تحديث مستبعدة — دوس فحص للتأكد من الأحدث');
+    return null;
+  }
   if (existing) {
     // 100%-download reconcile naming this exact version verifies a
     // record an earlier device-found reconcile parked unverified.
@@ -1136,6 +1149,11 @@ async function initOtaUpdatesInner(manual = false): Promise<string> {
         if (f?.version === manifest.version && Number(f.at) <= Date.now() && Date.now() - Number(f.at) < 30*60*1000) { setOtaState({ phase: 'error', version: manifest.version, percent: null }); recordStatus('فشل تنزيل التحديث قبل كده — دوس فحص للمحاولة تاني'); return 'download-cooldown'; }
       } catch {}
     }
+    // R19-20: the manifest naming this version again is the
+    // legitimate un-exclude — clear it as the download starts, so
+    // only a discard landing DURING/AFTER this download (which
+    // re-adds it) blocks the 100% reconcile timers.
+    clearDiscardedVersion(manifest.version);
     recordStatus(`بينزّل تحديث ${manifest.version.slice(0, 8)}…`);
     setOtaState({ phase: 'downloading', version: manifest.version, percent: 0, sizeBytes: fetched.sizeBytes, downloadedBytes: 0 });
     let progressHandle: { remove: () => Promise<void> } | null = null;
@@ -1264,6 +1282,14 @@ async function initOtaUpdatesInner(manual = false): Promise<string> {
     const supersededByDownload = getPendingOta();
     if (supersededByDownload && supersededByDownload.version !== manifest.version && supersededByDownload.id !== bundle.id) {
       await discardPendingOta(supersededByDownload, 'اتشالت حزمة تحديث أقدم — في نسخة أحدث جاهزة');
+    }
+    // R19-20: excluded while downloading (superseded/failed in the
+    // seconds around completion) — the finished download must not
+    // revive it or clear the exclusion via parkDownloadedBundle.
+    if (readDiscardedVersions().includes(manifest.version)) {
+      setOtaState({ phase: 'idle', version: null, percent: null, sizeBytes: null, downloadedBytes: null });
+      recordStatus('اتشالت حزمة تحديث مستبعدة — دوس فحص للتأكد من الأحدث');
+      return 'discarded';
     }
     // Never apply without Abdo's approval: park it and prompt.
     // No toast here: it cannot carry a button. OtaApprovalBanner shows Apply/Later.

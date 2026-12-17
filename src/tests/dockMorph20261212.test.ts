@@ -86,8 +86,9 @@ const here = dirname(fileURLToPath(import.meta.url));
 const nav = readFileSync(join(here, '../components/BottomNav.tsx'), 'utf8');
 assert.ok(nav.includes('nextDockMorphState'), 'BottomNav uses the morph helper');
 assert.ok(nav.includes('data-app-scroll-container'), 'listens to app scroll container');
-assert.ok(nav.includes('DOCK_COMPACT_WIDTH'), 'compact width applied');
-assert.ok(nav.includes('transition'), 'width transition present');
+assert.ok(nav.includes('DOCK_COMPACT_SCALE'), 'compact scale applied');
+assert.ok(!/transition:[^}]*width/.test(nav), 'no width (layout) transition — transform only');
+assert.ok(nav.includes('DOCK_ICON_COUNTER_SCALE'), 'icons counter-scaled, undistorted');
 assert.ok(nav.includes('prefersReducedMotion'), 'reduced motion respected');
 // Soft shadow behind the floating dock (light + dark).
 assert.ok(/shadow-\[0_1[0-9]px_3[0-9]px/.test(nav), 'soft drop shadow present');
@@ -100,8 +101,16 @@ assert.ok(nav.includes('DOCK_COMPACT_DROP_PX'), 'compact drop applied');
 assert.ok(nav.includes('bottom-[calc(12px+env(safe-area-inset-bottom,0px))]'), 'full dock 12px from bottom');
 assert.ok(nav.includes('translateY(${dockCompact ? DOCK_COMPACT_DROP_PX : 0}px)'), 'drop only when compact');
 assert.ok(/transform \$\{DOCK_MORPH_MS\}ms/.test(nav), 'transform transition matches morph');
-assert.ok(nav.includes('bg-white/85'), 'dock surface mostly opaque (light)');
-assert.ok(nav.includes('dark:bg-black/70'), 'dock surface mostly opaque (dark)');
+assert.ok(nav.includes('bg-white/95'), 'dock surface mostly opaque (light)');
+assert.ok(nav.includes('dark:bg-black/85'), 'dock surface mostly opaque (dark)');
 assert.ok(!nav.includes('bg-white/[0.06]'), 'near-transparent glass gone');
+
+// Lag fix 2026-12-17 (Abdo: dock "بيلاج اووي" on device): no
+// backdrop-filter over scrolling content, due-cycle math memoized,
+// scroll handler only setStates on a real flip.
+assert.ok(!nav.includes('backdrop-blur'), 'no backdrop blur on dock');
+assert.ok(!nav.includes('BackdropFilter'), 'no WebkitBackdropFilter on dock');
+assert.ok(/useMemo\(\s*\(\) => calculateDuePaymentCycles/.test(nav), 'due cycles memoized');
+assert.ok(nav.includes('if (flipped) setDockCompact'), 'scroll setState only on flip');
 
 console.log('dockMorph20261212: all assertions passed');
