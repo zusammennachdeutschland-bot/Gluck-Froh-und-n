@@ -132,22 +132,46 @@ export function formatWhatsAppPhone(phone?: string | null): string {
 }
 
 /**
- * Builds a valid wa.me WhatsApp URL with encoded message text.
- * Works seamlessly with both phone numbers and WhatsApp usernames.
- * If phone number / username is invalid or missing, returns a wa.me URL with just the text parameter
- * so WhatsApp allows choosing a contact manually.
+ * True only in the Electron PC build (preload exposes electronBridge).
+ * Android (Capacitor) and the plain web build never set it, so their
+ * WhatsApp links stay exactly as before.
  */
-export function buildWhatsAppUrl(phone?: string | null, text?: string): string {
+export function isElectronDesktop(): boolean {
+  return typeof window !== 'undefined'
+    && Boolean((window as unknown as { electronBridge?: { isElectron?: boolean } }).electronBridge?.isElectron);
+}
+
+/**
+ * Builds a WhatsApp URL with encoded message text.
+ * PC (Electron) only: a numeric phone becomes whatsapp://send?phone=…
+ * so the OS hands it to the registered desktop WhatsApp client
+ * (e.g. ZapFast on Linux) instead of WhatsApp Web in the browser.
+ * Android and web keep https://wa.me/… unchanged. Usernames and the
+ * no-phone contact picker stay on wa.me everywhere — the desktop
+ * scheme handler only accepts a numeric phone (6-15 digits).
+ */
+export function buildWhatsAppUrl(
+  phone?: string | null,
+  text?: string,
+  options?: { electronDesktop?: boolean },
+): string {
   const formattedPhone = formatWhatsAppPhone(phone);
   const encodedText = text ? encodeURIComponent(text) : '';
-  
+  const electronDesktop = options?.electronDesktop ?? isElectronDesktop();
+
+  if (formattedPhone && electronDesktop && /^\d{6,15}$/.test(formattedPhone)) {
+    return encodedText
+      ? `whatsapp://send?phone=${formattedPhone}&text=${encodedText}`
+      : `whatsapp://send?phone=${formattedPhone}`;
+  }
+
   if (formattedPhone) {
-    return encodedText 
+    return encodedText
       ? `https://wa.me/${formattedPhone}?text=${encodedText}`
       : `https://wa.me/${formattedPhone}`;
   }
-  
-  return encodedText 
+
+  return encodedText
     ? `https://wa.me/?text=${encodedText}`
     : `https://wa.me/`;
 }

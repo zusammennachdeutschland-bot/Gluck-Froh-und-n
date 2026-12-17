@@ -81,10 +81,48 @@ function isLocalDevUrl(rawUrl) {
 // S8-73: external opens are limited to web/mail/phone schemes the app
 // actually uses (WhatsApp/Zoom/maps links, tel:). file:, javascript:,
 // and arbitrary OS protocol handlers are never handed to the shell.
+// PC-only WhatsApp (2026-12-16): on desktop, wa.me / api.whatsapp.com
+// links would land in WhatsApp Web in the browser. Rewrite a numeric
+// phone link to whatsapp://send?phone=… and a group invite to
+// whatsapp://chat/?code=… so the OS hands it to the registered
+// desktop WhatsApp client (e.g. ZapFast on Linux). The whatsapp:
+// scheme is accepted ONLY in this validated, reconstructed form —
+// never passed through raw. Text-only picker links (no phone) and
+// username links stay on wa.me: the desktop handler needs a number.
+function toDesktopWhatsAppUrl(parsed) {
+  const buildSend = (phone, text) => {
+    if (!/^\d{6,15}$/.test(phone || '')) return null;
+    const base = 'whatsapp://send?phone=' + phone;
+    return text ? base + '&text=' + encodeURIComponent(text) : base;
+  };
+  if (parsed.protocol === 'whatsapp:' && parsed.hostname === 'send') {
+    return buildSend(parsed.searchParams.get('phone'), parsed.searchParams.get('text'));
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+  const host = parsed.hostname.toLowerCase();
+  if (host === 'wa.me') {
+    return buildSend(parsed.pathname.replace(/^\//, ''), parsed.searchParams.get('text'));
+  }
+  if (host === 'api.whatsapp.com' && parsed.pathname === '/send') {
+    return buildSend(parsed.searchParams.get('phone'), parsed.searchParams.get('text'));
+  }
+  if (host === 'chat.whatsapp.com') {
+    const code = parsed.pathname.replace(/^\//, '');
+    if (/^[A-Za-z0-9_-]{10,64}$/.test(code)) {
+      return 'whatsapp://chat/?code=' + encodeURIComponent(code);
+    }
+  }
+  return null;
+}
 const ALLOWED_EXTERNAL_SCHEMES = new Set(['https:', 'http:', 'mailto:', 'tel:']);
 function openExternalSafely(rawUrl) {
   try {
     const parsed = new URL(String(rawUrl || ''));
+    const desktopWhatsApp = toDesktopWhatsAppUrl(parsed);
+    if (desktopWhatsApp) {
+      shell.openExternal(desktopWhatsApp);
+      return true;
+    }
     if (!ALLOWED_EXTERNAL_SCHEMES.has(parsed.protocol)) return false;
     shell.openExternal(parsed.toString());
     return true;
