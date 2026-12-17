@@ -200,10 +200,12 @@ check('overlay permission: settings row + native bridge + manifest declaration',
   assert.match(manifest, /android\.permission\.SYSTEM_ALERT_WINDOW/);
 });
 
-check('home card: tap opens prayer times, long-press opens worship page', () => {
+check('home card: tap expands inline, long-press opens worship page', () => {
   const home = read('src/components/PrayerHomeCard.tsx');
-  assert.match(home, /openSection\('prayer'\)/, 'tap -> prayer times section');
-  assert.match(home, /openSection\('tracker'\)/, 'long-press -> worship page (tracker)');
+  assert.match(home, /setExpanded\(\(v\) => !v\)/, 'tap -> expand/collapse inline');
+  assert.match(home, /aria-expanded=\{expanded\}/, 'todo-style expanded state');
+  assert.match(home, /today\.list\.map/, 'expanded shows the rest of today prayer times');
+  assert.match(home, /requestWorshipSection\('tracker'\)/, 'long-press -> worship page (tracker)');
   assert.match(home, /setTimeout\([\s\S]*?500\)/, 'long-press timer 500ms');
   assert.match(home, /longPressed\.current/, 'click after long-press suppressed');
   assert.match(home, /onContextMenu=\{\(e\) => e\.preventDefault\(\)\}/, 'no context menu on long-press');

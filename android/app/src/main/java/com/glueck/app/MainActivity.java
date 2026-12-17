@@ -41,36 +41,36 @@ public class MainActivity extends BridgeActivity {
 
         try {
             registerPlugin(WidgetManagerPlugin.class);
-        } catch (Throwable t) { Log.e(TAG, \"Plugin registration failed: WidgetManagerPlugin\", t); }
+        } catch (Throwable t) { Log.e(TAG, "Plugin registration failed: WidgetManagerPlugin", t); }
 
         try {
             registerPlugin(LiveTimerPlugin.class);
             registerPlugin(WorshipPlugin.class);
-        } catch (Throwable t) { Log.e(TAG, \"Plugin registration failed: LiveTimerPlugin\", t); }
+        } catch (Throwable t) { Log.e(TAG, "Plugin registration failed: LiveTimerPlugin", t); }
 
         try {
             registerPlugin(ContactsManagerPlugin.class);
-        } catch (Throwable t) { Log.e(TAG, \"Plugin registration failed: ContactsManagerPlugin\", t); }
+        } catch (Throwable t) { Log.e(TAG, "Plugin registration failed: ContactsManagerPlugin", t); }
 
         try {
             registerPlugin(GoogleCredentialAuthPlugin.class);
-        } catch (Throwable t) { Log.e(TAG, \"Plugin registration failed: GoogleCredentialAuthPlugin\", t); }
+        } catch (Throwable t) { Log.e(TAG, "Plugin registration failed: GoogleCredentialAuthPlugin", t); }
 
         try {
             registerPlugin(GrainSecureBridgePlugin.class);
-        } catch (Throwable t) { Log.e(TAG, \"Plugin registration failed: GrainSecureBridgePlugin\", t); }
+        } catch (Throwable t) { Log.e(TAG, "Plugin registration failed: GrainSecureBridgePlugin", t); }
 
         try {
             registerPlugin(ZoomSecureBridgePlugin.class);
-        } catch (Throwable t) { Log.e(TAG, \"Plugin registration failed: ZoomSecureBridgePlugin\", t); }
+        } catch (Throwable t) { Log.e(TAG, "Plugin registration failed: ZoomSecureBridgePlugin", t); }
 
         try {
             registerPlugin(AppUpdateInstallerPlugin.class);
-        } catch (Throwable t) { Log.e(TAG, \"Plugin registration failed: AppUpdateInstallerPlugin\", t); }
+        } catch (Throwable t) { Log.e(TAG, "Plugin registration failed: AppUpdateInstallerPlugin", t); }
 
         try {
             registerPlugin(WhatsAppDirectSharePlugin.class);
-        } catch (Throwable t) { Log.e(TAG, \"Plugin registration failed: WhatsAppDirectSharePlugin\", t); }
+        } catch (Throwable t) { Log.e(TAG, "Plugin registration failed: WhatsAppDirectSharePlugin", t); }
 
         try {
             // Auto Payment Detection (2026-12-11): SmsReaderPlugin is a
@@ -80,7 +80,7 @@ public class MainActivity extends BridgeActivity {
             // call throws Unimplemented, which the TS side swallows as
             // "permission not granted" and no system dialog ever appears.
             registerPlugin(SmsReaderPlugin.class);
-        } catch (Throwable t) { Log.e(TAG, \"Plugin registration failed: SmsReaderPlugin\", t); }
+        } catch (Throwable t) { Log.e(TAG, "Plugin registration failed: SmsReaderPlugin", t); }
 
         super.onCreate(savedInstanceState);
 

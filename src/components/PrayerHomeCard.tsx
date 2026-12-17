@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { MoonStar } from 'lucide-react';
+import { ChevronDown, MoonStar } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
-  getNextPrayer, getHijriDate, formatCountdown, formatPrayerTimeAr,
+  getNextPrayer, getHijriDate, getPrayerTimesForDate,
+  formatCountdown, formatPrayerTimeAr,
 } from '../services/worship/prayerTimes';
 import { getWorshipSettings, subscribeWorshipSettings } from '../services/worship/worshipSettings';
 import { pushPrayerWidgetData } from '../services/worship/adhanNative';
@@ -10,11 +11,13 @@ import { requestWorshipSection } from '../services/worship/worshipNav';
 
 /**
  * Home card: next prayer + countdown + Hijri date.
- * Tap opens prayer times; long-press opens the worship page (tracker).
+ * Tap expands the rest of today's prayer times inline (todo-card style);
+ * long-press opens the worship page (tracker).
  */
 export const PrayerHomeCard: React.FC = () => {
   const { setActiveTab, _t } = useApp() as any;
   const [, setTick] = useState(0);
+  const [expanded, setExpanded] = useState(false);
   const [settings, setSettings] = useState(getWorshipSettings);
   const pressTimer = useRef<number | null>(null);
   const longPressed = useRef(false);
@@ -27,8 +30,8 @@ export const PrayerHomeCard: React.FC = () => {
   };
   useEffect(() => clearPressTimer, []);
 
-  const openSection = (section: 'prayer' | 'tracker') => {
-    requestWorshipSection(section);
+  const openWorshipPage = () => {
+    requestWorshipSection('tracker');
     setActiveTab('worship');
   };
 
@@ -38,9 +41,10 @@ export const PrayerHomeCard: React.FC = () => {
     return () => window.clearInterval(id);
   }, []);
 
-  const next = getNextPrayer(new Date(), {
-    cityId: settings.cityId, asrMethod: settings.asrMethod, includeSunrise: false,
-  } as any);
+  const now = new Date();
+  const opts = { cityId: settings.cityId, asrMethod: settings.asrMethod };
+  const next = getNextPrayer(now, { ...opts, includeSunrise: false } as any);
+  const today = getPrayerTimesForDate(now, opts as any);
   const hijri = getHijriDate();
 
   useEffect(() => {
@@ -55,41 +59,70 @@ export const PrayerHomeCard: React.FC = () => {
   }, [next.name, next.time.getTime(), settings.cityId]);
 
   return (
-    <button
-      type="button"
-      onClick={() => {
-        // The click after a long-press must not also open prayer times.
-        if (longPressed.current) { longPressed.current = false; return; }
-        openSection('prayer');
-      }}
-      onPointerDown={(e) => {
-        if (e.button !== 0) return;
-        longPressed.current = false;
-        clearPressTimer();
-        pressTimer.current = window.setTimeout(() => {
-          longPressed.current = true;
-          openSection('tracker');
-        }, 500);
-      }}
-      onPointerUp={clearPressTimer}
-      onPointerLeave={clearPressTimer}
-      onPointerCancel={clearPressTimer}
-      onContextMenu={(e) => e.preventDefault()}
-      className="w-full min-h-[44px] text-start bg-primary text-primary-fg border border-primary rounded-xl p-3 shadow-2xs flex items-center gap-3 cursor-pointer select-none [-webkit-touch-callout:none]"
-      aria-label={_t('مواقيت الصلاة — دوسة طويلة لصفحة العبادة', 'Prayer times — long-press for worship page', 'Gebetszeiten — lang drücken für Gebetsseite')}
-      title={_t('دوسة: مواقيت الصلاة · دوسة طويلة: صفحة العبادة', 'Tap: prayer times · Long-press: worship page', 'Tippen: Gebetszeiten · Lang drücken: Gebetsseite')}
-    >
-      <span className="p-2 bg-primary-fg/15 rounded-lg shrink-0 flex items-center justify-center">
-        <MoonStar className="w-5 h-5" />
-      </span>
-      <span className="flex-1 min-w-0">
-        <span className="block text-base font-black">
-          {next.labelAr} · {formatPrayerTimeAr(next.time)}
+    <div className="w-full bg-primary text-primary-fg border border-primary rounded-xl shadow-2xs overflow-hidden transition-all">
+      <button
+        type="button"
+        aria-expanded={expanded}
+        onClick={() => {
+          // The click after a long-press must not also toggle the card.
+          if (longPressed.current) { longPressed.current = false; return; }
+          setExpanded((v) => !v);
+        }}
+        onPointerDown={(e) => {
+          if (e.button !== 0) return;
+          longPressed.current = false;
+          clearPressTimer();
+          pressTimer.current = window.setTimeout(() => {
+            longPressed.current = true;
+            openWorshipPage();
+          }, 500);
+        }}
+        onPointerUp={clearPressTimer}
+        onPointerLeave={clearPressTimer}
+        onPointerCancel={clearPressTimer}
+        onContextMenu={(e) => e.preventDefault()}
+        className="w-full min-h-[44px] text-start p-3 flex items-center gap-3 cursor-pointer select-none [-webkit-touch-callout:none]"
+        aria-label={_t('مواقيت الصلاة — دوسة طويلة لصفحة العبادة', 'Prayer times — long-press for worship page', 'Gebetszeiten — lang drücken für Gebetsseite')}
+        title={_t('دوسة: باقي المواقيت · دوسة طويلة: صفحة العبادة', 'Tap: all prayer times · Long-press: worship page', 'Tippen: alle Gebetszeiten · Lang drücken: Gebetsseite')}
+      >
+        <span className="p-2 bg-primary-fg/15 rounded-lg shrink-0 flex items-center justify-center">
+          <MoonStar className="w-5 h-5" />
         </span>
-        <span className="block text-xs opacity-80">
-          {_t('بعد', 'in', 'in')} {formatCountdown(next.msUntil)} · {hijri.formattedAr}
+        <span className="flex-1 min-w-0">
+          <span className="block text-base font-black">
+            {next.labelAr} · {formatPrayerTimeAr(next.time)}
+          </span>
+          <span className="block text-xs opacity-80">
+            {_t('بعد', 'in', 'in')} {formatCountdown(next.msUntil)} · {hijri.formattedAr}
+          </span>
         </span>
-      </span>
-    </button>
+        <ChevronDown className={`w-5 h-5 shrink-0 transition-transform ${expanded ? 'rotate-180' : ''}`} />
+      </button>
+      {expanded && (
+        <ul dir="rtl" className="px-3 pb-3 space-y-1">
+          {today.list.map((p) => {
+            const isNext = !next.isTomorrow && p.name === next.name;
+            const isPast = p.time.getTime() <= now.getTime();
+            return (
+              <li
+                key={p.name}
+                className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-sm ${
+                  isNext ? 'bg-primary-fg/25 font-black' : 'bg-primary-fg/10'
+                } ${isPast && !isNext ? 'opacity-60' : ''}`}
+              >
+                <span>{p.labelAr}</span>
+                <span>{formatPrayerTimeAr(p.time)}</span>
+              </li>
+            );
+          })}
+          {next.isTomorrow && (
+            <li className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-sm bg-primary-fg/25 font-black">
+              <span>{next.labelAr} ({_t('بكرة', 'tomorrow', 'morgen')})</span>
+              <span>{formatPrayerTimeAr(next.time)}</span>
+            </li>
+          )}
+        </ul>
+      )}
+    </div>
   );
 };

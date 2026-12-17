@@ -45,4 +45,10 @@ check('full adhan setting defaults on, native only path', () => {
   assert.ok(read('src/services/worship/worshipSync.ts').includes('scheduleFullAdhanAlarms'));
 });
 
+check('MainActivity string literals are valid Java (no escaped quotes)', () => {
+  const main = read('android/app/src/main/java/com/glueck/app/MainActivity.java');
+  assert.ok(!main.includes('\\"'), 'MainActivity must not contain \\" outside a string');
+  assert.ok(main.includes('registerPlugin(WorshipPlugin.class)'));
+});
+
 console.log(`worshipIntegration20261217: ${passed} checks passed`);
