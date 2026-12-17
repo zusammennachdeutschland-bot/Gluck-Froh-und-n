@@ -82,7 +82,7 @@ async function run(): Promise<void> {
     assert.ok(!fn.includes('recordStudentReportDispatched'), 'send handler must not record a dispatch');
     assert.ok(!fn.includes('setSentMap'), 'send handler must not mark the student sent');
     assert.ok(fn.includes('setPendingSendConfirm'), 'send handler must stage a confirm step instead');
-    assert.ok(fn.includes("window.open(url, '_blank')"), 'WhatsApp must still open');
+    assert.ok(fn.includes('openWhatsAppUrl(url)'), 'WhatsApp must still open');
   });
   check('13: phone-save failure is caught and shown, not a dead click', () => {
     const fn = extractFunction(waQueue, 'const handleSendAndAdvance = async');

@@ -13,7 +13,7 @@ import { GroupForm, GroupFormData } from './GroupForm';
 import { AddStudentModal } from './AddStudentModal';
 import { StudentProfileModal } from './StudentProfileModal';
 import { getGroupCycleInfo, isGroupPerLesson, getLessonSessionNumber, compareLessonsChronologically, computeStartingSessionNumberForTargetLesson } from '../utils/lessonUtils';
-import { buildWhatsAppUrl } from '../utils/phoneUtils';
+import { buildWhatsAppUrl, whatsAppLinkTarget, openWhatsAppUrl, buildWhatsAppGroupUrl } from '../utils/phoneUtils';
 import { isLikelyFemaleStudent } from '../utils/genderUtils';
 import { transliterateArabicNameToEnglish } from '../utils/nameUtils';
 import { GroupWeeklySessionsPanel } from './GroupWeeklySessionsPanel';
@@ -133,7 +133,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
       }).catch(() => {
         inAppToast(_t('تعذر نسخ النص — انسخه يدوياً قبل الإرسال', 'Could not copy the message — copy it manually before sending', 'Nachricht konnte nicht kopiert werden'));
       });
-      window.open(group.whatsAppGroupLink, '_blank');
+      openWhatsAppUrl(buildWhatsAppGroupUrl(group.whatsAppGroupLink));
     } else {
       window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, '_blank');
     }
@@ -389,8 +389,8 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
             <div className="flex items-center gap-1 shrink-0">
               {group.whatsAppGroupLink && (
                 <a
-                  href={group.whatsAppGroupLink}
-                  target="_blank"
+                  href={buildWhatsAppGroupUrl(group.whatsAppGroupLink)}
+                  target={whatsAppLinkTarget(buildWhatsAppGroupUrl(group.whatsAppGroupLink))}
                   rel="noopener noreferrer"
                   className="p-1.5 sm:p-2 rounded-xl text-primary bg-primary-soft hover:bg-primary-soft/80 border border-primary-border/40 transition-all flex items-center gap-1 text-[11px] font-bold"
                   title={_t('فتح جروب واتساب للمجموعة', 'Open WhatsApp Group', 'WhatsApp-Gruppe öffnen')}

@@ -3,7 +3,7 @@ import { Toast } from '@capacitor/toast';
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { Lesson, Student, TeacherProfile, LessonReport } from '../types';
 import { useApp } from '../context/AppContext';
-import { buildWhatsAppUrl, resolveStudentWhatsAppContact, isWhatsAppUsername, cleanWhatsAppUsername, formatContactDisplay } from '../utils/phoneUtils';
+import { buildWhatsAppUrl, openWhatsAppUrl, buildWhatsAppGroupUrl, resolveStudentWhatsAppContact, isWhatsAppUsername, cleanWhatsAppUsername, formatContactDisplay } from '../utils/phoneUtils';
 import { getTeacherArabicName } from '../utils/teacherUtils';
 import { formatTimeDisplay, parseLocalDate, getLocalDateStr, formatLocalTimeCompact } from '../utils/timeUtils';
 import { isLikelyFemaleStudent, getStudentRoleLabel, getArabicAttendanceString } from '../utils/genderUtils';
@@ -2382,7 +2382,7 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
         studentContact.hasContact ? studentContact.contact : '',
         studentTextToSend
       );
-      await accompanyReportSend(() => shareCardForSend('student', studentTextToSend, studentContact.hasContact ? studentContact.contact : undefined), () => window.open(url, '_blank'));
+      await accompanyReportSend(() => shareCardForSend('student', studentTextToSend, studentContact.hasContact ? studentContact.contact : undefined), () => openWhatsAppUrl(url));
       setPendingSendConfirms((prev) => ({
         ...prev,
         [pendingConfirmKey('student', activeStudent?.id)]: {
@@ -2467,10 +2467,10 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
           ),
           duration: 'long'
         }).catch(() => {});
-        window.open(effectiveGroupLink, '_blank');
+        openWhatsAppUrl(buildWhatsAppGroupUrl(effectiveGroupLink));
       } else {
         const groupOpenUrl = buildWhatsAppUrl('', groupText);
-        await accompanyReportSend(() => shareCardForSend('group', groupText, undefined, effectiveGroupLink || undefined), () => window.open(groupOpenUrl, '_blank'));
+        await accompanyReportSend(() => shareCardForSend('group', groupText, undefined, effectiveGroupLink || undefined), () => openWhatsAppUrl(groupOpenUrl));
       }
       setPendingSendConfirms((prev) => ({
         ...prev,
@@ -2533,7 +2533,7 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
       activeStudent ? portalTokenForStudent(activeStudent.id) : null
     );
     const fallbackUrl = buildWhatsAppUrl(parentPhone, parentTextToSend);
-    await accompanyReportSend(() => shareCardForSend('parent', parentTextToSend, parentPhone), () => window.open(fallbackUrl, '_blank'));
+    await accompanyReportSend(() => shareCardForSend('parent', parentTextToSend, parentPhone), () => openWhatsAppUrl(fallbackUrl));
     setPendingSendConfirms((prev) => ({
       ...prev,
       [pendingConfirmKey('parent', activeStudent?.id)]: {
@@ -3557,7 +3557,7 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        window.open(effectiveGroupWhatsAppLink, '_blank');
+                        openWhatsAppUrl(buildWhatsAppGroupUrl(effectiveGroupWhatsAppLink));
                       }}
                       className="shrink-0 w-7 h-7 rounded-lg bg-surface hover:bg-surface-hover text-primary border border-surface-border flex items-center justify-center cursor-pointer"
                       title={_t('فتح الجروب', 'Open group', 'Gruppe öffnen')}

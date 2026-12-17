@@ -142,24 +142,59 @@ export function isElectronDesktop(): boolean {
 }
 
 /**
+ * Web (Vercel) opt-in, 2026-12-17: Abdo uses the Vercel web build on
+ * his PC, not the Electron build, so the Electron-only scheme above
+ * never reached him. This device-local setting (Settings → Parent
+ * Message Templates) makes the browser hand whatsapp:// links to the
+ * registered desktop client (ZapFast) instead of WhatsApp Web.
+ * localStorage only — never synced, so the phone cannot inherit it —
+ * and hard-off inside the native Android app even if the flag were
+ * somehow set there: mobile behaviour is unchanged.
+ */
+export const WHATSAPP_EXTERNAL_APP_STORAGE_KEY = 'gluck_whatsapp_external_app';
+
+export function isWhatsAppExternalAppEnabled(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const cap = (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
+    if (cap?.isNativePlatform?.()) return false;
+    return window.localStorage.getItem(WHATSAPP_EXTERNAL_APP_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function setWhatsAppExternalAppEnabled(enabled: boolean): void {
+  try {
+    if (enabled) window.localStorage.setItem(WHATSAPP_EXTERNAL_APP_STORAGE_KEY, '1');
+    else window.localStorage.removeItem(WHATSAPP_EXTERNAL_APP_STORAGE_KEY);
+  } catch { /* storage full/blocked: setting just does not stick */ }
+}
+
+function useExternalWhatsAppApp(options?: { electronDesktop?: boolean; externalApp?: boolean }): boolean {
+  return (options?.electronDesktop ?? isElectronDesktop())
+    || (options?.externalApp ?? isWhatsAppExternalAppEnabled());
+}
+
+/**
  * Builds a WhatsApp URL with encoded message text.
- * PC (Electron) only: a numeric phone becomes whatsapp://send?phone=…
- * so the OS hands it to the registered desktop WhatsApp client
- * (e.g. ZapFast on Linux) instead of WhatsApp Web in the browser.
- * Android and web keep https://wa.me/… unchanged. Usernames and the
- * no-phone contact picker stay on wa.me everywhere — the desktop
+ * In the Electron PC build, or in the web build with the external-app
+ * setting on, a numeric phone becomes whatsapp://send?phone=… so the
+ * OS/browser hands it to the registered desktop WhatsApp client
+ * (e.g. ZapFast on Linux) instead of WhatsApp Web. Android and web
+ * with the setting off keep https://wa.me/… unchanged. Usernames and
+ * the no-phone contact picker stay on wa.me everywhere — the desktop
  * scheme handler only accepts a numeric phone (6-15 digits).
  */
 export function buildWhatsAppUrl(
   phone?: string | null,
   text?: string,
-  options?: { electronDesktop?: boolean },
+  options?: { electronDesktop?: boolean; externalApp?: boolean },
 ): string {
   const formattedPhone = formatWhatsAppPhone(phone);
   const encodedText = text ? encodeURIComponent(text) : '';
-  const electronDesktop = options?.electronDesktop ?? isElectronDesktop();
 
-  if (formattedPhone && electronDesktop && /^\d{6,15}$/.test(formattedPhone)) {
+  if (formattedPhone && useExternalWhatsAppApp(options) && /^\d{6,15}$/.test(formattedPhone)) {
     return encodedText
       ? `whatsapp://send?phone=${formattedPhone}&text=${encodedText}`
       : `whatsapp://send?phone=${formattedPhone}`;
@@ -174,6 +209,52 @@ export function buildWhatsAppUrl(
   return encodedText
     ? `https://wa.me/?text=${encodedText}`
     : `https://wa.me/`;
+}
+
+/**
+ * Group invite link for opening: with the external app in play
+ * (Electron, or web setting on) a chat.whatsapp.com invite becomes
+ * whatsapp://chat/?code=… so ZapFast opens the group; otherwise the
+ * invite link is returned untouched. Anything that is not a valid
+ * invite link is returned as-is (callers validate before opening).
+ */
+export function buildWhatsAppGroupUrl(
+  inviteLink?: string | null,
+  options?: { electronDesktop?: boolean; externalApp?: boolean },
+): string {
+  const link = (inviteLink || '').trim();
+  if (!link || !useExternalWhatsAppApp(options)) return link;
+  try {
+    const parsed = new URL(/^https?:\/\//i.test(link) ? link : `https://${link}`);
+    if (parsed.hostname.toLowerCase() !== 'chat.whatsapp.com') return link;
+    const code = parsed.pathname.replace(/^\//, '');
+    if (/^[A-Za-z0-9_-]{10,64}$/.test(code)) {
+      return `whatsapp://chat/?code=${encodeURIComponent(code)}`;
+    }
+  } catch { /* not a URL: return untouched */ }
+  return link;
+}
+
+/**
+ * Opens a WhatsApp URL built above. whatsapp:// goes through the
+ * current tab (the browser prompts to open the desktop client and
+ * the app page stays put); window.open(…, '_blank') on an external
+ * scheme would leave a blank tab behind on every send. wa.me links
+ * keep the established new-tab behaviour exactly.
+ */
+/** Anchor target for a built WhatsApp URL: same-tab for whatsapp://
+ * (no blank tab), new tab for wa.me as before. */
+export function whatsAppLinkTarget(url: string): '_blank' | undefined {
+  return url.startsWith('whatsapp://') ? undefined : '_blank';
+}
+
+export function openWhatsAppUrl(url: string): void {
+  if (typeof window === 'undefined' || !url) return;
+  if (url.startsWith('whatsapp://')) {
+    window.location.href = url;
+  } else {
+    window.open(url, '_blank');
+  }
 }
 
 export interface ResolvedWhatsAppContact {

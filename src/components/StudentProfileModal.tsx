@@ -5,7 +5,7 @@ import { resolvePaymentDueTiming } from '../shared/paymentDueTiming';
 import { COURSE_LEVELS, SCHOOL_GRADES } from '../data/initialData';
 import { getStudentCyclePricing } from '../utils/paymentUtils';
 import { isLessonEffectivelyPaidForStudent } from '../utils/lessonUtils';
-import { buildWhatsAppUrl, isWhatsAppUsername, cleanWhatsAppUsername, formatContactDisplay, resolveStudentWhatsAppContact, cleanPhoneNumberForTel } from '../utils/phoneUtils';
+import { buildWhatsAppUrl, whatsAppLinkTarget, openWhatsAppUrl, isWhatsAppUsername, cleanWhatsAppUsername, formatContactDisplay, resolveStudentWhatsAppContact, cleanPhoneNumberForTel } from '../utils/phoneUtils';
 import { CARTOON_AVATARS, DEFAULT_OFFLINE_AVATAR } from '../data/avatarPresets';
 import { AvatarImage } from './AvatarImage';
 import { 
@@ -175,7 +175,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
   const handlePortalWhatsApp = () => {
     if (!portalLink) return;
     const message = `رابط متابعة ${currentStudent.name}: ${portalLink}`;
-    window.open(buildWhatsAppUrl(currentStudent.parentPhone || '', message), '_blank');
+    openWhatsAppUrl(buildWhatsAppUrl(currentStudent.parentPhone || '', message));
   };
 
   const handlePortalUpdateNow = async () => {
@@ -365,7 +365,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
     }
 
     const url = buildWhatsAppUrl(targetPhone, msg);
-    window.open(url, '_blank');
+    openWhatsAppUrl(url);
   };
 
   // Dynamic cycle pricing & package progress calculation
@@ -640,7 +640,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
               <div className="grid grid-cols-3 gap-1.5 sm:gap-2.5">
                 <a
                   href={resolvedWhatsApp.hasContact ? buildWhatsAppUrl(resolvedWhatsApp.contact) : '#'}
-                  target="_blank"
+                  target={resolvedWhatsApp.hasContact ? whatsAppLinkTarget(buildWhatsAppUrl(resolvedWhatsApp.contact)) : '_blank'}
                   rel="noreferrer"
                   className={`font-black text-[11px] sm:text-xs py-2 sm:py-2.5 px-2 rounded-xl transition-all flex items-center justify-center gap-1.5 min-w-0 ${
                     resolvedWhatsApp.hasContact

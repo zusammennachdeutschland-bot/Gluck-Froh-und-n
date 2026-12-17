@@ -53,7 +53,13 @@ import { DataHealthCenterModal } from './DataHealthCenterModal';
 import { SchoolSettingsSection } from './SchoolSettingsSection';
 import { TeacherProfileSection } from './TeacherProfileSection';
 import { COLOR_FAMILIES, getContrastTextColor } from '../utils/colorUtils';
-import { buildWhatsAppUrl } from '../utils/phoneUtils';
+import { Capacitor } from '@capacitor/core';
+import {
+  buildWhatsAppUrl, whatsAppLinkTarget,
+  isElectronDesktop,
+  isWhatsAppExternalAppEnabled,
+  setWhatsAppExternalAppEnabled
+} from '../utils/phoneUtils';
 import { CustomColorPickerModal } from './CustomColorPickerModal';
 import { ContactsUnificationModal } from './ContactsUnificationModal';
 import { DownloadedFilesSection } from './DownloadedFilesSection';
@@ -371,6 +377,12 @@ export const SettingsView: React.FC = () => {
     ...(profile.parentMessageTemplates || {})
   });
 
+  // Web-only (Vercel on PC): open WhatsApp in the desktop client
+  // (ZapFast) instead of WhatsApp Web. Device-local, never synced;
+  // hidden in the Android app and in Electron (always on there).
+  const [whatsAppExternalApp, setWhatsAppExternalApp] = useState<boolean>(() => isWhatsAppExternalAppEnabled());
+  const showWhatsAppExternalAppToggle = !Capacitor.isNativePlatform() && !isElectronDesktop();
+
   // UI Toast & Modal States
   const [copiedPaymentDetails, setCopiedPaymentDetails] = useState(false);
   const [copiedTemplateText, setCopiedTemplateText] = useState(false);
@@ -538,7 +550,7 @@ export const SettingsView: React.FC = () => {
       ),
       icon: MessageSquare,
       metaText: _t('6 قوالب', '6 templates', '6 Vorlagen'),
-      keywords: 'messages whatsapp templates parent homework attendance رسائل قوالب واتساب أولياء أمور'
+      keywords: 'messages whatsapp templates parent homework attendance zapfast external app desktop رسائل قوالب واتساب أولياء أمور زاب فاست كمبيوتر'
     },
     {
       id: 'zoom',
@@ -1550,6 +1562,43 @@ export const SettingsView: React.FC = () => {
                   MessageSquare
                 )}
 
+                {showWhatsAppExternalAppToggle && (
+                  <div className="bg-surface-hover/40 border border-surface-border rounded-xl p-3.5 flex items-center gap-3">
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-bold text-text-main">
+                        {_t('فتح واتساب في ZapFast على الكمبيوتر', 'Open WhatsApp in ZapFast on this computer', 'WhatsApp in ZapFast auf diesem Computer öffnen')}
+                      </p>
+                      <p className="text-[11px] text-text-muted leading-relaxed">
+                        {_t(
+                          'بدل واتساب ويب في المتصفح — النص يوصل جاهز في مكان الكتابة وانت تدوس إرسال. الاختيار ده للكمبيوتر ده بس، والموبايل زي ما هو.',
+                          'Instead of WhatsApp Web in the browser — the text lands ready in the composer and you press send. This computer only; the phone is unchanged.',
+                          'Statt WhatsApp Web im Browser — der Text landet fertig im Eingabefeld, du drückst Senden. Nur dieser Computer; das Handy bleibt unverändert.'
+                        )}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={whatsAppExternalApp}
+                      aria-label={_t('فتح واتساب في ZapFast على الكمبيوتر', 'Open WhatsApp in ZapFast on this computer', 'WhatsApp in ZapFast auf diesem Computer öffnen')}
+                      onClick={() => {
+                        const next = !whatsAppExternalApp;
+                        setWhatsAppExternalApp(next);
+                        setWhatsAppExternalAppEnabled(next);
+                      }}
+                      className={`w-11 min-h-[44px] rounded-full relative cursor-pointer transition-colors shrink-0 flex items-center px-0.5 ${
+                        whatsAppExternalApp ? 'bg-primary' : 'bg-surface-border'
+                      }`}
+                    >
+                      <div
+                        className={`w-5 h-5 bg-white rounded-full shadow-2xs transition-transform ${
+                          whatsAppExternalApp ? (isRtl ? '-translate-x-5' : 'translate-x-5') : 'translate-x-0'
+                        }`}
+                      />
+                    </button>
+                  </div>
+                )}
+
                 <div className="bg-surface-hover/40 border border-surface-border rounded-xl p-3.5 space-y-3">
                   {/* Template Categories Tabs */}
                   <div className="flex items-center gap-1.5 overflow-x-auto hide-scrollbar pb-1 text-xs">
@@ -2207,7 +2256,7 @@ export const SettingsView: React.FC = () => {
 
                       <a
                         href={buildWhatsAppUrl('201156435802', 'Hallo Mr. Abdul Rahman, ich nutze die GLÜCK App!')}
-                        target="_blank"
+                        target={whatsAppLinkTarget(buildWhatsAppUrl('201156435802', 'Hallo Mr. Abdul Rahman, ich nutze die GLÜCK App!'))}
                         rel="noreferrer"
                         className="min-h-[36px] px-3.5 py-1.5 bg-primary hover:bg-primary-hover text-primary-fg font-bold text-xs rounded-xl transition-all shadow-2xs flex items-center gap-1.5 shrink-0 active:scale-95"
                       >

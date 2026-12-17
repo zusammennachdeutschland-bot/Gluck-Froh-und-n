@@ -39,7 +39,7 @@ assert.ok(
   'direct-open saves the card only, no image share'
 );
 assert.ok(
-  modal.includes('window.open(effectiveGroupLink, \'_blank\')'),
+  modal.includes('openWhatsAppUrl(buildWhatsAppGroupUrl(effectiveGroupLink))'),
   'direct-open opens the invite link itself'
 );
 // The picker flow survives ONLY as the no-link fallback.

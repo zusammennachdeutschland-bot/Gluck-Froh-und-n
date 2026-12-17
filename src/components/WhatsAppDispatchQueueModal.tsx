@@ -50,7 +50,7 @@ import { resolveGroupInviteLink } from '../utils/reportCardShare';
 import { findReminderPreviousHomework } from './LessonReminderModal';
 import { resolveCanonicalZoomLinkStatus } from '../services/zoomSessionStandardizer';
 import { 
-  buildWhatsAppUrl, 
+  buildWhatsAppUrl, openWhatsAppUrl, buildWhatsAppGroupUrl, 
   resolveStudentWhatsAppContact, 
   cleanPhoneNumberForTel, 
   formatContactDisplay 
@@ -1049,7 +1049,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
     } catch (e) {
       console.warn('Clipboard write failed:', e);
     }
-    window.open(buildWhatsAppUrl(phoneToUse, textToSend), '_blank');
+    openWhatsAppUrl(buildWhatsAppUrl(phoneToUse, textToSend));
     setPendingPaymentConfirm({
       cycleId: cycle.id,
       studentId: cycle.studentId,
@@ -1157,7 +1157,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
     // Image first (share sheet), then wa.me text exactly once.
     const url = buildWhatsAppUrl(phoneToUse, textToSend);
     if (morningMode) {
-      window.open(url, '_blank');
+      openWhatsAppUrl(url);
     } else {
       await accompanyReportSend(
         () => shareLessonReportCard({
@@ -1169,7 +1169,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
           recipientPhone: phoneToUse,
           captionText: textToSend
         }),
-        () => window.open(url, '_blank')
+        () => openWhatsAppUrl(url)
       );
     }
 
@@ -1248,7 +1248,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
 
       // 3. Open the WhatsApp group (stored invite link, else wa.me with
       // the prefilled text so the teacher picks the group by hand).
-      window.open(groupLink || buildWhatsAppUrl('', textToSend), '_blank');
+      openWhatsAppUrl(groupLink ? buildWhatsAppGroupUrl(groupLink) : buildWhatsAppUrl('', textToSend));
 
       const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
       setPendingGroupSendConfirm({
@@ -1419,10 +1419,10 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
             recipientPhone: phoneToUse,
             captionText: textToSend
           }),
-          () => window.open(url, '_blank')
+          () => openWhatsAppUrl(url)
         );
       } else {
-        window.open(url, '_blank');
+        openWhatsAppUrl(url);
       }
 
       // BUG-07: record nothing yet — the teacher confirms the actual

@@ -22,7 +22,7 @@ import { GroupAnalyticsModal } from './GroupAnalyticsModal';
 import { RandomStudentPickerModal } from './RandomStudentPickerModal';
 import { WhatsAppDispatchQueueModal } from './WhatsAppDispatchQueueModal';
 import { formatGroupScheduleDisplay, getDayNumber } from '../utils/scheduleUtils';
-import { buildWhatsAppUrl, isWhatsAppUsername, cleanWhatsAppUsername, formatContactDisplay, resolveStudentWhatsAppContact, cleanPhoneNumberForTel } from '../utils/phoneUtils';
+import { buildWhatsAppUrl, whatsAppLinkTarget, isWhatsAppUsername, cleanWhatsAppUsername, formatContactDisplay, resolveStudentWhatsAppContact, cleanPhoneNumberForTel } from '../utils/phoneUtils';
 import { isLikelyFemaleStudent } from '../utils/genderUtils';
 import { normalizeSearchText } from '../utils/nameUtils';
 import { DEFAULT_OFFLINE_AVATAR } from '../data/avatarPresets';
@@ -1161,7 +1161,7 @@ export const StudentsView: React.FC = () => {
                                   {resolvedContact.hasContact && (
                                     <a
                                       href={buildWhatsAppUrl(resolvedContact.contact)}
-                                      target="_blank"
+                                      target={whatsAppLinkTarget(buildWhatsAppUrl(resolvedContact.contact))}
                                       rel="noreferrer"
                                       onClick={(e) => {
                                         e.stopPropagation();

@@ -36,7 +36,7 @@ import { TermVisitPlannerView } from './TermVisitPlannerView';
 import { calculateStaffAttendanceMetrics } from '../utils/staffAttendanceUtils';
 import { normalizeClassCode, generateUnifiedScheduleImportPrompt } from '../utils/classNormalizer';
 import { formatLocalDate } from '../utils/timeUtils';
-import { buildWhatsAppUrl, cleanPhoneNumberForTel } from '../utils/phoneUtils';
+import { buildWhatsAppUrl, whatsAppLinkTarget, openWhatsAppUrl, cleanPhoneNumberForTel } from '../utils/phoneUtils';
 import { inAppConfirm } from '../shared/inAppDialog';
 
 const QUICK_TEACHER_NOTE_TAGS = [
@@ -2282,7 +2282,7 @@ export const HodHubView: React.FC = () => {
     setWeeklyPlans(updatedPlans);
     persistHodData({ weeklyPlanStatuses: updatedPlans });
 
-    window.open(url, '_blank');
+    openWhatsAppUrl(url);
     triggerToast(_t('جاري فتح واتساب ومشاركة الخطة 🚀', 'Opening WhatsApp 🚀', 'WhatsApp wird geöffnet 🚀'));
   };
 
@@ -4356,7 +4356,7 @@ export const HodHubView: React.FC = () => {
                       <Phone className="w-4 h-4 text-emerald-500" />
                       <span>{t.phone}</span>
                     </a>
-                    <a href={buildWhatsAppUrl(t.phone)} target="_blank" rel="noopener noreferrer" className="flex-1 py-2.5 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-900/20 dark:border-emerald-800 text-emerald-700 dark:text-emerald-400 border border-emerald-200 rounded-xl text-[11px] font-bold transition-colors flex items-center justify-center gap-2">
+                    <a href={buildWhatsAppUrl(t.phone)} target={whatsAppLinkTarget(buildWhatsAppUrl(t.phone))} rel="noopener noreferrer" className="flex-1 py-2.5 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-900/20 dark:border-emerald-800 text-emerald-700 dark:text-emerald-400 border border-emerald-200 rounded-xl text-[11px] font-bold transition-colors flex items-center justify-center gap-2">
                       <MessageCircle className="w-4 h-4" />
                       <span>WhatsApp</span>
                     </a>

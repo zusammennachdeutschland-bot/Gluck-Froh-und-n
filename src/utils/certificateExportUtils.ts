@@ -9,7 +9,7 @@ import { Dialog } from '@capacitor/dialog';
 import { CertificateRecord } from '../types';
 import { ensureDecorativeFonts } from '../shared/decorativeFonts';
 import { CertificateRenderer } from '../components/certificates/templates/CertificateRenderer';
-import { buildWhatsAppUrl } from './phoneUtils';
+import { buildWhatsAppUrl, openWhatsAppUrl } from './phoneUtils';
 import { saveToPhoneSubfolderAndRegister, shareFileNative, APP_ROOT_FOLDER } from '../services/downloadedFilesService';
 
 export const CERTIFICATES_FOLDER_NAME = `${APP_ROOT_FOLDER}/Certificates`;
@@ -1191,7 +1191,7 @@ export async function sendCertificateWhatsApp(
       if (shareResult === 'shared') {
         // WhatsApp text is a SEPARATE step, after the file share succeeds —
         // never in the same share call (text turns the share into text-only).
-        window.open(buildWhatsAppUrl(phoneNumber, message), '_blank');
+        openWhatsAppUrl(buildWhatsAppUrl(phoneNumber, message));
         return true;
       }
       // 'cancelled': the user dismissed the sheet — nothing more to do.
@@ -1242,13 +1242,13 @@ export async function sendCertificateWhatsApp(
 
     // Open WhatsApp Web with the pre-filled message
     const url = buildWhatsAppUrl(phoneNumber, message);
-    window.open(url, '_blank');
+    openWhatsAppUrl(url);
     return true;
   } catch (err) {
     console.error('Error in sendCertificateWhatsApp:', err);
     // Fallback to text link if rendering fails
     const url = buildWhatsAppUrl(phoneNumber, message);
-    window.open(url, '_blank');
+    openWhatsAppUrl(url);
     return false;
   }
 }

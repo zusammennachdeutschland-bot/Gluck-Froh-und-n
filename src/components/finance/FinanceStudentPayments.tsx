@@ -6,7 +6,7 @@ import { resolveFinanceAccountId } from '../../services/financeService';
 import { isLessonEffectivelyPaidForStudent } from '../../utils/lessonUtils';
 import { getAdvanceBadgeInfo, selectUnpaidSingleLessons, summarizeDueCyclesForBanner } from '../../utils/moneyUi20261215';
 import { formatLocalDate, formatLocalTimeCompact, normalizeDateToISO } from '../../utils/timeUtils';
-import { buildWhatsAppUrl, resolveStudentWhatsAppContact, isWhatsAppUsername, cleanWhatsAppUsername } from '../../utils/phoneUtils';
+import { buildWhatsAppUrl, openWhatsAppUrl, resolveStudentWhatsAppContact, isWhatsAppUsername, cleanWhatsAppUsername } from '../../utils/phoneUtils';
 import { getTimeBasedGreeting } from '../../utils/greetingUtils';
 import { 
   DollarSign, CheckCircle2, Clock, Send, Search,
@@ -858,7 +858,7 @@ export const FinanceStudentPayments: React.FC = () => {
       showNativeToast: true
     });
     const url = buildWhatsAppUrl(phone, msg);
-    window.open(url, '_blank');
+    openWhatsAppUrl(url);
   };
 
   return (

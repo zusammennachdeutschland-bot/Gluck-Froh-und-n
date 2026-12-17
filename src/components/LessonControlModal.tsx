@@ -22,7 +22,7 @@ import { LernstudioHomeworkModal } from '../shared/components/LernstudioHomework
 import { useSyncedHomeworkData } from '../hooks/useSyncedHomeworkData';
 import { resolveLinkedOnlineHomeworkForLesson } from '../utils/lessonHomeworkLinkUtils';
 import { getPendingHomeworkFollowUps } from '../utils/homeworkFollowUpUtils';
-import { buildWhatsAppUrl, formatWhatsAppPhone, resolveStudentWhatsAppContact } from '../utils/phoneUtils';
+import { buildWhatsAppUrl, whatsAppLinkTarget, openWhatsAppUrl, buildWhatsAppGroupUrl, formatWhatsAppPhone, resolveStudentWhatsAppContact } from '../utils/phoneUtils';
 import { getTeacherArabicName, getTeacherEnglishName } from '../utils/teacherUtils';
 import { calculateSequentialSessionNumber, getLessonSessionNumber, computeStartingSessionNumberForTargetLesson, isGroupPerLesson, shouldShowLessonPaymentCollection, resolveEffectiveLessonPaid, isEffectivelyOnlineLesson, isEffectivelyOfflineLesson } from '../utils/lessonUtils';
 import { getMissingGradesGaps } from '../utils/gradesNudge';
@@ -1312,7 +1312,7 @@ export const LessonControlModal: React.FC = () => {
         if (!link.startsWith('http://') && !link.startsWith('https://')) {
           link = `https://${link}`;
         }
-        window.open(link, '_blank');
+        openWhatsAppUrl(buildWhatsAppGroupUrl(link));
       } else {
         setShowGroupWhatsAppModal(true);
       }
@@ -1320,7 +1320,7 @@ export const LessonControlModal: React.FC = () => {
       // Single student / 1-on-1 private lesson
       if (recipientPhone) {
         const url = buildWhatsAppUrl(recipientPhone);
-        window.open(url, '_blank');
+        openWhatsAppUrl(url);
       } else {
         inAppToast(
           _t(
@@ -1339,7 +1339,7 @@ export const LessonControlModal: React.FC = () => {
     } else {
       if (recipientPhone) {
         const url = buildWhatsAppUrl(recipientPhone);
-        window.open(url, '_blank');
+        openWhatsAppUrl(url);
       } else {
         inAppToast(
           _t(
@@ -1361,7 +1361,7 @@ export const LessonControlModal: React.FC = () => {
       updateGroup(targetGroup.id, { whatsAppGroupLink: link });
     }
     if (link) {
-      window.open(link, '_blank');
+      openWhatsAppUrl(buildWhatsAppGroupUrl(link));
     }
     setShowGroupWhatsAppModal(false);
   };
@@ -1375,18 +1375,18 @@ export const LessonControlModal: React.FC = () => {
       }
 
       if (groupWhatsAppLink) {
-        window.open(groupWhatsAppLink, '_blank');
+        openWhatsAppUrl(buildWhatsAppGroupUrl(groupWhatsAppLink));
         return;
       } else {
         // Even if no group WhatsApp link is registered:
         // Text is copied, and open WhatsApp so teacher can select the chat manually!
         const url = buildWhatsAppUrl('', text);
-        window.open(url, '_blank');
+        openWhatsAppUrl(url);
         return;
       }
     }
     const url = buildWhatsAppUrl(recipientPhone, text);
-    window.open(url, '_blank');
+    openWhatsAppUrl(url);
   };
 
 
@@ -3523,7 +3523,7 @@ export const LessonControlModal: React.FC = () => {
                             {(parentPhone || resolved.hasContact) && (
                               <a
                                 href={buildWhatsAppUrl(resolved.contact || parentPhone)}
-                                target="_blank"
+                                target={whatsAppLinkTarget(buildWhatsAppUrl(resolved.contact || parentPhone))}
                                 rel="noreferrer"
                                 className="p-1.5 rounded-lg bg-primary-soft text-primary hover:bg-primary/20 transition-colors cursor-pointer"
                                 title={_t('إرسال واتساب لولي الأمر', 'WhatsApp Parent', 'WhatsApp Eltern')}
