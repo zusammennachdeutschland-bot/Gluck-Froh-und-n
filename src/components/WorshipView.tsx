@@ -36,6 +36,7 @@ import {
   resetTasbihRound, saveTasbih, setTasbihPhrase, setTasbihTarget,
   tapTasbih, tasbihFeedsRace, tasbihPhrase, type TasbihState, type TasbihTarget,
 } from '../services/worship/tasbih';
+import { consumeWorshipSection, type WorshipSection } from '../services/worship/worshipNav';
 
 /**
  * Worship page, laid out like er4's worship screenshot (quiet-mode card,
@@ -43,7 +44,7 @@ import {
  * Gluck's own theme tokens only (bg-primary / text-primary-fg / surface…)
  * so it follows Abdo's chosen accent (his red) in light and dark.
  */
-type Section = 'tracker' | 'race' | 'prayer' | 'hisn' | 'quran' | 'tasbih' | 'settings';
+type Section = WorshipSection;
 
 const card = 'bg-surface border border-surface-border rounded-xl p-3 shadow-2xs';
 const iconBtn =
@@ -78,7 +79,9 @@ function Row(props: { label: string; children: React.ReactNode }) {
 }
 
 export const WorshipView: React.FC = () => {
-  const [section, setSection] = useState<Section>('tracker');
+  // Home card intent: tap = prayer times, long-press = worship page
+  // (tracker). Consumed once; manual visits default to tracker.
+  const [section, setSection] = useState<Section>(() => consumeWorshipSection() ?? 'tracker');
   const [settings, setSettings] = useState<WorshipSettings>(getWorshipSettings);
   const [raceStore, setRaceStore] = useState<RaceStore>(() => loadRaceStore());
   const [, setTick] = useState(0);

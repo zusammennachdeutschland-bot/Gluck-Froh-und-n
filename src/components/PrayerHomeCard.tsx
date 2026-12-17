@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { MoonStar } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
@@ -6,12 +6,31 @@ import {
 } from '../services/worship/prayerTimes';
 import { getWorshipSettings, subscribeWorshipSettings } from '../services/worship/worshipSettings';
 import { pushPrayerWidgetData } from '../services/worship/adhanNative';
+import { requestWorshipSection } from '../services/worship/worshipNav';
 
-/** Home card: next prayer + countdown (er4 idea 1). Tap opens worship. */
+/**
+ * Home card: next prayer + countdown + Hijri date.
+ * Tap opens prayer times; long-press opens the worship page (tracker).
+ */
 export const PrayerHomeCard: React.FC = () => {
   const { setActiveTab, _t } = useApp() as any;
   const [, setTick] = useState(0);
   const [settings, setSettings] = useState(getWorshipSettings);
+  const pressTimer = useRef<number | null>(null);
+  const longPressed = useRef(false);
+
+  const clearPressTimer = () => {
+    if (pressTimer.current !== null) {
+      window.clearTimeout(pressTimer.current);
+      pressTimer.current = null;
+    }
+  };
+  useEffect(() => clearPressTimer, []);
+
+  const openSection = (section: 'prayer' | 'tracker') => {
+    requestWorshipSection(section);
+    setActiveTab('worship');
+  };
 
   useEffect(() => subscribeWorshipSettings(setSettings), []);
   useEffect(() => {
@@ -38,9 +57,27 @@ export const PrayerHomeCard: React.FC = () => {
   return (
     <button
       type="button"
-      onClick={() => setActiveTab('worship')}
-      className="w-full min-h-[44px] text-start bg-primary text-primary-fg border border-primary rounded-xl p-3 shadow-2xs flex items-center gap-3 cursor-pointer"
-      aria-label={_t('مواقيت الصلاة', 'Prayer times', 'Gebetszeiten')}
+      onClick={() => {
+        // The click after a long-press must not also open prayer times.
+        if (longPressed.current) { longPressed.current = false; return; }
+        openSection('prayer');
+      }}
+      onPointerDown={(e) => {
+        if (e.button !== 0) return;
+        longPressed.current = false;
+        clearPressTimer();
+        pressTimer.current = window.setTimeout(() => {
+          longPressed.current = true;
+          openSection('tracker');
+        }, 500);
+      }}
+      onPointerUp={clearPressTimer}
+      onPointerLeave={clearPressTimer}
+      onPointerCancel={clearPressTimer}
+      onContextMenu={(e) => e.preventDefault()}
+      className="w-full min-h-[44px] text-start bg-primary text-primary-fg border border-primary rounded-xl p-3 shadow-2xs flex items-center gap-3 cursor-pointer select-none [-webkit-touch-callout:none]"
+      aria-label={_t('مواقيت الصلاة — دوسة طويلة لصفحة العبادة', 'Prayer times — long-press for worship page', 'Gebetszeiten — lang drücken für Gebetsseite')}
+      title={_t('دوسة: مواقيت الصلاة · دوسة طويلة: صفحة العبادة', 'Tap: prayer times · Long-press: worship page', 'Tippen: Gebetszeiten · Lang drücken: Gebetsseite')}
     >
       <span className="p-2 bg-primary-fg/15 rounded-lg shrink-0 flex items-center justify-center">
         <MoonStar className="w-5 h-5" />

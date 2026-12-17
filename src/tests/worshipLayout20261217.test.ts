@@ -135,7 +135,7 @@ check('layout: quiet card + settings row + 2-col grid in screenshot order', () =
   assert.match(view, /الإشعارات · المدينة · الأذان · الأذكار/);
   assert.match(view, /section === 'settings' && \(/);
   // Default section is the tracker, like the screenshot's selected card.
-  assert.match(view, /useState<Section>\('tracker'\)/);
+  assert.match(view, /consumeWorshipSection\(\) \?\? 'tracker'/);
 });
 
 check('theme: selected filled with Gluck primary tokens, no er4 green hardcoded', () => {
@@ -198,6 +198,19 @@ check('overlay permission: settings row + native bridge + manifest declaration',
   assert.match(bridge, /LiveTimer\.openOverlaySettings/);
   const manifest = read('android/app/src/main/AndroidManifest.xml');
   assert.match(manifest, /android\.permission\.SYSTEM_ALERT_WINDOW/);
+});
+
+check('home card: tap opens prayer times, long-press opens worship page', () => {
+  const home = read('src/components/PrayerHomeCard.tsx');
+  assert.match(home, /openSection\('prayer'\)/, 'tap -> prayer times section');
+  assert.match(home, /openSection\('tracker'\)/, 'long-press -> worship page (tracker)');
+  assert.match(home, /setTimeout\([\s\S]*?500\)/, 'long-press timer 500ms');
+  assert.match(home, /longPressed\.current/, 'click after long-press suppressed');
+  assert.match(home, /onContextMenu=\{\(e\) => e\.preventDefault\(\)\}/, 'no context menu on long-press');
+  const nav = read('src/services/worship/worshipNav.ts');
+  assert.match(nav, /sessionStorage/, 'one-shot intent, not full localStorage');
+  assert.match(nav, /removeItem/, 'intent consumed once');
+  assert.match(view, /consumeWorshipSection\(\) \?\? 'tracker'/, 'worship page honours intent, defaults tracker');
 });
 
 console.log(`worshipLayout20261217: ${n} checks passed`);

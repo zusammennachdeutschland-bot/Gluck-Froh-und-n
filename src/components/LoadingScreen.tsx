@@ -17,7 +17,9 @@ export const LoadingScreen: React.FC<LoadingScreenProps> = ({ fullScreen = false
   }
   return (
     <div data-loading-screen="true" className="w-full animate-fade-in">
-      <SkeletonList rows={4} />
+      {/* Fill the visible area (clipped) so content below does not jump
+          up when the lazy page lands; 12 rows cover a phone viewport. */}
+      <SkeletonList rows={12} className="h-[calc(100dvh-9rem)] overflow-hidden" />
     </div>
   );
 };

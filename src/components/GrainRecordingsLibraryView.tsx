@@ -91,7 +91,7 @@ import {
 import { GrainRecordingDetailsSheet } from './GrainRecordingDetailsSheet';
 import { GroupProfileModal } from './GroupProfileModal';
 import { Pagination } from './common/Pagination';
-import { SkeletonList } from './Skeleton';
+import { RecordingSkeletonList } from './Skeleton';
 
 type Translator = (ar: string, en: string, de: string) => string;
 
@@ -1918,7 +1918,7 @@ export const GrainRecordingsLibraryView: React.FC = () => {
       {/* Recording Library Content */}
       <section className="rounded-2xl border border-surface-border bg-surface overflow-hidden shadow-2xs">
         {isSyncing && filteredEntries.length === 0 ? (
-          <SkeletonList rows={5} />
+          <RecordingSkeletonList rows={GRAIN_LIBRARY_PAGE_SIZE} />
         ) : filteredEntries.length === 0 ? (
           <div className="px-4 py-6 text-center space-y-2">
             <div className="w-9 h-9 rounded-xl bg-primary-soft border border-primary-border/60 text-primary flex items-center justify-center mx-auto">

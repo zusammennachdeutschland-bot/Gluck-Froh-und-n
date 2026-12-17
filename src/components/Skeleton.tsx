@@ -5,8 +5,8 @@ export const Skel: React.FC<{ className?: string }> = ({ className = '' }) => (
   <div aria-hidden="true" className={`skeleton-shimmer rounded-lg bg-primary-soft ${className}`} />
 );
 
-export const SkeletonList: React.FC<{ rows?: number }> = ({ rows = 5 }) => (
-  <div aria-busy="true" className="space-y-2 p-3">
+export const SkeletonList: React.FC<{ rows?: number; className?: string }> = ({ rows = 5, className = '' }) => (
+  <div aria-busy="true" className={`space-y-2 p-3 ${className}`}>
     {Array.from({ length: rows }).map((_, i) => (
       <div key={i} className="flex items-center gap-3 rounded-xl border border-surface-border bg-surface px-3 py-2.5">
         <Skel className="h-9 w-9 shrink-0 rounded-xl" />
@@ -17,6 +17,84 @@ export const SkeletonList: React.FC<{ rows?: number }> = ({ rows = 5 }) => (
         <Skel className="h-6 w-12 shrink-0 rounded-full" />
       </div>
     ))}
+  </div>
+);
+
+/**
+ * Recordings skeleton: one grey row per real row on the page, each as tall
+ * as the real row (mobile article / desktop table row), so the pager below
+ * does not jump when the recordings land. Heights mirror
+ * MobileRecordingItem (44 play + date + 44 mirror chips + pipeline +
+ * 44 actions, py-2.5, space-y-1.5 = 212px) and DesktopRecordingRow
+ * (38 title + 44 mirror chips inside py-3 cells = 112px) in
+ * GrainRecordingsLibraryView.
+ */
+export const RecordingSkeletonList: React.FC<{ rows: number }> = ({ rows }) => (
+  <div aria-busy="true">
+    {/* Mobile (< md): same article box as MobileRecordingItem */}
+    <div className="md:hidden divide-y divide-surface-border">
+      {Array.from({ length: rows }).map((_, i) => (
+        <div key={i} className="px-3 py-2.5 space-y-1.5">
+          <div className="flex h-11 items-center gap-2.5">
+            <Skel className="h-11 w-11 shrink-0 rounded-full" />
+            <div className="min-w-0 flex-1 space-y-1.5">
+              <Skel className="h-3.5 w-2/3" />
+              <Skel className="h-3 w-1/3" />
+            </div>
+            <Skel className="h-4 w-16 shrink-0 rounded-full" />
+          </div>
+          <div className="flex h-4 items-center"><Skel className="h-3 w-1/2" /></div>
+          <div className="flex h-11 items-center gap-1">
+            <Skel className="h-6 w-28 rounded-full" />
+            <Skel className="h-11 w-11 rounded-full" />
+            <Skel className="h-6 w-24 rounded-full" />
+          </div>
+          <div className="flex h-4 items-center"><Skel className="h-3 w-3/5" /></div>
+          <div className="flex items-center justify-between gap-2 pt-1">
+            <Skel className="h-11 w-28 rounded-xl" />
+            <Skel className="h-11 w-11 rounded-xl" />
+          </div>
+        </div>
+      ))}
+    </div>
+    {/* Desktop (>= md): same table + header as the real list */}
+    <div className="hidden md:block overflow-x-auto">
+      <table className="w-full text-start border-collapse">
+        <thead>
+          <tr className="border-b border-surface-border bg-background/60">
+            {[0, 1, 2, 3, 4, 5].map((i) => (
+              <th key={i} className="py-2.5 px-3"><Skel className="h-4 w-16" /></th>
+            ))}
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-surface-border">
+          {Array.from({ length: rows }).map((_, i) => (
+            <tr key={i}>
+              <td className="py-3 px-4 align-top">
+                <div className="flex h-[38px] items-center gap-2.5">
+                  <Skel className="h-[38px] w-[38px] shrink-0 rounded-full" />
+                  <Skel className="h-3.5 w-2/3" />
+                </div>
+                <div className="mt-1.5 flex h-11 items-center gap-1">
+                  <Skel className="h-6 w-28 rounded-full" />
+                  <Skel className="h-11 w-11 rounded-full" />
+                </div>
+              </td>
+              <td className="py-3 px-3 align-top"><Skel className="h-4 w-20" /><Skel className="mt-2 h-3 w-12" /></td>
+              <td className="py-3 px-3 align-top"><Skel className="h-4 w-16" /></td>
+              <td className="py-3 px-3 align-top"><Skel className="h-4 w-24" /><Skel className="mt-2 h-3 w-16" /></td>
+              <td className="py-3 px-3 align-top"><Skel className="h-4 w-20" /><Skel className="mt-2 h-3 w-28" /></td>
+              <td className="py-3 px-4 align-top">
+                <div className="flex items-center justify-end gap-1.5">
+                  <Skel className="h-[38px] w-24 rounded-lg" />
+                  <Skel className="h-[38px] w-[38px] rounded-lg" />
+                </div>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   </div>
 );
 
