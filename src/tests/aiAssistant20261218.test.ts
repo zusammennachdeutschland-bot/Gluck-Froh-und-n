@@ -4,4 +4,8 @@ const s=buildAssistantSnapshot({students:[{id:'s1',name:'جودي',groupId:'g1'}
 assert.equal(s.counts.students,1);assert.ok(proactiveBriefing(s).length>=2);
 assert.equal(parseAssistantReply('{"reply":"تمام","action":{"type":"cancel_lesson","lessonId":"fake","label":"x"}}',s).action,null);
 assert.equal(parseAssistantReply('{"reply":"تمام","action":{"type":"cancel_lesson","lessonId":"l1","label":"إلغاء"}}',s).action?.type,'cancel_lesson');
+const fri=buildAssistantSnapshot({lessons:[{id:'l2',groupName:'Judy',date:'2026-12-19',time:'08:00',status:'scheduled'}]},new Date(2026,11,18,23,9));
+assert.equal(fri.today,'2026-12-18');assert.equal(fri.todayWeekday,'الجمعة');assert.equal(fri.tomorrowWeekday,'السبت');assert.equal(fri.upcomingLessons[0].weekday,'السبت');
+const leak=parseAssistantReply(JSON.stringify({reply:'عندك حصص',thinking:'استرجاع من recentLessons',followUps:['عرض جدول حصص النهاردة','عرض جدول حصص النهاردة','متابعة المدفوعات']}),fri);
+assert.equal(leak.thinking,undefined);assert.equal(leak.followUps?.length,2);
 console.log('aiAssistant ok');

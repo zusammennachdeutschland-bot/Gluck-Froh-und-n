@@ -20,7 +20,7 @@ interface DesktopSidebarProps {
 }
 
 export const ALL_NAV_IDS = [
-  'home', 'assistant', 'schedule', 'students', 'parentPortal', 'payments', 'history',
+  'home', 'schedule', 'students', 'parentPortal', 'payments', 'history',
   'reports', 'certificates', 'freeTime', 'schoolSchedule', 'hod', 'lernstudio', 'grainRecordings', 'settings', 'worship'
 ];
 
@@ -278,7 +278,6 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
 
   const navItemMap: Record<string, { label: string; icon: React.ElementType; badge: any; attention?: boolean }> = {
     home: { label: t('nav_home') || 'Startseite', icon: Home, badge: null },
-    assistant: { label: _t('المساعد الذكي','AI Assistant','KI-Assistent'), icon: Sparkles, badge: null },
     schedule: { label: t('nav_schedule') || 'Termine & Unterricht', icon: Calendar, badge: lessons.filter(l => l.date === formatLocalDate() && l.status !== 'cancelled').length || null },
     students: { label: t('nav_students') || 'Schüler & Gruppen', icon: Users, badge: `${activeStudentsCount}` },
     parentPortal: { label: _t('بوابة أولياء الأمور', 'Parent Portal', 'Elternportal'), icon: ShieldCheck, badge: null },

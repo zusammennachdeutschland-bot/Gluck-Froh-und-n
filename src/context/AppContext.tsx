@@ -129,7 +129,6 @@ import { syncSessionsToGoogleCalendar, verifyOrSilentlyReauthorizeGoogleCalendar
 
 export const DEFAULT_BOTTOM_NAV_ORDER = [
   'home',
-  'assistant',
   'schedule',
   'students',
   'grainRecordings',

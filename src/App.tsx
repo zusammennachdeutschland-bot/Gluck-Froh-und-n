@@ -1033,7 +1033,7 @@ function MainApp() {
                   </>
                 ))}
 
-                {activeTab === 'assistant' && <AiAssistantView />}
+                
                 {activeTab === 'schedule' && <ScheduleView />}
                 {activeTab === 'students' && <StudentsView />}
                 {activeTab === 'parentPortal' && <ParentPortalManagementPage />}
@@ -1066,6 +1066,7 @@ function MainApp() {
           </PullToRefresh>
         </div>
 
+        {activeTab === 'home' && <React.Suspense fallback={null}><AiAssistantView /></React.Suspense>}
         {isDesktopLayout ? null : <BottomNav />}
       </div>
 
