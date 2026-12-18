@@ -95,7 +95,9 @@ storageMod.__setSimulatePrimaryDbWriteFailureForTests(true);
 markerQuotaFails = true;
 const divergedWrite = storage.setItem('d_k', { v: 2 });
 const divergedAssert = assert.rejects(divergedWrite, 'primary failure still surfaces to caller');
-await storage.flushPendingWrites();
+// R20-syncfix: flush rethrows the first write failure instead of
+// resolving as if durable.
+await assert.rejects(storage.flushPendingWrites(), /Simulated primary DB write failure/);
 await divergedAssert;
 markerQuotaFails = false;
 storageMod.__setSimulatePrimaryDbWriteFailureForTests(false);

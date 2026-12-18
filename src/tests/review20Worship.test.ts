@@ -175,14 +175,19 @@ await check('P2-5/P2-6/P3-10/P3-16 WorshipView wiring', () => {
   const view = read('src/components/WorshipView.tsx');
   assert.ok(view.includes('onAzkarProgress'));
   assert.ok(view.includes('onQuranRead'));
-  assert.ok(view.includes('key={todayKey}'), 'midnight remount missing');
-  assert.ok(view.includes('normalizeTasbih(state)'), 'tasbih midnight guard missing');
+  // Fix165 K team17 P3-2: no midnight remount (discarded Quran
+  // audio/browsing + Hisn category); todayKey prop resets counters.
+  assert.ok(!/<(Hisn|Quran|Tasbih)Section\s+key=/.test(view), 'midnight remount is back');
+  assert.ok(view.includes('todayKey={todayKey}'), 'day-flip prop missing');
+  assert.ok(view.includes('normalizeTasbih(loadTasbih())'), 'tasbih midnight/fresh guard missing');
   assert.ok(view.includes('speechSynthesis?.cancel()'), 'TTS cleanup missing');
   assert.ok(view.includes("removeAttribute('src')"), 'quran audio cleanup missing');
   assert.ok(!view.includes('window.confirm('), 'window.confirm is back in worship');
   assert.ok(view.includes('await inAppConfirm('), 'ayah backward-jump confirm missing');
-  assert.ok(view.includes('prevNameRef.current = next ? name :'), 'name clear fix missing');
-  assert.ok(view.includes('if (pushed) prevNameRef.current'), 'rename retry fix missing');
+  // Army28: owed previous names are a persisted list; cleared only
+  // once their pushes landed.
+  assert.ok(view.includes('prevNamesRef.current = []'), 'name clear fix missing');
+  assert.ok(view.includes('if (pushed && prevs.length)'), 'rename retry fix missing');
   assert.ok(view.includes('storeRef.current'), 'race sync must use in-memory store');
 });
 await check('visual toggle pill + prayer arch + 1s ticks', () => {

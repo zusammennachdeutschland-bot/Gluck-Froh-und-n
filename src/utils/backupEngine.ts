@@ -10,7 +10,7 @@ import {
 import { LernstudioSet } from '../types/lernstudio';
 import { normalizeLernstudioSet } from '../shared/grammarEngine';
 import { stableStringify } from './gradesNudge';
-import { formatLocalDate, parseHumanNumber } from './timeUtils';
+import { formatLocalDate, normalizeDateToISO, parseHumanNumber } from './timeUtils';
 export { parseHumanNumber };
 import { DEFAULT_LERNSTUDIO_SETS } from '../data/defaultLernstudioSets';
 import {
@@ -58,15 +58,32 @@ export function normalizeTermValue(val: unknown): string {
   return t;
 }
 
-/** R20-data6: drop later duplicate-id records (keep first). Renaming
- * the duplicate at boot orphaned every reference; keeping both broke
- * merge maps. First-wins is deterministic and reference-safe. */
-export function dedupeById<T extends { id?: unknown }>(arr: T[]): T[] {
-  const seen = new Set<string>(); const out: T[] = [];
+/** R20-data6: one record per id. Renaming the duplicate at boot
+ * orphaned every reference; keeping both broke merge maps.
+ * R20-fix3 (army16 P3-5): the winner is the NEWEST copy, not the
+ * first — a duplicated backup whose later copy is the newer edit (or
+ * a deleted:true tombstone) used to restore the stale first copy and
+ * resurrect a soft-deleted record in replace mode. Tombstone wins
+ * ties; position stays at the first occurrence (deterministic). */
+export function dedupeById<T extends { id?: unknown; updatedAt?: unknown; createdAt?: unknown; deleted?: unknown }>(arr: T[]): T[] {
+  const indexById = new Map<string, number>();
+  const out: T[] = [];
+  const stampOf = (item: T): number => parseUpdatedAt(item?.updatedAt ?? item?.createdAt, 0);
   for (const item of arr) {
     const id = typeof item?.id === 'string' ? item.id : (typeof item?.id === 'number' ? String(item.id) : '');
-    if (id) { if (seen.has(id)) continue; seen.add(id); }
-    out.push(item);
+    if (!id) { out.push(item); continue; }
+    const existingIdx = indexById.get(id);
+    if (existingIdx === undefined) {
+      indexById.set(id, out.length);
+      out.push(item);
+      continue;
+    }
+    const existing = out[existingIdx];
+    const itemStamp = stampOf(item);
+    const existingStamp = stampOf(existing);
+    const itemWins = itemStamp > existingStamp
+      || (itemStamp === existingStamp && item?.deleted === true && existing?.deleted !== true);
+    if (itemWins) out[existingIdx] = item;
   }
   return out;
 }
@@ -76,6 +93,14 @@ export function dedupeById<T extends { id?: unknown }>(arr: T[]): T[] {
  * limit (unrestorable) and bloated dl_students. Largest avatars are
  * dropped first until the total fits the budget. Pure. */
 export const INLINE_AVATAR_TOTAL_BUDGET_CHARS = 8_000_000;
+/** R20-fix3 (army16 P3-6): the 8 MB budget above is an EXPORT guard
+ * (new backups must stay restorable). On IMPORT the file already
+ * passed the 25 MB gate and dl_students lives in IndexedDB (the
+ * localStorage mirror is capped/skipped at 512 KB), so capping a
+ * 15 MB older backup at 8 MB silently deleted student photos that
+ * already fit. Import only caps above this storage-driven ceiling,
+ * and the validator reports how many photos were dropped. */
+export const INLINE_AVATAR_IMPORT_BUDGET_CHARS = 20_000_000;
 export function capInlineAvatars<T extends { avatarUrl?: unknown }>(
   students: T[],
   totalBudget: number = INLINE_AVATAR_TOTAL_BUDGET_CHARS
@@ -139,25 +164,25 @@ export type BackupCategory =
   | 'school_notes'
   | 'lernstudio';
 
-export const ALL_BACKUP_CATEGORIES: { id: BackupCategory; labelKey: string; labelEn: string; labelAr: string; icon: string; descriptionEn: string; descriptionAr: string }[] = [
-  { id: 'students', labelKey: 'students', labelEn: 'Students', labelAr: 'الطلاب', icon: 'User', descriptionEn: 'All student profiles, parents, & notes', descriptionAr: 'جميع ملفات الطلاب وأولياء الأمور والملاحظات' },
-  { id: 'groups', labelKey: 'groups', labelEn: 'Groups', labelAr: 'المجموعات', icon: 'Users', descriptionEn: 'Groups, schedules, packages, & prices', descriptionAr: 'المجموعات والمواعيد والأسعار والحيّز الزمني' },
-  { id: 'attendance', labelKey: 'attendance', labelEn: 'Attendance Records', labelAr: 'سجلات الحضور', icon: 'CheckSquare', descriptionEn: 'Detailed attendance status per lesson', descriptionAr: 'سجلات الحضور والغياب والتأخير للحصص' },
-  { id: 'homework', labelKey: 'homework', labelEn: 'Homework Records', labelAr: 'سجلات الواجبات', icon: 'BookOpen', descriptionEn: 'Homework completion & assignments', descriptionAr: 'سجلات متابعة وتسليم الواجبات المنزلية' },
-  { id: 'exams', labelKey: 'exams', labelEn: 'Exams & Quiz Scores', labelAr: 'الدرجات والاختبارات', icon: 'Award', descriptionEn: 'Quiz, exam, and participation scores', descriptionAr: 'درجات الاختبارات القصيرة والامتحانات والتفاعل' },
-  { id: 'financial', labelKey: 'financial', labelEn: 'Financial Records & Payments', labelAr: 'المدفوعات والسجلات المالية', icon: 'DollarSign', descriptionEn: 'Payment transactions, dues, & balances', descriptionAr: 'سجلات الدفع والرسوم المستحقة والمتحصلات' },
-  { id: 'schedule', labelKey: 'schedule', labelEn: 'Schedule & Lessons', labelAr: 'الجدول والحصص', icon: 'Calendar', descriptionEn: 'Scheduled, completed, & past lessons', descriptionAr: 'جميع الحصص المجدولة والمكتملة والتاريخية' },
-  { id: 'lernstudio', labelKey: 'lernstudio', labelEn: 'Lernstudio Sets & Vocab', labelAr: 'مجموعات Lernstudio والمفردات', icon: 'Gamepad2', descriptionEn: 'Custom vocabulary sets, items, & exercises', descriptionAr: 'مجموعات المفردات والكلمات والتمارين المخصصة' },
-  { id: 'school_hod', labelKey: 'school_hod', labelEn: 'School & HOD Hub', labelAr: 'إدارة المدرسة ورئيس القسم', icon: 'GraduationCap', descriptionEn: 'School, stage managers, secretaries, visits, reports, follow-ups, complaints, action plans, & weekly plans', descriptionAr: 'بيانات المدرسة، مديري المراحل، السكرتيرات، الزيارات والتوجيه، التقارير والمتابعة، الشكاوى، وخطط علاج الطلاب' },
-  { id: 'school_notes', labelKey: 'school_notes', labelEn: 'School & Lesson Notes', labelAr: 'ملاحظات الحصص والفصول والطلاب', icon: 'FileText', descriptionEn: 'All class, student, and lesson notes', descriptionAr: 'جميع ملاحظات الفصول والطلاب والحصص المدرسية' },
-  { id: 'certificates', labelKey: 'certificates', labelEn: 'Certificates & Honors', labelAr: 'الشهادات والتكريمات', icon: 'Trophy', descriptionEn: 'All issued certificates & student honors', descriptionAr: 'سجلات وتواريخ وتفاصيل جميع الشهادات والتكريمات' },
-  { id: 'availability', labelKey: 'availability', labelEn: 'Teacher Working Hours', labelAr: 'ساعات العمل والإتاحة', icon: 'Clock', descriptionEn: 'Weekly working hours & availability rules', descriptionAr: 'ساعات العمل الأسبوعية وأيام العطلات' },
-  { id: 'settings', labelKey: 'settings', labelEn: 'App Settings', labelAr: 'إعدادات التطبيق', icon: 'Settings', descriptionEn: 'Theme, language, currency, & profile details', descriptionAr: 'اللغة والمظهر والعملة وملف المعلم' },
-  { id: 'templates', labelKey: 'templates', labelEn: 'WhatsApp Message Templates', labelAr: 'قوالب واتساب', icon: 'MessageSquare', descriptionEn: 'Custom messaging templates for parents', descriptionAr: 'قوالب الرسائل المخصصة لأولياء الأمور' },
-  { id: 'meeting_links', labelKey: 'meeting_links', labelEn: 'Meeting Links (Zoom / Meet)', labelAr: 'روابط الاجتماعات (زوم / ميت)', icon: 'Video', descriptionEn: 'Default Zoom & Google Meet links', descriptionAr: 'روابط زوم وجوجل ميت الافتراضية' },
-  { id: 'reports', labelKey: 'reports', labelEn: 'Reports & Statistics', labelAr: 'التقارير والإحصائيات', icon: 'FileText', descriptionEn: 'Generated parent summaries & reports', descriptionAr: 'تقارير الحصص والملخصات المطبوعة' },
-  { id: 'dashboard', labelKey: 'dashboard', labelEn: 'Dashboard Preferences', labelAr: 'تفضيلات الشاشة الرئيسية', icon: 'Layout', descriptionEn: 'Dismissed widget cards & layout options', descriptionAr: 'إعدادات البطاقات والخيارات المعروضة' },
-  { id: 'notifications', labelKey: 'notifications', labelEn: 'Notifications & Reminders', labelAr: 'الإشعارات والتذكيرات', icon: 'Bell', descriptionEn: 'Notification logs & reminder rules', descriptionAr: 'سجل التنبيهات وإعدادات التذكير' },
+export const ALL_BACKUP_CATEGORIES: { id: BackupCategory; labelKey: string; labelEn: string; labelAr: string; labelDe: string; icon: string; descriptionEn: string; descriptionAr: string }[] = [
+  { id: 'students', labelKey: 'students', labelEn: 'Students', labelAr: 'الطلاب', labelDe: 'Schüler', icon: 'User', descriptionEn: 'All student profiles, parents, & notes', descriptionAr: 'جميع ملفات الطلاب وأولياء الأمور والملاحظات' },
+  { id: 'groups', labelKey: 'groups', labelEn: 'Groups', labelAr: 'المجموعات', labelDe: 'Gruppen', icon: 'Users', descriptionEn: 'Groups, schedules, packages, & prices', descriptionAr: 'المجموعات والمواعيد والأسعار والحيّز الزمني' },
+  { id: 'attendance', labelKey: 'attendance', labelEn: 'Attendance Records', labelAr: 'سجلات الحضور', labelDe: 'Anwesenheitsdaten', icon: 'CheckSquare', descriptionEn: 'Detailed attendance status per lesson', descriptionAr: 'سجلات الحضور والغياب والتأخير للحصص' },
+  { id: 'homework', labelKey: 'homework', labelEn: 'Homework Records', labelAr: 'سجلات الواجبات', labelDe: 'Hausaufgabendaten', icon: 'BookOpen', descriptionEn: 'Homework completion & assignments', descriptionAr: 'سجلات متابعة وتسليم الواجبات المنزلية' },
+  { id: 'exams', labelKey: 'exams', labelEn: 'Exams & Quiz Scores', labelAr: 'الدرجات والاختبارات', labelDe: 'Prüfungen & Testergebnisse', icon: 'Award', descriptionEn: 'Quiz, exam, and participation scores', descriptionAr: 'درجات الاختبارات القصيرة والامتحانات والتفاعل' },
+  { id: 'financial', labelKey: 'financial', labelEn: 'Financial Records & Payments', labelAr: 'المدفوعات والسجلات المالية', labelDe: 'Finanzdaten & Zahlungen', icon: 'DollarSign', descriptionEn: 'Payment transactions, dues, & balances', descriptionAr: 'سجلات الدفع والرسوم المستحقة والمتحصلات' },
+  { id: 'schedule', labelKey: 'schedule', labelEn: 'Schedule & Lessons', labelAr: 'الجدول والحصص', labelDe: 'Zeitplan & Lektionen', icon: 'Calendar', descriptionEn: 'Scheduled, completed, & past lessons', descriptionAr: 'جميع الحصص المجدولة والمكتملة والتاريخية' },
+  { id: 'lernstudio', labelKey: 'lernstudio', labelEn: 'Lernstudio Sets & Vocab', labelAr: 'مجموعات Lernstudio والمفردات', labelDe: 'Lernstudio-Sets & Vokabeln', icon: 'Gamepad2', descriptionEn: 'Custom vocabulary sets, items, & exercises', descriptionAr: 'مجموعات المفردات والكلمات والتمارين المخصصة' },
+  { id: 'school_hod', labelKey: 'school_hod', labelEn: 'School & HOD Hub', labelAr: 'إدارة المدرسة ورئيس القسم', labelDe: 'Schule & Fachleiter-Hub', icon: 'GraduationCap', descriptionEn: 'School, stage managers, secretaries, visits, reports, follow-ups, complaints, action plans, & weekly plans', descriptionAr: 'بيانات المدرسة، مديري المراحل، السكرتيرات، الزيارات والتوجيه، التقارير والمتابعة، الشكاوى، وخطط علاج الطلاب' },
+  { id: 'school_notes', labelKey: 'school_notes', labelEn: 'School & Lesson Notes', labelAr: 'ملاحظات الحصص والفصول والطلاب', labelDe: 'Schul- & Lektionsnotizen', icon: 'FileText', descriptionEn: 'All class, student, and lesson notes', descriptionAr: 'جميع ملاحظات الفصول والطلاب والحصص المدرسية' },
+  { id: 'certificates', labelKey: 'certificates', labelEn: 'Certificates & Honors', labelAr: 'الشهادات والتكريمات', labelDe: 'Zertifikate & Ehrungen', icon: 'Trophy', descriptionEn: 'All issued certificates & student honors', descriptionAr: 'سجلات وتواريخ وتفاصيل جميع الشهادات والتكريمات' },
+  { id: 'availability', labelKey: 'availability', labelEn: 'Teacher Working Hours', labelAr: 'ساعات العمل والإتاحة', labelDe: 'Arbeitszeiten des Lehrers', icon: 'Clock', descriptionEn: 'Weekly working hours & availability rules', descriptionAr: 'ساعات العمل الأسبوعية وأيام العطلات' },
+  { id: 'settings', labelKey: 'settings', labelEn: 'App Settings', labelAr: 'إعدادات التطبيق', labelDe: 'App-Einstellungen', icon: 'Settings', descriptionEn: 'Theme, language, currency, & profile details', descriptionAr: 'اللغة والمظهر والعملة وملف المعلم' },
+  { id: 'templates', labelKey: 'templates', labelEn: 'WhatsApp Message Templates', labelAr: 'قوالب واتساب', labelDe: 'WhatsApp-Nachrichtenvorlagen', icon: 'MessageSquare', descriptionEn: 'Custom messaging templates for parents', descriptionAr: 'قوالب الرسائل المخصصة لأولياء الأمور' },
+  { id: 'meeting_links', labelKey: 'meeting_links', labelEn: 'Meeting Links (Zoom / Meet)', labelAr: 'روابط الاجتماعات (زوم / ميت)', labelDe: 'Meeting-Links (Zoom / Meet)', icon: 'Video', descriptionEn: 'Default Zoom & Google Meet links', descriptionAr: 'روابط زوم وجوجل ميت الافتراضية' },
+  { id: 'reports', labelKey: 'reports', labelEn: 'Reports & Statistics', labelAr: 'التقارير والإحصائيات', labelDe: 'Berichte & Statistiken', icon: 'FileText', descriptionEn: 'Generated parent summaries & reports', descriptionAr: 'تقارير الحصص والملخصات المطبوعة' },
+  { id: 'dashboard', labelKey: 'dashboard', labelEn: 'Dashboard Preferences', labelAr: 'تفضيلات الشاشة الرئيسية', labelDe: 'Dashboard-Einstellungen', icon: 'Layout', descriptionEn: 'Dismissed widget cards & layout options', descriptionAr: 'إعدادات البطاقات والخيارات المعروضة' },
+  { id: 'notifications', labelKey: 'notifications', labelEn: 'Notifications & Reminders', labelAr: 'الإشعارات والتذكيرات', labelDe: 'Benachrichtigungen & Erinnerungen', icon: 'Bell', descriptionEn: 'Notification logs & reminder rules', descriptionAr: 'سجل التنبيهات وإعدادات التذكير' },
 ];
 
 export interface SmartBackupPayload {
@@ -682,6 +707,10 @@ export function listSkippedBackupSections(
 export interface ValidationResult {
   isValid: boolean;
   errorMessage?: string;
+  /** R20-fix3: non-fatal restore losses the UI must surface (never silent). */
+  warnings?: string[];
+  /** Student photos dropped by the import avatar ceiling, if any. */
+  droppedAvatarCount?: number;
   version: string;
   data: {
     profile?: TeacherProfile;
@@ -930,6 +959,9 @@ export function validateAndSanitizeBackupPayload(rawParsed: any): ValidationResu
   // Sanitize Students
   const rawStudents: any[] = Array.isArray(data.students) ? data.students : [];
   const sanitizedStudents: Student[] = [];
+  // R20-fix3 (army16 P3-6): per-student avatar drops count toward
+  // the same surfaced warning as the total-ceiling drops.
+  let droppedAvatarCount = 0;
   for (let i = 0; i < rawStudents.length; i++) {
     const s = rawStudents[i];
     if (!s || typeof s !== 'object' || Array.isArray(s)) continue;
@@ -953,6 +985,7 @@ export function validateAndSanitizeBackupPayload(rawParsed: any): ValidationResu
     if (typeof avatarUrl === 'string' && avatarUrl.startsWith('data:') &&
         (!/^data:image\//i.test(avatarUrl) || avatarUrl.length > 4_000_000)) {
       avatarUrl = undefined;
+      droppedAvatarCount++;
     }
 
     sanitizedStudents.push({
@@ -1284,6 +1317,24 @@ export function validateAndSanitizeBackupPayload(rawParsed: any): ValidationResu
       type: (['cash','bank','wallet','credit','investment','other'].includes(acc.type)) ? acc.type : 'cash', // R20-data4
       openingBalance: sanitizeNumber(acc.openingBalance, 0),
       currentBalance: sanitizeNumber(acc.currentBalance, 0),
+      // Army12 #7: every other numeric account field too — a string
+      // initialBalance concatenated with each transaction amount
+      // ("1000" + 500 = 1000500), and string investment totals did
+      // the same in the generation loops.
+      initialBalance: sanitizeOptionalNumber(acc.initialBalance),
+      initialCapital: sanitizeOptionalNumber(acc.initialCapital),
+      totalContributions: sanitizeOptionalNumber(acc.totalContributions),
+      accumulatedReturns: sanitizeOptionalNumber(acc.accumulatedReturns),
+      creditLimit: sanitizeOptionalNumber(acc.creditLimit),
+      annualInterestRate: sanitizeOptionalNumber(acc.annualInterestRate),
+      annualRate: sanitizeOptionalNumber(acc.annualRate),
+      recurringContributionAmount: sanitizeOptionalNumber(acc.recurringContributionAmount),
+      // Marker dates: keep only a real calendar date, else absent
+      // (a garbage/empty nextContributionDate silently stopped
+      // generation forever — army12 #6).
+      nextContributionDate: normalizeDateToISO(String(acc.nextContributionDate || '').substring(0, 10)) || undefined,
+      lastCompoundedDate: normalizeDateToISO(String(acc.lastCompoundedDate || '').substring(0, 10)) || undefined,
+      investmentAccrualStartDate: normalizeDateToISO(String(acc.investmentAccrualStartDate || '').substring(0, 10)) || undefined,
       currency: typeof acc.currency === 'string' ? acc.currency : 'EGP',
       createdAt: typeof acc.createdAt === 'string' ? acc.createdAt : new Date().toISOString(),
       updatedAt: parseUpdatedAt(acc.updatedAt),
@@ -1539,11 +1590,20 @@ export function validateAndSanitizeBackupPayload(rawParsed: any): ValidationResu
   }
 
   // R20-data6: duplicate ids inside a collection are dropped here
-  // (first wins) instead of entering replace-restore doubled and being
-  // renamed at boot with references left pointing at the first copy.
+  // (newest wins, R20-fix3) instead of entering replace-restore
+  // doubled and being renamed at boot with references left pointing
+  // at the first copy.
+  // R20-fix3 (army16 P3-6): import avatar ceiling is storage-driven
+  // (see INLINE_AVATAR_IMPORT_BUDGET_CHARS), not the 8 MB export
+  // budget; any photo actually dropped is counted for the UI.
+  const dedupedStudents = dedupeById(sanitizedStudents);
+  const cappedStudents = capInlineAvatars(dedupedStudents, INLINE_AVATAR_IMPORT_BUDGET_CHARS);
+  droppedAvatarCount += dedupedStudents.filter(
+    (st, i) => typeof st?.avatarUrl === 'string' && st.avatarUrl && !cappedStudents[i]?.avatarUrl
+  ).length;
   const sanitizedPayloadData = {
     ...data,
-    students: capInlineAvatars(dedupeById(sanitizedStudents)), // R20P2-8 total avatar budget
+    students: cappedStudents,
     groups: dedupeById(sanitizedGroups),
     lessons: dedupeById(sanitizedLessons),
     payments: dedupeById(sanitizedPayments),
@@ -1571,6 +1631,20 @@ export function validateAndSanitizeBackupPayload(rawParsed: any): ValidationResu
     grainRecordingMatches: Array.isArray(data.grainRecordingMatches) ? dedupeById(data.grainRecordingMatches.filter((x: any) => x && typeof x === 'object')) : undefined,
     schoolSettings: sanitizedSchool,
     profile: sanitizedProfile,
+    // FIX165-E (07-2): top-level partial-backup sections were spread
+    // raw via ...data above; sanitize their shapes before any
+    // restore path folds them into the profile.
+    workingHours: data.workingHours && typeof data.workingHours === 'object' && !Array.isArray(data.workingHours)
+      ? data.workingHours : undefined,
+    parentMessageTemplates: data.parentMessageTemplates && typeof data.parentMessageTemplates === 'object' && !Array.isArray(data.parentMessageTemplates)
+      ? Object.fromEntries(Object.entries(data.parentMessageTemplates).filter(([, v]) => typeof v === 'string'))
+      : undefined,
+    meetingLinks: data.meetingLinks && typeof data.meetingLinks === 'object' && !Array.isArray(data.meetingLinks)
+      ? {
+          ...(typeof data.meetingLinks.defaultZoomLink === 'string' ? { defaultZoomLink: data.meetingLinks.defaultZoomLink } : {}),
+          ...(typeof data.meetingLinks.defaultMeetLink === 'string' ? { defaultMeetLink: data.meetingLinks.defaultMeetLink } : {}),
+        }
+      : undefined,
     recentlyDeleted: sanitizedRecentlyDeleted,
     dismissedDashboardLessons: Array.isArray(data.dismissedDashboardLessons)
       ? data.dismissedDashboardLessons.filter((id: any) => typeof id === 'string' && id.trim())
@@ -1613,7 +1687,15 @@ export function validateAndSanitizeBackupPayload(rawParsed: any): ValidationResu
     isValid: true,
     version,
     data: cleanPayloadData,
-    sanitizedData: cleanPayloadData
+    sanitizedData: cleanPayloadData,
+    ...(droppedAvatarCount > 0
+      ? {
+          droppedAvatarCount,
+          warnings: [
+            `${droppedAvatarCount} student photo(s) were too large to restore and were dropped.`
+          ]
+        }
+      : {})
   };
 }
 
@@ -2414,6 +2496,7 @@ export async function executeAtomicBackupCommit(
       setItem: <T>(key: string, value: T) => Promise<void>;
       removeItem: (key: string) => Promise<void>;
       verifyDurableReadBack?: (keys: string[]) => Promise<boolean>;
+      verifyDurableReadBackValue?: (key: string, expectedValue: any) => Promise<boolean>;
     };
   }
 ): Promise<AtomicBackupCommitResult> {
@@ -2451,6 +2534,16 @@ export async function executeAtomicBackupCommit(
 
       if (entry.verify) {
         const ok = await entry.verify(entry.nextValue);
+        if (!ok) {
+          throw new Error(`Durable readback verification failed for key: ${entry.key}`);
+        }
+      } else if (store.verifyDurableReadBackValue) {
+        // R20-fix3 (broad-sync #5): presence-only verification let a
+        // stale/diverged durable copy "verify" a restore commit.
+        // Compare the actual durable value (marker-aware in the
+        // storage service). Entries whose persist() stores a
+        // transformed representation must supply their own verify().
+        const ok = await store.verifyDurableReadBackValue(entry.key, entry.nextValue);
         if (!ok) {
           throw new Error(`Durable readback verification failed for key: ${entry.key}`);
         }

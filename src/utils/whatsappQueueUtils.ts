@@ -495,18 +495,27 @@ function buildQueueMessageBodyForStudent(
 
   // 3. CUSTOM TEMPLATE (رسالة مخصصة مع المتغيرات)
   if (templateType === 'custom' && customTemplate.trim()) {
-    let text = customTemplate;
-    text = text.replace(/\{اسم_الطالب\}/g, studentDisplayName);
-    text = text.replace(/\{اسم_ولي_الأمر\}/g, parentName);
-    text = text.replace(/\{المجموعة\}/g, group?.name || lesson.title || 'مجموعة الألماني');
-    text = text.replace(/\{اسم_المعلم\}/g, teacherSig);
-    text = text.replace(/\{التاريخ\}/g, dateFormatted || '');
-    text = text.replace(/\{اليوم\}/g, dayName || '');
-    text = text.replace(/\{الساعة\}/g, timeFormatted || '');
-    text = text.replace(/\{الشرح\}/g, taughtToday || '—');
-    text = text.replace(/\{الواجب\}/g, nextHomework || '—');
-    text = text.replace(/\{الحالة\}/g, isAbsent ? 'غائب ❌' : isLate ? 'متأخر ⚠️' : 'حاضر ✅');
-    return text;
+    // Army10 P3-10: replacer FUNCTION — user text as a replacement
+    // string rewrites $&/$$/$' sequences inside names/homework.
+    // Cross-fix P3-5: ONE pass with a lookup map — sequential
+    // replaces rewrote placeholder text ({الواجب} etc.) that happened
+    // to sit inside an earlier-inserted value (a student/group name).
+    const templateValues: Record<string, string> = {
+      'اسم_الطالب': studentDisplayName,
+      'اسم_ولي_الأمر': parentName,
+      'المجموعة': group?.name || lesson.title || 'مجموعة الألماني',
+      'اسم_المعلم': teacherSig,
+      'التاريخ': dateFormatted || '',
+      'اليوم': dayName || '',
+      'الساعة': timeFormatted || '',
+      'الشرح': taughtToday || '—',
+      'الواجب': nextHomework || '—',
+      'الحالة': isAbsent ? 'غائب ❌' : isLate ? 'متأخر ⚠️' : 'حاضر ✅',
+    };
+    return customTemplate.replace(
+      /\{(اسم_الطالب|اسم_ولي_الأمر|المجموعة|اسم_المعلم|التاريخ|اليوم|الساعة|الشرح|الواجب|الحالة)\}/g,
+      (_match, key: string) => templateValues[key] ?? _match
+    );
   }
 
   // 4. STANDARD ARABIC FORMULA (فصيح)
@@ -739,6 +748,9 @@ export interface PendingDispatchMessage {
   message: string;
   createdAt: string;
   status: 'pending' | 'sent' | 'dismissed';
+  /** Transient (never stored): enqueue could not persist the entry
+   * (calendar #2 — full localStorage must not read as "queued"). */
+  persistFailed?: boolean;
 }
 
 export const PENDING_DISPATCH_STORAGE_KEY = 'gluck_pending_dispatch_v1';
@@ -746,27 +758,74 @@ export const PENDING_DISPATCH_STORAGE_KEY = 'gluck_pending_dispatch_v1';
 // In-memory fallback when localStorage is unavailable (node/tsx tests).
 const pendingDispatchMemoryFallback: PendingDispatchMessage[] = [];
 
+// Army10: corrupt stored shapes must read as empty, never crash the
+// queue (a null/string entry in the outbox array used to throw in
+// pruneExpiredPending on m.status, taking the whole modal down).
+function parseStoredRecordMap<T>(raw: string | null | undefined): Record<string, T> {
+  try {
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, T> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (v && typeof v === 'object' && !Array.isArray(v)) out[k] = v as T;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function parseStoredRecord<T>(raw: string | null | undefined): T | null {
+  try {
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as T) : null;
+  } catch {
+    return null;
+  }
+}
+
+function isValidPendingDispatch(m: unknown): m is PendingDispatchMessage {
+  if (!m || typeof m !== 'object' || Array.isArray(m)) return false;
+  const r = m as Record<string, unknown>;
+  return typeof r.id === 'string' && r.id.length > 0 &&
+    (r.kind === 'parent_report' || r.kind === 'payment_reminder') &&
+    typeof r.studentId === 'string' && r.studentId.length > 0 &&
+    typeof r.dateStr === 'string' &&
+    typeof r.message === 'string' &&
+    (r.status === 'pending' || r.status === 'sent' || r.status === 'dismissed');
+}
+
 function readPendingDispatchRaw(): PendingDispatchMessage[] {
   try {
-    if (typeof localStorage === 'undefined') return [...pendingDispatchMemoryFallback];
+    if (typeof localStorage === 'undefined') return pendingDispatchMemoryFallback.filter(isValidPendingDispatch);
     const raw = localStorage.getItem(PENDING_DISPATCH_STORAGE_KEY);
     if (!raw) return [];
     const parsed: unknown = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as PendingDispatchMessage[]) : [];
+    return Array.isArray(parsed) ? parsed.filter(isValidPendingDispatch) : [];
   } catch {
     return [];
   }
 }
 
-function writePendingDispatchRaw(list: PendingDispatchMessage[]): void {
+function writePendingDispatchRaw(list: PendingDispatchMessage[]): boolean {
   try {
     if (typeof localStorage === 'undefined') {
       pendingDispatchMemoryFallback.length = 0;
       pendingDispatchMemoryFallback.push(...list);
-      return;
+      return true;
     }
     localStorage.setItem(PENDING_DISPATCH_STORAGE_KEY, JSON.stringify(list));
-  } catch {}
+    // calendar #2: verify by read-back — a quota failure must never
+    // be reported upstream as a queued message.
+    const raw = localStorage.getItem(PENDING_DISPATCH_STORAGE_KEY);
+    if (!raw) return list.length === 0;
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) && parsed.length === list.length;
+  } catch {
+    return false;
+  }
 }
 
 /** Review20 #16: pending MCP messages expire — a week-old queued
@@ -775,7 +834,7 @@ export const PENDING_DISPATCH_MAX_AGE_DAYS = 7;
 function pruneExpiredPending(list: PendingDispatchMessage[], now = new Date()): PendingDispatchMessage[] {
   const cutoff = new Date(now.getTime() - PENDING_DISPATCH_MAX_AGE_DAYS * 24 * 60 * 60 * 1000);
   const cutoffStr = formatLocalDate(cutoff);
-  return list.filter((m) => {
+  return (list || []).filter(isValidPendingDispatch).filter((m) => {
     if (m.status !== 'pending') return false;
     // Review20 pass2 #5: expiry counts from CREATION, not the lesson
     // date — preparing reports for a day 10 days ago must queue them
@@ -803,6 +862,9 @@ export function enqueuePendingDispatchMessage(
     createdAt: new Date().toISOString(),
     status: 'pending',
   };
+  if (!entry || !entry.studentId || typeof entry.message !== 'string' || !entry.dateStr) {
+    return { ...record, status: 'dismissed' };
+  }
   // Review20 #8 (queue side): a report already confirmed sent must
   // never be re-queued by re-running the MCP command.
   if (entry.kind === 'parent_report' && entry.lessonId &&
@@ -817,12 +879,15 @@ export function enqueuePendingDispatchMessage(
     m.dateStr === entry.dateStr &&
     (entry.kind === 'parent_report' ? m.lessonId === entry.lessonId : (m.groupId || '') === (entry.groupId || ''))
   ));
-  writePendingDispatchRaw([...kept, record]);
+  if (!writePendingDispatchRaw([...kept, record])) {
+    return { ...record, status: 'dismissed', persistFailed: true };
+  }
   return record;
 }
 
-export function clearPendingDispatchMessage(id: string): void {
-  writePendingDispatchRaw(readPendingDispatchRaw().filter((m) => m.id !== id));
+export function clearPendingDispatchMessage(id: string): boolean {
+  if (!id || typeof id !== 'string') return false;
+  return writePendingDispatchRaw(readPendingDispatchRaw().filter((m) => m.id !== id));
 }
 
 /**
@@ -858,6 +923,7 @@ export function applyPendingDispatchConfirmed(
   entry: PendingDispatchMessage,
   timeStr?: string
 ): void {
+  if (!isValidPendingDispatch(entry)) return;
   clearPendingDispatchMessage(entry.id);
   if (entry.kind === 'parent_report') {
     recordStudentReportDispatched(
@@ -1361,15 +1427,13 @@ export function recordStudentReportDispatched(
     // date-map slot, so sending lesson A marked lesson B "sent" as well.
     // Entries written before this fix used the bare student id; reads in
     // isStudentReportDispatched still understand them.
-    const dateMapRaw = localStorage.getItem(`gluck_date_dispatched_${effectiveDate}`);
-    const dateMap: Record<string, DispatchedRecord> = dateMapRaw ? JSON.parse(dateMapRaw) : {};
+    const dateMap = parseStoredRecordMap<DispatchedRecord>(localStorage.getItem(`gluck_date_dispatched_${effectiveDate}`));
     dateMap[dateDispatchedKey(studentId, lessonId)] = record;
     localStorage.setItem(`gluck_date_dispatched_${effectiveDate}`, JSON.stringify(dateMap));
 
     // 3. By lesson index (if lessonId present)
     if (lessonId) {
-      const lessonMapRaw = localStorage.getItem(`gluck_lesson_dispatched_${lessonId}`);
-      const lessonMap: Record<string, DispatchedRecord> = lessonMapRaw ? JSON.parse(lessonMapRaw) : {};
+      const lessonMap = parseStoredRecordMap<DispatchedRecord>(localStorage.getItem(`gluck_lesson_dispatched_${lessonId}`));
       lessonMap[studentId] = record;
       localStorage.setItem(`gluck_lesson_dispatched_${lessonId}`, JSON.stringify(lessonMap));
 
@@ -1387,7 +1451,7 @@ export function recordStudentReportDispatched(
     if (typeof window !== 'undefined') {
       window.dispatchEvent(
         new CustomEvent('gluck_whatsapp_dispatched', {
-          detail: { lessonId, studentId, dateStr: effectiveDate, target, timeStr, source }
+          detail: { lessonId, studentId, dateStr: effectiveDate, target, timeStr, source, templateType }
         })
       );
     }
@@ -1411,7 +1475,8 @@ export function isStudentReportDispatched(
     templateType?: string;
   }
 ): { isSent: boolean; time?: string; source?: 'queue' | 'session_modal'; target?: string } {
-  const matchesScope = (rec?: DispatchedRecord | null): boolean => Boolean(rec) &&
+  const matchesScope = (rec?: DispatchedRecord | null): boolean =>
+    Boolean(rec) && typeof rec === 'object' && !Array.isArray(rec) &&
     (!context?.target || !rec!.target || rec!.target === context.target) &&
     (!context?.templateType || !rec!.templateType || rec!.templateType === context.templateType);
   // 1. Check lessonDispatchedStudents on lesson object itself
@@ -1431,7 +1496,7 @@ export function isStudentReportDispatched(
     try {
       const lessonMapRaw = localStorage.getItem(`gluck_lesson_dispatched_${context.lessonId}`);
       if (lessonMapRaw) {
-        const lessonMap: Record<string, DispatchedRecord> = JSON.parse(lessonMapRaw);
+        const lessonMap = parseStoredRecordMap<DispatchedRecord>(lessonMapRaw);
         if (lessonMap[studentId] && matchesScope(lessonMap[studentId])) {
           return {
             isSent: true,
@@ -1442,19 +1507,33 @@ export function isStudentReportDispatched(
         }
       }
 
-      // Check saved queue progress for this lesson (scoped key, with
-      // legacy unscoped fallback only when no scope was requested)
-      const qState = getSavedQueueProgress(
-        context.target || context.templateType
-          ? `${context.lessonId}_${context.target || 'parent'}_${context.templateType || 'egyptian'}`
-          : context.lessonId
-      );
-      if (qState.sentStudentIds.includes(studentId)) {
-        return {
-          isSent: true,
-          time: qState.timestamps[studentId] || 'سابقاً',
-          source: 'queue'
-        };
+      // Check saved queue progress for this lesson (scoped keys, with
+      // legacy unscoped fallback only when no scope was requested).
+      // CROSS165-X2: the lesson/date/direct indexes above hold ONE
+      // record per student+lesson, so a later send to another
+      // recipient/template overwrites the earlier one there. The
+      // scoped queue-progress keys are the surviving per-scope truth:
+      // a target-only check must scan every template (not just the
+      // 'egyptian' default) and a template-only check every recipient,
+      // or an earlier parent/streamlined send reads as never sent and
+      // the report gets re-queued/re-sent.
+      const qTargets = context.target ? [context.target] : ['parent', 'student', 'group'];
+      const qTemplates = context.templateType
+        ? [context.templateType]
+        : ['egyptian', 'streamlined', 'standard', 'reminder', 'custom'];
+      const qKeys = context.target || context.templateType
+        ? qTargets.flatMap(t => qTemplates.map(tpl => ({ key: `${context.lessonId}_${t}_${tpl}`, target: t })))
+        : [{ key: context.lessonId, target: undefined as string | undefined }];
+      for (const { key, target } of qKeys) {
+        const qState = getSavedQueueProgress(key);
+        if (qState.sentStudentIds.includes(studentId)) {
+          return {
+            isSent: true,
+            time: qState.timestamps[studentId] || 'سابقاً',
+            source: 'queue',
+            target
+          };
+        }
       }
     } catch {}
   }
@@ -1465,7 +1544,7 @@ export function isStudentReportDispatched(
   try {
     const dateMapRaw = localStorage.getItem(`gluck_date_dispatched_${effectiveDate}`);
     if (dateMapRaw) {
-      const dateMap: Record<string, DispatchedRecord> = JSON.parse(dateMapRaw);
+      const dateMap = parseStoredRecordMap<DispatchedRecord>(dateMapRaw);
       const rec = findDateDispatchedRecord(dateMap, studentId, context?.lessonId);
       if (rec && matchesScope(rec)) {
         return {
@@ -1482,8 +1561,8 @@ export function isStudentReportDispatched(
     // for another lesson is skipped here (step 2 covers its own lesson).
     const directRaw = localStorage.getItem(`gluck_dispatched_student_${studentId}_${effectiveDate}`);
     if (directRaw) {
-      const rec: DispatchedRecord = JSON.parse(directRaw);
-      if ((!context?.lessonId || !rec.lessonId || rec.lessonId === context.lessonId) && matchesScope(rec)) {
+      const rec = parseStoredRecord<DispatchedRecord>(directRaw);
+      if (rec && (!context?.lessonId || !rec.lessonId || rec.lessonId === context.lessonId) && matchesScope(rec)) {
         return {
           isSent: true,
           time: rec.time,
@@ -1506,10 +1585,11 @@ export function getAllDispatchedStudentsForDate(dateStr: string): Record<string,
   try {
     const raw = localStorage.getItem(`gluck_date_dispatched_${dateStr}`);
     if (raw) {
-      const map: Record<string, DispatchedRecord> = JSON.parse(raw);
+      const map = parseStoredRecordMap<DispatchedRecord>(raw);
       // X-P2-18: keys are `studentId::lessonId` (legacy: bare studentId).
       const bestTs: Record<string, number> = {};
       Object.entries(map).forEach(([key, rec]) => {
+        if (typeof rec.time !== 'string') return;
         const stId = key.split('::')[0];
         const ts = rec.timestamp || 0;
         if (!result[stId] || ts >= (bestTs[stId] || 0)) {
@@ -1530,9 +1610,9 @@ export function getAllDispatchedStudentsForLesson(lessonId: string): Record<stri
   try {
     const raw = localStorage.getItem(`gluck_lesson_dispatched_${lessonId}`);
     if (raw) {
-      const map: Record<string, DispatchedRecord> = JSON.parse(raw);
+      const map = parseStoredRecordMap<DispatchedRecord>(raw);
       Object.keys(map).forEach(stId => {
-        result[stId] = map[stId].time;
+        if (typeof map[stId].time === 'string') result[stId] = map[stId].time;
       });
     }
     const qState = getSavedQueueProgress(`${lessonId}_parent_egyptian`);
@@ -1639,6 +1719,11 @@ export function groupMorningEntriesByParent<T extends { student: Student }>(
 export interface MorningSentRecord {
   time: string; // e.g. '08:15 ص'
   studentIds: string[];
+  /** FIX165-B: students covered by a pre-lessonKeys (legacy) message.
+   * Kept explicit so unioning a new-format send into a legacy record
+   * cannot erase their coverage (studentIds alone stops counting as
+   * legacy once lessonKeys exist). */
+  legacyStudentIds?: string[];
   /** Review20 #5: exact (student, lesson) pairs the message covered,
    * as `studentId::lessonId`. A lesson added later today is NOT
    * covered. Legacy records lack it and cover their studentIds. */
@@ -1650,6 +1735,19 @@ export function morningLessonKey(studentId: string, lessonId: string): string {
   return `${studentId}::${lessonId}`;
 }
 
+/** FIX165-B: session-confirmed queue sends are scoped exactly like the
+ * dispatch records (Review20 #15) — confirming to the parent with one
+ * template must not mark the student/other templates sent in the same
+ * open queue. */
+export function sessionConfirmedKey(
+  studentId: string,
+  lessonId: string,
+  recipient: 'parent' | 'student',
+  templateType: string
+): string {
+  return `${studentId}::${lessonId}::${recipient}::${templateType}`;
+}
+
 /** Is every current (student, lesson) pair covered by sent records? */
 export function isMorningCoverageComplete(
   sentForDate: Record<string, MorningSentRecord>,
@@ -1659,8 +1757,13 @@ export function isMorningCoverageComplete(
   const coveredKeys = new Set<string>();
   const legacyStudents = new Set<string>();
   for (const rec of Object.values(sentForDate || {})) {
-    if (rec.lessonKeys && rec.lessonKeys.length > 0) rec.lessonKeys.forEach((k) => coveredKeys.add(k));
-    else (rec.studentIds || []).forEach((id) => legacyStudents.add(id));
+    if (!rec || typeof rec !== 'object' || Array.isArray(rec)) continue;
+    const keys = Array.isArray(rec.lessonKeys) ? rec.lessonKeys.filter(k => typeof k === 'string') : [];
+    if (keys.length > 0) keys.forEach((k) => coveredKeys.add(k));
+    else (Array.isArray(rec.studentIds) ? rec.studentIds : []).forEach((id) => { if (typeof id === 'string') legacyStudents.add(id); });
+    // FIX165-B: explicit legacy coverage survives alongside lessonKeys.
+    (Array.isArray(rec.legacyStudentIds) ? rec.legacyStudentIds : [])
+      .forEach((id) => { if (typeof id === 'string') legacyStudents.add(id); });
   }
   return lessonKeys.every((k) => coveredKeys.has(k) || legacyStudents.has(k.split('::')[0]));
 }
@@ -1683,15 +1786,26 @@ export function recordMorningReminderSent(
   const effectiveDate = dateStr || getLocalDateStr();
   const now = new Date();
   try {
-    const raw = localStorage.getItem(`gluck_morning_date_${effectiveDate}`);
-    const map: Record<string, MorningSentRecord> = raw ? JSON.parse(raw) : {};
+    const map = parseStoredRecordMap<MorningSentRecord>(localStorage.getItem(`gluck_morning_date_${effectiveDate}`));
     // Review20 #5: union with any earlier record for this parent —
     // replacing it dropped the first message's covered students.
     const prev = map[parentKey];
+    const prevStudentIds = Array.isArray(prev?.studentIds) ? prev.studentIds.filter(id => typeof id === 'string') : [];
+    const prevLessonKeys = Array.isArray(prev?.lessonKeys) ? prev.lessonKeys.filter(k => typeof k === 'string') : [];
+    // FIX165-B: a legacy prev record (studentIds, no lessonKeys) covered
+    // those students wholesale — preserve that explicitly, or adding
+    // lessonKeys below would silently uncover siblings not in this send.
+    // A send with no lessonKeys of its own is likewise legacy coverage.
+    const legacyStudentIds = [...new Set([
+      ...(Array.isArray(prev?.legacyStudentIds) ? prev.legacyStudentIds.filter(id => typeof id === 'string') : []),
+      ...(prevLessonKeys.length === 0 ? prevStudentIds : []),
+      ...((lessonKeys || []).length === 0 ? studentIds : []),
+    ])];
     const record: MorningSentRecord = {
       time: timeStr || now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      studentIds: [...new Set([...(prev?.studentIds || []), ...studentIds])],
-      lessonKeys: [...new Set([...(prev?.lessonKeys || []), ...(lessonKeys || [])])],
+      studentIds: [...new Set([...prevStudentIds, ...studentIds])],
+      ...(legacyStudentIds.length > 0 ? { legacyStudentIds } : {}),
+      lessonKeys: [...new Set([...prevLessonKeys, ...(lessonKeys || [])])],
       timestamp: now.getTime()
     };
     map[parentKey] = record;
@@ -1710,8 +1824,7 @@ export function recordMorningReminderSent(
 
 export function getMorningSentForDate(dateStr: string): Record<string, MorningSentRecord> {
   try {
-    const raw = localStorage.getItem(`gluck_morning_date_${dateStr}`);
-    if (raw) return JSON.parse(raw);
+    return parseStoredRecordMap<MorningSentRecord>(localStorage.getItem(`gluck_morning_date_${dateStr}`));
   } catch {}
   return {};
 }
@@ -1741,15 +1854,19 @@ export function clearMorningSentForStudents(studentIds: string[], dateStr: strin
     const key = `gluck_morning_date_${dateStr}`;
     const raw = localStorage.getItem(key);
     if (!raw) return;
-    const map: Record<string, MorningSentRecord> = JSON.parse(raw);
+    const map = parseStoredRecordMap<MorningSentRecord>(raw);
     let changed = false;
     for (const [parentKey, rec] of Object.entries(map)) {
-      const remaining = (rec.studentIds || []).filter(id => !ids.has(id));
-      const remainingKeys = (rec.lessonKeys || []).filter(k => !ids.has(k.split('::')[0]));
-      if (remaining.length !== (rec.studentIds || []).length || remainingKeys.length !== (rec.lessonKeys || []).length) {
+      const prevIds = Array.isArray(rec.studentIds) ? rec.studentIds.filter(id => typeof id === 'string') : [];
+      const prevKeys = Array.isArray(rec.lessonKeys) ? rec.lessonKeys.filter(k => typeof k === 'string') : [];
+      const prevLegacy = Array.isArray(rec.legacyStudentIds) ? rec.legacyStudentIds.filter(id => typeof id === 'string') : [];
+      const remaining = prevIds.filter(id => !ids.has(id));
+      const remainingKeys = prevKeys.filter(k => !ids.has(k.split('::')[0]));
+      const remainingLegacy = prevLegacy.filter(id => !ids.has(id));
+      if (remaining.length !== prevIds.length || remainingKeys.length !== prevKeys.length || remainingLegacy.length !== prevLegacy.length) {
         changed = true;
-        if (remaining.length === 0) delete map[parentKey];
-        else map[parentKey] = { ...rec, studentIds: remaining, lessonKeys: remainingKeys };
+        if (remaining.length === 0 && remainingKeys.length === 0 && remainingLegacy.length === 0) delete map[parentKey];
+        else map[parentKey] = { ...rec, studentIds: remaining, lessonKeys: remainingKeys, legacyStudentIds: remainingLegacy };
       }
     }
     if (!changed) return;
@@ -1773,13 +1890,13 @@ export function clearReportDispatchedForStudents(
       const directKey = `gluck_dispatched_student_${studentId}_${dateStr}`;
       const directRaw = localStorage.getItem(directKey);
       if (directRaw) {
-        const rec: DispatchedRecord = JSON.parse(directRaw);
-        if (!lessonId || !rec.lessonId || rec.lessonId === lessonId) localStorage.removeItem(directKey);
+        const rec = parseStoredRecord<DispatchedRecord>(directRaw);
+        if (!rec || !lessonId || !rec.lessonId || rec.lessonId === lessonId) localStorage.removeItem(directKey);
       }
       const dateKey = `gluck_date_dispatched_${dateStr}`;
       const dateRaw = localStorage.getItem(dateKey);
       if (dateRaw) {
-        const dateMap: Record<string, DispatchedRecord> = JSON.parse(dateRaw);
+        const dateMap = parseStoredRecordMap<DispatchedRecord>(dateRaw);
         delete dateMap[dateDispatchedKey(studentId, lessonId)];
         if (!lessonId) {
           for (const k of Object.keys(dateMap)) if (k.startsWith(`${studentId}::`)) delete dateMap[k];
@@ -1793,12 +1910,18 @@ export function clearReportDispatchedForStudents(
         const lessonKey = `gluck_lesson_dispatched_${lessonId}`;
         const lessonRaw = localStorage.getItem(lessonKey);
         if (lessonRaw) {
-          const lessonMap: Record<string, DispatchedRecord> = JSON.parse(lessonRaw);
+          const lessonMap = parseStoredRecordMap<DispatchedRecord>(lessonRaw);
           delete lessonMap[studentId];
           if (Object.keys(lessonMap).length === 0) localStorage.removeItem(lessonKey);
           else localStorage.setItem(lessonKey, JSON.stringify(lessonMap));
         }
-        for (const qKey of [lessonId, `${lessonId}_parent_egyptian`, `${lessonId}_student_egyptian`, `${lessonId}_parent_reminder`, `${lessonId}_student_reminder`]) {
+        // Every recipient x template progress key recordStudentReportDispatched
+        // can write — the old list missed streamlined/standard/custom, so
+        // reset resurrected those sends on reopen. CROSS165-X2: 'group'
+        // too (report-modal group send writes `${lesson}_group_egyptian`).
+        const qKeys = [lessonId, ...['parent', 'student', 'group'].flatMap(t =>
+          ['egyptian', 'streamlined', 'standard', 'reminder', 'custom'].map(tpl => `${lessonId}_${t}_${tpl}`))];
+        for (const qKey of qKeys) {
           const qState = getSavedQueueProgress(qKey);
           if (qState.sentStudentIds.includes(studentId)) {
             qState.sentStudentIds = qState.sentStudentIds.filter(id => id !== studentId);
@@ -1939,8 +2062,7 @@ export function recordPaymentReminderSent(
     timestamp: now.getTime()
   };
   try {
-    const raw = localStorage.getItem(`gluck_payment_reminder_${effectiveDate}`);
-    const map: Record<string, PaymentReminderSentRecord> = raw ? JSON.parse(raw) : {};
+    const map = parseStoredRecordMap<PaymentReminderSentRecord>(localStorage.getItem(`gluck_payment_reminder_${effectiveDate}`));
     map[cycleId] = record;
     localStorage.setItem(`gluck_payment_reminder_${effectiveDate}`, JSON.stringify(map));
     if (typeof window !== 'undefined') {
@@ -1957,8 +2079,7 @@ export function recordPaymentReminderSent(
 
 export function getPaymentRemindersSentForDate(dateStr: string): Record<string, PaymentReminderSentRecord> {
   try {
-    const raw = localStorage.getItem(`gluck_payment_reminder_${dateStr}`);
-    if (raw) return JSON.parse(raw);
+    return parseStoredRecordMap<PaymentReminderSentRecord>(localStorage.getItem(`gluck_payment_reminder_${dateStr}`));
   } catch {}
   return {};
 }

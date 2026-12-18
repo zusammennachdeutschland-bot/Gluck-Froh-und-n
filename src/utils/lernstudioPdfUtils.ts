@@ -1,5 +1,5 @@
 import jsPDF from 'jspdf';
-import html2canvas from 'html2canvas';
+import { renderWithHtml2Canvas } from './html2canvasColorSanitize';
 import { Capacitor } from '@capacitor/core';
 import { Filesystem, Directory } from '@capacitor/filesystem';
 import { Toast } from '@capacitor/toast';
@@ -230,7 +230,7 @@ async function renderFallbackSlicedWorksheet(
 
     const isMobile = Capacitor.isNativePlatform() || (typeof window !== 'undefined' && window.innerWidth < 768);
     const scale = isMobile ? 1.5 : 2;
-    const fullCanvas = await html2canvas(container, {
+    const fullCanvas = await renderWithHtml2Canvas(container, {
       scale,
       useCORS: true,
       allowTaint: true,
@@ -438,7 +438,7 @@ export async function renderWorksheetWithDiagnostics(
 
     for (let i = 0; i < pageEls.length; i++) {
       const pageEl = pageEls[i];
-      const canvas = await html2canvas(pageEl, {
+      const canvas = await renderWithHtml2Canvas(pageEl, {
         scale,
         useCORS: true,
         allowTaint: true,

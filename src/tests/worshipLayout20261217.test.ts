@@ -154,18 +154,19 @@ check('no qibla/compass anywhere in worship view or services', () => {
   }
 });
 
-check('tracker: last-7-day date chips + checklist on the shared race store', () => {
-  assert.match(view, /Array\.from\(\{ length: 7 \}/);
+check('tracker: last-8-day date chips + checklist on the shared race store', () => {
+  assert.match(view, /Array\.from\(\{ length: 8 \}/);
   assert.match(view, /shiftDateKey\(todayKey, -i\)/);
   assert.match(view, /النهاردة/);
   assert.match(view, /إمبارح/);
   // One store: tracker and race both receive raceStore/applyRace; marking
   // patches that store and pushes the board.
-  // Review20 pass2: tracker remounts per day (key) and patches via ref.
-  assert.match(view, /<TrackerSection\s+key=\{todayKey\}\s+store=\{raceStore\}\s+applyRacePatch=\{applyRacePatch\}/);
-  assert.match(view, /<RaceSection store=\{raceStore\} applyRace=\{applyRace\}/);
+  // CrossC P3-8: no midnight remount (selection preserved);
+  // patches via ref on the shared store.
+  assert.match(view, /<TrackerSection\s+store=\{raceStore\}\s+applyRacePatch=\{applyRacePatch\}/);
+  assert.match(view, /<RaceSection store=\{raceStore\} adoptRace=\{adoptRace\}/); // Fix165 K: sync adopts merged, pushes latest
   assert.match(view, /saveRaceStore\(next\)/);
-  assert.match(view, /pushRaceBoard\(next, name\)/);
+  assert.match(view, /pushRaceBoardMerged\(\(\) => raceStoreRef\.current, name/); // Fix165 K
   // Race keeps board/points.
   assert.match(view, /سباق العبادة/);
   assert.match(view, /fetchRaceBoard/);
@@ -194,16 +195,15 @@ check('dashboard card: next prayer + countdown + hijri, themed, opens worship', 
   assert.ok((app.match(/activeTab === 'worship'/g) || []).length >= 1, 'R20-ui2: unified shell — one worship route serves mobile + desktop');
 });
 
-check('overlay permission: no false adhan row (pass4 P3-5); manifest keeps timer grant', () => {
-  // No adhan code uses SYSTEM_ALERT_WINDOW (full-screen intent does
-  // the job); the worship row promised a behaviour the permission
-  // never performs. The lesson-timer overlay row lives in
-  // notification settings, and the manifest declaration stays.
+check('overlay permission: no false adhan row, no dead permission (pass4 P3-5 + Fix165 K)', () => {
+  // No code uses SYSTEM_ALERT_WINDOW (full-screen intent does the
+  // job; lesson timer is a foreground service). Fix165 K removed
+  // the dead manifest permission + check/open methods entirely.
   assert.ok(!view.includes('الظهور فوق التطبيقات'), 'false overlay row back');
   assert.ok(!view.includes('checkAdhanOverlayPermission'));
   assert.ok(view.includes('إذن شاشة الأذان الكاملة'), 'full-screen row is the real grant');
   const manifest = read('android/app/src/main/AndroidManifest.xml');
-  assert.match(manifest, /android\.permission\.SYSTEM_ALERT_WINDOW/);
+  assert.doesNotMatch(manifest, /uses-permission android:name=\"android\.permission\.SYSTEM_ALERT_WINDOW\"/);
 });
 
 check('home card: tap expands inline, long-press opens worship page', () => {

@@ -201,7 +201,7 @@ check('logo handler catches IMAGE_DIMENSIONS_TOO_LARGE, shows message, preserves
   );
   // setSchoolLogoUrl only runs on the success path inside try — a refusal
   // never overwrites the previous logo.
-  const tryIdx = s.indexOf('setSchoolLogoUrl(await downscaleSchoolLogoDataUrl');
+  const tryIdx = s.indexOf('setSchoolLogoUrl(downscaled)'); // fix3: gen-guarded after await
   const catchIdx = s.indexOf('} catch (err) {', tryIdx);
   assert.ok(tryIdx > 0 && catchIdx > tryIdx, 'logo replace inside try, catch after');
   assert.ok(

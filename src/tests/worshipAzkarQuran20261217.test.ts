@@ -187,7 +187,7 @@ check('azkar progress: daily reset + garbage sanitizing (pure)', () => {
   );
   assert.deepEqual(sameDay.morning, { 'm-al-ikhlas': 3 }); // clamped, junk dropped
   assert.deepEqual(sameDay.evening, {});
-  assert.equal(localDateKey(new Date(2026, 11, 17, 23, 59)), '2026-12-17');
+  assert.equal(localDateKey(new Date(Date.UTC(2026, 11, 17, 10, 0))), '2026-12-17');
 });
 
 check('azkar progress: tiny storage round-trip, full storage never throws', () => {

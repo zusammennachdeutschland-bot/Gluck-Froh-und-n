@@ -113,16 +113,16 @@ const count = (s: string, re: RegExp) => (s.match(re) || []).length;
 
   // Wiring: kinds carry the target at every call site.
   const app = read('src/App.tsx');
-  assert.ok(app.includes('{ kind: `lesson:${lesson.id}` }'), 'lesson kind has id');
+  assert.ok(app.includes("{ kind: `lesson:${lesson.id}`, singleton: 'lesson' }"), 'lesson kind has id');
   for (const t of ['income', 'expense', 'transfer']) {
-    assert.ok(app.includes(`{ kind: 'quick:${t}' }`), `quick:${t} kind`);
+    assert.ok(app.includes(`{ kind: 'quick:${t}', singleton: 'quick' }`), `quick:${t} kind`);
   }
   assert.ok(!app.includes("{ kind: 'lesson' }") && !app.includes("kind: 'quick-transaction'"),
     'coarse kinds gone from App');
   const search = read('src/components/GlobalSearchModal.tsx');
   for (const k of ['search:student:${student.id}', 'search:group:${group.id}',
     'search:payment:${payment.id}']) {
-    assert.ok(search.includes(`kind: \`${k}\`, priority: 0`), `${k} kind`);
+    assert.ok(search.includes(`kind: \`${k}\`, priority: 1`), `${k} kind`); // pass12 P3-1: was priority 0
   }
   assert.ok(!search.includes('search-target'), 'coarse search kind gone');
   const deferred = read('src/shared/deferredTabSwitch.ts');
@@ -135,7 +135,7 @@ const count = (s: string, re: RegExp) => (s.match(re) || []).length;
 // --- P3-2: hidden-branch key guards ---
 {
   const teach = read('src/shared/components/LernstudioTeachPage.tsx');
-  assert.ok(teach.includes("import { overlayInHiddenBranch } from '../backNavigation';"));
+  assert.ok(teach.includes("import { overlayInHiddenBranch, visibleOverlayAbove } from '../backNavigation';"));
   assert.ok(teach.includes('if (rootRef.current && overlayInHiddenBranch(rootRef.current)) return;'),
     'Teach keys guarded');
   assert.ok(teach.includes('ref={rootRef}'), 'Teach root ref attached');
@@ -143,7 +143,7 @@ const count = (s: string, re: RegExp) => (s.match(re) || []).length;
   const escapeAt = teach.indexOf("if (e.key === 'Escape')", guardAt);
   assert.ok(guardAt >= 0 && escapeAt > guardAt, 'guard runs before Escape handling');
   const basket = read('src/shared/components/games/LernstudioBasketCatchGame.tsx');
-  assert.ok(basket.includes("import { overlayInHiddenBranch } from '../../backNavigation';"));
+  assert.ok(basket.includes("createOverlayAboveCache, overlayInHiddenBranch, visibleOverlayAbove")); // pass12 P3-8
   assert.ok(basket.includes(
     'if (containerRef.current && overlayInHiddenBranch(containerRef.current)) return;'),
   'BasketCatch arrows guarded');
@@ -161,7 +161,7 @@ const count = (s: string, re: RegExp) => (s.match(re) || []).length;
   assert.ok(hook.includes('showToast: (msg: string, durationMs?: number, onShown?: () => void) => void;'));
 
   const cases: Array<[string, string]> = [
-    ['src/components/SchoolScheduleExportModal.tsx', 'closeTimerRef.current = setTimeout(onClose, 1500);'],
+    ['src/components/SchoolScheduleExportModal.tsx', 'closeTimerRef.current = setTimeout(() => {'],
     ['src/components/certificates/AINameTransliterationModal.tsx', 'closeTimerRef.current = setTimeout(onClose, 1200);'],
     ['src/components/StudentProfileModal.tsx', "saveTabTimerRef.current = setTimeout(() => setActiveTab('overview'), 1000);"],
   ];

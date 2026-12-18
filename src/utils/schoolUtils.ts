@@ -32,7 +32,14 @@ export const DEFAULT_SCHOOL_SETTINGS: SchoolSettings = {
  */
 export function getSchoolSettings(profile: TeacherProfile | null | undefined): SchoolSettings {
   if (!profile || !profile.schoolSettings) {
-    return DEFAULT_SCHOOL_SETTINGS;
+    // Copy, never the shared constant: callers mutate settings objects.
+    return {
+      ...DEFAULT_SCHOOL_SETTINGS,
+      presence: { ...DEFAULT_SCHOOL_SETTINGS.presence },
+      periodSettings: { ...DEFAULT_SCHOOL_SETTINGS.periodSettings, customDurations: {} },
+      schedule: { ...DEFAULT_SCHOOL_SETTINGS.schedule },
+      customTimedSessions: []
+    };
   }
   
   const scheduleObj = { ...DEFAULT_SCHOOL_SETTINGS.schedule, ...profile.schoolSettings.schedule };
@@ -66,9 +73,9 @@ export function getSchoolSettings(profile: TeacherProfile | null | undefined): S
  */
 export function parseTimeToMinutes(timeStr: string): number {
   if (!timeStr) return 0;
-  const parts = timeStr.split(':');
-  const hours = parseInt(parts[0], 10) || 0;
-  const minutes = parseInt(parts[1], 10) || 0;
+  const parts = String(timeStr).split(':');
+  const hours = Math.max(0, Math.min(23, parseInt(parts[0], 10) || 0));
+  const minutes = Math.max(0, Math.min(59, parseInt(parts[1], 10) || 0));
   return hours * 60 + minutes;
 }
 
@@ -76,7 +83,8 @@ export function parseTimeToMinutes(timeStr: string): number {
  * Formats minutes from midnight into "HH:MM" string format
  */
 export function formatMinutesToTime(totalMinutes: number): string {
-  const normalized = (totalMinutes + 1440) % 1440; // wrap around 24h
+  const safe = Number.isFinite(totalMinutes) ? Math.round(totalMinutes) : 0;
+  const normalized = ((safe % 1440) + 1440) % 1440; // wrap around 24h
   const hours = Math.floor(normalized / 60);
   const minutes = normalized % 60;
   return `${hours.toString().padStart(2, '0')}:${minutes.toString().padStart(2, '0')}`;
@@ -107,7 +115,7 @@ export function calculatePeriodsTimings(periodSettings: SchoolPeriodSettings): C
     const rawVal = customDurations ? (customDurations[i] ?? (customDurations as any)[String(i)]) : undefined;
     const parsedVal = rawVal !== undefined && rawVal !== null && !isNaN(Number(rawVal)) ? Number(rawVal) : null;
     const isCustom = parsedVal !== null && parsedVal > 0;
-    const duration = isCustom ? parsedVal : fallbackDuration;
+    const duration = Math.min(240, isCustom ? parsedVal : fallbackDuration); // clamp typo durations
     
     const startTimeStr = formatMinutesToTime(currentMinutes);
     const endTimeStr = formatMinutesToTime(currentMinutes + duration);
@@ -349,6 +357,8 @@ export function getMergedDayScheduleItems(
     const startMin = parseTimeToMinutes(cs.startTime);
     const endMin = parseTimeToMinutes(cs.endTime);
     const duration = Math.max(15, endMin - startMin);
+    // End at/before start (typo or overnight) must not render backwards.
+    const endTime = endMin > startMin ? cs.endTime : formatMinutesToTime(startMin + duration);
     const matchedP = findMatchingPeriodNumber(cs.startTime, cs.endTime, periods);
 
     items.push({
@@ -356,7 +366,7 @@ export function getMergedDayScheduleItems(
       type: 'custom_session',
       periodNumber: matchedP || undefined,
       startTime: cs.startTime,
-      endTime: cs.endTime,
+      endTime,
       durationMinutes: duration,
       className: cs.className,
       subjectName: cs.subjectName,
@@ -379,6 +389,140 @@ export function getMergedDayScheduleItems(
   });
 
   return items;
+}
+
+
+/**
+ * Review20 fix2 (army25 #6): custom sessions are mirrored into
+ * teacherSchedules/schedule as periodNumber:0 records. Editing a
+ * session to another teacher/day (or deleting it from the personal
+ * schedule screen, which never touched mirrors) left the old mirror
+ * behind as a phantom lesson. This is the one shared sync: strip the
+ * session id from EVERY mirror location, then (when session is given)
+ * write the fresh mirror under its current teacher/day (+ main
+ * schedule for the HOD).
+ */
+export function syncCustomSessionMirrors(
+  schedule: Record<string, SchoolPeriodRecord[]> | undefined,
+  teacherSchedules: Record<string, Record<string, SchoolPeriodRecord[]>> | undefined,
+  session: CustomTimedSession | null,
+  sessionId: string
+): { schedule: Record<string, SchoolPeriodRecord[]>; teacherSchedules: Record<string, Record<string, SchoolPeriodRecord[]>> } {
+  const stripDay = (days?: Record<string, SchoolPeriodRecord[]>) => {
+    const out: Record<string, SchoolPeriodRecord[]> = {};
+    Object.entries(days || {}).forEach(([dayKey, rows]) => {
+      out[dayKey] = (Array.isArray(rows) ? rows : []).filter(r => r?.id !== sessionId);
+    });
+    return out;
+  };
+  const nextSchedule = stripDay(schedule);
+  const nextTeacherSchedules: Record<string, Record<string, SchoolPeriodRecord[]>> = {};
+  Object.entries(teacherSchedules || {}).forEach(([tid, days]) => {
+    nextTeacherSchedules[tid] = stripDay(days);
+  });
+  if (session) {
+    const record: SchoolPeriodRecord = {
+      id: session.id,
+      periodNumber: 0,
+      isCustomTime: true,
+      startTime: session.startTime,
+      endTime: session.endTime,
+      subjectName: session.subjectName,
+      className: session.className,
+      notes: session.notes || '',
+      room: session.room || '',
+      sessionType: session.sessionType,
+      teacherId: session.teacherId,
+      teacherName: session.teacherName,
+      dayKey: session.dayKey,
+      source: 'custom_timed_session'
+    } as SchoolPeriodRecord;
+    const owner = session.teacherId || 'hod';
+    if (!nextTeacherSchedules[owner]) nextTeacherSchedules[owner] = {};
+    nextTeacherSchedules[owner][session.dayKey] = [
+      ...(nextTeacherSchedules[owner][session.dayKey] || []), record
+    ];
+    if (owner === 'hod') {
+      nextSchedule[session.dayKey] = [...(nextSchedule[session.dayKey] || []), record];
+    }
+  }
+  return { schedule: nextSchedule, teacherSchedules: nextTeacherSchedules };
+}
+
+const isValidClockTime = (v: any): boolean =>
+  typeof v === 'string' && /^([01]?\d|2[0-3]):[0-5]\d$/.test(v.trim());
+
+/**
+ * Cross-fix P3-6: whitelist + type-check imported row fields. The old
+ * `{...row}` passthrough let non-string className/subjectName, bogus
+ * times and arbitrary extra keys straight into persisted schedules.
+ */
+function sanitizeImportedScheduleRow(row: any, periodNumber: number, dayKey: string): any {
+  const str = (v: any, max = 200): string | undefined =>
+    typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : undefined;
+  const clean: any = { periodNumber, dayKey };
+  const id = str(row.id, 120); if (id) clean.id = id;
+  const source = str(row.source, 60); if (source) clean.source = source;
+  const subjectName = str(row.subjectName); if (subjectName) clean.subjectName = subjectName;
+  const className = str(row.className, 60); if (className) clean.className = className;
+  const notes = str(row.notes, 500); if (notes) clean.notes = notes;
+  const room = str(row.room, 60); if (room) clean.room = room;
+  const sessionType = str(row.sessionType, 80); if (sessionType) clean.sessionType = sessionType;
+  const teacherId = str(row.teacherId, 120); if (teacherId) clean.teacherId = teacherId;
+  const teacherName = str(row.teacherName); if (teacherName) clean.teacherName = teacherName;
+  if (row.isCustomTime === true) clean.isCustomTime = true;
+  if (isValidClockTime(row.startTime)) clean.startTime = row.startTime.trim();
+  if (isValidClockTime(row.endTime)) clean.endTime = row.endTime.trim();
+  return clean;
+}
+
+/**
+ * Review20 fix2 (army25 #13): AI timetable import validation. Coerces
+ * periodNumber to an int in 1..periodsCount (a string "1" was
+ * invisible to strict-equality lookups and duplicated on next save),
+ * drops invalid day keys / malformed rows, and dedupes duplicate
+ * periods per day (first wins — duplicates rendered first-wins but
+ * counted twice in workload and last-wins in the planner).
+ */
+export function sanitizeImportedTeacherSchedules(
+  raw: any,
+  periodsCount: number
+): { schedules: Record<string, Record<string, any[]>>; dropped: number } {
+  const maxPeriod = Math.max(1, Math.min(16, Math.floor(Number(periodsCount) || 7)));
+  const schedules: Record<string, Record<string, any[]>> = {};
+  let dropped = 0;
+  if (!raw || typeof raw !== 'object') return { schedules, dropped };
+  Object.entries(raw).forEach(([teacherId, rawSched]: [string, any]) => {
+    if (!rawSched || typeof rawSched !== 'object' || Array.isArray(rawSched)) { dropped++; return; }
+    const normDaySched: Record<string, any[]> = {};
+    Object.entries(rawSched).forEach(([dayKey, periods]: [string, any]) => {
+      if (!/^[0-6]$/.test(dayKey) || !Array.isArray(periods)) { dropped++; return; }
+      const seen = new Set<number>();
+      const rows: any[] = [];
+      periods.forEach((row: any) => {
+        if (!row || typeof row !== 'object' || Array.isArray(row)) { dropped++; return; }
+        const periodNumber = Math.floor(Number(row.periodNumber));
+        // Cross-fix P3-6: periodNumber:0 is the custom-session mirror
+        // record syncCustomSessionMirrors writes — dropping it lost
+        // every custom session on re-import. Keep 0 ONLY for
+        // mirror-shaped rows (custom-time flag/source + valid times);
+        // a bare 0 is still invalid. Mirrors dedupe by id, not period.
+        const isCustomMirror = periodNumber === 0
+          && (row.isCustomTime === true || row.source === 'custom_timed_session')
+          && isValidClockTime(row.startTime) && isValidClockTime(row.endTime);
+        if (!Number.isFinite(periodNumber) || periodNumber > maxPeriod
+          || (periodNumber < 1 && !isCustomMirror)) { dropped++; return; }
+        if (periodNumber >= 1) {
+          if (seen.has(periodNumber)) { dropped++; return; }
+          seen.add(periodNumber);
+        } else if (row.id && rows.some(r => r.id === row.id)) { dropped++; return; }
+        rows.push(sanitizeImportedScheduleRow(row, periodNumber, dayKey));
+      });
+      normDaySched[dayKey] = rows.sort((a, b) => (a.periodNumber || 99) - (b.periodNumber || 99));
+    });
+    schedules[teacherId] = normDaySched;
+  });
+  return { schedules, dropped };
 }
 
 /**

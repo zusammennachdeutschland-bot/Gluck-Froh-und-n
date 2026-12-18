@@ -132,13 +132,13 @@ const read = (rel: string) => fs.readFileSync(path.join(rootDir, rel), 'utf8');
 
   // Wiring: every explicit open carries a kind.
   const app = read('src/App.tsx');
-  assert.ok(app.includes('{ kind: `lesson:${lesson.id}` }'), 'lesson kind carries id');
+  assert.ok(app.includes("{ kind: `lesson:${lesson.id}`, singleton: 'lesson' }"), 'lesson kind carries id');
   assert.equal((app.match(/kind: 'quick:(income|expense|transfer)'/g) || []).length, 3);
   const hook = read('src/hooks/useDesktopShortcuts.ts');
   assert.equal((hook.match(/deferIfRootHidden\(\(\) => setIs\w+\(true\), \{ kind:/g) || []).length, 6,
     'keyboard opens carry kinds');
   const search = read('src/components/GlobalSearchModal.tsx');
-  assert.equal((search.match(/kind: `search:(student|group|payment):\$\{\w+\.id\}`, priority: 0/g) || []).length, 3);
+  assert.equal((search.match(/kind: `search:(student|group|payment):\$\{\w+\.id\}`, priority: 1/g) || []).length, 3); // pass12 P3-1: was priority 0
   assert.ok(read('src/components/OtaApprovalBanner.tsx')
     .includes("{ kind: 'ota-about', priority: 0 }"), 'OTA landing kind');
   const deferred = read('src/shared/deferredTabSwitch.ts');

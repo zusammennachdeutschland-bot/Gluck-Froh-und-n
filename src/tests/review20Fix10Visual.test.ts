@@ -102,7 +102,7 @@ check('P3-2 no double-close under a page or dismissable modal', () => {
 });
 check('P3-2 listener only mounted while a confirm is open', () => {
   assert.ok(settings.includes(
-    'if (!showClearConfirm && !showRestoreDefaultsConfirm && biweeklyCleanupPreview === null) return;',
+    'if (!showClearConfirm && !showRestoreDefaultsConfirm && biweeklyCleanupPreview === null && !isAddMsgModalOpen) return;', // FIX165-L
   ));
 });
 

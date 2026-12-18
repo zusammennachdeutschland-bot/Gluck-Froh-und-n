@@ -115,23 +115,54 @@ function fallbackIso(fallbackMs: number): string {
 export function normalizeAiDateTime(raw: unknown, fallbackMs: number): string {
   const text = String(raw || '').trim();
   if (!text) return fallbackIso(fallbackMs);
+  // army22 #4 remainder: shape alone is not a date — '2026-13-99T99:99'
+  // and far-future '2099-01-01' passed straight through. Validate the
+  // components (real calendar day, 00-23/00-59) and proximity to the
+  // receive time (scan window is 7 days; allow a generous 90 days back (retention)
+  // and 2 days forward for clock/timezone skew), else fall back.
+  const checked = (y: number, mo: number, d: number, hh: number, mm: number): string => {
+    if (mo < 1 || mo > 12 || d < 1 || d > 31 || hh > 23 || mm > 59) return fallbackIso(fallbackMs);
+    const dt = new Date(y, mo - 1, d, hh, mm, 0);
+    if (dt.getFullYear() !== y || dt.getMonth() !== mo - 1 || dt.getDate() !== d) {
+      return fallbackIso(fallbackMs);
+    }
+    const deltaMs = dt.getTime() - fallbackMs;
+    if (deltaMs > 2 * 24 * 60 * 60 * 1000 || deltaMs < -90 * 24 * 60 * 60 * 1000) {
+      return fallbackIso(fallbackMs);
+    }
+    return `${y}-${pad2(mo)}-${pad2(d)}T${pad2(hh)}:${pad2(mm)}:00`;
+  };
   const iso = text.match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?/);
-  if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}T${iso[4]}:${iso[5]}:00`;
+  if (iso) return checked(+iso[1], +iso[2], +iso[3], +iso[4], +iso[5]);
   const isoDateOnly = text.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if (isoDateOnly) return `${isoDateOnly[1]}-${isoDateOnly[2]}-${isoDateOnly[3]}T00:00:00`;
+  if (isoDateOnly) return checked(+isoDateOnly[1], +isoDateOnly[2], +isoDateOnly[3], 0, 0);
   // Vodafone Cash shape, time first: "14:42 26-11-05" = 1 Nov 2026, 14:42.
   const timeFirstYmd = text.match(/^(\d{2}):(\d{2}) (\d{2})-(\d{2})-(\d{2})$/);
-  if (timeFirstYmd) return `20${timeFirstYmd[3]}-${timeFirstYmd[4]}-${timeFirstYmd[5]}T${timeFirstYmd[1]}:${timeFirstYmd[2]}:00`;
+  if (timeFirstYmd) return checked(2000 + +timeFirstYmd[3], +timeFirstYmd[4], +timeFirstYmd[5], +timeFirstYmd[1], +timeFirstYmd[2]);
   const dmy = text.match(/^(\d{2})[-/](\d{2})[-/](\d{4})(?:[T ](\d{2}):(\d{2}))?/);
-  if (dmy) return `${dmy[3]}-${dmy[2]}-${dmy[1]}T${dmy[4] || '00'}:${dmy[5] || '00'}:00`;
+  if (dmy) return checked(+dmy[3], +dmy[2], +dmy[1], +(dmy[4] || 0), +(dmy[5] || 0));
   const ymd = text.match(/^(\d{2})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}))?/);
-  if (ymd) return `20${ymd[1]}-${ymd[2]}-${ymd[3]}T${ymd[4] || '00'}:${ymd[5] || '00'}:00`;
+  if (ymd) return checked(2000 + +ymd[1], +ymd[2], +ymd[3], +(ymd[4] || 0), +(ymd[5] || 0));
   const timeOnly = text.match(/^(\d{2}):(\d{2})$/);
   if (timeOnly) {
     const d = new Date(fallbackMs);
-    return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${timeOnly[1]}:${timeOnly[2]}:00`;
+    return checked(d.getFullYear(), d.getMonth() + 1, d.getDate(), +timeOnly[1], +timeOnly[2]);
   }
   return fallbackIso(fallbackMs);
+}
+
+/**
+ * army22 #4 remainder: fold Egyptian country-code prefixes before the
+ * 11-digit check — '+201012345678' / '00201012345678' (exactly how
+ * many SMS write it) became '20101234567', failed isEgyptianMobile
+ * and killed the whole parse.
+ */
+export function foldEgyptianPhone(raw: string): string {
+  let digits = normalizePhoneDigits(raw);
+  if (digits.startsWith('0020')) digits = digits.slice(4);
+  else if (digits.startsWith('20') && digits.length === 12) digits = digits.slice(2);
+  if (/^1\d{9}$/.test(digits)) digits = `0${digits}`;
+  return digits.slice(0, 11);
 }
 
 function parseAiAmount(raw: unknown): number | null {
@@ -191,13 +222,24 @@ function aiFieldsAppearInMessage(
     .replace(/[٫]/g, '.');
   const amountTokens = normalized.match(/\d[\d,]*(?:\.\d+)?/g) || [];
   if (!amountTokens.some((token) => parseAmountText(token) === fields.amount)) return false;
+  // army22 transfer validation: a short reference ("123") appears
+  // inside almost any phone/account number — it cannot be the dedup
+  // key, and substring-matching it proves nothing. Real references
+  // are longer; require >= 6 canonical chars.
+  if (fields.reference.length < 6) return false;
   if (!normalizeTransferReference(messageText).includes(fields.reference)) return false;
   const collapse = (s: string) => normalizeSearchText(s).replace(/\s+/g, ' ').trim();
   if (!collapse(messageText).includes(collapse(fields.senderName))) return false;
   // The wallet sender phone is the sender identity — a hallucinated
   // one would misattribute the transfer, so it must appear too.
-  if (fields.senderPhone && !normalizePhoneDigits(messageText).includes(fields.senderPhone)) {
-    return false;
+  if (fields.senderPhone) {
+    const messageDigits = normalizePhoneDigits(messageText);
+    const variants = [
+      fields.senderPhone,
+      `20${fields.senderPhone.slice(1)}`,
+      `0020${fields.senderPhone.slice(1)}`
+    ];
+    if (!variants.some((v) => messageDigits.includes(v))) return false;
   }
   return true;
 }
@@ -236,6 +278,13 @@ export function validateAiTransferJson(
 
   const currency = cleanAiString(parsed.currency);
   if (currency && !/^(egp|le|جنيه|جم|egyptian pounds?)$/i.test(currency)) return null;
+  // army22: currency omitted by the model while the message itself
+  // states a foreign currency must not book as EGP.
+  if (!currency && messageText !== undefined) {
+    const foreign = /\b(USD|EUR|GBP|SAR|AED|KWD|QAR|dollars?|euros?)\b|\$|€|£/i.test(messageText);
+    const egpStated = /EGP|جنيه|جم|\bLE\b/i.test(messageText);
+    if (foreign && !egpStated) return null;
+  }
 
   const senderName = cleanAiString(parsed.senderName);
   if (!senderName) return null;
@@ -245,18 +294,21 @@ export function validateAiTransferJson(
   if (!reference) return null;
 
   const senderPhoneRaw = cleanAiString(parsed.senderPhone);
-  const senderPhone = senderPhoneRaw ? normalizePhoneDigits(senderPhoneRaw).slice(0, 11) : null;
+  const senderPhone = senderPhoneRaw ? foldEgyptianPhone(senderPhoneRaw) : null;
   if (senderPhone && !isEgyptianMobile(senderPhone)) return null;
   // A wallet transfer without the sender's phone has no sender identity.
   if (channel === 'vodafonecash' && !senderPhone) return null;
 
   const walletRaw = cleanAiString(parsed.walletNumber);
-  let walletNumber = walletRaw ? normalizePhoneDigits(walletRaw).slice(0, 11) : null;
+  let walletNumber = walletRaw ? foldEgyptianPhone(walletRaw) : null;
   if (walletNumber && !isEgyptianMobile(walletNumber)) return null;
 
   const last4Raw = cleanAiString(parsed.accountLast4);
-  let accountLast4 = last4Raw ? normalizeArabicIndicDigits(last4Raw).replace(/\D/g, '').slice(-4) : null;
-  if (last4Raw && (!accountLast4 || accountLast4.length !== 4)) return null;
+  // army22: exactly 4 digits — a full account number truncated to
+  // last-4 could match the wrong finance account.
+  const last4Digits = last4Raw ? normalizeArabicIndicDigits(last4Raw).replace(/\D/g, '') : '';
+  let accountLast4 = last4Digits.length === 4 ? last4Digits : null;
+  if (last4Raw && !accountLast4) return null;
 
   if (messageText !== undefined) {
     if (!aiFieldsAppearInMessage(messageText, { amount, reference, senderName, senderPhone })) {
@@ -264,7 +316,12 @@ export function validateAiTransferJson(
     }
     // Optional fields: drop (never trust) values absent from the text.
     const messageDigits = normalizePhoneDigits(messageText);
-    if (walletNumber && !messageDigits.includes(walletNumber)) walletNumber = null;
+    if (
+      walletNumber &&
+      !messageDigits.includes(walletNumber) &&
+      !messageDigits.includes(`20${walletNumber.slice(1)}`) &&
+      !messageDigits.includes(`0020${walletNumber.slice(1)}`)
+    ) walletNumber = null;
     if (accountLast4 && !messageDigits.includes(accountLast4)) accountLast4 = null;
   }
 
@@ -283,9 +340,17 @@ export function validateAiTransferJson(
   };
 }
 
+export type AiParseOutcome = 'parsed' | 'answered-rejected' | 'unavailable';
+
 export interface AiParseOptions {
   /** Injected text generator (tests pass a mock; default is the free Gemini path). */
   generateText?: AiGenerateText;
+  /**
+   * army22 #3: distinguishes a model ANSWER that was rejected
+   * (cacheable — same body, same verdict) from unavailable/quota
+   * (never cache — a later scan must retry).
+   */
+  onOutcome?: (outcome: AiParseOutcome) => void;
   /** Real SMS sender ID, carried through onto the result. */
   senderId?: string;
   /** Phone receive time, used when the message carries no date. */
@@ -309,8 +374,14 @@ export async function parseTransferMessageWithAi(
   try {
     raw = await generateText(buildTransferMessagePrompt(text));
   } catch {
+    opts.onOutcome?.('unavailable');
     return null;
   }
-  if (!raw || !raw.trim()) return null;
-  return validateAiTransferJson(raw, opts.senderId || '', opts.receivedAtMs ?? Date.now(), text);
+  if (!raw || !raw.trim()) {
+    opts.onOutcome?.('unavailable');
+    return null;
+  }
+  const validated = validateAiTransferJson(raw, opts.senderId || '', opts.receivedAtMs ?? Date.now(), text);
+  opts.onOutcome?.(validated ? 'parsed' : 'answered-rejected');
+  return validated;
 }

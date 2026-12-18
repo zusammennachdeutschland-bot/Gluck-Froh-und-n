@@ -13,11 +13,12 @@
 // no React re-render), so it glides instead of stepping.
 export const DOCK_FULL_WIDTH = '92%';
 export const DOCK_COMPACT_WIDTH = '70%';
-// Visual compact size: width stays full, transform scaleX shrinks to
-// the same 70/92; icons counter-scale by the inverse so only their
-// spacing compresses and glyphs never distort.
+// Visual compact size: layout width stays full, a UNIFORM transform
+// scale shrinks width and height together to the same 70/92 (device
+// bug 2026-12-18: scaleX-only left the height full and distorted
+// the bar). Icons/pill/badges scale with the dock — proportional,
+// never stretched, no counter-scale.
 export const DOCK_COMPACT_SCALE = 70 / 92;
-export const DOCK_ICON_COUNTER_SCALE = 92 / 70;
 // Scroll distance (px) for a full shrink or expand.
 export const DOCK_MORPH_SCROLL_PX = 120;
 // Rendered progress chases the scroll target with this time constant
@@ -72,8 +73,4 @@ export function resetDockMorphState(): DockMorphState {
 
 export function dockScaleForProgress(progress: number): number {
   return 1 - clamp01(progress) * (1 - DOCK_COMPACT_SCALE);
-}
-
-export function dockIconScaleForProgress(progress: number): number {
-  return 1 / dockScaleForProgress(progress);
 }

@@ -113,10 +113,25 @@ export function isEgyptianMobile(digits: string): boolean {
   return /^01\d{9}$/.test(digits);
 }
 
+/**
+ * CROSS165-X10: fold Egyptian country-code prefixes to the local
+ * 01… form (mirrors foldEgyptianPhone in transferMessageAiParser,
+ * which the AI path already used). The regex fallback sliced the
+ * first 11 digits, so a +20/0020 sender or wallet number failed
+ * isEgyptianMobile and the whole offline parse died.
+ */
+export function foldEgyptianPhoneDigits(raw: string | undefined | null): string {
+  let digits = normalizePhoneDigits(raw);
+  if (digits.startsWith('0020')) digits = digits.slice(4);
+  else if (digits.startsWith('20') && digits.length === 12) digits = digits.slice(2);
+  if (/^1\d{9}$/.test(digits)) digits = `0${digits}`;
+  return digits.slice(0, 11);
+}
+
 const AMOUNT_RE = /مبلغ\s*([0-9٠-٩۰-۹][0-9٠-٩۰-۹,.,]*)\s*(?:جنيه|جم)/;
-const SENDER_PHONE_RE = /من رقم\s*([0-9٠-٩۰-۹][0-9٠-٩۰-۹\s-]*)/;
+const SENDER_PHONE_RE = /من رقم\s*(\+?[0-9٠-٩۰-۹][0-9٠-٩۰-۹\s-]*)/;
 const SENDER_NAME_RE = /المسجل\s+ب[إا]سم\s+(.+?)\s+على رقم محفظتك/;
-const WALLET_RE = /على رقم محفظتك\s*([0-9٠-٩۰-۹][0-9٠-٩۰-۹\s-]*)/;
+const WALLET_RE = /على رقم محفظتك\s*(\+?[0-9٠-٩۰-۹][0-9٠-٩۰-۹\s-]*)/;
 const TXN_RE = /رقم العملية:\s*([0-9٠-٩۰-۹]+)/;
 /** «تاريخ العملية: 14:42 26-11-01» — HH:MM then YY-MM-DD. The
  * (?!\d) guard is load-bearing (P3-37): without it this pattern
@@ -184,7 +199,7 @@ export function parseVodafoneCashSms(
   if (amount <= 0) return { ok: false, reason: 'zero_amount' };
 
   const phoneMatch = text.match(SENDER_PHONE_RE);
-  const senderPhone = normalizePhoneDigits(phoneMatch?.[1]).slice(0, 11);
+  const senderPhone = foldEgyptianPhoneDigits(phoneMatch?.[1]);
   if (!phoneMatch || !isEgyptianMobile(senderPhone)) {
     return { ok: false, reason: 'missing_sender_phone' };
   }
@@ -194,7 +209,7 @@ export function parseVodafoneCashSms(
   if (!senderName) return { ok: false, reason: 'missing_sender_name' };
 
   const walletMatch = text.match(WALLET_RE);
-  const walletNumber = normalizePhoneDigits(walletMatch?.[1]).slice(0, 11);
+  const walletNumber = foldEgyptianPhoneDigits(walletMatch?.[1]);
   if (!walletMatch || !isEgyptianMobile(walletNumber)) {
     return { ok: false, reason: 'missing_wallet_number' };
   }

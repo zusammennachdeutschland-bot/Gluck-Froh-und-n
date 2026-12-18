@@ -15,7 +15,13 @@ import {
   GRAIN_PART2_PENDING_WINDOW_MS
 } from '../components/GrainTitlePicker';
 import { isQuestionTypePoolEmpty } from '../shared/components/LernstudioGameSetupScreen';
-import { describeKindSwitchLosses } from '../shared/components/LernstudioSetEditorModal';
+import {
+  applyGrammarExampleEdit,
+  applyGrammarExerciseEdit,
+  applyGrammarRuleEdit,
+  applySetItemGermanEdit,
+  describeKindSwitchLosses
+} from '../shared/components/LernstudioSetEditorModal';
 import { countMissingSelectedIds } from '../shared/components/LernstudioHomeworkModal';
 import { isAcceptedExtractionImageFile } from '../shared/components/LernstudioAiModal';
 import {
@@ -24,7 +30,7 @@ import {
 } from '../shared/lernstudioQuestionAdapter';
 import { normalizeGrammarExercise } from '../shared/grammarEngine';
 import { putCachedGrainCard, getCachedGrainCard, clearGrainCardCache } from '../services/grainCardCache';
-import { dedupeLibrarySets, getLibraryDedupKey } from '../shared/components/LernstudioView';
+import { dedupeLibrarySets, folderCreationContext, getLibraryDedupKey, matchesLibrarySearchQuery } from '../shared/components/LernstudioView';
 import { buildDynamicQuestionPool, isPlayableDynamicQuestion } from '../shared/lernstudioQuestionAdapter';
 import { buildSeededSessionDeck, buildMissingLetterMask } from '../shared/lernstudioVocabularyAdapter';
 import { hasSentenceBuilderMaterial } from '../shared/components/LernstudioGameRunner';
@@ -176,7 +182,9 @@ async function main() {
   await check('#10 kind switch cleans content source', () => {
     const ed = read('src/shared/components/LernstudioSetEditorModal.tsx');
     assert.ok(ed.includes("const showGrammarEditor = setKind === 'grammar' || setKind === 'mixed';"));
-    assert.ok(ed.includes("setKind === 'grammar'\n        ? []"));
+    // FIX165 #12: grammar kind keeps anchor vocabulary (was deleted).
+    assert.ok(ed.includes('grammar kind keeps its (optional) anchor vocabulary'));
+    assert.ok(!ed.includes("setKind === 'grammar'\n        ? []"));
     assert.ok(ed.includes('customExercises: undefined'));
   });
 
@@ -373,7 +381,7 @@ async function main() {
 
   await check('pass2 #4 kind-switch losses named', () => {
     const base = { validItemCount: 40, verbItemCount: 5, grammarExerciseCount: 3, grammarRuleCount: 2, grammarExampleCount: 1, hasGrammarExplanation: true, customExerciseCount: 4, isRtl: false };
-    assert.deepEqual(describeKindSwitchLosses({ ...base, setKind: 'grammar' }), ['40 word(s)']);
+    assert.deepEqual(describeKindSwitchLosses({ ...base, setKind: 'grammar' }), [], 'FIX165: grammar keeps anchor vocab');
     assert.equal(describeKindSwitchLosses({ ...base, setKind: 'vocab' }).length, 2, 'grammar + custom');
     assert.equal(describeKindSwitchLosses({ ...base, setKind: 'verb_group' }).length, 3, 'non-verbs + grammar + custom');
     assert.deepEqual(describeKindSwitchLosses({ ...base, setKind: 'mixed' }), []);
@@ -566,6 +574,140 @@ async function main() {
     const cert = read('src/utils/certificateExportUtils.ts');
     assert.ok(!cert.includes('sanitizeClonedDocument(document'), 'live document never sanitized');
     assert.ok(cert.includes('sanitizeClonedDocument(clonedDoc'), 'clone still sanitized via onclone');
+  });
+
+
+  await check('FIX165-H games: ninja no auto-speak, team retry re-speaks', () => {
+    const ninja = read('src/shared/components/games/LernstudioWordNinjaGame.tsx');
+    assert.ok(!ninja.includes('Pronounce current target when it appears'), 'auto-speak effect removed');
+    assert.ok(ninja.includes('onClick={() => speakGermanText(targetItem.german)}'), 'manual speaker kept');
+    for (const f of ['IslandCrossing','PitStop','PuzzleMasters','SpaceFleet','TargetAttack','TeamAuction','TowerArchitects']) {
+      const src = read(`src/shared/components/games/Lernstudio${f}Game.tsx`);
+      assert.ok(src.includes('safeSpeak, isAnswerSubmitted]'), `${f} retry token dep`);
+      assert.ok(src.includes('!isAnswerSubmitted) {'), `${f} speak guard`);
+    }
+  });
+
+  await check('FIX165-H #5/#6 stale hidden fields cleared on edit', () => {
+    const ex: any = { id: 'e1', type: 'sentence_ordering', question: 'old?', correctAnswer: 'Ich gehe heute.', tokens: ['heute.', 'Ich', 'gehe'], acceptedAnswers: ['Ich gehe heute.'], sentenceWithBlank: 'Ich ___ heute.', faultySentence: 'Ich heute gehe.', prompt: 'old prompt', source: 'original' };
+    const edited = applyGrammarExerciseEdit(ex, { correctAnswer: 'Sie liest viel.' });
+    assert.deepEqual(edited.tokens, ['Sie', 'liest', 'viel.'], 'tokens rebuilt for new answer');
+    assert.equal(edited.acceptedAnswers, undefined);
+    const qEdited = applyGrammarExerciseEdit(ex, { question: 'new?' });
+    assert.equal(qEdited.sentenceWithBlank, undefined);
+    assert.equal(qEdited.faultySentence, undefined);
+    assert.equal(qEdited.prompt, undefined);
+    const rule: any = { id: 'r1', title: 'Old', titleAr: 'قديم', pattern: 'A+B', summaryAr: 'شرح', table: { headers: ['a'], rows: [['b']] }, tipAr: 'نصيحة' };
+    const ruleEdited = applyGrammarRuleEdit(rule, { title: 'New' });
+    assert.equal(ruleEdited.titleAr, undefined);
+    assert.equal(applyGrammarRuleEdit(rule, { pattern: 'C+D' }).table, undefined);
+    const example: any = { id: 'x1', german: 'Die Katze schläft.', arabic: 'القطة تنام', highlight: 'Katze', english: 'The cat sleeps', noteAr: 'ملحوظة' };
+    const exEdited = applyGrammarExampleEdit(example, { german: 'Der Hund läuft.' });
+    assert.equal(exEdited.highlight, undefined);
+    assert.equal(exEdited.english, undefined);
+    assert.equal(exEdited.noteAr, undefined);
+    const norm = normalizeGrammarExercise({ ...ex, correctAnswer: 'Sie liest viel.' }, 0);
+    assert.deepEqual([...(norm?.tokens || [])].sort(), ['Sie', 'liest', 'viel.'].sort(), 'normalize rebuilds stale tokens');
+    const item: any = { id: 'i1', german: 'die Katze', arabic: 'القطة', english: 'cat', imageUrl: 'https://x/cat.png', category: 'Tiere', wordType: 'noun' };
+    const hund = applySetItemGermanEdit(item, { german: 'der Hund' });
+    assert.equal(hund.english, undefined);
+    assert.equal(hund.imageUrl, undefined);
+    assert.equal(hund.category, undefined);
+    const verb: any = { id: 'i2', german: 'spielen', arabic: 'يلعب', wordType: 'verb', verbId: 'v_spielen', conjugation: { ich: 'spiele' }, classifications: ['regular'], separablePrefix: 'mit', preposition: 'mit', prepositionCase: 'Dativ' };
+    const noun = applySetItemGermanEdit(verb, { wordType: 'noun' });
+    assert.equal(noun.verbId, undefined);
+    assert.equal(noun.conjugation, undefined);
+    assert.equal(noun.classifications, undefined);
+    assert.equal(noun.separablePrefix, undefined);
+  });
+
+  await check('FIX165-H #9/#12 fingerprint, search, folder context', () => {
+    const baseSet: any = { id: 's1', title: 'Tiere', level: 'A1', topic: 'Tiere', difficulty: 'easy', items: [{ id: 'a', german: 'die Katze', arabic: 'القطة', plural: 'die Katzen' }] };
+    const diffPlural: any = { ...baseSet, id: 's2', items: [{ id: 'b', german: 'die Katze', arabic: 'القطة', plural: 'die Katze' }] };
+    assert.notEqual(getLibraryDedupKey(baseSet, 'T'), getLibraryDedupKey(diffPlural, 'T'), 'plural-only diff is a different set');
+    const diffGroup: any = { ...baseSet, id: 's3', assignedGroupId: 'g9' };
+    assert.notEqual(getLibraryDedupKey(baseSet, 'T'), getLibraryDedupKey(diffGroup, 'T'));
+    const grammarSet: any = { id: 's4', title: 'Grammatik', topic: 'x', description: 'Akkusativ Übungen', items: [{ id: 'a', german: 'der Hund', arabic: 'الكلب', english: 'dog', plural: 'die Hunde', category: 'Tiere' }], grammarContent: { lessonTitle: 'Der Akkusativ', grammarTopic: 'Akkusativ' } };
+    assert.equal(matchesLibrarySearchQuery(grammarSet, 'akkusativ', ''), true, 'grammarTopic searchable');
+    assert.equal(matchesLibrarySearchQuery(grammarSet, 'dog', ''), true, 'english searchable');
+    assert.equal(matchesLibrarySearchQuery(grammarSet, 'hunde', ''), true, 'plural searchable');
+    assert.deepEqual(
+      folderCreationContext({ folderViewMode: 'book', selectedSeriesFolder: 'sonnenschein', selectedStageFolder: 'grade4', selectedGradeFolder: null, selectedGradeBookFolder: null }).initialSeries,
+      'sonnenschein'
+    );
+    assert.equal(
+      folderCreationContext({ folderViewMode: 'book', selectedSeriesFolder: 'mine', selectedStageFolder: null, selectedGradeFolder: null, selectedGradeBookFolder: null }).initialSeries,
+      undefined
+    );
+    assert.equal(
+      folderCreationContext({ folderViewMode: 'grade', selectedSeriesFolder: null, selectedStageFolder: null, selectedGradeFolder: 'grade_10', selectedGradeBookFolder: 'schritte' }).initialGrade,
+      'جريد 10'
+    );
+  });
+
+  await check('FIX165-H #10/#14 import counts, english-only, imageUrl', () => {
+    const out = validateAndParseLernstudioJson(JSON.stringify({
+      title: 'T',
+      items: [
+        { german: 'der Hund', english: 'dog', imageUrl: 'https://example.com/hund.png' },
+        { german: 'der Hund', english: 'dog' },
+        { german: '', arabic: 'x' },
+        { german: 'die Katze', arabic: 'القطة', imageUrl: 'data:image/png;base64,AAAA' }
+      ],
+      customExercises: [{ type: 'multiple_choice', question: 'Q?' }],
+      grammarContent: {
+        lessonTitle: 'L', grammarTopic: 'G', explanationAr: 'شرح',
+        exercises: [{ type: 'multiple_choice', question: 'Q2?' }],
+        rules: [{}],
+        examples: [{ arabic: 'بدون ألماني' }]
+      }
+    }));
+    assert.equal(out.success, true, JSON.stringify(out));
+    assert.equal(out.data?.items?.length, 2, 'english-only kept, dup+incomplete dropped');
+    assert.equal(out.data?.items?.[0]?.imageUrl, 'https://example.com/hund.png');
+    assert.equal(out.data?.items?.[1]?.imageUrl, undefined, 'data: image not imported');
+    const warnings = (out.warnings || []).join(' | ');
+    assert.ok(warnings.includes('1 كلمة ناقصة'), warnings);
+    assert.ok(warnings.includes('1 كلمة مكررة'), warnings);
+    assert.ok(warnings.includes('1 تمرين إضافي ناقص'), warnings);
+    assert.ok(warnings.includes('1 تمرين قواعد ناقص'), warnings);
+  });
+
+  await check('FIX165-H source guards: warnings render, pipe raw, mine, verb editor, export, schema', () => {
+    const ai = read('src/shared/components/LernstudioAiModal.tsx');
+    assert.ok(ai.includes('validationInfo.warnings.map'), '#1 warnings rendered');
+    assert.ok(ai.includes('draftPipeText'), '#3 raw pipe text');
+    assert.ok(!ai.includes("value={(ex.options || []).join(' | ')}"), '#3 no join-controlled options');
+    assert.ok(ai.includes('droppedGrammarBits'), '#11 grammar drop confirm');
+    assert.ok(ai.includes('extractedDraft.grammarContent && hasGrammarContent'), '#11 phantom gate');
+    const view = read('src/shared/components/LernstudioView.tsx');
+    assert.ok(view.includes('selectedSeriesFolder === MINE_FOLDER_ID'), '#2 mine filter');
+    assert.ok(view.includes("(['A1', 'A2'] as VerbLevel[])"), '#13 A2 cap');
+    assert.ok(view.includes('handleCloseVerbGroupEditor'), '#13 dirty confirm');
+    assert.ok(view.includes('ls-vw-desc'), '#13 description input');
+    assert.ok(view.includes('localStorageKey: _localKey'), '#14 export strips local keys');
+    assert.ok(view.includes('imageUrl: it.imageUrl'), '#14 export imageUrl');
+    const svc = read('src/services/aiLogicService.ts');
+    assert.ok(svc.includes('customExercises: Schema.array'), '#7 schema customExercises');
+    assert.ok(svc.includes('isUncertain: Schema.boolean()'), '#7 schema uncertainty');
+    assert.ok(svc.includes('context.title?.trim() || parsed.data.title'), '#8 teacher title wins');
+    const ed = read('src/shared/components/LernstudioSetEditorModal.tsx');
+    assert.ok(ed.includes('initialSeries'), '#12 editor folder props');
+  });
+
+  await check('CROSS165-X9 stale emoji + hidden explanations cleared', () => {
+    const cat: any = { id: 'i9', german: 'die Katze', arabic: 'القطة', emoji: '🐱', wordType: 'noun' };
+    assert.equal(applySetItemGermanEdit(cat, { german: 'der Hund' }).emoji, '📚', 'cat emoji must not clue Hund');
+    assert.equal(applySetItemGermanEdit(cat, { german: 'die Katze ' }).emoji, '🐱', 'typo-only fix keeps emoji');
+    assert.equal(applySetItemGermanEdit(cat, { german: 'der Hund', emoji: '🐶' }).emoji, '🐶', 'explicit emoji wins');
+    const ex: any = { id: 'e9', type: 'multiple_choice', question: 'old?', correctAnswer: 'habe', explanation: 'old why', explanationAr: 'شرح ظاهر', explanationDe: 'alt', explanationEn: 'old', source: 'original' };
+    const edited = applyGrammarExerciseEdit(ex, { correctAnswer: 'hat' });
+    assert.equal(edited.explanation, undefined);
+    assert.equal(edited.explanationDe, undefined);
+    assert.equal(edited.explanationEn, undefined);
+    assert.equal(edited.explanationAr, 'شرح ظاهر', 'visible Arabic explanation kept for teacher to edit');
+    assert.equal(applyGrammarExerciseEdit(ex, { question: 'new?' }).explanation, undefined);
+    assert.equal(applyGrammarExerciseEdit(ex, { correctAnswer: 'hat', explanation: 'new why' }).explanation, 'new why', 'explicit explanation wins');
   });
 
   console.log(`\nreview20Learning: ${passed} checks passed`);

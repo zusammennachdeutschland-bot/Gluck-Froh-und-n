@@ -202,15 +202,18 @@ check('P2: advance remainder cash offsets the next cycle instead of stranding', 
     'records account for the cash exactly once'
   );
 
-  // 6 completed lessons: advance covers 2, the next cycle of 4 is due
-  // 1600 − 200 remainder = 1400.
+  // FIX165-C settled-slot model: advance-covered l1-l2 keep their
+  // cycle slots, so cycle 1 (l1-l4) completes at l4: gross for the
+  // unsettled half 800 − 200 remainder = 600 due now; l5-l6 are an
+  // incomplete next cycle (not pulled into this demand).
   const lessons = [
     ...fourLessons(),
     lesson('l5', '2026-11-30', 1), lesson('l6', '2026-12-07', 2),
   ];
   const cycles = calculateDuePaymentCycles([student], [group], lessons, res.updatedPayments);
   assert.equal(cycles.length, 1);
-  assert.equal(cycles[0].amountDue, 1400);
+  assert.equal(cycles[0].amountDue, 600);
+  assert.deepEqual(cycles[0].lessonIds, ['l3', 'l4']);
   assert.equal(cycles[0].existingPaymentRecordId, 'adv_rem_rem');
 });
 

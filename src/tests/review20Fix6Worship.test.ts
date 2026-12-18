@@ -58,7 +58,7 @@ check('P3-2 race refresh keeps focus while busy', () => {
   assert.ok(!view.includes('disabled={busy}'),
     'disabled-while-focused drops focus to <body>');
   assert.ok(view.includes('aria-disabled={busy || undefined}'));
-  assert.ok(view.includes('if (!busy) void sync(store, name)'),
+  assert.ok(view.includes('if (!busy) void sync(name)'), // Fix165 K: sync re-reads latest store
     'taps while busy must be ignored');
   assert.ok(view.includes("busy ? 'animate-spin' : ''"),
     'busy spinner affordance stays');
@@ -66,12 +66,12 @@ check('P3-2 race refresh keeps focus while busy', () => {
 
 check('P3-2 Quran mark-read keeps focus while ayah loads', () => {
   const view = read('src/components/WorshipView.tsx');
-  assert.ok(!view.includes('disabled={!verse'),
+  assert.ok(!/(?<!aria-)disabled=\{!verse/.test(view),
     'disabling on every ayah advance drops keyboard focus');
-  assert.ok(view.includes('aria-disabled={(!verse && !verseError) || undefined}'));
-  assert.ok(view.includes('if (!verse && !verseError) return;'),
-    'markRead must ignore taps while loading');
-  // verseError still enables advancing offline (unchanged semantics).
+  // CrossC P3-9: error state also blocks advancing (ayah never shown).
+  assert.ok(view.includes('aria-disabled={!verse || undefined}'));
+  assert.ok(view.includes('if (!verse) return;'),
+    'markRead must ignore taps while loading or on error');
   assert.ok(view.includes('قرأتها — الآية اللي بعدها'));
 });
 
@@ -133,11 +133,13 @@ check('P3-4 toast is a body-portaled live region exempt from inert', () => {
     && !ctx.includes('{globalToastMsg && <GlobalToast'),
     'unconditional render — region exists before first message');
   // index.css PC-parking selector keys off these classes — keep them.
-  for (const cls of ['fixed', 'bottom-16', 'z-[9999]', 'rounded-full']) {
+  // FIX165 M12: bottom-16 -> safe-area calc above the dock; selector
+  // now keys off data-global-toast instead.
+  for (const cls of ['fixed', 'bottom-[calc(5.5rem+env(safe-area-inset-bottom,0px))]', 'z-[9999]', 'rounded-full']) {
     assert.ok(toast.includes(cls), `toast class ${cls} must stay for index.css`);
   }
   const css = read('src/index.css');
-  assert.ok(css.includes('.fixed.bottom-16.z-\\[9999\\].rounded-full'));
+  assert.ok(css.includes('[data-global-toast="true"].fixed.z-\\[9999\\].rounded-full'));
 });
 
 // Visual P3: OTA banner opaque surface + PC content-column inset.

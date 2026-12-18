@@ -1975,10 +1975,13 @@ await check('create_homework: no target fails', async () => {
 /* ------------------------------------------- reschedule / cancel lesson */
 await check('reschedule_lesson: date moves, time untouched', async () => {
   const { ctx, spies } = makeCtx();
-  const res = await executeTeacherCommand(makeCmd('reschedule_lesson', { lessonId: 'l1', newDate: '2026-12-05' }), ctx);
+  // calendar #11 past-guard: fixed 2026-12-05 went stale; target the
+  // Saturday after next Friday (future, off the Friday standing slot).
+  const newDate = addDays(nextFriday(), 1);
+  const res = await executeTeacherCommand(makeCmd('reschedule_lesson', { lessonId: 'l1', newDate }), ctx);
   assert.equal(res.ok, true);
-  assert.deepEqual(spies.updateLesson, [{ id: 'l1', updates: { date: '2026-12-05' } }]);
-  assert.match(res.message, /2026-12-05/);
+  assert.deepEqual(spies.updateLesson, [{ id: 'l1', updates: { date: newDate } }]);
+  assert.ok(res.message.includes(newDate));
 });
 
 await check('reschedule_lesson: completed lesson fails', async () => {

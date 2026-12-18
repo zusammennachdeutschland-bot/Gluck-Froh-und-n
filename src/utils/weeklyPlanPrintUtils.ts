@@ -1,5 +1,5 @@
 import { SchoolSettings } from '../types';
-import html2canvas from 'html2canvas';
+import { renderWithHtml2Canvas } from './html2canvasColorSanitize';
 import { jsPDF } from 'jspdf';
 import { Capacitor } from '@capacitor/core';
 import { Filesystem, Directory } from '@capacitor/filesystem';
@@ -1144,25 +1144,28 @@ export async function downloadSingleWeeklyPlanPdf(
       </div>
     `;
 
-    document.body.appendChild(container);
-
-    if (document.fonts && document.fonts.ready) {
-      try { await document.fonts.ready; } catch {}
-    }
-    await new Promise(resolve => setTimeout(resolve, 80));
-
-    const canvas = await html2canvas(container, {
-      scale: 2.2,
-      useCORS: true,
-      allowTaint: false,
-      logging: false,
-      backgroundColor: '#ffffff',
-      width: container.offsetWidth,
-      height: container.offsetHeight
-    });
-
-    if (document.body.contains(container)) {
-      document.body.removeChild(container);
+    // Review20 fix26 #5: container removed in finally — a render
+    // failure used to leak the offscreen export DOM into the page.
+    let canvas: HTMLCanvasElement;
+    try {
+      document.body.appendChild(container);
+      if (document.fonts && document.fonts.ready) {
+        try { await document.fonts.ready; } catch {}
+      }
+      await new Promise(resolve => setTimeout(resolve, 80));
+      canvas = await renderWithHtml2Canvas(container, {
+        scale: 2.2,
+        useCORS: true,
+        allowTaint: false,
+        logging: false,
+        backgroundColor: '#ffffff',
+        width: container.offsetWidth,
+        height: container.offsetHeight
+      });
+    } finally {
+      if (document.body.contains(container)) {
+        document.body.removeChild(container);
+      }
     }
 
     const imgData = canvas.toDataURL('image/jpeg', 0.98);
@@ -1349,25 +1352,28 @@ export async function downloadAllWeeklyPlansCombinedPdf(
       </div>
     `;
 
-    document.body.appendChild(container);
-
-    if (document.fonts && document.fonts.ready) {
-      try { await document.fonts.ready; } catch {}
-    }
-    await new Promise(resolve => setTimeout(resolve, 80));
-
-    const canvas = await html2canvas(container, {
-      scale: 2.2,
-      useCORS: true,
-      allowTaint: false,
-      logging: false,
-      backgroundColor: '#ffffff',
-      width: container.offsetWidth,
-      height: container.offsetHeight
-    });
-
-    if (document.body.contains(container)) {
-      document.body.removeChild(container);
+    // Review20 fix26 #5: container removed in finally — a render
+    // failure used to leak the offscreen export DOM into the page.
+    let canvas: HTMLCanvasElement;
+    try {
+      document.body.appendChild(container);
+      if (document.fonts && document.fonts.ready) {
+        try { await document.fonts.ready; } catch {}
+      }
+      await new Promise(resolve => setTimeout(resolve, 80));
+      canvas = await renderWithHtml2Canvas(container, {
+        scale: 2.2,
+        useCORS: true,
+        allowTaint: false,
+        logging: false,
+        backgroundColor: '#ffffff',
+        width: container.offsetWidth,
+        height: container.offsetHeight
+      });
+    } finally {
+      if (document.body.contains(container)) {
+        document.body.removeChild(container);
+      }
     }
 
     const imgData = canvas.toDataURL('image/jpeg', 0.98);

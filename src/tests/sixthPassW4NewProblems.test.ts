@@ -222,7 +222,7 @@ async function main() {
     assert.ok(src.includes('deadline: hasDeadline && deadlineDate ? deadlineDate : '), 'create path stores the date string as-is');
     assert.ok(src.includes('editHwDeadline'), 'edit path carries a deadline state');
     assert.ok(src.includes('deadline: editHwDeadline.trim()'), 'edit save passes the deadline through');
-    assert.ok(src.includes("setEditHwDeadline(hw.deadline ? String(hw.deadline).slice(0, 10) : '')"), 'edit prefill handles legacy ISO deadlines');
+    assert.ok(src.includes('setEditHwDeadline(homeworkDeadlineToCairoDateInput(hw.deadline))'), 'edit prefill converts legacy ISO deadlines to the Cairo calendar day');
     const syncSrc = readSrc('shared/homeworkStorageSync.ts');
     assert.ok(syncSrc.includes("'deadline'"), 'updateHomeworkAssignmentMetadata accepts deadline');
     const playerSrc = readSrc('pages/HomeworkPlayerPage.tsx');

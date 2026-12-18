@@ -1,6 +1,5 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
-import html2canvas from 'html2canvas';
 import { jsPDF } from 'jspdf';
 import { Capacitor } from '@capacitor/core';
 import { Filesystem, Directory } from '@capacitor/filesystem';
@@ -11,8 +10,40 @@ import { ensureDecorativeFonts } from '../shared/decorativeFonts';
 import { CertificateRenderer } from '../components/certificates/templates/CertificateRenderer';
 import { buildWhatsAppUrl, openWhatsAppUrl } from './phoneUtils';
 import { saveToPhoneSubfolderAndRegister, shareFileNative, APP_ROOT_FOLDER } from '../services/downloadedFilesService';
+import { renderWithHtml2Canvas } from './html2canvasColorSanitize';
+// Color conversion/sanitization lives in html2canvasColorSanitize (shared by
+// every canvas exporter); re-exported here for existing importers.
+export {
+  sanitizeModernCssColors,
+  convertColorToStandard,
+  oklchToRgb,
+  oklabToRgb
+} from './html2canvasColorSanitize';
 
 export const CERTIFICATES_FOLDER_NAME = `${APP_ROOT_FOLDER}/Certificates`;
+
+/** Review20 fix26 #6: whitespace-only title/recipient counts as empty. */
+export function nonEmptyCertText(value: string | undefined | null, fallback: string): string {
+  const trimmed = (value || '').trim();
+  return trimmed || fallback;
+}
+
+/**
+ * Review20 fix26 #1: share/WhatsApp failures were silent — the helpers
+ * returned false and most callers discard the boolean, so a failed
+ * render/share looked like nothing happened. Surface it here, once,
+ * for every caller.
+ */
+async function notifyCertShareFailure(what: string): Promise<void> {
+  try {
+    await Toast.show({
+      text: `⚠️ تعذّرت ${what} — لم يتم إرسال الشهادة. حاول مرة أخرى أو احفظها أولاً من زر الحفظ.`,
+      duration: 'long'
+    });
+  } catch {
+    // toast is best-effort; the false return still reaches callers
+  }
+}
 
 export interface ExportCertificateOptions {
   filename?: string;
@@ -21,255 +52,6 @@ export interface ExportCertificateOptions {
   scale?: number;
   notifyOnSuccess?: boolean;
   elementId?: string;
-}
-
-// Canvas helper for standard color conversion fallback
-let colorHelperCtx: CanvasRenderingContext2D | null = null;
-
-function getColorHelperCtx(): CanvasRenderingContext2D | null {
-  if (typeof document === 'undefined') return null;
-  if (!colorHelperCtx) {
-    const c = document.createElement('canvas');
-    c.width = 1;
-    c.height = 1;
-    colorHelperCtx = c.getContext('2d', { willReadFrequently: true });
-  }
-  return colorHelperCtx;
-}
-
-/**
- * Pure mathematical converter from OKLCH to standard RGB/RGBA.
- * Guaranteed to never output oklch(...) or throw errors in html2canvas.
- */
-export function oklchToRgb(oklchStr: string): string {
-  try {
-    const match = oklchStr.match(/oklch\(\s*([^/)]+?)(?:\s*\/\s*([^)]+))?\s*\)/i);
-    if (!match) return '#000000';
-
-    const parts = match[1].trim().split(/[\s,]+/);
-    if (parts.length < 3) return '#000000';
-
-    // Parse Lightness
-    let L = 0;
-    if (parts[0].endsWith('%')) {
-      L = parseFloat(parts[0]) / 100;
-    } else {
-      L = parseFloat(parts[0]);
-    }
-
-    // Parse Chroma
-    let C = 0;
-    if (parts[1].endsWith('%')) {
-      C = (parseFloat(parts[1]) / 100) * 0.4;
-    } else {
-      C = parseFloat(parts[1]);
-    }
-
-    // Parse Hue
-    let H = 0;
-    const hStr = parts[2].toLowerCase();
-    if (hStr === 'none') {
-      H = 0;
-    } else if (hStr.endsWith('deg')) {
-      H = parseFloat(hStr);
-    } else if (hStr.endsWith('rad')) {
-      H = (parseFloat(hStr) * 180) / Math.PI;
-    } else if (hStr.endsWith('turn')) {
-      H = parseFloat(hStr) * 360;
-    } else {
-      H = parseFloat(hStr) || 0;
-    }
-
-    // Parse Alpha
-    let alpha = 1;
-    const alphaStr = match[2] || (parts[3] ? parts[3] : null);
-    if (alphaStr) {
-      if (alphaStr.trim().endsWith('%')) {
-        alpha = parseFloat(alphaStr) / 100;
-      } else {
-        alpha = parseFloat(alphaStr);
-      }
-      if (isNaN(alpha)) alpha = 1;
-    }
-
-    // OKLCH -> OKLAB
-    const hRad = (H * Math.PI) / 180;
-    const a = C * Math.cos(hRad);
-    const b = C * Math.sin(hRad);
-
-    // OKLAB -> Linear sRGB
-    const l_ = L + 0.3963377774 * a + 0.2158037573 * b;
-    const m_ = L - 0.1055613458 * a - 0.0638541728 * b;
-    const s_ = L - 0.0894841775 * a - 1.2914855480 * b;
-
-    const l = l_ * l_ * l_;
-    const m = m_ * m_ * m_;
-    const s = s_ * s_ * s_;
-
-    const rLinear = +4.0767434753 * l - 3.3077115913 * m + 0.2309699292 * s;
-    const gLinear = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s;
-    const bLinear = -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s;
-
-    // Gamma transfer function to standard 8-bit sRGB
-    const toSrgb = (x: number): number => {
-      const clamped = Math.max(0, Math.min(1, isNaN(x) ? 0 : x));
-      const val = clamped <= 0.0031308 ? 12.92 * clamped : 1.055 * Math.pow(clamped, 1 / 2.4) - 0.055;
-      return Math.round(Math.max(0, Math.min(255, val * 255)));
-    };
-
-    const r = toSrgb(rLinear);
-    const g = toSrgb(gLinear);
-    const bVal = toSrgb(bLinear);
-
-    if (alpha < 0.999) {
-      return `rgba(${r}, ${g}, ${bVal}, ${Math.max(0, Math.min(1, alpha)).toFixed(3)})`;
-    }
-    return `rgb(${r}, ${g}, ${bVal})`;
-  } catch {
-    return '#000000';
-  }
-}
-
-/**
- * Pure mathematical converter from OKLAB to standard RGB/RGBA.
- */
-export function oklabToRgb(oklabStr: string): string {
-  try {
-    const match = oklabStr.match(/oklab\(\s*([^/)]+?)(?:\s*\/\s*([^)]+))?\s*\)/i);
-    if (!match) return '#000000';
-
-    const parts = match[1].trim().split(/[\s,]+/);
-    if (parts.length < 3) return '#000000';
-
-    let L = 0;
-    if (parts[0].endsWith('%')) {
-      L = parseFloat(parts[0]) / 100;
-    } else {
-      L = parseFloat(parts[0]);
-    }
-
-    const a = parseFloat(parts[1]) || 0;
-    const b = parseFloat(parts[2]) || 0;
-
-    let alpha = 1;
-    const alphaStr = match[2] || (parts[3] ? parts[3] : null);
-    if (alphaStr) {
-      if (alphaStr.trim().endsWith('%')) {
-        alpha = parseFloat(alphaStr) / 100;
-      } else {
-        alpha = parseFloat(alphaStr);
-      }
-      if (isNaN(alpha)) alpha = 1;
-    }
-
-    const l_ = L + 0.3963377774 * a + 0.2158037573 * b;
-    const m_ = L - 0.1055613458 * a - 0.0638541728 * b;
-    const s_ = L - 0.0894841775 * a - 1.2914855480 * b;
-
-    const l = l_ * l_ * l_;
-    const m = m_ * m_ * m_;
-    const s = s_ * s_ * s_;
-
-    const rLinear = +4.0767434753 * l - 3.3077115913 * m + 0.2309699292 * s;
-    const gLinear = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s;
-    const bLinear = -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s;
-
-    const toSrgb = (x: number): number => {
-      const clamped = Math.max(0, Math.min(1, isNaN(x) ? 0 : x));
-      const val = clamped <= 0.0031308 ? 12.92 * clamped : 1.055 * Math.pow(clamped, 1 / 2.4) - 0.055;
-      return Math.round(Math.max(0, Math.min(255, val * 255)));
-    };
-
-    const r = toSrgb(rLinear);
-    const g = toSrgb(gLinear);
-    const bVal = toSrgb(bLinear);
-
-    if (alpha < 0.999) {
-      return `rgba(${r}, ${g}, ${bVal}, ${Math.max(0, Math.min(1, alpha)).toFixed(3)})`;
-    }
-    return `rgb(${r}, ${g}, ${bVal})`;
-  } catch {
-    return '#000000';
-  }
-}
-
-/**
- * Converts any modern CSS color string into standard rgb/rgba/hex string.
- */
-export function convertColorToStandard(colorStr: string, fallback = 'rgba(255, 255, 255, 1)'): string {
-  if (!colorStr) return fallback;
-  const lower = colorStr.toLowerCase().trim();
-
-  if (lower.includes('oklch(')) {
-    return oklchToRgb(colorStr);
-  }
-  if (lower.includes('oklab(')) {
-    return oklabToRgb(colorStr);
-  }
-
-  const ctx = getColorHelperCtx();
-  if (ctx) {
-    try {
-      ctx.fillStyle = 'transparent';
-      ctx.fillStyle = colorStr;
-      const res = ctx.fillStyle;
-      if (res && res !== 'transparent' && !res.includes('oklch') && !res.includes('oklab')) {
-        return res;
-      }
-    } catch {
-      // ignore
-    }
-  }
-
-  if (lower.includes('white') || lower.includes('255') || lower.includes('fff') || lower.includes('slate-100') || lower.includes('slate-50')) {
-    return 'rgba(255, 255, 255, 0.95)';
-  }
-
-  return fallback;
-}
-
-/**
- * Replaces all occurrences of oklab(...), oklch(...), color-mix(...), color(...), and light-dark(...) in a CSS string with standard rgba/rgb.
- */
-export function sanitizeModernCssColors(cssValue: string): string {
-  if (!cssValue || typeof cssValue !== 'string') return cssValue;
-  if (
-    !cssValue.includes('oklab') &&
-    !cssValue.includes('oklch') &&
-    !cssValue.includes('color-mix') &&
-    !cssValue.includes('color(') &&
-    !cssValue.includes('light-dark')
-  ) {
-    return cssValue;
-  }
-
-  let result = cssValue;
-
-  // 1. Replace oklch(...)
-  if (result.includes('oklch')) {
-    result = result.replace(/oklch\((?:[^)(]+|\((?:[^)(]+|\([^)(]*\))*\))*\)/gi, match => oklchToRgb(match));
-  }
-
-  // 2. Replace oklab(...)
-  if (result.includes('oklab')) {
-    result = result.replace(/oklab\((?:[^)(]+|\((?:[^)(]+|\([^)(]*\))*\))*\)/gi, match => oklabToRgb(match));
-  }
-
-  // 3. Replace color-mix(...) or color(...)
-  if (result.includes('color-mix') || result.includes('color(')) {
-    result = result.replace(/(?:color-mix|color)\((?:[^)(]+|\((?:[^)(]+|\([^)(]*\))*\))*\)/gi, match => {
-      return convertColorToStandard(match, 'transparent');
-    });
-  }
-
-  // 4. Replace light-dark(...)
-  if (result.includes('light-dark')) {
-    result = result.replace(/light-dark\(\s*([^,]+?)\s*,\s*([^)]+?)\s*\)/gi, (_, light) => {
-      return sanitizeModernCssColors(light.trim());
-    });
-  }
-
-  return result;
 }
 
 /**
@@ -459,7 +241,15 @@ if (typeof window !== 'undefined') {
 }
 
 /**
- * Sanitizes the cloned DOM document before html2canvas rendering.
+ * Certificate-specific clone prep before html2canvas rendering: force
+ * light mode, make the capture target visible, pin certificate fonts.
+ * Modern-color sanitization (oklch/color()/color-mix -> rgb) is done
+ * by renderWithHtml2Canvas for every exporter — see
+ * html2canvasColorSanitize.ts. Stylesheet text is deliberately NOT
+ * rewritten and stylesheet <link>s are NOT duplicated into the clone:
+ * html2canvas clones the whole document (links included) and only
+ * reads computed styles; rewriting rules containing var() turned
+ * those colors transparent.
  */
 function sanitizeClonedDocument(clonedDoc: Document, targetEl?: HTMLElement | null): void {
   clonedDoc.documentElement.classList.remove('dark');
@@ -472,17 +262,22 @@ function sanitizeClonedDocument(clonedDoc: Document, targetEl?: HTMLElement | nu
     targetEl.style.opacity = '1';
     targetEl.style.visibility = 'visible';
     targetEl.style.display = 'block';
+    // Duck-typed style access: clone elements live in the html2canvas
+    // iframe realm, so `instanceof HTMLElement` (main realm) is false
+    // for them — that silently disabled the old clone color bake.
+    targetEl.querySelectorAll('*').forEach(node => {
+      const style = (node as HTMLElement).style;
+      if (style) {
+        style.animation = 'none';
+        style.transition = 'none';
+      }
+    });
   }
 
   if (clonedDoc.head) {
     const styleElem = clonedDoc.createElement('style');
     styleElem.id = 'cloned-cert-fonts-and-shaping';
     styleElem.textContent = `
-      *, *::before, *::after {
-        --tw-shadow-color: rgba(0, 0, 0, 0.1) !important;
-        --tw-ring-color: rgba(59, 130, 246, 0.5) !important;
-        --tw-ring-offset-color: #ffffff !important;
-      }
       .font-arabic-serif {
         font-family: 'Amiri', 'Traditional Arabic', 'Scheherazade New', 'Cairo', serif !important;
         font-feature-settings: "liga" 1, "calt" 1, "dlig" 1 !important;
@@ -511,89 +306,6 @@ function sanitizeClonedDocument(clonedDoc: Document, targetEl?: HTMLElement | nu
       }
     `;
     clonedDoc.head.appendChild(styleElem);
-
-    if (typeof document !== 'undefined' && document.head) {
-      const links = document.head.querySelectorAll('link[rel="stylesheet"]');
-      links.forEach(link => {
-        const clonedLink = link.cloneNode(true) as HTMLLinkElement;
-        clonedDoc.head.appendChild(clonedLink);
-      });
-    }
-  }
-
-  const iframeWin = clonedDoc.defaultView || (typeof window !== 'undefined' ? window : null);
-
-  // 1. Sanitize all <style> tags in the cloned document
-  const styleTags = clonedDoc.querySelectorAll('style');
-  styleTags.forEach(style => {
-    if (style.textContent && (style.textContent.includes('oklch') || style.textContent.includes('oklab') || style.textContent.includes('color-mix') || style.textContent.includes('color(') || style.textContent.includes('light-dark'))) {
-      style.textContent = sanitizeModernCssColors(style.textContent);
-    }
-  });
-
-  // 2. Sanitize inline attributes and computed styles on target elements
-  const root = targetEl || clonedDoc.body || clonedDoc.documentElement;
-  if (!root) return;
-
-  const allElements = [root, ...Array.from(root.querySelectorAll('*'))];
-
-  for (const node of allElements) {
-    if (node instanceof HTMLElement || node instanceof SVGElement) {
-      node.style.animation = 'none';
-      node.style.transition = 'none';
-
-      const rawStyle = node.getAttribute('style');
-      if (rawStyle && (rawStyle.includes('oklch') || rawStyle.includes('oklab') || rawStyle.includes('color-mix') || rawStyle.includes('color(') || rawStyle.includes('light-dark'))) {
-        node.setAttribute('style', sanitizeModernCssColors(rawStyle));
-      }
-
-      // Explicitly bake sanitized color values into inline styles so html2canvas never relies on unparsed CSS variables
-      if (iframeWin && typeof iframeWin.getComputedStyle === 'function') {
-        try {
-          const comp = iframeWin.getComputedStyle(node);
-          if (comp) {
-            const propsToCheck = [
-              'color',
-              'background-color',
-              'border-top-color',
-              'border-right-color',
-              'border-bottom-color',
-              'border-left-color',
-              'outline-color',
-              'box-shadow',
-              'text-shadow'
-            ];
-            for (const p of propsToCheck) {
-              const val = comp.getPropertyValue(p);
-              if (val && (val.includes('oklch') || val.includes('oklab') || val.includes('color-mix') || val.includes('color(') || val.includes('light-dark'))) {
-                node.style.setProperty(p, sanitizeModernCssColors(val), 'important');
-              }
-            }
-          }
-        } catch {
-          // ignore
-        }
-      }
-
-      if (node.hasAttribute('fill')) {
-        const fill = node.getAttribute('fill');
-        if (fill && (fill.includes('oklch') || fill.includes('oklab') || fill.includes('color-mix') || fill.includes('color('))) {
-          node.setAttribute('fill', sanitizeModernCssColors(fill));
-        }
-      }
-      if (node.hasAttribute('stroke')) {
-        const stroke = node.getAttribute('stroke');
-        if (stroke && (stroke.includes('oklch') || stroke.includes('oklab') || stroke.includes('color-mix') || stroke.includes('color('))) {
-          node.setAttribute('stroke', sanitizeModernCssColors(stroke));
-        }
-      }
-      if (node.hasAttribute('stop-color')) {
-        const stopColor = node.getAttribute('stop-color');
-        if (stopColor && (stopColor.includes('oklch') || stopColor.includes('oklab') || stopColor.includes('color-mix') || stopColor.includes('color('))) {
-          node.setAttribute('stop-color', sanitizeModernCssColors(stopColor));
-        }
-      }
-    }
   }
 }
 
@@ -609,8 +321,9 @@ export async function renderCertificateToCanvas(
   // Yield thread immediately so React UI updates spinner state
   await new Promise(resolve => setTimeout(resolve, 50));
 
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
   const timeoutPromise = new Promise<never>((_, reject) => {
-    setTimeout(() => reject(new Error('Certificate rendering timed out after 20 seconds')), 20000);
+    timeoutId = setTimeout(() => reject(new Error('Certificate rendering timed out after 20 seconds')), 20000);
   });
 
   const isNative = Capacitor.isNativePlatform();
@@ -632,7 +345,7 @@ export async function renderCertificateToCanvas(
         const certData: Partial<CertificateRecord> = target;
 
         tempContainer = document.createElement('div');
-        tempContainer.id = `temp-cert-export-${Date.now()}`;
+        tempContainer.id = `temp-cert-export-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
         tempContainer.style.position = 'fixed';
         tempContainer.style.top = '0';
         tempContainer.style.left = '0';
@@ -655,7 +368,7 @@ export async function renderCertificateToCanvas(
             },
             React.createElement(CertificateRenderer, {
               certificate: certData,
-              elementId: `inner-render-${Date.now()}`,
+              elementId: `inner-render-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
               className: 'w-[1200px] h-[848px] max-w-none shadow-none rounded-none'
             })
           )
@@ -672,9 +385,17 @@ export async function renderCertificateToCanvas(
               img =>
                 new Promise(res => {
                   if (img.complete) return res(true);
-                  img.onload = () => res(true);
-                  img.onerror = () => res(true);
-                  setTimeout(() => res(true), 2500);
+                  // Review20 fix26 #5: clear handlers + timer on settle
+                  // instead of leaking them on the detached container.
+                  const done = () => {
+                    clearTimeout(timer);
+                    img.onload = null;
+                    img.onerror = null;
+                    res(true);
+                  };
+                  const timer = setTimeout(done, 2500);
+                  img.onload = done;
+                  img.onerror = done;
                 })
             )
           );
@@ -721,7 +442,7 @@ export async function renderCertificateToCanvas(
 
       let canvas: HTMLCanvasElement;
       try {
-        canvas = await html2canvas(elementToCapture, {
+        canvas = await renderWithHtml2Canvas(elementToCapture, {
           scale: chosenScale,
           useCORS: true,
           allowTaint: false,
@@ -742,7 +463,7 @@ export async function renderCertificateToCanvas(
           // appended duplicate stylesheet clones and baked inline styles
           // into the on-screen preview, with no restore. The retry's
           // onclone below already sanitizes the html2canvas clone.
-          canvas = await html2canvas(elementToCapture, {
+          canvas = await renderWithHtml2Canvas(elementToCapture, {
             scale: Math.min(chosenScale, 1.5),
             useCORS: true,
             allowTaint: true,
@@ -763,26 +484,32 @@ export async function renderCertificateToCanvas(
 
       return canvas;
     } finally {
-      if (rootToUnmount && tempContainer) {
-        setTimeout(() => {
-          try {
-            rootToUnmount?.unmount();
-          } catch (err) {
-            console.warn('Error unmounting offscreen cert root:', err);
-          }
-          if (tempContainer && document.body.contains(tempContainer)) {
-            try {
-              document.body.removeChild(tempContainer);
-            } catch (err) {
-              console.warn('Error removing offscreen cert container:', err);
-            }
-          }
-        }, 50);
+      // Review20 fix26 #5: cleanup runs even when createRoot/render
+      // threw before rootToUnmount was set, and immediately — the old
+      // deferred cleanup leaked the container if the page navigated
+      // or the timeout race rejected first.
+      if (rootToUnmount) {
+        try {
+          rootToUnmount.unmount();
+        } catch (err) {
+          console.warn('Error unmounting offscreen cert root:', err);
+        }
+      }
+      if (tempContainer && document.body.contains(tempContainer)) {
+        try {
+          document.body.removeChild(tempContainer);
+        } catch (err) {
+          console.warn('Error removing offscreen cert container:', err);
+        }
       }
     }
   })();
 
-  return Promise.race([renderPromise, timeoutPromise]);
+  try {
+    return await Promise.race([renderPromise, timeoutPromise]);
+  } finally {
+    if (timeoutId) clearTimeout(timeoutId);
+  }
 }
 
 /**
@@ -807,7 +534,7 @@ export async function exportCertificateAsImage(
       ? (target.recipientName || target.studentName || '')
       : '';
     const certTitle = typeof target === 'object' && !(target instanceof HTMLElement)
-      ? (target.courseOrLevelTitle || target.title || filename)
+      ? nonEmptyCertText(target.courseOrLevelTitle, nonEmptyCertText(target.title, filename))
       : filename;
 
     const reg = await saveToPhoneSubfolderAndRegister({
@@ -866,7 +593,7 @@ export async function exportCertificateAsPdf(
       ? (target.recipientName || target.studentName || '')
       : '';
     const certTitle = typeof target === 'object' && !(target instanceof HTMLElement)
-      ? (target.courseOrLevelTitle || target.title || filename)
+      ? nonEmptyCertText(target.courseOrLevelTitle, nonEmptyCertText(target.title, filename))
       : filename;
 
     const reg = await saveToPhoneSubfolderAndRegister({
@@ -902,11 +629,11 @@ export async function saveCertificateToPhoneFolder(
   format: 'pdf' | 'png' = 'pdf',
   options: { filename?: string; elementId?: string } = {}
 ): Promise<{ success: boolean; path: string; message: string }> {
-  const recipient = typeof target === 'object' && !(target instanceof HTMLElement) 
-    ? (target.recipientName || target.studentName || 'Student')
+  const recipient = typeof target === 'object' && !(target instanceof HTMLElement)
+    ? nonEmptyCertText(target.recipientName, nonEmptyCertText(target.studentName, 'Student'))
     : 'Student';
   const title = typeof target === 'object' && !(target instanceof HTMLElement)
-    ? (target.courseOrLevelTitle || target.title || 'Certificate')
+    ? nonEmptyCertText(target.courseOrLevelTitle, nonEmptyCertText(target.title, 'Certificate'))
     : 'Certificate';
 
   const baseFilename = options.filename || `${recipient}_${title}`.replace(/\s+/g, '_');
@@ -981,8 +708,8 @@ export async function saveAllCertificatesToPhoneFolder(
 
   for (let i = 0; i < certificatesList.length; i++) {
     const cert = certificatesList[i];
-    const recipient = cert.recipientName || cert.studentName || 'Student';
-    const title = cert.courseOrLevelTitle || cert.title || 'Certificate';
+    const recipient = nonEmptyCertText(cert.recipientName, nonEmptyCertText(cert.studentName, 'Student'));
+    const title = nonEmptyCertText(cert.courseOrLevelTitle, nonEmptyCertText(cert.title, 'Certificate'));
     const filename = `${recipient}_${title}_${cert.id.slice(-4)}`.replace(/\s+/g, '_');
 
     if (onProgress) {
@@ -1020,8 +747,8 @@ export async function saveAllCertificatesToPhoneFolder(
  * (same student/title, new score) was downloaded again.
  */
 export function buildCertificateDownloadFilename(cert: Partial<CertificateRecord>): string {
-  const recipient = cert.recipientName || cert.studentName || 'Student';
-  const title = cert.courseOrLevelTitle || cert.title || 'Certificate';
+  const recipient = nonEmptyCertText(cert.recipientName, nonEmptyCertText(cert.studentName, 'Student'));
+  const title = nonEmptyCertText(cert.courseOrLevelTitle, nonEmptyCertText(cert.title, 'Certificate'));
   const idSuffix = cert.id ? `_${cert.id.slice(-4)}` : '';
   const stamp = new Date().toISOString().replace(/[-:.]/g, '').replace('T', '_').replace('Z', '');
   return `${recipient}_${title}${idSuffix}_${stamp}`.replace(/\s+/g, '_');
@@ -1058,6 +785,8 @@ export async function shareCertificate(
   format: 'pdf' | 'png' = 'png',
   elementId?: string
 ): Promise<boolean> {
+  title = nonEmptyCertText(title, 'Student Certificate');
+  recipientName = nonEmptyCertText(recipientName, 'Student');
   try {
     const safeBase = `Certificate_${recipientName.replace(/\s+/g, '_')}`;
 
@@ -1080,7 +809,11 @@ export async function shareCertificate(
         showNativeToast: true
       });
 
-      if (Capacitor.isNativePlatform() && reg.nativeUri) {
+      if (Capacitor.isNativePlatform()) {
+        if (!reg.nativeUri) {
+          await notifyCertShareFailure('مشاركة الشهادة');
+          return false;
+        }
         const shareResult = await shareFileNative(reg.nativeUri, safeFilename, 'مشاركة شهادة PDF');
         // 'failed': the helper already showed a clear error toast; the file
         // stays saved in Documents/Gluck_Lernstudio/Certificates.
@@ -1106,7 +839,11 @@ export async function shareCertificate(
         showNativeToast: true
       });
 
-      if (Capacitor.isNativePlatform() && reg.nativeUri) {
+      if (Capacitor.isNativePlatform()) {
+        if (!reg.nativeUri) {
+          await notifyCertShareFailure('مشاركة الشهادة');
+          return false;
+        }
         const shareResult = await shareFileNative(reg.nativeUri, safeFilename, 'مشاركة صورة الشهادة');
         // 'failed': the helper already showed a clear error toast; the file
         // stays saved in Documents/Gluck_Lernstudio/Certificates.
@@ -1122,6 +859,7 @@ export async function shareCertificate(
       return true;
     }
     console.error('Error sharing certificate:', error);
+    await notifyCertShareFailure('مشاركة الشهادة');
     return false;
   }
 }
@@ -1155,6 +893,9 @@ export async function sendCertificateWhatsApp(
     phoneNumber = secondArg || (firstArg as any).parentPhone || (firstArg as any).studentPhone;
   }
 
+  recipientName = nonEmptyCertText(recipientName, 'Student');
+  title = nonEmptyCertText(title, 'Zertifikat');
+  teacherName = nonEmptyCertText(teacherName, 'Deutschlehrer');
   const isArabic = /[\u0600-\u06FF]/.test(recipientName) || /[\u0600-\u06FF]/.test(title) || certRecord?.language === 'ar';
   
   let message = '';
@@ -1197,7 +938,11 @@ export async function sendCertificateWhatsApp(
     });
 
     // 3. Native Mobile Platform (Android / iOS via Capacitor)
-    if (Capacitor.isNativePlatform() && reg.nativeUri) {
+    if (Capacitor.isNativePlatform()) {
+      if (!reg.nativeUri) {
+        await notifyCertShareFailure('إرسال الشهادة عبر واتساب');
+        return false;
+      }
       const shareResult = await shareFileNative(reg.nativeUri, safeFilename, 'إرسال الشهادة عبر واتساب');
       if (shareResult === 'shared') {
         // WhatsApp text is a SEPARATE step, after the file share succeeds —
@@ -1257,9 +1002,10 @@ export async function sendCertificateWhatsApp(
     return true;
   } catch (err) {
     console.error('Error in sendCertificateWhatsApp:', err);
-    // Fallback to text link if rendering fails
-    const url = buildWhatsAppUrl(phoneNumber, message);
-    openWhatsAppUrl(url);
+    // Review20 fix26 #1: do NOT open a text-only WhatsApp chat when the
+    // certificate render/save failed — it looked like a successful send
+    // with the certificate silently missing.
+    await notifyCertShareFailure('إرسال الشهادة عبر واتساب');
     return false;
   }
 }

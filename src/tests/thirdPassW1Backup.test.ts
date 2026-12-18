@@ -104,7 +104,9 @@ async function withFastFlush<T>(fn: () => Promise<T>): Promise<T> {
       done = true;
     });
   while (!done) {
-    await storage.flushPendingWrites();
+    // R20-syncfix: flush rethrows the first write failure; the harness
+    // asserts on fn's own result/error, so don't let the pump throw.
+    try { await storage.flushPendingWrites(); } catch { /* asserted via fn */ }
     await new Promise((r) => setTimeout(r, 5));
   }
   await p;

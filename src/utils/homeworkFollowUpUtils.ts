@@ -31,9 +31,8 @@ export interface PendingFollowUp {
   needsFollowUpCount?: number;
 }
 
-export function getPendingHomeworkFollowUps(lessons: Lesson[], groups: Group[]): PendingFollowUp[] {
+export function getPendingHomeworkFollowUps(lessons: Lesson[], groups: Group[], now: Date = new Date()): PendingFollowUp[] {
   const pending: PendingFollowUp[] = [];
-  const now = new Date();
   const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
 
   for (const group of groups) {
@@ -136,7 +135,7 @@ export function buildOnlineAwareHomeworkFollowUps(params: {
   const resultsByKey = new Map<string, PendingFollowUp>();
 
   // 1. Seed with traditional schedule-window pending follow-ups for groups
-  const traditionalItems = getPendingHomeworkFollowUps(lessons, activeGroups);
+  const traditionalItems = getPendingHomeworkFollowUps(lessons, activeGroups, now);
   for (const item of traditionalItems) {
     const linkInfo = resolveLinkedOnlineHomeworkForLesson(item.latestCompletedLesson, assignments, {
       currentOwnerUid,
@@ -333,6 +332,66 @@ export interface SeparatedHomeworkTrackingLists {
 }
 
 /**
+ * FIX165-G (10 P2): Mark Done for a standalone online assignment has
+ * no real lesson to stamp homeworkFollowUpSentAt on (the lesson is
+ * synthetic), so it was a no-op and the badge never cleared. Persist
+ * a device-local dismissed marker keyed by assignmentId; the lists
+ * below skip dismissed assignments. Entries older than 30 days are
+ * pruned (the 8-day window hides them long before).
+ */
+const DISMISSED_FOLLOWUP_STORAGE_KEY = 'glueck_hw_followup_dismissed_v1';
+
+function readDismissedFollowUpIds(): Set<string> {
+  try {
+    if (typeof localStorage === 'undefined') return new Set();
+    const raw = localStorage.getItem(DISMISSED_FOLLOWUP_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return new Set();
+    const cutoff = Date.now() - 30 * 24 * 60 * 60 * 1000;
+    // CROSS165-X4: a far-future stamp (clock skew/corrupt storage)
+    // never aged out and hid the follow-up forever.
+    const horizon = Date.now() + 24 * 60 * 60 * 1000;
+    return new Set(
+      Object.entries(parsed)
+        .filter(([, at]) => typeof at === 'number' && at >= cutoff && at <= horizon)
+        .map(([id]) => id)
+    );
+  } catch {
+    return new Set();
+  }
+}
+
+export function markHomeworkFollowUpDismissed(assignmentId: string): void {
+  const id = String(assignmentId || '').trim();
+  if (!id) return;
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const cutoff = Date.now() - 30 * 24 * 60 * 60 * 1000;
+    const raw = localStorage.getItem(DISMISSED_FOLLOWUP_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    const next: Record<string, number> = {};
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const horizon = Date.now() + 24 * 60 * 60 * 1000;
+      for (const [k, at] of Object.entries(parsed)) {
+        if (typeof at === 'number' && at >= cutoff && at <= horizon) next[k] = at;
+      }
+    }
+    next[id] = Date.now();
+    next[sanitizeDocId(id)] = Date.now();
+    localStorage.setItem(DISMISSED_FOLLOWUP_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // Storage full/blocked: the item reappears, never a crash.
+  }
+}
+
+export function isHomeworkFollowUpDismissed(assignmentId: string): boolean {
+  const id = String(assignmentId || '').trim();
+  if (!id) return false;
+  const dismissed = readDismissedFollowUpIds();
+  return dismissed.has(id) || dismissed.has(sanitizeDocId(id));
+}
+
+/**
  * Separates Dashboard Homework Tracking items into two strictly disjoint lists:
  * - `normalFollowUps`: Only regular/offline homework follow-up items (`hasOnlineHomework: false`),
  *   preserving traditional schedule-window tracking without mixing any online homework data.
@@ -370,7 +429,7 @@ export function buildSeparatedHomeworkTrackingLists(params: {
   const activeStudents = (students || []).filter((s) => s && !s.deleted && s.status !== 'archived');
 
   // 1. Normal Homework: regular/offline homework items only (exclude lessons whose follow-up is an online homework assignment)
-  const rawTraditional = getPendingHomeworkFollowUps(lessons, activeGroups);
+  const rawTraditional = getPendingHomeworkFollowUps(lessons, activeGroups, now);
   const normalFollowUps: PendingFollowUp[] = rawTraditional
     .filter((item) => !item.latestCompletedLesson?.report?.onlineHomeworkAssignmentId?.trim())
     .map((item) => ({
@@ -394,6 +453,33 @@ export function buildSeparatedHomeworkTrackingLists(params: {
       item.latestCompletedLesson?.report?.onlineHomeworkAssignmentId ||
       ''
     ).trim();
+    // Review20 army19 (widget count): the same assignment linked from
+    // a group lesson AND a private lesson counted twice in the widget
+    // badge while the modal listed it under both scopes.
+    if (hwId && (seenAssignmentIds.has(hwId) || seenAssignmentIds.has(sanitizeDocId(hwId)))) {
+      continue;
+    }
+    if (hwId && !ignoreBrowserLocalFlags && isHomeworkFollowUpDismissed(hwId)) continue;
+    const linkedAssignment = item.onlineLinkValidation.assignment;
+    // Closed assignments need no follow-up; >8-day assignments are
+    // hidden from follow-up lists (Abdo 2026-12-10) — the widget
+    // badge must count what the list actually shows.
+    if (linkedAssignment?.status === 'closed') continue;
+    if (linkedAssignment && !isHomeworkAssignmentWithinFollowUpWindow(linkedAssignment, now.getTime())) {
+      continue;
+    }
+    // FIX165-G (10 P3): not_found/unauthorized links have no
+    // assignment, so the window check above never ran and the badge
+    // counted them forever. Use the lesson date as the age proxy.
+    if (
+      !linkedAssignment &&
+      !isHomeworkAssignmentWithinFollowUpWindow(
+        { createdAt: item.latestCompletedLesson?.date },
+        now.getTime()
+      )
+    ) {
+      continue;
+    }
     if (hwId) {
       seenAssignmentIds.add(hwId);
       seenAssignmentIds.add(sanitizeDocId(hwId));
@@ -410,9 +496,23 @@ export function buildSeparatedHomeworkTrackingLists(params: {
   const todayStr = formatLocalDate(now);
 
   for (const hw of assignments || []) {
-    if (!hw || !hw.id || (hw as any).deleted || hw.status === 'deleted') continue;
+    if (!hw || !hw.id || (hw as any).deleted || hw.status === 'deleted' || hw.status === 'closed') continue;
+    // Review20 army19: >8-day assignments are hidden from follow-up
+    // lists; counting them kept the widget badge alive forever.
+    if (!isHomeworkAssignmentWithinFollowUpWindow(hw, now.getTime())) continue;
+    // An assignment for an archived/deleted group is not a live
+    // follow-up (it used to fall through as a nameless student item).
+    if (
+      hw.groupId &&
+      hw.groupId !== 'all' &&
+      (groups || []).some((g) => g && g.id === hw.groupId && (g.deleted || g.status === 'archived'))
+    ) {
+      continue;
+    }
     const safeId = sanitizeDocId(hw.id);
     if (seenAssignmentIds.has(hw.id) || seenAssignmentIds.has(safeId)) continue;
+    // FIX165-G (10 P2): standalone Mark Done dismissal.
+    if (!ignoreBrowserLocalFlags && isHomeworkFollowUpDismissed(hw.id)) continue;
 
     const validation = isOnlineHomeworkValid(hw, {
       currentOwnerUid: cleanCurrentUid || undefined,

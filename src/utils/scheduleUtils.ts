@@ -1,4 +1,4 @@
-import { Group, GroupScheduleSlot, GroupWeeklySession, Lesson, ScheduleRecurrence } from '../types';
+import { Group, GroupScheduleSlot, GroupWeeklySession, Lesson, ScheduleRecurrence, Student } from '../types';
 import { parseLocalDate, formatLocalDate, normalizeDateToISO } from './timeUtils';
 import { resolveActiveMeetingLinkForLesson } from '../services/zoomSessionStandardizer';
 import { getGroupMeetingLink, isMeetGroup } from './groupPlatformUtils';
@@ -353,7 +353,8 @@ export interface StandingConflictedSlot {
 
 /**
  * Review20 pass9 core #6: which of a group's standing slots collide
- * with ANOTHER group's standing slot (same weekday, overlapping
+ * with ANOTHER group's standing slot — or, pass11 core #5, with the
+ * group's own earlier-listed slot (same weekday, overlapping
  * time+duration, recurrence parities that actually meet — weekly
  * meets both biweekly parities, biweekly_a never meets biweekly_b)?
  * Pure slot-vs-slot, so every external-sync path (create, edit,
@@ -381,11 +382,47 @@ export function findStandingConflictedSlots(
   const durationOf = (g: Partial<Group>) =>
     Math.max(15, Number(g.lessonDurationMinutes || (g as any).duration || 60));
   const conflicted: StandingConflictedSlot[] = [];
-  for (const slot of getGroupScheduleSlots(group)) {
+  const ownSlots = getGroupScheduleSlots(group);
+  // Pass12 core #1: indices of slots already deferred in this pass
+  // (own or cross-group). A deferred slot never materializes
+  // lessons, so it must not act as the own-slot occupant for a
+  // later slot — 17:00 + 17:30 + 18:00 deferred BOTH later slots
+  // (18:00 against the never-created 17:30) while generation
+  // creates the back-to-back 18:00 lessons, leaving them with no
+  // Zoom/Calendar series.
+  const deferredSlotIdx = new Set<number>();
+  for (let slotIdx = 0; slotIdx < ownSlots.length; slotIdx++) {
+    const slot = ownSlots[slotIdx];
     const weekday = getDayNumber(slot.day);
     if (weekday < 0) continue;
     const start = toMins(slot.time);
     const end = start + durationOf(group);
+    // Pass11 core #5: the group's OWN two overlapping standing
+    // slots were never deferred — Zoom/Calendar series were
+    // created for both while lesson generation (same-group
+    // probes) materializes only the first. Defer the later-listed
+    // slot, occupant = the own earlier slot. Exact duplicate
+    // slots are exempt: they are one slot (reconcile dedupes
+    // them), and deferring by weekday+time key would defer both.
+    const ownHit = ownSlots.slice(0, slotIdx).find((s, earlierIdx) => {
+      if (deferredSlotIdx.has(earlierIdx)) return false;
+      if (getDayNumber(s.day) !== weekday) return false;
+      const oStart = toMins(s.time);
+      if (oStart === start) return false;
+      return start < oStart + durationOf(group) && oStart < end;
+    });
+    if (ownHit) {
+      deferredSlotIdx.add(slotIdx);
+      conflicted.push({
+        day: slot.day,
+        time: normalizeTime(slot.time) || slot.time,
+        weekday,
+        occupantGroupId: group.id || '',
+        occupantName: group.name || 'حصة أخرى',
+        occupantTime: normalizeTime(ownHit.time) || ownHit.time,
+      });
+      continue;
+    }
     for (const other of allGroups || []) {
       if (!other || !other.id || other.id === group.id) continue;
       if (other.deleted || other.status === 'archived') continue;
@@ -396,6 +433,7 @@ export function findStandingConflictedSlots(
         return start < oStart + durationOf(other) && oStart < end;
       });
       if (hit) {
+        deferredSlotIdx.add(slotIdx);
         conflicted.push({
           day: slot.day,
           time: normalizeTime(slot.time) || slot.time,
@@ -578,6 +616,198 @@ export function buildProjectedSlotTombstones(
   return tombstones;
 }
 
+
+/**
+ * Cross-fix P2-1: the group fields that DEFINE the standing slots.
+ * Only an edit to one of these can mean "the schedule was (re)set onto
+ * a slot after a row there was deleted/cancelled". A price/name/
+ * student edit bumps group.updatedAt too and must never resurrect a
+ * deliberately deleted/cancelled occurrence.
+ */
+export const GROUP_SCHEDULE_FIELDS = [
+  'schedules', 'scheduleDays', 'scheduleTime', 'scheduleDayTimes',
+  'scheduleRecurrence', 'biweeklyAnchorDate', 'schedule',
+] as const;
+
+/**
+ * When the group's schedule fields last changed, from the per-field
+ * stamps stampFieldTimestamps writes on every group edit
+ * (_fieldUpdatedAt). Legacy groups with NO field stamps at all fall
+ * back to updatedAt (pre-stamp behaviour — the Yomna heal); once any
+ * stamp exists, a missing schedule stamp means the schedule has not
+ * been touched since stamping began, so there is no schedule-move
+ * evidence and undefined is returned.
+ */
+export function groupScheduleChangedAt(group: any): number | undefined {
+  if (!group || typeof group !== 'object') return undefined;
+  const stamps = group._fieldUpdatedAt;
+  if (!stamps || typeof stamps !== 'object' || Object.keys(stamps).length === 0) {
+    const legacy = Number(group.updatedAt || 0);
+    return legacy > 0 ? legacy : undefined;
+  }
+  let latest = 0;
+  for (const field of GROUP_SCHEDULE_FIELDS) {
+    const v = Number(stamps[field] || 0);
+    if (Number.isFinite(v) && v > latest) latest = v;
+  }
+  return latest > 0 ? latest : undefined;
+}
+
+/**
+ * Cross-fix P2-1: does the lesson carry teacher data (report content,
+ * notes, homework, recording links, attendance, payments)? This is
+ * the data half of isHistoricalOrLockedLesson (lessonUtils), shared
+ * here so the projector and the generators use ONE definition — the
+ * old inlined projector copy protected far less, and a cancelled row
+ * carrying homework/quiz/notes/recording was overwritten in place.
+ * Default-only values do NOT count (pending payment, 'assigned'
+ * homework, amountPaid 0, participationScore 0, savedAt, zoom link,
+ * grainMeta, pending-only studentPayments entries), so a freshly
+ * stamped report skeleton stays sweepable. Status/date/deleted terms
+ * are NOT here — callers add their own.
+ */
+export function lessonCarriesTeacherData(lesson: any): boolean {
+  if (!lesson || typeof lesson !== 'object') return true;
+  const isDefaultStudentPaymentEntry = (entry: any): boolean => {
+    if (!entry || typeof entry !== 'object') return !entry;
+    const status = entry.status ?? entry.paymentStatus;
+    if (status !== undefined && status !== 'pending' && status !== 'not_paid' && status !== 'due') return false;
+    if (Number(entry.amount || 0) > 0 || Number(entry.amountPaid || 0) > 0) return false;
+    return Object.keys(entry).every((k) =>
+      k === 'status' || k === 'paymentStatus' || k === 'amount' || k === 'amountPaid' || k === 'amountDue');
+  };
+  const hasNonDefaultStudentPayments = (v: any): boolean =>
+    Boolean(v && typeof v === 'object'
+      && Object.values(v).some((entry) => !isDefaultStudentPaymentEntry(entry)));
+  const report = lesson.report;
+  if (report && typeof report === 'object') {
+    if (report.paymentStatus === 'paid' || report.paymentStatus === 'exempted' || report.paymentStatus === 'partial') return true;
+    if (report.homeworkStatus && report.homeworkStatus !== 'assigned') return true;
+    if (typeof report.amountPaid === 'number' && report.amountPaid > 0) return true;
+    if (typeof report.participationScore === 'number' && report.participationScore > 0) return true;
+    const REPORT_DEFAULT_KEYS = new Set([
+      'paymentStatus', 'homeworkStatus', 'amountPaid', 'participationScore',
+      'savedAt', 'zoomMeetingLink', 'grainMeta',
+    ]);
+    const hasDataValue = (v: any): boolean => {
+      if (v === undefined || v === null || v === false) return false;
+      if (typeof v === 'string') return v.trim().length > 0;
+      if (typeof v === 'number') return Number.isFinite(v); // 0 is a real score/grade
+      if (Array.isArray(v)) return v.some(hasDataValue);
+      if (typeof v === 'object') return Object.values(v).some(hasDataValue);
+      return true;
+    };
+    for (const [key, value] of Object.entries(report)) {
+      if (REPORT_DEFAULT_KEYS.has(key)) continue;
+      if (key === 'studentPayments') {
+        if (hasNonDefaultStudentPayments(value)) return true;
+        continue;
+      }
+      if (hasDataValue(value)) return true;
+    }
+  }
+  const hasText = (v: any) => typeof v === 'string' && v.trim().length > 0;
+  const hasEntries = (v: any) => Boolean(v && typeof v === 'object' && Object.keys(v).length > 0);
+  if (
+    hasText(lesson.quickNotes) ||
+    hasText(lesson.notes) ||
+    hasText(lesson.whatWasTaught) ||
+    hasText(lesson.topic) ||
+    hasText(lesson.homeworkTitle) ||
+    hasText(lesson.homeworkDescription) ||
+    hasText(lesson.recordingLink) ||
+    hasText(lesson.recordingLink2) ||
+    hasText(lesson.homeworkFollowUpSentAt) ||
+    hasEntries(lesson.attendance) ||
+    hasEntries(lesson.whatsAppDispatchedStudents) ||
+    hasNonDefaultStudentPayments(lesson.studentPayments)
+  ) {
+    return true;
+  }
+  if (lesson.offlinePaymentAction) return true;
+  if (lesson.paymentStatus === 'paid' || lesson.paymentStatus === 'exempted' || lesson.paymentStatus === 'partial') return true;
+  if (lesson.amountPaid && lesson.amountPaid > 0) return true;
+  return false;
+}
+
+/**
+ * CROSS165-X1 (neighbour of FIX165-A 21-P2): ONE phantom-lesson
+ * predicate for every surface A did not touch. An unstarted
+ * scheduled lesson is a phantom — it must not show, block a slot,
+ * remind, or count — when its 1:1 student is archived/deleted
+ * (review #26 rule, same unstarted test as dailyLessonUtils /
+ * dashboardStatsUtils) or when its group is known archived/deleted
+ * (isLessonCompatibleWithGroupSchedule's group rule). A lesson
+ * with a report or a payment is history and is never a phantom.
+ * Unknown student ids never hide a lesson; pass only the lists
+ * the caller actually has (no students => no 1:1 rule, no groups
+ * => no group rule).
+ */
+export function isPhantomLesson(
+  lesson: Partial<Lesson> | null | undefined,
+  students?: Student[] | null,
+  groups?: Group[] | null,
+): boolean {
+  if (!lesson || lesson.deleted || lesson.status !== 'scheduled') return false;
+  const unstarted =
+    (!lesson.report ||
+      (!lesson.report.attendanceStatus &&
+        !lesson.report.teacherNotes &&
+        !lesson.report.homeworkTitle &&
+        lesson.report.quizScore === undefined)) &&
+    (!lesson.studentPayments || Object.keys(lesson.studentPayments).length === 0) &&
+    (!lesson.amountPaid || lesson.amountPaid === 0);
+  if (!unstarted) return false;
+  if (students && lesson.studentId) {
+    const st = students.find((s) => s && s.id === lesson.studentId);
+    if (st && (st.deleted || st.status === 'archived')) {
+      if (!lesson.groupId || lesson.groupId === 'quick_group') return true;
+      // CROSS165-X1: archiveStudent clears the student's groupId but
+      // the lesson keeps studentId+groupId — a 1:1 lesson inside its
+      // own group escaped the quick_group test on every surface. It
+      // is a phantom when no OTHER active student remains in the
+      // group; a group lesson with active classmates stays real.
+      const hasActiveClassmate = students.some(
+        (s) => s && s.id !== lesson.studentId && s.groupId === lesson.groupId && !s.deleted && s.status !== 'archived',
+      );
+      if (!hasActiveClassmate) return true;
+    }
+  }
+  if (groups && lesson.groupId && lesson.groupId !== 'quick_group') {
+    const grp = groups.find((g) => g && g.id === lesson.groupId);
+    // Unknown group never hides a lesson (partial-list callers);
+    // only a group known to be archived/deleted does.
+    if (grp && (grp.deleted || grp.status === 'archived')) return true;
+  }
+  return false;
+}
+
+/**
+ * Device bug 2026-12-18 (Yomna Fri 16:00 -> 13:00, today lesson
+ * vanished) + cross-fix P2-1: a deleted/cancelled AUTO row on the
+ * group's CURRENT slot is replaceable (the occurrence regenerates in
+ * its place, same deterministic id) only when it carries NO teacher
+ * data (lessonCarriesTeacherData — homework/quiz/notes/recording
+ * rows are never overwritten) AND either the caller is performing an
+ * explicit schedule move onto the slot right now, or the group's
+ * SCHEDULE fields changed after the deletion (groupScheduleChangedAt
+ * — a non-schedule group edit no longer resurrects a deliberate
+ * deletion/cancellation). Manual makeups are never replaceable.
+ * `scheduleChangedAt` is the schedule-field stamp, NOT group.updatedAt.
+ */
+export function isReplaceableStaleAutoLesson(
+  lesson: any,
+  scheduleChangedAt?: number,
+  options?: { explicitScheduleMove?: boolean }
+): boolean {
+  if (!lesson || !lesson.isAutoGenerated) return false;
+  if (!lesson.deleted && lesson.status !== 'cancelled') return false;
+  if (lessonCarriesTeacherData(lesson)) return false;
+  if (options?.explicitScheduleMove) return true;
+  const deletedAtMs = Number(lesson.updatedAt || 0);
+  return Boolean(scheduleChangedAt && scheduleChangedAt > deletedAtMs);
+}
+
 /**
  * Projects recurring lessons indefinitely for active groups within any requested date range.
  * Merges with explicit stored lessons, giving full priority to explicit records (including past/completed,
@@ -636,7 +866,21 @@ export function getProjectedLessonsForRange(
       const normDate = normalizeDateToISO(l.date) || l.date.trim();
       const normTime = normalizeTime(l.time) || l.time.trim();
       const key = `${l.groupId}_${normDate}_${normTime}`;
-      if (l.deleted) {
+      // Device bug 2026-12-18 belt-and-braces (cross-fix P2-1: the
+      // ONE shared predicate, same as the generators): a deleted/
+      // cancelled AUTO row with no teacher data whose deletion
+      // PREDATES the group's last SCHEDULE change is stale residue of
+      // an earlier move away — projecting the current slot must not
+      // be suppressed by it, so app calendar / portal / reminders
+      // heal even before a live row materializes. A deliberate
+      // deletion, or one followed only by a non-schedule group edit,
+      // still suppresses.
+      const grpForTombstone = groupsById.get(l.groupId);
+      const isStaleTombstone = isReplaceableStaleAutoLesson(
+        l, groupScheduleChangedAt(grpForTombstone));
+      if (isStaleTombstone) {
+        // fall through: no suppression, no explicit key
+      } else if (l.deleted) {
         deletedKeys.add(key);
       } else if (l.status === 'cancelled') {
         cancelledKeys.add(key);
@@ -701,12 +945,30 @@ export function getProjectedLessonsForRange(
 
       const matchingSlots = slots.filter(s => getDayNumber(s.day) === dayNum);
       const existingForGroupOnDate = explicitGroupDateMap.get(`${group.id}_${dateStr}`) || [];
-      const hasCompletedOnDate = existingForGroupOnDate.some(
+      // Army09 #2: only explicit lessons ON a standing slot count toward
+      // suppressing projection. A completed/cancelled makeup at another
+      // time the same day must not hide the standing lesson. A moved
+      // standing lesson still counts: its auto id embeds the original
+      // slot time (l_auto_<group>_<date>_<HHMM>).
+      const slotTimes = new Set(matchingSlots.map(s => normalizeTime(s.time || group.scheduleTime || '17:00')));
+      const onSlotLessons = existingForGroupOnDate.filter(l => {
+        if (slotTimes.has(normalizeTime(l.time))) return true;
+        const autoPrefix = `l_auto_${group.id}_${dateStr}_`;
+        if (typeof l.id === 'string' && l.id.startsWith(autoPrefix)) {
+          const hhmm = l.id.slice(autoPrefix.length);
+          const movedFrom = /^\d{3,4}$/.test(hhmm)
+            ? normalizeTime(`${hhmm.slice(0, -2)}:${hhmm.slice(-2)}`)
+            : '';
+          return slotTimes.has(movedFrom);
+        }
+        return false;
+      });
+      const hasCompletedOnDate = onSlotLessons.some(
         l => l.status === 'completed' || l.status === 'cancelled' || (l.report && l.report.attendanceStatus)
       );
 
       // If group already held / completed / cancelled its session on this date, do not project redundant unstarted sessions on the same date!
-      if (hasCompletedOnDate && existingForGroupOnDate.length >= matchingSlots.length) {
+      if (matchingSlots.length > 0 && hasCompletedOnDate && onSlotLessons.length >= matchingSlots.length) {
         cursor.setDate(cursor.getDate() + 1);
         continue;
       }
@@ -767,7 +1029,20 @@ export function getProjectedLessonsForRange(
     }
   });
 
-  const combined = [...explicit, ...projected];
+  // Device bug 2026-12-18: duplicate-id rows (a cancelled/deleted twin
+  // plus the live regenerated lesson, same deterministic l_auto id) must
+  // resolve to the LIVE row regardless of order — first-wins kept the
+  // cancelled twin and today's moved lesson vanished from home/calendar.
+  const liveRank = (l: Lesson) => (l.deleted ? 0 : l.status === 'cancelled' ? 1 : 2);
+  const bestById = new Map<string, Lesson>();
+  for (const l of explicit) {
+    const prev = bestById.get(l.id);
+    if (!prev || liveRank(l) > liveRank(prev)
+      || (liveRank(l) === liveRank(prev) && Number(l.updatedAt || 0) > Number(prev.updatedAt || 0))) {
+      bestById.set(l.id, l);
+    }
+  }
+  const combined = [...bestById.values(), ...projected];
   const projectedIdSet = new Set(projected.map(p => p.id));
   const seenIds = new Set<string>();
   const uniqueLessons: Lesson[] = [];

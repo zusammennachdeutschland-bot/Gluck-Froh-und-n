@@ -201,14 +201,22 @@ check('S7-22 confirm-payment rejects 0/paid/exempted/not-due, allows real due', 
   assert.equal(canParentConfirmPayment({ status: 'pending', amountDue: 0, cycleDue: true }), false, '0 amount');
   assert.equal(canParentConfirmPayment({ status: 'paid', amountDue: 500, cycleDue: true }), false);
   assert.equal(canParentConfirmPayment({ status: 'exempted', amountDue: 500, cycleDue: true }), false);
-  assert.equal(canParentConfirmPayment({ status: 'pending', amountDue: 500, cycleDue: false }), false, 'cycle not due');
+  // Review20 fix3 (army18 P3-5): ONE contract with the presentation
+  // layer — cycleDue=false rejects only the neutral state
+  // (on-completion, cycle running, nothing paid); the states where
+  // the page shows amount + button are accepted.
+  assert.equal(canParentConfirmPayment({ status: 'pending', amountDue: 500, cycleDue: false, dueTiming: 'on_completion' }, { current: 2, total: 4 }), false, 'neutral: cycle running, nothing due yet');
+  assert.equal(canParentConfirmPayment({ status: 'partial', amountDue: 250, cycleDue: false, dueTiming: 'on_completion' }, { current: 2, total: 4 }), true, 'partial mid-cycle');
+  assert.equal(canParentConfirmPayment({ status: 'pending', amountDue: 500, cycleDue: false, dueTiming: 'on_completion' }, { current: 4, total: 4 }), true, 'cycle complete');
+  assert.equal(canParentConfirmPayment({ status: 'pending', amountDue: 500, cycleDue: false, dueTiming: 'upfront' }, { current: 1, total: 4 }), true, 'upfront');
+  assert.equal(canParentConfirmPayment({ status: 'pending', amountDue: 500, cycleDue: false }), true, 'per-lesson (no cycle)');
   assert.equal(canParentConfirmPayment({ status: 'pending', amountDue: 500, cycleDue: true }), true);
   assert.equal(canParentConfirmPayment({ status: 'partial', amountDue: 250 }), true, 'old snapshot without cycleDue');
   assert.equal(canParentConfirmPayment({ status: 'pending', amountDue: -5 }), false);
   assert.equal(canParentConfirmPayment({ status: 'pending', amountDue: Number.NaN }), false);
   const dto = read('src/api/expressApp.ts');
   const handler = dto.slice(dto.indexOf("app.post('/api/parent/confirm-payment'"));
-  assert.ok(handler.includes('canParentConfirmPayment(snapshot?.payment)'), 'handler enforces the guard server-side');
+  assert.ok(handler.includes('canParentConfirmPayment(snapshot?.payment, (snapshot as any)?.cycle)'), 'handler enforces the guard server-side with cycle');
 });
 
 // --- S7-25: homework list cap + stale live rows are pending, not upcoming.

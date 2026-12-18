@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { Lesson, Group, GroupWeeklySession, Student } from '../types';
 import { formatLocalDate, normalizeDateToISO, parseLocalDate } from './timeUtils';
-import { getGroupScheduleSlots, getDayNumber, getProjectedLessonsForRange, isDateMatchingGroupRecurrence } from './scheduleUtils';
+import { getGroupScheduleSlots, getDayNumber, getProjectedLessonsForRange, isDateMatchingGroupRecurrence, isPhantomLesson } from './scheduleUtils';
 import { normalizeTime, pickAuthoritativeLesson } from './lessonUtils';
 
 /**
@@ -121,6 +121,16 @@ export function getLessonsForDate(
     }
   }
 
+  // Live explicit rows on the target date: their slot is occupied by a real
+  // lesson, so a deleted/cancelled twin at the same slot must not suppress it.
+  const explicitLiveSlotKeys = new Set<string>();
+  for (const l of safeLessons) {
+    if (!l || l.deleted || l.status === 'cancelled') continue;
+    if (!l.groupId || l.groupId === 'quick_group') continue;
+    if (normalizeDateToISO(l.date) !== targetDateKey) continue;
+    explicitLiveSlotKeys.add(`${l.groupId}_${targetDateKey}_${normalizeTime(l.time) || l.time || '00:00'}`);
+  }
+
   const projectedAndExplicit = getProjectedLessonsForRange(
     targetDateKey,
     targetDateKey,
@@ -154,7 +164,15 @@ export function getLessonsForDate(
       // scheduled lessons that can sit on a suppressed slot are EXPLICIT ones
       // (e.g. a lesson re-created at a cancelled slot). Suppress projected
       // rows only; an explicit re-created lesson must stay visible.
-      if (suppressedSlotKeys.has(slotKey) && l.status === 'scheduled' && l.id?.startsWith('l_auto_')) {
+      // Device bug 2026-12-18: the old check filtered ANY l_auto_ row, but a
+      // regenerated standing lesson carries the same deterministic l_auto_ id
+      // as the tombstone it replaced — home hid today's moved lesson while
+      // Schüler (group slot) showed it. A live explicit row at the slot is
+      // authoritative; only a projected row with no explicit live twin is
+      // suppressed (the projector already prevents that, this is belt+braces
+      // for a suppression basis wider than the explicit list).
+      if (suppressedSlotKeys.has(slotKey) && l.status === 'scheduled' && l.id?.startsWith('l_auto_')
+        && !explicitLiveSlotKeys.has(slotKey)) {
         return false;
       }
     }
@@ -187,22 +205,10 @@ export function getLessonsForDate(
     // Tomorrow. A lesson with a report or a payment is history and stays
     // visible, exactly like the group rule above. An unknown student id
     // (not in the passed list) never hides a lesson.
-    if (
-      options?.students &&
-      l.studentId &&
-      (!l.groupId || l.groupId === 'quick_group') &&
-      l.status === 'scheduled' &&
-      (!l.report ||
-        (!l.report.attendanceStatus &&
-          !l.report.teacherNotes &&
-          !l.report.homeworkTitle &&
-          l.report.quizScore === undefined)) &&
-      (!l.studentPayments || Object.keys(l.studentPayments).length === 0) &&
-      (!l.amountPaid || l.amountPaid === 0)
-    ) {
-      const st = options.students.find((s) => s.id === l.studentId);
-      if (st && (st.deleted || st.status === 'archived')) return false;
-    }
+    // CROSS165-X1: shared predicate — also covers the 1:1 lesson
+    // inside its own group (studentId+groupId, no active classmate),
+    // which the quick_group-only test here used to miss.
+    if (options?.students && isPhantomLesson(l, options.students)) return false;
 
     return true;
   });

@@ -1,7 +1,7 @@
 import { Group, GroupWeeklySession, Lesson, Student } from '../types';
 import { formatLocalDate, normalizeDateToISO, parseLocalDate } from './timeUtils';
 import { isPendingStatus, normalizeTime } from './lessonUtils';
-import { getProjectedLessonsForRange, isStudentMatchingLessonWeek } from './scheduleUtils';
+import { getProjectedLessonsForRange, isStudentMatchingLessonWeek, isPhantomLesson } from './scheduleUtils';
 import { getLessonsForDate, isLessonCompatibleWithGroupSchedule } from './dailyLessonUtils';
 
 export interface DateRangeResult {
@@ -118,6 +118,11 @@ export const getDashboardLessonsForRange = (params: {
   lessons: Lesson[];
   groups: Group[];
   groupWeeklySessions?: GroupWeeklySession[];
+  /** FIX165-A (final review 21 P2): when provided, unstarted 1:1
+   * lessons of archived/deleted students are dropped, mirroring
+   * getLessonsForDate's rule — Weekly/Monthly "remaining" used to
+   * count a phantom lesson for a student who no longer exists. */
+  students?: Student[];
 }): Lesson[] => {
   const startIso = normalizeDateToISO(params.startDateStr);
   const endIso = normalizeDateToISO(params.endDateStr);
@@ -175,6 +180,11 @@ export const getDashboardLessonsForRange = (params: {
   const consider = (candidate: Lesson) => {
     const grp = candidate.groupId ? groupsById.get(candidate.groupId) : undefined;
     if (!isLessonCompatibleWithGroupSchedule(candidate, grp)) return;
+    // FIX165-A: unstarted 1:1 lesson of an archived/deleted student
+    // is a phantom (same unstarted test as dailyLessonUtils); a
+    // lesson with report/payment is history and stays counted.
+    // CROSS165-X1: shared predicate (also sole-student-group 1:1).
+    if (params.students && isPhantomLesson(candidate, params.students)) return;
 
     const key = getLessonCanonicalSlotKey(candidate);
     const existing = bySlot.get(key);
@@ -316,7 +326,7 @@ export const getDashboardTodaySummary = (params: {
   const dismissedSet = new Set(dismissedDashboardLessonIds || []);
   // Include cancelled lessons in visibleLessons so cancelledCount can count
   // them; activeLessons/lessonsCount/studentsCount still exclude them below.
-  const visibleLessons = getLessonsForDate(todayStr, lessons, groups, groupWeeklySessions, { includeCancelled: true })
+  const visibleLessons = getLessonsForDate(todayStr, lessons, groups, groupWeeklySessions, { includeCancelled: true, students })
     .filter(l => !dismissedSet.has(l.id));
 
   const activeLessons = visibleLessons.filter(l => l.status !== 'cancelled');

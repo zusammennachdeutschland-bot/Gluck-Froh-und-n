@@ -117,14 +117,14 @@ check('visual15 drawer name dir=auto and scroll fade cue', () => {
 
 const dock = read('src/components/BottomNav.tsx');
 check('visual12 dark dock opaque; gradual morph untouched', () => {
-  assert.ok(dock.includes('bg-white/95 dark:bg-black border'));
+  assert.ok(dock.includes('bg-white dark:bg-black border'), 'dock fully opaque both themes (device dock fix)');
   assert.ok(!dock.includes('dark:bg-black/85'));
   assert.ok(dock.includes('nextDockMorphState'), 'scroll-linked morph preserved');
 });
 
 const schedule = read('src/components/ScheduleView.tsx');
 check('visual5/18 schedule name wraps/dir-auto, completed not struck pale', () => {
-  assert.ok(schedule.includes('min-w-[160px] flex-1'));
+  assert.ok(schedule.includes('min-w-[140px] flex-1'), 'mobile02: narrower name floor so actions fit 360px');
   assert.ok(schedule.includes('line-clamp-2 break-words text-start'));
   assert.ok(!schedule.includes("isCompleted\n                                  ? 'line-through"));
   assert.ok(!schedule.includes('opacity-80'));
@@ -228,9 +228,11 @@ check('pass2 drill-in duplicate titles removed; sync tabs wrap', () => {
   assert.ok(homework.includes("title={_t('متابعة الواجب'"));
   assert.ok(lesson.includes("title={_t('تقرير الحصة'"));
 });
-check('pass2 report save bar fade + scroll padding', () => {
-  assert.ok(lesson.includes('scroll-pb-[160px]'));
-  assert.ok(lesson.includes('-top-7 inset-x-0 h-7 bg-gradient-to-t from-surface'));
+check('device Stundenbericht bar: pinned flush footer, no sticky fade', () => {
+  assert.ok(lesson.includes('scroll-pb-4'));
+  assert.ok(!lesson.includes('scroll-pb-[160px]'));
+  assert.ok(!lesson.includes('-top-7 inset-x-0 h-7 bg-gradient-to-t from-surface'));
+  assert.ok(lesson.includes('data-lesson-report-action-bar'));
 });
 check('pass2 schedule PC two-column day list', () => {
   assert.ok(schedule.includes('grid grid-cols-1 lg:grid-cols-2 gap-1.5'));

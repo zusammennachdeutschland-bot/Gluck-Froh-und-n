@@ -1010,6 +1010,9 @@ export interface Group extends SyncableRecord {
   level?: string;
   status?: 'active' | 'archived';
   whatsAppGroupLink?: string;
+  /** Review20 pass11: batch stamp of the last group archive — restore
+   *  revives only students stamped with this exact batch. */
+  archivedBatchAt?: number;
 }
 
 export interface StudentDocument {
@@ -1044,6 +1047,12 @@ export interface Student extends SyncableRecord {
   gender?: 'male' | 'female';
   groupId: string;
   archivedGroupId?: string;
+  /** Review20 pass11: set only when a GROUP archive took this student
+   *  (with the group's archivedBatchAt). Individual archive clears it,
+   *  so restoring the group never resurrects a separately-archived
+   *  student. */
+  archivedWithGroupId?: string;
+  archivedWithGroupAt?: number;
   groupHistory?: Array<{
     groupId: string;
     groupName?: string;
@@ -1191,6 +1200,14 @@ export interface DeletedItem<T> {
    * a plain group delete — restoreItem re-links live students in this list
    * whose groupId is currently empty. */
   unlinkedStudentIds?: string[];
+  /** Review20 pass11: the exact batch a group delete/cascade trashed.
+   *  Restore revives only these ids; entries deleted individually
+   *  before the cascade stay deleted. Plain deleteGroup stamps empty
+   *  student/payment batches + its future lesson ids. Legacy entries
+   *  without stamps restore by linkage as before. */
+  cascadeStudentIds?: string[];
+  cascadeLessonIds?: string[];
+  cascadePaymentIds?: string[];
 }
 
 export interface PurgedRecordTombstone {
@@ -1456,6 +1473,10 @@ export interface FinanceAccount extends SyncableRecord {
   recurringContributionFrequency?: 'daily' | 'weekly' | 'monthly';
   nextContributionDate?: string;
   lastCompoundedDate?: string;
+  // Review20 money I1: accrual (re)started on this date — set when an
+  // account becomes return-eligible after suspension / 0% / type
+  // change, so monthly/yearly bases never weight the ineligible gap.
+  investmentAccrualStartDate?: string;
 }
 
 export interface FinanceCategory extends SyncableRecord {
@@ -2284,6 +2305,11 @@ export interface GroupWeeklySession extends SyncableRecord {
   calendarSyncStatus?: 'not_synced' | 'synced' | 'needs_update' | 'error';
   calendarSyncError?: string;
   planWarning40Min?: boolean;
+  /** calendar #8: ISO instant of the LAST scheduled Zoom occurrence
+   * (Zoom caps a fixed-time series at 50 occurrences). Stamped on
+   * create/PATCH so the UI can warn before the series runs out while
+   * the unbounded Google Calendar series keeps reminding parents. */
+  zoomSeriesExpiresAt?: string;
 }
 
 export interface ZoomMeetingRecord extends SyncableRecord {

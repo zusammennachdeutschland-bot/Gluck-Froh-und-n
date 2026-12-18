@@ -1,10 +1,9 @@
 import { SchoolSettings, VisitRecord, StageFollowUpRecord, StudentActionPlan } from '../types';
 import jsPDF from 'jspdf';
-import html2canvas from 'html2canvas';
 import { Capacitor } from '@capacitor/core';
 import { escapeHtml } from './securityUtils';
 import { Filesystem, Directory } from '@capacitor/filesystem';
-import { sanitizeModernCssColors } from './certificateExportUtils';
+import { renderWithHtml2Canvas, sanitizeClonedDocumentForHtml2Canvas } from './html2canvasColorSanitize';
 import { getReportSchoolLogoHtml, getEffectiveSchoolName, getReportSchoolNameHtml } from './alsunLogoData';
 import { formatLocalDate } from './timeUtils';
 import { saveToPhoneSubfolderAndRegister, shareFileNative } from '../services/downloadedFilesService';
@@ -458,37 +457,14 @@ export function generateStageFollowUpReportHtml(
     '</html>';
 }
 
-export function prepareClonedDocForHtml2Canvas(clonedDoc: Document) {
-  try {
-    const headElements = clonedDoc.head.querySelectorAll('style, link[rel="stylesheet"]');
-    headElements.forEach(s => {
-      if (s.tagName === 'LINK') {
-        const href = (s as HTMLLinkElement).href || '';
-        if (href.includes('fonts.googleapis.com') || href.includes('fonts.gstatic.com')) {
-          return;
-        }
-      } else if (s.tagName === 'STYLE') {
-        const txt = s.textContent || '';
-        if (txt.includes('oklch') || txt.includes('color-mix') || txt.includes('oklab')) {
-          s.textContent = sanitizeModernCssColors(txt);
-        }
-      }
-    });
-  } catch (e) {
-    console.warn('prepareClonedDoc error:', e);
-  }
-
-  try {
-    const styles = clonedDoc.querySelectorAll('style');
-    styles.forEach(s => {
-      const txt = s.textContent || '';
-      if (txt.includes('oklch') || txt.includes('color-mix') || txt.includes('oklab')) {
-        s.textContent = sanitizeModernCssColors(txt);
-      }
-    });
-  } catch (e) {
-    console.warn('sanitize styles error:', e);
-  }
+/**
+ * Bake sanitized computed colors into the html2canvas clone so
+ * oklch()/color()/color-mix() never reach html2canvas's parser
+ * (it throws on them). Delegates to the shared sanitizer used by
+ * every canvas exporter; stylesheet text is not rewritten.
+ */
+export function prepareClonedDocForHtml2Canvas(clonedDoc: Document, clonedElement?: Element | null) {
+  sanitizeClonedDocumentForHtml2Canvas(clonedDoc, clonedElement);
 }
 
 export async function renderContainerToCanvas(
@@ -499,7 +475,7 @@ export async function renderContainerToCanvas(
   const height = options?.height || 1123;
 
   try {
-    return await html2canvas(container, {
+    return await renderWithHtml2Canvas(container, {
       scale: 2,
       useCORS: true,
       allowTaint: true,
@@ -510,13 +486,13 @@ export async function renderContainerToCanvas(
       height,
       windowWidth: width,
       windowHeight: height,
-      onclone: (clonedDoc) => {
-        prepareClonedDocForHtml2Canvas(clonedDoc);
+      onclone: (clonedDoc, clonedElement) => {
+        prepareClonedDocForHtml2Canvas(clonedDoc, clonedElement as Element);
       }
     });
   } catch (firstErr) {
     console.warn('Primary html2canvas render failed, retrying with isolated document head:', firstErr);
-    return await html2canvas(container, {
+    return await renderWithHtml2Canvas(container, {
       scale: 1.5,
       useCORS: true,
       allowTaint: true,

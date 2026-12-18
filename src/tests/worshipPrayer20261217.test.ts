@@ -132,7 +132,7 @@ async function main(): Promise<void> {
       assert.equal(clamped.cityId, 'cairo');
       assert.equal(clamped.azkarIntervalMinutes, 30);
       assert.equal(clamped.sahoorMinutesBeforeFajr, 15);
-      assert.equal(clamped.beforePrayerMinutes, 1);
+      assert.equal(clamped.beforePrayerMinutes, 5, 'crossC: snaps to UI options');
       assert.equal(clamped.azkarStartHour, 23);
       assert.equal(clamped.quietUntil, 0);
 

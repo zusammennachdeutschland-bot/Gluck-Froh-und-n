@@ -259,7 +259,7 @@ export function resolveGroupInviteLink(link?: string | null): string {
   try {
     const u = new URL(l);
     if (u.hostname.toLowerCase() !== 'chat.whatsapp.com') return '';
-    const code = u.pathname.replace(/^\//, '').replace(/^invite\//i, '');
+    const code = u.pathname.replace(/^\//, '').replace(/^invite\//i, '').replace(/\/+$/, '');
     if (/^[A-Za-z0-9_-]{10,64}$/.test(code)) return l;
   } catch { /* not a URL */ }
   return '';
@@ -272,7 +272,7 @@ export function buildWhatsAppGroupUrl(
   const link = resolveGroupInviteLink(inviteLink);
   if (!link) return '';
   if (!useExternalWhatsAppApp(options)) return link;
-  const code = new URL(link).pathname.replace(/^\//, '').replace(/^invite\//i, '');
+  const code = new URL(link).pathname.replace(/^\//, '').replace(/^invite\//i, '').replace(/\/+$/, '');
   return `whatsapp://chat/?code=${encodeURIComponent(code)}`;
 }
 

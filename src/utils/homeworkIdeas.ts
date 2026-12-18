@@ -83,6 +83,10 @@ export function collectWrongWordsFromSubmissions(
     const atMs = submissionTimeMs(sub);
     for (const r of sub.responses || []) {
       if (!r) continue;
+      // Review20 fix3 (army19 #9): a response still pending server
+      // grading is not a wrong answer yet — it must not enter (or
+      // clear) the review list before the server has judged it.
+      if (r.pendingServerGrading) continue;
       const germanWord = (r.germanWord || '').trim();
       if (!germanWord) continue;
       const key = normalizeReviewWordKey(germanWord);
@@ -193,6 +197,7 @@ export function pruneLearnedReviewWords(
     if (wanted && sub.studentId && !wanted.has(sub.studentId)) continue;
     if (wanted && !sub.studentId) continue;
     for (const r of sub.responses || []) {
+      if (r.pendingServerGrading) continue;
       const key = normalizeReviewWordKey(r.germanWord || '');
       if (key) seen.add(key);
     }
@@ -268,7 +273,10 @@ export function loadDismissedReviewKeys(studentId: string): string[] {
 export function dismissReviewWord(studentId: string, key: string): void {
   if (!studentId || !key || typeof localStorage === 'undefined') return;
   try {
-    const next = [...new Set([...loadDismissedReviewKeys(studentId), key])].slice(0, 200);
+    // Review20 fix3 (army19 #9): keep the NEWEST 200 dismissals
+    // (re-dismissing refreshes recency) — slice(0, 200) kept the
+    // oldest and silently dropped every dismissal past 200.
+    const next = [...loadDismissedReviewKeys(studentId).filter((k) => k !== key), key].slice(-200);
     localStorage.setItem(dismissedReviewKeysStorageKey(studentId), JSON.stringify(next));
   } catch {
     // Ignore storage errors.

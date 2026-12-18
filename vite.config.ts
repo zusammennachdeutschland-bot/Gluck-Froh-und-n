@@ -6,6 +6,42 @@ import { defineConfig, type Plugin } from 'vite';
 
 export const CANONICAL_APP_VERSION = '3.0.0';
 
+// Build-only CSP <meta>: the Vercel/server header CSP never reaches the
+// Android WebView (Capacitor) or Electron file:// page, so those ran
+// with no CSP at all. Injecting at build time (not in index.html) keeps
+// the Vite dev server / HMR working. frame-ancestors is dropped: it is
+// ignored in a <meta> policy. Keep in sync with vercel.json/server.ts —
+// review20Build.test.ts pins all three equal (modulo frame-ancestors).
+const META_CSP =
+  "default-src 'self'; script-src 'self' 'sha256-hga5OHrGaYbDZh0ZITurLK0kvY41RZv3sDwGnu/w6LA=' 'sha256-pUqNYQNIAmDwFXLkQszAfgmxa6vOvmaxuw/dFTLEU9Y=' https://www.google.com https://www.gstatic.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https:; media-src 'self' blob: data: https://cdn.islamic.network; connect-src 'self' https://api.alquran.cloud https://er4-race.er4-mgr.workers.dev https://firestore.googleapis.com https://firebase.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firebasestorage.googleapis.com https://firebaseinstallations.googleapis.com https://www.googleapis.com https://api.github.com https://release-assets.githubusercontent.com https://0.peerjs.com wss://0.peerjs.com https://glueck-c8621.firebaseapp.com https://www.google.com https://www.gstatic.com https://firebaseappcheck.googleapis.com https://firebasevertexai.googleapis.com https://fonts.googleapis.com https://fonts.gstatic.com https://connectivitycheck.gstatic.com https://1.1.1.1 https://dns.google https://github.com https://gluck-froh-und-n-br5l.vercel.app wss://firestore.googleapis.com; frame-src 'self' https://glueck-c8621.firebaseapp.com https://www.google.com https://geo.dailymotion.com https://www.youtube-nocookie.com; object-src 'none'; base-uri 'self'; form-action 'self'; worker-src 'self'";
+
+function cspMetaPlugin(): Plugin {
+  return {
+    name: 'csp-meta',
+    apply: 'build',
+    transformIndexHtml(html) {
+      return html.replace(
+        '<meta charset="UTF-8" />',
+        '<meta charset="UTF-8" />\n    <meta http-equiv="Content-Security-Policy" content="' +
+          META_CSP +
+          '" />',
+      );
+    },
+  };
+}
+
+// Dead public/ assets: copied into every dist/APK/OTA/Electron package
+// but referenced nowhere in src/index.html/manifest (logo.svg is the
+// 304K duplicate of icon.svg; alsunLogo.svg is superseded by the inline
+// alsunLogoData; asset_provenance.json is build metadata). Strip from
+// the build output; deleting the sources is a separate connector
+// delete commit (integrator).
+const DEAD_PUBLIC_FILES = [
+  'logo.svg',
+  'alsunLogo.svg',
+  path.join('assets', 'games', 'asset_provenance.json'),
+];
+
 const ISOLATED_ATTACHMENT_PUBLIC_SUBDIRS = [
   ['assets', 'aistudio'],
   ['chat-attachments'],
@@ -15,6 +51,10 @@ const ISOLATED_ATTACHMENT_PUBLIC_SUBDIRS = [
 function excludeAiStudioAttachmentsPlugin(): Plugin {
   let resolvedOutDir = path.resolve(__dirname, 'dist');
   const stripIsolatedDirs = () => {
+    for (const rel of DEAD_PUBLIC_FILES) {
+      const target = path.join(resolvedOutDir, rel);
+      if (fs.existsSync(target)) fs.rmSync(target, { force: true });
+    }
     for (const segments of ISOLATED_ATTACHMENT_PUBLIC_SUBDIRS) {
       const target = path.join(resolvedOutDir, ...segments);
       if (fs.existsSync(target)) {
@@ -71,6 +111,7 @@ export default defineConfig(() => {
     // builds, so notifications silently died there. The manifest is
     // the static public/manifest.webmanifest linked from index.html.
     plugins: [
+      cspMetaPlugin(),
       excludeAiStudioAttachmentsPlugin(),
       react(),
       tailwindcss(),

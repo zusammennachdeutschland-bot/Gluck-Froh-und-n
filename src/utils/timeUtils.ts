@@ -286,10 +286,21 @@ export interface TimeSlot {
 export const getBookedSlotsForDate = (dateStr: string, lessons: Lesson[], groups: Group[]): TimeSlot[] => {
   const slots: TimeSlot[] = [];
   
-  // We rely on actual Lesson instances since the system generates them
-  lessons.filter(l => normalizeDateToISO(l.date) === normalizeDateToISO(dateStr) && l.status !== 'cancelled').forEach(l => {
+  // Army09 #3: soft-deleted lessons and lessons of archived/deleted
+  // groups must not block free time. Quick/group-less lessons still do.
+  const archivedGroupIds = new Set(
+    (groups || []).filter(g => g.deleted || g.status === 'archived').map(g => g.id)
+  );
+  lessons.filter(l =>
+    !l.deleted &&
+    l.status !== 'cancelled' &&
+    !(l.groupId && l.groupId !== 'quick_group' && archivedGroupIds.has(l.groupId)) &&
+    normalizeDateToISO(l.date) === normalizeDateToISO(dateStr)
+  ).forEach(l => {
     const startMin = parseTime(l.time);
-    const endMin = startMin + l.durationMinutes;
+    const duration = Number(l.durationMinutes || (l as any).duration || 60);
+    if (!Number.isFinite(startMin) || !Number.isFinite(duration) || duration <= 0) return;
+    const endMin = startMin + duration;
     slots.push({ start: l.time, end: formatTime(endMin), startMin, endMin });
   });
 
@@ -371,11 +382,13 @@ export const getFreePeriodsForDate = (
   let workStartMin = parseTime(hours.startTime);
   const workEndMin = parseTime(hours.endTime);
 
-  // If school is active on this day, automatically start free time right after school ends
+  // If school is active on this day, free time starts after school ends
+  // — but never before working hours start (Army09 #3: school ending
+  // 13:00 with work from 16:00 offered free time from 13:00).
   if (profile) {
     const schoolEndMin = getEffectiveSchoolEndForDay(dayIndex, profile);
     if (schoolEndMin > 0) {
-      workStartMin = schoolEndMin;
+      workStartMin = Math.max(workStartMin, schoolEndMin);
     }
   }
   
@@ -405,6 +418,15 @@ export const getFreePeriodsForDate = (
   
   return free;
 };
+
+/** Army09 #6: drop/clip free periods that are already past today, so
+ * "available today" never counts morning hours at 20:00. */
+export const clipFreePeriodsFrom = (periods: TimeSlot[], fromMin: number): TimeSlot[] =>
+  (periods || [])
+    .filter(p => p && p.endMin > fromMin)
+    .map(p => p.startMin >= fromMin
+      ? p
+      : { start: formatTime(fromMin), end: p.end, startMin: fromMin, endMin: p.endMin });
 
 export const parseTimeForSort = (time?: string): number => {
   if (!time || typeof time !== 'string') return 0;
@@ -482,4 +504,36 @@ export const getNearestHourTime = (date: Date = new Date()): string => {
   const hours = String(d.getHours()).padStart(2, '0');
   const mins = String(d.getMinutes()).padStart(2, '0');
   return `${hours}:${mins}`;
+};
+
+/**
+ * Army31 #8: dates must follow the APP language, not the device locale
+ * (an en-US PC rendered MM/DD/YYYY inside the Arabic RTL finance UI).
+ * Language defaults to the <html lang> AppContext maintains.
+ */
+export const localeForLanguage = (language?: string): string => {
+  const lang = language
+    || (typeof document !== 'undefined' ? document.documentElement.lang : '')
+    || 'ar';
+  return lang === 'ar' ? 'ar-EG' : lang === 'de' ? 'de-DE' : 'en-GB';
+};
+
+export const fmtDate = (
+  value: string | number | Date,
+  language?: string,
+  options?: Intl.DateTimeFormatOptions,
+): string => {
+  const d = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(d.getTime())) return String(value ?? '');
+  return d.toLocaleDateString(localeForLanguage(language), options);
+};
+
+export const fmtDateTime = (
+  value: string | number | Date,
+  language?: string,
+  options?: Intl.DateTimeFormatOptions,
+): string => {
+  const d = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(d.getTime())) return String(value ?? '');
+  return d.toLocaleString(localeForLanguage(language), options);
 };

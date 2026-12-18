@@ -17,7 +17,9 @@ import {
   applyAdvanceCreditCoverage,
   getDuePaymentReminders,
   getStudentAdvanceLessonCredits,
+  getStudentCyclePricing,
   hasExplicitStudentPrice,
+  isAdvanceCreditPaymentRecord,
   type DuePaymentCycle,
 } from './paymentUtils';
 import { isLessonEffectivelyPaidForStudent } from './lessonUtils';
@@ -62,6 +64,9 @@ export function summarizeDueCyclesForBanner(
   for (const cycle of cycles || []) {
     if (!cycle) continue;
     const amount = Math.max(0, Number(cycle.amountDue) || 0);
+    // Review20 money P1: a 0-amount cycle (unresolved historical
+    // price) is not collectable debt — never counted in the banner.
+    if (amount <= 0) continue;
     const ids = [...new Set((cycle.lessonIds || []).filter((id) => id && !String(id).startsWith('virtual_')))];
     if (ids.length === 0 || !cycle.studentId) {
       count += 1;
@@ -80,6 +85,28 @@ export function summarizeDueCyclesForBanner(
     total += (amount * fresh.length) / ids.length;
   }
   return { count, total: Math.round(total * 100) / 100 };
+}
+
+/**
+ * Review20 money P3: a due cycle is OVERDUE when its latest lesson
+ * date is before today. The old filter (`status === 'not_yet'`)
+ * matched nothing — calculateDuePaymentCycles emits 'due' on every
+ * cycle — so the Overdue card read 0 forever. Unparseable dates are
+ * not overdue (never guessed). Pure.
+ */
+export function isDueCycleOverdue(
+  cycle: Pick<DuePaymentCycle, 'lessonDates' | 'completedLessonDates'>,
+  todayStr: string
+): boolean {
+  const labels = (cycle?.completedLessonDates?.length ? cycle.completedLessonDates : cycle?.lessonDates) || [];
+  let latest = '';
+  for (const label of labels) {
+    const match = String(label || '').match(/(\d{1,2}\/\d{1,2}\/\d{4}|\d{4}-\d{1,2}-\d{1,2})/);
+    if (!match) continue;
+    const iso = normalizeDateToISO(match[1]);
+    if (iso && iso > latest) latest = iso;
+  }
+  return !!latest && latest < todayStr;
 }
 
 export interface AdvanceBadgeInfo {
@@ -103,11 +130,23 @@ export function getAdvanceBadgeInfo(
   studentId: string | undefined | null,
   payments: PaymentRecord[],
   lessons: Lesson[],
-  studentName?: string
+  studentName?: string,
+  groups?: Group[]
 ): AdvanceBadgeInfo {
   if (!studentId) return { totalAdvanceLessons: 0, usedLessons: 0, remainingAdvanceLessons: 0 };
+  // CROSS165-X8: current recorded pricing heals a bundleSize:0 advance
+  // (cash taken before any price existed) — without it the badge
+  // showed 0 while Finance/portal already spent that cash. A 0 price
+  // heals nothing; no price is invented.
+  const pricing = student
+    ? getStudentCyclePricing(student, (groups || []).find((g) => g.id === student.groupId))
+    : null;
   // Core carries the same P2-13 dedupe + pre-join rule now — delegate.
-  return getStudentAdvanceLessonCredits(studentId, payments, lessons, studentName, student);
+  return getStudentAdvanceLessonCredits(
+    studentId, payments, lessons, studentName, student,
+    pricing && pricing.amountDue > 0
+      ? { amountDue: pricing.amountDue, cycleLength: pricing.cycleLength }
+      : null);
 }
 
 /**
@@ -211,8 +250,27 @@ export function selectUnpaidSingleLessons(args: {
   });
   const coveredIds = new Set<string>();
   byStudent.forEach((candidates, studentId) => {
+    // CROSS165-X8: heal a bundleSize:0 advance like Finance/portal do
+    // (FIX165 passed pricing there; this list did not, so prepaid
+    // singles stayed listed as unpaid). A group advance heals at the
+    // student's recorded group pricing; a groupless advance at the
+    // single lesson's own recorded price. 0 heals nothing.
+    const student = (args.students || []).find((st) => st.id === studentId);
+    const hasGroupAdvance = (payments || []).some((p) =>
+      p && p.studentId === studentId && p.groupId
+      && !(Number(p.bundleSize) > 0) && isAdvanceCreditPaymentRecord(p));
+    let pricing: { amountDue: number; cycleLength: number } | undefined;
+    if (hasGroupAdvance && student) {
+      const gp = getStudentCyclePricing(
+        student, (args.groups || []).find((g) => g.id === student.groupId));
+      if (gp.amountDue > 0) pricing = { amountDue: gp.amountDue, cycleLength: gp.cycleLength };
+    }
+    if (!pricing) {
+      const ownPrice = candidates.find((l) => Number(l.amountDue) > 0)?.amountDue;
+      if (ownPrice && ownPrice > 0) pricing = { amountDue: ownPrice, cycleLength: 1 };
+    }
     const billable = new Set(
-      applyAdvanceCreditCoverage(studentId, payments || [], lessons || [], candidates).map((l) => l.id)
+      applyAdvanceCreditCoverage(studentId, payments || [], lessons || [], candidates, pricing).map((l) => l.id)
     );
     candidates.forEach((l) => {
       if (!billable.has(l.id)) coveredIds.add(l.id);

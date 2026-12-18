@@ -1,4 +1,3 @@
-import html2canvas from 'html2canvas';
 import jsPDF from 'jspdf';
 import { Capacitor } from '@capacitor/core';
 import { Filesystem, Directory } from '@capacitor/filesystem';
@@ -178,12 +177,17 @@ export function buildTermVisitReportHtmlContainer(
       })
     : plannedVisits;
 
-  const totalReq = isWeeklyScope ? visitsToRender.length : summary.totalRequirements;
+  // FIX165-D (06 P3): full-term denominator is required VISITS (sum of
+  // requiredVisitsCount), not requirement rows — with visits-per-class
+  // > 1 the old mix printed coverage above 100%.
+  const totalReq = isWeeklyScope
+    ? visitsToRender.length
+    : (requirements.reduce((sum, r) => sum + (r.requiredVisitsCount || 0), 0) || summary.totalRequirements);
   const completed = visitsToRender.filter(v => v.status === 'completed').length;
   const planned = visitsToRender.filter(v => v.status === 'planned').length;
   const rescheduled = visitsToRender.filter(v => v.status === 'rescheduled').length;
   const unscheduled = isWeeklyScope ? 0 : summary.unscheduledCount;
-  const covPct = totalReq > 0 ? Math.round((completed / totalReq) * 100) : 0;
+  const covPct = totalReq > 0 ? Math.min(100, Math.round((completed / totalReq) * 100)) : 0;
 
   // Filter or summarize teachers for this week
   const requirementsToRender = isWeeklyScope

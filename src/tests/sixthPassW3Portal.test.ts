@@ -109,8 +109,11 @@ check('A1: portal renders exactly one next lesson (Abdo 2026-12-10)', () => {
   const page = read('src/pages/ParentPortalPage.tsx');
   assert.ok(page.includes('dto.nextLessons.slice(0, 1)'), 'page slices nextLessons to 1');
   const express = read('src/api/expressApp.ts');
+  // FIX165-G/CROSS165-X4: DTO now goes through pickUpcomingPortalNextLessons
+  // (drops stale past rows, earliest upcoming wins, still exactly <=1).
   assert.ok(
-    express.includes('dto.nextLessons = (Array.isArray(snapAny.nextLessons) ? snapAny.nextLessons : [])\n      .slice(0, 1)'),
+    express.includes('dto.nextLessons = pickUpcomingPortalNextLessons(') &&
+      express.includes('return candidates.slice(0, 1);'),
     'portal DTO trims nextLessons to 1'
   );
 });

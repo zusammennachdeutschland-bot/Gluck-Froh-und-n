@@ -72,7 +72,7 @@ const read = (rel: string) => fs.readFileSync(path.join(rootDir, rel), 'utf8');
   assert.equal((app.match(/openLessonWhenPagesClosed\(target\)/g) || []).length, 2,
     'pending-lesson + notification tap deferred');
   for (const t of ['income', 'expense', 'transfer']) {
-    assert.ok(app.includes(`deferUntilPagesClosed(() => setQuickTransactionType('${t}'), { kind: 'quick:${t}' })`),
+    assert.ok(app.includes(`deferUntilPagesClosed(() => setQuickTransactionType('${t}'), { kind: 'quick:${t}', singleton: 'quick' })`),
       `quick_${t} deferred`);
   }
   for (const [setter, kind] of [

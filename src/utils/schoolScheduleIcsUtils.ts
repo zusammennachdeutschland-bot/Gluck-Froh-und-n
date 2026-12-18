@@ -11,13 +11,25 @@ export function hodOwnCustomSessions(
   settings: SchoolSettings | null | undefined,
   profile?: TeacherProfile | null,
 ) {
+  return teacherOwnCustomSessions(settings, profile, undefined);
+}
+
+/** FIX165-D (06 P2): custom sessions of the EXPORTED teacher. A
+ * per-teacher export used to merge the HOD's custom sessions into the
+ * colleague's file and omit the colleague's own. No teacherId = HOD
+ * (legacy identity rules apply only then). */
+export function teacherOwnCustomSessions(
+  settings: SchoolSettings | null | undefined,
+  profile?: TeacherProfile | null,
+  exportTeacherId?: string,
+) {
   const knownTeacherIds = (settings?.teachers || []).map((t) => t.id);
-  const hodIdentity = {
+  const hodIdentity = exportTeacherId ? undefined : {
     legacyIds: [(profile as any)?.id],
     names: [settings?.hodName, profile?.displayName, (profile as any)?.name],
   };
   return (settings?.customTimedSessions || []).filter((cs) =>
-    customSessionBelongsToTeacher(cs, 'hod', knownTeacherIds, hodIdentity));
+    customSessionBelongsToTeacher(cs, exportTeacherId || 'hod', knownTeacherIds, hodIdentity));
 }
 
 /** Review20 #32: normalize '7:30' / '7:30 PM' / Arabic digits to HHMMSS.
@@ -60,6 +72,15 @@ export const AFRICA_CAIRO_VTIMEZONE_LINES: string[] = [
   'END:VTIMEZONE'
 ];
 
+/** DTEND must be after DTSTART; typo/overnight ends get +45m. */
+export function icsEndAfterStart(startDT: string, endDT: string): string {
+  if (endDT > startDT) return endDT;
+  const m = startDT.match(/^(\d{8})T(\d{2})(\d{2})(\d{2})$/);
+  if (!m) return endDT;
+  const total = (Number(m[2]) * 60 + Number(m[3]) + 45) % 1440;
+  return `${m[1]}T${String(Math.floor(total / 60)).padStart(2, '0')}${String(total % 60).padStart(2, '0')}${m[4]}`;
+}
+
 export interface SchoolIcsEventItem {
   uid: string;
   summary: string;
@@ -88,7 +109,8 @@ export const DAY_KEY_TO_RRULE_BYDAY: Record<string, string> = {
  * Calculates the date of the nearest matching day of week for startDT in recurring events
  */
 export function getUpcomingDateForDayKey(dayKey: string, baseDate = new Date()): string {
-  const targetDay = parseInt(dayKey, 10);
+  const parsed = parseInt(dayKey, 10);
+  const targetDay = Number.isFinite(parsed) ? ((parsed % 7) + 7) % 7 : baseDate.getDay();
   const currentDay = baseDate.getDay();
   let diff = targetDay - currentDay;
   if (diff < 0) diff += 7;
@@ -109,11 +131,14 @@ export function formatIcsEventBlock(event: SchoolIcsEventItem, reminderMinutes =
   const lines: string[] = [];
   lines.push('BEGIN:VEVENT');
   lines.push(`UID:${event.uid}`);
+  // calendar #10: stable UID + recomputed DTSTART needs an advancing
+  // SEQUENCE or re-imports are ignored as "not newer".
+  lines.push(`SEQUENCE:${Math.floor(Date.now() / 1000)}`);
   lines.push(`DTSTAMP:${new Date().toISOString().replace(/[-:]/g, '').split('.')[0]}Z`);
   // Review16: TZID=Africa/Cairo — floating times were read in whatever
   // zone the importing calendar assumed.
   lines.push(`DTSTART;TZID=${ICS_TIMEZONE}:${event.startDT}`);
-  lines.push(`DTEND;TZID=${ICS_TIMEZONE}:${event.endDT}`);
+  lines.push(`DTEND;TZID=${ICS_TIMEZONE}:${icsEndAfterStart(event.startDT, event.endDT)}`);
 
   if (event.rrule) {
     lines.push(`RRULE:${event.rrule}`);
@@ -152,6 +177,8 @@ export function generateMonthlySchoolScheduleIcsEvents(
     reminderMinutes?: number;
     /** Pass3 learning #1: identifies legacy HOD custom sessions. */
     profile?: TeacherProfile | null;
+    /** FIX165-D (06 P2): export this teacher's custom sessions, not HOD's. */
+    exportTeacherId?: string;
   } = {}
 ): {
   events: SchoolIcsEventItem[];
@@ -159,7 +186,7 @@ export function generateMonthlySchoolScheduleIcsEvents(
   totalPeriodsCount: number;
   activeSchoolDaysCount: number;
 } {
-  const settings = schoolSettingsInput || getSchoolSettings(null);
+  const settings = schoolSettingsInput ? getSchoolSettings({ schoolSettings: schoolSettingsInput } as any) : getSchoolSettings(null);
   const lang = options.language || 'ar';
   const reminderMins = options.reminderMinutes !== undefined ? options.reminderMinutes : 15;
   const includePresence = options.includePresence ?? false;
@@ -169,13 +196,14 @@ export function generateMonthlySchoolScheduleIcsEvents(
   periodsTimings.forEach(p => timingMap.set(p.periodNumber, p));
 
   const events: SchoolIcsEventItem[] = [];
-  const daysInMonth = new Date(year, monthIndex + 1, 0).getDate();
+  const safeMonth = Math.max(0, Math.min(11, Math.floor(Number(monthIndex) || 0)));
+  const daysInMonth = new Date(year, safeMonth + 1, 0).getDate();
 
   let activeSchoolDaysCount = 0;
   let totalPeriodsCount = 0;
 
   for (let day = 1; day <= daysInMonth; day++) {
-    const dateObj = new Date(year, monthIndex, day);
+    const dateObj = new Date(year, safeMonth, day);
     const dayOfWeek = dateObj.getDay();
     const dayKey = String(dayOfWeek);
 
@@ -186,7 +214,7 @@ export function generateMonthlySchoolScheduleIcsEvents(
     activeSchoolDaysCount++;
 
     const yStr = String(year);
-    const mStr = String(monthIndex + 1).padStart(2, '0');
+    const mStr = String(safeMonth + 1).padStart(2, '0');
     const dStr = String(day).padStart(2, '0');
     const dateStr = `${yStr}-${mStr}-${dStr}`;
     const cleanDate = `${yStr}${mStr}${dStr}`;
@@ -216,10 +244,12 @@ export function generateMonthlySchoolScheduleIcsEvents(
     }
 
     // School Periods for this day
+    const seenPeriods = new Set<number>();
     const daySchedule = settings.schedule[dayKey] || [];
     daySchedule.forEach((record: SchoolPeriodRecord) => {
       if (!record.subjectName && !record.className) return;
-
+      if (seenPeriods.has(record.periodNumber)) return; // duplicate UID
+      seenPeriods.add(record.periodNumber);
       const timing = timingMap.get(record.periodNumber);
       if (!timing) return;
 
@@ -258,7 +288,7 @@ export function generateMonthlySchoolScheduleIcsEvents(
 
     // S8-151: custom-timed sessions were only in the recurring export;
     // the monthly expansion dropped them entirely.
-    const customSessions = hodOwnCustomSessions(settings, options.profile).filter(cs => cs.dayKey === dayKey);
+    const customSessions = teacherOwnCustomSessions(settings, options.profile, options.exportTeacherId).filter(cs => cs.dayKey === dayKey);
     customSessions.forEach((cs) => {
       totalPeriodsCount++;
       const cleanStartTime = icsTimeHhMmSs(cs.startTime);
@@ -310,6 +340,8 @@ export function generateRecurringSchoolScheduleIcs(
     language?: 'ar' | 'en' | 'de';
     includePresence?: boolean;
     calendarName?: string;
+    /** FIX165-D (06 P2): export this teacher's custom sessions, not HOD's. */
+    exportTeacherId?: string;
   } = {}
 ): {
   icsContent: string;
@@ -317,7 +349,7 @@ export function generateRecurringSchoolScheduleIcs(
   periodsCount: number;
   activeDaysCount: number;
 } {
-  const settings = settingsInput || getSchoolSettings(profile);
+  const settings = settingsInput ? getSchoolSettings({ schoolSettings: settingsInput } as any) : getSchoolSettings(profile);
   const lang = options.language || profile?.language || 'ar';
   const includePresence = options.includePresence ?? false;
 
@@ -379,10 +411,12 @@ export function generateRecurringSchoolScheduleIcs(
     }
 
     // Weekly Period Events
+    const seenPeriods = new Set<number>();
     const daySchedule = settings.schedule[dayKey] || [];
     daySchedule.forEach((record: SchoolPeriodRecord) => {
       if (!record.subjectName && !record.className) return;
-
+      if (seenPeriods.has(record.periodNumber)) return; // duplicate UID
+      seenPeriods.add(record.periodNumber);
       const timing = timingMap.get(record.periodNumber);
       if (!timing) return;
 
@@ -421,7 +455,7 @@ export function generateRecurringSchoolScheduleIcs(
     });
 
     // Custom Timed Sessions Events
-    const customSessions = hodOwnCustomSessions(settings, profile).filter(cs => cs.dayKey === dayKey);
+    const customSessions = teacherOwnCustomSessions(settings, profile, options.exportTeacherId).filter(cs => cs.dayKey === dayKey);
     customSessions.forEach((cs) => {
       periodsCount++;
 

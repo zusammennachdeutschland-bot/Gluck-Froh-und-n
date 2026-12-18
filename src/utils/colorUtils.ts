@@ -14,8 +14,15 @@ export interface HSV {
 
 export interface ColorShade {
   name: string;
+  nameAr: string;
+  nameDe: string;
   hex: string;
   presetKey?: string;
+}
+
+/** Fix165-L: localized shade name (was English-only in every UI language). */
+export function localizedShadeName(shade: ColorShade, language: string): string {
+  return language === 'ar' ? shade.nameAr : language === 'de' ? shade.nameDe : shade.name;
 }
 
 export interface ColorFamily {
@@ -340,14 +347,14 @@ export const COLOR_FAMILIES: ColorFamily[] = [
     nameDe: 'Monochrom & Weiß',
     icon: '⚪',
     shades: [
-      { name: 'Pure White', hex: '#ffffff', presetKey: 'white' },
-      { name: 'Off White', hex: '#f8fafc' },
-      { name: 'Soft Snow', hex: '#f1f5f9' },
-      { name: 'Platinum', hex: '#e2e8f0' },
-      { name: 'Silver Gray', hex: '#cbd5e1' },
-      { name: 'Slate', hex: '#64748b', presetKey: 'slate' },
-      { name: 'Charcoal', hex: '#334155' },
-      { name: 'Pure Black', hex: '#000000' },
+      { name: 'Pure White', nameAr: 'أبيض نقي', nameDe: 'Reinweiß', hex: '#ffffff', presetKey: 'white' },
+      { name: 'Off White', nameAr: 'أبيض مكسور', nameDe: 'Gebrochenes Weiß', hex: '#f8fafc' },
+      { name: 'Soft Snow', nameAr: 'ثلج ناعم', nameDe: 'Sanfter Schnee', hex: '#f1f5f9' },
+      { name: 'Platinum', nameAr: 'بلاتيني', nameDe: 'Platin', hex: '#e2e8f0' },
+      { name: 'Silver Gray', nameAr: 'رمادي فضي', nameDe: 'Silbergrau', hex: '#cbd5e1' },
+      { name: 'Slate', nameAr: 'رمادي أردوازي', nameDe: 'Schiefer', hex: '#64748b', presetKey: 'slate' },
+      { name: 'Charcoal', nameAr: 'فحمي', nameDe: 'Anthrazit', hex: '#334155' },
+      { name: 'Pure Black', nameAr: 'أسود نقي', nameDe: 'Reinschwarz', hex: '#000000' },
     ]
   },
   {
@@ -357,14 +364,14 @@ export const COLOR_FAMILIES: ColorFamily[] = [
     nameDe: 'Blau & Ozean',
     icon: '💙',
     shades: [
-      { name: 'Sky 300', hex: '#7dd3fc' },
-      { name: 'Light Blue', hex: '#38bdf8' },
-      { name: 'Classic Blue', hex: '#3b82f6', presetKey: 'blue' },
-      { name: 'Royal Blue', hex: '#2563eb' },
-      { name: 'Cobalt', hex: '#1d4ed8' },
-      { name: 'Deep Navy', hex: '#1e40af', presetKey: 'darkblue' },
-      { name: 'Midnight', hex: '#1e3a8a' },
-      { name: 'Ice Blue', hex: '#a5f3fc' },
+      { name: 'Sky 300', nameAr: 'سماوي 300', nameDe: 'Himmelblau 300', hex: '#7dd3fc' },
+      { name: 'Light Blue', nameAr: 'أزرق فاتح', nameDe: 'Hellblau', hex: '#38bdf8' },
+      { name: 'Classic Blue', nameAr: 'أزرق كلاسيكي', nameDe: 'Klassisches Blau', hex: '#3b82f6', presetKey: 'blue' },
+      { name: 'Royal Blue', nameAr: 'أزرق ملكي', nameDe: 'Königsblau', hex: '#2563eb' },
+      { name: 'Cobalt', nameAr: 'كوبالت', nameDe: 'Kobalt', hex: '#1d4ed8' },
+      { name: 'Deep Navy', nameAr: 'كحلي عميق', nameDe: 'Tiefes Marineblau', hex: '#1e40af', presetKey: 'darkblue' },
+      { name: 'Midnight', nameAr: 'منتصف الليل', nameDe: 'Mitternacht', hex: '#1e3a8a' },
+      { name: 'Ice Blue', nameAr: 'أزرق جليدي', nameDe: 'Eisblau', hex: '#a5f3fc' },
     ]
   },
   {
@@ -374,14 +381,14 @@ export const COLOR_FAMILIES: ColorFamily[] = [
     nameDe: 'Grün & Smaragd',
     icon: '💚',
     shades: [
-      { name: 'Mint 300', hex: '#6ee7b7' },
-      { name: 'Emerald', hex: '#10b981', presetKey: 'emerald' },
-      { name: 'Fresh Green', hex: '#22c55e', presetKey: 'green' },
-      { name: 'Forest', hex: '#15803d' },
-      { name: 'Deep Jade', hex: '#047857' },
-      { name: 'Sage', hex: '#84a98c' },
-      { name: 'Lime', hex: '#84cc16', presetKey: 'lime' },
-      { name: 'Neon Lime', hex: '#a3e635' },
+      { name: 'Mint 300', nameAr: 'نعناعي 300', nameDe: 'Minze 300', hex: '#6ee7b7' },
+      { name: 'Emerald', nameAr: 'زمردي', nameDe: 'Smaragd', hex: '#10b981', presetKey: 'emerald' },
+      { name: 'Fresh Green', nameAr: 'أخضر منعش', nameDe: 'Frisches Grün', hex: '#22c55e', presetKey: 'green' },
+      { name: 'Forest', nameAr: 'غابات', nameDe: 'Waldgrün', hex: '#15803d' },
+      { name: 'Deep Jade', nameAr: 'يشم عميق', nameDe: 'Tiefes Jade', hex: '#047857' },
+      { name: 'Sage', nameAr: 'مريمية', nameDe: 'Salbei', hex: '#84a98c' },
+      { name: 'Lime', nameAr: 'ليموني', nameDe: 'Limette', hex: '#84cc16', presetKey: 'lime' },
+      { name: 'Neon Lime', nameAr: 'ليموني نيون', nameDe: 'Neon-Limette', hex: '#a3e635' },
     ]
   },
   {
@@ -391,14 +398,14 @@ export const COLOR_FAMILIES: ColorFamily[] = [
     nameDe: 'Violett & Lila',
     icon: '💜',
     shades: [
-      { name: 'Soft Lavender', hex: '#c084fc' },
-      { name: 'Violet', hex: '#8b5cf6', presetKey: 'violet' },
-      { name: 'Purple', hex: '#a855f7', presetKey: 'purple' },
-      { name: 'Deep Plum', hex: '#7e22ce' },
-      { name: 'Indigo', hex: '#6366f1', presetKey: 'indigo' },
-      { name: 'Royal Purple', hex: '#6b21a8' },
-      { name: 'Mulberry', hex: '#581c87' },
-      { name: 'Grape', hex: '#4c1d95' },
+      { name: 'Soft Lavender', nameAr: 'لافندر ناعم', nameDe: 'Sanftes Lavendel', hex: '#c084fc' },
+      { name: 'Violet', nameAr: 'بنفسجي', nameDe: 'Violett', hex: '#8b5cf6', presetKey: 'violet' },
+      { name: 'Purple', nameAr: 'أرجواني', nameDe: 'Lila', hex: '#a855f7', presetKey: 'purple' },
+      { name: 'Deep Plum', nameAr: 'برقوقي عميق', nameDe: 'Tiefes Pflaume', hex: '#7e22ce' },
+      { name: 'Indigo', nameAr: 'نيلي', nameDe: 'Indigo', hex: '#6366f1', presetKey: 'indigo' },
+      { name: 'Royal Purple', nameAr: 'بنفسجي ملكي', nameDe: 'Königslila', hex: '#6b21a8' },
+      { name: 'Mulberry', nameAr: 'توتي', nameDe: 'Maulbeere', hex: '#581c87' },
+      { name: 'Grape', nameAr: 'عنبي', nameDe: 'Traube', hex: '#4c1d95' },
     ]
   },
   {
@@ -408,14 +415,14 @@ export const COLOR_FAMILIES: ColorFamily[] = [
     nameDe: 'Pink & Fuchsia',
     icon: '💖',
     shades: [
-      { name: 'Blush Pink', hex: '#f472b6' },
-      { name: 'Vibrant Pink', hex: '#ec4899', presetKey: 'pink' },
-      { name: 'Hot Pink', hex: '#db2777' },
-      { name: 'Rose', hex: '#f43f5e', presetKey: 'rose' },
-      { name: 'Fuchsia', hex: '#d946ef', presetKey: 'fuchsia' },
-      { name: 'Deep Magenta', hex: '#c026d3' },
-      { name: 'Raspberry', hex: '#be123c' },
-      { name: 'Coral Rose', hex: '#fb7185' },
+      { name: 'Blush Pink', nameAr: 'وردي خجول', nameDe: 'Zartes Rosa', hex: '#f472b6' },
+      { name: 'Vibrant Pink', nameAr: 'وردي نابض', nameDe: 'Lebhaftes Pink', hex: '#ec4899', presetKey: 'pink' },
+      { name: 'Hot Pink', nameAr: 'وردي ساخن', nameDe: 'Knallpink', hex: '#db2777' },
+      { name: 'Rose', nameAr: 'وردي', nameDe: 'Rosé', hex: '#f43f5e', presetKey: 'rose' },
+      { name: 'Fuchsia', nameAr: 'فوشيا', nameDe: 'Fuchsia', hex: '#d946ef', presetKey: 'fuchsia' },
+      { name: 'Deep Magenta', nameAr: 'ماجنتا عميق', nameDe: 'Tiefes Magenta', hex: '#c026d3' },
+      { name: 'Raspberry', nameAr: 'توت العليق', nameDe: 'Himbeere', hex: '#be123c' },
+      { name: 'Coral Rose', nameAr: 'وردي مرجاني', nameDe: 'Korallenrosa', hex: '#fb7185' },
     ]
   },
   {
@@ -425,14 +432,14 @@ export const COLOR_FAMILIES: ColorFamily[] = [
     nameDe: 'Rot & Karmesin',
     icon: '❤️',
     shades: [
-      { name: 'Light Salmon', hex: '#fca5a5' },
-      { name: 'Coral Red', hex: '#f87171' },
-      { name: 'Bright Red', hex: '#ef4444', presetKey: 'red' },
-      { name: 'Crimson', hex: '#dc2626' },
-      { name: 'Ruby', hex: '#b91c1c' },
-      { name: 'Brick', hex: '#991b1b' },
-      { name: 'Dark Maroon', hex: '#7f1d1d' },
-      { name: 'Fire Engine', hex: '#ff2a2a' },
+      { name: 'Light Salmon', nameAr: 'سلموني فاتح', nameDe: 'Helles Lachs', hex: '#fca5a5' },
+      { name: 'Coral Red', nameAr: 'أحمر مرجاني', nameDe: 'Korallenrot', hex: '#f87171' },
+      { name: 'Bright Red', nameAr: 'أحمر ساطع', nameDe: 'Leuchtendes Rot', hex: '#ef4444', presetKey: 'red' },
+      { name: 'Crimson', nameAr: 'قرمزي', nameDe: 'Karmesin', hex: '#dc2626' },
+      { name: 'Ruby', nameAr: 'ياقوتي', nameDe: 'Rubin', hex: '#b91c1c' },
+      { name: 'Brick', nameAr: 'طوبي', nameDe: 'Ziegelrot', hex: '#991b1b' },
+      { name: 'Dark Maroon', nameAr: 'عنابي داكن', nameDe: 'Dunkles Kastanienbraun', hex: '#7f1d1d' },
+      { name: 'Fire Engine', nameAr: 'أحمر إطفاء', nameDe: 'Feuerwehrrot', hex: '#ff2a2a' },
     ]
   },
   {
@@ -442,14 +449,14 @@ export const COLOR_FAMILIES: ColorFamily[] = [
     nameDe: 'Orange & Bernstein',
     icon: '🧡',
     shades: [
-      { name: 'Peach', hex: '#ff2d55' },
-      { name: 'Bright Orange', hex: '#f97316', presetKey: 'orange' },
-      { name: 'Sunset', hex: '#ea580c' },
-      { name: 'Burnt Orange', hex: '#c2410c' },
-      { name: 'Amber', hex: '#f59e0b', presetKey: 'amber' },
-      { name: 'Warm Yellow', hex: '#eab308' },
-      { name: 'Gold Amber', hex: '#d97706' },
-      { name: 'Rust', hex: '#9a3412' },
+      { name: 'Peach', nameAr: 'خوخي', nameDe: 'Pfirsich', hex: '#ff2d55' },
+      { name: 'Bright Orange', nameAr: 'برتقالي ساطع', nameDe: 'Leuchtendes Orange', hex: '#f97316', presetKey: 'orange' },
+      { name: 'Sunset', nameAr: 'غروب', nameDe: 'Sonnenuntergang', hex: '#ea580c' },
+      { name: 'Burnt Orange', nameAr: 'برتقالي محروق', nameDe: 'Gebranntes Orange', hex: '#c2410c' },
+      { name: 'Amber', nameAr: 'كهرماني', nameDe: 'Bernstein', hex: '#f59e0b', presetKey: 'amber' },
+      { name: 'Warm Yellow', nameAr: 'أصفر دافئ', nameDe: 'Warmes Gelb', hex: '#eab308' },
+      { name: 'Gold Amber', nameAr: 'ذهبي كهرماني', nameDe: 'Goldbernstein', hex: '#d97706' },
+      { name: 'Rust', nameAr: 'صدئي', nameDe: 'Rost', hex: '#9a3412' },
     ]
   },
   {
@@ -459,14 +466,14 @@ export const COLOR_FAMILIES: ColorFamily[] = [
     nameDe: 'Türkis & Teal',
     icon: '🩵',
     shades: [
-      { name: 'Light Cyan', hex: '#67e8f9' },
-      { name: 'Electric Cyan', hex: '#06b6d4', presetKey: 'cyan' },
-      { name: 'Aqua', hex: '#22d3ee' },
-      { name: 'Teal', hex: '#14b8a6', presetKey: 'teal' },
-      { name: 'Deep Teal', hex: '#0d9488' },
-      { name: 'Dark Cyan', hex: '#0e7490' },
-      { name: 'Seafoam', hex: '#5eead4' },
-      { name: 'Ocean Teal', hex: '#115e59' },
+      { name: 'Light Cyan', nameAr: 'سماوي فاتح', nameDe: 'Helles Cyan', hex: '#67e8f9' },
+      { name: 'Electric Cyan', nameAr: 'سماوي كهربائي', nameDe: 'Elektrisches Cyan', hex: '#06b6d4', presetKey: 'cyan' },
+      { name: 'Aqua', nameAr: 'مائي', nameDe: 'Aqua', hex: '#22d3ee' },
+      { name: 'Teal', nameAr: 'أخضر مزرق', nameDe: 'Petrol', hex: '#14b8a6', presetKey: 'teal' },
+      { name: 'Deep Teal', nameAr: 'أخضر مزرق عميق', nameDe: 'Tiefes Petrol', hex: '#0d9488' },
+      { name: 'Dark Cyan', nameAr: 'سماوي داكن', nameDe: 'Dunkles Cyan', hex: '#0e7490' },
+      { name: 'Seafoam', nameAr: 'رغوة البحر', nameDe: 'Meeresschaum', hex: '#5eead4' },
+      { name: 'Ocean Teal', nameAr: 'أخضر محيطي', nameDe: 'Ozean-Petrol', hex: '#115e59' },
     ]
   },
   {
@@ -476,14 +483,14 @@ export const COLOR_FAMILIES: ColorFamily[] = [
     nameDe: 'Grau & Schiefer',
     icon: '🩶',
     shades: [
-      { name: 'Light Slate', hex: '#94a3b8' },
-      { name: 'Slate', hex: '#64748b', presetKey: 'slate' },
-      { name: 'Cool Gray', hex: '#475569' },
-      { name: 'Charcoal', hex: '#334155' },
-      { name: 'Zinc', hex: '#52525b' },
-      { name: 'Dark Graphite', hex: '#1f2937' },
-      { name: 'Titanium', hex: '#374151' },
-      { name: 'Steel', hex: '#6b7280' },
+      { name: 'Light Slate', nameAr: 'أردوازي فاتح', nameDe: 'Helles Schiefer', hex: '#94a3b8' },
+      { name: 'Slate', nameAr: 'رمادي أردوازي', nameDe: 'Schiefer', hex: '#64748b', presetKey: 'slate' },
+      { name: 'Cool Gray', nameAr: 'رمادي بارد', nameDe: 'Kühles Grau', hex: '#475569' },
+      { name: 'Charcoal', nameAr: 'فحمي', nameDe: 'Anthrazit', hex: '#334155' },
+      { name: 'Zinc', nameAr: 'زنك', nameDe: 'Zink', hex: '#52525b' },
+      { name: 'Dark Graphite', nameAr: 'غرافيت داكن', nameDe: 'Dunkler Graphit', hex: '#1f2937' },
+      { name: 'Titanium', nameAr: 'تيتانيوم', nameDe: 'Titan', hex: '#374151' },
+      { name: 'Steel', nameAr: 'فولاذي', nameDe: 'Stahl', hex: '#6b7280' },
     ]
   }
 ];

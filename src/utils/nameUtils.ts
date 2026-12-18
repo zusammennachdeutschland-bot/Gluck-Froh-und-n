@@ -219,6 +219,30 @@ export function normalizeSearchText(text?: string | null): string {
     .replace(/[\u064B-\u065F\u0670]/g, '');
 }
 
+/** Fix165-L: digit-only phone key with EG prefix equivalence
+ * (+20 / 0020 / leading 0 all fold to the national number). */
+export function normalizePhoneSearchDigits(text?: string | null): string {
+  let d = normalizeSearchText(text).replace(/\D/g, '');
+  if (d.startsWith('0020')) d = d.slice(4);
+  else if (d.startsWith('20') && d.length > 10) d = d.slice(2);
+  if (d.startsWith('0')) d = d.slice(1);
+  return d;
+}
+
+/** Fix165-L: every query word must match some field (order-free,
+ * name+grade works); phone-like words also match digit-only forms. */
+export function matchesSearchTokens(fields: Array<string | null | undefined>, query?: string | null): boolean {
+  const words = normalizeSearchText(query).split(/\s+/).filter(Boolean);
+  if (words.length === 0) return true;
+  const hay = fields.map(f => normalizeSearchText(f));
+  const phoneHay = fields.map(f => normalizePhoneSearchDigits(f)).filter(Boolean);
+  return words.every(w => {
+    if (hay.some(h => h.includes(w))) return true;
+    const digits = normalizePhoneSearchDigits(w);
+    return digits.length >= 3 && /^\+?[\d\s-]+$/.test(w) && phoneHay.some(h => h.includes(digits));
+  });
+}
+
 export function normalizeStudentNameForUniqueness(name?: string | null): string {
   return normalizeSearchText(name).replace(/\s+/g, ' ').trim();
 }

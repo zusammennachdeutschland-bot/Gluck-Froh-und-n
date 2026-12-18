@@ -25,7 +25,10 @@ export interface StandardizedContactProposal {
 }
 
 export interface ContactAuditItem {
-  id: string; // Contact ID or Raw Contact ID
+  id: string; // Contact ID or Raw Contact ID (unique per matched number)
+  /** Real device contact id when `id` carries a per-number suffix
+   *  (one contact holding numbers for several families). */
+  contactId?: string;
   rawContactId?: string;
   currentName: string;
   proposedName: string;

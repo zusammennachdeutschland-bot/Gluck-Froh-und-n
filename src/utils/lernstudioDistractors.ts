@@ -184,7 +184,10 @@ export const TAGGED_DOMAIN_DISTRACTORS: TaggedDomainWord[] = [
 ];
 
 export const GERMAN_NUMBER_WORDS_SET = new Set<string>([
-  'null', 'eins', 'ein', 'eine', 'zwei', 'zwo', 'drei', 'vier', 'fünf', 'sechs',
+  // Review20 fix3 (army19 #8): 'ein'/'eine' are articles far more
+  // often than the number 1 ('eins' stays) — classifying them as
+  // number words inflated number-item counts in worksheets.
+  'null', 'eins', 'zwei', 'zwo', 'drei', 'vier', 'fünf', 'sechs',
   'sieben', 'acht', 'neun', 'zehn', 'elf', 'zwölf', 'dreizehn', 'vierzehn',
   'fünfzehn', 'sechzehn', 'siebzehn', 'achtzehn', 'neunzehn', 'zwanzig',
   'einundzwanzig', 'zweiundzwanzig', 'dreiundzwanzig', 'vierundzwanzig',
@@ -194,7 +197,7 @@ export const GERMAN_NUMBER_WORDS_SET = new Set<string>([
   'dreihundert', 'vierhundert', 'fünfhundert', 'sechshundert', 'siebenhundert',
   'achthundert', 'neunhundert', 'tausend', 'eintausend', 'million', 'milliarde',
   'erste', 'zweite', 'dritte', 'vierte', 'fünfte', 'sechste', 'siebte', 'achte',
-  'neunte', 'zehnte', 'plus', 'minus', 'mal', 'geteilt', 'gleich'
+  'neunte', 'zehnte', 'plus', 'minus', 'geteilt', 'gleich'
 ]);
 
 export const GREETING_AND_POLITE_TERMS_LIST: string[] = [
@@ -232,7 +235,12 @@ export function isGreetingOrPoliteTerm(raw: string): boolean {
     .replace(/\s+/g, ' ')
     .trim();
   if (!clean) return false;
+  // Review20 fix3 (army19 #8): whole-term / word-boundary matching
+  // only. Substring matching classified the adjective 'gut' (inside
+  // 'guten morgen'/'alles gute') and 'dank' (inside 'vielen dank')
+  // as greetings/phrases in worksheets.
   return GREETING_AND_POLITE_TERMS_LIST.some(
-    (term) => clean === term || clean.includes(term) || term.includes(clean)
+    (term) =>
+      clean === term || clean.startsWith(`${term} `) || clean.endsWith(` ${term}`)
   );
 }

@@ -367,10 +367,13 @@ console.log('Running Completed Lesson Conflict Exclusion & Projection tests...')
     status: 'active'
   } as any;
 
-  // On Friday 2026-10-30, Yomna already has an explicit completed session at 17:00
+  // On Friday 2026-10-30, Yomna's standing 16:00 session was moved to
+  // 17:00 and completed (auto id embeds the original slot). Review20
+  // army09 #2: an off-slot manual makeup no longer suppresses the
+  // standing projection, but a moved standing lesson still does.
   const explicitLessons = [
     {
-      id: 'l_yomna_done',
+      id: 'l_auto_g_yomna_2026-10-30_1600',
       groupId: 'g_yomna',
       groupName: 'Yomna Mourad Hamed',
       date: '2026-10-30',

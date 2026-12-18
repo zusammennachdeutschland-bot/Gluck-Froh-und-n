@@ -894,20 +894,26 @@ export function evaluateOnlineHomeworkFollowUp(
   );
   const followUpStudents = studentResults.filter((s) => s.needsFollowUp);
 
-  const nonAbsentStudents = studentResults.filter((s) => !s.wasAbsent);
+  // Review20 fix3 (army19 #7): ONE denominator convention. Only an
+  // absent student who never started is excused from tracking
+  // (status 'absent'); an absent student who engaged/completed at
+  // home counts as tracked (and solved) everywhere — solved can
+  // never exceed total tracked, and a fully-solved assignment reads
+  // 100%, not "1 solved of 0".
+  const trackedStudents = studentResults.filter((s) => s.status !== 'absent');
   const scoredStudents = studentResults.filter((s) => s.hasSubmission);
   const averageAccuracy =
     scoredStudents.length > 0
       ? Math.round(scoredStudents.reduce((sum, s) => sum + s.bestAccuracy, 0) / scoredStudents.length)
       : null;
   const completionRate =
-    nonAbsentStudents.length > 0
-      ? Math.round((solvedStudents.filter((s) => !s.wasAbsent).length / nonAbsentStudents.length) * 100)
+    trackedStudents.length > 0
+      ? Math.round((solvedStudents.length / trackedStudents.length) * 100)
       : 0;
 
   return {
     assignmentId: hwId,
-    totalTrackedCount: nonAbsentStudents.length,
+    totalTrackedCount: trackedStudents.length,
     absentCount: absentStudents.length,
     solvedCount: solvedStudents.length,
     inProgressCount: inProgressStudents.length,
