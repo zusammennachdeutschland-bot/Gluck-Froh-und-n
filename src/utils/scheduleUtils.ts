@@ -92,6 +92,32 @@ export function isDateMatchingGroupRecurrence(
 }
 
 /**
+ * Review20 pass6 core #1: day delta for moving a group's weekday.
+ * Week parity is Monday-anchored (getAlternatingWeek), so for a
+ * biweekly group the plain `to - from` delta flips A/B whenever it
+ * crosses a Monday boundary (Sun->Sat +6, Mon->Sun -1, Sun->Mon +1,
+ * Sat->Sun -6): the moved lessons then fail the recurrence sweeps in
+ * updateGroup/generateGroupScheduleLessons and are soft-deleted and
+ * regenerated on the opposite weeks (paid/report lessons survive on
+ * the wrong parity, Zoom anchors on the deleted weeks). The biweekly
+ * delta instead lands on the target weekday of the SAME Monday-week
+ * (delta adjusted by -/+7 exactly when the plain delta would cross
+ * Monday), preserving parity for every weekday pair without flipping
+ * the group's (or its students') recurrence label. Weekly groups keep
+ * the plain delta. Callers avoiding the past must add 14 days for a
+ * biweekly group (7 would flip parity again), 7 for weekly.
+ */
+export function weekdayMoveDeltaDays(
+  fromWeekday: number,
+  toWeekday: number,
+  recurrence: ScheduleRecurrence | undefined
+): number {
+  if (recurrence !== 'biweekly_a' && recurrence !== 'biweekly_b') return toWeekday - fromWeekday;
+  const mondayOffset = (weekday: number) => (weekday + 6) % 7; // Mon=0 .. Sun=6
+  return mondayOffset(toWeekday) - mondayOffset(fromWeekday);
+}
+
+/**
  * Determines whether a student is scheduled to attend on a given lesson date based on alternating week schedule.
  * - 'weekly' (or undefined): attends every scheduled week
  * - 'biweekly_a': attends only on Week A (أسبوع أ)
@@ -106,6 +132,119 @@ export function isStudentMatchingLessonWeek(
   if (studentRecurrence === 'biweekly_a') return currentWeek === 'A';
   if (studentRecurrence === 'biweekly_b') return currentWeek === 'B';
   return true;
+}
+
+/**
+ * Review20 pass7 core #2: recurrence-label propagation.
+ *
+ * A student's scheduleRecurrence is normally INHERITED from their group
+ * (AddStudentModal syncs it on group select). Two moves used to strand
+ * students on the opposite parity, where isStudentMatchingLessonWeek
+ * filters them out of attendance/reports/reminders/counts:
+ *  (a) the group's recurrence flips (A->B, biweekly->weekly,
+ *      weekly->biweekly) — students whose label equals the OLD group
+ *      label follow to the new one; a deliberately different label is
+ *      kept, and `stranded` flags when the kept label is now the
+ *      opposite biweekly parity of the group (caller must warn).
+ *      Recorded attendance/report visibility is preserved by the
+ *      roster filters, which keep students with an explicit
+ *      studentAttendance entry regardless of parity.
+ *  (b) a student moves into a biweekly group — a weekly or
+ *      opposite-parity label aligns to the group's parity (`aligned`
+ *      flags the change so the caller can warn/note it). Moving into
+ *      a weekly group keeps a biweekly label: alternate-week
+ *      attendance in a weekly group is a deliberate, still-visible
+ *      arrangement.
+ */
+export function syncStudentRecurrenceOnGroupFlip(
+  studentRecurrence: ScheduleRecurrence | undefined,
+  oldGroupRecurrence: ScheduleRecurrence | undefined,
+  newGroupRecurrence: ScheduleRecurrence | undefined
+): { recurrence: ScheduleRecurrence; followed: boolean; stranded: boolean } {
+  const student = studentRecurrence || 'weekly';
+  const oldGroup = oldGroupRecurrence || 'weekly';
+  const newGroup = newGroupRecurrence || 'weekly';
+  if (student === oldGroup && oldGroup !== newGroup) {
+    return { recurrence: newGroup, followed: true, stranded: false };
+  }
+  const stranded =
+    (newGroup === 'biweekly_a' && student === 'biweekly_b') ||
+    (newGroup === 'biweekly_b' && student === 'biweekly_a');
+  return { recurrence: student, followed: false, stranded };
+}
+
+export function alignStudentRecurrenceForGroup(
+  studentRecurrence: ScheduleRecurrence | undefined,
+  groupRecurrence: ScheduleRecurrence | undefined
+): { recurrence: ScheduleRecurrence; aligned: boolean } {
+  const student = studentRecurrence || 'weekly';
+  const group = groupRecurrence || 'weekly';
+  if ((group === 'biweekly_a' || group === 'biweekly_b') && student !== group) {
+    return { recurrence: group, aligned: true };
+  }
+  return { recurrence: student, aligned: false };
+}
+
+/**
+ * Review20 pass7 core #1/#3/#4: standing weekly/biweekly schedule
+ * slots of the given groups projected onto ONE date, as lesson-shaped
+ * rows for overlap probing — the same projection the UI conflict
+ * checks see via getLessonsForDate/getProjectedLessonsForRange, but
+ * without merging/numbering a whole range. Materialization is only a
+ * 14-day rolling window (plus 4-8 weeks at create/edit), so a slot
+ * beyond that horizon exists ONLY as this projection; overlap guards
+ * that search materialized lessons alone double-book it.
+ *
+ * Suppression mirrors the projector: a slot whose materialized lesson
+ * already exists (any status) is not re-projected — the caller checks
+ * the materialized row itself, and a cancelled/deleted slot that date
+ * is genuinely free. Archived/deleted groups project nothing.
+ */
+export function projectStandingGroupSlotsForDate(
+  groups: Group[],
+  dateStr: string,
+  options?: { excludeGroupId?: string; explicitLessons?: Lesson[] }
+): Lesson[] {
+  const isoDate = normalizeDateToISO(dateStr) || dateStr;
+  const date = parseLocalDate(isoDate);
+  if (Number.isNaN(date.getTime())) return [];
+  const weekday = date.getDay();
+  const explicitSlotKeys = new Set<string>();
+  for (const l of options?.explicitLessons || []) {
+    if (!l || !l.groupId || !l.date || !l.time) continue;
+    const lDate = normalizeDateToISO(l.date) || l.date;
+    if (lDate !== isoDate) continue;
+    explicitSlotKeys.add(`${l.groupId}_${normalizeTime(l.time) || l.time}`);
+  }
+  const projected: Lesson[] = [];
+  for (const group of groups || []) {
+    if (!group || group.deleted || group.status === 'archived') continue;
+    if (options?.excludeGroupId && group.id === options.excludeGroupId) continue;
+    if (!isDateMatchingGroupRecurrence(group.scheduleRecurrence, date)) continue;
+    for (const slot of getGroupScheduleSlots(group)) {
+      if (getDayNumber(slot.day) !== weekday) continue;
+      const time = slot.time || group.scheduleTime || '17:00';
+      if (explicitSlotKeys.has(`${group.id}_${normalizeTime(time) || time}`)) continue;
+      projected.push({
+        id: `l_projected_${group.id}_${isoDate}_${time.replace(':', '')}`,
+        groupId: group.id,
+        groupName: group.name,
+        title: `${group.name} Lektion`,
+        date: isoDate,
+        time,
+        durationMinutes: group.lessonDurationMinutes || 60,
+        type: group.type,
+        grade: group.grade,
+        sessionNumber: 1,
+        totalSessionsInPackage: group.sessionCount || 4,
+        status: 'scheduled',
+        scheduleRecurrence: group.scheduleRecurrence || 'weekly',
+        biweeklyWeek: getAlternatingWeek(date),
+        isAutoGenerated: true,
+      } as Lesson);
+    }
+  }
+  return projected;
 }
 
 /**
@@ -201,6 +340,75 @@ export function getGroupScheduleSlots(group: Partial<Group>): GroupScheduleSlot[
   });
 
   return slots;
+}
+
+export interface StandingConflictedSlot {
+  day: string;
+  time: string;
+  weekday: number;
+  occupantGroupId: string;
+  occupantName: string;
+  occupantTime: string;
+}
+
+/**
+ * Review20 pass9 core #6: which of a group's standing slots collide
+ * with ANOTHER group's standing slot (same weekday, overlapping
+ * time+duration, recurrence parities that actually meet — weekly
+ * meets both biweekly parities, biweekly_a never meets biweekly_b)?
+ * Pure slot-vs-slot, so every external-sync path (create, edit,
+ * retry edit, background auto-sync) recomputes the same deferred
+ * set: a conflicted slot's Zoom/Calendar series is deferred
+ * per-slot while the group's free slots reconcile normally, and a
+ * later non-schedule edit cannot recreate the conflicted series
+ * while the collision stands. A one-off makeup lesson is not a
+ * standing slot, so it never defers a series here.
+ */
+export function findStandingConflictedSlots(
+  group: Partial<Group> & { id?: string },
+  allGroups: Array<Partial<Group> & { id?: string }> | null | undefined
+): StandingConflictedSlot[] {
+  if (!group || group.deleted || group.status === 'archived') return [];
+  const recurrenceMeets = (a?: string, b?: string) => {
+    const ra = a || 'weekly';
+    const rb = b || 'weekly';
+    return ra === 'weekly' || rb === 'weekly' || ra === rb;
+  };
+  const toMins = (t?: string) => {
+    const parts = normalizeTime(t || '').split(':').map(Number);
+    return (parts[0] || 0) * 60 + (parts[1] || 0);
+  };
+  const durationOf = (g: Partial<Group>) =>
+    Math.max(15, Number(g.lessonDurationMinutes || (g as any).duration || 60));
+  const conflicted: StandingConflictedSlot[] = [];
+  for (const slot of getGroupScheduleSlots(group)) {
+    const weekday = getDayNumber(slot.day);
+    if (weekday < 0) continue;
+    const start = toMins(slot.time);
+    const end = start + durationOf(group);
+    for (const other of allGroups || []) {
+      if (!other || !other.id || other.id === group.id) continue;
+      if (other.deleted || other.status === 'archived') continue;
+      if (!recurrenceMeets(group.scheduleRecurrence, other.scheduleRecurrence)) continue;
+      const hit = getGroupScheduleSlots(other).find((s) => {
+        if (getDayNumber(s.day) !== weekday) return false;
+        const oStart = toMins(s.time);
+        return start < oStart + durationOf(other) && oStart < end;
+      });
+      if (hit) {
+        conflicted.push({
+          day: slot.day,
+          time: normalizeTime(slot.time) || slot.time,
+          weekday,
+          occupantGroupId: other.id,
+          occupantName: other.name || 'حصة أخرى',
+          occupantTime: normalizeTime(hit.time) || hit.time,
+        });
+        break;
+      }
+    }
+  }
+  return conflicted;
 }
 
 /**

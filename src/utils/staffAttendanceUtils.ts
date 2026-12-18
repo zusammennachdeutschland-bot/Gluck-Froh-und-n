@@ -53,11 +53,12 @@ export function calculateTeacherDisciplineScore(records: StaffAttendanceRecord[]
         score -= r.absenceStatus === 'unexcused' ? 15 : 5;
       }
     } else if (r.type === 'late_arrival') {
+      // Review20 #11: a zero-minute "late" record is not a violation.
       const delay = r.delayMinutes || 0;
-      score -= Math.min(15, 3 + Math.floor(delay / 15) * 2);
+      if (delay > 0) score -= Math.min(15, 3 + Math.floor(delay / 15) * 2);
     } else if (r.type === 'early_leave') {
       const lost = r.lostMinutes || 0;
-      score -= Math.min(15, 3 + Math.floor(lost / 20) * 2);
+      if (lost > 0) score -= Math.min(15, 3 + Math.floor(lost / 20) * 2);
     }
   }
 
@@ -481,27 +482,49 @@ export function calculateStaffAttendanceMetrics(
   const weekViolatorsSet = new Set(thisWeekRecords.map(r => r.teacherId));
   const weekTeachersWithViolations = weekViolatorsSet.size;
 
-  // Exact attendance rate for this week so far, from the same filtered
-  // data (was: all teachers x assumed 5 days, minus raw absence-record
-  // count — duplicates, lesson-based absences and future days of the
-  // week all skewed it).
+  // Review20 #2: the attendance rate must describe the SELECTED period,
+  // not always the current week (it sits next to monthly/all-time totals
+  // on screen, in print and in the WhatsApp summary).
   // Denominator: stage-filtered active teachers x active school days
-  // already elapsed this week (Sun..today per presence settings,
-  // default Sun-Thu). Numerator subtracts distinct teacher+date
-  // full-day absences only.
+  // already elapsed in the period (per presence settings, default
+  // Sun-Thu). 'all' spans from the earliest record in range to today.
+  // Numerator subtracts distinct teacher+date full-day absences only.
   const stageTeachers = (teachers || []).filter(
     t => t.isActive !== false &&
       (stageFilter === 'all' || getTeacherStageName(t, schoolSettings) === stageFilter)
   );
   const stageTeacherIds = new Set(stageTeachers.map(t => t.id));
   const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  let periodStart = new Date(today);
+  if (filterRange === 'this_week') {
+    periodStart.setDate(today.getDate() - today.getDay());
+  } else if (filterRange === 'this_month') {
+    periodStart.setDate(1);
+  } else {
+    // Pass2 #10: 'all' is capped to the last 366 days and only sane
+    // dates count — one record dated 1026/2000 must not make the loop
+    // run for millennia or dilute a recent absence rate to ~100%.
+    const capStart = new Date(today);
+    capStart.setDate(capStart.getDate() - 365);
+    periodStart = capStart;
+    const recordDates = filteredRecords
+      .map(r => r.date)
+      .filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d || ''))
+      .sort();
+    for (const ds of recordDates) {
+      const [y, m, d] = ds.split('-').map(Number);
+      const parsed = new Date(y, m - 1, d);
+      if (isNaN(parsed.getTime()) || parsed.getFullYear() !== y || parsed.getMonth() !== m - 1 || parsed.getDate() !== d) continue;
+      if (parsed >= capStart && parsed < today) { periodStart = parsed; break; }
+      if (parsed >= today) { periodStart = today; break; }
+    }
+  }
   const elapsedSchoolDays: string[] = [];
-  for (let dayKey = 0; dayKey <= today.getDay(); dayKey++) {
-    const presence = schoolSettings?.presence?.[String(dayKey)];
-    const isActiveDay = presence ? presence.active : dayKey <= 4;
+  for (let d = new Date(periodStart), guard = 0; d <= today && guard <= 400; d.setDate(d.getDate() + 1), guard++) {
+    const presence = schoolSettings?.presence?.[String(d.getDay())];
+    const isActiveDay = presence ? presence.active : d.getDay() <= 4;
     if (!isActiveDay) continue;
-    const d = new Date(today);
-    d.setDate(today.getDate() - (today.getDay() - dayKey));
     elapsedSchoolDays.push(
       `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
     );
@@ -509,7 +532,7 @@ export function calculateStaffAttendanceMetrics(
   const elapsedDaySet = new Set(elapsedSchoolDays);
   const possibleDays = stageTeachers.length * elapsedSchoolDays.length;
   const absentTeacherDays = new Set(
-    thisWeekRecords
+    filteredRecords
       .filter(r =>
         r.type === 'absence' &&
         r.absenceScope !== 'lesson_based' &&

@@ -6,6 +6,7 @@ import {
   cleanWhatsAppUsername,
   formatWhatsAppPhone,
   isWhatsAppUsername,
+  resolveGroupInviteLink,
 } from './phoneUtils';
 
 export interface ResolvedOfflineLocation {
@@ -376,7 +377,7 @@ export const resolveLessonCommunicationTargets = (params: {
 
   // 2. Parent / Group WhatsApp resolution (NEVER returns blank https://wa.me/)
   let parentWhatsApp: ParentWhatsAppResolution;
-  const groupLink = targetGroup?.whatsAppGroupLink?.trim() || '';
+  const groupLink = resolveGroupInviteLink(targetGroup?.whatsAppGroupLink);
   if (isMultiStudentGroup) {
     if (groupLink) {
       parentWhatsApp = {

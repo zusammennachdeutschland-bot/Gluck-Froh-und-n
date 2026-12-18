@@ -32,9 +32,46 @@ function parsePickerNamesRaw(raw: string | null): string[] | null {
  * - If BOTH keys exist and one has non-empty items while the other is `null`/absent -> preserves non-empty items.
  * - If BOTH keys have items -> non-destructively unions them preserving order.
  */
+// R20-sync11: session memory for the newest picker-names write. A quota
+// failure used to be swallowed while UI state updated, so a removed name
+// silently reappeared after restart (and the stale stored copy won every
+// read until then). Memory is session truth; reads retry the persist.
+let pickerNamesMemory: string[] | null = null;
+let pickerNamesPersisted = true;
+// R20P2-5: raw snapshot at a FAILED write. Unpersisted memory beats
+// storage only while storage still holds that snapshot; a changed
+// stored value is a newer external write and wins.
+let pickerNamesFailedSnapshot: string | null = null;
+export function lastPickerNamesWritePersisted(): boolean {
+  return pickerNamesPersisted;
+}
+
+function persistPickerNames(serialized: string): boolean {
+  if (typeof window === 'undefined' || !window.localStorage) return false;
+  const writeBoth = (): boolean => {
+    let ok = true;
+    try { window.localStorage.setItem(PICKER_CANONICAL_KEY, serialized); } catch { ok = false; }
+    try { window.localStorage.setItem(PICKER_LEGACY_KEY, serialized); } catch { ok = false; }
+    return ok;
+  };
+  if (writeBoth()) return true;
+  // Eviction retry (dead Firestore keys, same as OTA/ready-APK paths):
+  // on a near-full localStorage this is often enough to land the write.
+  try {
+    const ls = window.localStorage;
+    for (let i = ls.length - 1; i >= 0; i--) {
+      const k = ls.key(i);
+      if (k && /^(firestore_clients_|firestore_targets_|firestore_mutations_|firestore_online_state_|firestore_sequence_number_|firestore_zombie_)/.test(k)) {
+        ls.removeItem(k);
+      }
+    }
+  } catch {}
+  return writeBoth();
+}
+
 export function readMergedPickerNames(): { names: string[] | null; needsMirrorSync: boolean } {
   if (typeof window === 'undefined' || !window.localStorage) {
-    return { names: null, needsMirrorSync: false };
+    return { names: pickerNamesMemory, needsMirrorSync: false };
   }
   try {
     const canonicalRaw = window.localStorage.getItem(PICKER_CANONICAL_KEY);
@@ -44,6 +81,15 @@ export function readMergedPickerNames(): { names: string[] | null; needsMirrorSy
     const legacy = parsePickerNamesRaw(legacyRaw);
 
     if (canonical === null && legacy === null) {
+      // Memory only resurrects a write that never landed (quota). If
+      // it did persist and storage is now empty, another tab cleared
+      // it — stored state is truth, do not bring the names back.
+      if (pickerNamesMemory !== null && !pickerNamesPersisted) {
+        pickerNamesPersisted = persistPickerNames(JSON.stringify(pickerNamesMemory));
+        return { names: [...pickerNamesMemory], needsMirrorSync: !pickerNamesPersisted };
+      }
+      pickerNamesMemory = null;
+      pickerNamesPersisted = true;
       return { names: null, needsMirrorSync: false };
     }
 
@@ -60,6 +106,27 @@ export function readMergedPickerNames(): { names: string[] | null; needsMirrorSy
         merged.push(name);
       }
     }
+
+    // Session memory wins ONLY while its write never landed (quota):
+    // then storage holds a stale copy and reads retry persisting.
+    // Once persisted, storage is truth — a newer write from another
+    // tab must not be clobbered by this tab's older memory.
+    if (
+      pickerNamesMemory !== null &&
+      !pickerNamesPersisted &&
+      JSON.stringify(pickerNamesMemory) !== JSON.stringify(merged)
+    ) {
+      const snapshotNow = `${canonicalRaw ?? ''}\u0000${legacyRaw ?? ''}`;
+      if (pickerNamesFailedSnapshot === null || snapshotNow === pickerNamesFailedSnapshot) {
+        pickerNamesPersisted = persistPickerNames(JSON.stringify(pickerNamesMemory));
+        if (pickerNamesPersisted) pickerNamesFailedSnapshot = null;
+        return { names: [...pickerNamesMemory], needsMirrorSync: !pickerNamesPersisted };
+      }
+      // Storage changed since our failed write: newer external list wins.
+      pickerNamesFailedSnapshot = null;
+    }
+    pickerNamesMemory = [...merged];
+    pickerNamesPersisted = true;
 
     const needsMirrorSync =
       JSON.stringify(canonicalList) !== JSON.stringify(merged) ||
@@ -88,18 +155,14 @@ export function writeSyncedPickerNames(names: string[], emitEvent = true): strin
     cleaned.push(trimmed);
   }
 
+  pickerNamesMemory = [...cleaned];
   if (typeof window !== 'undefined' && window.localStorage) {
-    const serialized = JSON.stringify(cleaned);
+    let beforeSnapshot: string | null = null;
     try {
-      window.localStorage.setItem(PICKER_CANONICAL_KEY, serialized);
-    } catch {
-      // Ignore storage quota error
-    }
-    try {
-      window.localStorage.setItem(PICKER_LEGACY_KEY, serialized);
-    } catch {
-      // Ignore storage quota error
-    }
+      beforeSnapshot = `${window.localStorage.getItem(PICKER_CANONICAL_KEY) ?? ''}\u0000${window.localStorage.getItem(PICKER_LEGACY_KEY) ?? ''}`;
+    } catch {}
+    pickerNamesPersisted = persistPickerNames(JSON.stringify(cleaned));
+    pickerNamesFailedSnapshot = pickerNamesPersisted ? null : beforeSnapshot;
     if (emitEvent && typeof window.dispatchEvent === 'function') {
       try {
         window.dispatchEvent(

@@ -8,6 +8,8 @@ import { sanitizeModernCssColors } from './certificateExportUtils';
 import { getReportSchoolLogoHtml, getEffectiveSchoolName, getReportSchoolNameHtml } from './alsunLogoData';
 import { formatLocalDate } from './timeUtils';
 import { saveToPhoneSubfolderAndRegister, shareFileNative } from '../services/downloadedFilesService';
+import { pdfImageSliceOffsets } from './schoolUtils';
+import { wirePrintWindow } from './printWindow';
 
 export function getVisitsForStageReport(
   record: StageFollowUpRecord,
@@ -326,7 +328,9 @@ export function generateStageFollowUpFirstPageHtml(
   autoPrint: boolean = false
 ): string {
   const page1Content = generateStageFollowUpFirstPageContentHtml(record, settings, isRtl, lang);
-  const bodyLoadAttr = autoPrint ? 'onload="window.print(); window.onafterprint = function() { window.close(); }"' : 'onload="window.print()"';
+  // No inline onload (CSP in print windows); opener wires via
+  // wirePrintWindow, which reads these body markers.
+  const bodyLoadAttr = 'data-print-auto="true" data-print-close-after="' + (autoPrint ? 'true' : 'false') + '"';
 
   return '<!DOCTYPE html>' +
     '<html lang="' + lang + '" dir="' + (isRtl ? 'rtl' : 'ltr') + '">' +
@@ -380,7 +384,9 @@ export function generateStageFollowUpReportHtml(
 ): string {
   const visitsToRender = getVisitsForStageReport(record, settings);
   const page1Content = generateStageFollowUpFirstPageContentHtml(record, settings, isRtl, lang);
-  const bodyLoadAttr = autoPrint ? 'onload="window.print(); window.onafterprint = function() { window.close(); }"' : 'onload="window.print()"';
+  // No inline onload (CSP in print windows); opener wires via
+  // wirePrintWindow, which reads these body markers.
+  const bodyLoadAttr = 'data-print-auto="true" data-print-close-after="' + (autoPrint ? 'true' : 'false') + '"';
 
   const visitPagesHtml = visitsToRender.map((visit, idx) => {
     const isLast = idx === visitsToRender.length - 1;
@@ -555,78 +561,49 @@ export async function generateStageFollowUpPdfInstance(
   container.style.left = '-9999px';
   container.style.top = '0';
   container.style.width = '794px'; // standard A4 width at 96dpi
-  container.style.height = '1123px'; // exact standard A4 height at 96dpi
+  // Review20 #3: natural height (min one A4 page) — a fixed 1123px
+  // height with overflow hidden silently clipped attendance/notes/
+  // signatures when many teachers/items were included. Tall content
+  // now flows onto continuation pages via pdfImageSliceOffsets.
   container.style.minHeight = '1123px';
-  container.style.maxHeight = '1123px';
   container.style.background = '#ffffff';
   container.style.boxSizing = 'border-box';
   container.style.padding = '16px 20px';
   container.style.zIndex = '-9999';
-  container.style.overflow = 'hidden';
   document.body.appendChild(container);
 
+  // Place one rendered section across as many pages as it needs.
+  // The first section uses the PDF's initial page; later sections
+  // (and overflow slices) each start a new page.
+  let firstSection = true;
+  const addSectionCanvas = (canvas: HTMLCanvasElement) => {
+    const imgData = canvas.toDataURL('image/jpeg', 0.95);
+    const imgHeight = (canvas.height * pdfWidth) / canvas.width;
+    pdfImageSliceOffsets(imgHeight, pdfHeight).forEach((yOffset, sliceIdx) => {
+      if (!firstSection || sliceIdx > 0) pdf.addPage('a4', 'portrait');
+      pdf.addImage(imgData, 'JPEG', 0, yOffset, pdfWidth, imgHeight, undefined, 'FAST');
+    });
+    firstSection = false;
+  };
+  const renderSection = async (html: string) => {
+    const bodyMatch = html.match(/<body[^>]*>([\s\S]*)<\/body>/i);
+    const styleMatch = html.match(/<style[^>]*>([\s\S]*)<\/style>/i);
+    const styleTag = styleMatch ? `<style>${styleMatch[1]}</style>` : '';
+    const bodyContent = bodyMatch ? bodyMatch[1] : html;
+    container.innerHTML = `${styleTag}<div style="width: 100%; min-height: 1091px; display: flex; flex-direction: column; justify-content: space-between; background: #ffffff; color: #000000; box-sizing: border-box;" dir="${isRtl ? 'rtl' : 'ltr'}">${bodyContent}</div>`;
+    const height = Math.max(1123, container.scrollHeight || 1123);
+    return renderContainerToCanvas(container, { width: 794, height });
+  };
+
   try {
-    // 1. Render Page 1 (Stage Follow-Up Summary)
+    // 1. Render Page 1 (Stage Follow-Up Summary) + continuation pages
     const page1Html = generateStageFollowUpFirstPageHtml(record, settings, isRtl, lang, false);
-    const bodyMatch1 = page1Html.match(/<body[^>]*>([\s\S]*)<\/body>/i);
-    const styleMatch1 = page1Html.match(/<style[^>]*>([\s\S]*)<\/style>/i);
-    const styleTag1 = styleMatch1 ? `<style>${styleMatch1[1]}</style>` : '';
-    const bodyContent1 = bodyMatch1 ? bodyMatch1[1] : page1Html;
+    addSectionCanvas(await renderSection(page1Html));
 
-    container.innerHTML = `${styleTag1}<div style="width: 100%; height: 100%; display: flex; flex-direction: column; justify-content: space-between; background: #ffffff; color: #000000; box-sizing: border-box;" dir="${isRtl ? 'rtl' : 'ltr'}">${bodyContent1}</div>`;
-
-    const canvas1 = await renderContainerToCanvas(container, { width: 794, height: 1123 });
-
-    const imgData1 = canvas1.toDataURL('image/jpeg', 0.95);
-    const imgWidth1 = pdfWidth;
-    const imgHeight1 = (canvas1.height * pdfWidth) / canvas1.width;
-
-    if (Math.abs(imgHeight1 - pdfHeight) <= 3) {
-      pdf.addImage(imgData1, 'JPEG', 0, 0, pdfWidth, pdfHeight, undefined, 'FAST');
-    } else if (imgHeight1 > pdfHeight) {
-      const scale = pdfHeight / imgHeight1;
-      const finalWidth = imgWidth1 * scale;
-      const xMargin = (pdfWidth - finalWidth) / 2;
-      pdf.addImage(imgData1, 'JPEG', xMargin, 0, finalWidth, pdfHeight, undefined, 'FAST');
-    } else {
-      pdf.addImage(imgData1, 'JPEG', 0, 0, pdfWidth, pdfHeight, undefined, 'FAST');
-    }
-
-    // 2. Render each selected visit on its own page (1 page per visit)
+    // 2. Render each selected visit starting on its own page
     for (let i = 0; i < visitsToRender.length; i++) {
-      const visit = visitsToRender[i];
-      pdf.addPage('a4', 'portrait');
-
-      container.style.height = '1123px';
-      container.style.minHeight = '1123px';
-      container.style.maxHeight = '1123px';
-      container.style.padding = '16px 20px';
-      container.style.overflow = 'hidden';
-
-      const visitHtml = generateObservationReportHtml(visit, settings, isRtl, lang, false);
-      const bodyMatchV = visitHtml.match(/<body[^>]*>([\s\S]*)<\/body>/i);
-      const styleMatchV = visitHtml.match(/<style[^>]*>([\s\S]*)<\/style>/i);
-      const styleTagV = styleMatchV ? `<style>${styleMatchV[1]}</style>` : '';
-      const bodyContentV = bodyMatchV ? bodyMatchV[1] : visitHtml;
-
-      container.innerHTML = `${styleTagV}<div style="width: 100%; height: 100%; display: flex; flex-direction: column; justify-content: space-between; background: #ffffff; color: #000000; box-sizing: border-box;" dir="${isRtl ? 'rtl' : 'ltr'}">${bodyContentV}</div>`;
-
-      const canvasV = await renderContainerToCanvas(container, { width: 794, height: 1123 });
-
-      const imgDataV = canvasV.toDataURL('image/jpeg', 0.95);
-      const imgWidthV = pdfWidth;
-      const imgHeightV = (canvasV.height * pdfWidth) / canvasV.width;
-
-      if (Math.abs(imgHeightV - pdfHeight) <= 3) {
-        pdf.addImage(imgDataV, 'JPEG', 0, 0, pdfWidth, pdfHeight, undefined, 'FAST');
-      } else if (imgHeightV > pdfHeight) {
-        const scale = pdfHeight / imgHeightV;
-        const finalWidth = imgWidthV * scale;
-        const xMargin = (pdfWidth - finalWidth) / 2;
-        pdf.addImage(imgDataV, 'JPEG', xMargin, 0, finalWidth, pdfHeight, undefined, 'FAST');
-      } else {
-        pdf.addImage(imgDataV, 'JPEG', 0, 0, pdfWidth, pdfHeight, undefined, 'FAST');
-      }
+      const visitHtml = generateObservationReportHtml(visitsToRender[i], settings, isRtl, lang, false);
+      addSectionCanvas(await renderSection(visitHtml));
     }
 
     return pdf;
@@ -746,6 +723,7 @@ export function printStageFollowUpReport(
     printWindow.document.open();
     printWindow.document.write(htmlStr);
     printWindow.document.close();
+    wirePrintWindow(printWindow);
   } else {
     // Fallback for Android WebView & Chrome popup blockers
     const iframe = document.createElement('iframe');
@@ -902,7 +880,9 @@ export function generateObservationReportHtml(
   lang: string,
   autoPrint: boolean = true
 ): string {
-  const bodyLoadAttr = autoPrint ? 'onload="window.print(); window.onafterprint = function() { window.close(); }"' : 'onload="window.print()"';
+  // No inline onload (CSP in print windows); opener wires via
+  // wirePrintWindow, which reads these body markers.
+  const bodyLoadAttr = 'data-print-auto="true" data-print-close-after="' + (autoPrint ? 'true' : 'false') + '"';
   const innerContent = generateObservationReportContentHtml(visit, settings, isRtl, lang);
 
   return '<!DOCTYPE html>' +
@@ -961,7 +941,9 @@ export function generateCombinedObservationReportsHtml(
   lang: string,
   autoPrint: boolean = true
 ): string {
-  const bodyLoadAttr = autoPrint ? 'onload="window.print(); window.onafterprint = function() { window.close(); }"' : 'onload="window.print()"';
+  // No inline onload (CSP in print windows); opener wires via
+  // wirePrintWindow, which reads these body markers.
+  const bodyLoadAttr = 'data-print-auto="true" data-print-close-after="' + (autoPrint ? 'true' : 'false') + '"';
 
   const pagesHtml = visits.map((visit, idx) => {
     const isLast = idx === visits.length - 1;
@@ -1039,6 +1021,7 @@ export async function printCombinedObservationReports(
   printWindow.document.open();
   printWindow.document.write(htmlContent);
   printWindow.document.close();
+  wirePrintWindow(printWindow);
 }
 
 /**
@@ -1237,6 +1220,7 @@ export async function printObservationReport(
   printWindow.document.open();
   printWindow.document.write(htmlContent);
   printWindow.document.close();
+  wirePrintWindow(printWindow);
 }
 
 /**
@@ -1580,7 +1564,7 @@ export function generateActionPlansReportHtml(
   const totalCount = filteredPlans.length;
   const successRate = totalCount > 0 ? Math.round((resolvedCount / totalCount) * 100) : 0;
 
-  const bodyLoadAttr = autoPrint ? 'onload="window.print(); window.onafterprint = function() { window.close(); }"' : '';
+  const bodyLoadAttr = 'data-print-auto="' + (autoPrint ? 'true' : 'false') + '" data-print-close-after="' + (autoPrint ? 'true' : 'false') + '"';
 
   const tableRowsHtml = filteredPlans.length === 0
     ? '<tr><td colspan="7" style="text-align:center; padding: 12px; color: #64748b; font-style: italic;">لا توجد خطط دعم مسجلة تطابق محددات التصفية المختارة.</td></tr>'
@@ -1659,6 +1643,7 @@ export function generateActionPlansReportHtml(
 
       '<div class="metadata-bar">' +
         '<div class="meta-item"><span class="meta-label">المرحلة التعليمية:</span> <span class="meta-value">' + escapeHtml(stageName) + '</span></div>' +
+        '<div class="meta-item"><span class="meta-label">مدير المرحلة:</span> <span class="meta-value">' + escapeHtml(stageManagerName) + '</span></div>' +
         '<div class="meta-item"><span class="meta-label">الفصل الدراسي:</span> <span class="meta-value">' + currentTerm + '</span></div>' +
         '<div class="meta-item"><span class="meta-label">تاريخ الإصدار:</span> <span class="meta-value">' + new Date().toLocaleDateString('ar-EG', { year: 'numeric', month: 'long', day: 'numeric' }) + '</span></div>' +
       '</div>' +
@@ -1695,7 +1680,7 @@ export function generateActionPlansReportHtml(
         '</div>' +
         '<div class="sig-block">' +
           '<div class="sig-job-title">مدير المرحلة</div>' +
-          '<div class="sig-person-name" style="letter-spacing: 2px; color: #64748b; font-weight: normal;">..................................</div>' +
+          '<div class="sig-person-name">أ/ ' + escapeHtml(stageManagerName) + '</div>' +
           '<div class="sig-dotted-line">..................................</div>' +
         '</div>' +
       '</div>' +
@@ -1715,6 +1700,7 @@ export function printActionPlansReport(
     printWindow.document.open();
     printWindow.document.write(htmlStr);
     printWindow.document.close();
+    wirePrintWindow(printWindow);
   } else {
     // Fallback for Android WebView & Chrome popup blockers
     const iframe = document.createElement('iframe');
@@ -1769,9 +1755,15 @@ export async function downloadActionPlansPdf(
     const imgData = canvas.toDataURL('image/jpeg', 0.95);
     const pdf = new jsPDF('p', 'mm', 'a4');
     const pdfWidth = pdf.internal.pageSize.getWidth();
-    const pdfHeight = (canvas.height * pdfWidth) / canvas.width;
+    const pageHeight = pdf.internal.pageSize.getHeight();
+    const imgHeight = (canvas.height * pdfWidth) / canvas.width;
 
-    pdf.addImage(imgData, 'JPEG', 0, 0, pdfWidth, pdfHeight, undefined, 'FAST');
+    // Review20 #4: paginate — rows past page 1 used to fall outside the
+    // single page and vanish from the downloaded PDF.
+    pdfImageSliceOffsets(imgHeight, pageHeight).forEach((yOffset, sliceIdx) => {
+      if (sliceIdx > 0) pdf.addPage('a4', 'portrait');
+      pdf.addImage(imgData, 'JPEG', 0, yOffset, pdfWidth, imgHeight, undefined, 'FAST');
+    });
     const fileName = `خطط_علاجية_${formatLocalDate()}.pdf`;
 
     await savePdfFileCrossPlatform(pdf, fileName, 'خطط علاجية للطلاب');

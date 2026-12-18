@@ -106,8 +106,15 @@ export function formatWhatsAppPhone(phone?: string | null): string {
 
   // Handle local numbers starting with a single '0'
   if (cleaned.startsWith('0')) {
+    // Review20 #31: German mobiles are 11-12 digits; a 12-digit
+    // 015x/016x/017x cannot be Egyptian (always 11), so it is German.
+    // An 11-digit 015x stays Egyptian (WE) — genuinely ambiguous and
+    // this is an Egyptian teacher's roster; +49 form disambiguates.
+    if (/^01[567][0-9]{9}$/.test(cleaned)) {
+      cleaned = '49' + cleaned.substring(1);
+    }
     // Egyptian mobile numbers: 11 digits starting with 010, 011, 012, 015
-    if (/^01[0125][0-9]{8}$/.test(cleaned)) {
+    else if (/^01[0125][0-9]{8}$/.test(cleaned)) {
       cleaned = '2' + cleaned; // e.g. 01120980854 -> 201120980854
     } 
     // German mobile numbers: e.g. 015x, 016x, 017x (usually 11-12 digits)
@@ -118,9 +125,11 @@ export function formatWhatsAppPhone(phone?: string | null): string {
     else if (cleaned.startsWith('01') && cleaned.length === 11) {
       cleaned = '2' + cleaned;
     }
-    // Any other number starting with 0, strip leading zero
+    // Review20 #31: any other 0-prefixed number (landline, unknown
+    // country) is NOT guessed by stripping the zero — that produced a
+    // wrong-country WhatsApp number. Reject it as unusable.
     else {
-      cleaned = cleaned.substring(1);
+      return '';
     }
   }
   // Handle Egyptian numbers entered without leading 0 and without country code (10 digits starting with 10, 11, 12, 15)
@@ -238,21 +247,57 @@ export function buildWhatsAppUrl(
  * invite link is returned untouched. Anything that is not a valid
  * invite link is returned as-is (callers validate before opening).
  */
+/** Review20 pass2 #3: canonical WhatsApp group invite validation.
+ * Only https://chat.whatsapp.com/<code> (or /invite/<code>) is a group
+ * invite; anything else (example.com, wa.me, bare host) is rejected so
+ * no save/open path can store or open an unverified destination. */
+export function resolveGroupInviteLink(link?: string | null): string {
+  if (!link) return '';
+  let l = link.trim();
+  if (!l) return '';
+  if (!/^https?:\/\//i.test(l)) l = `https://${l}`;
+  try {
+    const u = new URL(l);
+    if (u.hostname.toLowerCase() !== 'chat.whatsapp.com') return '';
+    const code = u.pathname.replace(/^\//, '').replace(/^invite\//i, '');
+    if (/^[A-Za-z0-9_-]{10,64}$/.test(code)) return l;
+  } catch { /* not a URL */ }
+  return '';
+}
+
 export function buildWhatsAppGroupUrl(
   inviteLink?: string | null,
   options?: { electronDesktop?: boolean; externalApp?: boolean },
 ): string {
-  const link = (inviteLink || '').trim();
-  if (!link || !useExternalWhatsAppApp(options)) return link;
+  const link = resolveGroupInviteLink(inviteLink);
+  if (!link) return '';
+  if (!useExternalWhatsAppApp(options)) return link;
+  const code = new URL(link).pathname.replace(/^\//, '').replace(/^invite\//i, '');
+  return `whatsapp://chat/?code=${encodeURIComponent(code)}`;
+}
+
+/** Review20 #14: a contact is only sendable when it is a plausible
+ * international number (7-15 digits, matching timelineCardUtils) or a
+ * username of at least 2 chars containing a letter. '123456', '0100'
+ * and '@a' are not contacts. */
+export function isValidWhatsAppContact(cleanForUrl: string, isUsername: boolean): boolean {
+  if (isUsername) return /^[a-zA-Z0-9._]{2,}$/.test(cleanForUrl) && /[a-zA-Z]/.test(cleanForUrl);
+  return /^\d{7,15}$/.test(cleanForUrl);
+}
+
+/** Review20 #9: group invite links carry no text — the clipboard is
+ * the only carrier. Await the copy and open ONLY on success, so a
+ * failed/delayed write never leaves stale clipboard text to paste
+ * into a parents' group. Returns false when nothing was opened. */
+export async function copyTextThenOpenWhatsApp(text: string, url: string): Promise<boolean> {
+  if (!url) return false;
   try {
-    const parsed = new URL(/^https?:\/\//i.test(link) ? link : `https://${link}`);
-    if (parsed.hostname.toLowerCase() !== 'chat.whatsapp.com') return link;
-    const code = parsed.pathname.replace(/^\//, '');
-    if (/^[A-Za-z0-9_-]{10,64}$/.test(code)) {
-      return `whatsapp://chat/?code=${encodeURIComponent(code)}`;
-    }
-  } catch { /* not a URL: return untouched */ }
-  return link;
+    await navigator.clipboard.writeText(text);
+  } catch {
+    return false;
+  }
+  openWhatsAppUrl(url);
+  return true;
 }
 
 /**
@@ -287,6 +332,9 @@ export interface ResolvedWhatsAppContact {
 }
 
 export interface ResolveContactOptions {
+  /** Review20 #24: parent-only messages (payment reminders, MCP
+   * parent reports) must never fall back to the student's number. */
+  parentOnly?: boolean;
   quickParentPhone?: string | null;
   quickStudentPhone?: string | null;
   defaultPhone?: string | null;
@@ -328,28 +376,28 @@ export function resolveStudentWhatsAppContact(
   const pUser = student?.parentUsername && isMeaningful(student.parentUsername) ? student.parentUsername.trim() : '';
 
   // 1. If student is explicitly preferred or targeted, check student contact first!
-  if (shouldPreferStudent) {
+  if (shouldPreferStudent && !fallback?.parentOnly) {
     if (sPhone) {
       const isUser = isWhatsAppUsername(sPhone) || student?.studentContactType === 'username';
       const clean = formatWhatsAppPhone(sPhone);
-      return {
+      if (isValidWhatsAppContact(clean, isUser)) return {
         contact: sPhone,
         cleanForUrl: clean,
         isUsername: isUser,
         display: formatContactDisplay(sPhone),
         type: 'student',
-        hasContact: !!clean
+        hasContact: true
       };
     }
     if (sUser) {
       const clean = cleanWhatsAppUsername(sUser);
-      return {
+      if (isValidWhatsAppContact(clean, true)) return {
         contact: `@${clean}`,
         cleanForUrl: clean,
         isUsername: true,
         display: `@${clean}`,
         type: 'student',
-        hasContact: !!clean
+        hasContact: true
       };
     }
   }
@@ -358,53 +406,53 @@ export function resolveStudentWhatsAppContact(
   if (pPhone) {
     const isUser = isWhatsAppUsername(pPhone) || student?.parentContactType === 'username';
     const clean = formatWhatsAppPhone(pPhone);
-    return {
+    if (isValidWhatsAppContact(clean, isUser)) return {
       contact: pPhone,
       cleanForUrl: clean,
       isUsername: isUser,
       display: formatContactDisplay(pPhone),
       type: 'parent',
-      hasContact: !!clean
+      hasContact: true
     };
   }
 
   // 3. Check parent username
   if (pUser) {
     const clean = cleanWhatsAppUsername(pUser);
-    return {
+    if (isValidWhatsAppContact(clean, true)) return {
       contact: `@${clean}`,
       cleanForUrl: clean,
       isUsername: true,
       display: `@${clean}`,
       type: 'parent',
-      hasContact: !!clean
+      hasContact: true
     };
   }
 
   // 4. Fallback to student phone if not checked yet
-  if (!shouldPreferStudent && sPhone) {
+  if (!shouldPreferStudent && !fallback?.parentOnly && sPhone) {
     const isUser = isWhatsAppUsername(sPhone) || student?.studentContactType === 'username';
     const clean = formatWhatsAppPhone(sPhone);
-    return {
+    if (isValidWhatsAppContact(clean, isUser)) return {
       contact: sPhone,
       cleanForUrl: clean,
       isUsername: isUser,
       display: formatContactDisplay(sPhone),
       type: 'student',
-      hasContact: !!clean
+      hasContact: true
     };
   }
 
   // 5. Fallback to student username
-  if (!shouldPreferStudent && sUser) {
+  if (!shouldPreferStudent && !fallback?.parentOnly && sUser) {
     const clean = cleanWhatsAppUsername(sUser);
-    return {
+    if (isValidWhatsAppContact(clean, true)) return {
       contact: `@${clean}`,
       cleanForUrl: clean,
       isUsername: true,
       display: `@${clean}`,
       type: 'student',
-      hasContact: !!clean
+      hasContact: true
     };
   }
 
@@ -413,13 +461,13 @@ export function resolveStudentWhatsAppContact(
   if (dPhone) {
     const isUser = isWhatsAppUsername(dPhone);
     const clean = formatWhatsAppPhone(dPhone);
-    return {
+    if (isValidWhatsAppContact(clean, isUser)) return {
       contact: dPhone,
       cleanForUrl: clean,
       isUsername: isUser,
       display: formatContactDisplay(dPhone),
       type: 'parent',
-      hasContact: !!clean
+      hasContact: true
     };
   }
 

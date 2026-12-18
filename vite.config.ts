@@ -43,7 +43,16 @@ export default defineConfig(() => {
   const isElectronBuild = process.env.ELECTRON_BUILD === 'true';
 
   const baseBuildNumber = 300;
-  const githubRunNumber = process.env.GITHUB_RUN_NUMBER ? parseInt(process.env.GITHUB_RUN_NUMBER, 10) : 0;
+  // GITHUB_RUN_NUMBER is PER-WORKFLOW: publish-ota's counter is unrelated
+  // to the APK build number Abdo tracks, and baking it in made the diag
+  // log report a bogus/backwards build after an OTA update. Only the
+  // Build Android APK workflow's counter is the canonical build number;
+  // OTA/Vercel builds keep the base unless APP_BUILD_NUMBER is set
+  // explicitly (publish-ota should pass 300+<latest apk run>).
+  const githubRunNumber =
+    process.env.GITHUB_WORKFLOW === 'Build Android APK' && process.env.GITHUB_RUN_NUMBER
+      ? parseInt(process.env.GITHUB_RUN_NUMBER, 10)
+      : 0;
   const buildNumber = process.env.APP_BUILD_NUMBER || (
     githubRunNumber > 0 ? String(baseBuildNumber + githubRunNumber) : String(baseBuildNumber)
   );

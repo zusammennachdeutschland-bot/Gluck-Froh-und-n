@@ -107,6 +107,10 @@ export interface RestorePointSnapshotInput {
   mobileBottomNavOrder?: string[];
   sidebarNavOrder?: string[];
   activeLessonSessionState?: ActiveLessonSessionState | null;
+  // R20-sync10: picker names + dispatched-sent markers were absent from
+  // the snapshot, so Undo/rollback left the restored values in place.
+  pickerNames?: string[] | null;
+  dispatchedSentState?: Record<string, string>;
 }
 
 export interface RestorePointSnapshot extends RestorePointSnapshotInput {
@@ -164,7 +168,9 @@ export function buildRestorePointSnapshot(input: RestorePointSnapshotInput): Res
     reportLanguage: input.reportLanguage,
     mobileBottomNavOrder: input.mobileBottomNavOrder,
     sidebarNavOrder: input.sidebarNavOrder,
-    activeLessonSessionState: input.activeLessonSessionState
+    activeLessonSessionState: input.activeLessonSessionState,
+    pickerNames: input.pickerNames,
+    dispatchedSentState: input.dispatchedSentState
   };
 }
 

@@ -9,6 +9,7 @@ import { renderContainerToCanvas, prepareClonedDocForHtml2Canvas, saveReportAsOf
 import { escapeHtml } from './securityUtils';
 import { formatLocalDate, normalizeDateToISO, parseLocalDate } from './timeUtils';
 import { saveToPhoneSubfolderAndRegister } from '../services/downloadedFilesService';
+import { pdfImageSliceOffsets } from './schoolUtils';
 
 export interface TermVisitReportExportOptions {
   weekFilter?: string; // 'all' or specific week key like 'الأسبوع 41'
@@ -812,27 +813,37 @@ export async function generateTermVisitPlanPdfInstance(
   const pdfWidth = pdf.internal.pageSize.getWidth(); // 210mm
   const pdfHeight = pdf.internal.pageSize.getHeight(); // 297mm
 
+  // Review20 #13: render each sheet at its NATURAL height and paginate
+  // the canvas — a fixed 1050x1485 capture clipped dense weeks in the
+  // 2-per-page / 4-per-page / single-week layouts.
+  let firstSheet = true;
+  const addSheetContainer = async (sheetContainer: HTMLElement) => {
+    document.body.appendChild(sheetContainer);
+    try {
+      await new Promise(r => setTimeout(r, 80));
+      const height = Math.max(1485, sheetContainer.scrollHeight || 1485);
+      const canvas = await renderContainerToCanvas(sheetContainer, { width: 1050, height });
+      const imgData = canvas.toDataURL('image/jpeg', 0.95);
+      const imgHeight = (canvas.height * pdfWidth) / canvas.width;
+      pdfImageSliceOffsets(imgHeight, pdfHeight).forEach((yOffset, sliceIdx) => {
+        if (!firstSheet || sliceIdx > 0) pdf.addPage();
+        pdf.addImage(imgData, 'JPEG', 0, yOffset, pdfWidth, imgHeight, undefined, 'FAST');
+      });
+      firstSheet = false;
+    } finally {
+      if (document.body.contains(sheetContainer)) {
+        document.body.removeChild(sheetContainer);
+      }
+    }
+  };
+
   if (is2PerSheet) {
     const weeksList = extractWeeksFromVisits(result.plannedVisits, isRtl, result.settings.startDate, result.settings.endDate);
     const chunks = chunkArray(weeksList, 2);
 
     for (let idx = 0; idx < chunks.length; idx++) {
       const chunk = chunks[idx];
-      const sheetContainer = build2WeeksSheetHtmlContainer(chunk, idx, chunks.length, result, settings, isRtl, lang);
-      document.body.appendChild(sheetContainer);
-
-      try {
-        await new Promise(r => setTimeout(r, 80));
-        const canvas = await renderContainerToCanvas(sheetContainer, { width: 1050, height: 1485 });
-        const imgData = canvas.toDataURL('image/jpeg', 0.95);
-
-        if (idx > 0) pdf.addPage();
-        pdf.addImage(imgData, 'JPEG', 0, 0, pdfWidth, pdfHeight, undefined, 'FAST');
-      } finally {
-        if (document.body.contains(sheetContainer)) {
-          document.body.removeChild(sheetContainer);
-        }
-      }
+      await addSheetContainer(build2WeeksSheetHtmlContainer(chunk, idx, chunks.length, result, settings, isRtl, lang));
     }
     return pdf;
   }
@@ -842,35 +853,13 @@ export async function generateTermVisitPlanPdfInstance(
     const chunks = chunkArray(weeksList, 4);
 
     if (chunks.length === 0) {
-      const container = buildTermVisitReportHtmlContainer(result, settings, isRtl, lang, options);
-      document.body.appendChild(container);
-      try {
-        await new Promise(r => setTimeout(r, 80));
-        const canvas = await renderContainerToCanvas(container, { width: 1050, height: 1485 });
-        pdf.addImage(canvas.toDataURL('image/jpeg', 0.95), 'JPEG', 0, 0, pdfWidth, pdfHeight, undefined, 'FAST');
-      } finally {
-        if (document.body.contains(container)) document.body.removeChild(container);
-      }
+      await addSheetContainer(buildTermVisitReportHtmlContainer(result, settings, isRtl, lang, options));
       return pdf;
     }
 
     for (let idx = 0; idx < chunks.length; idx++) {
       const chunk = chunks[idx];
-      const sheetContainer = build4WeeksSheetHtmlContainer(chunk, idx, chunks.length, result, settings, isRtl, lang);
-      document.body.appendChild(sheetContainer);
-
-      try {
-        await new Promise(r => setTimeout(r, 80));
-        const canvas = await renderContainerToCanvas(sheetContainer, { width: 1050, height: 1485 });
-        const imgData = canvas.toDataURL('image/jpeg', 0.95);
-
-        if (idx > 0) pdf.addPage();
-        pdf.addImage(imgData, 'JPEG', 0, 0, pdfWidth, pdfHeight, undefined, 'FAST');
-      } finally {
-        if (document.body.contains(sheetContainer)) {
-          document.body.removeChild(sheetContainer);
-        }
-      }
+      await addSheetContainer(build4WeeksSheetHtmlContainer(chunk, idx, chunks.length, result, settings, isRtl, lang));
     }
     return pdf;
   }
@@ -881,19 +870,8 @@ export async function generateTermVisitPlanPdfInstance(
     const targetW = weeksList.find(w => w.weekKey === options?.weekFilter || w.weekKey.endsWith(`(${(options?.weekFilter || '').match(/\d{4}-\d{2}-\d{2}/)?.[0] || ''})`) && /\d{4}-\d{2}-\d{2}/.test(options?.weekFilter || '') || (!/\d{4}-\d{2}-\d{2}/.test(options?.weekFilter || '') && targetWNum !== null && w.weekNum === targetWNum)) || weeksList.find(w => w.visits.length > 0) || weeksList[0];
 
     if (targetW) {
-      const singleContainer = buildSingleWeekSheetHtmlContainer(targetW, result, settings, isRtl, lang);
-      document.body.appendChild(singleContainer);
-
-      try {
-        await new Promise(r => setTimeout(r, 80));
-        const canvas = await renderContainerToCanvas(singleContainer, { width: 1050, height: 1485 });
-        pdf.addImage(canvas.toDataURL('image/jpeg', 0.95), 'JPEG', 0, 0, pdfWidth, pdfHeight, undefined, 'FAST');
-        return pdf;
-      } finally {
-        if (document.body.contains(singleContainer)) {
-          document.body.removeChild(singleContainer);
-        }
-      }
+      await addSheetContainer(buildSingleWeekSheetHtmlContainer(targetW, result, settings, isRtl, lang));
+      return pdf;
     }
   }
 

@@ -3,7 +3,7 @@ import { areDuplicateLessons, compareLessonsChronologically, doesLessonMatchScop
 import type { LessonCycleResolution } from './lessonUtils';
 import { resolveStudentWhatsAppContact } from './phoneUtils';
 import { normalizeDateToISO, formatLocalDate } from './timeUtils';
-import { isDateMatchingGroupRecurrence } from './scheduleUtils';
+import { alignStudentRecurrenceForGroup, isDateMatchingGroupRecurrence } from './scheduleUtils';
 
 export interface CyclePricingResult {
   cycleLength: number;
@@ -691,10 +691,24 @@ export const buildMovedStudentRecord = (
   // join date. The old group's join date is preserved in groupHistory above.
   const joinedDate = isActualMove ? moveDate : student.joinedDate;
 
+  // Review20 pass7 core #2: align the recurrence label with the target
+  // group. An A student moved into a B group (or a weekly student into
+  // any biweekly group) kept the stale label and was filtered out of
+  // every lesson roster/report/reminder of the new group. This also
+  // overrides the stale editScheduleRecurrence StudentProfileModal
+  // writes just before calling moveStudent. Moving into a weekly (or
+  // no) group keeps the label — alternate-week attendance there is
+  // deliberate and stays visible. Callers warn via
+  // alignStudentRecurrenceForGroup when `aligned` is true.
+  const { recurrence: scheduleRecurrence } = newGroup
+    ? alignStudentRecurrenceForGroup(student.scheduleRecurrence, newGroup.scheduleRecurrence)
+    : { recurrence: student.scheduleRecurrence || 'weekly' as const };
+
   return {
     ...student,
     groupId: newGroupId, // S8-78: explicit move to no group must clear, not keep old group
     grade: newGroup?.grade || student.grade,
+    scheduleRecurrence,
     groupHistory: nextGroupHistory,
     previousGroupIds: nextPreviousGroupIds,
     joinedDate,
@@ -3127,11 +3141,23 @@ export const removeStudentPaymentFromLessons = (
     const entry: any = (l.studentPayments as any)?.[opts.studentId]
       || (l.report?.studentPayments as any)?.[opts.studentId];
     if (!isSettledEntry(entry)) return l;
+    // R20-finance1: un-pay/refund IS the explicit unpaid mark. Deleting
+    // the entry erased it and the offline-paid-by-rule fallback hid
+    // the reopened debt everywhere. Write an explicit pending entry
+    // (amountPaid 0, amountDue preserved from the settled entry —
+    // never invented) in both maps.
+    const pendingEntry = {
+      ...(entry && typeof entry === 'object' ? entry : {}),
+      studentId: opts.studentId,
+      paymentStatus: 'pending',
+      status: 'pending',
+      amountPaid: 0,
+      amount: 0,
+      explicitUnpaid: true,
+    };
     const strip = (entries: Record<string, any> | undefined): Record<string, any> | undefined => {
       if (!entries || !entries[opts.studentId]) return entries;
-      const next = { ...entries };
-      delete next[opts.studentId];
-      return next;
+      return { ...entries, [opts.studentId]: { ...pendingEntry, ...(entries[opts.studentId]?.amountDue !== undefined ? { amountDue: entries[opts.studentId].amountDue } : {}) } };
     };
     const nextStudentPayments = strip(l.studentPayments as any);
     const nextReportStudentPayments = l.report ? strip(l.report.studentPayments as any) : undefined;

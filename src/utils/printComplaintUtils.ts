@@ -2,6 +2,17 @@ import { Complaint, SchoolSettings, VisitRecord } from '../types';
 import { getReportSchoolLogoHtml, getReportSchoolNameHtml } from './alsunLogoData';
 import { generateObservationReportContentHtml } from './printObservationUtils';
 import { escapeHtml } from './securityUtils';
+import { wirePrintWindow } from './printWindow';
+
+/** Arabic label for an English complaint month name (Review20 #1). */
+export function complaintMonthLabelAr(month: string): string {
+  const map: Record<string, string> = {
+    January: 'يناير', February: 'فبراير', March: 'مارس', April: 'أبريل',
+    May: 'مايو', June: 'يونيو', July: 'يوليو', August: 'أغسطس',
+    September: 'سبتمبر', October: 'أكتوبر', November: 'نوفمبر', December: 'ديسمبر',
+  };
+  return map[month] || month;
+}
 
 export interface StageManagerReportData {
   stageManagerName: string;
@@ -43,7 +54,7 @@ export const generateStageManagerReportPrint = (data: StageManagerReportData) =>
   const titleText = reportType === 'weekly' 
     ? 'تقرير الشكاوى والمتابعة الأسبوعية لمدير المرحلة' 
     : reportType === 'monthly'
-    ? `تقرير الشكاوى المتبادلة الشهري - شهر ${escapeHtml(month)}`
+    ? `تقرير الشكاوى المتبادلة الشهري - شهر ${escapeHtml(complaintMonthLabelAr(month))}`
     : `التقرير التراكمي للشكاوى - ${escapeHtml(term)}`;
 
   const rowsHtml = complaints.map((c, index) => {
@@ -483,7 +494,7 @@ export const generateStageManagerReportPrint = (data: StageManagerReportData) =>
           📄 معاينة جاهزة للطباعة أو الحفظ كـ PDF
           ${visitsToRender.length > 0 ? `<span style="margin-right: 8px; background: rgba(59, 130, 246, 0.2); color: #93c5fd; padding: 2px 8px; border-radius: 4px; font-size: 8.5pt;">(الصفحة 1: تقرير المتابعة، والصفحات التالية: ${visitsToRender.length} زيارات صفية)</span>` : ''}
         </div>
-        <button onclick="window.print()" style="background: #2563eb; color: #ffffff; border: none; padding: 6px 14px; border-radius: 6px; font-weight: 700; font-size: 9pt; cursor: pointer; display: flex; items-center; gap: 6px;">
+        <button data-print-action="print" style="background: #2563eb; color: #ffffff; border: none; padding: 6px 14px; border-radius: 6px; font-weight: 700; font-size: 9pt; cursor: pointer; display: flex; items-center; gap: 6px;">
           🖨️ طباعة / حفظ PDF
         </button>
       </div>
@@ -499,7 +510,7 @@ export const generateStageManagerReportPrint = (data: StageManagerReportData) =>
               ${schoolNameHtml}
               <div class="dept-badge">🇩🇪 قسم اللغة الألمانية (Deutschabteilung)</div>
               <div class="main-title">${titleText}</div>
-              <div class="sub-meta">المرحلة: ${escapeHtml(stageName)} | مدير المرحلة: <strong>..................................</strong></div>
+              <div class="sub-meta">المرحلة: ${escapeHtml(stageName)} | مدير المرحلة: <strong>${escapeHtml(stageManagerName || '..................................')}</strong></div>
             </div>
             <div style="text-align: left; font-size: 8.5pt; color: #475569;">
               <div><strong>الفصل الدراسي:</strong> ${escapeHtml(term)}</div>
@@ -562,7 +573,7 @@ export const generateStageManagerReportPrint = (data: StageManagerReportData) =>
           </div>
           <div class="sig-box">
             <div class="sig-title">مدير المرحلة (Stage Manager)</div>
-            <div class="sig-sub" style="letter-spacing: 2px; color: #64748b; font-weight: normal;">..................................</div>
+            <div class="sig-sub">${stageManagerName ? `أ/ ${escapeHtml(stageManagerName)}` : '<span style="letter-spacing: 2px; color: #64748b; font-weight: normal;">..................................</span>'}</div>
             <div style="margin-top: 25px; font-size: 8.5pt; color: #64748b;">التوقيع: ................................</div>
           </div>
         </div>
@@ -579,13 +590,6 @@ export const generateStageManagerReportPrint = (data: StageManagerReportData) =>
         `;
       }).join('')}
 
-      <script>
-        window.onload = function() {
-          setTimeout(function() {
-            window.print();
-          }, 300);
-        };
-      </script>
     </body>
     </html>
   `;
@@ -594,6 +598,7 @@ export const generateStageManagerReportPrint = (data: StageManagerReportData) =>
   if (printWindow) {
     printWindow.document.write(printHtml);
     printWindow.document.close();
+    wirePrintWindow(printWindow, { delayMs: 300 });
   } else {
     // Fallback for Android WebView / Chrome popup blocker
     const iframe = document.createElement('iframe');

@@ -102,6 +102,11 @@ export interface MorningReminderEntry {
   meetingLink?: string;
   onlineHomeworkTitle?: string;
   onlineHomeworkShareUrl?: string | null;
+  /** Finance review #5: homework set in the PREVIOUS lesson, resolved
+   * by the caller (findReminderPreviousHomework). When provided
+   * (even empty), it is authoritative — today's own report homework
+   * is what was assigned today, not what is due today. */
+  previousHomework?: string;
 }
 
 /**
@@ -203,9 +208,12 @@ export function buildMorningReminderMessage(
 
     const homeworkInfo = resolveReportHomework(lesson.report, lesson.report, language === 'en' || language === 'de' ? language : 'ar');
     const rawReport = (lesson.report || {}) as any;
-    const rawBaseHomework = homeworkInfo.isExplicitNone
-      ? ''
-      : homeworkInfo.text || rawReport?.homeworkRequired || rawReport?.homeworkDescription || rawReport?.homeworkTitle || '';
+    const rawBaseHomework = entry.previousHomework !== undefined
+      ? entry.previousHomework
+      : (rawReport?.previousHomeworkDescription || rawReport?.arabicPreviousHomework ||
+        (homeworkInfo.isExplicitNone
+          ? ''
+          : homeworkInfo.text || rawReport?.homeworkRequired || rawReport?.homeworkDescription || rawReport?.homeworkTitle || ''));
     const baseNextHomework = isNoHomeworkReminderText(rawBaseHomework) ? '' : rawBaseHomework;
     const onlineHwPart = entry.onlineHomeworkShareUrl
       ? `🎯 واجب أونلاين${entry.onlineHomeworkTitle ? `: ${entry.onlineHomeworkTitle}` : ''}\n🔗 رابط الواجب: ${entry.onlineHomeworkShareUrl}`
@@ -375,6 +383,7 @@ function buildQueueMessageBodyForStudent(
      *  reminder template for online lessons only. Resolved by the caller via
      *  resolveCanonicalZoomLinkStatus (same resolver as LessonReminderModal). */
     meetingLink?: string;
+    previousHomework?: string;
     portalToken?: string | null;
   }
 ): string {
@@ -476,7 +485,8 @@ function buildQueueMessageBodyForStudent(
         group,
         meetingLink,
         onlineHomeworkTitle,
-        onlineHomeworkShareUrl
+        onlineHomeworkShareUrl,
+        previousHomework: options.previousHomework
       }],
       profile,
       { language, portalTokensByStudent: { [student.id]: options.portalToken } }
@@ -604,6 +614,7 @@ export function buildQueueMessageForStudent(
      *  reminder template for online lessons only. Resolved by the caller via
      *  resolveCanonicalZoomLinkStatus (same resolver as LessonReminderModal). */
     meetingLink?: string;
+    previousHomework?: string;
     /** Docs-first portal token for this student (see
      *  buildMorningReminderMessage) — 1:1 sends only, never group. */
     portalToken?: string | null;
@@ -694,6 +705,24 @@ export function clearQueueProgress(queueKey: string): void {
  * ever sent automatically. The dispatch-queue modal does not read this
  * store yet — surfacing pending entries there is follow-up work.
  */
+/** Review20 pass2 #2: dispatch-queue membership for a group lesson.
+ * A partial attendance snapshot (one student's attendance edited from
+ * the single-student report writes 1 key) must never hide the rest of
+ * the group. Snapshot is trusted as the day's full membership only
+ * when it covers at least the current group size (leavers stay, a
+ * later joiner is excluded); a smaller snapshot is partial, so the
+ * queue is current members ∪ snapshot ids — nobody is hidden. */
+export function resolveDispatchQueueStudentIds(
+  snapshotIds: string[],
+  currentMemberIds: string[]
+): string[] {
+  const snapshot = [...new Set((snapshotIds || []).filter(id => id && id !== 'single'))];
+  const current = [...new Set((currentMemberIds || []).filter(Boolean))];
+  if (snapshot.length === 0) return current;
+  if (snapshot.length >= current.length) return snapshot;
+  return [...current, ...snapshot.filter(id => !current.includes(id))];
+}
+
 export type PendingDispatchKind = 'parent_report' | 'payment_reminder';
 
 export interface PendingDispatchMessage {
@@ -740,8 +769,29 @@ function writePendingDispatchRaw(list: PendingDispatchMessage[]): void {
   } catch {}
 }
 
+/** Review20 #16: pending MCP messages expire — a week-old queued
+ * reminder (stale amount/report) must not stay sendable forever. */
+export const PENDING_DISPATCH_MAX_AGE_DAYS = 7;
+function pruneExpiredPending(list: PendingDispatchMessage[], now = new Date()): PendingDispatchMessage[] {
+  const cutoff = new Date(now.getTime() - PENDING_DISPATCH_MAX_AGE_DAYS * 24 * 60 * 60 * 1000);
+  const cutoffStr = formatLocalDate(cutoff);
+  return list.filter((m) => {
+    if (m.status !== 'pending') return false;
+    // Review20 pass2 #5: expiry counts from CREATION, not the lesson
+    // date — preparing reports for a day 10 days ago must queue them
+    // for a week from now, not delete them on first read.
+    const created = Date.parse(m.createdAt || '');
+    if (!Number.isNaN(created)) return created >= cutoff.getTime();
+    const d = typeof m.dateStr === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(m.dateStr) ? m.dateStr : '';
+    return !d || d >= cutoffStr;
+  });
+}
+
 export function getPendingDispatchMessages(): PendingDispatchMessage[] {
-  return readPendingDispatchRaw();
+  const raw = readPendingDispatchRaw();
+  const kept = pruneExpiredPending(raw);
+  if (kept.length !== raw.length) writePendingDispatchRaw(kept);
+  return kept;
 }
 
 export function enqueuePendingDispatchMessage(
@@ -753,7 +803,21 @@ export function enqueuePendingDispatchMessage(
     createdAt: new Date().toISOString(),
     status: 'pending',
   };
-  writePendingDispatchRaw([...readPendingDispatchRaw(), record]);
+  // Review20 #8 (queue side): a report already confirmed sent must
+  // never be re-queued by re-running the MCP command.
+  if (entry.kind === 'parent_report' && entry.lessonId &&
+      isStudentReportDispatched(entry.studentId, { lessonId: entry.lessonId, dateStr: entry.dateStr, target: 'parent' }).isSent) {
+    return { ...record, status: 'dismissed' };
+  }
+  // Review20 #16: re-queueing replaces the stale pending entry for
+  // the same report / same student+group payment reminder (changed
+  // amount) instead of leaving both sendable.
+  const kept = pruneExpiredPending(readPendingDispatchRaw()).filter((m) => !(
+    m.status === 'pending' && m.kind === entry.kind && m.studentId === entry.studentId &&
+    m.dateStr === entry.dateStr &&
+    (entry.kind === 'parent_report' ? m.lessonId === entry.lessonId : (m.groupId || '') === (entry.groupId || ''))
+  ));
+  writePendingDispatchRaw([...kept, record]);
   return record;
 }
 
@@ -775,7 +839,7 @@ export function getVisiblePendingDispatchMessages(
   options: { dateStr: string; morningMode?: boolean }
 ): PendingDispatchMessage[] {
   if (options.morningMode) return [];
-  return (entries || []).filter(
+  return pruneExpiredPending(entries || []).filter(
     (m) =>
       m.status === 'pending' &&
       (options.dateStr === 'all' || m.dateStr === options.dateStr)
@@ -830,6 +894,8 @@ export interface DispatchedRecord {
   lessonId?: string;
   dateStr?: string;
   target?: 'parent' | 'student' | 'group';
+  /** Review20 #15: which template was sent (legacy records lack it). */
+  templateType?: string;
   source: 'queue' | 'session_modal';
   timestamp: number;
 }
@@ -900,6 +966,9 @@ export function hashQueueStudentIds(studentIds: string[]): string {
 
 export interface QueueProgressKeyInput {
   morningMode?: boolean;
+  /** Review20 #15: progress is per recipient + template. */
+  recipientTarget?: 'parent' | 'student';
+  templateType?: string;
   /** 'all' or a YYYY-MM-DD date */
   dateStr: string;
   /** 'all' or a lesson id when the queue is filtered to one session */
@@ -924,10 +993,13 @@ export function buildQueueProgressKey(input: QueueProgressKeyInput): string {
   if (input.morningMode) {
     return input.dateStr === 'all' ? 'morning_all' : `morning_date_${input.dateStr}${sess}`;
   }
+  const scope = input.recipientTarget || input.templateType
+    ? `_${input.recipientTarget || 'parent'}_${input.templateType || 'egyptian'}`
+    : '';
   if (input.dateStr === 'all') {
-    return input.lessonId || input.groupId || `students_all_${hashQueueStudentIds(input.studentIds)}`;
+    return `${input.lessonId || input.groupId || `students_all_${hashQueueStudentIds(input.studentIds)}`}${scope}`;
   }
-  return `date_${input.dateStr}_${hashQueueStudentIds(input.studentIds)}${sess}`;
+  return `date_${input.dateStr}_${hashQueueStudentIds(input.studentIds)}${scope}${sess}`;
 }
 
 // ============================================================================
@@ -1180,7 +1252,14 @@ export function pruneStaleDispatchedSentState(
 
     for (const key of listLocalStorageKeys()) {
       if (!isDispatchedSentKey(key)) continue;
-      if (key.startsWith('gluck_queue_')) continue;
+      if (key.startsWith('gluck_queue_')) {
+        // Review20 #21: dated queue keys (date_YYYY-MM-DD_…,
+        // morning_date_YYYY-MM-DD) DO carry their date — prune them
+        // like the other per-date markers instead of forever.
+        const dated = key.match(/(\d{4}-\d{2}-\d{2})/);
+        if (dated && dated[1] < cutoffDateStr) removeKey(key);
+        continue;
+      }
       if (key.startsWith('gluck_lesson_dispatched_')) {
         let map: unknown;
         try {
@@ -1253,7 +1332,8 @@ export function recordStudentReportDispatched(
   dateStr?: string,
   target: 'parent' | 'student' | 'group' = 'parent',
   source: 'queue' | 'session_modal' = 'session_modal',
-  customTimeStr?: string
+  customTimeStr?: string,
+  templateType?: string
 ): void {
   // P17: opportunistic once-per-session pruning of stale sent markers.
   maybePruneStaleDispatchedSentState();
@@ -1266,6 +1346,7 @@ export function recordStudentReportDispatched(
     lessonId,
     dateStr: effectiveDate,
     target,
+    templateType,
     source,
     timestamp: now.getTime()
   };
@@ -1293,13 +1374,13 @@ export function recordStudentReportDispatched(
       localStorage.setItem(`gluck_lesson_dispatched_${lessonId}`, JSON.stringify(lessonMap));
 
       // Also update standard queue progress for this lesson
-      const qState = getSavedQueueProgress(lessonId);
+      const qState = getSavedQueueProgress(`${lessonId}_${target}_${templateType || 'egyptian'}`);
       if (!qState.sentStudentIds.includes(studentId)) {
         qState.sentStudentIds.push(studentId);
       }
       qState.skippedStudentIds = qState.skippedStudentIds.filter(id => id !== studentId);
       qState.timestamps[studentId] = timeStr;
-      saveQueueProgress(lessonId, qState);
+      saveQueueProgress(`${lessonId}_${target}_${templateType || 'egyptian'}`, qState);
     }
 
     // 4. Broadcast window event for live two-way reactive UI updates
@@ -1324,9 +1405,17 @@ export function isStudentReportDispatched(
     lessonId?: string;
     dateStr?: string;
     lessonDispatchedStudents?: Record<string, string>;
+    /** Review20 #15: only a send to this recipient / with this
+     * template counts. Legacy records without the field still count. */
+    target?: 'parent' | 'student' | 'group';
+    templateType?: string;
   }
 ): { isSent: boolean; time?: string; source?: 'queue' | 'session_modal'; target?: string } {
+  const matchesScope = (rec?: DispatchedRecord | null): boolean => Boolean(rec) &&
+    (!context?.target || !rec!.target || rec!.target === context.target) &&
+    (!context?.templateType || !rec!.templateType || rec!.templateType === context.templateType);
   // 1. Check lessonDispatchedStudents on lesson object itself
+  // (no recipient/template recorded there — caller scopes it)
   if (context?.lessonDispatchedStudents && context.lessonDispatchedStudents[studentId]) {
     return {
       isSent: true,
@@ -1343,7 +1432,7 @@ export function isStudentReportDispatched(
       const lessonMapRaw = localStorage.getItem(`gluck_lesson_dispatched_${context.lessonId}`);
       if (lessonMapRaw) {
         const lessonMap: Record<string, DispatchedRecord> = JSON.parse(lessonMapRaw);
-        if (lessonMap[studentId]) {
+        if (lessonMap[studentId] && matchesScope(lessonMap[studentId])) {
           return {
             isSent: true,
             time: lessonMap[studentId].time,
@@ -1353,8 +1442,13 @@ export function isStudentReportDispatched(
         }
       }
 
-      // Check saved queue progress for this lesson
-      const qState = getSavedQueueProgress(context.lessonId);
+      // Check saved queue progress for this lesson (scoped key, with
+      // legacy unscoped fallback only when no scope was requested)
+      const qState = getSavedQueueProgress(
+        context.target || context.templateType
+          ? `${context.lessonId}_${context.target || 'parent'}_${context.templateType || 'egyptian'}`
+          : context.lessonId
+      );
       if (qState.sentStudentIds.includes(studentId)) {
         return {
           isSent: true,
@@ -1373,7 +1467,7 @@ export function isStudentReportDispatched(
     if (dateMapRaw) {
       const dateMap: Record<string, DispatchedRecord> = JSON.parse(dateMapRaw);
       const rec = findDateDispatchedRecord(dateMap, studentId, context?.lessonId);
-      if (rec) {
+      if (rec && matchesScope(rec)) {
         return {
           isSent: true,
           time: rec.time,
@@ -1389,7 +1483,7 @@ export function isStudentReportDispatched(
     const directRaw = localStorage.getItem(`gluck_dispatched_student_${studentId}_${effectiveDate}`);
     if (directRaw) {
       const rec: DispatchedRecord = JSON.parse(directRaw);
-      if (!context?.lessonId || !rec.lessonId || rec.lessonId === context.lessonId) {
+      if ((!context?.lessonId || !rec.lessonId || rec.lessonId === context.lessonId) && matchesScope(rec)) {
         return {
           isSent: true,
           time: rec.time,
@@ -1441,10 +1535,11 @@ export function getAllDispatchedStudentsForLesson(lessonId: string): Record<stri
         result[stId] = map[stId].time;
       });
     }
-    const qState = getSavedQueueProgress(lessonId);
-    qState.sentStudentIds.forEach(stId => {
+    const qState = getSavedQueueProgress(`${lessonId}_parent_egyptian`);
+    const legacyQState = getSavedQueueProgress(lessonId);
+    [...legacyQState.sentStudentIds, ...qState.sentStudentIds].forEach(stId => {
       if (!result[stId]) {
-        result[stId] = qState.timestamps[stId] || 'سابقاً';
+        result[stId] = qState.timestamps[stId] || legacyQState.timestamps[stId] || 'سابقاً';
       }
     });
   } catch {}
@@ -1544,7 +1639,30 @@ export function groupMorningEntriesByParent<T extends { student: Student }>(
 export interface MorningSentRecord {
   time: string; // e.g. '08:15 ص'
   studentIds: string[];
+  /** Review20 #5: exact (student, lesson) pairs the message covered,
+   * as `studentId::lessonId`. A lesson added later today is NOT
+   * covered. Legacy records lack it and cover their studentIds. */
+  lessonKeys?: string[];
   timestamp: number;
+}
+
+export function morningLessonKey(studentId: string, lessonId: string): string {
+  return `${studentId}::${lessonId}`;
+}
+
+/** Is every current (student, lesson) pair covered by sent records? */
+export function isMorningCoverageComplete(
+  sentForDate: Record<string, MorningSentRecord>,
+  lessonKeys: string[]
+): boolean {
+  if (lessonKeys.length === 0) return true;
+  const coveredKeys = new Set<string>();
+  const legacyStudents = new Set<string>();
+  for (const rec of Object.values(sentForDate || {})) {
+    if (rec.lessonKeys && rec.lessonKeys.length > 0) rec.lessonKeys.forEach((k) => coveredKeys.add(k));
+    else (rec.studentIds || []).forEach((id) => legacyStudents.add(id));
+  }
+  return lessonKeys.every((k) => coveredKeys.has(k) || legacyStudents.has(k.split('::')[0]));
 }
 
 /**
@@ -1557,26 +1675,31 @@ export function recordMorningReminderSent(
   parentKey: string,
   studentIds: string[],
   dateStr?: string,
-  timeStr?: string
+  timeStr?: string,
+  lessonKeys?: string[]
 ): void {
   // P17: opportunistic once-per-session pruning of stale sent markers.
   maybePruneStaleDispatchedSentState();
   const effectiveDate = dateStr || getLocalDateStr();
   const now = new Date();
-  const record: MorningSentRecord = {
-    time: timeStr || now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-    studentIds: [...studentIds],
-    timestamp: now.getTime()
-  };
   try {
     const raw = localStorage.getItem(`gluck_morning_date_${effectiveDate}`);
     const map: Record<string, MorningSentRecord> = raw ? JSON.parse(raw) : {};
+    // Review20 #5: union with any earlier record for this parent —
+    // replacing it dropped the first message's covered students.
+    const prev = map[parentKey];
+    const record: MorningSentRecord = {
+      time: timeStr || now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      studentIds: [...new Set([...(prev?.studentIds || []), ...studentIds])],
+      lessonKeys: [...new Set([...(prev?.lessonKeys || []), ...(lessonKeys || [])])],
+      timestamp: now.getTime()
+    };
     map[parentKey] = record;
     localStorage.setItem(`gluck_morning_date_${effectiveDate}`, JSON.stringify(map));
     if (typeof window !== 'undefined') {
       window.dispatchEvent(
         new CustomEvent('gluck_morning_reminder_sent', {
-          detail: { parentKey, studentIds, dateStr: effectiveDate, timeStr: record.time }
+          detail: { parentKey, studentIds, lessonKeys: record.lessonKeys, dateStr: effectiveDate, timeStr: record.time }
         })
       );
     }
@@ -1622,10 +1745,11 @@ export function clearMorningSentForStudents(studentIds: string[], dateStr: strin
     let changed = false;
     for (const [parentKey, rec] of Object.entries(map)) {
       const remaining = (rec.studentIds || []).filter(id => !ids.has(id));
-      if (remaining.length !== (rec.studentIds || []).length) {
+      const remainingKeys = (rec.lessonKeys || []).filter(k => !ids.has(k.split('::')[0]));
+      if (remaining.length !== (rec.studentIds || []).length || remainingKeys.length !== (rec.lessonKeys || []).length) {
         changed = true;
         if (remaining.length === 0) delete map[parentKey];
-        else map[parentKey] = { ...rec, studentIds: remaining };
+        else map[parentKey] = { ...rec, studentIds: remaining, lessonKeys: remainingKeys };
       }
     }
     if (!changed) return;
@@ -1674,11 +1798,13 @@ export function clearReportDispatchedForStudents(
           if (Object.keys(lessonMap).length === 0) localStorage.removeItem(lessonKey);
           else localStorage.setItem(lessonKey, JSON.stringify(lessonMap));
         }
-        const qState = getSavedQueueProgress(lessonId);
-        if (qState.sentStudentIds.includes(studentId)) {
-          qState.sentStudentIds = qState.sentStudentIds.filter(id => id !== studentId);
-          delete qState.timestamps[studentId];
-          saveQueueProgress(lessonId, qState);
+        for (const qKey of [lessonId, `${lessonId}_parent_egyptian`, `${lessonId}_student_egyptian`, `${lessonId}_parent_reminder`, `${lessonId}_student_reminder`]) {
+          const qState = getSavedQueueProgress(qKey);
+          if (qState.sentStudentIds.includes(studentId)) {
+            qState.sentStudentIds = qState.sentStudentIds.filter(id => id !== studentId);
+            delete qState.timestamps[studentId];
+            saveQueueProgress(qKey, qState);
+          }
         }
       }
     } catch {}
@@ -1711,6 +1837,22 @@ export function buildPaymentReminderBody(
   const studentName = cycle.studentName || 'الطالب';
   const groupName = cycle.groupName || 'مجموعة الألماني';
   const amount = cycle.amountDue;
+  // Finance review #9: only call it a full package when the due
+  // amount really covers the whole cycle. A prorated/half-cycle or
+  // partial remainder names the actual lessons it is for.
+  const actualLessons = (cycle.completedLessonDates?.length || cycle.lessonIds?.length || 0);
+  const isFullPackage = cycle.cycleLength > 1 && actualLessons >= cycle.cycleLength && !(cycle.amountPaid && cycle.amountPaid > 0);
+  const basisDe = isFullPackage
+    ? ` (Paket mit ${cycle.cycleLength} Sitzungen)`
+    : actualLessons > 0 && cycle.cycleLength > 1 ? ` (für ${actualLessons} ${actualLessons === 1 ? 'Sitzung' : 'Sitzungen'})` : '';
+  const basisEn = isFullPackage
+    ? ` (${cycle.cycleLength}-session package)`
+    : actualLessons > 0 && cycle.cycleLength > 1 ? ` (for ${actualLessons} ${actualLessons === 1 ? 'session' : 'sessions'})` : '';
+  const basisAr = isFullPackage
+    ? ` (باقة ${cycle.cycleLength} حصص)`
+    : actualLessons > 0 && cycle.cycleLength > 1
+      ? ` (عن ${actualLessons === 1 ? 'حصة واحدة' : actualLessons === 2 ? 'حصتين' : `${actualLessons} حصص`})`
+      : '';
 
   if (language === 'de') {
     const greeting = isMorning
@@ -1720,7 +1862,7 @@ export function buildPaymentReminderBody(
       `${greeting}`,
       `💰 Erinnerung an die fällige Zahlung für den Deutschunterricht von *${studentName}* 🇩🇪`,
       `👥 Gruppe: ${groupName}`,
-      `💰 Fälliger Betrag: ${amount} EGP${cycle.cycleLength > 1 ? ` (Paket mit ${cycle.cycleLength} Sitzungen)` : ''}`,
+      `💰 Fälliger Betrag: ${amount} EGP${basisDe}`,
       `Bitte begleichen Sie den Betrag sobald wie möglich. Vielen Dank! 🙏`,
       `Mit freundlichen Grüßen\n*${teacherEnName}* 🇩🇪`
     ].join('\n\n');
@@ -1734,7 +1876,7 @@ export function buildPaymentReminderBody(
       `${greeting}`,
       `💰 Payment reminder for the German lessons of *${studentName}* 🇩🇪`,
       `👥 Group: ${groupName}`,
-      `💰 Amount due: ${amount} EGP${cycle.cycleLength > 1 ? ` (${cycle.cycleLength}-session package)` : ''}`,
+      `💰 Amount due: ${amount} EGP${basisEn}`,
       `Kindly settle the amount as soon as possible. Thank you! 🙏`,
       `Best regards\n*${teacherEnName}* 🇩🇪`
     ].join('\n\n');
@@ -1747,7 +1889,7 @@ export function buildPaymentReminderBody(
     `${greeting}`,
     `💰 تذكير بالمبلغ المستحق لحصة الألماني لـ الطالب *${studentName}* 🇩🇪`,
     `👥 المجموعة: ${groupName}`,
-    `💰 المبلغ المستحق: ${amount} جنيه${cycle.cycleLength > 1 ? ` (باقة ${cycle.cycleLength} حصص)` : ''}`,
+    `💰 المبلغ المستحق: ${amount} جنيه${basisAr}`,
     `برجاء سداد المبلغ في أقرب وقت، وشكراً لحضرتك 🙏`,
     `مع تحيات: *${teacherSig}* 🇩🇪`
   ].join('\n\n');
@@ -1846,9 +1988,8 @@ function collectMorningParentKeys(
   eligibleLessons: Lesson[],
   students: Student[],
   targetRecipient: 'parent' | 'student' = 'parent'
-): Set<string> {
-  const seenStudentIds = new Set<string>();
-  const parentKeys = new Set<string>();
+): Map<string, string[]> {
+  const parentKeys = new Map<string, string[]>();
   for (const ls of eligibleLessons || []) {
     let lessonStudents: Student[] = [];
     if (ls.groupId) {
@@ -1868,9 +2009,11 @@ function collectMorningParentKeys(
       if (st) lessonStudents = [st];
     }
     for (const st of lessonStudents) {
-      if (seenStudentIds.has(st.id)) continue;
-      seenStudentIds.add(st.id);
-      parentKeys.add(getMorningParentKey(st, targetRecipient));
+      const key = getMorningParentKey(st, targetRecipient);
+      const list = parentKeys.get(key) || [];
+      const lk = morningLessonKey(st.id, ls.id);
+      if (!list.includes(lk)) list.push(lk);
+      parentKeys.set(key, list);
     }
   }
   return parentKeys;
@@ -1892,8 +2035,13 @@ export function getMorningRemainingCount(
 ): number {
   const parentKeys = collectMorningParentKeys(eligibleLessons, students, targetRecipient);
   let remaining = 0;
-  for (const key of parentKeys) {
-    if (!key.startsWith('none:') && !sentForDate[key]) remaining++;
+  for (const [key, lessonKeys] of parentKeys) {
+    if (key.startsWith('none:')) continue;
+    // Review20 #5: covered only when every current lesson of this
+    // parent was in a sent message — a later-added lesson reopens it.
+    const rec = sentForDate[key];
+    const covered = rec && isMorningCoverageComplete({ [key]: rec }, lessonKeys);
+    if (!covered) remaining++;
   }
   return remaining;
 }

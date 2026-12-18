@@ -179,6 +179,63 @@ export function findMatchingPeriodNumber(
   return bestPeriod;
 }
 
+export interface HodLegacyIdentity {
+  /** Legacy ids the HOD's own sessions were saved with (profile.id). */
+  legacyIds?: Array<string | undefined | null>;
+  /** HOD display names a legacy session's teacherName may carry. */
+  names?: Array<string | undefined | null>;
+}
+
+/**
+ * Review20 pass2 #4: does a custom timed session belong to this teacher?
+ * Legacy HOD rows were saved with teacherId = profile.id. They count as
+ * 'hod' ONLY when positively identified (that exact legacy id, or the
+ * HOD's name on the row) — an id merely absent from the current teacher
+ * list is a deleted/unknown teacher, NOT the HOD, and must not leak
+ * into the HOD column / personal export or be rewritten to 'hod'.
+ */
+export function customSessionBelongsToTeacher(
+  cs: CustomTimedSession,
+  teacherId?: string,
+  knownTeacherIds?: string[],
+  hodIdentity?: HodLegacyIdentity
+): boolean {
+  void knownTeacherIds;
+  if (!teacherId || teacherId === 'all') return true;
+  if (cs.teacherId === teacherId) return true;
+  if (teacherId !== 'hod') return false;
+  if (!cs.teacherId) return true;
+  const legacyIds = (hodIdentity?.legacyIds || []).filter(Boolean) as string[];
+  if (legacyIds.includes(cs.teacherId)) return true;
+  const norm = (v?: string | null) => String(v || '').trim().toLowerCase();
+  const names = (hodIdentity?.names || []).map(norm).filter(Boolean);
+  return !!cs.teacherName && names.includes(norm(cs.teacherName));
+}
+
+/** Review20 pass2 #8: active school day keys from presence settings
+ * (default Sun-Thu), shared by HOD grids and the Master export so the
+ * screen and the export can never disagree about Fri/Sat. */
+export function getActiveSchoolDayKeys(
+  settings?: { presence?: Record<string, { active?: boolean } | undefined> } | null
+): string[] {
+  const days = ['0', '1', '2', '3', '4', '5', '6'].filter(key => {
+    const presence = settings?.presence?.[key];
+    return presence ? !!presence.active : Number(key) <= 4;
+  });
+  return days.length > 0 ? days : ['0', '1', '2', '3', '4'];
+}
+
+/**
+ * Review20 #3/#4/#5/#13: y-offsets for placing one tall canvas image
+ * across consecutive PDF pages at full width (no vertical squash, no
+ * clipped bottom). Each offset shifts the same image up by one page.
+ */
+export function pdfImageSliceOffsets(imageHeightMm: number, pageHeightMm: number): number[] {
+  if (!(imageHeightMm > 0) || !(pageHeightMm > 0)) return [0];
+  const pages = Math.max(1, Math.ceil((imageHeightMm - 0.5) / pageHeightMm));
+  return Array.from({ length: pages }, (_, i) => (i === 0 ? 0 : -i * pageHeightMm));
+}
+
 /**
  * Gets custom sessions matching a specific period number for a given day and optionally teacher.
  */
@@ -187,13 +244,15 @@ export function getCustomSessionsForPeriod(
   dayKey: string,
   periodNumber: number,
   periods: CalculatedPeriod[],
-  teacherId?: string
+  teacherId?: string,
+  knownTeacherIds?: string[],
+  hodIdentity?: HodLegacyIdentity
 ): CustomTimedSession[] {
   if (!customSessions || customSessions.length === 0) return [];
 
   return customSessions.filter(cs => {
     if (cs.dayKey !== dayKey) return false;
-    if (teacherId && cs.teacherId && cs.teacherId !== teacherId && teacherId !== 'all') return false;
+    if (!customSessionBelongsToTeacher(cs, teacherId, knownTeacherIds, hodIdentity)) return false;
     const matchedPeriod = findMatchingPeriodNumber(cs.startTime, cs.endTime, periods);
     return matchedPeriod === periodNumber;
   });
@@ -206,13 +265,15 @@ export function getUnmatchedCustomSessions(
   customSessions: CustomTimedSession[] | undefined,
   dayKey: string,
   periods: CalculatedPeriod[],
-  teacherId?: string
+  teacherId?: string,
+  knownTeacherIds?: string[],
+  hodIdentity?: HodLegacyIdentity
 ): CustomTimedSession[] {
   if (!customSessions || customSessions.length === 0) return [];
 
   return customSessions.filter(cs => {
     if (cs.dayKey !== dayKey) return false;
-    if (teacherId && cs.teacherId && cs.teacherId !== teacherId && teacherId !== 'all') return false;
+    if (!customSessionBelongsToTeacher(cs, teacherId, knownTeacherIds, hodIdentity)) return false;
     const matchedPeriod = findMatchingPeriodNumber(cs.startTime, cs.endTime, periods);
     return matchedPeriod === null;
   });
@@ -248,7 +309,9 @@ export function getMergedDayScheduleItems(
   customSessions: CustomTimedSession[] | undefined,
   dayKey: string,
   periods: CalculatedPeriod[],
-  teacherId?: string
+  teacherId?: string,
+  knownTeacherIds?: string[],
+  hodIdentity?: HodLegacyIdentity
 ): UnifiedDayTimelineItem[] {
   const items: UnifiedDayTimelineItem[] = [];
 
@@ -278,7 +341,7 @@ export function getMergedDayScheduleItems(
   // 2. Add custom timed sessions for this day
   const filteredCustoms = (customSessions || []).filter(cs => {
     if (cs.dayKey !== dayKey) return false;
-    if (teacherId && cs.teacherId && cs.teacherId !== teacherId && teacherId !== 'all') return false;
+    if (!customSessionBelongsToTeacher(cs, teacherId, knownTeacherIds, hodIdentity)) return false;
     return true;
   });
 

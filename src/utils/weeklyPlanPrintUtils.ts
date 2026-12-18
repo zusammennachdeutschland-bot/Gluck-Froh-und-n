@@ -6,6 +6,7 @@ import { Filesystem, Directory } from '@capacitor/filesystem';
 import { getReportSchoolLogoHtml, getEffectiveSchoolName } from './alsunLogoData';
 import { escapeHtml } from './securityUtils';
 import { saveToPhoneSubfolderAndRegister } from '../services/downloadedFilesService';
+import { wirePrintWindow } from './printWindow';
 
 export interface WeeklyPlanGradeItem {
   gradeName: string;
@@ -460,8 +461,8 @@ export function generateSingleWeeklyPlanHtml(
 </head>
 <body>
   <div class="print-actions-bar">
-    <button class="btn-print" onclick="window.print()">🖨️ طباعة / حفظ كـ PDF</button>
-    <button class="btn-close" onclick="window.close()">إغلاق</button>
+    <button class="btn-print" data-print-action="print">🖨️ طباعة / حفظ كـ PDF</button>
+    <button class="btn-close" data-print-action="close">إغلاق</button>
   </div>
 
   <div class="page-container">
@@ -563,14 +564,6 @@ export function generateSingleWeeklyPlanHtml(
     </div>
   </div>
 
-  <script>
-    window.onload = function() {
-      // Auto-trigger print dialog after slight render pause
-      setTimeout(function() {
-        window.print();
-      }, 350);
-    };
-  </script>
 </body>
 </html>`;
 }
@@ -797,8 +790,8 @@ export function generateAllWeeklyPlansCombinedTableHtml(
 </head>
 <body>
   <div class="print-actions-bar">
-    <button class="btn-print" onclick="window.print()">🖨️ طباعة الجدول المجمع / حفظ كـ PDF</button>
-    <button class="btn-close" onclick="window.close()">إغلاق</button>
+    <button class="btn-print" data-print-action="print">🖨️ طباعة الجدول المجمع / حفظ كـ PDF</button>
+    <button class="btn-close" data-print-action="close">إغلاق</button>
   </div>
 
   <div class="page-container">
@@ -903,13 +896,6 @@ export function generateAllWeeklyPlansCombinedTableHtml(
     </div>
   </div>
 
-  <script>
-    window.onload = function() {
-      setTimeout(function() {
-        window.print();
-      }, 350);
-    };
-  </script>
 </body>
 </html>`;
 }
@@ -937,6 +923,8 @@ export function printSingleWeeklyPlan(
     printWindow.document.open();
     printWindow.document.write(html);
     printWindow.document.close();
+    // CSP blocks inline scripts in the print window; opener wires it.
+    wirePrintWindow(printWindow, { delayMs: 350 });
   } else {
     const iframe = document.createElement('iframe');
     iframe.style.position = 'fixed';
@@ -991,6 +979,8 @@ export function printAllWeeklyPlansCombinedTable(
     printWindow.document.open();
     printWindow.document.write(html);
     printWindow.document.close();
+    // CSP blocks inline scripts in the print window; opener wires it.
+    wirePrintWindow(printWindow, { delayMs: 350 });
   } else {
     const iframe = document.createElement('iframe');
     iframe.style.position = 'fixed';

@@ -1,7 +1,64 @@
 import { SchoolSettings, TeacherProfile, SchoolPeriodRecord } from '../types';
-import { getSchoolSettings, calculatePeriodsTimings, CalculatedPeriod } from './schoolUtils';
+import { getSchoolSettings, calculatePeriodsTimings, CalculatedPeriod, customSessionBelongsToTeacher } from './schoolUtils';
 import { formatLocalDate } from './timeUtils';
 import { escapeIcsText, foldIcsLine, ICS_TIMEZONE } from './exportUtils';
+
+/** Review20 pass3 learning #1: this is the HOD's PERSONAL calendar export —
+ * customTimedSessions is a shared all-teacher store, so only positively-HOD
+ * rows ('hod', no teacher, legacy profile id, or HOD name) may be exported.
+ * Colleagues' sessions must not land in his calendar with reminders. */
+export function hodOwnCustomSessions(
+  settings: SchoolSettings | null | undefined,
+  profile?: TeacherProfile | null,
+) {
+  const knownTeacherIds = (settings?.teachers || []).map((t) => t.id);
+  const hodIdentity = {
+    legacyIds: [(profile as any)?.id],
+    names: [settings?.hodName, profile?.displayName, (profile as any)?.name],
+  };
+  return (settings?.customTimedSessions || []).filter((cs) =>
+    customSessionBelongsToTeacher(cs, 'hod', knownTeacherIds, hodIdentity));
+}
+
+/** Review20 #32: normalize '7:30' / '7:30 PM' / Arabic digits to HHMMSS.
+ * The old replace(':','')+'00' produced 5-digit '73000' DTSTARTs. */
+export function icsTimeHhMmSs(time?: string | null): string {
+  const raw = String(time || '').trim().replace(/[٠-٩]/g, (c) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(c)));
+  const m = raw.match(/(\d{1,2}):(\d{2})/);
+  if (!m) return '000000';
+  let hh = parseInt(m[1], 10);
+  const mm = parseInt(m[2], 10);
+  // Pass2 #7: JS \b is ASCII-only, so \bم\b never matched '7:30 م'.
+  // Arabic markers: standalone ص/م token (attached or spaced), صباحًا/مساءً.
+  const isPm = /\bPM\b/i.test(raw) || /(?:^|[\s:\d])م(?=$|[\s.])/.test(raw) || /مساء/.test(raw);
+  const isAm = /\bAM\b/i.test(raw) || /(?:^|[\s:\d])ص(?=$|[\s.])/.test(raw) || /صباح/.test(raw);
+  if (isPm && hh < 12) hh += 12;
+  if (isAm && hh === 12) hh = 0;
+  return `${String(hh % 24).padStart(2, '0')}${String(mm % 60).padStart(2, '0')}00`;
+}
+
+/** Review20 #27: TZID without a VTIMEZONE definition is read as
+ * floating time by strict clients. Egypt: UTC+2, DST UTC+3 from the
+ * last Friday of April to the last Thursday of October (since 2023). */
+export const AFRICA_CAIRO_VTIMEZONE_LINES: string[] = [
+  'BEGIN:VTIMEZONE',
+  'TZID:Africa/Cairo',
+  'BEGIN:DAYLIGHT',
+  'DTSTART:19700424T000000',
+  'RRULE:FREQ=YEARLY;BYMONTH=4;BYDAY=-1FR',
+  'TZOFFSETFROM:+0200',
+  'TZOFFSETTO:+0300',
+  'TZNAME:EEST',
+  'END:DAYLIGHT',
+  'BEGIN:STANDARD',
+  'DTSTART:19701029T010000',
+  'RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1TH',
+  'TZOFFSETFROM:+0300',
+  'TZOFFSETTO:+0200',
+  'TZNAME:EET',
+  'END:STANDARD',
+  'END:VTIMEZONE'
+];
 
 export interface SchoolIcsEventItem {
   uid: string;
@@ -93,6 +150,8 @@ export function generateMonthlySchoolScheduleIcsEvents(
     includePresence?: boolean;
     language?: 'ar' | 'en' | 'de';
     reminderMinutes?: number;
+    /** Pass3 learning #1: identifies legacy HOD custom sessions. */
+    profile?: TeacherProfile | null;
   } = {}
 ): {
   events: SchoolIcsEventItem[];
@@ -134,8 +193,8 @@ export function generateMonthlySchoolScheduleIcsEvents(
 
     // Optional School Presence Event
     if (includePresence && presence) {
-      const arrivalClean = (presence.arrivalTime || '07:30').replace(':', '') + '00';
-      const departureClean = (presence.departureTime || '14:30').replace(':', '') + '00';
+      const arrivalClean = icsTimeHhMmSs(presence.arrivalTime || '07:30');
+      const departureClean = icsTimeHhMmSs(presence.departureTime || '14:30');
       const presenceStartDT = `${cleanDate}T${arrivalClean}`;
       const presenceEndDT = `${cleanDate}T${departureClean}`;
 
@@ -166,8 +225,8 @@ export function generateMonthlySchoolScheduleIcsEvents(
 
       totalPeriodsCount++;
 
-      const cleanStartTime = timing.startTime.replace(':', '') + '00';
-      const cleanEndTime = timing.endTime.replace(':', '') + '00';
+      const cleanStartTime = icsTimeHhMmSs(timing.startTime);
+      const cleanEndTime = icsTimeHhMmSs(timing.endTime);
       const startDT = `${cleanDate}T${cleanStartTime}`;
       const endDT = `${cleanDate}T${cleanEndTime}`;
 
@@ -199,11 +258,11 @@ export function generateMonthlySchoolScheduleIcsEvents(
 
     // S8-151: custom-timed sessions were only in the recurring export;
     // the monthly expansion dropped them entirely.
-    const customSessions = (settings.customTimedSessions || []).filter(cs => cs.dayKey === dayKey);
+    const customSessions = hodOwnCustomSessions(settings, options.profile).filter(cs => cs.dayKey === dayKey);
     customSessions.forEach((cs) => {
       totalPeriodsCount++;
-      const cleanStartTime = cs.startTime.replace(':', '') + '00';
-      const cleanEndTime = cs.endTime.replace(':', '') + '00';
+      const cleanStartTime = icsTimeHhMmSs(cs.startTime);
+      const cleanEndTime = icsTimeHhMmSs(cs.endTime);
       const subject = cs.subjectName || (lang === 'ar' ? 'حصة بتوقيت مخصص' : 'Custom Timed Session');
       const cls = cs.className ? `(${cs.className})` : '';
       const descLines = [
@@ -278,7 +337,8 @@ export function generateRecurringSchoolScheduleIcs(
     'PRODID:-//Glück//School Schedule Calendar//EN',
     'CALSCALE:GREGORIAN',
     'METHOD:PUBLISH',
-    foldIcsLine(`X-WR-CALNAME:${escapeIcsText(calName)}`)
+    foldIcsLine(`X-WR-CALNAME:${escapeIcsText(calName)}`),
+    ...AFRICA_CAIRO_VTIMEZONE_LINES
   ];
 
   let periodsCount = 0;
@@ -295,8 +355,8 @@ export function generateRecurringSchoolScheduleIcs(
 
     // Optional weekly presence block
     if (includePresence) {
-      const arrivalClean = (presence.arrivalTime || '07:30').replace(':', '') + '00';
-      const departureClean = (presence.departureTime || '14:30').replace(':', '') + '00';
+      const arrivalClean = icsTimeHhMmSs(presence.arrivalTime || '07:30');
+      const departureClean = icsTimeHhMmSs(presence.departureTime || '14:30');
       const startDT = `${cleanDate}T${arrivalClean}`;
       const endDT = `${cleanDate}T${departureClean}`;
 
@@ -328,8 +388,8 @@ export function generateRecurringSchoolScheduleIcs(
 
       periodsCount++;
 
-      const cleanStartTime = timing.startTime.replace(':', '') + '00';
-      const cleanEndTime = timing.endTime.replace(':', '') + '00';
+      const cleanStartTime = icsTimeHhMmSs(timing.startTime);
+      const cleanEndTime = icsTimeHhMmSs(timing.endTime);
       const startDT = `${cleanDate}T${cleanStartTime}`;
       const endDT = `${cleanDate}T${cleanEndTime}`;
 
@@ -361,12 +421,12 @@ export function generateRecurringSchoolScheduleIcs(
     });
 
     // Custom Timed Sessions Events
-    const customSessions = (settings.customTimedSessions || []).filter(cs => cs.dayKey === dayKey);
+    const customSessions = hodOwnCustomSessions(settings, profile).filter(cs => cs.dayKey === dayKey);
     customSessions.forEach((cs) => {
       periodsCount++;
 
-      const cleanStartTime = cs.startTime.replace(':', '') + '00';
-      const cleanEndTime = cs.endTime.replace(':', '') + '00';
+      const cleanStartTime = icsTimeHhMmSs(cs.startTime);
+      const cleanEndTime = icsTimeHhMmSs(cs.endTime);
       const startDT = `${cleanDate}T${cleanStartTime}`;
       const endDT = `${cleanDate}T${cleanEndTime}`;
 

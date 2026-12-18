@@ -16,7 +16,7 @@
  * no card.
  */
 import { Capacitor, registerPlugin } from '@capacitor/core';
-import { formatWhatsAppPhone, isWhatsAppUsername } from './phoneUtils';
+import { formatWhatsAppPhone, isWhatsAppUsername, resolveGroupInviteLink as resolveGroupInviteLinkCanonical } from './phoneUtils';
 import type { Group, Lesson, LessonReport, Student } from '../types';
 import {
   resolveReportHomework,
@@ -215,16 +215,9 @@ export function reportTextFitsCaption(text?: string | null): boolean {
  * a non-WhatsApp URL) is rejected so the send never silently falls
  * back to the contact picker. Pure — unit-tested.
  */
+
 export function resolveGroupInviteLink(link?: string | null): string {
-  if (!link) return '';
-  let l = link.trim();
-  if (!l) return '';
-  if (!/^https?:\/\//i.test(l)) l = `https://${l}`;
-  try {
-    const u = new URL(l);
-    if (u.hostname.toLowerCase() === 'chat.whatsapp.com') return l;
-  } catch { /* not a URL */ }
-  return '';
+  return resolveGroupInviteLinkCanonical(link);
 }
 
 /**

@@ -39,6 +39,43 @@ export const parseTime = (time: string): number => {
   return Math.min(23, h) * 60 + m;
 };
 
+/** R20-data7: parse a human numeric string — Arabic-Indic digits,
+ * thousands separators ('1,500' / '1.500' / '1 500'), currency words
+ * ('1500 EGP' / '١٥٠٠ جنيه'), Arabic decimal mark. Returns NaN when
+ * there is no number at all. Shared by backup sanitize + AI import. */
+export function parseHumanNumber(val: unknown): number {
+  if (typeof val === 'number') return val;
+  if (typeof val !== 'string') return NaN;
+  let t = normalizeDigits(val).trim().replace(/٫/g, '.').replace(/٬/g, ',');
+  t = t.replace(/(EGP|LE|جنيه|ج\.?م\.?|pounds?)/gi, '').trim();
+  // R20P2-4: sign may be spaced ('- 500'), scientific notation is a
+  // real number ('1e3' = 1000, not 1).
+  const m = t.match(/([+-]?)\s*(\d[\d.,\s]*?)(?:[eE]([+-]?\d+))?(?![\d.,])/);
+  if (!m) return NaN;
+  const sign = m[1] === '-' ? -1 : 1;
+  let n = m[2].replace(/\s/g, '').replace(/[.,]+$/, '');
+  if (!n) return NaN;
+  const hasDot = n.includes('.');
+  const hasComma = n.includes(',');
+  if (hasDot && hasComma) {
+    // Last separator is the decimal mark: '1.500,50' and '1,500.50'
+    // are both 1500.5.
+    if (n.lastIndexOf(',') > n.lastIndexOf('.')) n = n.replace(/\./g, '').replace(',', '.');
+    else n = n.replace(/,/g, '');
+  } else if (hasComma) {
+    if (/^\d{1,3}(,\d{3})+$/.test(n)) n = n.replace(/,/g, '');
+    else if (/^\d+,\d{1,2}$/.test(n)) n = n.replace(',', '.');
+    else n = n.replace(/,/g, '');
+  } else if (hasDot) {
+    if (/^\d{1,3}(\.\d{3})+$/.test(n)) n = n.replace(/\./g, '');
+    // else a single decimal dot stands ('1.5')
+  }
+  const parsed = Number(n);
+  if (!Number.isFinite(parsed)) return NaN;
+  const exp = m[3] ? Number(m[3]) : 0;
+  return sign * parsed * Math.pow(10, exp);
+}
+
 export const formatTime = (minutes: number): string => {
   const h = Math.floor(minutes / 60);
   const m = Math.floor(minutes % 60);
@@ -129,6 +166,25 @@ export const normalizeDateToISO = (dateStr: string): string => {
   const normalized = normalizeDigits(dateStr.trim());
   if (!normalized) return '';
 
+  // R20-data8: a full ISO timestamp WITH a zone designator is an instant,
+  // not a wall date — slicing its UTC date shifted Cairo-evening lessons
+  // a day back. Convert through Date so the local (Cairo) calendar day wins.
+  // Zone-less datetimes keep the wall-date behaviour below.
+  if (/^\d{4}-\d{1,2}-\d{1,2}[T ]\d{1,2}:\d{2}/.test(normalized) && /(?:Z|[+-]\d{2}:?\d{2})$/i.test(normalized)) {
+    const instant = new Date(normalized.replace(' ', 'T'));
+    if (!Number.isNaN(instant.getTime())) return formatLocalDate(instant);
+    return '';
+  }
+
+  // R20-data8: German DD.MM.YYYY and DD-MM-YYYY (booklet/manual entry)
+  // used to fall through to '' and the sanitizer overwrote the real date.
+  const deMatch = normalized.match(/^(\d{1,2})[.\-](\d{1,2})[.\-](\d{4})(?:$|[T\s])/);
+  if (deMatch) {
+    const day = Number(deMatch[1]); const month = Number(deMatch[2]); const year = Number(deMatch[3]);
+    if (!isValidCalendarDate(year, month, day)) return '';
+    return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  }
+
   const dmMatch = normalized.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:$|[T\s])/);
   const isoMatch = normalized.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:$|[T\s])/);
   const match = dmMatch
@@ -156,16 +212,19 @@ export const normalizeDateToISO = (dateStr: string): string => {
  * Prevents UTC timezone shifting and handles Arabic/Eastern numerals.
  */
 export const parseLocalDate = (dateStr: string): Date => {
-  if (!dateStr) return new Date();
+  // R20-data8: unknown date must NOT read as today (dateless lessons
+  // appeared in today's lists / due math). Invalid Date compares false
+  // everywhere, so callers naturally exclude it.
+  if (!dateStr) return new Date(NaN);
   const iso = normalizeDateToISO(dateStr);
   const parts = iso.split('-');
-  if (parts.length === 3) {
-    const y = parseInt(parts[0], 10) || new Date().getFullYear();
-    const m = parseInt(parts[1], 10) || 1;
-    const d = parseInt(parts[2], 10) || 1;
-    return new Date(y, m - 1, d);
+  if (parts.length === 3 && parts[0]) {
+    const y = parseInt(parts[0], 10);
+    const m = parseInt(parts[1], 10);
+    const d = parseInt(parts[2], 10);
+    if (y && m && d) return new Date(y, m - 1, d);
   }
-  return new Date(dateStr);
+  return new Date(NaN);
 };
 
 /**
