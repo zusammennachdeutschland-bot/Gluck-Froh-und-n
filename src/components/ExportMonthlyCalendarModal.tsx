@@ -1,14 +1,13 @@
 import React, { useState, useMemo } from 'react';
 import { useApp } from '../context/AppContext';
 import { formatLocalDate, parseTime, icsDateTimeRange } from '../utils/timeUtils';
-import { getProjectedLessonsForRange } from '../utils/scheduleUtils';
+import { getProjectedLessonsForRange, isPhantomLesson } from '../utils/scheduleUtils';
 import { 
   X, Calendar as CalendarIcon, Download, Share2, CheckCircle2, ArrowRight, 
   BookOpen, Clock, Check, ShieldCheck 
 } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
-import { Filesystem, Directory, Encoding } from '@capacitor/filesystem';
-import { shareFileNative } from '../services/downloadedFilesService';
+import { shareFileNative, saveToPhoneSubfolderAndRegister } from '../services/downloadedFilesService';
 import { getSchoolSettings } from '../utils/schoolUtils';
 import { generateMonthlySchoolScheduleIcsEvents, hodOwnCustomSessions, AFRICA_CAIRO_VTIMEZONE_LINES } from '../utils/schoolScheduleIcsUtils';
 import { resolveActiveMeetingLinkForLesson } from '../services/zoomSessionStandardizer';
@@ -102,8 +101,12 @@ export const ExportMonthlyCalendarModal: React.FC<ExportMonthlyCalendarModalProp
 
     const filteredLessons = monthAllLessons.filter(l => {
       if (l.deleted || l.status === 'cancelled') return false; // S8-98
+      // CROSS165-X1: phantom lessons never export to ICS either.
+      if (isPhantomLesson(l, students, groups)) return false;
       if (!l.date || !l.date.startsWith(yearMonthPrefix)) return false;
-      if (l.groupId && !activeGroupIds.has(l.groupId)) return false;
+      // Army09 #4: quick/group-less lessons are real lessons — the
+      // synthetic quick_group id is never an active group.
+      if (l.groupId && l.groupId !== 'quick_group' && !activeGroupIds.has(l.groupId)) return false;
 
       // If current month, exclude past lessons outside rules
       if (isCurrentMonthSelection) {
@@ -139,7 +142,7 @@ export const ExportMonthlyCalendarModal: React.FC<ExportMonthlyCalendarModalProp
     const includedStudentIds = new Set<string>();
 
     filteredLessons.forEach(l => {
-      if (l.groupId) exportedGroupIds.add(l.groupId);
+      if (l.groupId && l.groupId !== 'quick_group') exportedGroupIds.add(l.groupId);
       if (l.studentId) includedStudentIds.add(l.studentId);
       const groupStudents = students.filter(s => !s.deleted && s.status !== 'archived' && s.groupId === l.groupId);
       groupStudents.forEach(s => includedStudentIds.add(s.id));
@@ -189,7 +192,10 @@ export const ExportMonthlyCalendarModal: React.FC<ExportMonthlyCalendarModalProp
       icsLines.push('BEGIN:VEVENT');
       icsLines.push(foldIcsLine(`UID:${uid}`));
       icsLines.push(`DTSTAMP:${new Date().toISOString().replace(/[-:]/g, '').split('.')[0]}Z`);
-      icsLines.push(`SEQUENCE:${Math.max(0, Math.floor(Number((l as any).updatedAt || 0) / 1000))}`);
+      // Broad-build #5: non-numeric updatedAt (synced/legacy) must not
+      // emit SEQUENCE:NaN — Number.isFinite fallback 0.
+      const seqUpdatedAt = Number((l as any).updatedAt || 0);
+      icsLines.push(`SEQUENCE:${Number.isFinite(seqUpdatedAt) ? Math.max(0, Math.floor(seqUpdatedAt / 1000)) : 0}`);
       icsLines.push(`DTSTART;TZID=${ICS_TIMEZONE}:${startDT}`);
       icsLines.push(`DTEND;TZID=${ICS_TIMEZONE}:${endDT}`);
       icsLines.push(foldIcsLine(`SUMMARY:${escapeIcsText(summary)}`));
@@ -256,23 +262,27 @@ export const ExportMonthlyCalendarModal: React.FC<ExportMonthlyCalendarModalProp
     setExportStep('summary');
   };
 
-  const handleDownloadFile = async () => {
+  // Review20 fix26 #7: monthly ICS download. Native used to write
+  // straight to Documents root with no toast, no registry entry and
+  // silent overwrite; web revoked the object URL immediately after
+  // click(), which can abort the download. Save through the shared
+  // register path (toast + Downloaded Files + uniquified name) and
+  // delay web cleanup like every other exporter.
+  const saveIcsToPhone = async () => {
+    if (!exportStats) return null;
+    return saveToPhoneSubfolderAndRegister({
+      title: `تقويم شهري (.ics): ${exportStats.filename}`,
+      fileName: exportStats.filename,
+      category: 'schedules',
+      actionType: 'export_data',
+      format: 'ics',
+      textContent: exportStats.icsContent,
+      showNativeToast: true
+    });
+  };
+
+  const downloadIcsOnWeb = () => {
     if (!exportStats) return;
-
-    if (Capacitor.isNativePlatform()) {
-      try {
-        await Filesystem.writeFile({
-          path: exportStats.filename,
-          data: exportStats.icsContent,
-          directory: Directory.Documents,
-          encoding: Encoding.UTF8
-        });
-        return;
-      } catch (err) {
-        console.warn('Capacitor save failed, fallback to web download:', err);
-      }
-    }
-
     const blob = new Blob([exportStats.icsContent], { type: 'text/calendar;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -280,8 +290,25 @@ export const ExportMonthlyCalendarModal: React.FC<ExportMonthlyCalendarModalProp
     link.download = exportStats.filename;
     document.body.appendChild(link);
     link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    setTimeout(() => {
+      if (document.body.contains(link)) document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+    }, 1000);
+  };
+
+  const handleDownloadFile = async () => {
+    if (!exportStats) return;
+    try {
+      await saveIcsToPhone();
+    } catch (err) {
+      console.warn('ICS save failed, fallback to web download:', err);
+      if (Capacitor.isNativePlatform()) return; // web download is silent in the webview
+      downloadIcsOnWeb();
+      return;
+    }
+    if (!Capacitor.isNativePlatform()) {
+      downloadIcsOnWeb();
+    }
   };
 
   const handleShareFile = async () => {
@@ -289,21 +316,15 @@ export const ExportMonthlyCalendarModal: React.FC<ExportMonthlyCalendarModalProp
 
     if (Capacitor.isNativePlatform()) {
       try {
-        const savedFile = await Filesystem.writeFile({
-          path: exportStats.filename,
-          data: exportStats.icsContent,
-          directory: Directory.Cache,
-          encoding: Encoding.UTF8
-        });
-        const shareResult = await shareFileNative(savedFile.uri, exportStats.filename, 'Share Calendar File');
-        if (shareResult !== 'failed') {
-          return;
-        }
-        // 'failed': the helper already showed a clear error toast; fall through
-        // to the Web Share / direct-download fallback below.
+        const reg = await saveIcsToPhone();
+        if (!reg?.nativeUri) return;
+        // 'failed' already toasted in the helper; the file stays saved
+        // and registered — no silent web fallback inside the webview.
+        await shareFileNative(reg.nativeUri, exportStats.filename, 'Share Calendar File');
       } catch (err) {
-        console.warn('Capacitor share failed, fallback to web:', err);
+        console.warn('Capacitor ICS share failed:', err);
       }
+      return;
     }
 
     const file = new File([exportStats.icsContent], exportStats.filename, { type: 'text/calendar' });
@@ -315,12 +336,11 @@ export const ExportMonthlyCalendarModal: React.FC<ExportMonthlyCalendarModalProp
         });
         return;
       } catch (err) {
-        if ((err as Error).name !== 'AbortError') {
-          console.warn('Share error:', err);
-        }
+        if ((err as Error).name === 'AbortError') return;
+        console.warn('Share error:', err);
       }
     }
-    handleDownloadFile();
+    await handleDownloadFile();
   };
 
   return (
@@ -345,9 +365,9 @@ export const ExportMonthlyCalendarModal: React.FC<ExportMonthlyCalendarModalProp
             </div>
           </div>
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            <button
+            <button aria-label={_t('إغلاق', 'Close', 'Schließen')}
               onClick={onClose}
-              className="w-7 h-7 sm:w-8 sm:h-8 rounded-full flex items-center justify-center text-text-muted hover:bg-surface-hover dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
+              className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center w-7 h-7 sm:w-8 sm:h-8 rounded-full flex items-center justify-center text-text-muted hover:bg-surface-hover dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
             >
               <X className="w-4 h-4" />
             </button>
@@ -392,10 +412,10 @@ export const ExportMonthlyCalendarModal: React.FC<ExportMonthlyCalendarModalProp
               {/* Month & Year Selectors */}
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-bold text-text-muted mb-1.5">
+                  <label htmlFor="fld-exportmonthlycalendarmodal-1" className="block text-xs font-bold text-text-muted mb-1.5">
                     {_t('الشهر', 'Month', 'Monat')}
                   </label>
-                  <select
+                  <select id="fld-exportmonthlycalendarmodal-1"
                     value={selectedMonth}
                     onChange={(e) => setSelectedMonth(Number(e.target.value))}
                     className="w-full bg-background border border-surface-border dark:border-surface-border-soft rounded-xl px-3 py-2.5 text-sm font-semibold text-text-main focus:outline-none focus:ring-2 focus:ring-primary/50"
@@ -409,10 +429,10 @@ export const ExportMonthlyCalendarModal: React.FC<ExportMonthlyCalendarModalProp
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-text-muted mb-1.5">
+                  <label htmlFor="fld-exportmonthlycalendarmodal-2" className="block text-xs font-bold text-text-muted mb-1.5">
                     {_t('السنة', 'Year', 'Jahr')}
                   </label>
-                  <select
+                  <select id="fld-exportmonthlycalendarmodal-2"
                     value={selectedYear}
                     onChange={(e) => setSelectedYear(Number(e.target.value))}
                     className="w-full bg-background border border-surface-border dark:border-surface-border-soft rounded-xl px-3 py-2.5 text-sm font-semibold text-text-main focus:outline-none focus:ring-2 focus:ring-primary/50"

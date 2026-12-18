@@ -95,11 +95,30 @@ export default function AppUpdateCard() {
   // 'false' turns it off). On mobile data the download waits instead of
   // eating the data plan.
   const [wifiOnly, setWifiOnly] = useState<boolean>(() => readWifiOnlyUpdateSetting());
+  // Army29 #8: persist-failure booleans were discarded — warn that
+  // the value may not survive restart (storage essentially full).
+  const [persistFailed, setPersistFailed] = useState(false);
+  // R20-fix3 (army17 #3): synchronous double-tap guards. otaBusy/
+  // apkBusy derive from state set only after an await (reconcile /
+  // connection check), so a rapid double-tap passed the aria-disabled
+  // guard twice — spurious apply-failed error / DOWNLOAD_IN_PROGRESS
+  // flash while the first action was still running.
+  const otaActionRef = useRef(false);
+  const apkActionRef = useRef(false);
+  // FIX165-F (review08 P3-1): generation of the latest APK check, so
+  // a slow size reply from an earlier check cannot overwrite the
+  // current release's size (stale expectedBytes rejected a correct
+  // APK as DOWNLOAD_INCOMPLETE).
+  const apkCheckGenRef = useRef(0);
+  // FIX165-F: Cancel tapped while the pre-download size fetch is
+  // still in flight (no native download to cancel yet) — honoured
+  // right after the fetch instead of starting the download anyway.
+  const apkCancelRef = useRef(false);
   const toggleWifiOnly = () => {
     const next = !wifiOnly;
     // R20-sync7: session memory in the plugin makes OTA agree even if
     // persistence fails; read back so the toggle never lies.
-    writeWifiOnlyUpdateSetting(next);
+    setPersistFailed(!writeWifiOnlyUpdateSetting(next));
     setWifiOnly(readWifiOnlyUpdateSetting());
   };
 
@@ -178,7 +197,7 @@ export default function AppUpdateCard() {
   // <body> for the whole check/download.
   const otaBusy = otaApplying || (otaChecking && !otaPending && otaDl.phase !== 'ready'
     && !(otaDl.percent !== null && otaDl.percent >= 100));
-  const handleOtaCheck = async () => {
+  const handleOtaCheckInner = async () => {
     if (otaBusy) return;
     // Heal a 100%-downloaded bundle with no ready record first, so
     // this tap applies it instead of starting another download.
@@ -204,6 +223,11 @@ export default function AppUpdateCard() {
     try { await initOtaUpdates(true); } catch {}
     try { setOtaDiag(getOtaDiagnostic()); } catch {}
     setOtaChecking(false);
+  };
+  const handleOtaCheck = async () => {
+    if (otaActionRef.current) return;
+    otaActionRef.current = true;
+    try { await handleOtaCheckInner(); } finally { otaActionRef.current = false; }
   };
 
   // On the web version there is no APK to install.
@@ -233,7 +257,8 @@ export default function AppUpdateCard() {
         : computeDownloadPercent(downloadProgress.bytes, effectiveTotalBytes))
     : null;
 
-  const handleCheck = async () => {
+  const handleCheckInner = async () => {
+    const checkGen = ++apkCheckGenRef.current;
     setPhase('checking');
     setErrorMessage('');
     setDownloadCancelledNote(false);
@@ -252,7 +277,10 @@ export default function AppUpdateCard() {
       } else {
         if (ready && ready.tag !== result.latest.tag) writeReadyApkRecord(null);
         if (downloadedTag !== result.latest.tag) setDownloadedTag(null);
-        fetchApkAssetSize(result.latest.tag).then(setDownloadSizeBytes);
+        const sizeTag = result.latest.tag;
+        void fetchApkAssetSize(sizeTag).then((size) => {
+          if (apkCheckGenRef.current === checkGen) setDownloadSizeBytes(size);
+        });
       }
       setLatest(result.latest);
       setPhase('update-available');
@@ -261,6 +289,10 @@ export default function AppUpdateCard() {
       writeReadyApkRecord(null);
       setLatest(result.latest);
       setPhase('up-to-date');
+    } else if (result.status === 'check-incomplete') {
+      // Cross-fix P3-8: page cap hit — never claim up-to-date.
+      setErrorMessage(_t('تعذّر التأكد من أحدث نسخة — جرّب تاني.', 'Could not verify the latest version — try again.', 'Neueste Version konnte nicht geprüft werden — bitte erneut versuchen.'));
+      setPhase('error');
     } else {
       setErrorMessage(
         result.message === 'rate-limit'
@@ -324,10 +356,17 @@ export default function AppUpdateCard() {
   // update-available with a "cancelled" note (not an error). If the
   // download already finished, this is a harmless no-op.
   const handleCancelDownload = async () => {
+    apkCancelRef.current = true;
     await cancelApkDownload();
   };
 
-  const handleDownloadAndInstall = async (allowCellular = false) => {
+  const handleCheck = async () => {
+    if (apkActionRef.current) return;
+    apkActionRef.current = true;
+    try { await handleCheckInner(); } finally { apkActionRef.current = false; }
+  };
+
+  const handleDownloadAndInstallInner = async (allowCellular = false) => {
     if (!latest) return;
     if (downloadedTag === latest.tag) {
       await handleInstall();
@@ -345,29 +384,51 @@ export default function AppUpdateCard() {
     setErrorMessage('');
     setDownloadCancelledNote(false);
     setReadyApkGoneNote(false);
-    // X-P2-10: if the size lookup at check time failed, try once more so the
-    // downloading line can still show it; never blocks the download itself.
-    let expectedBytes = downloadSizeBytes;
-    if (expectedBytes === null) {
-      expectedBytes = await fetchApkAssetSize(latest.tag);
-      setDownloadSizeBytes(expectedBytes);
-    }
+    // FIX165-F (review08 P3-1): start the Wi-Fi watch BEFORE the
+    // size fetch — the fetch ran after the Wi-Fi gate with no watch,
+    // so a drop to cellular in that window used mobile data despite
+    // Wi-Fi-only (and a hung fetch wedged the card; the fetch now
+    // times out in fetchApkAssetSize).
     wifiViolationRef.current = false;
+    apkCancelRef.current = false;
     const stopWifiWatch = watchWifiOnlyDuringDownload(wifiOnly, allowCellular, () => {
       wifiViolationRef.current = true;
       void cancelApkDownload();
     });
     try {
+      // X-P2-10: if the size lookup at check time failed, try once more so the
+      // downloading line can still show it; never blocks the download itself.
+      let expectedBytes = downloadSizeBytes;
+      if (expectedBytes === null) {
+        expectedBytes = await fetchApkAssetSize(latest.tag);
+        setDownloadSizeBytes(expectedBytes);
+      }
+      if (apkCancelRef.current) {
+        setDownloadProgress(null);
+        setDownloadCancelledNote(true);
+        setPhase('update-available');
+        return;
+      }
+      if (wifiViolationRef.current) {
+        // Dropped to mobile data during the size fetch — wait for
+        // Wi-Fi instead of starting the APK download on cellular.
+        setDownloadProgress(null);
+        setPhase('waiting-wifi');
+        return;
+      }
       const res = await downloadApkFile(latest.downloadUrl, expectedBytes ?? latest.sizeBytes, latest.sha256);
-      // R20-sync12: read back — if neither storage nor memory holds
-      // the record, the install below still proceeds this session.
-      writeReadyApkRecord({
+      // R20-fix3 (army17 #2): branch on the write boolean — a
+      // record that did not persist means a restart before
+      // installing redownloads; warn instead of staying silent.
+      // (The old void readReadyApkRecord() proved nothing: session
+      // memory was set before the storage attempt.) Install below
+      // still proceeds this session either way.
+      setPersistFailed(!writeReadyApkRecord({
         tag: latest.tag,
         versionCode: latest.versionCode,
         bytes: res.bytes,
         sha256: res.sha256 || latest.sha256 || null
-      });
-      void readReadyApkRecord();
+      }));
       setDownloadedTag(latest.tag);
       await handleInstall();
     } catch (err) {
@@ -406,6 +467,11 @@ export default function AppUpdateCard() {
     } finally {
       stopWifiWatch();
     }
+  };
+  const handleDownloadAndInstall = async (allowCellular = false) => {
+    if (apkActionRef.current) return;
+    apkActionRef.current = true;
+    try { await handleDownloadAndInstallInner(allowCellular); } finally { apkActionRef.current = false; }
   };
 
   const handleOpenSettings = async () => {
@@ -593,6 +659,11 @@ export default function AppUpdateCard() {
       )}
 
 
+      {persistFailed && (
+        <p className="text-xs font-bold text-rose-600">
+          {_t('مساحة التخزين مليانة — ده ممكن ميتحفظش بعد قفل البرنامج، والتحديث ممكن يتحمّل من جديد', 'Storage is full — this may not survive a restart, and the update may download again', 'Speicher voll — bleibt evtl. nicht gespeichert, das Update lädt evtl. erneut')}
+        </p>
+      )}
       <div className="flex items-center justify-between gap-3">
         <span className="text-xs font-bold text-text-main">{_t('التحميل على الواي فاي فقط', 'Download on Wi-Fi only', 'Nur über WLAN laden')}</span>
         <button
@@ -601,9 +672,9 @@ export default function AppUpdateCard() {
           aria-checked={wifiOnly}
           aria-label={_t('التحميل على الواي فاي فقط', 'Download on Wi-Fi only', 'Nur über WLAN laden')}
           onClick={toggleWifiOnly}
-          className={`relative w-12 h-7 rounded-full shrink-0 transition-colors cursor-pointer ${wifiOnly ? 'bg-primary' : 'bg-surface-border'}`}
+          className={`relative w-12 min-w-[44px] min-h-[44px] rounded-full shrink-0 transition-colors cursor-pointer ${wifiOnly ? 'bg-primary' : 'bg-surface-border'}`}
         >
-          <span className={`absolute top-0.5 w-6 h-6 rounded-full bg-white shadow transition-all ${wifiOnly ? 'inset-inline-end-0.5' : 'inset-inline-start-0.5'}`} style={wifiOnly ? { insetInlineEnd: 2 } : { insetInlineStart: 2 }} />
+          <span className={`absolute top-1/2 -translate-y-1/2 w-6 h-6 rounded-full bg-white shadow transition-all ${wifiOnly ? 'inset-inline-end-0.5' : 'inset-inline-start-0.5'}`} style={wifiOnly ? { insetInlineEnd: 2 } : { insetInlineStart: 2 }} />
         </button>
       </div>
 

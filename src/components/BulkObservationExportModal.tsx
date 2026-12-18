@@ -250,7 +250,7 @@ export const BulkObservationExportModal: React.FC<BulkObservationExportModalProp
       onClick={onClose}
     >
       <div
-        className="bg-surface rounded-t-2xl sm:rounded-2xl shadow-2xl w-full max-w-4xl h-[92vh] sm:h-auto sm:max-h-[90vh] overflow-hidden flex flex-col border border-surface-border animate-scale-up"
+        className="bg-surface rounded-t-2xl sm:rounded-2xl shadow-2xl w-full max-w-4xl h-[92dvh] sm:h-auto sm:max-h-[90dvh] overflow-hidden flex flex-col border border-surface-border animate-scale-up"
         onClick={e => e.stopPropagation()}
       >
         {/* Header - Compact on mobile */}
@@ -269,9 +269,9 @@ export const BulkObservationExportModal: React.FC<BulkObservationExportModalProp
             </div>
           </div>
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            <button
+            <button aria-label={_t('إغلاق', 'Close', 'Schließen')}
               onClick={onClose}
-              className="p-1 sm:p-1.5 text-text-muted hover:text-text-main hover:bg-surface-hover rounded-lg sm:rounded-xl transition-all cursor-pointer shrink-0"
+              className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center p-1 sm:p-1.5 text-text-muted hover:text-text-main hover:bg-surface-hover rounded-lg sm:rounded-xl transition-all cursor-pointer shrink-0"
             >
               <X className="w-4 h-4 sm:w-5 sm:h-5" />
             </button>
@@ -283,11 +283,11 @@ export const BulkObservationExportModal: React.FC<BulkObservationExportModalProp
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
             {/* Teacher Selector */}
             <div>
-              <label className="text-[9px] sm:text-[10px] font-black text-text-muted uppercase mb-0.5 flex items-center gap-1 truncate">
+              <label htmlFor="fld-bulkobservationexportmodal-1" className="text-[9px] sm:text-[10px] font-black text-text-muted uppercase mb-0.5 flex items-center gap-1 truncate">
                 <User className="w-3 h-3 text-primary shrink-0" />
                 <span>{_t('المعلم', 'Teacher', 'Lehrkraft')}</span>
               </label>
-              <select
+              <select id="fld-bulkobservationexportmodal-1"
                 value={selectedTeacherId}
                 onChange={e => setSelectedTeacherId(e.target.value)}
                 className="w-full bg-surface-hover border border-surface-border rounded-lg px-2 py-1 text-xs text-text-main font-bold focus:outline-none focus:border-primary truncate"
@@ -301,11 +301,11 @@ export const BulkObservationExportModal: React.FC<BulkObservationExportModalProp
 
             {/* Term Selector */}
             <div>
-              <label className="text-[9px] sm:text-[10px] font-black text-text-muted uppercase mb-0.5 flex items-center gap-1 truncate">
+              <label htmlFor="fld-bulkobservationexportmodal-2" className="text-[9px] sm:text-[10px] font-black text-text-muted uppercase mb-0.5 flex items-center gap-1 truncate">
                 <Calendar className="w-3 h-3 text-primary shrink-0" />
                 <span>{_t('الفصل الدراسي', 'Term', 'Halbjahr')}</span>
               </label>
-              <select
+              <select id="fld-bulkobservationexportmodal-2"
                 value={selectedTerm}
                 onChange={e => setSelectedTerm(e.target.value)}
                 className="w-full bg-surface-hover border border-surface-border rounded-lg px-2 py-1 text-xs text-text-main font-bold focus:outline-none focus:border-primary truncate"

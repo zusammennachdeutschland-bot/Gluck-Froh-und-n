@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { DrillInPageShell } from '../shared/components/DrillInPageShell';
 import { useApp } from '../context/AppContext';
+import { copyText } from '../shared/clipboard';
+import { inAppToast } from '../shared/inAppDialog';
 import { Student } from '../types';
 import { 
   contactsSyncService, 
@@ -61,10 +63,12 @@ export const ContactsUnificationModal: React.FC<ContactsUnificationModalProps> =
   // scan results when scans overlap.
   const scanSeqRef = useRef(0);
   const hasScannedRef = useRef(false);
-  const executeScan = async () => {
+  const executeScan = async (keepExecutionReport = false) => {
     const seq = ++scanSeqRef.current;
     setLoading(true);
-    setExecutionReport(null);
+    // P3-9: a post-execution rescan must not wipe the report it
+    // follows before it can be read.
+    if (!keepExecutionReport) setExecutionReport(null);
     try {
       const perms = await contactsSyncService.checkPermissions();
       if (seq !== scanSeqRef.current) return;
@@ -145,7 +149,10 @@ export const ContactsUnificationModal: React.FC<ContactsUnificationModalProps> =
   const handleSelectAll = (filteredItems: ContactAuditItem[]) => {
     const next = new Set(selectedIds);
     filteredItems.forEach(item => {
-      if (item.status !== 'MISSING_ENGLISH_NAME') {
+      // FIX165-J (team23 P3-8): AMBIGUOUS (multi-family) items are
+      // not selectable — Select-All used to pick both family items
+      // of one contact and rename it twice, last name winning.
+      if (item.status !== 'MISSING_ENGLISH_NAME' && item.status !== 'AMBIGUOUS') {
         next.add(item.id);
       }
     });
@@ -158,8 +165,8 @@ export const ContactsUnificationModal: React.FC<ContactsUnificationModalProps> =
     setSelectedIds(next);
   };
 
-  const handleCopyPhone = (id: string, phone: string) => {
-    navigator.clipboard.writeText(phone);
+  const handleCopyPhone = async (id: string, phone: string) => {
+    if (!(await copyText(phone))) { inAppToast(_t('تعذّر النسخ — انسخ النص يدوياً', 'Copy failed — copy the text manually', 'Kopieren fehlgeschlagen – Text manuell kopieren')); return; }
     setCopiedPhoneId(id);
     setTimeout(() => setCopiedPhoneId(null), 2000);
   };
@@ -326,7 +333,7 @@ export const ContactsUnificationModal: React.FC<ContactsUnificationModalProps> =
           failedCount: 0,
           errors: []
         });
-        await executeScan();
+        await executeScan(true);
       } else {
         setExecutionReport({
           updatedCount: 0,
@@ -355,7 +362,9 @@ export const ContactsUnificationModal: React.FC<ContactsUnificationModalProps> =
   };
 
   const handleBatchCreateSelectedMissing = async () => {
-    const itemsToCreate = filteredMissingStudents.filter(m => selectedMissingPhones.has(m.phone));
+    // P3-9: execute the FULL selection, not the search/tab-filtered
+    // subset the button count does not reflect.
+    const itemsToCreate = (auditResult?.missingStudents || []).filter(m => selectedMissingPhones.has(m.phone));
     if (itemsToCreate.length === 0) return;
 
     setIsExecuting(true);
@@ -389,7 +398,7 @@ export const ContactsUnificationModal: React.FC<ContactsUnificationModalProps> =
         errors: res.errors
       });
 
-      await executeScan();
+      await executeScan(true);
     } catch (e: any) {
       setExecutionReport({
         updatedCount: 0,
@@ -402,8 +411,8 @@ export const ContactsUnificationModal: React.FC<ContactsUnificationModalProps> =
   };
 
   const handleExportMissingVcf = () => {
-    const itemsToExport = (selectedMissingPhones.size > 0 
-      ? filteredMissingStudents.filter(m => selectedMissingPhones.has(m.phone))
+    const itemsToExport = (selectedMissingPhones.size > 0
+      ? (auditResult?.missingStudents || []).filter(m => selectedMissingPhones.has(m.phone))
       : filteredMissingStudents
     ).map(m => ({
       displayName: customMissingNames[m.phone] || m.proposedName,
@@ -420,6 +429,7 @@ export const ContactsUnificationModal: React.FC<ContactsUnificationModalProps> =
   return (
     <DrillInPageShell
       pageId="contacts-unify"
+      flushBottom
       title={_t('توحيد جهات الاتصال', 'Unify Contacts', 'Kontakte vereinheitlichen')}
       onBack={onClose}
       backLabel={_t('رجوع', 'Back', 'Zurück')}
@@ -461,10 +471,10 @@ export const ContactsUnificationModal: React.FC<ContactsUnificationModalProps> =
 
           <div className="flex items-center gap-1.5 shrink-0">
             <button
-              onClick={executeScan}
+              onClick={() => void executeScan()}
               disabled={loading || isExecuting}
               title={_t('إعادة الفحص', 'Re-scan', 'Erneut scannen')}
-              className="p-2 rounded-xl text-text-muted hover:text-text-main hover:bg-surface-hover border border-surface-border transition-all cursor-pointer disabled:opacity-50"
+              className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center p-2 rounded-xl text-text-muted hover:text-text-main hover:bg-surface-hover border border-surface-border transition-all cursor-pointer disabled:opacity-50"
             >
               <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin text-primary' : ''}`} />
             </button>
@@ -493,14 +503,14 @@ export const ContactsUnificationModal: React.FC<ContactsUnificationModalProps> =
                 {!permissionGranted && (
                   <button
                     onClick={handleRequestPermissions}
-                    className="px-2 py-0.5 bg-primary text-white text-[10px] font-bold rounded-md hover:bg-primary-hover active:scale-95 transition-all cursor-pointer shadow-2xs"
+                    className="min-h-[44px] px-2 py-0.5 bg-primary text-white text-[10px] font-bold rounded-md hover:bg-primary-hover active:scale-95 transition-all cursor-pointer shadow-2xs"
                   >
                     {_t('طلب الإذن', 'Request', 'Erlauben')}
                   </button>
                 )}
                 <button
                   onClick={handleOpenAppSettings}
-                  className="px-1.5 py-0.5 bg-surface-hover text-text-muted hover:text-text-main text-[10px] font-bold rounded-md border border-surface-border transition-all cursor-pointer flex items-center gap-1"
+                  className="min-h-[44px] px-1.5 py-0.5 bg-surface-hover text-text-muted hover:text-text-main text-[10px] font-bold rounded-md border border-surface-border transition-all cursor-pointer flex items-center gap-1"
                   title={_t('إعدادات التطبيق بالنظام', 'App Settings', 'App-Einstellungen')}
                 >
                   <Settings className="w-3 h-3" />
@@ -526,7 +536,7 @@ export const ContactsUnificationModal: React.FC<ContactsUnificationModalProps> =
                 <button
                   onClick={handlePickWebContacts}
                   disabled={isPickingWebContacts}
-                  className="px-3 py-1 bg-primary text-white text-[11px] font-bold rounded-lg hover:bg-primary-hover active:scale-95 transition-all flex items-center gap-1.5 cursor-pointer shadow-2xs shrink-0"
+                  className="min-h-[44px] px-3 py-1 bg-primary text-white text-[11px] font-bold rounded-lg hover:bg-primary-hover active:scale-95 transition-all flex items-center gap-1.5 cursor-pointer shadow-2xs shrink-0"
                 >
                   <Smartphone className="w-3.5 h-3.5" />
                   <span>
@@ -543,7 +553,11 @@ export const ContactsUnificationModal: React.FC<ContactsUnificationModalProps> =
         {/* Metric Cards - Compact */}
         {auditResult && (
           <div className="px-4 py-2 sm:px-6 grid grid-cols-5 gap-1.5 border-b border-surface-border bg-surface-hover/10 shrink-0 text-center">
-            <div 
+            <div
+              role="button"
+              tabIndex={0}
+              aria-pressed={activeTab === 'needs_update'}
+              onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setActiveTab('needs_update'); } }}
               onClick={() => setActiveTab('needs_update')}
               className={`p-1.5 rounded-lg border transition-all cursor-pointer ${
                 activeTab === 'needs_update' 
@@ -559,7 +573,11 @@ export const ContactsUnificationModal: React.FC<ContactsUnificationModalProps> =
               </div>
             </div>
 
-            <div 
+            <div
+              role="button"
+              tabIndex={0}
+              aria-pressed={activeTab === 'standardized'}
+              onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setActiveTab('standardized'); } }}
               onClick={() => setActiveTab('standardized')}
               className={`p-1.5 rounded-lg border transition-all cursor-pointer ${
                 activeTab === 'standardized' 
@@ -575,7 +593,11 @@ export const ContactsUnificationModal: React.FC<ContactsUnificationModalProps> =
               </div>
             </div>
 
-            <div 
+            <div
+              role="button"
+              tabIndex={0}
+              aria-pressed={activeTab === 'duplicates'}
+              onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setActiveTab('duplicates'); } }}
               onClick={() => setActiveTab('duplicates')}
               className={`p-1.5 rounded-lg border transition-all cursor-pointer ${
                 activeTab === 'duplicates' 
@@ -591,7 +613,11 @@ export const ContactsUnificationModal: React.FC<ContactsUnificationModalProps> =
               </div>
             </div>
 
-            <div 
+            <div
+              role="button"
+              tabIndex={0}
+              aria-pressed={activeTab === 'ambiguous'}
+              onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setActiveTab('ambiguous'); } }}
               onClick={() => setActiveTab('ambiguous')}
               className={`p-1.5 rounded-lg border transition-all cursor-pointer ${
                 activeTab === 'ambiguous' 
@@ -607,7 +633,11 @@ export const ContactsUnificationModal: React.FC<ContactsUnificationModalProps> =
               </div>
             </div>
 
-            <div 
+            <div
+              role="button"
+              tabIndex={0}
+              aria-pressed={activeTab === 'missing_in_phone'}
+              onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setActiveTab('missing_in_phone'); } }}
               onClick={() => setActiveTab('missing_in_phone')}
               className={`p-1.5 rounded-lg border transition-all cursor-pointer ${
                 activeTab === 'missing_in_phone' 
@@ -630,7 +660,7 @@ export const ContactsUnificationModal: React.FC<ContactsUnificationModalProps> =
           <div className="flex items-center gap-1 overflow-x-auto w-full sm:w-auto scrollbar-none py-1">
             <button
               onClick={() => setActiveTab('all')}
-              className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all shrink-0 cursor-pointer ${
+              className={`min-h-[44px] px-2.5 py-1 rounded-lg text-xs font-bold transition-all shrink-0 cursor-pointer ${
                 activeTab === 'all'
                   ? 'bg-primary text-white shadow-2xs'
                   : 'text-text-muted hover:text-text-main hover:bg-surface-hover'
@@ -640,7 +670,7 @@ export const ContactsUnificationModal: React.FC<ContactsUnificationModalProps> =
             </button>
             <button
               onClick={() => setActiveTab('needs_update')}
-              className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all shrink-0 cursor-pointer ${
+              className={`min-h-[44px] px-2.5 py-1 rounded-lg text-xs font-bold transition-all shrink-0 cursor-pointer ${
                 activeTab === 'needs_update'
                   ? 'bg-primary text-white shadow-2xs'
                   : 'text-text-muted hover:text-text-main hover:bg-surface-hover'
@@ -650,7 +680,7 @@ export const ContactsUnificationModal: React.FC<ContactsUnificationModalProps> =
             </button>
             <button
               onClick={() => setActiveTab('standardized')}
-              className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all shrink-0 cursor-pointer ${
+              className={`min-h-[44px] px-2.5 py-1 rounded-lg text-xs font-bold transition-all shrink-0 cursor-pointer ${
                 activeTab === 'standardized'
                   ? 'bg-primary text-white shadow-2xs'
                   : 'text-text-muted hover:text-text-main hover:bg-surface-hover'
@@ -660,7 +690,7 @@ export const ContactsUnificationModal: React.FC<ContactsUnificationModalProps> =
             </button>
             <button
               onClick={() => setActiveTab('duplicates')}
-              className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all shrink-0 cursor-pointer ${
+              className={`min-h-[44px] px-2.5 py-1 rounded-lg text-xs font-bold transition-all shrink-0 cursor-pointer ${
                 activeTab === 'duplicates'
                   ? 'bg-primary text-white shadow-2xs'
                   : 'text-text-muted hover:text-text-main hover:bg-surface-hover'
@@ -670,7 +700,7 @@ export const ContactsUnificationModal: React.FC<ContactsUnificationModalProps> =
             </button>
             <button
               onClick={() => setActiveTab('ambiguous')}
-              className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all shrink-0 cursor-pointer ${
+              className={`min-h-[44px] px-2.5 py-1 rounded-lg text-xs font-bold transition-all shrink-0 cursor-pointer ${
                 activeTab === 'ambiguous'
                   ? 'bg-amber-600 text-white shadow-2xs'
                   : 'text-text-muted hover:text-text-main hover:bg-surface-hover'
@@ -680,7 +710,7 @@ export const ContactsUnificationModal: React.FC<ContactsUnificationModalProps> =
             </button>
             <button
               onClick={() => setActiveTab('missing_in_phone')}
-              className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all shrink-0 cursor-pointer ${
+              className={`min-h-[44px] px-2.5 py-1 rounded-lg text-xs font-bold transition-all shrink-0 cursor-pointer ${
                 activeTab === 'missing_in_phone'
                   ? 'bg-slate-600 text-white shadow-2xs'
                   : 'text-text-muted hover:text-text-main hover:bg-surface-hover'
@@ -697,7 +727,7 @@ export const ContactsUnificationModal: React.FC<ContactsUnificationModalProps> =
               value={searchQuery}
               onChange={e => setSearchQuery(e.target.value)}
               placeholder={_t('بحث بالاسم أو الرقم...', 'Search by name or phone...', 'Suchen nach Name oder Telefon...')}
-              className="w-full ps-8 pe-3 py-1.5 bg-surface-hover/80 border border-surface-border rounded-lg text-xs text-text-main placeholder:text-text-muted focus:outline-hidden focus:border-primary"
+              className="min-h-[44px] w-full ps-8 pe-3 py-1.5 bg-surface-hover/80 border border-surface-border rounded-lg text-xs text-text-main placeholder:text-text-muted focus:outline-hidden focus:border-primary"
             />
           </div>
         </div>
@@ -715,7 +745,7 @@ export const ContactsUnificationModal: React.FC<ContactsUnificationModalProps> =
               <span className="text-text-muted">|</span>
               <button
                 onClick={() => handleDeselectAll(filteredAuditItems)}
-                className="font-bold text-text-muted hover:text-text-main cursor-pointer"
+                className="min-h-[44px] font-bold text-text-muted hover:text-text-main cursor-pointer"
               >
                 {_t('إلغاء التحديد', 'Deselect all', 'Auswahl aufheben')}
               </button>
@@ -742,7 +772,7 @@ export const ContactsUnificationModal: React.FC<ContactsUnificationModalProps> =
               <span className="text-text-muted">|</span>
               <button
                 onClick={() => handleDeselectAllMissing(filteredMissingStudents)}
-                className="font-bold text-text-muted hover:text-text-main cursor-pointer"
+                className="min-h-[44px] font-bold text-text-muted hover:text-text-main cursor-pointer"
               >
                 {_t('إلغاء التحديد', 'Deselect all', 'Auswahl aufheben')}
               </button>
@@ -751,7 +781,7 @@ export const ContactsUnificationModal: React.FC<ContactsUnificationModalProps> =
             <div className="flex items-center gap-2 ms-auto">
               <button
                 onClick={handleExportMissingVcf}
-                className="px-2.5 py-1 rounded-lg border border-surface-border bg-surface text-text-main hover:bg-surface-hover font-bold text-[11px] flex items-center gap-1 cursor-pointer shadow-2xs"
+                className="min-h-[44px] px-2.5 py-1 rounded-lg border border-surface-border bg-surface text-text-main hover:bg-surface-hover font-bold text-[11px] flex items-center gap-1 cursor-pointer shadow-2xs"
                 title={_t('تصدير كملف VCF', 'Export as VCF', 'Als VCF exportieren')}
               >
                 <Download className="w-3 h-3 text-text-muted" />
@@ -798,7 +828,7 @@ export const ContactsUnificationModal: React.FC<ContactsUnificationModalProps> =
                   <button
                     onClick={handleBatchCreateSelectedMissing}
                     disabled={isExecuting || selectedMissingPhones.size === 0}
-                    className="self-end sm:self-center px-3.5 py-1.5 rounded-xl bg-primary hover:bg-primary-hover text-white font-black text-xs flex items-center gap-1.5 shadow-sm active:scale-95 transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
+                    className="min-h-[44px] self-end sm:self-center px-3.5 py-1.5 rounded-xl bg-primary hover:bg-primary-hover text-white font-black text-xs flex items-center gap-1.5 shadow-sm active:scale-95 transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
                   >
                     <UserPlus className="w-3.5 h-3.5" />
                     <span>{_t(`تسجيل المحدد بالهاتف (${selectedMissingPhones.size})`, `Save Selected (${selectedMissingPhones.size})`, `Ausgewählte speichern (${selectedMissingPhones.size})`)}</span>
@@ -832,7 +862,9 @@ export const ContactsUnificationModal: React.FC<ContactsUnificationModalProps> =
                           <button
                             type="button"
                             onClick={() => toggleSelectMissing(item.phone)}
-                            className="mt-0.5 text-emerald-600 cursor-pointer shrink-0"
+                            aria-label={_t('اختيار', 'Select', 'Auswählen')}
+                            aria-pressed={isSelected}
+                            className="min-h-[44px] min-w-[44px] mt-0.5 text-emerald-600 cursor-pointer shrink-0"
                           >
                             {isSelected ? (
                               <CheckSquare className="w-5 h-5 text-emerald-600" />
@@ -859,21 +891,21 @@ export const ContactsUnificationModal: React.FC<ContactsUnificationModalProps> =
                                     type="text"
                                     value={tempMissingEditValue}
                                     onChange={e => setTempMissingEditValue(e.target.value)}
-                                    className="px-2 py-1 text-xs border border-emerald-500 rounded-lg bg-surface text-text-main flex-1 focus:outline-hidden"
+                                    className="min-h-[44px] px-2 py-1 text-xs border border-emerald-500 rounded-lg bg-surface text-text-main flex-1 focus:outline-hidden"
                                     autoFocus
                                   />
                                   <button
                                     type="button"
                                     onClick={() => handleSaveEditMissing(item.phone)}
-                                    className="p-1 rounded-md bg-primary text-white cursor-pointer hover:bg-primary-hover"
+                                    aria-label={_t('حفظ التعديل', 'Save edit', 'Änderung speichern')}
+                                    className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center p-1 rounded-md bg-primary text-white cursor-pointer hover:bg-primary-hover"
                                   >
                                     <Check className="w-3.5 h-3.5" />
                                   </button>
                                   <button
                                     type="button"
                                     onClick={() => setEditingMissingPhone(null)}
-                                    className="p-1 rounded-md bg-slate-200 dark:bg-slate-700 text-text-main cursor-pointer"
-                                  >
+                                    className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center p-1 rounded-md bg-slate-200 dark:bg-slate-700 text-text-main cursor-pointer" aria-label={_t('إغلاق', 'Close', 'Schließen')}>
                                     <X className="w-3.5 h-3.5" />
                                   </button>
                                 </div>
@@ -883,8 +915,9 @@ export const ContactsUnificationModal: React.FC<ContactsUnificationModalProps> =
                                   <button
                                     type="button"
                                     onClick={() => handleStartEditMissing(item.phone, item.proposedName)}
-                                    className="p-0.5 text-text-muted hover:text-text-main cursor-pointer"
+                                    className="min-h-[44px] p-0.5 text-text-muted hover:text-text-main cursor-pointer"
                                     title={_t('تعديل الاسم المقترح', 'Edit proposed name', 'Vorgeschlagenen Namen bearbeiten')}
+                                    aria-label={_t('تعديل الاسم المقترح', 'Edit proposed name', 'Vorgeschlagenen Namen bearbeiten')}
                                   >
                                     <Edit3 className="w-3 h-3" />
                                   </button>
@@ -897,7 +930,7 @@ export const ContactsUnificationModal: React.FC<ContactsUnificationModalProps> =
                               <span>{item.phone}</span>
                               <button
                                 onClick={() => handleCopyPhone(`missing_${idx}`, item.phone)}
-                                className="p-0.5 hover:text-text-main cursor-pointer"
+                                className="min-h-[44px] p-0.5 hover:text-text-main cursor-pointer"
                               >
                                 {copiedPhoneId === `missing_${idx}` ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
                               </button>
@@ -917,7 +950,7 @@ export const ContactsUnificationModal: React.FC<ContactsUnificationModalProps> =
                               <button
                                 type="button"
                                 onClick={() => handleOpenContactEditorForMissing(item)}
-                                className="px-2.5 py-1 rounded-lg border border-surface-border text-text-muted hover:text-text-main hover:bg-surface-hover text-xs font-bold transition-all cursor-pointer flex items-center gap-1"
+                                className="min-h-[44px] px-2.5 py-1 rounded-lg border border-surface-border text-text-muted hover:text-text-main hover:bg-surface-hover text-xs font-bold transition-all cursor-pointer flex items-center gap-1"
                                 title={_t('فتح في تطبيق جهات اتصال الهاتف للمعاينة', 'Open in device contacts app', 'In Kontakte-App öffnen')}
                               >
                                 <ExternalLink className="w-3 h-3" />
@@ -928,7 +961,7 @@ export const ContactsUnificationModal: React.FC<ContactsUnificationModalProps> =
                                 type="button"
                                 onClick={() => handleCreateSingleMissingContact(item)}
                                 disabled={isExecuting}
-                                className="px-3 py-1 rounded-lg bg-primary hover:bg-primary-hover text-white font-bold text-xs flex items-center gap-1.5 shadow-2xs active:scale-95 transition-all cursor-pointer disabled:opacity-40"
+                                className="min-h-[44px] px-3 py-1 rounded-lg bg-primary hover:bg-primary-hover text-white font-bold text-xs flex items-center gap-1.5 shadow-2xs active:scale-95 transition-all cursor-pointer disabled:opacity-40"
                               >
                                 <UserPlus className="w-3.5 h-3.5" />
                                 <span>{_t('تسجيل بالهاتف', 'Save to phone', 'Auf Telefon speichern')}</span>
@@ -970,9 +1003,11 @@ export const ContactsUnificationModal: React.FC<ContactsUnificationModalProps> =
                       {/* Checkbox */}
                       <button
                         type="button"
-                        disabled={item.status === 'MISSING_ENGLISH_NAME'}
+                        disabled={item.status === 'MISSING_ENGLISH_NAME' || item.status === 'AMBIGUOUS'}
                         onClick={() => toggleSelect(item.id)}
-                        className="mt-0.5 text-primary cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
+                        aria-label={_t('اختيار', 'Select', 'Auswählen')}
+                        aria-pressed={isSelected}
+                        className="min-h-[44px] min-w-[44px] mt-0.5 text-primary cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
                       >
                         {isSelected ? (
                           <CheckSquare className="w-5 h-5 fill-primary text-white" />
@@ -1038,7 +1073,7 @@ export const ContactsUnificationModal: React.FC<ContactsUnificationModalProps> =
                               {!isEditing && (
                                 <button
                                   onClick={() => handleStartEdit(item)}
-                                  className="text-[10px] text-text-muted hover:text-primary flex items-center gap-0.5 cursor-pointer"
+                                  className="min-h-[44px] text-[10px] text-text-muted hover:text-primary flex items-center gap-0.5 cursor-pointer"
                                 >
                                   <Edit3 className="w-2.5 h-2.5" />
                                   {_t('تعديل', 'Edit', 'Bearbeiten')}
@@ -1052,18 +1087,19 @@ export const ContactsUnificationModal: React.FC<ContactsUnificationModalProps> =
                                   type="text"
                                   value={tempEditValue}
                                   onChange={e => setTempEditValue(e.target.value)}
-                                  className="flex-1 px-2 py-1 bg-surface border border-primary rounded text-xs text-text-main focus:outline-hidden"
+                                  className="min-h-[44px] flex-1 px-2 py-1 bg-surface border border-primary rounded text-xs text-text-main focus:outline-hidden"
                                   autoFocus
                                 />
                                 <button
                                   onClick={() => handleSaveEdit(item.id)}
-                                  className="px-2 py-1 bg-primary text-white text-[10px] font-bold rounded cursor-pointer"
+                                    aria-label={_t('حفظ التعديل', 'Save edit', 'Änderung speichern')}
+                                  className="min-h-[44px] px-2 py-1 bg-primary text-white text-[10px] font-bold rounded cursor-pointer"
                                 >
                                   {_t('حفظ', 'Save', 'OK')}
                                 </button>
                                 <button
                                   onClick={() => setEditingContactId(null)}
-                                  className="px-2 py-1 bg-surface-hover text-text-muted text-[10px] font-bold rounded cursor-pointer"
+                                  className="min-h-[44px] px-2 py-1 bg-surface-hover text-text-muted text-[10px] font-bold rounded cursor-pointer"
                                 >
                                   {_t('إلغاء', 'Cancel', 'X')}
                                 </button>
@@ -1083,7 +1119,8 @@ export const ContactsUnificationModal: React.FC<ContactsUnificationModalProps> =
                             <span>{item.phone}</span>
                             <button
                               onClick={() => handleCopyPhone(item.id, item.phone)}
-                              className="p-0.5 hover:text-text-main cursor-pointer"
+                              aria-label={_t('نسخ رقم الهاتف', 'Copy phone number', 'Telefonnummer kopieren')}
+                              className="min-h-[44px] p-0.5 hover:text-text-main cursor-pointer"
                             >
                               {copiedPhoneId === item.id ? <Check className="w-2.5 h-2.5 text-emerald-500" /> : <Copy className="w-2.5 h-2.5" />}
                             </button>
@@ -1136,7 +1173,7 @@ export const ContactsUnificationModal: React.FC<ContactsUnificationModalProps> =
             </div>
             <button
               onClick={() => setExecutionReport(null)}
-              className="font-bold text-text-muted hover:text-text-main cursor-pointer"
+              className="min-h-[44px] font-bold text-text-muted hover:text-text-main cursor-pointer"
             >
               {_t('إغلاق', 'Dismiss', 'Schließen')}
             </button>
@@ -1173,7 +1210,7 @@ export const ContactsUnificationModal: React.FC<ContactsUnificationModalProps> =
         )}
 
         {/* Footer Actions */}
-        <div className="px-4 py-2.5 sm:px-6 border-t border-surface-border bg-surface flex flex-col sm:flex-row items-center justify-between gap-2.5 shrink-0">
+        <div className="px-4 pt-2.5 pb-[max(10px,env(safe-area-inset-bottom,10px))] sm:px-6 border-t border-surface-border bg-surface flex flex-col sm:flex-row items-center justify-between gap-2.5 shrink-0">
           <div className="text-[11px] sm:text-xs text-text-muted flex items-center gap-1.5">
             <ShieldCheck className="w-4 h-4 text-emerald-500 shrink-0" />
             <span>
@@ -1189,7 +1226,7 @@ export const ContactsUnificationModal: React.FC<ContactsUnificationModalProps> =
             <button
               onClick={onClose}
               disabled={isExecuting}
-              className="flex-1 sm:flex-none px-3.5 py-1.5 sm:py-2 rounded-xl border border-surface-border text-xs font-bold text-text-muted hover:text-text-main hover:bg-surface-hover transition-all cursor-pointer"
+              className="min-h-[44px] flex-1 sm:flex-none px-3.5 py-1.5 sm:py-2 rounded-xl border border-surface-border text-xs font-bold text-text-muted hover:text-text-main hover:bg-surface-hover transition-all cursor-pointer"
             >
               {_t('إغلاق', 'Close', 'Schließen')}
             </button>
@@ -1198,7 +1235,7 @@ export const ContactsUnificationModal: React.FC<ContactsUnificationModalProps> =
               <button
                 onClick={handleBatchCreateSelectedMissing}
                 disabled={isExecuting || selectedMissingPhones.size === 0}
-                className="flex-1 sm:flex-none px-4 sm:px-5 py-1.5 sm:py-2 rounded-xl bg-primary hover:bg-primary-hover active:scale-95 text-white text-xs font-black shadow-md transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-2"
+                className="min-h-[44px] flex-1 sm:flex-none px-4 sm:px-5 py-1.5 sm:py-2 rounded-xl bg-primary hover:bg-primary-hover active:scale-95 text-white text-xs font-black shadow-md transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-2"
               >
                 <UserPlus className="w-3.5 h-3.5" />
                 <span>
@@ -1213,7 +1250,7 @@ export const ContactsUnificationModal: React.FC<ContactsUnificationModalProps> =
               <button
                 onClick={handleExecuteStandardization}
                 disabled={isExecuting || selectedIds.size === 0}
-                className="flex-1 sm:flex-none px-4 sm:px-5 py-1.5 sm:py-2 rounded-xl bg-primary hover:bg-primary-hover active:scale-95 text-white text-xs font-black shadow-md transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-2"
+                className="min-h-[44px] flex-1 sm:flex-none px-4 sm:px-5 py-1.5 sm:py-2 rounded-xl bg-primary hover:bg-primary-hover active:scale-95 text-white text-xs font-black shadow-md transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-2"
               >
                 <Sparkles className="w-3.5 h-3.5" />
                 <span>

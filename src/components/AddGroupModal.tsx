@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
+import { inAppConfirm } from '../shared/inAppDialog';
 import { useApp } from '../context/AppContext';
 import { GradeLevel, LessonType, PaymentCycle } from '../types';
 import { Users, Bot, Sparkles, Phone, AtSign, X } from 'lucide-react';
@@ -36,6 +37,17 @@ export const AddGroupModal: React.FC<AddGroupModalProps> = ({ onClose }) => {
   const [studentParentPhone, setStudentParentPhone] = useState('');
   const [studentGrade, setStudentGrade] = useState<GradeLevel>(() => resolveDefaultGrade(groups, profile.defaultGrade));
   const [studentNotes, setStudentNotes] = useState('');
+
+  // Fix165-L: dirty-close guard (form state lives in GroupForm, so
+  // track real input/change events; nested AI-import page excluded).
+  const dirtyRef = useRef(false);
+  const markDirty = (e: React.SyntheticEvent) => {
+    if ((e.target as HTMLElement).closest?.('[data-drill-in-page]')) return;
+    dirtyRef.current = true;
+  };
+  const requestClose = async () => {
+    if (!dirtyRef.current || await inAppConfirm(_t('لديك تعديلات غير محفوظة. هل تريد الإغلاق وفقدانها؟', 'You have unsaved changes. Close and discard them?', 'Ungespeicherte Änderungen. Schließen und verwerfen?'))) onClose();
+  };
 
   const handleSubmit = (data: GroupFormData) => {
     if (createStudentWithGroup) {
@@ -125,7 +137,7 @@ export const AddGroupModal: React.FC<AddGroupModalProps> = ({ onClose }) => {
         });
       } catch (err: any) {
         if (triggerToast) {
-          triggerToast(err?.message || _t('تعذر إضافة الطالب بسبب تكرار الاسم.', 'Failed to add student due to duplicate name.'));
+          triggerToast(err?.message || _t('تعذر إضافة الطالب بسبب تكرار الاسم.', 'Failed to add student due to duplicate name.', 'Schüler konnte wegen doppeltem Namen nicht hinzugefügt werden.'));
         }
       }
     }
@@ -146,13 +158,15 @@ export const AddGroupModal: React.FC<AddGroupModalProps> = ({ onClose }) => {
   };
 
   return (
-    <div 
-      onClick={onClose} 
+    <div
+      onClick={requestClose}
+      onInputCapture={markDirty}
+      onChangeCapture={markDirty}
       className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center pt-[max(24px,env(safe-area-inset-top,24px))] p-0 sm:p-4 pb-0"
     >
-      <div 
+      <div role="dialog" aria-modal="true" aria-label={t('add_group_title')} 
         onClick={(e) => e.stopPropagation()} 
-        className="bg-surface border border-surface-border rounded-t-[28px] sm:rounded-xl pb-safe-bottom sm:pb-0 mb-0 w-full max-w-md shadow-2xl overflow-hidden animate-scale-up"
+        className="bg-surface border border-surface-border rounded-t-[28px] sm:rounded-xl pb-safe-bottom sm:pb-0 mb-0 max-h-[calc(100dvh-max(24px,env(safe-area-inset-top,24px)))] overflow-y-auto overscroll-contain w-full max-w-md shadow-2xl overflow-x-hidden animate-scale-up"
       >
         <div data-sheet-handle className="w-12 h-1.5 bg-slate-200 dark:bg-slate-800 rounded-full mx-auto mt-2.5 mb-1 sm:hidden shrink-0" />
         
@@ -164,7 +178,7 @@ export const AddGroupModal: React.FC<AddGroupModalProps> = ({ onClose }) => {
             </div>
             <h2 className="text-xs sm:text-sm font-black">{t('add_group_title')}</h2>
           </div>
-          <button onClick={onClose} className="p-1 hover:bg-surface-hover rounded-full transition-colors cursor-pointer">
+          <button aria-label={_t('إغلاق', 'Close', 'Schließen')} onClick={requestClose} className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center p-1 hover:bg-surface-hover rounded-full transition-colors cursor-pointer">
             <X className="w-4 h-4 sm:w-5 sm:h-5" />
           </button>
         </div>
@@ -195,7 +209,7 @@ export const AddGroupModal: React.FC<AddGroupModalProps> = ({ onClose }) => {
             <button
               type="button"
               onClick={() => setIsAiImportOpen(true)}
-              className="bg-primary hover:bg-primary-hover text-white text-[11px] font-bold px-3 py-1.5 rounded-lg transition-all cursor-pointer whitespace-nowrap shadow-2xs"
+              className="min-h-[44px] bg-primary hover:bg-primary-hover text-white text-[11px] font-bold px-3 py-1.5 rounded-lg transition-all cursor-pointer whitespace-nowrap shadow-2xs"
             >
               {t('auto_ai_import')}
             </button>
@@ -208,7 +222,7 @@ export const AddGroupModal: React.FC<AddGroupModalProps> = ({ onClose }) => {
                 type="checkbox"
                 checked={createStudentWithGroup}
                 onChange={(e) => setCreateStudentWithGroup(e.target.checked)}
-                className="w-4 h-4 text-primary rounded border-surface-border focus:ring-primary accent-primary cursor-pointer"
+                className="w-5 h-5 shrink-0 text-primary rounded border-surface-border focus:ring-primary accent-primary cursor-pointer"
               />
               <div className="flex items-center gap-2">
                 <Users className="w-4 h-4 text-primary" />
@@ -227,50 +241,50 @@ export const AddGroupModal: React.FC<AddGroupModalProps> = ({ onClose }) => {
                 
                 {/* Student Name */}
                 <div className="space-y-1">
-                  <label className="text-xs font-bold text-text-main">
+                  <label htmlFor="fld-addgroupmodal-1" className="text-xs font-bold text-text-main">
                     {t('auto_student_name')}
                   </label>
-                  <input
+                  <input id="fld-addgroupmodal-1"
                     type="text"
                     value={studentName}
                     onChange={(e) => setStudentName(e.target.value)}
                     placeholder={t('auto_e_g_ahmed_ali')}
-                    className="w-full px-3 py-2 bg-surface border border-surface-border rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-primary"
+                    className="min-h-[44px] w-full px-3 py-2 bg-surface border border-surface-border rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-primary"
                   />
                 </div>
 
                 {/* Parent Name */}
                 <div className="space-y-1">
-                  <label className="text-xs font-bold text-text-main">
+                  <label htmlFor="fld-addgroupmodal-2" className="text-xs font-bold text-text-main">
                     {t('auto_parent_name')}
                   </label>
-                  <input
+                  <input id="fld-addgroupmodal-2"
                     type="text"
                     value={studentParentName}
                     onChange={(e) => setStudentParentName(e.target.value)}
                     placeholder={t('auto_e_g_ali_mahmoud')}
-                    className="w-full px-3 py-2 bg-surface border border-surface-border rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-primary"
+                    className="min-h-[44px] w-full px-3 py-2 bg-surface border border-surface-border rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-primary"
                   />
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center bg-surface-hover border border-surface-border rounded-lg p-0.5 text-[11px] font-bold">
                       <button
                         type="button"
                         onClick={() => setStudentParentRelation('father')}
-                        className={`px-2.5 py-1 rounded-md transition-all cursor-pointer ${studentParentRelation === 'father' ? 'bg-primary text-white shadow-2xs' : 'text-text-muted hover:text-text-main'}`}
+                        className={`min-h-[44px] px-2.5 py-1 rounded-md transition-all cursor-pointer ${studentParentRelation === 'father' ? 'bg-primary text-white shadow-2xs' : 'text-text-muted hover:text-text-main'}`}
                       >
                         {_t('والد (أبو)', 'Father', 'Vater')}
                       </button>
                       <button
                         type="button"
                         onClick={() => setStudentParentRelation('mother')}
-                        className={`px-2.5 py-1 rounded-md transition-all cursor-pointer ${studentParentRelation === 'mother' ? 'bg-primary text-white shadow-2xs' : 'text-text-muted hover:text-text-main'}`}
+                        className={`min-h-[44px] px-2.5 py-1 rounded-md transition-all cursor-pointer ${studentParentRelation === 'mother' ? 'bg-primary text-white shadow-2xs' : 'text-text-muted hover:text-text-main'}`}
                       >
                         {_t('والدة (أم)', 'Mother', 'Mutter')}
                       </button>
                     </div>
                     {!studentParentName.trim() && studentName.trim() && (
                       <span className="text-[10px] text-text-muted font-medium">
-                        {_t(`هيتسجل كـ "${studentParentRelation === 'father' ? 'أبو' : 'أم'} ${studentName.trim()}"`, `Will be saved as "${studentParentRelation === 'father' ? 'Father of' : 'Mother of'} ${studentName.trim()}"`)}
+                        {_t(`هيتسجل كـ "${studentParentRelation === 'father' ? 'أبو' : 'أم'} ${studentName.trim()}"`, `Will be saved as "${studentParentRelation === 'father' ? 'Father of' : 'Mother of'} ${studentName.trim()}"`, `Wird gespeichert als "${studentParentRelation === 'father' ? 'Vater von' : 'Mutter von'} ${studentName.trim()}"`)}
                       </span>
                     )}
                   </div>
@@ -289,7 +303,7 @@ export const AddGroupModal: React.FC<AddGroupModalProps> = ({ onClose }) => {
                           setStudentContactType('phone');
                           if (studentParentPhone.startsWith('@')) setStudentParentPhone(studentParentPhone.replace(/^@/, ''));
                         }}
-                        className={`px-2 py-0.5 rounded-md flex items-center gap-1 transition-all cursor-pointer ${
+                        className={`min-h-[44px] px-2 py-0.5 rounded-md flex items-center gap-1 transition-all cursor-pointer ${
                           studentContactType === 'phone'
                             ? 'bg-primary text-white shadow-2xs'
                             : 'text-text-muted hover:text-text-main'
@@ -304,7 +318,7 @@ export const AddGroupModal: React.FC<AddGroupModalProps> = ({ onClose }) => {
                           setStudentContactType('username');
                           if (studentParentPhone && !studentParentPhone.startsWith('@')) setStudentParentPhone(`@${studentParentPhone}`);
                         }}
-                        className={`px-2 py-0.5 rounded-md flex items-center gap-1 transition-all cursor-pointer ${
+                        className={`min-h-[44px] px-2 py-0.5 rounded-md flex items-center gap-1 transition-all cursor-pointer ${
                           studentContactType === 'username'
                             ? 'bg-primary text-white shadow-2xs'
                             : 'text-text-muted hover:text-text-main'
@@ -336,7 +350,7 @@ export const AddGroupModal: React.FC<AddGroupModalProps> = ({ onClose }) => {
                         }
                       }}
                       placeholder={studentContactType === 'username' ? '@username (e.g. @ahmed_parent)' : '+20 123 456 789'}
-                      className="w-full ps-9 pe-3 py-2 bg-background border border-surface-border rounded-xl text-xs font-mono font-semibold focus:outline-none focus:ring-2 focus:ring-primary"
+                      className="min-h-[44px] w-full ps-9 pe-3 py-2 bg-background border border-surface-border rounded-xl text-xs font-mono font-semibold focus:outline-none focus:ring-2 focus:ring-primary"
                     />
                   </div>
                 </div>
@@ -352,25 +366,25 @@ export const AddGroupModal: React.FC<AddGroupModalProps> = ({ onClose }) => {
                     <div className="absolute inset-y-0 start-0 ps-3 flex items-center pointer-events-none text-text-muted">
                       <Phone className="w-3.5 h-3.5 text-primary" />
                     </div>
-                    <input
+                    <input inputMode="tel" autoComplete="tel"
                       type="text"
                       dir="ltr"
                       value={studentPhone}
                       onChange={(e) => setStudentPhone(e.target.value)}
                       placeholder="+20 101 234 5678 or @student"
-                      className="w-full ps-9 pe-3 py-2 bg-background border border-surface-border rounded-xl text-xs font-mono font-semibold focus:outline-none focus:ring-2 focus:ring-primary"
+                      className="min-h-[44px] w-full ps-9 pe-3 py-2 bg-background border border-surface-border rounded-xl text-xs font-mono font-semibold focus:outline-none focus:ring-2 focus:ring-primary"
                     />
                   </div>
                 </div>
 
                 <div className="space-y-1">
-                  <label className="text-xs font-bold text-text-main">
+                  <label htmlFor="fld-addgroupmodal-3" className="text-xs font-bold text-text-main">
                     {t('auto_grade')}
                   </label>
-                  <select
+                  <select id="fld-addgroupmodal-3"
                     value={studentGrade}
                     onChange={(e) => setStudentGrade(e.target.value as GradeLevel)}
-                    className="w-full px-3 py-2 bg-surface border border-surface-border rounded-xl text-xs font-bold"
+                    className="min-h-[44px] w-full px-3 py-2 bg-surface border border-surface-border rounded-xl text-xs font-bold"
                   >
                     <optgroup label="مستويات الكورسات (Course Levels)">
                       {COURSE_LEVELS.map(g => (
@@ -387,15 +401,15 @@ export const AddGroupModal: React.FC<AddGroupModalProps> = ({ onClose }) => {
 
                 {/* Notes */}
                 <div className="space-y-1">
-                  <label className="text-xs font-bold text-text-main">
+                  <label htmlFor="fld-addgroupmodal-4" className="text-xs font-bold text-text-main">
                     {t('auto_student_notes')}
                   </label>
-                  <textarea
+                  <textarea id="fld-addgroupmodal-4"
                     rows={2}
                     value={studentNotes}
                     onChange={(e) => setStudentNotes(e.target.value)}
                     placeholder={t('auto_additional_student_notes')}
-                    className="w-full px-3 py-2 bg-surface border border-surface-border rounded-xl text-xs"
+                    className="min-h-[44px] w-full px-3 py-2 bg-surface border border-surface-border rounded-xl text-xs"
                   />
                 </div>
               </div>
@@ -406,7 +420,7 @@ export const AddGroupModal: React.FC<AddGroupModalProps> = ({ onClose }) => {
           <button
             type="submit"
             form="group-form"
-            className="w-full bg-primary hover:bg-primary-hover active:scale-95 text-white font-bold text-xs py-3 rounded-lg shadow-md transition-all cursor-pointer mt-4"
+            className="min-h-[44px] w-full bg-primary hover:bg-primary-hover active:scale-95 text-white font-bold text-xs py-3 rounded-lg shadow-md transition-all cursor-pointer mt-4"
           >
             {t('auto_save_group')}
           </button>

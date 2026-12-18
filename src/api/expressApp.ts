@@ -1318,12 +1318,17 @@ app.all('/api/homework/sets', async (req, res) => {
     // createdByUid is never trusted (an attacker would simply omit it or send
     // their own uid). saveAuthoritativePublishedSet also rejects overwriting a
     // set owned by a different teacher, published or not.
-    // Review14 #7: publishing a set is teacher-only; an unpublished
-    // own draft (published === false) stays allowed for any account.
-    if (setPayload.published !== false && !isTeacherPublishAllowed(verifiedUid)) {
+    // Review14 #7: publishing a set is teacher-only.
+    // CROSS165-X10: unpublished drafts are teacher-only too — FIX165-J
+    // pinned draft create/update to the teacher in firestore.rules
+    // (unbounded 500k-char drafts burn the shared quota), but this
+    // route writes via the Admin SDK, which bypasses rules, so any
+    // self-registered account could still fill lernstudio_sets with
+    // drafts here. Single-teacher app: no other account saves sets.
+    if (!isTeacherPublishAllowed(verifiedUid)) {
       return res.status(403).json({
         success: false,
-        error: 'Forbidden: only the teacher account can publish learning sets'
+        error: 'Forbidden: only the teacher account can save learning sets'
       });
     }
     setPayload.createdByUid = verifiedUid;
@@ -2400,9 +2405,14 @@ app.post('/api/parent/confirm-payment', async (req, res) => {
   const studentName = String(snapshot?.student?.name || '');
   const amountDue = Number(snapshot?.payment?.amountDue) || 0;
   const paymentStatus = String(snapshot?.payment?.status || 'pending');
-  if (!canParentConfirmPayment(snapshot?.payment)) {
+  if (!canParentConfirmPayment(snapshot?.payment, (snapshot as any)?.cycle)) {
+    // Review20 army18: 409 is a CONTRACT, not a retryable error —
+    // nothing is due now (already recorded / cycle not due), so the
+    // client must stop offering retry and refresh instead. `code`
+    // lets it tell this apart from a generic failure.
     return res.status(409).json({
       success: false,
+      code: 'nothing_due',
       error: 'لا يوجد مبلغ مستحق الآن — التأكيد لم يُرسَل.'
     });
   }
@@ -2705,15 +2715,32 @@ export function sanitizePortalLinkedRecording(raw: unknown): HomeworkLinkedRecor
  * No snapshot at all = nothing due = reject.
  */
 export function canParentConfirmPayment(
-  payment: { status?: unknown; amountDue?: unknown; cycleDue?: unknown } | null | undefined
+  payment:
+    | { status?: unknown; amountDue?: unknown; cycleDue?: unknown; dueTiming?: unknown }
+    | null
+    | undefined,
+  cycle?: { current?: unknown; total?: unknown } | null
 ): boolean {
   if (!payment) return false;
   const amountDue = Number(payment.amountDue);
   if (!Number.isFinite(amountDue) || amountDue <= 0) return false;
   const status = String(payment.status || 'pending');
   if (status === 'paid' || status === 'exempted') return false;
-  if (payment.cycleDue === false) return false;
-  return true;
+  if (payment.cycleDue !== false) return true;
+  // Review20 fix3 (army18 P3-5): ONE contract with the presentation
+  // layer (resolvePortalPaymentPresentation). cycleDue=false alone no
+  // longer rejects the states where the page deliberately shows the
+  // amount + "I paid" button — a mid-cycle partial, an upfront cycle,
+  // a per-lesson student (no cycle), and a completed on-completion
+  // cycle. The only rejected cycleDue=false state is the neutral one
+  // (on-completion, still running, nothing paid yet), where the page
+  // hides the button.
+  if (status === 'partial') return true;
+  if (payment.dueTiming === 'upfront') return true;
+  if (!cycle) return true;
+  const total = Number(cycle.total);
+  const current = Number(cycle.current);
+  return Number.isFinite(total) && total > 0 && Number.isFinite(current) && current >= total;
 }
 
 /**
@@ -2825,8 +2852,11 @@ export function isLiveHomeworkUpcoming(a: any, now: Date = new Date()): boolean 
 /** S7-25: newest-first homework rows, capped — the header done/total
  * ratio is computed from this same capped set on the page. */
 export function capPortalHomeworkRows<T extends { date: string | null }>(rows: T[]): T[] {
+  // CROSS165-X4: sort by the PARSED calendar date, not the raw string —
+  // a DD.MM.YYYY row ('31.12.2026') lexicographically beat every ISO
+  // row and crowded the newest-10 cap; invalid/undated rows go last.
   return [...rows]
-    .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')))
+    .sort((a, b) => portalLessonYmd(b.date).localeCompare(portalLessonYmd(a.date)))
     .slice(0, 10);
 }
 
@@ -2853,6 +2883,64 @@ export function clampPortalPercent(value: unknown): number | null {
 export function sanitizePortalHttpUrl(value: unknown): string {
   const url = typeof value === 'string' ? value.trim() : '';
   return /^https?:\/\//i.test(url) ? url : '';
+}
+
+/**
+ * FIX165-G (09 P2): a snapshot is only republished on teacher events,
+ * so its "next lesson" goes stale as time passes. Filter to today-or-
+ * later in Africa/Cairo (server runs UTC) BEFORE trimming to one, so
+ * a stale snapshot self-heals to the following lesson it already
+ * carries. Date-only comparison: today's earlier lesson may stay.
+ * Unparseable dates are dropped (cleanLesson already drops dateless).
+ */
+export function cairoTodayYmd(now: Date = new Date()): string {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Africa/Cairo',
+    year: 'numeric', month: '2-digit', day: '2-digit'
+  }).formatToParts(now);
+  const get = (t: string) => parts.find((p) => p.type === t)?.value || '';
+  return `${get('year')}-${get('month')}-${get('day')}`;
+}
+
+export function portalLessonYmd(raw: unknown): string {
+  const s = String(raw || '').trim();
+  const iso = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  const dmy = iso ? null : s.match(/^(\d{1,2})[./](\d{1,2})[./](\d{4})/);
+  if (!iso && !dmy) return '';
+  const y = Number(iso ? iso[1] : dmy![3]);
+  const mo = Number(iso ? iso[2] : dmy![2]);
+  const d = Number(iso ? iso[3] : dmy![1]);
+  // CROSS165-X4: reject impossible calendar dates — '2026-99-99'
+  // string-compared as far-future and blocked the real next lesson.
+  const probe = new Date(Date.UTC(y, mo - 1, d));
+  if (probe.getUTCFullYear() !== y || probe.getUTCMonth() !== mo - 1 || probe.getUTCDate() !== d) {
+    return '';
+  }
+  return `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+}
+
+export function pickUpcomingPortalNextLessons<T extends { date?: unknown }>(
+  rows: readonly T[] | null | undefined,
+  fallback: T | null | undefined,
+  todayYmd: string = cairoTodayYmd()
+): T[] {
+  const upcoming = (Array.isArray(rows) ? rows : []).filter((l) => {
+    const ymd = portalLessonYmd(l?.date);
+    return !!ymd && ymd >= todayYmd;
+  });
+  // CROSS165-X4: earliest upcoming wins even if a legacy/manual
+  // snapshot stored rows out of order (publisher sorts, DTO must not
+  // trust it), and an earlier fallback beats a later first row.
+  const fbYmd = portalLessonYmd(fallback?.date);
+  const candidates = [
+    ...upcoming,
+    ...(fallback && fbYmd && fbYmd >= todayYmd ? [fallback] : [])
+  ].sort((a, b) => {
+    const byDate = portalLessonYmd(a?.date).localeCompare(portalLessonYmd(b?.date));
+    if (byDate !== 0) return byDate;
+    return String((a as any)?.time || '').localeCompare(String((b as any)?.time || ''));
+  });
+  return candidates.slice(0, 1);
 }
 
 async function buildParentPortalDto(studentId: string, ownerUid: string): Promise<ParentPortalDto> {
@@ -3020,13 +3108,15 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
         : null;
     // Abdo (2026-12-10): portal shows exactly one upcoming lesson.
     // (Snapshot keeps up to 3 for MCP; the portal DTO trims to 1.)
-    dto.nextLessons = (Array.isArray(snapAny.nextLessons) ? snapAny.nextLessons : [])
-      .slice(0, 1)
-      .map(cleanLesson)
-      .filter(Boolean) as ParentPortalDto['nextLessons'];
-    if ((!dto.nextLessons || dto.nextLessons.length === 0) && dto.nextLesson) {
-      dto.nextLessons = [dto.nextLesson];
-    }
+    // FIX165-G (09 P2): drop past entries first (stale snapshot), so
+    // the following future lesson in the snapshot is shown instead.
+    dto.nextLessons = pickUpcomingPortalNextLessons(
+      (Array.isArray(snapAny.nextLessons) ? snapAny.nextLessons : [])
+        .map(cleanLesson)
+        .filter(Boolean) as NonNullable<ParentPortalDto['nextLessons']>,
+      dto.nextLesson
+    );
+    dto.nextLesson = dto.nextLessons[0] || null;
     dto.lastPayment =
       snapAny.lastPayment && snapAny.lastPayment.date && Number.isFinite(Number(snapAny.lastPayment.amount)) && Number(snapAny.lastPayment.amount) >= 0
         ? { date: String(snapAny.lastPayment.date), amount: Number(snapAny.lastPayment.amount) }
@@ -3201,7 +3291,9 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
   for (const row of snapshot?.openHomework || []) {
     const dtoRow: ParentPortalHomeworkDtoRow = {
       assignmentId: row.assignmentId ? String(row.assignmentId) : null,
-      title: String(row.title || 'Hausaufgabe'),
+      // Empty title is deliberate when title == writtenText (deduped at
+      // publish): the body carries the text once, no generic label.
+      title: String(row.title || ''),
       writtenText: String(row.writtenText || ''),
       date: (row as any).date ? String((row as any).date) : null,
       deadline: row.deadline ? String(row.deadline) : null,
@@ -3213,8 +3305,14 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
       completedAt: null,
       shortId: row.shortId ? String(row.shortId) : null
     };
-    if (dtoRow.assignmentId) rowsByAssignmentId.set(dtoRow.assignmentId, dtoRow);
-    else openRows.push(dtoRow);
+    // FIX165-G (09 P3): snapshot rows are newest-first — keep the
+    // FIRST (newest) row per assignment; overwriting kept the older
+    // re-assignment's stale date/done/grade.
+    if (dtoRow.assignmentId) {
+      if (!rowsByAssignmentId.has(dtoRow.assignmentId)) {
+        rowsByAssignmentId.set(dtoRow.assignmentId, dtoRow);
+      }
+    } else openRows.push(dtoRow);
   }
 
   // Live group assignments (45s-cached): enrich linked rows, add unlinked ones.
@@ -3280,7 +3378,7 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
         continue;
       }
       const existing = rowsByAssignmentId.get(assignmentId);
-      const title = String(a?.title || existing?.title || 'Hausaufgabe');
+      const title = String(a?.title || existing?.title || '');
       const deadline = a?.deadline
         ? String(a.deadline)
         : a?.dueDate
@@ -5672,6 +5770,15 @@ app.all('/api/workspace/delta', async (req, res) => {
 
   // 4. Handle POST
   if (req.method === 'POST') {
+    // FIX165-J (team15 P2): relay writes are teacher-only, same gate
+    // as publishing. Any self-registered account could otherwise post
+    // 10M-char deltas at 120/min and fill the global relay caps,
+    // evicting the teacher's sync chunks (oldest-first across ALL
+    // workspaces). GET/DELETE stay owner-scoped: they can only touch
+    // the caller's own workspace and cannot fill the store.
+    if (!isTeacherPublishAllowed(authenticatedUid)) {
+      return res.status(403).json({ error: 'Forbidden: Workspace relay writes are teacher-only.' });
+    }
     const relayCheck = checkSlidingWindowLimit(
       workspaceRelayRateLimitBuckets,
       `${authenticatedUid}:post`,

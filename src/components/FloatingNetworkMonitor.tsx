@@ -215,7 +215,7 @@ export const FloatingNetworkMonitor: React.FC = () => {
         onClick={handlePillClick}
         onKeyDown={handlePillKeyDown}
         title={isArabic ? 'انقر لعرض تفاصيل اتصال الشبكة' : 'Click to view Network Diagnostics'}
-        className="group flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-slate-950/90 hover:bg-slate-900 active:scale-95 text-white font-mono text-[11px] font-bold shadow-lg shadow-black/40 border border-slate-700/80 backdrop-blur-md cursor-pointer transition-transform duration-100"
+        className="group flex min-h-[44px] items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-slate-950/90 hover:bg-slate-900 active:scale-95 text-white font-mono text-[11px] font-bold shadow-lg shadow-black/40 border border-slate-700/80 backdrop-blur-md cursor-pointer transition-transform duration-100"
       >
         {/* Quality Dot with Ping pulse */}
         <span className="relative flex h-2 w-2 items-center justify-center">
@@ -256,9 +256,21 @@ export const FloatingNetworkMonitor: React.FC = () => {
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.94, y: 4 }}
             transition={{ duration: 0.12 }}
-            className={`absolute top-full mt-2 ${
-              isArabic ? 'left-0' : 'right-0'
-            } w-64 bg-slate-900/98 text-white rounded-xl shadow-2xl border border-slate-700/90 p-3 backdrop-blur-xl z-[10000] font-sans text-xs space-y-2.5`}
+            className={`absolute ${
+              // FIX165 M12: flip/clamp when dragged near an edge so the
+              // 256px popover never opens off-screen.
+              position && position.y > window.innerHeight * 0.55
+                ? 'bottom-full mb-2'
+                : 'top-full mt-2'
+            } ${
+              position
+                ? position.x > window.innerWidth - 276
+                  ? 'right-0'
+                  : 'left-0'
+                : isArabic
+                  ? 'left-0'
+                  : 'right-0'
+            } w-64 max-w-[calc(100vw-20px)] bg-slate-900/98 text-white rounded-xl shadow-2xl border border-slate-700/90 p-3 backdrop-blur-xl z-[10000] font-sans text-xs space-y-2.5`}
             onClick={(e) => e.stopPropagation()}
           >
             {/* Popover Header */}

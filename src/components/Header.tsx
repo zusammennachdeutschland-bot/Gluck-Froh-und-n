@@ -15,6 +15,7 @@ import { pairWithPeer } from '../services/sync/syncClient';
 import { getCairoHour } from '../utils/greetingUtils';
 import { TeacherCrestLogo } from '../shared/components/TeacherCrestLogo';
 import { overlayInHiddenBranch } from '../shared/backNavigation';
+import { useDialogFocus } from '../shared/useDialogFocus';
 
 export const Header: React.FC = () => {
   const { 
@@ -61,6 +62,22 @@ export const Header: React.FC = () => {
   const [showToast, setShowToast] = useState(false);
   const [showMainMenuDrawer, setShowMainMenuDrawer] = useState(false);
   const drawerRef = useRef<HTMLDivElement | null>(null);
+  useDialogFocus(drawerRef, showMainMenuDrawer, true); // Fix165-L focus/trap/isolate/restore
+  // Army30 #8: the bouncing scroll hint rendered unconditionally —
+  // even when the whole list fit or was already at the bottom.
+  const drawerListRef = useRef<HTMLDivElement | null>(null);
+  const [drawerCanScrollDown, setDrawerCanScrollDown] = useState(false);
+  const updateDrawerHint = () => {
+    const el = drawerListRef.current;
+    if (!el) return;
+    setDrawerCanScrollDown(el.scrollTop + el.clientHeight < el.scrollHeight - 4);
+  };
+  useEffect(() => {
+    if (!showMainMenuDrawer) return;
+    const raf = requestAnimationFrame(updateDrawerHint);
+    window.addEventListener('resize', updateDrawerHint);
+    return () => { cancelAnimationFrame(raf); window.removeEventListener('resize', updateDrawerHint); };
+  }, [showMainMenuDrawer]);
   useEffect(() => {
     if (!showMainMenuDrawer) return;
     const onKey = (e: KeyboardEvent) => {
@@ -373,7 +390,7 @@ export const Header: React.FC = () => {
           </div>
 
           {/* End Action Toolbar: Notifications, Sync, Settings, 3-Bars Menu */}
-          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
             {/* Notification Bell */}
             <motion.button
               whileHover={{ scale: 1.05 }}
@@ -390,8 +407,8 @@ export const Header: React.FC = () => {
             >
               <Bell className={`w-4 h-4 ${showNotifications ? 'text-white' : 'text-primary'}`} />
               {unreadCount > 0 && (
-                <span className="absolute -top-0.5 -right-0.5 w-3.5 h-3.5 sm:w-4 sm:h-4 bg-red-500 text-white font-black text-[9px] rounded-full flex items-center justify-center ring-2 ring-white dark:ring-black">
-                  {unreadCount}
+                <span className="absolute -top-0.5 -right-0.5 min-w-4 h-4 px-1 bg-red-500 text-white font-black text-[9px] rounded-full flex items-center justify-center ring-2 ring-white dark:ring-black">
+                  {unreadCount > 99 ? '99+' : unreadCount}
                 </span>
               )}
             </motion.button>
@@ -415,7 +432,7 @@ export const Header: React.FC = () => {
                   ? 'bg-primary text-white border-primary shadow-xs'
                   : 'bg-background dark:bg-background hover:bg-surface-hover text-text-main border-surface-border/80'
               }`}
-              aria-label="Main Menu"
+              aria-label={_t('القائمة الرئيسية', 'Main Menu', 'Hauptmenü')}
               title={_t('القائمة الرئيسية', 'Main Menu', 'Hauptmenü')}
             >
               <Menu className={`w-4 h-4 ${showMainMenuDrawer ? 'text-white' : 'text-primary'}`} />
@@ -500,7 +517,7 @@ export const Header: React.FC = () => {
 
                 {/* Navigation Items (Reflects bottomNavOrder) */}
                 <div className="relative flex-1 min-h-0 flex flex-col">
-                <div className="space-y-0.5 flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y pb-6 scroll-fade-b">
+                <div ref={drawerListRef} onScroll={updateDrawerHint} className="space-y-0.5 flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y pb-12 scroll-fade-b">
                   {(() => {
                     const drawerItemMap: Record<string, { label: string; icon: any }> = {
                       home: { label: t('nav_home') || (language === 'ar' ? 'الرئيسية' : language === 'de' ? 'Startseite' : 'Home'), icon: Sparkles },
@@ -536,7 +553,8 @@ export const Header: React.FC = () => {
                             setActiveTab(id as any);
                             setShowMainMenuDrawer(false);
                           }}
-                          className={`w-full min-h-[44px] flex items-center justify-between px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer text-start ${
+                          aria-current={isActive ? 'page' : undefined}
+                          className={`w-full min-h-[44px] flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer text-start ${
                             isActive
                               ? 'bg-primary text-white shadow-xs'
                               : 'text-text-main hover:bg-surface-hover dark:hover:bg-slate-900'
@@ -558,11 +576,13 @@ export const Header: React.FC = () => {
                     });
                   })()}
                 </div>
+                {drawerCanScrollDown && (
                 <div aria-hidden="true" className="pointer-events-none absolute bottom-0 inset-x-0 h-10 bg-gradient-to-t from-surface via-surface/80 to-transparent flex items-end justify-center pb-0.5">
-                  <span className="w-8 h-8 rounded-full bg-primary text-white shadow-lg flex items-center justify-center animate-bounce">
+                  <span className="w-8 h-8 rounded-full bg-primary text-white shadow-lg flex items-center justify-center animate-bounce motion-reduce:animate-none">
                     <ChevronDown className="w-4 h-4" />
                   </span>
                 </div>
+                )}
                 </div>
               </div>
 

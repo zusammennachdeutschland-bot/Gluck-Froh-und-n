@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { DrillInPageShell } from '../shared/components/DrillInPageShell';
 import { useApp } from '../context/AppContext';
+import { copyText } from '../shared/clipboard';
 import {
   parseAiImportText,
   matchImportGroupsToExisting,
@@ -44,13 +45,15 @@ export const AiImportModal: React.FC<AiImportModalProps> = ({
   onClose,
   onSelectGroup
 }) => {
-  const { groups, addGroup, addStudent, generateGroupScheduleLessons, triggerToast, t, language, _t } = useApp();
+  // FIX165-J (team23 P2-2): all students for the roster contact audit.
+  const { groups, students: allStudents, addGroup, addStudent, generateGroupScheduleLessons, triggerToast, t, language, _t } = useApp();
 
   const [importText, setImportText] = useState<string>('');
   const [copied, setCopied] = useState<string | null>(null);
   const [importedGroups, setImportedGroups] = useState<Group[]>([]);
   const [importedStudents, setImportedStudents] = useState<Student[]>([]);
   const [importedCount, setImportedCount] = useState<number>(0);
+  const [joinedExistingCount, setJoinedExistingCount] = useState<number>(0);
   const [isSuccess, setIsSuccess] = useState<boolean>(false);
   // In-app AI (2026-12-11): generate the import block inside the program
   // with the free-tier Gemini call instead of copying a prompt to an
@@ -70,9 +73,10 @@ export const AiImportModal: React.FC<AiImportModalProps> = ({
 
   const parseResult: AiImportResult = parseAiImportText(importText);
 
-  const handleCopySample = (template: string, type: string) => {
-    navigator.clipboard.writeText(template);
+  const handleCopySample = async (template: string, type: string) => {
+    const ok = await copyText(template);
     setImportText(template);
+    if (!ok) { triggerToast(_t('تعذّر النسخ — انسخ النص يدوياً', 'Copy failed — copy the text manually', 'Kopieren fehlgeschlagen – Text manuell kopieren')); return; }
     setCopied(type);
     setTimeout(() => setCopied(null), 2000);
   };
@@ -255,10 +259,11 @@ export const AiImportModal: React.FC<AiImportModalProps> = ({
     setImportedGroups(createdGroups);
     setImportedStudents(createdAllStudents);
     setImportedCount(totalStudentsAdded);
+    setJoinedExistingCount(groupMatches.filter((m) => m.existingGroupId).length);
     setIsSuccess(true);
 
     // Audit contacts in background to populate smart contacts prompt
-    contactsSyncService.auditRosterContacts(createdAllStudents).then(res => {
+    contactsSyncService.auditRosterContacts(createdAllStudents, allStudents).then(res => {
       setContactsSummary({
         missingCount: res.missingInPhone.length,
         needsUpdateCount: res.needsUpdate.length,
@@ -275,6 +280,7 @@ export const AiImportModal: React.FC<AiImportModalProps> = ({
     setImportedGroups([]);
     setImportedStudents([]);
     setImportedCount(0);
+    setJoinedExistingCount(0);
     setContactsSummary(null);
     setSelectedGroupForContacts(null);
   };
@@ -291,6 +297,7 @@ export const AiImportModal: React.FC<AiImportModalProps> = ({
       onBack={handleClose}
       backLabel={_t('رجوع', 'Back', 'Zurück')}
       width="wide"
+      flushBottom
     >
       <div 
         onClick={(e) => e.stopPropagation()} 
@@ -337,9 +344,9 @@ export const AiImportModal: React.FC<AiImportModalProps> = ({
                   {language === 'ar' ? 'تم استيراد المجموعات والطلاب بنجاح!' : t('auto_group_students_imported_succ')}
                 </h4>
                 <p className="text-sm text-text-muted max-w-md mx-auto">
-                  {language === 'ar' 
-                    ? `تم بنجاح إنشاء ${importedGroups.length} مجموعة وإضافة ${importedCount} طالب مع جداول الحصص تلقائياً.` 
-                    : `Successfully created ${importedGroups.length} group(s) and enrolled ${importedCount} student(s) with full schedules.`}
+                  {language === 'ar'
+                    ? `تم بنجاح إنشاء ${importedGroups.length - joinedExistingCount} مجموعة جديدة${joinedExistingCount > 0 ? ` وإضافة الطلاب إلى ${joinedExistingCount} مجموعة موجودة` : ''} وإضافة ${importedCount} طالب.`
+                    : `Successfully created ${importedGroups.length - joinedExistingCount} new group(s)${joinedExistingCount > 0 ? `, added students to ${joinedExistingCount} existing group(s)` : ''} and enrolled ${importedCount} student(s).`}
                 </p>
               </div>
 
@@ -639,13 +646,13 @@ export const AiImportModal: React.FC<AiImportModalProps> = ({
 
               {/* Textarea Input */}
               <div className="space-y-1.5">
-                <label className="text-xs font-black text-text-main flex items-center justify-between">
+                <label htmlFor="fld-aiimportmodal-1" className="text-xs font-black text-text-main flex items-center justify-between">
                   <span>{t('auto_ai_generated_text')}</span>
                   <span className="text-[11px] text-text-muted font-normal">
                     {language === 'ar' ? 'يدعم مجموعة واحدة أو عدة مجموعات متتالية' : 'Supports single or multiple groups'}
                   </span>
                 </label>
-                <textarea
+                <textarea id="fld-aiimportmodal-1"
                   value={importText}
                   onChange={(e) => setImportText(e.target.value)}
                   placeholder={`[GROUP]\nname=الصف الخامس سنتر الأوائل\ngrade=Grade 5\ntype=offline\nlesson_price=100\npayment_type=every_4_lessons\npayment_amount=400\naddress=مدينة نصر\nwhatsapp_link=https://chat.whatsapp.com/...\n\n[SCHEDULE]\nSunday|17:00\nWednesday|17:00\n\n[STUDENTS]\nعمر فاروق|Omar Farouk|01098765432|01011112222\nعلي محمود|Ali Mahmoud|01123456789|\n\n[GROUP]\nname=الصف السادس أونلاين\ngrade=Grade 6\ntype=online\nlesson_price=120\npayment_type=every_4_lessons\npayment_amount=480\nzoom_link=https://zoom.us/...\nwhatsapp_link=https://chat.whatsapp.com/...\n\n[SCHEDULE]\nMonday|19:30\n\n[STUDENTS]\nكندا أحمد|Kinda Ahmed|201200005170|@kinda_student`}
@@ -723,6 +730,13 @@ export const AiImportModal: React.FC<AiImportModalProps> = ({
                         {parseResult.groups.map((groupItem, gIdx) => {
                           const { group, students } = groupItem;
                           const isOnline = group.type === 'online';
+                          // army22 AI-import preview lie: a name matching
+                          // an existing group JOINS it — price/schedule
+                          // in the block are ignored and no lessons are
+                          // generated. The preview must say so instead
+                          // of presenting a new group at those prices.
+                          const previewMatch = matchImportGroupsToExisting(parseResult.groups, groups || [])[gIdx];
+                          const joinsExisting = Boolean(previewMatch?.existingGroupId);
 
                           return (
                             <div 
@@ -759,6 +773,13 @@ export const AiImportModal: React.FC<AiImportModalProps> = ({
                                     <Users className="w-3 h-3" />
                                     <span>{students.length} {language === 'ar' ? 'طلاب' : 'Students'}</span>
                                   </span>
+                                  {joinsExisting && (
+                                    <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800/50">
+                                      {language === 'ar'
+                                        ? 'مجموعة موجودة — سيُضاف الطلاب إليها والسعر والمواعيد في الكود لن تُستخدم'
+                                        : 'Existing group — students join it; price/schedule in the block are ignored'}
+                                    </span>
+                                  )}
                                 </div>
                               </div>
 
@@ -879,7 +900,7 @@ export const AiImportModal: React.FC<AiImportModalProps> = ({
 
         {/* Footer */}
         {!isSuccess && (
-          <div className="p-4 bg-background border-t border-surface-border flex items-center justify-between gap-3 shrink-0">
+          <div className="px-4 pt-4 pb-[max(16px,env(safe-area-inset-bottom,16px))] bg-background border-t border-surface-border flex items-center justify-between gap-3 shrink-0">
             <button
               onClick={handleClose}
               className="px-4 py-2.5 rounded-xl border border-slate-300 dark:border-surface-border-soft text-text-main font-bold text-xs hover:bg-surface-hover transition-colors cursor-pointer"
@@ -915,7 +936,7 @@ export const AiImportModal: React.FC<AiImportModalProps> = ({
           onClose={() => {
             setSelectedGroupForContacts(null);
             // Re-audit contacts in background after modal closes
-            contactsSyncService.auditRosterContacts(importedStudents).then(res => {
+            contactsSyncService.auditRosterContacts(importedStudents, allStudents).then(res => {
               setContactsSummary({
                 missingCount: res.missingInPhone.length,
                 needsUpdateCount: res.needsUpdate.length,

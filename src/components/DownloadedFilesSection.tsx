@@ -1,5 +1,7 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { useDialogFocus } from '../shared/useDialogFocus';
 import { useApp } from '../context/AppContext';
+import { copyText } from '../shared/clipboard';
 import {
   FolderOpen,
   FileText,
@@ -171,12 +173,13 @@ export const DownloadedFilesSection: React.FC = () => {
 
   const handleCopyContent = async (rec: DownloadedFileRecord) => {
     const text = rec.textContent || `${rec.title}\n📁 ${rec.fullStoragePath}`;
-    try {
-      await navigator.clipboard.writeText(text);
+    if (await copyText(text)) {
       setCopiedId(rec.id);
       setTimeout(() => setCopiedId(null), 2000);
       triggerToast(_t('تم نسخ المحتوى للحافظة بنجاح ✓', 'Copied to clipboard ✓', 'Kopiert ✓'));
-    } catch {}
+    } else {
+      triggerToast(_t('تعذّر النسخ — انسخ النص يدوياً', 'Copy failed — copy the text manually', 'Kopieren fehlgeschlagen – Text manuell kopieren'));
+    }
   };
 
   // F20 (fourth-pass review 2026-12-07): when the on-disk file is gone
@@ -236,6 +239,8 @@ export const DownloadedFilesSection: React.FC = () => {
     }
   };
 
+  const dlPreviewRef = useRef<HTMLDivElement | null>(null);
+  useDialogFocus(dlPreviewRef, !!previewRecord); // Fix165-L
   return (
     <div className="space-y-4 font-sans">
       {/* 1. PHONE STORAGE ARCHITECTURE BANNER */}
@@ -270,7 +275,7 @@ export const DownloadedFilesSection: React.FC = () => {
               key={catKey}
               type="button"
               onClick={() => setSelectedCategory(catKey as DownloadedFileCategory)}
-              className={`px-2 py-1 rounded-lg text-[10px] font-mono font-bold border transition-all cursor-pointer flex items-center gap-1 ${
+              className={`min-h-[44px] px-2 py-1 rounded-lg text-[10px] font-mono font-bold border transition-all cursor-pointer flex items-center gap-1 ${
                 selectedCategory === catKey
                   ? 'bg-primary text-primary-fg border-primary shadow-2xs'
                   : 'bg-surface text-text-muted border-surface-border hover:text-text-main hover:border-primary-border'
@@ -302,8 +307,8 @@ export const DownloadedFilesSection: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setSearchQuery('')}
-                className="absolute left-2.5 top-1/2 -translate-y-1/2 text-text-muted hover:text-text-main cursor-pointer"
-              >
+                aria-label={_t('مسح البحث', 'Clear search', 'Suche löschen')}
+                className="absolute left-0 top-1/2 -translate-y-1/2 min-w-[44px] min-h-[44px] inline-flex items-center justify-center text-text-muted hover:text-text-main cursor-pointer">
                 <X className="w-3.5 h-3.5" />
               </button>
             )}
@@ -351,7 +356,7 @@ export const DownloadedFilesSection: React.FC = () => {
                 key={cat.id}
                 type="button"
                 onClick={() => setSelectedCategory(cat.id)}
-                className={`px-2.5 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 shrink-0 border ${
+                className={`min-h-[44px] px-2.5 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 shrink-0 border ${
                   isSelected
                     ? 'bg-primary text-white border-primary shadow-xs font-black'
                     : 'bg-surface-hover text-text-muted hover:text-text-main border-surface-border'
@@ -394,14 +399,14 @@ export const DownloadedFilesSection: React.FC = () => {
                 <button
                   type="button"
                   onClick={handleClearAll}
-                  className="px-2.5 py-1 bg-rose-600 text-white text-[11px] font-black rounded-lg cursor-pointer"
+                  className="min-h-[44px] px-2.5 py-1 bg-rose-600 text-white text-[11px] font-black rounded-lg cursor-pointer"
                 >
                   {_t('تأكيد المسح', 'Confirm Clear', 'Bestätigen')}
                 </button>
                 <button
                   type="button"
                   onClick={() => setConfirmClearAll(false)}
-                  className="px-2 py-1 bg-surface-hover text-text-muted text-[11px] font-bold rounded-lg border border-surface-border cursor-pointer"
+                  className="min-h-[44px] px-2 py-1 bg-surface-hover text-text-muted text-[11px] font-bold rounded-lg border border-surface-border cursor-pointer"
                 >
                   {_t('إلغاء', 'Cancel', 'Abbrechen')}
                 </button>
@@ -540,7 +545,7 @@ export const DownloadedFilesSection: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => setPreviewRecord(rec)}
-                      className="px-2.5 py-1.5 bg-surface-hover hover:bg-slate-200 dark:hover:bg-slate-700 text-text-main rounded-xl text-xs font-bold border border-surface-border transition-all cursor-pointer inline-flex items-center gap-1"
+                      className="min-h-[44px] px-2.5 py-1.5 bg-surface-hover hover:bg-slate-200 dark:hover:bg-slate-700 text-text-main rounded-xl text-xs font-bold border border-surface-border transition-all cursor-pointer inline-flex items-center gap-1"
                       title={_t('معاينة الملف', 'Preview', 'Vorschau')}
                     >
                       <Eye className="w-3.5 h-3.5 text-primary" />
@@ -554,7 +559,7 @@ export const DownloadedFilesSection: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => reshareRegisteredFileToWhatsApp(rec)}
-                    className="px-2.5 py-1.5 bg-primary hover:bg-primary-hover text-white rounded-xl text-xs font-bold transition-all cursor-pointer inline-flex items-center gap-1 shadow-2xs"
+                    className="min-h-[44px] px-2.5 py-1.5 bg-primary hover:bg-primary-hover text-white rounded-xl text-xs font-bold transition-all cursor-pointer inline-flex items-center gap-1 shadow-2xs"
                     title={_t('إرسال عبر واتساب', 'Send via WhatsApp', 'Per WhatsApp senden')}
                   >
                     <Send className="w-3.5 h-3.5" />
@@ -567,7 +572,7 @@ export const DownloadedFilesSection: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => reprintRegisteredFile(rec)}
-                      className="p-1.5 bg-surface-hover hover:bg-slate-200 dark:hover:bg-slate-700 text-text-main rounded-xl border border-surface-border transition-all cursor-pointer"
+                      className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center p-1.5 bg-surface-hover hover:bg-slate-200 dark:hover:bg-slate-700 text-text-main rounded-xl border border-surface-border transition-all cursor-pointer"
                       title={_t('إعادة طباعة', 'Print', 'Drucken')}
                     >
                       <Printer className="w-3.5 h-3.5 text-sky-600" />
@@ -579,7 +584,7 @@ export const DownloadedFilesSection: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => void handleRedownload(rec)}
-                      className="p-1.5 bg-surface-hover hover:bg-primary-soft text-text-main rounded-xl border border-surface-border transition-all cursor-pointer"
+                      className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center p-1.5 bg-surface-hover hover:bg-primary-soft text-text-main rounded-xl border border-surface-border transition-all cursor-pointer"
                       title={_t('تحميل الملف', 'Download', 'Herunterladen')}
                     >
                       <Download className="w-3.5 h-3.5 text-primary" />
@@ -590,7 +595,7 @@ export const DownloadedFilesSection: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => handleCopyContent(rec)}
-                    className="p-1.5 bg-surface-hover hover:bg-slate-200 dark:hover:bg-slate-700 text-text-main rounded-xl border border-surface-border transition-all cursor-pointer"
+                    className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center p-1.5 bg-surface-hover hover:bg-slate-200 dark:hover:bg-slate-700 text-text-main rounded-xl border border-surface-border transition-all cursor-pointer"
                     title={_t('نسخ النص أو المسار', 'Copy', 'Kopieren')}
                   >
                     {copiedId === rec.id ? (
@@ -605,7 +610,7 @@ export const DownloadedFilesSection: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => handleDeleteRecord(rec)}
-                      className="p-1.5 bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 rounded-xl border border-rose-500/20 transition-all cursor-pointer"
+                      className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center p-1.5 bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 rounded-xl border border-rose-500/20 transition-all cursor-pointer"
                       title={_t('حذف من السجل', 'Delete', 'Löschen')}
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -621,6 +626,10 @@ export const DownloadedFilesSection: React.FC = () => {
       {/* 5. PREVIEW MODAL */}
       {previewRecord && (
         <div
+          ref={dlPreviewRef}
+          role="dialog"
+          aria-modal="true"
+          aria-label={previewRecord.title}
           className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 overflow-y-auto animate-fade-in"
           onClick={(e) => {
             if (e.target === e.currentTarget) setPreviewRecord(null);
@@ -639,8 +648,7 @@ export const DownloadedFilesSection: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setPreviewRecord(null)}
-                className="p-1.5 rounded-lg bg-surface-hover text-text-muted hover:text-text-main cursor-pointer"
-              >
+                className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center p-1.5 rounded-lg bg-surface-hover text-text-muted hover:text-text-main cursor-pointer" aria-label={_t('إغلاق', 'Close', 'Schließen')}>
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -668,7 +676,7 @@ export const DownloadedFilesSection: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => reshareRegisteredFileToWhatsApp(previewRecord)}
-                  className="px-3 py-1.5 bg-primary hover:bg-primary-hover text-white rounded-xl text-xs font-black inline-flex items-center gap-1.5 cursor-pointer"
+                  className="min-h-[44px] px-3 py-1.5 bg-primary hover:bg-primary-hover text-white rounded-xl text-xs font-black inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <Send className="w-3.5 h-3.5" />
                   <span>{_t('إرسال عبر واتساب', 'Send WhatsApp', 'Per WhatsApp')}</span>
@@ -676,7 +684,7 @@ export const DownloadedFilesSection: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => reprintRegisteredFile(previewRecord)}
-                  className="px-3 py-1.5 bg-surface hover:bg-surface-hover text-text-main rounded-xl text-xs font-bold border border-surface-border inline-flex items-center gap-1.5 cursor-pointer"
+                  className="min-h-[44px] px-3 py-1.5 bg-surface hover:bg-surface-hover text-text-main rounded-xl text-xs font-bold border border-surface-border inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <Printer className="w-3.5 h-3.5 text-sky-600" />
                   <span>{_t('طباعة', 'Print', 'Drucken')}</span>
@@ -685,7 +693,7 @@ export const DownloadedFilesSection: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setPreviewRecord(null)}
-                className="px-3 py-1.5 bg-surface border border-surface-border rounded-xl text-xs font-bold text-text-muted hover:text-text-main cursor-pointer"
+                className="min-h-[44px] px-3 py-1.5 bg-surface border border-surface-border rounded-xl text-xs font-bold text-text-muted hover:text-text-main cursor-pointer"
               >
                 {_t('إغلاق', 'Close', 'Schließen')}
               </button>

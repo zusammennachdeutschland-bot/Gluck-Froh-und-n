@@ -69,8 +69,8 @@ public class AdhanReceiver extends BroadcastReceiver {
                                     .build());
                 }
                 channel.enableVibration(true);
-                channel.setVibrationPattern(new long[]{0, 400, 200, 400});
                 channel.enableLights(true);
+                channel.setLightColor(0xFFD4AF37);
                 channel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
                 nm.createNotificationChannel(channel);
             }

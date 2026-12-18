@@ -135,10 +135,10 @@ export const GroupAnalyticsModal: React.FC<GroupAnalyticsModalProps> = ({ onClos
               </p>
             </div>
           </div>
-          <button
+          <button aria-label={_t('إغلاق', 'Close', 'Schließen')}
             type="button"
             onClick={onClose}
-            className="p-2 text-text-muted hover:text-text-main rounded-xl hover:bg-surface-hover transition-colors cursor-pointer"
+            className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center p-2 text-text-muted hover:text-text-main rounded-xl hover:bg-surface-hover transition-colors cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>

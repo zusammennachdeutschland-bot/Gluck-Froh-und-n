@@ -1,4 +1,5 @@
-import React, { useMemo, useState, useEffect, useCallback } from 'react';
+import React, { useMemo, useState, useEffect, useCallback, useRef } from 'react';
+import { useDialogFocus } from '../shared/useDialogFocus';
 import { DrillInPageShell } from '../shared/components/DrillInPageShell';
 import { useApp } from '../context/AppContext';
 import { StudentProfileModal } from './StudentProfileModal';
@@ -86,6 +87,9 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
   const [confirmDeleteTarget, setConfirmDeleteTarget] = useState<OrphanCategoryType | 'all' | null>(null);
   const [singleDeleteItemId, setSingleDeleteItemId] = useState<string | null>(null);
   const [cleanupResults, setCleanupResults] = useState<CleanupBreakdown | null>(null);
+  // FIX165-E (24-3): re-entrancy guard + visible failure state.
+  const [cleanupBusy, setCleanupBusy] = useState(false);
+  const [cleanupError, setCleanupError] = useState<string | null>(null);
 
   const isRtl = language === 'ar';
 
@@ -183,7 +187,11 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
       const totalHealthy = Math.max(0, healthySts + healthySess + healthyPay + activeGroups.length);
       setHealthyRecordsCount(totalHealthy);
 
-      // Estimate storage used in MB
+      // Estimate storage used in MB. FIX165-E (24-6): the old figure
+      // measured only 4 collections, so localStorage-full pressure
+      // never showed on the page meant to diagnose it. Take the
+      // largest honest lower bound: collection snapshot, real
+      // localStorage key+value bytes, and origin estimate (IndexedDB).
       try {
         const snapshotStr = JSON.stringify({
           students: activeStudents,
@@ -191,11 +199,22 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
           lessons: allHistoricalLessons,
           payments: allHistoricalPayments
         });
-        const bytes = new Blob([snapshotStr]).size;
-        const mb = bytes / (1024 * 1024);
-        setStorageUsedMb(Math.max(0.01, parseFloat(mb.toFixed(2))));
+        let bytes = new Blob([snapshotStr]).size;
+        try {
+          let lsBytes = 0;
+          for (let i = 0; i < window.localStorage.length; i++) {
+            const k = window.localStorage.key(i);
+            if (k) lsBytes += (k.length + (window.localStorage.getItem(k)?.length || 0)) * 2;
+          }
+          bytes = Math.max(bytes, lsBytes);
+        } catch {}
+        try {
+          const est = await navigator.storage?.estimate?.();
+          if (est?.usage) bytes = Math.max(bytes, est.usage);
+        } catch {}
+        setStorageUsedMb(parseFloat((bytes / (1024 * 1024)).toFixed(2)));
       } catch {
-        setStorageUsedMb(0.12);
+        setStorageUsedMb(0);
       }
 
       setLastScanTime(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
@@ -288,24 +307,21 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
   };
 
   // Calculated totals
+  // FIX165-E (24-6): attendance/homework/exam orphans are subsets of
+  // the same orphan lessons — count UNIQUE records for the header
+  // total, health-score denominator and Clean-All confirmation
+  // (per-category counts stay as they are).
   const totalOrphanedRecords = useMemo(() => {
-    return (
-      orphanedStudents.length +
-      orphanedSessions.length +
-      orphanedCalendarSessions.length +
-      orphanedPayments.length +
-      orphanedAttendanceLessons.length +
-      orphanedHomeworkLessons.length +
-      orphanedExamLessons.length
-    );
+    const lessonIds = new Set<string>();
+    for (const l of [
+      ...orphanedSessions, ...orphanedCalendarSessions,
+      ...orphanedAttendanceLessons, ...orphanedHomeworkLessons, ...orphanedExamLessons,
+    ]) lessonIds.add(l.id);
+    return orphanedStudents.length + lessonIds.size + orphanedPayments.length;
   }, [
-    orphanedStudents.length,
-    orphanedSessions.length,
-    orphanedCalendarSessions.length,
-    orphanedPayments.length,
-    orphanedAttendanceLessons.length,
-    orphanedHomeworkLessons.length,
-    orphanedExamLessons.length,
+    orphanedStudents, orphanedSessions, orphanedCalendarSessions,
+    orphanedPayments, orphanedAttendanceLessons,
+    orphanedHomeworkLessons, orphanedExamLessons,
   ]);
 
   const totalRecords = healthyRecordsCount + totalOrphanedRecords;
@@ -403,8 +419,17 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
     };
   }, [students, groups, groupWeeklySessions]);
 
-  // Perform actual safe cleanup
+  // Perform actual safe cleanup.
+  // FIX165-E (24-1/2/3/6): single-delete honours singleItemId in EVERY
+  // category (attendance/homework/exams used to strip all orphans);
+  // category/all cleanup excludes soft-deleted records the scan never
+  // counted; busy guard + try/catch so a storage-full partial delete
+  // is reported with completed categories instead of silent; recovered
+  // MB computed from fresh data with no fabricated floor.
   const executeCleanup = async (target: OrphanCategoryType | 'all', singleItemId?: string) => {
+    if (cleanupBusy) return;
+    setCleanupBusy(true);
+    setCleanupError(null);
     let deletedStCount = 0;
     let deletedSessCount = 0;
     let deletedCalCount = 0;
@@ -412,89 +437,106 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
     let deletedAttCount = 0;
     let deletedHwCount = 0;
     let deletedExamsCount = 0;
+    const completed: string[] = [];
+    let freshStudents: Student[] | null = null;
 
-    const initialStorageMb = storageUsedMb;
-    const currentGroupIds = new Set(groups.filter(g => !g.deleted).map(g => g.id));
-    const isOrphan = (groupId: string | undefined) => !groupId || (groupId !== 'quick_group' && !currentGroupIds.has(groupId));
+    const snapshotMb = (sts: unknown, less: unknown, pays: unknown) => {
+      try {
+        return new Blob([JSON.stringify({
+          students: sts, groups: groups.filter(g => !g.deleted), lessons: less, payments: pays,
+        })]).size / (1024 * 1024);
+      } catch { return 0; }
+    };
 
-    // Target 1: Students
-    if (target === 'students' || target === 'all') {
-      if (singleItemId) {
-        deletedStCount = 1;
-        await updateFullStudentsStorage(all => all.filter(s => s.id !== singleItemId));
-      } else {
-        const toRemove = students.filter(s => isOrphan(s.groupId));
-        deletedStCount = toRemove.length;
-        await updateFullStudentsStorage(all => all.filter(s => !isOrphan(s.groupId)));
+    try {
+      const currentGroupIds = new Set(groups.filter(g => !g.deleted).map(g => g.id));
+      const isOrphan = (groupId: string | undefined) => !groupId || (groupId !== 'quick_group' && !currentGroupIds.has(groupId));
+      const initialStorageMb = snapshotMb(
+        students.filter(st => !st.deleted),
+        (await getHistoricalLessons()).filter(l => !l.deleted),
+        (await getHistoricalPayments()).filter(pay => !pay.deleted),
+      );
+
+      // Target 1: Students
+      if (target === 'students' || target === 'all') {
+        if (singleItemId) {
+          freshStudents = await updateFullStudentsStorage(all => {
+            const remaining = all.filter(st => st.id !== singleItemId);
+            deletedStCount = all.length - remaining.length;
+            return remaining;
+          });
+        } else {
+          freshStudents = await updateFullStudentsStorage(all => {
+            const remaining = all.filter(st => st.deleted || !isOrphan(st.groupId));
+            deletedStCount = all.length - remaining.length;
+            return remaining;
+          });
+        }
+        completed.push('students');
       }
-    }
 
-    // Target 2: Sessions (non-scheduled lessons without group)
-    if (target === 'sessions' || target === 'all') {
-      if (singleItemId) {
-        deletedSessCount = 1;
-        await updateFullLessonsStorage(all => all.filter(l => l.id !== singleItemId));
-      } else {
+      // Target 2: Sessions (non-scheduled lessons without group)
+      if (target === 'sessions' || target === 'all') {
         await updateFullLessonsStorage(all => {
-          const remaining = all.filter(l => !(l.status !== 'scheduled' && isOrphan(l.groupId)));
-          deletedSessCount = Math.max(0, all.length - remaining.length);
+          const remaining = singleItemId
+            ? all.filter(l => l.id !== singleItemId)
+            : all.filter(l => l.deleted || !(l.status !== 'scheduled' && isOrphan(l.groupId)));
+          deletedSessCount = all.length - remaining.length;
           return remaining;
         });
+        completed.push('sessions');
       }
-    }
 
-    // Target 3: Calendar Sessions (scheduled lessons without group)
-    if (target === 'calendarSessions' || target === 'all') {
-      if (singleItemId) {
-        deletedCalCount = 1;
-        await updateFullLessonsStorage(all => all.filter(l => l.id !== singleItemId));
-      } else {
+      // Target 3: Calendar Sessions (scheduled lessons without group)
+      if (target === 'calendarSessions' || target === 'all') {
         await updateFullLessonsStorage(all => {
-          const remaining = all.filter(l => !(l.status === 'scheduled' && isOrphan(l.groupId)));
-          deletedCalCount = Math.max(0, all.length - remaining.length);
+          const remaining = singleItemId
+            ? all.filter(l => l.id !== singleItemId)
+            : all.filter(l => l.deleted || !(l.status === 'scheduled' && isOrphan(l.groupId)));
+          deletedCalCount = all.length - remaining.length;
           return remaining;
         });
+        completed.push('calendarSessions');
       }
-    }
 
-    // Target 4: Payments
-    if (target === 'payments' || target === 'all') {
-      if (singleItemId) {
-        deletedPayCount = 1;
-        await updateFullPaymentsStorage(all => all.filter(p => p.id !== singleItemId));
-      } else {
+      // Target 4: Payments
+      if (target === 'payments' || target === 'all') {
         await updateFullPaymentsStorage(all => {
-          const remaining = all.filter(p => !isOrphan(p.groupId));
-          deletedPayCount = Math.max(0, all.length - remaining.length);
+          const remaining = singleItemId
+            ? all.filter(pay => pay.id !== singleItemId)
+            : all.filter(pay => pay.deleted || !isOrphan(pay.groupId));
+          deletedPayCount = all.length - remaining.length;
           return remaining;
         });
+        completed.push('payments');
       }
-    }
 
-    // Target 5: Attendance Records Without Group
-    if (target === 'attendance' || target === 'all') {
-      let attCount = 0;
-      await updateFullLessonsStorage(all => all.map(l => {
-        if (isOrphan(l.groupId) && l.report) {
-          if (l.report.attendanceStatus || l.report.studentAttendance) {
+      // Targets 5-7 share the single/soft-deleted scope rule.
+      const inScope = (l: Lesson) =>
+        singleItemId ? l.id === singleItemId : (!l.deleted && isOrphan(l.groupId));
+
+      // Target 5: Attendance Records Without Group
+      if (target === 'attendance' || target === 'all') {
+        let attCount = 0;
+        await updateFullLessonsStorage(all => all.map(l => {
+          if (inScope(l) && l.report && (l.report.attendanceStatus || l.report.studentAttendance)) {
             attCount++;
             const updatedReport = { ...l.report };
             delete updatedReport.attendanceStatus;
             delete updatedReport.studentAttendance;
             return { ...l, report: updatedReport };
           }
-        }
-        return l;
-      }));
-      deletedAttCount = attCount;
-    }
+          return l;
+        }));
+        deletedAttCount = attCount;
+        completed.push('attendance');
+      }
 
-    // Target 6: Homework Records Without Group
-    if (target === 'homework' || target === 'all') {
-      let hwCount = 0;
-      await updateFullLessonsStorage(all => all.map(l => {
-        if (isOrphan(l.groupId) && l.report) {
-          if (l.report.homeworkStatus || l.report.homeworkTitle || l.report.studentHomeworkDone) {
+      // Target 6: Homework Records Without Group
+      if (target === 'homework' || target === 'all') {
+        let hwCount = 0;
+        await updateFullLessonsStorage(all => all.map(l => {
+          if (inScope(l) && l.report && (l.report.homeworkStatus || l.report.homeworkTitle || l.report.studentHomeworkDone)) {
             hwCount++;
             const updatedReport = { ...l.report };
             delete updatedReport.homeworkStatus;
@@ -505,25 +547,24 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
             delete updatedReport.arabicHomeworkRequired;
             return { ...l, report: updatedReport };
           }
-        }
-        return l;
-      }));
-      deletedHwCount = hwCount;
-    }
+          return l;
+        }));
+        deletedHwCount = hwCount;
+        completed.push('homework');
+      }
 
-    // Target 7: Exam Records Without Group
-    if (target === 'exams' || target === 'all') {
-      let examCount = 0;
-      await updateFullLessonsStorage(all => all.map(l => {
-        if (isOrphan(l.groupId) && l.report) {
-          if (
-            l.report.quizScore !== undefined || 
-            l.report.examScore !== undefined || 
-            l.report.dictationScore || 
+      // Target 7: Exam Records Without Group
+      if (target === 'exams' || target === 'all') {
+        let examCount = 0;
+        await updateFullLessonsStorage(all => all.map(l => {
+          if (inScope(l) && l.report && (
+            l.report.quizScore !== undefined ||
+            l.report.examScore !== undefined ||
+            l.report.dictationScore ||
             l.report.arabicExamScore ||
             l.report.studentDictationGrade ||
             l.report.studentExamGrade
-          ) {
+          )) {
             examCount++;
             const updatedReport = { ...l.report };
             delete updatedReport.quizScore;
@@ -534,54 +575,49 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
             delete updatedReport.studentExamGrade;
             return { ...l, report: updatedReport };
           }
-        }
-        return l;
-      }));
-      deletedExamsCount = examCount;
-    }
+          return l;
+        }));
+        deletedExamsCount = examCount;
+        completed.push('exams');
+      }
 
-    // Auto Refresh App Context (Dashboard, Calendar, Groups, Students, Payments, Session History)
-    refreshCalendarAndDashboard();
+      refreshCalendarAndDashboard();
 
-    // Estimate recovered storage MB
-    let endingStorageMb = initialStorageMb;
-    try {
-      const activeGroups = groups.filter(g => !g.deleted);
-      const activeStudents = students.filter(s => !s.deleted);
-      const cleanLessons = (await getHistoricalLessons()).filter(l => !l.deleted);
-      const cleanPayments = (await getHistoricalPayments()).filter(p => !p.deleted);
-      const snapshotStr = JSON.stringify({
-        students: activeStudents,
-        groups: activeGroups,
-        lessons: cleanLessons,
-        payments: cleanPayments
+      const endingStorageMb = snapshotMb(
+        (freshStudents ?? students).filter(st => !st.deleted),
+        (await getHistoricalLessons()).filter(l => !l.deleted),
+        (await getHistoricalPayments()).filter(pay => !pay.deleted),
+      );
+      const recoveredMb = Math.max(0, parseFloat((initialStorageMb - endingStorageMb).toFixed(2)));
+
+      await scanDatabaseAsync();
+      setConfirmDeleteTarget(null);
+      setSingleDeleteItemId(null);
+      setViewCategory(null);
+      setCleanupResults({
+        students: deletedStCount,
+        sessions: deletedSessCount,
+        calendarEvents: deletedCalCount,
+        payments: deletedPayCount,
+        attendance: deletedAttCount,
+        homework: deletedHwCount,
+        exams: deletedExamsCount,
+        storageRecoveredMb: recoveredMb
       });
-      const bytes = new Blob([snapshotStr]).size;
-      endingStorageMb = bytes / (1024 * 1024);
-    } catch {
-      endingStorageMb = Math.max(0, initialStorageMb - 0.05);
+    } catch (err: any) {
+      // Partial cleanup is named, never presented as nothing/success.
+      console.error('Data health cleanup failed:', err);
+      setCleanupError(
+        _t(
+          `فشل التنظيف${completed.length ? ` بعد إكمال: ${completed.join('، ')}` : ''}. قد تكون المساحة ممتلئة — حرّر مساحة ثم أعد المحاولة.`,
+          `Cleanup failed${completed.length ? ` after completing: ${completed.join(', ')}` : ''}. Storage may be full — free space and retry.`,
+          `Bereinigung fehlgeschlagen${completed.length ? ` nach: ${completed.join(', ')}` : ''}. Speicher ggf. voll — Platz schaffen und erneut versuchen.`
+        )
+      );
+      try { await scanDatabaseAsync(); } catch {}
+    } finally {
+      setCleanupBusy(false);
     }
-
-    const recoveredMb = Math.max(0.01, parseFloat((initialStorageMb - endingStorageMb).toFixed(2)));
-
-    // Re-run scan to update Data Health Center view
-    await scanDatabaseAsync();
-
-    // Close confirmation and open Cleanup Results modal
-    setConfirmDeleteTarget(null);
-    setSingleDeleteItemId(null);
-    setViewCategory(null);
-
-    setCleanupResults({
-      students: deletedStCount,
-      sessions: deletedSessCount,
-      calendarEvents: deletedCalCount,
-      payments: deletedPayCount,
-      attendance: deletedAttCount,
-      homework: deletedHwCount,
-      exams: deletedExamsCount,
-      storageRecoveredMb: recoveredMb
-    });
   };
 
   // Helper labels for category titles
@@ -616,6 +652,12 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
     }
   };
 
+  const dhCategoryRef = useRef<HTMLDivElement | null>(null);
+  useDialogFocus(dhCategoryRef, !!viewCategory); // Fix165-L
+  const dhConfirmRef = useRef<HTMLDivElement | null>(null);
+  useDialogFocus(dhConfirmRef, !!confirmDeleteTarget); // Fix165-L
+  const dhResultsRef = useRef<HTMLDivElement | null>(null);
+  useDialogFocus(dhResultsRef, !!cleanupResults); // Fix165-L
   return (
     <DrillInPageShell
       pageId="data-health"
@@ -648,7 +690,7 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
             <button
               onClick={scanDatabaseAsync}
               disabled={isScanning}
-              className="px-2.5 py-1 sm:px-3 sm:py-1.5 bg-primary/10 hover:bg-primary/20 text-primary rounded-lg sm:rounded-xl text-[11px] sm:text-xs font-bold transition-all flex items-center gap-1.5 border border-primary/20 cursor-pointer disabled:opacity-50"
+              className="min-h-[44px] px-2.5 py-1 sm:px-3 sm:py-1.5 bg-primary/10 hover:bg-primary/20 text-primary rounded-lg sm:rounded-xl text-[11px] sm:text-xs font-bold transition-all flex items-center gap-1.5 border border-primary/20 cursor-pointer disabled:opacity-50"
               title={_t('فحص قاعدة البيانات واختبار اتساق السجلات', 'Scan Database', 'Datenbank scannen')}
             >
               <RefreshCw className={`w-3.5 h-3.5 ${isScanning ? 'animate-spin' : ''}`} />
@@ -679,7 +721,7 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
               </div>
 
               {/* Status Indicator Badge */}
-              <div className={`px-3 py-1.5 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 ${healthStatusInfo.bg}`}>
+              <div className={`min-h-[44px] px-3 py-1.5 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 ${healthStatusInfo.bg}`}>
                 <span>{healthStatusInfo.badge}</span>
               </div>
             </div>
@@ -872,7 +914,7 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
                         <span className="font-mono font-medium text-text-main break-all">{key}</span>
                         <button
                           onClick={() => toggleMigrationRaw(key)}
-                          className="px-3 py-1 bg-amber-500 text-white rounded-md font-bold hover:bg-amber-600 transition-colors cursor-pointer shrink-0"
+                          className="min-h-[44px] px-3 py-1 bg-amber-500 text-white rounded-md font-bold hover:bg-amber-600 transition-colors cursor-pointer shrink-0"
                         >
                           {migrationRawShown[key] !== undefined ? _t('إخفاء', 'Hide', 'Ausblenden') : _t('عرض المحفوظ', 'View preserved', 'Erhaltene anzeigen')}
                         </button>
@@ -906,7 +948,7 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
               <div className="space-y-2">
                 <div className="flex items-center gap-2 text-amber-600 dark:text-amber-400 font-bold text-xs">
                   <AlertTriangle className="w-4 h-4" />
-                  <span>{healthData.studentsWithoutParentPhone.length} {_t('طلاب بدون رقم ولي أمر', 'Students missing parent phone')}</span>
+                  <span>{healthData.studentsWithoutParentPhone.length} {_t('طلاب بدون رقم ولي أمر', 'Students missing parent phone', 'Schüler ohne Eltern-Telefonnummer')}</span>
                 </div>
                 <div className="space-y-1 pl-6 rtl:pl-0 rtl:pr-6">
                   {healthData.studentsWithoutParentPhone.map(st => (
@@ -914,9 +956,9 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
                       <span className="font-medium text-text-main">{st.name}</span>
                       <button 
                         onClick={() => setSelectedStudent(st)}
-                        className="px-3 py-1 bg-amber-500 text-white rounded-md font-bold hover:bg-amber-600 transition-colors cursor-pointer"
+                        className="min-h-[44px] px-3 py-1 bg-amber-500 text-white rounded-md font-bold hover:bg-amber-600 transition-colors cursor-pointer"
                       >
-                        {_t('إصلاح', 'Fix Now')}
+                        {_t('إصلاح', 'Fix Now', 'Jetzt beheben')}
                       </button>
                     </div>
                   ))}
@@ -937,9 +979,9 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
                       <span className="font-medium text-text-main">{st.name}</span>
                       <button 
                         onClick={() => setSelectedStudent(st)}
-                        className="px-3 py-1 bg-amber-500 text-white rounded-md font-bold hover:bg-amber-600 transition-colors cursor-pointer"
+                        className="min-h-[44px] px-3 py-1 bg-amber-500 text-white rounded-md font-bold hover:bg-amber-600 transition-colors cursor-pointer"
                       >
-                        {_t('إصلاح', 'Fix Now')}
+                        {_t('إصلاح', 'Fix Now', 'Jetzt beheben')}
                       </button>
                     </div>
                   ))}
@@ -952,7 +994,7 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
               <div className="space-y-2">
                 <div className="flex items-center gap-2 text-rose-600 dark:text-rose-400 font-bold text-xs">
                   <AlertCircle className="w-4 h-4" />
-                  <span>{healthData.groupsWithoutSchedule.length} {_t('جروب بدون جدول زمني', 'Groups missing schedule')}</span>
+                  <span>{healthData.groupsWithoutSchedule.length} {_t('جروب بدون جدول زمني', 'Groups missing schedule', 'Gruppen ohne Zeitplan')}</span>
                 </div>
                 <div className="space-y-1 pl-6 rtl:pl-0 rtl:pr-6">
                   {healthData.groupsWithoutSchedule.map(g => (
@@ -960,9 +1002,9 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
                       <span className="font-medium text-text-main">{g.name}</span>
                       <button 
                         onClick={() => setSelectedGroup(g)}
-                        className="px-3 py-1 bg-rose-500 text-white rounded-md font-bold hover:bg-rose-600 transition-colors cursor-pointer"
+                        className="min-h-[44px] px-3 py-1 bg-rose-500 text-white rounded-md font-bold hover:bg-rose-600 transition-colors cursor-pointer"
                       >
-                        {_t('إصلاح', 'Fix Now')}
+                        {_t('إصلاح', 'Fix Now', 'Jetzt beheben')}
                       </button>
                     </div>
                   ))}
@@ -975,7 +1017,7 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
               <div className="space-y-2">
                 <div className="flex items-center gap-2 text-rose-600 dark:text-rose-400 font-bold text-xs">
                   <AlertCircle className="w-4 h-4" />
-                  <span>{healthData.groupsWithoutPrice.length} {_t('جروب بدون سعر حصة', 'Groups missing session price')}</span>
+                  <span>{healthData.groupsWithoutPrice.length} {_t('جروب بدون سعر حصة', 'Groups missing session price', 'Gruppen ohne Sitzungspreis')}</span>
                 </div>
                 <div className="space-y-1 pl-6 rtl:pl-0 rtl:pr-6">
                   {healthData.groupsWithoutPrice.map(g => (
@@ -983,9 +1025,9 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
                       <span className="font-medium text-text-main">{g.name}</span>
                       <button 
                         onClick={() => setSelectedGroup(g)}
-                        className="px-3 py-1 bg-rose-500 text-white rounded-md font-bold hover:bg-rose-600 transition-colors cursor-pointer"
+                        className="min-h-[44px] px-3 py-1 bg-rose-500 text-white rounded-md font-bold hover:bg-rose-600 transition-colors cursor-pointer"
                       >
-                        {_t('إصلاح', 'Fix Now')}
+                        {_t('إصلاح', 'Fix Now', 'Jetzt beheben')}
                       </button>
                     </div>
                   ))}
@@ -998,7 +1040,7 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
               <div className="space-y-2">
                 <div className="flex items-center gap-2 text-sky-600 dark:text-sky-400 font-bold text-xs">
                   <Video className="w-4 h-4" />
-                  <span>{healthData.groupsWithoutZoomLink.length} {_t('جروب أونلاين بدون رابط زووم', 'Online groups missing Zoom link')}</span>
+                  <span>{healthData.groupsWithoutZoomLink.length} {_t('جروب أونلاين بدون رابط زووم', 'Online groups missing Zoom link', 'Online-Gruppen ohne Zoom-Link')}</span>
                 </div>
                 <div className="space-y-1 pl-6 rtl:pl-0 rtl:pr-6">
                   {healthData.groupsWithoutZoomLink.map(g => (
@@ -1006,9 +1048,9 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
                       <span className="font-medium text-text-main">{g.name}</span>
                       <button 
                         onClick={() => setSelectedGroup(g)}
-                        className="px-3 py-1 bg-primary text-white rounded-md font-bold hover:bg-primary-hover transition-colors cursor-pointer"
+                        className="min-h-[44px] px-3 py-1 bg-primary text-white rounded-md font-bold hover:bg-primary-hover transition-colors cursor-pointer"
                       >
-                        {_t('إصلاح', 'Fix Now')}
+                        {_t('إصلاح', 'Fix Now', 'Jetzt beheben')}
                       </button>
                     </div>
                   ))}
@@ -1021,7 +1063,7 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
               <div className="space-y-2">
                 <div className="flex items-center gap-2 text-amber-600 dark:text-amber-400 font-bold text-xs">
                   <MapPin className="w-4 h-4" />
-                  <span>{healthData.groupsWithoutAddress.length} {_t('جروب أوفلاين بدون عنوان المكان', 'Offline groups missing location address')}</span>
+                  <span>{healthData.groupsWithoutAddress.length} {_t('جروب أوفلاين بدون عنوان المكان', 'Offline groups missing location address', 'Offline-Gruppen ohne Ortsadresse')}</span>
                 </div>
                 <div className="space-y-1 pl-6 rtl:pl-0 rtl:pr-6">
                   {healthData.groupsWithoutAddress.map(g => (
@@ -1029,9 +1071,9 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
                       <span className="font-medium text-text-main">{g.name}</span>
                       <button 
                         onClick={() => setSelectedGroup(g)}
-                        className="px-3 py-1 bg-amber-500 text-white rounded-md font-bold hover:bg-amber-600 transition-colors cursor-pointer"
+                        className="min-h-[44px] px-3 py-1 bg-amber-500 text-white rounded-md font-bold hover:bg-amber-600 transition-colors cursor-pointer"
                       >
-                        {_t('إصلاح', 'Fix Now')}
+                        {_t('إصلاح', 'Fix Now', 'Jetzt beheben')}
                       </button>
                     </div>
                   ))}
@@ -1057,9 +1099,9 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
                       </div>
                       <button 
                         onClick={() => setSelectedGroup(g)}
-                        className="px-3 py-1 bg-primary text-white rounded-md font-bold hover:bg-primary-hover transition-colors cursor-pointer"
+                        className="min-h-[44px] px-3 py-1 bg-primary text-white rounded-md font-bold hover:bg-primary-hover transition-colors cursor-pointer"
                       >
-                        {_t('إصلاح', 'Fix Now')}
+                        {_t('إصلاح', 'Fix Now', 'Jetzt beheben')}
                       </button>
                     </div>
                   ))}
@@ -1073,7 +1115,7 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
 
       {/* ----------------- MODAL 1: VIEW CATEGORY DETAIL MODAL ----------------- */}
       {viewCategory && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[110] flex items-center justify-center p-4 animate-fade-in">
+        <div ref={dhCategoryRef} role="dialog" aria-modal="true" aria-label={_t('تفاصيل الفئة', 'Category details', 'Kategoriedetails')} className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[110] flex items-center justify-center p-4 animate-fade-in">
           <div className="bg-surface border border-surface-border rounded-2xl w-full max-w-lg shadow-2xl flex flex-col max-h-[85vh] animate-scale-up">
             <div className="flex items-center justify-between px-3.5 py-2.5 sm:p-4 border-b border-surface-border bg-surface-hover/30">
               <div className="min-w-0">
@@ -1086,8 +1128,7 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
               </div>
               <button 
                 onClick={() => setViewCategory(null)}
-                className="p-1 sm:p-1.5 bg-surface-hover rounded-lg text-text-muted hover:text-text-main cursor-pointer shrink-0"
-              >
+                className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center p-1 sm:p-1.5 bg-surface-hover rounded-lg text-text-muted hover:text-text-main cursor-pointer shrink-0" aria-label={_t('إغلاق', 'Close', 'Schließen')}>
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -1225,7 +1266,7 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
 
       {/* ----------------- MODAL 2: CLEANUP CONFIRMATION MODAL ----------------- */}
       {confirmDeleteTarget && (
-        <div className="fixed inset-0 bg-black/75 backdrop-blur-sm z-[120] flex items-center justify-center p-4 animate-fade-in">
+        <div ref={dhConfirmRef} role="dialog" aria-modal="true" aria-label={_t('تأكيد التنظيف', 'Cleanup confirmation', 'Bereinigung bestätigen')} className="fixed inset-0 bg-black/75 backdrop-blur-sm z-[120] flex items-center justify-center p-4 animate-fade-in">
           <div className="bg-surface border border-rose-500/30 rounded-2xl w-full max-w-md shadow-2xl p-5 space-y-4 text-center animate-scale-up">
             <div className="w-12 h-12 bg-rose-500/10 text-rose-500 rounded-2xl flex items-center justify-center mx-auto">
               <AlertTriangle className="w-6 h-6" />
@@ -1252,26 +1293,37 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
               )}
             </div>
 
+            {cleanupError && (
+              <div role="alert" className="p-3 bg-rose-500/10 border border-rose-500/30 rounded-xl text-xs font-bold text-rose-700 dark:text-rose-400">
+                {cleanupError}
+              </div>
+            )}
+
             <p className="text-[11px] font-bold text-rose-500 uppercase tracking-wide">
               {_t('هذا الإجراء نهائي ولا يمكن التراجع عنه.', 'This action cannot be undone.', 'Diese Aktion kann nicht rückgängig gemacht werden.')}
             </p>
 
             <div className="grid grid-cols-2 gap-3 pt-2">
               <button
+                disabled={cleanupBusy}
                 onClick={() => {
                   setConfirmDeleteTarget(null);
                   setSingleDeleteItemId(null);
+                  setCleanupError(null);
                 }}
-                className="w-full py-2.5 px-4 bg-surface-hover hover:bg-surface-border text-text-main font-bold text-xs rounded-xl cursor-pointer transition-colors"
+                className="w-full py-2.5 px-4 bg-surface-hover hover:bg-surface-border text-text-main font-bold text-xs rounded-xl cursor-pointer transition-colors disabled:opacity-40"
               >
                 {_t('إلغاء', 'Cancel', 'Abbrechen')}
               </button>
 
               <button
+                disabled={cleanupBusy}
                 onClick={() => executeCleanup(confirmDeleteTarget, singleDeleteItemId || undefined)}
-                className="w-full py-2.5 px-4 bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs rounded-xl shadow-xs transition-colors cursor-pointer"
+                className="w-full py-2.5 px-4 bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs rounded-xl shadow-xs transition-colors cursor-pointer disabled:opacity-40"
               >
-                {_t('حذف نهائياً', 'Delete Permanently', 'Endgültig löschen')}
+                {cleanupBusy
+                  ? _t('جارٍ الحذف…', 'Deleting…', 'Löschen…')
+                  : _t('حذف نهائياً', 'Delete Permanently', 'Endgültig löschen')}
               </button>
             </div>
           </div>
@@ -1280,7 +1332,7 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
 
       {/* ----------------- MODAL 3: CLEANUP RESULTS MODAL ----------------- */}
       {cleanupResults && (
-        <div className="fixed inset-0 bg-black/75 backdrop-blur-md z-[130] flex items-center justify-center p-4 animate-fade-in">
+        <div ref={dhResultsRef} role="dialog" aria-modal="true" aria-label={_t('نتائج التنظيف', 'Cleanup results', 'Ergebnisse der Bereinigung')} className="fixed inset-0 bg-black/75 backdrop-blur-md z-[130] flex items-center justify-center p-4 animate-fade-in">
           <div className="bg-surface border border-emerald-500/30 rounded-2xl w-full max-w-md shadow-2xl p-5 space-y-4 text-center animate-scale-up">
             <div className="w-12 h-12 bg-emerald-500/10 text-emerald-500 rounded-2xl flex items-center justify-center mx-auto">
               <CheckCircle2 className="w-7 h-7" />
@@ -1388,7 +1440,7 @@ const OrphanCategoryCard: React.FC<OrphanCategoryCardProps> = ({
         <button
           onClick={onView}
           disabled={count === 0}
-          className="px-3 py-1.5 bg-surface-hover hover:bg-surface-border/50 disabled:opacity-40 text-text-main font-bold text-xs rounded-lg transition-all flex items-center gap-1.5 border border-surface-border cursor-pointer disabled:cursor-not-allowed"
+          className="min-h-[44px] px-3 py-1.5 bg-surface-hover hover:bg-surface-border/50 disabled:opacity-40 text-text-main font-bold text-xs rounded-lg transition-all flex items-center gap-1.5 border border-surface-border cursor-pointer disabled:cursor-not-allowed"
         >
           <Eye className="w-3.5 h-3.5 text-text-muted" />
           <span>{_t('عرض', 'View', 'Anzeigen')}</span>
@@ -1397,7 +1449,7 @@ const OrphanCategoryCard: React.FC<OrphanCategoryCardProps> = ({
         <button
           onClick={onDeleteAll}
           disabled={count === 0}
-          className="px-3 py-1.5 bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 disabled:opacity-40 font-bold text-xs rounded-lg transition-all flex items-center gap-1.5 border border-rose-500/20 cursor-pointer disabled:cursor-not-allowed"
+          className="min-h-[44px] px-3 py-1.5 bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 disabled:opacity-40 font-bold text-xs rounded-lg transition-all flex items-center gap-1.5 border border-rose-500/20 cursor-pointer disabled:cursor-not-allowed"
         >
           <Trash2 className="w-3.5 h-3.5" />
           <span>{_t('حذف الكل', 'Delete All', 'Alle löschen')}</span>

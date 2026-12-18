@@ -228,9 +228,9 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
       onClick={onClose}
       className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center pt-[max(24px,env(safe-area-inset-top,24px))] p-0 sm:p-4 pb-0"
     >
-      <div 
+      <div role="dialog" aria-modal="true" aria-label={t('auto_add_new_student')} 
         onClick={(e) => e.stopPropagation()}
-        className="bg-surface border border-surface-border rounded-t-[28px] sm:rounded-xl pb-safe-bottom sm:pb-0 mb-0 w-full max-w-md shadow-2xl overflow-hidden animate-scale-up"
+        className="bg-surface border border-surface-border rounded-t-[28px] sm:rounded-xl pb-safe-bottom sm:pb-0 mb-0 max-h-[calc(100dvh-max(24px,env(safe-area-inset-top,24px)))] overflow-y-auto overscroll-contain w-full max-w-md shadow-2xl overflow-x-hidden animate-scale-up"
       >
         <div data-sheet-handle className="w-12 h-1.5 bg-slate-200 dark:bg-slate-800 rounded-full mx-auto mt-2.5 mb-1 sm:hidden shrink-0" />
         {/* Header */}
@@ -241,7 +241,7 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
             </div>
             <h2 className="text-xs sm:text-sm font-black">{t('auto_add_new_student')}</h2>
           </div>
-          <button onClick={onClose} className="p-1 hover:bg-surface-hover rounded-full transition-colors cursor-pointer">
+          <button aria-label={_t('إغلاق', 'Close', 'Schließen')} onClick={onClose} className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center p-1 hover:bg-surface-hover rounded-full transition-colors cursor-pointer">
             <X className="w-4 h-4 sm:w-5 sm:h-5" />
           </button>
         </div>
@@ -277,7 +277,7 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
               <button
                 type="button"
                 onClick={handleClearForm}
-                className="px-2.5 py-1.5 text-xs font-bold bg-white dark:bg-slate-900 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 border border-emerald-200 dark:border-emerald-800 rounded-xl transition-all cursor-pointer flex items-center gap-1 shrink-0 shadow-2xs"
+                className="min-h-[44px] px-2.5 py-1.5 text-xs font-bold bg-white dark:bg-slate-900 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 border border-emerald-200 dark:border-emerald-800 rounded-xl transition-all cursor-pointer flex items-center gap-1 shrink-0 shadow-2xs"
                 title={_t('مسح كافة البيانات والبدء من جديد', 'Clear form and reset draft', 'Formular zurücksetzen')}
               >
                 <RotateCcw className="w-3.5 h-3.5" />
@@ -316,7 +316,7 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
                       setCertificateName(autoEn);
                     }
                   }}
-                  className="text-[10px] font-bold text-primary hover:underline flex items-center gap-1 cursor-pointer"
+                  className="min-h-[44px] text-[10px] font-bold text-primary hover:underline flex items-center gap-1 cursor-pointer"
                   title={_t('تحويل إلى اسم ثنائي نقي (الاسم + اسم الأب)', 'Format as 2-part name', 'Als 2-teiligen Namen formatieren')}
                 >
                   <Sparkles className="w-3 h-3 text-primary" />
@@ -344,7 +344,7 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
                   setCertificateName(autoEn);
                 }
               }}
-              className={`w-full px-3.5 py-2.5 bg-surface-hover border rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-primary transition-all ${
+              className={`min-h-[44px] w-full px-3.5 py-2.5 bg-surface-hover border rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-primary transition-all ${
                 isNameFilled ? 'ring-2 ring-emerald-500/30 border-emerald-500/50 bg-emerald-500/5' : 'border-surface-border dark:border-surface-border-soft'
               }`}
             />
@@ -370,7 +370,7 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
                     setGender('male');
                     setHasManualGender(true);
                   }}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer flex items-center gap-1 border ${
+                  className={`min-h-[44px] px-3 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer flex items-center gap-1 border ${
                     gender === 'male'
                       ? 'bg-blue-600 text-white border-blue-500 shadow-2xs'
                       : 'bg-surface hover:bg-surface-hover text-text-muted border-surface-border'
@@ -386,7 +386,7 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
                     setGender('female');
                     setHasManualGender(true);
                   }}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer flex items-center gap-1 border ${
+                  className={`min-h-[44px] px-3 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer flex items-center gap-1 border ${
                     gender === 'female'
                       ? 'bg-rose-600 text-white border-rose-500 shadow-2xs'
                       : 'bg-surface hover:bg-surface-hover text-text-muted border-surface-border'
@@ -418,7 +418,7 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
                 <button
                   type="button"
                   onClick={() => setCertificateName(ensureTwoPartName(certificateName))}
-                  className="text-[10px] font-bold text-primary hover:underline flex items-center gap-1 cursor-pointer"
+                  className="min-h-[44px] text-[10px] font-bold text-primary hover:underline flex items-center gap-1 cursor-pointer"
                 >
                   <Sparkles className="w-3 h-3 text-primary" />
                   <span>{_t('ضبط كاسم ثنائي', '2-Part Name', '2-Teiliger Name')}</span>
@@ -431,7 +431,7 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
               placeholder={_t('مثال: Ahmed Ali', 'e.g. Ahmed Ali', 'z.B. Ahmed Ali')}
               value={certificateName}
               onChange={(e) => setCertificateName(e.target.value)}
-              className={`w-full px-3.5 py-2.5 bg-surface-hover border rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-primary font-mono tracking-wide transition-all ${
+              className={`min-h-[44px] w-full px-3.5 py-2.5 bg-surface-hover border rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-primary font-mono tracking-wide transition-all ${
                 isCertNameFilled ? 'ring-2 ring-emerald-500/30 border-emerald-500/50 bg-emerald-500/5' : 'border-surface-border dark:border-surface-border-soft'
               }`}
             />
@@ -439,10 +439,10 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
 
           {/* Group Selection */}
           <div className="space-y-1">
-            <label className="text-xs font-bold text-text-main">
+            <label htmlFor="fld-addstudentmodal-1" className="text-xs font-bold text-text-main">
               {t('auto_assigned_group')}
             </label>
-            <select
+            <select id="fld-addstudentmodal-1"
               value={groupId}
               onChange={(e) => {
                 const newGId = e.target.value;
@@ -455,7 +455,7 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
                   }
                 }
               }}
-              className="w-full px-3.5 py-2.5 bg-surface-hover border border-surface-border dark:border-surface-border-soft rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-primary"
+              className="min-h-[44px] w-full px-3.5 py-2.5 bg-surface-hover border border-surface-border dark:border-surface-border-soft rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-primary"
             >
               {selectableGroups.map(g => {
                 const recBadge = g.scheduleRecurrence === 'biweekly_a'
@@ -487,7 +487,7 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
               <button
                 type="button"
                 onClick={() => setScheduleRecurrence('weekly')}
-                className={`py-2 px-1.5 rounded-lg text-xs font-bold border transition-all text-center cursor-pointer ${
+                className={`min-h-[44px] py-2 px-1.5 rounded-lg text-xs font-bold border transition-all text-center cursor-pointer ${
                   scheduleRecurrence === 'weekly'
                     ? 'bg-primary text-white border-primary shadow-xs'
                     : 'bg-surface text-text-muted hover:text-text-main border-surface-border'
@@ -499,7 +499,7 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
               <button
                 type="button"
                 onClick={() => setScheduleRecurrence('biweekly_a')}
-                className={`py-2 px-1.5 rounded-lg text-xs font-bold border transition-all text-center cursor-pointer ${
+                className={`min-h-[44px] py-2 px-1.5 rounded-lg text-xs font-bold border transition-all text-center cursor-pointer ${
                   scheduleRecurrence === 'biweekly_a'
                     ? 'bg-sky-600 text-white border-sky-600 shadow-xs'
                     : 'bg-surface text-text-muted hover:text-text-main border-surface-border'
@@ -511,7 +511,7 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
               <button
                 type="button"
                 onClick={() => setScheduleRecurrence('biweekly_b')}
-                className={`py-2 px-1.5 rounded-lg text-xs font-bold border transition-all text-center cursor-pointer ${
+                className={`min-h-[44px] py-2 px-1.5 rounded-lg text-xs font-bold border transition-all text-center cursor-pointer ${
                   scheduleRecurrence === 'biweekly_b'
                     ? 'bg-purple-600 text-white border-purple-600 shadow-xs'
                     : 'bg-surface text-text-muted hover:text-text-main border-surface-border'
@@ -570,7 +570,7 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
               <button
                 type="button"
                 onClick={() => setPaymentDueTiming('upfront')}
-                className={`py-2 px-1.5 rounded-lg text-xs font-bold border transition-all text-center cursor-pointer ${
+                className={`min-h-[44px] py-2 px-1.5 rounded-lg text-xs font-bold border transition-all text-center cursor-pointer ${
                   paymentDueTiming === 'upfront'
                     ? 'bg-primary text-white border-primary shadow-xs'
                     : 'bg-surface text-text-muted hover:text-text-main border-surface-border'
@@ -582,7 +582,7 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
               <button
                 type="button"
                 onClick={() => setPaymentDueTiming('on_completion')}
-                className={`py-2 px-1.5 rounded-lg text-xs font-bold border transition-all text-center cursor-pointer ${
+                className={`min-h-[44px] py-2 px-1.5 rounded-lg text-xs font-bold border transition-all text-center cursor-pointer ${
                   paymentDueTiming === 'on_completion'
                     ? 'bg-primary text-white border-primary shadow-xs'
                     : 'bg-surface text-text-muted hover:text-text-main border-surface-border'
@@ -596,13 +596,13 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
 
           {/* Predefined Grade / Course Level */}
           <div className="space-y-1">
-            <label className="text-xs font-bold text-text-main">
+            <label htmlFor="fld-addstudentmodal-2" className="text-xs font-bold text-text-main">
               {_t('المستوى / الصف الدراسي (Grade / Level)', 'Grade / Course Level', 'Klassenstufe / Sprachniveau')}
             </label>
-            <select
+            <select id="fld-addstudentmodal-2"
               value={grade}
               onChange={(e) => setGrade(e.target.value as GradeLevel)}
-              className="w-full px-3.5 py-2.5 bg-surface-hover border border-surface-border dark:border-surface-border-soft rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-primary"
+              className="min-h-[44px] w-full px-3.5 py-2.5 bg-surface-hover border border-surface-border dark:border-surface-border-soft rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-primary"
             >
               <optgroup label={_t('مستويات الكورسات واللغات (Courses)', 'Language Course Levels (CEFR)', 'Sprachniveaus')}>
                 {COURSE_LEVELS.map(g => (
@@ -639,7 +639,7 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
               placeholder={t('auto_e_g_ali_mahmoud')}
               value={parentName}
               onChange={(e) => setParentName(e.target.value)}
-              className={`w-full px-3.5 py-2.5 bg-surface-hover border rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-primary transition-all ${
+              className={`min-h-[44px] w-full px-3.5 py-2.5 bg-surface-hover border rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-primary transition-all ${
                 isParentNameFilled ? 'ring-2 ring-emerald-500/30 border-emerald-500/50 bg-emerald-500/5' : 'border-surface-border dark:border-surface-border-soft'
               }`}
             />
@@ -648,21 +648,21 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
                 <button
                   type="button"
                   onClick={() => setParentRelation('father')}
-                  className={`px-2.5 py-1 rounded-md transition-all cursor-pointer ${parentRelation === 'father' ? 'bg-primary text-white shadow-2xs' : 'text-text-muted hover:text-text-main'}`}
+                  className={`min-h-[44px] px-2.5 py-1 rounded-md transition-all cursor-pointer ${parentRelation === 'father' ? 'bg-primary text-white shadow-2xs' : 'text-text-muted hover:text-text-main'}`}
                 >
                   {_t('والد (أبو)', 'Father', 'Vater')}
                 </button>
                 <button
                   type="button"
                   onClick={() => setParentRelation('mother')}
-                  className={`px-2.5 py-1 rounded-md transition-all cursor-pointer ${parentRelation === 'mother' ? 'bg-primary text-white shadow-2xs' : 'text-text-muted hover:text-text-main'}`}
+                  className={`min-h-[44px] px-2.5 py-1 rounded-md transition-all cursor-pointer ${parentRelation === 'mother' ? 'bg-primary text-white shadow-2xs' : 'text-text-muted hover:text-text-main'}`}
                 >
                   {_t('والدة (أم)', 'Mother', 'Mutter')}
                 </button>
               </div>
               {!isParentNameFilled && isNameFilled && (
                 <span className="text-[10px] text-text-muted font-medium">
-                  {_t(`هيتسجل كـ "${parentRelation === 'father' ? 'أبو' : 'أم'} ${name.trim()}"`, `Will be saved as "${parentRelation === 'father' ? 'Father of' : 'Mother of'} ${name.trim()}"`)}
+                  {_t(`هيتسجل كـ "${parentRelation === 'father' ? 'أبو' : 'أم'} ${name.trim()}"`, `Will be saved as "${parentRelation === 'father' ? 'Father of' : 'Mother of'} ${name.trim()}"`, `Wird gespeichert als "${parentRelation === 'father' ? 'Vater von' : 'Mutter von'} ${name.trim()}"`)}
                 </span>
               )}
             </div>
@@ -693,7 +693,7 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
                       setParentContactType('phone');
                       if (parentPhone.startsWith('@')) setParentPhone(parentPhone.replace(/^@/, ''));
                     }}
-                    className={`px-2 py-0.5 rounded-md flex items-center gap-1 transition-all cursor-pointer ${
+                    className={`min-h-[44px] px-2 py-0.5 rounded-md flex items-center gap-1 transition-all cursor-pointer ${
                       parentContactType === 'phone'
                         ? 'bg-primary text-white shadow-2xs'
                         : 'text-text-muted hover:text-text-main'
@@ -708,7 +708,7 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
                       setParentContactType('username');
                       if (parentPhone && !parentPhone.startsWith('@')) setParentPhone(`@${parentPhone}`);
                     }}
-                    className={`px-2 py-0.5 rounded-md flex items-center gap-1 transition-all cursor-pointer ${
+                    className={`min-h-[44px] px-2 py-0.5 rounded-md flex items-center gap-1 transition-all cursor-pointer ${
                       parentContactType === 'username'
                         ? 'bg-primary text-white shadow-2xs'
                         : 'text-text-muted hover:text-text-main'
@@ -736,7 +736,7 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
                   placeholder={parentContactType === 'username' ? '@username (e.g. @ahmed_ali)' : '+20 100 123 4567'}
                   value={parentPhone}
                   onChange={(e) => handleParentPhoneChange(e.target.value)}
-                  className="w-full ps-9 pe-3 py-2 bg-surface border border-surface-border dark:border-surface-border-soft rounded-xl text-xs font-mono font-medium focus:outline-none focus:ring-2 focus:ring-primary"
+                  className="min-h-[44px] w-full ps-9 pe-3 py-2 bg-surface border border-surface-border dark:border-surface-border-soft rounded-xl text-xs font-mono font-medium focus:outline-none focus:ring-2 focus:ring-primary"
                 />
               </div>
             </div>
@@ -764,7 +764,7 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
                       setStudentContactType('phone');
                       if (studentPhone.startsWith('@')) setStudentPhone(studentPhone.replace(/^@/, ''));
                     }}
-                    className={`px-2 py-0.5 rounded-md flex items-center gap-1 transition-all cursor-pointer ${
+                    className={`min-h-[44px] px-2 py-0.5 rounded-md flex items-center gap-1 transition-all cursor-pointer ${
                       studentContactType === 'phone'
                         ? 'bg-primary text-white shadow-2xs'
                         : 'text-text-muted hover:text-text-main'
@@ -779,7 +779,7 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
                       setStudentContactType('username');
                       if (studentPhone && !studentPhone.startsWith('@')) setStudentPhone(`@${studentPhone}`);
                     }}
-                    className={`px-2 py-0.5 rounded-md flex items-center gap-1 transition-all cursor-pointer ${
+                    className={`min-h-[44px] px-2 py-0.5 rounded-md flex items-center gap-1 transition-all cursor-pointer ${
                       studentContactType === 'username'
                         ? 'bg-primary text-white shadow-2xs'
                         : 'text-text-muted hover:text-text-main'
@@ -806,7 +806,7 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
                   placeholder={studentContactType === 'username' ? '@student_username' : '+20 101 123 4567'}
                   value={studentPhone}
                   onChange={(e) => handleStudentPhoneChange(e.target.value)}
-                  className="w-full ps-9 pe-3 py-2 bg-surface border border-surface-border dark:border-surface-border-soft rounded-xl text-xs font-mono font-medium focus:outline-none focus:ring-2 focus:ring-primary"
+                  className="min-h-[44px] w-full ps-9 pe-3 py-2 bg-surface border border-surface-border dark:border-surface-border-soft rounded-xl text-xs font-mono font-medium focus:outline-none focus:ring-2 focus:ring-primary"
                 />
               </div>
             </div>
@@ -832,7 +832,7 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
               placeholder={t('auto_special_focus_notes_or_weakn')}
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
-              className={`w-full px-3 py-2 bg-surface-hover border rounded-xl text-xs focus:outline-none transition-all ${
+              className={`min-h-[44px] w-full px-3 py-2 bg-surface-hover border rounded-xl text-xs focus:outline-none transition-all ${
                 isNotesFilled ? 'ring-2 ring-emerald-500/30 border-emerald-500/50 bg-emerald-500/5' : 'border-surface-border dark:border-surface-border-soft'
               }`}
             />
@@ -841,7 +841,7 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
           {/* Submit Button */}
           <button
             type="submit"
-            className="w-full bg-primary hover:bg-primary-hover active:scale-95 text-white font-bold text-xs py-3 rounded-lg shadow-md transition-all cursor-pointer active:scale-95 hover:shadow-lg hover:shadow-primary/30"
+            className="min-h-[44px] w-full bg-primary hover:bg-primary-hover active:scale-95 text-white font-bold text-xs py-3 rounded-lg shadow-md transition-all cursor-pointer active:scale-95 hover:shadow-lg hover:shadow-primary/30"
           >
             {t('auto_save_student')}
           </button>

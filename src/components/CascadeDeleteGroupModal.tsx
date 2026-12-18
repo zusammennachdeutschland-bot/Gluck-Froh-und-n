@@ -17,7 +17,7 @@ export const CascadeDeleteGroupModal: React.FC<CascadeDeleteGroupModalProps> = (
   onClose,
   onSuccess
 }) => {
-  const { students, lessons, payments, cascadeDeleteGroup, t, _t, language } = useApp();
+  const { students, payments, cascadeDeleteGroup, getFullLessonsSnapshot, t, _t, language } = useApp();
   const [confirmText, setConfirmText] = useState('');
 
   if (!isOpen) return null;
@@ -25,7 +25,9 @@ export const CascadeDeleteGroupModal: React.FC<CascadeDeleteGroupModalProps> = (
   // Calculate stats dynamically based on current context arrays
   const groupStudents = students.filter(s => s.groupId === groupId && !s.deleted && s.status !== 'archived');
   const groupStudentIds = new Set(groupStudents.map(s => s.id));
-  const groupLessons = lessons.filter(l => l.groupId === groupId);
+  // Review20 pass11 P2-4: count from FULL storage (the wipe's scope),
+  // not the windowed `lessons` list; already-deleted lessons excluded.
+  const groupLessons = getFullLessonsSnapshot().filter(l => l.groupId === groupId && !l.deleted);
   // H12 (2026-12-06): the count must match the cascade's narrowed wipe —
   // current members' payments + unattributed group payments only.
   // Archived ex-members' payments (groupId === groupId but the student is
@@ -85,9 +87,9 @@ export const CascadeDeleteGroupModal: React.FC<CascadeDeleteGroupModalProps> = (
               </p>
             </div>
           </div>
-          <button
+          <button aria-label={_t('إغلاق', 'Close', 'Schließen')}
             onClick={onClose}
-            className="p-1 sm:p-1.5 hover:bg-surface-hover rounded-full transition-colors cursor-pointer text-text-muted/70 hover:text-slate-600 shrink-0"
+            className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center p-1 sm:p-1.5 hover:bg-surface-hover rounded-full transition-colors cursor-pointer text-text-muted/70 hover:text-slate-600 shrink-0"
           >
             <X className="w-4 h-4 sm:w-5 sm:h-5" />
           </button>
@@ -141,7 +143,7 @@ export const CascadeDeleteGroupModal: React.FC<CascadeDeleteGroupModalProps> = (
               value={confirmText}
               onChange={(e) => setConfirmText(e.target.value)}
               placeholder={groupName}
-              className={`w-full bg-surface border rounded-lg px-3 py-2.5 text-sm font-semibold text-text-main focus:outline-none focus:ring-2 transition-all ${
+              className={`min-h-[44px] w-full bg-surface border rounded-lg px-3 py-2.5 text-sm font-semibold text-text-main focus:outline-none focus:ring-2 transition-all ${
                 isConfirmed 
                   ? 'border-emerald-500 focus:ring-emerald-500/20 dark:focus:ring-emerald-500/10' 
                   : 'border-surface-border focus:border-red-500 focus:ring-red-500/20 dark:focus:ring-red-500/10'
@@ -162,7 +164,7 @@ export const CascadeDeleteGroupModal: React.FC<CascadeDeleteGroupModalProps> = (
             type="button"
             onClick={handleExecute}
             disabled={!isConfirmed}
-            className={`w-full font-bold text-xs py-3 rounded-lg shadow-md transition-all flex items-center justify-center gap-2 ${
+            className={`min-h-[44px] w-full font-bold text-xs py-3 rounded-lg shadow-md transition-all flex items-center justify-center gap-2 ${
               isConfirmed
                 ? 'bg-red-600 hover:bg-red-700 text-white cursor-pointer'
                 : 'bg-surface-hover text-slate-400 dark:text-slate-500 cursor-not-allowed border border-surface-border dark:border-surface-border-soft'
@@ -175,7 +177,7 @@ export const CascadeDeleteGroupModal: React.FC<CascadeDeleteGroupModalProps> = (
           <button
             type="button"
             onClick={onClose}
-            className="w-full bg-transparent hover:bg-surface-hover text-slate-500 font-bold text-xs py-2 rounded-lg transition-all text-center cursor-pointer mt-1"
+            className="min-h-[44px] w-full bg-transparent hover:bg-surface-hover text-slate-500 font-bold text-xs py-2 rounded-lg transition-all text-center cursor-pointer mt-1"
           >
             {_t('إلغاء', 'Cancel', 'Abbrechen')}
           </button>

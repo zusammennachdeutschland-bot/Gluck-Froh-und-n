@@ -2,6 +2,7 @@ import React, { useState, useMemo } from 'react';
 import { useApp } from '../context/AppContext';
 import { Clock, Calendar, ChevronRight, CheckCircle2 } from 'lucide-react';
 import { getFreePeriodsForDate, getBookableSlots, formatTimeDisplay, formatLocalDate } from '../utils/timeUtils';
+import { getLessonsForDate } from '../utils/dailyLessonUtils';
 import { motion, AnimatePresence } from 'motion/react';
 
 type FilterType = 'today' | 'tomorrow' | 'this_week' | 'specific_day';
@@ -9,7 +10,7 @@ type DisplayMode = 'periods' | 'slots';
 type SlotDuration = 30 | 60 | 90 | 120;
 
 export const FreeTimeSlotsView: React.FC = () => {
-  const { profile, lessons, groups, language, t } = useApp();
+  const { profile, lessons, groups, students, language, t, groupWeeklySessions, getFullLessonsSnapshot } = useApp();
   
   const [filterType, setFilterType] = useState<FilterType>('today');
   const [specificDate, setSpecificDate] = useState<string>(formatLocalDate());
@@ -43,7 +44,14 @@ export const FreeTimeSlotsView: React.FC = () => {
     if (!profile.weeklyWorkingHours) return [];
     
     return datesToAnalyze.map(dateStr => {
-      const freePeriods = getFreePeriodsForDate(dateStr, lessons, groups, profile.weeklyWorkingHours!, profile);
+      // Army09 #3: projected standing lessons block free time too
+      // (same source as AddLessonModal), not just materialized rows.
+      const lessonsOnDate = getLessonsForDate(dateStr, getFullLessonsSnapshot(), groups, groupWeeklySessions, {
+        defaultZoomLink: profile.defaultZoomLink,
+        // CROSS165-X1: phantom lessons do not eat free time.
+        students,
+      });
+      const freePeriods = getFreePeriodsForDate(dateStr, lessonsOnDate, groups, profile.weeklyWorkingHours!, profile);
       
       const slotsToDisplay = displayMode === 'periods' 
         ? freePeriods 
@@ -55,7 +63,7 @@ export const FreeTimeSlotsView: React.FC = () => {
         totalPeriods: freePeriods.length
       };
     }).filter(r => filterType === 'this_week' ? r.slots.length > 0 : true);
-  }, [datesToAnalyze, lessons, groups, profile.weeklyWorkingHours, profile, displayMode, slotDuration]);
+  }, [datesToAnalyze, lessons, groups, students, profile.weeklyWorkingHours, profile, displayMode, slotDuration, groupWeeklySessions, getFullLessonsSnapshot]);
 
   if (!profile.weeklyWorkingHours) {
     return (
@@ -93,7 +101,7 @@ export const FreeTimeSlotsView: React.FC = () => {
               <button
                 key={f.id}
                 onClick={() => setFilterType(f.id as FilterType)}
-                className={`px-2 sm:px-2.5 py-1 rounded-lg text-[11px] sm:text-xs font-bold transition-all ${
+                className={`min-h-11 px-2 sm:px-2.5 py-1 rounded-lg text-[11px] sm:text-xs font-bold transition-all inline-flex items-center justify-center ${
                   filterType === f.id
                     ? 'bg-primary text-white shadow-2xs'
                     : 'bg-surface-hover text-text-muted hover:text-text-main border border-surface-border'
@@ -108,7 +116,7 @@ export const FreeTimeSlotsView: React.FC = () => {
                 type="date"
                 value={specificDate}
                 onChange={e => setSpecificDate(e.target.value)}
-                className="px-2 sm:px-2.5 py-1 rounded-lg text-[11px] sm:text-xs font-bold bg-surface border border-primary text-primary focus:outline-none font-mono"
+                className="min-h-11 px-2 sm:px-2.5 py-1 rounded-lg text-[11px] sm:text-xs font-bold bg-surface border border-primary text-primary focus:outline-none font-mono"
               />
             )}
           </div>
@@ -120,7 +128,7 @@ export const FreeTimeSlotsView: React.FC = () => {
         <div className="flex items-center p-0.5 bg-surface-hover rounded-lg border border-surface-border w-full sm:w-auto">
           <button
             onClick={() => setDisplayMode('periods')}
-            className={`flex-1 sm:flex-none px-3 py-1.5 rounded-md text-xs font-bold transition-all ${
+            className={`min-h-11 flex-1 sm:flex-none px-3 py-1.5 rounded-md text-xs font-bold transition-all inline-flex items-center justify-center ${
               displayMode === 'periods' ? 'bg-surface shadow-2xs text-text-main' : 'text-text-muted hover:text-text-main'
             }`}
           >
@@ -128,7 +136,7 @@ export const FreeTimeSlotsView: React.FC = () => {
           </button>
           <button
             onClick={() => setDisplayMode('slots')}
-            className={`flex-1 sm:flex-none px-3 py-1.5 rounded-md text-xs font-bold transition-all ${
+            className={`min-h-11 flex-1 sm:flex-none px-3 py-1.5 rounded-md text-xs font-bold transition-all inline-flex items-center justify-center ${
               displayMode === 'slots' ? 'bg-surface shadow-2xs text-text-main' : 'text-text-muted hover:text-text-main'
             }`}
           >
@@ -143,7 +151,7 @@ export const FreeTimeSlotsView: React.FC = () => {
               <button
                 key={dur}
                 onClick={() => setSlotDuration(dur as SlotDuration)}
-                className={`px-2.5 py-1 rounded-md text-xs font-bold transition-all whitespace-nowrap ${
+                className={`min-h-11 px-2.5 py-1 rounded-md text-xs font-bold transition-all whitespace-nowrap inline-flex items-center justify-center ${
                   slotDuration === dur
                     ? 'bg-primary-soft text-primary'
                     : 'bg-surface-hover text-text-muted hover:text-text-main border border-surface-border'

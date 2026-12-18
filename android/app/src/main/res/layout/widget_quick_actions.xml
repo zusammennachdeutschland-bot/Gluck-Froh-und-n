@@ -5,7 +5,8 @@
     android:background="@drawable/widget_bg"
     android:orientation="horizontal"
     android:padding="8dp"
-    android:weightSum="4">
+    android:weightSum="4"
+    android:contentDescription="@string/widget_name_quick_actions">
 
     <LinearLayout
         android:id="@+id/btn_start_lesson"

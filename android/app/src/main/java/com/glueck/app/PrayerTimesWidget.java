@@ -8,6 +8,9 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.net.Uri;
 import android.widget.RemoteViews;
+import java.util.Calendar;
+import java.util.Locale;
+import java.util.TimeZone;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -33,13 +36,20 @@ public class PrayerTimesWidget extends AppWidgetProvider {
 
     static void update(Context context, AppWidgetManager manager, int appWidgetId) {
         RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.widget_prayer_times);
-        SharedPreferences prefs = context.getSharedPreferences("CapacitorStorage", Context.MODE_PRIVATE);
+        // Device-protected prefs (directBootAware): readable before
+        // first unlock; WorshipPlugin.prefs migrates the old copy.
+        SharedPreferences prefs = WorshipPlugin.prefs(context);
         String raw = prefs.getString("worship_widget_data", "{}");
         long now = System.currentTimeMillis();
         try {
             JSONObject obj = new JSONObject(raw == null ? "{}" : raw);
             String city = obj.optString("city", "");
-            String hijri = obj.optString("hijri", "");
+            // Army29 widget Hijri: the stored string froze at the
+            // last app open (wrong date for days). Compute today's
+            // Cairo Hijri at render; stored value is only a fallback
+            // for runtimes without IslamicCalendar.
+            String hijri = cairoHijriToday();
+            if (hijri.isEmpty()) hijri = obj.optString("hijri", "");
             views.setTextViewText(R.id.prayer_city_hijri,
                     city.isEmpty() ? hijri : (hijri.isEmpty() ? city : city + " · " + hijri));
 
@@ -95,6 +105,41 @@ public class PrayerTimesWidget extends AppWidgetProvider {
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         views.setOnClickPendingIntent(R.id.prayer_widget_container, pi);
         manager.updateAppWidget(appWidgetId, views);
+    }
+
+    private static final String[] HIJRI_MONTHS_AR = {
+        "محرم", "صفر", "ربيع الأول", "ربيع الآخر", "جمادى الأولى",
+        "جمادى الآخرة", "رجب", "شعبان", "رمضان", "شوال",
+        "ذو القعدة", "ذو الحجة"
+    };
+
+    /** Today's Hijri date in Africa/Cairo, Arabic digits, or "". */
+    private static String cairoHijriToday() {
+        try {
+            if (android.os.Build.VERSION.SDK_INT < 24) return "";
+            android.icu.util.IslamicCalendar cal = new android.icu.util.IslamicCalendar(
+                    TimeZone.getTimeZone("Africa/Cairo"), Locale.US);
+            cal.setTimeInMillis(System.currentTimeMillis());
+            int day = cal.get(Calendar.DAY_OF_MONTH);
+            int month = cal.get(Calendar.MONTH); // 0-based
+            int year = cal.get(Calendar.YEAR);
+            if (month < 0 || month >= HIJRI_MONTHS_AR.length) return "";
+            return arabicDigits(day) + " " + HIJRI_MONTHS_AR[month]
+                    + " " + arabicDigits(year) + " هـ";
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private static String arabicDigits(int n) {
+        String digits = "٠١٢٣٤٥٦٧٨٩";
+        String raw = String.valueOf(n);
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            out.append(c >= '0' && c <= '9' ? digits.charAt(c - '0') : c);
+        }
+        return out.toString();
     }
 
     private static String formatCountdown(long ms) {

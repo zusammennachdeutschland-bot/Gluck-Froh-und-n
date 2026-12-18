@@ -40,6 +40,21 @@ public class AdhanBootReceiver extends BroadcastReceiver {
 
     @Override
     public void onReceive(Context context, Intent intent) {
+        // Army29 exported receiver: manifest is exported=false now
+        // (system protected broadcasts still deliver), and the
+        // action whitelist is belt-and-braces so no explicit intent
+        // from another app can trigger the prune/reschedule.
+        String action = intent != null ? intent.getAction() : null;
+        if (!Intent.ACTION_BOOT_COMPLETED.equals(action)
+                && !"android.intent.action.LOCKED_BOOT_COMPLETED".equals(action)
+                && !Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)
+                && !Intent.ACTION_TIME_CHANGED.equals(action)
+                && !Intent.ACTION_TIMEZONE_CHANGED.equals(action)
+                && !"android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED".equals(action)
+                && !"android.intent.action.QUICKBOOT_POWERON".equals(action)
+                && !"com.htc.intent.action.QUICKBOOT_POWERON".equals(action)) {
+            return;
+        }
         try { pruneStaleWorshipNotifications(context); } catch (Throwable ignored) { }
         try { WorshipPlugin.reschedulePersistedAlarms(context); } catch (Throwable ignored) { }
         try { WorshipPlugin.refreshWidgets(context); } catch (Throwable ignored) { }
@@ -53,30 +68,28 @@ public class AdhanBootReceiver extends BroadcastReceiver {
         long now = System.currentTimeMillis();
 
         // First pass: collect worship entries and their instants.
-        Map<Long, List<Integer>> byInstant = new HashMap<>();
         Map<Integer, Long> atById = new HashMap<>();
         for (Map.Entry<String, ?> entry : all.entrySet()) {
             int id;
             try { id = Integer.parseInt(entry.getKey()); } catch (Exception e) { continue; }
-            if (id < WORSHIP_ID_BASE || id > WORSHIP_ID_MAX) continue;
             if (!(entry.getValue() instanceof String)) continue;
+            // Band ids, plus any entry flagged extra.worship (older
+            // builds / id drift) — both flood the shade at boot.
+            if ((id < WORSHIP_ID_BASE || id > WORSHIP_ID_MAX)
+                    && !isWorshipExtra((String) entry.getValue())) continue;
             long at = parseScheduleAt((String) entry.getValue());
             if (at <= 0) continue;
             atById.put(id, at);
-            List<Integer> group = byInstant.get(at);
-            if (group == null) { group = new ArrayList<>(); byInstant.put(at, group); }
-            group.add(id);
         }
 
+        // Army27 #4 / army29 #4: the old ">=4 same instant" branch
+        // was dead (Capacitor restore never rewrites the stored
+        // schedule.at) and only risked deleting a genuine batch on
+        // TIME_SET. Prune every past-due worship entry, no 60s grace
+        // (entries past by <60s fired stale at boot+15s).
         List<Integer> stale = new ArrayList<>();
         for (Map.Entry<Integer, Long> e : atById.entrySet()) {
-            long at = e.getValue();
-            if (at < now - 60000L) {
-                stale.add(e.getKey()); // past-due: restore would fire it now
-            } else if (at - now < 120000L) {
-                List<Integer> group = byInstant.get(at);
-                if (group != null && group.size() >= 4) stale.add(e.getKey());
-            }
+            if (e.getValue() <= now) stale.add(e.getKey());
         }
         if (stale.isEmpty()) return;
 
@@ -96,7 +109,19 @@ public class AdhanBootReceiver extends BroadcastReceiver {
                 }
             }
         }
-        editor.apply();
+        // commit(): the prune must be durable before Capacitor's
+        // restore receiver reads the store (apply() raced it and
+        // the stale batch could still flood the shade).
+        editor.commit();
+    }
+
+    private boolean isWorshipExtra(String json) {
+        try {
+            JSONObject extra = new JSONObject(json).optJSONObject("extra");
+            return extra != null && extra.optBoolean("worship", false);
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     /** schedule.at is an ISO-8601 UTC string in Capacitor's store. */
@@ -107,11 +132,25 @@ public class AdhanBootReceiver extends BroadcastReceiver {
             if (schedule == null) return 0;
             String at = schedule.optString("at", "");
             if (at.isEmpty()) return 0;
-            SimpleDateFormat fmt = new SimpleDateFormat(
-                    "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US);
-            fmt.setTimeZone(TimeZone.getTimeZone("UTC"));
-            Date parsed = fmt.parse(at);
-            return parsed != null ? parsed.getTime() : 0;
+            // Army29 boot prune: Capacitor versions serialize `at`
+            // with/without millis and with offsets; the single
+            // SSS'Z' pattern silently skipped those entries and
+            // the stale flood survived the prune.
+            String[] patterns = {
+                "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
+                "yyyy-MM-dd'T'HH:mm:ss'Z'",
+                "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
+                "yyyy-MM-dd'T'HH:mm:ssXXX",
+            };
+            for (String pattern : patterns) {
+                try {
+                    SimpleDateFormat fmt = new SimpleDateFormat(pattern, Locale.US);
+                    fmt.setTimeZone(TimeZone.getTimeZone("UTC"));
+                    Date parsed = fmt.parse(at);
+                    if (parsed != null) return parsed.getTime();
+                } catch (Exception ignored) { }
+            }
+            return 0;
         } catch (Exception e) {
             return 0;
         }

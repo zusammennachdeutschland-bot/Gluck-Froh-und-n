@@ -1,0 +1,32 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <!-- Widget Labels (army31 #9) -->
+    <string name="widget_name_teacher_overview">Lehrer-Übersicht</string>
+    <string name="widget_name_today_lessons">Heutige Lektionen</string>
+    <string name="widget_name_upcoming_lessons">Kommende Lektionen</string>
+    <string name="widget_name_revenue_tracker">Einnahmen-Tracker</string>
+    <string name="widget_name_payment_tracker">Zahlungs-Tracker</string>
+    <string name="widget_name_quick_actions">Schnelle Anwesenheit</string>
+    <string name="widget_name_current_lesson">Aktuelle Lektion</string>
+    <string name="widget_name_todo_tasks">Aufgaben</string>
+    <string name="widget_name_contact_remind">Kontakt &amp; Erinnerungen</string>
+    <string name="widget_name_interactive_schedule">Interaktiver Stundenplan</string>
+    <string name="widget_name_installments_payments">Raten &amp; Rechnungen</string>
+    <string name="widget_name_quick_transactions">Schnelle Buchungen</string>
+    <string name="widget_name_prayer_times">Gebetszeiten</string>
+
+    <!-- Widget Descriptions -->
+    <string name="widget_desc_teacher_overview">Tageslektionen, Schülerzahl, Anwesenheitsquote, Monatseinnahmen und überfällige Zahlungen im Überblick.</string>
+    <string name="widget_desc_today_lessons">Heutige Lektionen mit Live-Status ansehen.</string>
+    <string name="widget_desc_upcoming_lessons">Kommende Lektionen und Schülerzahlen ansehen.</string>
+    <string name="widget_desc_revenue_tracker">Tägliche, wöchentliche und monatliche Einnahmen gegen das Ziel verfolgen.</string>
+    <string name="widget_desc_payment_tracker">Überfällige Schülerzahlungen und offene Beträge überwachen.</string>
+    <string name="widget_desc_quick_actions">Schnellzugriff: Lektionen starten, Schüler anlegen, Zahlungen einziehen, Nachrichten senden.</string>
+    <string name="widget_desc_current_lesson">Live-Stoppuhr, Gruppenname und Anwesenheit der aktuellen Lektion.</string>
+    <string name="widget_desc_todo_tasks">Schnellzugriff auf offene Lehreraufgaben.</string>
+    <string name="widget_desc_contact_remind">WhatsApp, Anrufe und Erinnerungen für die heutigen Schüler mit einem Tipp.</string>
+    <string name="widget_desc_interactive_schedule">Vollständigen Stundenplan durchsehen und Tage direkt vom Startbildschirm wechseln.</string>
+    <string name="widget_desc_installments_payments">Fällige Raten, wiederkehrende Rechnungen und überfällige Zahlungen überwachen.</string>
+    <string name="widget_desc_quick_transactions">Sofortzugriff zum Erfassen von Einnahmen, Ausgaben und Schülerzahlungen.</string>
+    <string name="widget_desc_prayer_times">Nächstes Gebet, Uhrzeit und Countdown</string>
+</resources>

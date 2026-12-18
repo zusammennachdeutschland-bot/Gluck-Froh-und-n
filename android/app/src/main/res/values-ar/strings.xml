@@ -1,0 +1,32 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <!-- Widget Labels (army31 #9: picker strings follow phone language) -->
+    <string name="widget_name_teacher_overview">نظرة عامة على شغل المدرس</string>
+    <string name="widget_name_today_lessons">حصص النهاردة</string>
+    <string name="widget_name_upcoming_lessons">الحصص الجاية</string>
+    <string name="widget_name_revenue_tracker">متابعة الدخل</string>
+    <string name="widget_name_payment_tracker">متابعة المدفوعات</string>
+    <string name="widget_name_quick_actions">حضور سريع</string>
+    <string name="widget_name_current_lesson">الحصة الحالية</string>
+    <string name="widget_name_todo_tasks">مهام</string>
+    <string name="widget_name_contact_remind">تواصل وتذكير</string>
+    <string name="widget_name_interactive_schedule">الجدول التفاعلي الكامل</string>
+    <string name="widget_name_installments_payments">الأقساط والفواتير</string>
+    <string name="widget_name_quick_transactions">إيداع ومعاملات سريعة</string>
+    <string name="widget_name_prayer_times">مواقيت الصلاة</string>
+
+    <!-- Widget Descriptions -->
+    <string name="widget_desc_teacher_overview">ملخص حصص اليوم وعدد الطلاب ونسبة الحضور ودخل الشهر والمدفوعات المتأخرة.</string>
+    <string name="widget_desc_today_lessons">شوف حصص النهاردة وحالتها أول بأول.</string>
+    <string name="widget_desc_upcoming_lessons">شوف الحصص الجاية وعدد الطلاب فيها.</string>
+    <string name="widget_desc_revenue_tracker">تابع الدخل اليومي والأسبوعي والشهري مقارنة بالهدف.</string>
+    <string name="widget_desc_payment_tracker">تابع المدفوعات المتأخرة والأرصدة المستحقة.</string>
+    <string name="widget_desc_quick_actions">اختصارات سريعة لبدء الحصص وإضافة الطلاب وتحصيل المدفوعات وإرسال الرسائل.</string>
+    <string name="widget_desc_current_lesson">مؤقّت مباشر واسم المجموعة والحضور للحصة الحالية.</string>
+    <string name="widget_desc_todo_tasks">وصول سريع لمهام المدرس المفتوحة.</string>
+    <string name="widget_desc_contact_remind">واتساب ومكالمات وتذكير بحصص النهاردة بضغطة واحدة.</string>
+    <string name="widget_desc_interactive_schedule">تصفح الجدول الكامل وغيّر الأيام المعروضة من الشاشة الرئيسية.</string>
+    <string name="widget_desc_installments_payments">تابع الأقساط والفواتير المتكررة والمدفوعات المتأخرة.</string>
+    <string name="widget_desc_quick_transactions">اختصارات فورية لتسجيل الدخل والمصروفات ومدفوعات الطلاب.</string>
+    <string name="widget_desc_prayer_times">الصلاة الجاية ووقتها والعد التنازلي</string>
+</resources>

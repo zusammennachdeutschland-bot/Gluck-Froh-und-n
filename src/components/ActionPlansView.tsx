@@ -617,7 +617,7 @@ export const ActionPlansView: React.FC<ActionPlansViewProps> = ({
           <select
             value={classFilter}
             onChange={e => setClassFilter(e.target.value)}
-            className="px-2 py-1 bg-surface-hover border border-surface-border rounded-lg text-[10px] font-bold text-text-main focus:ring-1 focus:ring-primary focus:border-primary cursor-pointer"
+            className="min-h-[44px] max-w-full min-w-0 px-2 py-1 bg-surface-hover border border-surface-border rounded-lg text-[10px] font-bold text-text-main focus:ring-1 focus:ring-primary focus:border-primary cursor-pointer"
           >
             <option value="ALL">{_t('جميع الفصول', 'All Classes', 'Alle Klassen')} ({availableClasses.length})</option>
             {availableClasses.map(c => (
@@ -629,7 +629,7 @@ export const ActionPlansView: React.FC<ActionPlansViewProps> = ({
           <select
             value={teacherFilter}
             onChange={e => setTeacherFilter(e.target.value)}
-            className="px-2 py-1 bg-surface-hover border border-surface-border rounded-lg text-[10px] font-bold text-text-main focus:ring-1 focus:ring-primary focus:border-primary cursor-pointer"
+            className="min-h-[44px] max-w-full min-w-0 px-2 py-1 bg-surface-hover border border-surface-border rounded-lg text-[10px] font-bold text-text-main focus:ring-1 focus:ring-primary focus:border-primary cursor-pointer"
           >
             <option value="ALL">{_t('جميع المعلمين', 'All Teachers', 'Alle Lehrer')}</option>
             {teachersList.map((t: any) => (
@@ -817,7 +817,7 @@ export const ActionPlansView: React.FC<ActionPlansViewProps> = ({
       {/* ================= MODAL: CREATE / EDIT ACTION PLAN ================= */}
       {isCreateModalOpen && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 animate-fade-in">
-          <div className="bg-surface border border-surface-border rounded-2xl w-full max-w-xl p-3.5 shadow-2xl space-y-2.5 max-h-[90vh] flex flex-col">
+          <div className="bg-surface border border-surface-border rounded-2xl w-full max-w-xl p-3.5 shadow-2xl space-y-2.5 max-h-[90dvh] flex flex-col">
             {/* Header */}
             <div className="flex items-center justify-between border-b border-surface-border pb-2.5">
               <div className="flex items-center gap-2">
@@ -1049,7 +1049,7 @@ export const ActionPlansView: React.FC<ActionPlansViewProps> = ({
       {/* ================= MODAL: ADD WEEKLY PROGRESS LOG ================= */}
       {isLogModalOpen && selectedPlanForLog && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 animate-fade-in">
-          <div className="bg-surface border border-surface-border rounded-2xl w-full max-w-lg p-3.5 shadow-2xl space-y-2.5">
+          <div className="bg-surface border border-surface-border rounded-2xl w-full max-w-lg p-3.5 shadow-2xl space-y-2.5 max-h-[90dvh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-surface-border pb-2.5">
               <div className="flex items-center gap-2">
                 <span className="p-1.5 bg-emerald-500/10 text-emerald-600 rounded-xl">
@@ -1218,7 +1218,7 @@ export const ActionPlansView: React.FC<ActionPlansViewProps> = ({
 
         return (
           <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-3 animate-fade-in overflow-y-auto">
-            <div className="bg-white text-slate-900 rounded-2xl w-full max-w-4xl p-4 shadow-2xl space-y-3 max-h-[92vh] flex flex-col">
+            <div className="bg-white text-slate-900 rounded-2xl w-full max-w-4xl p-4 shadow-2xl space-y-3 max-h-[92dvh] flex flex-col">
               {/* Action Header */}
               <div className="flex flex-col md:flex-row md:items-center justify-between border-b border-slate-200 pb-3 gap-2 print:hidden">
                 <div className="flex items-center gap-2">
@@ -1414,16 +1414,16 @@ export const ActionPlansView: React.FC<ActionPlansViewProps> = ({
 
                 {/* Printable Table */}
                 <div className="overflow-x-auto">
-                  <table className="w-full text-[10px] text-right border-collapse border border-slate-300">
+                  <table className="w-full min-w-[760px] text-[10px] text-right border-collapse border border-slate-300">
                     <thead>
                       <tr className="bg-emerald-700 text-white font-black text-[10px]">
-                        <th className="p-1.5 border border-slate-300 w-7 text-center">#</th>
-                        <th className="p-1.5 border border-slate-300 w-28">اسم الطالب</th>
-                        <th className="p-1.5 border border-slate-300 w-14 text-center">الفصل</th>
-                        <th className="p-1.5 border border-slate-300 w-24">المعلم المسؤول</th>
-                        <th className="p-1.5 border border-slate-300">نقاط الضعف المرصودة</th>
-                        <th className="p-1.5 border border-slate-300">الإجراءات والحلول المتخذة</th>
-                        <th className="p-1.5 border border-slate-300 w-20 text-center">الحالة الحالية</th>
+                        <th scope="col" className="p-1.5 border border-slate-300 w-7 text-center">#</th>
+                        <th scope="col" className="p-1.5 border border-slate-300 w-28">اسم الطالب</th>
+                        <th scope="col" className="p-1.5 border border-slate-300 w-14 text-center">الفصل</th>
+                        <th scope="col" className="p-1.5 border border-slate-300 w-24">المعلم المسؤول</th>
+                        <th scope="col" className="p-1.5 border border-slate-300">نقاط الضعف المرصودة</th>
+                        <th scope="col" className="p-1.5 border border-slate-300">الإجراءات والحلول المتخذة</th>
+                        <th scope="col" className="p-1.5 border border-slate-300 w-20 text-center">الحالة الحالية</th>
                       </tr>
                     </thead>
                     <tbody>

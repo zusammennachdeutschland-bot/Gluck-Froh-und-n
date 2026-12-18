@@ -18,7 +18,7 @@ import { getGroupCycleInfo, isGroupPerLesson, getLessonSessionNumber, compareLes
 import { buildWhatsAppUrl, whatsAppLinkTarget, openWhatsAppUrl, buildWhatsAppGroupUrl, copyTextThenOpenWhatsApp } from '../utils/phoneUtils';
 import { resolveGroupInviteLink } from '../utils/reportCardShare';
 import { isLikelyFemaleStudent } from '../utils/genderUtils';
-import { transliterateArabicNameToEnglish } from '../utils/nameUtils';
+import { transliterateArabicNameToEnglish, normalizeSearchText } from '../utils/nameUtils';
 import { GroupWeeklySessionsPanel } from './GroupWeeklySessionsPanel';
 import { inAppConfirm, inAppToast } from '../shared/inAppDialog';
 import { useLocalToast } from '../shared/useLocalToast';
@@ -88,7 +88,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
 
   const groupLessons = lessons
     .filter(l => l.groupId === group.id && l.status !== 'cancelled')
-    .sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.time || '').localeCompare(a.time || ''));
+    .sort((a, b) => compareLessonsChronologically(b, a)); // Fix165-L
 
   const groupLessonsWithRecordings = groupLessons.filter(l => {
     const r1 = l.recordingLink?.trim() || l.report?.recordingLink?.trim();
@@ -216,6 +216,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
 
   const handleAddNewStudentToGroup = (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmittingStudent) return; // Pass12 P3-6
     if (!newStudentName.trim()) return;
     if (!newStudentPhone.trim()) {
       inAppToast(_t('رقم هاتف أو واتساب ولي الأمر مطلوب!', 'Parent phone number is required!', 'Telefonnummer der Eltern ist erforderlich!'));
@@ -269,7 +270,9 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
     const student = students.find(s => s.id === studentId);
     if (!student) return;
 
-    moveStudent(studentId, group.id); // S8-77: official move logic (history/pricing/portal)
+    // P2-3: moveStudent refuses a duplicate name in this group —
+    // only toast success when it actually moved.
+    if (!moveStudent(studentId, group.id)) return; // S8-77
     showStudentActionSuccess(_t(`تم ضم الطالب ${student.name} إلى المجموعة!`, `Student ${student.name} assigned to group!`, `Schüler ${student.name} zugewiesen!`), 3000);
     /* confetti removed */
   };
@@ -280,7 +283,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
       `Are you sure you want to remove ${studentName} from this group? (Student will remain in the app as unassigned)`,
       `Möchten Sie ${studentName} aus dieser Gruppe entfernen?`
     ))) {
-      moveStudent(studentId, ''); // S8-77/S8-78: explicit no-group via move logic
+      if (!moveStudent(studentId, '')) return; // S8-77/S8-78; refusal toasted by context
       showStudentActionSuccess(_t(`تمت إزالة ${studentName} من المجموعة.`, `${studentName} removed from group.`, `${studentName} entfernt.`), 2500);
     }
   };
@@ -288,8 +291,8 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
   const availableExistingStudents = students.filter(s => s.groupId !== group.id && !s.deleted && s.status !== 'archived');
   const filteredExistingStudents = availableExistingStudents.filter(s => {
     if (!existingStudentSearch.trim()) return true;
-    const query = existingStudentSearch.toLowerCase().trim();
-    return (s.name || '').toLowerCase().includes(query) || (s.parentPhone || '').includes(query);
+    const query = normalizeSearchText(existingStudentSearch);
+    return normalizeSearchText(s.name).includes(query) || (s.parentPhone || '').replace(/\D/g, '').includes(query.replace(/\D/g, '') || query);
   });
 
   const handleSubmit = (data: GroupFormData) => {
@@ -347,6 +350,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
       onBack={onClose}
       backLabel={_t('رجوع', 'Back', 'Zurück')}
       width="wide"
+      flushBottom
     >
       <div
         onTouchStart={(e) => e.stopPropagation()}
@@ -399,7 +403,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
                   href={buildWhatsAppGroupUrl(group.whatsAppGroupLink)}
                   target={whatsAppLinkTarget(buildWhatsAppGroupUrl(group.whatsAppGroupLink))}
                   rel="noopener noreferrer"
-                  className="p-1.5 sm:p-2 rounded-xl text-primary bg-primary-soft hover:bg-primary-soft/80 border border-primary-border/40 transition-all flex items-center gap-1 text-[11px] font-bold"
+                  className="min-h-[44px] min-w-[44px] p-1.5 sm:p-2 rounded-xl text-primary bg-primary-soft hover:bg-primary-soft/80 border border-primary-border/40 transition-all flex items-center gap-1 text-[11px] font-bold"
                   title={_t('فتح جروب واتساب للمجموعة', 'Open WhatsApp Group', 'WhatsApp-Gruppe öffnen')}
                 >
                   <MessageCircle className="w-4 h-4" />
@@ -467,7 +471,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
           <button
             type="button"
             onClick={() => setActiveTab('details')}
-            className={`pb-2.5 px-3 font-black text-xs border-b-2 transition-all cursor-pointer flex items-center gap-1.5 ${
+            className={`min-h-[44px] pb-2.5 px-3 font-black text-xs border-b-2 transition-all cursor-pointer flex items-center gap-1.5 ${
               activeTab === 'details'
                 ? 'border-primary text-primary'
                 : 'border-transparent text-text-muted hover:text-text-main'
@@ -480,7 +484,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
           <button
             type="button"
             onClick={() => setActiveTab('recordings')}
-            className={`pb-2.5 px-3 font-black text-xs border-b-2 transition-all cursor-pointer flex items-center gap-1.5 ${
+            className={`min-h-[44px] pb-2.5 px-3 font-black text-xs border-b-2 transition-all cursor-pointer flex items-center gap-1.5 ${
               activeTab === 'recordings'
                 ? 'border-primary text-primary'
                 : 'border-transparent text-text-muted hover:text-text-main'
@@ -499,7 +503,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
         </div>
 
         {/* Body Content */}
-        <div className="overflow-y-auto flex-1 p-3.5 sm:p-4">
+        <div className={`overflow-y-auto flex-1 p-3.5 sm:p-4 ${activeTab === 'details' ? '' : 'pb-[max(14px,env(safe-area-inset-bottom,14px))]'}`}>
           {activeTab === 'details' ? (
             <div className="space-y-4">
               {/* Dedicated Upcoming Cycle Adjuster Card */}
@@ -507,10 +511,10 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
                 <div className="p-3 sm:p-3.5 bg-gradient-to-r from-primary/10 via-primary/5 to-surface border border-primary/30 rounded-2xl space-y-2.5 shadow-xs">
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2">
-                      <div className="w-8 h-8 rounded-xl bg-primary text-white flex items-center justify-center font-black text-xs shadow-2xs">
+                      <div className="w-8 h-8 shrink-0 rounded-xl bg-primary text-white flex items-center justify-center font-black text-xs shadow-2xs">
                         {selectedUpcomingCycleNumber}
                       </div>
-                      <div>
+                      <div className="min-w-0">
                         <h4 className="text-xs font-black text-text-main flex items-center gap-1.5">
                           <Sparkles className="w-3.5 h-3.5 text-primary shrink-0" />
                           <span>{_t('رقم السايكل / الحصة القادمة للمجموعة', 'Upcoming Session in Cycle', 'Nächste Sitzungsnummer')}</span>
@@ -532,7 +536,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
                         key={num}
                         type="button"
                         onClick={() => setSelectedUpcomingCycleNumber(num)}
-                        className={`min-w-[44px] h-8 px-2.5 text-xs font-black rounded-lg transition-all cursor-pointer flex items-center justify-center gap-1 ${
+                        className={`min-h-[44px] min-w-[44px] h-8 px-2.5 text-xs font-black rounded-lg transition-all cursor-pointer flex items-center justify-center gap-1 ${
                           selectedUpcomingCycleNumber === num
                             ? 'bg-primary text-white shadow-2xs scale-105 ring-2 ring-primary/30'
                             : 'bg-surface hover:bg-slate-200 dark:hover:bg-slate-800 text-text-main border border-surface-border'
@@ -548,7 +552,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
                     <button
                       type="button"
                       onClick={() => handleApplyUpcomingCycleNumber(selectedUpcomingCycleNumber)}
-                      className="flex-1 py-2 px-3 bg-primary hover:bg-primary-hover text-white font-black text-xs rounded-xl flex items-center justify-center gap-1.5 shadow-sm transition-all cursor-pointer active:scale-98"
+                      className="min-h-[44px] flex-1 py-2 px-3 bg-primary hover:bg-primary-hover text-white font-black text-xs rounded-xl flex items-center justify-center gap-1.5 shadow-sm transition-all cursor-pointer active:scale-98"
                     >
                       <Check className="w-3.5 h-3.5" />
                       <span>{_t(`💾 حفظ وتطبيق رقم السايكل القادمة (${selectedUpcomingCycleNumber} من ${cycleTotalSessions})`, `Save & Apply Next Session (${selectedUpcomingCycleNumber}/${cycleTotalSessions})`, `Nächste Sitzung speichern (${selectedUpcomingCycleNumber})`)}</span>
@@ -579,7 +583,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
                   <button
                     type="button"
                     onClick={() => setShowAddStudentSection(prev => !prev)}
-                    className="inline-flex items-center gap-1 text-[11px] font-black text-primary bg-primary/10 hover:bg-primary/20 active:scale-95 px-2.5 py-1 rounded-lg border border-primary/25 transition-all cursor-pointer shadow-2xs"
+                    className="min-h-[44px] inline-flex items-center gap-1 text-[11px] font-black text-primary bg-primary/10 hover:bg-primary/20 active:scale-95 px-2.5 py-1 rounded-lg border border-primary/25 transition-all cursor-pointer shadow-2xs"
                   >
                     <UserPlus className="w-3.5 h-3.5" />
                     <span>{_t('+ إضافة طالب للجروب', '+ Add Student to Group', '+ Schüler hinzufügen')}</span>
@@ -602,7 +606,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
                       <button
                         type="button"
                         onClick={() => setAddStudentSubTab('new')}
-                        className={`flex-1 py-1.5 px-2 rounded-lg font-black transition-all flex items-center justify-center gap-1 cursor-pointer ${
+                        className={`min-h-[44px] flex-1 py-1.5 px-2 rounded-lg font-black transition-all flex items-center justify-center gap-1 cursor-pointer ${
                           addStudentSubTab === 'new'
                             ? 'bg-primary text-white shadow-2xs'
                             : 'text-text-muted hover:text-text-main'
@@ -615,7 +619,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
                       <button
                         type="button"
                         onClick={() => setAddStudentSubTab('existing')}
-                        className={`flex-1 py-1.5 px-2 rounded-lg font-black transition-all flex items-center justify-center gap-1 cursor-pointer ${
+                        className={`min-h-[44px] flex-1 py-1.5 px-2 rounded-lg font-black transition-all flex items-center justify-center gap-1 cursor-pointer ${
                           addStudentSubTab === 'existing'
                             ? 'bg-primary text-white shadow-2xs'
                             : 'text-text-muted hover:text-text-main'
@@ -630,11 +634,11 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
                     {addStudentSubTab === 'new' ? (
                       <div className="space-y-2.5">
                         <div className="space-y-1">
-                          <label className="text-[11px] font-bold text-text-main flex items-center justify-between">
+                          <label htmlFor="fld-groupprofilemodal-1" className="text-[11px] font-bold text-text-main flex items-center justify-between">
                             <span>{_t('اسم الطالب *', 'Student Name *', 'Name des Schülers *')}</span>
                             <span className="text-[10px] text-text-muted">{_t('يُحفظ في بيانات البرنامج والمجموعة', 'Saved to App & Group', 'Wird gespeichert')}</span>
                           </label>
-                          <input
+                          <input id="fld-groupprofilemodal-1"
                             type="text"
                             placeholder={_t('مثال: سيف طارق', 'e.g. Saif Tarek', 'z.B. Saif Tarek')}
                             value={newStudentName}
@@ -648,21 +652,21 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
                                 setNewStudentCertName(transliterateArabicNameToEnglish(val));
                               }
                             }}
-                            className="w-full px-3 py-2 bg-surface border border-surface-border rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-primary"
+                            className="min-h-[44px] w-full px-3 py-2 bg-surface border border-surface-border rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-primary"
                           />
                         </div>
 
                         <div className="grid grid-cols-2 gap-2">
                           <div className="space-y-1">
-                            <label className="text-[11px] font-bold text-text-main">
+                            <label htmlFor="fld-groupprofilemodal-2" className="text-[11px] font-bold text-text-main">
                               {_t('هاتف / واتساب ولي الأمر *', 'Parent Phone / WA *', 'Eltern Telefon *')}
                             </label>
-                            <input
+                            <input id="fld-groupprofilemodal-2"
                               type="tel"
                               placeholder="01xxxxxxxxx / +20..."
                               value={newStudentPhone}
                               onChange={(e) => setNewStudentPhone(e.target.value)}
-                              className="w-full px-3 py-2 bg-surface border border-surface-border rounded-xl text-xs font-mono font-semibold focus:outline-none focus:ring-2 focus:ring-primary"
+                              className="min-h-[44px] w-full px-3 py-2 bg-surface border border-surface-border rounded-xl text-xs font-mono font-semibold focus:outline-none focus:ring-2 focus:ring-primary"
                             />
                           </div>
 
@@ -677,7 +681,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
                                   setNewStudentGender('male');
                                   setHasManualGender(true);
                                 }}
-                                className={`py-2 rounded-xl text-xs font-bold border transition-all cursor-pointer flex items-center justify-center gap-1 ${
+                                className={`min-h-[44px] py-2 rounded-xl text-xs font-bold border transition-all cursor-pointer flex items-center justify-center gap-1 ${
                                   newStudentGender === 'male'
                                     ? 'bg-blue-600 text-white border-blue-600 shadow-2xs'
                                     : 'bg-surface text-text-muted border-surface-border'
@@ -692,7 +696,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
                                   setNewStudentGender('female');
                                   setHasManualGender(true);
                                 }}
-                                className={`py-2 rounded-xl text-xs font-bold border transition-all cursor-pointer flex items-center justify-center gap-1 ${
+                                className={`min-h-[44px] py-2 rounded-xl text-xs font-bold border transition-all cursor-pointer flex items-center justify-center gap-1 ${
                                   newStudentGender === 'female'
                                     ? 'bg-rose-600 text-white border-rose-600 shadow-2xs'
                                     : 'bg-surface text-text-muted border-surface-border'
@@ -715,7 +719,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
                                   setNewStudentCertName(transliterateArabicNameToEnglish(newStudentName.trim()));
                                 }
                               }}
-                              className="text-[10px] text-primary hover:underline flex items-center gap-0.5 cursor-pointer font-normal"
+                              className="min-h-[44px] text-[10px] text-primary hover:underline flex items-center gap-0.5 cursor-pointer font-normal"
                             >
                               <Sparkles className="w-3 h-3" />
                               <span>{_t('توليد بالإنجليزية', 'Auto-Generate', 'Generieren')}</span>
@@ -726,7 +730,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
                             placeholder={transliterateArabicNameToEnglish(newStudentName) || 'e.g. Saif Tarek'}
                             value={newStudentCertName}
                             onChange={(e) => setNewStudentCertName(e.target.value)}
-                            className="w-full px-3 py-2 bg-surface border border-surface-border rounded-xl text-xs font-mono font-semibold focus:outline-none focus:ring-2 focus:ring-primary"
+                            className="min-h-[44px] w-full px-3 py-2 bg-surface border border-surface-border rounded-xl text-xs font-mono font-semibold focus:outline-none focus:ring-2 focus:ring-primary"
                           />
                         </div>
 
@@ -740,7 +744,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
                             <button
                               type="button"
                               onClick={() => setNewStudentRecurrence('weekly')}
-                              className={`py-1.5 px-1 rounded-lg text-xs font-bold border transition-all text-center cursor-pointer ${
+                              className={`min-h-[44px] py-1.5 px-1 rounded-lg text-xs font-bold border transition-all text-center cursor-pointer ${
                                 newStudentRecurrence === 'weekly'
                                   ? 'bg-primary text-white border-primary shadow-xs'
                                   : 'bg-surface text-text-muted hover:text-text-main border-surface-border'
@@ -752,7 +756,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
                             <button
                               type="button"
                               onClick={() => setNewStudentRecurrence('biweekly_a')}
-                              className={`py-1.5 px-1 rounded-lg text-xs font-bold border transition-all text-center cursor-pointer ${
+                              className={`min-h-[44px] py-1.5 px-1 rounded-lg text-xs font-bold border transition-all text-center cursor-pointer ${
                                 newStudentRecurrence === 'biweekly_a'
                                   ? 'bg-sky-600 text-white border-sky-600 shadow-xs'
                                   : 'bg-surface text-text-muted hover:text-text-main border-surface-border'
@@ -764,7 +768,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
                             <button
                               type="button"
                               onClick={() => setNewStudentRecurrence('biweekly_b')}
-                              className={`py-1.5 px-1 rounded-lg text-xs font-bold border transition-all text-center cursor-pointer ${
+                              className={`min-h-[44px] py-1.5 px-1 rounded-lg text-xs font-bold border transition-all text-center cursor-pointer ${
                                 newStudentRecurrence === 'biweekly_b'
                                   ? 'bg-purple-600 text-white border-purple-600 shadow-xs'
                                   : 'bg-surface text-text-muted hover:text-text-main border-surface-border'
@@ -780,8 +784,9 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
                           <button
                             type="button"
                             onClick={handleAddNewStudentToGroup}
-                            disabled={isSubmittingStudent || !newStudentName.trim() || !newStudentPhone.trim()}
-                            className="flex-1 bg-primary hover:bg-primary-hover disabled:opacity-50 text-white font-black text-xs py-2.5 px-3 rounded-xl shadow-md transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+                            disabled={!newStudentName.trim() || !newStudentPhone.trim()}
+                            aria-disabled={isSubmittingStudent}
+                            className="min-h-[44px] flex-1 bg-primary hover:bg-primary-hover aria-disabled:opacity-50 disabled:opacity-50 text-white font-black text-xs py-2.5 px-3 rounded-xl shadow-md transition-all flex items-center justify-center gap-1.5 cursor-pointer"
                           >
                             <UserPlus className="w-3.5 h-3.5" />
                             <span>{_t('✓ إضافة وحفظ في بيانات البرنامج والجروب', 'Save to App & Group', 'Speichern & Hinzufügen')}</span>
@@ -789,7 +794,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
                           <button
                             type="button"
                             onClick={() => setShowAddStudentSection(false)}
-                            className="px-3 py-2.5 bg-surface hover:bg-surface-hover text-text-muted text-xs font-bold rounded-xl border border-surface-border transition-all cursor-pointer"
+                            className="min-h-[44px] px-3 py-2.5 bg-surface hover:bg-surface-hover text-text-muted text-xs font-bold rounded-xl border border-surface-border transition-all cursor-pointer"
                           >
                             {_t('إلغاء', 'Cancel', 'Abbrechen')}
                           </button>
@@ -799,13 +804,13 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
                       /* Sub-tab 2: Assign Existing Student */
                       <div className="space-y-2.5">
                         <div className="relative">
-                          <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-text-muted" />
-                          <input
+                          <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-text-muted" />
+                          <input inputMode="tel" autoComplete="tel"
                             type="text"
                             placeholder={_t('بحث عن طالب بالاسم أو الهاتف...', 'Search by student name or phone...', 'Schüler suchen...')}
                             value={existingStudentSearch}
                             onChange={(e) => setExistingStudentSearch(e.target.value)}
-                            className="w-full pl-8 pr-3 py-2 bg-surface border border-surface-border rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-primary"
+                            className="min-h-[44px] w-full pl-8 pr-3 py-2 bg-surface border border-surface-border rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-primary"
                           />
                         </div>
 
@@ -831,7 +836,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
                                   <button
                                     type="button"
                                     onClick={() => handleAddExistingStudentToGroup(s.id)}
-                                    className="px-2.5 py-1.5 bg-primary hover:bg-primary-hover text-white font-bold text-[11px] rounded-lg transition-all flex items-center gap-1 cursor-pointer shrink-0 shadow-2xs"
+                                    className="min-h-[44px] px-2.5 py-1.5 bg-primary hover:bg-primary-hover text-white font-bold text-[11px] rounded-lg transition-all flex items-center gap-1 cursor-pointer shrink-0 shadow-2xs"
                                   >
                                     <Plus className="w-3 h-3" />
                                     <span>{_t('ضم للجروب', 'Assign', 'Hinzufügen')}</span>
@@ -853,7 +858,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
                           setShowAddStudentSection(false);
                           setShowFullAddStudentModal(true);
                         }}
-                        className="text-primary font-black hover:underline flex items-center gap-1 cursor-pointer"
+                        className="min-h-[44px] text-primary font-black hover:underline flex items-center gap-1 cursor-pointer"
                       >
                         <span>{_t('فتح نموذج الطالب الكامل ↗', 'Open Full Student Form ↗', 'Vollständiges Formular ↗')}</span>
                       </button>
@@ -870,7 +875,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
                       <button
                         type="button"
                         onClick={() => setShowAddStudentSection(true)}
-                        className="mt-2 text-[11px] font-black text-primary hover:underline inline-flex items-center gap-1 cursor-pointer"
+                        className="min-h-[44px] mt-2 text-[11px] font-black text-primary hover:underline inline-flex items-center gap-1 cursor-pointer"
                       >
                         <UserPlus className="w-3.5 h-3.5" />
                         <span>{_t('إضافة أول طالب للجروب الآن', 'Add first student now', 'Ersten Schüler hinzufügen')}</span>
@@ -885,7 +890,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
                         <button
                           type="button"
                           onClick={() => setSelectedStudentForProfile(s)}
-                          className="min-w-0 flex-1 text-right flex items-center justify-between gap-2 cursor-pointer focus:outline-none"
+                          className="min-h-[44px] min-w-0 flex-1 text-right flex items-center justify-between gap-2 cursor-pointer focus:outline-none"
                           title={_t('انقر لفتح صفحة ملف الطالب الكاملة', 'Click to open student profile', 'Klicken, um Schülerprofil zu öffnen')}
                         >
                           <div className="min-w-0">
@@ -921,7 +926,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
                               e.stopPropagation();
                               handleRemoveStudentFromGroup(s.id, s.name);
                             }}
-                            className="p-1.5 text-text-muted hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-lg transition-colors cursor-pointer"
+                            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center p-1.5 text-text-muted hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-lg transition-colors cursor-pointer"
                             title={_t('إزالة الطالب من هذا الجروب', 'Remove student from this group', 'Aus Gruppe entfernen')}
                           >
                             <UserMinus className="w-3.5 h-3.5" />
@@ -956,7 +961,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
                   href="https://grain.com/app/meetings"
                   target="_blank"
                   rel="noreferrer"
-                  className="px-3 py-1.5 bg-primary hover:bg-primary-hover active:scale-95 text-white font-black text-xs rounded-lg transition-all flex items-center gap-1.5 cursor-pointer shadow-xs shrink-0 whitespace-nowrap"
+                  className="min-h-[44px] px-3 py-1.5 bg-primary hover:bg-primary-hover active:scale-95 text-white font-black text-xs rounded-lg transition-all flex items-center gap-1.5 cursor-pointer shadow-xs shrink-0 whitespace-nowrap"
                 >
                   <ExternalLink className="w-3.5 h-3.5" />
                   <span>Open Grain</span>
@@ -1019,7 +1024,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
                                   setTempRec2(r2 || '');
                                 }
                               }}
-                              className="p-1 hover:bg-surface-hover rounded text-text-muted hover:text-primary transition-colors cursor-pointer"
+                              className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center p-1 hover:bg-surface-hover rounded text-text-muted hover:text-primary transition-colors cursor-pointer"
                               title={_t('تعديل روابط التسجيل', 'Edit Recording Links', 'Aufnahmelinks bearbeiten')}
                             >
                               <Edit2 className="w-3.5 h-3.5" />
@@ -1032,27 +1037,27 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
                           <div className="p-2.5 bg-primary-soft/30 dark:bg-primary-soft/10 rounded-lg border border-primary-border/40 space-y-2 animate-scale-up">
                             <div className="space-y-1.5">
                               <div>
-                                <label className="text-[10px] font-black text-text-muted block mb-0.5">
+                                <label htmlFor="fld-groupprofilemodal-3" className="text-[10px] font-black text-text-muted block mb-0.5">
                                   {_t('رابط التسجيل الأول (الجزء 1):', 'Recording Link (Part 1):', 'Aufnahmelink (Teil 1):')}
                                 </label>
-                                <input
+                                <input id="fld-groupprofilemodal-3"
                                   type="url"
                                   placeholder="https://grain.com/share/recording-1..."
                                   value={tempRec1}
                                   onChange={(e) => setTempRec1(e.target.value)}
-                                  className="w-full px-2.5 py-1.5 bg-surface border border-surface-border rounded-lg text-xs font-medium focus:ring-1 focus:ring-primary focus:outline-none"
+                                  className="min-h-[44px] w-full px-2.5 py-1.5 bg-surface border border-surface-border rounded-lg text-xs font-medium focus:ring-1 focus:ring-primary focus:outline-none"
                                 />
                               </div>
                               <div>
-                                <label className="text-[10px] font-black text-text-muted block mb-0.5">
+                                <label htmlFor="fld-groupprofilemodal-4" className="text-[10px] font-black text-text-muted block mb-0.5">
                                   {_t('رابط التسجيل الثاني (الجزء 2 - اختياري):', 'Recording Link (Part 2 - Optional):', 'Aufnahmelink (Teil 2 - Optional):')}
                                 </label>
-                                <input
+                                <input id="fld-groupprofilemodal-4"
                                   type="url"
                                   placeholder="https://grain.com/share/recording-2..."
                                   value={tempRec2}
                                   onChange={(e) => setTempRec2(e.target.value)}
-                                  className="w-full px-2.5 py-1.5 bg-surface border border-surface-border rounded-lg text-xs font-medium focus:ring-1 focus:ring-primary focus:outline-none"
+                                  className="min-h-[44px] w-full px-2.5 py-1.5 bg-surface border border-surface-border rounded-lg text-xs font-medium focus:ring-1 focus:ring-primary focus:outline-none"
                                 />
                               </div>
                             </div>
@@ -1060,14 +1065,14 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
                               <button
                                 type="button"
                                 onClick={() => setEditingLessonRecordingId(null)}
-                                className="px-2.5 py-1 bg-surface hover:bg-surface-hover text-text-muted text-[11px] font-bold rounded-md border border-surface-border cursor-pointer"
+                                className="min-h-[44px] px-2.5 py-1 bg-surface hover:bg-surface-hover text-text-muted text-[11px] font-bold rounded-md border border-surface-border cursor-pointer"
                               >
                                 {_t('إلغاء', 'Cancel', 'Abbrechen')}
                               </button>
                               <button
                                 type="button"
                                 onClick={() => handleSaveLessonRecording(lesson.id)}
-                                className="px-3 py-1 bg-primary hover:bg-primary-hover text-white text-[11px] font-black rounded-md shadow-2xs cursor-pointer flex items-center gap-1"
+                                className="min-h-[44px] px-3 py-1 bg-primary hover:bg-primary-hover text-white text-[11px] font-black rounded-md shadow-2xs cursor-pointer flex items-center gap-1"
                               >
                                 <Check className="w-3 h-3 stroke-[3]" />
                                 <span>{_t('حفظ الرابط', 'Save Link', 'Speichern')}</span>
@@ -1093,7 +1098,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
                                   href={r1}
                                   target="_blank"
                                   rel="noreferrer"
-                                  className="px-2 py-1 bg-primary hover:bg-primary-hover text-white font-black text-[11px] rounded-md transition-all flex items-center gap-1 shadow-2xs"
+                                  className="min-h-[44px] px-2 py-1 bg-primary hover:bg-primary-hover text-white font-black text-[11px] rounded-md transition-all flex items-center gap-1 shadow-2xs"
                                 >
                                   <Play className="w-3 h-3 fill-white" />
                                   <span>{r2 ? _t('الجزء 1', 'Part 1', 'Teil 1') : _t('مشاهدة التسجيل', 'Watch Recording', 'Aufnahme ansehen')}</span>
@@ -1101,7 +1106,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
                                 <button
                                   type="button"
                                   onClick={() => handleCopyLink(lesson, r1)}
-                                  className="p-1 hover:bg-primary-soft text-primary rounded cursor-pointer transition-colors"
+                                  className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center p-1 hover:bg-primary-soft text-primary rounded cursor-pointer transition-colors"
                                   title={_t('نسخ رابط الجزء 1', 'Copy Part 1 Link', 'Link kopieren')}
                                 >
                                   {copiedLessonId === `${lesson.id}_${r1}` ? (
@@ -1119,7 +1124,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
                                   href={r2}
                                   target="_blank"
                                   rel="noreferrer"
-                                  className="px-2 py-1 bg-primary hover:bg-primary-hover text-white font-black text-[11px] rounded-md transition-all flex items-center gap-1 shadow-2xs"
+                                  className="min-h-[44px] px-2 py-1 bg-primary hover:bg-primary-hover text-white font-black text-[11px] rounded-md transition-all flex items-center gap-1 shadow-2xs"
                                 >
                                   <Play className="w-3 h-3 fill-white" />
                                   <span>{_t('الجزء 2', 'Part 2', 'Teil 2')}</span>
@@ -1127,7 +1132,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
                                 <button
                                   type="button"
                                   onClick={() => handleCopyLink(lesson, r2)}
-                                  className="p-1 hover:bg-primary-soft text-primary rounded cursor-pointer transition-colors"
+                                  className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center p-1 hover:bg-primary-soft text-primary rounded cursor-pointer transition-colors"
                                   title={_t('نسخ رابط الجزء 2', 'Copy Part 2 Link', 'Link kopieren')}
                                 >
                                   {copiedLessonId === `${lesson.id}_${r2}` ? (
@@ -1143,7 +1148,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
                             <button
                               type="button"
                               onClick={() => handleShareRecordingWhatsApp(lesson)}
-                              className="px-2.5 py-1 bg-primary hover:bg-primary-hover text-white font-bold text-[11px] rounded-lg transition-all flex items-center gap-1 cursor-pointer shadow-2xs ml-auto"
+                              className="min-h-[44px] px-2.5 py-1 bg-primary hover:bg-primary-hover text-white font-bold text-[11px] rounded-lg transition-all flex items-center gap-1 cursor-pointer shadow-2xs ml-auto"
                               title={_t('مشاركة التسجيل على الواتساب', 'Share Recording on WhatsApp', 'Auf WhatsApp teilen')}
                             >
                               <Send className="w-3 h-3" />
@@ -1159,7 +1164,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
                                 setTempRec1('');
                                 setTempRec2('');
                               }}
-                              className="w-full py-1.5 text-center text-[11px] font-bold text-primary hover:bg-primary-soft rounded-lg border border-dashed border-primary-border/60 transition-all flex items-center justify-center gap-1 cursor-pointer"
+                              className="min-h-[44px] w-full py-1.5 text-center text-[11px] font-bold text-primary hover:bg-primary-soft rounded-lg border border-dashed border-primary-border/60 transition-all flex items-center justify-center gap-1 cursor-pointer"
                             >
                               <Plus className="w-3.5 h-3.5" />
                               <span>{_t('إضافة رابط تسجيل لهذه الحصة', 'Add Recording Link', 'Aufnahmelink hinzufügen')}</span>
@@ -1181,7 +1186,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
             <button
               type="submit"
               form="group-form"
-              className="w-full bg-primary hover:bg-primary-hover active:scale-[0.99] text-white font-black text-xs sm:text-sm py-2.5 px-4 rounded-xl shadow-md transition-all flex items-center justify-center gap-2 cursor-pointer"
+              className="min-h-[44px] w-full bg-primary hover:bg-primary-hover active:scale-[0.99] text-white font-black text-xs sm:text-sm py-2.5 px-4 rounded-xl shadow-md transition-all flex items-center justify-center gap-2 cursor-pointer"
             >
               <Save className="w-4 h-4" />
               <span>{_t('حفظ التعديلات', 'Save Changes', 'Änderungen Speichern')}</span>
@@ -1191,7 +1196,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
               <button
                 type="button"
                 onClick={() => setShowReminderModal(true)}
-                className="bg-primary hover:bg-primary-hover active:scale-95 text-white font-bold text-xs py-2 px-3 rounded-lg transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs"
+                className="min-h-[44px] bg-primary hover:bg-primary-hover active:scale-95 text-white font-bold text-xs py-2 px-3 rounded-lg transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs"
               >
                 <Send className="w-3.5 h-3.5 fill-white shrink-0" />
                 <span className="truncate">{_t('تذكير الحصة', 'Send Reminder', 'Erinnerung')}</span>
@@ -1200,7 +1205,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
               <button
                 type="button"
                 onClick={() => setIsConfirmingDelete(true)}
-                className="bg-red-50 hover:bg-red-100 dark:bg-red-950/40 text-red-600 dark:text-red-400 font-bold text-xs py-2 px-3 rounded-lg transition-all flex items-center justify-center gap-1.5 cursor-pointer border border-red-200 dark:border-red-900/40"
+                className="min-h-[44px] bg-red-50 hover:bg-red-100 dark:bg-red-950/40 text-red-600 dark:text-red-400 font-bold text-xs py-2 px-3 rounded-lg transition-all flex items-center justify-center gap-1.5 cursor-pointer border border-red-200 dark:border-red-900/40"
               >
                 <Trash2 className="w-3.5 h-3.5 shrink-0" />
                 <span className="truncate">{_t('حذف المجموعة', 'Delete Group', 'Gruppe Löschen')}</span>
@@ -1228,6 +1233,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
         isOpen={isConfirmingDelete}
         itemType="group"
         itemName={group.name}
+        alreadyArchived={group.status === 'archived'}
         recordsSummary={{
           studentsCount: groupStudents.length,
           lessonsCount: lessons.filter(l => l.groupId === group.id).length,

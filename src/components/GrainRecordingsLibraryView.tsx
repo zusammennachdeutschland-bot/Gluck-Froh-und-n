@@ -22,6 +22,7 @@ import {
   Upload
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { useLocalToast } from '../shared/useLocalToast';
 import { formatCairoDateTime } from '../utils/timeUtils';
 import {
   GrainDiscoveredRecording,
@@ -79,6 +80,7 @@ import {
   getRecordingTelegramStatus,
   getRecordingYoutubeStatus,
   hasAnyRecordingMirror,
+  isStandardizedMirrorTitle,
   loadRecordingMirrors,
   type RecordingMirror
 } from '../shared/recordingMirrors';
@@ -284,6 +286,19 @@ function MirrorStatusChips({
         const ytStatus = getRecordingYoutubeStatus(seg.recordingId, mirrors);
         const dmStatus = getRecordingDailymotionStatus(seg.recordingId, mirrors);
         const tgStatus = getRecordingTelegramStatus(seg.recordingId, mirrors);
+        // FIX165-G (30 P3): apply the standardized-title ignored rule
+        // locally on ALL providers — a nonstandard recording the
+        // runner never sees (older than its 48h list, no mirror doc)
+        // showed "Dailymotion/Telegram pending" forever. Uploaded /
+        // failed / uploading artifact states are preserved.
+        const nonstandardTitle = !isStandardizedMirrorTitle(seg.title);
+        const ytIgnored =
+          ytStatus.status === 'ignored' || (nonstandardTitle && ytStatus.status === 'pending');
+        const dmIgnored =
+          dmStatus.status === 'ignored' || (nonstandardTitle && dmStatus.status === 'pending');
+        const tgIgnored =
+          tgStatus.status === 'ignored' ||
+          (nonstandardTitle && (tgStatus.status === 'pending' || tgStatus.status === 'held'));
         const partLabel = multi
           ? `${seg.slot === 'part2' ? '2' : '1'} · `
           : '';
@@ -317,13 +332,35 @@ function MirrorStatusChips({
               <>
                 <span
                   key={`${seg.recordingId}-yt`}
-                  title={tr('لم يُرفع على يوتيوب بعد — التسجيل متاح على Grain فقط', 'Not uploaded to YouTube yet — Grain only', 'Noch nicht auf YouTube — nur Grain')}
-                  className="inline-flex items-center gap-1 rounded-full bg-surface-hover text-text-muted px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap"
+                  title={
+                    ytIgnored
+                      ? tr('عنوان غير قياسي — لن يُرفع على يوتيوب', 'Nonstandard title — will not upload to YouTube', 'Nicht standardisierter Titel — kein YouTube-Upload')
+                      : ytStatus.status === 'failed'
+                        ? ytStatus.willRetry
+                          ? tr('فشل الرفع إلى يوتيوب — ستتم إعادة المحاولة', 'YouTube upload failed — will retry', 'YouTube-Upload fehlgeschlagen — wird erneut versucht')
+                          : tr('فشل الرفع إلى يوتيوب نهائياً', 'YouTube upload failed permanently', 'YouTube-Upload endgültig fehlgeschlagen')
+                        : ytStatus.status === 'uploading'
+                          ? tr('جارٍ الرفع إلى يوتيوب', 'Uploading to YouTube', 'Wird auf YouTube hochgeladen')
+                          : tr('لم يُرفع على يوتيوب بعد — التسجيل متاح على Grain فقط', 'Not uploaded to YouTube yet — Grain only', 'Noch nicht auf YouTube — nur Grain')
+                  }
+                  className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap ${ytStatus.status === 'failed' ? 'bg-red-500/10 text-red-700 dark:text-red-400' : 'bg-surface-hover text-text-muted'}`}
                 >
-                  <Clock className="w-3.5 h-3.5 shrink-0" />
+                  {ytIgnored || ytStatus.status === 'failed' ? (
+                    <XCircle className="w-3.5 h-3.5 shrink-0" />
+                  ) : (
+                    <Clock className="w-3.5 h-3.5 shrink-0" />
+                  )}
                   <span>
                     {partLabel}
-                    {tr('بانتظار يوتيوب', 'YouTube pending', 'YouTube ausstehend')}
+                    {ytIgnored
+                      ? tr('يوتيوب متجاهل', 'YouTube ignored', 'YouTube ignoriert')
+                      : ytStatus.status === 'failed'
+                        ? ytStatus.willRetry
+                          ? tr('فشل يوتيوب — إعادة محاولة', 'YouTube failed — will retry', 'YouTube fehlgeschlagen — neuer Versuch')
+                          : tr('فشل يوتيوب', 'YouTube failed', 'YouTube fehlgeschlagen')
+                        : ytStatus.status === 'uploading'
+                          ? tr('يُرفع إلى يوتيوب', 'Uploading to YouTube', 'YouTube-Upload läuft')
+                          : tr('بانتظار يوتيوب', 'YouTube pending', 'YouTube ausstehend')}
                   </span>
                 </span>
                 {/* Upload-to-YouTube-now button (2026-12-09): icon-only
@@ -331,11 +368,12 @@ function MirrorStatusChips({
                     mirror runner honours on its next run. Disabled
                     while the request is being written or already
                     pending. */}
+                {(ytStatus.status === 'pending' || (ytStatus.status === 'failed' && ytStatus.willRetry)) && isStandardizedMirrorTitle(seg.title) && (
                 <button
                   type="button"
                   key={`${seg.recordingId}-yt-upload`}
-                  disabled={youtubeUploadState.has(seg.recordingId)}
-                  onClick={() => onRequestYoutubeUpload(seg)}
+                  aria-disabled={youtubeUploadState.has(seg.recordingId)}
+                  onClick={() => { if (!youtubeUploadState.has(seg.recordingId)) onRequestYoutubeUpload(seg); }}
                   aria-label={tr(
                     `رفع الجزء ${seg.slot === 'part2' ? 'الثاني' : 'الأول'} على يوتيوب الآن`,
                     `Upload Part ${seg.slot === 'part2' ? '2' : '1'} to YouTube now`,
@@ -350,10 +388,11 @@ function MirrorStatusChips({
                         )
                       : tr('رفع على يوتيوب الآن', 'Upload to YouTube now', 'Jetzt auf YouTube hochladen')
                   }
-                  className="min-h-[44px] min-w-[44px] rounded-full bg-primary-soft text-primary border border-primary-border flex items-center justify-center cursor-pointer transition-colors hover:bg-primary hover:text-primary-fg disabled:opacity-50 disabled:cursor-default shrink-0"
+                  className="min-h-[44px] min-w-[44px] rounded-full bg-primary-soft text-primary border border-primary-border flex items-center justify-center cursor-pointer transition-colors hover:bg-primary hover:text-primary-fg aria-disabled:opacity-50 disabled:opacity-50 disabled:cursor-default shrink-0"
                 >
                   <Upload className="w-4 h-4" />
                 </button>
+                )}
               </>
             )}
             {dmStatus.status === 'uploaded' && dmStatus.dailymotionUrl ? (
@@ -379,13 +418,33 @@ function MirrorStatusChips({
             ) : (
               <span
                 key={`${seg.recordingId}-dm`}
-                title={tr('لم يُرفع على ديليموشن بعد — التسجيل متاح على Grain فقط', 'Not uploaded to Dailymotion yet — Grain only', 'Noch nicht auf Dailymotion — nur Grain')}
-                className="inline-flex items-center gap-1 rounded-full bg-surface-hover text-text-muted px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap"
+                title={
+                  dmIgnored
+                    ? tr('عنوان غير قياسي — لن يُرفع على ديليموشن', 'Nonstandard title — will not upload to Dailymotion', 'Nicht standardisierter Titel — kein Dailymotion-Upload')
+                    : dmStatus.status === 'failed'
+                      ? dmStatus.willRetry
+                        ? tr('فشل الرفع إلى ديليموشن — ستتم إعادة المحاولة', 'Dailymotion upload failed — will retry', 'Dailymotion-Upload fehlgeschlagen — wird erneut versucht')
+                        : tr('فشل الرفع إلى ديليموشن نهائياً', 'Dailymotion upload failed permanently', 'Dailymotion-Upload endgültig fehlgeschlagen')
+                      : tr('لم يُرفع على ديليموشن بعد — التسجيل متاح على Grain فقط', 'Not uploaded to Dailymotion yet — Grain only', 'Noch nicht auf Dailymotion — nur Grain')
+                }
+                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap ${dmStatus.status === 'failed' ? 'bg-red-500/10 text-red-700 dark:text-red-400' : 'bg-surface-hover text-text-muted'}`}
               >
-                <Clock className="w-3.5 h-3.5 shrink-0" />
+                {dmIgnored || dmStatus.status === 'failed' ? (
+                  <XCircle className="w-3.5 h-3.5 shrink-0" />
+                ) : (
+                  <Clock className="w-3.5 h-3.5 shrink-0" />
+                )}
                 <span>
                   {partLabel}
-                  {tr('بانتظار ديليموشن', 'Dailymotion pending', 'Dailymotion ausstehend')}
+                  {dmIgnored
+                    ? tr('ديليموشن متجاهل', 'Dailymotion ignored', 'Dailymotion ignoriert')
+                    : dmStatus.status === 'failed'
+                      ? dmStatus.willRetry
+                        ? tr('فشل ديليموشن — إعادة محاولة', 'Dailymotion failed — will retry', 'Dailymotion fehlgeschlagen — neuer Versuch')
+                        : tr('فشل ديليموشن', 'Dailymotion failed', 'Dailymotion fehlgeschlagen')
+                      : dmStatus.status === 'uploading'
+                        ? tr('يُرفع إلى ديليموشن', 'Uploading to Dailymotion', 'Dailymotion-Upload läuft')
+                        : tr('بانتظار ديليموشن', 'Dailymotion pending', 'Dailymotion ausstehend')}
                 </span>
               </span>
             )}
@@ -446,7 +505,7 @@ function MirrorStatusChips({
                   {tr('يُرفع إلى تيليجرام', 'Uploading to Telegram', 'Telegram-Upload läuft')}
                 </span>
               </span>
-            ) : tgStatus.status === 'ignored' ? (
+            ) : tgIgnored ? (
               <span
                 key={`${seg.recordingId}-tg`}
                 title={tr('عنوان غير قياسي — لن يُرفع على تيليجرام', 'Nonstandard title — will not upload to Telegram', 'Nicht standardisierter Titel — kein Telegram-Upload')}
@@ -601,8 +660,8 @@ const MobileRecordingItem = React.memo<RecordingRowProps>(
         <div className="pt-1 flex items-center justify-between gap-2">
           <button
             type="button"
-            disabled={isRetrying && entry.primaryAction === 'retry'}
-            onClick={() => onPrimaryAction(entry)}
+            aria-disabled={isRetrying && entry.primaryAction === 'retry'}
+            onClick={() => { if (!(isRetrying && entry.primaryAction === 'retry')) onPrimaryAction(entry); }}
             className={`min-h-[44px] px-4 rounded-xl text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
               entry.primaryAction === 'retry' || entry.primaryAction === 'resolve_issue'
                 ? 'bg-primary hover:bg-primary-hover text-primary-fg'
@@ -725,8 +784,8 @@ const DesktopRecordingRow = React.memo<RecordingRowProps>(
           <div className="inline-flex items-center gap-1.5">
             <button
               type="button"
-              disabled={isRetrying && entry.primaryAction === 'retry'}
-              onClick={() => onPrimaryAction(entry)}
+              aria-disabled={isRetrying && entry.primaryAction === 'retry'}
+              onClick={() => { if (!(isRetrying && entry.primaryAction === 'retry')) onPrimaryAction(entry); }}
               className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
                 entry.primaryAction === 'retry' || entry.primaryAction === 'resolve_issue'
                   ? 'bg-primary hover:bg-primary-hover text-primary-fg'
@@ -787,9 +846,10 @@ export const GrainRecordingsLibraryView: React.FC = () => {
     sessions: number;
     newSessions: number;
     auto: number;
+    truncated?: boolean;
   } | null>(null);
   const [showHeaderMenu, setShowHeaderMenu] = useState(false);
-  const [feedbackNotice, setFeedbackNotice] = useState<{
+  const [feedbackNotice, setFeedbackNoticeState] = useState<{
     kind: 'success' | 'error';
     text: string;
     // Review 12 #25: segments whose mirror retraction failed, so the
@@ -797,6 +857,25 @@ export const GrainRecordingsLibraryView: React.FC = () => {
     // library, so "delete it again" was impossible advice.
     retryRetract?: Array<{ recordingId: string; title?: string; startDatetime?: string }>;
   } | null>(null);
+  // Pass11 P3-7: sequenced announcements behind persistent live
+  // regions — success polite, errors assertive (the visible notice
+  // was inserted already containing text under role="status", so
+  // errors were polite and repeats never re-announced).
+  const { toastMsg: feedbackSuccessAnnounce, showToast: announceFeedbackSuccess, clearToast: clearFeedbackSuccessAnnounce } = useLocalToast(0);
+  const { toastMsg: feedbackErrorAnnounce, showToast: announceFeedbackError, clearToast: clearFeedbackErrorAnnounce } = useLocalToast(0);
+  const setFeedbackNotice = (notice: typeof feedbackNotice) => {
+    setFeedbackNoticeState(notice);
+    if (!notice) {
+      clearFeedbackSuccessAnnounce();
+      clearFeedbackErrorAnnounce();
+    } else if (notice.kind === 'error') {
+      clearFeedbackSuccessAnnounce();
+      announceFeedbackError(notice.text, 0);
+    } else {
+      clearFeedbackErrorAnnounce();
+      announceFeedbackSuccess(notice.text, 0);
+    }
+  };
   // Auto-sync on open when stale (Abdo 2026-12-10: page showed Zuletzt
   // 20:13 with an old top item — it only ever loaded the local cache).
   const autoSyncOnOpenRef = useRef(false);
@@ -849,6 +928,20 @@ export const GrainRecordingsLibraryView: React.FC = () => {
     async (segment: GrainRecordingSegmentItem) => {
       const id = segment.recordingId;
       if (!id) return;
+      // army20 #3: only standardized titles enter the mirror queue —
+      // never write a request (or promise an upload) the runner will
+      // terminally ignore.
+      if (!isStandardizedMirrorTitle(segment.title)) {
+        setFeedbackNotice({
+          kind: 'error',
+          text: tr(
+            'عنوان التسجيل غير قياسي — لن يُرفع على يوتيوب. العناوين القياسية فقط تدخل قائمة الرفع.',
+            'Nonstandard recording title — it will not upload to YouTube. Only standardized titles enter the upload queue.',
+            'Nicht standardisierter Titel — kein YouTube-Upload möglich.'
+          )
+        });
+        return;
+      }
       setYoutubeUploadState((prev) => {
         if (prev.has(id)) return prev;
         const next = new Map(prev);
@@ -1001,12 +1094,20 @@ export const GrainRecordingsLibraryView: React.FC = () => {
       libraryEntries.length
     );
     setFeedbackNotice({
-      kind: 'success',
-      text: tr(
-        `تمت مزامنة ${sessions} جلسة في المكتبة؛ ${pendingSyncNotice.newSessions} جديدة${pendingSyncNotice.auto > 0 ? `، ${pendingSyncNotice.auto} تمت معالجتها تلقائياً` : ''}.`,
-        `Synced ${sessions} sessions in the library; ${pendingSyncNotice.newSessions} new${pendingSyncNotice.auto > 0 ? `, ${pendingSyncNotice.auto} processed automatically` : ''}.`,
-        `${sessions} Sitzungen in der Bibliothek synchronisiert; ${pendingSyncNotice.newSessions} neu${pendingSyncNotice.auto > 0 ? `, ${pendingSyncNotice.auto} automatisch verarbeitet` : ''}.`
-      )
+      kind: pendingSyncNotice.truncated ? 'error' : 'success',
+      text:
+        tr(
+          `تمت مزامنة ${sessions} جلسة في المكتبة؛ ${pendingSyncNotice.newSessions} جديدة${pendingSyncNotice.auto > 0 ? `، ${pendingSyncNotice.auto} تمت معالجتها تلقائياً` : ''}.`,
+          `Synced ${sessions} sessions in the library; ${pendingSyncNotice.newSessions} new${pendingSyncNotice.auto > 0 ? `, ${pendingSyncNotice.auto} processed automatically` : ''}.`,
+          `${sessions} Sitzungen in der Bibliothek synchronisiert; ${pendingSyncNotice.newSessions} neu${pendingSyncNotice.auto > 0 ? `, ${pendingSyncNotice.auto} automatisch verarbeitet` : ''}.`
+        ) +
+        (pendingSyncNotice.truncated
+          ? tr(
+              ' المزامنة غير مكتملة: لم تصل كل التسجيلات (الأحدث قد يكون ناقصاً). استخدم «استيراد كل الصفحات» أو «الاستيراد من تاريخ».',
+              ' Sync incomplete: not all recordings were fetched (the newest may be missing). Use "Import all pages" or "Import from date".',
+              ' Synchronisierung unvollständig: Nicht alle Aufnahmen wurden geladen.'
+            )
+          : '')
     });
     setPendingSyncNotice(null);
   }, [libraryEntries, pendingSyncNotice, recordings.length, tr]);
@@ -1183,6 +1284,8 @@ export const GrainRecordingsLibraryView: React.FC = () => {
               // Best-effort only.
             }
           })();
+          // army20 #5: truncated flag rides the pending notice so the
+          // rebuilt-library toast never presents it as a clean sync.
           const autoCount = result.autoMatchedLessonIds?.length || 0;
           // Honest toast (2026-12-11 filter fix): do NOT report the
           // session count here — the toast fires from the effect above
@@ -1190,7 +1293,8 @@ export const GrainRecordingsLibraryView: React.FC = () => {
           setPendingSyncNotice({
             sessions: result.recordings.length,
             newSessions: result.newCount,
-            auto: autoCount
+            auto: autoCount,
+            truncated: Boolean(result.truncated)
           });
         }
       } catch (err: any) {
@@ -1699,9 +1803,9 @@ export const GrainRecordingsLibraryView: React.FC = () => {
             <>
               <button
                 type="button"
-                onClick={() => handleSyncFromGrain(false)}
-                disabled={isSyncing}
-                className="min-h-[44px] px-3.5 rounded-xl bg-primary hover:bg-primary-hover disabled:opacity-50 text-primary-fg text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0 shadow-2xs"
+                onClick={() => { if (!isSyncing) void handleSyncFromGrain(false); }}
+                aria-disabled={isSyncing}
+                className="min-h-[44px] px-3.5 rounded-xl bg-primary hover:bg-primary-hover aria-disabled:opacity-50 disabled:opacity-50 text-primary-fg text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0 shadow-2xs"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
                 <span>{tr('مزامنة', 'Sync', 'Sync')}</span>
@@ -1711,11 +1815,11 @@ export const GrainRecordingsLibraryView: React.FC = () => {
                   (icons only, no menu), not hidden behind the ⋮ menu. */}
               <button
                 type="button"
-                onClick={() => handleSyncFromGrain(true)}
-                disabled={isSyncing}
+                onClick={() => { if (!isSyncing) void handleSyncFromGrain(true); }}
+                aria-disabled={isSyncing}
                 title={tr('استيراد جميع الصفحات', 'Import All Pages', 'Alle Seiten importieren')}
                 aria-label={tr('استيراد جميع الصفحات', 'Import All Pages', 'Alle Seiten importieren')}
-                className="min-h-[44px] min-w-[44px] rounded-xl border border-surface-border bg-surface hover:bg-surface-hover text-text-muted hover:text-text-main flex items-center justify-center disabled:opacity-50 cursor-pointer transition-colors shrink-0"
+                className="min-h-[44px] min-w-[44px] rounded-xl border border-surface-border bg-surface hover:bg-surface-hover text-text-muted hover:text-text-main flex items-center justify-center aria-disabled:opacity-50 disabled:opacity-50 cursor-pointer transition-colors shrink-0"
               >
                 <Download className="w-4 h-4" />
               </button>
@@ -1789,25 +1893,27 @@ export const GrainRecordingsLibraryView: React.FC = () => {
             onChange={(e) => setImportFromDate(e.target.value)}
             disabled={isSyncing}
             aria-label={tr('استيراد التسجيلات من هذا التاريخ', 'Import recordings from this date', 'Aufzeichnungen ab diesem Datum importieren')}
-            className="min-h-[44px] min-w-0 flex-1 sm:flex-none rounded-xl border border-surface-border bg-surface px-2.5 text-xs font-medium text-text-main focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-colors disabled:opacity-50"
+            className="min-h-[44px] min-w-0 flex-1 sm:flex-none rounded-xl border border-surface-border bg-surface px-2.5 text-xs font-medium text-text-main focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-colors aria-disabled:opacity-50 disabled:opacity-50"
           />
           <button
             type="button"
-            onClick={handleImportFromDate}
-            disabled={isSyncing || !importFromDate}
+            onClick={() => { if (!isSyncing) handleImportFromDate(); }}
+            disabled={!importFromDate}
+            aria-disabled={isSyncing}
             title={tr('استيراد التسجيلات من هذا التاريخ', 'Import recordings from this date', 'Aufzeichnungen ab diesem Datum importieren')}
             aria-label={tr('استيراد التسجيلات من هذا التاريخ', 'Import recordings from this date', 'Aufzeichnungen ab diesem Datum importieren')}
-            className="min-h-[44px] min-w-[44px] rounded-xl bg-primary hover:bg-primary-hover disabled:opacity-50 text-primary-fg flex items-center justify-center cursor-pointer transition-colors shrink-0"
+            className="min-h-[44px] min-w-[44px] rounded-xl bg-primary hover:bg-primary-hover aria-disabled:opacity-50 disabled:opacity-50 text-primary-fg flex items-center justify-center cursor-pointer transition-colors shrink-0"
           >
             <Download className="w-4 h-4" />
           </button>
         </div>
       )}
 
+      <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">{feedbackSuccessAnnounce ?? ''}</div>
+      <div role="alert" aria-live="assertive" aria-atomic="true" className="sr-only">{feedbackErrorAnnounce ?? ''}</div>
       {/* Inline Feedback Notice */}
       {feedbackNotice && (
         <div
-          role="status"
           className={`px-3 py-2 rounded-xl border text-xs flex items-center justify-between gap-2 ${
             feedbackNotice.kind === 'error'
               ? 'border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300'
@@ -1830,7 +1936,8 @@ export const GrainRecordingsLibraryView: React.FC = () => {
             type="button"
             onClick={() => setFeedbackNotice(null)}
             aria-label={tr('إغلاق الإشعار', 'Dismiss notice', 'Hinweis schließen')}
-            className="min-h-[32px] min-w-[32px] -me-1 flex items-center justify-center rounded-lg cursor-pointer shrink-0"
+            data-toast-close
+            className="min-h-[44px] min-w-[44px] -me-1 flex items-center justify-center rounded-lg cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
@@ -1997,12 +2104,12 @@ export const GrainRecordingsLibraryView: React.FC = () => {
               <table className="w-full text-start border-collapse">
                 <thead>
                   <tr className="border-b border-surface-border bg-background/60 text-xs font-semibold text-text-muted">
-                    <th className="py-2.5 px-4 text-start">{tr('التسجيل', 'Recording', 'Aufzeichnung')}</th>
-                    <th className="py-2.5 px-3 text-start">{tr('التاريخ', 'Date', 'Datum')}</th>
-                    <th className="py-2.5 px-3 text-start">{tr('المدة', 'Duration', 'Dauer')}</th>
-                    <th className="py-2.5 px-3 text-start">{tr('المجموعة', 'Group', 'Gruppe')}</th>
-                    <th className="py-2.5 px-3 text-start">{tr('المعالجة', 'Processing', 'Verarbeitung')}</th>
-                    <th className="py-2.5 px-4 text-end">{tr('إجراءات', 'Actions', 'Aktionen')}</th>
+                    <th scope="col" className="py-2.5 px-4 text-start">{tr('التسجيل', 'Recording', 'Aufzeichnung')}</th>
+                    <th scope="col" className="py-2.5 px-3 text-start">{tr('التاريخ', 'Date', 'Datum')}</th>
+                    <th scope="col" className="py-2.5 px-3 text-start">{tr('المدة', 'Duration', 'Dauer')}</th>
+                    <th scope="col" className="py-2.5 px-3 text-start">{tr('المجموعة', 'Group', 'Gruppe')}</th>
+                    <th scope="col" className="py-2.5 px-3 text-start">{tr('المعالجة', 'Processing', 'Verarbeitung')}</th>
+                    <th scope="col" className="py-2.5 px-4 text-end">{tr('إجراءات', 'Actions', 'Aktionen')}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-surface-border">

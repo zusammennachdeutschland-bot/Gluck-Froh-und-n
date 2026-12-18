@@ -15,6 +15,9 @@ import {
   recordMatchesStage,
   isDateInCurrentWeek,
   isDateInCurrentMonth,
+  normalizeStaffAttendanceType,
+  normalizeStaffAttendanceScope,
+  normalizeStaffAttendanceAbsenceStatus,
   SYSTEM_STAGES
 } from '../utils/staffAttendanceUtils';
 import { escapeHtml } from '../utils/securityUtils';
@@ -101,17 +104,30 @@ export const DetailedStaffAttendanceModal: React.FC<DetailedStaffAttendanceModal
     );
   }, [attendanceRecords, teachers, schoolSettings, activeRange, selectedStage]);
 
+  // FIX165-D (28 P3): future records are "upcoming/planned" — shown in
+  // their own section, excluded from logs/print/totals like metrics do.
+  const todayIso = (() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; })();
+  const upcomingRecords = useMemo(() => {
+    return attendanceRecords.filter(r =>
+      !r.deleted && r.date && r.date > todayIso &&
+      recordMatchesStage(r, teachers, schoolSettings, selectedStage) &&
+      (activeRange !== 'this_week' || isDateInCurrentWeek(r.date)) &&
+      (activeRange !== 'this_month' || isDateInCurrentMonth(r.date))
+    ).sort((a, b) => String(a.date).localeCompare(String(b.date)));
+  }, [attendanceRecords, selectedStage, activeRange, teachers, schoolSettings, todayIso]);
+
   // Filtered raw records
   const filteredRecords = useMemo(() => {
     return attendanceRecords.filter(r => {
       if (r.deleted) return false;
+      if (r.date && r.date > todayIso) return false;
       if (!recordMatchesStage(r, teachers, schoolSettings, selectedStage)) return false;
       // S8-163: detailed logs must honour the selected period too.
       if (activeRange === 'this_week' && !isDateInCurrentWeek(r.date)) return false;
       if (activeRange === 'this_month' && !isDateInCurrentMonth(r.date)) return false;
       return true;
     }).sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-  }, [attendanceRecords, selectedStage, activeRange, teachers, schoolSettings]);
+  }, [attendanceRecords, selectedStage, activeRange, teachers, schoolSettings, todayIso]);
 
   // S8-163: print a standalone document. Bare window.print() produced a
   // blank page because the global print CSS only reveals
@@ -129,27 +145,30 @@ export const DetailedStaffAttendanceModal: React.FC<DetailedStaffAttendanceModal
     // Review20 #9: printed log carries the same detail as the screen —
     // localized type, reason, minutes/times, excuse status, substitutes.
     const logRows = filteredRecords.map(r => {
-      const typeLabel = r.type === 'absence' ? _t('غياب', 'Absence', 'Abwesenheit')
-        : r.type === 'late_arrival' ? _t('تأخير صباحي', 'Late Arrival', 'Verspätung')
+      const typeLabel = normalizeStaffAttendanceType(r.type) === 'absence' ? _t('غياب', 'Absence', 'Abwesenheit')
+        : normalizeStaffAttendanceType(r.type) === 'late_arrival' ? _t('تأخير صباحي', 'Late Arrival', 'Verspätung')
         : _t('انصراف مبكر', 'Early Leave', 'Früher Feierabend');
       const details: string[] = [];
-      if (r.type === 'absence') {
-        details.push(r.absenceScope === 'lesson_based'
+      if (normalizeStaffAttendanceType(r.type) === 'absence') {
+        details.push(normalizeStaffAttendanceScope(r.absenceScope) === 'lesson_based'
           ? `${_t('حصة', 'Period', 'Stunde')} ${r.periodNumber ?? ''} (${r.lessonClass || ''})`
           : _t('يوم كامل', 'Full day', 'Ganzer Tag'));
-        details.push(r.absenceStatus === 'excused' ? _t('بعذر', 'Excused', 'Entschuldigt') : _t('بدون عذر', 'Unexcused', 'Unentschuldigt'));
+        details.push(normalizeStaffAttendanceAbsenceStatus(r as any) === 'excused' ? _t('بعذر', 'Excused', 'Entschuldigt') : _t('بدون عذر', 'Unexcused', 'Unentschuldigt'));
         if (r.replacementAssignments && r.replacementAssignments.length > 0) {
           details.push(`${_t('الاحتياطي:', 'Substitutes:', 'Vertretung:')} ${r.replacementAssignments.map(a => `${a.className || `${_t('حصة', 'Period', 'Stunde')} ${a.periodNumber}`}: ${a.replacementTeacherName || _t('بدون تعويض', 'No cover', 'Keine')}`).join(' | ')}`);
         } else if (r.replacementTeacherName) {
           details.push(`${_t('المعلم البديل:', 'Replacement:', 'Vertretung:')} ${r.replacementTeacherName}`);
         }
-      } else if (r.type === 'late_arrival') {
+      } else if (normalizeStaffAttendanceType(r.type) === 'late_arrival') {
         details.push(`${_t('المقرر:', 'Scheduled:', 'Soll:')} ${r.scheduledArrivalTime || ''} | ${_t('الفعلي:', 'Actual:', 'Ist:')} ${r.actualArrivalTime || ''} (${r.delayMinutes ?? 0} ${_t('دقيقة تأخير', 'min delay', 'Min.')})`);
-      } else if (r.type === 'early_leave') {
+      } else if (normalizeStaffAttendanceType(r.type) === 'early_leave') {
         details.push(`${_t('المقرر:', 'Scheduled:', 'Soll:')} ${r.scheduledLeaveTime || ''} | ${_t('الفعلي:', 'Actual:', 'Ist:')} ${r.actualLeaveTime || ''} (${r.lostMinutes ?? 0} ${_t('دقيقة مفقودة', 'lost min', 'Min.')})`);
       }
       if (r.stageSecretaryName) {
-        details.push(`${_t('تم إخطار السكرتيرة:', 'Notified Sec:', 'Sekr. benachrichtigt:')} ${r.stageSecretaryName}`);
+        // FIX165-D (28 P2): claim "notified" only when actually notified.
+        details.push(r.notifiedSecretary
+          ? `${_t('تم إخطار السكرتيرة:', 'Notified Sec:', 'Sekr. benachrichtigt:')} ${r.stageSecretaryName}`
+          : `${_t('السكرتيرة:', 'Secretary:', 'Sekretärin:')} ${r.stageSecretaryName}`);
       }
       if (r.notes) details.push(r.notes);
       return `<tr>
@@ -169,18 +188,18 @@ export const DetailedStaffAttendanceModal: React.FC<DetailedStaffAttendanceModal
          ${escapeHtml(_t('انصراف مبكر', 'Early Leaves', 'Früher Feierabend'))}: ${metrics.totalEarlyLeaves} ·
          ${escapeHtml(_t('دقائق التأخير', 'Delay Minutes', 'Verzögerungsmin.'))}: ${metrics.totalDelayMinutes} ·
          ${escapeHtml(_t('معدل الحضور', 'Attendance Rate', 'Anwesenheitsrate'))}: ${metrics.averageAttendanceRate}%</p>
-      <table><thead><tr><th>#</th><th>${escapeHtml(_t('المعلم', 'Teacher', 'Lehrer'))}</th>
-      <th>${escapeHtml(_t('المرحلة', 'Stage', 'Stufe'))}</th><th>${escapeHtml(_t('غياب', 'Absences', 'Fehltage'))}</th>
-      <th>${escapeHtml(_t('تأخير', 'Late', 'Verspätungen'))}</th><th>${escapeHtml(_t('انصراف مبكر', 'Early', 'Früh'))}</th>
-      <th>${escapeHtml(_t('دقائق', 'Minutes', 'Min.'))}</th><th>${escapeHtml(_t('مخالفات', 'Violations', 'Verstöße'))}</th>
-      <th>${escapeHtml(_t('الانضباط', 'Discipline', 'Disziplin'))}</th></tr></thead>
+      <table><thead><tr><th scope="col">#</th><th scope="col">${escapeHtml(_t('المعلم', 'Teacher', 'Lehrer'))}</th>
+      <th scope="col">${escapeHtml(_t('المرحلة', 'Stage', 'Stufe'))}</th><th scope="col">${escapeHtml(_t('غياب', 'Absences', 'Fehltage'))}</th>
+      <th scope="col">${escapeHtml(_t('تأخير', 'Late', 'Verspätungen'))}</th><th scope="col">${escapeHtml(_t('انصراف مبكر', 'Early', 'Früh'))}</th>
+      <th scope="col">${escapeHtml(_t('دقائق', 'Minutes', 'Min.'))}</th><th scope="col">${escapeHtml(_t('مخالفات', 'Violations', 'Verstöße'))}</th>
+      <th scope="col">${escapeHtml(_t('الانضباط', 'Discipline', 'Disziplin'))}</th></tr></thead>
       <tbody>${teacherRows}</tbody></table>
       <h3>${escapeHtml(_t('سجل الوقائع', 'Event Logs', 'Ereignisprotokoll'))} (${filteredRecords.length})</h3>
-      <table><thead><tr><th>${escapeHtml(_t('التاريخ', 'Date', 'Datum'))}</th>
-      <th>${escapeHtml(_t('المعلم', 'Teacher', 'Lehrer'))}</th><th>${escapeHtml(_t('النوع', 'Type', 'Typ'))}</th>
-      <th>${escapeHtml(_t('المرحلة', 'Stage', 'Stufe'))}</th>
-      <th>${escapeHtml(_t('السبب', 'Reason', 'Grund'))}</th>
-      <th>${escapeHtml(_t('التفاصيل', 'Details', 'Details'))}</th></tr></thead>
+      <table><thead><tr><th scope="col">${escapeHtml(_t('التاريخ', 'Date', 'Datum'))}</th>
+      <th scope="col">${escapeHtml(_t('المعلم', 'Teacher', 'Lehrer'))}</th><th scope="col">${escapeHtml(_t('النوع', 'Type', 'Typ'))}</th>
+      <th scope="col">${escapeHtml(_t('المرحلة', 'Stage', 'Stufe'))}</th>
+      <th scope="col">${escapeHtml(_t('السبب', 'Reason', 'Grund'))}</th>
+      <th scope="col">${escapeHtml(_t('التفاصيل', 'Details', 'Details'))}</th></tr></thead>
       <tbody>${logRows}</tbody></table>
       </body></html>`;
     const printWindow = window.open('', '_blank');
@@ -363,10 +382,10 @@ export const DetailedStaffAttendanceModal: React.FC<DetailedStaffAttendanceModal
         </div>
 
         {/* View Switcher Tabs */}
-        <div className="px-4 sm:px-5 pt-3 border-b border-surface-border flex items-center gap-4 text-xs shrink-0">
+        <div className="px-4 sm:px-5 pt-3 border-b border-surface-border flex items-center gap-4 text-xs shrink-0 overflow-x-auto">
           <button
             onClick={() => setActiveTab('weekly_table')}
-            className={`pb-2.5 font-black text-xs border-b-2 transition-all cursor-pointer flex items-center gap-1.5 ${
+            className={`pb-2.5 shrink-0 whitespace-nowrap font-black text-xs border-b-2 transition-all cursor-pointer flex items-center gap-1.5 ${
               activeTab === 'weekly_table'
                 ? 'border-primary text-primary'
                 : 'border-transparent text-text-muted hover:text-text-main'
@@ -378,7 +397,7 @@ export const DetailedStaffAttendanceModal: React.FC<DetailedStaffAttendanceModal
 
           <button
             onClick={() => setActiveTab('monthly_summary')}
-            className={`pb-2.5 font-black text-xs border-b-2 transition-all cursor-pointer flex items-center gap-1.5 ${
+            className={`pb-2.5 shrink-0 whitespace-nowrap font-black text-xs border-b-2 transition-all cursor-pointer flex items-center gap-1.5 ${
               activeTab === 'monthly_summary'
                 ? 'border-primary text-primary'
                 : 'border-transparent text-text-muted hover:text-text-main'
@@ -390,7 +409,7 @@ export const DetailedStaffAttendanceModal: React.FC<DetailedStaffAttendanceModal
 
           <button
             onClick={() => setActiveTab('detailed_logs')}
-            className={`pb-2.5 font-black text-xs border-b-2 transition-all cursor-pointer flex items-center gap-1.5 ${
+            className={`pb-2.5 shrink-0 whitespace-nowrap font-black text-xs border-b-2 transition-all cursor-pointer flex items-center gap-1.5 ${
               activeTab === 'detailed_logs'
                 ? 'border-primary text-primary'
                 : 'border-transparent text-text-muted hover:text-text-main'
@@ -442,19 +461,19 @@ export const DetailedStaffAttendanceModal: React.FC<DetailedStaffAttendanceModal
                 </div>
               </div>
 
-              <div className="border border-surface-border rounded-xl overflow-hidden shadow-2xs">
-                <table className="w-full text-xs text-right border-collapse">
+              <div className="border border-surface-border rounded-xl overflow-x-auto shadow-2xs">
+                <table className="w-full min-w-[640px] text-xs text-right border-collapse">
                   <thead>
                     <tr className="bg-surface-hover text-text-muted font-black border-b border-surface-border">
-                      <th className="p-2.5 text-center w-10">#</th>
-                      <th className="p-2.5">{_t('اسم المعلم', 'Teacher Name', 'Lehrer')}</th>
-                      <th className="p-2.5 text-center">{_t('المرحلة', 'Stage', 'Stufe')}</th>
-                      <th className="p-2.5 text-center text-rose-600">{_t('الغياب', 'Absences', 'Fehltage')}</th>
-                      <th className="p-2.5 text-center text-amber-600">{_t('التأخيرات', 'Late Arrivals', 'Verspätung')}</th>
-                      <th className="p-2.5 text-center text-orange-600">{_t('الانصراف المبكر', 'Early Leaves', 'Vorzeitiger')}</th>
-                      <th className="p-2.5 text-center text-blue-600">{_t('دقائق التأخير', 'Delay Minutes', 'Minuten')}</th>
-                      <th className="p-2.5 text-center">{_t('درجة الانضباط', 'Discipline Score', 'Punktzahl')}</th>
-                      <th className="p-2.5 text-center">{_t('إجراء', 'Action', 'Aktion')}</th>
+                      <th scope="col" className="p-2.5 text-center w-10">#</th>
+                      <th scope="col" className="p-2.5">{_t('اسم المعلم', 'Teacher Name', 'Lehrer')}</th>
+                      <th scope="col" className="p-2.5 text-center">{_t('المرحلة', 'Stage', 'Stufe')}</th>
+                      <th scope="col" className="p-2.5 text-center text-rose-600">{_t('الغياب', 'Absences', 'Fehltage')}</th>
+                      <th scope="col" className="p-2.5 text-center text-amber-600">{_t('التأخيرات', 'Late Arrivals', 'Verspätung')}</th>
+                      <th scope="col" className="p-2.5 text-center text-orange-600">{_t('الانصراف المبكر', 'Early Leaves', 'Vorzeitiger')}</th>
+                      <th scope="col" className="p-2.5 text-center text-blue-600">{_t('دقائق التأخير', 'Delay Minutes', 'Minuten')}</th>
+                      <th scope="col" className="p-2.5 text-center">{_t('درجة الانضباط', 'Discipline Score', 'Punktzahl')}</th>
+                      <th scope="col" className="p-2.5 text-center">{_t('إجراء', 'Action', 'Aktion')}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-surface-border">
@@ -487,7 +506,7 @@ export const DetailedStaffAttendanceModal: React.FC<DetailedStaffAttendanceModal
                           <td className="p-2.5 text-center">
                             <button
                               onClick={() => handleOpenAdd(stat.teacherId)}
-                              className="px-2 py-1 bg-surface border border-surface-border hover:bg-surface-hover text-primary font-bold text-[10.5px] rounded-lg transition-colors cursor-pointer"
+                              className="min-h-[44px] px-3 py-1 bg-surface border border-surface-border hover:bg-surface-hover text-primary font-bold text-[10.5px] rounded-lg transition-colors cursor-pointer"
                             >
                               + {_t('تسجيل', 'Log', 'Erfassen')}
                             </button>
@@ -640,12 +659,12 @@ export const DetailedStaffAttendanceModal: React.FC<DetailedStaffAttendanceModal
               ) : (
                 <div className="space-y-2">
                   {filteredRecords.map(r => {
-                    const badgeClass = r.type === 'absence' ? 'bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300' :
-                                       r.type === 'late_arrival' ? 'bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300' :
+                    const badgeClass = normalizeStaffAttendanceType(r.type) === 'absence' ? 'bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300' :
+                                       normalizeStaffAttendanceType(r.type) === 'late_arrival' ? 'bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300' :
                                        'bg-orange-50 text-orange-700 dark:bg-orange-950/40 dark:text-orange-300';
 
-                    const typeLabel = r.type === 'absence' ? _t('غياب', 'Absence', 'Abwesenheit') :
-                                      r.type === 'late_arrival' ? _t('تأخير صباحي', 'Late Arrival', 'Verspätung') :
+                    const typeLabel = normalizeStaffAttendanceType(r.type) === 'absence' ? _t('غياب', 'Absence', 'Abwesenheit') :
+                                      normalizeStaffAttendanceType(r.type) === 'late_arrival' ? _t('تأخير صباحي', 'Late Arrival', 'Verspätung') :
                                       _t('انصراف مبكر', 'Early Leave', 'Früher Feierabend');
 
                     return (
@@ -666,11 +685,11 @@ export const DetailedStaffAttendanceModal: React.FC<DetailedStaffAttendanceModal
 
                           {/* Extra info */}
                           <div className="flex items-center gap-3 text-[10px] text-text-muted flex-wrap">
-                            {r.type === 'absence' && (
+                            {normalizeStaffAttendanceType(r.type) === 'absence' && (
                               <>
-                                <span>{r.absenceScope === 'lesson_based' ? `حصة ${r.periodNumber} (${r.lessonClass || ''})` : 'يوم كامل'}</span>
-                                <span className={r.absenceStatus === 'excused' ? 'text-emerald-600 font-bold' : 'text-rose-600 font-bold'}>
-                                  {r.absenceStatus === 'excused' ? 'بعذر' : 'بدون عذر'}
+                                <span>{normalizeStaffAttendanceScope(r.absenceScope) === 'lesson_based' ? `حصة ${r.periodNumber} (${r.lessonClass || ''})` : 'يوم كامل'}</span>
+                                <span className={normalizeStaffAttendanceAbsenceStatus(r as any) === 'excused' ? 'text-emerald-600 font-bold' : 'text-rose-600 font-bold'}>
+                                  {normalizeStaffAttendanceAbsenceStatus(r as any) === 'excused' ? 'بعذر' : 'بدون عذر'}
                                 </span>
                                 {r.replacementAssignments && r.replacementAssignments.length > 0 ? (
                                   <span className="text-emerald-700 dark:text-emerald-400 font-bold">
@@ -681,15 +700,17 @@ export const DetailedStaffAttendanceModal: React.FC<DetailedStaffAttendanceModal
                                 ) : null}
                               </>
                             )}
-                            {r.type === 'late_arrival' && (
+                            {normalizeStaffAttendanceType(r.type) === 'late_arrival' && (
                               <span>{_t('المقرر:', 'Scheduled:', 'Soll:')} {r.scheduledArrivalTime} | {_t('الفعلي:', 'Actual:', 'Ist:')} {r.actualArrivalTime} (<b>{r.delayMinutes} {_t('دقيقة تأخير', 'min delay', 'Min.')}</b>)</span>
                             )}
-                            {r.type === 'early_leave' && (
+                            {normalizeStaffAttendanceType(r.type) === 'early_leave' && (
                               <span>{_t('المقرر:', 'Scheduled:', 'Soll:')} {r.scheduledLeaveTime} | {_t('الفعلي:', 'Actual:', 'Ist:')} {r.actualLeaveTime} (<b>{r.lostMinutes} {_t('دقيقة مفقودة', 'lost min', 'Min.')}</b>)</span>
                             )}
                             {r.stageSecretaryName && (
                               <span className="text-primary font-bold">
-                                {_t('تم إخطار السكرتيرة:', 'Notified Sec:', 'Sekr. benachrichtigt:')} {r.stageSecretaryName}
+                                {r.notifiedSecretary
+                                  ? `${_t('تم إخطار السكرتيرة:', 'Notified Sec:', 'Sekr. benachrichtigt:')} ${r.stageSecretaryName}`
+                                  : `${_t('السكرتيرة:', 'Secretary:', 'Sekretärin:')} ${r.stageSecretaryName}`}
                               </span>
                             )}
                           </div>
@@ -716,6 +737,32 @@ export const DetailedStaffAttendanceModal: React.FC<DetailedStaffAttendanceModal
                       </div>
                     );
                   })}
+                </div>
+              )}
+
+              {upcomingRecords.length > 0 && (
+                <div className="space-y-2 pt-2">
+                  <h4 className="text-xs font-black text-text-main">
+                    {_t('قادمة / مخططة (لا تدخل في إجماليات الفترة)', 'Upcoming / planned (excluded from period totals)', 'Geplant (nicht in Summen)')} ({upcomingRecords.length})
+                  </h4>
+                  {upcomingRecords.map(r => (
+                    <div key={r.id} className="p-3 bg-surface-hover/60 border border-dashed border-surface-border rounded-xl flex items-center justify-between gap-3">
+                      <div className="text-[11px] font-bold text-text-main">
+                        <span className="font-black">{r.teacherName}</span>
+                        <span className="text-text-muted"> · {r.date} · {normalizeStaffAttendanceType(r.type) === 'absence' ? _t('غياب', 'Absence', 'Abwesenheit') : normalizeStaffAttendanceType(r.type) === 'late_arrival' ? _t('تأخير صباحي', 'Late Arrival', 'Verspätung') : _t('انصراف مبكر', 'Early Leave', 'Früher Feierabend')}</span>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        {onEditRecord && (
+                          <button onClick={() => onEditRecord(r)} className="p-1.5 text-primary hover:bg-primary-soft rounded-lg transition-colors cursor-pointer" title={_t('تعديل السجل', 'Edit Record', 'Bearbeiten')}>
+                            <Edit3 className="w-4 h-4" />
+                          </button>
+                        )}
+                        <button onClick={() => onDeleteRecord(r.id)} className="p-1.5 text-rose-500 hover:bg-rose-500/10 rounded-lg transition-colors cursor-pointer" title={_t('حذف السجل', 'Delete', 'Löschen')}>
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
                 </div>
               )}
             </div>

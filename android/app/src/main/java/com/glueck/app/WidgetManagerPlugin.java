@@ -31,7 +31,9 @@ public class WidgetManagerPlugin extends Plugin {
                 ContactReminderWidget.class,
                 ScheduleDayWidget.class,
                 InstallmentsPaymentsWidget.class,
-                QuickTransactionWidget.class
+                QuickTransactionWidget.class,
+                // Army29 #3: wipe refresh must include prayer widget
+                PrayerTimesWidget.class
             };
 
             for (Class<?> widgetClass : widgetClasses) {

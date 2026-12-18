@@ -23,9 +23,9 @@ import { recordStudentReportDispatched, isStudentReportDispatched } from '../uti
 import { saveToPhoneSubfolderAndRegister } from '../services/downloadedFilesService';
 import { accompanyReportSend, groupReportSendPlan, resolveGroupInviteLink, shareLessonReportCard } from '../utils/reportCardShare';
 import { useSyncedHomeworkData } from '../hooks/useSyncedHomeworkData';
-import { insertParentPortalLinkLineAtStudentData, getLocalParentPortalToken, createParentPortalToken, PARENT_PORTAL_TOKEN_MAP_KEY, refreshLocalParentPortalTokensFromFirestore } from '../shared/parentPortalService';
+import { insertParentPortalLinkLineAtStudentData, getLocalParentPortalToken, createParentPortalToken, isParentPortalPartialError, PARENT_PORTAL_TOKEN_MAP_KEY, refreshLocalParentPortalTokensFromFirestore } from '../shared/parentPortalService';
 import { requestPortalRepublish } from '../shared/portalPublishEvents';
-import { buildParentPortalLink, getFamilyStudentIds, type ParentPortalTokenDoc } from '../shared/parentPortalToken';
+import { buildParentPortalLink, buildTokensByStudentMap, type ParentPortalTokenDoc } from '../shared/parentPortalToken';
 import { getVercelPublicDomain } from '../shared/firebaseCloudSync';
 import { useParentPortalTokens } from '../hooks/useParentPortalTokens';
 import {
@@ -412,12 +412,11 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
   // docs win; the local map stays as the fallback.
   const { tokens: portalTokenDocs } = useParentPortalTokens();
   const portalTokensByStudent = useMemo(() => {
+    // Review20 fix3 (army18 P2-2): family-first canonical pick, not
+    // last-doc-wins over the unordered Firestore list.
     const map = new Map<string, ParentPortalTokenDoc>();
-    for (const doc of portalTokenDocs || []) {
-      if (!doc || doc.revoked) continue;
-      for (const id of getFamilyStudentIds(doc)) {
-        if (id) map.set(id, doc);
-      }
+    for (const [id, doc] of buildTokensByStudentMap(portalTokenDocs || [])) {
+      if (!doc.revoked) map.set(id, doc);
     }
     return map;
   }, [portalTokenDocs]);
@@ -502,6 +501,14 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
       requestPortalRepublish();
       setPortalLinkVersion(v => v + 1);
     } catch (err: any) {
+      // Review20 fix3 (broad P2-1): a partial error means a LIVE link
+      // exists (an old duplicate could not be revoked). Adopt it —
+      // publish + re-read the map so the link row/copy button appears —
+      // and show the warning; never read as total creation failure.
+      if (isParentPortalPartialError(err)) {
+        requestPortalRepublish();
+        setPortalLinkVersion(v => v + 1);
+      }
       setPortalLinkError(
         err?.message || _t('تعذّر إنشاء الرابط', 'Could not create the link', 'Link konnte nicht erstellt werden')
       );
@@ -516,7 +523,11 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
       await navigator.clipboard.writeText(activeStudentPortalLink);
       setLinkCopied(true);
       setTimeout(() => setLinkCopied(false), 2000);
-    } catch {}
+    } catch {
+      const msg = _t('❌ تعذّر نسخ الرابط', '❌ Could not copy the link', '❌ Link konnte nicht kopiert werden');
+      showAutoSavedNotice(msg, 3000);
+      void Toast.show({ text: msg, duration: 'long' }).catch(() => {});
+    }
   };
 
   // Dynamically compute the exact sequential session number strictly among NON-CANCELLED lessons
@@ -2176,12 +2187,20 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
     youtubePlaylistUrl
   ]);
 
-  const handleCopyText = () => {
+  const handleCopyText = async () => {
     persistRecordings(undefined, undefined, finalGeneratedText);
-    navigator.clipboard.writeText(finalGeneratedText);
-    setCopied(true);
-    /* confetti removed */
-    setTimeout(() => setCopied(false), 2000);
+    try {
+      // CrossD P3-3: await the clipboard — the ✓ must mean copied, not
+      // attempted (denial previously showed success + unhandled rejection).
+      await navigator.clipboard.writeText(finalGeneratedText);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setCopied(false);
+      const msg = _t('❌ تعذّر النسخ — انسخ النص يدوياً', '❌ Copy failed — copy the text manually', '❌ Kopieren fehlgeschlagen – Text bitte manuell kopieren');
+      showAutoSavedNotice(msg, 3000);
+      void Toast.show({ text: msg, duration: 'long' }).catch(() => {});
+    }
   };
 
   // Report summary-card image (Abdo 2026-12-10, v2 navy+gold): PNG
@@ -2455,12 +2474,28 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
       // X-P1-9: record nothing yet — the send is recorded only after the
       // teacher confirms it (handleConfirmSent, after WhatsApp opens).
 
+      let groupCopyOk = true;
       try {
         await navigator.clipboard.writeText(groupText);
         setCopied(true);
         setTimeout(() => setCopied(false), 2500);
       } catch (err) {
+        groupCopyOk = false;
         console.warn('Clipboard write failed:', err);
+      }
+      // Direct-open group send relies on pasting the copied report —
+      // a failed copy would paste stale clipboard text into the group
+      // while the toast claims the report is copied. Stop honestly.
+      if (!groupCopyOk && groupReportSendPlan(effectiveGroupWhatsAppLink) === 'direct-open') {
+        await Toast.show({
+          text: _t(
+            'تعذّر نسخ تقرير الجروب — انسخه يدوياً قبل فتح الجروب. لم يُفتح شيء.',
+            'Could not copy the group report — copy it manually before opening the group. Nothing was opened.',
+            'Gruppenbericht konnte nicht kopiert werden – bitte manuell kopieren. Nichts wurde geöffnet.'
+          ),
+          duration: 'long'
+        }).catch(() => {});
+        return;
       }
 
       // Save group report to phone internal folder BEFORE sharing on WhatsApp
@@ -2732,6 +2767,7 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
       backLabel={_t('رجوع', 'Back', 'Zurück')}
       width="narrow"
       dir={language === 'ar' ? 'rtl' : 'ltr'}
+      flushBottom
     >
       <div
         onClick={(e) => e.stopPropagation()}
@@ -2806,14 +2842,14 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
                 <button
                   type="button"
                   onClick={handleGradesNudgeSkip}
-                  className="px-3 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-black cursor-pointer"
+                  className="px-3 py-2 min-h-[44px] rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-black cursor-pointer"
                 >
                   {_t('تخطي — احفظ من غير درجات', 'Skip — save without grades', 'Überspringen — ohne Noten speichern')}
                 </button>
                 <button
                   type="button"
                   onClick={handleGradesNudgeDismiss}
-                  className="px-3 py-2 rounded-xl bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-black cursor-pointer border border-slate-200 dark:border-slate-700"
+                  className="px-3 py-2 min-h-[44px] rounded-xl bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-black cursor-pointer border border-slate-200 dark:border-slate-700"
                 >
                   {_t('أضف الدرجات', 'Add the grades', 'Noten ergänzen')}
                 </button>
@@ -2833,11 +2869,13 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
                     setActiveTab('individual');
                     setIsManualEdited(false);
                   }}
-                  className={`w-11 h-10 rounded-full transition-all flex items-center justify-center cursor-pointer ${
+                  className={`w-11 h-11 min-h-[44px] rounded-full transition-all flex items-center justify-center cursor-pointer ${
                     activeTab === 'individual'
                       ? 'bg-white dark:bg-slate-800 text-primary shadow-xs'
                       : 'text-text-muted hover:text-text-main'
                   }`}
+                  aria-label={_t('تقرير فردي', 'Individual report', 'Einzelbericht')}
+                  aria-pressed={activeTab === 'individual'}
                   title={_t('👤 تقرير فردي', '👤 Individual', '👤 Einzelbericht')}
                 >
                   <User className="w-5 h-5" />
@@ -2849,18 +2887,20 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
                     setActiveTab('bulk');
                     setIsManualEdited(false);
                   }}
-                  className={`w-11 h-10 rounded-full transition-all flex items-center justify-center cursor-pointer ${
+                  className={`w-11 h-11 min-h-[44px] rounded-full transition-all flex items-center justify-center cursor-pointer ${
                     activeTab === 'bulk'
                       ? 'bg-white dark:bg-slate-800 text-primary shadow-xs'
                       : 'text-text-muted hover:text-text-main'
                   }`}
+                  aria-label={_t('تقرير مجمع', 'Bulk report', 'Sammelbericht')}
+                  aria-pressed={activeTab === 'bulk'}
                   title={_t('📊 تقرير مجمع', '📊 Bulk Report', '📊 Sammelbericht')}
                 >
                   <Users className="w-5 h-5" />
                 </button>
               </div>
               {activeTab === 'bulk' && (
-                <label className="flex items-center gap-1.5 cursor-pointer select-none text-[11px] font-bold text-text-muted">
+                <label className="flex items-center gap-1.5 cursor-pointer select-none text-[11px] font-bold text-text-muted min-h-[44px] min-w-0">
                   <input
                     type="checkbox"
                     checked={showAbsentNamesInGroupReport}
@@ -2959,12 +2999,14 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
                     <button
                       type="button"
                       onClick={() => handleStudentAttendanceChange(targetId, status)}
-                      className={`w-11 h-10 rounded-full transition-all flex items-center justify-center cursor-pointer ${
+                      className={`w-11 h-11 min-h-[44px] rounded-full transition-all flex items-center justify-center cursor-pointer ${
                         currentStAtt === status
                           ? `${activeClass} text-white shadow-xs`
                           : 'text-slate-400 hover:text-text-main hover:bg-slate-100 dark:hover:bg-slate-800'
                       }`}
                       title={label}
+                      aria-label={label}
+                      aria-pressed={currentStAtt === status}
                     >
                       <Icon className="w-5 h-5" />
                     </button>
@@ -3064,7 +3106,7 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
                   setPreviousHomework(e.target.value);
                   setIsManualEdited(false);
                 }}
-                className="w-full pl-8 pr-3 py-1.5 bg-surface-hover hover:bg-surface focus:bg-surface text-text-main border border-surface-border rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-primary/20 transition-all placeholder:text-text-muted/60 text-right font-medium"
+                className="w-full pl-12 pr-3 py-1.5 min-h-[44px] bg-surface-hover hover:bg-surface focus:bg-surface text-text-main border border-surface-border rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-primary/20 transition-all placeholder:text-text-muted/60 text-right font-medium"
                 placeholder={_t('اكتب كان إيه الواجب السابق هنا (مثلاً: حل صـ 25 وتدريبات القواعد)...', 'Enter previous homework details...', 'Vorherige Hausaufgabe hier eingeben...')}
               />
               {previousHomework && (
@@ -3074,8 +3116,9 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
                     setPreviousHomework('');
                     setIsManualEdited(false);
                   }}
-                  className="absolute left-2 p-1 text-text-muted hover:text-red-500 rounded transition-colors cursor-pointer"
+                  className="absolute left-0 w-11 h-11 min-h-[44px] flex items-center justify-center text-text-muted hover:text-red-500 rounded transition-colors cursor-pointer"
                   title={_t('مسح', 'Clear', 'Löschen')}
+                  aria-label={_t('مسح', 'Clear', 'Löschen')}
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -3118,6 +3161,7 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
                     onClick={() => setShowRecordingInput(true)}
                     className="w-11 h-11 rounded-xl bg-surface border border-surface-border text-primary flex items-center justify-center cursor-pointer shrink-0"
                     title={_t('إدراج رابط تسجيل', 'Insert recording link', 'Aufnahmelink einfügen')}
+                    aria-label={_t('إدراج رابط تسجيل', 'Insert recording link', 'Aufnahmelink einfügen')}
                   >
                     <Plus className="w-5 h-5" />
                   </button>
@@ -3139,18 +3183,18 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
                     setRecordingLink(e.target.value);
                     setIsManualEdited(false);
                   }}
-                  className="w-full pl-3 pr-16 py-2 bg-surface-hover hover:bg-surface focus:bg-surface text-text-main border border-surface-border rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-primary/20 transition-all placeholder:text-text-muted/50 font-mono text-left"
+                  className="w-full pl-3 pr-[6.5rem] py-2 min-h-[48px] bg-surface-hover hover:bg-surface focus:bg-surface text-text-main border border-surface-border rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-primary/20 transition-all placeholder:text-text-muted/50 font-mono text-left"
                   placeholder="https://... (Grain, Zoom, YouTube, Drive)"
                   dir="ltr"
                 />
                 {recordingLink.trim() && (
-                  <div className="absolute right-2 flex items-center gap-1">
+                  <div className="absolute right-1 flex items-center gap-0.5">
                     {safeRecordingTestHref(recordingLink) && (
                     <a
                       href={safeRecordingTestHref(recordingLink) || undefined}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="p-1 text-primary hover:text-primary-hover hover:bg-primary-soft rounded transition-colors"
+                      className="w-11 h-11 min-h-[44px] flex items-center justify-center text-primary hover:text-primary-hover hover:bg-primary-soft rounded-xl transition-colors"
                       title={_t('فتح الرابط والتأكد منه', 'Open & Test Link', 'Link testen')}
                     >
                       <ExternalLink className="w-3.5 h-3.5" />
@@ -3162,8 +3206,9 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
                         setRecordingLink('');
                         setIsManualEdited(false);
                       }}
-                      className="p-1 text-text-muted hover:text-red-500 rounded transition-colors"
+                      className="w-11 h-11 min-h-[44px] flex items-center justify-center text-text-muted hover:text-red-500 rounded-xl transition-colors"
                       title={_t('مسح', 'Clear', 'Löschen')}
+                      aria-label={_t('مسح', 'Clear', 'Löschen')}
                     >
                       <X className="w-3.5 h-3.5" />
                     </button>
@@ -3181,6 +3226,7 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
                       onClick={() => setShowRecordingLink2(true)}
                       className="w-11 h-11 rounded-xl bg-surface border border-surface-border text-primary flex items-center justify-center cursor-pointer shrink-0"
                       title={_t('إضافة تسجيل ثانٍ للحصة', 'Add Part 2 Recording', 'Teil 2 hinzufügen')}
+                      aria-label={_t('إضافة تسجيل ثانٍ للحصة', 'Add Part 2 Recording', 'Teil 2 hinzufügen')}
                     >
                       <Plus className="w-5 h-5" />
                     </button>
@@ -3203,8 +3249,9 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
                       setShowRecordingLink2(false);
                       setIsManualEdited(false);
                     }}
-                    className="w-9 h-9 ms-auto flex items-center justify-center text-text-muted hover:text-red-500 rounded-lg transition-colors cursor-pointer"
+                    className="w-11 h-11 min-h-[44px] ms-auto flex items-center justify-center text-text-muted hover:text-red-500 rounded-lg transition-colors cursor-pointer"
                     title={_t('إلغاء الجزء الثاني', 'Remove Part 2', 'Teil 2 entfernen')}
+                    aria-label={_t('إلغاء الجزء الثاني', 'Remove Part 2', 'Teil 2 entfernen')}
                   >
                     <X className="w-4 h-4" />
                   </button>
@@ -3217,12 +3264,12 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
                       setRecordingLink2(e.target.value);
                       setIsManualEdited(false);
                     }}
-                    className="w-full pl-3 pr-16 py-2 bg-surface-hover hover:bg-surface focus:bg-surface text-text-main border border-surface-border rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-primary/20 transition-all placeholder:text-text-muted/50 font-mono text-left"
+                    className="w-full pl-3 pr-[6.5rem] py-2 min-h-[48px] bg-surface-hover hover:bg-surface focus:bg-surface text-text-main border border-surface-border rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-primary/20 transition-all placeholder:text-text-muted/50 font-mono text-left"
                     placeholder="https://... (Grain, Zoom, YouTube, Drive - Part 2)"
                     dir="ltr"
                   />
                   {recordingLink2.trim() && (
-                    <div className="absolute right-2 flex items-center gap-1">
+                    <div className="absolute right-1 flex items-center gap-0.5">
                       {safeRecordingTestHref(recordingLink2) && (
                       <a
                         href={safeRecordingTestHref(recordingLink2) || undefined}
@@ -3242,6 +3289,7 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
                         }}
                         className="w-11 h-11 flex items-center justify-center text-text-muted hover:text-red-500 rounded-xl transition-colors"
                         title={_t('مسح', 'Clear', 'Löschen')}
+                        aria-label={_t('مسح', 'Clear', 'Löschen')}
                       >
                         <X className="w-4 h-4" />
                       </button>
@@ -3281,12 +3329,12 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
                         value={multiLessonSearchQuery}
                         onChange={(e) => setMultiLessonSearchQuery(e.target.value)}
                         placeholder={_t('بحث بالتاريخ أو عنوان الدرس...', 'Search by date or topic...', 'Suche nach Datum oder Thema...')}
-                        className="flex-1 min-w-[140px] px-2 py-1 rounded-lg bg-surface border border-surface-border text-[11px]"
+                        className="flex-1 min-w-[140px] px-2 py-1 min-h-[44px] rounded-lg bg-surface border border-surface-border text-[11px]"
                       />
                       <select
                         value={multiLessonRecordingFilter}
                         onChange={(e) => setMultiLessonRecordingFilter(e.target.value as any)}
-                        className="px-2 py-1 rounded-lg bg-surface border border-surface-border text-[10px] font-bold"
+                        className="px-2 py-1 min-h-[44px] max-w-full rounded-lg bg-surface border border-surface-border text-[10px] font-bold"
                       >
                         <option value="all">{_t('كل الحصص', 'All Lessons', 'Alle Stunden')}</option>
                         <option value="with_recording">{_t('بتسجيل فقط', 'With Recording', 'Mit Aufnahme')}</option>
@@ -3298,7 +3346,7 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
                           setSelectedMultiLessonIds(filteredMultiLessons.map((l) => l.id));
                           setIsManualEdited(false);
                         }}
-                        className="px-2 py-1 rounded-lg bg-primary/10 text-primary text-[10px] font-black cursor-pointer"
+                        className="px-2.5 py-1 min-h-[44px] rounded-lg bg-primary/10 text-primary text-[10px] font-black cursor-pointer"
                       >
                         {_t('تحديد الكل', 'Select All', 'Alle')}
                       </button>
@@ -3308,7 +3356,7 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
                           setSelectedMultiLessonIds([lesson.id]);
                           setIsManualEdited(false);
                         }}
-                        className="px-2 py-1 rounded-lg bg-slate-200/70 dark:bg-slate-800 text-text-muted text-[10px] font-bold cursor-pointer"
+                        className="px-2.5 py-1 min-h-[44px] rounded-lg bg-slate-200/70 dark:bg-slate-800 text-text-muted text-[10px] font-bold cursor-pointer"
                       >
                         {_t('إلغاء التحديد', 'Deselect', 'Auswahl aufheben')}
                       </button>
@@ -3323,7 +3371,7 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
                         return (
                           <label
                             key={item.id}
-                            className={`flex items-center justify-between gap-2 px-2.5 py-1.5 text-[11px] cursor-pointer hover:bg-surface-hover/70 ${
+                            className={`flex items-center justify-between gap-2 px-2.5 py-1.5 min-h-[44px] text-[11px] cursor-pointer hover:bg-surface-hover/70 ${
                               isChecked ? 'bg-primary-soft/30 font-bold' : ''
                             }`}
                           >
@@ -3386,12 +3434,12 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
           {/* 'What was explained' field — manual text from the lesson report only (2026-12-11 rebuild: no Grain insert). */}
           <div className="space-y-1.5">
             <div className="flex items-center justify-between flex-wrap gap-1.5">
-              <label className="text-xs font-black text-text-main flex items-center gap-1.5">
+              <label htmlFor="fld-arabicparentreportmodal-1" className="text-xs font-black text-text-main flex items-center gap-1.5">
                 <BookOpen className="w-4 h-4 text-primary" />
                 <span>{_t('ما تم شرحه', 'What was explained', 'Was durchgenommen wurde')}</span>
               </label>
             </div>
-            <textarea
+            <textarea id="fld-arabicparentreportmodal-1"
               value={explanationFieldText}
               onChange={(e) => {
                 setLocalReport((prev) => ({ ...(prev || lesson.report || {}), arabicTopicsExplained: e.target.value }));
@@ -3414,14 +3462,14 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
 
               {/* Style selector and re-roll button */}
               <div className="flex items-center gap-1.5 flex-wrap">
-                <div className="inline-flex items-center p-0.5 bg-surface border border-surface-border rounded-lg shadow-2xs">
+                <div className="inline-flex flex-wrap items-center p-0.5 bg-surface border border-surface-border rounded-lg shadow-2xs max-w-full">
                   <button
                     type="button"
                     onClick={() => {
                       setReportStyle('egyptian');
                       setIsManualEdited(false);
                     }}
-                    className={`px-2 py-0.5 text-[10px] font-black rounded-md transition-all cursor-pointer ${
+                    className={`px-2.5 py-0.5 min-h-[44px] text-[10px] font-black rounded-md transition-all cursor-pointer ${
                       reportStyle === 'egyptian'
                         ? 'bg-primary text-white shadow-2xs'
                         : 'text-text-muted hover:text-text-main'
@@ -3435,7 +3483,7 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
                       setReportStyle('standard');
                       setIsManualEdited(false);
                     }}
-                    className={`px-2 py-0.5 text-[10px] font-black rounded-md transition-all cursor-pointer ${
+                    className={`px-2.5 py-0.5 min-h-[44px] text-[10px] font-black rounded-md transition-all cursor-pointer ${
                       reportStyle === 'standard'
                         ? 'bg-primary text-white shadow-2xs'
                         : 'text-text-muted hover:text-text-main'
@@ -3449,7 +3497,7 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
                       setReportStyle('concise');
                       setIsManualEdited(false);
                     }}
-                    className={`px-2 py-0.5 text-[10px] font-black rounded-md transition-all cursor-pointer ${
+                    className={`px-2.5 py-0.5 min-h-[44px] text-[10px] font-black rounded-md transition-all cursor-pointer ${
                       reportStyle === 'concise'
                         ? 'bg-primary text-white shadow-2xs'
                         : 'text-text-muted hover:text-text-main'
@@ -3463,7 +3511,7 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
                       setReportStyle('student');
                       setIsManualEdited(false);
                     }}
-                    className={`px-2 py-0.5 text-[10px] font-black rounded-md transition-all cursor-pointer ${
+                    className={`px-2.5 py-0.5 min-h-[44px] text-[10px] font-black rounded-md transition-all cursor-pointer ${
                       reportStyle === 'student'
                         ? 'bg-emerald-600 text-white shadow-2xs'
                         : 'text-text-muted hover:text-text-main'
@@ -3484,6 +3532,7 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
                   }}
                   className="w-11 h-11 rounded-xl bg-surface-hover hover:bg-slate-200 dark:hover:bg-slate-800 text-primary border border-surface-border flex items-center justify-center cursor-pointer shrink-0"
                   title={_t('تغيير صياغة التقرير', 'Cycle Report Phrasing', 'Formulierung ändern')}
+                  aria-label={_t('تغيير صياغة التقرير', 'Cycle Report Phrasing', 'Formulierung ändern')}
                 >
                   <RefreshCw className="w-4 h-4" />
                 </button>
@@ -3496,19 +3545,21 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
                   }}
                   className="w-11 h-11 rounded-xl text-primary hover:bg-primary-soft border border-surface-border flex items-center justify-center cursor-pointer shrink-0"
                   title={copied ? t('auto_copied') : t('auto_copy_text')}
+                  aria-label={copied ? t('auto_copied') : t('auto_copy_text')}
                 >
                   {copied ? <Check className="w-4 h-4 text-primary" /> : <Copy className="w-4 h-4" />}
                 </button>
 
                 <button
                   type="button"
-                  disabled={isSharingCard}
+                  aria-disabled={isSharingCard}
                   onClick={(e) => {
                     e.stopPropagation();
                     void handleShareReportCard();
                   }}
-                  className="w-11 h-11 rounded-xl text-primary hover:bg-primary-soft border border-surface-border flex items-center justify-center cursor-pointer shrink-0 disabled:opacity-60"
+                  className="w-11 h-11 rounded-xl text-primary hover:bg-primary-soft border border-surface-border flex items-center justify-center cursor-pointer shrink-0 aria-disabled:opacity-60 disabled:opacity-60"
                   title={_t('صورة التقرير', 'Report image', 'Berichtsbild')}
+                  aria-label={_t('صورة التقرير', 'Report image', 'Berichtsbild')}
                 >
                   {isSharingCard ? <Loader2 className="w-4 h-4 animate-spin" /> : <span className="text-base leading-none">🖼️</span>}
                 </button>
@@ -3530,8 +3581,8 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
                 happen, so the teacher can verify it before sending. */}
             {activeTab === 'individual' ? (
               activeStudentPortalLink ? (
-                <div className="mt-2 flex items-center gap-2 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300/60 dark:border-emerald-700/60 rounded-xl px-2.5 py-2">
-                  <span className="text-[11px] font-bold text-emerald-800 dark:text-emerald-200 shrink-0">🔗 {_t('رابط المتابعة سيُضاف عند الإرسال:', 'Follow-up link will be added on send:', 'Folge-Link wird beim Senden angehängt:')}</span>
+                <div className="mt-2 flex flex-wrap items-center gap-2 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300/60 dark:border-emerald-700/60 rounded-xl px-2.5 py-2">
+                  <span className="text-[11px] font-bold text-emerald-800 dark:text-emerald-200 min-w-0">🔗 {_t('رابط المتابعة سيُضاف عند الإرسال:', 'Follow-up link will be added on send:', 'Folge-Link wird beim Senden angehängt:')}</span>
                   <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 truncate flex-1" dir="ltr" title={activeStudentPortalLink}>{activeStudentPortalLink}</span>
                   <button
                     type="button"
@@ -3539,8 +3590,9 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
                       e.stopPropagation();
                       void handleCopyPortalLink();
                     }}
-                    className="shrink-0 w-7 h-7 rounded-lg bg-surface hover:bg-surface-hover text-primary border border-surface-border flex items-center justify-center cursor-pointer"
+                    className="shrink-0 w-11 h-11 min-h-[44px] rounded-lg bg-surface hover:bg-surface-hover text-primary border border-surface-border flex items-center justify-center cursor-pointer"
                     title={linkCopied ? t('auto_copied') : t('auto_copy_text')}
+                    aria-label={linkCopied ? t('auto_copied') : t('auto_copy_text')}
                   >
                     {linkCopied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
                   </button>
@@ -3552,12 +3604,13 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
                   </p>
                   <button
                     type="button"
-                    disabled={isCreatingPortalLink || (activeStudent as { status?: string } | undefined)?.status === 'archived'}
+                    disabled={(activeStudent as { status?: string } | undefined)?.status === 'archived'}
+                    aria-disabled={isCreatingPortalLink}
                     onClick={(e) => {
                       e.stopPropagation();
                       void handleCreatePortalLink();
                     }}
-                    className="px-2.5 py-1.5 bg-primary hover:bg-primary-hover disabled:opacity-60 text-white rounded-lg text-[11px] font-black cursor-pointer"
+                    className="px-3 py-1.5 min-h-[44px] bg-primary hover:bg-primary-hover aria-disabled:opacity-60 disabled:opacity-60 text-white rounded-lg text-[11px] font-black cursor-pointer"
                   >
                     {isCreatingPortalLink
                       ? _t('جاري إنشاء الرابط…', 'Creating link…', 'Link wird erstellt…')
@@ -3585,8 +3638,8 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
                     name it. Paste it once; it is saved on the group
                     and every group send opens the chat directly. */}
                 {effectiveGroupWhatsAppLink ? (
-                  <div className="mt-2 flex items-center gap-2 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300/60 dark:border-emerald-700/60 rounded-xl px-2.5 py-2">
-                    <span className="text-[11px] font-bold text-emerald-800 dark:text-emerald-200 shrink-0">🔗 {_t('رابط الجروب محفوظ — الإرسال هيفتح الجروب على طول والتقرير منسوخ للصق', 'Group link saved — sending opens the group directly with the report copied to paste', 'Gruppen-Link gespeichert — Senden öffnet die Gruppe direkt, Bericht kopiert zum Einfügen')}</span>
+                  <div className="mt-2 flex flex-wrap items-center gap-2 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300/60 dark:border-emerald-700/60 rounded-xl px-2.5 py-2">
+                    <span className="text-[11px] font-bold text-emerald-800 dark:text-emerald-200 min-w-0">🔗 {_t('رابط الجروب محفوظ — الإرسال هيفتح الجروب على طول والتقرير منسوخ للصق', 'Group link saved — sending opens the group directly with the report copied to paste', 'Gruppen-Link gespeichert — Senden öffnet die Gruppe direkt, Bericht kopiert zum Einfügen')}</span>
                     <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 truncate flex-1" dir="ltr" title={effectiveGroupWhatsAppLink}>{effectiveGroupWhatsAppLink}</span>
                     <button
                       type="button"
@@ -3594,8 +3647,9 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
                         e.stopPropagation();
                         openWhatsAppUrl(buildWhatsAppGroupUrl(effectiveGroupWhatsAppLink));
                       }}
-                      className="shrink-0 w-7 h-7 rounded-lg bg-surface hover:bg-surface-hover text-primary border border-surface-border flex items-center justify-center cursor-pointer"
+                      className="shrink-0 w-11 h-11 min-h-[44px] rounded-lg bg-surface hover:bg-surface-hover text-primary border border-surface-border flex items-center justify-center cursor-pointer"
                       title={_t('فتح الجروب', 'Open group', 'Gruppe öffnen')}
+                      aria-label={_t('فتح الجروب', 'Open group', 'Gruppe öffnen')}
                     >
                       <ExternalLink className="w-3.5 h-3.5" />
                     </button>
@@ -3611,7 +3665,7 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
                         onChange={(e) => setGroupLinkInput(e.target.value)}
                         placeholder="https://chat.whatsapp.com/…"
                         dir="ltr"
-                        className="flex-1 min-w-0 bg-surface border border-surface-border rounded-lg px-2 py-1.5 text-[11px] font-semibold text-text-main focus:outline-none focus:ring-2 focus:ring-primary/10"
+                        className="flex-1 min-w-0 bg-surface border border-surface-border rounded-lg px-2 py-1.5 min-h-[44px] text-[11px] font-semibold text-text-main focus:outline-none focus:ring-2 focus:ring-primary/10"
                       />
                       <button
                         type="button"
@@ -3619,7 +3673,7 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
                           e.stopPropagation();
                           handleSaveGroupWhatsAppLink();
                         }}
-                        className="shrink-0 px-2.5 py-1.5 bg-primary hover:bg-primary-hover text-white rounded-lg text-[11px] font-black cursor-pointer"
+                        className="shrink-0 px-3 py-1.5 min-h-[44px] bg-primary hover:bg-primary-hover text-white rounded-lg text-[11px] font-black cursor-pointer"
                       >
                         {_t('حفظ الرابط', 'Save link', 'Link speichern')}
                       </button>
@@ -3639,6 +3693,8 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
             stay possible while a card is still open). Dismissing a card
             ("Nein, noch nicht") clears only that card; nothing is
             recorded for it. */}
+        {Object.keys(pendingSendConfirms).length > 0 && (
+        <div className="max-h-[38dvh] overflow-y-auto overscroll-contain shrink min-h-0 pt-2">
         {Object.entries(pendingSendConfirms).map(([key, pending]) => (
           <div key={key} className="mx-2.5 sm:mx-3 mb-2 bg-amber-50 dark:bg-amber-950/40 border border-amber-400/60 rounded-xl p-2.5 space-y-2 shrink-0">
             <p className="text-xs font-bold text-amber-800 dark:text-amber-200">
@@ -3652,7 +3708,7 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
               <button
                 type="button"
                 onClick={() => handleConfirmSent(key)}
-                className="flex-1 py-1.5 px-2 bg-primary hover:bg-primary-hover text-white rounded-xl text-xs font-black cursor-pointer"
+                className="flex-1 py-1.5 px-2 min-h-[48px] bg-primary hover:bg-primary-hover text-white rounded-xl text-xs font-black cursor-pointer"
               >
                 {_t('✅ نعم، تم الإرسال', '✅ Yes, sent', '✅ Ja, gesendet')}
               </button>
@@ -3665,18 +3721,27 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
                     return next;
                   })
                 }
-                className="flex-1 py-1.5 px-2 bg-surface hover:bg-surface-hover border border-surface-border text-text-main rounded-xl text-xs font-bold cursor-pointer"
+                className="flex-1 py-1.5 px-2 min-h-[48px] bg-surface hover:bg-surface-hover border border-surface-border text-text-main rounded-xl text-xs font-bold cursor-pointer"
               >
                 {_t('❌ لا، لم أرسل بعد', '❌ No, not yet', '❌ Nein, noch nicht')}
               </button>
             </div>
           </div>
         ))}
+        </div>
+        )}
 
-        {/* Footer: one row — back + send (wide) + student + queue icons
+        {/* Footer: one row — back + send (wide) + student/cert/queue icons
             (redesign removal #12). In bulk mode the big button sends to the
-            WhatsApp group and the student icon disappears. */}
-        <div className="p-2.5 sm:p-3 bg-surface border-t border-surface-border flex items-center gap-2 shrink-0 pb-[max(10px,env(safe-area-inset-bottom,10px))] shadow-lg z-10">
+            WhatsApp group and the student icon disappears. Device bug
+            2026-12-18: back label (shrink-0/nowrap) + send min-content +
+            icon buttons overflowed 360px and the student button was cut
+            off at the right edge. Mobile: send wraps to its own full-width
+            first row (label never truncates), back + icon buttons share
+            the second row; sm+ is the original single row. Every action
+            stays visible and tappable. flushBottom: this
+            footer carries the safe-area inset, flush with the screen. */}
+        <div data-parent-report-action-bar className="p-2.5 sm:p-3 bg-surface border-t border-surface-border flex flex-wrap items-center gap-2 shrink-0 pb-[max(10px,env(safe-area-inset-bottom,10px))] shadow-lg z-10">
           {/* Back to the lesson report form (LessonControlModal underneath):
               dismisses ONLY this send screen — no confirmation — so the
               teacher can edit grades, attendance and the original text
@@ -3688,7 +3753,8 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
               e.stopPropagation();
               handleBackToReport();
             }}
-            className="bg-surface hover:bg-surface-hover active:scale-95 text-primary font-bold text-xs py-2.5 px-3.5 rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-xs min-h-[48px] whitespace-nowrap shrink-0 border border-surface-border"
+            aria-label={_t('العودة إلى التقرير', 'Back to Report', 'Zurück zum Bericht')}
+            className="bg-surface hover:bg-surface-hover active:scale-95 text-primary font-bold text-xs py-2.5 px-3 sm:px-3.5 rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-xs min-h-[48px] min-w-[48px] flex-1 sm:flex-none border border-surface-border"
             title={_t('العودة إلى نموذج التقرير للتعديل (الدرجات والحضور والنص) — الإرسال المُجهَّز محفوظ، ويمكنك التأكيد مرة أخرى بعد التعديل', 'Back to the lesson report form to edit (grades, attendance, text) — the prepared send is kept, confirm again after editing', 'Zurück zum Berichtsformular zum Bearbeiten (Noten, Anwesenheit, Text) – der vorbereitete Versand bleibt erhalten')}
           >
             <ArrowRight className="w-4 h-4 shrink-0" />
@@ -3703,12 +3769,12 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
             <button
               id="send-whatsapp-group-btn"
               type="button"
-              disabled={isSendingReport}
+              aria-disabled={isSendingReport}
               onClick={(e) => {
                 e.stopPropagation();
                 handleWhatsAppSend('group');
               }}
-              className="flex-1 bg-primary hover:bg-primary-hover active:scale-95 text-white font-bold text-sm min-h-[56px] py-3.5 px-3.5 rounded-xl transition-all flex items-center justify-center gap-2 cursor-pointer shadow-xs whitespace-nowrap disabled:opacity-60"
+              className="order-first basis-full sm:order-none sm:basis-auto flex-1 min-w-0 bg-primary hover:bg-primary-hover active:scale-95 text-white font-bold text-sm min-h-[56px] py-3.5 px-3 sm:px-3.5 rounded-xl transition-all flex items-center justify-center gap-2 cursor-pointer shadow-xs aria-disabled:opacity-60 disabled:opacity-60"
               title={_t('إرسال تقرير الحصة لجروب الواتساب', 'Send report to WhatsApp Group', 'Bericht an WhatsApp-Gruppe senden')}
             >
               <Users className="w-5 h-5 shrink-0" />
@@ -3722,12 +3788,12 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
             <button
               id="send-whatsapp-parent-btn"
               type="button"
-              disabled={isSendingReport}
+              aria-disabled={isSendingReport}
               onClick={(e) => {
                 e.stopPropagation();
                 handleWhatsAppSend('parent');
               }}
-              className="flex-1 bg-primary hover:bg-primary-hover active:scale-95 text-white font-bold text-sm min-h-[56px] py-3.5 px-3.5 rounded-xl transition-all flex items-center justify-center gap-2 cursor-pointer shadow-xs whitespace-nowrap disabled:opacity-60"
+              className="order-first basis-full sm:order-none sm:basis-auto flex-1 min-w-0 bg-primary hover:bg-primary-hover active:scale-95 text-white font-bold text-sm min-h-[56px] py-3.5 px-3 sm:px-3.5 rounded-xl transition-all flex items-center justify-center gap-2 cursor-pointer shadow-xs aria-disabled:opacity-60 disabled:opacity-60"
               title={_t(`إرسال تقرير لولي أمر (${activeStudent?.name || 'الطالب'})`, `Send to parent (${activeStudent?.name || 'Student'})`, `An Eltern senden`)}
             >
               <Send className="w-5 h-5 shrink-0" />
@@ -3742,12 +3808,13 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
           {activeTab === 'individual' && (
             <button
               type="button"
-              disabled={isSendingReport}
+              aria-disabled={isSendingReport}
               onClick={(e) => {
                 e.stopPropagation();
                 handleWhatsAppSend('student');
               }}
-              className="w-12 h-12 min-h-[48px] bg-surface hover:bg-surface-hover active:scale-95 text-primary rounded-xl transition-all flex items-center justify-center cursor-pointer shadow-xs shrink-0 border border-surface-border disabled:opacity-60"
+              className="w-12 h-12 min-h-[48px] bg-surface hover:bg-surface-hover active:scale-95 text-primary rounded-xl transition-all flex items-center justify-center cursor-pointer shadow-xs shrink-0 border border-surface-border aria-disabled:opacity-60 disabled:opacity-60"
+              aria-label={_t('إرسال نسخة الطالب المنقحة (اليوم والتاريخ + اللي اتشرح + الهومورك الجاي بس)', 'Send clean student version (Date, Topic & Next Homework only)', 'Kurzversion an Schüler senden')}
               title={_t('إرسال نسخة الطالب المنقحة (اليوم والتاريخ + اللي اتشرح + الهومورك الجاي بس)', 'Send clean student version (Date, Topic & Next Homework only)', 'Kurzversion an Schüler senden')}
             >
               <User className="w-5 h-5 shrink-0" />
@@ -3762,12 +3829,13 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
           {activeTab === 'individual' && activeStudent?.id && (
             <button
               type="button"
-              disabled={isSharingCertPdf}
+              aria-disabled={isSharingCertPdf}
               onClick={(e) => {
                 e.stopPropagation();
                 void handleShareCertificatePdf();
               }}
-              className="w-12 h-12 min-h-[48px] bg-surface hover:bg-surface-hover active:scale-95 text-primary rounded-xl transition-all flex items-center justify-center cursor-pointer shadow-xs shrink-0 border border-surface-border disabled:opacity-60"
+              className="w-12 h-12 min-h-[48px] bg-surface hover:bg-surface-hover active:scale-95 text-primary rounded-xl transition-all flex items-center justify-center cursor-pointer shadow-xs shrink-0 border border-surface-border aria-disabled:opacity-60 disabled:opacity-60"
+              aria-label={_t('شهادة الطالب PDF', 'Student certificate PDF', 'Schülerzertifikat PDF')}
               title={
                 latestStudentCertificate
                   ? _t(
@@ -3795,6 +3863,7 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
                 setShowDispatchQueueModal(true);
               }}
               className="w-12 h-12 min-h-[48px] bg-surface hover:bg-surface-hover active:scale-95 text-primary rounded-xl transition-all flex items-center justify-center cursor-pointer shadow-xs shrink-0 border border-surface-border"
+              aria-label={_t('فتح طابور إرسال رسائل الواتساب المتتالية لجميع الطلاب مع مؤشر إنجاز', 'Open WhatsApp Dispatch Queue for all students', 'WhatsApp-Warteschlange starten')}
               title={_t('فتح طابور إرسال رسائل الواتساب المتتالية لجميع الطلاب مع مؤشر إنجاز', 'Open WhatsApp Dispatch Queue for all students', 'WhatsApp-Warteschlange starten')}
             >
               <Flame className="w-5 h-5 shrink-0 text-primary" />

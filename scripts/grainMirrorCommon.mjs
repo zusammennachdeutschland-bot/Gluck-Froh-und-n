@@ -196,16 +196,44 @@ export function sortOldestFirst(recordings) {
   return [...recordings].sort((a, b) => startMs(a) - startMs(b));
 }
 
-/** Siblings: same Cairo calendar day + same (case-insensitive) title. */
+/** Max start-to-start gap between consecutive segments of one lesson. */
+export const SIBLING_MAX_GAP_MINUTES = 120;
+
+/**
+ * Siblings: same (case-insensitive) title AND in the same time cluster
+ * (Review20 army20 #4). The old same-Cairo-day rule numbered a makeup /
+ * second lesson later the same day as "part 2" of the morning lesson,
+ * and split a 23:30 lesson whose part 2 starts after midnight into two
+ * "part 1"s. Segments of one lesson start within
+ * SIBLING_MAX_GAP_MINUTES of the previous segment (the app library's
+ * 15-120 min plausibility window); anything farther is a separate
+ * lesson, judged by the lone-recording offset rule. The cluster may
+ * cross Cairo midnight when the gap fits.
+ */
+export function clusterSiblings(recording, candidates) {
+  const group = [recording, ...(candidates || [])].filter(Boolean);
+  const sorted = sortOldestFirst(group);
+  const idx = sorted.findIndex((r) => r.id === recording.id);
+  if (idx < 0) return [];
+  const maxGapMs = SIBLING_MAX_GAP_MINUTES * 60 * 1000;
+  const linked = (a, b) => {
+    const gap = startMs(b) - startMs(a);
+    // Unparseable start (0): keep the legacy pairing, never split blind.
+    return !startMs(a) || !startMs(b) || (gap >= 0 && gap <= maxGapMs);
+  };
+  let lo = idx;
+  while (lo > 0 && linked(sorted[lo - 1], sorted[lo])) lo--;
+  let hi = idx;
+  while (hi < sorted.length - 1 && linked(sorted[hi], sorted[hi + 1])) hi++;
+  return sorted.slice(lo, hi + 1).filter((r) => r.id !== recording.id);
+}
+
 export function findSiblings(recording, all) {
-  const day = cairoDateString(recording.startDatetime);
   const title = recording.title.trim().toLowerCase();
-  return (all || []).filter(
-    (r) =>
-      r.id !== recording.id &&
-      cairoDateString(r.startDatetime) === day &&
-      r.title.trim().toLowerCase() === title
+  const sameTitle = (all || []).filter(
+    (r) => r.id !== recording.id && r.title.trim().toLowerCase() === title
   );
+  return clusterSiblings(recording, sameTitle);
 }
 
 /**
@@ -251,11 +279,19 @@ export function loneRecordingPart(recording) {
   const scheduled = Number(m[1]) * 60 + Number(m[2]);
   const actual = cairoMinutesOfDay(recording?.startDatetime || '');
   if (actual < 0 || !Number.isFinite(scheduled)) return 1;
-  return actual - scheduled > PART_2_START_OFFSET_MINUTES ? 2 : 1;
+  let offset = actual - scheduled;
+  // Cross-midnight part 2 (23:30 lesson, segment starts 00:15): the
+  // raw offset is negative; wrap it when the wrapped value is a
+  // plausible segment offset.
+  if (offset < 0 && offset + 1440 <= 180) offset += 1440;
+  return offset > PART_2_START_OFFSET_MINUTES ? 2 : 1;
 }
 
 export function detectPart(recording, siblings = []) {
-  const group = [recording, ...siblings].filter(Boolean);
+  // army20 #4: only the time-cluster around this recording numbers
+  // together — a far same-title recording is another lesson.
+  const clustered = clusterSiblings(recording, siblings);
+  const group = [recording, ...clustered].filter(Boolean);
   if (group.length >= 2) {
     // N44 (third-pass review 2026-12-07): number siblings 1..n by start
     // order. The old code labelled every non-earliest sibling "part 2",
@@ -318,7 +354,7 @@ export function parseStandardizedMirrorTitle(title) {
   if (hour > 23 || minute > 59 || !groupName) return null;
   // A date/part fragment inside the group segment is a parser-shaped
   // nonstandard title, never a real app group name.
-  if (/الجزء/.test(groupName) || /\d{4}-\d{2}-\d{2}|\d{2}\.\d{2}\.\d{4}/.test(groupName)) {
+  if (/الجزء/.test(groupName) || /\(Part \d+\)\s*$/i.test(groupName) || /\d{4}-\d{2}-\d{2}|\d{2}\.\d{2}\.\d{4}/.test(groupName)) {
     return null;
   }
   return {

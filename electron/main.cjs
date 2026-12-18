@@ -9,20 +9,100 @@ if (!gotTheLock) {
   process.exit(0);
 }
 
-// Chromium GPU Acceleration & Hardware Rendering flags for Linux (X11 & Wayland) and Desktop
-app.commandLine.appendSwitch('enable-gpu-rasterization');
-app.commandLine.appendSwitch('enable-zero-copy');
-app.commandLine.appendSwitch('ignore-gpu-blocklist');
-app.commandLine.appendSwitch('enable-features', 'VaapiVideoDecoder,CanvasOopRasterization,RasterColorConversion');
-app.commandLine.appendSwitch('ozone-platform-hint', 'auto'); // Auto-detect Wayland vs X11 on Linux
+// Chromium GPU flags. Review20: 'ignore-gpu-blocklist' forced GPU
+// rasterization onto drivers Chromium had blocklisted for crashing —
+// a hang/crash source on exactly the machines least able to take it;
+// respect the blocklist. VAAPI/Ozone are Linux-only switches and were
+// being passed on every platform. GLUCK_DISABLE_GPU=1 is the escape
+// hatch for a machine whose GPU path still misbehaves.
+if (process.env.GLUCK_DISABLE_GPU === '1') {
+  app.disableHardwareAcceleration();
+} else {
+  app.commandLine.appendSwitch('enable-gpu-rasterization');
+  app.commandLine.appendSwitch('enable-zero-copy');
+  if (process.platform === 'linux') {
+    app.commandLine.appendSwitch('enable-features', 'VaapiVideoDecoder,CanvasOopRasterization,RasterColorConversion');
+    app.commandLine.appendSwitch('ozone-platform-hint', 'auto'); // Wayland vs X11
+  } else {
+    app.commandLine.appendSwitch('enable-features', 'CanvasOopRasterization,RasterColorConversion');
+  }
+}
 app.commandLine.appendSwitch('renderer-process-limit', '4');
 app.commandLine.appendSwitch('disk-cache-size', '104857600'); // 100 MB disk cache cap
+// Windows toast notifications silently never appear (and the web
+// Notification promise can hang) without an AppUserModelID matching
+// the electron-builder appId.
+if (process.platform === 'win32') {
+  app.setAppUserModelId('com.glueck.teacher');
+}
 
 let mainWindow = null;
 
 const GRAIN_API_ORIGIN = 'https://api.grain.com';
 const GRAIN_API_VERSION = '2026-10-01';
 const SAFE_RECORDING_ID = /^[a-zA-Z0-9_-]{4,128}$/;
+
+// Atomic vault write: write a 0600 temp file in the same directory,
+// fsync, then rename over the vault. A crash/power loss mid-write
+// previously truncated the only copy of the encrypted token, silently
+// disconnecting Grain/Zoom. Rename is atomic on the same filesystem.
+function writeVaultFileAtomic(vaultPath, buf) {
+  const tmpPath = vaultPath + '.tmp-' + process.pid;
+  try {
+    const fd = fs.openSync(tmpPath, 'w', 0o600);
+    try {
+      fs.writeFileSync(fd, buf);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(tmpPath, vaultPath);
+    try { fs.chmodSync(vaultPath, 0o600); } catch { /* best effort */ }
+  } catch (err) {
+    try { fs.unlinkSync(tmpPath); } catch { /* already gone */ }
+    throw err;
+  }
+}
+
+// Bounded response body: response.text() buffered an unbounded upstream
+// body into main-process memory (a misbehaving/compromised Grain/Zoom
+// endpoint or a huge transcript could OOM the app). Stream with a cap
+// and cancel the download the moment it is exceeded.
+const MAX_UPSTREAM_BODY_BYTES = 8 * 1024 * 1024;
+async function readBoundedResponseText(response, maxBytes = MAX_UPSTREAM_BODY_BYTES) {
+  const declared = Number(response.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    try { await response.body?.cancel(); } catch { /* ignore */ }
+    const err = new Error('Upstream response too large');
+    err.code = 'RESPONSE_TOO_LARGE';
+    throw err;
+  }
+  if (!response.body || typeof response.body.getReader !== 'function') {
+    const text = await response.text();
+    if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+      const err = new Error('Upstream response too large');
+      err.code = 'RESPONSE_TOO_LARGE';
+      throw err;
+    }
+    return text;
+  }
+  const reader = response.body.getReader();
+  const chunks = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      try { await reader.cancel(); } catch { /* ignore */ }
+      const err = new Error('Upstream response too large');
+      err.code = 'RESPONSE_TOO_LARGE';
+      throw err;
+    }
+    chunks.push(Buffer.from(value));
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
 
 function getGrainEncryptedVaultPath() {
   return path.join(app.getPath('userData'), 'grain-pat-vault.enc');
@@ -257,7 +337,7 @@ function saveEncryptedElectronGrainToken(rawToken) {
   }
   const encryptedBuf = safeStorage.encryptString(clean);
   const vaultPath = getGrainEncryptedVaultPath();
-  fs.writeFileSync(vaultPath, encryptedBuf, { mode: 0o600 });
+  writeVaultFileAtomic(vaultPath, encryptedBuf);
   return maskGrainToken(clean);
 }
 
@@ -595,17 +675,19 @@ function sanitizeElectronGrainPayload(operation, rawJson) {
           })
         };
       }
-      const bodyText = await response.text();
+      const bodyText = await readBoundedResponseText(response);
       const retryAfter = response.headers.get('retry-after') || undefined;
       return {
         httpStatus: response.status,
         retryAfter,
         bodyText
       };
-    } catch {
+    } catch (err) {
       return {
         httpStatus: 502,
-        bodyText: JSON.stringify({ error: 'Network error communicating with Grain API.', code: 'NETWORK_ERROR' })
+        bodyText: JSON.stringify(err && err.code === 'RESPONSE_TOO_LARGE'
+          ? { error: 'Grain API response exceeded the size limit.', code: 'RESPONSE_TOO_LARGE' }
+          : { error: 'Network error communicating with Grain API.', code: 'NETWORK_ERROR' })
       };
     } finally {
       clearTimeout(timeoutId);
@@ -654,10 +736,16 @@ function createWindow() {
     }
     return true;
   };
-  session.defaultSession.setPermissionRequestHandler((_wc, permission, callback, details) => {
+  session.defaultSession.setPermissionRequestHandler((wc, permission, callback, details) => {
+    // Some permission types (notifications) arrive with an empty
+    // requestingUrl; falling back to the webContents URL keeps the
+    // app page approved instead of denied-by-default, which left
+    // Notification.requestPermission() unsettled/re-prompting.
+    const requestingUrl = (details && details.requestingUrl) ||
+      (wc && !wc.isDestroyed() ? wc.getURL() : '');
     callback(
       isAllowedPermission(permission, details) &&
-        isAppPermissionRequest(details && details.requestingUrl)
+        isAppPermissionRequest(requestingUrl)
     );
   });
   session.defaultSession.setPermissionCheckHandler((_wc, permission, requestingOrigin) => {
@@ -665,15 +753,56 @@ function createWindow() {
     // bundled page); navigation is already pinned to dist/index.html,
     // so a file:// origin here can only be the app page itself.
     const originOk =
-      requestingOrigin === 'file://' || isLocalDevUrl(requestingOrigin);
+      requestingOrigin === 'file://' || requestingOrigin === 'file:///' ||
+      requestingOrigin === '' || isLocalDevUrl(requestingOrigin);
     // The check handler gets no mediaTypes, so 'media' here only
     // answers "may this origin ask"; the request handler above is
     // what actually gates video-vs-audio before any capture starts.
     return ALLOWED_PERMISSIONS.has(permission) && originOk;
   });
 
+  // Load failure (missing/corrupt dist in a packaged build) previously
+  // left a permanently hidden window: show:false + ready-to-show never
+  // firing = the app "does nothing" on launch with no error anywhere.
+  let loadFailed = false;
+  mainWindow.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+    if (!isMainFrame || errorCode === -3) return; // -3 = aborted (superseded nav)
+    loadFailed = true;
+    console.error('Failed to load app page:', errorCode, errorDescription, validatedURL);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.show();
+      const html = '<!doctype html><meta charset="utf-8"><title>Glück</title>' +
+        '<body style="font-family:sans-serif;background:#0f172a;color:#e2e8f0;padding:2rem">' +
+        '<h1>تعذر فتح البرنامج</h1><p>The app files could not be loaded (' +
+        String(errorCode) + '). Please reinstall or update the app.</p></body>';
+      mainWindow.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html))
+        .catch(() => { /* window already shows the failure state */ });
+    }
+  });
+  // Notification hang on file://: navigator.serviceWorker.ready never
+  // settles when no service worker can register (file: origin), and
+  // sendSystemNotification awaits it before its Notification fallback,
+  // so desktop notifications silently never fired. Bound the wait in
+  // the page: if ready has not resolved in 1.5s, reject so the
+  // renderer's existing catch falls through to `new Notification`.
+  mainWindow.webContents.on('dom-ready', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (!isAppFileUrl(mainWindow.webContents.getURL())) return;
+    mainWindow.webContents.executeJavaScript(
+      "(() => { try { const sw = navigator.serviceWorker; if (!sw || sw.__gluckReadyBounded) return;" +
+      " const orig = sw.ready; Object.defineProperty(sw, '__gluckReadyBounded', { value: true });" +
+      " Object.defineProperty(sw, 'ready', { configurable: true, get() {" +
+      " return Promise.race([orig, new Promise((_, reject) =>" +
+      " setTimeout(() => reject(new Error('serviceWorker.ready timeout (file://)')), 1500))]); } });" +
+      " } catch (e) {} })()",
+    ).catch(() => { /* page navigated away; next dom-ready retries */ });
+  });
+
   // Load the compiled index.html
-  mainWindow.loadFile(path.join(__dirname, '../dist/index.html'));
+  mainWindow.loadFile(path.join(__dirname, '../dist/index.html')).catch((err) => {
+    console.error('loadFile failed:', err && err.message);
+    if (mainWindow && !mainWindow.isDestroyed() && !loadFailed) mainWindow.show();
+  });
 
   // F25 (fourth pass): navigation / window-open guard. The window is
   // sandboxed, but without these handlers any renderer navigation to an
@@ -742,13 +871,18 @@ function createWindow() {
     }
   });
 
-  // Reveal window seamlessly when ready to render
-  mainWindow.once('ready-to-show', () => {
-    if (mainWindow) {
-      mainWindow.show();
-      mainWindow.focus();
-    }
-  });
+  // Reveal window seamlessly when ready to render; if ready-to-show
+  // never fires (GPU/renderer stall), show anyway after 10s rather
+  // than leaving an invisible process holding the single-instance lock.
+  let shown = false;
+  const showMainWindow = () => {
+    if (shown || !mainWindow || mainWindow.isDestroyed()) return;
+    shown = true;
+    mainWindow.show();
+    mainWindow.focus();
+  };
+  mainWindow.once('ready-to-show', showMainWindow);
+  setTimeout(showMainWindow, 10000).unref?.();
 
   mainWindow.on('closed', () => {
     mainWindow = null;
@@ -796,7 +930,7 @@ function saveEncryptedElectronZoomCreds(payload) {
     throw new Error('OS keyring / safeStorage encryption is unavailable on this desktop system.');
   }
   const encryptedBuf = safeStorage.encryptString(JSON.stringify(payload));
-  fs.writeFileSync(getZoomEncryptedVaultPath(), encryptedBuf, { mode: 0o600 });
+  writeVaultFileAtomic(getZoomEncryptedVaultPath(), encryptedBuf);
 }
 
 function clearEncryptedElectronZoomCreds() {
@@ -836,7 +970,7 @@ async function performElectronZoomFetch(url, init, retriesLeft = 3, opts = {}) {
     if (resp.status >= 300 && resp.status < 400) {
       return { status: 502, bodyText: JSON.stringify({ message: 'Upstream redirect refused for security.' }) };
     }
-    const bodyText = await resp.text();
+    const bodyText = await readBoundedResponseText(resp);
     const retryAfter = resp.headers.get('retry-after') || undefined;
     if ((resp.status === 429 || (resp.status >= 500 && allowAmbiguousRetry)) && retriesLeft > 0) {
       const waitMs = retryAfter
@@ -1220,7 +1354,13 @@ function registerZoomSecureIpcHandlers() {
     // R20-calendar1: forward occurrenceId as Zoom ?occurrence_id= (see
     // zoomServerProxy) so a single-occurrence move never moves the series.
     const occurrenceId = String(payload?.occurrenceId || '').trim();
-    const occurrenceQs = /^[A-Za-z0-9_-]{1,64}$/.test(occurrenceId)
+    // army21 P3-5: fail CLOSED on a present-but-malformed
+    // occurrenceId, exactly like the server proxy and Android —
+    // dropping it silently PATCHed the whole series.
+    if (occurrenceId && !/^[A-Za-z0-9_-]{1,64}$/.test(occurrenceId)) {
+      return { ok: false, httpStatus: 400, code: 'INVALID_OCCURRENCE_ID', error: 'Invalid occurrenceId.' };
+    }
+    const occurrenceQs = occurrenceId
       ? `?occurrence_id=${encodeURIComponent(occurrenceId)}` : '';
     const patchUrl = `${ZOOM_API_BASE_URL}/meetings/${encodeURIComponent(meetingId)}${occurrenceQs}`;
     // F27 (fourth pass): refresh-once-and-retry on 401, exactly like

@@ -56,6 +56,24 @@ export class ErrorBoundary extends React.Component<Props, State> {
 
   render(): React.ReactNode {
     if (this.state.hasError) {
+      // Fix165-L: parents/students on portal/homework routes must never
+      // see the teacher wipe-all-data recovery — reload only.
+      const path = typeof window !== 'undefined' ? window.location.pathname : '';
+      const isGuestRoute = path.includes('/parent/') || path.includes('/homework/') || path.includes('parent-portal') || path.includes('homework');
+      if (isGuestRoute) {
+        return (
+          <div className="min-h-screen bg-slate-900 text-white flex flex-col items-center justify-center p-6 text-center select-none font-sans">
+            <div className="w-16 h-16 rounded-2xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-center mb-4 text-amber-400">
+              <AlertTriangle className="w-8 h-8" />
+            </div>
+            <h2 className="text-lg font-bold text-slate-100 mb-2">حدث خطأ غير متوقع</h2>
+            <p className="text-xs text-slate-400 max-w-sm mb-6 leading-relaxed">برجاء إعادة تحميل الصفحة. بياناتك محفوظة ولم يتم حذف أي شيء.</p>
+            <button onClick={this.handleReload} className="min-h-[44px] py-2.5 px-6 rounded-xl bg-primary hover:bg-primary-hover text-white font-bold text-xs flex items-center justify-center gap-2 cursor-pointer">
+              <RefreshCw className="w-4 h-4" /><span>إعادة التحميل</span>
+            </button>
+          </div>
+        );
+      }
       return (
         <div className="min-h-screen bg-slate-900 text-white flex flex-col items-center justify-center p-6 text-center select-none font-sans">
           <div className="w-16 h-16 rounded-2xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-center mb-4 text-amber-400">

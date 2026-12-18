@@ -314,7 +314,17 @@ function previousMonth(month: string): string {
  * ("Alle Daten aktualisieren"). Limit 500 >> the ~29-student roster.
  */
 const MCP_SNAPSHOT_LIST_LIMIT = 500;
-async function listAllSnapshots(): Promise<ParentPortalSnapshotDoc[]> {
+/**
+ * army22 #9: probe one past the cap so truncation is SIGNALLED, never
+ * silent — every consumer presenting totals/counts as complete now
+ * carries snapshotsTruncated (export: truncated.snapshots), mirroring
+ * the Review18 #26 token fix.
+ */
+async function listAllSnapshotsDetailed(): Promise<{
+  snapshots: ParentPortalSnapshotDoc[];
+  truncated: boolean;
+  docsRead: number;
+}> {
   const ownerUid = getOwnerUidOrError();
   if (isErrorResult(ownerUid)) {
     throw new Error('MCP_TEACHER_UID is not configured');
@@ -323,12 +333,19 @@ async function listAllSnapshots(): Promise<ParentPortalSnapshotDoc[]> {
   const snap = await db
     .collection('parent_portal_snapshots')
     .where('ownerUid', '==', ownerUid)
-    .limit(MCP_SNAPSHOT_LIST_LIMIT)
+    .limit(MCP_SNAPSHOT_LIST_LIMIT + 1)
     .get();
   const docs: any[] = snap.docs || [];
-  return docs
+  const truncated = docs.length > MCP_SNAPSHOT_LIST_LIMIT;
+  const snapshots = docs
+    .slice(0, MCP_SNAPSHOT_LIST_LIMIT)
     .map((d: any) => d.data())
     .filter((s: any) => s && s.ownerUid === ownerUid && typeof s.studentId === 'string' && s.student && typeof s.student.name === 'string');
+  return { snapshots, truncated, docsRead: Math.min(docs.length, MCP_SNAPSHOT_LIST_LIMIT) };
+}
+
+async function listAllSnapshots(): Promise<ParentPortalSnapshotDoc[]> {
+  return (await listAllSnapshotsDetailed()).snapshots;
 }
 
 /**
@@ -1299,13 +1316,37 @@ const EXPORT_CREDENTIAL_STRIPPED_KEYS = new Set([
   'shortUrl',
   'shortLink',
   'homeworkUrl',
-  'dailymotionUrl'
+  'dailymotionUrl',
+  // calendar #7: a WhatsApp group invite is a live-access link —
+  // anyone holding it can join the parents' group.
+  'whatsAppGroupLink',
+  'whatsappGroupLink',
+  'whatsAppInviteLink',
+  'whatsappInviteLink',
+  'groupInviteLink'
 ]);
 
-/** True for a credential/answer-key field name (exact match, or any `explanation*` variant). */
+/** True for a credential/answer-key field name (exact match, any
+ *  `explanation*` variant, or — FIX165-J team15 P3 — any key whose
+ *  name CONTAINS a credential word: apiKey, accessToken,
+ *  refreshToken, clientSecret, privateKey, password, … used to
+ *  survive the exact-key list when pasted into a note/set/command
+ *  payload). */
 function isCredentialExportKey(key: string): boolean {
+  // The export's own `tokens` SECTION name is structural, not a
+  // credential — its rows are still walked and their `token` values
+  // stripped. (Substring matching below would delete the section.)
+  if (key === 'tokens') return false;
   if (EXPORT_CREDENTIAL_STRIPPED_KEYS.has(key)) return true;
-  return key.toLowerCase().startsWith('explanation');
+  if (key.toLowerCase().startsWith('explanation')) return true;
+  if (/token|secret|password|passwd|api[-_]?key|private[-_]?key|credential|bearer/i.test(key)) return true;
+  // CROSS165-X10: auth/cookie/session/otp/pin and *Key variants
+  // (authorization, cookie, sessionId, authKey, encryptionKey,
+  // signingKey, accessKey, pinCode, otpCode) survived the substring
+  // list above. Anchored so author/keyboard/categoryKey stay.
+  if (/(^|[_-])(auth|authorization|cookie|session|otp|pin)([_-]|$)/i.test(key)) return true;
+  if (/(auth|authorization|cookie|session|otp|pin)(key|code|id|value)$/i.test(key)) return true;
+  return /(?:api|private|secret|access|encryption|signing|master|ssh|auth|session)[-_]?key(?:id|value)?$/i.test(key);
 }
 
 /**
@@ -1320,9 +1361,12 @@ function redactLiveLinksFromText(value: string): string {
     // channel links, Dailymotion, parent-portal token links and
     // homework short links hid in free text under innocent keys.
     .replace(
-      /https?:\/\/[^\s"']*(?:zoom\.us|grain\.com|meet\.google\.com|youtube\.com|youtu\.be|t\.me|telegram\.me|dailymotion\.com|dai\.ly)[^\s"']*/gi,
+      /https?:\/\/[^\s"']*(?:zoom\.us|grain\.com|meet\.google\.com|youtube\.com|youtu\.be|t\.me|telegram\.me|dailymotion\.com|dai\.ly|chat\.whatsapp\.com|whatsapp\.com\/channel)[^\s"']*/gi,
       '[link-redacted]'
     )
+    // calendar #7: scheme-less WhatsApp group invite / channel links.
+    .replace(/(?:https?:\/\/)?chat\.whatsapp\.com\/[^\s"']*/gi, '[link-redacted]')
+    .replace(/(?:https?:\/\/)?(?:www\.)?whatsapp\.com\/channel\/[^\s"']*/gi, '[link-redacted]')
     // Review 2026-12-15 P3-40: scheme-less spellings of the same live
     // links (youtube.com/watch?v=…, youtu.be/…, t.me/…, grain.com/…,
     // meet.google.com/…, dailymotion.com/…, dai.ly/…, zoom.us/…)
@@ -1344,8 +1388,14 @@ function redactLiveLinksFromText(value: string): string {
     .replace(/\bgrain_pat_[A-Za-z0-9._~+/=-]+/gi, '[token-redacted]')
     .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, 'Bearer [token-redacted]')
     .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, '[token-redacted]')
+    // FIX165-J (team15 P3): camelCase/compound labels (accessToken: …,
+    // clientSecret=…, "refreshToken": "…") evaded the \b-anchored
+    // exact-label pattern. Any label containing a credential word,
+    // optionally quoted (JSON), is redacted.
     .replace(
-      /\b(shareToken|portalToken|attemptSecret|token|secret|password|api[_-]?key)\s*[:=]\s*[^\s"',}]+/gi,
+      // CROSS165-X10: authorization/cookie/bearer/session/auth-key
+      // labels too (bearer: <value> evaded the Bearer<space> pattern).
+      /\b([A-Za-z0-9_-]*(?:token|secret|password|passwd|api[_-]?key|private[_-]?key|credential|authorization|cookie|bearer|session|(?:auth|encryption|signing|access|master|ssh)[_-]?key)[A-Za-z0-9_-]*)["']?\s*[:=]\s*["']?[^\s"',}]+/gi,
       '$1=[token-redacted]'
     )
     .replace(/([?&](?:token|shareToken|portalToken)=)[^&\s"']+/gi, '$1[token-redacted]');
@@ -1388,12 +1438,22 @@ function collectCredentialValues(value: unknown, out: Set<string>, depth = 0): v
     return;
   }
   for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
-    if (
-      (isCredentialExportKey(key) || key === 'token') &&
-      typeof val === 'string' &&
-      val.trim().length >= 6
-    ) {
-      out.add(val.trim());
+    if (isCredentialExportKey(key) || key === 'token') {
+      // CROSS165-X10: credential values nested in arrays/objects
+      // (refreshTokens: ['…']) were stripped with their key but never
+      // collected, so a bare copy in a note survived redaction.
+      const collectStrings = (v: unknown, d: number): void => {
+        if (d > 30 || out.size >= 5000) return;
+        if (typeof v === 'string') {
+          if (v.trim().length >= 6) out.add(v.trim());
+          return;
+        }
+        if (Array.isArray(v)) v.forEach((item) => collectStrings(item, d + 1));
+        else if (v !== null && typeof v === 'object') {
+          Object.values(v as Record<string, unknown>).forEach((item) => collectStrings(item, d + 1));
+        }
+      };
+      collectStrings(val, depth + 1);
     }
     collectCredentialValues(val, out, depth + 1);
   }
@@ -1570,9 +1630,16 @@ export function createMcpServer(clientId: McpClientId): McpServer {
     },
     async () => {
       try {
-        const snaps = await listAllSnapshots();
+        const { snapshots: snaps, truncated: snapshotsTruncated } = await listAllSnapshotsDetailed();
         const students = snaps.map(studentSummary).sort((a, b) => a.name.localeCompare(b.name));
-        return textResult({ students, count: students.length });
+        return textResult({
+          students,
+          count: students.length,
+          snapshotsTruncated,
+          ...(snapshotsTruncated
+            ? { scope: 'Snapshot list was capped at 500 docs — students beyond the cap are not shown; count is partial.' }
+            : {})
+        });
       } catch {
         return errorResult('Could not read students right now. Try again later.');
       }
@@ -1626,7 +1693,7 @@ export function createMcpServer(clientId: McpClientId): McpServer {
             student: paymentSummary(snap)
           });
         }
-        const snaps = await listAllSnapshots();
+        const { snapshots: snaps, truncated: snapshotsTruncated } = await listAllSnapshotsDetailed();
         const members = snaps.filter((s) => s.groupId === groupId);
         if (members.length === 0) return errorResult(UNKNOWN_GROUP_ERROR);
         return textResult({
@@ -1636,7 +1703,8 @@ export function createMcpServer(clientId: McpClientId): McpServer {
           note: lessonDate
             ? 'Payment snapshots carry the current cycle only; the status shown is the current cycle.'
             : undefined,
-          students: members.map(paymentSummary)
+          students: members.map(paymentSummary),
+          snapshotsTruncated
         });
       } catch {
         return errorResult('Could not read payment data right now. Try again later.');
@@ -1656,12 +1724,15 @@ export function createMcpServer(clientId: McpClientId): McpServer {
     async ({ studentId, groupId }) => {
       try {
         let snaps: ParentPortalSnapshotDoc[];
+        let snapshotsTruncated = false;
         if (studentId) {
           const snap = await loadSnapshotOrError(studentId);
           if (isToolError(snap)) return snap;
           snaps = [snap];
         } else {
-          snaps = (await listAllSnapshots()).filter((s) => s.groupId === groupId);
+          const detailed = await listAllSnapshotsDetailed();
+          snapshotsTruncated = detailed.truncated;
+          snaps = detailed.snapshots.filter((s) => s.groupId === groupId);
           if (snaps.length === 0) return errorResult(UNKNOWN_GROUP_ERROR);
         }
         return textResult({
@@ -1669,7 +1740,8 @@ export function createMcpServer(clientId: McpClientId): McpServer {
             studentId: s.studentId,
             name: s.student?.name ?? '',
             recordings: Array.isArray(s.recordings) ? s.recordings : []
-          }))
+          })),
+          snapshotsTruncated
         });
       } catch {
         return errorResult('Could not read recordings right now. Try again later.');
@@ -1689,12 +1761,15 @@ export function createMcpServer(clientId: McpClientId): McpServer {
     async ({ studentId, groupId }) => {
       try {
         let snaps: ParentPortalSnapshotDoc[];
+        let snapshotsTruncated = false;
         if (studentId) {
           const snap = await loadSnapshotOrError(studentId);
           if (isToolError(snap)) return snap;
           snaps = [snap];
         } else {
-          snaps = (await listAllSnapshots()).filter((s) => s.groupId === groupId);
+          const detailed = await listAllSnapshotsDetailed();
+          snapshotsTruncated = detailed.truncated;
+          snaps = detailed.snapshots.filter((s) => s.groupId === groupId);
           if (snaps.length === 0) return errorResult(UNKNOWN_GROUP_ERROR);
         }
         return textResult({
@@ -1702,7 +1777,8 @@ export function createMcpServer(clientId: McpClientId): McpServer {
             studentId: s.studentId,
             name: s.student?.name ?? '',
             nextLessons: nextLessonsOf(s)
-          }))
+          })),
+          snapshotsTruncated
         });
       } catch {
         return errorResult('Could not read lessons right now. Try again later.');
@@ -1860,7 +1936,7 @@ export function createMcpServer(clientId: McpClientId): McpServer {
         return errorResult('Invalid "to" date — use a real YYYY-MM-DD date.');
       }
       try {
-        const snaps = await listAllSnapshots();
+        const { snapshots: snaps, truncated: snapshotsTruncated } = await listAllSnapshotsDetailed();
         let filtered = snaps;
         if (studentId) {
           filtered = snaps.filter((s) => s.studentId === studentId);
@@ -1912,6 +1988,7 @@ export function createMcpServer(clientId: McpClientId): McpServer {
         return textResult({
           students,
           count: students.length,
+          snapshotsTruncated,
           totalRecords,
           reads: { parent_portal_snapshots: snaps.length },
           scope:
@@ -1945,7 +2022,7 @@ export function createMcpServer(clientId: McpClientId): McpServer {
       }
       const prevMonth = previousMonth(targetMonth);
       try {
-        const snaps = await listAllSnapshots();
+        const { snapshots: snaps, truncated: snapshotsTruncated } = await listAllSnapshotsDetailed();
         let revenue = 0;
         let prevRevenue = 0;
         // Fix #3: the server sums EVERY payment record the snapshots hold
@@ -1993,7 +2070,8 @@ export function createMcpServer(clientId: McpClientId): McpServer {
           net: revenue,
           previousMonth: { month: prevMonth, revenue: prevRevenue },
           revenueChange: revenue - prevRevenue,
-          truncated,
+          truncated: truncated || snapshotsTruncated,
+          snapshotsTruncated,
           studentsAtCap,
           recordsCounted,
           reads: { parent_portal_snapshots: snaps.length },
@@ -2258,7 +2336,7 @@ export function createMcpServer(clientId: McpClientId): McpServer {
     },
     async () => {
       try {
-        const snaps = await listAllSnapshots();
+        const { snapshots: snaps, truncated: snapshotsTruncated } = await listAllSnapshotsDetailed();
         const debts = snaps
           .filter((snap) => String(snap.payment?.status ?? 'pending') !== 'paid' && Number(snap.payment?.amountDue ?? 0) > 0)
           .map((snap) => ({
@@ -2274,6 +2352,7 @@ export function createMcpServer(clientId: McpClientId): McpServer {
           debts,
           totalOwed: debts.reduce((sum, d) => sum + d.amountDue, 0),
           count: debts.length,
+          snapshotsTruncated,
           reads: { parent_portal_snapshots: snaps.length },
           scope:
             'Current cycle only — snapshots carry the current cycle, not history; a student with no due cycle is not listed.'
@@ -2304,7 +2383,7 @@ export function createMcpServer(clientId: McpClientId): McpServer {
         return errorResult('Invalid "to" date — use a real YYYY-MM-DD date.');
       }
       try {
-        const snaps = await listAllSnapshots();
+        const { snapshots: snaps, truncated: snapshotsTruncated } = await listAllSnapshotsDetailed();
         const rateOf = (present: number, late: number, total: number): number | null =>
           total === 0 ? null : Math.round(((present + late) / total) * 10000) / 10000;
         const students = snaps
@@ -2359,6 +2438,7 @@ export function createMcpServer(clientId: McpClientId): McpServer {
         return textResult({
           students,
           groups,
+          snapshotsTruncated,
           reads: { parent_portal_snapshots: snaps.length },
           scope:
             'Rates are cumulative totals from the latest published snapshot; from/to filters only the recent-lessons list, the totals cannot be period-filtered. Rate counts late as attended: (present+late)/total.'
@@ -2406,7 +2486,11 @@ export function createMcpServer(clientId: McpClientId): McpServer {
         // carry no groupId (resolved via their assignment), so those
         // collections are read too when a groupId filter is set, even
         // when the section filter excludes them from the output.
-        const allSnaps = want('snapshots') || groupId ? await listAllSnapshots() : [];
+        const snapsDetailed = want('snapshots') || groupId
+          ? await listAllSnapshotsDetailed()
+          : { snapshots: [] as ParentPortalSnapshotDoc[], truncated: false, docsRead: 0 };
+        const allSnaps = snapsDetailed.snapshots;
+        const snapshotsTruncated = snapsDetailed.truncated;
         // Review16 #13: redaction secrets must be REAL token values,
         // fetched regardless of the section filter (a bare token in a
         // snapshot note leaks even when tokens are not exported). One
@@ -2576,7 +2660,7 @@ export function createMcpServer(clientId: McpClientId): McpServer {
           collections: counts,
           // Review18 #26: tokens join the truncation map — a partial
           // token list must never present as a complete backup.
-          truncated: { submissions: submissionsTruncated, commands: commandsTruncated, sets: setsTruncated, assignments: assignmentsTruncated, tokens: tokensTruncated },
+          truncated: { snapshots: snapshotsTruncated, submissions: submissionsTruncated, commands: commandsTruncated, sets: setsTruncated, assignments: assignmentsTruncated, tokens: tokensTruncated },
           data: outData,
           reads: {
             parent_portal_snapshots: allSnaps.length,
@@ -2615,8 +2699,11 @@ export function createMcpServer(clientId: McpClientId): McpServer {
         // least one token exists, and only to resolve student names.
         let byStudentId: Map<string, ParentPortalSnapshotDoc> | null = null;
         let snapshotsRead = 0;
+        let snapshotsTruncated = false;
         if (tokens.length > 0) {
-          const snaps = await listAllSnapshots();
+          const detailed = await listAllSnapshotsDetailed();
+          const snaps = detailed.snapshots;
+          snapshotsTruncated = detailed.truncated;
           snapshotsRead = snaps.length;
           byStudentId = new Map(snaps.map((s) => [s.studentId, s]));
         }
@@ -2649,7 +2736,8 @@ export function createMcpServer(clientId: McpClientId): McpServer {
           links,
           count: links.length,
           activeCount: links.filter((l) => l.revoked !== true).length,
-          truncated: tokensTruncated,
+          truncated: tokensTruncated || snapshotsTruncated,
+          snapshotsTruncated,
           reads: { parent_portal_tokens: tokensRead, parent_portal_snapshots: snapshotsRead },
           scope:
             'Link metadata only — the token/link itself is never returned.' +
@@ -2688,6 +2776,7 @@ export function createMcpServer(clientId: McpClientId): McpServer {
         // Resolve payload.studentId -> {id, name} from the snapshots, only
         // when at least one live command actually carries a studentId.
         let byStudentId: Map<string, ParentPortalSnapshotDoc> | null = null;
+        let snapshotsTruncated = false;
         const resolveStudent = async (
           payload: Record<string, unknown>
         ): Promise<{ id: string | null; name: string } | null> => {
@@ -2695,8 +2784,9 @@ export function createMcpServer(clientId: McpClientId): McpServer {
           const studentName = typeof payload.studentName === 'string' ? payload.studentName : '';
           if (studentId) {
             if (!byStudentId) {
-              const snaps = await listAllSnapshots();
-              byStudentId = new Map(snaps.map((s) => [s.studentId, s]));
+              const detailed = await listAllSnapshotsDetailed();
+              snapshotsTruncated = detailed.truncated;
+              byStudentId = new Map(detailed.snapshots.map((s) => [s.studentId, s]));
             }
             const found = byStudentId.get(studentId);
             if (found) return { id: found.studentId, name: found.student?.name ?? '' };
@@ -2720,7 +2810,7 @@ export function createMcpServer(clientId: McpClientId): McpServer {
             createdAt: doc.createdAt
           });
         }
-        return textResult({ commands });
+        return textResult({ commands, snapshotsTruncated });
       } catch {
         return errorResult('Could not read pending commands right now. Try again later.');
       }

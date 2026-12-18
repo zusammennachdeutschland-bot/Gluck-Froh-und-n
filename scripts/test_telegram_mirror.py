@@ -477,11 +477,18 @@ class TestPureHelpers(unittest.TestCase):
             "rital ayman \u2013 2026-12-09 \u2013 \u0627\u0644\u062c\u0632\u0621 \u0627\u0644\u0623\u0648\u0644",
             "Friday - 25:00 - Nour und Linda",
             "Random - 15:00 - Nour und Linda",
+            # FIX165-G (30 P3): parity with JS/client parsers.
+            "Friday - 15:00 - G1 (Part 2)",
+            "Friday - 15:00 - G1 (part 12)",
         ):
             self.assertEqual(tm.parse_group_name_from_title(title), "", title)
             self.assertFalse(tm.is_standardized_title(title), title)
         self.assertTrue(tm.is_standardized_title(
             "Friday - 15:00 - Nour und Linda \u2013 2026-12-04 \u2013 \u0627\u0644\u062c\u0632\u0621 \u0627\u0644\u0623\u0648\u0644"))
+        # CROSS165-X4: hyphen-minus decorated suffix, JS/client parity.
+        self.assertTrue(tm.is_standardized_title(
+            "Friday - 15:00 - Nour und Linda - 2026-12-04 - \u0627\u0644\u062c\u0632\u0621 \u0627\u0644\u0623\u0648\u0644"))
+        self.assertFalse(tm.is_standardized_title("Klasse10 - 2026-12-04"))
         view = {
             tm.normalize_name("Klasse 10"): tm.GroupSchedule(group_id="g_k10", group_name="Klasse 10"),
             tm.normalize_name("Asser_Samy"): tm.GroupSchedule(group_id="g_as", group_name="Asser_Samy"),
@@ -582,6 +589,16 @@ class TestPureHelpers(unittest.TestCase):
         self.assertEqual(tm.detect_part(third_marked, [first, second]), 3)
         # With exactly two siblings the marker stays authoritative.
         self.assertEqual(tm.detect_part(third_marked, [first]), 2)
+
+    def test_sibling_time_gap_clustering(self):
+        # army20 #4: same-day lesson hours later is not "part 2";
+        # cross-midnight part 2 still pairs.
+        morning = make_recording("a", "Friday - 07:30 - G", "2026-12-04T05:30:00Z", "2026-12-04T06:10:00Z", 2400)
+        afternoon = make_recording("b", "Friday - 07:30 - G", "2026-12-04T13:00:00Z", "2026-12-04T13:40:00Z", 2400)
+        self.assertEqual(tm.find_siblings(afternoon, [morning, afternoon]), [])
+        late = make_recording("n1", "Friday - 23:30 - G", "2026-12-04T21:30:00Z", "2026-12-04T22:10:00Z", 2400)
+        after_midnight = make_recording("n2", "Friday - 23:30 - G", "2026-12-04T22:15:00Z", "2026-12-04T22:35:00Z", 1200)
+        self.assertEqual(tm.detect_part(after_midnight, tm.find_siblings(after_midnight, [late, after_midnight])), 2)
 
     def test_caption(self):
         rec = make_recording("a", "Friday - 15:00 - Nour und Linda",

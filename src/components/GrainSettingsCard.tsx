@@ -11,6 +11,7 @@ import {
   ShieldCheck
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { useLocalToast } from '../shared/useLocalToast';
 import { GrainCapabilityState } from '../types';
 import {
   DEFAULT_MIRROR_PROVIDER,
@@ -37,7 +38,15 @@ export const GrainSettingsCard: React.FC = () => {
   const [isTesting, setIsTesting] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
   const [isDisconnecting, setIsDisconnecting] = useState(false);
-  const [syncSummaryMsg, setSyncSummaryMsg] = useState<string | null>(null);
+  const [syncSummaryMsg, setSyncSummaryMsgState] = useState<string | null>(null);
+  // Pass11 P3-7: sequenced polite announcement (success summary)
+  // behind a persistent live region; repeat identical summaries
+  // re-announce, visible banner stays put mid-repeat.
+  const { toastMsg: syncSummaryAnnounce, showToast: announceSyncSummary, clearToast: clearSyncSummaryAnnounce } = useLocalToast(0);
+  const setSyncSummaryMsg = (msg: string | null) => {
+    setSyncSummaryMsgState(msg);
+    if (msg) announceSyncSummary(msg, 0); else clearSyncSummaryAnnounce();
+  };
   const [mirrorProvider, setMirrorProvider] = useState<MirrorProvider>(DEFAULT_MIRROR_PROVIDER);
 
   const isRtl = language === 'ar';
@@ -76,6 +85,7 @@ export const GrainSettingsCard: React.FC = () => {
 
   const handleSaveToken = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSaving) return; // Pass12 P3-6 aria-disabled guard
     const clean = tokenInput.trim();
     if (!clean) return;
     setIsSaving(true);
@@ -107,6 +117,7 @@ export const GrainSettingsCard: React.FC = () => {
   };
 
   const handleTestConnection = async () => {
+    if (isTesting) return;
     setIsTesting(true);
     setSyncSummaryMsg(null);
     try {
@@ -123,6 +134,7 @@ export const GrainSettingsCard: React.FC = () => {
   };
 
   const handleSyncRecordings = async () => {
+    if (isSyncing) return;
     setIsSyncing(true);
     setSyncSummaryMsg(null);
     try {
@@ -141,8 +153,15 @@ export const GrainSettingsCard: React.FC = () => {
           `Synced: ${res.recordings.length} total recordings (${res.newCount} new${autoCount > 0 ? `, ${autoCount} lessons auto-matched` : ''})`,
           `Synchronisiert: ${res.recordings.length} Aufnahmen (${res.newCount} neu${autoCount > 0 ? `, ${autoCount} automatisch zugeordnet` : ''})`
         );
-        setSyncSummaryMsg(msg);
-        triggerToast(msg);
+        const fullMsg = res.truncated
+          ? `${msg} — ${_t(
+              'المزامنة غير مكتملة: الأحدث قد يكون ناقصاً، استخدم استيراد كل الصفحات من مكتبة التسجيلات',
+              'sync incomplete: the newest may be missing, use Import all pages in the recordings library',
+              'Synchronisierung unvollständig: Neueste Aufnahmen können fehlen'
+            )}`
+          : msg;
+        setSyncSummaryMsg(fullMsg);
+        triggerToast(fullMsg);
       }
     } finally {
       setIsSyncing(false);
@@ -167,11 +186,22 @@ export const GrainSettingsCard: React.FC = () => {
   };
 
   const handleDisconnect = async () => {
+    if (isDisconnecting) return;
     setIsDisconnecting(true);
     setSyncSummaryMsg(null);
     try {
       const updated = await disconnectGrainAccount();
       setMeta(updated);
+      if (updated.vaultCleared === false) {
+        triggerToast(
+          _t(
+            'لم يُحفظ الفصل على الخادم — رمز Grain قد يظل موجوداً، حاول الفصل مرة أخرى',
+            'Disconnect not saved on the server — the Grain token may still exist, please retry disconnect',
+            'Trennung nicht gespeichert — bitte erneut trennen'
+          )
+        );
+        return;
+      }
       setTokenInput('');
       triggerToast(
         _t(
@@ -315,7 +345,7 @@ export const GrainSettingsCard: React.FC = () => {
         <button
           type="button"
           onClick={handleToggleEnabled}
-          className={`min-h-[36px] px-3 rounded-xl text-xs font-bold border transition-colors flex items-center gap-1.5 cursor-pointer shrink-0 ${
+          className={`min-h-[44px] px-3 rounded-xl text-xs font-bold border transition-colors flex items-center gap-1.5 cursor-pointer shrink-0 ${
             meta.enabled
               ? 'bg-primary-soft text-primary border-primary-border'
               : 'bg-surface-hover text-text-muted border-surface-border hover:text-text-main'
@@ -333,7 +363,7 @@ export const GrainSettingsCard: React.FC = () => {
       {/* Secure Storage & Token Input */}
       <form onSubmit={handleSaveToken} className="space-y-2.5 pt-2.5 border-t border-surface-border">
         <div className="flex items-center justify-between gap-2 text-xs">
-          <label className="font-bold text-text-main flex items-center gap-1.5">
+          <label htmlFor="fld-grain-token" className="font-bold text-text-main flex items-center gap-1.5">
             <Key className="w-3.5 h-3.5 text-primary" />
             <span>{_t('توكن Grain الشخصي (Personal Access Token):', 'Grain Personal Access Token:', 'Grain Personal Access Token:')}</span>
           </label>
@@ -345,7 +375,7 @@ export const GrainSettingsCard: React.FC = () => {
         </div>
 
         <div className="flex flex-col sm:flex-row gap-2">
-          <input
+          <input id="fld-grain-token"
             type="password"
             value={tokenInput}
             onChange={(e) => setTokenInput(e.target.value)}
@@ -361,8 +391,9 @@ export const GrainSettingsCard: React.FC = () => {
           />
           <button
             type="submit"
-            disabled={!meta.enabled || !meta.secureStorageAvailable || !tokenInput.trim() || isSaving}
-            className="min-h-[44px] px-4 bg-primary hover:bg-primary-hover text-primary-fg rounded-xl text-xs font-bold transition-colors disabled:opacity-50 cursor-pointer shrink-0 shadow-2xs"
+            disabled={!meta.enabled || !meta.secureStorageAvailable || !tokenInput.trim()}
+            aria-disabled={isSaving}
+            className="min-h-[44px] px-4 bg-primary hover:bg-primary-hover text-primary-fg rounded-xl text-xs font-bold transition-colors aria-disabled:opacity-50 disabled:opacity-50 cursor-pointer shrink-0 shadow-2xs"
           >
             {isSaving
               ? _t('جاري الحفظ...', 'Saving...', 'Speichern...')
@@ -375,8 +406,9 @@ export const GrainSettingsCard: React.FC = () => {
           <button
             type="button"
             onClick={handleTestConnection}
-            disabled={!meta.enabled || !meta.hasToken || isTesting}
-            className="min-h-[44px] px-3.5 bg-surface-hover hover:bg-surface text-text-main border border-surface-border rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition-colors"
+            disabled={!meta.enabled || !meta.hasToken}
+            aria-disabled={isTesting}
+            className="min-h-[44px] px-3.5 bg-surface-hover hover:bg-surface text-text-main border border-surface-border rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer aria-disabled:opacity-50 disabled:opacity-50 transition-colors"
           >
             <ShieldCheck className="w-3.5 h-3.5 text-primary" />
             <span>
@@ -389,8 +421,9 @@ export const GrainSettingsCard: React.FC = () => {
           <button
             type="button"
             onClick={handleSyncRecordings}
-            disabled={!meta.enabled || !meta.hasToken || isSyncing}
-            className="min-h-[44px] px-3.5 bg-surface-hover hover:bg-surface text-text-main border border-surface-border rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition-colors"
+            disabled={!meta.enabled || !meta.hasToken}
+            aria-disabled={isSyncing}
+            className="min-h-[44px] px-3.5 bg-surface-hover hover:bg-surface text-text-main border border-surface-border rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer aria-disabled:opacity-50 disabled:opacity-50 transition-colors"
           >
             <RefreshCw className={`w-3.5 h-3.5 text-primary ${isSyncing ? 'animate-spin' : ''}`} />
             <span>
@@ -415,8 +448,8 @@ export const GrainSettingsCard: React.FC = () => {
             <button
               type="button"
               onClick={handleDisconnect}
-              disabled={isDisconnecting}
-              className="min-h-[44px] px-3.5 hover:bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/30 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 ms-auto transition-colors"
+              aria-disabled={isDisconnecting}
+              className="min-h-[44px] px-3.5 hover:bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/30 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer aria-disabled:opacity-50 disabled:opacity-50 ms-auto transition-colors"
             >
               <Trash2 className="w-3.5 h-3.5" />
               <span>
@@ -519,6 +552,8 @@ export const GrainSettingsCard: React.FC = () => {
         </div>
       </div>
 
+      <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">{syncSummaryAnnounce ?? ''}</div>
+      <div role="alert" aria-live="assertive" aria-atomic="true" className="sr-only">{meta.lastError ?? ''}</div>
       {syncSummaryMsg && (
         <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-emerald-700 dark:text-emerald-300 text-xs font-semibold flex items-center gap-2">
           <CheckCircle2 className="w-4 h-4 shrink-0" />

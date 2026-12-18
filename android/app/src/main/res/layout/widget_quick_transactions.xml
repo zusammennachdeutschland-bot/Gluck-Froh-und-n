@@ -5,7 +5,8 @@
     android:orientation="horizontal"
     android:padding="6dp"
     android:gravity="center"
-    android:background="@drawable/widget_bg">
+    android:background="@drawable/widget_bg"
+    android:contentDescription="@string/widget_name_quick_transactions">
 
     <!-- 1. Quick Student Payment -->
     <LinearLayout

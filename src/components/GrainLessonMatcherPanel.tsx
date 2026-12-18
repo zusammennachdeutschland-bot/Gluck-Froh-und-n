@@ -32,6 +32,7 @@ import {
 import { storage } from '../services/storageService';
 import { findPairedGrainRecording } from './GrainTitlePicker';
 import { detectMeetingLinkPlatform } from '../utils/groupPlatformUtils';
+import { useLocalToast } from '../shared/useLocalToast';
 
 interface GrainLessonMatcherPanelProps {
   selectedLesson: Lesson;
@@ -84,7 +85,15 @@ export const GrainLessonMatcherPanel: React.FC<GrainLessonMatcherPanelProps> = (
   const [connected, setConnected] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [extractingContent, setExtractingContent] = useState(false);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [errorMessage, setErrorMessageState] = useState<string | null>(null);
+  // Pass11 P3-7: sequenced assertive announcement behind a
+  // persistent live region (visible banner kept mid-repeat, so a
+  // repeat identical error re-announces without flickering).
+  const { toastMsg: errorAnnounce, showToast: announceError, clearToast: clearErrorAnnounce } = useLocalToast(0);
+  const setErrorMessage = (msg: string | null) => {
+    setErrorMessageState(msg);
+    if (msg) announceError(msg, 0); else clearErrorAnnounce();
+  };
   const [recordings, setRecordings] = useState<GrainDiscoveredRecording[]>([]);
   const [showAllRecordings, setShowAllRecordings] = useState(false);
   const [selectedTargetSlot, setSelectedTargetSlot] = useState<Record<string, 'part1' | 'part2'>>({});
@@ -149,6 +158,7 @@ export const GrainLessonMatcherPanel: React.FC<GrainLessonMatcherPanelProps> = (
   );
 
   const handleSyncRecordings = async () => {
+    if (syncing) return;
     setSyncing(true);
     setErrorMessage(null);
     try {
@@ -195,6 +205,7 @@ export const GrainLessonMatcherPanel: React.FC<GrainLessonMatcherPanelProps> = (
   };
 
   const handleRunLessonContentExtraction = async (lessonToExtract: Lesson, recsList: GrainDiscoveredRecording[]) => {
+    if (extractingContent) return;
     setExtractingContent(true);
     try {
       const extracted = await extractStructuredLessonContentForLesson({
@@ -418,6 +429,7 @@ export const GrainLessonMatcherPanel: React.FC<GrainLessonMatcherPanelProps> = (
   };
 
   const handleAnalyzeRecording = async (rec: GrainDiscoveredRecording) => {
+    if (analyzingRecordingId === rec.id) return;
     setAnalyzingRecordingId(rec.id);
     setErrorMessage(null);
     try {
@@ -648,6 +660,7 @@ export const GrainLessonMatcherPanel: React.FC<GrainLessonMatcherPanelProps> = (
 
   return (
     <div className="pt-2.5 border-t border-surface-border space-y-2.5">
+      <div role="alert" aria-live="assertive" aria-atomic="true" className="sr-only">{errorAnnounce ?? ''}</div>
       {/* v2: the Zoom link is never typed — it comes from the synced session (single source of truth). Read-only row + open/copy; a warning row when unsynced. */}
       <div className="space-y-1">
         <div className="flex items-center justify-between flex-wrap gap-1.5 text-[11px] font-bold text-text-muted">
@@ -988,8 +1001,8 @@ export const GrainLessonMatcherPanel: React.FC<GrainLessonMatcherPanelProps> = (
               <button
                 type="button"
                 onClick={() => handleRunLessonContentExtraction(effectiveSelectedLesson, recordings)}
-                disabled={extractingContent}
-                className="inline-flex items-center gap-1 min-h-[34px] px-3 rounded-xl text-[11px] font-bold bg-primary-soft hover:bg-primary/20 text-primary border border-primary-border transition-colors cursor-pointer disabled:opacity-50"
+                aria-disabled={extractingContent}
+                className="inline-flex items-center gap-1 min-h-[34px] px-3 rounded-xl text-[11px] font-bold bg-primary-soft hover:bg-primary/20 text-primary border border-primary-border transition-colors cursor-pointer aria-disabled:opacity-50 disabled:opacity-50"
               >
                 <BookOpen className="w-3.5 h-3.5" />
                 <span>
@@ -1002,8 +1015,8 @@ export const GrainLessonMatcherPanel: React.FC<GrainLessonMatcherPanelProps> = (
             <button
               type="button"
               onClick={handleSyncRecordings}
-              disabled={syncing}
-              className="inline-flex items-center gap-1 min-h-[34px] px-3 rounded-xl text-[11px] font-bold bg-primary hover:bg-primary-hover text-primary-fg transition-colors cursor-pointer disabled:opacity-50 shadow-2xs"
+              aria-disabled={syncing}
+              className="inline-flex items-center gap-1 min-h-[34px] px-3 rounded-xl text-[11px] font-bold bg-primary hover:bg-primary-hover text-primary-fg transition-colors cursor-pointer aria-disabled:opacity-50 disabled:opacity-50 shadow-2xs"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
               <span>
@@ -1261,8 +1274,8 @@ export const GrainLessonMatcherPanel: React.FC<GrainLessonMatcherPanelProps> = (
                       <button
                         type="button"
                         onClick={() => handleAnalyzeRecording(rec)}
-                        disabled={analyzingRecordingId === rec.id}
-                        className="inline-flex items-center gap-1 min-h-[34px] px-3 rounded-xl bg-primary-soft hover:bg-primary/20 text-primary border border-primary-border text-[11px] font-bold cursor-pointer disabled:opacity-50 transition-colors"
+                        aria-disabled={analyzingRecordingId === rec.id}
+                        className="inline-flex items-center gap-1 min-h-[34px] px-3 rounded-xl bg-primary-soft hover:bg-primary/20 text-primary border border-primary-border text-[11px] font-bold cursor-pointer aria-disabled:opacity-50 disabled:opacity-50 transition-colors"
                       >
                         <Sparkles className="w-3.5 h-3.5" />
                         <span>
@@ -1352,7 +1365,7 @@ export const GrainLessonMatcherPanel: React.FC<GrainLessonMatcherPanelProps> = (
                     type="button"
                     onClick={handleSaveApprovedLernstudioDraft}
                     disabled={Boolean(lernstudioSavedIds[activeDraft.recordingId])}
-                    className="inline-flex items-center gap-1 min-h-[38px] px-3.5 rounded-xl bg-primary hover:bg-primary-hover text-primary-fg text-[11px] font-bold cursor-pointer disabled:opacity-50 shrink-0 transition-colors"
+                    className="inline-flex items-center gap-1 min-h-[38px] px-3.5 rounded-xl bg-primary hover:bg-primary-hover text-primary-fg text-[11px] font-bold cursor-pointer aria-disabled:opacity-50 disabled:opacity-50 shrink-0 transition-colors"
                   >
                     <Layers className="w-3.5 h-3.5" />
                     <span>

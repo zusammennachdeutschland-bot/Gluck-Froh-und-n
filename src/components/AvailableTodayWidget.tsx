@@ -1,19 +1,42 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { Clock, ChevronRight, CheckCircle2, Calendar } from 'lucide-react';
-import { getFreePeriodsForDate, getBookableSlots, formatLocalDate } from '../utils/timeUtils';
+import { getFreePeriodsForDate, getBookableSlots, clipFreePeriodsFrom } from '../utils/timeUtils';
+import { getLessonsForDate, useLocalDateKey } from '../utils/dailyLessonUtils';
 
 export const AvailableTodayWidget: React.FC = () => {
-  const { language, profile, lessons, groups, setActiveTab, t } = useApp();
+  const { language, profile, lessons, groups, setActiveTab, t, groupWeeklySessions, getFullLessonsSnapshot, students } = useApp();
   
-  
-  const todayStr = formatLocalDate();
+
+  // FIX165-A (final review 21 P3): was frozen at mount — todayStr
+  // never rolled over and the memo had no time dependency, so free
+  // hours/next-slot went stale (next slot in the past) while Home
+  // sat idle. useLocalDateKey rolls at midnight; the 60s tick
+  // re-clips free periods from "now" like sibling widgets.
+  const todayStr = useLocalDateKey(0);
+  const [minuteTick, setMinuteTick] = useState(0);
+  useEffect(() => {
+    const id = window.setInterval(() => setMinuteTick((v) => v + 1), 60_000);
+    return () => window.clearInterval(id);
+  }, []);
 
   const { totalHours, slotsCount, nextSlot } = useMemo(() => {
     if (!profile.weeklyWorkingHours) return { totalHours: '0h 0m', slotsCount: 0, nextSlot: null };
 
-    const freePeriods = getFreePeriodsForDate(todayStr, lessons, groups, profile.weeklyWorkingHours, profile);
-    
+    // Army09 #3/#6: projected standing lessons block time, and periods
+    // already past today count for nothing.
+    void minuteTick; // time dependency: re-clip from "now" each minute
+    const lessonsToday = getLessonsForDate(todayStr, getFullLessonsSnapshot(), groups, groupWeeklySessions, {
+      defaultZoomLink: profile.defaultZoomLink,
+      // FIX165-A: archived student's unstarted 1:1 lesson is not busy time.
+      students: students || [],
+    });
+    const now0 = new Date();
+    const freePeriods = clipFreePeriodsFrom(
+      getFreePeriodsForDate(todayStr, lessonsToday, groups, profile.weeklyWorkingHours, profile),
+      now0.getHours() * 60 + now0.getMinutes()
+    );
+
     let totalMins = 0;
     freePeriods.forEach(p => {
       totalMins += (p.endMin - p.startMin);
@@ -35,14 +58,14 @@ export const AvailableTodayWidget: React.FC = () => {
       slotsCount: bookable.length,
       nextSlot: futureSlots.length > 0 ? futureSlots[0] : null
     };
-  }, [profile.weeklyWorkingHours, profile, lessons, groups, todayStr]);
+  }, [profile.weeklyWorkingHours, profile, lessons, groups, todayStr, groupWeeklySessions, getFullLessonsSnapshot, students, minuteTick]);
 
   if (!profile.weeklyWorkingHours) return null;
 
   return (
     <div 
       onClick={() => setActiveTab('freeTime')}
-      className="bg-surface border border-surface-border rounded-xl p-2 sm:p-2.5 shadow-2xs transition-all cursor-pointer hover:bg-surface-hover"
+      className="bg-surface border border-surface-border rounded-xl p-2.5 shadow-2xs transition-all cursor-pointer hover:bg-surface-hover"
     >
       {/* Header */}
       <div className="flex items-center justify-between mb-2">
@@ -59,19 +82,19 @@ export const AvailableTodayWidget: React.FC = () => {
 
       {/* Stats */}
       <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1.15fr)] gap-2">
-        <div className="flex flex-col gap-0.5">
-          <span className="text-[9px] font-bold text-text-muted uppercase tracking-wider whitespace-nowrap">{t('auto_free_hours')}</span>
+        <div className="flex flex-col gap-0.5 min-w-0">
+          <span className="text-[9px] font-bold text-text-muted uppercase tracking-wider truncate">{t('auto_free_hours')}</span>
           <span dir="ltr" className="text-xs sm:text-sm font-black text-primary font-mono whitespace-nowrap text-start">{totalHours}</span>
         </div>
         
-        <div className="flex flex-col gap-0.5 border-inline-start border-surface-border ps-2">
-          <span className="text-[9px] font-bold text-text-muted uppercase tracking-wider whitespace-nowrap">{t('auto_slots')}</span>
+        <div className="flex flex-col gap-0.5 min-w-0 border-inline-start border-surface-border ps-2">
+          <span className="text-[9px] font-bold text-text-muted uppercase tracking-wider truncate">{t('auto_slots')}</span>
           <span className="text-xs sm:text-sm font-black text-primary font-mono">{slotsCount}</span>
         </div>
 
-        <div className="flex flex-col gap-0.5 border-inline-start border-surface-border ps-2">
-          <span className="text-[9px] font-bold text-text-muted uppercase tracking-wider whitespace-nowrap">{t('auto_next_slot')}</span>
-          <span className={`text-[11px] sm:text-xs font-black text-text-main whitespace-nowrap ${nextSlot ? 'font-mono' : ''}`}>
+        <div className="flex flex-col gap-0.5 min-w-0 border-inline-start border-surface-border ps-2">
+          <span className="text-[9px] font-bold text-text-muted uppercase tracking-wider truncate">{t('auto_next_slot')}</span>
+          <span className={`text-[11px] sm:text-xs font-black text-text-main truncate ${nextSlot ? 'font-mono' : ''}`}>
             {nextSlot ? `${nextSlot.start}` : t('auto_none')}
           </span>
         </div>

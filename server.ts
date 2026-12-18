@@ -1,6 +1,5 @@
 import express from 'express';
 import path from 'path';
-import { createServer as createViteServer } from 'vite';
 import expressApp from './src/api/expressApp';
 
 async function startServer() {
@@ -30,10 +29,12 @@ async function startServer() {
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     if (isProduction) {
       res.setHeader('Strict-Transport-Security', 'max-age=63072000; includeSubDomains; preload');
-      res.setHeader(
-        'Content-Security-Policy',
-        "default-src 'self'; script-src 'self' https://www.google.com https://www.gstatic.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https:; media-src 'self' blob: data:; connect-src 'self' https://firestore.googleapis.com https://firebase.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firebasestorage.googleapis.com https://firebaseinstallations.googleapis.com https://www.googleapis.com https://api.github.com https://0.peerjs.com wss://0.peerjs.com https://glueck-c8621.firebaseapp.com https://www.google.com https://www.gstatic.com https://firebaseappcheck.googleapis.com; frame-src 'self' https://www.google.com https://geo.dailymotion.com https://www.youtube-nocookie.com; frame-ancestors 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; worker-src 'self'"
-      );
+      // Mirror of vercel.json CSP (review20: this copy had drifted —
+      // missing the inline-script hashes, so the pre-paint scripts were
+      // blocked, plus Quran/race/AI/fonts/ping/OTA hosts). Keep the two
+      // strings identical; review20Build.test.ts pins them equal.
+      res.setHeader('Content-Security-Policy',
+        "default-src 'self'; script-src 'self' 'sha256-hga5OHrGaYbDZh0ZITurLK0kvY41RZv3sDwGnu/w6LA=' 'sha256-pUqNYQNIAmDwFXLkQszAfgmxa6vOvmaxuw/dFTLEU9Y=' https://www.google.com https://www.gstatic.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https:; media-src 'self' blob: data: https://cdn.islamic.network; connect-src 'self' https://api.alquran.cloud https://er4-race.er4-mgr.workers.dev https://firestore.googleapis.com https://firebase.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firebasestorage.googleapis.com https://firebaseinstallations.googleapis.com https://www.googleapis.com https://api.github.com https://release-assets.githubusercontent.com https://0.peerjs.com wss://0.peerjs.com https://glueck-c8621.firebaseapp.com https://www.google.com https://www.gstatic.com https://firebaseappcheck.googleapis.com https://firebasevertexai.googleapis.com https://fonts.googleapis.com https://fonts.gstatic.com https://connectivitycheck.gstatic.com https://1.1.1.1 https://dns.google https://github.com https://gluck-froh-und-n-br5l.vercel.app wss://firestore.googleapis.com; frame-src 'self' https://glueck-c8621.firebaseapp.com https://www.google.com https://geo.dailymotion.com https://www.youtube-nocookie.com; frame-ancestors 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; worker-src 'self'");
     }
     next();
   });
@@ -43,6 +44,11 @@ async function startServer() {
 
   // Vite middleware for development or static serving for production
   if (!isProduction) {
+    // Dynamic import: vite is a devDependency, and the bundled
+    // dist/server.cjs (--packages=external) must start under a
+    // production-only install where vite is absent. A static import
+    // made `npm start` crash with ERR_MODULE_NOT_FOUND there.
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
@@ -50,8 +56,24 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(process.cwd(), 'dist');
-    app.use(express.static(distPath));
+    // dist/server.cjs is this server's own bundle — never serve it
+    // (vercel.json redirects it away for the same reason).
+    app.get(['/server.cjs', '/server.cjs.map'], (_req, res) => {
+      res.redirect('/');
+    });
+    app.use(express.static(distPath, {
+      setHeaders: (res, filePath) => {
+        // Hashed bundle assets are content-addressed: cache forever.
+        // Entry points must revalidate so an update is picked up.
+        if (/\/assets\/[^/]+\.(?:js|css)$/.test(filePath)) {
+          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        } else if (/(?:index\.html|sw\.js|manifest\.webmanifest)$/.test(filePath)) {
+          res.setHeader('Cache-Control', 'no-cache');
+        }
+      },
+    }));
     app.get('*', (req, res) => {
+      res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }

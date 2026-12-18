@@ -52,6 +52,8 @@ export const AddLessonModal: React.FC<AddLessonModalProps> = ({ onClose }) => {
     const lessonsOn = (dateStr: string) =>
       getLessonsForDate(dateStr, getFullLessonsSnapshot(), groups, groupWeeklySessions, {
         defaultZoomLink: profile.defaultZoomLink,
+        // CROSS165-X1: phantom lessons must not block the slot.
+        students,
       });
     const rec = selectedGroup?.scheduleRecurrence || 'weekly';
     const weekStep = rec === 'weekly' ? 1 : 2;
@@ -98,11 +100,12 @@ export const AddLessonModal: React.FC<AddLessonModalProps> = ({ onClose }) => {
     // group's weekly projection.
     const lessonsOnDate = getLessonsForDate(date, getFullLessonsSnapshot(), groups, groupWeeklySessions, {
       defaultZoomLink: profile.defaultZoomLink,
+      students,
     });
     const freePeriods = getFreePeriodsForDate(date, lessonsOnDate, groups, profile.weeklyWorkingHours, profile);
     const bookable = getBookableSlots(freePeriods, durationMinutes);
     return bookable.map(b => b.start);
-  }, [date, lessons, groups, profile.weeklyWorkingHours, profile, durationMinutes, groupWeeklySessions, getFullLessonsSnapshot]);
+  }, [date, lessons, groups, students, profile.weeklyWorkingHours, profile, durationMinutes, groupWeeklySessions, getFullLessonsSnapshot]);
 
   // Review16 #20: the save effect below must not run before the async
   // draft load finishes — it overwrote the stored draft with the form
@@ -206,9 +209,9 @@ export const AddLessonModal: React.FC<AddLessonModalProps> = ({ onClose }) => {
       onClick={onClose} 
       className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center pt-[max(24px,env(safe-area-inset-top,24px))] overflow-y-auto p-0 sm:p-4 pb-0"
     >
-      <div 
+      <div role="dialog" aria-modal="true" aria-label={t('schedule_lesson_title')} 
         onClick={(e) => e.stopPropagation()} 
-        className="bg-surface border border-surface-border rounded-t-[20px] sm:rounded-xl pb-safe-bottom sm:pb-0 mb-0 w-full max-w-md shadow-xl overflow-hidden animate-scale-up font-sans"
+        className="bg-surface border border-surface-border rounded-t-[28px] sm:rounded-xl pb-safe-bottom sm:pb-0 mb-0 max-h-[calc(100dvh-max(24px,env(safe-area-inset-top,24px)))] overflow-y-auto overscroll-contain w-full max-w-md shadow-xl overflow-x-hidden animate-scale-up font-sans"
       >
         <div data-sheet-handle className="w-10 h-1 bg-slate-200 dark:bg-slate-800 rounded-full mx-auto mt-2 mb-1 sm:hidden shrink-0" />
         {/* Header */}
@@ -219,7 +222,7 @@ export const AddLessonModal: React.FC<AddLessonModalProps> = ({ onClose }) => {
             </div>
             <h2 className="text-xs sm:text-sm font-black">{t('schedule_lesson_title')}</h2>
           </div>
-          <button onClick={onClose} className="p-1 hover:bg-primary-soft rounded-lg transition-colors cursor-pointer">
+          <button onClick={onClose} aria-label={t('close')} className="min-w-11 min-h-11 flex items-center justify-center hover:bg-primary-soft rounded-lg transition-colors cursor-pointer shrink-0">
             <X className="w-4 h-4" />
           </button>
         </div>
@@ -234,10 +237,10 @@ export const AddLessonModal: React.FC<AddLessonModalProps> = ({ onClose }) => {
           )}
           {/* Select Group */}
           <div className="space-y-0.5">
-            <label className="text-xs font-bold text-text-main">
+            <label htmlFor="fld-addlessonmodal-1" className="text-xs font-bold text-text-main">
               {_t('المجموعة / الكورس *', 'Group / Course *', 'Gruppe / Kurs *')}
             </label>
-            <select
+            <select id="fld-addlessonmodal-1"
               value={groupId}
               onChange={(e) => {
                 setGroupId(e.target.value);
@@ -254,7 +257,7 @@ export const AddLessonModal: React.FC<AddLessonModalProps> = ({ onClose }) => {
                   if (g.lessonDurationMinutes) setDurationMinutes(g.lessonDurationMinutes);
                 }
               }}
-              className="w-full px-3 py-1.5 bg-surface-hover border border-surface-border dark:border-surface-border-soft rounded-lg text-xs font-semibold focus:outline-none"
+              className="w-full px-3 min-h-11 bg-surface-hover border border-surface-border dark:border-surface-border-soft rounded-lg text-xs font-semibold focus:outline-none truncate"
             >
               {selectableGroups.map(g => (
                 <option key={g.id} value={g.id}>
@@ -266,13 +269,13 @@ export const AddLessonModal: React.FC<AddLessonModalProps> = ({ onClose }) => {
 
           {/* Individual Student (Optional if group lesson) */}
           <div className="space-y-0.5">
-            <label className="text-xs font-bold text-text-main">
+            <label htmlFor="fld-addlessonmodal-2" className="text-xs font-bold text-text-main">
               {_t('طالب محدد (اختياري)', 'Individual Student (Optional)', 'Einzelner Schüler (Optional)')}
             </label>
-            <select
+            <select id="fld-addlessonmodal-2"
               value={studentId}
               onChange={(e) => setStudentId(e.target.value)}
-              className="w-full px-3 py-1.5 bg-surface-hover border border-surface-border dark:border-surface-border-soft rounded-lg text-xs font-semibold focus:outline-none"
+              className="w-full px-3 min-h-11 bg-surface-hover border border-surface-border dark:border-surface-border-soft rounded-lg text-xs font-semibold focus:outline-none truncate"
             >
               <option value="">{_t(`-- المجموعة كلها (${selectedGroup?.name}) --`, `-- Whole group (${selectedGroup?.name}) --`, `-- Gesamte Gruppe (${selectedGroup?.name}) --`)}</option>
               {groupStudents.map(s => (
@@ -284,24 +287,24 @@ export const AddLessonModal: React.FC<AddLessonModalProps> = ({ onClose }) => {
           {/* Date & Time */}
           <div className="grid grid-cols-2 gap-2">
             <div className="space-y-0.5">
-              <label className="text-xs font-bold text-text-main">{_t('تاريخ البدء', 'Start Date', 'Startdatum')}</label>
-              <input
+              <label htmlFor="fld-addlessonmodal-3" className="text-xs font-bold text-text-main">{_t('تاريخ البدء', 'Start Date', 'Startdatum')}</label>
+              <input id="fld-addlessonmodal-3"
                 type="date"
                 required
                 value={date}
                 onChange={(e) => setDate(e.target.value)}
-                className="w-full px-2.5 py-1.5 bg-surface-hover border border-surface-border dark:border-surface-border-soft rounded-lg text-xs font-mono font-bold"
+                className="w-full px-2.5 min-h-11 bg-surface-hover border border-surface-border dark:border-surface-border-soft rounded-lg text-xs font-mono font-bold"
               />
             </div>
 
             <div className="space-y-0.5">
-              <label className="text-xs font-bold text-text-main">{_t('الوقت', 'Time', 'Uhrzeit')}</label>
-              <input
+              <label htmlFor="fld-addlessonmodal-4" className="text-xs font-bold text-text-main">{_t('الوقت', 'Time', 'Uhrzeit')}</label>
+              <input id="fld-addlessonmodal-4"
                 type="time"
                 required
                 value={time}
                 onChange={(e) => setTime(e.target.value)}
-                className="w-full px-2.5 py-1.5 bg-surface-hover border border-surface-border dark:border-surface-border-soft rounded-lg text-xs font-mono font-bold"
+                className="w-full px-2.5 min-h-11 bg-surface-hover border border-surface-border dark:border-surface-border-soft rounded-lg text-xs font-mono font-bold"
               />
             </div>
           </div>
@@ -314,12 +317,12 @@ export const AddLessonModal: React.FC<AddLessonModalProps> = ({ onClose }) => {
                 <span>{_t('تكرار أسبوعي', 'Repeat Weekly', 'Wöchentlich Wiederholen')}</span>
               </span>
 
-              <label className="flex items-center gap-1 cursor-pointer text-xs font-bold text-primary dark:text-primary">
+              <label className="flex items-center gap-1.5 cursor-pointer text-xs font-bold text-primary dark:text-primary min-h-11 px-1">
                 <input
                   type="checkbox"
                   checked={isWeeklyRecurring}
                   onChange={(e) => setIsWeeklyRecurring(e.target.checked)}
-                  className="rounded text-primary focus:ring-primary w-3.5 h-3.5"
+                  className="rounded text-primary focus:ring-primary w-5 h-5 shrink-0"
                 />
                 <span>{_t('مفعّل', 'Active', 'Aktiv')}</span>
               </label>
@@ -336,7 +339,7 @@ export const AddLessonModal: React.FC<AddLessonModalProps> = ({ onClose }) => {
                       key={num}
                       type="button"
                       onClick={() => setRepeatWeeks(num)}
-                      className={`py-1 rounded-lg text-[11px] font-extrabold transition-all cursor-pointer ${
+                      className={`min-h-11 rounded-lg text-[11px] font-extrabold transition-all cursor-pointer ${
                         repeatWeeks === num
                           ? 'bg-primary text-white shadow-2xs'
                           : 'bg-surface dark:bg-slate-800 text-text-main border border-surface-border dark:border-surface-border-soft'
@@ -346,7 +349,7 @@ export const AddLessonModal: React.FC<AddLessonModalProps> = ({ onClose }) => {
                     </button>
                   ))}
                 </div>
-                <p className="text-[9.5px] text-primary dark:text-primary font-semibold italic mt-0.5">
+                <p className="text-[9.5px] text-primary dark:text-primary font-semibold italic mt-0.5 break-words leading-relaxed">
                   ✓ {_t(`كل ${new Date(date).toLocaleDateString('ar-EG', { weekday: 'long' })} الساعة ${time}`, `Every ${new Date(date).toLocaleDateString('en-GB', { weekday: 'long' })} at ${time}`, `Jeden ${new Date(date).toLocaleDateString('de-DE', { weekday: 'short' })} um ${time} Uhr.`)}
                 </p>
               </div>
@@ -384,7 +387,7 @@ export const AddLessonModal: React.FC<AddLessonModalProps> = ({ onClose }) => {
                   key={slot}
                   type="button"
                   onClick={() => setTime(slot)}
-                  className={`px-2 py-0.5 rounded-md text-[11px] font-mono font-bold border transition-all cursor-pointer ${
+                  className={`px-2.5 min-h-11 rounded-md text-[11px] font-mono font-bold border transition-all cursor-pointer ${
                     time === slot
                       ? 'bg-primary text-white border-primary shadow-2xs'
                       : 'bg-surface-hover text-text-main hover:bg-surface border-surface-border'
@@ -403,7 +406,7 @@ export const AddLessonModal: React.FC<AddLessonModalProps> = ({ onClose }) => {
               <button
                 type="button"
                 onClick={() => setType('online')}
-                className={`py-1.5 rounded-lg font-bold border ${
+                className={`min-h-11 rounded-lg font-bold border ${
                   type === 'online' ? 'bg-primary text-white' : 'bg-background text-slate-700'
                 }`}
               >
@@ -412,7 +415,7 @@ export const AddLessonModal: React.FC<AddLessonModalProps> = ({ onClose }) => {
               <button
                 type="button"
                 onClick={() => setType('offline')}
-                className={`py-1.5 rounded-lg font-bold border ${
+                className={`min-h-11 rounded-lg font-bold border ${
                   type === 'offline' ? 'bg-primary text-white' : 'bg-background text-slate-700'
                 }`}
               >
@@ -436,7 +439,7 @@ export const AddLessonModal: React.FC<AddLessonModalProps> = ({ onClose }) => {
                 href="https://grain.com/app/meetings"
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-black bg-purple-50 hover:bg-purple-100 text-purple-700 dark:bg-purple-950/50 dark:hover:bg-purple-900/60 dark:text-purple-300 border border-purple-200 dark:border-purple-800/60 transition-all shadow-2xs active:scale-95 cursor-pointer"
+                className="inline-flex items-center gap-1 px-2.5 min-h-11 rounded-md text-[10px] font-black bg-purple-50 hover:bg-purple-100 text-purple-700 dark:bg-purple-950/50 dark:hover:bg-purple-900/60 dark:text-purple-300 border border-purple-200 dark:border-purple-800/60 transition-all shadow-2xs active:scale-95 cursor-pointer"
                 title="Open Grain Meetings"
               >
                 <ExternalLink className="w-2.5 h-2.5 text-purple-600 dark:text-purple-400" />
@@ -452,7 +455,7 @@ export const AddLessonModal: React.FC<AddLessonModalProps> = ({ onClose }) => {
                   <button
                     type="button"
                     onClick={() => setShowRecordingLink2(true)}
-                    className="text-[10px] font-bold text-primary hover:underline flex items-center gap-0.5 cursor-pointer"
+                    className="text-[10px] font-bold text-primary hover:underline flex items-center gap-0.5 cursor-pointer min-h-11 px-1"
                   >
                     <Plus className="w-2.5 h-2.5" />
                     <span>{_t('+ إضافة جزء ثانٍ', '+ Add Part 2', '+ Teil 2 hinzufügen')}</span>
@@ -463,7 +466,7 @@ export const AddLessonModal: React.FC<AddLessonModalProps> = ({ onClose }) => {
                 type="url"
                 value={recordingLink}
                 onChange={(e) => setRecordingLink(e.target.value)}
-                className="w-full px-2.5 py-1.5 bg-surface-hover hover:bg-surface focus:bg-surface text-text-main border border-surface-border rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-primary/20 transition-all placeholder:text-text-muted/50 font-mono text-left"
+                className="w-full px-2.5 min-h-11 bg-surface-hover hover:bg-surface focus:bg-surface text-text-main border border-surface-border rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-primary/20 transition-all placeholder:text-text-muted/50 font-mono text-left"
                 placeholder="https://... (Grain, Zoom, Drive)"
                 dir="ltr"
               />
@@ -480,7 +483,7 @@ export const AddLessonModal: React.FC<AddLessonModalProps> = ({ onClose }) => {
                       setRecordingLink2('');
                       setShowRecordingLink2(false);
                     }}
-                    className="text-[10px] font-bold text-red-500 hover:underline flex items-center gap-0.5 cursor-pointer"
+                    className="text-[10px] font-bold text-red-500 hover:underline flex items-center gap-0.5 cursor-pointer min-h-11 px-1"
                   >
                     <X className="w-2.5 h-2.5" />
                     <span>{_t('إلغاء', 'Remove', 'Entfernen')}</span>
@@ -490,7 +493,7 @@ export const AddLessonModal: React.FC<AddLessonModalProps> = ({ onClose }) => {
                   type="url"
                   value={recordingLink2}
                   onChange={(e) => setRecordingLink2(e.target.value)}
-                  className="w-full px-2.5 py-1.5 bg-surface-hover hover:bg-surface focus:bg-surface text-text-main border border-surface-border rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-primary/20 transition-all placeholder:text-text-muted/50 font-mono text-left"
+                  className="w-full px-2.5 min-h-11 bg-surface-hover hover:bg-surface focus:bg-surface text-text-main border border-surface-border rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-primary/20 transition-all placeholder:text-text-muted/50 font-mono text-left"
                   placeholder="https://... (Grain, Zoom, Drive - Part 2)"
                   dir="ltr"
                 />
@@ -502,7 +505,7 @@ export const AddLessonModal: React.FC<AddLessonModalProps> = ({ onClose }) => {
           <button
             type="submit"
             disabled={hasConflict}
-            className={`w-full font-bold text-xs py-2.5 rounded-lg shadow-2xs transition-all cursor-pointer ${
+            className={`w-full font-bold text-xs min-h-11 rounded-lg shadow-2xs transition-all cursor-pointer ${
               hasConflict
                 ? 'bg-slate-300 text-slate-500 cursor-not-allowed'
                 : 'bg-primary hover:bg-primary-hover text-white'

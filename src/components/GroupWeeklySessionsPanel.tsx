@@ -18,6 +18,7 @@ import { Group, GroupWeeklySession, ZoomMeetingRecord, ZoomMeetingHistory } from
 import { useApp } from '../context/AppContext';
 import { isApprovedSyncedZoomSession } from '../services/zoomSessionStandardizer';
 import { isMeetGroup } from '../utils/groupPlatformUtils';
+import { normalizeTime } from '../utils/lessonUtils';
 import {
   loadZoomUiMeta,
   ZoomUiMetaState,
@@ -90,7 +91,7 @@ export const GroupWeeklySessionsPanel: React.FC<GroupWeeklySessionsPanelProps> =
     () =>
       (groupWeeklySessions || [])
         .filter((s) => s && !s.deleted && s.groupId === group.id)
-        .sort((a, b) => a.weekday - b.weekday || a.startTime.localeCompare(b.startTime)),
+        .sort((a, b) => a.weekday - b.weekday || (normalizeTime(a.startTime) || a.startTime).localeCompare(normalizeTime(b.startTime) || b.startTime)),
     [groupWeeklySessions, group.id]
   );
 
@@ -608,7 +609,7 @@ export const GroupWeeklySessionsPanel: React.FC<GroupWeeklySessionsPanelProps> =
               <button
                 type="button"
                 onClick={() => openCalendarSyncModal(null)}
-                className="min-h-[36px] px-3 rounded-xl bg-primary hover:bg-primary-hover text-primary-fg text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-2xs"
+                className="min-h-[44px] px-3 rounded-xl bg-primary hover:bg-primary-hover text-primary-fg text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-2xs"
               >
                 <Calendar className="w-3.5 h-3.5" />
                 <span>{_t('مزامنة التقويم', 'Sync Calendar')}</span>
@@ -621,7 +622,7 @@ export const GroupWeeklySessionsPanel: React.FC<GroupWeeklySessionsPanelProps> =
                     `${group.name.replace(/\s+/g, '_')}_${isOfflineGroup ? 'inperson' : 'zoom'}.ics`
                   )
                 }
-                className="min-h-[36px] px-2.5 rounded-xl bg-surface-hover hover:bg-surface border border-surface-border text-text-main text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                className="min-h-[44px] px-2.5 rounded-xl bg-surface-hover hover:bg-surface border border-surface-border text-text-main text-xs font-semibold flex items-center gap-1 cursor-pointer"
                 title={_t('تصدير .ics', 'Export .ics')}
               >
                 <Download className="w-3.5 h-3.5" />
@@ -633,7 +634,7 @@ export const GroupWeeklySessionsPanel: React.FC<GroupWeeklySessionsPanelProps> =
             <button
               type="button"
               onClick={() => setShowHistory((v) => !v)}
-              className="min-h-[36px] px-2.5 rounded-xl bg-surface-hover hover:bg-surface border border-surface-border text-text-muted hover:text-text-main text-xs font-semibold flex items-center gap-1 cursor-pointer"
+              className="min-h-[44px] px-2.5 rounded-xl bg-surface-hover hover:bg-surface border border-surface-border text-text-muted hover:text-text-main text-xs font-semibold flex items-center gap-1 cursor-pointer"
             >
               <History className="w-3.5 h-3.5" />
               <span className="tabular-nums">{groupHistory.length}</span>
@@ -653,7 +654,7 @@ export const GroupWeeklySessionsPanel: React.FC<GroupWeeklySessionsPanelProps> =
             type="button"
             disabled={isRetryingPersist}
             onClick={handleRetryPersist}
-            className="min-h-[34px] px-3 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+            className="min-h-[44px] px-3 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
           >
             {isRetryingPersist ? _t('جاري الحفظ...', 'Retrying...') : _t('إعادة محاولة الحفظ', 'Retry Save')}
           </button>
@@ -683,7 +684,7 @@ export const GroupWeeklySessionsPanel: React.FC<GroupWeeklySessionsPanelProps> =
                   type="button"
                   disabled={busySessionId !== null}
                   onClick={() => handleSelectAmbiguousCandidate(cand)}
-                  className="min-h-[30px] px-2.5 rounded-lg bg-primary text-primary-fg text-[11px] font-bold shrink-0 cursor-pointer disabled:opacity-50"
+                  className="min-h-[44px] px-2.5 rounded-lg bg-primary text-primary-fg text-[11px] font-bold shrink-0 cursor-pointer disabled:opacity-50"
                 >
                   {_t('ربط', 'Link')}
                 </button>
@@ -719,7 +720,7 @@ export const GroupWeeklySessionsPanel: React.FC<GroupWeeklySessionsPanelProps> =
                 type="button"
                 onClick={handleBatchResyncGroupZoom}
                 disabled={busySessionId !== null}
-                className="min-h-[36px] px-3 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                className="min-h-[44px] px-3 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
               >
                 {_t('تحديث Zoom', 'Resync Zoom')}
               </button>
@@ -728,7 +729,7 @@ export const GroupWeeklySessionsPanel: React.FC<GroupWeeklySessionsPanelProps> =
               <button
                 type="button"
                 onClick={() => openCalendarSyncModal(null)}
-                className="min-h-[36px] px-3 rounded-xl bg-primary hover:bg-primary-hover text-primary-fg text-xs font-bold cursor-pointer"
+                className="min-h-[44px] px-3 rounded-xl bg-primary hover:bg-primary-hover text-primary-fg text-xs font-bold cursor-pointer"
               >
                 {_t('تحديث التقويم', 'Resync Calendar')}
               </button>
@@ -754,7 +755,7 @@ export const GroupWeeklySessionsPanel: React.FC<GroupWeeklySessionsPanelProps> =
           <button
             type="button"
             onClick={() => reconcileGroupSessionsState(group, { includeOffline: isOfflineGroup })}
-            className="min-h-[36px] px-3 rounded-xl bg-primary/10 text-primary text-xs font-bold shrink-0 cursor-pointer"
+            className="min-h-[44px] px-3 rounded-xl bg-primary/10 text-primary text-xs font-bold shrink-0 cursor-pointer"
           >
             {_t('فحص المواعيد', 'Scan Slots')}
           </button>
@@ -840,7 +841,7 @@ export const GroupWeeklySessionsPanel: React.FC<GroupWeeklySessionsPanelProps> =
                         type="button"
                         onClick={() => handleHostStart(session)}
                         disabled={isBusy}
-                        className="min-h-[36px] px-3 rounded-xl bg-primary hover:bg-primary-hover text-primary-fg text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                        className="min-h-[44px] px-3 rounded-xl bg-primary hover:bg-primary-hover text-primary-fg text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                       >
                         <ExternalLink className="w-3.5 h-3.5" />
                         <span>{_t('بدء كمضيف', 'Host')}</span>
@@ -852,7 +853,7 @@ export const GroupWeeklySessionsPanel: React.FC<GroupWeeklySessionsPanelProps> =
                         href={hostStartUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="min-h-[36px] px-3 rounded-xl bg-primary-soft border border-primary-border text-primary text-xs font-bold flex items-center gap-1.5"
+                        className="min-h-[44px] px-3 rounded-xl bg-primary-soft border border-primary-border text-primary text-xs font-bold flex items-center gap-1.5"
                       >
                         <ExternalLink className="w-3.5 h-3.5" />
                         <span>{_t('فتح', 'Open')}</span>
@@ -864,7 +865,7 @@ export const GroupWeeklySessionsPanel: React.FC<GroupWeeklySessionsPanelProps> =
                         type="button"
                         onClick={() => handleCreateOrSyncZoom(session)}
                         disabled={isBusy}
-                        className="min-h-[36px] px-2.5 rounded-xl bg-surface-hover hover:bg-surface border border-surface-border text-text-main text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                        className="min-h-[44px] px-2.5 rounded-xl bg-surface-hover hover:bg-surface border border-surface-border text-text-main text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                       >
                         {isBusy ? (
                           <RefreshCw className="w-3.5 h-3.5 animate-spin" />
@@ -884,7 +885,7 @@ export const GroupWeeklySessionsPanel: React.FC<GroupWeeklySessionsPanelProps> =
                     <button
                       type="button"
                       onClick={() => openCalendarSyncModal(session)}
-                      className="min-h-[36px] px-2.5 rounded-xl bg-surface-hover hover:bg-surface border border-surface-border text-text-main text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                      className="min-h-[44px] px-2.5 rounded-xl bg-surface-hover hover:bg-surface border border-surface-border text-text-main text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
                     >
                       <Calendar className="w-3.5 h-3.5" />
                       <span>{_t('التقويم', 'Cal')}</span>
@@ -898,7 +899,7 @@ export const GroupWeeklySessionsPanel: React.FC<GroupWeeklySessionsPanelProps> =
                           setManualUrlInput(joinUrl || '');
                           setManualError(null);
                         }}
-                        className="min-h-[36px] px-2.5 rounded-xl bg-surface-hover hover:bg-surface border border-surface-border text-text-muted hover:text-text-main text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                        className="min-h-[44px] px-2.5 rounded-xl bg-surface-hover hover:bg-surface border border-surface-border text-text-muted hover:text-text-main text-xs font-semibold flex items-center gap-1 cursor-pointer"
                         title={_t('رابط يدوي', 'Manual URL')}
                       >
                         <Link2 className="w-3.5 h-3.5" />
@@ -922,7 +923,7 @@ export const GroupWeeklySessionsPanel: React.FC<GroupWeeklySessionsPanelProps> =
                     <button
                       type="button"
                       onClick={() => handleCopyJoinUrl(session)}
-                      className="min-h-[30px] px-2.5 rounded-lg bg-surface hover:bg-surface-hover border border-surface-border text-text-main font-semibold flex items-center gap-1 shrink-0 cursor-pointer"
+                      className="min-h-[44px] px-2.5 rounded-lg bg-surface hover:bg-surface-hover border border-surface-border text-text-main font-semibold flex items-center gap-1 shrink-0 cursor-pointer"
                     >
                       {copiedSessionId === session.id ? (
                         <Check className="w-3 h-3 text-emerald-600" />
@@ -992,7 +993,7 @@ export const GroupWeeklySessionsPanel: React.FC<GroupWeeklySessionsPanelProps> =
       {/* Confirm Replace Manual Link Modal */}
       {confirmReplaceSession && (
         <div className="fixed inset-0 z-[120] bg-black/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
-          <div className="bg-surface border-t sm:border border-surface-border rounded-t-3xl sm:rounded-2xl max-w-md w-full p-4 sm:p-5 pb-safe-bottom sm:pb-5 space-y-3.5 shadow-2xl">
+          <div className="bg-surface border-t sm:border border-surface-border rounded-t-3xl sm:rounded-2xl max-w-md w-full p-4 sm:p-5 pb-safe-bottom sm:pb-5 space-y-3.5 shadow-2xl max-h-[92dvh] overflow-y-auto overscroll-contain">
             <div data-sheet-handle className="w-10 h-1 bg-surface-border rounded-full mx-auto -mt-1 sm:hidden shrink-0" />
             <div className="flex items-center justify-between">
               <h5 className="text-sm font-bold text-text-main">
@@ -1001,7 +1002,7 @@ export const GroupWeeklySessionsPanel: React.FC<GroupWeeklySessionsPanelProps> =
               <button
                 type="button"
                 onClick={() => setConfirmReplaceSession(null)}
-                className="min-h-[38px] min-w-[38px] rounded-xl flex items-center justify-center text-text-muted cursor-pointer"
+                className="min-h-[44px] min-w-[44px] rounded-xl flex items-center justify-center text-text-muted cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1037,7 +1038,7 @@ export const GroupWeeklySessionsPanel: React.FC<GroupWeeklySessionsPanelProps> =
         <div className="fixed inset-0 z-[120] bg-black/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
           <form
             onSubmit={handleSaveManualUrl}
-            className="bg-surface border-t sm:border border-surface-border rounded-t-3xl sm:rounded-2xl max-w-md w-full p-4 sm:p-5 pb-safe-bottom sm:pb-5 space-y-3.5 shadow-2xl"
+            className="bg-surface border-t sm:border border-surface-border rounded-t-3xl sm:rounded-2xl max-w-md w-full p-4 sm:p-5 pb-safe-bottom sm:pb-5 space-y-3.5 shadow-2xl max-h-[92dvh] overflow-y-auto overscroll-contain"
           >
             <div data-sheet-handle className="w-10 h-1 bg-surface-border rounded-full mx-auto -mt-1 sm:hidden shrink-0" />
             <div className="flex items-center justify-between">
@@ -1047,7 +1048,7 @@ export const GroupWeeklySessionsPanel: React.FC<GroupWeeklySessionsPanelProps> =
               <button
                 type="button"
                 onClick={() => setManualModalSession(null)}
-                className="min-h-[38px] min-w-[38px] rounded-xl flex items-center justify-center text-text-muted cursor-pointer"
+                className="min-h-[44px] min-w-[44px] rounded-xl flex items-center justify-center text-text-muted cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1087,7 +1088,7 @@ export const GroupWeeklySessionsPanel: React.FC<GroupWeeklySessionsPanelProps> =
       {/* Explicit Confirmation Modal for Google Calendar Sync */}
       {calendarConfirmOpen && (
         <div className="fixed inset-0 z-[120] bg-black/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
-          <div className="bg-surface border-t sm:border border-surface-border rounded-t-3xl sm:rounded-2xl max-w-lg w-full p-4 sm:p-5 pb-safe-bottom sm:pb-5 space-y-4 shadow-2xl max-h-[88dvh] flex flex-col">
+          <div className="bg-surface border-t sm:border border-surface-border rounded-t-3xl sm:rounded-2xl max-w-lg w-full p-4 sm:p-5 pb-safe-bottom sm:pb-5 space-y-4 shadow-2xl max-h-[88dvh] overflow-y-auto overscroll-contain flex flex-col">
             <div data-sheet-handle className="w-10 h-1 bg-surface-border rounded-full mx-auto -mt-1 sm:hidden shrink-0" />
             <div className="flex items-start justify-between gap-2">
               <div>
@@ -1108,7 +1109,7 @@ export const GroupWeeklySessionsPanel: React.FC<GroupWeeklySessionsPanelProps> =
                   setCalendarConfirmOpen(false);
                   setCalendarTargetSession(null);
                 }}
-                className="min-h-[38px] min-w-[38px] rounded-xl flex items-center justify-center text-text-muted cursor-pointer disabled:opacity-40"
+                className="min-h-[44px] min-w-[44px] rounded-xl flex items-center justify-center text-text-muted cursor-pointer disabled:opacity-40"
               >
                 <X className="w-4 h-4" />
               </button>

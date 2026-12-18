@@ -1,5 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { fmtDateTime } from '../utils/timeUtils';
 import { useLocalToast } from '../shared/useLocalToast';
+import { copyText } from '../shared/clipboard';
+import { visibleOverlayAbove } from '../shared/backNavigation';
 import {
   Cloud,
   CloudOff,
@@ -272,9 +275,70 @@ export const GoogleCloudSyncCard: React.FC<GoogleCloudSyncCardProps> = ({ compac
   // abort the erase instead of it proceeding after the modal closed.
   const clearBusyRef = useRef(false);
   const eraseBusyRef = useRef(false);
+  // R20-fix3 (army16 P3-2): which attempt owns the busy flag, so a
+  // cancelled attempt still settling can be superseded by a fresh
+  // confirm instead of swallowing it, and its finally cannot clear
+  // state a newer action owns.
+  const eraseBusyOwnerRef = useRef(0);
   const eraseAttemptRef = useRef(0);
   const restoreBusyRef = useRef(false);
   const [eraseConfirming, setEraseConfirming] = useState(false);
+
+  // Pass11 P3-4: ONE cancel path per destructive confirm, shared
+  // by its Cancel button and desktop Escape (the Settings wipe
+  // twin got Escape in pass10; these had none). Busy guards and
+  // the erase attempt-token invalidation live here so Escape can
+  // never bypass them: mid-clear / mid-erase Escape is a handled
+  // no-op, Escape during the erase gate check cancels + aborts.
+  const cancelClearConfirm = () => {
+    if (clearBusyRef.current) return;
+    closeBlockReturningFocus(
+      () => setShowClearConfirmModal(false), clearBlockRef, clearInvokeRef);
+  };
+  const cancelEraseConfirm = () => {
+    if (actionLoading === 'erase') return;
+    eraseAttemptRef.current += 1;
+    // R20-fix3 (army16 P3-2): the cancelled attempt's finally no
+    // longer clears the spinner (it must not clobber a reopened
+    // modal), so cancel itself resets it.
+    setEraseConfirming(false);
+    closeBlockReturningFocus(
+      () => setShowEraseConfirmModal(false), eraseBlockRef, eraseInvokeRef);
+  };
+  useEffect(() => {
+    if (!showClearConfirmModal && !showEraseConfirmModal) return;
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      // Render order clear -> erase: erase is topmost when both
+      // are open, only it answers. A page/modal above the confirm
+      // owns the press instead (never close two layers at once).
+      const topRef = showEraseConfirmModal ? eraseBlockRef : clearBlockRef;
+      // R20-fix3 (army16 P3-3): only a drill-in page ABOVE the
+      // confirm owns Escape. BackupModal renders this card INSIDE a
+      // DrillInPageShell, so the ancestor always matched the old
+      // querySelector bail-out and Escape was dead there (the shell
+      // also stands down for data-dismissable). Ancestors of the
+      // confirm block never count; a later/non-ancestor page does.
+      const topEl = topRef.current;
+      const drillInAbove = typeof document !== 'undefined' && !!topEl
+        && Array.from(document.querySelectorAll('[data-drill-in-page]')).some((page) =>
+          page !== topEl
+          && !(typeof page.contains === 'function' && page.contains(topEl))
+          && (typeof topEl.compareDocumentPosition !== 'function'
+            || (topEl.compareDocumentPosition(page) & 4) !== 0));
+      if (drillInAbove
+        || (topEl && visibleOverlayAbove(topEl, undefined, { afterOnly: true }))) {
+        return;
+      }
+      event.preventDefault();
+      if (showEraseConfirmModal) cancelEraseConfirm();
+      else cancelClearConfirm();
+    };
+    window.addEventListener('keydown', onEscape);
+    return () => window.removeEventListener('keydown', onEscape);
+    // cancel* read refs + actionLoading; rebind when they change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showClearConfirmModal, showEraseConfirmModal, actionLoading]);
 
   // Q29: honest data location + manual restore from the cloud (one tap, confirmed).
   const [restoreState, setRestoreState] = useState<'idle' | 'downloading' | 'confirm' | 'restoring'>('idle');
@@ -314,7 +378,7 @@ export const GoogleCloudSyncCard: React.FC<GoogleCloudSyncCardProps> = ({ compac
       const ok = await importBackupFile(restoreCandidate.backupJsonStr);
       if (ok) {
         setFeedbackMsg({ type: 'success', text: _t('تم استعادة بياناتك من السحابة ✓', 'Restored your data from the cloud ✓', 'Daten aus der Cloud wiederhergestellt ✓') });
-        if (triggerToast) triggerToast(_t('تم استعادة بياناتك من السحابة ✓', 'Restored your data from the cloud ✓'));
+        if (triggerToast) triggerToast(_t('تم استعادة بياناتك من السحابة ✓', 'Restored your data from the cloud ✓', 'Daten aus der Cloud wiederhergestellt ✓'));
       } else {
         setFeedbackMsg({ type: 'error', text: _t('تعذرت الاستعادة — نسخة السحابة مش صالحة.', 'Restore failed — the cloud copy is not valid.', 'Wiederherstellung fehlgeschlagen — ungültige Cloud-Kopie.') });
       }
@@ -768,9 +832,16 @@ export const GoogleCloudSyncCard: React.FC<GoogleCloudSyncCardProps> = ({ compac
     // Pass9 P3-6: synchronous guard + attempt token. Cancel during
     // the gate check invalidates the attempt, so the erase can
     // never auto-proceed after the teacher backed out.
-    if (eraseBusyRef.current || actionLoading !== null) return;
+    // R20-fix3 (army16 P3-2): a LIVE attempt blocks re-entry; a
+    // cancelled attempt still settling its gate check does not — it
+    // will return without erasing, so a fresh confirm supersedes it
+    // instead of being swallowed with no feedback.
+    if (actionLoading !== null) return;
+    if (eraseBusyRef.current && eraseBusyOwnerRef.current === eraseAttemptRef.current) return;
     eraseBusyRef.current = true;
     const attempt = ++eraseAttemptRef.current;
+    eraseBusyOwnerRef.current = attempt;
+    let ownsActionLoading = false;
     setEraseConfirming(true);
     try {
       const fresh = await checkEraseDeviceBackupGate();
@@ -789,6 +860,7 @@ export const GoogleCloudSyncCard: React.FC<GoogleCloudSyncCardProps> = ({ compac
         });
         return;
       }
+      ownsActionLoading = true;
       setActionLoading('erase');
       await signOutTeacherFirebaseAndWipeDeviceData();
       // The wipe reloads the page in a real browser; this is only reached in
@@ -811,10 +883,14 @@ export const GoogleCloudSyncCard: React.FC<GoogleCloudSyncCardProps> = ({ compac
         });
       }
     } finally {
-      eraseBusyRef.current = false;
-      setEraseConfirming(false);
-      setActionLoading(null);
+      // R20-fix3 (army16 P3-2): only clear what THIS attempt owns.
+      // A cancelled attempt settling late used to null a newer
+      // action's actionLoading (re-enabling guarded buttons
+      // mid-sync) and clear the spinner on a reopened modal.
+      if (eraseBusyOwnerRef.current === attempt) eraseBusyRef.current = false;
       if (attempt === eraseAttemptRef.current) {
+        setEraseConfirming(false);
+        if (ownsActionLoading) setActionLoading(null);
         closeBlockReturningFocus(
           () => setShowEraseConfirmModal(false), eraseBlockRef, eraseInvokeRef);
       }
@@ -918,8 +994,8 @@ export const GoogleCloudSyncCard: React.FC<GoogleCloudSyncCardProps> = ({ compac
           <div ref={restoreBlockRef} className="bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 rounded-xl p-3 space-y-2">
             <p className="text-xs font-bold text-amber-900 dark:text-amber-200">
               {_t(
-                `لقيت نسخة في السحابة${restoreCandidate.remoteTimestampIso ? ` (بتاريخ ${new Date(restoreCandidate.remoteTimestampIso).toLocaleString()})` : ''} — الاستعادة هتستبدل بيانات الجهاز ده بنسخة السحابة. متأكد؟`,
-                `Found a cloud copy${restoreCandidate.remoteTimestampIso ? ` (from ${new Date(restoreCandidate.remoteTimestampIso).toLocaleString()})` : ''} — restoring will replace this device's data with the cloud copy. Are you sure?`,
+                `لقيت نسخة في السحابة${restoreCandidate.remoteTimestampIso ? ` (بتاريخ ${fmtDateTime(restoreCandidate.remoteTimestampIso)})` : ''} — الاستعادة هتستبدل بيانات الجهاز ده بنسخة السحابة. متأكد؟`,
+                `Found a cloud copy${restoreCandidate.remoteTimestampIso ? ` (from ${fmtDateTime(restoreCandidate.remoteTimestampIso)})` : ''} — restoring will replace this device's data with the cloud copy. Are you sure?`,
                 `Cloud-Kopie gefunden — die Wiederherstellung ersetzt die Daten dieses Geräts. Sicher?`
               )}
             </p>
@@ -1051,8 +1127,8 @@ export const GoogleCloudSyncCard: React.FC<GoogleCloudSyncCardProps> = ({ compac
                     </code>
                     <button
                       type="button"
-                      onClick={() => {
-                        navigator.clipboard?.writeText(androidSigningInfo?.packageName || 'com.glueck.teacher');
+                      onClick={async () => {
+                        if (!(await copyText(androidSigningInfo?.packageName || 'com.glueck.teacher'))) { if (triggerToast) triggerToast(_t('تعذّر النسخ — انسخ النص يدوياً', 'Copy failed — copy the text manually', 'Kopieren fehlgeschlagen – Text manuell kopieren')); return; }
                         setShaCopiedField('pkg');
                         setTimeout(() => setShaCopiedField(null), 2000);
                       }}
@@ -1072,9 +1148,9 @@ export const GoogleCloudSyncCard: React.FC<GoogleCloudSyncCardProps> = ({ compac
                       </code>
                       <button
                         type="button"
-                        onClick={() => {
+                        onClick={async () => {
                           if (androidSigningInfo.apkSha1) {
-                            navigator.clipboard?.writeText(androidSigningInfo.apkSha1);
+                            if (!(await copyText(androidSigningInfo.apkSha1))) { if (triggerToast) triggerToast(_t('تعذّر النسخ — انسخ النص يدوياً', 'Copy failed — copy the text manually', 'Kopieren fehlgeschlagen – Text manuell kopieren')); return; }
                             setShaCopiedField('sha1');
                             setTimeout(() => setShaCopiedField(null), 2000);
                           }
@@ -1096,9 +1172,9 @@ export const GoogleCloudSyncCard: React.FC<GoogleCloudSyncCardProps> = ({ compac
                       </code>
                       <button
                         type="button"
-                        onClick={() => {
+                        onClick={async () => {
                           if (androidSigningInfo.apkSha256) {
-                            navigator.clipboard?.writeText(androidSigningInfo.apkSha256);
+                            if (!(await copyText(androidSigningInfo.apkSha256))) { if (triggerToast) triggerToast(_t('تعذّر النسخ — انسخ النص يدوياً', 'Copy failed — copy the text manually', 'Kopieren fehlgeschlagen – Text manuell kopieren')); return; }
                             setShaCopiedField('sha256');
                             setTimeout(() => setShaCopiedField(null), 2000);
                           }
@@ -1134,7 +1210,7 @@ export const GoogleCloudSyncCard: React.FC<GoogleCloudSyncCardProps> = ({ compac
                     dir="ltr"
                     value={cloudEmailInput}
                     onChange={(e) => setCloudEmailInput(e.target.value)}
-                    placeholder="zusammennachdeutschland@gmail.com"
+                    placeholder="name@example.com"
                     className="px-3 py-2 bg-surface border border-surface-border rounded-xl text-xs font-mono text-text-main outline-none focus:border-primary"
                   />
                   <input
@@ -1178,9 +1254,9 @@ export const GoogleCloudSyncCard: React.FC<GoogleCloudSyncCardProps> = ({ compac
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => {
+                    onClick={async () => {
                       if (typeof window !== 'undefined') {
-                        navigator.clipboard?.writeText(window.location.hostname);
+                        if (!(await copyText(window.location.hostname))) { if (triggerToast) triggerToast(_t('تعذّر النسخ — انسخ النص يدوياً', 'Copy failed — copy the text manually', 'Kopieren fehlgeschlagen – Text manuell kopieren')); return; }
                         setDomainCopied(true);
                         setTimeout(() => setDomainCopied(false), 2000);
                       }
@@ -1366,9 +1442,9 @@ export const GoogleCloudSyncCard: React.FC<GoogleCloudSyncCardProps> = ({ compac
                   <p className="text-[11px] text-text-muted leading-relaxed mt-1">
                     {lastBackupTime
                       ? _t(
-                          `النسخة المحلية على الجهاز ده بتاريخ ${new Date(lastBackupTime).toLocaleString()} — هتتمسح مع المسح نفسه، فمش حماية. الحماية الوحيدة نسخة سحابية حديثة وصالحة.`,
-                          `The on-device backup from ${new Date(lastBackupTime).toLocaleString()} will be deleted by the wipe itself, so it does not protect you. Only a recent valid cloud copy does.`,
-                          `Die lokale Sicherung vom ${new Date(lastBackupTime).toLocaleString()} wird beim Löschen selbst entfernt und schützt Sie nicht. Nur eine aktuelle gültige Cloud-Kopie schützt Sie.`
+                          `النسخة المحلية على الجهاز ده بتاريخ ${fmtDateTime(lastBackupTime)} — هتتمسح مع المسح نفسه، فمش حماية. الحماية الوحيدة نسخة سحابية حديثة وصالحة.`,
+                          `The on-device backup from ${fmtDateTime(lastBackupTime)} will be deleted by the wipe itself, so it does not protect you. Only a recent valid cloud copy does.`,
+                          `Die lokale Sicherung vom ${fmtDateTime(lastBackupTime)} wird beim Löschen selbst entfernt und schützt Sie nicht. Nur eine aktuelle gültige Cloud-Kopie schützt Sie.`
                         )
                       : _t(
                           'مفيش نسخة محلية على الجهاز ده. الحماية الوحيدة نسخة سحابية حديثة وصالحة.',
@@ -1396,9 +1472,9 @@ export const GoogleCloudSyncCard: React.FC<GoogleCloudSyncCardProps> = ({ compac
                   <span className="leading-relaxed">
                     {eraseGate.ok
                       ? _t(
-                          `✓ نسخة سحابية صالحة وحديثة بتاريخ ${eraseGate.backupTimeIso ? new Date(eraseGate.backupTimeIso).toLocaleString() : ''} — تقدر تمسح الجهاز وتستعد منها بعدين.`,
-                          `✓ Valid recent cloud copy from ${eraseGate.backupTimeIso ? new Date(eraseGate.backupTimeIso).toLocaleString() : ''} — you can erase this device and restore from it afterwards.`,
-                          `✓ Gültige aktuelle Cloud-Kopie vom ${eraseGate.backupTimeIso ? new Date(eraseGate.backupTimeIso).toLocaleString() : ''} — Sie können dieses Gerät löschen und danach daraus wiederherstellen.`
+                          `✓ نسخة سحابية صالحة وحديثة بتاريخ ${eraseGate.backupTimeIso ? fmtDateTime(eraseGate.backupTimeIso) : ''} — تقدر تمسح الجهاز وتستعد منها بعدين.`,
+                          `✓ Valid recent cloud copy from ${eraseGate.backupTimeIso ? fmtDateTime(eraseGate.backupTimeIso) : ''} — you can erase this device and restore from it afterwards.`,
+                          `✓ Gültige aktuelle Cloud-Kopie vom ${eraseGate.backupTimeIso ? fmtDateTime(eraseGate.backupTimeIso) : ''} — Sie können dieses Gerät löschen und danach daraus wiederherstellen.`
                         )
                       : eraseGate.reason === 'no-cloud-copy'
                       ? _t(
@@ -1414,9 +1490,9 @@ export const GoogleCloudSyncCard: React.FC<GoogleCloudSyncCardProps> = ({ compac
                         )
                       : eraseGate.reason === 'cloud-copy-stale'
                       ? _t(
-                          `نسخة السحابة${eraseGate.backupTimeIso ? ` بتاريخ ${new Date(eraseGate.backupTimeIso).toLocaleString()}` : ''} أقدم من ٧ أيام — اعمل نسخة سحابية جديدة الأول، وبعدين المسح هيتفتح.`,
-                          `The cloud copy${eraseGate.backupTimeIso ? ` from ${new Date(eraseGate.backupTimeIso).toLocaleString()}` : ''} is older than 7 days — make a fresh cloud copy first, then erasing unlocks.`,
-                          `Die Cloud-Kopie${eraseGate.backupTimeIso ? ` vom ${new Date(eraseGate.backupTimeIso).toLocaleString()}` : ''} ist älter als 7 Tage — erstellen Sie zuerst eine neue Cloud-Kopie, dann wird das Löschen freigeschaltet.`
+                          `نسخة السحابة${eraseGate.backupTimeIso ? ` بتاريخ ${fmtDateTime(eraseGate.backupTimeIso)}` : ''} أقدم من ٧ أيام — اعمل نسخة سحابية جديدة الأول، وبعدين المسح هيتفتح.`,
+                          `The cloud copy${eraseGate.backupTimeIso ? ` from ${fmtDateTime(eraseGate.backupTimeIso)}` : ''} is older than 7 days — make a fresh cloud copy first, then erasing unlocks.`,
+                          `Die Cloud-Kopie${eraseGate.backupTimeIso ? ` vom ${fmtDateTime(eraseGate.backupTimeIso)}` : ''} ist älter als 7 Tage — erstellen Sie zuerst eine neue Cloud-Kopie, dann wird das Löschen freigeschaltet.`
                         )
                       : _t(
                           `تعذّر التحقق من السحابة دلوقتي${eraseGate.detail ? ` (${eraseGate.detail})` : ''} — اتأكد من الإنترنت وحاول تاني. المسح مقفول لحد ما التحقق ينجح.`,
@@ -1480,7 +1556,7 @@ export const GoogleCloudSyncCard: React.FC<GoogleCloudSyncCardProps> = ({ compac
 
       {/* Confirmation Modal for Clearing Legacy Cloud Data */}
       {showClearConfirmModal && (
-        <div ref={clearBlockRef} className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in">
+        <div ref={clearBlockRef} data-dismissable className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in">
           <div className="bg-surface border border-surface-border rounded-2xl max-w-md w-full p-5 shadow-2xl space-y-4">
             <div className="flex items-start gap-3">
               <div className="w-10 h-10 rounded-xl bg-red-500/10 border border-red-500/20 flex items-center justify-center text-red-500 shrink-0">
@@ -1521,11 +1597,7 @@ export const GoogleCloudSyncCard: React.FC<GoogleCloudSyncCardProps> = ({ compac
               <button
                 type="button"
                 aria-disabled={actionLoading === 'clear'}
-                onClick={() => {
-                  if (clearBusyRef.current) return;
-                  closeBlockReturningFocus(
-                    () => setShowClearConfirmModal(false), clearBlockRef, clearInvokeRef);
-                }}
+                onClick={cancelClearConfirm}
                 className={`px-4 py-2 rounded-xl text-xs font-bold text-text-muted hover:text-text-main hover:bg-surface-hover transition-colors ${actionLoading === 'clear' ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
               >
                 {_t('إلغاء', 'Cancel', 'Abbrechen')}
@@ -1555,7 +1627,7 @@ export const GoogleCloudSyncCard: React.FC<GoogleCloudSyncCardProps> = ({ compac
 
       {/* OLD-18: Confirmation Modal for Erasing This Device */}
       {showEraseConfirmModal && eraseGate?.ok && (
-        <div ref={eraseBlockRef} className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in">
+        <div ref={eraseBlockRef} data-dismissable className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in">
           <div className="bg-surface border border-surface-border rounded-2xl max-w-md w-full p-5 shadow-2xl space-y-4">
             <div className="flex items-start gap-3">
               <div className="w-10 h-10 rounded-xl bg-red-500/10 border border-red-500/20 flex items-center justify-center text-red-500 shrink-0">
@@ -1580,9 +1652,9 @@ export const GoogleCloudSyncCard: React.FC<GoogleCloudSyncCardProps> = ({ compac
                 <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
                 <span>
                   {_t(
-                    `فيه نسخة سحابية صالحة بتاريخ ${eraseGate.backupTimeIso ? new Date(eraseGate.backupTimeIso).toLocaleString() : ''} — دي اللي هتقدر تستعد منها بعد المسح.`,
-                    `A valid cloud copy from ${eraseGate.backupTimeIso ? new Date(eraseGate.backupTimeIso).toLocaleString() : ''} exists — that is what you can restore from after erasing.`,
-                    `Eine gültige Cloud-Kopie vom ${eraseGate.backupTimeIso ? new Date(eraseGate.backupTimeIso).toLocaleString() : ''} existiert — daraus können Sie nach dem Löschen wiederherstellen.`
+                    `فيه نسخة سحابية صالحة بتاريخ ${eraseGate.backupTimeIso ? fmtDateTime(eraseGate.backupTimeIso) : ''} — دي اللي هتقدر تستعد منها بعد المسح.`,
+                    `A valid cloud copy from ${eraseGate.backupTimeIso ? fmtDateTime(eraseGate.backupTimeIso) : ''} exists — that is what you can restore from after erasing.`,
+                    `Eine gültige Cloud-Kopie vom ${eraseGate.backupTimeIso ? fmtDateTime(eraseGate.backupTimeIso) : ''} existiert — daraus können Sie nach dem Löschen wiederherstellen.`
                   )}
                 </span>
               </div>
@@ -1592,12 +1664,7 @@ export const GoogleCloudSyncCard: React.FC<GoogleCloudSyncCardProps> = ({ compac
               <button
                 type="button"
                 aria-disabled={actionLoading === 'erase'}
-                onClick={() => {
-                  if (actionLoading === 'erase') return;
-                  eraseAttemptRef.current += 1;
-                  closeBlockReturningFocus(
-                    () => setShowEraseConfirmModal(false), eraseBlockRef, eraseInvokeRef);
-                }}
+                onClick={cancelEraseConfirm}
                 className={`px-4 py-2 rounded-xl text-xs font-bold text-text-muted hover:text-text-main hover:bg-surface-hover transition-colors ${actionLoading === 'erase' ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
               >
                 {_t('إلغاء', 'Cancel', 'Abbrechen')}

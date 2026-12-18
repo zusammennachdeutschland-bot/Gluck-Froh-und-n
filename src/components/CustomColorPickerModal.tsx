@@ -1,4 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { copyText } from '../shared/clipboard';
+import { inAppToast } from '../shared/inAppDialog';
+import { useDialogFocus } from '../shared/useDialogFocus';
 import { Palette, Check, X, Star, Trash2, Sparkles, RefreshCw, Copy, CheckCheck } from 'lucide-react';
 import { 
   hsvToRgb, 
@@ -198,19 +201,21 @@ export const CustomColorPickerModal: React.FC<CustomColorPickerModalProps> = ({
     onSelectAccent(hex);
   };
 
-  const handleCopyHex = () => {
-    navigator.clipboard.writeText(currentHex);
+  const handleCopyHex = async () => {
+    if (!(await copyText(currentHex))) { inAppToast(_t('تعذّر النسخ — انسخ النص يدوياً', 'Copy failed — copy the text manually', 'Kopieren fehlgeschlagen – Text manuell kopieren')); return; }
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
 
+  const colorPickerRef = useRef<HTMLDivElement | null>(null);
+  useDialogFocus(colorPickerRef, isOpen); // Fix165-L
   if (!isOpen) return null;
 
   const isFavorited = favorites.some(f => f.toLowerCase() === currentHex.toLowerCase());
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-md animate-fade-in overflow-y-auto">
-      <div 
+    <div ref={colorPickerRef} className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-md animate-fade-in overflow-y-auto">
+      <div role="dialog" aria-modal="true" aria-label={_t('منتقي الألوان الاحترافي', 'Professional Color Picker', 'Profi-Farbauswahl')} 
         className="bg-surface border border-surface-border w-full max-w-lg rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh] sm:max-h-[90vh] my-auto"
         onClick={(e) => e.stopPropagation()}
       >
@@ -230,10 +235,10 @@ export const CustomColorPickerModal: React.FC<CustomColorPickerModalProps> = ({
               </p>
             </div>
           </div>
-          <button
+          <button aria-label={_t('إغلاق', 'Close', 'Schließen')}
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg hover:bg-surface-border text-text-muted hover:text-text-main transition-colors cursor-pointer"
+            className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center p-1.5 rounded-lg hover:bg-surface-border text-text-muted hover:text-text-main transition-colors cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
@@ -350,8 +355,8 @@ export const CustomColorPickerModal: React.FC<CustomColorPickerModalProps> = ({
             {/* Inputs: HEX and RGB */}
             <div className="space-y-1.5">
               <div className="flex items-center gap-2">
-                <label className="text-[10px] font-bold uppercase text-text-muted w-10">HEX:</label>
-                <input
+                <label htmlFor="fld-customcolorpickermodal-1" className="text-[10px] font-bold uppercase text-text-muted w-10">HEX:</label>
+                <input id="fld-customcolorpickermodal-1"
                   type="text"
                   value={hexInput}
                   onChange={handleHexInputChange}
@@ -420,7 +425,9 @@ export const CustomColorPickerModal: React.FC<CustomColorPickerModalProps> = ({
                           applyAccentToDocument(favHex);
                           onSelectAccent(favHex);
                         }}
-                        className={`w-7 h-7 rounded-full shadow-sm flex items-center justify-center transition-all cursor-pointer ${
+                        aria-label={favHex}
+                        aria-pressed={isSelected}
+                        className={`w-11 h-11 min-w-[44px] min-h-[44px] rounded-full shadow-sm flex items-center justify-center transition-all cursor-pointer ${
                           isSelected ? 'ring-2 ring-offset-2 ring-primary scale-110' : 'hover:scale-105'
                         }`}
                         style={{ backgroundColor: favHex }}
@@ -434,7 +441,8 @@ export const CustomColorPickerModal: React.FC<CustomColorPickerModalProps> = ({
                           e.stopPropagation();
                           toggleFavorite(favHex);
                         }}
-                        className="absolute -top-1 -right-1 w-3.5 h-3.5 bg-red-500 text-white rounded-full flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity text-[8px] cursor-pointer"
+                        aria-label={_t('حذف اللون المفضل', 'Remove favorite color', 'Lieblingsfarbe entfernen')}
+                        className="absolute -top-1 -right-1 w-7 h-7 bg-red-500 text-white rounded-full flex items-center justify-center opacity-100 sm:opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity text-[11px] cursor-pointer after:absolute after:-inset-[9px] after:content-['']"
                         title={_t('حذف', 'Remove', 'Löschen')}
                       >
                         ×
@@ -468,7 +476,10 @@ export const CustomColorPickerModal: React.FC<CustomColorPickerModalProps> = ({
                     applyAccentToDocument(hex);
                     onSelectAccent(hex);
                   }}
-                  className={`w-full aspect-square rounded-lg transition-transform cursor-pointer border border-black/10 shadow-2xs hover:scale-110 ${
+                  aria-label={hex}
+                  aria-pressed={currentHex.toLowerCase() === hex.toLowerCase()}
+                  title={hex}
+                  className={`w-full aspect-square min-h-[44px] rounded-lg transition-transform cursor-pointer border border-black/10 shadow-2xs hover:scale-110 ${
                     currentHex.toLowerCase() === hex.toLowerCase() ? 'ring-2 ring-offset-1 ring-primary scale-105' : ''
                   }`}
                   style={{ backgroundColor: hex }}
@@ -494,7 +505,7 @@ export const CustomColorPickerModal: React.FC<CustomColorPickerModalProps> = ({
               applyAccentToDocument('blue');
               onSelectAccent('blue');
             }}
-            className="flex items-center gap-1 text-[11px] font-bold text-text-muted hover:text-text-main px-2.5 py-1.5 rounded-lg hover:bg-surface border border-surface-border transition-colors cursor-pointer"
+            className="min-h-[44px] flex items-center gap-1 text-[11px] font-bold text-text-muted hover:text-text-main px-2.5 py-1.5 rounded-lg hover:bg-surface border border-surface-border transition-colors cursor-pointer"
           >
             <RefreshCw className="w-3.5 h-3.5" />
             <span>{_t('استعادة الافتراضي', 'Reset Default', 'Standard zurücksetzen')}</span>

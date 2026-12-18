@@ -340,11 +340,14 @@ _STANDARDIZED_TITLE_RE = re.compile(
 
 def _strip_mirror_title_suffix(title: str) -> str:
     clean = _normalize_dashes(title).strip()
+    # CROSS165-X4: JS/client strip hyphen-minus suffixes too — a
+    # decorated "... - 2026-12-04" title uploaded to YouTube but was
+    # terminally ignored here. Base must still be standardized.
     clean = re.sub(
-        r"\s+–\s+\d{4}-\d{2}-\d{2}(\s+–\s+الجزء\s+\S+)?$",
+        r"\s+[–-]\s+\d{4}-\d{2}-\d{2}(\s+[–-]\s+الجزء\s+\S+)?$",
         "", clean,
     )
-    clean = re.sub(r"\s+–\s+الجزء\s+\S+$", "", clean)
+    clean = re.sub(r"\s+[–-]\s+الجزء\s+\S+$", "", clean)
     return clean.strip()
 
 
@@ -364,7 +367,13 @@ def parse_standardized_title(title: str) -> tuple[str, str, str] | None:
     group = match.group(4).strip()
     if hour > 23 or minute > 59 or not group:
         return None
+    # FIX165-G (30 P3): parity with JS/client parsers — a group
+    # segment ending in "(Part N)" is nonstandard and terminally
+    # ignored; accepting it uploaded to a phantom "G1 (Part 2)"
+    # channel.
     if "الجزء" in group or _BAD_GROUP_DATE_RE.search(group):
+        return None
+    if re.search(r"\(Part \d+\)\s*$", group, re.IGNORECASE):
         return None
     return (match.group(1), f"{hour:02d}:{minute:02d}", group)
 
@@ -468,7 +477,12 @@ def part_by_marker_or_offset(recording: Recording) -> int:
     actual = _cairo_minutes_of_day(recording.start_datetime)
     if actual < 0:
         return 1
-    return 2 if actual - scheduled > PART_2_START_OFFSET_MINUTES else 1
+    offset = actual - scheduled
+    # Cross-midnight part 2 (army20 #4): wrap a negative offset when
+    # the wrapped value is a plausible segment offset.
+    if offset < 0 and offset + 1440 <= 180:
+        offset += 1440
+    return 2 if offset > PART_2_START_OFFSET_MINUTES else 1
 
 
 def _mirror_doc_part(doc: dict) -> int | None:
@@ -777,6 +791,48 @@ def normalize_recording(raw: dict) -> Recording:
     )
 
 
+SIBLING_MAX_GAP_MINUTES = 120
+
+
+def _recording_start_ms(r: Recording) -> float:
+    try:
+        return datetime.fromisoformat(
+            r.start_datetime.replace("Z", "+00:00")
+        ).timestamp() * 1000
+    except (ValueError, AttributeError):
+        return 0.0
+
+
+def cluster_siblings(recording: Recording, candidates: list[Recording]) -> list[Recording]:
+    """Time-cluster around `recording` (army20 #4, identical rule to
+    grainMirrorCommon.clusterSiblings): consecutive segments of one
+    lesson start within SIBLING_MAX_GAP_MINUTES of each other; a far
+    same-title recording is a separate lesson, and the cluster may
+    cross Cairo midnight when the gap fits."""
+    group = [r for r in [recording, *(candidates or [])] if r]
+    ordered = sorted(group, key=_recording_start_ms)
+    idx = next((i for i, r in enumerate(ordered) if r.id == recording.id), -1)
+    if idx < 0:
+        return []
+    max_gap_ms = SIBLING_MAX_GAP_MINUTES * 60 * 1000
+
+    def linked(a: Recording, b: Recording) -> bool:
+        gap = _recording_start_ms(b) - _recording_start_ms(a)
+        return (
+            not _recording_start_ms(a)
+            or not _recording_start_ms(b)
+            or 0 <= gap <= max_gap_ms
+        )
+
+    lo = idx
+    while lo > 0 and linked(ordered[lo - 1], ordered[lo]):
+        lo -= 1
+    hi = idx
+    while hi < len(ordered) - 1 and linked(ordered[hi], ordered[hi + 1]):
+        hi += 1
+    return [r for r in ordered[lo:hi + 1] if r.id != recording.id]
+
+
 def detect_part(recording: Recording, siblings: list[Recording]) -> int:
     """Part detection — identical rule to grainMirrorCommon.detectPart,
     plus the Grain title's own part marker, which is authoritative when
@@ -789,7 +845,8 @@ def detect_part(recording: Recording, siblings: list[Recording]) -> int:
     the scheduled time in the title is part 2, else part 1; a lone
     SHORT lesson at its slot is part 1, never part 2 by duration."""
     marker = parse_part_marker(recording.title)
-    group = [r for r in [recording, *siblings] if r]
+    # army20 #4: only the time-cluster numbers together.
+    group = [r for r in [recording, *cluster_siblings(recording, siblings)] if r]
     # N44 (third-pass review 2026-12-07): the marker only expresses
     # part 1/2, so with 3+ siblings start order decides — a third
     # segment seeded from a video titled "— الجزء الثاني" by the old
@@ -810,22 +867,19 @@ def detect_part(recording: Recording, siblings: list[Recording]) -> int:
 
 
 def find_siblings(recording: Recording, all_recordings: list[Recording]) -> list[Recording]:
-    """Same Cairo day + same (case-insensitive) title, excluding self.
-    Bare Grain titles carry the scheduled slot time, so part 1 and
-    part 2 of one lesson share the identical title and ARE paired here
-    (detect_part orders them by start). Two separate lessons of one
-    group on the same day also share the title when they share the
-    slot — part pairing for the sibling confirmation still uses
-    find_part_siblings (group + date) plus the earlier-start rule, so
-    a later lesson is never vouched for by an earlier lesson's part 1."""
-    day = cairo_date_string(recording.start_datetime)
+    """Same (case-insensitive) title AND same time cluster (army20 #4,
+    identical rule to grainMirrorCommon.findSiblings). Bare Grain
+    titles carry the scheduled slot time, so part 1 and part 2 of one
+    lesson share the identical title and ARE paired here (detect_part
+    orders them by start) — but a makeup/second lesson hours later is
+    a separate lesson, not "part 2", and a part 2 starting after
+    Cairo midnight still pairs with its 23:30 part 1."""
     title = recording.title.strip().lower()
-    return [
+    same_title = [
         r for r in (all_recordings or [])
-        if r.id != recording.id
-        and cairo_date_string(r.start_datetime) == day
-        and r.title.strip().lower() == title
+        if r.id != recording.id and r.title.strip().lower() == title
     ]
+    return cluster_siblings(recording, same_title)
 
 
 # ---------------------------------------------------------------------------

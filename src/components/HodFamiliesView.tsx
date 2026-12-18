@@ -181,40 +181,53 @@ function extractStudentLineage(student: HodGermanStudent): {
  * Groups students into Sibling Families by matching the full parent name all the way to the last name.
  */
 export function findSiblingGroups(students: HodGermanStudent[]): SiblingGroup[] {
-  const germanStudents = students.filter(s => s.secondLanguage === 'German');
+  // Review20 fix2 (army25 #14): duplicate roster rows presented as
+  // twins — dedupe by id, then exact name+class.
+  const seenRows = new Set<string>();
+  const deduped = (students || []).filter(s => {
+    const key = s.id
+      ? `id:${s.id}`
+      : `row:${(s.nameAr || '').trim().toLowerCase()}|${(s.nameEn || '').trim().toLowerCase()}|${(s.gradeClass || '').trim().toUpperCase()}`;
+    if (seenRows.has(key)) return false;
+    seenRows.add(key);
+    return true;
+  });
+  const germanStudents = deduped.filter(s => s.secondLanguage === 'German');
   const lineages = germanStudents.map(s => ({
     student: s,
     ...extractStudentLineage(s),
   }));
 
-  // Group strictly by full parent lineage up to the last name
-  const groupsMap = new Map<
-    string,
-    {
-      familyNameAr: string;
-      familyNameEn: string;
-      items: typeof lineages;
-    }
-  >();
-
-  for (const item of lineages) {
-    const { parentKeyAr, parentKeyEn, displayParentAr, displayParentEn } = item;
-    if (!parentKeyAr && !parentKeyEn) continue;
-
-    // Use Arabic full parent lineage up to the last name when available; fallback to English full lineage
-    const groupKey = parentKeyAr ? `ar:${parentKeyAr}` : `en:${parentKeyEn}`;
-
-    if (!groupsMap.has(groupKey)) {
-      groupsMap.set(groupKey, {
-        familyNameAr: displayParentAr || displayParentEn,
-        familyNameEn: displayParentEn || displayParentAr,
+  // Review20 fix2 (army25 #14): union-find over BOTH lineage keys —
+  // a sibling with only an English name never grouped with Arabic-
+  // named siblings under Arabic-first keying.
+  const parent = lineages.map((_, i) => i);
+  const findRoot = (i: number): number => (parent[i] === i ? i : (parent[i] = findRoot(parent[i])));
+  const keyOwner = new Map<string, number>();
+  lineages.forEach((item, i) => {
+    [`ar:${item.parentKeyAr}`, `en:${item.parentKeyEn}`].forEach(key => {
+      if (key.endsWith(':null') || key.endsWith(':undefined')) return;
+      const owner = keyOwner.get(key);
+      if (owner === undefined) keyOwner.set(key, i);
+      else parent[findRoot(i)] = findRoot(owner);
+    });
+  });
+  const groupsMap = new Map<string, { familyNameAr: string; familyNameEn: string; items: typeof lineages }>();
+  lineages.forEach((item, i) => {
+    if (!item.parentKeyAr && !item.parentKeyEn) return;
+    const root = String(findRoot(i));
+    if (!groupsMap.has(root)) {
+      groupsMap.set(root, {
+        familyNameAr: item.displayParentAr || item.displayParentEn,
+        familyNameEn: item.displayParentEn || item.displayParentAr,
         items: [],
       });
     }
-
-    const group = groupsMap.get(groupKey)!;
+    const group = groupsMap.get(root)!;
+    if (!group.familyNameAr && item.displayParentAr) group.familyNameAr = item.displayParentAr;
+    if (!group.familyNameEn && item.displayParentEn) group.familyNameEn = item.displayParentEn;
     group.items.push(item);
-  }
+  });
 
   const results: SiblingGroup[] = [];
 
@@ -701,7 +714,7 @@ export const HodFamiliesView: React.FC<HodFamiliesViewProps> = ({
                         </h3>
                       </div>
                       {family.familyNameEn && family.familyNameEn !== family.familyNameAr && (
-                        <div className="text-[10.5px] text-text-muted font-semibold truncate ltr text-right">
+                        <div dir="ltr" className="text-[10.5px] text-text-muted font-semibold truncate text-right">
                           {family.familyNameEn}
                         </div>
                       )}
@@ -757,7 +770,7 @@ export const HodFamiliesView: React.FC<HodFamiliesViewProps> = ({
                               <span className="truncate text-text-main/90">{sibling.nameAr}</span>
                             </div>
                             {sibling.nameEn && (
-                              <div className="text-[10px] text-text-muted truncate">
+                              <div dir="ltr" className="text-[10px] text-text-muted truncate text-right">
                                 {sibling.nameEn}
                               </div>
                             )}

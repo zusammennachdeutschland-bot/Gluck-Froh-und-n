@@ -11,6 +11,8 @@ import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.media.MediaPlayer;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.PowerManager;
 import android.net.Uri;
 import android.os.Build;
@@ -59,6 +61,16 @@ public class AdhanService extends Service {
     // phone), and the screen then sat over the lock screen until
     // its 15-minute safety timeout. The activity now checks this
     // state on create/resume instead of trusting the broadcast.
+    // Army29 MediaPlayer guard + adhan watchdog: callbacks from a
+    // superseded/released player must not act on the current one,
+    // and playback that never completes (prepare stalls, focus
+    // pause forever, corrupt file loops) must not hold the
+    // foreground service + wake lock indefinitely.
+    private int playbackGeneration;
+    private final Handler watchdogHandler = new Handler(Looper.getMainLooper());
+    private Runnable watchdog;
+    private static final long WATCHDOG_MS = 12 * 60 * 1000L;
+    private static final long PREPARE_TIMEOUT_MS = 30 * 1000L;
     private static volatile boolean playbackActive;
     private static volatile long playbackFinishedAtMs;
 
@@ -90,11 +102,13 @@ public class AdhanService extends Service {
             // suppressed the Capacitor adhan — post the fallback HERE
             // or the prayer passes in complete silence.
             postFallbackNotification(prayerName);
+            disarmWatchdog();
             playbackActive = false;
             playbackFinishedAtMs = System.currentTimeMillis();
             stopSelf();
             return START_NOT_STICKY;
         }
+        armWatchdog(WATCHDOG_MS);
         playAdhan();
         // No direct startActivity here: background activity starts
         // are blocked on Android 10+ (and by Honor), which is why
@@ -106,6 +120,7 @@ public class AdhanService extends Service {
     }
 
     private void playAdhan() {
+        final int generation = ++playbackGeneration;
         stopPlayerOnly();
         int resId = getResources().getIdentifier("adhan_full", "raw", getPackageName());
         if (resId == 0) resId = getResources().getIdentifier("notif_chime", "raw", getPackageName());
@@ -128,10 +143,18 @@ public class AdhanService extends Service {
             // once the file lands) adhan with the screen off.
             player.setWakeMode(this, PowerManager.PARTIAL_WAKE_LOCK);
             player.setDataSource(this, uri);
-            player.setOnCompletionListener(mp -> stopPlayback());
-            player.setOnErrorListener((mp, what, extra) -> { stopPlaybackWithFallback(); return true; });
+            player.setOnCompletionListener(mp -> {
+                if (generation == playbackGeneration && mp == player) stopPlayback();
+            });
+            player.setOnErrorListener((mp, what, extra) -> {
+                if (generation == playbackGeneration && mp == player) {
+                    stopPlaybackWithFallback();
+                }
+                return true;
+            });
             // Async prepare: synchronous prepare() blocked the main thread.
             player.setOnPreparedListener(mp -> {
+                if (generation != playbackGeneration || mp != player) return;
                 prepared = true;
                 // Pass4 P3-1: a CAN_DUCK callback that arrived before
                 // the player existed set the flag but its setVolume
@@ -147,6 +170,14 @@ public class AdhanService extends Service {
                 try { mp.start(); } catch (Throwable e) { stopPlaybackWithFallback(); }
             });
             player.prepareAsync();
+            // Prepare watchdog: no onPrepared/onError within 30s =
+            // stalled decoder; fall back to the heads-up instead of
+            // a silent foreground service.
+            watchdogHandler.postDelayed(() -> {
+                if (generation == playbackGeneration && !prepared) {
+                    stopPlaybackWithFallback();
+                }
+            }, PREPARE_TIMEOUT_MS);
         } catch (Exception e) {
             stopPlaybackWithFallback();
         }
@@ -181,7 +212,7 @@ public class AdhanService extends Service {
                 } else if (change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK) {
                     // Duck, don't pause: lower volume, restore on gain.
                     duckedForFocus = true;
-                    try { if (player != null) player.setVolume(0.2f, 0.2f); }
+                    try { if (player != null && prepared) player.setVolume(0.2f, 0.2f); }
                     catch (Throwable ignored) { }
                 } else if (change == AudioManager.AUDIOFOCUS_GAIN) {
                     if (duckedForFocus) {
@@ -265,8 +296,8 @@ public class AdhanService extends Service {
                                     .build());
                 }
                 channel.enableVibration(true);
-                channel.setVibrationPattern(new long[]{0, 400, 200, 400});
                 channel.enableLights(true);
+                channel.setLightColor(0xFFD4AF37);
                 channel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
                 nm.createNotificationChannel(channel);
             }
@@ -288,8 +319,33 @@ public class AdhanService extends Service {
         } catch (Throwable ignored) { }
     }
 
+    private void armWatchdog(long ms) {
+        disarmWatchdog();
+        watchdog = () -> {
+            // Still active after the whole adhan window: stop with
+            // the fallback notification rather than ringing/holding
+            // the wake lock forever.
+            if (playbackActive) stopPlaybackWithFallback();
+        };
+        watchdogHandler.postDelayed(watchdog, ms);
+    }
+
+    private void disarmWatchdog() {
+        if (watchdog != null) {
+            watchdogHandler.removeCallbacks(watchdog);
+            watchdog = null;
+        }
+    }
+
     private void stopPlayerOnly() {
         if (player != null) {
+            // Army29 #5: clear listeners before release so no queued
+            // callback from the superseded player can fire.
+            try {
+                player.setOnPreparedListener(null);
+                player.setOnCompletionListener(null);
+                player.setOnErrorListener(null);
+            } catch (Throwable ignored) { }
             try { if (player.isPlaying()) player.stop(); } catch (Throwable ignored) { }
             try { player.release(); } catch (Throwable ignored) { }
             player = null;
@@ -297,6 +353,8 @@ public class AdhanService extends Service {
     }
 
     private void stopPlayback() {
+        playbackGeneration++;
+        disarmWatchdog();
         // Pass4 P2-1: record finished state BEFORE the broadcast, so
         // an activity created after it was sent still sees it.
         playbackActive = false;
@@ -315,6 +373,8 @@ public class AdhanService extends Service {
 
     @Override
     public void onDestroy() {
+        playbackGeneration++;
+        disarmWatchdog();
         playbackActive = false;
         playbackFinishedAtMs = System.currentTimeMillis();
         stopPlayerOnly();

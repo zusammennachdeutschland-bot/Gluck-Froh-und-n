@@ -212,6 +212,7 @@
         <receiver
             android:name=".PrayerTimesWidget"
             android:label="@string/widget_name_prayer_times"
+            android:directBootAware="true"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
@@ -221,20 +222,35 @@
         <receiver
             android:name=".AdhanReceiver"
             android:enabled="true"
+            android:directBootAware="true"
             android:exported="false" />
         <!-- Review20 P1-2/P2-3: reschedule persisted exact adhan alarms
              + prune stale worship notifications + refresh the prayer
              widget after reboot / update / clock change. These are
              protected system broadcasts (only Android can send them). -->
+        <!-- exported=false: these are protected system broadcasts,
+             Android still delivers them; other apps cannot trigger
+             the prune/reschedule with an explicit intent.
+             directBootAware + LOCKED_BOOT_COMPLETED: reschedule
+             exact alarms before first unlock (device-protected
+             prefs), so a locked reboot cannot lose Fajr. -->
         <receiver
             android:name=".AdhanBootReceiver"
             android:enabled="true"
-            android:exported="true">
+            android:directBootAware="true"
+            android:exported="false">
             <intent-filter>
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
                 <action android:name="android.intent.action.TIME_SET" />
                 <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <!-- Army27 #3: granting exact alarms while the app is
+                     closed must arm the persisted list immediately. -->
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
+                <!-- Army29 #1: quick-boot restore needs the prune too. -->
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+                <action android:name="com.htc.intent.action.QUICKBOOT_POWERON" />
             </intent-filter>
         </receiver>
         <activity
@@ -247,6 +263,7 @@
         <service
             android:name=".AdhanService"
             android:enabled="true"
+            android:directBootAware="true"
             android:exported="false"
             android:foregroundServiceType="specialUse">
             <property
@@ -290,10 +307,11 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
-    <!-- Worship: "draw over other apps" so the full adhan screen can
-         appear over other apps. Granted by the user in Android
-         settings from Worship settings; never auto-requested. -->
-    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- Fix165 K (team18 P3): SYSTEM_ALERT_WINDOW removed — no
+         overlay window exists anywhere (adhan uses full-screen
+         intent, lesson timer uses a foreground service), so the
+         sensitive special-access permission did nothing. Re-add
+         only together with a real overlay implementation. -->
     <!-- Worship (2026-12-17 heads-up fix): full-screen intent for
          the adhan notification (AdhanService). Without this the
          intent is ignored; with it, locked/off screen launches

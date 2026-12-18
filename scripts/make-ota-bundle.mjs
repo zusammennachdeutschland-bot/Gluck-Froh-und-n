@@ -28,8 +28,12 @@ const SKIP = (rel) =>
   rel.startsWith('ota/') || rel === 'server.cjs' || rel.startsWith('server.cjs.') || rel.endsWith('.map') ||
   // Unused on Android (pruned from the APK too) — smaller OTA = fewer
   // dropouts. pwa-192x192.png is KEPT: MediaSession artwork references it.
-  rel === 'logo.svg' || rel === 'logo.png' ||
-  rel === 'pwa-maskable-512x512.png' || rel === 'apple-touch-icon.png';
+  rel === 'logo.svg' || rel === 'logo.png' || rel === 'alsunLogo.svg' ||
+  rel === 'assets/games/asset_provenance.json' ||
+  rel === 'pwa-maskable-512x512.png' || rel === 'apple-touch-icon.png' ||
+  // FIX165-F (review25 P3): Windows Electron icon — unused on Android
+  // (pruned from the APK / gradle-ignored too), keep it out of OTA.
+  rel === 'icon.ico';
 
 function walk(dir, base = '') {
   const out = [];

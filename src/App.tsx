@@ -78,6 +78,8 @@ import { subscribeNativeCalendarAuthProcessRestored } from './shared/googleCrede
 import { requestBackStep, getDismissableOverlays, getTopmostDismissableOverlay } from './shared/backNavigation';
 import {
   deferUntilPagesClosed,
+  holdDeferredSingleton,
+  releaseDeferredSingleton,
   goToTabWhenPagesClosed as deferTabSwitch,
 } from './shared/deferredTabSwitch';
 import { AppUpdateBanner } from './components/AppUpdateBanner';
@@ -194,6 +196,19 @@ function MainApp() {
     deferTabSwitch(tab, setActiveTab as (t: string) => void);
   }, [setActiveTab]);
 
+  // Mobile12 shell P2 (army30 #1): all tabs share ONE scroll container,
+  // so switching tabs carried the previous tab's scroll depth into the
+  // new tab (dock/drawer/sidebar alike) and returning landed wherever
+  // the other tab left off. Every tab change now lands at the top —
+  // the same rule the Android-Back-to-Home path already applied.
+  // First mount is exempt (nothing to reset; boot restore untouched).
+  const prevActiveTabRef = useRef(activeTab);
+  useEffect(() => {
+    if (prevActiveTabRef.current === activeTab) return;
+    prevActiveTabRef.current = activeTab;
+    scrollMainToTop();
+  }, [activeTab]);
+
   // Review20 pass8 P2-1: an EXTERNAL open (lesson notification tap,
   // widget glueck://lesson/… / active_lesson / quick_*, add-*
   // deep links) mounts inside #root. While a body-portal page
@@ -208,10 +223,21 @@ function MainApp() {
   // list) are untouched — they stack visibly over their origin.
   const openLessonWhenPagesClosed = useCallback(
     (lesson: Parameters<typeof openLessonControl>[0]) => {
-      deferUntilPagesClosed(() => openLessonControl(lesson), { kind: `lesson:${lesson.id}` });
+      // Pass11 P3-1: selectedLesson is a singleton — a second
+      // distinct lesson tap waits until the first lesson closes.
+      deferUntilPagesClosed(() => openLessonControl(lesson),
+        { kind: `lesson:${lesson.id}`, singleton: 'lesson' });
     },
     [openLessonControl],
   );
+
+  // Pass11 P3-1: hold the 'lesson' singleton while ANY lesson
+  // control is open (queued tap or opened by hand, so a queued
+  // tap never overwrites it); closing reveals the next queued tap.
+  useEffect(() => {
+    if (isControlModalOpen) holdDeferredSingleton('lesson');
+    else releaseDeferredSingleton('lesson');
+  }, [isControlModalOpen]);
 
   // App-update alert (2026-12-01, Abdo: "عايز البرنامج يبعت اشعار لو في
   // تحديث") — LOCAL teacher-only alert, reusing the existing
@@ -258,7 +284,8 @@ function MainApp() {
           // He updated (or nothing new): clear any stale pending alert.
           setPendingUpdateAlert(null);
         } else {
-          // 'error' (offline / GitHub unreachable): leave pending as-is
+          // 'error' / 'check-incomplete' (offline, GitHub unreachable,
+          // or page cap hit without proof): leave pending as-is
           // and do NOT mark the check ran — the next check retries after
           // minutes.
           markUpdateCheckErrored();
@@ -488,13 +515,13 @@ function MainApp() {
         goToTabWhenPagesClosed('payments');
         break;
       case 'quick_income':
-        deferUntilPagesClosed(() => setQuickTransactionType('income'), { kind: 'quick:income' });
+        deferUntilPagesClosed(() => setQuickTransactionType('income'), { kind: 'quick:income', singleton: 'quick' });
         break;
       case 'quick_expense':
-        deferUntilPagesClosed(() => setQuickTransactionType('expense'), { kind: 'quick:expense' });
+        deferUntilPagesClosed(() => setQuickTransactionType('expense'), { kind: 'quick:expense', singleton: 'quick' });
         break;
       case 'quick_transfer':
-        deferUntilPagesClosed(() => setQuickTransactionType('transfer'), { kind: 'quick:transfer' });
+        deferUntilPagesClosed(() => setQuickTransactionType('transfer'), { kind: 'quick:transfer', singleton: 'quick' });
         break;
       case 'schedule':
         goToTabWhenPagesClosed('schedule');
@@ -1024,7 +1051,7 @@ function MainApp() {
               </React.Suspense>
 
               {/* Clearance spacer for the floating BottomNav (mobile) */}
-              <div className={isDesktopLayout ? 'h-0 w-full pointer-events-none shrink-0' : 'h-16 sm:h-20 w-full pointer-events-none shrink-0'} aria-hidden="true" />
+              <div className={isDesktopLayout ? 'h-0 w-full pointer-events-none shrink-0' : 'h-2 w-full pointer-events-none shrink-0'} aria-hidden="true" />
             </motion.div>
           </PullToRefresh>
         </div>
@@ -1055,7 +1082,11 @@ function MainApp() {
         {quickTransactionType && (
           <AddFinanceTransactionModal
             type={quickTransactionType}
-            onClose={() => setQuickTransactionType(null)}
+            onClose={() => {
+              setQuickTransactionType(null);
+              // Pass11 P3-1: reveal the next queued quick tap.
+              releaseDeferredSingleton('quick');
+            }}
           />
         )}
       </React.Suspense>
@@ -1222,9 +1253,24 @@ export default function App() {
       // Import legacy profile visits once, before AppProvider initializes its state.
       // Await durable writes so a restart cannot replay the legacy source after a deletion.
       const hodVisitMigrationKey = 'hod_visit_records_migrated_v1';
-      if (!rawDict[hodVisitMigrationKey]) {
+      // FIX165-E (24-5): a present-but-corrupt hod_visit_records
+      // (unparseable string / wrong shape) must never be overwritten
+      // by []/legacy-only before sanitizeInitialData can flag it for
+      // quarantine — those raw bytes are the only recoverable copy.
+      // Skip the write AND the migrated flag; sanitize flags the key
+      // corrupt and persistUnlessCorrupt keeps storage untouched.
+      const rawHodVisits = rawDict['hod_visit_records'];
+      let parsedHodVisits: any[] | null = null;
+      if (Array.isArray(rawHodVisits)) parsedHodVisits = rawHodVisits;
+      else if (typeof rawHodVisits === 'string') {
+        try { const p = JSON.parse(rawHodVisits); if (Array.isArray(p)) parsedHodVisits = p; } catch {}
+      }
+      const hodVisitsCorrupt = rawHodVisits !== null && rawHodVisits !== undefined && parsedHodVisits === null;
+      if (hodVisitsCorrupt) {
+        console.warn('HOD visit records present but corrupt; leaving stored bytes untouched for recovery.');
+      } else if (!rawDict[hodVisitMigrationKey]) {
         const migratedVisits = mergeHodVisitMigration(
-          Array.isArray(rawDict['hod_visit_records']) ? rawDict['hod_visit_records'] : [],
+          parsedHodVisits || [],
           Array.isArray(rawDict['dl_profile']?.schoolSettings?.visitRecords)
             ? rawDict['dl_profile'].schoolSettings.visitRecords
             : [],

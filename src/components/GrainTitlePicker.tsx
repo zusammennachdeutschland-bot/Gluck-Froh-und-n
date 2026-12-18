@@ -41,45 +41,74 @@ import {
  */
 export function findTrustedGrainRecordingForLesson(
   recs: GrainDiscoveredRecording[],
-  lesson: Pick<Lesson, 'id' | 'groupId' | 'date' | 'time'>
+  lesson: { id: string; groupId?: string; date?: string; time?: string }
 ): GrainDiscoveredRecording | undefined {
+  // FIX165-I P3-4: within a trust tier prefer part 1 (then earliest
+  // start) as the primary — a part-2 primary made the paired finder
+  // drop part 3 (same 'part2' slot).
+  const preferPrimary = (list: GrainDiscoveredRecording[]) =>
+    [...list].sort((a, b) => {
+      const slotRank = (r: GrainDiscoveredRecording) => (r.detectedPartSlot === 'part2' ? 1 : 0);
+      return (
+        slotRank(a) - slotRank(b) ||
+        String(a.startDatetime || '').localeCompare(String(b.startDatetime || ''))
+      );
+    })[0];
   const direct =
     // Review20 #2: a stored confirmedLessonId is trusted only when the
     // recording's current match status still agrees (not cancelled /
     // unmatched after re-evaluation).
-    recs.find(
-      (r) =>
-        r.confirmedLessonId === lesson.id &&
-        !r.cancelledLessonId &&
-        (r.matchStatus === 'already_linked' ||
-          r.matchStatus === 'automatically_matched' ||
-          r.matchStatus === 'strong_match')
+    preferPrimary(
+      recs.filter(
+        (r) =>
+          r.confirmedLessonId === lesson.id &&
+          !r.cancelledLessonId &&
+          (r.matchStatus === 'already_linked' ||
+            r.matchStatus === 'automatically_matched' ||
+            r.matchStatus === 'strong_match')
+      )
     ) ||
-    recs.find(
-      (r) =>
-        r.suggestedLessonId === lesson.id &&
-        (r.matchStatus === 'automatically_matched' || r.matchStatus === 'strong_match')
+    preferPrimary(
+      recs.filter(
+        (r) =>
+          r.suggestedLessonId === lesson.id &&
+          (r.matchStatus === 'automatically_matched' || r.matchStatus === 'strong_match')
+      )
     );
   if (direct) return direct;
-  if (!lesson.groupId || !lesson.date || !lesson.time) return undefined;
+  return preferPrimary(recs.filter((r) => isStandardizedSessionRecordingForLesson(r, lesson)));
+}
+
+/**
+ * Standardized-session auto-confirm for THIS lesson (app-created Zoom
+ * title naming one weekly session): automatically_matched, no
+ * suggested/confirmed lesson id, group + session match, starts on the
+ * lesson date within slot tolerance or the part-2 offset window.
+ * Shared by the trusted lookup and the all-parts lookup below — part 2
+ * often carries ONLY this identity, and the paired finder used to miss
+ * it, so titles/homework were built from part 1 only (Abdo
+ * 2026-12-18).
+ */
+export function isStandardizedSessionRecordingForLesson(
+  r: GrainDiscoveredRecording,
+  lesson: { id: string; groupId?: string; date?: string; time?: string }
+): boolean {
+  if (!lesson.groupId || !lesson.date || !lesson.time) return false;
   // R17-12: 12-hour/Arabic lesson times ("5:00 PM", "٥:٠٠ م") — the raw
   // split parse read 05:00 / NaN, so the trusted recording never matched.
-  if (!/^\d/.test(normalizeDigits(lesson.time.trim()))) return undefined;
-  const lessonMinutes = parseTime(lesson.time);
-  return recs.find((r) => {
-    if (r.matchStatus !== 'automatically_matched') return false;
-    if (r.suggestedLessonId || r.confirmedLessonId) return false;
-    if (r.matchedGroupId !== lesson.groupId || !r.matchedSessionId) return false;
-    const startMs = Date.parse(r.startDatetime || '');
-    if (!Number.isFinite(startMs)) return false;
-    const start = new Date(startMs);
-    const ymd = `${start.getFullYear()}-${String(start.getMonth() + 1).padStart(2, '0')}-${String(
-      start.getDate()
-    ).padStart(2, '0')}`;
-    if (ymd !== (normalizeDateToISO(normalizeDigits(lesson.date)) || lesson.date)) return false;
-    const signed = start.getHours() * 60 + start.getMinutes() - lessonMinutes;
-    return Math.abs(signed) <= 30 || (signed >= 32 && signed <= 52);
-  });
+  if (!/^\d/.test(normalizeDigits(lesson.time.trim()))) return false;
+  if (r.matchStatus !== 'automatically_matched') return false;
+  if (r.suggestedLessonId || r.confirmedLessonId) return false;
+  if (r.matchedGroupId !== lesson.groupId || !r.matchedSessionId) return false;
+  const startMs = Date.parse(r.startDatetime || '');
+  if (!Number.isFinite(startMs)) return false;
+  const start = new Date(startMs);
+  const ymd = `${start.getFullYear()}-${String(start.getMonth() + 1).padStart(2, '0')}-${String(
+    start.getDate()
+  ).padStart(2, '0')}`;
+  if (ymd !== (normalizeDateToISO(normalizeDigits(lesson.date)) || lesson.date)) return false;
+  const signed = start.getHours() * 60 + start.getMinutes() - parseTime(lesson.time);
+  return Math.abs(signed) <= 30 || (signed >= 32 && signed <= 52);
 }
 
 /**
@@ -91,8 +120,27 @@ export function findTrustedGrainRecordingForLesson(
 export function findPairedGrainRecording(
   recs: GrainDiscoveredRecording[],
   matched: GrainDiscoveredRecording,
-  lesson: Pick<Lesson, 'id'>
+  lesson: { id: string; groupId?: string; date?: string; time?: string }
 ): GrainDiscoveredRecording | undefined {
+  return findAllPairedGrainRecordings(recs, matched, lesson)[0];
+}
+
+/**
+ * ALL other identifier-backed parts of this lesson (Abdo 2026-12-18
+ * «إعادة بناء الهومورك»): explicit pairedRecordingId links (either
+ * direction, incl. chains part2->part3), recordings confirmed/strong-
+ * matched to the SAME lesson, and standardized-session auto-confirms
+ * for this lesson (part 2 often carries only that identity — missing
+ * it built titles/homework from part 1 only). Never a bare date/time
+ * guess. Ordered by start time; exact duplicates (same slot + same
+ * start as an already-included part) are dropped so material is never
+ * doubled.
+ */
+export function findAllPairedGrainRecordings(
+  recs: GrainDiscoveredRecording[],
+  matched: GrainDiscoveredRecording,
+  lesson: { id: string; groupId?: string; date?: string; time?: string }
+): GrainDiscoveredRecording[] {
   // Review20 #4: an explicit pair link is stale when the other recording
   // is now confirmed/suggested for a DIFFERENT lesson or tied to a
   // cancelled lesson — it must not leak into this lesson's report.
@@ -104,21 +152,53 @@ export function findPairedGrainRecording(
         r.suggestedLessonId !== lesson.id &&
         (r.matchStatus === 'automatically_matched' || r.matchStatus === 'strong_match')
     );
-  return recs.find(
-    (r) =>
-      r.id !== matched.id &&
-      !belongsElsewhere(r) &&
-      (r.id === matched.pairedRecordingId ||
-        r.pairedRecordingId === matched.id ||
-        ((r.confirmedLessonId === lesson.id ||
+  // FIX165-I P3-4: slots are only part1|part2, so part 3 shares the
+  // 'part2' slot — slot inequality vs the matched recording dropped
+  // it. Identity (confirmed/suggested/standardized/pair-link) decides
+  // membership; duplicates are removed by start-time proximity below.
+  const includedIds = new Set<string>([matched.id]);
+  const parts: GrainDiscoveredRecording[] = [];
+  // Repeat passes so a pair chain (part1<->part2, part2<->part3) is
+  // fully collected even when part 3 links only to part 2.
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const r of recs) {
+      if (includedIds.has(r.id) || belongsElsewhere(r)) continue;
+      const linkedToIncluded =
+        (r.pairedRecordingId && includedIds.has(r.pairedRecordingId)) ||
+        recs.some((o) => includedIds.has(o.id) && o.pairedRecordingId === r.id);
+      const sameLesson =
+        (r.confirmedLessonId === lesson.id ||
           (r.suggestedLessonId === lesson.id &&
-            (r.matchStatus === 'automatically_matched' || r.matchStatus === 'strong_match'))) &&
-          // Only pair when the two are actually different parts (or one
-          // part is unknown) — two part-1 duplicates are not a pair.
-          (!r.detectedPartSlot ||
-            !matched.detectedPartSlot ||
-            r.detectedPartSlot !== matched.detectedPartSlot)))
-  );
+            (r.matchStatus === 'automatically_matched' || r.matchStatus === 'strong_match')) ||
+          isStandardizedSessionRecordingForLesson(r, lesson));
+      if (!linkedToIncluded && !sameLesson) continue;
+      includedIds.add(r.id);
+      parts.push(r);
+      grew = true;
+    }
+  }
+  // Duplicate = same slot starting within 5 min of an already-kept
+  // part (or the exact same start, any slot). A same-slot recording
+  // well after the kept one is the next part (part 3), kept.
+  const kept: GrainDiscoveredRecording[] = [matched];
+  const out: GrainDiscoveredRecording[] = [];
+  for (const r of parts.sort((a, b) =>
+    String(a.startDatetime || '').localeCompare(String(b.startDatetime || ''))
+  )) {
+    const startMs = Date.parse(r.startDatetime || '');
+    const isDuplicate = kept.some((k) => {
+      const keptMs = Date.parse(k.startDatetime || '');
+      if (!Number.isFinite(startMs) || !Number.isFinite(keptMs)) return false;
+      const diffMin = Math.abs(startMs - keptMs) / 60000;
+      return diffMin === 0 || (r.detectedPartSlot && r.detectedPartSlot === k.detectedPartSlot && diffMin <= 5);
+    });
+    if (isDuplicate) continue;
+    kept.push(r);
+    out.push(r);
+  }
+  return out;
 }
 
 /**
@@ -241,6 +321,100 @@ export function shouldShowGrainTitleOptions(
   return hasComposedSummary && (status === 'ready' || status === 'loading' || status === 'error');
 }
 
+/**
+ * Regenerate outcome (Abdo 2026-12-18 «إعادة بناء الهومورك»): the
+ * card's options are rebuilt from ALL recording parts of the lesson.
+ * Pure orchestration with injected deps so tests can drive every
+ * path: success replaces draft + cache; empty/error preserves the old
+ * options and cache untouched. Exactly one AI draft generation per
+ * call — no retry loops (free Gemini tier).
+ */
+export type GrainRegenerateOutcome =
+  | { kind: 'success'; draft: GrainEducationalDraft; recordingIds: string[]; complete: boolean }
+  | { kind: 'no-recording' }
+  | { kind: 'empty' }
+  | { kind: 'error'; message?: string };
+
+export async function regenerateGrainCardOptions(deps: {
+  lesson: { id: string; groupId?: string; date?: string; time?: string };
+  /** Fresh Grain sync (discovers a part 2 that landed after the card
+   *  was first built); returns the discovered recordings. */
+  syncRecordings: () => Promise<
+    GrainDiscoveredRecording[] | { recordings: GrainDiscoveredRecording[]; truncated?: boolean }
+  >;
+  /** One AI draft generation over primary + every other part. */
+  generateDraft: (
+    matched: GrainDiscoveredRecording,
+    otherParts: GrainDiscoveredRecording[]
+  ) => Promise<{
+    success: boolean;
+    draft?: GrainEducationalDraft;
+    error?: string;
+    pairedMaterialReady?: boolean;
+  }>;
+  /** Replace the cached card (same store/key rules as the picker). */
+  cacheCard: (recordingIds: string[], draft: GrainEducationalDraft, complete: boolean) => void;
+  /** A part may still be outstanding (part-2 pending rule). */
+  partMayBeOutstanding?: (
+    matched: GrainDiscoveredRecording,
+    otherParts: GrainDiscoveredRecording[]
+  ) => boolean;
+}): Promise<GrainRegenerateOutcome> {
+  try {
+    const syncResult = await deps.syncRecordings();
+    const recs = Array.isArray(syncResult) ? syncResult : syncResult.recordings;
+    const syncTruncated = !Array.isArray(syncResult) && syncResult.truncated === true;
+    const matched = findTrustedGrainRecordingForLesson(recs, deps.lesson);
+    if (!matched) return { kind: 'no-recording' };
+    const otherParts = findAllPairedGrainRecordings(recs, matched, deps.lesson);
+    const res = await deps.generateDraft(matched, otherParts);
+    if (!res.success || !res.draft) return { kind: 'error', message: res.error };
+    // Empty result (summary not ready / AI returned nothing usable):
+    // keep the old options — never replace them with a blank card.
+    // FIX165-I P2-2: a summary carrying only explainedAr (zero title
+    // AND zero homework options) is empty too — it must not overwrite
+    // the good card/cache while reporting success.
+    const titleCount =
+      res.draft.lectureTitleOptionsDe?.length ?? res.draft.composedSummary?.titlesDe?.length ?? 0;
+    const homeworkCount =
+      res.draft.lectureHomeworkOptionsAr?.length ??
+      res.draft.composedSummary?.homeworkOptionsAr?.length ??
+      0;
+    if (!res.draft.composedSummary || (titleCount === 0 && homeworkCount === 0)) {
+      return { kind: 'empty' };
+    }
+    const recordingIds = [matched.id, ...otherParts.map((r) => r.id)];
+    const complete =
+      !syncTruncated &&
+      res.pairedMaterialReady !== false &&
+      !(deps.partMayBeOutstanding?.(matched, otherParts) ?? false);
+    deps.cacheCard(recordingIds, res.draft, complete);
+    return { kind: 'success', draft: res.draft, recordingIds, complete };
+  } catch (err: any) {
+    return { kind: 'error', message: err?.message };
+  }
+}
+
+/** Selections that survive a regenerated option list. */
+export function pruneGrainSelections(selected: string[], options: string[]): string[] {
+  return (selected || []).filter((s) => (options || []).includes(s));
+}
+
+/**
+ * After regeneration prunes a selection, the combined report text may
+ * be rewritten ONLY when the field still holds exactly what the
+ * picker last applied. If the teacher edited the field by hand, his
+ * text wins and is never overwritten (Abdo 2026-12-18). Unknown
+ * current value (older caller) keeps the legacy re-apply behaviour.
+ */
+export function shouldReapplyPrunedSelection(
+  currentFieldText: string | undefined,
+  lastAppliedText: string | null
+): boolean {
+  if (currentFieldText === undefined) return true;
+  return lastAppliedText !== null && currentFieldText === lastAppliedText;
+}
+
 interface GrainTitlePickerProps {
   selectedLesson: Lesson;
   lessons: Lesson[];
@@ -286,6 +460,14 @@ interface GrainTitlePickerProps {
   // state), so the picker never overwrites a link the teacher typed manually.
   currentRecordingLink?: string;
   currentRecordingLink2?: string;
+  /**
+   * Current report field texts ("Behandelter Stoff" / "Nächste
+   * Hausaufgabe"), so regeneration/selection-pruning never overwrites
+   * text the teacher edited by hand — it only rewrites a field that
+   * still holds exactly what the picker last applied.
+   */
+  currentLectureTitleText?: string;
+  currentLectureHomeworkText?: string;
   _t: (ar: string, en: string, de?: string) => string;
   triggerToast?: (msg: string) => void;
 }
@@ -331,6 +513,8 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
   onRecordingLinkFound,
   currentRecordingLink,
   currentRecordingLink2,
+  currentLectureTitleText,
+  currentLectureHomeworkText,
   _t,
   triggerToast
 }) => {
@@ -369,6 +553,20 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
   // and the options are grounded in the lecture, not the evaluations.)
   const evaluationsRef = useRef<LectureStudentEvaluation[] | undefined>(undefined);
   evaluationsRef.current = studentEvaluations;
+  // Regenerate («إعادة بناء الهومورك», Abdo 2026-12-18): loading state
+  // + double-tap guard; always cleared in finally (success / error /
+  // empty). lastApplied* = the exact combined text the picker last
+  // wrote into each report field, so pruning after regeneration only
+  // rewrites a field the teacher has not edited by hand.
+  const [regenerating, setRegenerating] = useState(false);
+  const regeneratingRef = useRef(false);
+  const lastAppliedTitleRef = useRef<string | null>(null);
+  const lastAppliedHomeworkRef = useRef<string | null>(null);
+  const currentFieldTextsRef = useRef<{ title?: string; homework?: string }>({});
+  currentFieldTextsRef.current = {
+    title: currentLectureTitleText,
+    homework: currentLectureHomeworkText
+  };
 
   // Retry cadence while the report stays open and Grain has no recording
   // for this lesson yet (e.g. Grain is still processing it). Stops after
@@ -499,7 +697,8 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
         if (!matched) {
           return 'not-found';
         }
-        const paired = findPairedGrainRecording(recs, matched, selectedLesson);
+        const otherParts = findAllPairedGrainRecordings(recs, matched, selectedLesson);
+        const paired = otherParts[0];
         // Fill the recording link now, before draft generation — so the link
         // lands in the report even if generating the draft fails.
         const { part2Url } = fillRecordingLink(
@@ -531,7 +730,7 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
         // options are grounded in the lecture, and keying on
         // evaluations would refetch on every reopen after he saves
         // them — the exact refetch this cache exists to kill.
-        const cardRecordingIds = [matched.id, ...(paired ? [paired.id] : [])];
+        const cardRecordingIds = [matched.id, ...otherParts.map((r) => r.id)];
         const cachedCard = getCachedGrainCard(selectedLesson.id, cardRecordingIds);
         if (cachedCard?.complete) {
           setDraft(grainCardCacheEntryToDraft(cachedCard));
@@ -544,6 +743,7 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
           students,
           includeTranscriptAnalysis: true,
           pairedRecording: paired || null,
+          additionalRecordings: otherParts.slice(1),
           // The teacher's evaluations as they stand right now (usually
           // none on a fresh report).
           studentEvaluations: evaluationsRef.current,
@@ -573,7 +773,16 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
         }
         // Review18 #38: never replace a ready draft with a
         // not-yet-composed retry draft (that emptied the options).
-        if (res.draft.composedSummary || !hasReadyDraftRef.current) {
+        // FIX165-I P2-2: same for a composed summary with zero title
+        // AND zero homework options.
+        const resHasOptions =
+          (res.draft.lectureTitleOptionsDe?.length ??
+            res.draft.composedSummary?.titlesDe?.length ??
+            0) > 0 ||
+          (res.draft.lectureHomeworkOptionsAr?.length ??
+            res.draft.composedSummary?.homeworkOptionsAr?.length ??
+            0) > 0;
+        if ((res.draft.composedSummary && resHasOptions) || !hasReadyDraftRef.current) {
           setDraft(res.draft);
         }
         if (res.draft.composedSummary) hasReadyDraftRef.current = true;
@@ -593,25 +802,25 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
         // missing), or the paired part's summary/transcript not ready
         // all keep the entry incomplete so a reopen re-checks Grain
         // instead of freezing a half-lesson card.
+        // FIX165-I P2-1: a KNOWN part-2 link whose recording is not
+        // in hand is missing material regardless of the 3h possibly-
+        // pending cap (the cap only ends *possible* part 2s). A
+        // truncated sync likewise never freezes a complete card.
+        const knownPart2Missing =
+          part2Known && Boolean(part2Url) && part2Url !== matched.recordingUrl;
+        const syncTruncated = (result as { truncated?: boolean }).truncated === true;
         const part2MaterialMissing =
-          !paired &&
-          (part2Pending ||
-            (part2Known &&
-              isGrainPart2PossiblyPending({
-                lessonDurationMinutes: selectedLesson.durationMinutes,
-                recordingDurationMinutes: matched.durationMinutes,
-                part2Known: false,
-                lessonStartMs: grainLessonStartMs(selectedLesson),
-                recordingStartMs: Date.parse(matched.startDatetime || '') || null
-              })));
+          otherParts.length === 0 && (part2Pending || knownPart2Missing);
         putCachedGrainCard({
           lessonId: selectedLesson.id,
           recordingIds: cardRecordingIds,
           draft: res.draft,
-          complete: !part2MaterialMissing && res.pairedMaterialReady !== false
+          complete: !part2MaterialMissing && !syncTruncated && res.pairedMaterialReady !== false
         });
         setStatus('ready');
-        return part2Pending || res.pairedMaterialReady === false ? 'part2-pending' : 'found';
+        return part2Pending || syncTruncated || res.pairedMaterialReady === false
+          ? 'part2-pending'
+          : 'found';
       } catch (err: any) {
         if (!cancelled) {
           setErrorMessage(
@@ -669,17 +878,31 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
       const localRecs = loadDiscoveredGrainRecordings();
       const localMatched = findTrustedGrainRecordingForLesson(localRecs, selectedLesson);
       if (localMatched) {
-        const localPaired = findPairedGrainRecording(localRecs, localMatched, selectedLesson);
+        const localOtherParts = findAllPairedGrainRecordings(
+          localRecs,
+          localMatched,
+          selectedLesson
+        );
+        const localPaired = localOtherParts[0];
         const localCard = getCachedGrainCard(selectedLesson.id, [
           localMatched.id,
-          ...(localPaired ? [localPaired.id] : [])
+          ...localOtherParts.map((r) => r.id)
         ]);
         if (localCard) {
           fillRecordingLink(localMatched, undefined, localPaired);
           setDraft(grainCardCacheEntryToDraft(localCard));
           hasReadyDraftRef.current = true;
           setStatus('ready');
-          servedCompleteFromCache = localCard.complete;
+          // FIX165-I P2-1: a known part-2 link with no part-2
+          // recording in hand must not serve a frozen complete card.
+          const knownLink2 = currentLinksRef.current.link2?.trim();
+          servedCompleteFromCache =
+            localCard.complete &&
+            !(
+              localOtherParts.length === 0 &&
+              knownLink2 &&
+              knownLink2 !== localMatched.recordingUrl
+            );
         }
       }
     } catch {
@@ -746,15 +969,35 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
       return;
     }
     if (!hadPreviousDraft) return;
-    const keptTitles = selectedTitles.filter((t) => titleOptions.includes(t));
-    const keptHomework = selectedHomework.filter((h) => homeworkOptions.includes(h));
+    const keptTitles = pruneGrainSelections(selectedTitles, titleOptions);
+    const keptHomework = pruneGrainSelections(selectedHomework, homeworkOptions);
     if (keptTitles.length !== selectedTitles.length) {
       setSelectedTitles(keptTitles);
-      onApplyLectureTitle?.(combineLectureTitleSelection(titleOptions, keptTitles));
+      // Rewrite the field only if it still holds what the picker last
+      // applied — hand-edited report text is never overwritten.
+      if (
+        shouldReapplyPrunedSelection(
+          currentFieldTextsRef.current.title,
+          lastAppliedTitleRef.current
+        )
+      ) {
+        const combined = combineLectureTitleSelection(titleOptions, keptTitles);
+        lastAppliedTitleRef.current = combined;
+        onApplyLectureTitle?.(combined);
+      }
     }
     if (keptHomework.length !== selectedHomework.length) {
       setSelectedHomework(keptHomework);
-      onApplyLectureHomework?.(combineLectureHomeworkSelection(homeworkOptions, keptHomework));
+      if (
+        shouldReapplyPrunedSelection(
+          currentFieldTextsRef.current.homework,
+          lastAppliedHomeworkRef.current
+        )
+      ) {
+        const combined = combineLectureHomeworkSelection(homeworkOptions, keptHomework);
+        lastAppliedHomeworkRef.current = combined;
+        onApplyLectureHomework?.(combined);
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [composedKey]);
@@ -764,7 +1007,9 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
       ? selectedTitles.filter((t) => t !== title)
       : [...selectedTitles, title];
     setSelectedTitles(next);
-    onApplyLectureTitle(combineLectureTitleSelection(titleOptions, next));
+    const combined = combineLectureTitleSelection(titleOptions, next);
+    lastAppliedTitleRef.current = combined;
+    onApplyLectureTitle(combined);
   };
 
   // Homework picker (Abdo 2026-12-11 19:40 EET; multi-select
@@ -780,7 +1025,136 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
       ? selectedHomework.filter((h) => h !== homework)
       : [...selectedHomework, homework];
     setSelectedHomework(next);
-    onApplyLectureHomework(combineLectureHomeworkSelection(homeworkOptions, next));
+    const combined = combineLectureHomeworkSelection(homeworkOptions, next);
+    lastAppliedHomeworkRef.current = combined;
+    onApplyLectureHomework(combined);
+  };
+
+  // Regenerate («إعادة بناء الهومورك», Abdo 2026-12-18): sometimes the
+  // options were built from the first recording part only (part 2 had
+  // not landed / was not paired yet, or a complete part-1-only card
+  // was cached). One tap re-syncs Grain fresh, collects ALL parts of
+  // the lesson, re-runs the single AI extraction bypassing both
+  // caches, and replaces the cached card. Failure/empty keeps the old
+  // options; selections that survive stay selected (pruning effect
+  // above), hand-edited report text is never overwritten.
+  const handleRegenerate = async () => {
+    if (regeneratingRef.current) return;
+    regeneratingRef.current = true;
+    setRegenerating(true);
+    try {
+      const meta = loadGrainIntegrationMeta();
+      if (!meta.connected) {
+        triggerToast?.(
+          _t(
+            'Grain غير متصل — مقدرتش أعيد بناء الهومورك.',
+            'Grain is not connected — could not rebuild the homework.',
+            'Grain ist nicht verbunden — Hausaufgabe konnte nicht neu erstellt werden.'
+          )
+        );
+        return;
+      }
+      const outcome = await regenerateGrainCardOptions({
+        lesson: selectedLesson,
+        syncRecordings: async () => {
+          const result = await syncGrainRecordingsIncrementally({
+            lessons,
+            groups,
+            students,
+            onUpdateLesson
+          });
+          if (!result.success) {
+            throw new Error(
+              result.error ||
+                _t(
+                  'تعذر جلب التسجيلات من Grain.',
+                  'Could not fetch recordings from Grain.',
+                  'Aufnahmen konnten nicht von Grain geladen werden.'
+                )
+            );
+          }
+          return { recordings: result.recordings, truncated: (result as { truncated?: boolean }).truncated === true };
+        },
+        generateDraft: (matched, otherParts) =>
+          generateEducationalDraftForRecording(matched, {
+            lesson: selectedLesson,
+            students,
+            includeTranscriptAnalysis: true,
+            pairedRecording: otherParts[0] || null,
+            additionalRecordings: otherParts.slice(1),
+            studentEvaluations: evaluationsRef.current,
+            forceRegenerate: true
+          }),
+        cacheCard: (recordingIds, regeneratedDraft, complete) => {
+          putCachedGrainCard({
+            lessonId: selectedLesson.id,
+            recordingIds,
+            draft: regeneratedDraft,
+            complete
+          });
+        },
+        // FIX165-I P2-1: known link2 + no part-2 recording in hand is
+        // outstanding regardless of the 3h cap.
+        partMayBeOutstanding: (matched, otherParts) => {
+          if (otherParts.length > 0) return false;
+          const knownLink2 = currentLinksRef.current.link2?.trim();
+          if (knownLink2 && knownLink2 !== matched.recordingUrl) return true;
+          return isGrainPart2PossiblyPending({
+            lessonDurationMinutes: selectedLesson.durationMinutes,
+            recordingDurationMinutes: matched.durationMinutes,
+            part2Known: false,
+            lessonStartMs: grainLessonStartMs(selectedLesson),
+            recordingStartMs: Date.parse(matched.startDatetime || '') || null
+          });
+        }
+      });
+      if (outcome.kind === 'success') {
+        setDraft(outcome.draft);
+        hasReadyDraftRef.current = true;
+        setStatus('ready');
+        triggerToast?.(
+          outcome.complete
+            ? _t(
+                'اتعاد بناء الهومورك من كل أجزاء التسجيل ✅',
+                'Homework rebuilt from all recording parts ✅',
+                'Hausaufgabe aus allen Aufnahmeteilen neu erstellt ✅'
+              )
+            : _t(
+                'اتعاد بناء الهومورك من الأجزاء المتاحة — ممكن يكون فيه جزء لسه ما وصلش، جرّب تاني بعد شوية.',
+                'Homework rebuilt from the available parts — a part may still be missing, try again later.',
+                'Hausaufgabe aus den verfügbaren Teilen neu erstellt — ein Teil kann noch fehlen, bitte später erneut versuchen.'
+              )
+        );
+      } else if (outcome.kind === 'no-recording') {
+        triggerToast?.(
+          _t(
+            'مفيش تسجيل مطابق للحصة دي في Grain — الخيارات الحالية زي ما هي.',
+            'No matching recording in Grain — current options kept.',
+            'Keine passende Aufnahme in Grain — aktuelle Optionen bleiben.'
+          )
+        );
+      } else if (outcome.kind === 'empty') {
+        triggerToast?.(
+          _t(
+            'الملخص لسه متجهزش على Grain — الخيارات الحالية زي ما هي.',
+            'Summary not ready on Grain yet — current options kept.',
+            'Zusammenfassung in Grain noch nicht fertig — aktuelle Optionen bleiben.'
+          )
+        );
+      } else {
+        triggerToast?.(
+          outcome.message ||
+            _t(
+              'تعذرت إعادة بناء الهومورك — الخيارات الحالية زي ما هي.',
+              'Could not rebuild the homework — current options kept.',
+              'Hausaufgabe konnte nicht neu erstellt werden — aktuelle Optionen bleiben.'
+            )
+        );
+      }
+    } finally {
+      regeneratingRef.current = false;
+      setRegenerating(false);
+    }
   };
 
   return (
@@ -856,6 +1230,24 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
           honest line below says so and the field stays untouched. */}
       {shouldShowGrainTitleOptions(status, Boolean(composed)) && composed && (
         <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/5 p-2.5 space-y-1.5">
+          {/* Regenerate (Abdo 2026-12-18): rebuild titles/homework from
+              ALL recording parts when they were built from part 1 only. */}
+          <button
+            type="button"
+            onClick={handleRegenerate}
+            disabled={regenerating}
+            aria-disabled={regenerating}
+            aria-busy={regenerating}
+            aria-label={_t('إعادة بناء الهومورك', 'Rebuild homework', 'Hausaufgabe neu erstellen')}
+            className="w-full min-h-[44px] px-2.5 py-1.5 rounded-lg border border-emerald-500/60 bg-surface hover:bg-surface-hover text-emerald-700 dark:text-emerald-300 text-[11px] font-black transition-all cursor-pointer flex items-center justify-center gap-1.5 disabled:opacity-60 disabled:cursor-wait"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${regenerating ? 'animate-spin' : ''}`} />
+            <span>
+              {regenerating
+                ? _t('جاري إعادة بناء الهومورك من كل أجزاء التسجيل...', 'Rebuilding homework from all recording parts...', 'Hausaufgabe wird aus allen Aufnahmeteilen neu erstellt...')
+                : _t('إعادة بناء الهومورك', 'Rebuild homework', 'Hausaufgabe neu erstellen')}
+            </span>
+          </button>
           {/* German title options (Abdo 2026-12-11 17:02 EET): short
               German titles for what was explained — tap one and ONLY that
               title goes into "Behandelter Stoff". No options when the AI

@@ -70,7 +70,15 @@ export const GroupForm: React.FC<GroupFormProps> = ({ initialData, onSubmit, isE
   const [sessionCount, setSessionCount] = useState<number>(initialSessionCount);
   const [startingSessionNumber, setStartingSessionNumber] = useState(initialData?.startingSessionNumber || 1);
   const { financeAccounts } = useApp();
-  const [defaultFinanceAccountId, setDefaultFinanceAccountId] = useState(initialData?.defaultFinanceAccountId || (financeAccounts?.[0]?.id || ''));
+  // Review20 money F1: a suspended account cannot be a group's
+  // default receiving account — seed only a live one (payment
+  // surfaces resolve a suspended default away silently otherwise).
+  const [defaultFinanceAccountId, setDefaultFinanceAccountId] = useState(
+    (initialData?.defaultFinanceAccountId
+      && financeAccounts?.some(a => a.id === initialData.defaultFinanceAccountId && !a.deleted && a.isActive !== false))
+      ? initialData.defaultFinanceAccountId
+      : (financeAccounts?.find(a => !a.deleted && a.isActive !== false)?.id || '')
+  );
   const [scheduleRecurrence, setScheduleRecurrence] = useState<ScheduleRecurrence>(initialData?.scheduleRecurrence || 'weekly');
   const [scheduleDays, setScheduleDays] = useState<string[]>(initialData?.scheduleDays || []);
   const [scheduleTime, setScheduleTime] = useState(initialData?.scheduleTime || '17:00');
@@ -198,7 +206,7 @@ export const GroupForm: React.FC<GroupFormProps> = ({ initialData, onSubmit, isE
           placeholder="z. B. Deutsch Gruppe A2"
           value={name}
           onChange={(e) => setName(e.target.value)}
-          className="w-full px-3.5 py-2.5 bg-surface-hover border border-surface-border dark:border-surface-border-soft rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-primary"
+          className="min-h-[44px] w-full px-3.5 py-2.5 bg-surface-hover border border-surface-border dark:border-surface-border-soft rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-primary"
         />
       </div>
 
@@ -211,7 +219,7 @@ export const GroupForm: React.FC<GroupFormProps> = ({ initialData, onSubmit, isE
           <button
             type="button"
             onClick={() => setType('online')}
-            className={`py-2.5 rounded-xl font-bold border transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+            className={`min-h-[44px] py-2.5 rounded-xl font-bold border transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
               type === 'online'
                 ? 'bg-primary text-white border-primary shadow-xs'
                 : 'bg-surface-hover text-text-main border-surface-border dark:border-surface-border-soft'
@@ -223,7 +231,7 @@ export const GroupForm: React.FC<GroupFormProps> = ({ initialData, onSubmit, isE
           <button
             type="button"
             onClick={() => setType('offline')}
-            className={`py-2.5 rounded-xl font-bold border transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+            className={`min-h-[44px] py-2.5 rounded-xl font-bold border transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
               type === 'offline'
                 ? 'bg-primary text-white border-primary-border shadow-xs'
                 : 'bg-surface-hover text-text-main border-surface-border dark:border-surface-border-soft'
@@ -243,7 +251,7 @@ export const GroupForm: React.FC<GroupFormProps> = ({ initialData, onSubmit, isE
         <select
           value={grade}
           onChange={(e) => setGrade(e.target.value as GradeLevel)}
-          className="w-full px-3.5 py-2.5 bg-surface-hover border border-surface-border dark:border-surface-border-soft rounded-xl text-xs font-semibold focus:outline-none"
+          className="min-h-[44px] w-full px-3.5 py-2.5 bg-surface-hover border border-surface-border dark:border-surface-border-soft rounded-xl text-xs font-semibold focus:outline-none"
         >
           <optgroup label="مستويات الكورسات واللغات (Course Levels)">
             {COURSE_LEVELS.map(g => (
@@ -272,7 +280,7 @@ export const GroupForm: React.FC<GroupFormProps> = ({ initialData, onSubmit, isE
               setPaymentCycle('monthly');
               if (sessionCount <= 1) setSessionCount(4);
             }}
-            className={`py-2.5 px-2 rounded-xl font-bold border transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+            className={`min-h-[44px] py-2.5 px-2 rounded-xl font-bold border transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
               paymentCycle === 'monthly'
                 ? 'bg-primary text-white border-primary-border shadow-xs'
                 : 'bg-surface-hover text-text-main border-surface-border dark:border-surface-border-soft'
@@ -287,7 +295,7 @@ export const GroupForm: React.FC<GroupFormProps> = ({ initialData, onSubmit, isE
               setPaymentCycle('per_lesson');
               setSessionCount(1);
             }}
-            className={`py-2.5 px-2 rounded-xl font-bold border transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+            className={`min-h-[44px] py-2.5 px-2 rounded-xl font-bold border transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
               paymentCycle === 'per_lesson'
                 ? 'bg-primary text-white border-primary-border shadow-xs'
                 : 'bg-surface-hover text-text-main border-surface-border dark:border-surface-border-soft'
@@ -311,7 +319,7 @@ export const GroupForm: React.FC<GroupFormProps> = ({ initialData, onSubmit, isE
                 type="number"
                 value={monthlyPackagePrice}
                 onChange={(e) => setMonthlyPackagePrice(Number(e.target.value))}
-                className="w-full px-3 py-2 bg-surface border border-surface-border dark:border-surface-border-soft rounded-xl text-xs font-bold"
+                className="min-h-[44px] w-full px-3 py-2 bg-surface border border-surface-border dark:border-surface-border-soft rounded-xl text-xs font-bold"
               />
             </div>
 
@@ -322,7 +330,7 @@ export const GroupForm: React.FC<GroupFormProps> = ({ initialData, onSubmit, isE
               <select
                 value={sessionCount <= 1 ? 4 : sessionCount}
                 onChange={(e) => setSessionCount(Number(e.target.value))}
-                className="w-full px-3 py-2 bg-surface border border-surface-border dark:border-surface-border-soft rounded-xl text-xs font-bold"
+                className="min-h-[44px] w-full px-3 py-2 bg-surface border border-surface-border dark:border-surface-border-soft rounded-xl text-xs font-bold"
               >
                 <option value={4}>Alle 4 Lektionen (Every 4)</option>
                 <option value={8}>Alle 8 Lektionen (Every 8)</option>
@@ -343,7 +351,7 @@ export const GroupForm: React.FC<GroupFormProps> = ({ initialData, onSubmit, isE
               type="number"
               value={pricePerSession}
               onChange={(e) => setPricePerSession(Number(e.target.value))}
-              className="w-full px-3 py-2 bg-surface border border-surface-border dark:border-surface-border-soft rounded-xl text-xs font-bold"
+              className="min-h-[44px] w-full px-3 py-2 bg-surface border border-surface-border dark:border-surface-border-soft rounded-xl text-xs font-bold"
             />
           </div>
         )}
@@ -359,7 +367,7 @@ export const GroupForm: React.FC<GroupFormProps> = ({ initialData, onSubmit, isE
                 <select
                   value={Math.min(startingSessionNumber, Math.max(1, sessionCount || 4))}
                   onChange={(e) => setStartingSessionNumber(Number(e.target.value))}
-                  className="w-full px-3 py-1.5 bg-surface border border-surface-border dark:border-surface-border-soft rounded-xl text-xs font-semibold"
+                  className="min-h-[44px] w-full px-3 py-1.5 bg-surface border border-surface-border dark:border-surface-border-soft rounded-xl text-xs font-semibold"
                 >
                   {Array.from({ length: Math.max(1, sessionCount || 4) }, (_, i) => i + 1).map((num) => (
                     <option key={num} value={num}>
@@ -380,10 +388,10 @@ export const GroupForm: React.FC<GroupFormProps> = ({ initialData, onSubmit, isE
               <select
                 value={defaultFinanceAccountId}
                 onChange={(e) => setDefaultFinanceAccountId(e.target.value)}
-                className="w-full px-3 py-1.5 bg-surface border border-surface-border dark:border-surface-border-soft rounded-xl text-xs font-semibold"
+                className="min-h-[44px] w-full px-3 py-1.5 bg-surface border border-surface-border dark:border-surface-border-soft rounded-xl text-xs font-semibold"
               >
                 <option value="">{_t('اختر...', 'Choose...', 'Wählen...')}</option>
-                {financeAccounts.filter(a => !a.deleted).map(acc => (
+                {financeAccounts.filter(a => !a.deleted && a.isActive !== false).map(acc => (
                   <option key={acc.id} value={acc.id}>{acc.name}</option>
                 ))}
               </select>
@@ -398,10 +406,10 @@ export const GroupForm: React.FC<GroupFormProps> = ({ initialData, onSubmit, isE
               <select
                 value={defaultFinanceAccountId}
                 onChange={(e) => setDefaultFinanceAccountId(e.target.value)}
-                className="w-full px-3 py-1.5 bg-surface border border-surface-border dark:border-surface-border-soft rounded-xl text-xs font-semibold"
+                className="min-h-[44px] w-full px-3 py-1.5 bg-surface border border-surface-border dark:border-surface-border-soft rounded-xl text-xs font-semibold"
               >
                 <option value="">{_t('اختر...', 'Choose...', 'Wählen...')}</option>
-                {financeAccounts.filter(a => !a.deleted).map(acc => (
+                {financeAccounts.filter(a => !a.deleted && a.isActive !== false).map(acc => (
                   <option key={acc.id} value={acc.id}>{acc.name}</option>
                 ))}
               </select>
@@ -427,7 +435,7 @@ export const GroupForm: React.FC<GroupFormProps> = ({ initialData, onSubmit, isE
                 key={day}
                 type="button"
                 onClick={() => toggleScheduleDay(day)}
-                className={`w-10 h-10 rounded-xl font-bold text-sm transition-all cursor-pointer ${
+                className={`min-h-[44px] w-11 h-11 rounded-xl font-bold text-sm transition-all cursor-pointer ${
                   scheduleDays.includes(day)
                     ? 'bg-primary text-white shadow-xs'
                     : 'bg-surface border border-surface-border dark:border-surface-border-soft text-text-main hover:bg-surface-hover'
@@ -455,7 +463,7 @@ export const GroupForm: React.FC<GroupFormProps> = ({ initialData, onSubmit, isE
             <button
               type="button"
               onClick={() => setScheduleRecurrence('weekly')}
-              className={`p-2 rounded-xl border text-start transition-all cursor-pointer ${
+              className={`min-h-[44px] min-w-[44px] inline-flex items-center justify-center p-2 rounded-xl border text-start transition-all cursor-pointer ${
                 scheduleRecurrence === 'weekly'
                   ? 'bg-primary text-white border-primary shadow-xs'
                   : 'bg-surface border-surface-border hover:bg-surface-hover text-text-main'
@@ -473,7 +481,7 @@ export const GroupForm: React.FC<GroupFormProps> = ({ initialData, onSubmit, isE
             <button
               type="button"
               onClick={() => setScheduleRecurrence('biweekly_a')}
-              className={`p-2 rounded-xl border text-start transition-all cursor-pointer ${
+              className={`min-h-[44px] min-w-[44px] inline-flex items-center justify-center p-2 rounded-xl border text-start transition-all cursor-pointer ${
                 scheduleRecurrence === 'biweekly_a'
                   ? 'bg-primary text-white border-primary shadow-xs'
                   : 'bg-surface border-surface-border hover:bg-surface-hover text-text-main'
@@ -493,7 +501,7 @@ export const GroupForm: React.FC<GroupFormProps> = ({ initialData, onSubmit, isE
             <button
               type="button"
               onClick={() => setScheduleRecurrence('biweekly_b')}
-              className={`p-2 rounded-xl border text-start transition-all cursor-pointer ${
+              className={`min-h-[44px] min-w-[44px] inline-flex items-center justify-center p-2 rounded-xl border text-start transition-all cursor-pointer ${
                 scheduleRecurrence === 'biweekly_b'
                   ? 'bg-primary text-white border-primary shadow-xs'
                   : 'bg-surface border-surface-border hover:bg-surface-hover text-text-main'
@@ -530,15 +538,15 @@ export const GroupForm: React.FC<GroupFormProps> = ({ initialData, onSubmit, isE
         {scheduleDays.length > 0 && (
           <div className="space-y-2 relative z-10 pt-2 border-t border-primary-border/20">
             <label className="text-xs font-bold text-primary-hover dark:text-primary-hover">Uhrzeit pro Tag (Time per Day)</label>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-1 min-[480px]:grid-cols-2 gap-2">
               {scheduleDays.map(day => (
                 <div key={day} className="flex items-center gap-2 bg-surface p-2 rounded-xl border border-primary-border/20">
-                  <span className="text-xs font-bold text-primary w-6">{day}</span>
+                  <span className="text-xs font-bold text-primary shrink-0 truncate">{day}</span>
                   <input
                     type="time"
                     value={dayTimes[day] || scheduleTime || '17:00'}
                     onChange={(e) => setDayTimes(prev => ({ ...prev, [day]: e.target.value }))}
-                    className="w-full bg-transparent text-xs font-mono font-bold focus:outline-none text-slate-800 dark:text-slate-200"
+                    className="min-h-[44px] flex-1 min-w-0 bg-transparent text-xs font-mono font-bold focus:outline-none text-slate-800 dark:text-slate-200"
                   />
                 </div>
               ))}
@@ -554,7 +562,7 @@ export const GroupForm: React.FC<GroupFormProps> = ({ initialData, onSubmit, isE
           <select
             value={lessonDurationMinutes}
             onChange={(e) => setLessonDurationMinutes(Number(e.target.value))}
-            className="w-full px-3 py-2 bg-surface border border-primary-border dark:border-primary-border rounded-xl text-xs font-bold text-primary dark:text-primary/70"
+            className="min-h-[44px] w-full px-3 py-2 bg-surface border border-primary-border dark:border-primary-border rounded-xl text-xs font-bold text-primary dark:text-primary/70"
           >
             <option value={60}>60 Min (1 Std / 1 Hour - Default)</option>
             <option value={75}>75 Min (1h 15m)</option>
@@ -578,7 +586,7 @@ export const GroupForm: React.FC<GroupFormProps> = ({ initialData, onSubmit, isE
               <button
                 type="button"
                 onClick={() => setOnlinePlatform('zoom')}
-                className={`py-2 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                className={`min-h-[44px] py-2 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
                   onlinePlatform === 'zoom'
                     ? 'bg-primary text-white border-primary shadow-2xs'
                     : 'bg-surface-hover text-text-main border-surface-border dark:border-surface-border-soft'
@@ -589,7 +597,7 @@ export const GroupForm: React.FC<GroupFormProps> = ({ initialData, onSubmit, isE
               <button
                 type="button"
                 onClick={() => setOnlinePlatform('meet')}
-                className={`py-2 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                className={`min-h-[44px] py-2 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
                   onlinePlatform === 'meet'
                     ? 'bg-primary text-white border-primary shadow-2xs'
                     : 'bg-surface-hover text-text-main border-surface-border dark:border-surface-border-soft'
@@ -629,7 +637,7 @@ export const GroupForm: React.FC<GroupFormProps> = ({ initialData, onSubmit, isE
                 if (onlinePlatform === 'meet') setMeetLink(value); else setZoomLink(value);
               }}
               placeholder={onlinePlatform === 'meet' ? 'https://meet.google.com/...' : 'https://zoom.us/j/...'}
-              className="w-full px-3 py-2 bg-surface-hover border border-surface-border dark:border-surface-border-soft rounded-xl text-xs font-mono"
+              className="min-h-[44px] w-full px-3 py-2 bg-surface-hover border border-surface-border dark:border-surface-border-soft rounded-xl text-xs font-mono"
             />
           </div>
         </div>
@@ -643,7 +651,7 @@ export const GroupForm: React.FC<GroupFormProps> = ({ initialData, onSubmit, isE
             value={address}
             onChange={(e) => setAddress(e.target.value)}
             rows={2}
-            className="w-full px-3 py-2 bg-surface-hover border border-surface-border dark:border-surface-border-soft rounded-xl text-xs font-semibold resize-none"
+            className="min-h-[44px] w-full px-3 py-2 bg-surface-hover border border-surface-border dark:border-surface-border-soft rounded-xl text-xs font-semibold resize-none"
           />
         </div>
       )}
@@ -658,7 +666,7 @@ export const GroupForm: React.FC<GroupFormProps> = ({ initialData, onSubmit, isE
             value={whatsAppGroupLink}
             onChange={(e) => setWhatsAppGroupLink(e.target.value)}
             placeholder="https://chat.whatsapp.com/..."
-            className="w-full px-3 py-2 bg-surface-hover border border-surface-border dark:border-surface-border-soft rounded-xl text-xs font-mono"
+            className="min-h-[44px] w-full px-3 py-2 bg-surface-hover border border-surface-border dark:border-surface-border-soft rounded-xl text-xs font-mono"
           />
         </div>
       </div>

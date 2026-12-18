@@ -17,6 +17,12 @@ export const DeleteSessionConfirmModal: React.FC<DeleteSessionConfirmModalProps>
 
   const groupNameDisplay = lesson.groupName || lesson.title || _t('المجموعة', 'Group', 'Gruppe');
 
+  // Army09 #1 (P2): every quick lesson shares groupId 'quick_group', so
+  // future/all scopes would wipe EVERY student's quick lessons. A
+  // student-specific 1:1 lesson likewise must not offer group-wide
+  // deletion from a private lesson's dialog. Single only.
+  const isSingleOnly = lesson.groupId === 'quick_group' || Boolean(lesson.studentId) || !lesson.groupId;
+
   // S7-5: paid/completed lessons are never deleted (their money lives in
   // payment records + Finance); cancel reverses payment instead.
   const isPaidOrCompleted = lesson.status === 'completed'
@@ -27,6 +33,7 @@ export const DeleteSessionConfirmModal: React.FC<DeleteSessionConfirmModalProps>
 
   const handleConfirm = async () => {
     if (!selectedOption) return;
+    if (isSingleOnly && selectedOption !== 'single') return;
     if (selectedOption === 'single' && isPaidOrCompleted) return;
     setIsProcessing(true);
 
@@ -49,7 +56,7 @@ export const DeleteSessionConfirmModal: React.FC<DeleteSessionConfirmModalProps>
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 animate-fade-in">
-      <div className="bg-surface border border-surface-border rounded-t-2xl sm:rounded-2xl w-full max-w-md shadow-2xl overflow-hidden animate-scale-up flex flex-col max-h-[92vh]">
+      <div className="bg-surface border border-surface-border rounded-t-2xl sm:rounded-2xl w-full max-w-md shadow-2xl overflow-hidden animate-scale-up flex flex-col max-h-[92dvh]">
         {/* Header */}
         <div className="bg-rose-500/10 dark:bg-rose-950/30 border-b border-rose-200 dark:border-rose-900/50 px-3.5 py-2.5 sm:p-4 flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2 sm:gap-3 min-w-0">
@@ -65,9 +72,9 @@ export const DeleteSessionConfirmModal: React.FC<DeleteSessionConfirmModalProps>
               </p>
             </div>
           </div>
-          <button
+          <button aria-label={_t('إغلاق', 'Close', 'Schließen')}
             onClick={onClose}
-            className="p-1 sm:p-1.5 hover:bg-rose-500/10 rounded-lg text-text-muted hover:text-text-main transition-colors cursor-pointer shrink-0"
+            className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center p-1 sm:p-1.5 hover:bg-rose-500/10 rounded-lg text-text-muted hover:text-text-main transition-colors cursor-pointer shrink-0"
           >
             <X className="w-4 h-4 sm:w-5 sm:h-5" />
           </button>
@@ -128,6 +135,7 @@ export const DeleteSessionConfirmModal: React.FC<DeleteSessionConfirmModalProps>
                   </div>
                 </button>
 
+                {!isSingleOnly && (<>
                 {/* Option 2: Delete This and Future */}
                 <button
                   type="button"
@@ -187,6 +195,7 @@ export const DeleteSessionConfirmModal: React.FC<DeleteSessionConfirmModalProps>
                     </p>
                   </div>
                 </button>
+                </>)}
               </div>
             </>
           ) : (
@@ -210,7 +219,7 @@ export const DeleteSessionConfirmModal: React.FC<DeleteSessionConfirmModalProps>
         </div>
 
         {/* Footer Actions */}
-        <div className="p-4 border-t border-surface-border bg-slate-50/50 dark:bg-slate-900/30 flex items-center justify-end gap-2 shrink-0">
+        <div className="px-4 pt-4 pb-safe-bottom border-t border-surface-border bg-surface flex items-center justify-end gap-2 shrink-0">
           <button
             type="button"
             onClick={() => {
@@ -221,7 +230,7 @@ export const DeleteSessionConfirmModal: React.FC<DeleteSessionConfirmModalProps>
               }
             }}
             disabled={isProcessing}
-            className="px-4 py-2 text-xs font-semibold text-text-muted hover:text-text-main hover:bg-slate-200/50 dark:hover:bg-slate-800 rounded-xl transition-colors cursor-pointer"
+            className="min-h-[44px] px-4 py-2 text-xs font-semibold text-text-muted hover:text-text-main hover:bg-slate-200/50 dark:hover:bg-slate-800 rounded-xl transition-colors cursor-pointer"
           >
             {_t('إلغاء', 'Cancel', 'Abbrechen')}
           </button>
@@ -236,7 +245,7 @@ export const DeleteSessionConfirmModal: React.FC<DeleteSessionConfirmModalProps>
               }
             }}
             disabled={isProcessing || !selectedOption || (selectedOption === 'single' && isPaidOrCompleted)}
-            className={`px-5 py-2 text-xs font-bold text-white rounded-xl shadow-xs transition-all cursor-pointer flex items-center gap-1.5 ${
+            className={`min-h-[44px] px-5 py-2 text-xs font-bold text-white rounded-xl shadow-xs transition-all cursor-pointer flex items-center gap-1.5 ${
               selectedOption === 'single'
                 ? 'bg-primary hover:bg-primary-hover active:scale-95'
                 : selectedOption === 'future'

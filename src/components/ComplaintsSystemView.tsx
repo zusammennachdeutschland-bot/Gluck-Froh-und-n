@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { 
   AlertTriangle, Plus, Search, Filter, Printer, CheckCircle2, 
   Send, UserX, UserCheck, Calendar, BookOpen, Shield, Trash2, 
@@ -100,8 +100,9 @@ export const ACADEMIC_MONTHS = [
   'January', 'February', 'March', 'April', 'May', 'June', 'July', 'August'
 ];
 
-/** Review20 pass2 #9: term a month belongs to (Sep-Dec T1, Jan-Apr T2,
- * Jun-Aug T3; data's own term wins) — title must match the data. */
+/** Review20 pass2 #9: term a month belongs to (Sep-Jan T1, Feb-May T2,
+ * Jun-Aug T3; data's own term wins) — title must match the data.
+ * (Broad-build #9: comment corrected to match the code below.) */
 export function complaintTermForMonth(month: string): string {
   if (['September', 'October', 'November', 'December', 'January'].includes(month)) return 'Term 1';
   if (['February', 'March', 'April', 'May'].includes(month)) return 'Term 2';
@@ -225,20 +226,26 @@ export const ComplaintsSystemView: React.FC<ComplaintsSystemViewProps> = ({
     loadData();
   }, []);
 
-  // Save Complaints to Storage & AppContext
-  const persistComplaints = async (updated: Complaint[]) => {
+  // Review20 fix2 (army25 #8): merge against the LATEST profile, not
+  // the render-time snapshot captured before the storage await —
+  // updateProfile replaces schoolSettings wholesale, so a stale
+  // spread reverted the weekly dispatch's sent-marking (or visits').
+  const profileRef = useRef(profile);
+  profileRef.current = profile;
+  const persistComplaints = async (updated: Complaint[], extraSettings?: Record<string, any>) => {
     setComplaints(updated);
     if (onUpdateComplaintsCount) onUpdateComplaintsCount(updated.length);
     try {
       await storage.setItem('hod_complaints', updated);
-      if (profile && profile.schoolSettings && updateProfile) {
+      const latest = profileRef.current;
+      if (latest && latest.schoolSettings && updateProfile) {
         updateProfile({
-          ...profile,
           schoolSettings: {
-            ...profile.schoolSettings,
+            ...latest.schoolSettings,
+            ...(extraSettings || {}),
             complaints: updated,
           }
-        });
+        } as any);
       }
     } catch (err) {
       console.error('Error saving complaints:', err);
@@ -370,23 +377,22 @@ export const ComplaintsSystemView: React.FC<ComplaintsSystemViewProps> = ({
       ? TEACHER_TO_STUDENT_ACTIONS
       : STUDENT_TO_TEACHER_ACTIONS;
 
-    const matchedReasons = presetReasons.filter(r => c.reason.includes(r));
-    setSelectedReasons(matchedReasons);
-
-    let leftoverReason = c.reason;
-    matchedReasons.forEach(r => {
-      leftoverReason = leftoverReason.replace(r, '').replace(/\s*\+\s*/g, ' ').replace(/\s*•\s*/g, ' ').trim();
-    });
-    setFormCustomReason(leftoverReason);
-
-    const matchedActions = presetActions.filter(a => c.actionTaken.includes(a));
-    setSelectedActions(matchedActions);
-
-    let leftoverAction = c.actionTaken;
-    matchedActions.forEach(a => {
-      leftoverAction = leftoverAction.replace(a, '').replace(/\s*\+\s*/g, ' ').replace(/\s*•\s*/g, ' ').trim();
-    });
-    setFormCustomAction(leftoverAction);
+    // Review20 fix2 (army25 #14): parse by exact ' + ' segments —
+    // substring matching + stripping every '+' corrupted custom text
+    // (e.g. "A+B") on re-save.
+    const splitPresets = (value: string, presets: string[]) => {
+      const segments = String(value || '').split(' + ').map(s => s.trim()).filter(Boolean);
+      return {
+        matched: segments.filter(s => presets.includes(s)),
+        leftover: segments.filter(s => !presets.includes(s)).join(' + '),
+      };
+    };
+    const reasonParts = splitPresets(c.reason, presetReasons);
+    setSelectedReasons(reasonParts.matched);
+    setFormCustomReason(reasonParts.leftover);
+    const actionParts = splitPresets(c.actionTaken, presetActions);
+    setSelectedActions(actionParts.matched);
+    setFormCustomAction(actionParts.leftover);
 
     setFormNotes(c.notes || '');
     setFormTerm(c.term || 'Term 1');
@@ -398,13 +404,15 @@ export const ComplaintsSystemView: React.FC<ComplaintsSystemViewProps> = ({
   const handleSaveComplaintSubmit = (e: React.FormEvent) => {
     e.preventDefault();
 
-    const teacherObj = teachersList.find(t => t.id === formTeacherId) || { name: 'معلم غير محدد' };
-    const studentObj: Partial<HodGermanStudent> & { nameAr: string; nameEn: string; gradeClass: string } = germanStudents.find(s => s.id === formStudentId) || {
-      id: '',
-      nameAr: 'طالب غير محدد',
-      nameEn: 'Unknown Student',
-      gradeClass: formGradeClass || '5A'
-    };
+    // Review20 fix2 (army25 #14): never fabricate a student/class —
+    // saving with no student selected invented 'طالب غير محدد' / 5A.
+    const teacherObj = teachersList.find(t => t.id === formTeacherId);
+    const studentObj = germanStudents.find(s => s.id === formStudentId);
+    if (!teacherObj || !studentObj) {
+      showToast(_t('اختر المعلم والطالب أولاً', 'Select teacher and student first', 'Lehrer und Schüler wählen'));
+      return;
+    }
+    const normalizedGradeClass = normalizeClassCode(formGradeClass || studentObj.gradeClass || '');
 
     const combinedReasons = [...selectedReasons];
     if (formCustomReason.trim()) {
@@ -431,7 +439,7 @@ export const ComplaintsSystemView: React.FC<ComplaintsSystemViewProps> = ({
               studentId: studentObj.id || formStudentId,
               studentNameAr: studentObj.nameAr || studentObj.nameEn || 'طالب غير محدد',
               studentNameEn: studentObj.nameEn || studentObj.nameAr || 'Unknown Student',
-              gradeClass: formGradeClass.toUpperCase() || studentObj.gradeClass,
+              gradeClass: normalizedGradeClass || normalizeClassCode(studentObj.gradeClass || ''),
               reason: finalReason,
               actionTaken: finalActionTaken,
               notes: formNotes.trim() || undefined,
@@ -451,7 +459,7 @@ export const ComplaintsSystemView: React.FC<ComplaintsSystemViewProps> = ({
         studentId: studentObj.id || `st-${Date.now()}`,
         studentNameAr: studentObj.nameAr || 'طالب غير محدد',
         studentNameEn: studentObj.nameEn || 'Unknown Student',
-        gradeClass: formGradeClass.toUpperCase() || studentObj.gradeClass || '5A',
+        gradeClass: normalizedGradeClass || normalizeClassCode(studentObj.gradeClass || ''),
         reason: finalReason,
         actionTaken: finalActionTaken,
         notes: formNotes.trim() || undefined,
@@ -494,7 +502,7 @@ export const ComplaintsSystemView: React.FC<ComplaintsSystemViewProps> = ({
       if (!embeddedTeacherId && teacherFilter !== 'all' && c.teacherId !== teacherFilter) return false;
 
       // Class Filter
-      if (classFilter !== 'all' && c.gradeClass.toUpperCase() !== classFilter.toUpperCase()) return false;
+      if (classFilter !== 'all' && normalizeClassCode(c.gradeClass) !== normalizeClassCode(classFilter)) return false;
 
       // Term Filter
       if (termFilter !== 'all' && c.term !== termFilter) return false;
@@ -566,7 +574,7 @@ export const ComplaintsSystemView: React.FC<ComplaintsSystemViewProps> = ({
         (!embeddedTeacherId || c.teacherId === embeddedTeacherId) &&
         (directionFilter === 'all' || c.direction === directionFilter) &&
         (embeddedTeacherId || teacherFilter === 'all' || c.teacherId === teacherFilter) &&
-        (classFilter === 'all' || c.gradeClass.toUpperCase() === classFilter.toUpperCase()) &&
+        (classFilter === 'all' || normalizeClassCode(c.gradeClass) === normalizeClassCode(classFilter)) &&
         (termFilter === 'all' || c.term === termFilter) &&
         (monthFilter === 'all' || c.month === monthFilter)
       );
@@ -578,9 +586,15 @@ export const ComplaintsSystemView: React.FC<ComplaintsSystemViewProps> = ({
       // Review20 #1: monthly = ONE month. With no month filter chosen it
       // is the current month — never every month under an October title.
       const effectiveMonth = monthFilter !== 'all' ? monthFilter : getCurrentComplaintMonth();
+      // Review20 fix2 (army25 #9): same on-screen filters as weekly.
       targetComplaintsToPrint = complaints.filter(c =>
         belongsToStage(c.gradeClass, targetManager) &&
-        c.month === effectiveMonth
+        c.month === effectiveMonth &&
+        (!embeddedTeacherId || c.teacherId === embeddedTeacherId) &&
+        (directionFilter === 'all' || c.direction === directionFilter) &&
+        (embeddedTeacherId || teacherFilter === 'all' || c.teacherId === teacherFilter) &&
+        (classFilter === 'all' || normalizeClassCode(c.gradeClass) === normalizeClassCode(classFilter)) &&
+        (termFilter === 'all' || c.term === termFilter)
       );
       if (targetComplaintsToPrint.length === 0 && selectedVisits.length === 0) {
         showToast(_t('لا توجد شكاوى في هذا الشهر — لم يُطبع تقرير فارغ', 'No complaints in this month — no empty report printed', 'Keine Beschwerden in diesem Monat'));
@@ -589,8 +603,17 @@ export const ComplaintsSystemView: React.FC<ComplaintsSystemViewProps> = ({
     } else {
       targetComplaintsToPrint = complaints.filter(c =>
         belongsToStage(c.gradeClass, targetManager) &&
-        (termFilter === 'all' || c.term === termFilter)
+        (termFilter === 'all' || c.term === termFilter) &&
+        (!embeddedTeacherId || c.teacherId === embeddedTeacherId) &&
+        (directionFilter === 'all' || c.direction === directionFilter) &&
+        (embeddedTeacherId || teacherFilter === 'all' || c.teacherId === teacherFilter) &&
+        (classFilter === 'all' || normalizeClassCode(c.gradeClass) === normalizeClassCode(classFilter)) &&
+        (monthFilter === 'all' || c.month === monthFilter)
       );
+      if (targetComplaintsToPrint.length === 0 && selectedVisits.length === 0) {
+        showToast(_t('لا توجد شكاوى في هذا الفصل — لم يُطبع تقرير فارغ', 'No complaints in this term — no empty report printed', 'Keine Beschwerden in diesem Halbjahr'));
+        return;
+      }
     }
 
     // S8-89: generate/print FIRST; mark sent only after it succeeds.
@@ -620,27 +643,22 @@ export const ComplaintsSystemView: React.FC<ComplaintsSystemViewProps> = ({
 
     if (dispatchReportType === 'weekly') {
       const nowIso = new Date().toISOString();
-      if (targetComplaintsToPrint.length > 0) {
-        const dispatchedIds = new Set(targetComplaintsToPrint.map(c => c.id));
-        persistComplaints(complaints.map(c =>
-          dispatchedIds.has(c.id)
-            ? { ...c, weeklyReportSent: true, weeklyReportDate: nowIso }
-            : c
-        ));
-      }
-      if (selectedVisits.length > 0 && profile?.schoolSettings) {
-        const selectedSet = new Set(selectedVisits.map(v => v.id));
-        updateProfile({
-          schoolSettings: {
-            ...profile.schoolSettings,
-            visitRecords: allVisits.map(v =>
-              selectedSet.has(v.id)
-                ? { ...v, weeklyReportSent: true, weeklyReportDate: nowIso }
-                : v
-            )
-          }
-        });
-      }
+      // Review20 fix2 (army25 #8): ONE combined write for complaints +
+      // visit sent-flags — two stale-spread writes raced and the last
+      // one reverted the other.
+      const dispatchedIds = new Set(targetComplaintsToPrint.map(c => c.id));
+      const selectedSet = new Set(selectedVisits.map(v => v.id));
+      persistComplaints(
+        complaints.map(c => dispatchedIds.has(c.id)
+          ? { ...c, weeklyReportSent: true, weeklyReportDate: nowIso }
+          : c),
+        selectedVisits.length > 0 ? {
+          visitRecords: allVisits.map(v =>
+            selectedSet.has(v.id)
+              ? { ...v, weeklyReportSent: true, weeklyReportDate: nowIso }
+              : v)
+        } : undefined
+      );
       showToast(_t('تم اعتماد وإرسال تقرير مدير المرحلة بنجاح', 'Dispatched report to Stage Manager successfully', 'Bericht gesendet'));
     }
 
@@ -871,8 +889,8 @@ export const ComplaintsSystemView: React.FC<ComplaintsSystemViewProps> = ({
             </button>
           </div>
         ) : (
-          <div className="max-h-[550px] overflow-y-auto scrollbar-thin">
-            <table className="w-full text-right border-collapse text-[11px]">
+          <div className="max-h-[550px] overflow-auto scrollbar-thin">
+            <table className="w-full min-w-[760px] text-right border-collapse text-[11px]">
               <thead className="sticky top-0 z-10 bg-surface-hover/95 backdrop-blur border-b border-surface-border text-[11px] font-bold text-text-muted uppercase tracking-wider">
                 <tr>
                   <th className="py-2.5 px-3 w-10 text-center border-r border-surface-border/50">#</th>
@@ -965,14 +983,14 @@ export const ComplaintsSystemView: React.FC<ComplaintsSystemViewProps> = ({
                         <div className="flex items-center justify-center gap-1">
                           <button
                             onClick={() => handleOpenEditModal(c)}
-                            className="p-1 hover:bg-surface-hover text-text-muted hover:text-primary rounded-lg transition-colors cursor-pointer"
+                            className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center hover:bg-surface-hover text-text-muted hover:text-primary rounded-lg transition-colors cursor-pointer"
                             title={_t('تعديل', 'Edit', 'Bearbeiten')}
                           >
                             <Edit3 className="w-3.5 h-3.5" />
                           </button>
                           <button
                             onClick={() => setComplaintToDelete(c)}
-                            className="p-1 hover:bg-rose-500/10 text-text-muted hover:text-rose-600 rounded-lg transition-colors cursor-pointer"
+                            className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center hover:bg-rose-500/10 text-text-muted hover:text-rose-600 rounded-lg transition-colors cursor-pointer"
                             title={_t('حذف', 'Delete', 'Löschen')}
                           >
                             <Trash2 className="w-3.5 h-3.5" />
@@ -991,7 +1009,7 @@ export const ComplaintsSystemView: React.FC<ComplaintsSystemViewProps> = ({
       {/* ================= MODAL 1: ADD / EDIT COMPLAINT FORM ================= */}
       {isAddModalOpen && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 animate-fade-in">
-          <div className="bg-surface border border-surface-border rounded-xl w-full max-w-xl p-2.5 sm:p-3 shadow-2xl space-y-2 max-h-[90vh] overflow-y-auto">
+          <div className="bg-surface border border-surface-border rounded-xl w-full max-w-xl p-2.5 sm:p-3 shadow-2xl space-y-2 max-h-[90dvh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-surface-border pb-3">
               <h3 className="text-[11px] sm:text-base font-black text-text-main flex items-center gap-2">
                 <AlertTriangle className="w-3.5 h-3.5 text-rose-600" />
@@ -1354,7 +1372,7 @@ export const ComplaintsSystemView: React.FC<ComplaintsSystemViewProps> = ({
       {/* ================= MODAL 2: STAGE MANAGER REPORT DISPATCH MODAL ================= */}
       {isDispatchReportModalOpen && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 animate-fade-in">
-          <div className="bg-surface border border-surface-border rounded-xl w-full max-w-lg p-3 shadow-2xl space-y-2">
+          <div className="bg-surface border border-surface-border rounded-xl w-full max-w-lg p-3 shadow-2xl space-y-2 max-h-[90dvh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-surface-border pb-3">
               <h3 className="text-[11px] sm:text-base font-black text-text-main flex items-center gap-2">
                 <Printer className="w-3.5 h-3.5 text-emerald-600" />

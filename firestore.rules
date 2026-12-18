@@ -273,19 +273,23 @@ service cloud.firestore {
         isTeacher() ||
         resource.data.get('createdByUid', '') == request.auth.uid
       );
+      // FIX165-J: list is teacher-only (was: any account listing its
+      // own drafts — a quota-burn surface, see create below).
       allow list: if isTeacher();
-      allow list: if isSignedIn() && resource.data.createdByUid == request.auth.uid;
       // Review14 #7: publishing is teacher-only (single-teacher app, see
       // isTeacher). Any self-registered account could otherwise publish
       // a set on the official domain under a teacher-suggesting
-      // createdByTeacherName. Unpublished own drafts stay allowed.
-      allow create: if isSignedIn()
+      // createdByTeacherName.
+      // FIX165-J (team15 P2): unpublished own drafts are teacher-only
+      // too — rules cannot count docs, so any self-registered account
+      // could write unbounded 500k-char drafts and burn the shared
+      // free-tier quota/storage homework, portal and MCP depend on.
+      allow create: if isTeacher()
         && isValidId(setId)
         && isValidLernstudioSet(incoming())
         && incoming().id == setId
-        && incoming().createdByUid == request.auth.uid
-        && (incoming().get('published', false) != true || isTeacher());
-      allow update: if isSignedIn()
+        && incoming().createdByUid == request.auth.uid;
+      allow update: if isTeacher()
         && isValidId(setId)
         && isValidLernstudioSet(incoming())
         && incoming().id == setId
@@ -673,25 +677,33 @@ service cloud.firestore {
     // create/update with an ownerUid match and pinned keys. No delete, no
     // list (one doc per teacher, read by id).
     match /finance_snapshots/{ownerUid} {
-      allow get: if isSignedIn()
+      // FIX165-J (team15 P2): teacher-only like the capability
+      // collections — any self-registered account could otherwise
+      // write its own snapshot doc (accounts list was also uncapped)
+      // against the shared quota. One doc per teacher, read by id.
+      allow get: if isTeacher()
         && existing().ownerUid == request.auth.uid;
 
-      allow create: if isSignedIn()
+      allow create: if isTeacher()
         && isValidId(ownerUid)
         && incoming().keys().hasOnly(['ownerUid', 'accounts', 'updatedAt'])
         && incoming().ownerUid == request.auth.uid
         && incoming().ownerUid == ownerUid
         && incoming().accounts is list
-        && incoming().updatedAt is string;
+        && incoming().accounts.size() <= 200
+        && incoming().updatedAt is string
+        && incoming().updatedAt.size() <= 64;
 
-      allow update: if isSignedIn()
+      allow update: if isTeacher()
         && isValidId(ownerUid)
         && incoming().keys().hasOnly(['ownerUid', 'accounts', 'updatedAt'])
         && existing().ownerUid == request.auth.uid
         && incoming().ownerUid == existing().ownerUid
         && incoming().ownerUid == ownerUid
         && incoming().accounts is list
-        && incoming().updatedAt is string;
+        && incoming().accounts.size() <= 200
+        && incoming().updatedAt is string
+        && incoming().updatedAt.size() <= 64;
     }
 
     // Student Submissions (Strictly readable/deletable only by owning teacher.
@@ -715,16 +727,19 @@ service cloud.firestore {
     }
 
     // Teacher Workspace Sync Chunks (Strictly isolated by owning teacher)
+    // FIX165-J (team15 P2): teacher-only — rules cannot count docs, so
+    // any self-registered account could write unbounded 750k-char
+    // chunks and exhaust the shared free-tier quota/storage.
     match /workspace_chunks/{chunkId} {
-      allow get, list: if isSignedIn() && existing().ownerUid == request.auth.uid;
+      allow get, list: if isTeacher() && existing().ownerUid == request.auth.uid;
 
-      allow create: if isSignedIn()
+      allow create: if isTeacher()
         && isValidId(chunkId)
         && isValidWorkspaceChunk(incoming())
         && incoming().id == chunkId
         && incoming().ownerUid == request.auth.uid;
 
-      allow update: if isSignedIn()
+      allow update: if isTeacher()
         && isValidId(chunkId)
         && isValidWorkspaceChunk(incoming())
         && incoming().id == chunkId
@@ -750,23 +765,35 @@ service cloud.firestore {
     // path is usable; legacy-path data can no longer be restored or deleted
     // through these rules.
     match /user_workspaces/{uid}/categories/{docId} {
-      allow get: if isOwner(uid)
+      // FIX165-J (team15 P2): teacher-only, same quota reasoning as
+      // workspace_chunks above.
+      // FIX165-F (review26 P2): resource == null must be allowed —
+      // without it existing() errors on a missing doc and the get is
+      // DENIED instead of returning exists() == false, so a fresh
+      // workspace's missing sync_control_chunk_0 read as
+      // "paused + error", manual reactivation was gated off in
+      // exactly that state, and cloud sync could never start (same
+      // trap fixed for lernstudio_sets/mirror_settings). The path is
+      // the caller's own uid, so no existence oracle beyond one's
+      // own workspace. This also unblocks the generation-guarded
+      // transactions' control/target doc gets on first upload.
+      allow get: if isOwner(uid) && isTeacher()
         && isValidId(docId)
-        && existing().ownerUid == uid;
+        && (resource == null || existing().ownerUid == uid);
       // S8-72: list is the unfiltered collection read under the owner's
       // own path; isOwner(uid) is proved by the query path itself, while
       // isValidId(docId)/ownerUid conditions made every list fail. Writes
       // below still require ownerUid == uid, so no foreign doc can be
       // planted under this path.
-      allow list: if isOwner(uid);
+      allow list: if isOwner(uid) && isTeacher();
 
-      allow create: if isOwner(uid)
+      allow create: if isOwner(uid) && isTeacher()
         && isValidId(docId)
         && isValidWorkspaceChunk(incoming())
         && incoming().id == docId
         && incoming().ownerUid == uid;
 
-      allow update: if isOwner(uid)
+      allow update: if isOwner(uid) && isTeacher()
         && isValidId(docId)
         && isValidWorkspaceChunk(incoming())
         && incoming().id == docId

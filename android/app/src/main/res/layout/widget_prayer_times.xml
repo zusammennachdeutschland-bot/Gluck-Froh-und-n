@@ -6,11 +6,15 @@
     android:orientation="vertical"
     android:gravity="center"
     android:padding="12dp"
-    android:background="#2A0A0A">
+    android:background="#2A0A0A"
+    android:contentDescription="@string/widget_name_prayer_times">
 
     <TextView
         android:id="@+id/prayer_next_name"
-        android:layout_width="wrap_content"
+        android:layout_width="match_parent"
+        android:gravity="center"
+        android:maxLines="1"
+        android:ellipsize="end"
         android:layout_height="wrap_content"
         android:text="مواقيت الصلاة"
         android:textColor="#FFFFFF"
@@ -19,7 +23,10 @@
 
     <TextView
         android:id="@+id/prayer_next_time"
-        android:layout_width="wrap_content"
+        android:layout_width="match_parent"
+        android:gravity="center"
+        android:maxLines="1"
+        android:ellipsize="end"
         android:layout_height="wrap_content"
         android:text=""
         android:textColor="#FFE9A8"
@@ -28,7 +35,10 @@
 
     <TextView
         android:id="@+id/prayer_countdown"
-        android:layout_width="wrap_content"
+        android:layout_width="match_parent"
+        android:gravity="center"
+        android:maxLines="1"
+        android:ellipsize="end"
         android:layout_height="wrap_content"
         android:text=""
         android:textColor="#F5D5D5"
@@ -36,7 +46,10 @@
 
     <TextView
         android:id="@+id/prayer_city_hijri"
-        android:layout_width="wrap_content"
+        android:layout_width="match_parent"
+        android:gravity="center"
+        android:maxLines="1"
+        android:ellipsize="end"
         android:layout_height="wrap_content"
         android:text=""
         android:textColor="#D8A7A7"

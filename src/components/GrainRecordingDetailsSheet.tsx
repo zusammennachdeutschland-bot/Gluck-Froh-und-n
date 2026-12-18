@@ -151,6 +151,7 @@ export const GrainRecordingDetailsSheet: React.FC<GrainRecordingDetailsSheetProp
       onBack={onClose}
       backLabel={tr('رجوع', 'Back', 'Zurück')}
       width="narrow"
+      flushBottom
     >
       <div
         className="w-full flex-1 min-h-0 bg-surface flex flex-col overflow-hidden"
@@ -326,9 +327,9 @@ export const GrainRecordingDetailsSheet: React.FC<GrainRecordingDetailsSheetProp
               {canRetry && (
                 <button
                   type="button"
-                  disabled={isRetrying}
-                  onClick={() => onRetryProcessing(entry)}
-                  className="text-xs font-semibold text-primary hover:underline flex items-center gap-1 disabled:opacity-50 cursor-pointer min-h-[36px] px-1"
+                  aria-disabled={isRetrying}
+                  onClick={() => { if (!isRetrying) onRetryProcessing(entry); }}
+                  className="text-xs font-semibold text-primary hover:underline flex items-center gap-1 aria-disabled:opacity-50 disabled:opacity-50 cursor-pointer min-h-[36px] px-1"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${isRetrying ? 'animate-spin' : ''}`} />
                   <span>{tr('إعادة المعالجة', 'Retry Processing', 'Wiederholen')}</span>
@@ -638,9 +639,9 @@ export const GrainRecordingDetailsSheet: React.FC<GrainRecordingDetailsSheetProp
                   <div className="mt-2.5 p-3.5 rounded-xl border border-surface-border bg-background/40 space-y-3">
                     <button
                       type="button"
-                      disabled={isGeneratingDraft}
-                      onClick={() => onGenerateDraft(entry)}
-                      className="min-h-[44px] px-4 rounded-xl bg-primary hover:bg-primary-hover disabled:opacity-50 text-primary-fg text-xs font-semibold cursor-pointer transition-colors"
+                      aria-disabled={isGeneratingDraft}
+                      onClick={() => { if (!isGeneratingDraft) onGenerateDraft(entry); }}
+                      className="min-h-[44px] px-4 rounded-xl bg-primary hover:bg-primary-hover aria-disabled:opacity-50 disabled:opacity-50 text-primary-fg text-xs font-semibold cursor-pointer transition-colors"
                     >
                       {isGeneratingDraft
                         ? tr('جارٍ التوليد...', 'Generating...', 'Wird erstellt...')
@@ -666,7 +667,7 @@ export const GrainRecordingDetailsSheet: React.FC<GrainRecordingDetailsSheetProp
                             type="button"
                             disabled={Boolean(draftApprovedMessage)}
                             onClick={() => onApproveLernstudioSet(entry)}
-                            className="min-h-[44px] px-3.5 rounded-xl bg-primary hover:bg-primary-hover disabled:opacity-50 text-primary-fg text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors"
+                            className="min-h-[44px] px-3.5 rounded-xl bg-primary hover:bg-primary-hover aria-disabled:opacity-50 disabled:opacity-50 text-primary-fg text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors"
                           >
                             <Gamepad2 className="w-3.5 h-3.5" />
                             <span>{tr('إنشاء مجموعة Lernstudio', 'Create Lernstudio Set', 'Lernstudio-Set erstellen')}</span>

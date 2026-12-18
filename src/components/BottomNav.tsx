@@ -8,7 +8,7 @@ import {
 import { calculateDuePaymentCycles } from '../utils/paymentUtils';
 import { ReorderBottomNavModal } from './ReorderBottomNavModal';
 import { usePendingUpdateAlert } from '../shared/appUpdateAlert';
-import { initialDockMorphState, nextDockMorphState, anchorDockMorphState, resetDockMorphState, dockScaleForProgress, dockIconScaleForProgress, DOCK_FULL_WIDTH, DOCK_MORPH_SMOOTH_MS, DOCK_COMPACT_DROP_PX } from '../utils/dockMorph';
+import { initialDockMorphState, nextDockMorphState, anchorDockMorphState, resetDockMorphState, dockScaleForProgress, DOCK_FULL_WIDTH, DOCK_MORPH_SMOOTH_MS, DOCK_COMPACT_DROP_PX } from '../utils/dockMorph';
 import { visibleBottomNavIds, dockPillGeometry } from '../utils/bottomNavTabs';
 
 export const BottomNav: React.FC = () => {
@@ -56,8 +56,7 @@ export const BottomNav: React.FC = () => {
   // progress eases toward the target in rAF and writes transforms
   // straight to the DOM: zero React re-renders while scrolling.
   const dockMorphRef = useRef(initialDockMorphState);
-  const dockElRef = useRef<HTMLDivElement | null>(null);
-  const dockIconElsRef = useRef<Array<HTMLElement | null>>([]);
+  const dockElRef = useRef<HTMLElement | null>(null);
   const renderedProgressRef = useRef(0);
   const morphRafRef = useRef(0);
   const scrollElRef = useRef<HTMLElement | null>(null);
@@ -66,13 +65,14 @@ export const BottomNav: React.FC = () => {
   const applyDockProgress = (progress: number) => {
     const dock = dockElRef.current;
     if (dock) {
+      // Uniform scale (device bug 2026-12-18): scaleX alone shrank
+      // only the width — height stayed full, so the pill/icons sat
+      // in a tall distorted bar. One scale factor for both axes
+      // shrinks width AND height proportionally; icons, pill and
+      // badges shrink with it, undistorted (no counter-scale).
       dock.style.transform =
         `translateY(${(progress * DOCK_COMPACT_DROP_PX).toFixed(2)}px) ` +
-        `scaleX(${dockScaleForProgress(progress).toFixed(4)}) translateZ(0)`;
-    }
-    const iconScale = dockIconScaleForProgress(progress).toFixed(4);
-    for (const el of dockIconElsRef.current) {
-      if (el) el.style.transform = `scaleX(${iconScale})`;
+        `scale(${dockScaleForProgress(progress).toFixed(4)}) translateZ(0)`;
     }
   };
 
@@ -107,10 +107,14 @@ export const BottomNav: React.FC = () => {
       if (!pending) return;
       const { el, y } = pending;
       pending = null;
-      if (Date.now() < ignoreScrollUntilRef.current) {
-        // Page switch settling: re-anchor only, never move.
+      if (Date.now() < ignoreScrollUntilRef.current || reducedMotionRef.current) {
+        // Page switch settling / reduced motion: re-anchor only, never
+        // move — and never accumulate progress while reduced motion is
+        // on, or turning it off shrank the dock with no scroll at all
+        // (army30 #13).
         scrollElRef.current = el;
-        dockMorphRef.current = anchorDockMorphState(dockMorphRef.current, y);
+        dockMorphRef.current = anchorDockMorphState(
+          reducedMotionRef.current ? resetDockMorphState() : dockMorphRef.current, y);
         return;
       }
       if (scrollElRef.current !== el) {
@@ -152,15 +156,19 @@ export const BottomNav: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTab]);
 
-  // Re-assert the manual transform after any re-render (tab count /
-  // badge changes mount fresh icon spans at scaleX(1)).
+  // Re-assert the manual transform after any re-render (React may
+  // rewrite the style prop back to the expanded transform).
   useEffect(() => {
     applyDockProgress(renderedProgressRef.current);
   });
 
-  // Reduced motion turning on: settle back to full width.
+  // Reduced motion turning on: settle back to full width and drop any
+  // accumulated progress so turning it off cannot shrink unprompted.
   useEffect(() => {
-    if (prefersReducedMotion) animateDockProgress();
+    if (prefersReducedMotion) {
+      dockMorphRef.current = resetDockMorphState();
+      animateDockProgress();
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [prefersReducedMotion]);
 
@@ -278,6 +286,12 @@ export const BottomNav: React.FC = () => {
   // every count/position, full or shrunk; hidden when the current page
   // is outside the chosen dock tabs.
   const pill = dockPillGeometry(dockTabs.length, dockTabIds.indexOf(activeTab));
+  // Army30 #13: leaving the dock tabs hid the pill at leftPercent 0, so
+  // it slid to the edge while fading. Keep the last visible geometry
+  // and fade in place instead.
+  const lastVisiblePillRef = useRef(pill);
+  if (pill.visible) lastVisiblePillRef.current = pill;
+  const pillShown = pill.visible ? pill : lastVisiblePillRef.current;
 
   const handleTabClick = (tabId: string, btn: HTMLButtonElement) => {
     if (tabId === activeTab) return;
@@ -314,10 +328,11 @@ export const BottomNav: React.FC = () => {
       <div className="absolute bottom-[calc(12px+env(safe-area-inset-bottom,0px))] left-1 sm:left-4 right-1 sm:right-4 z-40 max-w-lg mx-auto select-none pointer-events-none">
         <div className="relative w-full flex justify-center">
           {/* Floating Dock container (mostly opaque, no backdrop blur) */}
-          <div
+          <nav
             ref={dockElRef}
+            aria-label={_t('التنقل الرئيسي', 'Main navigation', 'Hauptnavigation')}
             dir="ltr"
-            className="bg-white/95 dark:bg-black border border-white/40 dark:border-white/10 rounded-[26px] shadow-[0_14px_36px_-6px_rgba(0,0,0,0.28),0_4px_12px_-2px_rgba(0,0,0,0.16),inset_0_1px_1px_0_rgba(255,255,255,0.4)] dark:shadow-[0_14px_36px_-6px_rgba(0,0,0,0.65),0_4px_12px_-2px_rgba(0,0,0,0.5),inset_0_1px_1px_0_rgba(255,255,255,0.08)] py-1.5 flex items-center pointer-events-auto relative overflow-hidden"
+            className="bg-white dark:bg-black border border-white/40 dark:border-white/10 rounded-[26px] shadow-[0_14px_36px_-6px_rgba(0,0,0,0.28),0_4px_12px_-2px_rgba(0,0,0,0.16),inset_0_1px_1px_0_rgba(255,255,255,0.4)] dark:shadow-[0_14px_36px_-6px_rgba(0,0,0,0.65),0_4px_12px_-2px_rgba(0,0,0,0.5),inset_0_1px_1px_0_rgba(255,255,255,0.08)] py-1.5 flex items-center pointer-events-auto relative overflow-hidden"
             style={{
               // NO backdrop-filter (lag fix 2026-12-17): blurred bar
               // over scrolling cards re-blurs every frame in WebView.
@@ -325,9 +340,11 @@ export const BottomNav: React.FC = () => {
               // applyDockProgress per rAF — NO CSS transition here (a
               // transition restarts/lags behind the finger, which is
               // what made it feel delayed then jump). Width never
-              // animates; scaleX only, icons counter-scale.
-              transform: 'translateY(0px) scaleX(1) translateZ(0)',
-              transformOrigin: 'center',
+              // animates; uniform scale() only (width+height shrink
+              // together, anchored to the bottom edge so the shrunk
+              // dock keeps its bottom position + drop).
+              transform: 'translateY(0px) scale(1) translateZ(0)',
+              transformOrigin: 'center bottom',
               width: DOCK_FULL_WIDTH,
               willChange: 'transform',
             }}
@@ -340,17 +357,19 @@ export const BottomNav: React.FC = () => {
               aria-hidden="true"
               className="liquid-glass-pill pointer-events-none absolute top-1/2 -mt-[17px] h-[34px] rounded-full z-[1]"
               style={{
-                left: `${pill.leftPercent}%`,
-                width: pill.widthCss,
+                left: `${pillShown.leftPercent}%`,
+                width: pillShown.widthCss,
                 opacity: pill.visible ? 1 : 0,
                 transform: 'translateX(-50%)',
                 transition: prefersReducedMotion
                   ? 'none'
-                  : 'left 180ms ease-out, opacity 120ms ease-out',
+                  : pill.visible
+                    ? 'left 180ms ease-out, opacity 120ms ease-out'
+                    : 'opacity 120ms ease-out',
               }}
             />
 
-            {dockTabs.map((tab, tabIndex) => {
+            {dockTabs.map((tab) => {
               const IconComponent = tab.icon;
               const isActive = activeTab === tab.id;
               return (
@@ -360,14 +379,10 @@ export const BottomNav: React.FC = () => {
                   className="relative z-[2] flex flex-1 min-w-0 items-center justify-center min-h-[44px] rounded-full cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                   style={{ WebkitTapHighlightColor: 'transparent' }}
                   title={tab.label}
-                  aria-label={tab.label}
+                  aria-label={(tab as any).badge ? `${tab.label} (${(tab as any).badge})` : tab.label}
                   aria-current={isActive ? 'page' : undefined}
                 >
-                  <span
-                    ref={(el) => { dockIconElsRef.current[tabIndex] = el; }}
-                    className="relative inline-flex"
-                    style={{ transform: 'scaleX(1)', willChange: 'transform' }}
-                  >
+                  <span className="relative inline-flex">
                     <IconComponent
                       className={`w-5 h-5 transition-colors duration-150 ${
                         isActive
@@ -376,7 +391,7 @@ export const BottomNav: React.FC = () => {
                       }`}
                     />
                     {(tab as any).badge && (
-                      <span className={`absolute -top-1.5 -right-2 text-[10px] font-bold px-1 min-w-[16px] h-[16px] rounded-full flex items-center justify-center shadow-xs ${isActive ? 'bg-primary-fg text-primary' : 'bg-primary text-primary-fg'}`}>
+                      <span aria-hidden="true" className={`absolute -top-1.5 -right-2 text-[10px] font-bold px-1 min-w-[16px] h-[16px] rounded-full flex items-center justify-center shadow-xs ${isActive ? 'bg-primary-fg text-primary' : 'bg-primary text-primary-fg'}`}>
                         {(tab as any).badge}
                       </span>
                     )}
@@ -384,7 +399,7 @@ export const BottomNav: React.FC = () => {
                 </button>
               );
             })}
-          </div>
+          </nav>
         </div>
       </div>
 

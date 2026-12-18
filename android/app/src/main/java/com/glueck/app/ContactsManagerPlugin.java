@@ -183,6 +183,30 @@ public class ContactsManagerPlugin extends Plugin {
                 Log.w(TAG, "Failed to query raw contacts accounts info", e);
             }
 
+            // 2b. FIX165-J (team23 P3-9): read existing notes back so
+            // the UI/service can see (and preserve) a note the teacher
+            // already kept on the contact instead of overwriting it.
+            try {
+                String noteSelection = Data.MIMETYPE + " = ?";
+                try (Cursor noteCursor = resolver.query(Data.CONTENT_URI,
+                        new String[] { Data.CONTACT_ID, Note.NOTE },
+                        noteSelection, new String[] { Note.CONTENT_ITEM_TYPE }, null)) {
+                    if (noteCursor != null) {
+                        while (noteCursor.moveToNext()) {
+                            String cId = noteCursor.getString(0);
+                            String noteText = noteCursor.getString(1);
+                            if (cId != null && noteText != null && !noteText.trim().isEmpty()
+                                    && contactMap.containsKey(cId)
+                                    && !contactMap.get(cId).has("note")) {
+                                contactMap.get(cId).put("note", noteText);
+                            }
+                        }
+                    }
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "Failed to query contact notes", e);
+            }
+
             // 3. Assemble final result array
             for (JSObject obj : contactMap.values()) {
                 contactsArray.put(obj);
@@ -336,20 +360,30 @@ public class ContactsManagerPlugin extends Plugin {
 
         if (note != null && !note.trim().isEmpty()) {
             long noteRowId = -1;
-            try (Cursor c = resolver.query(Data.CONTENT_URI, new String[] { BaseColumns._ID },
+            String existingNote = null;
+            try (Cursor c = resolver.query(Data.CONTENT_URI, new String[] { BaseColumns._ID, Note.NOTE },
                     nameWhere, new String[] { String.valueOf(rawContactId), Note.CONTENT_ITEM_TYPE }, null)) {
-                if (c != null && c.moveToFirst()) noteRowId = c.getLong(0);
+                if (c != null && c.moveToFirst()) {
+                    noteRowId = c.getLong(0);
+                    existingNote = c.getString(1);
+                }
             }
+            // FIX165-J (team23 P3-9): never destroy a note the teacher
+            // already kept on this contact — append the Glueck block
+            // to it, and skip the write when it is already there.
+            String mergedNote = mergeContactNote(existingNote, note.trim());
             if (noteRowId >= 0) {
-                ops.add(ContentProviderOperation.newUpdate(Data.CONTENT_URI)
-                    .withSelection(BaseColumns._ID + " = ?", new String[] { String.valueOf(noteRowId) })
-                    .withValue(Note.NOTE, note.trim())
-                    .build());
+                if (existingNote == null || !mergedNote.equals(existingNote.trim())) {
+                    ops.add(ContentProviderOperation.newUpdate(Data.CONTENT_URI)
+                        .withSelection(BaseColumns._ID + " = ?", new String[] { String.valueOf(noteRowId) })
+                        .withValue(Note.NOTE, mergedNote)
+                        .build());
+                }
             } else {
                 ops.add(ContentProviderOperation.newInsert(Data.CONTENT_URI)
                     .withValue(Data.RAW_CONTACT_ID, rawContactId)
                     .withValue(Data.MIMETYPE, Note.CONTENT_ITEM_TYPE)
-                    .withValue(Note.NOTE, note.trim())
+                    .withValue(Note.NOTE, mergedNote)
                     .build());
             }
         }
@@ -469,6 +503,17 @@ public class ContactsManagerPlugin extends Plugin {
             Log.e(TAG, "Failed to open contact editor", e);
             call.reject("Cannot open contact editor: " + e.getMessage());
         }
+    }
+
+    /** FIX165-J (team23 P3-9): append-only note merge, mirroring
+     *  mergeContactNote in contactsSyncService.ts. */
+    static String mergeContactNote(String existing, String suggested) {
+        String current = existing == null ? "" : existing.trim();
+        String addition = suggested == null ? "" : suggested.trim();
+        if (addition.isEmpty()) return current;
+        if (current.isEmpty()) return addition;
+        if (current.contains(addition)) return current;
+        return current + "\n" + addition;
     }
 
     private boolean applyContactCreation(String displayName, String phoneNumber, String note)

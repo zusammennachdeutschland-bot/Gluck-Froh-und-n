@@ -19,6 +19,8 @@ const PRUNABLE_FILES = [
   'server.cjs.map',
   'logo.svg',
   'logo.png',
+  'alsunLogo.svg',
+  path.join('assets', 'games', 'asset_provenance.json'),
   // NOTE: 'icon.png', 'pwa-192x192.png', 'pwa-512x512.png' and
   // 'assets/brand/teacher-crest-logo.png' are intentionally NOT pruned:
   // notificationService.ts (icon: '/icon.png'), alarmAudioService.ts /

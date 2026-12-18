@@ -34,7 +34,7 @@ export function resolveQuickLessonPayment(
 }
 
 export const AddQuickLessonModal: React.FC<AddQuickLessonModalProps> = ({ onClose }) => {
-  const { addQuickLesson, profile, groups, groupWeeklySessions, getFullLessonsSnapshot, t, _t } = useApp();
+  const { addQuickLesson, profile, groups, students, groupWeeklySessions, getFullLessonsSnapshot, t, _t } = useApp();
 
   const todayStr = formatLocalDate();
 
@@ -70,6 +70,8 @@ export const AddQuickLessonModal: React.FC<AddQuickLessonModalProps> = ({ onClos
     // checkOverlap also refuses deleted rows).
     const lessonsOnDate = getLessonsForDate(date, getFullLessonsSnapshot(), groups, groupWeeklySessions, {
       defaultZoomLink: profile.defaultZoomLink,
+      // CROSS165-X1: phantom lessons must not block the slot.
+      students,
     });
     return lessonsOnDate.find(l => l.status !== 'cancelled' && !l.deleted && checkOverlap(dummyLesson, l));
   };
@@ -109,9 +111,9 @@ export const AddQuickLessonModal: React.FC<AddQuickLessonModalProps> = ({ onClos
       onClick={onClose} 
       className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center pt-[max(24px,env(safe-area-inset-top,24px))] overflow-y-auto font-sans p-0 sm:p-4 pb-0"
     >
-      <div 
+      <div role="dialog" aria-modal="true" aria-label={t('quick_lesson_modal_title')} 
         onClick={(e) => e.stopPropagation()} 
-        className="bg-surface border border-surface-border rounded-t-[28px] sm:rounded-xl pb-safe-bottom sm:pb-0 mb-0 w-full max-w-md shadow-2xl overflow-hidden animate-scale-up"
+        className="bg-surface border border-surface-border rounded-t-[28px] sm:rounded-xl pb-safe-bottom sm:pb-0 mb-0 max-h-[calc(100dvh-max(24px,env(safe-area-inset-top,24px)))] overflow-y-auto overscroll-contain w-full max-w-md shadow-2xl overflow-x-hidden animate-scale-up"
       >
         <div data-sheet-handle className="w-12 h-1.5 bg-slate-200 dark:bg-slate-800 rounded-full mx-auto mt-2.5 mb-1 sm:hidden shrink-0" />
         {/* Header */}
@@ -122,7 +124,7 @@ export const AddQuickLessonModal: React.FC<AddQuickLessonModalProps> = ({ onClos
             </div>
             <h2 className="text-xs sm:text-sm font-black text-text-main">{t('quick_lesson_modal_title')}</h2>
           </div>
-          <button onClick={onClose} className="p-1 text-text-muted/70 hover:text-slate-600 dark:hover:text-primary hover:bg-background dark:hover:bg-slate-800 rounded-lg transition-all cursor-pointer">
+          <button onClick={onClose} aria-label="Close" className="min-w-11 min-h-11 flex items-center justify-center shrink-0 text-text-muted/70 hover:text-slate-600 dark:hover:text-primary hover:bg-background dark:hover:bg-slate-800 rounded-lg transition-all cursor-pointer">
             <X className="w-4 h-4" />
           </button>
         </div>
@@ -130,45 +132,45 @@ export const AddQuickLessonModal: React.FC<AddQuickLessonModalProps> = ({ onClos
         <form onSubmit={handleSubmit} className="p-3.5 sm:p-5 space-y-3 sm:space-y-3.5 max-h-[78vh] overflow-y-auto">
           {/* Required: Student Name */}
           <div className="space-y-1">
-            <label className="text-xs font-bold text-text-main flex items-center gap-1">
+            <label htmlFor="fld-addquicklessonmodal-1" className="text-xs font-bold text-text-main flex items-center gap-1">
               <User className="w-3.5 h-3.5 text-primary" />
               <span>{t('students_student_name')} *</span>
             </label>
-            <input
+            <input id="fld-addquicklessonmodal-1"
               type="text"
               required
               placeholder="e.g. Karim Ahmed"
               value={studentName}
               onChange={(e) => setStudentName(e.target.value)}
-              className="w-full bg-surface-hover text-text-main text-xs font-bold p-2.5 rounded-lg border border-surface-border/80 dark:border-surface-border-soft/80 focus:bg-surface dark:focus:bg-slate-900 focus:outline-none focus:ring-2 focus:ring-primary/10 focus:border-primary-border transition-colors"
+              className="w-full bg-surface-hover text-text-main text-xs font-bold p-2.5 min-h-11 rounded-lg border border-surface-border/80 dark:border-surface-border-soft/80 focus:bg-surface dark:focus:bg-slate-900 focus:outline-none focus:ring-2 focus:ring-primary/10 focus:border-primary-border transition-colors"
             />
           </div>
 
           {/* Optional Phones */}
           <div className="grid grid-cols-2 gap-2">
             <div className="space-y-1">
-              <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 flex items-center gap-1">
+              <label htmlFor="fld-addquicklessonmodal-2" className="text-[11px] font-bold text-slate-600 dark:text-slate-300 flex items-center gap-1">
                 <Phone className="w-3 h-3 text-text-muted/70" /> {t('students_student_phone')}
               </label>
-              <input
+              <input id="fld-addquicklessonmodal-2"
                 type="tel"
                 placeholder="+20 100 123 4567"
                 value={quickStudentPhone}
                 onChange={(e) => setQuickStudentPhone(e.target.value)}
-                className="w-full bg-surface-hover text-text-main text-xs font-mono p-2 rounded-lg border border-surface-border/80 dark:border-surface-border-soft/80 focus:bg-surface dark:focus:bg-slate-900 focus:outline-none focus:ring-2 focus:ring-primary/10 focus:border-primary-border transition-colors"
+                className="w-full bg-surface-hover text-text-main text-xs font-mono p-2 min-h-11 rounded-lg border border-surface-border/80 dark:border-surface-border-soft/80 focus:bg-surface dark:focus:bg-slate-900 focus:outline-none focus:ring-2 focus:ring-primary/10 focus:border-primary-border transition-colors"
               />
             </div>
 
             <div className="space-y-1">
-              <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 flex items-center gap-1">
+              <label htmlFor="fld-addquicklessonmodal-3" className="text-[11px] font-bold text-slate-600 dark:text-slate-300 flex items-center gap-1">
                 <Phone className="w-3 h-3 text-text-muted/70" /> {t('students_parent_phone')}
               </label>
-              <input
+              <input id="fld-addquicklessonmodal-3"
                 type="tel"
                 placeholder="+20 101 987 6543"
                 value={quickParentPhone}
                 onChange={(e) => setQuickParentPhone(e.target.value)}
-                className="w-full bg-surface-hover text-text-main text-xs font-mono p-2 rounded-lg border border-surface-border/80 dark:border-surface-border-soft/80 focus:bg-surface dark:focus:bg-slate-900 focus:outline-none focus:ring-2 focus:ring-primary/10 focus:border-primary-border transition-colors"
+                className="w-full bg-surface-hover text-text-main text-xs font-mono p-2 min-h-11 rounded-lg border border-surface-border/80 dark:border-surface-border-soft/80 focus:bg-surface dark:focus:bg-slate-900 focus:outline-none focus:ring-2 focus:ring-primary/10 focus:border-primary-border transition-colors"
               />
             </div>
           </div>
@@ -176,28 +178,28 @@ export const AddQuickLessonModal: React.FC<AddQuickLessonModalProps> = ({ onClos
           {/* Date & Time */}
           <div className="grid grid-cols-2 gap-2">
             <div className="space-y-1">
-              <label className="text-xs font-bold text-text-main flex items-center gap-1">
+              <label htmlFor="fld-addquicklessonmodal-4" className="text-xs font-bold text-text-main flex items-center gap-1">
                 <Calendar className="w-3.5 h-3.5 text-text-muted/70" /> {t('date')} *
               </label>
-              <input
+              <input id="fld-addquicklessonmodal-4"
                 type="date"
                 required
                 value={date}
                 onChange={(e) => setDate(e.target.value)}
-                className="w-full bg-surface-hover text-text-main text-xs font-mono font-bold p-2 rounded-lg border border-surface-border/80 dark:border-surface-border-soft/80 focus:bg-surface dark:focus:bg-slate-900 focus:outline-none focus:ring-2 focus:ring-primary/10 focus:border-primary-border transition-colors"
+                className="w-full bg-surface-hover text-text-main text-xs font-mono font-bold p-2 min-h-11 rounded-lg border border-surface-border/80 dark:border-surface-border-soft/80 focus:bg-surface dark:focus:bg-slate-900 focus:outline-none focus:ring-2 focus:ring-primary/10 focus:border-primary-border transition-colors"
               />
             </div>
 
             <div className="space-y-1">
-              <label className="text-xs font-bold text-text-main flex items-center gap-1">
+              <label htmlFor="fld-addquicklessonmodal-5" className="text-xs font-bold text-text-main flex items-center gap-1">
                 <Clock className="w-3.5 h-3.5 text-text-muted/70" /> {t('time')} *
               </label>
-              <input
+              <input id="fld-addquicklessonmodal-5"
                 type="time"
                 required
                 value={time}
                 onChange={(e) => setTime(e.target.value)}
-                className="w-full bg-surface-hover text-text-main text-xs font-mono font-bold p-2 rounded-lg border border-surface-border/80 dark:border-surface-border-soft/80 focus:bg-surface dark:focus:bg-slate-900 focus:outline-none focus:ring-2 focus:ring-primary/10 focus:border-primary-border transition-colors"
+                className="w-full bg-surface-hover text-text-main text-xs font-mono font-bold p-2 min-h-11 rounded-lg border border-surface-border/80 dark:border-surface-border-soft/80 focus:bg-surface dark:focus:bg-slate-900 focus:outline-none focus:ring-2 focus:ring-primary/10 focus:border-primary-border transition-colors"
               />
             </div>
           </div>
@@ -228,7 +230,7 @@ export const AddQuickLessonModal: React.FC<AddQuickLessonModalProps> = ({ onClos
               <button
                 type="button"
                 onClick={() => setType('online')}
-                className={`py-2 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer border ${
+                className={`min-h-11 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer border ${
                   type === 'online'
                     ? 'bg-slate-900 border-slate-900 text-white dark:bg-slate-100 dark:border-slate-100 dark:text-slate-900 shadow-2xs'
                     : 'bg-surface-hover border-surface-border/60 dark:border-surface-border-soft/60 text-text-muted hover:bg-slate-100 dark:hover:bg-slate-750'
@@ -240,7 +242,7 @@ export const AddQuickLessonModal: React.FC<AddQuickLessonModalProps> = ({ onClos
               <button
                 type="button"
                 onClick={() => setType('offline')}
-                className={`py-2 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer border ${
+                className={`min-h-11 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer border ${
                   type === 'offline'
                     ? 'bg-slate-900 border-slate-900 text-white dark:bg-slate-100 dark:border-slate-100 dark:text-slate-900 shadow-2xs'
                     : 'bg-surface-hover border-surface-border/60 dark:border-surface-border-soft/60 text-text-muted hover:bg-slate-100 dark:hover:bg-slate-750'
@@ -254,22 +256,22 @@ export const AddQuickLessonModal: React.FC<AddQuickLessonModalProps> = ({ onClos
           {/* Fee & Payment Status */}
           <div className="grid grid-cols-2 gap-2">
             <div className="space-y-1">
-              <label className="text-xs font-bold text-text-main flex items-center gap-1">
+              <label htmlFor="fld-addquicklessonmodal-6" className="text-xs font-bold text-text-main flex items-center gap-1">
                 <DollarSign className="w-3.5 h-3.5 text-primary" /> ({profile.currency}) *
               </label>
-              <input
+              <input id="fld-addquicklessonmodal-6"
                 type="number"
                 required
                 min="0"
                 value={amountDue}
                 onChange={(e) => setAmountDue(Number(e.target.value))}
-                className="w-full bg-surface-hover text-text-main text-xs font-mono font-bold p-2 rounded-lg border border-surface-border/80 dark:border-surface-border-soft/80 focus:bg-surface dark:focus:bg-slate-900 focus:outline-none focus:ring-2 focus:ring-primary/10 focus:border-primary-border transition-colors"
+                className="w-full bg-surface-hover text-text-main text-xs font-mono font-bold p-2 min-h-11 rounded-lg border border-surface-border/80 dark:border-surface-border-soft/80 focus:bg-surface dark:focus:bg-slate-900 focus:outline-none focus:ring-2 focus:ring-primary/10 focus:border-primary-border transition-colors"
               />
             </div>
 
             <div className="space-y-1">
-              <label className="text-xs font-bold text-text-main">{t('status')}</label>
-              <select
+              <label htmlFor="fld-addquicklessonmodal-7" className="text-xs font-bold text-text-main">{t('status')}</label>
+              <select id="fld-addquicklessonmodal-7"
                 value={paymentStatus}
                 onChange={(e) => {
                   const val = e.target.value as PaymentStatus;
@@ -277,7 +279,7 @@ export const AddQuickLessonModal: React.FC<AddQuickLessonModalProps> = ({ onClos
                   if (val === 'paid') setAmountPaid(amountDue);
                   else if (val === 'pending') setAmountPaid(0);
                 }}
-                className="w-full bg-surface-hover text-text-main text-xs font-bold p-2 rounded-lg border border-surface-border/80 dark:border-surface-border-soft/80 focus:bg-surface dark:focus:bg-slate-900 focus:outline-none focus:ring-2 focus:ring-primary/10 focus:border-primary-border transition-colors cursor-pointer"
+                className="w-full bg-surface-hover text-text-main text-xs font-bold p-2 min-h-11 rounded-lg border border-surface-border/80 dark:border-surface-border-soft/80 focus:bg-surface dark:focus:bg-slate-900 focus:outline-none focus:ring-2 focus:ring-primary/10 focus:border-primary-border transition-colors cursor-pointer"
               >
                 <option value="pending">{t('status_pending')}</option>
                 <option value="paid">{t('payments_paid')}</option>
@@ -289,18 +291,18 @@ export const AddQuickLessonModal: React.FC<AddQuickLessonModalProps> = ({ onClos
           {/* Review18 #39: partial payment needs its paid-amount field. */}
           {paymentStatus === 'partial' && (
             <div className="space-y-1">
-              <label className="text-xs font-bold text-text-main flex items-center gap-1">
+              <label htmlFor="fld-addquicklessonmodal-8" className="text-xs font-bold text-text-main flex items-center gap-1">
                 <DollarSign className="w-3.5 h-3.5 text-primary" />
                 {_t('المبلغ المدفوع', 'Amount paid', 'Bezahlter Betrag')} ({profile.currency}) *
               </label>
-              <input
+              <input id="fld-addquicklessonmodal-8"
                 type="number"
                 required
                 min="1"
                 max={Math.max(0, amountDue - 1)}
                 value={amountPaid || ''}
                 onChange={(e) => setAmountPaid(Number(e.target.value))}
-                className="w-full bg-surface-hover text-text-main text-xs font-mono font-bold p-2 rounded-lg border border-surface-border/80 dark:border-surface-border-soft/80 focus:bg-surface dark:focus:bg-slate-900 focus:outline-none focus:ring-2 focus:ring-primary/10 focus:border-primary-border transition-colors"
+                className="w-full bg-surface-hover text-text-main text-xs font-mono font-bold p-2 min-h-11 rounded-lg border border-surface-border/80 dark:border-surface-border-soft/80 focus:bg-surface dark:focus:bg-slate-900 focus:outline-none focus:ring-2 focus:ring-primary/10 focus:border-primary-border transition-colors"
               />
               {!resolvedPayment.valid && (
                 <p className="text-[11px] font-bold text-amber-700 dark:text-amber-300">
@@ -312,11 +314,11 @@ export const AddQuickLessonModal: React.FC<AddQuickLessonModalProps> = ({ onClos
 
           {/* Grade / Course Level (Optional) */}
           <div className="space-y-1">
-            <label className="text-xs font-bold text-text-main">{t('students_grade')}</label>
-            <select
+            <label htmlFor="fld-addquicklessonmodal-9" className="text-xs font-bold text-text-main">{t('students_grade')}</label>
+            <select id="fld-addquicklessonmodal-9"
               value={grade}
               onChange={(e) => setGrade(e.target.value as GradeLevel)}
-              className="w-full bg-surface-hover text-text-main text-xs font-bold p-2 rounded-lg border border-surface-border/80 dark:border-surface-border-soft/80 focus:bg-surface dark:focus:bg-slate-900 focus:outline-none focus:ring-2 focus:ring-primary/10 focus:border-primary-border transition-colors cursor-pointer"
+              className="w-full bg-surface-hover text-text-main text-xs font-bold p-2 min-h-11 rounded-lg border border-surface-border/80 dark:border-surface-border-soft/80 focus:bg-surface dark:focus:bg-slate-900 focus:outline-none focus:ring-2 focus:ring-primary/10 focus:border-primary-border transition-colors cursor-pointer"
             >
               <optgroup label={_t('مستويات الكورسات واللغات (Courses)', 'Course & Language Levels', 'Sprachniveaus')}>
                 {COURSE_LEVELS.map(g => (
@@ -333,10 +335,10 @@ export const AddQuickLessonModal: React.FC<AddQuickLessonModalProps> = ({ onClos
 
           {/* Notes */}
           <div className="space-y-1">
-            <label className="text-xs font-bold text-text-main flex items-center gap-1">
+            <label htmlFor="fld-addquicklessonmodal-10" className="text-xs font-bold text-text-main flex items-center gap-1">
               <FileText className="w-3.5 h-3.5 text-text-muted/70" /> {t('notes')}
             </label>
-            <textarea
+            <textarea id="fld-addquicklessonmodal-10"
               rows={2}
               placeholder=""
               value={quickNotes}
@@ -348,7 +350,7 @@ export const AddQuickLessonModal: React.FC<AddQuickLessonModalProps> = ({ onClos
           <button
             type="submit"
             disabled={hasConflict || !resolvedPayment.valid}
-            className={`w-full text-white font-black text-xs py-2.5 rounded-lg transition-all flex items-center justify-center gap-2 cursor-pointer mt-2 border ${
+            className={`w-full text-white font-black text-xs min-h-11 rounded-lg transition-all flex items-center justify-center gap-2 cursor-pointer mt-2 border ${
               hasConflict || !resolvedPayment.valid
                 ? 'bg-slate-300 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-500 cursor-not-allowed opacity-70' 
                 : 'bg-primary border-primary-border hover:bg-primary text-white shadow-sm'
