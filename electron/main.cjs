@@ -169,8 +169,8 @@ function isLocalDevUrl(rawUrl) {
 // PC-only WhatsApp (2026-12-16): on desktop, wa.me / api.whatsapp.com
 // links would land in WhatsApp Web in the browser. Rewrite a numeric
 // phone link to whatsapp://send?phone=… and a group invite to
-// https://web.whatsapp.com/accept?code=… (whatsapp://chat is not
-// reliably handed to ZapFast; Kio Client errors on it). The whatsapp:
+// whatsapp://chat?code=… (exact no-slash forms ZapFast parses; the
+// slash landing-page forms are what xdg-open/Kio errored on). The whatsapp:
 // scheme is accepted ONLY in this validated, reconstructed form —
 // never passed through raw. Text-only picker links (no phone) and
 // username links stay on wa.me: the desktop handler needs a number.
@@ -203,7 +203,7 @@ function toDesktopWhatsAppUrl(parsed) {
   if (host === 'chat.whatsapp.com') {
     const code = parsed.pathname.replace(/^\//, '');
     if (/^[A-Za-z0-9_-]{10,64}$/.test(code)) {
-      return 'https://web.whatsapp.com/accept?code=' + encodeURIComponent(code);
+      return 'whatsapp://chat?code=' + encodeURIComponent(code);
     }
   }
   return null;

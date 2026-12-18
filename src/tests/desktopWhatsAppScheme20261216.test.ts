@@ -41,9 +41,9 @@ check('Android/web (not Electron): wa.me unchanged', () => {
   assert.equal(buildWhatsAppUrl('01120980854'), 'https://wa.me/201120980854');
 });
 
-check('PC: username and no-phone picker stay on wa.me (scheme needs digits)', () => {
+check('PC: username stays on wa.me, picker opens WhatsApp Web', () => {
   assert.equal(buildWhatsAppUrl('@omar.student', 'Hallo', pc), 'https://wa.me/omar.student?text=Hallo');
-  assert.equal(buildWhatsAppUrl('', 'Hallo', pc), 'https://wa.me/?text=Hallo');
+  assert.equal(buildWhatsAppUrl('', 'Hallo', pc), 'whatsapp://send?text=Hallo');
   assert.equal(buildWhatsAppUrl(undefined, undefined, pc), 'https://wa.me/');
 });
 
@@ -59,7 +59,7 @@ check('Electron main: validated whatsapp: only, wa.me/group rewrite, no raw pass
   const main = read('electron/main.cjs');
   assert.ok(main.includes('function toDesktopWhatsAppUrl(parsed)'));
   assert.ok(main.includes("'whatsapp://send?phone=' + phone"));
-  assert.ok(main.includes("'https://web.whatsapp.com/accept?code='"));
+  assert.ok(main.includes("'whatsapp://chat?code='"));
   assert.ok(main.includes("/^\\d{6,15}$/"), 'phone must be 6-15 digits');
   // whatsapp: is not in the generic allowlist; only the reconstructed URL opens.
   assert.ok(main.includes("new Set(['https:', 'http:', 'mailto:', 'tel:'])"));

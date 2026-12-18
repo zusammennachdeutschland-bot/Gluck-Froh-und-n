@@ -65,23 +65,23 @@ check('web setting OFF (default): wa.me unchanged', () => {
   assert.equal(isWhatsAppExternalAppEnabled(), false);
 });
 
-check('setting ON: username and no-phone picker stay on wa.me', () => {
+check('setting ON: username stays on wa.me, no-phone picker opens WhatsApp Web', () => {
   assert.equal(buildWhatsAppUrl('@omar.student', 'Hallo', on), 'https://wa.me/omar.student?text=Hallo');
-  assert.equal(buildWhatsAppUrl('', 'Hallo', on), 'https://wa.me/?text=Hallo');
+  assert.equal(buildWhatsAppUrl('', 'Hallo', on), 'whatsapp://send?text=Hallo');
 });
 
 check('group invite converts only when external app is in play', () => {
   const invite = 'https://chat.whatsapp.com/AbCdEfGhIjKlMnOpQrStUv';
-  assert.equal(buildWhatsAppGroupUrl(invite, on), 'https://web.whatsapp.com/accept?code=AbCdEfGhIjKlMnOpQrStUv');
+  assert.equal(buildWhatsAppGroupUrl(invite, on), 'whatsapp://chat?code=AbCdEfGhIjKlMnOpQrStUv');
   assert.equal(buildWhatsAppGroupUrl(invite, off), invite);
-  assert.equal(buildWhatsAppGroupUrl('chat.whatsapp.com/AbCdEfGhIjKlMnOpQrStUv', on), 'https://web.whatsapp.com/accept?code=AbCdEfGhIjKlMnOpQrStUv');
+  assert.equal(buildWhatsAppGroupUrl('chat.whatsapp.com/AbCdEfGhIjKlMnOpQrStUv', on), 'whatsapp://chat?code=AbCdEfGhIjKlMnOpQrStUv');
   // Not an invite / bad code: untouched, never a guessed scheme URL.
   assert.equal(buildWhatsAppGroupUrl('https://example.com/AbCdEfGhIjKlMnOpQrStUv', on), '', 'pass2: invalid invite never opens');
   assert.equal(buildWhatsAppGroupUrl('https://chat.whatsapp.com/short', on), '', 'pass2: short code rejected');
   assert.equal(buildWhatsAppGroupUrl('', on), '');
 });
 
-check('anchor target: whatsapp:// same-tab (no blank tab), wa.me new tab', () => {
+check('anchor target: scheme same-tab, https new tab', () => {
   assert.equal(whatsAppLinkTarget('whatsapp://send?phone=201120980854'), undefined);
   assert.equal(whatsAppLinkTarget('https://wa.me/201120980854'), '_blank');
 });
@@ -97,7 +97,7 @@ check('flag is device-local and hard-off on native Android', () => {
   };
   (globalThis as Record<string, unknown>).window = fakeWindow;
   try {
-    assert.equal(isWhatsAppExternalAppEnabled(), false);
+    assert.equal(isWhatsAppExternalAppEnabled(), true, 'web default ON (PC build, no scheme landing page)');
     setWhatsAppExternalAppEnabled(true);
     assert.equal(store.get(WHATSAPP_EXTERNAL_APP_STORAGE_KEY), '1');
     assert.equal(isWhatsAppExternalAppEnabled(), true);
@@ -126,8 +126,9 @@ check('send sites open through openWhatsAppUrl, group sends convert invites', ()
   assert.ok(read('src/components/ArabicParentReportModal.tsx').includes('openWhatsAppUrl(buildWhatsAppGroupUrl(effectiveGroupLink))'));
   assert.ok(read('src/components/WhatsAppDispatchQueueModal.tsx').includes('openWhatsAppUrl(groupLink ? buildWhatsAppGroupUrl(groupLink)'));
   const phone = read('src/utils/phoneUtils.ts');
-  assert.ok(phone.includes("window.location.href = url"), 'whatsapp:// must not open a blank tab');
-  assert.ok(phone.includes("window.open(url, '_blank')"), 'wa.me keeps new-tab behaviour');
+  assert.ok(phone.includes('toPcWhatsAppWebUrl'), 'stored/hardcoded links rewritten to ZapFast scheme on PC');
+  assert.ok(!phone.includes('whatsapp://send/?'), 'no slash form ZapFast/Kio chokes on');
+  assert.ok(!phone.includes('whatsapp://chat/?'), 'group form is chat?code, no slash');
 });
 
 console.log(`\nwhatsappExternalAppWeb20261217: ${passed} checks passed`);

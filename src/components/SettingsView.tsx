@@ -1643,9 +1643,9 @@ export const SettingsView: React.FC = () => {
                       </p>
                       <p className="text-[11px] text-text-muted leading-relaxed">
                         {_t(
-                          'بدل واتساب ويب في المتصفح — النص يوصل جاهز في مكان الكتابة وانت تدوس إرسال. الاختيار ده للكمبيوتر ده بس، والموبايل زي ما هو.',
-                          'Instead of WhatsApp Web in the browser — the text lands ready in the composer and you press send. This computer only; the phone is unchanged.',
-                          'Statt WhatsApp Web im Browser — der Text landet fertig im Eingabefeld, du drückst Senden. Nur dieser Computer; das Handy bleibt unverändert.'
+                          'بدل واتساب ويب في المتصفح — النص يوصل جاهز في مكان الكتابة في ZapFast وانت تدوس إرسال. الاختيار ده للكمبيوتر ده بس، والموبايل زي ما هو.',
+                          'Instead of WhatsApp Web in the browser — the text lands ready in the ZapFast composer and you press send. This computer only; the phone is unchanged.',
+                          'Statt WhatsApp Web im Browser — der Text landet fertig im ZapFast-Eingabefeld, du drückst Senden. Nur dieser Computer; das Handy bleibt unverändert.'
                         )}
                       </p>
                     </div>

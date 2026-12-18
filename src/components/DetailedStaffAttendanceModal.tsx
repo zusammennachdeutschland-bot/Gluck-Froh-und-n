@@ -23,6 +23,7 @@ import {
 import { escapeHtml } from '../utils/securityUtils';
 import { wirePrintWindow } from '../utils/printWindow';
 import { useApp } from '../context/AppContext';
+import { buildWhatsAppUrl, openWhatsAppUrl } from '../utils/phoneUtils';
 
 interface DetailedStaffAttendanceModalProps {
   isOpen: boolean;
@@ -267,8 +268,7 @@ export const DetailedStaffAttendanceModal: React.FC<DetailedStaffAttendanceModal
     lines.push(`---------------------------------`);
     lines.push(`رئيس القسم: ${schoolSettings.hodName || 'رئيس القسم'}`);
 
-    const text = encodeURIComponent(lines.join('\n'));
-    window.open(`https://wa.me/?text=${text}`, '_blank');
+    openWhatsAppUrl(buildWhatsAppUrl('', lines.join('\n')));
   };
 
   if (!isOpen) return null;

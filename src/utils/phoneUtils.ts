@@ -154,8 +154,11 @@ export function isElectronDesktop(): boolean {
  * Web (Vercel) opt-in, 2026-12-17: Abdo uses the Vercel web build on
  * his PC, not the Electron build, so the Electron-only scheme above
  * never reached him. This device-local setting (Settings → Parent
- * Message Templates) makes the browser hand whatsapp:// links to the
- * registered desktop client (ZapFast) instead of WhatsApp Web.
+ * Message Templates) hands whatsapp://send?phone=… (exact no-slash form
+ * ZapFast parses) to the registered desktop client (ZapFast).
+ * wa.me/api.whatsapp.com landing pages must be avoided on PC: they
+ * auto-try the slash form, which xdg-open/Kio chokes on
+ * ('Could not read file …', 2026-12-18, group and 1:1 alike).
  * localStorage only — never synced, so the phone cannot inherit it —
  * and hard-off inside the native Android app even if the flag were
  * somehow set there: mobile behaviour is unchanged.
@@ -167,7 +170,11 @@ export function isWhatsAppExternalAppEnabled(): boolean {
   try {
     const cap = (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
     if (cap?.isNativePlatform?.()) return false;
-    return window.localStorage.getItem(WHATSAPP_EXTERNAL_APP_STORAGE_KEY) === '1';
+    // Default ON in the web build (2026-12-18): the web build is the
+    // PC build, and wa.me landing pages auto-try the whatsapp://
+    // scheme -> xdg-open/Kio error. Only an explicit opt-out ('0')
+    // in Settings restores wa.me; native Android stays hard-off.
+    return window.localStorage.getItem(WHATSAPP_EXTERNAL_APP_STORAGE_KEY) !== '0';
   } catch {
     return false;
   }
@@ -176,7 +183,7 @@ export function isWhatsAppExternalAppEnabled(): boolean {
 export function setWhatsAppExternalAppEnabled(enabled: boolean): void {
   try {
     if (enabled) window.localStorage.setItem(WHATSAPP_EXTERNAL_APP_STORAGE_KEY, '1');
-    else window.localStorage.removeItem(WHATSAPP_EXTERNAL_APP_STORAGE_KEY);
+    else window.localStorage.setItem(WHATSAPP_EXTERNAL_APP_STORAGE_KEY, '0');
   } catch { /* storage full/blocked: setting just does not stick */ }
 }
 
@@ -208,12 +215,14 @@ function useExternalWhatsAppApp(options?: { electronDesktop?: boolean; externalA
 /**
  * Builds a WhatsApp URL with encoded message text.
  * In the Electron PC build, or in the web build with the external-app
- * setting on, a numeric phone becomes whatsapp://send?phone=… so the
- * OS/browser hands it to the registered desktop WhatsApp client
- * (e.g. ZapFast on Linux) instead of WhatsApp Web. Android and web
- * with the setting off keep https://wa.me/… unchanged. Usernames and
- * the no-phone contact picker stay on wa.me everywhere — the desktop
- * scheme handler only accepts a numeric phone (6-15 digits).
+ * setting on, a numeric phone becomes
+ * whatsapp://send?phone=… (no slash — the exact form ZapFast
+ * parses) so the browser hands it to ZapFast, never the
+ * wa.me/api.whatsapp.com landing page (it auto-tries the slash
+ * form xdg-open/Kio errors on).
+ * Android and web with the setting off keep https://wa.me/…
+ * unchanged. Usernames stay on wa.me everywhere (WhatsApp Web send
+ * needs a numeric phone); the no-phone picker opens WhatsApp Web.
  */
 export function buildWhatsAppUrl(
   phone?: string | null,
@@ -223,10 +232,16 @@ export function buildWhatsAppUrl(
   const formattedPhone = formatWhatsAppPhone(phone);
   const encodedText = text ? encodeWhatsAppText(text) : '';
 
-  if (formattedPhone && useExternalWhatsAppApp(options) && /^\d{6,15}$/.test(formattedPhone)) {
+  if (useExternalWhatsAppApp(options) && formattedPhone && /^\d{6,15}$/.test(formattedPhone)) {
+    // Exact form ZapFast parses: whatsapp://send?phone=… (NO slash
+    // before '?'; whatsapp://send slash-phone… is the api.whatsapp.com
+    // landing-page form that Kio choked on).
     return encodedText
       ? `whatsapp://send?phone=${formattedPhone}&text=${encodedText}`
       : `whatsapp://send?phone=${formattedPhone}`;
+  }
+  if (useExternalWhatsAppApp(options) && !formattedPhone && encodedText) {
+    return `whatsapp://send?text=${encodedText}`;
   }
 
   if (formattedPhone) {
@@ -243,7 +258,9 @@ export function buildWhatsAppUrl(
 /**
  * Group invite link for opening: with the external app in play
  * (Electron, or web setting on) a chat.whatsapp.com invite becomes
- * https://web.whatsapp.com/accept?code=… — the whatsapp://chat scheme is not reliably handed to ZapFast on Abdo's PC (browser offers xdg-open, then Kio Client errors 'Could not read file whatsapp://chat/?code=…'), so group invites use the WhatsApp Web accept page, which opens the group directly; otherwise the
+ * whatsapp://chat?code=… (no slash; ZapFast opens the group
+ * invite) — the slash form from landing pages is what xdg-open/Kio
+ * errored on ('Could not read file …'); otherwise the
  * invite link is returned untouched. Anything that is not a valid
  * invite link is returned as-is (callers validate before opening).
  */
@@ -273,7 +290,7 @@ export function buildWhatsAppGroupUrl(
   if (!link) return '';
   if (!useExternalWhatsAppApp(options)) return link;
   const code = new URL(link).pathname.replace(/^\//, '').replace(/^invite\//i, '').replace(/\/+$/, '');
-  return `https://web.whatsapp.com/accept?code=${encodeURIComponent(code)}`;
+  return `whatsapp://chat?code=${encodeURIComponent(code)}`;
 }
 
 /** Review20 #14: a contact is only sendable when it is a plausible
@@ -301,25 +318,62 @@ export async function copyTextThenOpenWhatsApp(text: string, url: string): Promi
 }
 
 /**
- * Opens a WhatsApp URL built above. whatsapp:// goes through the
- * current tab (the browser prompts to open the desktop client and
- * the app page stays put); window.open(…, '_blank') on an external
- * scheme would leave a blank tab behind on every send. wa.me links
- * keep the established new-tab behaviour exactly.
+ * Safety net for any WhatsApp URL that did not come from the builders
+ * above (stored links, hardcoded wa.me): on PC (external-app setting
+ * on / Electron) rewrite whatsapp://send, wa.me/<digits> and
+ * api.whatsapp.com/send to whatsapp://send?phone=… and group
+ * invites to whatsapp://chat?code=… — the exact no-slash forms
+ * ZapFast parses, never a landing page or slash form.
  */
-/** Anchor target for a built WhatsApp URL: same-tab for whatsapp://
- * (no blank tab), new tab for wa.me as before. */
+export function toPcWhatsAppWebUrl(url: string): string {
+  if (!useExternalWhatsAppApp()) return url;
+  try {
+    const u = new URL(url);
+    const host = u.hostname.toLowerCase();
+    const send = (phone: string | null, text: string | null): string | null => {
+      if (!phone || !/^\d{6,15}$/.test(phone)) return null;
+      return 'whatsapp://send?phone=' + phone
+        + (text ? '&text=' + encodeWhatsAppText(text) : '');
+    };
+    if (u.protocol === 'whatsapp:' && host === 'send') {
+      return send(u.searchParams.get('phone'), u.searchParams.get('text')) ?? url;
+    }
+    if (u.protocol === 'whatsapp:' && host === 'chat') {
+      const code = u.searchParams.get('code') || '';
+      return /^[A-Za-z0-9_-]{10,64}$/.test(code)
+        ? 'whatsapp://chat?code=' + encodeURIComponent(code)
+        : url;
+    }
+    if (host === 'wa.me') {
+      const phone = u.pathname.replace(/^\//, '');
+      if (/^\d{6,15}$/.test(phone)) return send(phone, u.searchParams.get('text')) ?? url;
+      if (!phone) {
+        const text = u.searchParams.get('text');
+        return text ? 'whatsapp://send?text=' + encodeWhatsAppText(text) : url;
+      }
+      return url; // username: WhatsApp Web send cannot take it
+    }
+    if (host === 'api.whatsapp.com' && u.pathname === '/send') {
+      return send(u.searchParams.get('phone'), u.searchParams.get('text')) ?? url;
+    }
+    if (host === 'chat.whatsapp.com') return buildWhatsAppGroupUrl(url) || url;
+  } catch { /* not a URL: open as-is */ }
+  return url;
+}
+
+/** Anchor target for a built WhatsApp URL: always a new tab now —
+ * every built URL is https (no whatsapp:// scheme anywhere). */
 export function whatsAppLinkTarget(url: string): '_blank' | undefined {
   return url.startsWith('whatsapp://') ? undefined : '_blank';
 }
 
 export function openWhatsAppUrl(url: string): void {
   if (typeof window === 'undefined' || !url) return;
-  if (url.startsWith('whatsapp://')) {
-    window.location.href = url;
-  } else {
-    window.open(url, '_blank');
-  }
+  const target = toPcWhatsAppWebUrl(url);
+  // Scheme via current tab: browser prompts/handles to ZapFast and
+  // the app page stays put; _blank would leave a blank tab.
+  if (target.startsWith('whatsapp://')) window.location.href = target;
+  else window.open(target, '_blank');
 }
 
 export interface ResolvedWhatsAppContact {

@@ -565,10 +565,10 @@ export const ScheduleView: React.FC = () => {
       if (rawPhone) {
         openWhatsAppUrl(buildWhatsAppUrl(rawPhone));
       } else {
-        window.open('https://wa.me/', '_blank');
+        openWhatsAppUrl(buildWhatsAppUrl(''));
       }
     } else {
-      window.open('https://wa.me/', '_blank');
+      openWhatsAppUrl(buildWhatsAppUrl(''));
     }
   };
 

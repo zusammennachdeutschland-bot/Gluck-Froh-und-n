@@ -147,7 +147,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
         ? _t('تم نسخ نص التسجيل — الصقه في مجموعة واتساب', 'Recording message copied — paste it into the WhatsApp group', 'Nachricht kopiert — in der WhatsApp-Gruppe einfügen')
         : _t('تعذر نسخ النص — انسخه يدوياً قبل الإرسال. لم يُفتح شيء.', 'Could not copy the message — copy it manually before sending. Nothing was opened.', 'Nachricht konnte nicht kopiert werden. Nichts wurde geöffnet.'));
     } else {
-      window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, '_blank');
+      openWhatsAppUrl(buildWhatsAppUrl('', msg));
     }
   };
 
