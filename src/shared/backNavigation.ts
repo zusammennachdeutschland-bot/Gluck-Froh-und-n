@@ -95,9 +95,44 @@ export function overlayHasDismissPath(el: Element): boolean {
  * Overlays with no usable close path at all are excluded too, for the
  * same reason (F-P2-17, 2026-12-01 — see overlayHasDismissPath).
  */
+/**
+ * Review20 pass7 P2-1: an overlay inside a branch a drill-in page
+ * isolated (inert / aria-hidden / visibility:hidden on itself or an
+ * ancestor) is NOT the topmost interactive layer — the page is.
+ * Counting it made Android Back / shell Escape dismiss the hidden
+ * modal (silently dropping its draft) instead of stepping the page
+ * back to reveal it. Fake test elements without parent/style chains
+ * are treated as visible (old behaviour).
+ */
+export function overlayInHiddenBranch(el: Element): boolean {
+  try {
+    let node: Element | null = el;
+    while (node) {
+      const n = node as Element & {
+        inert?: boolean;
+        style?: { visibility?: string };
+        parentElement?: Element | null;
+      };
+      if (n.inert === true) return true;
+      if (typeof n.getAttribute === 'function'
+        && n.getAttribute('aria-hidden') === 'true') return true;
+      if (n.style && n.style.visibility === 'hidden') return true;
+      node = n.parentElement ?? null;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 export function getDismissableOverlays(doc: Document): Element[] {
   return Array.from(doc.querySelectorAll('.fixed.inset-0:not([data-loading-screen])')).filter(
-    overlayHasDismissPath
+    // Drill-in pages (DrillInPageShell) are pages, not modals: Android
+    // back reaches them through requestBackStep()'s page stack, never by
+    // clicking a close button inside them. Modals opened INSIDE a page
+    // are separate elements and still count here.
+    (el) => !(typeof el.hasAttribute === 'function' && el.hasAttribute('data-drill-in-page'))
+      && !overlayInHiddenBranch(el) && overlayHasDismissPath(el)
   );
 }
 
@@ -108,11 +143,102 @@ export function getTopmostDismissableOverlay(doc: Document): Element | null {
 }
 
 /**
+ * Review20 pass8 P3-1: the visible modal over/inside the top
+ * drill-in page that Escape (desktop) must dismiss BEFORE the page
+ * itself steps back — the same order Android Back uses in App.tsx
+ * (sole overlay not containing the page dismisses first; >1
+ * dismisses the topmost). Returns null when there is no page, no
+ * visible dismissable overlay (hidden-branch overlays are already
+ * excluded by getDismissableOverlays), or the topmost overlay is
+ * the ancestor STAY modal containing the page (AI import inside
+ * Add Group) — then Escape steps the page back into that modal.
+ */
+export function topVisibleOverlayOverPage(doc: Document): Element | null {
+  try {
+    const pages = doc.querySelectorAll('[data-drill-in-page]');
+    if (pages.length === 0) return null;
+    const topPage = pages[pages.length - 1];
+    const overlays = getDismissableOverlays(doc);
+    if (overlays.length === 0) return null;
+    const top = overlays[overlays.length - 1];
+    if (typeof top.contains === 'function' && top.contains(topPage)) {
+      return null;
+    }
+    return top;
+  } catch {
+    return null;
+  }
+}
+
+/** Does Escape currently belong to a visible modal over the top
+ * page (so the page's own Escape handler must not close it)? */
+export function escapeBelongsToOverlayOverPage(doc?: Document): boolean {
+  const scope = doc ?? (typeof document !== 'undefined' ? document : null);
+  return !!scope && topVisibleOverlayOverPage(scope) !== null;
+}
+
+/**
+ * Dismiss that modal the way Android Back does: click ITS OWN close
+ * button, or (Escape-only opt-in overlays with no X) dispatch a
+ * synthetic Escape on document. Returns true when a modal was
+ * dismissed and the page must stay.
+ */
+export function dismissTopVisibleOverlayOverPage(doc: Document): boolean {
+  try {
+    const topModal = topVisibleOverlayOverPage(doc);
+    if (!topModal) return false;
+    const closeBtn = topModal.querySelector(OVERLAY_CLOSE_BUTTON_SELECTOR) as
+      unknown as { click: () => void } | null;
+    if (closeBtn) {
+      closeBtn.click();
+    } else if (typeof KeyboardEvent !== 'undefined'
+      && typeof doc.dispatchEvent === 'function') {
+      doc.dispatchEvent(new KeyboardEvent('keydown', {
+        key: 'Escape', code: 'Escape', bubbles: true, cancelable: true,
+      }));
+    } else {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Ask the mounted views to step back one inner screen.
  * Returns true when a view handled the press (App must do nothing more).
  * Safe to call outside a browser (returns false when `window` is missing).
  */
+/**
+ * Drill-in page stack (cards-to-pages, 2026-12-17). Each mounted
+ * DrillInPageShell registers its onBack here in mount order; the LAST
+ * registration is the topmost page. requestBackStep() consults this
+ * stack BEFORE dispatching BACK_STEP_EVENT, so a page opened over
+ * Settings/Lernstudio steps back itself instead of the view underneath
+ * (whose listener registered earlier and would otherwise fire first),
+ * and nested pages (parent report over lesson, student over group)
+ * unwind one at a time.
+ */
+const drillInPageStack: Array<() => void> = [];
+
+export function registerDrillInPage(onBack: () => void): () => void {
+  drillInPageStack.push(onBack);
+  return () => {
+    const idx = drillInPageStack.lastIndexOf(onBack);
+    if (idx >= 0) drillInPageStack.splice(idx, 1);
+  };
+}
+
+export function getDrillInPageCount(): number {
+  return drillInPageStack.length;
+}
+
 export function requestBackStep(): boolean {
+  if (drillInPageStack.length > 0) {
+    drillInPageStack[drillInPageStack.length - 1]();
+    return true;
+  }
   if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') {
     return false;
   }

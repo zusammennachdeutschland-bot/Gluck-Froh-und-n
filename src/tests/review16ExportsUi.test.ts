@@ -14,7 +14,10 @@ function assertIcsLinesOk(content: string, label: string) {
   for (const phys of content.split('\r\n')) {
     assert.ok(enc.encode(phys).length <= 75, `${label}: physical line >75 octets: ${phys}`);
   }
-  assert.ok(!/(^|\r\n)DT(START|END):/.test(content), `${label}: floating DTSTART/DTEND remains`);
+  // Review20 #27: VTIMEZONE observance DTSTARTs are floating by RFC
+  // design; strip that block, event DTSTART/DTEND must carry TZID.
+  const eventsOnly = content.replace(/BEGIN:VTIMEZONE[\s\S]*?END:VTIMEZONE/g, '');
+  assert.ok(!/(^|\r\n)DT(START|END):/.test(eventsOnly), `${label}: floating DTSTART/DTEND remains`);
   // Unfolding must restore valid text (no split surrogate / mojibake marker)
   assert.ok(!content.includes('�'), `${label}: replacement char present`);
 }

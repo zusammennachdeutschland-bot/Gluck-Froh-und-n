@@ -34,6 +34,7 @@ import {
   Eye
 } from 'lucide-react';
 import { inAppConfirm } from '../inAppDialog';
+import { overlayInHiddenBranch } from '../backNavigation';
 
 function shuffleArray<T>(array: T[]): T[] {
   const result = [...array];
@@ -1782,6 +1783,10 @@ export const LernstudioTeachPage: React.FC<Props> = ({
     }));
   }, [set, language, t]);
 
+  // Pass10 P3-2: root ref so window keys can tell whether this page
+  // is the visible layer or hidden behind a drill-in page.
+  const rootRef = useRef<HTMLDivElement | null>(null);
+
   // Keyboard navigation (vocab stages only): arrows move, Escape closes.
   // Direction-aware — in RTL (Arabic) forward is ArrowLeft, matching the
   // on-screen "next" chevron. Typing in an input/textarea never triggers
@@ -1790,6 +1795,10 @@ export const LernstudioTeachPage: React.FC<Props> = ({
   useEffect(() => {
     if (!isOpen || teachViewMode !== 'vocab' || retryItems) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      // Pass10 P3-2: hidden behind a drill-in page (lesson tap over
+      // the Lernstudio tab) — Escape/arrows belong to the visible
+      // page; acting here closed/advanced Teach invisibly.
+      if (rootRef.current && overlayInHiddenBranch(rootRef.current)) return;
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName;
       const typing =
@@ -1830,6 +1839,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
 
   return (
     <div
+      ref={rootRef}
       // No min-h-[100dvh]: this page renders INSIDE App's mobile shell
       // (Header + scroll area + floating BottomNav) and inside the desktop
       // scroll canvas, both of which already size the viewport. Forcing a

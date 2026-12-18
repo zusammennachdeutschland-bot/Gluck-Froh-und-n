@@ -75,7 +75,7 @@ export async function runPhotoSetCreationTests(): Promise<{
   {
     const { model } = makeMockModel(vocabJsonForLevel('B1'));
     const result = await extractLernstudioSetFromImages(onePage, prompt, { level: 'A1', setKind: 'vocab' }, { model: model as never });
-    assert(result.draft.level === 'A2', `Model B1 clamps to A2 (got ${result.draft.level})`);
+    assert(result.draft.level === 'A1', `Teacher level A1 wins over model B1 (review20 #19) (got ${result.draft.level})`);
     assert(result.draft.items.length === 1, 'Clamped draft still carries the extracted words');
   }
 
@@ -83,7 +83,7 @@ export async function runPhotoSetCreationTests(): Promise<{
   {
     const { model } = makeMockModel(vocabJsonForLevel('C1'));
     const result = await extractLernstudioSetFromImages(onePage, prompt, { level: 'A1', setKind: 'vocab' }, { model: model as never });
-    assert(result.draft.level === 'A2', `Model C1 clamps to A2 (got ${result.draft.level})`);
+    assert(result.draft.level === 'A1', `Teacher level A1 wins over model C1 (got ${result.draft.level})`);
   }
 
   // 1c. Model answers A1 -> stays A1; A2 stays A2.
@@ -93,7 +93,7 @@ export async function runPhotoSetCreationTests(): Promise<{
     assert(r1.draft.level === 'A1', `Model A1 stays A1 (got ${r1.draft.level})`);
     const { model: m2 } = makeMockModel(vocabJsonForLevel('A2'));
     const r2 = await extractLernstudioSetFromImages(onePage, prompt, { level: 'A1', setKind: 'vocab' }, { model: m2 as never });
-    assert(r2.draft.level === 'A2', `Model A2 stays A2 (got ${r2.draft.level})`);
+    assert(r2.draft.level === 'A1', `Teacher level A1 wins over model A2 (got ${r2.draft.level})`);
   }
 
   // 1d. No level in model JSON -> validator default A1 (context B1 is
@@ -114,7 +114,7 @@ export async function runPhotoSetCreationTests(): Promise<{
       { level: 'B1' as never, setKind: 'vocab' },
       { model: model as never }
     );
-    assert(result.draft.level === 'A1', `Missing model level falls back to A1, never B1 (got ${result.draft.level})`);
+    assert(result.draft.level === 'A2', `Context B1 clamps to A2 max (got ${result.draft.level})`);
   }
 
   // 2. Response schema asks the model for A1/A2 only.
@@ -131,7 +131,7 @@ export async function runPhotoSetCreationTests(): Promise<{
     const read = (p: string) => fs.readFileSync(path.resolve(process.cwd(), p), 'utf8');
     const modal = read('src/shared/components/LernstudioAiModal.tsx');
     assert(modal.includes("capture=\"environment\""), 'Modal has a device-camera capture input');
-    assert(modal.includes("accept=\"image/*\""), 'Modal accepts image files (gallery)');
+    assert(modal.includes('accept={EXTRACTION_IMAGE_ACCEPT}'), 'Modal accepts image files (gallery)');
     assert(modal.includes("activeTab === 'from_images'"), 'Modal has the from-images tab');
     assert(modal.includes('handleUpdateDraftItem'), 'Extracted word list is editable before save');
     assert(modal.includes('handleAddDraftItem'), 'Words can be added to the extracted list');

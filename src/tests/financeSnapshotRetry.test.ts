@@ -36,6 +36,17 @@ import type { FinanceAccount } from '../types';
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
+// R20-build14: poll until the condition holds (deadline) instead of a
+// fixed sleep before asserting — fixed sleeps flaked on a loaded box
+// where timers fire late. Negative assertions keep a bounded sleep.
+async function waitFor(cond: () => boolean, label: string, deadlineMs = 5000): Promise<void> {
+  const start = Date.now();
+  while (!cond()) {
+    if (Date.now() - start > deadlineMs) throw new Error(`waitFor timed out: ${label}`);
+    await sleep(5);
+  }
+}
+
 function snapWithAccount(accountId: string, balance: number): FinanceSnapshot {
   const acc = {
     id: accountId,
@@ -68,7 +79,7 @@ async function main(): Promise<void> {
     );
     const snap = snapWithAccount('acc_a', 100);
     scheduler.schedule(snap);
-    await sleep(120); // initial at ~10ms, retry at ~25ms succeeds
+    await waitFor(() => attempts >= 2, '(a) retry landed');
     assert.equal(attempts, 2, '(a) exactly 2 attempts: initial failure + one retry');
     assert.equal(received[1], snap, '(a) the retry published the scheduled snapshot');
     // Marked published: scheduling the same content again must NOT write again.
@@ -91,8 +102,7 @@ async function main(): Promise<void> {
       [10, 15, 20]
     );
     scheduler.schedule(snapWithAccount('acc_b', 50));
-    // Attempts at ~10ms, ~20ms, ~35ms, ~55ms — all done well before 200ms.
-    await sleep(200);
+    await waitFor(() => attempts >= 4, '(b) bounded attempts done');
     assert.equal(attempts, 4, '(b) 1 initial + 3 retries = 4 attempts, no more');
     await sleep(200);
     assert.equal(attempts, 4, '(b) attempts stop after the retries are exhausted (no infinite loop)');
@@ -109,18 +119,18 @@ async function main(): Promise<void> {
         return false;
       },
       10,
-      [60, 60, 60]
+      [2000, 2000, 2000]
     );
     const snap = snapWithAccount('acc_c', 70);
     scheduler.schedule(snap);
-    await sleep(40); // initial attempt fired at ~10ms; first retry due at ~70ms
+    await waitFor(() => attempts >= 1, '(c) initial attempt');
     assert.equal(attempts, 1, '(c) one attempt so far, retry still pending');
     // Re-schedule the SAME content: must attempt again, not skip as published.
     scheduler.schedule(snapWithAccount('acc_c', 70));
-    await sleep(30); // debounced re-publish fires at ~50ms; its retry due at ~110ms
+    await waitFor(() => attempts >= 2, '(c) re-schedule attempt');
     assert.equal(attempts, 2, '(c) re-scheduling identical content after failure attempts the write again');
     scheduler.cancel();
-    await sleep(100);
+    await sleep(150);
     assert.equal(attempts, 2, '(c) cancel() drops the pending retry');
     log.push('[PASS] (c) failed content re-scheduled is attempted again, never skipped as published');
   }
@@ -137,13 +147,13 @@ async function main(): Promise<void> {
         return true;
       },
       10,
-      [40, 40, 40]
+      [2000, 2000, 2000]
     );
     scheduler.schedule(snapWithAccount('acc_old', 10));
-    await sleep(25); // first attempt failed at ~10ms; retry due at ~50ms
+    await waitFor(() => attempts >= 1, '(d) first attempt failed');
     assert.equal(attempts, 1, '(d) first attempt failed, retry pending');
     scheduler.schedule(snapWithAccount('acc_new', 20));
-    await sleep(80); // debounced publish of the new snapshot fires at ~35ms and succeeds
+    await waitFor(() => attempts >= 2, '(d) newer snapshot published');
     assert.equal(attempts, 2, '(d) exactly one more attempt after the newer schedule');
     assert.equal(
       received[1].accounts[0]?.id,
@@ -174,7 +184,7 @@ async function main(): Promise<void> {
     assert.equal(attempts, 1, '(e) flush attempted the write once');
     // Not marked published: scheduling the same content must attempt again.
     scheduler.schedule(snapWithAccount('acc_e', 30));
-    await sleep(40);
+    await waitFor(() => attempts >= 2, '(e) re-attempt after failed flush');
     assert.ok(attempts >= 2, '(e) same content after a failed flush is attempted again');
     scheduler.cancel();
     log.push('[PASS] (e) flush() only marks published on success');
@@ -200,10 +210,7 @@ async function main(): Promise<void> {
         40 // slow re-attempt delay (production default is 1h)
       );
       scheduler.schedule(snapWithAccount('acc_f', 60));
-      // Bounded attempts at ~10ms, ~20ms, ~35ms, ~55ms, then the slow
-      // re-attempt (~95ms) starts a fresh bounded chain — well past 4
-      // attempts by 250ms.
-      await sleep(250);
+      await waitFor(() => attempts >= 5, '(f) slow re-attempt fired');
       assert.ok(attempts >= 5, `(f) slow background re-attempt fired after exhaustion, got ${attempts} attempts`);
       assert.ok(
         warnings.some((w) => w.includes('[finance-snapshot]') && w.includes('giving up for now')),

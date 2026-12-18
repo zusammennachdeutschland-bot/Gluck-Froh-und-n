@@ -106,7 +106,7 @@ export interface ProviderMirror {
  * doc whose only entry is a held Telegram upload still parses (see
  * parseRecordingMirrorDoc). */
 export interface TelegramMirrorStatus {
-  status: 'complete' | 'uploading' | 'held' | 'failed' | 'blocked';
+  status: 'complete' | 'uploading' | 'held' | 'failed' | 'blocked' | 'ignored';
   /** t.me/c message link — only present for 'complete'. */
   url?: string;
   /** Runner reason: hold reason ('session unconfirmed', ...) or the
@@ -312,7 +312,8 @@ export function parseRecordingMirrorDoc(
       rawStatus === 'uploading' ||
       rawStatus === 'held' ||
       rawStatus === 'failed' ||
-      rawStatus === 'blocked'
+      rawStatus === 'blocked' ||
+      rawStatus === 'ignored'
     ) {
       telegramStatus = {
         status: rawStatus,
@@ -1026,7 +1027,7 @@ export function getRecordingTelegramStatus(
   grainRecordingId: string | null | undefined,
   mirrors: ReadonlyMap<string, RecordingMirror> | null | undefined
 ): {
-  status: 'uploaded' | 'uploading' | 'held' | 'failed' | 'pending';
+  status: 'uploaded' | 'uploading' | 'held' | 'failed' | 'pending' | 'ignored';
   telegramUrl: string | null;
   reason?: string;
 } {
@@ -1042,6 +1043,9 @@ export function getRecordingTelegramStatus(
   if (tg.status === 'uploading') return { status: 'uploading', telegramUrl: null };
   if (tg.status === 'failed') {
     return { status: 'failed', telegramUrl: null, ...(tg.reason ? { reason: tg.reason } : {}) };
+  }
+  if (tg.status === 'ignored') {
+    return { status: 'ignored', telegramUrl: null, ...(tg.reason ? { reason: tg.reason } : {}) };
   }
   // 'held' and 'blocked' (flood-wait): not uploaded yet, retried later.
   return { status: 'held', telegramUrl: null, ...(tg.reason ? { reason: tg.reason } : {}) };

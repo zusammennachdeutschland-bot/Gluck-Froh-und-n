@@ -207,7 +207,7 @@ const runTimelineCardTests = () => {
   const groupWithWaLink = makeGroup({
     id: 'g_multi_wa',
     type: 'online',
-    whatsAppGroupLink: 'https://chat.whatsapp.com/ABC123',
+    whatsAppGroupLink: 'https://chat.whatsapp.com/AbCdEfGh12345678',
   });
   const multiStudents = [
     makeStudent({ id: 'm1', groupId: 'g_multi_wa', studentPhone: '01000000001', parentPhone: '01011111111' }),
@@ -222,7 +222,7 @@ const runTimelineCardTests = () => {
   assert.equal(targetsMultiWa.studentWhatsApp.canMessageStudent, false);
   assert.equal(targetsMultiWa.parentCall.mode, 'modal');
   assert.equal(targetsMultiWa.parentWhatsApp.mode, 'group_link');
-  assert.equal(targetsMultiWa.parentWhatsApp.url, 'https://chat.whatsapp.com/ABC123');
+  assert.equal(targetsMultiWa.parentWhatsApp.url, 'https://chat.whatsapp.com/AbCdEfGh12345678');
 
   const groupNoWaLink = makeGroup({ id: 'g_multi_no_wa', type: 'offline' });
   const multiStudents2 = [

@@ -737,7 +737,11 @@ export async function renderCertificateToCanvas(
       } catch (firstErr) {
         console.warn('Initial html2canvas render encountered an issue, running safety fallback pass:', firstErr);
         try {
-          sanitizeClonedDocument(document, elementToCapture);
+          // Review20 pass3 learning #2: NEVER sanitize the LIVE document —
+          // it removed the dark class, forced a white body background,
+          // appended duplicate stylesheet clones and baked inline styles
+          // into the on-screen preview, with no restore. The retry's
+          // onclone below already sanitizes the html2canvas clone.
           canvas = await html2canvas(elementToCapture, {
             scale: Math.min(chosenScale, 1.5),
             useCORS: true,
@@ -1011,16 +1015,26 @@ export async function saveAllCertificatesToPhoneFolder(
 }
 
 /**
+ * Review20 #15: unique per-download filename — recipient+title alone
+ * silently overwrote the previous file when a corrected certificate
+ * (same student/title, new score) was downloaded again.
+ */
+export function buildCertificateDownloadFilename(cert: Partial<CertificateRecord>): string {
+  const recipient = cert.recipientName || cert.studentName || 'Student';
+  const title = cert.courseOrLevelTitle || cert.title || 'Certificate';
+  const idSuffix = cert.id ? `_${cert.id.slice(-4)}` : '';
+  const stamp = new Date().toISOString().replace(/[-:.]/g, '').replace('T', '_').replace('Z', '');
+  return `${recipient}_${title}${idSuffix}_${stamp}`.replace(/\s+/g, '_');
+}
+
+/**
  * Helper to download PDF for a CertificateRecord
  */
 export async function downloadCertificatePDF(
   cert: Partial<CertificateRecord>,
   elementId?: string
 ): Promise<{ success: boolean; path?: string }> {
-  const recipient = cert.recipientName || cert.studentName || 'Student';
-  const title = cert.courseOrLevelTitle || cert.title || 'Certificate';
-  const filename = `${recipient}_${title}`.replace(/\s+/g, '_');
-  return exportCertificateAsPdf(cert, filename, { elementId });
+  return exportCertificateAsPdf(cert, buildCertificateDownloadFilename(cert), { elementId });
 }
 
 /**
@@ -1031,10 +1045,7 @@ export async function downloadCertificateImage(
   format: 'png' | 'jpeg' = 'png',
   elementId?: string
 ): Promise<{ success: boolean; path?: string }> {
-  const recipient = cert.recipientName || cert.studentName || 'Student';
-  const title = cert.courseOrLevelTitle || cert.title || 'Certificate';
-  const filename = `${recipient}_${title}`.replace(/\s+/g, '_');
-  return exportCertificateAsImage(cert, filename, format, { elementId });
+  return exportCertificateAsImage(cert, buildCertificateDownloadFilename(cert), format, { elementId });
 }
 
 /**

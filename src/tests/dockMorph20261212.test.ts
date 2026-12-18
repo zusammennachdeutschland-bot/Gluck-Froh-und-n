@@ -99,7 +99,7 @@ assert.ok(nav.includes('translateZ(0)'), 'dock layer isolated');
 assert.ok(nav.includes('DOCK_COMPACT_DROP_PX'), 'compact drop interpolated');
 assert.ok(nav.includes('bottom-[calc(12px+env(safe-area-inset-bottom,0px))]'), 'full dock 12px from bottom');
 assert.ok(nav.includes('bg-white/95'), 'dock surface mostly opaque (light)');
-assert.ok(nav.includes('dark:bg-black/85'), 'dock surface mostly opaque (dark)');
+assert.ok(nav.includes('dark:bg-black') && !nav.includes('dark:bg-black/85'), 'R20-visual12: dark dock fully opaque, no ghosting');
 assert.ok(!nav.includes('backdrop-blur'), 'no backdrop blur on dock');
 assert.ok(!nav.includes('BackdropFilter'), 'no WebkitBackdropFilter on dock');
 assert.ok(/useMemo\(\s*\(\) => calculateDuePaymentCycles/.test(nav), 'due cycles memoized');

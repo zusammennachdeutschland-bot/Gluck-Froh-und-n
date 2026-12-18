@@ -1,5 +1,18 @@
 import { AICertificateBackground } from '../types';
 import { storage } from '../services/storageService';
+import {
+  CERTIFICATE_BACKGROUND_MAX_DIMENSION_PX,
+  CERTIFICATE_BACKGROUND_MAX_RAW_BYTES,
+  CERTIFICATE_BACKGROUND_MAX_STORED_BYTES,
+  IMAGE_DECODE_MAX_EDGE_PX,
+  IMAGE_DECODE_MAX_PIXELS,
+  dataUrlApproxBytes,
+  isCertificateBackgroundFileSizeValid,
+  isImageDimensionWithinDecodeCap,
+  probeBlobImageDimensions,
+  isCertificateBackgroundStoredSizeValid,
+  scaledDimensions,
+} from './fileImportGuards';
 
 export const STORAGE_KEY_AI_BACKGROUNDS = 'dl_custom_ai_backgrounds';
 
@@ -216,7 +229,61 @@ STRICT NEGATIVE CONSTRAINTS (VERY IMPORTANT):
 }
 
 /**
+ * Review20 pass7 core #5: downscale/re-encode a certificate
+ * background so what gets STORED is bounded (max edge 1920px, max
+ * ~1.5 MB data URL) instead of persisting the raw pick whole into
+ * synced storage. Returns null when it cannot get under the cap
+ * (caller refuses honestly ar/en/de).
+ */
+function downscaleCertificateBackground(
+  img: CanvasImageSource,
+  originalDataUrl: string,
+  width: number,
+  height: number
+): { dataUrl: string; width: number; height: number } | null {
+  const withinStoredCap = dataUrlApproxBytes(originalDataUrl) <= CERTIFICATE_BACKGROUND_MAX_STORED_BYTES;
+  const withinDimension = Math.max(width, height) <= CERTIFICATE_BACKGROUND_MAX_DIMENSION_PX;
+  if (withinStoredCap && withinDimension) {
+    return { dataUrl: originalDataUrl, width, height };
+  }
+  if (typeof document === 'undefined') return null;
+  let target = scaledDimensions(width, height, CERTIFICATE_BACKGROUND_MAX_DIMENSION_PX);
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const canvas = document.createElement('canvas');
+    canvas.width = target.width;
+    canvas.height = target.height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    // Certificate backgrounds are opaque; flatten alpha on white so
+    // JPEG re-encode never turns transparent areas black.
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    for (const quality of [0.88, 0.8, 0.72, 0.64]) {
+      const dataUrl = canvas.toDataURL('image/jpeg', quality);
+      if (dataUrlApproxBytes(dataUrl) <= CERTIFICATE_BACKGROUND_MAX_STORED_BYTES) {
+        return { dataUrl, width: target.width, height: target.height };
+      }
+    }
+    if (target.width <= 960) break;
+    target = scaledDimensions(target.width, target.height, Math.max(960, Math.floor(target.width * 0.85)));
+  }
+  return null;
+}
+
+const CERT_BG_TOO_LARGE_MESSAGE = (sizeBytes: number) => {
+  const sizeMb = (sizeBytes / 1024 / 1024).toFixed(1);
+  const limitMb = Math.round(CERTIFICATE_BACKGROUND_MAX_RAW_BYTES / 1024 / 1024);
+  return `الصورة كبيرة جدًا (${sizeMb} ميجا) — الحد الأقصى ${limitMb} ميجا، اختر صورة أصغر. ` +
+    `Image too large (${sizeMb} MB) — max ${limitMb} MB, pick a smaller image. ` +
+    `Bild zu groß (${sizeMb} MB) — max. ${limitMb} MB, bitte ein kleineres Bild wählen.`;
+};
+
+/**
  * Validates an uploaded background image file for resolution, aspect ratio, and file format.
+ * Review20 pass7 core #5: file.size is gated BEFORE readAsDataURL,
+ * and the returned dataUrl is downscaled to the stored cap — the
+ * raw pick is never persisted whole.
  */
 export async function validateCertificateBackgroundFile(file: File): Promise<BackgroundValidationResult> {
   const allowedTypes = ['image/png', 'image/jpeg', 'image/jpg', 'image/webp'];
@@ -230,7 +297,42 @@ export async function validateCertificateBackgroundFile(file: File): Promise<Bac
       aspectRatioLabel: '0:0',
       dataUrl: '',
       fileSizeKB: Math.round(file.size / 1024),
-      errorMessage: 'صيغة الملف غير مدعومة. يرجى اختيار صورة بصيغة PNG أو JPG أو WebP.'
+      errorMessage: 'صيغة الملف غير مدعومة. يرجى اختيار صورة بصيغة PNG أو JPG أو WebP. Unsupported file type — pick a PNG, JPG or WebP image. Nicht unterstützter Dateityp — bitte ein PNG-, JPG- oder WebP-Bild wählen.'
+    };
+  }
+
+  if (!isCertificateBackgroundFileSizeValid(file.size)) {
+    return {
+      isValid: false,
+      isPerfectRatio: false,
+      width: 0,
+      height: 0,
+      aspectRatio: 0,
+      aspectRatioLabel: '0:0',
+      dataUrl: '',
+      fileSizeKB: Math.round(file.size / 1024),
+      errorMessage: CERT_BG_TOO_LARGE_MESSAGE(file.size)
+    };
+  }
+
+  // Pass8 #5: bound DECODED dimensions from the header before any
+  // read/decode — a small panorama/crafted PNG full-decoded to
+  // hundreds of MB before the downscale below could apply.
+  const probedDims = await probeBlobImageDimensions(file);
+  if (probedDims && !isImageDimensionWithinDecodeCap(probedDims)) {
+    return {
+      isValid: false,
+      isPerfectRatio: false,
+      width: probedDims.width,
+      height: probedDims.height,
+      aspectRatio: probedDims.width / Math.max(1, probedDims.height),
+      aspectRatioLabel: '0:0',
+      dataUrl: '',
+      fileSizeKB: Math.round(file.size / 1024),
+      errorMessage:
+        `أبعاد الصورة كبيرة جدًا (${probedDims.width}×${probedDims.height}) — الحد الأقصى ${IMAGE_DECODE_MAX_EDGE_PX} بكسل للضلع و${Math.round(IMAGE_DECODE_MAX_PIXELS / 1000000)} مليون بكسل إجمالاً، اختر صورة أصغر أبعادًا. ` +
+        `Image dimensions too large (${probedDims.width}x${probedDims.height}) — max ${IMAGE_DECODE_MAX_EDGE_PX}px per edge and ${Math.round(IMAGE_DECODE_MAX_PIXELS / 1000000)} megapixels total, pick a smaller-dimension image. ` +
+        `Bildabmessungen zu groß (${probedDims.width}x${probedDims.height}) — max. ${IMAGE_DECODE_MAX_EDGE_PX}px pro Kante und ${Math.round(IMAGE_DECODE_MAX_PIXELS / 1000000)} Megapixel insgesamt, bitte ein Bild mit kleineren Abmessungen wählen.`
     };
   }
 
@@ -253,10 +355,7 @@ export async function validateCertificateBackgroundFile(file: File): Promise<Bac
         return;
       }
 
-      const img = new Image();
-      img.onload = () => {
-        const width = img.naturalWidth || img.width;
-        const height = img.naturalHeight || img.height;
+      const finishWithSource = (source: CanvasImageSource, width: number, height: number) => {
         const ratio = width / Math.max(1, height);
         const ratioLabel = `${ratio.toFixed(2)}:1`;
         const fileSizeKB = Math.round(file.size / 1024);
@@ -290,20 +389,45 @@ export async function validateCertificateBackgroundFile(file: File): Promise<Bac
           warning = (warning ? `${warning} ` : '') + 'دقة الصورة أقل من 1200 بكسل. للحصول على طباعة فائقة الجودة لشهادة PDF يُفضل دقة 1920x1080 أو أعلى.';
         }
 
+        // Bound what will be stored: downscale/re-encode to the
+        // stored cap, or refuse honestly instead of persisting a
+        // multi-MB data URL into synced storage.
+        const stored = downscaleCertificateBackground(source, dataUrl, width, height);
+        if (!stored) {
+          resolve({
+            isValid: false,
+            isPerfectRatio: false,
+            width,
+            height,
+            aspectRatio: ratio,
+            aspectRatioLabel: ratioLabel,
+            dataUrl: '',
+            fileSizeKB,
+            errorMessage: `تعذر ضغط الصورة تحت حد التخزين (${(CERTIFICATE_BACKGROUND_MAX_STORED_BYTES / 1024 / 1024).toFixed(1)} ميجا) — اختر صورة أصغر أو أبسط. ` +
+              `Could not compress the image under the storage limit (${(CERTIFICATE_BACKGROUND_MAX_STORED_BYTES / 1024 / 1024).toFixed(1)} MB) — pick a smaller or simpler image. ` +
+              `Bild konnte nicht unter das Speicherlimit (${(CERTIFICATE_BACKGROUND_MAX_STORED_BYTES / 1024 / 1024).toFixed(1)} MB) komprimiert werden — bitte ein kleineres Bild wählen.`
+          });
+          return;
+        }
+        if (stored.dataUrl !== dataUrl) {
+          warning = (warning ? `${warning} ` : '') +
+            `تم تصغير الصورة إلى ${stored.width}×${stored.height} (${Math.round(dataUrlApproxBytes(stored.dataUrl) / 1024)} كيلوبايت) قبل الحفظ لتوفير مساحة التخزين.`;
+        }
+
         resolve({
           isValid: true,
           isPerfectRatio: isIdealRatio,
-          width,
-          height,
+          width: stored.width,
+          height: stored.height,
           aspectRatio: ratio,
           aspectRatioLabel: ratioLabel,
-          dataUrl,
-          fileSizeKB,
+          dataUrl: stored.dataUrl,
+          fileSizeKB: Math.round(dataUrlApproxBytes(stored.dataUrl) / 1024),
           warning
         });
       };
 
-      img.onerror = () => {
+      const failDecode = () => {
         resolve({
           isValid: false,
           isPerfectRatio: false,
@@ -317,7 +441,47 @@ export async function validateCertificateBackgroundFile(file: File): Promise<Bac
         });
       };
 
-      img.src = dataUrl;
+      // Pass8 #5: when the header probe knows the dimensions and
+      // they exceed the stored edge, decode RESIZED via
+      // createImageBitmap so no full-resolution bitmap is
+      // materialized; fall back to the Image decode (still under
+      // the dimension cap above) when that is unavailable/fails.
+      const decodeViaImage = () => {
+        const img = new Image();
+        img.onload = () => finishWithSource(img, img.naturalWidth || img.width, img.naturalHeight || img.height);
+        img.onerror = failDecode;
+        img.src = dataUrl;
+      };
+      if (
+        probedDims &&
+        Math.max(probedDims.width, probedDims.height) > CERTIFICATE_BACKGROUND_MAX_DIMENSION_PX &&
+        typeof createImageBitmap === 'function'
+      ) {
+        const target = scaledDimensions(probedDims.width, probedDims.height, CERTIFICATE_BACKGROUND_MAX_DIMENSION_PX);
+        createImageBitmap(file, {
+          resizeWidth: target.width,
+          resizeHeight: target.height,
+          resizeQuality: 'high',
+        })
+          .then(bitmap => {
+            try {
+              // EXIF orientation can swap the axes vs the header;
+              // trust the decoded bitmap's aspect for the ratio.
+              const swapped =
+                (bitmap.width > bitmap.height) !== (probedDims.width > probedDims.height);
+              finishWithSource(
+                bitmap,
+                swapped ? probedDims.height : probedDims.width,
+                swapped ? probedDims.width : probedDims.height
+              );
+            } finally {
+              bitmap.close?.();
+            }
+          })
+          .catch(decodeViaImage);
+      } else {
+        decodeViaImage();
+      }
     };
 
     reader.onerror = () => {
@@ -374,6 +538,11 @@ function notifyAiBackgroundsMutated(recordId: string): void {
  * Saves a new AI Certificate Background to persistent storage.
  */
 export async function saveAIBackground(bg: Omit<AICertificateBackground, 'id' | 'createdAt'> & { id?: string }): Promise<AICertificateBackground> {
+  // Review20 pass7 core #5: storage bound backstop — an uncapped
+  // data URL must never enter synced storage, whatever the caller.
+  if (!isCertificateBackgroundStoredSizeValid(bg.imageUrl)) {
+    throw new Error(CERT_BG_TOO_LARGE_MESSAGE(dataUrlApproxBytes(bg.imageUrl)));
+  }
   const current = await getAllAIBackgroundsIncludingDeleted();
   const now = Date.now();
   const newBg: AICertificateBackground = {
@@ -394,6 +563,9 @@ export async function saveAIBackground(bg: Omit<AICertificateBackground, 'id' | 
  * Updates an existing AI Certificate Background.
  */
 export async function updateAIBackground(id: string, updates: Partial<AICertificateBackground>): Promise<AICertificateBackground[]> {
+  if (updates.imageUrl !== undefined && !isCertificateBackgroundStoredSizeValid(updates.imageUrl)) {
+    throw new Error(CERT_BG_TOO_LARGE_MESSAGE(dataUrlApproxBytes(updates.imageUrl)));
+  }
   const current = await getAllAIBackgroundsIncludingDeleted();
   const now = Date.now();
   const updated = current.map(b => b.id === id ? { ...b, ...updates, updatedAt: now } : b);

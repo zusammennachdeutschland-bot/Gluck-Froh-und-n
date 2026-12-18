@@ -701,7 +701,7 @@ function makeStoreCtx(opts: { group: Group; lessons: Lesson[]; sessions?: GroupW
     updateGroup: Array<{ id: string; updates: Partial<Group> }>;
     deleteFuture: Array<{ groupId: string; fromDate: string }>;
     generate: Array<{ groupId: string; days: string[]; time: string; numWeeks?: number }>;
-    patchZoom: Array<{ session: GroupWeeklySession; newDate: string; newTime: string; durationMinutes: number }>;
+    patchZoom: Array<{ session: GroupWeeklySession; newDate: string; newTime: string; durationMinutes: number; scope?: string; originalDate?: string; originalTime?: string }>;
     applySessions: Array<GroupWeeklySession[]>;
     syncCalendar: Array<{ session: GroupWeeklySession; allSessions: GroupWeeklySession[] }>;
   };
@@ -716,7 +716,7 @@ function makeStoreCtx(opts: { group: Group; lessons: Lesson[]; sessions?: GroupW
     updateGroup: [] as Array<{ id: string; updates: Partial<Group> }>,
     deleteFuture: [] as Array<{ groupId: string; fromDate: string }>,
     generate: [] as Array<{ groupId: string; days: string[]; time: string; numWeeks?: number }>,
-    patchZoom: [] as Array<{ session: GroupWeeklySession; newDate: string; newTime: string; durationMinutes: number }>,
+    patchZoom: [] as Array<{ session: GroupWeeklySession; newDate: string; newTime: string; durationMinutes: number; scope?: string; originalDate?: string; originalTime?: string }>,
     applySessions: [] as Array<GroupWeeklySession[]>,
     syncCalendar: [] as Array<{ session: GroupWeeklySession; allSessions: GroupWeeklySession[] }>,
   };
@@ -921,7 +921,7 @@ function makeStoreCtx(opts: { group: Group; lessons: Lesson[]; sessions?: GroupW
       }
       return { ok: true, verified: true };
     },
-    patchZoomMeetingForReschedule: async (params: { session: GroupWeeklySession; newDate: string; newTime: string; durationMinutes: number }) => {
+    patchZoomMeetingForReschedule: async (params: { session: GroupWeeklySession; newDate: string; newTime: string; durationMinutes: number; scope?: 'occurrence' | 'series'; originalDate?: string; originalTime?: string }) => {
       spies.patchZoom.push(params);
       return { ok: true, zoomMeetingId: params.session.zoomMeetingId || '', joinUrl: params.session.zoomJoinUrl || '' };
     },
@@ -1163,6 +1163,12 @@ await check('change_group_time: moves Friday lessons in place — no 08:00 left,
   assert.equal(h.spies.patchZoom[0].newDate, fri1);
   assert.equal(h.spies.patchZoom[0].newTime, '07:30');
   assert.equal(h.spies.patchZoom[0].session.zoomMeetingId, '123456789');
+  // Pass4 learning #1: a permanent slot change is an explicit SERIES
+  // move — never an occurrence move missing its originalDate (which
+  // the fail-closed selector rightly refuses).
+  assert.equal(h.spies.patchZoom[0].scope, 'series');
+  assert.equal(h.spies.patchZoom[0].originalDate, undefined);
+  assert.equal(h.spies.patchZoom[0].session.weekday, 5);
   // Local session record moved too (new time + title), so Calendar sees it.
   const sess = h.storeSessions()[0];
   assert.equal(sess.startTime, '07:30');
@@ -1325,6 +1331,231 @@ await check('change_group_time: G3 — UNCHANGED weekday (Saturday) lessons surv
   // Exactly one Zoom patch (Friday only) and one Calendar update.
   assert.equal(h.spies.patchZoom.length, 1);
   assert.equal(h.spies.syncCalendar.length, 1);
+});
+
+
+/* --------------------------------- change_group_time: weekday MOVE (pass5 core #1)
+ * A payload weekday the group does not have is a MOVE, not an addition:
+ * single-day group Fri -> Sat removes Friday, shifts future lessons
+ * +1 day in place (ids/numbers/payment kept), and moves the Friday
+ * Zoom/Calendar series (same link). Multi-day -> new weekday refuses
+ * (source day ambiguous). Session resolution is strictly same-weekday:
+ * another day's series is never hijacked. */
+await check('change_group_time MOVE: Friday-only group to Saturday — Friday slot gone, lessons shift +1 day, Zoom series follows', async () => {
+  const fri1 = nextFriday();
+  const fri2 = addDays(fri1, 7);
+  const sat1 = addDays(fri1, 1);
+  const sat2 = addDays(fri1, 8);
+  const group = makeGroup({
+    id: 'g1',
+    name: 'Abdullah Ahmed',
+    schedules: [{ day: 'Fr', time: '08:00' }],
+    scheduleDays: ['Fr'],
+    scheduleDayTimes: { Fr: '08:00' },
+    scheduleTime: '08:00',
+    monthlyPackagePrice: 800,
+    sessionCount: 4,
+    startingSessionNumber: 1,
+  });
+  const h = makeStoreCtx({
+    group,
+    lessons: [
+      makeLesson({ id: 'l_p1', date: '2026-11-20', time: '08:00', status: 'completed', sessionNumber: 1 }),
+      makeLesson({ id: 'l_p2', date: '2026-11-27', time: '08:00', status: 'completed', sessionNumber: 2 }),
+      makePaidLesson({ id: 'l_f1', date: fri1, time: '08:00', status: 'scheduled', sessionNumber: 3 }),
+      makePaidLesson({ id: 'l_f2', date: fri2, time: '08:00', status: 'scheduled', sessionNumber: 4 }),
+    ],
+    sessions: [makeSession({ id: 'sess1' })],
+  });
+  const res = await executeTeacherCommand(makeCmd('change_group_time', { groupId: 'g1', weekday: 6, time: '10:00' }), h.ctx);
+  assert.equal(res.ok, true, res.message);
+  // Exactly ONE slot, on Saturday — Friday is gone, not kept alongside.
+  assert.deepEqual(h.storeGroups()[0].schedules, [{ day: 'Saturday', time: '10:00' }]);
+  assert.deepEqual(h.storeGroups()[0].scheduleDays, ['Saturday']);
+  assert.equal(h.storeGroups()[0].scheduleTime, '10:00');
+  const live = h.storeLessons().filter((l) => !l.deleted && l.status !== 'cancelled');
+  const today = fmtLocalDate(new Date());
+  // No future Friday lessons remain.
+  assert.equal(
+    live.filter((l) => l.groupId === 'g1' && l.status === 'scheduled' && l.date >= today && new Date(`${l.date}T00:00:00`).getDay() === 5).length,
+    0,
+  );
+  // Same records on the Saturdays, numbers + payment stamps intact.
+  const s1 = live.find((l) => l.date === sat1);
+  const s2 = live.find((l) => l.date === sat2);
+  assert.equal(s1?.id, 'l_f1');
+  assert.equal(s1?.time, '10:00');
+  assert.equal(s1?.sessionNumber, 3);
+  assert.equal(s1?.amountPaid, 200);
+  assert.equal(s2?.id, 'l_f2');
+  assert.equal(s2?.sessionNumber, 4);
+  assert.equal(live.filter((l) => l.date === sat1).length, 1);
+  assert.equal(live.filter((l) => l.date === sat2).length, 1);
+  // The Friday Zoom series moved to Saturday: same meeting/link, series scope.
+  assert.equal(h.spies.patchZoom.length, 1);
+  assert.equal(h.spies.patchZoom[0].scope, 'series');
+  assert.equal(h.spies.patchZoom[0].newDate, sat1);
+  assert.equal(h.spies.patchZoom[0].newTime, '10:00');
+  assert.equal(h.spies.patchZoom[0].session.zoomMeetingId, '123456789');
+  assert.equal(h.spies.patchZoom[0].session.zoomJoinUrl, 'https://zoom.us/j/123456789');
+  const sess = h.storeSessions()[0];
+  assert.equal(sess.weekday, 6);
+  assert.equal(sess.startTime, '10:00');
+  assert.equal(sess.standardizedTitle, 'Saturday - 10:00 - Abdullah Ahmed');
+  assert.equal(h.spies.syncCalendar.length, 1);
+  assert.match(res.message, /من يوم الجمعة إلى يوم السبت/);
+});
+
+await check('change_group_time MOVE: Saturday-only group to Friday shifts lessons -1 day (never into the past)', async () => {
+  const fri1 = nextFriday();
+  const sat1 = addDays(fri1, 1);
+  const sat2 = addDays(fri1, 8);
+  const group = makeGroup({
+    id: 'g1',
+    name: 'Abdullah Ahmed',
+    schedules: [{ day: 'Sa', time: '10:00' }],
+    scheduleDays: ['Sa'],
+    scheduleDayTimes: { Sa: '10:00' },
+    scheduleTime: '10:00',
+    monthlyPackagePrice: 800,
+    sessionCount: 4,
+    startingSessionNumber: 1,
+  });
+  const h = makeStoreCtx({
+    group,
+    lessons: [
+      makePaidLesson({ id: 'l_s1', date: sat1, time: '10:00', status: 'scheduled', sessionNumber: 3 }),
+      makePaidLesson({ id: 'l_s2', date: sat2, time: '10:00', status: 'scheduled', sessionNumber: 4 }),
+    ],
+    sessions: [makeSession({ id: 'sess1', weekday: 6, weekdayName: 'Saturday', startTime: '10:00', standardizedTitle: 'Saturday - 10:00 - Abdullah Ahmed' })],
+  });
+  const res = await executeTeacherCommand(makeCmd('change_group_time', { groupId: 'g1', weekday: 5, time: '08:00' }), h.ctx);
+  assert.equal(res.ok, true, res.message);
+  assert.deepEqual(h.storeGroups()[0].schedules, [{ day: 'Friday', time: '08:00' }]);
+  const live = h.storeLessons().filter((l) => !l.deleted && l.status !== 'cancelled');
+  const today = fmtLocalDate(new Date());
+  // Moved lessons land on Fridays on/after today, same records/numbers.
+  const moved1 = live.find((l) => l.id === 'l_s1');
+  const moved2 = live.find((l) => l.id === 'l_s2');
+  assert.ok(moved1 && moved1.date >= today && new Date(`${moved1.date}T00:00:00`).getDay() === 5);
+  assert.ok(moved2 && new Date(`${moved2.date}T00:00:00`).getDay() === 5);
+  assert.equal(moved1?.sessionNumber, 3);
+  assert.equal(moved2?.sessionNumber, 4);
+  // Uniform delta: the two moved lessons stay exactly one week apart.
+  assert.equal(moved2?.date, addDays(moved1?.date as string, 7));
+  assert.equal(h.storeSessions()[0].weekday, 5);
+  assert.equal(h.spies.patchZoom.length, 1);
+  assert.equal(h.spies.patchZoom[0].newDate, moved1?.date);
+});
+
+await check('change_group_time: multi-day group to a NEW weekday refuses honestly, changes nothing', async () => {
+  const fri1 = nextFriday();
+  const sat1 = addDays(fri1, 1);
+  const group = makeGroup({
+    id: 'g1',
+    name: 'Abdullah Ahmed',
+    schedules: [{ day: 'Fr', time: '08:00' }, { day: 'Sa', time: '10:00' }],
+    scheduleDays: ['Fr', 'Sa'],
+    scheduleDayTimes: { Fr: '08:00', Sa: '10:00' },
+    monthlyPackagePrice: 800,
+    sessionCount: 4,
+  });
+  const h = makeStoreCtx({
+    group,
+    lessons: [
+      makePaidLesson({ id: 'l_f1', date: fri1, time: '08:00', status: 'scheduled', sessionNumber: 3 }),
+      makeLesson({ id: 'l_s1', date: sat1, time: '10:00', status: 'scheduled', sessionNumber: 4, amountPaid: 0 }),
+    ],
+    sessions: [
+      makeSession({ id: 'sessFri' }),
+      makeSession({ id: 'sessSat', weekday: 6, weekdayName: 'Saturday', startTime: '10:00', zoomMeetingId: '987654321', standardizedTitle: 'Saturday - 10:00 - Abdullah Ahmed', updatedAt: Date.now() + 1000 }),
+    ],
+  });
+  const res = await executeTeacherCommand(makeCmd('change_group_time', { groupId: 'g1', weekday: 0, time: '12:00' }), h.ctx);
+  assert.equal(res.ok, false);
+  assert.match(res.message, /أكثر من يوم/);
+  assert.match(res.message, /لم يتم تغيير أي شيء/);
+  // Nothing mutated: no group/lesson writes, no generation, no Zoom patch.
+  assert.equal(h.spies.updateGroup.length, 0);
+  assert.equal(h.spies.updateLesson.length, 0);
+  assert.equal(h.spies.generate.length, 0);
+  assert.equal(h.spies.patchZoom.length, 0);
+  assert.equal(h.spies.syncCalendar.length, 0);
+  assert.deepEqual(h.storeGroups()[0].schedules, [{ day: 'Fr', time: '08:00' }, { day: 'Sa', time: '10:00' }]);
+  assert.equal(h.storeSessions().find((x) => x.id === 'sessSat')?.weekday, 6);
+  assert.equal(h.storeSessions().find((x) => x.id === 'sessFri')?.weekday, 5);
+});
+
+await check('change_group_time: strict session resolution — changing Friday time never hijacks the Saturday series', async () => {
+  const fri1 = nextFriday();
+  const sat1 = addDays(fri1, 1);
+  const group = makeGroup({
+    id: 'g1',
+    name: 'Abdullah Ahmed',
+    schedules: [{ day: 'Fr', time: '08:00' }, { day: 'Sa', time: '10:00' }],
+    scheduleDays: ['Fr', 'Sa'],
+    scheduleDayTimes: { Fr: '08:00', Sa: '10:00' },
+    monthlyPackagePrice: 800,
+    sessionCount: 4,
+  });
+  const h = makeStoreCtx({
+    group,
+    lessons: [
+      makePaidLesson({ id: 'l_f1', date: fri1, time: '08:00', status: 'scheduled', sessionNumber: 3 }),
+      makeLesson({ id: 'l_s1', date: sat1, time: '10:00', status: 'scheduled', sessionNumber: 4, amountPaid: 0 }),
+    ],
+    // Only a Saturday Zoom session exists — the old canonical fallback
+    // would have moved IT to Friday 07:30.
+    sessions: [makeSession({ id: 'sessSat', weekday: 6, weekdayName: 'Saturday', startTime: '10:00', standardizedTitle: 'Saturday - 10:00 - Abdullah Ahmed' })],
+  });
+  const res = await executeTeacherCommand(makeCmd('change_group_time', { groupId: 'g1', weekday: 5, time: '07:30' }), h.ctx);
+  assert.equal(res.ok, true, res.message);
+  assert.equal(h.spies.patchZoom.length, 0);
+  assert.equal(h.spies.syncCalendar.length, 0);
+  const sess = h.storeSessions()[0];
+  assert.equal(sess.weekday, 6);
+  assert.equal(sess.startTime, '10:00');
+  assert.match(res.message, /لا يوجد اجتماع Zoom مرتبط بيوم الجمعة/);
+  // Friday lesson still moved to the new time; Saturday untouched.
+  const live = h.storeLessons().filter((l) => !l.deleted && l.status !== 'cancelled');
+  assert.equal(live.find((l) => l.id === 'l_f1')?.time, '07:30');
+  assert.equal(live.find((l) => l.id === 'l_s1')?.time, '10:00');
+});
+
+
+await check('change_group_time MOVE: target occupied by a paid lesson refuses atomically, nothing changes', async () => {
+  const fri1 = nextFriday();
+  const sat1 = addDays(fri1, 1);
+  const group = makeGroup({
+    id: 'g1',
+    name: 'Abdullah Ahmed',
+    schedules: [{ day: 'Fr', time: '08:00' }],
+    scheduleDays: ['Fr'],
+    scheduleDayTimes: { Fr: '08:00' },
+    scheduleTime: '08:00',
+    monthlyPackagePrice: 800,
+    sessionCount: 4,
+  });
+  const h = makeStoreCtx({
+    group,
+    lessons: [
+      makePaidLesson({ id: 'l_f1', date: fri1, time: '08:00', status: 'scheduled', sessionNumber: 3 }),
+      // A paid lesson already sits on the Saturday target slot.
+      makePaidLesson({ id: 'l_sat_paid', date: sat1, time: '10:00', status: 'scheduled', sessionNumber: 4 }),
+    ],
+    sessions: [makeSession({ id: 'sess1' })],
+  });
+  const res = await executeTeacherCommand(makeCmd('change_group_time', { groupId: 'g1', weekday: 6, time: '10:00' }), h.ctx);
+  assert.equal(res.ok, false);
+  assert.match(res.message, /محجوز/);
+  assert.match(res.message, /لم يتم تغيير أي شيء/);
+  assert.equal(h.spies.updateGroup.length, 0);
+  assert.equal(h.spies.updateLesson.length, 0);
+  assert.equal(h.spies.deleteLesson.length, 0);
+  assert.equal(h.spies.generate.length, 0);
+  assert.equal(h.spies.patchZoom.length, 0);
+  assert.deepEqual(h.storeGroups()[0].schedules, [{ day: 'Fr', time: '08:00' }]);
+  assert.equal(h.storeSessions()[0].weekday, 5);
 });
 
 /* ----------------------------------------------------- record_payment */
@@ -4304,6 +4535,11 @@ await check('MCP8 reschedule: online lesson PATCHes the same Zoom meeting (G5)',
   assert.equal(zoomCalls.length, 1);
   assert.equal(zoomCalls[0].newDate, d);
   assert.equal(zoomCalls[0].newTime, '17:00');
+  // Pass4 learning #1: one-lesson reschedule stays an explicit
+  // occurrence move carrying the lesson's original date/time.
+  assert.equal(zoomCalls[0].scope, 'occurrence');
+  assert.equal(zoomCalls[0].originalDate, '2026-12-04');
+  assert.equal(zoomCalls[0].originalTime, '15:00');
   assert.equal(spies.updateLesson.length, 1);
   assert.match(res.message, /Zoom/);
 });
@@ -4476,6 +4712,164 @@ await check('M2: create_set executed twice with the same command id saves one se
   assert.equal(res2.ok, true);
   assert.equal(spies.saveLernstudioSet.length, 2, 'both executions save');
   assert.equal(spies.saveLernstudioSet[0].id, spies.saveLernstudioSet[1].id, 'M2: same command id must reuse the set it already created');
+});
+
+
+/* ---- Review20 pass3 core #1/#2/#3/#5 ---- */
+
+await check('pass3 core #1: re-complete MERGES into existing report (grades/homework/link survive)', async () => {
+  const richReport = {
+    studentAttendance: { s1: 'present', s2: 'late' },
+    studentDictationGrade: { s1: 9 },
+    studentExamGrade: { s1: 18 },
+    studentHomeworkDone: { s1: 'yes' },
+    studentNotes: { s1: 'note' },
+    studentPerformance: { s1: { level: 'good', speaking: 8 } },
+    onlineHomeworkAssignmentId: 'hw9', onlineHomeworkShortId: 'ABC', onlineHomeworkTitle: 'HW',
+    recordingLink2: 'https://grain.example/part2',
+    grainMeta: { recordingId: 'gr1' },
+    studentPayments: { s1: { status: 'paid', amount: 400 } },
+    homeworkDescription: 'old homework',
+  };
+  const { ctx, spies } = makeCtx({
+    lessons: [makeLesson({ id: 'l2', date: '2026-12-03', groupId: 'g1', status: 'completed', report: richReport as never })],
+  });
+  const res = await executeTeacherCommand(
+    makeCmd('complete_lesson', { lessonId: 'l2', attendance: { s1: 'absent' }, performance: { s1: { level: 'excellent' } } }),
+    ctx,
+  );
+  assert.equal(res.ok, true);
+  const report: any = spies.savedReports[0].report;
+  assert.equal(report.studentAttendance.s1, 'absent', 'payload attendance overlays');
+  assert.equal(report.studentAttendance.s2, 'late', 'unlisted keeps existing mark, not defaulted present');
+  assert.equal(report.studentDictationGrade.s1, 9);
+  assert.equal(report.studentExamGrade.s1, 18);
+  assert.equal(report.studentHomeworkDone.s1, 'yes');
+  assert.equal(report.studentNotes.s1, 'note');
+  assert.equal(report.studentPerformance.s1.level, 'excellent');
+  assert.equal(report.studentPerformance.s1.speaking, 8, 'skill scores survive level overlay');
+  assert.equal(report.onlineHomeworkAssignmentId, 'hw9');
+  assert.equal(report.recordingLink2, 'https://grain.example/part2');
+  assert.deepEqual(report.grainMeta, { recordingId: 'gr1' });
+  assert.deepEqual(report.studentPayments, { s1: { status: 'paid', amount: 400 } });
+  assert.equal(report.homeworkDescription, 'old homework', 'absent payload homework does not clear');
+});
+
+await check('pass3 core #2: complete_lesson refuses a future lesson, nothing saved', async () => {
+  const tomorrow = new Date(); tomorrow.setDate(tomorrow.getDate() + 1);
+  const { ctx, spies } = makeCtx({
+    lessons: [makeLesson({ id: 'lf', date: todayLocalDateStr(tomorrow), groupId: 'g1', status: 'scheduled' })],
+  });
+  const res = await executeTeacherCommand(makeCmd('complete_lesson', { lessonId: 'lf', attendance: { s1: 'present' } }), ctx);
+  assert.equal(res.ok, false);
+  assert.ok(res.message.includes('مستقبلية'));
+  assert.equal(spies.savedReports.length, 0);
+});
+
+await check('pass3 core #3: add/move/change-time refuse an archived group', async () => {
+  const archived = makeGroup({ id: 'gArch', name: 'Old', status: 'archived' as never });
+  const a = makeCtx({ groups: [makeGroup({ id: 'g1' }), archived] });
+  const add = await executeTeacherCommand(
+    makeCmd('add_student', { name: 'جديد', grade: 'Grade 3', groupId: 'gArch', certificateName: 'New Kid', parentPhone: '01011111111' }), a.ctx);
+  assert.equal(add.ok, false); assert.ok(add.message.includes('مؤرشفة'));
+  assert.equal(a.spies.addStudent.length, 0);
+  const move = await executeTeacherCommand(makeCmd('move_student_to_group', { studentId: 's1', toGroupId: 'gArch' }), a.ctx);
+  assert.equal(move.ok, false); assert.ok(move.message.includes('مؤرشفة'));
+  assert.equal(a.spies.moveStudent.length, 0);
+  const time = await executeTeacherCommand(makeCmd('change_group_time', { groupId: 'gArch', weekday: 5, time: '17:00' }), a.ctx);
+  assert.equal(time.ok, false); assert.ok(time.message.includes('مؤرشفة'));
+  assert.equal(a.spies.updateGroup.length, 0);
+  assert.equal(a.spies.generate.length, 0, 'no schedule regeneration for archived group');
+});
+
+await check('pass3 core #5: date edit moves newest history entry + linked income date only', async () => {
+  const record = {
+    ...makePaidRecord({ id: 'p1' }),
+    paymentHistory: [{ date: '2026-11-20', amount: 600 }, { date: '2026-11-30', amount: 1000 }],
+  } as never;
+  const { ctx, spies, paymentsStore } = makeCtx({
+    payments: [record],
+    finance: [
+      makeFinanceTx({ id: 'txNew', amount: 1000, date: '2026-11-30' }),
+      makeFinanceTx({ id: 'txOld', amount: 600, date: '2026-11-20' }),
+    ],
+  });
+  const res = await executeTeacherCommand(makeCmd('update_payment_record', { recordId: 'p1', paidDate: '2026-12-01' }), ctx);
+  assert.equal(res.ok, true);
+  const saved: any = paymentsStore().find((p) => p.id === 'p1')!;
+  assert.equal(saved.paidDate, '2026-12-01');
+  assert.deepEqual(saved.paymentHistory, [
+    { date: '2026-11-20', amount: 600 },
+    { date: '2026-12-01', amount: 1000 },
+  ], 'earlier instalment keeps its real date; newest moves');
+  assert.deepEqual(spies.financeUpdated, [{ id: 'txNew', updates: { date: '2026-12-01' } }],
+    'only the income dated on the old paidDate moves');
+});
+
+await check('pass4 core #3: amount increase appends delta on correction day, old entries keep dates', async () => {
+  const record = {
+    ...makePaidRecord({ id: 'p1', amountDue: 2000 }),
+    paymentHistory: [{ date: '2026-11-20', amount: 600 }, { date: '2026-11-30', amount: 1000 }],
+  } as never;
+  const { ctx, paymentsStore } = makeCtx({ payments: [record], finance: [makeFinanceTx({ id: 'tx1' })] });
+  const res = await executeTeacherCommand(makeCmd('update_payment_record', { recordId: 'p1', amount: 2000 }), ctx);
+  assert.equal(res.ok, true);
+  const saved: any = paymentsStore().find((p) => p.id === 'p1')!;
+  assert.deepEqual(saved.paymentHistory, [
+    { date: '2026-11-20', amount: 600 },
+    { date: '2026-11-30', amount: 1000 },
+    { date: todayLocalDateStr(), amount: 400 },
+  ], 'increase delta lands today, not seeded on the old paidDate');
+});
+
+await check('pass4 core #3: amount decrease trims newest history; zeroing empties it', async () => {
+  const mk = () => ({
+    ...makePaidRecord({ id: 'p1' }),
+    paymentHistory: [{ date: '2026-11-20', amount: 600 }, { date: '2026-11-30', amount: 1000 }],
+  }) as never;
+  const a = makeCtx({ payments: [mk()], finance: [makeFinanceTx({ id: 'tx1' })] });
+  const resA = await executeTeacherCommand(makeCmd('update_payment_record', { recordId: 'p1', amount: 1200 }), a.ctx);
+  assert.equal(resA.ok, true);
+  assert.deepEqual((a.paymentsStore().find((p) => p.id === 'p1') as any).paymentHistory, [
+    { date: '2026-11-20', amount: 600 },
+    { date: '2026-11-30', amount: 600 },
+  ], 'decrease reverses the newest collection first; history sums to amountPaid');
+  const b = makeCtx({ payments: [mk()], finance: [makeFinanceTx({ id: 'tx1' })] });
+  const resB = await executeTeacherCommand(makeCmd('update_payment_record', { recordId: 'p1', amount: 0 }), b.ctx);
+  assert.equal(resB.ok, true);
+  const savedB: any = b.paymentsStore().find((p) => p.id === 'p1')!;
+  assert.deepEqual(savedB.paymentHistory, [], '0 amount: no collection history (never paid on 0)');
+  assert.equal(savedB.status, 'pending');
+});
+
+await check('pass4 core #3: amount+date edit — delta and newest entry both on the new date', async () => {
+  const record = {
+    ...makePaidRecord({ id: 'p1', amountDue: 2000 }),
+    paymentHistory: [{ date: '2026-11-20', amount: 600 }, { date: '2026-11-30', amount: 1000 }],
+  } as never;
+  const { ctx, paymentsStore } = makeCtx({ payments: [record], finance: [makeFinanceTx({ id: 'tx1' })] });
+  const res = await executeTeacherCommand(
+    makeCmd('update_payment_record', { recordId: 'p1', amount: 2000, paidDate: '2026-12-01' }), ctx);
+  assert.equal(res.ok, true);
+  assert.deepEqual((paymentsStore().find((p) => p.id === 'p1') as any).paymentHistory, [
+    { date: '2026-11-20', amount: 600 },
+    { date: '2026-12-01', amount: 1000 },
+    { date: '2026-12-01', amount: 400 },
+  ]);
+  // Decrease + date: the redated newest entry is fully trimmed, so the
+  // newest REMAINING entry takes the edited date (gains agree with portal).
+  const b = makeCtx({
+    payments: [{
+      ...makePaidRecord({ id: 'p1' }),
+      paymentHistory: [{ date: '2026-11-20', amount: 600 }, { date: '2026-11-30', amount: 1000 }],
+    } as never],
+    finance: [makeFinanceTx({ id: 'tx1' })],
+  });
+  const resB = await executeTeacherCommand(
+    makeCmd('update_payment_record', { recordId: 'p1', amount: 600, paidDate: '2026-12-01' }), b.ctx);
+  assert.equal(resB.ok, true);
+  assert.deepEqual((b.paymentsStore().find((p) => p.id === 'p1') as any).paymentHistory,
+    [{ date: '2026-12-01', amount: 600 }]);
 });
 
 console.log(`✅ All Teacher Command Executors Unit Tests Passed Successfully! (${passed} checks)`);

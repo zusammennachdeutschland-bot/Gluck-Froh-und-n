@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { DrillInPageShell } from './DrillInPageShell';
 import {
   GrammarExercise,
   GrammarExerciseType,
@@ -37,6 +38,13 @@ import { partitionSaveableSetItems } from '../lernstudioVocabularyAdapter';
 import { applySetItemGermanEdit } from './LernstudioSetEditorModal';
 import { inAppConfirm } from '../inAppDialog';
 import { SERIES_LIST, SERIES_META, isSeriesId } from '../seriesMeta';
+import {
+  IMAGE_DECODE_MAX_EDGE_PX,
+  IMAGE_DECODE_MAX_PIXELS,
+  isImageDimensionWithinDecodeCap,
+  probeBlobImageDimensions,
+  scaledDimensions
+} from '../../utils/fileImportGuards';
 
 export type GrammarExtractionExerciseMode = 'original_only' | 'original_and_similar';
 export interface ExtractionPageInput {
@@ -47,25 +55,143 @@ export interface ExtractionPageInput {
   pageOrder?: number;
 }
 
-async function preparePageImagesForExtraction(files: File[], startIndex: number) {
+/** Review20 #16: supported page-image types + compression bounds. */
+export const EXTRACTION_IMAGE_ACCEPT = 'image/jpeg,image/png,image/webp';
+export const MAX_EXTRACTION_IMAGE_DIMENSION = 1600;
+/** Pass9 #5: raw byte cap per page photo (same 15 MiB as the
+ * student-document surface) — extraction previously decoded files
+ * of any size at full resolution. */
+export const MAX_EXTRACTION_IMAGE_BYTES = 15 * 1024 * 1024;
+export const MAX_EXTRACTION_IMAGE_DATAURL_CHARS = 1_400_000;
+export function computeExtractionImageSize(
+  width: number,
+  height: number,
+  maxDimension: number = MAX_EXTRACTION_IMAGE_DIMENSION
+): { width: number; height: number } {
+  const scale = Math.min(1, maxDimension / Math.max(1, width, height));
+  return {
+    width: Math.max(1, Math.round(width * scale)),
+    height: Math.max(1, Math.round(height * scale))
+  };
+}
+
+/**
+ * Review20 pass2 #10: some Android galleries report a valid JPEG as
+ * `image/jpg` or with an empty type. Accept those (the decode below is
+ * the real validity check and everything is re-encoded to JPEG);
+ * HEIC and friends stay rejected by name.
+ */
+export function isAcceptedExtractionImageFile(file: { name?: string; type?: string }): boolean {
+  const type = String(file.type || '').trim().toLowerCase();
+  if (type === 'image/jpg') return true;
+  if (EXTRACTION_IMAGE_ACCEPT.split(',').includes(type)) return true;
+  if (!type) return /\.(jpe?g|png|webp)$/i.test(String(file.name || ''));
+  return false;
+}
+
+/**
+ * Pass9 #5: byte + decoded-dimension gate BEFORE any decode. A
+ * small solid-colour panorama PNG (20000x5000, a few hundred KB)
+ * full-decoded to hundreds of MB in createImageBitmap before the
+ * 1600px bound applied, and there was no byte cap at all. Returns
+ * a trilingual rejection naming the file, or null when the file
+ * may be decoded (resized, when the header dimensions are known).
+ */
+export async function extractionImageRejection(
+  file: File
+): Promise<{ error: string; dims: { width: number; height: number } | null } | { error: null; dims: { width: number; height: number } | null }> {
+  if (!(file.size > 0) || file.size > MAX_EXTRACTION_IMAGE_BYTES) {
+    const maxMb = Math.round(MAX_EXTRACTION_IMAGE_BYTES / 1024 / 1024);
+    return {
+      error:
+        `الصورة «${file.name}» كبيرة جدًا (${(file.size / 1024 / 1024).toFixed(1)} ميجا) — الحد الأقصى ${maxMb} ميجا للصورة الواحدة. ` +
+        `Image "${file.name}" is too large (${(file.size / 1024 / 1024).toFixed(1)} MB) — max ${maxMb} MB per image. ` +
+        `Bild „${file.name}" ist zu groß (${(file.size / 1024 / 1024).toFixed(1)} MB) — max. ${maxMb} MB pro Bild.`,
+      dims: null
+    };
+  }
+  const dims = await probeBlobImageDimensions(file);
+  if (dims && !isImageDimensionWithinDecodeCap(dims)) {
+    return {
+      error:
+        `أبعاد الصورة «${file.name}» كبيرة جدًا (${dims.width}×${dims.height}) — الحد الأقصى ${IMAGE_DECODE_MAX_EDGE_PX} بكسل للضلع و${Math.round(IMAGE_DECODE_MAX_PIXELS / 1000000)} مليون بكسل إجمالاً، اختر صورة أصغر أبعادًا. ` +
+        `Image "${file.name}" dimensions too large (${dims.width}x${dims.height}) — max ${IMAGE_DECODE_MAX_EDGE_PX}px per edge and ${Math.round(IMAGE_DECODE_MAX_PIXELS / 1000000)} megapixels total, pick a smaller-dimension image. ` +
+        `Bildabmessungen von „${file.name}" zu groß (${dims.width}x${dims.height}) — max. ${IMAGE_DECODE_MAX_EDGE_PX}px pro Kante und ${Math.round(IMAGE_DECODE_MAX_PIXELS / 1000000)} Megapixel insgesamt, bitte ein Bild mit kleineren Abmessungen wählen.`,
+      dims
+    };
+  }
+  return { error: null, dims };
+}
+
+export async function preparePageImagesForExtraction(files: File[], startIndex: number) {
   const inputs: ExtractionPageInput[] = [];
+  // Review20 pass2 #10: one bad file must not fail the whole batch —
+  // collect per-file errors and keep the images that worked.
+  const errors: string[] = [];
   for (let i = 0; i < files.length; i++) {
     const file = files[i];
-    const dataUrl = await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result || ''));
-      reader.onerror = reject;
-      reader.readAsDataURL(file);
-    });
+    if (!isAcceptedExtractionImageFile(file)) {
+      errors.push(
+        `الصورة «${file.name}» بصيغة غير مدعومة (${file.type || 'غير معروفة'}) — استخدم JPG أو PNG أو WebP.`
+      );
+      continue;
+    }
+    // Pass9 #5: byte + dimension gate before decode (see above).
+    const rejection = await extractionImageRejection(file);
+    if (rejection.error) {
+      errors.push(rejection.error);
+      continue;
+    }
+    // Decode + downscale + recompress: six raw camera photos used to go
+    // out as one huge base64 request. When the header dimensions are
+    // known and exceed the target edge, decode RESIZED so no
+    // full-resolution bitmap is materialized.
+    const probedDims = rejection.dims;
+    const bitmap = probedDims && Math.max(probedDims.width, probedDims.height) > MAX_EXTRACTION_IMAGE_DIMENSION
+      ? await createImageBitmap(file, {
+          resizeWidth: scaledDimensions(probedDims.width, probedDims.height, MAX_EXTRACTION_IMAGE_DIMENSION).width,
+          resizeHeight: scaledDimensions(probedDims.width, probedDims.height, MAX_EXTRACTION_IMAGE_DIMENSION).height,
+          resizeQuality: 'high'
+        }).catch(() => createImageBitmap(file).catch(() => null))
+      : await createImageBitmap(file).catch(() => null);
+    if (!bitmap) {
+      errors.push(`تعذّرت قراءة الصورة «${file.name}» — جرّب صورة JPG أو PNG أخرى.`);
+      continue;
+    }
+    let { width, height } = computeExtractionImageSize(bitmap.width, bitmap.height);
+    let dataUrl = '';
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        errors.push('تعذّر ضغط الصورة على هذا الجهاز.');
+        break;
+      }
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, width, height);
+      ctx.drawImage(bitmap, 0, 0, width, height);
+      dataUrl = canvas.toDataURL('image/jpeg', attempt === 0 ? 0.82 : 0.7);
+      if (dataUrl.length <= MAX_EXTRACTION_IMAGE_DATAURL_CHARS) break;
+      width = Math.max(1, Math.round(width * 0.75));
+      height = Math.max(1, Math.round(height * 0.75));
+    }
+    bitmap.close?.();
+    if (!dataUrl) continue; // compression error already recorded
+    if (dataUrl.length > MAX_EXTRACTION_IMAGE_DATAURL_CHARS) {
+      errors.push(`الصورة «${file.name}» كبيرة جداً حتى بعد الضغط — صوّرها بدقة أقل.`);
+      continue;
+    }
     inputs.push({
       id: `page_${Date.now()}_${i}`,
       fileName: file.name,
-      mimeType: file.type || 'image/jpeg',
+      mimeType: 'image/jpeg',
       dataUrl,
       pageOrder: startIndex + i
     });
   }
-  return { inputs };
+  return { inputs, errors };
 }
 import {
   AlertCircle,
@@ -217,7 +343,9 @@ export const LernstudioAiModal: React.FC<Props> = ({
         setCreatorTeacherName(valRes.repairedSet.createdByTeacherName.trim());
       }
       setValidationInfo({
-        warnings: valRes.warnings,
+        // Review20 pass2 #8: import truncation warnings (caps) show
+        // in the preview alongside worksheet-validation warnings.
+        warnings: [...(result.warnings || []), ...valRes.warnings],
         repairedCount: valRes.repairedCount
       });
       return valRes.repairedSet;
@@ -295,10 +423,15 @@ export const LernstudioAiModal: React.FC<Props> = ({
     setIsPreparingImages(true);
     setExtractionError(null);
     try {
-      const { inputs } = await preparePageImagesForExtraction(chosen, uploadedPages.length + 1);
-      setUploadedPages((prev) =>
-        [...prev, ...inputs].map((p, idx) => ({ ...p, pageOrder: idx + 1 }))
-      );
+      const { inputs, errors } = await preparePageImagesForExtraction(chosen, uploadedPages.length + 1);
+      if (inputs.length > 0) {
+        setUploadedPages((prev) =>
+          [...prev, ...inputs].map((p, idx) => ({ ...p, pageOrder: idx + 1 }))
+        );
+      }
+      // Partial success is shown, not hidden: good pages are kept and
+      // the rejected ones are named.
+      if (errors.length > 0) setExtractionError(errors.join(' '));
     } catch (err: any) {
       setExtractionError(
         err?.message ||
@@ -663,27 +796,15 @@ export const LernstudioAiModal: React.FC<Props> = ({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-[110] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 overflow-hidden"
+    <DrillInPageShell
+      pageId="lernstudio-set-ai"
+      title={isRtl ? 'إضافة مجموعة بالذكاء الاصطناعي' : 'Smart AI Learning Set'}
+      onBack={onClose}
+      backLabel={isRtl ? 'رجوع' : language === 'de' ? 'Zurück' : 'Back'}
+      width="narrow"
       dir={isRtl ? 'rtl' : 'ltr'}
     >
-      <div className="bg-surface border border-surface-border rounded-2xl w-full max-w-xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
-        {/* Clean Header */}
-        <div className="px-5 py-4 border-b border-surface-border flex items-center justify-between bg-surface shrink-0">
-          <div className="flex items-center gap-2">
-            <Sparkles className="w-4 h-4 text-primary shrink-0" />
-            <h2 className="text-sm sm:text-base font-bold text-text-main">
-              {isRtl ? 'إضافة مجموعة بالذكاء الاصطناعي (برومبت شامل)' : 'Smart AI Learning Set'}
-            </h2>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1.5 rounded-lg text-text-muted hover:text-text-main hover:bg-surface-hover transition-colors cursor-pointer"
-          >
-            <X className="w-5 h-5" />
-          </button>
-        </div>
+      <div className="bg-surface w-full flex-1 min-h-0 overflow-hidden flex flex-col">
 
         {/* Body Content */}
         <div className="p-4 sm:p-6 overflow-y-auto space-y-5 flex-1">
@@ -1011,7 +1132,7 @@ export const LernstudioAiModal: React.FC<Props> = ({
                     </span>
                     <input
                       type="file"
-                      accept="image/*"
+                      accept={EXTRACTION_IMAGE_ACCEPT}
                       multiple
                       disabled={uploadedPages.length >= 6 || isPreparingImages}
                       onChange={handlePageFilesSelected}
@@ -1028,7 +1149,7 @@ export const LernstudioAiModal: React.FC<Props> = ({
                     </span>
                     <input
                       type="file"
-                      accept="image/*"
+                      accept={EXTRACTION_IMAGE_ACCEPT}
                       capture="environment"
                       disabled={uploadedPages.length >= 6 || isPreparingImages}
                       onChange={handlePageFilesSelected}
@@ -1742,6 +1863,6 @@ export const LernstudioAiModal: React.FC<Props> = ({
           )}
         </div>
       </div>
-    </div>
+    </DrillInPageShell>
   );
 };

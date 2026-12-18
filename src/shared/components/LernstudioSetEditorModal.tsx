@@ -1,4 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { DrillInPageShell } from './DrillInPageShell';
+import { escapeBelongsToOverlayOverPage } from '../backNavigation';
 import {
   GrammarContent,
   GrammarExample,
@@ -163,6 +165,45 @@ export function applySetItemGermanEdit(
   return { ...item, ...derived, ...updates };
 }
 
+/**
+ * Review20 pass2 #4: what saving under `setKind` would silently delete
+ * from the OTHER kind's content. Returns human-readable loss lines
+ * (empty = nothing lost); the save path confirms with these counts
+ * before deleting, like the incomplete-item confirms.
+ */
+export function describeKindSwitchLosses(input: {
+  setKind: LernstudioSetKind;
+  validItemCount: number;
+  verbItemCount: number;
+  grammarExerciseCount: number;
+  grammarRuleCount: number;
+  grammarExampleCount: number;
+  hasGrammarExplanation: boolean;
+  customExerciseCount: number;
+  isRtl: boolean;
+}): string[] {
+  const losses: string[] = [];
+  const grammarBits: string[] = [];
+  if (input.hasGrammarExplanation) grammarBits.push(input.isRtl ? 'شرح القاعدة' : 'the grammar explanation');
+  if (input.grammarRuleCount > 0) grammarBits.push(input.isRtl ? `${input.grammarRuleCount} قاعدة` : `${input.grammarRuleCount} rule(s)`);
+  if (input.grammarExampleCount > 0) grammarBits.push(input.isRtl ? `${input.grammarExampleCount} مثال` : `${input.grammarExampleCount} example(s)`);
+  if (input.grammarExerciseCount > 0) grammarBits.push(input.isRtl ? `${input.grammarExerciseCount} تمرين قواعد` : `${input.grammarExerciseCount} grammar exercise(s)`);
+  if (input.setKind === 'grammar' && input.validItemCount > 0) {
+    losses.push(input.isRtl ? `${input.validItemCount} كلمة` : `${input.validItemCount} word(s)`);
+  }
+  if (input.setKind === 'verb_group') {
+    const nonVerbs = input.validItemCount - input.verbItemCount;
+    if (nonVerbs > 0) losses.push(input.isRtl ? `${nonVerbs} عنصر مش فعل` : `${nonVerbs} non-verb item(s)`);
+  }
+  if ((input.setKind === 'vocab' || input.setKind === 'verb_group') && grammarBits.length > 0) {
+    losses.push(grammarBits.join(input.isRtl ? ' و' : ' and '));
+  }
+  if ((input.setKind === 'vocab' || input.setKind === 'verb_group') && input.customExerciseCount > 0) {
+    losses.push(input.isRtl ? `${input.customExerciseCount} تمرين إضافي` : `${input.customExerciseCount} custom exercise(s)`);
+  }
+  return losses;
+}
+
 export const LernstudioSetEditorModal: React.FC<Props> = ({
   isOpen,
   setToEdit,
@@ -285,7 +326,7 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
   useEffect(() => {
     if (!isOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') void handleRequestClose();
+      if (e.key === 'Escape' && !escapeBelongsToOverlayOverPage()) void handleRequestClose();
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
@@ -295,7 +336,10 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
   if (!isOpen) return null;
 
   const isRtl = language === 'ar';
-  const showGrammarEditor = setKind === 'grammar' || setKind === 'mixed' || Boolean(setToEdit?.grammarContent);
+  // Review20 #10: grammar editor follows the CHOSEN kind only — keeping it
+  // visible for vocab/verb_group because the old set had grammar made the
+  // kind correction save the old content under the new label.
+  const showGrammarEditor = setKind === 'grammar' || setKind === 'mixed';
 
   const handleAddItem = (wordType: LernstudioWordType = 'noun') => {
     const newItem: LernstudioItem = {
@@ -424,8 +468,47 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
     // S7-58: English-only items are kept (imported sets used to lose
     // them silently); only items with no German word or no meaning at
     // all are dropped, and only after a confirm that names the count.
-    const { validItems, droppedCount } = partitionSaveableSetItems(items);
+    const { validItems: allValidItems, droppedCount } = partitionSaveableSetItems(items);
+    // Review20 #10: the chosen kind decides what content survives save.
+    // Grammar sets carry no vocab items; verb groups carry verb items
+    // only; vocab/verb_group carry no grammar (cleared below).
+    const validItems =
+      setKind === 'grammar'
+        ? []
+        : setKind === 'verb_group'
+          ? allValidItems.filter(
+              (i) => i.wordType === 'verb' || Boolean(i.verbId) || Boolean(i.conjugation?.ich)
+            )
+          : allValidItems;
+    // Review20 pass2 #4: switching kind used to delete the old kind's
+    // content silently on save (40 words gone when flipped to Grammar
+    // by mistake; grammar explanation/exercises gone when flipped to
+    // Vocab). Confirm naming exactly what will be deleted first.
+    const kindLosses = describeKindSwitchLosses({
+      setKind,
+      validItemCount: allValidItems.length,
+      verbItemCount: allValidItems.filter(
+        (i) => i.wordType === 'verb' || Boolean(i.verbId) || Boolean(i.conjugation?.ich)
+      ).length,
+      grammarExerciseCount: grammarExercises.filter((ex) => ex.question?.trim()).length,
+      grammarRuleCount: rules.filter((r) => r.title.trim() || r.summaryAr.trim()).length,
+      grammarExampleCount: examples.filter((ex) => ex.german.trim()).length,
+      hasGrammarExplanation: Boolean(explanationAr.trim() || explanationDe.trim()),
+      customExerciseCount: setToEdit?.customExercises?.length || 0,
+      isRtl
+    });
     if (
+      kindLosses.length > 0 &&
+      !(await inAppConfirm(
+        isRtl
+          ? `حفظ المجموعة بنوعها الحالي هيحذف نهائياً: ${kindLosses.join('، ')}. تكمل الحفظ؟`
+          : `Saving with the current set type will permanently delete: ${kindLosses.join(', ')}. Continue?`
+      ))
+    ) {
+      return;
+    }
+    if (
+      setKind !== 'grammar' &&
       droppedCount > 0 &&
       !(await inAppConfirm(
         isRtl
@@ -442,6 +525,7 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
     const { validExercises: saveableGrammarExercises, droppedCount: droppedGrammarCount } =
       partitionSaveableGrammarExercises(grammarExercises);
     if (
+      showGrammarEditor &&
       droppedGrammarCount > 0 &&
       !(await inAppConfirm(
         isRtl
@@ -473,7 +557,14 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
         );
         return;
       }
-    } else if (validItems.length === 0 && !hasAnyGrammarContent) {
+    } else if (setKind === 'verb_group' && validItems.length === 0) {
+      setValidationError(
+        isRtl
+          ? 'مجموعة الأفعال تحتاج فعلاً واحداً على الأقل بتصريفه.'
+          : 'A verb group needs at least one verb item.'
+      );
+      return;
+    } else if (validItems.length === 0 && !(showGrammarEditor && hasAnyGrammarContent)) {
       setValidationError(
         isRtl
           ? 'يرجى إضافة كلمة ألمانية وترجمة عربية واحدة على الأقل (أو محتوى قواعد).'
@@ -573,8 +664,13 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
         // normalizeLernstudioSet / JSON storage, so the field is gone from
         // the saved set. Grammar is only cleared when the grammar editor
         // is shown (otherwise the teacher never touched it).
-        ...(derivedVerbIds.length === 0 ? { verbIds: undefined } : {}),
-        ...(showGrammarEditor && !nextGrammarContent ? { grammarContent: undefined } : {}),
+        ...(derivedVerbIds.length === 0 || finalKind === 'grammar' ? { verbIds: undefined } : {}),
+        ...(finalKind === 'vocab' || finalKind === 'verb_group' || (showGrammarEditor && !nextGrammarContent)
+          ? { grammarContent: undefined }
+          : {}),
+        ...(finalKind === 'vocab' || finalKind === 'verb_group'
+          ? { customExercises: undefined }
+          : {}),
         createdAt: isNonOwned ? new Date().toISOString() : setToEdit?.createdAt || new Date().toISOString(),
         updatedAt: Date.now()
       })
@@ -585,41 +681,15 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
   };
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label={setToEdit ? 'Edit Learning Set' : 'Create New Learning Set (Set)'}
-      className="fixed inset-0 z-[110] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 overflow-hidden"
+    <DrillInPageShell
+      pageId="lernstudio-set-editor"
+      title={setToEdit ? (isRtl ? 'تعديل المجموعة التعليمية' : language === 'de' ? 'Lernset bearbeiten' : 'Edit Learning Set') : (isRtl ? 'إنشاء مجموعة تعليمية جديدة (Set)' : language === 'de' ? 'Neues Lernset erstellen (Set)' : 'Create New Learning Set (Set)')}
+      onBack={() => void handleRequestClose()}
+      backLabel={isRtl ? 'رجوع' : language === 'de' ? 'Zurück' : 'Back'}
+      width="wide"
       dir={isRtl ? 'rtl' : 'ltr'}
     >
-      <div className="bg-surface border border-surface-border rounded-2xl w-full max-w-4xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
-        {/* Header */}
-        <div className="px-5 py-4 border-b border-surface-border flex items-center justify-between bg-surface shrink-0">
-          <h2 className="text-sm sm:text-base font-bold text-text-main flex items-center gap-2">
-            <Sparkles className="w-4 h-4 text-primary" />
-            <span>
-              {setToEdit
-                ? isRtl
-                  ? 'تعديل المجموعة التعليمية'
-                  : language === 'de'
-                  ? 'Lernset bearbeiten'
-                  : 'Edit Learning Set'
-                : isRtl
-                ? 'إنشاء مجموعة تعليمية جديدة (Set)'
-                : language === 'de'
-                ? 'Neues Lernset erstellen (Set)'
-                : 'Create New Learning Set (Set)'}
-            </span>
-          </h2>
-          <button
-            type="button"
-            onClick={() => void handleRequestClose()}
-            aria-label="Close"
-            className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center p-1.5 rounded-lg text-text-muted hover:text-text-main hover:bg-surface-hover transition-colors cursor-pointer"
-          >
-            <X className="w-5 h-5" />
-          </button>
-        </div>
+      <div className="bg-surface w-full flex-1 min-h-0 overflow-hidden flex flex-col">
 
         {/* Form Body */}
         <form onSubmit={handleSave} className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5">
@@ -1414,6 +1484,6 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
           </div>
         </form>
       </div>
-    </div>
+    </DrillInPageShell>
   );
 };

@@ -270,7 +270,14 @@ check('S7-57 import remints duplicate ids and repairs inconsistent fields', () =
   // Mask that is not a mask of the word is regenerated as one.
   const mask = items[0].missingLetterWord!;
   assert.equal(mask.length, 'Schule'.length);
-  assert.equal(mask.replace('_', 'u').toLowerCase(), 'schule');
+  // Review20: missing letter is a consonant, never a vowel (was 'u').
+  const hiddenAt = mask.indexOf('_');
+  assert.ok(hiddenAt >= 0 && mask.indexOf('_', hiddenAt + 1) === -1, 'exactly one blank');
+  assert.ok(!'aeiouäöü'.includes('schule'[hiddenAt]), 'hidden letter is a consonant');
+  assert.equal(
+    [...mask].map((c, i) => (c === '_' ? 'schule'[i] : c.toLowerCase())).join(''),
+    'schule'
+  );
   // Verb keeps no article.
   assert.equal(items[1].article, undefined);
   assert.deepEqual(items[1].syllables, ['spie', 'len']);

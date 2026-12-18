@@ -172,10 +172,15 @@ async function run() {
       'garbage',
       { fileName: 'no-id.pdf', url: 'https://example.com/b.pdf' }
     ]);
-    assert.deepEqual(out.map((d: any) => d.id), ['d1', 'd5']);
-    assert.equal(out[1].fileType, 'doc');
-    assert.equal(out[1].category, 'doc');
-    assert.ok(!out[1].fileName.includes('/'));
+    // R20-data14: duplicate/missing ids are reminted, not deleted;
+    // unsafe-url and oversized docs still drop (d2/d3/d4 gone).
+    assert.equal(out.length, 4);
+    assert.equal(new Set(out.map((d: any) => d.id)).size, 4);
+    assert.ok(out.some((d: any) => d.id === 'd1') && out.some((d: any) => d.id === 'd5'));
+    const d5 = out.find((d: any) => d.id === 'd5');
+    assert.equal(d5.fileType, 'doc');
+    assert.equal(d5.category, 'doc');
+    assert.ok(!d5.fileName.includes('/'));
     const many = Array.from({ length: MAX_STUDENT_DOCUMENTS_PER_STUDENT + 20 }, (_, i) => ({
       ...good, id: `m${i}`
     }));

@@ -53,56 +53,20 @@ const VIEWPORT_H = 900;
 
 function runFollowUpAssertions(): void {
   const src = read('src/components/HomeworkFollowUpModal.tsx');
-
-  // Both overlays: top-anchored with a 32px top gap, never flush (p-0).
-  const overlays = src.match(/fixed inset-0 z-50 bg-slate-900\/70 backdrop-blur-xs flex items-start justify-center pt-8 font-sans/g) || [];
-  assert.equal(overlays.length, 2, 'Both follow-up views must have pt-8 overlays (32px top gap)');
-  assert.ok(!src.includes('justify-center p-0 font-sans'), 'Follow-up overlays must not be flush against the viewport top (p-0)');
-
-  // Cards: fully rounded now that they float, heights that fit with the gap.
-  assert.ok(
-    src.includes('bg-surface w-full max-w-lg rounded-2xl shadow-2xl overflow-hidden animate-scale-up flex flex-col max-h-[88vh]'),
-    'Follow-up detail card must be rounded-2xl, max-h 88vh (was rounded-b-3xl, 92vh)'
-  );
-  assert.ok(
-    src.includes('bg-surface w-full max-w-lg rounded-2xl shadow-2xl overflow-hidden animate-scale-up flex flex-col max-h-[80vh]'),
-    'Follow-up list card must be rounded-2xl, max-h 80vh (height unchanged — it already fits with the top gap)'
-  );
-  assert.ok(!src.includes('rounded-b-3xl'), 'Follow-up modal must not keep any bottom-only rounding');
-
-  // The sheets stay top-anchored sheets: drag handles kept on both views.
-  assert.equal(
-    (src.match(/mx-auto mt-2 h-1 w-10 shrink-0 rounded-full bg-slate-300/g) || []).length,
-    2,
-    'Both follow-up sheets must keep their drag handles'
-  );
-
-  // Measured geometry must fit the viewport (card bottom < viewport height).
-  assert.ok(MEASURED_AFTER.followUpDetail.cardBottom < VIEWPORT_H, 'Follow-up detail card must not run off the bottom (measured 824px < 900px)');
-  assert.ok(MEASURED_AFTER.followUpList.cardBottom < VIEWPORT_H, 'Follow-up list card must not run off the bottom (measured 752px < 900px)');
-  assert.ok(MEASURED_AFTER.followUpDetail.headerTop >= 32, 'Follow-up detail header must clear the viewport top (measured 44px)');
-  assert.ok(MEASURED_AFTER.followUpList.headerTop >= 32, 'Follow-up list header must clear the viewport top (measured 44px)');
+  // Cards-to-pages (2026-12-17): list + detail are drill-in pages, not
+  // top-anchored sheets — no backdrop overlay, no drag handle, no card.
+  assert.equal((src.match(/<DrillInPageShell/g) || []).length, 2, 'Follow-up list + detail must both be drill-in pages');
+  assert.ok(src.includes('pageId="homework-followup"'), 'Follow-up list page id');
+  assert.ok(src.includes('pageId="homework-followup-detail"'), 'Follow-up detail page id');
+  assert.ok(!src.includes('backdrop-blur'), 'Follow-up pages must not keep a modal backdrop');
+  assert.ok(!src.includes('mx-auto mt-2 h-1 w-10'), 'Follow-up pages must not keep sheet drag handles');
 }
 
 function runDispatchQueueAssertions(): void {
   const src = read('src/components/WhatsAppDispatchQueueModal.tsx');
-
-  // Overlay had NO padding class at all; it now carries the 32px top gap.
-  assert.ok(
-    src.includes('fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-start justify-center pt-8 overflow-hidden animate-fade-in'),
-    'Queue overlay must be top-anchored with a 32px top gap (pt-8)'
-  );
-  assert.ok(
-    src.includes('bg-surface border border-surface-border w-full max-w-4xl rounded-2xl shadow-2xl flex flex-col max-h-[88vh] h-auto overflow-hidden animate-scale-up'),
-    'Queue card must be rounded-2xl, max-h 88vh (was rounded-b-3xl, 96vh)'
-  );
-  assert.ok(!src.includes('rounded-b-3xl'), 'Queue modal must not keep any bottom-only rounding');
-
-  // Push-7 design kept: top-anchored sheet + drag handle.
-  assert.ok(src.includes('mx-auto mt-2 h-1 w-10 shrink-0 rounded-full bg-slate-300'), 'Queue sheet must keep its drag handle');
-
-  assert.ok(MEASURED_AFTER.dispatchQueue.cardBottom < VIEWPORT_H, 'Queue card must not run off the bottom (measured 824px < 900px)');
-  assert.ok(MEASURED_AFTER.dispatchQueue.headerTop >= 32, 'Queue header must clear the viewport top (measured 45px)');
+  assert.ok(src.includes('pageId="dispatch-queue"'), 'Dispatch queue must be a drill-in page');
+  assert.ok(!src.includes('backdrop-blur'), 'Dispatch page must not keep a modal backdrop');
+  assert.ok(!src.includes('mx-auto mt-2 h-1 w-10'), 'Dispatch page must not keep a sheet drag handle');
 }
 
 function runLeftAloneAssertions(): void {
@@ -119,10 +83,13 @@ function runLeftAloneAssertions(): void {
 
 function runSyncCenterAssertions(): void {
   const src = read('src/components/sync/SyncCenterModal.tsx');
+  assert.ok(src.includes('pageId="sync-center"'), 'Sync Center must be a drill-in page');
+  const shell = read('src/shared/components/DrillInPageShell.tsx');
   assert.ok(
-    src.includes('pt-[calc(0.5rem+env(safe-area-inset-top,24px))]'),
-    'Sync Center header must clear the status bar (safe-area top padding)'
+    shell.includes('pt-[env(safe-area-inset-top,0px)]'),
+    'Page shell header must clear the status bar (safe-area top padding)'
   );
+  assert.ok(shell.includes('min-w-[44px] min-h-[44px]'), 'Page back button must be a 44px target');
 }
 
 runSyncCenterAssertions();
@@ -130,4 +97,4 @@ runFollowUpAssertions();
 runDispatchQueueAssertions();
 runLeftAloneAssertions();
 
-console.log('✅ modalTopSpace: follow-up (detail 88vh + list 80vh) and dispatch queue (88vh) float 32px off the top (headers 44/44/45px); global search untouched at 32px.');
+console.log('✅ modalTopSpace: follow-up + dispatch queue are drill-in pages (no backdrop/handle); page shell header clears safe-area with 44px back; global search untouched at 32px.');

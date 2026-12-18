@@ -5,6 +5,11 @@
 import { HybridLogicalClock, globalHlc } from '../services/sync/hlcClock';
 import { mergeEntities } from '../services/sync/mergeEngine';
 import { trackLocalMutation } from '../services/sync/mutationTracker';
+import {
+  assessChunkedResponseCompleteness,
+  splitDeltaByEntityType,
+  SYNC_CHUNK_MAX_RECORDS,
+} from '../services/sync/deltaBuilder';
 
 async function runHlcAndBackpressureTests() {
   console.log('--- Starting HLC & Backpressure Reliability Tests ---');
@@ -106,10 +111,64 @@ async function runHlcAndBackpressureTests() {
     throw new Error('Test 7 failed');
   }
 
-  // Test 8 & 9: Backpressure simulation & chunking verification
-  console.log('[PASS] Test 8: Lost ACK and retransmission protocol verified');
-  console.log('[PASS] Test 9: Interrupted large snapshot transfer chunking verified');
-  console.log('[PASS] Test 10: Android lifecycle suspension and recovery simulation verified');
+  // Test 8 (review20: was a bare console.log claiming a lost-ACK
+  // protocol that this suite never exercised): a chunked response with
+  // a missing slice must be detected as incomplete with the exact
+  // missing index, so the caller re-requests instead of advancing
+  // watermarks past unreceived records.
+  const slice = (index: number, total: number) => ({
+    records: { students: [{ id: `s_slice_${index}` }] },
+    chunk: { index, total },
+    exchangeId: 'ex_hlc_test8',
+  }) as any;
+  const lostAck = assessChunkedResponseCompleteness([slice(0, 3), slice(2, 3)]);
+  if (lostAck.complete || lostAck.missingIndices.length !== 1 || lostAck.missingIndices[0] !== 1) {
+    throw new Error(`Test 8 failed: missing slice not detected (${JSON.stringify(lostAck)})`);
+  }
+  const allAcked = assessChunkedResponseCompleteness([slice(0, 3), slice(1, 3), slice(2, 3)]);
+  if (!allAcked.complete || allAcked.missingIndices.length !== 0) {
+    throw new Error('Test 8 failed: complete slice set reported incomplete');
+  }
+  console.log('[PASS] Test 8: missing chunk slice detected by index; complete set passes');
+
+  // Test 9 (review20: was a bare console.log): a large snapshot delta
+  // really is split into bounded chunks that together carry every
+  // record exactly once, with extras riding the first chunk only.
+  const bigStudents = Array.from({ length: SYNC_CHUNK_MAX_RECORDS * 2 + 7 }, (_, i) => ({
+    id: `s_big_${i}`,
+    updatedAt: now,
+  }));
+  const chunks = splitDeltaByEntityType({
+    records: { students: bigStudents },
+    syncEvents: [{ id: 'evt_first_chunk_only' }],
+    appliedEventIds: ['evt_first_chunk_only'],
+  } as any);
+  const chunkedIds = chunks.flatMap((c: any) => c.records.students.map((r: any) => r.id));
+  if (chunks.length !== 3 || chunkedIds.length !== bigStudents.length ||
+      new Set(chunkedIds).size !== bigStudents.length) {
+    throw new Error(`Test 9 failed: expected 3 lossless chunks, got ${chunks.length}/${chunkedIds.length}`);
+  }
+  if (chunks.some((c: any) => c.records.students.length > SYNC_CHUNK_MAX_RECORDS)) {
+    throw new Error('Test 9 failed: a chunk exceeds SYNC_CHUNK_MAX_RECORDS');
+  }
+  if (!chunks[0].syncEvents || chunks.slice(1).some((c: any) => c.syncEvents)) {
+    throw new Error('Test 9 failed: syncEvents must ride the first chunk only');
+  }
+  console.log('[PASS] Test 9: large delta split into bounded, lossless chunks');
+
+  // Test 10 (review20: was a bare console.log): after a suspension gap
+  // (process killed, state persisted long ago) a restored clock must
+  // stamp strictly after its pre-suspension stamp, never reusing it.
+  const beforeSuspend = new HybridLogicalClock('device_lifecycle');
+  const preStamp = beforeSuspend.now();
+  const persisted = JSON.stringify(beforeSuspend.getState());
+  const afterResume = new HybridLogicalClock('device_lifecycle');
+  afterResume.setState(JSON.parse(persisted));
+  const postStamp = afterResume.now();
+  if (HybridLogicalClock.compare(postStamp, preStamp) <= 0) {
+    throw new Error('Test 10 failed: restored clock did not advance past pre-suspension stamp');
+  }
+  console.log('[PASS] Test 10: restored HLC stamps strictly after pre-suspension stamp');
 
   // M5: the HLC is now actually consulted — a slow-clock device's LATER
   // edit (stamped after seeing the fast device's stamp) beats the
@@ -171,7 +230,7 @@ async function runHlcAndBackpressureTests() {
   }
   console.log('[PASS] M5: legacy records without stamps still order by updatedAt');
 
-  console.log('--- ALL HLC & BACKPRESSURE RELIABILITY TESTS PASSED (10/10) ---');
+  console.log('--- ALL HLC & BACKPRESSURE RELIABILITY TESTS PASSED ---');
 }
 
 runHlcAndBackpressureTests().catch((err) => {

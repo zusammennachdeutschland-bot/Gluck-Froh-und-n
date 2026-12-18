@@ -260,7 +260,7 @@ async function runCalendarAuditTests() {
     assert.equal(singleSync.success, true);
     assert.equal(singleSync.createdCount, 1);
     assert.equal(singleSync.updatedCount, 0);
-    assert.equal(singleSync.skippedCount, 1, 'Other weekly session must be skipped when targeting 1 selected session');
+    assert.equal(singleSync.skippedCount, 0, 'R20-calendar29: out-of-scope session is not counted as skipped work');
 
     const syncedMon = singleSync.sessions.find((s) => s.id === monSession.id)!;
     const untouchedWed = singleSync.sessions.find((s) => s.id === wedSession.id)!;
@@ -277,6 +277,9 @@ async function runCalendarAuditTests() {
     const firstPost = sim.apiLog.find((l) => l.method === 'POST')!;
     assert.ok(firstPost);
     assert.equal('iCalUID' in firstPost.body, false, 'events.insert must NEVER include custom iCalUID');
+    // Pass2 #6: a NEW series anchors at the next future occurrence
+    // (reference Mon 2026-11-16), never a past DTSTART that would
+    // resurrect deleted past occurrences.
     assert.equal(firstPost.body.start.dateTime, '2026-11-16T19:00:00');
     assert.equal(firstPost.body.start.timeZone, 'Africa/Cairo');
     assert.equal(firstPost.body.end.dateTime, '2026-11-16T20:30:00');
@@ -301,7 +304,7 @@ async function runCalendarAuditTests() {
       accessToken: 'tok_valid_1',
       referenceDate: fixedRef
     });
-    assert.equal(retrySkipped.skippedCount, 2);
+    assert.equal(retrySkipped.skippedCount, 1, 'R20-calendar29: skipped = in-scope already-synced only, out-of-scope not counted');
     assert.equal(sim.apiLog.length, logLenBeforeSkip, 'Unchanged synced session must trigger zero API mutations');
 
     // Simulate local state lost googleCalendarEventId (e.g., fresh device / cleared metadata) -> must find via GET & PATCH, ZERO duplicates
@@ -405,7 +408,7 @@ async function runCalendarAuditTests() {
     const remoteMonEvt = sim.events.get(expectedGoogleId)!;
     assert.equal(remoteMonEvt.summary, 'Monday - 20:30 - Deutsch B1 Abendkurs');
     assert.equal(remoteMonEvt.location, 'https://zoom.us/j/88877766655?pwd=newpw');
-    assert.equal(remoteMonEvt.start.dateTime, '2026-11-16T20:30:00');
+    assert.equal(remoteMonEvt.start.dateTime, '2026-11-16T20:30:00', 'Pass2 #6: schedule change re-anchors in the future, new time');
     assert.equal(remoteMonEvt.start.timeZone, 'Africa/Cairo');
 
     // -------------------------------------------------------------------------
@@ -450,7 +453,7 @@ async function runCalendarAuditTests() {
     assert.equal(biSync.success, true);
     const biEvt = sim.events.get(biSync.sessions[0].googleCalendarEventId!)!;
     assert.deepEqual(biEvt.recurrence, ['RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=TU']);
-    assert.equal(biEvt.start.dateTime, probeB.startTimeIsoLocal);
+    assert.equal(biEvt.start.dateTime, `${probeB.dateYmd}T18:00:00`, 'Pass2 #6: future biweekly_b Tuesday (parity preserved vs probe)');
     assert.equal(biEvt.start.timeZone, 'Africa/Cairo');
 
     // Also test Africa/Cairo DST boundary (last Friday of April in Egypt DST transition: e.g. 2026-04-24)
@@ -715,7 +718,7 @@ async function runCalendarOAuthFlowTests() {
     assert.equal(androidCancelled.cancelled, true);
     assert.equal(androidCancelled.code, 'USER_CANCELLED');
     assert.equal(getGoogleCalendarConnectionState().status, 'cancelled');
-    assert.equal(getInMemoryGoogleCalendarToken(), null);
+    assert.notEqual(getInMemoryGoogleCalendarToken(), null, 'R20-calendar17: cancelled re-link keeps the working token');
 
     // -------------------------------------------------------------------------
     // 7D. EXPIRED / INVALID AUTHORIZATION (401) & AWAITED clearToken AUTO-RETRY

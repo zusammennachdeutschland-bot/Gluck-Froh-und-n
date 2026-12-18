@@ -21,8 +21,8 @@ check('pattern: design 6 mihrab arch, bottom-right, cropped by card', () => {
   assert.match(home, /<rect x="-17" y="-17" width="34" height="34" \/>/);
   assert.match(home, /transform="rotate\(45\)"/);
   assert.match(home, /<circle cx="72" cy="52" r="3" \/>/);
-  // 150px, bleeding 18px past the physical bottom-right corner; card clips it.
-  assert.match(home, /absolute -bottom-\[18px\] -right-\[18px\] h-\[150px\] w-\[150px\]/);
+  // R20 visual: smaller arch bleeding past the bottom-right corner; card clips it.
+  assert.match(home, /absolute -bottom-\[34px\] -right-\[30px\] h-\[104px\] w-\[104px\]/);
   assert.match(home, /relative w-full bg-primary text-primary-fg border border-primary rounded-xl shadow-2xs overflow-hidden/);
 });
 
@@ -35,9 +35,9 @@ check('pattern: decorative only — aria-hidden, no pointer events, text above i
   assert.match(home, /<ul dir="rtl" className="relative px-3 pb-3/);
 });
 
-check('pattern: subtle — design 6 opacity 0.22, no fade mask', () => {
-  assert.match(home, /opacity-\[0\.22\]/);
-  assert.doesNotMatch(home, /maskImage|radial-gradient/, 'design 6 has no fade');
+check('pattern: subtle — R20 opacity 0.12 with top fade mask', () => {
+  assert.match(home, /opacity-\[0\.12\]/);
+  assert.match(home, /mask-image:linear-gradient\(to_top/, 'arch fades out at the top');
 });
 
 // --- theme following ---------------------------------------------------------

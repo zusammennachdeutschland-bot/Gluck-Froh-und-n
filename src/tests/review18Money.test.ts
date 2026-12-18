@@ -46,9 +46,9 @@ check('conflicts: no markers left, both batches kept in finance files', () => {
   }
   // Signed display amount (17) WITH the account's real currency (15).
   const txs = read(files[0]);
-  assert.ok(txs.includes('displayAmount.toLocaleString()} {transactionCurrency(tx, financeAccounts)}'));
+  assert.ok(txs.includes("displayAmount.toLocaleString('en-US')} {transactionCurrency(tx, financeAccounts)}"));
   const dash = read(files[3]);
-  assert.ok(dash.includes('displayAmount.toLocaleString()} {transactionCurrency(tx, financeAccounts)}'));
+  assert.ok(dash.includes("displayAmount.toLocaleString('en-US')} {transactionCurrency(tx, financeAccounts)}"));
   // Calendar-day diff (17) WITH currency-grouped entries (15).
   assert.ok(dash.includes('calendarDayDiff(inst.nextDueDate)'));
   assert.ok(dash.includes('accountCurrencyOf(inst.accountId, financeAccounts)'));

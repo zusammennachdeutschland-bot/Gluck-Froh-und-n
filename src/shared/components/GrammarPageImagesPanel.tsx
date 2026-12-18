@@ -4,7 +4,12 @@ import {
   StoredPageImageRecord,
   exportPageImagesBundle,
   importPageImagesBundle,
-  loadPageImagesByIds
+  loadPageImagesByIds,
+  serializePageImagesBundle,
+  PageImagesBundleExportError,
+  MAX_PAGE_IMAGES_PER_BUNDLE,
+  MAX_PAGE_IMAGES_BUNDLE_CHARS,
+  isPageImagesBundleFileSizeValid
 } from '../lernstudioPageImageStore';
 import { Camera, Download, ImageOff, Upload } from 'lucide-react';
 
@@ -20,6 +25,8 @@ export const GrammarPageImagesPanel: React.FC<Props> = ({
   title
 }) => {
   const isRtl = language === 'ar';
+  const lt = (ar: string, en: string, de: string): string =>
+    language === 'de' ? de : language === 'ar' ? ar : en;
   const [loadedMap, setLoadedMap] = useState<Map<string, StoredPageImageRecord>>(new Map());
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -65,7 +72,9 @@ export const GrammarPageImagesPanel: React.FC<Props> = ({
     setStatusMsg(null);
     try {
       const bundle = await exportPageImagesBundle(availableIds);
-      const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
+      // Compact only: pretty-printing can push the file past the import
+      // char cap and make it unrestorable (pass5 core #2).
+      const blob = new Blob([serializePageImagesBundle(bundle)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
@@ -75,12 +84,30 @@ export const GrammarPageImagesPanel: React.FC<Props> = ({
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
       setStatusMsg(
-        isRtl
-          ? `تم تصدير ${bundle.images.length} صورة في ملف .glueck-pages.json`
-          : `Exported ${bundle.images.length} page image(s).`
+        lt(
+          `تم تصدير ${bundle.images.length} صورة في ملف .glueck-pages.json`,
+          `Exported ${bundle.images.length} page image(s).`,
+          `${bundle.images.length} Seitenbilder exportiert.`
+        )
       );
     } catch (err: any) {
-      setStatusMsg(err?.message || (isRtl ? 'فشل تصدير حزمة الصور.' : 'Failed to export page bundle.'));
+      // Pass5 core #2: honest, localized refusal — never write a bundle
+      // import would reject wholesale.
+      if (err instanceof PageImagesBundleExportError && err.code === 'too_many_images') {
+        setStatusMsg(lt(
+          `لم يتم التصدير: ${err.imageCount} صورة، والملف الواحد يستوعب ${MAX_PAGE_IMAGES_PER_BUNDLE} صورة كحد أقصى عند الاستيراد. انقل الصور عبر مزامنة P2P بدلاً من ذلك.`,
+          `Export refused: ${err.imageCount} images, but one file can hold at most ${MAX_PAGE_IMAGES_PER_BUNDLE} on import. Transfer them via P2P sync instead.`,
+          `Export abgelehnt: ${err.imageCount} Bilder, eine Datei fasst beim Import höchstens ${MAX_PAGE_IMAGES_PER_BUNDLE}. Bitte stattdessen per P2P-Sync übertragen.`
+        ));
+      } else if (err instanceof PageImagesBundleExportError) {
+        setStatusMsg(lt(
+          'لم يتم التصدير: حجم الصور أكبر مما يستوعبه ملف واحد قابل للاستيراد. انقل الصور عبر مزامنة P2P بدلاً من ذلك.',
+          'Export refused: the images are larger than one importable file can hold. Transfer them via P2P sync instead.',
+          'Export abgelehnt: Die Bilder sind größer, als eine importierbare Datei fassen kann. Bitte stattdessen per P2P-Sync übertragen.'
+        ));
+      } else {
+        setStatusMsg(err?.message || lt('فشل تصدير حزمة الصور.', 'Failed to export page bundle.', 'Export der Seitenbilder fehlgeschlagen.'));
+      }
     } finally {
       setBusy(false);
     }
@@ -90,6 +117,17 @@ export const GrammarPageImagesPanel: React.FC<Props> = ({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    // Pass6 core #3: size gate BEFORE readAsText (see store helper) —
+    // refuse oversized/wrong files instantly instead of loading the
+    // whole file into memory first.
+    if (!isPageImagesBundleFileSizeValid(file.size)) {
+      setStatusMsg(lt(
+        `لم يتم الاستيراد: حجم الملف أكبر من الحد الأقصى لحزمة صور الصفحات (${Math.round(MAX_PAGE_IMAGES_BUNDLE_CHARS / (1024 * 1024))} ميجابايت). اختر ملف .glueck-pages.json الصحيح، أو انقل الصور عبر مزامنة P2P.`,
+        `Import refused: the file is larger than the page-images bundle limit (${Math.round(MAX_PAGE_IMAGES_BUNDLE_CHARS / (1024 * 1024))} MB). Pick the correct .glueck-pages.json file, or transfer the images via P2P sync.`,
+        `Import abgelehnt: Die Datei ist größer als das Limit für Seitenbilder-Bundles (${Math.round(MAX_PAGE_IMAGES_BUNDLE_CHARS / (1024 * 1024))} MB). Bitte die richtige .glueck-pages.json-Datei wählen oder die Bilder per P2P-Sync übertragen.`
+      ));
+      return;
+    }
     setBusy(true);
     setStatusMsg(null);
     const reader = new FileReader();

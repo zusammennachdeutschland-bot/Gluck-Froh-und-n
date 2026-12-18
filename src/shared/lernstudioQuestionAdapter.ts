@@ -139,7 +139,12 @@ function buildDistinctSentencePermutations(
 export function isValidMissingLetterMask(german: string, missingLetterWord: string): boolean {
   const masked = String(missingLetterWord || '').trim().replace(/^(der|die|das)\s+/i, '');
   const cleanWord = String(german || '').trim().replace(/^(der|die|das)\s+/i, '');
-  if (!masked || masked.length !== cleanWord.length) return false;
+  // Review20 pass2 #11: phrases never qualify (mask could land in the
+  // second word), and the masked letter must be a consonant — the
+  // exam rule the mask builder already follows.
+  if (!masked || /\s/.test(cleanWord) || masked.length !== cleanWord.length) return false;
+  const blankAt = masked.indexOf('_');
+  if (blankAt >= 0 && !/[bcdfghjklmnpqrstvwxyzß]/i.test(cleanWord[blankAt] || '')) return false;
   if ((masked.match(/_/g) || []).length !== 1) return false;
   return masked
     .split('')
@@ -151,7 +156,10 @@ export function extractMissingLetterChar(german: string, missingLetterWord: stri
   const full = String(german || '').trim();
   const cleanTarget = cleanGermanNoun(full);
   const blankIndex = masked.indexOf('_');
-  if (blankIndex < 0) return 'e';
+  // Review20 pass2 #11: no blank = no missing letter. Inventing 'e'
+  // graded children against a letter that was never masked; callers
+  // must skip such items (valid-mask checks gate the question).
+  if (blankIndex < 0) return '';
 
   const articlePrefixed = /^(der|die|das)\s+/i.test(masked);
   const reference = articlePrefixed ? full : cleanTarget;
@@ -174,7 +182,7 @@ export function extractMissingLetterChar(german: string, missingLetterWord: stri
     }
   }
   const fallbackAlpha = cleanTarget.replace(/[^a-zA-ZäöüßÄÖÜ]/g, '');
-  return fallbackAlpha[0] || 'e';
+  return fallbackAlpha[0] || '';
 }
 
 export type GameCompatibilityStatus = 'supported' | 'adapted' | 'unsupported';
@@ -532,6 +540,26 @@ export function buildGrammarExerciseOptions(
   return undefined;
 }
 
+
+/**
+ * Review20 #13: a choice question is playable only with at least two
+ * DISTINCT options including the correct answer. A single-option
+ * question is a free point toward the >=60% victory rule (Race/Wheel
+ * consumed the pool without the template games' filter). Typed-answer
+ * questions (no options) and sentence-ordering (pieces, not options)
+ * are exempt.
+ */
+export function isPlayableDynamicQuestion(q: GameQuestion): boolean {
+  if (!q || !String(q.correctAnswer || '').trim()) return false;
+  if (q.grammarType === 'sentence_ordering' || q.type === 'sentence_builder') {
+    return Boolean(q.sentencePieces && q.sentencePieces.length >= 2) ||
+      Boolean(q.options && new Set(q.options.map((o) => String(o).trim().toLowerCase())).size >= 2);
+  }
+  if (!q.options || q.options.length === 0) return true;
+  const unique = new Set(q.options.map((o) => String(o || '').trim().toLowerCase()).filter(Boolean));
+  return unique.size >= 2 && unique.has(String(q.correctAnswer).trim().toLowerCase());
+}
+
 /**
  * Dynamically builds a rich pool of questions from a Lernstudio set (vocab, verb group, grammar, or mixed),
  * combining grammar exercises, custom exercises, verb conjugation & verb-in-sentence tasks from the Shared Verb Engine,
@@ -604,7 +632,7 @@ export function buildDynamicQuestionPool(
     });
 
     // Incorporate any remaining non-grammar customExercises (skip already added)
-    if (set.customExercises && set.customExercises.length > 0 && modeFilter !== 'grammar') {
+    if (set.customExercises && set.customExercises.length > 0 && modeFilter === 'mixed') { // Review20 #14
       set.customExercises.forEach((ex, idx) => {
         if (grammarIdsSeen.has(ex.id)) return;
         // N9-S8: an exercise with options but an empty correct answer is
@@ -630,7 +658,7 @@ export function buildDynamicQuestionPool(
         });
       });
     }
-  } else if (set.customExercises && set.customExercises.length > 0 && modeFilter !== 'article') {
+  } else if (set.customExercises && set.customExercises.length > 0 && modeFilter === 'mixed') { // Review20 #14: custom exercises never leak into a specific filter
     // Legacy customExercises handling for vocab/verb sets
     set.customExercises.forEach((ex, idx) => {
       // N9-S8: see above — an answer-less exercise can never be answered
@@ -1004,15 +1032,12 @@ export function buildDynamicQuestionPool(
     }
   });
 
-  // Fallback if filtered pool is empty
-  if (pool.length === 0 && modeFilter !== 'mixed') {
-    return buildDynamicQuestionPool(set, language, {
-      ...poolOptions,
-      questionModeFilter: 'mixed'
-    });
-  }
-
-  return seededShuffle(pool, rng);
+  // Review20 #14: an explicit filter that yields nothing returns
+  // NOTHING — silently recursing as 'mixed' served unrelated questions
+  // under the teacher's chosen type. Callers/setup block empty pools.
+  // Review20 #13: drop single-option (free-point) questions for every
+  // consumer (Race, Wheel, template, runner, classroom board).
+  return seededShuffle(pool.filter(isPlayableDynamicQuestion), rng);
 }
 
 export interface MemoryCard {

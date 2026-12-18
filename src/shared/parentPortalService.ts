@@ -269,6 +269,52 @@ export function insertParentPortalLinkLineAtStudentData(
 // Token documents (Firestore, teacher device)
 // ---------------------------------------------------------------------------
 
+/**
+ * Review20 pass2 #15: the link operation PARTIALLY landed — a live
+ * token exists (created/reused/merged family link) but an old duplicate
+ * or merged-away link could not be revoked and is still live. Callers
+ * must treat this as "link is live, old link still live too": show /
+ * publish the token and warn, never report total creation failure and
+ * never stop a sibling merge loop halfway.
+ */
+export class ParentPortalPartialError extends Error {
+  readonly partial = true as const;
+  readonly token: string;
+  constructor(message: string, token: string) {
+    super(message);
+    this.name = 'ParentPortalPartialError';
+    this.token = token;
+  }
+}
+
+export function isParentPortalPartialError(
+  err: unknown
+): err is ParentPortalPartialError {
+  return (
+    err instanceof ParentPortalPartialError ||
+    Boolean(
+      err &&
+        typeof err === 'object' &&
+        (err as { partial?: unknown }).partial === true &&
+        typeof (err as { token?: unknown }).token === 'string'
+    )
+  );
+}
+
+/**
+ * Review20 pass2 #2: archived = does not exist — minting/reusing a
+ * portal link for an archived student reopens the exact window the
+ * archive sweep closes. Callers that know the student's status pass it
+ * in; the service refuses before any read/write. (Callers without the
+ * status — profile modal, MCP executor, management page — already
+ * guard archived themselves.)
+ */
+export function assertPortalStudentNotArchived(studentStatus?: string | null): void {
+  if (studentStatus === 'archived') {
+    throw new Error('الطالب مؤرشف — رابط البوابة متوقف ولا يمكن إنشاء رابط جديد له.');
+  }
+}
+
 function requireTeacherUid(): string {
   const uid = auth?.currentUser?.uid || '';
   if (!uid) throw new Error('يجب تسجيل الدخول أولاً.');
@@ -304,7 +350,11 @@ async function createTokenDoc(
 }
 
 /** Create a fixed portal link for a student (on demand, per student). */
-export async function createParentPortalToken(studentId: string): Promise<string> {
+export async function createParentPortalToken(
+  studentId: string,
+  opts?: { studentStatus?: string | null }
+): Promise<string> {
+  assertPortalStudentNotArchived(opts?.studentStatus);
   const ownerUid = requireTeacherUid();
   // S8-109: the local map is only a cache — returning its token
   // unverified handed back a revoked/rotated (dead) link. The server
@@ -323,6 +373,12 @@ export async function createParentPortalToken(studentId: string): Promise<string
   }
   const reusable = pickReusableParentPortalToken(serverDocs, studentId);
   if (reusable) {
+    // Review20 P2-3: a duplicate that fails to revoke stays a LIVE
+    // second link — never swallow that and report success (same
+    // honest-failure rule as detach/revoke below). The reusable token
+    // is still recorded locally + republished first, then we throw
+    // naming that the old duplicate link is still live.
+    let duplicateRevokeFailed = false;
     for (const extra of reusable.revoke) {
       try {
         await executeSafeFirestoreWrite(() =>
@@ -330,12 +386,19 @@ export async function createParentPortalToken(studentId: string): Promise<string
         );
       } catch (err) {
         console.warn('Parent portal: could not revoke duplicate token doc:', err);
+        duplicateRevokeFailed = true;
       }
     }
     setLocalParentPortalToken(studentId, reusable.reuse.token);
     // Duplicates were just revoked above; if the snapshot was stamped
     // with one of them, a pass re-stamps it (dedupe skips when unchanged).
     if (reusable.revoke.length > 0) requestPortalRepublish();
+    if (duplicateRevokeFailed) {
+      throw new ParentPortalPartialError(
+        'الرابط الحالي شغال، بس تعذّر إيقاف رابط قديم مكرر لنفس الطالب — الرابط القديم لسه شغال. حاول مرة أخرى عشان يتلغي.',
+        reusable.reuse.token
+      );
+    }
     return reusable.reuse.token;
   }
   removeLocalParentPortalToken(studentId);
@@ -394,7 +457,11 @@ async function detachStudentFromPortalTokens(
 
 /** Regenerate: detach this student from their old link (siblings keep
  * theirs — S8-21), then create a new solo one. */
-export async function regenerateParentPortalToken(studentId: string): Promise<string> {
+export async function regenerateParentPortalToken(
+  studentId: string,
+  opts?: { studentStatus?: string | null }
+): Promise<string> {
+  assertPortalStudentNotArchived(opts?.studentStatus);
   const ownerUid = requireTeacherUid();
   // Honest failure (2026-12-03): a failed detach throws before minting,
   // so the old link never stays live next to a new one.
@@ -520,6 +587,8 @@ export async function revokePortalAccessForArchivedStudent(
  *   the family link and snapshots publish for each child.
  * Snapshots are per-student and are NOT touched — each child keeps their own.
  */
+export const MAX_PARENT_PORTAL_FAMILY_STUDENTS = 8;
+
 export async function mergeParentPortalTokensIntoFamily(
   keepToken: string,
   mergeToken: string,
@@ -529,6 +598,14 @@ export async function mergeParentPortalTokensIntoFamily(
   const ids = [...new Set((studentIds || []).filter(Boolean))];
   if (!isValidParentPortalTokenFormat(keepToken) || ids.length < 2) {
     throw new Error('دمج الإخوات محتاج رابطين وطالبين على الأقل.');
+  }
+  // Review20 P3-3(a): firestore.rules caps studentIds at 8. Without
+  // this pre-check a 9+ sibling merge always died permission-denied
+  // and the UI misdiagnosed it as "publish the rules first".
+  if (ids.length > MAX_PARENT_PORTAL_FAMILY_STUDENTS) {
+    throw new Error(
+      `رابط العائلة الواحد بيغطي ${MAX_PARENT_PORTAL_FAMILY_STUDENTS} طلاب بالكتير، ودول ${ids.length} طالب على نفس رقم ولي الأمر — لو الرقم غلط عند حد فيهم عدّله الأول، أو قسّمهم على رابطين.`
+    );
   }
   // OLD-C4: verify BOTH token docs BEFORE revoking anything — the kept
   // token must exist, belong to this teacher, not be revoked, and cover
@@ -541,11 +618,29 @@ export async function mergeParentPortalTokensIntoFamily(
       ? await getParentPortalTokenDoc(mergeToken)
       : null;
   const { revokeMerge } = verifyFamilyMergeTokens(keepDoc, mergeDoc, ownerUid, ids);
+  // Review20 P3-3(b/c): the KEPT doc must not cover a student outside
+  // this merge either — overwriting studentIds would silently drop
+  // that sibling from the family link (and when the outside student
+  // is the primary studentId, the rules deny the write mid-merge,
+  // after earlier siblings were already revoked). Checked BEFORE any
+  // write, mirroring the merged-away check in verifyFamilyMergeTokens.
+  if (keepDoc && !getFamilyStudentIds(keepDoc).every((id) => ids.includes(id))) {
+    throw new Error(
+      'الرابط المحتفَظ به بيغطي طالب برّه مجموعة الدمج دي — الدمج هيوقّع الطالب ده من الرابط، فمش هنكمل. حدّث الصفحة وراجع روابط الإخوات الأول.'
+    );
+  }
   // The kept doc must already exist (created for its student); update it
-  // with the full family list.
+  // with the full family list. Review20 P3-3(b): re-point the primary
+  // studentId to ids[0] in the same write (rules require studentId ∈
+  // studentIds; the doc contract wants it first).
   await executeSafeFirestoreWrite(() =>
-    updateDoc(doc(db, 'parent_portal_tokens', keepToken), { studentIds: ids })
+    updateDoc(doc(db, 'parent_portal_tokens', keepToken), { studentIds: ids, studentId: ids[0] })
   );
+  // Review20 P2-3: a merged-away token that fails to revoke stays a
+  // LIVE old link. Record the family locally + republish first (the
+  // merge itself landed), then throw naming that the old link is
+  // still live instead of toasting "بقوا على رابط واحد".
+  let mergedRevokeFailed = false;
   if (revokeMerge && mergeToken && mergeToken !== keepToken) {
     try {
       await executeSafeFirestoreWrite(() =>
@@ -553,6 +648,7 @@ export async function mergeParentPortalTokensIntoFamily(
       );
     } catch (err) {
       console.warn('Parent portal: could not revoke merged token doc:', err);
+      mergedRevokeFailed = true;
     }
   }
   for (const id of ids) {
@@ -561,6 +657,12 @@ export async function mergeParentPortalTokensIntoFamily(
   // Merged-away children's snapshots still carry their revoked token
   // stamp — republish re-stamps every covered child with the family token.
   requestPortalRepublish();
+  if (mergedRevokeFailed) {
+    throw new ParentPortalPartialError(
+      'الدمج تم والإخوات بقوا على الرابط العائلي، بس تعذّر إيقاف الرابط القديم — الرابط القديم لسه شغال. حاول الدمج مرة أخرى عشان يتلغي.',
+      keepToken
+    );
+  }
   return keepToken;
 }
 

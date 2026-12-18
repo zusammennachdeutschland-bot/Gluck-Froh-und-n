@@ -22,6 +22,7 @@ import {
   GameQuestion
 } from '../lernstudioQuestionAdapter';
 import {
+  buildMissingLetterMask,
   buildSeededSessionDeck,
   getItemPromptText,
   isValidMeaningDistractor,
@@ -38,6 +39,15 @@ import {
 } from '../verbEngine';
 import { FALLBACK_NOUN_DISTRACTORS, FALLBACK_VERB_DISTRACTORS } from '../lernstudioDistractors';
 import { decideTemplateGameEnd } from './games/useTemplateGameQuestions';
+
+
+/** Review20 #15: sentence-builder material must be real — a stored
+ * 4-element sentence or an example sentence. Never invent one. */
+export function hasSentenceBuilderMaterial(item: LernstudioItem): boolean {
+  if (item.sentence4Elements && item.sentence4Elements.filter((x) => x.trim()).length >= 3) return true;
+  const words = String(item.exampleSentenceGerman || '').trim().split(/\s+/).filter(Boolean);
+  return words.length >= 3;
+}
 
 /**
  * Review18 #42: a one-word set (or all synonyms) gave a multiple
@@ -211,9 +221,11 @@ export const LernstudioGameRunner: React.FC<Props> = ({
   }
   const [wrongItems, setWrongItems] = useState<WrongWordEntry[]>([]);
   const [retryDeck, setRetryDeck] = useState<LernstudioItem[] | null>(null);
+  // Review20 #21: grammar wrongs retry as grammar questions.
+  const [retryGrammarDeck, setRetryGrammarDeck] = useState<GameQuestion[] | null>(null);
   const [retryDone, setRetryDone] = useState(false);
   const retryCorrectIdsRef = useRef<Set<string>>(new Set());
-  const isRetryRound = retryDeck !== null;
+  const isRetryRound = retryDeck !== null || retryGrammarDeck !== null;
   const recordWrongItem = (item: LernstudioItem) => {
     const arabic = item.arabic || '';
     setWrongItems((prev) =>
@@ -230,22 +242,63 @@ export const LernstudioGameRunner: React.FC<Props> = ({
     );
   };
   const startRetryRound = () => {
+    // Review20 #21: grammar entries retry in grammar mode first; vocab
+    // entries remain in the review list for the next retry tap.
+    const grammarDeck = wrongItems
+      .map((w) => grammarQuestions.find((q) => q.id === w.id))
+      .filter((q): q is GameQuestion => Boolean(q));
     const deck = wrongItems
       .map((w) => rawItems.find((it) => it.id === w.id))
       .filter((it): it is LernstudioItem => Boolean(it));
-    if (deck.length === 0) return;
+    if (grammarDeck.length === 0 && deck.length === 0) return;
     retryCorrectIdsRef.current = new Set();
-    setRetryDeck(deck);
     setRetryDone(false);
     setIsCompleted(false);
-    setSelectedGameType('multiple_choice');
     setCurrentIndex(0);
     resetQuestionState();
+    if (grammarDeck.length > 0) {
+      setRetryGrammarDeck(grammarDeck);
+      setRetryDeck(null);
+      setSelectedGameType('grammar');
+    } else {
+      setRetryDeck(deck);
+      setRetryGrammarDeck(null);
+      setSelectedGameType('multiple_choice');
+    }
   };
 
-  const currentItem: LernstudioItem | undefined = (retryDeck ?? items)[currentIndex];
-  const currentGrammarQuestion: GameQuestion | undefined = grammarQuestions[currentIndex];
-  const activeListLength = selectedGameType === 'grammar' ? grammarQuestions.length : (retryDeck ?? items).length;
+  // Review20 #15: sentence-builder only over items with real sentence
+  // material; the tab hides when there are none.
+  const sentenceDeck = useMemo(() => items.filter(hasSentenceBuilderMaterial), [items]);
+  // Review20 pass2 #11: missing-letter only over items with a real
+  // mask (stored valid mask or a buildable consonant mask). Ei/Au and
+  // phrases used to render a blank title graded against an invented
+  // letter; they are skipped from this deck entirely.
+  const missingLetterDeck = useMemo(
+    () =>
+      items.filter(
+        (it) =>
+          (it.missingLetterWord && isValidMissingLetterMask(it.german, it.missingLetterWord)) ||
+          buildMissingLetterMask(it.german) !== ''
+      ),
+    [items]
+  );
+  const currentItem: LernstudioItem | undefined =
+    selectedGameType === 'sentence_builder' && !retryDeck
+      ? sentenceDeck[currentIndex]
+      : selectedGameType === 'missing_letter' && !retryDeck
+        ? missingLetterDeck[currentIndex]
+        : (retryDeck ?? items)[currentIndex];
+  const currentGrammarQuestion: GameQuestion | undefined =
+    (retryGrammarDeck ?? grammarQuestions)[currentIndex];
+  const activeListLength =
+    selectedGameType === 'grammar'
+      ? (retryGrammarDeck ?? grammarQuestions).length
+      : selectedGameType === 'sentence_builder' && !retryDeck
+        ? sentenceDeck.length
+        : selectedGameType === 'missing_letter' && !retryDeck
+          ? missingLetterDeck.length
+          : (retryDeck ?? items).length;
 
   // Prepare Multiple Choice Options (German Target Words, deduplicated & seeded)
   const mcOptions = useMemo(() => {
@@ -317,7 +370,8 @@ export const LernstudioGameRunner: React.FC<Props> = ({
         orderedParts = words;
       }
     } else {
-      orderedParts = [currentItem.german.trim(), 'ist', 'sehr', 'schön'];
+      // Review20 #15: no example = no sentence question (deck filtered).
+      orderedParts = [];
     }
     const target = orderedParts.join(' ');
     let shuffled = seededShuffle(orderedParts, rng);
@@ -387,6 +441,7 @@ export const LernstudioGameRunner: React.FC<Props> = ({
     // into no-points practice.
     setWrongItems([]);
     setRetryDeck(null);
+    setRetryGrammarDeck(null);
     setRetryDone(false);
     retryCorrectIdsRef.current = new Set();
     resetQuestionState();
@@ -404,6 +459,7 @@ export const LernstudioGameRunner: React.FC<Props> = ({
       retryCorrectIdsRef.current = new Set();
       setWrongItems(remaining);
       setRetryDeck(null);
+      setRetryGrammarDeck(null);
       setRetryDone(true);
       setCurrentIndex(0);
       setIsCompleted(true);
@@ -444,6 +500,7 @@ export const LernstudioGameRunner: React.FC<Props> = ({
     retryCorrectIdsRef.current = new Set();
     setWrongItems([]);
     setRetryDeck(null);
+    setRetryGrammarDeck(null);
     setRetryDone(false);
     setSessionNonce((n) => n + 1);
     setCurrentIndex(0);
@@ -501,11 +558,11 @@ export const LernstudioGameRunner: React.FC<Props> = ({
       (currentItem.missingLetterWord &&
       isValidMissingLetterMask(currentItem.german, currentItem.missingLetterWord)
         ? currentItem.missingLetterWord
-        : currentItem.german.replace(/^(der|die|das)\s+/i, '').replace(/[aeiouäöü]/i, '_'))
+        : buildMissingLetterMask(currentItem.german))
     : '';
 
   const handleCheckMissingLetter = () => {
-    if (!currentItem || feedback) return;
+    if (!currentItem || feedback || !activeMaskedWord) return;
     if (!isRetryRound) attemptCountRef.current += 1;
     const expectedFullClean = currentItem.german.replace(/^(der|die|das)\s+/i, '').trim().toLowerCase();
     const expectedFullWithArticle = currentItem.german.trim().toLowerCase();
@@ -703,6 +760,7 @@ export const LernstudioGameRunner: React.FC<Props> = ({
     if (optIdx !== undefined) setSelectedOptionIndex(optIdx);
     const isCorrect = evaluateGameQuestionAnswer(answerStr, currentGrammarQuestion) || teacherOverride;
     if (isCorrect) {
+      if (isRetryRound) retryCorrectIdsRef.current.add(currentGrammarQuestion.id);
       if (!isRetryRound) {
         correctCountRef.current += 1;
         setScore((s) => s + 10);
@@ -871,6 +929,7 @@ export const LernstudioGameRunner: React.FC<Props> = ({
               {t.tabMissingLetter}
             </button>
 
+            {sentenceDeck.length > 0 && (
             <button
               type="button"
               onClick={() => switchGameMode('sentence_builder')}
@@ -880,6 +939,7 @@ export const LernstudioGameRunner: React.FC<Props> = ({
             >
               {t.tabSentenceBuilder}
             </button>
+            )}
 
             <button
               type="button"
@@ -964,7 +1024,7 @@ export const LernstudioGameRunner: React.FC<Props> = ({
                   </div>
                 ))}
               </div>
-              {wrongItems.some((w) => rawItems.some((it) => it.id === w.id)) && (
+              {wrongItems.some((w) => rawItems.some((it) => it.id === w.id) || grammarQuestions.some((q) => q.id === w.id)) && (
                 <button
                   type="button"
                   onClick={startRetryRound}
@@ -1001,7 +1061,7 @@ export const LernstudioGameRunner: React.FC<Props> = ({
           {/* Question Progress bar */}
           <div className="space-y-1">
             <div className="flex items-center justify-between text-xs font-extrabold text-text-muted">
-              <span>{t.questionProgress} {currentIndex + 1} / {grammarQuestions.length}</span>
+              <span>{t.questionProgress} {currentIndex + 1} / {(retryGrammarDeck ?? grammarQuestions).length}</span>
               <span>{Math.round(((currentIndex + 1) / Math.max(1, grammarQuestions.length)) * 100)}%</span>
             </div>
             <div className="w-full h-2 bg-surface-hover rounded-full overflow-hidden">

@@ -278,6 +278,29 @@ export const LernstudioRaceGame: React.FC<Props> = ({
     setQIndex(0);
   };
 
+  // Review20 pass2 #1: an empty pool (e.g. vocab type on a pure-grammar
+  // set) must render an honest empty state, never crash on
+  // currentQuestion.emoji of undefined. Setup blocks this start; this
+  // is the backstop for any other entry path.
+  if (!currentQuestion) {
+    return (
+      <div className="p-6 rounded-2xl bg-background text-text-main flex flex-col items-center gap-4" dir={isRtl ? 'rtl' : 'ltr'}>
+        <p className="text-sm font-bold text-center">
+          {isRtl
+            ? 'لا توجد أسئلة من هذا النوع في هذه المجموعة — اختر نوع أسئلة آخر.'
+            : 'This set has no questions of the chosen type — pick another question type.'}
+        </p>
+        <button
+          type="button"
+          onClick={onBack}
+          className="px-4 py-2.5 rounded-xl bg-primary text-white text-xs font-bold cursor-pointer min-h-[44px]"
+        >
+          {isRtl ? 'رجوع' : 'Back'}
+        </button>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-slate-950 text-white flex flex-col font-sans select-none relative overflow-hidden" dir={isRtl ? 'rtl' : 'ltr'}>
       <EffectsOverlay />

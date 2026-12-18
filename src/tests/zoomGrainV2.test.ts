@@ -429,7 +429,9 @@ async function runZoomGrainV2Tests() {
       sessionCount: 4,
       color: '#0ea5e9',
       lessonDurationMinutes: 60,
-      schedules: [{ day: 'Tuesday', time: '18:00' }],
+      // Pass9 #6: not Tuesday 18:00 — that standing slot is the auto
+      // group's, and a Meet occupant there would (correctly) defer it.
+      schedules: [{ day: 'Tuesday', time: '20:00' }],
       meetLink: 'https://meet.google.com/abc-defg-hij',
       updatedAt: Date.now()
     };

@@ -175,7 +175,7 @@ check('#9: installment confirm shows the booked remainder, not the nominal rate'
   assert.equal(installmentBookAmount(1000, 100, false), 100);
   const view = read('src/components/finance/FinanceInstallments.tsx');
   assert.ok(view.includes(
-    'installmentBookAmount(instAmt, remAmt, paidCount + 1 >= totalCount && paidCount < totalCount).toLocaleString()'),
+    "installmentBookAmount(instAmt, remAmt, paidCount + 1 >= totalCount && paidCount < totalCount).toLocaleString('en-US')"),
     'confirmation panel displays the amount that will be recorded');
 });
 

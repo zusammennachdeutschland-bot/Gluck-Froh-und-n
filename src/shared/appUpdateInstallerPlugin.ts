@@ -106,25 +106,50 @@ export interface ReadyApkRecord {
 }
 export const READY_APK_STORAGE_KEY = 'dl_apk_ready_record';
 
+// R20-sync12: in-memory ready record + eviction retry + honest return.
+// A swallowed quota failure forgot the downloaded APK across restart
+// and redownloaded it (mobile data). Memory covers the session; the
+// eviction retry (dead Firestore keys, same as OTA storageSet) gives
+// the persisted copy its best chance to survive restart.
+let readyApkMemory: ReadyApkRecord | null = null;
+// R20P2-3: once a write was attempted this session, memory is truth —
+// a stale stored record (quota-blocked overwrite / failed remove)
+// or a corrupt raw must not resurrect the old/cleared record.
+let readyApkMemorySet = false;
 export function writeReadyApkRecord(
   record: ReadyApkRecord | null,
-  storage: Pick<Storage, 'setItem' | 'removeItem'> | null | undefined =
+  storage: (Pick<Storage, 'setItem' | 'removeItem'> & Partial<Pick<Storage, 'length' | 'key'>>) | null | undefined =
     typeof localStorage !== 'undefined' ? localStorage : null
-): void {
+): boolean {
+  readyApkMemory = record;
+  readyApkMemorySet = true;
   try {
-    if (!storage) return;
+    if (!storage) return false;
     if (record) storage.setItem(READY_APK_STORAGE_KEY, JSON.stringify(record));
     else storage.removeItem(READY_APK_STORAGE_KEY);
-  } catch {}
+    return true;
+  } catch {
+    if (!record || !storage) return false;
+    try {
+      const ls = storage as Storage;
+      for (let i = (ls.length ?? 0) - 1; i >= 0; i--) {
+        const k = ls.key?.(i);
+        if (k && /^(firestore_clients_|firestore_targets_|firestore_mutations_|firestore_online_state_|firestore_sequence_number_|firestore_zombie_)/.test(k)) ls.removeItem(k);
+      }
+      storage.setItem(READY_APK_STORAGE_KEY, JSON.stringify(record));
+      return true;
+    } catch { return false; }
+  }
 }
 
 export function readReadyApkRecord(
   storage: Pick<Storage, 'getItem'> | null | undefined =
     typeof localStorage !== 'undefined' ? localStorage : null
 ): ReadyApkRecord | null {
+  if (readyApkMemorySet) return readyApkMemory; // R20P2-3 session truth
   try {
     const raw = storage?.getItem(READY_APK_STORAGE_KEY);
-    if (!raw) return null;
+    if (!raw) return readyApkMemory; // R20-sync12 session fallback
     const j = JSON.parse(raw);
     if (!j || typeof j.tag !== 'string' || !j.tag) return null;
     if (typeof j.bytes !== 'number' || !(j.bytes > 0)) return null;
@@ -171,9 +196,19 @@ export function watchWifiOnlyDuringDownload(
       stopped = true;
       onViolation();
     }
-  }).then((h) => {
+  }).then(async (h) => {
     handle = h;
-    if (stopped) void h.remove().catch(() => {});
+    if (stopped) { void h.remove().catch(() => {}); return; }
+    // R20-sync8: a Wi-Fi drop BEFORE registration (retry sleep / size
+    // fetch / async addListener) fires no event — re-read current
+    // status once registered, like onWifiConnected (P3-43).
+    try {
+      const type = await getNativeConnectionType();
+      if (!stopped && shouldWaitForWifi(true, type)) {
+        stopped = true;
+        onViolation();
+      }
+    } catch { /* listener still covers transitions */ }
   }).catch(() => {});
   return () => {
     stopped = true;
@@ -441,9 +476,16 @@ export async function onWifiConnected(cb: () => void): Promise<void> {
  */
 export const UPDATE_WIFI_ONLY_STORAGE_KEY = 'dl_update_wifi_only';
 
+// R20-sync7: session value wins over storage. With localStorage full
+// the write silently failed, the card showed ON, and OTA re-reading
+// storage saw the old 'false' and downloaded on cellular. The memory
+// copy makes every reader (card + OTA) agree for the session; the
+// boolean return lets the card warn it may not survive restart.
+let wifiOnlyMemory: boolean | null = null;
 export function readWifiOnlyUpdateSetting(
   storage: Pick<Storage, 'getItem'> | null | undefined = typeof localStorage !== 'undefined' ? localStorage : null
 ): boolean {
+  if (wifiOnlyMemory !== null) return wifiOnlyMemory;
   try {
     if (!storage) return true;
     return storage.getItem(UPDATE_WIFI_ONLY_STORAGE_KEY) !== 'false';
@@ -455,10 +497,15 @@ export function readWifiOnlyUpdateSetting(
 export function writeWifiOnlyUpdateSetting(
   enabled: boolean,
   storage: Pick<Storage, 'setItem'> | null | undefined = typeof localStorage !== 'undefined' ? localStorage : null
-): void {
+): boolean {
+  wifiOnlyMemory = enabled;
   try {
-    storage?.setItem(UPDATE_WIFI_ONLY_STORAGE_KEY, enabled ? 'true' : 'false');
-  } catch {}
+    if (!storage) return false;
+    storage.setItem(UPDATE_WIFI_ONLY_STORAGE_KEY, enabled ? 'true' : 'false');
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** R15-10: native installApk rejects FILE_MISSING / FILE_MISMATCH

@@ -312,7 +312,10 @@ check('N9-F6: refund clears only the refunded student entry', () => {
     lessonIds: ['les_f6_1'],
     lessonDates: []
   });
-  assert.equal((out[0].studentPayments as any)?.stu_f6_a, undefined, 'refunded entry is gone');
+  assert.equal((out[0].studentPayments as any)?.stu_f6_a?.paymentStatus, 'pending', 'R20: refunded entry is explicit pending');
+  assert.equal((out[0].studentPayments as any)?.stu_f6_a?.amountPaid, 0);
+  assert.equal((out[0].studentPayments as any)?.stu_f6_a?.amountDue, 600);
+  assert.equal((out[0].studentPayments as any)?.stu_f6_a?.explicitUnpaid, true);
   assert.equal((out[0].studentPayments as any)?.stu_f6_b?.paymentStatus, 'paid', 'other student entry survives');
   assert.equal(out[0].paymentStatus, 'partial', 'lesson drops to partial, not pending');
   assert.equal(out[0].amountPaid, 600, 'amountPaid is the remaining entry only');

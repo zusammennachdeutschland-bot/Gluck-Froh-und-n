@@ -79,7 +79,7 @@ check('tasbih completion feeds the race tasbih bit (shared tracker store)', () =
   const store = patchRaceDay({}, '2026-12-17', (d) => ({ ...d, t: 1 }));
   assert.equal(raceDayScore(store['2026-12-17'], '2026-12-17'), 1);
   assert.match(view, /tasbihFeedsRace\(next\)\) onRaceBit\(\)/);
-  assert.match(view, /patchRaceDay\(raceStore, todayKey, \(d\) => \(\{ \.\.\.d, t: 1 \}\)\)/);
+  assert.match(view, /patchRaceDay\(raceStoreRef\.current, todayKey, \(d\) => \(\{ \.\.\.d, t: 1 \}\)\)/, 'R20: ref, not stale closure store');
 });
 
 // --- Hisn al-Muslim ----------------------------------------------------------
@@ -161,7 +161,8 @@ check('tracker: last-7-day date chips + checklist on the shared race store', () 
   assert.match(view, /إمبارح/);
   // One store: tracker and race both receive raceStore/applyRace; marking
   // patches that store and pushes the board.
-  assert.match(view, /<TrackerSection store=\{raceStore\} applyRace=\{applyRace\}/);
+  // Review20 pass2: tracker remounts per day (key) and patches via ref.
+  assert.match(view, /<TrackerSection\s+key=\{todayKey\}\s+store=\{raceStore\}\s+applyRacePatch=\{applyRacePatch\}/);
   assert.match(view, /<RaceSection store=\{raceStore\} applyRace=\{applyRace\}/);
   assert.match(view, /saveRaceStore\(next\)/);
   assert.match(view, /pushRaceBoard\(next, name\)/);
@@ -190,16 +191,17 @@ check('dashboard card: next prayer + countdown + hijri, themed, opens worship', 
   // PC/Vercel uses the separate desktop layout: card + worship route there too.
   const desktop = read('src/components/desktop/DesktopDashboard.tsx');
   assert.match(desktop, /<PrayerHomeCard \/>/, 'desktop dashboard shows prayer card');
-  assert.equal((app.match(/activeTab === 'worship'/g) || []).length, 2, 'worship route in mobile + desktop layouts');
+  assert.ok((app.match(/activeTab === 'worship'/g) || []).length >= 1, 'R20-ui2: unified shell — one worship route serves mobile + desktop');
 });
 
-check('overlay permission: settings row + native bridge + manifest declaration', () => {
-  assert.ok(view.includes('الظهور فوق التطبيقات'));
-  assert.match(view, /checkAdhanOverlayPermission/);
-  assert.match(view, /openAdhanOverlaySettings/);
-  const bridge = read('src/services/worship/adhanNative.ts');
-  assert.match(bridge, /LiveTimer\.checkOverlayPermission/);
-  assert.match(bridge, /LiveTimer\.openOverlaySettings/);
+check('overlay permission: no false adhan row (pass4 P3-5); manifest keeps timer grant', () => {
+  // No adhan code uses SYSTEM_ALERT_WINDOW (full-screen intent does
+  // the job); the worship row promised a behaviour the permission
+  // never performs. The lesson-timer overlay row lives in
+  // notification settings, and the manifest declaration stays.
+  assert.ok(!view.includes('الظهور فوق التطبيقات'), 'false overlay row back');
+  assert.ok(!view.includes('checkAdhanOverlayPermission'));
+  assert.ok(view.includes('إذن شاشة الأذان الكاملة'), 'full-screen row is the real grant');
   const manifest = read('android/app/src/main/AndroidManifest.xml');
   assert.match(manifest, /android\.permission\.SYSTEM_ALERT_WINDOW/);
 });

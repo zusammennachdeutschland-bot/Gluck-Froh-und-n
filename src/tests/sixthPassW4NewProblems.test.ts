@@ -226,9 +226,11 @@ async function main() {
     const syncSrc = readSrc('shared/homeworkStorageSync.ts');
     assert.ok(syncSrc.includes("'deadline'"), 'updateHomeworkAssignmentMetadata accepts deadline');
     const playerSrc = readSrc('pages/HomeworkPlayerPage.tsx');
+    // Review20 #24: date-only deadline formatted as a calendar day,
+    // not UTC-midnight (which shifted the displayed day).
     assert.ok(
-      playerSrc.includes("new Date(assignment.deadline).toLocaleDateString('ar-EG'"),
-      'player deadline display is unchanged'
+      playerSrc.includes('formatHomeworkDeadlineAr(assignment.deadline)'),
+      'player deadline display uses calendar-day formatter'
     );
   });
 

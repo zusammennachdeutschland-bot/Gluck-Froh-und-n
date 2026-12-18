@@ -333,9 +333,21 @@ async function runTests() {
     const createdBodies: any[] = [];
     const deletedIds: string[] = [];
     let patchMode: 'ok' | 'not_found' = 'ok';
+    let inspectRecurring = false;
     __setZoomProxyFetchForTesting(async (url, init) => {
       if (url === '/api/zoom/session') return makeFakeResponse(200, { sessionToken: 'sess_tok' });
       const method = (init?.method || 'GET').toUpperCase();
+      if (inspectRecurring && url === '/api/zoom/meetings/77000000001' && method === 'GET') {
+        return makeFakeResponse(200, {
+          zoomMeetingId: '77000000001', topic: 'Monday - 18:00 - Zoom Group',
+          joinUrl: 'https://zoom.us/j/77000000001?pwd=clean', type: 8,
+          recurrence: { type: 2, repeatInterval: 1, weeklyDays: '2' },
+          occurrences: [
+            { occurrenceId: 'occ1', startTime: '2026-12-07T18:00:00', duration: 60, status: 'available' },
+            { occurrenceId: 'occ2', startTime: '2026-12-14T18:00:00', duration: 60, status: 'available' },
+          ],
+        });
+      }
       if (url === '/api/zoom/meetings/77000000001' && method === 'PATCH') {
         patchedBodies.push(JSON.parse(String(init?.body || '{}')));
         if (patchMode === 'not_found') return makeFakeResponse(404, { error: 'Meeting not found' });
@@ -375,7 +387,8 @@ async function runTests() {
       'cloud',
       'OLD-ZOOM-REC: reschedule PATCH must request cloud auto-recording so the recording arrives via Grain'
     );
-    assert.equal(patchedBodies[0].weeklyDay, 4, '2026-12-09 is a Wednesday -> Zoom weekly_days 4');
+    assert.equal(patchedBodies[0].weeklyDay, undefined, 'R20-calendar1: no weeklyDay — that rewrites the whole series');
+    assert.equal(patchedBodies[0].repeatInterval, undefined, 'R20-calendar1: no repeatInterval series rewrite');
     assert.equal(createdBodies.length, 0, 'No new meeting may be created on reschedule');
     assert.equal(deletedIds.length, 0, 'The old meeting/link is never deleted');
 
@@ -408,6 +421,68 @@ async function runTests() {
       callsBefore,
       'No Zoom call at all for a non-API-managed session'
     );
+
+    // (d) Pass4 learning #1: explicit SERIES move (change_group_time)
+    // PATCHes the whole weekly series at the new time — recurrence
+    // restated, NO occurrenceId, same meeting/link, no create/delete.
+    // Inspect would report a recurring meeting; series intent must
+    // not be refused by the occurrence fail-closed selector.
+    patchMode = 'ok';
+    inspectRecurring = true;
+    const seriesSession: GroupWeeklySession = {
+      ...session, startTime: '19:30', standardizedTitle: 'Monday - 19:30 - Zoom Group',
+    };
+    const seriesRes = await patchZoomMeetingForLessonReschedule({
+      session: seriesSession,
+      newDate: '2026-12-07',
+      newTime: '19:30',
+      durationMinutes: 60,
+      scope: 'series',
+    });
+    assert.equal(seriesRes.ok, true, `series PATCH must succeed: ${seriesRes.error || ''}`);
+    const seriesBody = patchedBodies[patchedBodies.length - 1];
+    assert.equal(seriesBody.startTime, '2026-12-07T19:30:00');
+    assert.equal(seriesBody.occurrenceId, undefined, 'series move carries no occurrenceId');
+    assert.equal(seriesBody.weeklyDay, 2, 'series move restates Monday recurrence (Zoom day 2)');
+    assert.equal(seriesBody.repeatInterval, 1, 'weekly series keeps repeatInterval 1');
+    assert.equal(createdBodies.length, 0, 'series move never creates a replacement');
+    assert.equal(deletedIds.length, 0, 'series move never deletes');
+
+    // Biweekly phase is preserved on a series move.
+    const biweeklyRes = await patchZoomMeetingForLessonReschedule({
+      session: { ...seriesSession, recurrence: 'biweekly_b' },
+      newDate: '2026-12-07', newTime: '19:30', durationMinutes: 60, scope: 'series',
+    });
+    assert.equal(biweeklyRes.ok, true);
+    assert.equal(patchedBodies[patchedBodies.length - 1].repeatInterval, 2, 'biweekly series keeps repeatInterval 2');
+
+    // (e) Occurrence intent (default) against the same recurring
+    // meeting WITHOUT originalDate still fails closed — no PATCH.
+    const patchesBefore = patchedBodies.length;
+    const noOriginal = await patchZoomMeetingForLessonReschedule({
+      session, newDate: '2026-12-09', newTime: '19:30', durationMinutes: 60,
+    });
+    assert.equal(noOriginal.ok, false, 'occurrence move without originalDate must refuse');
+    assert.equal(patchedBodies.length, patchesBefore, 'fail-closed: series NOT patched by omission');
+
+    // Exact occurrence still moves alone, with no recurrence rewrite.
+    const occRes = await patchZoomMeetingForLessonReschedule({
+      session, newDate: '2026-12-09', newTime: '19:30', durationMinutes: 60,
+      scope: 'occurrence', originalDate: '2026-12-07', originalTime: '18:00',
+    });
+    assert.equal(occRes.ok, true, `occurrence PATCH must succeed: ${occRes.error || ''}`);
+    const occBody = patchedBodies[patchedBodies.length - 1];
+    assert.equal(occBody.occurrenceId, 'occ1', 'exact occurrence identified');
+    assert.equal(occBody.weeklyDay, undefined, 'occurrence move never rewrites series recurrence');
+
+    // Contradictory intent (series + originalDate) is refused, no PATCH.
+    const patchesBeforeContra = patchedBodies.length;
+    const contra = await patchZoomMeetingForLessonReschedule({
+      session: seriesSession, newDate: '2026-12-07', newTime: '19:30',
+      durationMinutes: 60, scope: 'series', originalDate: '2026-12-07', originalTime: '18:00',
+    });
+    assert.equal(contra.ok, false, 'series+originalDate is contradictory and refused');
+    assert.equal(patchedBodies.length, patchesBeforeContra, 'contradictory intent: nothing patched');
     passed++;
     console.log('✓ Test 4 (X-P2-6): Reschedule PATCHes the same Zoom meeting, keeps the same join link, never creates/deletes');
   }

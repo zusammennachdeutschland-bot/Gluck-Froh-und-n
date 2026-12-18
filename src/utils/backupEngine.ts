@@ -10,7 +10,8 @@ import {
 import { LernstudioSet } from '../types/lernstudio';
 import { normalizeLernstudioSet } from '../shared/grammarEngine';
 import { stableStringify } from './gradesNudge';
-import { formatLocalDate } from './timeUtils';
+import { formatLocalDate, parseHumanNumber } from './timeUtils';
+export { parseHumanNumber };
 import { DEFAULT_LERNSTUDIO_SETS } from '../data/defaultLernstudioSets';
 import {
   mergeEntities,
@@ -23,6 +24,74 @@ import {
 import { sanitizeEntityForGrainPrivacy, sanitizeGrainLessonMetadata, sanitizeGrainGroupLearningRecord } from '../services/grainService';
 import { storage } from '../services/storageService';
 import { isDispatchedSentKey } from './whatsappQueueUtils';
+import { normalizeDigits } from './phoneUtils';
+
+
+/** R20-data10: an ISO-string / numeric-string updatedAt is a real
+ * timestamp — parse it instead of re-stamping Date.now(), which made
+ * every restored record win LWW merges over newer edits. */
+export function parseUpdatedAt(val: unknown, fallback: number = Date.now()): number {
+  // R20P2-15: epoch SECONDS (1735689600) is not milliseconds — as ms
+  // it lands in 1970 and loses every merge. Values in the plausible
+  // seconds range are scaled up.
+  const scale = (n: number): number => (n >= 1e9 && n < 1e11 ? Math.round(n * 1000) : n);
+  if (typeof val === 'number' && Number.isFinite(val) && val > 0) return scale(val);
+  if (typeof val === 'string' && val.trim()) {
+    const t = val.trim();
+    if (/^\d+(\.\d+)?$/.test(t)) { const n = Number(t); if (n > 0) return scale(n); }
+    const parsed = Date.parse(t);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return fallback;
+}
+
+/** R20-data11: free-text Arabic term -> canonical term id, preserving
+ * already-canonical / unknown strings instead of forcing term1. */
+export function normalizeTermValue(val: unknown): string {
+  if (typeof val !== 'string' || !val.trim()) return 'term1';
+  const t = normalizeDigits(val.trim());
+  if (t === 'term1' || t === 'term2' || t === 'summer') return t;
+  // R20P2-15: Egyptian colloquial forms ('الترم التاني', 'الفصل التاني').
+  if (/الثاني|التاني|التانى|ثاني|second|term\s*2|2nd/i.test(t)) return 'term2';
+  if (/الأول|الاول|الأولى|الاولى|first|term\s*1|1st/i.test(t)) return 'term1';
+  if (/صيف|صيفي|summer/i.test(t)) return 'summer';
+  return t;
+}
+
+/** R20-data6: drop later duplicate-id records (keep first). Renaming
+ * the duplicate at boot orphaned every reference; keeping both broke
+ * merge maps. First-wins is deterministic and reference-safe. */
+export function dedupeById<T extends { id?: unknown }>(arr: T[]): T[] {
+  const seen = new Set<string>(); const out: T[] = [];
+  for (const item of arr) {
+    const id = typeof item?.id === 'string' ? item.id : (typeof item?.id === 'number' ? String(item.id) : '');
+    if (id) { if (seen.has(id)) continue; seen.add(id); }
+    out.push(item);
+  }
+  return out;
+}
+
+/** R20P2-8: inline data: avatars are capped in TOTAL, not only per
+ * student — ~7 large photos produced a backup over the 25MB import
+ * limit (unrestorable) and bloated dl_students. Largest avatars are
+ * dropped first until the total fits the budget. Pure. */
+export const INLINE_AVATAR_TOTAL_BUDGET_CHARS = 8_000_000;
+export function capInlineAvatars<T extends { avatarUrl?: unknown }>(
+  students: T[],
+  totalBudget: number = INLINE_AVATAR_TOTAL_BUDGET_CHARS
+): T[] {
+  const list = Array.isArray(students) ? students : [];
+  const sizes = list.map(st => (typeof st?.avatarUrl === 'string' && st.avatarUrl.startsWith('data:') ? st.avatarUrl.length : 0));
+  let total = sizes.reduce((a, b) => a + b, 0);
+  if (total <= totalBudget) return list;
+  const order = sizes.map((size, i) => ({ size, i })).filter(x => x.size > 0).sort((a, b) => b.size - a.size);
+  const drop = new Set<number>();
+  for (const { size, i } of order) {
+    if (total <= totalBudget) break;
+    drop.add(i); total -= size;
+  }
+  return list.map((st, i) => (drop.has(i) ? { ...st, avatarUrl: undefined } : st));
+}
 
 export const MAX_BACKUP_FILE_SIZE_BYTES = 25 * 1024 * 1024; // 25MB max backup file size (#14)
 
@@ -661,15 +730,17 @@ export function sanitizeStudentDocuments(raw: unknown): any[] {
     if (!url && !dataUrl) continue;
     if (url && !isSafeUrl(url)) continue;
     if (dataUrl && !isSafeUrl(dataUrl)) continue;
-    const id = typeof doc.id === 'string' && doc.id.trim() ? doc.id.trim().slice(0, 128) : '';
-    if (!id || seenIds.has(id)) continue;
+    // R20-data14: a missing/duplicate document id used to delete the
+    // document; mint a fresh id instead.
+    let id = typeof doc.id === 'string' && doc.id.trim() ? doc.id.trim().slice(0, 128) : '';
+    if (!id || seenIds.has(id)) id = `doc_imp_${Date.now()}_${out.length}_${Math.random().toString(36).slice(2, 8)}`;
     seenIds.add(id);
     out.push({
       id,
       fileName: (typeof doc.fileName === 'string' ? doc.fileName : 'document')
         .replace(/[\\/\u0000-\u001f]/g, '_').slice(0, 200) || 'document',
       fileType: ['pdf', 'image', 'doc'].includes(doc.fileType) ? doc.fileType : 'doc',
-      fileSize: typeof doc.fileSize === 'string' ? doc.fileSize.slice(0, 32) : '',
+      fileSize: typeof doc.fileSize === 'string' ? doc.fileSize.slice(0, 32) : (typeof doc.fileSize === 'number' && Number.isFinite(doc.fileSize) ? String(doc.fileSize) : ''), // R20-data14
       uploadedAt: typeof doc.uploadedAt === 'string' ? doc.uploadedAt.slice(0, 64) : '',
       url: url || dataUrl,
       ...(dataUrl ? { dataUrl } : {}),
@@ -800,7 +871,7 @@ export function validateAndSanitizeBackupPayload(rawParsed: any): ValidationResu
       return Number.isFinite(val) && !isNaN(val) ? val : fallback;
     }
     if (typeof val === 'string' && val.trim() !== '') {
-      const parsed = Number(val);
+      const parsed = parseHumanNumber(val);
       return Number.isFinite(parsed) && !isNaN(parsed) ? parsed : fallback;
     }
     return fallback;
@@ -812,7 +883,7 @@ export function validateAndSanitizeBackupPayload(rawParsed: any): ValidationResu
       return Number.isFinite(val) && !isNaN(val) ? val : undefined;
     }
     if (typeof val === 'string' && val.trim() !== '') {
-      const parsed = Number(val);
+      const parsed = parseHumanNumber(val);
       return Number.isFinite(parsed) && !isNaN(parsed) ? parsed : undefined;
     }
     return undefined;
@@ -876,7 +947,11 @@ export function validateAndSanitizeBackupPayload(rawParsed: any): ValidationResu
     }
 
     let avatarUrl = s.avatarUrl;
-    if (typeof avatarUrl === 'string' && avatarUrl.length > 1000000) {
+    // R20-data9: a >1M-char inline photo was silently dropped on
+    // restore. Keep data:image avatars up to a generous cap; drop only
+    // non-image data URLs / absurd sizes.
+    if (typeof avatarUrl === 'string' && avatarUrl.startsWith('data:') &&
+        (!/^data:image\//i.test(avatarUrl) || avatarUrl.length > 4_000_000)) {
       avatarUrl = undefined;
     }
 
@@ -974,8 +1049,11 @@ export function validateAndSanitizeBackupPayload(rawParsed: any): ValidationResu
     if (!p || typeof p !== 'object' || Array.isArray(p)) continue;
 
     const id = typeof p.id === 'string' && p.id.trim() ? p.id.trim() : `pay_imp_${Date.now()}_${i}`;
-    const validStatuses = ['paid', 'pending', 'overdue', 'partially_paid'];
-    const status = validStatuses.includes(p.status) ? p.status : 'pending';
+    // R20-data3: real PaymentStatus set — exempted/partial/not_paid/due
+    // used to collapse to 'pending' (phantom debts after restore).
+    const legacyStatusMap: Record<string, string> = { partially_paid: 'partial', overdue: 'due' };
+    const validStatuses = ['paid', 'pending', 'partial', 'exempted', 'not_paid', 'due'];
+    const status = validStatuses.includes(p.status) ? p.status : (legacyStatusMap[p.status] || 'pending');
 
     let groupId = typeof p.groupId === 'string' ? p.groupId.trim() : '';
     if ((!groupId || !validGroupIds.has(groupId)) && typeof p.groupName === 'string' && p.groupName.trim()) {
@@ -1043,7 +1121,7 @@ export function validateAndSanitizeBackupPayload(rawParsed: any): ValidationResu
       title: typeof c.title === 'string' ? c.title : 'Certificate of Achievement',
       description: typeof c.description === 'string' ? c.description : '',
       issueDate: typeof c.issueDate === 'string' ? c.issueDate : formatLocalDate(),
-      createdAt: typeof c.createdAt === 'number' ? c.createdAt : Date.now()
+      createdAt: parseUpdatedAt(c.createdAt)
     });
   }
 
@@ -1074,7 +1152,7 @@ export function validateAndSanitizeBackupPayload(rawParsed: any): ValidationResu
       grade: typeof s.grade === 'string' ? s.grade : 'Grade 1',
       className: gradeClass,
       status: s.status || 'active',
-      updatedAt: typeof s.updatedAt === 'number' ? s.updatedAt : Date.now(),
+      updatedAt: parseUpdatedAt(s.updatedAt),
       deleted: Boolean(s.deleted)
     });
   }
@@ -1096,7 +1174,7 @@ export function validateAndSanitizeBackupPayload(rawParsed: any): ValidationResu
       description: typeof c.description === 'string' ? c.description : '',
       date: typeof c.date === 'string' ? c.date : formatLocalDate(),
       status: c.status || 'pending',
-      updatedAt: typeof c.updatedAt === 'number' ? c.updatedAt : Date.now(),
+      updatedAt: parseUpdatedAt(c.updatedAt),
       deleted: Boolean(c.deleted)
     });
   }
@@ -1119,7 +1197,7 @@ export function validateAndSanitizeBackupPayload(rawParsed: any): ValidationResu
       actionSteps: typeof a.actionSteps === 'string' ? a.actionSteps : '',
       startDate: typeof a.startDate === 'string' ? a.startDate : formatLocalDate(),
       status: a.status || 'in_progress',
-      updatedAt: typeof a.updatedAt === 'number' ? a.updatedAt : Date.now(),
+      updatedAt: parseUpdatedAt(a.updatedAt),
       deleted: Boolean(a.deleted)
     });
   }
@@ -1137,11 +1215,11 @@ export function validateAndSanitizeBackupPayload(rawParsed: any): ValidationResu
       teacherId: typeof v.teacherId === 'string' ? v.teacherId : '',
       teacherName: typeof v.teacherName === 'string' ? v.teacherName : 'Teacher',
       className: typeof v.className === 'string' ? v.className : '',
-      term: v.term === 'term2' || v.term === 'summer' ? v.term : 'term1',
+      term: normalizeTermValue(v.term), // R20-data11
       visitedDate: typeof v.visitedDate === 'string' ? v.visitedDate : formatLocalDate(),
-      periodNumber: typeof v.periodNumber === 'number' ? v.periodNumber : 1,
+      periodNumber: (typeof v.periodNumber === 'string' && v.periodNumber.trim()) ? v.periodNumber.trim() : (typeof v.periodNumber === 'number' ? String(v.periodNumber) : '1'), // R20-data11
       lessonTopic: typeof v.lessonTopic === 'string' ? v.lessonTopic : '',
-      updatedAt: typeof v.updatedAt === 'number' ? v.updatedAt : Date.now(),
+      updatedAt: parseUpdatedAt(v.updatedAt),
       deleted: Boolean(v.deleted)
     });
   }
@@ -1160,7 +1238,7 @@ export function validateAndSanitizeBackupPayload(rawParsed: any): ValidationResu
       name: typeof bg.name === 'string' ? bg.name : 'Custom Background',
       dataUrl: typeof bg.dataUrl === 'string' ? bg.dataUrl : '',
       createdAt: createdAtNum,
-      updatedAt: typeof bg.updatedAt === 'number' ? bg.updatedAt : createdAtNum,
+      updatedAt: parseUpdatedAt(bg.updatedAt, createdAtNum),
       deleted: Boolean(bg.deleted)
     });
   }
@@ -1178,7 +1256,7 @@ export function validateAndSanitizeBackupPayload(rawParsed: any): ValidationResu
       type: n.type === 'class' || n.type === 'student' || n.type === 'lesson' ? n.type : 'lesson',
       text: typeof n.text === 'string' ? n.text : '',
       createdAt: typeof n.createdAt === 'string' ? n.createdAt : new Date().toISOString(),
-      updatedAt: typeof n.updatedAt === 'number' ? n.updatedAt : Date.now(),
+      updatedAt: parseUpdatedAt(n.updatedAt),
       deleted: Boolean(n.deleted),
       version: typeof n.version === 'number' ? n.version : 1,
       classId: typeof n.classId === 'string' ? n.classId : undefined,
@@ -1203,12 +1281,12 @@ export function validateAndSanitizeBackupPayload(rawParsed: any): ValidationResu
       ...acc,
       id,
       name: typeof acc.name === 'string' ? acc.name : 'Account',
-      type: (acc.type === 'cash' || acc.type === 'bank' || acc.type === 'wallet' || acc.type === 'other') ? acc.type : 'cash',
+      type: (['cash','bank','wallet','credit','investment','other'].includes(acc.type)) ? acc.type : 'cash', // R20-data4
       openingBalance: sanitizeNumber(acc.openingBalance, 0),
       currentBalance: sanitizeNumber(acc.currentBalance, 0),
       currency: typeof acc.currency === 'string' ? acc.currency : 'EGP',
       createdAt: typeof acc.createdAt === 'string' ? acc.createdAt : new Date().toISOString(),
-      updatedAt: typeof acc.updatedAt === 'number' ? acc.updatedAt : Date.now(),
+      updatedAt: parseUpdatedAt(acc.updatedAt),
       deleted: Boolean(acc.deleted),
       version: typeof acc.version === 'number' ? acc.version : 1
     });
@@ -1227,7 +1305,7 @@ export function validateAndSanitizeBackupPayload(rawParsed: any): ValidationResu
       name: typeof cat.name === 'string' ? cat.name : 'Category',
       type: (cat.type === 'income' || cat.type === 'expense' || cat.type === 'transfer') ? cat.type : 'income',
       createdAt: typeof cat.createdAt === 'string' ? cat.createdAt : new Date().toISOString(),
-      updatedAt: typeof cat.updatedAt === 'number' ? cat.updatedAt : Date.now(),
+      updatedAt: parseUpdatedAt(cat.updatedAt),
       deleted: Boolean(cat.deleted),
       version: typeof cat.version === 'number' ? cat.version : 1
     });
@@ -1243,9 +1321,18 @@ export function validateAndSanitizeBackupPayload(rawParsed: any): ValidationResu
     sanitizedFinanceTransactions.push({
       ...tx,
       id,
-      type: (tx.type === 'income' || tx.type === 'expense' || tx.type === 'transfer') ? tx.type : 'income',
-      amount: Math.max(0, sanitizeNumber(tx.amount, 0)),
-      accountId: typeof tx.accountId === 'string' ? tx.accountId : 'acc_main_cash',
+      // R20-data4: investment_return/adjustment are real types; a
+      // negative adjustment keeps its sign; a missing accountId is
+      // NOT invented as acc_main_cash.
+      type: (['income','expense','transfer','adjustment','investment_return'].includes(tx.type)) ? tx.type : 'income',
+      // R20P2-9: a negative investment_return is a real loss — keep
+      // its sign like adjustment instead of clipping it to 0.
+      amount: (tx.type === 'adjustment' || tx.type === 'investment_return') ? sanitizeNumber(tx.amount, 0) : Math.max(0, sanitizeNumber(tx.amount, 0)),
+      accountId: typeof tx.accountId === 'string' ? tx.accountId : '',
+      // R20P2-9: quarantine-mark orphans (no/unknown account) instead
+      // of inventing one — income readers exclude them, UI can surface.
+      ...((typeof tx.accountId !== 'string' || !tx.accountId || !sanitizedFinanceAccounts.some(a => a.id === tx.accountId))
+        ? { orphanedAccount: true } : {}),
       toAccountId: typeof tx.toAccountId === 'string' ? tx.toAccountId : undefined,
       categoryId: typeof tx.categoryId === 'string' ? tx.categoryId : undefined,
       date: typeof tx.date === 'string' ? tx.date : formatLocalDate(),
@@ -1253,7 +1340,7 @@ export function validateAndSanitizeBackupPayload(rawParsed: any): ValidationResu
       relatedStudentId: typeof tx.relatedStudentId === 'string' ? tx.relatedStudentId : undefined,
       relatedPaymentId: typeof tx.relatedPaymentId === 'string' ? tx.relatedPaymentId : undefined,
       createdAt: typeof tx.createdAt === 'string' ? tx.createdAt : new Date().toISOString(),
-      updatedAt: typeof tx.updatedAt === 'number' ? tx.updatedAt : Date.now(),
+      updatedAt: parseUpdatedAt(tx.updatedAt),
       deleted: Boolean(tx.deleted),
       version: typeof tx.version === 'number' ? tx.version : 1
     });
@@ -1272,12 +1359,13 @@ export function validateAndSanitizeBackupPayload(rawParsed: any): ValidationResu
       name: typeof rec.name === 'string' ? rec.name : 'Recurring',
       amount: Math.max(0, sanitizeNumber(rec.amount, 0)),
       categoryId: typeof rec.categoryId === 'string' ? rec.categoryId : '',
-      accountId: typeof rec.accountId === 'string' ? rec.accountId : 'acc_main_cash',
+      accountId: typeof rec.accountId === 'string' ? rec.accountId : '', // R20-data4: never invent an account
+      ...((typeof rec.accountId !== 'string' || !rec.accountId || !sanitizedFinanceAccounts.some(a => a.id === rec.accountId)) ? { orphanedAccount: true } : {}), // R20P2-9
       frequency: (rec.frequency === 'daily' || rec.frequency === 'weekly' || rec.frequency === 'monthly' || rec.frequency === 'yearly') ? rec.frequency : 'monthly',
       dueDayOfMonth: sanitizeOptionalNumber(rec.dueDayOfMonth),
       lastPaidDate: typeof rec.lastPaidDate === 'string' ? rec.lastPaidDate : undefined,
       createdAt: typeof rec.createdAt === 'string' ? rec.createdAt : new Date().toISOString(),
-      updatedAt: typeof rec.updatedAt === 'number' ? rec.updatedAt : Date.now(),
+      updatedAt: parseUpdatedAt(rec.updatedAt),
       deleted: Boolean(rec.deleted),
       version: typeof rec.version === 'number' ? rec.version : 1
     });
@@ -1304,7 +1392,8 @@ export function validateAndSanitizeBackupPayload(rawParsed: any): ValidationResu
       id,
       name: typeof inst.name === 'string' ? inst.name : 'Installment',
       categoryId: typeof inst.categoryId === 'string' ? inst.categoryId : '',
-      accountId: typeof inst.accountId === 'string' ? inst.accountId : 'acc_main_cash',
+      accountId: typeof inst.accountId === 'string' ? inst.accountId : '', // R20-data4
+      ...((typeof inst.accountId !== 'string' || !inst.accountId || !sanitizedFinanceAccounts.some(a => a.id === inst.accountId)) ? { orphanedAccount: true } : {}), // R20P2-9
       originalAmount: orig,
       downPayment: down,
       installmentAmount: instAmt,
@@ -1318,7 +1407,7 @@ export function validateAndSanitizeBackupPayload(rawParsed: any): ValidationResu
       notificationsEnabled: Boolean(inst.notificationsEnabled !== false),
       notes: typeof inst.notes === 'string' ? inst.notes : undefined,
       createdAt: typeof inst.createdAt === 'string' ? inst.createdAt : new Date().toISOString(),
-      updatedAt: typeof inst.updatedAt === 'number' ? inst.updatedAt : Date.now(),
+      updatedAt: parseUpdatedAt(inst.updatedAt),
       deleted: Boolean(inst.deleted),
       version: typeof inst.version === 'number' ? inst.version : 1
     });
@@ -1347,7 +1436,7 @@ export function validateAndSanitizeBackupPayload(rawParsed: any): ValidationResu
       items: Array.isArray(set.items) ? set.items : [],
       customExercises: Array.isArray(set.customExercises) ? set.customExercises : [],
       createdAt: typeof set.createdAt === 'string' ? set.createdAt : new Date().toISOString(),
-      updatedAt: typeof set.updatedAt === 'number' ? set.updatedAt : Date.now()
+      updatedAt: parseUpdatedAt(set.updatedAt)
     });
     sanitizedLernstudioSets.push(normalized);
   }
@@ -1414,8 +1503,12 @@ export function validateAndSanitizeBackupPayload(rawParsed: any): ValidationResu
       return arr
         .filter(e => e && typeof e === 'object' && e.item && typeof e.item.id === 'string' && e.item.id.trim())
         .map(e => ({
+          // R20-data14: preserve unlinkedStudentIds (group restore
+          // re-linking) and other entry metadata.
+          ...e,
           item: { ...e.item, id: e.item.id.trim() } as T,
-          deletedAt: typeof e.deletedAt === 'string' && e.deletedAt.trim() ? e.deletedAt : new Date().toISOString()
+          deletedAt: typeof e.deletedAt === 'string' && e.deletedAt.trim() ? e.deletedAt : new Date().toISOString(),
+          ...(Array.isArray(e.unlinkedStudentIds) ? { unlinkedStudentIds: e.unlinkedStudentIds.filter((x: any) => typeof x === 'string') } : {})
         }));
     };
 
@@ -1445,31 +1538,37 @@ export function validateAndSanitizeBackupPayload(rawParsed: any): ValidationResu
     }
   }
 
+  // R20-data6: duplicate ids inside a collection are dropped here
+  // (first wins) instead of entering replace-restore doubled and being
+  // renamed at boot with references left pointing at the first copy.
   const sanitizedPayloadData = {
     ...data,
-    students: sanitizedStudents,
-    groups: sanitizedGroups,
-    lessons: sanitizedLessons,
-    payments: sanitizedPayments,
-    notifications: sanitizedNotifications,
-    certificates: sanitizedCertificates,
-    hodStudents: sanitizedHodStudents,
-    hodComplaints: sanitizedHodComplaints,
-    hodActionPlans: sanitizedHodActionPlans,
-    hodVisits: sanitizedHodVisits,
-    customAiBackgrounds: sanitizedCustomBg,
-    schoolNotes: sanitizedSchoolNotes,
-    lernstudioSets: sanitizedLernstudioSets,
-    financeAccounts: sanitizedFinanceAccounts,
-    financeCategories: sanitizedFinanceCategories,
-    financeTransactions: sanitizedFinanceTransactions,
-    financeRecurring: sanitizedFinanceRecurring,
-    financeInstallments: sanitizedFinanceInstallments,
-    grainGroupLearningRecords: sanitizedGrainLearning,
-    groupWeeklySessions: Array.isArray(data.groupWeeklySessions) ? data.groupWeeklySessions : undefined,
-    zoomMeetingRecords: Array.isArray(data.zoomMeetingRecords) ? data.zoomMeetingRecords : undefined,
-    zoomMeetingHistory: Array.isArray(data.zoomMeetingHistory) ? data.zoomMeetingHistory : undefined,
-    grainRecordingMatches: Array.isArray(data.grainRecordingMatches) ? data.grainRecordingMatches : undefined,
+    students: capInlineAvatars(dedupeById(sanitizedStudents)), // R20P2-8 total avatar budget
+    groups: dedupeById(sanitizedGroups),
+    lessons: dedupeById(sanitizedLessons),
+    payments: dedupeById(sanitizedPayments),
+    notifications: dedupeById(sanitizedNotifications),
+    certificates: dedupeById(sanitizedCertificates),
+    hodStudents: dedupeById(sanitizedHodStudents),
+    hodComplaints: dedupeById(sanitizedHodComplaints),
+    hodActionPlans: dedupeById(sanitizedHodActionPlans),
+    hodVisits: dedupeById(sanitizedHodVisits),
+    customAiBackgrounds: dedupeById(sanitizedCustomBg),
+    schoolNotes: dedupeById(sanitizedSchoolNotes),
+    lernstudioSets: dedupeById(sanitizedLernstudioSets),
+    financeAccounts: dedupeById(sanitizedFinanceAccounts),
+    financeCategories: dedupeById(sanitizedFinanceCategories),
+    financeTransactions: dedupeById(sanitizedFinanceTransactions),
+    financeRecurring: dedupeById(sanitizedFinanceRecurring),
+    financeInstallments: dedupeById(sanitizedFinanceInstallments),
+    // R20P2-15: dedupe EVERY sanitized collection, incl. todos /
+    // financeNotifications / zoom / grain (previously passed raw).
+    grainGroupLearningRecords: dedupeById(sanitizedGrainLearning as any[]),
+    financeNotifications: Array.isArray(data.financeNotifications) ? dedupeById(data.financeNotifications.filter((x: any) => x && typeof x === 'object')) : undefined,
+    groupWeeklySessions: Array.isArray(data.groupWeeklySessions) ? dedupeById(data.groupWeeklySessions.filter((x: any) => x && typeof x === 'object')) : undefined,
+    zoomMeetingRecords: Array.isArray(data.zoomMeetingRecords) ? dedupeById(data.zoomMeetingRecords.filter((x: any) => x && typeof x === 'object')) : undefined,
+    zoomMeetingHistory: Array.isArray(data.zoomMeetingHistory) ? dedupeById(data.zoomMeetingHistory.filter((x: any) => x && typeof x === 'object')) : undefined,
+    grainRecordingMatches: Array.isArray(data.grainRecordingMatches) ? dedupeById(data.grainRecordingMatches.filter((x: any) => x && typeof x === 'object')) : undefined,
     schoolSettings: sanitizedSchool,
     profile: sanitizedProfile,
     recentlyDeleted: sanitizedRecentlyDeleted,
@@ -1486,7 +1585,7 @@ export function validateAndSanitizeBackupPayload(rawParsed: any): ValidationResu
     sidebarNavOrder: Array.isArray(data.sidebarNavOrder)
       ? data.sidebarNavOrder.filter((id: any) => typeof id === 'string' && id.trim())
       : undefined,
-    todos: Array.isArray(data.todos) ? data.todos : undefined,
+    todos: Array.isArray(data.todos) ? dedupeById(data.todos.filter((x: any) => x && typeof x === 'object')) : undefined, // R20P2-15
     // P17 (fifth-pass 2026-12-07): the dispatch-queue / morning /
     // payment-reminder "sent" markers, carried as raw key/value pairs
     // (see whatsappQueueUtils.collectDispatchedSentState). Sanitized
@@ -1598,9 +1697,9 @@ export function sanitizeSchoolSettings(raw: any): SchoolSettings | undefined {
           teacherId: typeof v.teacherId === 'string' ? v.teacherId : '',
           teacherName: typeof v.teacherName === 'string' ? v.teacherName : 'Teacher',
           className: typeof v.className === 'string' ? v.className : '',
-          term: v.term === 'term2' || v.term === 'summer' ? v.term : 'term1',
+          term: normalizeTermValue(v.term), // R20-data11
           visitedDate: typeof v.visitedDate === 'string' ? v.visitedDate : formatLocalDate(),
-          periodNumber: typeof v.periodNumber === 'number' ? v.periodNumber : 1,
+          periodNumber: (typeof v.periodNumber === 'string' && v.periodNumber.trim()) ? v.periodNumber.trim() : (typeof v.periodNumber === 'number' ? String(v.periodNumber) : '1'), // R20-data11
           lessonTopic: typeof v.lessonTopic === 'string' ? v.lessonTopic : ''
         });
       }
@@ -1616,7 +1715,7 @@ export function sanitizeSchoolSettings(raw: any): SchoolSettings | undefined {
           id: typeof b.id === 'string' && b.id.trim() ? b.id.trim() : `bk_${Date.now()}_${idx}`,
           className: typeof b.className === 'string' ? b.className : '',
           status: (b.status === 'completed' || b.status === 'partially_completed' || b.status === 'not_completed' || b.status === 'na') ? b.status : 'not_completed',
-          updatedAt: typeof b.updatedAt === 'number' ? b.updatedAt : Date.now()
+          updatedAt: parseUpdatedAt(b.updatedAt)
         });
       }
     });
@@ -1692,7 +1791,11 @@ export function sanitizeSchoolSettings(raw: any): SchoolSettings | undefined {
           name: typeof t.name === 'string' ? t.name : 'Teacher',
           phone: typeof t.phone === 'string' ? t.phone : undefined,
           isActive: typeof t.isActive === 'boolean' ? t.isActive : true,
-          isHod: typeof t.isHod === 'boolean' ? t.isHod : undefined
+          isHod: typeof t.isHod === 'boolean' ? t.isHod : undefined,
+          // R20-data11: rebuilding teachers dropped these fields.
+          stage: typeof t.stage === 'string' ? t.stage : undefined,
+          classes: Array.isArray(t.classes) ? t.classes.filter((c: any) => typeof c === 'string') : undefined,
+          assignedClasses: Array.isArray(t.assignedClasses) ? t.assignedClasses.filter((c: any) => typeof c === 'string') : undefined
         });
       }
     });
@@ -1785,7 +1888,7 @@ export function sanitizeSchoolSettings(raw: any): SchoolSettings | undefined {
     schoolName: typeof raw.schoolName === 'string' ? raw.schoolName : undefined,
     departmentName: typeof raw.departmentName === 'string' ? raw.departmentName : undefined,
     academicYear: typeof raw.academicYear === 'string' ? raw.academicYear : undefined,
-    currentTerm: raw.currentTerm === 'term2' || raw.currentTerm === 'summer' ? raw.currentTerm : 'term1',
+    currentTerm: normalizeTermValue(raw.currentTerm), // R20-data11
     hodName: typeof raw.hodName === 'string' ? raw.hodName : undefined,
     schoolLogoUrl: typeof raw.schoolLogoUrl === 'string' ? raw.schoolLogoUrl : undefined,
     presence: raw.presence && typeof raw.presence === 'object' ? raw.presence : undefined,
@@ -2219,9 +2322,11 @@ export function mergeBackupPayloadIntoWorkspace(
       const localCustomOnly = ((localWorkspace.lernstudioSets as any[]) || [])
         .filter((s: any) => s && s.id && !isDefaultId(s))
         .map((s: any) => normalizeLernstudioSet(s));
-      const mergedCustom = mergeEntities(localCustomOnly, incomingCustomOnly, 'lernstudioSets').merged;
+      const mergedCustom = mergeEntities(localCustomOnly, incomingCustomOnly, { entityTypeName: 'lernstudioSets', purgedRecords: activePurged }).merged;
+      // R20-sync5: keep soft-delete tombstones (deleted:true) — dropping
+      // them let deleted custom sets resurrect on a later sync/restore.
       const customActive = mergedCustom
-        .filter((s: any) => s && !s.deleted)
+        .filter((s: any) => s)
         .map((s: any) => normalizeLernstudioSet(s));
       // N9-S3: a teacher CAN edit a built-in set in place (LernstudioView
       // shows the edit button for built-ins and saves under the original
@@ -2236,12 +2341,20 @@ export function mergeBackupPayloadIntoWorkspace(
       const localBuiltins = ((localWorkspace.lernstudioSets as any[]) || [])
         .filter(isDefaultId)
         .map((s: any) => normalizeLernstudioSet(s));
-      const mergedBuiltins = mergeEntities(localBuiltins, incomingBuiltins, 'lernstudioSets').merged;
+      const mergedBuiltins = mergeEntities(localBuiltins, incomingBuiltins, { entityTypeName: 'lernstudioSets', purgedRecords: activePurged }).merged;
       const builtinOverrides = mergedBuiltins.filter(
         (s: any) => s && !s.deleted && !isLernstudioSetPristine(s)
       );
       const overrideIds = new Set(builtinOverrides.map((s: any) => s.id));
-      const pristineDefaults = DEFAULT_LERNSTUDIO_SETS.filter((d) => !overrideIds.has(d.id));
+      // R20-data5/sync6: a permanently deleted (purged) or soft-deleted
+      // built-in must NOT be re-seeded pristine.
+      const purgedSetIds = new Set((activePurged || [])
+        .filter((p: any) => p && (p.type === 'lernstudioSet' || p.type === 'lernstudioSets'))
+        .map((p: any) => p.id));
+      const deletedBuiltinIds = new Set(mergedBuiltins.filter((s: any) => s?.deleted).map((s: any) => s.id));
+      const pristineDefaults = DEFAULT_LERNSTUDIO_SETS.filter(
+        (d) => !overrideIds.has(d.id) && !purgedSetIds.has(d.id) && !deletedBuiltinIds.has(d.id)
+      );
       nextWorkspace.lernstudioSets = [...customActive, ...builtinOverrides, ...pristineDefaults];
     }
 

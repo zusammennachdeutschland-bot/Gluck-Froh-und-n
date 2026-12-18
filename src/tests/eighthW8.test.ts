@@ -199,7 +199,9 @@ await check('S8-35 HLC persists; settings merge carries winner stamp', () => {
   const stamp = clock.now();
   clock.now();
   const saved = JSON.parse(mem.get(HLC_STORAGE_KEY)!);
-  assert.ok(saved.pt >= stamp.pt && saved.c >= 1);
+  // Persisted seed is monotonic vs the first stamp. (c>=1 was a
+  // ms-boundary flake: when pt advances, c legitimately resets to 0.)
+  assert.ok(saved.pt > stamp.pt || (saved.pt === stamp.pt && saved.c >= stamp.c));
   const restored = new HybridLogicalClock('dev1');
   assert.ok(restored.getState().pt >= saved.pt);
   const local: any = { id: 'singleton_teacher_settings', profile: {}, updatedAt: 1000, hlc: { pt: 1000, c: 1, nodeId: 'a' }, version: 3 };

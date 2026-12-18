@@ -435,6 +435,11 @@ export function useTemplateGameSession(
       }
     }
 
+    // Review20 #14: an explicit dynamic type with an empty pool stays
+    // empty — falling back to vocab questions served a different type
+    // than the teacher chose. Setup blocks starting such a game.
+    if (useDynamicPool) return [];
+
     // Default vocab mode ('de_to_ar' / 'audio' / fallback) — see
     // buildVocabTemplateQuestions below (N9-S1: 1-choice questions are
     // dropped so they can never feed accuracy / `passed`).

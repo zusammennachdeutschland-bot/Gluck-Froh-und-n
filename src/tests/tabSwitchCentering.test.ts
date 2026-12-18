@@ -75,90 +75,43 @@ function runTabSwitchKeyframesAssertions(): void {
 function runHomeworkSheetTopAnchorAssertions(): void {
   const src = read('src/shared/components/LernstudioHomeworkModal.tsx');
 
-  // Main sheet: top-anchored (was viewport-centred inside the trapped
-  // wrapper), 32px top gap + all corners rounded on mobile (top-spacing
-  // fix 2026-12-04: the sheet was flush against the top edge, cramped top
-  // bar — overlay pt-8, card max-h 88vh, rounded-2xl), dock clearance.
+  // Cards-to-pages (2026-12-17): the homework sheet is a full drill-in
+  // page now — no top-anchored overlay card, no dock clearance padding
+  // (the page covers the dock). The two small inner confirms stay
+  // centred modal overlays.
+  assert.ok(src.includes('pageId="lernstudio-homework"'), 'Homework must be a drill-in page');
+  assert.ok(!src.includes('justify-center pt-8 sm:p-4 font-sans'), 'Homework page must not keep the sheet overlay');
   assert.ok(
-    src.includes('fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-start justify-center pt-8 sm:p-4 font-sans'),
-    'Homework sheet overlay must be top-anchored (items-start, pt-8 top gap on mobile)'
+    src.includes('className="p-4 pb-6 sm:p-6 overflow-y-auto flex-1 min-h-0 space-y-4"'),
+    'Homework page scroll body must be flex-1 min-h-0 (page covers the dock, no pb-24)'
   );
-  assert.ok(
-    src.includes('rounded-2xl max-w-3xl w-full shadow-2xl overflow-hidden flex flex-col max-h-[88vh] sm:max-h-[92vh]'),
-    'Homework sheet panel must be top-anchored (rounded-2xl, max-h 88vh mobile)'
-  );
-  assert.ok(
-    src.includes('className="p-4 pb-24 sm:p-6 sm:pb-6 overflow-y-auto flex-1 space-y-4"'),
-    'Homework sheet scroll body must keep pb-24 dock clearance on mobile'
-  );
-
-  // Top-spacing fix (2026-12-04, user-approved, preview-verified): the
-  // sheet was flush against the top edge on mobile — the cramped top bar.
-  // The overlay now leaves a 32px top gap (pt-8) on mobile, the card is
-  // shorter (88vh) so it never crowds the top, and all four corners are
-  // rounded (a floating card with a top gap needs rounded-2xl, not just
-  // rounded bottom corners). Desktop (sm:p-4 / sm:max-h-[92vh]) unchanged.
-  // Pin the new tokens AND the absence of the old ones, so a revert of
-  // any one of the three class changes fails here.
-  assert.ok(
-    src.includes('justify-center pt-8 sm:p-4 font-sans'),
-    'Homework sheet overlay must leave a pt-8 top gap on mobile'
-  );
-  assert.ok(
-    !src.includes('justify-center p-0 sm:p-4 font-sans'),
-    'Homework sheet overlay must not be flush to the top on mobile (no p-0)'
-  );
-  assert.ok(
-    src.includes('rounded-2xl max-w-3xl w-full shadow-2xl overflow-hidden flex flex-col max-h-[88vh] sm:max-h-[92vh]'),
-    'Homework sheet panel must be rounded-2xl with max-h 88vh on mobile'
-  );
-  assert.ok(
-    !src.includes('rounded-b-2xl'),
-    'Homework sheet panel must not use rounded-b-2xl (all corners rounded now)'
-  );
-  assert.ok(
-    !src.includes('max-h-[96vh]'),
-    'Homework sheet panel must not use max-h 96vh on mobile'
-  );
-
-  // The two small inner confirms (edit / delete, max-w-md) stay centred —
-  // centring is correct for small dialogs once the wrapper no longer traps.
   assert.equal(
     (src.match(/fixed inset-0 z-50 bg-slate-900\/60 backdrop-blur-xs flex items-center justify-center p-4/g) || []).length,
     2,
-    'Homework modal must keep exactly two centred small inner confirms (edit + delete)'
+    'Homework page must keep exactly two centred small inner confirms (edit + delete)'
   );
 }
 
 function runGrainActionSheetAssertions(): void {
-  // Grain ⋯ action sheet (user video 2026-12-03): the "Adam" options sheet
-  // hung in the middle of the screen with the list blurred behind it — it
-  // is a bottom sheet (`items-end` on mobile) rendered inside the
-  // grainRecordings tab, so the trapped wrapper anchored it to the bottom
-  // of the WHOLE page instead of the viewport bottom. The root-cause CSS
-  // fix covers it; the sheets themselves stay bottom-anchored, unchanged.
-  for (const rel of [
-    'src/components/GrainRecordingActionSheets.tsx',
-    'src/components/GrainRecordingDetailsSheet.tsx',
-  ]) {
-    const src = read(rel);
-    const overlays = src.match(/fixed inset-0 z-\[\d+\] bg-black\/\d+ backdrop-blur-\[2px\] flex items-end md:items-center justify-center p-0 md:p-4/g) || [];
-    assert.ok(overlays.length >= 1, `${rel} must keep its bottom-sheet overlays (items-end on mobile)`);
-    // No overlay line may be top-anchored (inner header/alert rows use
-    // items-start legitimately — only `fixed inset-0` lines count here).
-    const overlayLines = src.split('\n').filter((l) => l.includes('fixed inset-0'));
-    assert.ok(overlayLines.every((l) => !l.includes('items-start')), `${rel} overlays must not be converted to top-anchored sheets`);
-  }
+  // Grain ⋯ action sheets stay bottom sheets (STAY in the inventory);
+  // the recording DETAILS sheet became a drill-in page (2026-12-17).
   const sheets = read('src/components/GrainRecordingActionSheets.tsx');
+  const overlays = sheets.match(/fixed inset-0 z-\[\d+\] bg-black\/\d+ backdrop-blur-\[2px\] flex items-end md:items-center justify-center p-0 md:p-4/g) || [];
+  assert.ok(overlays.length >= 1, 'GrainRecordingActionSheets must keep its bottom-sheet overlays (items-end on mobile)');
+  const overlayLines = sheets.split('\n').filter((l) => l.includes('fixed inset-0'));
+  assert.ok(overlayLines.every((l) => !l.includes('items-start')), 'GrainRecordingActionSheets overlays must not be converted to top-anchored sheets');
   assert.equal(
     (sheets.match(/flex items-end md:items-center justify-center p-0 md:p-4/g) || []).length,
     4,
     'GrainRecordingActionSheets must keep all four bottom-sheet overlays'
   );
+  const details = read('src/components/GrainRecordingDetailsSheet.tsx');
+  assert.ok(details.includes('pageId="recording-details"'), 'Recording details must be a drill-in page');
+  assert.ok(!details.includes('backdrop-blur'), 'Recording details page must not keep a sheet backdrop');
 }
 
 runTabSwitchKeyframesAssertions();
 runHomeworkSheetTopAnchorAssertions();
 runGrainActionSheetAssertions();
 
-console.log('✅ tabSwitchCentering: .animate-tab-switch has no forwards fill; homework sheet is top-anchored with a 32px top gap (pt-8, max-h 88vh, rounded-2xl) and dock clearance.');
+console.log('✅ tabSwitchCentering: .animate-tab-switch has no forwards fill; homework + recording details are drill-in pages; grain action sheets stay bottom sheets.');

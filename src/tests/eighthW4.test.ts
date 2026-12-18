@@ -93,14 +93,14 @@ const ok = (cond: boolean, msg: string) => { assert.ok(cond, msg); passed++; };
     presence,
     schedule: {},
     customTimedSessions: [
-      { id: 'cs1', teacherId: 't1', dayKey: '5', subjectName: 'Deutsch', className: '5C', startTime: '15:00', endTime: '16:00' },
+      { id: 'cs1', teacherId: 'hod', dayKey: '5', subjectName: 'Deutsch', className: '5C', startTime: '15:00', endTime: '16:00' },
     ],
   };
   const out = generateMonthlySchoolScheduleIcsEvents(settings, 2026, 11, {});
   // December 2026 Fridays: 4, 11, 18, 25
   assert.equal(out.events.length, 4, `S8-151 custom events: ${out.events.length}`); passed++;
   assert.equal(out.totalPeriodsCount, 4); passed++;
-  ok(read('src/components/ExportMonthlyCalendarModal.tsx').includes('customTimedSessions?.length'), 'S8-151 modal gate counts custom');
+  ok(read('src/components/ExportMonthlyCalendarModal.tsx').includes('hodOwnCustomSessions(schoolSettings, profile)'), 'S8-151 modal gate counts own custom (pass3 learning #1)');
 }
 
 // S8-152 phone key keeps country code outside Egyptian format

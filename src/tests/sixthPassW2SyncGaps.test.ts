@@ -282,9 +282,9 @@ function settingsRecord(partial: Partial<TeacherSettingsRecord>): TeacherSetting
   assert.ok(note.includes('getMirrorPortalFreshness'), 'banner reads the tracker');
   assert.ok(note.includes('navigator.onLine') || note.includes('onLine'), 'banner reacts to offline state');
   const lib = readSrc('../components/GrainRecordingsLibraryView.tsx');
-  assert.ok(lib.includes('<MirrorPortalStalenessNote />'), 'recordings view shows the staleness note');
+  assert.ok(lib.includes('<MirrorPortalStalenessNote scope="mirror" />'), 'recordings view shows the staleness note');
   const portalPage = readSrc('../pages/ParentPortalManagementPage.tsx');
-  assert.ok(portalPage.includes('<MirrorPortalStalenessNote />'), 'portal management page shows the staleness note');
+  assert.ok(portalPage.includes('<MirrorPortalStalenessNote scope="portal" />'), 'portal management page shows the staleness note');
   const mirrorSettings = readSrc('../shared/mirrorSettings.ts');
   assert.ok(mirrorSettings.includes("recordFirestoreRead('mirror')"), 'mirror-settings reads stamp the mirror scope');
   const portalSvc = readSrc('../shared/parentPortalService.ts');

@@ -796,7 +796,7 @@ function fnBody(src: string, startMarker: string): string {
 check('P0-AUTO-1: payments setter is the central payment trigger; startup opts out', () => {
   const ctx = read('src/context/AppContext.tsx');
   const setter = fnBody(ctx, 'const updateFullPaymentsStorage = useCallback');
-  assert.ok(setter.includes('opts?: { skipPortalRepublish?: boolean }'), 'setter takes the opt-out flag');
+  assert.ok(setter.includes('opts?: { skipPortalRepublish?: boolean; fromBoot?: boolean }'), 'setter takes the opt-out flag');
   assert.ok(setter.includes('if (!opts?.skipPortalRepublish)'), 'setter fires the event unless opted out');
   assert.ok(setter.includes('requestPortalRepublish()'), 'setter dispatches the republish event');
   // The one-time startup reconciliation is the ONLY load-time caller — it

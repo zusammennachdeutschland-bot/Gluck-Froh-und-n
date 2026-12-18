@@ -1,3 +1,10 @@
+import {
+  imageDimensionsTooLargeError,
+  isImageDimensionWithinDecodeCap,
+  probeBlobImageDimensions,
+  scaledDimensions,
+} from '../utils/fileImportGuards';
+
 export interface StoredPageImageRecord {
   id: string;
   fileName: string;
@@ -40,6 +47,18 @@ export const DEFAULT_PAGE_IMAGE_CHUNK_SIZE = 24576;
 export const MAX_PAGE_IMAGES_PER_BUNDLE = 200;
 export const MAX_PAGE_IMAGE_BASE64_CHARS = 8 * 1024 * 1024;
 export const MAX_PAGE_IMAGES_BUNDLE_CHARS = 64 * 1024 * 1024;
+
+/**
+ * Review20 pass6 core #3: pre-read file-size gate for bundle import.
+ * importPageImagesBundle's char cap only runs AFTER the whole file is
+ * read into memory, so both import surfaces must check `file.size`
+ * before readAsText — a several-hundred-MB wrong pick otherwise hangs
+ * or OOM-kills the WebView instead of refusing instantly. Bundle JSON
+ * is base64/ASCII, so bytes ~= chars and the same cap applies.
+ */
+export function isPageImagesBundleFileSizeValid(fileSize: unknown): boolean {
+  return typeof fileSize === 'number' && Number.isFinite(fileSize) && fileSize >= 0 && fileSize <= MAX_PAGE_IMAGES_BUNDLE_CHARS;
+}
 
 /**
  * Deterministic 64-bit composite integrity checksum (FNV-1a + DJB2 + length)
@@ -433,8 +452,75 @@ export class PageImageChunkAssembler {
   }
 }
 
+export type PageImagesBundleExportErrorCode =
+  | 'too_many_images'
+  | 'bundle_too_large'
+  | 'image_too_large';
+
+/**
+ * Review20 pass5 core #2: export must never silently produce a bundle
+ * its own import refuses. Import hard-refuses >200 images or >64M
+ * chars (all-or-nothing) and skips any single image over 8M base64
+ * chars, so export gates on exactly those caps and throws this coded
+ * error — the export surfaces localize it (ar/en/de) instead of
+ * writing an unrestorable file.
+ */
+export class PageImagesBundleExportError extends Error {
+  code: PageImagesBundleExportErrorCode;
+  imageCount: number;
+  bundleChars?: number;
+  constructor(code: PageImagesBundleExportErrorCode, imageCount: number, bundleChars?: number) {
+    super(
+      code === 'too_many_images'
+        ? `Page images bundle has too many images to export (${imageCount}, max ${MAX_PAGE_IMAGES_PER_BUNDLE} per file).`
+        : code === 'image_too_large'
+          ? 'A page image is too large to export in a restorable bundle.'
+          : 'Page images bundle is too large to export in one restorable file.'
+    );
+    this.name = 'PageImagesBundleExportError';
+    this.code = code;
+    this.imageCount = imageCount;
+    this.bundleChars = bundleChars;
+  }
+}
+
+/**
+ * Compact serialization — the ONLY form export surfaces may write.
+ * Pretty-printing inflates the file past the import char cap even when
+ * the compact form fits, recreating the unrestorable-export bug.
+ */
+export function serializePageImagesBundle(bundle: PageImagesBundlePayload): string {
+  return JSON.stringify(bundle);
+}
+
+/**
+ * Throws PageImagesBundleExportError when the bundle would be refused
+ * (or partly skipped) by importPageImagesBundle. Count/per-image caps
+ * are checked before serializing so a huge library is refused without
+ * building a >64M string first.
+ */
+export function assertPageImagesBundleExportable(bundle: PageImagesBundlePayload): void {
+  const images = Array.isArray(bundle?.images) ? bundle.images : [];
+  if (images.length > MAX_PAGE_IMAGES_PER_BUNDLE) {
+    throw new PageImagesBundleExportError('too_many_images', images.length);
+  }
+  for (const img of images) {
+    const raw = typeof img?.base64Data === 'string' ? img.base64Data : '';
+    const cleanLength = raw.includes(',') ? raw.length - raw.indexOf(',') - 1 : raw.length;
+    if (!raw || cleanLength > MAX_PAGE_IMAGE_BASE64_CHARS) {
+      throw new PageImagesBundleExportError('image_too_large', images.length);
+    }
+  }
+  const chars = serializePageImagesBundle(bundle).length;
+  if (chars > MAX_PAGE_IMAGES_BUNDLE_CHARS) {
+    throw new PageImagesBundleExportError('bundle_too_large', images.length, chars);
+  }
+}
+
 /**
  * Exports local compressed textbook page images into a portable `.glueck-pages.json` bundle.
+ * Refuses (PageImagesBundleExportError) when the result would exceed
+ * the import caps — see assertPageImagesBundleExportable.
  */
 export async function exportPageImagesBundle(imageIds?: string[]): Promise<PageImagesBundlePayload> {
   const sourceRecords =
@@ -442,7 +528,7 @@ export async function exportPageImagesBundle(imageIds?: string[]): Promise<PageI
       ? await loadPageImagesByIds(imageIds)
       : await getAllStoredPageImageRecords();
 
-  return {
+  const bundle: PageImagesBundlePayload = {
     app: 'GlueckPageImages',
     version: '1.0.0',
     exportedAt: new Date().toISOString(),
@@ -451,6 +537,8 @@ export async function exportPageImagesBundle(imageIds?: string[]): Promise<PageI
       checksum: rec.checksum || computePageImageChecksum(rec.base64Data)
     }))
   };
+  assertPageImagesBundleExportable(bundle);
+  return bundle;
 }
 
 /**
@@ -548,6 +636,16 @@ export async function compressPageImageFile(
   height: number;
   sizeBytes: number;
 }> {
+  // Review20 pass8 core #5: bound DECODED dimensions from the
+  // header before reading/decoding the whole file — a small
+  // panorama/crafted PNG full-decoded to hundreds of MB in the
+  // Image below. Over-cap throws a coded error; the caller refuses
+  // honestly instead of falling back to storing the raw file.
+  const probedDims = await probeBlobImageDimensions(file);
+  if (probedDims && !isImageDimensionWithinDecodeCap(probedDims)) {
+    throw imageDimensionsTooLargeError(probedDims);
+  }
+
   const rawDataUrl = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result || ''));
@@ -564,6 +662,48 @@ export async function compressPageImageFile(
       height: 0,
       sizeBytes: file.size
     };
+  }
+
+  // Pass8 #5: decode RESIZED via createImageBitmap when the header
+  // dimensions exceed the target edge, so no full-resolution bitmap
+  // is materialized; the Image path below is the fallback (still
+  // under the dimension cap above).
+  if (
+    probedDims &&
+    Math.max(probedDims.width, probedDims.height) > maxDimension &&
+    typeof createImageBitmap === 'function'
+  ) {
+    try {
+      const target = scaledDimensions(probedDims.width, probedDims.height, maxDimension);
+      const bitmap = await createImageBitmap(file, {
+        resizeWidth: target.width,
+        resizeHeight: target.height,
+        resizeQuality: 'high',
+      });
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = bitmap.width;
+        canvas.height = bitmap.height;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+          const targetMime = file.type === 'image/png' && file.size < 900_000 ? 'image/png' : 'image/jpeg';
+          const outDataUrl = canvas.toDataURL(targetMime, quality);
+          const base64Data = outDataUrl.includes(',') ? outDataUrl.split(',')[1] : outDataUrl;
+          return {
+            base64Data,
+            mimeType: targetMime,
+            width: canvas.width,
+            height: canvas.height,
+            sizeBytes: Math.round((base64Data.length * 3) / 4)
+          };
+        }
+      } finally {
+        bitmap.close?.();
+      }
+    } catch {
+      // Fall through to the Image decode below.
+    }
   }
 
   return new Promise((resolve) => {

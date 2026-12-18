@@ -155,14 +155,20 @@ assert.ok(read('src/shared/components/games/useTemplateGameQuestions.ts').includ
 const header = read('src/components/Header.tsx');
 assert.ok((header.match(/w-9 h-9 min-w-9 min-h-9/g) || []).length >= 2);
 assert.ok((header.match(/before:-inset-1/g) || []).length >= 2);
-assert.ok(header.includes('role="dialog"') && header.includes("e.key === 'Escape'"));
+// Pass9 P3-2: Escape guard inverted (early return) + hidden-branch
+// guard so Escape over a hidden drawer steps the page back instead.
+assert.ok(header.includes('role="dialog"') && header.includes("e.key !== 'Escape'"));
+assert.ok(header.includes('overlayInHiddenBranch(drawerRef.current)'), 'hidden drawer Escape guard');
 const syncBtn = read('src/components/sync/SyncHeaderButton.tsx');
 assert.ok(syncBtn.includes('min-h-9') && syncBtn.includes('before:-inset-1'));
 for (const f of ['src/components/LessonControlModal.tsx', 'src/shared/components/LernstudioSetEditorModal.tsx']) {
   const src = read(f);
-  assert.ok(src.includes('aria-modal="true"'), f);
+  // Cards-to-pages: aria-modal lives in DrillInPageShell; each page
+  // keeps its own guarded Escape handler.
+  assert.ok(src.includes('<DrillInPageShell'), f);
   assert.ok(src.includes("e.key === 'Escape'"), f);
 }
+assert.ok(read('src/shared/components/DrillInPageShell.tsx').includes('aria-modal="true"'), 'shell is aria-modal');
 
 // 38: homework full-area loading is a skeleton, not a spinner.
 assert.ok(hw.includes('animate-pulse') && !hw.includes('border-t-transparent rounded-full animate-spin'));

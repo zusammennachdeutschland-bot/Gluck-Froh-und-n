@@ -25,6 +25,7 @@ import {
   stripHeavyGrammarMediaForSync
 } from './grammarEngine';
 import { sanitizeSeriesEdition } from './seriesMeta';
+import { buildMissingLetterMask } from './lernstudioVocabularyAdapter';
 
 export interface PromptGenConfig {
   topic: string;
@@ -560,10 +561,40 @@ export function clampLernstudioLevel(raw: unknown): LernstudioLevel {
   return 'A1';
 }
 
+
+/** Review20 #18: hard bounds for pasted/model JSON. */
+export const MAX_PASTED_JSON_CHARS = 1_000_000;
+export const MAX_IMPORTED_ITEMS = 500;
+export const MAX_IMPORTED_EXERCISES = 200;
+const capStr = (v: unknown, max: number): string => String(v ?? '').trim().slice(0, max);
+function sanitizeTranslations(raw: unknown): { ar?: string; de?: string; en?: string } | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: { ar?: string; de?: string; en?: string } = {};
+  for (const k of ['ar', 'de', 'en'] as const) {
+    const v = (raw as any)[k];
+    if (typeof v === 'string' && v.trim()) out[k] = v.trim().slice(0, 200);
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+function sanitizeStringArray(raw: unknown, maxItems: number, maxChars: number): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  for (const v of raw) {
+    if (typeof v !== 'string') continue;
+    const clean = v.trim().slice(0, maxChars);
+    if (clean && !out.includes(clean)) out.push(clean);
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
+
 export function validateAndParseLernstudioJson(
   jsonText: string
-): { success: boolean; data?: Partial<LernstudioSet>; error?: string } {
+): { success: boolean; data?: Partial<LernstudioSet>; error?: string; warnings?: string[] } {
   try {
+    if (typeof jsonText !== 'string' || jsonText.length > MAX_PASTED_JSON_CHARS) {
+      return { success: false, error: 'حجم كود JSON كبير جداً — قسّمه إلى مجموعات أصغر.' };
+    }
     const parsed = safeParseLernstudioJsonString(jsonText);
 
     if (!parsed || typeof parsed !== 'object') {
@@ -590,19 +621,53 @@ export function validateAndParseLernstudioJson(
       };
     }
 
+    // Review20 pass2 #8: truncation is never silent — every cap that
+    // drops content names the dropped count in `warnings`, which the
+    // import preview / extraction draft surfaces to the teacher.
+    const warnings: string[] = [];
+    if (Array.isArray(itemsRaw) && itemsRaw.length > MAX_IMPORTED_ITEMS) {
+      warnings.push(
+        `الكود فيه ${itemsRaw.length} كلمة والحد الأقصى ${MAX_IMPORTED_ITEMS} — آخر ${itemsRaw.length - MAX_IMPORTED_ITEMS} كلمة لن تُستورد. قسّمها على مجموعتين لو محتاجها كلها.`
+      );
+    }
+    if (Array.isArray(parsed.customExercises) && parsed.customExercises.length > MAX_IMPORTED_EXERCISES) {
+      warnings.push(
+        `الكود فيه ${parsed.customExercises.length} تمرين إضافي والحد الأقصى ${MAX_IMPORTED_EXERCISES} — الباقي لن يُستورد.`
+      );
+    }
+    const rawGrammar = parsed.grammarContent && typeof parsed.grammarContent === 'object' ? parsed.grammarContent : null;
+    if (rawGrammar) {
+      if (Array.isArray(rawGrammar.exercises) && rawGrammar.exercises.length > MAX_IMPORTED_EXERCISES)
+        warnings.push(`تمارين القواعد ${rawGrammar.exercises.length} والحد الأقصى ${MAX_IMPORTED_EXERCISES} — الباقي لن يُستورد.`);
+      if (Array.isArray(rawGrammar.rules) && rawGrammar.rules.length > 50)
+        warnings.push(`قواعد الشرح ${rawGrammar.rules.length} والحد الأقصى 50 — الباقي لن يُستورد.`);
+      if (Array.isArray(rawGrammar.examples) && rawGrammar.examples.length > 100)
+        warnings.push(`الأمثلة ${rawGrammar.examples.length} والحد الأقصى 100 — الباقي لن يُستورد.`);
+    }
     const sanitizedItems: LernstudioItem[] = [];
     // S7-57: duplicate pasted ids are reminted — shared ids break React
     // keys, distractor filtering and answered-question tracking.
     const seenItemIds = new Set<string>();
+    const seenItemContent = new Set<string>();
     if (Array.isArray(itemsRaw)) {
-      for (let i = 0; i < itemsRaw.length; i++) {
+      for (let i = 0; i < Math.min(itemsRaw.length, MAX_IMPORTED_ITEMS); i++) {
         const it = itemsRaw[i];
         if (!it || typeof it !== 'object') continue;
 
-        const german = String(it.german || it.word || it.term || '').trim();
-        const arabic = String(it.arabic || it.meaning || it.translation || '').trim();
+        const german = capStr(it.german || it.word || it.term || '', 200);
+        const arabic = capStr(it.arabic || it.meaning || it.translation || '', 200);
 
         if (!german || !arabic) continue;
+        // Review20 #18 + pass2 #8: exact duplicates collapse, but the
+        // article is part of the identity — homonyms with the same
+        // meaning and a different article (der See / die See) are two
+        // words, not one.
+        const dupArticle =
+          String(it.article || '').toLowerCase().trim() ||
+          (german.match(/^(der|die|das)\b/i)?.[1].toLowerCase() ?? '');
+        const dupKey = `${dupArticle}␞${german.toLowerCase()}␞${arabic.toLowerCase()}`;
+        if (seenItemContent.has(dupKey)) continue;
+        seenItemContent.add(dupKey);
 
         let article: 'der' | 'die' | 'das' | undefined = undefined;
         const rawArticle = String(it.article || '').toLowerCase().trim();
@@ -639,12 +704,12 @@ export function validateAndParseLernstudioJson(
           const c = it.conjugation;
           if (c.ich && c.du && c.er_sie_es && c.wir && c.ihr && c.sie_Sie) {
             conjugation = {
-              ich: String(c.ich).trim(),
-              du: String(c.du).trim(),
-              er_sie_es: String(c.er_sie_es).trim(),
-              wir: String(c.wir).trim(),
-              ihr: String(c.ihr).trim(),
-              sie_Sie: String(c.sie_Sie).trim()
+              ich: capStr(c.ich, 100),
+              du: capStr(c.du, 100),
+              er_sie_es: capStr(c.er_sie_es, 100),
+              wir: capStr(c.wir, 100),
+              ihr: capStr(c.ihr, 100),
+              sie_Sie: capStr(c.sie_Sie, 100)
             };
           }
         }
@@ -654,14 +719,14 @@ export function validateAndParseLernstudioJson(
 
         // 4-element sentence structure
         let sentence4: [string, string, string, string] | undefined = undefined;
-        const exGerman = it.exampleSentenceGerman ? String(it.exampleSentenceGerman).trim() : undefined;
+        const exGerman = it.exampleSentenceGerman ? capStr(it.exampleSentenceGerman, 500) : undefined;
 
         if (Array.isArray(it.sentence4Elements) && it.sentence4Elements.length === 4) {
           const rawBlocks: [string, string, string, string] = [
-            String(it.sentence4Elements[0]).trim(),
-            String(it.sentence4Elements[1]).trim(),
-            String(it.sentence4Elements[2]).trim(),
-            String(it.sentence4Elements[3]).trim()
+            capStr(it.sentence4Elements[0], 200),
+            capStr(it.sentence4Elements[1], 200),
+            capStr(it.sentence4Elements[2], 200),
+            capStr(it.sentence4Elements[3], 200)
           ];
           if (exGerman && isSentence4ElementsValid(exGerman, rawBlocks)) {
             sentence4 = rawBlocks;
@@ -675,7 +740,13 @@ export function validateAndParseLernstudioJson(
         }
 
         if (!sentence4 || sentence4.some((c) => !c)) {
-          sentence4 = ['Das', 'Wort', 'heißt', german];
+          // Review20 #20: only a noun gets the synthetic naming sentence
+          // (with its article); verbs/phrases/adjectives get none rather
+          // than an ungrammatical drill sentence.
+          sentence4 =
+            wordType === 'noun' || (!wordType && article)
+              ? ['Das', 'Wort', 'heißt', article && !/^(der|die|das)\s/i.test(german) ? `${article} ${german}` : german]
+              : undefined;
         }
 
         // S7-57: the mask must actually be a mask of the word (same
@@ -697,8 +768,8 @@ export function validateAndParseLernstudioJson(
             );
         if (!isValidMask) {
           if (cleanWord.length > 2) {
-            const midIndex = Math.floor(cleanWord.length / 2);
-            missingLetterWord = cleanWord.substring(0, midIndex) + '_' + cleanWord.substring(midIndex + 1);
+            // Review20 #20: mask a consonant, never the middle vowel.
+            missingLetterWord = buildMissingLetterMask(german);
           } else {
             // Review 17 #48: a two-letter word (Ei) got a trailing '_',
             // drilling a word that does not exist. No mask = the
@@ -722,7 +793,7 @@ export function validateAndParseLernstudioJson(
           }
         }
 
-        let itemId = it.id ? String(it.id).trim() : '';
+        let itemId = it.id ? capStr(it.id, 100) : '';
         if (!itemId || seenItemIds.has(itemId)) {
           itemId = `item_${Date.now()}_${i}_${Math.random().toString(36).substring(2, 6)}`;
         }
@@ -733,22 +804,22 @@ export function validateAndParseLernstudioJson(
           german,
           article,
           arabic,
-          english: it.english ? String(it.english).trim() : undefined,
-          plural: it.plural ? String(it.plural).trim() : undefined,
+          english: it.english ? capStr(it.english, 200) : undefined,
+          plural: it.plural ? capStr(it.plural, 200) : undefined,
           exampleSentenceGerman: exGerman,
-          exampleSentenceArabic: it.exampleSentenceArabic ? String(it.exampleSentenceArabic).trim() : undefined,
-          emoji: it.emoji ? String(it.emoji).trim() : wordType === 'verb' ? '🔤' : '📚',
+          exampleSentenceArabic: it.exampleSentenceArabic ? capStr(it.exampleSentenceArabic, 500) : undefined,
+          emoji: it.emoji ? capStr(it.emoji, 16) : wordType === 'verb' ? '🔤' : '📚',
           missingLetterWord,
           sentence4Elements: sentence4,
           wordType,
           conjugation,
-          category: it.category ? String(it.category).trim() : undefined,
+          category: it.category ? capStr(it.category, 100) : undefined,
           syllables,
-          ...(it.verbId ? { verbId: String(it.verbId).trim() } : {}),
-          ...(Array.isArray(it.classifications) ? { classifications: it.classifications } : {}),
-          ...(it.separablePrefix ? { separablePrefix: String(it.separablePrefix).trim() } : {}),
-          ...(it.preposition ? { preposition: String(it.preposition).trim() } : {}),
-          ...(it.prepositionCase ? { prepositionCase: String(it.prepositionCase).trim() } : {})
+          ...(typeof it.verbId === 'string' && it.verbId.trim() ? { verbId: capStr(it.verbId, 100) } : {}),
+          ...(sanitizeStringArray(it.classifications, 20, 100).length > 0 ? { classifications: sanitizeStringArray(it.classifications, 20, 100) as any } : {}),
+          ...(it.separablePrefix ? { separablePrefix: capStr(it.separablePrefix, 50) } : {}),
+          ...(it.preposition ? { preposition: capStr(it.preposition, 50) } : {}),
+          ...(it.prepositionCase ? { prepositionCase: capStr(it.prepositionCase, 50) } : {})
         });
       }
     }
@@ -756,18 +827,21 @@ export function validateAndParseLernstudioJson(
     const sanitizedExercises: LernstudioExercise[] = [];
     const seenExerciseIds = new Set<string>();
     if (Array.isArray(parsed.customExercises) && parsed.customExercises.length > 0) {
-      parsed.customExercises.forEach((ex: any, idx: number) => {
+      parsed.customExercises.slice(0, MAX_IMPORTED_EXERCISES).forEach((ex: any, idx: number) => {
         if (!ex || (!ex.question && !ex.sentenceWithBlank && !ex.faultySentence) || !ex.correctAnswer) return;
-        const correctAns = String(ex.correctAnswer).trim();
+        const correctAns = capStr(ex.correctAnswer, 500);
         const exType = ex.type || 'multiple_choice';
         const requiresMcOptions = exType === 'multiple_choice' || exType === 'choose_correct_sentence';
         let opts: string[] | undefined = Array.isArray(ex.options)
-          ? ex.options.map((opt: any) => String(opt).trim()).filter(Boolean)
+          ? [...new Set<string>(ex.options.map((opt: any) => capStr(opt, 500)).filter((opt: string) => Boolean(opt)))]
           : undefined;
 
         if (opts && opts.length > 0 && requiresMcOptions && !opts.includes(correctAns)) {
           opts.unshift(correctAns);
         }
+        // Review20 pass2 #8: cap AFTER unshifting the correct answer —
+        // slice(0,8)-then-unshift produced 9 options.
+        if (opts) opts = opts.slice(0, 8);
         if (exType === 'short_answer' && opts && opts.length === 0) {
           opts = undefined;
         }
@@ -780,16 +854,16 @@ export function validateAndParseLernstudioJson(
           sanitizedExercises.push(grammarNorm);
         } else {
           sanitizedExercises.push({
-            id: ex.id ? String(ex.id).trim() : `ex_${Date.now()}_${idx}`,
+            id: ex.id ? capStr(ex.id, 100) : `ex_${Date.now()}_${idx}`,
             type: exType,
-            ...(ex.prompt ? { prompt: String(ex.prompt).trim() } : {}),
-            question: String(ex.question || ex.sentenceWithBlank || '').trim(),
+            ...(ex.prompt ? { prompt: capStr(ex.prompt, 2000) } : {}),
+            question: capStr(ex.question || ex.sentenceWithBlank || '', 2000),
             ...(opts && opts.length > 0 ? { options: opts } : {}),
             correctAnswer: correctAns,
-            ...(ex.explanation ? { explanation: String(ex.explanation).trim() } : {}),
+            ...(ex.explanation ? { explanation: capStr(ex.explanation, 2000) } : {}),
             ...(ex.source === 'generated' || ex.source === 'original' ? { source: ex.source } : {}),
             ...(ex.isUncertain ? { isUncertain: true } : {}),
-            ...(ex.uncertaintyReason ? { uncertaintyReason: String(ex.uncertaintyReason).trim() } : {})
+            ...(ex.uncertaintyReason ? { uncertaintyReason: capStr(ex.uncertaintyReason, 500) } : {})
           });
         }
       });
@@ -807,16 +881,27 @@ export function validateAndParseLernstudioJson(
       seenExerciseIds.add(sanitizedExercises[exIdx].id);
     }
 
-    const title = String(parsed.title || parsed.grammarContent?.lessonTitle || parsed.topic || 'مجموعة جديدة').trim();
-    const topic = String(parsed.topic || parsed.grammarContent?.grammarTopic || title).trim();
+    const title = capStr(parsed.title || parsed.grammarContent?.lessonTitle || parsed.topic || 'مجموعة جديدة', 200);
+    const topic = capStr(parsed.topic || parsed.grammarContent?.grammarTopic || title, 200);
     const level: LernstudioLevel = clampLernstudioLevel(parsed.level);
     const difficulty: LernstudioDifficulty = ['easy', 'medium', 'hard'].includes(parsed.difficulty)
       ? parsed.difficulty
       : 'medium';
     const { series, edition } = sanitizeSeriesEdition(parsed.series, parsed.edition);
 
-    const grammarContent = parsed.grammarContent
+    const grammarContentRaw = parsed.grammarContent
       ? normalizeGrammarContent(parsed.grammarContent, title, topic, 'teacher_created')
+      : undefined;
+    // Review20 #18: bound grammar sub-collections + explanation length.
+    const grammarContent = grammarContentRaw
+      ? {
+          ...grammarContentRaw,
+          explanationAr: capStr(grammarContentRaw.explanationAr, 4000),
+          ...(grammarContentRaw.explanationDe ? { explanationDe: capStr(grammarContentRaw.explanationDe, 4000) } : {}),
+          rules: (grammarContentRaw.rules || []).slice(0, 50),
+          examples: (grammarContentRaw.examples || []).slice(0, 100),
+          exercises: (grammarContentRaw.exercises || []).slice(0, MAX_IMPORTED_EXERCISES)
+        }
       : undefined;
 
     if (
@@ -860,31 +945,31 @@ export function validateAndParseLernstudioJson(
     const newSet: Partial<LernstudioSet> = stripHeavyGrammarMediaForSync({
       title,
       topic,
-      grade: parsed.grade ? String(parsed.grade).trim() : undefined,
+      grade: parsed.grade ? capStr(parsed.grade, 50) : undefined,
       level,
       difficulty,
       series,
       ...(edition ? { edition } : {}),
-      ...(parsed.titleTranslations ? { titleTranslations: parsed.titleTranslations } : {}),
-      ...(parsed.topicTranslations ? { topicTranslations: parsed.topicTranslations } : {}),
+      ...(sanitizeTranslations(parsed.titleTranslations) ? { titleTranslations: sanitizeTranslations(parsed.titleTranslations) } : {}),
+      ...(sanitizeTranslations(parsed.topicTranslations) ? { topicTranslations: sanitizeTranslations(parsed.topicTranslations) } : {}),
       ...(cleanedTeacherName ? { createdByTeacherName: cleanedTeacherName } : {}),
       hasArticles,
       sentenceBuilderSupported: true,
       description: parsed.description
-        ? String(parsed.description).trim()
+        ? capStr(parsed.description, 1000)
         : `مجموعة ${topic} (${level})`,
       items: sanitizedItems,
       ...(sanitizedExercises.length > 0 ? { customExercises: sanitizedExercises } : {}),
       ...(grammarContent ? { grammarContent } : {}),
       contentOrigin: parsed.contentOrigin === 'builtin' ? 'builtin' : 'teacher_created',
       setKind: resolvedSetKind,
-      ...(Array.isArray(parsed.verbIds) ? { verbIds: parsed.verbIds } : {}),
+      ...(sanitizeStringArray(parsed.verbIds, MAX_IMPORTED_ITEMS, 100).length > 0 ? { verbIds: sanitizeStringArray(parsed.verbIds, MAX_IMPORTED_ITEMS, 100) } : {}),
       ...(parsed.basedOnBuiltinGroupId
-        ? { basedOnBuiltinGroupId: String(parsed.basedOnBuiltinGroupId).trim() }
+        ? { basedOnBuiltinGroupId: capStr(parsed.basedOnBuiltinGroupId, 100) }
         : {})
     });
 
-    return { success: true, data: newSet };
+    return { success: true, data: newSet, ...(warnings.length > 0 ? { warnings } : {}) };
   } catch (err: any) {
     return { success: false, error: `خطأ في تحليل كود JSON: ${err?.message || 'تنسيق غير صالح'}` };
   }

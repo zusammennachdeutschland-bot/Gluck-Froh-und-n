@@ -916,13 +916,33 @@ export async function applyPendingOta(): Promise<boolean> {
   }
   // Problem 31: set() reloads immediately — flush debounced storage
   // writes first or the last edits inside the debounce window are lost.
+  // R20-sync17: applying after a flush TIMEOUT silently lost the
+  // in-flight edits in the reload. Abort the apply instead (bundle
+  // stays parked, one tap retries) — never trade data for speed.
+  // R20P2-7: a REJECTED flush (actual write failure) is worse than a
+  // timeout — it used to be swallowed by the catch-all and the apply
+  // reloaded over unsaved edits. Only a failed dynamic import (flush
+  // mechanism genuinely unavailable) may proceed.
+  let flushFn: (() => Promise<unknown>) | null = null;
   try {
     const { storage } = await import('../services/storageService');
-    await Promise.race([
-      storage.flushPendingWrites(),
-      new Promise<void>((resolve) => setTimeout(resolve, 5000)),
-    ]);
-  } catch { /* flush is best-effort; never block the approved apply */ }
+    flushFn = () => storage.flushPendingWrites();
+  } catch { flushFn = null; }
+  if (flushFn) {
+    let flushed = false;
+    try {
+      flushed = await Promise.race([
+        flushFn().then(() => true),
+        new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 5000)),
+      ]);
+    } catch { flushed = false; }
+    if (!flushed) {
+      recordStatus('لسه في حفظ شغال — التحديث متطبقش عشان ميضيعش آخر تعديل، دوس «طبّق» تاني بعد ثواني');
+      setOtaState({ phase: 'ready', version: pending.version, percent: 100 });
+      announcePendingOta();
+      return false;
+    }
+  }
   try {
     storageSet(PENDING_KEY, pending.version);
     // R16-9: a fresh, uncounted attempt — if this apply rolls back,
@@ -1211,6 +1231,12 @@ async function initOtaUpdatesInner(manual = false): Promise<string> {
                 if (vm?.version === manifest.version && vm?.checksum) { url = OTA_BUNDLE_URL; checksum = vm.checksum; }
               }
             } catch { /* keep GitHub */ }
+          }
+          // R20-sync8: re-check AFTER the retry sleep / source fetch —
+          // a Wi-Fi drop during that window fired no watcher event yet.
+          if (shouldWaitForWifi(readWifiOnlyUpdateSetting(), await getNativeConnectionType())) {
+            wifiWaitDuringDownload = true;
+            break;
           }
           // R18-7: watch the connection DURING the attempt, like the
           // APK path — dropping to mobile data stops this attempt

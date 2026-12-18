@@ -1,4 +1,5 @@
 import React, { useState, useMemo } from 'react';
+import { useLocalToast } from '../useLocalToast';
 import { LernstudioSet, LernstudioThemeId, LernstudioLevel, LernstudioGameMode, LernstudioSetKind } from '../../types/lernstudio';
 import { Group } from '../../types';
 import { LERNSTUDIO_THEMES } from './lernstudioThemes';
@@ -88,6 +89,27 @@ export function getSetContentFingerprint(set: Partial<LernstudioSet> | null | un
   const grammarParts: string[] = [];
   if (set.grammarContent?.grammarTopic) grammarParts.push(`g:${set.grammarContent.grammarTopic.trim().toLowerCase()}`);
   if (set.grammarContent?.lessonTitle) grammarParts.push(`l:${set.grammarContent.lessonTitle.trim().toLowerCase()}`);
+  // Review20 #9: grammar sets differing only in rules/examples/exercises
+  // (or explanations / custom exercises) are DIFFERENT sets — fingerprint
+  // the actual content, not just topic/title metadata.
+  const gc: any = set.grammarContent || {};
+  const norm = (v: unknown) => String(v || '').trim().toLowerCase();
+  // Review20 pass2 #12: fingerprint ALL content-bearing fields — rule
+  // table/tip/summaries, exercise type/tokens/accepted answers/
+  // explanation. Two sets differing only there are different sets.
+  const exercisePart = (tag: string, e: any) =>
+    `${tag}:${norm(e?.type)}␞${norm(e?.question || e?.sentenceWithBlank || e?.faultySentence)}␞${norm(e?.correctAnswer)}␞${(e?.options || []).map(norm).sort().join(',')}␞${(e?.tokens || []).map(norm).join(',')}␞${(e?.acceptedAnswers || []).map(norm).sort().join(',')}␞${norm(e?.explanationAr || e?.explanation)}␞${norm(e?.prompt)}`;
+  for (const r of gc.rules || [])
+    grammarParts.push(
+      `gr:${norm(r?.title)}␞${norm(r?.titleAr)}␞${norm(r?.summaryAr)}␞${norm(r?.summaryDe)}␞${norm(r?.pattern)}␞${norm(r?.tipAr)}␞${norm(r?.tipDe)}␞${(r?.table?.headers || []).map(norm).join(',')}␞${(r?.table?.rows || []).map((row: any) => (row || []).map(norm).join(',')).join(';')}`
+    );
+  for (const e of gc.examples || [])
+    grammarParts.push(`ge:${norm(e?.german)}␞${norm(e?.arabic)}␞${norm(e?.highlight)}␞${norm(e?.noteAr)}`);
+  for (const e of gc.exercises || []) grammarParts.push(exercisePart('gx', e));
+  if (gc.explanationAr || gc.explanationDe || gc.explanationEn)
+    grammarParts.push(`gxpl:${norm(gc.explanationAr)}␞${norm(gc.explanationDe)}␞${norm(gc.explanationEn)}`);
+  for (const e of (set as any).customExercises || []) grammarParts.push(exercisePart('cx', e));
+  grammarParts.sort();
   const parts = [...wordParts, ...verbParts.map((v) => `v:${v}`), ...grammarParts];
   return parts.length === 0 ? '' : `${parts.length}#${parts.join('|')}`;
 }
@@ -97,6 +119,8 @@ export function getSetContentFingerprint(set: Partial<LernstudioSet> | null | un
 // fingerprint, so a same-title set with different words is a different set.
 // A set with no content at all (empty import) falls back to its id, so two
 // distinct empty sets with the same title both stay visible.
+const normMeta = (v: unknown): string => String(v || '').trim().toLowerCase();
+
 export function getLibraryDedupKey(
   set: Partial<LernstudioSet> | null | undefined,
   effectiveTeacher: string
@@ -104,10 +128,18 @@ export function getLibraryDedupKey(
   if (!set) return '';
   const cleanTitleBase = (set.title || '').replace(/\((Copy|نسخة)\)/gi, '').trim().toLowerCase();
   if (!cleanTitleBase) return '';
-  if (isBuiltinLernstudioSet(set)) return cleanTitleBase;
   const fingerprint = getSetContentFingerprint(set);
+  // Review20 #9: built-ins dedupe by title + content too — two built-in
+  // grammar sets sharing a title but not exercises must both show.
+  if (isBuiltinLernstudioSet(set)) {
+    // Review20 pass2 #12: empty-content builtin copies (same title,
+    // different synced ids) collapse to one card again — the id
+    // fallback made every synced copy show. (Custom empty sets keep
+    // the id fallback below: distinct teacher empties stay visible.)
+    return fingerprint ? `${cleanTitleBase}::builtin::${fingerprint}` : `${cleanTitleBase}::builtin::empty`;
+  }
   const teacherPart = (effectiveTeacher || '').toLowerCase() || set.id || '';
-  const metaPart = `${(set.level || '').toString().toLowerCase()}::${(set.grade || '').trim().toLowerCase()}::${(set.topic || '').trim().toLowerCase()}`;
+  const metaPart = `${(set.level || '').toString().toLowerCase()}::${(set.grade || '').trim().toLowerCase()}::${(set.topic || '').trim().toLowerCase()}::${normMeta((set as any).series)}::${normMeta((set as any).edition)}::${normMeta((set as any).setKind)}`;
   return fingerprint
     ? `${cleanTitleBase}::${teacherPart}::${metaPart}::${fingerprint}`
     : `${cleanTitleBase}::${teacherPart}::${metaPart}::id:${set.id || ''}`;
@@ -666,7 +698,7 @@ export const LernstudioView: React.FC<Props> = ({
 
   // Copy Set Code State
   const [copiedSetId, setCopiedSetId] = useState<string | null>(null);
-  const [copiedSetMessage, setCopiedSetMessage] = useState<string | null>(null);
+  const { toastMsg: copiedSetMessage, showToast: showCopiedSetMessage, clearToast: clearCopiedSetMessage } = useLocalToast(4500); // pass8 P3-2
 
   // Hub Library Switcher: Vocabulary Sets vs Verb Library (2,206) vs Verb Groups
   const [hubSection, setHubSection] = useState<'vocab' | 'verb_library' | 'verb_groups'>('vocab');
@@ -967,6 +999,19 @@ export const LernstudioView: React.FC<Props> = ({
       : selectedSetForMode;
   }, [selectedSetForMode]);
 
+  // Review20 pass2 #13: the sampling seed is frozen per game start
+  // (gameSetupConfig identity). Deriving Date.now()+random inside the
+  // memo meant any sets sync during play (customVerbGroups identity
+  // change) re-sampled the deck under the player mid-game.
+  const gameSeedRef = React.useRef<{ config: unknown; seed: string } | null>(null);
+  if (gameSetupConfig && gameSeedRef.current?.config !== gameSetupConfig) {
+    gameSeedRef.current = {
+      config: gameSetupConfig,
+      seed: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+    };
+  }
+  if (!gameSetupConfig) gameSeedRef.current = null;
+
   const effectiveSetForMode = useMemo(() => {
     if (!hydratedSelectedSet) return null;
     let workingSet = hydratedSelectedSet;
@@ -991,6 +1036,13 @@ export const LernstudioView: React.FC<Props> = ({
         });
         workingSet = {
           ...merged,
+          // Review20 #12: keep the library set's id so game results count
+          // on its card, and carry grammar/custom exercises through the
+          // extra-verb merge instead of dropping them.
+          id: workingSet.id,
+          grammarContent: workingSet.grammarContent,
+          customExercises: workingSet.customExercises,
+          verbIds: Array.from(new Set([...(workingSet.verbIds || []), ...(merged.verbIds || [])])),
           hasArticles: workingSet.hasArticles,
           sentenceBuilderSupported: workingSet.sentenceBuilderSupported
         };
@@ -999,7 +1051,14 @@ export const LernstudioView: React.FC<Props> = ({
 
     if (gameSetupConfig?.questionCount && workingSet.items.length > gameSetupConfig.questionCount) {
       const cap = Math.max(4, gameSetupConfig.questionCount);
-      const sampled = buildSeededSessionDeck(workingSet.items, cap, `${workingSet.id}_12345`);
+      // Review20 #11: fresh seed per game start — the fixed seed sampled
+      // the same subset forever. gameSetupConfig is a new object on each
+      // Start, so this memo re-samples; in-game restarts keep the deck.
+      const sampled = buildSeededSessionDeck(
+        workingSet.items,
+        cap,
+        `${workingSet.id}_${gameSeedRef.current?.seed || 'setup'}`
+      );
       workingSet = {
         ...workingSet,
         items: sampled
@@ -1058,22 +1117,20 @@ export const LernstudioView: React.FC<Props> = ({
       // Review 17 #46: success only after the write resolves.
       await navigator.clipboard.writeText(jsonString);
       setCopiedSetId(set.id);
-      setCopiedSetMessage(
+      showCopiedSetMessage(
         language === 'ar'
           ? `تم نسخ كود مجموعة (${set.title}) إلى الحافظة بنجاح! يمكن للطرف الآخر لصقه مباشرة في خيار (استيراد ذكي / AI Import).`
           : `Set code for (${set.title}) copied to clipboard! Share it to paste in AI Import.`
       );
       setTimeout(() => {
         setCopiedSetId(null);
-        setCopiedSetMessage(null);
       }, 4500);
     } catch (e) {
       console.warn('Clipboard write error', e);
       setCopiedSetId(null);
-      setCopiedSetMessage(
+      showCopiedSetMessage(
         language === 'ar' ? 'تعذر نسخ كود المجموعة — جرّب تاني' : 'Could not copy the set code — try again'
       );
-      setTimeout(() => setCopiedSetMessage(null), 4500);
     }
   };
 
@@ -1805,7 +1862,7 @@ export const LernstudioView: React.FC<Props> = ({
               <History className="w-3.5 h-3.5 text-primary" />
               <span>{language === 'ar' ? 'آخر السيتات' : language === 'de' ? 'Zuletzt verwendet' : 'Recent'}</span>
             </span>
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar flex-1 min-w-0">
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar flex-1 min-w-0 max-w-full px-0.5 py-1 scroll-px-2">
               {recentSets.map((set) => (
                 <button
                   key={set.id}
@@ -1837,34 +1894,34 @@ export const LernstudioView: React.FC<Props> = ({
         )}
 
         {/* Top Unified Library Switcher: Vocabulary Sets vs Verb Library (2,206) vs Verb Groups */}
-        <div className="grid grid-cols-3 gap-1 bg-surface-hover p-1 rounded-xl border border-surface-border text-[11px] sm:text-xs font-black">
+        <div className="grid grid-cols-3 gap-1 bg-surface-hover p-1 rounded-xl border border-surface-border text-[10px] sm:text-xs font-black">
           <button
             type="button"
             onClick={() => setHubSection('vocab')}
-            className={`py-2 px-2 rounded-lg transition-colors flex items-center justify-center gap-1.5 cursor-pointer truncate ${
+            className={`py-2 px-2 rounded-lg transition-colors flex items-center justify-center gap-1.5 cursor-pointer min-w-0 px-1 ${
               hubSection === 'vocab'
                 ? 'bg-surface text-primary shadow-xs border border-surface-border'
                 : 'text-text-muted hover:text-text-main'
             }`}
           >
             <BookOpen className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">
+            <span className="leading-tight text-center break-words min-w-0">
               {language === 'ar' ? 'مجموعات المفردات' : language === 'de' ? 'Wortschatz-Sets' : 'Vocabulary Sets'}
             </span>
-            <span className="opacity-75 tabular-nums">({dedupedVocabSets.length})</span>
+            <span className="opacity-75 tabular-nums shrink-0">({dedupedVocabSets.length})</span>
           </button>
 
           <button
             type="button"
             onClick={() => setHubSection('verb_library')}
-            className={`py-2 px-2 rounded-lg transition-colors flex items-center justify-center gap-1.5 cursor-pointer truncate ${
+            className={`py-2 px-2 rounded-lg transition-colors flex items-center justify-center gap-1.5 cursor-pointer min-w-0 px-1 ${
               hubSection === 'verb_library'
                 ? 'bg-surface text-primary shadow-xs border border-surface-border'
                 : 'text-text-muted hover:text-text-main'
             }`}
           >
             <Sparkles className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">
+            <span className="leading-tight text-center break-words min-w-0">
               {language === 'ar' ? 'مكتبة الأفعال' : language === 'de' ? 'Verbenbibliothek' : 'Verb Library'}
             </span>
             <span className="opacity-75 tabular-nums">({verbLibraryCounts.total})</span>
@@ -1873,14 +1930,14 @@ export const LernstudioView: React.FC<Props> = ({
           <button
             type="button"
             onClick={() => setHubSection('verb_groups')}
-            className={`py-2 px-2 rounded-lg transition-colors flex items-center justify-center gap-1.5 cursor-pointer truncate ${
+            className={`py-2 px-2 rounded-lg transition-colors flex items-center justify-center gap-1.5 cursor-pointer min-w-0 px-1 ${
               hubSection === 'verb_groups'
                 ? 'bg-surface text-primary shadow-xs border border-surface-border'
                 : 'text-text-muted hover:text-text-main'
             }`}
           >
             <Layers className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">
+            <span className="leading-tight text-center break-words min-w-0">
               {language === 'ar' ? 'مجموعات الأفعال' : language === 'de' ? 'Verbgruppen' : 'Verb Groups'}
             </span>
             <span className="opacity-75 tabular-nums">({BUILTIN_VERB_GROUPS.length + customVerbGroups.length})</span>
@@ -1948,7 +2005,7 @@ export const LernstudioView: React.FC<Props> = ({
                           setSelectedSeriesFolder(meta.id);
                           setSelectedStageFolder(null);
                         }}
-                        className="p-2.5 bg-surface border border-surface-border rounded-xl text-start cursor-pointer hover:border-primary/60 transition-colors space-y-1"
+                        className="p-2.5 bg-surface border border-surface-border rounded-xl text-start cursor-pointer hover:border-primary/60 transition-colors space-y-1 min-w-0 max-w-full"
                       >
                         <span className="flex items-center gap-1.5">
                           <Folder className="w-4 h-4 shrink-0" style={{ color: meta.color }} />
@@ -1981,7 +2038,7 @@ export const LernstudioView: React.FC<Props> = ({
                       setSelectedSeriesFolder(MINE_FOLDER_ID);
                       setSelectedStageFolder(null);
                     }}
-                    className="p-2.5 bg-surface border border-surface-border rounded-xl text-start cursor-pointer hover:border-primary/60 transition-colors space-y-1"
+                    className="p-2.5 bg-surface border border-surface-border rounded-xl text-start cursor-pointer hover:border-primary/60 transition-colors space-y-1 min-w-0 max-w-full"
                   >
                     <span className="flex items-center gap-1.5">
                       <Folder className="w-4 h-4 shrink-0 text-primary" />
@@ -2024,7 +2081,7 @@ export const LernstudioView: React.FC<Props> = ({
                   </div>
                   {selectedSeriesFolder !== MINE_FOLDER_ID &&
                     SERIES_META[selectedSeriesFolder as keyof typeof SERIES_META]?.stages.length > 0 && (
-                    <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+                    <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar max-w-full px-0.5 py-1 scroll-px-2">
                       <button
                         type="button"
                         onClick={() => setSelectedStageFolder(null)}
@@ -2073,7 +2130,7 @@ export const LernstudioView: React.FC<Props> = ({
                         setSelectedGradeBookFolder(null);
                         setSelectedStageFolder(null);
                       }}
-                      className="p-2.5 bg-surface border border-surface-border rounded-xl text-start cursor-pointer hover:border-primary/60 transition-colors space-y-1"
+                      className="p-2.5 bg-surface border border-surface-border rounded-xl text-start cursor-pointer hover:border-primary/60 transition-colors space-y-1 min-w-0 max-w-full"
                     >
                       <span className="flex items-center gap-1.5">
                         <GraduationCap className="w-4 h-4 shrink-0 text-primary" />
@@ -2130,7 +2187,7 @@ export const LernstudioView: React.FC<Props> = ({
                             setSelectedGradeBookFolder(seriesId);
                             setSelectedStageFolder(null);
                           }}
-                          className="p-2.5 bg-surface border border-surface-border rounded-xl text-start cursor-pointer hover:border-primary/60 transition-colors space-y-1"
+                          className="p-2.5 bg-surface border border-surface-border rounded-xl text-start cursor-pointer hover:border-primary/60 transition-colors space-y-1 min-w-0 max-w-full"
                         >
                           <span className="flex items-center gap-1.5">
                             <Folder className="w-4 h-4 shrink-0" style={{ color: meta.color }} />
@@ -2151,7 +2208,7 @@ export const LernstudioView: React.FC<Props> = ({
                   </div>
                 )}
                 {selectedGradeBookFolder && (
-                  <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+                  <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar max-w-full px-0.5 py-1 scroll-px-2">
                     <button
                       type="button"
                       onClick={() => {
@@ -2218,11 +2275,11 @@ export const LernstudioView: React.FC<Props> = ({
                 />
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2 w-full sm:w-auto shrink-0 min-w-0">
+              <div className="grid grid-cols-2 lg:grid-cols-5 gap-2 w-full min-w-0">
                 <select
                   value={selectedSetKindFilter}
                   onChange={(e) => setSelectedSetKindFilter(e.target.value as 'all' | LernstudioSetKind)}
-                  className="w-full sm:w-auto px-2.5 py-1.5 bg-surface-hover/70 border border-surface-border rounded-lg text-xs font-medium text-text-main focus:outline-none focus:ring-1 focus:ring-primary min-w-0 truncate cursor-pointer"
+                  className="w-full max-w-full px-2.5 py-1.5 bg-surface-hover/70 border border-surface-border rounded-lg text-xs font-medium text-text-main focus:outline-none focus:ring-1 focus:ring-primary min-w-0 cursor-pointer"
                 >
                   <option value="all">📚 {t.setKindAll}</option>
                   <option value="vocab">🔤 {t.setKindVocab}</option>
@@ -2234,7 +2291,7 @@ export const LernstudioView: React.FC<Props> = ({
                 <select
                   value={selectedTeacherFilter}
                   onChange={(e) => setSelectedTeacherFilter(e.target.value)}
-                  className="w-full sm:w-auto px-2.5 py-1.5 bg-surface-hover/70 border border-surface-border rounded-lg text-xs font-medium text-text-main focus:outline-none focus:ring-1 focus:ring-primary min-w-0 truncate cursor-pointer"
+                  className="w-full max-w-full px-2.5 py-1.5 bg-surface-hover/70 border border-surface-border rounded-lg text-xs font-medium text-text-main focus:outline-none focus:ring-1 focus:ring-primary min-w-0 cursor-pointer"
                 >
                   <option value="all">
                     👨‍🏫 {language === 'ar' ? 'المعلم: الكل' : language === 'de' ? 'Lehrer: Alle' : 'Teacher: All'}
@@ -2250,7 +2307,7 @@ export const LernstudioView: React.FC<Props> = ({
                 <select
                   value={selectedGradeFilter}
                   onChange={(e) => setSelectedGradeFilter(e.target.value)}
-                  className="w-full sm:w-auto px-2.5 py-1.5 bg-surface-hover/70 border border-surface-border rounded-lg text-xs font-medium text-text-main focus:outline-none focus:ring-1 focus:ring-primary min-w-0 truncate cursor-pointer"
+                  className="w-full max-w-full px-2.5 py-1.5 bg-surface-hover/70 border border-surface-border rounded-lg text-xs font-medium text-text-main focus:outline-none focus:ring-1 focus:ring-primary min-w-0 cursor-pointer"
                 >
                   <option value="all">🎓 {t.allEducationalLevels} ({dedupedVocabSets.length})</option>
                   {PROGRAM_GRADES.map((g) => (
@@ -2263,7 +2320,7 @@ export const LernstudioView: React.FC<Props> = ({
                 <select
                   value={selectedCategoryFilter}
                   onChange={(e) => setSelectedCategoryFilter(e.target.value)}
-                  className="w-full sm:w-auto px-2.5 py-1.5 bg-surface-hover/70 border border-surface-border rounded-lg text-xs font-medium text-text-main focus:outline-none focus:ring-1 focus:ring-primary min-w-0 truncate cursor-pointer"
+                  className="w-full max-w-full px-2.5 py-1.5 bg-surface-hover/70 border border-surface-border rounded-lg text-xs font-medium text-text-main focus:outline-none focus:ring-1 focus:ring-primary min-w-0 cursor-pointer"
                 >
                   <option value="all">📁 {t.allTopicsAndCategories} ({availableCategories.length})</option>
                   {availableCategories.map((item) => (
@@ -2276,7 +2333,7 @@ export const LernstudioView: React.FC<Props> = ({
                 <select
                   value={selectedGroupFilter}
                   onChange={(e) => setSelectedGroupFilter(e.target.value)}
-                  className="w-full sm:w-auto px-2.5 py-1.5 bg-surface-hover/70 border border-surface-border rounded-lg text-xs font-medium text-text-main focus:outline-none focus:ring-1 focus:ring-primary min-w-0 truncate cursor-pointer"
+                  className="w-full max-w-full px-2.5 py-1.5 bg-surface-hover/70 border border-surface-border rounded-lg text-xs font-medium text-text-main focus:outline-none focus:ring-1 focus:ring-primary min-w-0 cursor-pointer"
                 >
                   <option value="all">👥 {t.allGroups}</option>
                   {groups.map((g) => (
@@ -2290,7 +2347,7 @@ export const LernstudioView: React.FC<Props> = ({
 
             {/* Quick Creator Teacher Filter Strip */}
             {availableTeachers.length > 0 && (
-              <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar max-w-full px-0.5 py-1 scroll-px-2">
                 <span className="text-[11px] font-bold text-text-muted shrink-0">
                   {language === 'ar' ? '👨‍🏫 فلتر المعلم:' : language === 'de' ? '👨‍🏫 Lehrer:' : '👨‍🏫 Teacher:'}
                 </span>
@@ -2533,17 +2590,17 @@ export const LernstudioView: React.FC<Props> = ({
                         <span>{t.playGame}</span>
                       </button>
 
-                      <div className="flex items-center justify-between gap-1.5">
-                        <div className="flex items-center gap-1.5 flex-1 min-w-0">
+                      <div className="space-y-1.5">
+                        <div className="flex items-stretch gap-1.5 min-w-0">
                           <button
                             type="button"
                             onClick={() => {
                               openTeachPage(set);
                             }}
-                            className="flex-1 py-1.5 px-2 bg-surface hover:bg-surface-hover text-text-main border border-surface-border rounded-lg text-xs font-semibold cursor-pointer inline-flex items-center justify-center gap-1.5 transition-colors truncate"
+                            className="flex-1 min-w-0 min-h-[44px] py-1.5 px-2 bg-surface hover:bg-surface-hover text-text-main border border-surface-border rounded-lg text-[11px] leading-tight font-semibold cursor-pointer inline-flex items-center justify-center gap-1.5 transition-colors"
                           >
                             <BookOpen className="w-3.5 h-3.5 shrink-0 text-primary" />
-                            <span className="truncate">{t.teachMode}</span>
+                            <span className="break-words text-center">{t.teachMode}</span>
                           </button>
 
                           <button
@@ -2552,14 +2609,14 @@ export const LernstudioView: React.FC<Props> = ({
                               setSelectedSetForWorksheet(set);
                               setIsWorksheetModalOpen(true);
                             }}
-                            className="flex-1 py-1.5 px-2 bg-surface hover:bg-surface-hover border border-surface-border text-text-main rounded-lg text-xs font-semibold cursor-pointer inline-flex items-center justify-center gap-1.5 transition-colors truncate"
+                            className="flex-1 min-w-0 min-h-[44px] py-1.5 px-2 bg-surface hover:bg-surface-hover border border-surface-border text-text-main rounded-lg text-[11px] leading-tight font-semibold cursor-pointer inline-flex items-center justify-center gap-1.5 transition-colors"
                           >
                             <Printer className="w-3.5 h-3.5 text-text-muted shrink-0" />
-                            <span className="truncate">{t.printWorksheet}</span>
+                            <span className="break-words text-center">{t.printWorksheet}</span>
                           </button>
                         </div>
 
-                        <div className="flex items-center gap-0.5 shrink-0">
+                        <div className="flex items-center justify-between gap-0.5">
                           <button
                             type="button"
                             onClick={() => {
@@ -2567,7 +2624,7 @@ export const LernstudioView: React.FC<Props> = ({
                               setHomeworkModalInitialTab('create');
                               setIsHomeworkModalOpen(true);
                             }}
-                            className="p-1.5 bg-surface hover:bg-surface-hover border border-surface-border text-text-main hover:text-primary rounded-lg transition-colors cursor-pointer shrink-0"
+                            className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center p-1.5 bg-surface hover:bg-surface-hover border border-surface-border text-text-main hover:text-primary rounded-lg transition-colors cursor-pointer shrink-0"
                             title={language === 'ar' ? 'إنشاء واجب تفاعلي لهذه المجموعة' : 'Hausaufgabe für dieses Set erstellen'}
                           >
                             <Send className="w-3.5 h-3.5" />
@@ -2576,7 +2633,7 @@ export const LernstudioView: React.FC<Props> = ({
                           <button
                             type="button"
                             onClick={() => handleShareWhatsApp(set)}
-                            className="p-1.5 text-text-muted hover:text-emerald-500 hover:bg-emerald-500/10 rounded-lg transition-colors cursor-pointer"
+                            className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center p-1.5 text-text-muted hover:text-emerald-500 hover:bg-emerald-500/10 rounded-lg transition-colors cursor-pointer"
                             title={t.shareWhatsApp}
                           >
                             <Share2 className="w-3.5 h-3.5" />
@@ -2585,7 +2642,7 @@ export const LernstudioView: React.FC<Props> = ({
                           <button
                             type="button"
                             onClick={() => handleCopySetCode(set)}
-                            className={`p-1.5 rounded-lg transition-colors cursor-pointer relative ${
+                            className={`min-w-[44px] min-h-[44px] inline-flex items-center justify-center p-1.5 rounded-lg transition-colors cursor-pointer relative ${
                               copiedSetId === set.id
                                 ? 'text-emerald-500 bg-emerald-500/10'
                                 : 'text-text-muted hover:text-primary hover:bg-surface-hover'
@@ -2611,7 +2668,7 @@ export const LernstudioView: React.FC<Props> = ({
                                   setSetToEdit(set);
                                   setIsSetEditorOpen(true);
                                 }}
-                                className="p-1.5 text-text-muted hover:text-primary hover:bg-surface-hover rounded-lg transition-colors cursor-pointer"
+                                className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center p-1.5 text-text-muted hover:text-primary hover:bg-surface-hover rounded-lg transition-colors cursor-pointer"
                                 title={t.editSet}
                               >
                                 <Edit3 className="w-3.5 h-3.5" />
@@ -2624,7 +2681,7 @@ export const LernstudioView: React.FC<Props> = ({
                                     handleDeleteSetLocal(set.id);
                                   }
                                 }}
-                                className="p-1.5 text-text-muted hover:text-red-500 hover:bg-surface-hover rounded-lg transition-colors cursor-pointer"
+                                className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center p-1.5 text-text-muted hover:text-red-500 hover:bg-surface-hover rounded-lg transition-colors cursor-pointer"
                                 title={t.deleteSet}
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
@@ -2634,7 +2691,7 @@ export const LernstudioView: React.FC<Props> = ({
                             <button
                               type="button"
                               onClick={() => handleDuplicateToEdit(set)}
-                              className="p-1.5 text-text-muted hover:text-primary hover:bg-surface-hover rounded-lg transition-colors cursor-pointer"
+                              className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center p-1.5 text-text-muted hover:text-primary hover:bg-surface-hover rounded-lg transition-colors cursor-pointer"
                               title={language === 'ar' ? 'نسخ للتعديل (المجموعة تابعة لمعلم آخر)' : 'Duplicate to Edit (Owned by another teacher)'}
                             >
                               <Copy className="w-3.5 h-3.5" />
@@ -3256,7 +3313,7 @@ export const LernstudioView: React.FC<Props> = ({
                           className="flex-1 py-1.5 px-2 bg-surface hover:bg-surface-hover border border-surface-border text-text-main rounded-lg text-xs font-semibold cursor-pointer inline-flex items-center justify-center gap-1"
                         >
                           <BookOpen className="w-3.5 h-3.5 text-primary shrink-0" />
-                          <span className="truncate">{t.teachMode}</span>
+                          <span className="break-words text-center">{t.teachMode}</span>
                         </button>
 
                         <button
@@ -3610,6 +3667,9 @@ export const LernstudioView: React.FC<Props> = ({
         )}
 
         {/* Toast Notification Banner for Copied Set Code */}
+        {/* Pass7 P3-1: persistent empty live region; visual toast below has a
+            focusable close button, so it is not aria-hidden (pass8 P3-2) */}
+        <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">{copiedSetMessage ? (copiedSetMessage) : ''}</div>
         {copiedSetMessage && (
           <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[130] bg-slate-900 text-white border border-emerald-500/50 shadow-2xl px-5 py-3.5 rounded-2xl flex items-center gap-3 animate-scale-up max-w-lg w-[92vw]" dir={language === 'ar' ? 'rtl' : 'ltr'}>
             <div className="p-2 bg-emerald-500/20 text-emerald-400 rounded-xl shrink-0">
@@ -3620,10 +3680,13 @@ export const LernstudioView: React.FC<Props> = ({
             </div>
             <button
               type="button"
-              onClick={() => setCopiedSetMessage(null)}
-              className="p-1 text-slate-400 hover:text-white rounded-lg cursor-pointer text-xs font-bold"
+              data-toast-close="true"
+              onClick={clearCopiedSetMessage}
+              aria-label={language === 'ar' ? 'إغلاق' : language === 'de' ? 'Schließen' : 'Close'}
+              title={language === 'ar' ? 'إغلاق' : language === 'de' ? 'Schließen' : 'Close'}
+              className="min-w-[44px] min-h-[44px] flex items-center justify-center text-slate-400 hover:text-white hover:bg-white/10 rounded-lg cursor-pointer shrink-0"
             >
-              ✕
+              <X className="w-4 h-4" />
             </button>
           </div>
         )}

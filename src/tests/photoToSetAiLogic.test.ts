@@ -209,8 +209,11 @@ export async function runPhotoToSetAiLogicTests(): Promise<{
     );
   }
 
-  // 7c. Grammar regression: the existing grammar JSON still yields a
-  // grammar draft with grammarContent (the general flow keeps grammar).
+  // 7c. Grammar regression (review20 pass2 #9): the fixture returns
+  // BOTH an item and grammarContent while 'grammar' was requested, so
+  // the draft upgrades to 'mixed' with a warning instead of silently
+  // deleting the word downstream (old pin expected 'grammar'). The
+  // grammarContent and its exercise must still survive.
   {
     const { model } = makeMockModel(validModelJson);
     const result = await extractLernstudioSetFromImages(twoPages, prompt, {
@@ -218,7 +221,8 @@ export async function runPhotoToSetAiLogicTests(): Promise<{
       level: 'A1',
       setKind: 'grammar'
     }, { model: model as never });
-    assert(result.draft.setKind === 'grammar', `Grammar draft setKind stays 'grammar' (got ${result.draft.setKind})`);
+    assert(result.draft.setKind === 'mixed', `Grammar+items draft upgrades to 'mixed', words not deleted (got ${result.draft.setKind})`);
+    assert(result.draft.items.length === 1, 'Grammar+items draft keeps its word');
     assert(Boolean(result.draft.grammarContent), 'Grammar draft still carries grammarContent');
     assert(result.draft.grammarContent?.exercises.length === 1, 'Grammar draft still carries its exercise');
   }

@@ -1,6 +1,8 @@
 import { GradeLevel, LessonType, PaymentCycle, ScheduleRecurrence } from '../types';
 import { getDayNumber, normalizeDayToShortKey } from './scheduleUtils';
 import { normalizeEgyptianPhone } from './contactsStandardizer';
+import { normalizeDigits } from './phoneUtils';
+import { parseHumanNumber } from './timeUtils';
 
 export interface ParsedScheduleSlot {
   day: string;
@@ -327,51 +329,59 @@ export { SAMPLE_IMPORT_TEMPLATE, SAMPLE_MULTI_GROUP_TEMPLATE, SAMPLE_MULTI_SCHED
 /**
  * Normalizes grade strings into valid GradeLevel values
  */
-function normalizeGrade(rawGrade: string): GradeLevel {
-  const trimmed = rawGrade.trim();
+// R20-data13: unknown grade used to silently become Grade 5, and
+// 'Grade 13'/'Grade 5A' passed through outside GradeLevel. Arabic
+// ordinals/digits are understood; anything else returns null so the
+// caller reports an error instead of registering a wrong grade.
+const ARABIC_GRADE_ORDINALS: Array<[RegExp, number]> = [
+  [/الثاني\s*عشر|الثانى\s*عشر/, 12], [/الحادي\s*عشر|الحادى\s*عشر/, 11],
+  [/العاشر/, 10], [/التاسع/, 9], [/الثامن/, 8], [/السابع/, 7],
+  [/السادس/, 6], [/الخامس/, 5], [/الرابع/, 4], [/الثالث/, 3],
+  [/الثاني|الثانى/, 2], [/الأول|الاول/, 1],
+];
+export function normalizeGrade(rawGrade: string): GradeLevel | null {
+  const trimmed = normalizeDigits(rawGrade || '').trim();
   const upper = trimmed.toUpperCase();
-  
-  // Check for CEFR language levels (A1, A2, B1, B2, C1, C2)
   const cefrMatch = upper.match(/\b([ABC][12])\b/);
-  if (cefrMatch) {
-    return cefrMatch[1] as GradeLevel;
-  }
-  if (['A1', 'A2', 'B1', 'B2', 'C1', 'C2'].includes(upper)) {
-    return upper as GradeLevel;
-  }
-
-  if (trimmed.startsWith('Grade ')) {
-    return trimmed as GradeLevel;
+  if (cefrMatch) return cefrMatch[1] as GradeLevel;
+  for (const [re, num] of ARABIC_GRADE_ORDINALS) {
+    if (re.test(trimmed)) return `Grade ${num}` as GradeLevel;
   }
   const match = trimmed.match(/\d+/);
   if (match) {
     const num = parseInt(match[0], 10);
-    if (num >= 1 && num <= 12) {
-      return `Grade ${num}` as GradeLevel;
-    }
+    if (num >= 1 && num <= 12) return `Grade ${num}` as GradeLevel;
+    return null; // e.g. Grade 13 — invalid, not Grade 5
   }
-  return 'Grade 5';
+  return null;
 }
 
 /**
  * Validates HH:MM format (e.g., "18:00", "09:30", "9:30")
  */
+// R20-data13: accept 12-hour + Arabic digits/period marks like the
+// rest of the app ('5:00 PM', '٥:٠٠ م').
 function isValidTimeStr(timeStr: string): boolean {
   if (!timeStr) return false;
-  const timeRegex = /^([0-1]?[0-9]|2[0-3]):[0-5][0-9]$/;
-  return timeRegex.test(timeStr.trim());
+  const t = normalizeDigits(timeStr).trim();
+  return /^([0-1]?[0-9]|2[0-3]):[0-5][0-9]\s*(am|pm|a\.m\.|p\.m\.|ص|م|صباحاً|صباحا|مساءً|مساءا|مساء)?$/i.test(t);
 }
 
 /**
  * Normalizes time string to standard HH:MM format (e.g., "9:30" -> "09:30")
  */
 function normalizeTimeStr(timeStr: string): string {
-  const trimmed = timeStr.trim();
-  const parts = trimmed.split(':');
-  if (parts.length === 2) {
-    const h = parts[0].padStart(2, '0');
-    const m = parts[1].padStart(2, '0');
-    return `${h}:${m}`;
+  const trimmed = normalizeDigits(timeStr).trim();
+  const m = trimmed.match(/^(\d{1,2}):(\d{2})\s*(am|pm|a\.m\.|p\.m\.|ص|م|صباحاً|صباحا|مساءً|مساءا|مساء)?$/i);
+  if (m) {
+    let h = parseInt(m[1], 10);
+    const period = (m[3] || '').toLowerCase();
+    if (period && h <= 12) {
+      const isPm = period === 'pm' || period === 'p.m.' || period.startsWith('م');
+      if (isPm && h < 12) h += 12;
+      if (!isPm && h === 12) h = 0;
+    }
+    return `${String(h).padStart(2, '0')}:${m[2]}`;
   }
   return trimmed;
 }
@@ -562,6 +572,8 @@ function parseIndividualGroupBlock(
 
   if (!rawGrade.trim()) {
     errors.push(`${gTag}حقل الصف الدراسي "grade" مطلوب.`);
+  } else if (!normalizeGrade(rawGrade)) {
+    errors.push(`${gTag}الصف الدراسي "${rawGrade}" غير صالح (Grade 1-12 أو A1-C2).`);
   }
 
   if (!rawType.trim()) {
@@ -724,7 +736,7 @@ function parseIndividualGroupBlock(
   let parsedLessonPrice: number | undefined = undefined;
 
   if (rawLessonPrice.trim()) {
-    const parsedLp = parseFloat(rawLessonPrice);
+    const parsedLp = parseHumanNumber(rawLessonPrice); // R20-data7: '1,500' is 1500, not 1
     if (!isNaN(parsedLp) && parsedLp >= 0) {
       parsedLessonPrice = parsedLp;
     } else {
@@ -733,7 +745,7 @@ function parseIndividualGroupBlock(
   }
 
   if (rawPaymentAmount.trim()) {
-    const parsedAmt = parseFloat(rawPaymentAmount);
+    const parsedAmt = parseHumanNumber(rawPaymentAmount); // R20-data7
     if (isNaN(parsedAmt) || parsedAmt < 0) {
       errors.push(`${gTag}مبلغ الباقة "${rawPaymentAmount}" غير صالح.`);
     } else {
@@ -980,7 +992,7 @@ function parseIndividualGroupBlock(
     isGroupValid || (name && rawGrade && rawType)
       ? {
           name: name.trim(),
-          grade: normalizeGrade(rawGrade),
+          grade: normalizeGrade(rawGrade) || ('Grade 5' as GradeLevel), // invalid grade already errored above
           type: (rawType === 'online' ? 'online' : 'offline') as LessonType,
           recurrence: parsedRecurrence,
           days: parsedDays,

@@ -171,6 +171,34 @@ export function partitionSaveableGrammarExercises(exercises: GrammarExercise[]):
   return { validExercises, droppedCount };
 }
 
+
+/**
+ * Review20 #20/#22: build a missing-letter mask masking a CONSONANT
+ * (never a vowel — the exam rule), preferring a middle consonant.
+ * Words with no maskable consonant (Ei, Au) return '' so the question
+ * is skipped instead of showing the whole word as its own answer
+ * (Typ/Sylt have consonants and mask fine: T_p / S_lt).
+ */
+export function buildMissingLetterMask(german: string): string {
+  const clean = String(german || '').replace(/^(der|die|das)\s+/i, '').trim();
+  // Review20 pass2 #11: phrases are not missing-letter material —
+  // masking a consonant in the second word of "guten Morgen" drills
+  // a whole phrase as one letter question. Single words only.
+  if (!clean || /\s/.test(clean)) return '';
+  if (clean.length <= 2) return '';
+  const isConsonant = (ch: string) => /[bcdfghjklmnpqrstvwxyzß]/i.test(ch);
+  const mid = Math.floor(clean.length / 2);
+  let best = -1;
+  let bestDist = Infinity;
+  for (let i = 1; i < clean.length; i++) {
+    if (!isConsonant(clean[i])) continue;
+    const dist = Math.abs(i - mid);
+    if (dist < bestDist) { bestDist = dist; best = i; }
+  }
+  if (best < 0) return '';
+  return clean.substring(0, best) + '_' + clean.substring(best + 1);
+}
+
 /**
  * Builds a deterministic session deck of `count` items using a seeded PRNG.
  * No item is repeated within a pass until all available items have been used.
@@ -188,6 +216,14 @@ export function buildSeededSessionDeck<T>(
   while (result.length < count) {
     const passRng = createSeededRandom(`${baseSeed}::pass_${pass}`);
     const shuffledPass = seededShuffle(items, passRng);
+    // Review20 #23: never repeat the same item across a pass boundary.
+    if (
+      result.length > 0 &&
+      shuffledPass.length > 1 &&
+      shuffledPass[0] === result[result.length - 1]
+    ) {
+      [shuffledPass[0], shuffledPass[1]] = [shuffledPass[1], shuffledPass[0]];
+    }
     for (const item of shuffledPass) {
       result.push(item);
       if (result.length >= count) break;

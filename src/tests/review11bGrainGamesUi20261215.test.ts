@@ -92,10 +92,12 @@ check('P2-35 Grain eviction spares sets mirror; homework reads via storage', () 
 check('P2-36 report modal guarded close + dialog semantics', () => {
   const src = read('src/components/ArabicParentReportModal.tsx');
   assert.ok(src.includes('handleRequestClose'), 'guarded close handler exists');
-  assert.ok(src.includes('role="dialog"') && src.includes('aria-modal="true"'), 'dialog semantics');
+  // Cards-to-pages: dialog semantics live in DrillInPageShell,
+  // back/Escape route through the guarded close (no backdrop).
+  assert.ok(src.includes('<DrillInPageShell'), 'report is a drill-in page');
+  assert.ok(read('src/shared/components/DrillInPageShell.tsx').includes('aria-modal="true"'), 'dialog semantics in shell');
   assert.ok(/isManualEdited[\s\S]{0,400}inAppConfirm/.test(src), 'manual edits confirm before discard');
-  const backdrop = src.slice(src.indexOf('fixed inset-0 z-50 bg-black/60') - 400, src.indexOf('fixed inset-0 z-50 bg-black/60'));
-  assert.ok(backdrop.includes('handleRequestClose'), 'backdrop uses guarded close');
+  assert.ok(src.includes('onBack={() => void handleRequestClose()}'), 'back uses guarded close');
 });
 
 // P3-46: lives-out ends report passed from >=60% accuracy, like the

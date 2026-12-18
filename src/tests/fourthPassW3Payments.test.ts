@@ -58,8 +58,14 @@ check('F2: clearing one student keeps the other student paid and the lesson part
   const next = removeStudentPaymentFromLessons([lesson, other], { studentId: 'stA', groupId: 'g1', lessonIds: ['l1'] });
   assert.notEqual(next[0], lesson, 'the cleared lesson must be a new object');
   assert.equal(next[1], other, 'an untouched lesson must keep its reference');
-  assert.equal(next[0].studentPayments?.['stA'], undefined, 'top-level entry must be gone');
-  assert.equal((next[0].report?.studentPayments as any)?.['stA'], undefined, 'report entry must be gone');
+  // R20-finance1: explicit pending entry (not deletion) so offline-paid-
+  // by-rule cannot hide the reopened debt.
+  assert.equal(next[0].studentPayments?.['stA']?.paymentStatus, 'pending');
+  assert.equal(next[0].studentPayments?.['stA']?.amountPaid, 0);
+  assert.equal(next[0].studentPayments?.['stA']?.amountDue, 400);
+  assert.equal((next[0].studentPayments?.['stA'] as any)?.explicitUnpaid, true);
+  assert.equal((next[0].report?.studentPayments as any)?.['stA']?.paymentStatus, 'pending');
+  assert.equal((next[0].report?.studentPayments as any)?.['stA']?.amountPaid, 0);
   assert.equal((next[0].studentPayments as any)?.['stB']?.paymentStatus, 'paid', 'the other student stays paid');
   assert.equal(next[0].paymentStatus, 'partial', 'lesson drops back to partial, not paid');
   assert.equal(next[0].amountPaid, 400, 'aggregate amount is the remaining student only');
@@ -80,8 +86,9 @@ check('F2: clearing the only student reopens the lesson as pending with 0 paid',
   const next = removeStudentPaymentFromLessons([lesson], { studentId: 'stA', lessonIds: ['l1'] });
   assert.equal(next[0].paymentStatus, 'pending');
   assert.equal(next[0].amountPaid, 0);
-  assert.deepEqual(next[0].studentPayments, {});
-  assert.deepEqual(next[0].report?.studentPayments, {});
+  assert.equal(next[0].studentPayments?.['stA']?.paymentStatus, 'pending', 'R20: explicit pending, not {}');
+  assert.equal(next[0].studentPayments?.['stA']?.amountDue, 400);
+  assert.equal((next[0].report?.studentPayments as any)?.['stA']?.paymentStatus, 'pending');
 });
 
 check('F2: an exempted entry is never cleared, and a lesson without the entry is untouched', () => {

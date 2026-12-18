@@ -63,7 +63,10 @@ check('Electron main: validated whatsapp: only, wa.me/group rewrite, no raw pass
   assert.ok(main.includes("/^\\d{6,15}$/"), 'phone must be 6-15 digits');
   // whatsapp: is not in the generic allowlist; only the reconstructed URL opens.
   assert.ok(main.includes("new Set(['https:', 'http:', 'mailto:', 'tel:'])"));
-  assert.ok(main.includes('shell.openExternal(desktopWhatsApp)'));
+  // Pass3 P3-4: opens via the fallback helper (wa.me if no handler),
+  // still only the reconstructed whatsapp: URL, never raw passthrough.
+  assert.ok(main.includes('openExternalWithFallback('));
+  assert.ok(main.includes('whatsappHttpsFallback(desktopWhatsApp)'));
 });
 
 check('hardcoded phone wa.me links now go through the builder', () => {

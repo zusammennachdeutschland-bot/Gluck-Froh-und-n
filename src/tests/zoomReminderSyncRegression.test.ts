@@ -333,8 +333,6 @@ async function runZoomReminderSyncRegressionTests() {
       { ...updateRes.updatedSession!, id: 'neg_superseded', syncState: 'superseded' as any },
       { ...updateRes.updatedSession!, id: 'neg_empty_url', syncState: 'synced', zoomJoinUrl: '   ' },
       { ...updateRes.updatedSession!, id: 'neg_deleted', syncState: 'synced', deleted: true },
-      { ...updateRes.updatedSession!, id: 'neg_manual', syncState: 'synced', meetingSource: 'manual' },
-      { ...updateRes.updatedSession!, id: 'neg_legacy', syncState: 'synced', meetingSource: 'legacy_migrated' },
       { ...updateRes.updatedSession!, id: 'neg_other_grp', groupId: 'grp_other', syncState: 'synced' }
     ];
 
@@ -351,6 +349,22 @@ async function runZoomReminderSyncRegressionTests() {
         `Warning must stay visible for invalid/blocked session ${badSession.id}`
       );
     }
+
+    // R20-calendar25: a saved manual Zoom link is valid and resolves
+    // (no warning) — it used to be treated as unresolved.
+    const manualResolved = resolveActiveZoomLinkForLesson({
+      group,
+      lesson: exactLesson,
+      groupWeeklySessions: [{ ...updateRes.updatedSession!, id: 'manual_ok', syncState: 'synced', meetingSource: 'manual' }]
+    });
+    assert.notEqual(manualResolved, '', 'manual-source session link must resolve');
+    const legacyResolved = resolveActiveZoomLinkForLesson({
+      group,
+      lesson: exactLesson,
+      groupWeeklySessions: [{ ...updateRes.updatedSession!, id: 'legacy_ok', syncState: 'synced', meetingSource: 'legacy_migrated' }]
+    });
+    assert.notEqual(legacyResolved, '', 'legacy-migrated saved link must resolve too');
+    assert.equal(shouldShowZoomSyncWarning({ isOnline: true, resolvedZoomLink: manualResolved }), false);
 
     // Legacy fallback fields on group/lesson must NEVER silence the warning
     const legacyOnlyResolved = resolveActiveZoomLinkForLesson({

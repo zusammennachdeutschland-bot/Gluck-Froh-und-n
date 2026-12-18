@@ -191,10 +191,16 @@ async function run() {
     orchestrator.runSyncMergeExclusive(async () => { order.push('sync'); })
   ]);
   assert.deepEqual(order, ['restore', 'sync'], '20: merge queue serializes restore vs sync');
-  for (const name of ['handleRestoreAutoSnapshot', 'handleRestoreEmergencyBackup', 'triggerExecuteRestore', 'handleUndoLastRestore']) {
+  for (const name of ['handleRestoreAutoSnapshot', 'handleRestoreEmergencyBackup', 'handleUndoLastRestore']) {
     assert.ok(sbc.includes(`runSyncMergeExclusive(() => ${name}Locked`),
       `20: ${name} runs inside the sync merge lock`);
   }
+  // Fix10 worship: selective restore gained a synchronous busy guard
+  // (aria-disabled double-tap protection); the locked call is now an
+  // async wrapper that clears the guard in finally — still inside
+  // runSyncMergeExclusive, never outside it.
+  assert.ok(sbc.includes('void runSyncMergeExclusive(async () => {\n      try {\n        await triggerExecuteRestoreLocked();\n      } finally {\n        selectiveRestoreBusyRef.current = false;'),
+    '20: triggerExecuteRestore runs inside the sync merge lock');
   assert.ok(appCtx.includes('runSyncMergeExclusive(runImport)'),
     '20: importBackupFile runs inside the sync merge lock');
   assert.equal((sbc.match(/alreadyLocked: true/g) || []).length, 2,

@@ -84,12 +84,21 @@ export function inferSetKind(set?: Partial<LernstudioSet> | null): LernstudioSet
   return 'vocab';
 }
 
+/** Review20 pass2 #8: inner field caps — a pasted/model exercise with
+ * tens of thousands of chars per field must not pass just because the
+ * whole JSON stayed under the total cap. Generous vs real content. */
+const capField = (v: unknown, max: number): string => String(v ?? '').trim().slice(0, max);
+export const MAX_GRAMMAR_QUESTION_CHARS = 2000;
+export const MAX_GRAMMAR_ANSWER_CHARS = 500;
+export const MAX_GRAMMAR_OPTIONS = 8;
+export const MAX_GRAMMAR_TOKENS = 30;
+
 export function normalizeGrammarRule(raw: any, index = 0): GrammarRule | null {
   if (!raw || typeof raw !== 'object') return null;
-  const title = String(raw.title || raw.titleAr || raw.titleDe || raw.titleEn || `قاعدة ${index + 1}`).trim();
-  const summaryAr = String(raw.summaryAr || raw.summary || raw.explanationAr || raw.explanation || '').trim();
-  const summaryDe = raw.summaryDe ? String(raw.summaryDe).trim() : undefined;
-  const summaryEn = raw.summaryEn ? String(raw.summaryEn).trim() : undefined;
+  const title = capField(raw.title || raw.titleAr || raw.titleDe || raw.titleEn || `قاعدة ${index + 1}`, 300);
+  const summaryAr = capField(raw.summaryAr || raw.summary || raw.explanationAr || raw.explanation || '', 4000);
+  const summaryDe = raw.summaryDe ? capField(raw.summaryDe, 4000) : undefined;
+  const summaryEn = raw.summaryEn ? capField(raw.summaryEn, 4000) : undefined;
   if (!title && !summaryAr && !summaryDe && !summaryEn) return null;
 
   let table: GrammarRule['table'] | undefined;
@@ -99,47 +108,48 @@ export function normalizeGrammarRule(raw: any, index = 0): GrammarRule | null {
     Array.isArray(raw.table.headers) &&
     Array.isArray(raw.table.rows)
   ) {
-    const headers = raw.table.headers.map((h: any) => String(h || '').trim());
+    const headers = raw.table.headers.slice(0, 12).map((h: any) => capField(h, 200));
     const rows = raw.table.rows
       .filter((r: any) => Array.isArray(r))
-      .map((r: any[]) => r.map((cell) => String(cell ?? '').trim()));
+      .slice(0, 30)
+      .map((r: any[]) => r.slice(0, 12).map((cell) => capField(cell, 200)));
     if (headers.length > 0 && rows.length > 0) {
       table = { headers, rows };
     }
   }
 
   return {
-    id: String(raw.id || `rule_${index + 1}`).trim(),
+    id: capField(raw.id || `rule_${index + 1}`, 100),
     title,
-    ...(raw.titleAr ? { titleAr: String(raw.titleAr).trim() } : {}),
-    ...(raw.titleDe ? { titleDe: String(raw.titleDe).trim() } : {}),
-    ...(raw.titleEn ? { titleEn: String(raw.titleEn).trim() } : {}),
+    ...(raw.titleAr ? { titleAr: capField(raw.titleAr, 300) } : {}),
+    ...(raw.titleDe ? { titleDe: capField(raw.titleDe, 300) } : {}),
+    ...(raw.titleEn ? { titleEn: capField(raw.titleEn, 300) } : {}),
     summaryAr: summaryAr || summaryDe || summaryEn || title,
     ...(summaryDe ? { summaryDe } : {}),
     ...(summaryEn ? { summaryEn } : {}),
-    ...(raw.pattern ? { pattern: String(raw.pattern).trim() } : {}),
+    ...(raw.pattern ? { pattern: capField(raw.pattern, 500) } : {}),
     ...(table ? { table } : {}),
-    ...(raw.tipAr ? { tipAr: String(raw.tipAr).trim() } : {}),
-    ...(raw.tipDe ? { tipDe: String(raw.tipDe).trim() } : {}),
-    ...(raw.tipEn ? { tipEn: String(raw.tipEn).trim() } : {})
+    ...(raw.tipAr ? { tipAr: capField(raw.tipAr, 1000) } : {}),
+    ...(raw.tipDe ? { tipDe: capField(raw.tipDe, 1000) } : {}),
+    ...(raw.tipEn ? { tipEn: capField(raw.tipEn, 1000) } : {})
   };
 }
 
 export function normalizeGrammarExample(raw: any, index = 0): GrammarExample | null {
   if (!raw || typeof raw !== 'object') return null;
-  const german = String(raw.german || raw.de || raw.sentence || '').trim();
-  const arabic = String(raw.arabic || raw.ar || raw.translation || '').trim();
+  const german = capField(raw.german || raw.de || raw.sentence || '', 1000);
+  const arabic = capField(raw.arabic || raw.ar || raw.translation || '', 1000);
   if (!german) return null;
 
   return {
-    id: String(raw.id || `gex_${index + 1}`).trim(),
+    id: capField(raw.id || `gex_${index + 1}`, 100),
     german,
-    arabic: arabic || (raw.english ? String(raw.english).trim() : german),
-    ...(raw.english ? { english: String(raw.english).trim() } : {}),
-    ...(raw.highlight ? { highlight: String(raw.highlight).trim() } : {}),
-    ...(raw.noteAr ? { noteAr: String(raw.noteAr).trim() } : {}),
-    ...(raw.noteDe ? { noteDe: String(raw.noteDe).trim() } : {}),
-    ...(raw.noteEn ? { noteEn: String(raw.noteEn).trim() } : {})
+    arabic: arabic || (raw.english ? capField(raw.english, 1000) : german),
+    ...(raw.english ? { english: capField(raw.english, 1000) } : {}),
+    ...(raw.highlight ? { highlight: capField(raw.highlight, 300) } : {}),
+    ...(raw.noteAr ? { noteAr: capField(raw.noteAr, 1000) } : {}),
+    ...(raw.noteDe ? { noteDe: capField(raw.noteDe, 1000) } : {}),
+    ...(raw.noteEn ? { noteEn: capField(raw.noteEn, 1000) } : {})
   };
 }
 
@@ -197,8 +207,8 @@ export function normalizeGrammarExercise(
 ): GrammarExercise | null {
   if (!raw || typeof raw !== 'object') return null;
   const allowAnswerless = Boolean(normalizeOptions?.allowAnswerless);
-  const question = String(raw.question || raw.sentenceWithBlank || raw.faultySentence || raw.prompt || '').trim();
-  const correctAnswer = String(raw.correctAnswer || '').trim();
+  const question = capField(raw.question || raw.sentenceWithBlank || raw.faultySentence || raw.prompt || '', MAX_GRAMMAR_QUESTION_CHARS);
+  const correctAnswer = capField(raw.correctAnswer || '', MAX_GRAMMAR_ANSWER_CHARS);
   if (!question || (!correctAnswer && !allowAnswerless)) return null;
 
   const rawType = String(raw.type || '').trim();
@@ -211,7 +221,13 @@ export function normalizeGrammarExercise(
     : 'multiple_choice';
 
   let options: string[] | undefined = Array.isArray(raw.options)
-    ? Array.from(new Set(raw.options.map((o: any) => String(o || '').trim()).filter(Boolean)))
+    ? Array.from(
+        new Set(
+          raw.options
+            .map((o: any) => capField(o, MAX_GRAMMAR_ANSWER_CHARS))
+            .filter(Boolean)
+        )
+      )
     : undefined;
 
   if (
@@ -223,16 +239,22 @@ export function normalizeGrammarExercise(
     if (!options.some((o) => o.toLowerCase() === correctAnswer.toLowerCase())) {
       options = [correctAnswer, ...options];
     }
+    // Cap AFTER ensuring the correct answer is present (pass2 #8:
+    // slice-then-unshift produced 9 options).
+    options = options.slice(0, MAX_GRAMMAR_OPTIONS);
   }
   if (type === 'short_answer' && options && options.length === 0) {
     options = undefined;
   }
 
   let tokens: string[] | undefined = Array.isArray(raw.tokens)
-    ? raw.tokens.map((t: any) => String(t || '').trim()).filter(Boolean)
+    ? raw.tokens
+        .slice(0, MAX_GRAMMAR_TOKENS)
+        .map((t: any) => capField(t, 100))
+        .filter(Boolean)
     : undefined;
   if (type === 'sentence_ordering' && (!tokens || tokens.length < 2) && correctAnswer) {
-    const splitTokens = correctAnswer.split(/\s+/).filter(Boolean);
+    const splitTokens = correctAnswer.split(/\s+/).filter(Boolean).slice(0, MAX_GRAMMAR_TOKENS);
     if (splitTokens.length >= 2) {
       tokens = [...splitTokens];
     }
@@ -242,7 +264,12 @@ export function normalizeGrammarExercise(
     correctAnswer && Array.isArray(raw.acceptedAnswers)
       ? Array.from(
           new Set(
-            [correctAnswer, ...raw.acceptedAnswers.map((a: any) => String(a || '').trim())].filter(Boolean)
+            [
+              correctAnswer,
+              ...raw.acceptedAnswers
+                .slice(0, 9)
+                .map((a: any) => capField(a, MAX_GRAMMAR_ANSWER_CHARS))
+            ].filter(Boolean)
           )
         )
       : undefined;
@@ -251,24 +278,24 @@ export function normalizeGrammarExercise(
     raw.source === 'generated' ? 'generated' : raw.source === 'original' ? 'original' : defaultSource;
 
   return {
-    id: String(raw.id || `gexq_${Date.now()}_${index}`).trim(),
+    id: capField(raw.id || `gexq_${Date.now()}_${index}`, 100),
     type,
-    ...(raw.prompt ? { prompt: String(raw.prompt).trim() } : {}),
+    ...(raw.prompt ? { prompt: capField(raw.prompt, MAX_GRAMMAR_QUESTION_CHARS) } : {}),
     question,
-    ...(raw.sentenceWithBlank ? { sentenceWithBlank: String(raw.sentenceWithBlank).trim() } : {}),
-    ...(raw.faultySentence ? { faultySentence: String(raw.faultySentence).trim() } : {}),
+    ...(raw.sentenceWithBlank ? { sentenceWithBlank: capField(raw.sentenceWithBlank, MAX_GRAMMAR_QUESTION_CHARS) } : {}),
+    ...(raw.faultySentence ? { faultySentence: capField(raw.faultySentence, MAX_GRAMMAR_QUESTION_CHARS) } : {}),
     ...(tokens && tokens.length > 0 ? { tokens } : {}),
     ...(options && options.length > 0 ? { options } : {}),
     correctAnswer,
     ...(acceptedAnswers && acceptedAnswers.length > 1 ? { acceptedAnswers } : {}),
-    ...(raw.explanation ? { explanation: String(raw.explanation).trim() } : {}),
-    ...(raw.explanationAr ? { explanationAr: String(raw.explanationAr).trim() } : {}),
-    ...(raw.explanationDe ? { explanationDe: String(raw.explanationDe).trim() } : {}),
-    ...(raw.explanationEn ? { explanationEn: String(raw.explanationEn).trim() } : {}),
-    ...(raw.ruleRef ? { ruleRef: String(raw.ruleRef).trim() } : {}),
+    ...(raw.explanation ? { explanation: capField(raw.explanation, 2000) } : {}),
+    ...(raw.explanationAr ? { explanationAr: capField(raw.explanationAr, 2000) } : {}),
+    ...(raw.explanationDe ? { explanationDe: capField(raw.explanationDe, 2000) } : {}),
+    ...(raw.explanationEn ? { explanationEn: capField(raw.explanationEn, 2000) } : {}),
+    ...(raw.ruleRef ? { ruleRef: capField(raw.ruleRef, 100) } : {}),
     source,
     ...(raw.isUncertain ? { isUncertain: true } : {}),
-    ...(raw.uncertaintyReason ? { uncertaintyReason: String(raw.uncertaintyReason).trim() } : {})
+    ...(raw.uncertaintyReason ? { uncertaintyReason: capField(raw.uncertaintyReason, 500) } : {})
   };
 }
 
@@ -315,23 +342,23 @@ export function normalizeGrammarContent(
     raw.origin === 'builtin' ? 'builtin' : raw.origin === 'teacher_created' ? 'teacher_created' : defaultOrigin;
 
   return {
-    lessonTitle: String(raw.lessonTitle || raw.lessonTitleAr || raw.lessonTitleDe || fallbackTitle).trim(),
-    ...(raw.lessonTitleAr ? { lessonTitleAr: String(raw.lessonTitleAr).trim() } : {}),
-    ...(raw.lessonTitleDe ? { lessonTitleDe: String(raw.lessonTitleDe).trim() } : {}),
-    ...(raw.lessonTitleEn ? { lessonTitleEn: String(raw.lessonTitleEn).trim() } : {}),
-    grammarTopic: String(raw.grammarTopic || raw.grammarTopicDe || raw.grammarTopicAr || fallbackTopic).trim(),
-    ...(raw.grammarTopicAr ? { grammarTopicAr: String(raw.grammarTopicAr).trim() } : {}),
-    ...(raw.grammarTopicDe ? { grammarTopicDe: String(raw.grammarTopicDe).trim() } : {}),
-    ...(raw.grammarTopicEn ? { grammarTopicEn: String(raw.grammarTopicEn).trim() } : {}),
-    explanationAr: String(raw.explanationAr || raw.explanation || raw.explanationDe || raw.explanationEn || '').trim(),
-    ...(raw.explanationDe ? { explanationDe: String(raw.explanationDe).trim() } : {}),
-    ...(raw.explanationEn ? { explanationEn: String(raw.explanationEn).trim() } : {}),
+    lessonTitle: capField(raw.lessonTitle || raw.lessonTitleAr || raw.lessonTitleDe || fallbackTitle, 300),
+    ...(raw.lessonTitleAr ? { lessonTitleAr: capField(raw.lessonTitleAr, 300) } : {}),
+    ...(raw.lessonTitleDe ? { lessonTitleDe: capField(raw.lessonTitleDe, 300) } : {}),
+    ...(raw.lessonTitleEn ? { lessonTitleEn: capField(raw.lessonTitleEn, 300) } : {}),
+    grammarTopic: capField(raw.grammarTopic || raw.grammarTopicDe || raw.grammarTopicAr || fallbackTopic, 300),
+    ...(raw.grammarTopicAr ? { grammarTopicAr: capField(raw.grammarTopicAr, 300) } : {}),
+    ...(raw.grammarTopicDe ? { grammarTopicDe: capField(raw.grammarTopicDe, 300) } : {}),
+    ...(raw.grammarTopicEn ? { grammarTopicEn: capField(raw.grammarTopicEn, 300) } : {}),
+    explanationAr: capField(raw.explanationAr || raw.explanation || raw.explanationDe || raw.explanationEn || '', 8000),
+    ...(raw.explanationDe ? { explanationDe: capField(raw.explanationDe, 8000) } : {}),
+    ...(raw.explanationEn ? { explanationEn: capField(raw.explanationEn, 8000) } : {}),
     rules,
     examples,
     exercises,
     origin,
     ...(pageImageRefs && pageImageRefs.length > 0 ? { pageImageRefs } : {}),
-    ...(raw.sourceBookInfo ? { sourceBookInfo: String(raw.sourceBookInfo).trim() } : {}),
+    ...(raw.sourceBookInfo ? { sourceBookInfo: capField(raw.sourceBookInfo, 500) } : {}),
     ...(raw.extractionConfidenceNote
       ? { extractionConfidenceNote: String(raw.extractionConfidenceNote).trim() }
       : {})

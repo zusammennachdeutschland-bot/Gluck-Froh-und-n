@@ -76,8 +76,8 @@ check('group invite converts only when external app is in play', () => {
   assert.equal(buildWhatsAppGroupUrl(invite, off), invite);
   assert.equal(buildWhatsAppGroupUrl('chat.whatsapp.com/AbCdEfGhIjKlMnOpQrStUv', on), 'whatsapp://chat/?code=AbCdEfGhIjKlMnOpQrStUv');
   // Not an invite / bad code: untouched, never a guessed scheme URL.
-  assert.equal(buildWhatsAppGroupUrl('https://example.com/AbCdEfGhIjKlMnOpQrStUv', on), 'https://example.com/AbCdEfGhIjKlMnOpQrStUv');
-  assert.equal(buildWhatsAppGroupUrl('https://chat.whatsapp.com/short', on), 'https://chat.whatsapp.com/short');
+  assert.equal(buildWhatsAppGroupUrl('https://example.com/AbCdEfGhIjKlMnOpQrStUv', on), '', 'pass2: invalid invite never opens');
+  assert.equal(buildWhatsAppGroupUrl('https://chat.whatsapp.com/short', on), '', 'pass2: short code rejected');
   assert.equal(buildWhatsAppGroupUrl('', on), '');
 });
 

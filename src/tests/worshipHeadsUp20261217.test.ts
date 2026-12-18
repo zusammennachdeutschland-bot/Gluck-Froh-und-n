@@ -7,6 +7,10 @@
  *    ids because Android freezes channel behaviour at first
  *    creation (re-creating v1 with new values is ignored, and a
  *    demoted v1 stays demoted); v1 ids are deleted on init.
+ *    Review20: adhan alone bumped v2->v3 — the native fallback
+ *    could create worship_adhan_v2 soundless before the app ever
+ *    opened, freezing it silent; v2 joins the legacy delete list.
+ *    Reminder/sahoor/azkar stay v2 (never poisoned).
  *  - native full-adhan notification was a silent (sound=null),
  *    vibration-less, full-screen-intent-less FGS notification:
  *    non-interruptive, shade-only; the direct startActivity for
@@ -59,13 +63,17 @@ check('every worship channel floats: importance >= 4, sound + vibration', () => 
     'azkar was the shade-only channel (importance 3, no vibration)');
 });
 
-check('fresh v2 channel ids, legacy v1 ids disjoint and deleted on init', () => {
-  for (const id of Object.values(WORSHIP_CHANNELS)) {
-    assert.ok(id.endsWith('_v2'), `${id} is not a fresh v2 id`);
+check('fresh channel ids (adhan v3, rest v2), legacy ids disjoint + deleted', () => {
+  assert.equal(WORSHIP_CHANNELS.adhan, 'worship_adhan_v3',
+    'adhan not bumped past the possibly-soundless v2');
+  for (const [kind, id] of Object.entries(WORSHIP_CHANNELS)) {
+    if (kind !== 'adhan') {
+      assert.ok(id.endsWith('_v2'), `${id} is not a fresh v2 id`);
+    }
     assert.ok(!LEGACY_WORSHIP_CHANNEL_IDS.includes(id));
   }
   assert.deepEqual([...LEGACY_WORSHIP_CHANNEL_IDS].sort(), [
-    'worship_adhan_v1', 'worship_azkar_v1',
+    'worship_adhan_v1', 'worship_adhan_v2', 'worship_azkar_v1',
     'worship_reminder_v1', 'worship_sahoor_v1',
   ]);
   const src = read('src/services/worship/worshipNotifications.ts');
@@ -75,7 +83,7 @@ check('fresh v2 channel ids, legacy v1 ids disjoint and deleted on init', () => 
   assert.ok(!/vibration:\s*false/.test(src), 'a worship channel lost vibration');
 });
 
-check('plan posts every kind to its v2 channel', () => {
+check('plan posts every kind to its channel (adhan v3, rest v2)', () => {
   // Ramadan morning: adhan + before-prayer + sahoor + azkar all plan.
   const now = cairoInstant('2026-03-01', 30);
   const plan = planWorshipNotifications({
@@ -89,7 +97,8 @@ check('plan posts every kind to its v2 channel', () => {
   for (const item of plan) {
     assert.equal(item.channelId, WORSHIP_CHANNELS[item.kind],
       `${item.kind} planned on ${item.channelId}`);
-    assert.ok(item.channelId.endsWith('_v2'));
+    assert.ok(item.channelId.endsWith(item.kind === 'adhan' ? '_v3' : '_v2'),
+      `${item.kind} on ${item.channelId}`);
   }
 });
 
@@ -115,12 +124,15 @@ check('manifest declares full-screen intent + exact alarm + notifications', () =
   assert.ok(manifest.includes('android.permission.POST_NOTIFICATIONS'));
 });
 
-check('exact-alarm denial falls back instead of scheduling zero', () => {
+check('exact-alarm denial: exact-only native alarms, heads-up fallback (R20 P1-1)', () => {
   const plugin = read('android/app/src/main/java/com/glueck/app/WorshipPlugin.java');
   assert.ok(plugin.includes('canScheduleExactAlarms()'),
     'plugin never checks exact-alarm permission');
-  assert.ok(plugin.includes('setAndAllowWhileIdle'),
-    'no inexact fallback: SecurityException used to eat every alarm');
+  // The inexact fallback crashed the FGS receiver; denial now schedules
+  // zero native alarms and JS keeps the Capacitor heads-up adhan.
+  assert.ok(!plugin.includes('am.setAndAllowWhileIdle'),
+    'inexact fallback is back: it crashed the foreground-service receiver');
+  assert.ok(plugin.includes('setExactAndAllowWhileIdle'));
   assert.ok(plugin.includes('exactAllowed'));
 });
 

@@ -15,6 +15,7 @@ import { GameSetupConfig } from '../LernstudioGameSetupScreen';
 import { GameStageBanner, SharedVictoryTrophyArt } from '../GameArtAssets';
 import { useGameEffects } from '../effects/useGameEffects';
 import { GameEffectsOverlay, GameSettingsControls } from '../effects/GameEffectsOverlay';
+import { overlayInHiddenBranch } from '../../backNavigation';
 import {
   ArrowLeft,
   RotateCcw,
@@ -350,6 +351,9 @@ export const LernstudioBasketCatchGame: React.FC<Props> = ({
   // Keyboard Navigation Controls
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      // Pass10 P3-2: hidden behind a drill-in page — arrows belong
+      // to the visible page, not the basket behind it.
+      if (containerRef.current && overlayInHiddenBranch(containerRef.current)) return;
       if (e.key === 'ArrowLeft') {
         setBasketXPercent((x) => {
           const next = Math.max(10, x - 7);

@@ -228,28 +228,21 @@ function runHomeworkFollowUpRedesignAssertions(rootDir: string): void {
   assert.equal((modalSrc.match(/return createPortal\(/g) || []).length, 2, 'Follow-up modal must portal both its detail and list returns');
   assert.equal((modalSrc.match(/, document\.body\);/g) || []).length, 2, 'Follow-up modal must close both portals on document.body');
 
-  // Top-anchored sheet (was a bottom sheet: items-end + rounded-t-[28px]).
-  // Modal-top audit 2026-12-04: the sheets were flush against the viewport
-  // top (card top 0px, header 12px at 430x900) — same defect as the homework
-  // creation modal. Same fix: 32px top gap (pt-8) + fully rounded corners;
-  // the sheets stay top-anchored with their drag handles.
-  assert.ok(!modalSrc.includes('items-end'), 'Follow-up modal must not anchor to the bottom (items-end)');
-  assert.ok(!modalSrc.includes('rounded-t-[28px]'), 'Follow-up modal must not use the bottom-sheet top rounding');
-  assert.equal((modalSrc.match(/flex items-start justify-center pt-8 font-sans/g) || []).length, 2, 'Both follow-up views must be top-anchored with a 32px top gap (pt-8)');
-  assert.ok(!modalSrc.includes('rounded-b-3xl'), 'Follow-up sheets must be fully rounded now that they float with a top gap (no rounded-b-3xl)');
-  assert.ok(modalSrc.includes('bg-surface w-full max-w-lg rounded-2xl shadow-2xl overflow-hidden animate-scale-up flex flex-col max-h-[88vh]'), 'Follow-up detail sheet must be rounded-2xl, max-h 88vh');
-  assert.ok(modalSrc.includes('bg-surface w-full max-w-lg rounded-2xl shadow-2xl overflow-hidden animate-scale-up flex flex-col max-h-[80vh]'), 'Follow-up list sheet must be rounded-2xl, max-h 80vh (unchanged height — it already fit with the top gap)');
-  assert.equal((modalSrc.match(/mx-auto mt-2 h-1 w-10 shrink-0 rounded-full bg-slate-300/g) || []).length, 2, 'Both follow-up sheets must show the drag handle');
-
-  // Compact rows + scroll clearance so rows never flow under the dock.
-  assert.ok(modalSrc.includes('className="p-2 pb-24 overflow-y-auto"'), 'Follow-up list must have bottom padding clearing the dock');
-  assert.ok(modalSrc.includes('className="p-2.5 sm:p-3 pb-24 overflow-y-auto space-y-4"'), 'Follow-up detail body must have bottom padding clearing the dock');
+  // Cards-to-pages (2026-12-17): list + detail are drill-in pages —
+  // no sheet anchoring, backdrop, drag handle or dock clearance (the
+  // page covers the dock); detail back returns to the list.
+  assert.ok(modalSrc.includes('pageId="homework-followup"'), 'Follow-up list must be a drill-in page');
+  assert.ok(modalSrc.includes('pageId="homework-followup-detail"'), 'Follow-up detail must be a drill-in page');
+  assert.ok(!modalSrc.includes('backdrop-blur'), 'Follow-up pages must not keep a modal backdrop');
+  assert.ok(!modalSrc.includes('mx-auto mt-2 h-1 w-10'), 'Follow-up pages must not keep sheet drag handles');
+  assert.ok(modalSrc.includes('className="p-2 pb-6 overflow-y-auto"'), 'Follow-up list page body padding');
+  assert.ok(modalSrc.includes('className="p-2.5 sm:p-3 pb-6 overflow-y-auto space-y-4"'), 'Follow-up detail page body padding');
   assert.ok(modalSrc.includes('gap-2 p-2.5 hover:bg-slate-50'), 'Follow-up rows must be compact (p-2.5)');
 
   // Theme colors: "Heute" solid primary, other dates primary-soft, back link + card primary.
   assert.ok(modalSrc.includes("p.isToday ? 'bg-primary text-white' : 'bg-primary-soft text-primary'"), 'Follow-up date pill must be solid primary for today, primary-soft otherwise');
   assert.ok(!modalSrc.includes('text-xs font-black bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-400 px-2 py-1 rounded-md shrink-0'), 'Follow-up date pill must not use the fixed amber (the same amber classes on the \'not set\' link warning badge stay)');
-  assert.ok(modalSrc.includes('className="text-[10px] sm:text-xs font-bold text-primary mb-0.5'), 'Follow-up back link must use the theme primary, not emerald');
+  assert.ok(modalSrc.includes("backLabel={_t('عودة للقائمة'"), 'Follow-up detail back (icon-only shell button) returns to the list');
   assert.ok(modalSrc.includes('className="bg-primary-soft border border-primary-border p-2.5 rounded-xl space-y-2"'), 'Follow-up lesson/homework card must use primary-soft, not amber-50');
   assert.ok(!modalSrc.includes('bg-amber-50/90'), 'Follow-up lesson/homework card must not use amber-50');
   // Amber kept only for the genuine warning chip (needs-follow-up count).
@@ -264,14 +257,11 @@ function runHomeworkFollowUpRedesignAssertions(rootDir: string): void {
   assert.ok(queueSrc.includes("import { createPortal } from 'react-dom';"), 'Queue modal must import createPortal from react-dom');
   assert.ok(queueSrc.includes('return createPortal('), 'Queue modal must render via createPortal');
   assert.ok(queueSrc.includes(', document.body);'), 'Queue modal must portal to document.body');
-  // Push-7 design kept (top-anchored sheet + drag handle + all-sent logic);
-  // modal-top audit 2026-12-04 applied the same fix as the homework modal:
-  // 32px top gap (pt-8) + fully rounded corners + max-h 88vh (was flush at
-  // 0px / header 13px at 430x900).
-  assert.ok(queueSrc.includes('isAllSent'), 'Queue modal must keep the push-7 all-sent success logic');
-  assert.ok(queueSrc.includes('flex items-start justify-center pt-8 overflow-hidden'), 'Queue modal must keep the push-7 top-anchored sheet with a 32px top gap (pt-8)');
-  assert.ok(queueSrc.includes('rounded-2xl shadow-2xl flex flex-col max-h-[88vh]'), 'Queue modal sheet must be fully rounded, max-h 88vh');
-  assert.ok(!queueSrc.includes('rounded-b-3xl'), 'Queue modal must not keep the flush-top bottom-only rounding');
+  // Cards-to-pages (2026-12-17): queue is a drill-in page; all-sent
+  // logic unchanged.
+  assert.ok(queueSrc.includes('isAllSent'), 'Queue page must keep the push-7 all-sent success logic');
+  assert.ok(queueSrc.includes('pageId="dispatch-queue"'), 'Queue must be a drill-in page');
+  assert.ok(!queueSrc.includes('backdrop-blur'), 'Queue page must not keep a modal backdrop');
 }
 
 function runVercelVaultSubprocessAssertions(rootDir: string): void {

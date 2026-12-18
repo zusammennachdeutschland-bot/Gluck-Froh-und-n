@@ -493,6 +493,27 @@ export const LernstudioWheelGame: React.FC<Props> = ({
     setActiveTeamIndex(0);
   };
 
+  // Review20 pass2 #1: empty pool backstop (setup blocks this start) —
+  // never spin a wheel with no question behind it.
+  if (questionsPool.length === 0) {
+    return (
+      <div className="p-6 rounded-2xl bg-background text-text-main flex flex-col items-center gap-4" dir={isRtl ? 'rtl' : 'ltr'}>
+        <p className="text-sm font-bold text-center">
+          {isRtl
+            ? 'لا توجد أسئلة من هذا النوع في هذه المجموعة — اختر نوع أسئلة آخر.'
+            : 'This set has no questions of the chosen type — pick another question type.'}
+        </p>
+        <button
+          type="button"
+          onClick={onBack}
+          className="px-4 py-2.5 rounded-xl bg-primary text-white text-xs font-bold cursor-pointer min-h-[44px]"
+        >
+          {isRtl ? 'رجوع' : 'Back'}
+        </button>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-slate-900 text-white flex flex-col font-sans select-none relative overflow-hidden" dir={isRtl ? 'rtl' : 'ltr'}>
       <EffectsOverlay />

@@ -217,8 +217,10 @@ check('48 Ei gets no trailing-underscore mask', () => {
   const ei = res.data!.items!.find((i) => i.german.includes('Ei'));
   assert.ok(!ei?.missingLetterWord, `Ei mask must be empty, got ${ei?.missingLetterWord}`);
   assert.equal(isValidMissingLetterMask('das Ei', 'Ei_'), false);
-  assert.equal(isValidMissingLetterMask('das Ei', '_i'), true);
-  assert.equal(isValidMissingLetterMask('die Katze', 'K_tze'), true);
+  // Review20 pass2 #11: masked letter must be a consonant.
+  assert.equal(isValidMissingLetterMask('das Ei', '_i'), false);
+  assert.equal(isValidMissingLetterMask('die Katze', 'K_tze'), false);
+  assert.equal(isValidMissingLetterMask('die Katze', 'Ka_ze'), true);
   const adapter = read('src/shared/lernstudioQuestionAdapter.ts');
   assert.ok(adapter.includes('isValidMissingLetterMask(item.german, item.missingLetterWord)'));
 });

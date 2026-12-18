@@ -111,7 +111,7 @@ assert.ok(queue.includes("entry.kind === 'parent_report'"), 'pending report carr
 assert.ok(queue.includes('if (morningMode)'), 'morning reminder send stays card-free');
 assert.equal((queue.match(/accompanyReportSend/g) || []).length, 3, 'import + queue + pending');
 
-const summary = read('src/components/ParentSummaryModal.tsx');
-assert.ok(summary.includes('accompanyReportSend'), 'parent summary send carries card');
+// ParentSummaryModal was dead code (never rendered) and was removed in
+// the cards-to-pages conversion (2026-12-17); nothing to pin here.
 
 console.log('reportCardAllReports20261210: all checks passed');

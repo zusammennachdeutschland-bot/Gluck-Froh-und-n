@@ -51,7 +51,11 @@ await check('S8-73 electron pinned to dist/index.html + scheme allowlist', () =>
   assert.ok(main.includes("new Set(['https:', 'http:', 'mailto:', 'tel:'])"), 'external scheme allowlist');
   assert.ok(!main.includes("frameUrl.startsWith('file://')"), 'any-file IPC check gone');
   assert.ok(!main.includes("parsed.protocol === 'file:' ||"), 'any-file navigation gone');
-  assert.ok(!/shell\.openExternal\(url\)/.test(main), 'no unfiltered openExternal');
+  // Pass3 P3-4 helper re-validates the scheme itself before opening
+  // (round2 gates): raw url/rawUrl never reach shell.openExternal.
+  assert.ok(!/shell\.openExternal\((url|rawUrl)\)/.test(main), 'no unfiltered openExternal');
+  assert.ok(main.includes('shell.openExternal(validatedUrl)'), 'helper opens only validated URL');
+  assert.ok(main.includes("parsed.protocol !== 'whatsapp:'"), 'helper scheme re-validation');
 });
 await check('S8-142 basic_text safeStorage backend refused', () => {
   const main = read('electron/main.cjs');

@@ -1250,7 +1250,7 @@ check('parse keeps the Telegram status for every runner state (not just complete
   assert.equal(parseRecordingMirrorDoc('rec_tg', { providers: { telegram: {} } }), null);
 });
 
-check('per-recording Telegram status: uploaded / uploading / held / failed / pending', () => {
+check('per-recording Telegram status: uploaded / uploading / held / failed / pending / ignored', () => {
   const mapFor = (doc: unknown) => {
     const parsed = parseRecordingMirrorDoc('rec_tg', doc);
     return new Map<string, RecordingMirror>(parsed ? [['rec_tg', parsed]] : []);
@@ -1270,6 +1270,10 @@ check('per-recording Telegram status: uploaded / uploading / held / failed / pen
   assert.deepEqual(
     getRecordingTelegramStatus('rec_tg', mapFor(tgDoc('failed', { reason: 'download failed' }))),
     { status: 'failed', telegramUrl: null, reason: 'download failed' }
+  );
+  assert.deepEqual(
+    getRecordingTelegramStatus('rec_tg', mapFor(tgDoc('ignored', { reason: 'nonstandard-title' }))),
+    { status: 'ignored', telegramUrl: null, reason: 'nonstandard-title' }
   );
   // Flood-wait ('blocked') reads as held: not uploaded yet, retried later.
   assert.deepEqual(

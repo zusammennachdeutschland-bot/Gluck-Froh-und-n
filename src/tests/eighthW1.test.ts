@@ -82,8 +82,9 @@ check('S8-14 repair stops without emergency backup; S8-15 single tree', () => {
   const repair = app.slice(app.indexOf('saveEmergencyBackup()'));
   assert.ok(repair.indexOf('return;') < repair.indexOf('setLoadError(false)'), 'returns before mounting empty');
   has(app, "window.matchMedia('(min-width: 768px)')", 'matchMedia tree choice');
-  has(app, '{!isDesktopLayout && (', 'mobile conditional');
-  has(app, '{isDesktopLayout && (', 'desktop conditional');
+  // Review20: single tree via ternaries, not dual conditional trees.
+  has(app, '{isDesktopLayout ? <DesktopSidebar /> : <Header />}', 'mobile/desktop conditional');
+  has(app, '{isDesktopLayout ? null : <BottomNav />}', 'dock mobile only');
   lacks(app, 'md:hidden max-w-lg', 'no CSS-hidden mobile tree');
   lacks(app, 'hidden md:flex h-[100dvh]', 'no CSS-hidden desktop tree');
 });
@@ -137,7 +138,10 @@ check('S8-103 persistence effects depend on bootSettled', () => {
   }
 });
 check('S8-104 avatar cleared only for data URLs', () => {
-  has(ctx, "st.avatarUrl.startsWith('data:')", 'data url only');
+  // R20-data9: inline avatars no longer stripped at boot; total
+  // avatar budget enforced via capInlineAvatars on persist.
+  has(ctx, 'capInlineAvatars(students)', 'avatar budget cap');
+  has(ctx, 'inline avatars are NOT stripped at boot', 'boot keeps avatars');
 });
 
 // S8-105/106 backup
@@ -148,7 +152,7 @@ check('S8-105 export includes internal-only fields', () => {
   }
 });
 check('S8-106 import merges notifications and rolls back tracked writes', () => {
-  has(ctx, "mergeEntities(notifications, data.notifications, 'notifications')", 'merge by id');
+  has(ctx, "mergeEntities(notifications, data.notifications, { entityTypeName: 'notifications'", 'merge by id');
   has(ctx, 'const importRollback = new Map<string, unknown>();', 'rollback map');
   has(ctx, 'for (const [key, prior] of importRollback.entries())', 'rollback applied');
 });

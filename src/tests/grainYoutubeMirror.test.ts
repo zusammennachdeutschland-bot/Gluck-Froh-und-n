@@ -18,6 +18,10 @@ import {
   findSiblings,
   detectPart,
   parseGroupNameFromTitle,
+  isStandardizedMirrorTitle,
+  partitionStandardizedMirrorQueue,
+  buildNonstandardIgnoredMirrorUpdate,
+  applyStandardizedTitleGate,
   buildPlaylistTitle,
   buildVideoTitle,
   buildVideoDescription,
@@ -155,7 +159,44 @@ async function runGrainYoutubeMirrorTests(): Promise<void> {
   assert.equal(parseGroupNameFromTitle('Freitag - 22:00 - Judy Mahmoud'), 'Judy Mahmoud');
   assert.equal(parseGroupNameFromTitle('Freitag - 09:00 - Adam, Saif, Jahia und Farida'), 'Adam, Saif, Jahia und Farida');
   assert.equal(parseGroupNameFromTitle('Freitag - 09:00 - Freitag um 9'), 'Freitag um 9');
-  assert.equal(parseGroupNameFromTitle('No separators here'), '', 'non-standard title → no group, never guessed');
+  // Abdo 2026-12-17: bare/nonstandard titles never enter upload/playlist.
+  assert.equal(parseGroupNameFromTitle('KLasse10'), '', 'bare Klasse title is ignored');
+  assert.equal(parseGroupNameFromTitle('Asser Samie'), '', 'bare name title is ignored');
+  assert.equal(parseGroupNameFromTitle('rital ayman — 2026-12-09 — الجزء الأول'), '');
+  assert.equal(parseGroupNameFromTitle('Friday - 25:00 - Group'), '', 'invalid standardized time is ignored');
+  assert.equal(parseGroupNameFromTitle('Random - 15:00 - Group'), '', 'non-weekday prefix is ignored');
+  assert.equal(isStandardizedMirrorTitle('Friday - 15:00 - Nour und Linda — 2026-12-04 — الجزء الأول'), true,
+    'decorated seeded title with standardized base stays eligible');
+  assert.equal(parseGroupNameFromTitle('test'), '', 'generic title → no group, never guessed');
+  {
+    const gate = partitionStandardizedMirrorQueue([
+      { id: 'bare', title: 'KLasse10' },
+      { id: 'std', title: 'Friday - 15:00 - Nour und Linda' },
+      { id: 'bare2', title: 'Asser Samie' }
+    ]);
+    assert.deepEqual(gate.eligible.map((r: any) => r.id), ['std']);
+    assert.deepEqual(gate.ignored.map((r: any) => r.id), ['bare', 'bare2']);
+    const ignoredDoc = buildNonstandardIgnoredMirrorUpdate({
+      recording: { id: 'bare', title: 'KLasse10', startDatetime: '2026-12-17T10:00:00+02:00', durationSeconds: 100, mediaType: 'video', part: 1 },
+      existing: { providers: { telegram: { status: 'held', reason: 'no-group-in-title' } } },
+      updatedAt: 'TS'
+    });
+    assert.equal(ignoredDoc.status, 'ignored');
+    assert.equal(ignoredDoc.providers.youtube.status, 'ignored');
+    assert.equal(ignoredDoc.providers.dailymotion.status, 'ignored');
+    assert.equal(ignoredDoc.providers.telegram.status, 'ignored');
+    // Already-uploaded Klasse 10: preserve the YouTube artifact exactly;
+    // only providers without an artifact become ignored (no playlisting).
+    const existingYt = { status: 'complete', videoId: 'AAAAAAAAAAA', url: 'https://www.youtube.com/watch?v=AAAAAAAAAAA', playlistTitle: '' };
+    const preserved = buildNonstandardIgnoredMirrorUpdate({
+      recording: { id: 'klasse', title: 'KLasse10', startDatetime: '2026-12-17T10:00:00+02:00', durationSeconds: 100, mediaType: 'video', part: 1 },
+      existing: { status: 'complete', youtubeVideoId: 'AAAAAAAAAAA', providers: { youtube: existingYt, telegram: { status: 'held' } } },
+      updatedAt: 'TS'
+    });
+    assert.deepEqual(preserved.providers.youtube, existingYt);
+    assert.equal(preserved.providers.telegram.status, 'ignored');
+    assert.equal('status' in preserved, false, 'complete top-level status is not overwritten');
+  }
   assert.equal(parseGroupNameFromTitle(''), '');
   assert.equal(buildPlaylistTitle('Jungen 5C'), 'Jungen 5C');
 
@@ -476,8 +517,9 @@ async function runGrainYoutubeMirrorTests(): Promise<void> {
     const noStart = { id: 'seed-nostart', data: { title: 'Freitag - 15:00 - Jungen 5C', durationSeconds: 2400 } };
     const removedWithArtifact = doc({ id: 'seed-retract', data: { startDatetime: '2026-12-04T14:00:00+02:00', removed: true, providers: { youtube: { status: 'complete', videoId: 'BBBBBBBBBBB', url: 'https://www.youtube.com/watch?v=BBBBBBBBBBB' } } } });
     const removedNoArtifact = doc({ id: 'seed-removed-clean', data: { removed: true } });
+    const ignoredNonstandard = { id: 'seed-ignored', data: { title: 'KLasse10', grainTitle: 'KLasse10', startDatetime: '2026-12-04T15:00:00+02:00', durationSeconds: 2400, mediaType: 'video', status: 'ignored', providers: { youtube: { status: 'ignored', reason: 'nonstandard-title' }, dailymotion: { status: 'ignored', reason: 'nonstandard-title' }, telegram: { status: 'ignored', reason: 'nonstandard-title' } } } };
     const seeded = selectSeededRecordings(
-      [bothComplete, tooOld, noStart, removedNoArtifact, ytOnlyComplete, incomplete, removedWithArtifact] as any,
+      [bothComplete, tooOld, noStart, removedNoArtifact, ignoredNonstandard, ytOnlyComplete, incomplete, removedWithArtifact] as any,
       { nowMs, alreadyQueuedIds: new Set(['seed-incomplete']) }
     );
     assert.deepEqual(
@@ -600,6 +642,57 @@ async function runGrainYoutubeMirrorTests(): Promise<void> {
       /forbidden/,
       'a non-404 delete failure throws so the run retries the retraction'
     );
+  }
+
+  // --- Standardized-title gate: ignored once, queue continues ---
+  {
+    const docs: Record<string, any> = {
+      bare: { providers: { telegram: { status: 'held', reason: 'no-group-in-title' } } },
+      klasse: {
+        status: 'complete', youtubeVideoId: 'AAAAAAAAAAA',
+        providers: {
+          youtube: { status: 'complete', videoId: 'AAAAAAAAAAA', url: 'https://www.youtube.com/watch?v=AAAAAAAAAAA' },
+          telegram: { status: 'held', reason: 'no-group-in-title' }
+        }
+      },
+      removed: {
+        removed: true,
+        providers: { youtube: { status: 'complete', videoId: 'BBBBBBBBBBB', url: 'https://www.youtube.com/watch?v=BBBBBBBBBBB' } }
+      }
+    };
+    const writes: string[] = [];
+    const fakeDb: any = {
+      collection: () => ({
+        doc: (id: string) => ({
+          get: async () => ({ exists: !!docs[id], data: () => docs[id] }),
+          set: async (patch: any) => { writes.push(id); docs[id] = { ...docs[id], ...patch }; }
+        })
+      })
+    };
+    const gate = await applyStandardizedTitleGate({
+      db: fakeDb,
+      FieldValue: { serverTimestamp: () => 'TS' },
+      recordings: [
+        { id: 'bare', title: 'Asser Samie', startDatetime: '2026-12-17T10:00:00+02:00', durationSeconds: 1, mediaType: 'video', part: 1 },
+        { id: 'std', title: 'Friday - 15:00 - Nour und Linda', startDatetime: '2026-12-17T11:00:00+02:00', durationSeconds: 1, mediaType: 'video', part: 1 },
+        { id: 'klasse', title: 'KLasse10', startDatetime: '2026-12-17T12:00:00+02:00', durationSeconds: 1, mediaType: 'video', part: 1 },
+        { id: 'removed', title: 'KLasse10', startDatetime: '2026-12-17T13:00:00+02:00', durationSeconds: 1, mediaType: 'video', part: 1 }
+      ]
+    });
+    assert.deepEqual(gate.queue.map((r: any) => r.id), ['std', 'removed'],
+      'standardized continues; removed-with-artifact stays only for retraction');
+    assert.deepEqual(gate.ignoredIds, ['bare', 'klasse']);
+    assert.equal(docs.bare.providers.telegram.status, 'ignored');
+    assert.equal(docs.klasse.providers.youtube.status, 'complete', 'existing Klasse upload preserved');
+    assert.equal(docs.klasse.providers.telegram.status, 'ignored');
+    const writesBefore = writes.length;
+    const again = await applyStandardizedTitleGate({
+      db: fakeDb,
+      FieldValue: { serverTimestamp: () => 'TS2' },
+      recordings: [{ id: 'bare', title: 'Asser Samie', startDatetime: '2026-12-17T10:00:00+02:00', durationSeconds: 1, mediaType: 'video', part: 1 }]
+    });
+    assert.deepEqual(again.queue, []);
+    assert.equal(writes.length, writesBefore, 'already-ignored doc is not rewritten every run');
   }
 
   // --- grainMirrorCommon re-exports: same functions, not copies ---

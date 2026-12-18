@@ -117,6 +117,41 @@ export function isGameStartDisabled(
   return playablePoolCount < minPlayable;
 }
 
+/**
+ * Review20 pass2 #1: does the chosen question type have ANY material in
+ * this set? The old guard covered only 'grammar' with zero exercises —
+ * a pure-grammar set (exercises, no words) still offered de_to_ar /
+ * ar_to_de / audio, whose pool is honestly empty, and Race crashed on
+ * the undefined question. Every type is checked against its own pool.
+ */
+export function isQuestionTypePoolEmpty(
+  questionType: GameSetupConfig['questionType'],
+  pools: {
+    itemCount: number;
+    grammarExerciseCount: number;
+    hasVerbContent: boolean;
+    isArticleSupported: boolean;
+  }
+): boolean {
+  switch (questionType) {
+    case 'grammar':
+      return pools.grammarExerciseCount === 0;
+    case 'de_to_ar':
+    case 'ar_to_de':
+    case 'audio':
+      return pools.itemCount === 0;
+    case 'article':
+      return !pools.isArticleSupported;
+    case 'verb_conjugation':
+    case 'verb_sentence':
+      return !pools.hasVerbContent;
+    case 'mixed':
+      return pools.itemCount === 0 && pools.grammarExerciseCount === 0 && !pools.hasVerbContent;
+    default:
+      return false;
+  }
+}
+
 /** Colour-team default names for the custom_colors roster mode. */
 export function getCustomColorTeamNames(isRtl: boolean): string[] {
   return isRtl
@@ -349,11 +384,22 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
     [questionType, hasGrammar, hasVerbContent]
   );
 
+  // Review20 #14 + pass2 #1: ANY chosen type whose own pool is empty
+  // must not start (grammar with zero exercises, vocab types on a
+  // pure-grammar set, verb types with no verbs, …) — the pool is
+  // honestly empty now, no mixed leak, and games crash/open dead on it.
+  const questionTypePoolEmpty = isQuestionTypePoolEmpty(questionType, {
+    itemCount: totalItemsCount,
+    grammarExerciseCount,
+    hasVerbContent,
+    isArticleSupported
+  });
+
   const handleStartGame = () => {
     // X-P2-14: never start a game with zero playable items — the runner
     // would open a dead-end "no groups" screen. The Start button is also
     // disabled below the N9-S1 minimum; this is the backstop.
-    if (isGameStartDisabled(playablePoolCount, minPlayableForStart)) return;
+    if (questionTypePoolEmpty || isGameStartDisabled(playablePoolCount, minPlayableForStart)) return;
     onStart({
       questionCount,
       questionType,
@@ -395,7 +441,7 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
     descAr: string;
     disabled?: boolean;
   }> = [
-    ...(hasGrammar
+    ...(grammarExerciseCount > 0
       ? [
           {
             id: 'grammar' as const,
@@ -436,14 +482,14 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
       labelAr: '🇩🇪 ⬅️ 🇪🇬 ألماني ⬅️ عربي',
       labelEn: '🇩🇪 ⬅️ 🇪🇬 German to Arabic',
       descAr: 'عرض الكلمة أو المثال بالألمانية وتخمين المعنى العربي',
-      disabled: playablePoolCount === 0
+      disabled: totalItemsCount === 0
     },
     {
       id: 'ar_to_de',
       labelAr: '🇪🇬 ⬅️ 🇩🇪 عربي ⬅️ ألماني',
       labelEn: '🇪🇬 ⬅️ 🇩🇪 Arabic to German',
       descAr: 'عرض المعنى العربي واختيار التعبير الألماني الصحيح',
-      disabled: playablePoolCount === 0
+      disabled: totalItemsCount === 0
     },
     {
       id: 'article',
@@ -459,7 +505,7 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
       labelAr: '🎧 استماع ونطق بصوت ألماني',
       labelEn: '🎧 Listening & Pronunciation',
       descAr: 'الاستماع للصوت الألماني النقي وتخمين المفهوم',
-      disabled: playablePoolCount === 0
+      disabled: totalItemsCount === 0
     }
   ];
 
@@ -1125,7 +1171,7 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
         <button
           type="button"
           onClick={handleStartGame}
-          disabled={isGameStartDisabled(playablePoolCount, minPlayableForStart)}
+          disabled={questionTypePoolEmpty || isGameStartDisabled(playablePoolCount, minPlayableForStart)}
           title={
             isGameStartDisabled(playablePoolCount, minPlayableForStart)
               ? isRtl

@@ -1,4 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { DrillInPageShell } from './DrillInPageShell';
+import { useLocalToast } from '../useLocalToast';
 import { LernstudioSet } from '../../types/lernstudio';
 import { useApp } from '../../context/AppContext';
 import {
@@ -194,6 +196,16 @@ function formatDurationAr(seconds?: number): string {
   return rem > 0 ? `${mins} د ${rem} ث` : `${mins} د`;
 }
 
+/** Review20 pass2 #7: selected ids that no longer exist in the pool. */
+export function countMissingSelectedIds(
+  selectedIds: readonly string[] | undefined,
+  availableIds: Iterable<string>
+): number {
+  if (!selectedIds || selectedIds.length === 0) return 0;
+  const available = new Set(availableIds);
+  return [...new Set(selectedIds)].filter((id) => !available.has(id)).length;
+}
+
 export const LernstudioHomeworkModal: React.FC<Props> = ({
   isOpen,
   onClose,
@@ -285,7 +297,8 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
   const [verbLevelFilter, setVerbLevelFilter] = useState<VerbLevel | 'all'>('all');
   const [newVerbGroupTitle, setNewVerbGroupTitle] = useState('');
   const [newVerbGroupTeacherName, setNewVerbGroupTeacherName] = useState('');
-  const [verbGroupSaveSuccess, setVerbGroupSaveSuccess] = useState<string | null>(null);
+  // Pass10 P3-4: sequenced toast + persistent live region.
+  const { toastMsg: verbGroupSaveSuccess, showToast: showVerbGroupSaveSuccess, clearToast: clearVerbGroupSaveSuccess } = useLocalToast(4000);
 
   const [audienceMode, setAudienceMode] = useState<HomeworkAudienceMode>('open');
   const [selectedGroupId, setSelectedGroupId] = useState<string>(() => filterSelectableGroups(groups)[0]?.id || '');
@@ -527,7 +540,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
       setVocabSetSearchQuery('');
       setCreateError(null);
       setCreateWarning(null);
-      setVerbGroupSaveSuccess(null);
+      clearVerbGroupSaveSuccess();
       setPendingSyncCount(getPendingHomeworkSyncCount());
     }
   }, [isOpen, initialTab, defaultSet, initialAudienceMode, initialGroupId, initialTitle, autoCloseOnCreate, groups, sets]);
@@ -906,8 +919,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
     saveLernstudioSet(asSet);
     setSelectedVerbGroupIds([newGroup.id]);
     setNewVerbGroupTitle('');
-    setVerbGroupSaveSuccess(`تم حفظ مجموعة "${cleanTitle}" (${resolvedSelectedVerbs.length} فعل) باسم ${myName}`);
-    setTimeout(() => setVerbGroupSaveSuccess(null), 4000);
+    showVerbGroupSaveSuccess(`تم حفظ مجموعة "${cleanTitle}" (${resolvedSelectedVerbs.length} فعل) باسم ${myName}`, 4000);
   };
 
   const hasArticleItems = useMemo(() => {
@@ -1166,6 +1178,57 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
       }
     }
 
+    // Review20 #8: if the set changed under the open modal (sync/edit)
+    // and none of the selected ids exist any more, block instead of
+    // silently falling back to the WHOLE set. Same for grammar exercises.
+    if (
+      contentSource !== 'verb' &&
+      contentSource !== 'grammar' &&
+      selectedItemIds.length > 0 &&
+      (currentSet?.items || []).length > 0 &&
+      !(currentSet?.items || []).some((it) => selectedItemIds.includes(it.id))
+    ) {
+      setCreateError('تغيّرت كلمات المجموعة أثناء فتح النافذة ولم تعد الاختيارات موجودة — أغلق النافذة وافتحها من جديد لاختيار الكلمات.');
+      return;
+    }
+    if (
+      (contentSource === 'grammar' || activeQuestionTypesForSource.includes('grammar_exercise')) &&
+      selectedGrammarExerciseIds.length > 0 &&
+      currentGrammarExercises.length > 0 &&
+      !currentGrammarExercises.some((ex) => selectedGrammarExerciseIds.includes(ex.id))
+    ) {
+      setCreateError('تغيّرت تمارين القواعد أثناء فتح النافذة ولم تعد الاختيارات موجودة — أغلق النافذة وافتحها من جديد لاختيار التمارين.');
+      return;
+    }
+    // Review20 pass2 #7: PARTIALLY stale selection (3 of 10 chosen ids
+    // vanished in a sync while the modal was open) used to create a
+    // 7-item homework silently. Confirm naming the missing counts.
+    const missingItemCount =
+      contentSource !== 'verb' && contentSource !== 'grammar'
+        ? countMissingSelectedIds(selectedItemIds, (currentSet?.items || []).map((it) => it.id))
+        : 0;
+    const missingGrammarCount =
+      contentSource === 'grammar' || activeQuestionTypesForSource.includes('grammar_exercise')
+        ? countMissingSelectedIds(selectedGrammarExerciseIds, currentGrammarExercises.map((ex) => ex.id))
+        : 0;
+    const missingVerbCount =
+      contentSource === 'verb' || contentSource === 'mixed'
+        ? countMissingSelectedIds(selectedVerbIds, resolvedSelectedVerbs.map((v) => v.id))
+        : 0;
+    const missingParts = [
+      ...(missingItemCount > 0 ? [`${missingItemCount} كلمة مختارة`] : []),
+      ...(missingGrammarCount > 0 ? [`${missingGrammarCount} تمرين قواعد مختار`] : []),
+      ...(missingVerbCount > 0 ? [`${missingVerbCount} فعل مختار`] : [])
+    ];
+    if (
+      missingParts.length > 0 &&
+      !(await inAppConfirm(
+        `فيه ${missingParts.join(' و')} لم تعد موجودة في المجموعة (اتغيّرت أثناء فتح النافذة) والواجب هيتعمل من غيرها. تكمل إنشاء الواجب؟`
+      ))
+    ) {
+      return;
+    }
+
     setIsCreating(true);
     const resolvedOwnerUid = activeAuthUid || getCurrentHomeworkOwnerUid() || undefined;
     const resolvedOwnerEmail = firebaseUser?.email || getCurrentHomeworkOwnerEmail() || undefined;
@@ -1174,12 +1237,13 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
         contentSource === 'verb' || contentSource === 'grammar'
           ? []
           : (currentSet?.items || []).filter((it) => selectedItemIds.includes(it.id));
+      // Review20 #8: never resurrect the whole set when the selection
+      // matches nothing — stale selections are blocked above, and an
+      // empty selection means empty (plus any review words).
       const finalVocabItems =
         contentSource === 'verb' || contentSource === 'grammar'
           ? []
-          : chosenVocabItems.length > 0
-          ? [...chosenVocabItems, ...addedReviewItems]
-          : [...(currentSet?.items || []), ...addedReviewItems];
+          : [...chosenVocabItems, ...addedReviewItems];
 
       const finalVerbs =
         contentSource === 'vocab' || contentSource === 'grammar' ? [] : resolvedSelectedVerbs;
@@ -1204,7 +1268,8 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
           ? (() => {
               const selSet = new Set(selectedGrammarExerciseIds);
               const filtered = currentGrammarExercises.filter((ex) => selSet.has(ex.id));
-              return filtered.length > 0 ? filtered : currentGrammarExercises;
+              // Review20 #8: no whole-set resurrection on stale/empty selection.
+              return filtered;
             })()
           : [];
       const finalGrammarCount = includesGrammarStage ? finalGrammarExercises.length : 0;
@@ -1249,6 +1314,31 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
         recordingId: selectedRecording?.id || '',
         verbIds: finalVerbs.map((v) => v.id),
         grammarIds: finalGrammarExercises.map((ex) => ex.id),
+        // Review20 #7: every material setting + the actual content must
+        // be in the retry identity — changing any of them after a lost
+        // cloud response must mint a NEW assignment/link, never overwrite
+        // the already-shared one.
+        includeGrammarStudy,
+        verbSubjectPoolMode,
+        selectedVerbGroupIds: [...selectedVerbGroupIds].sort(),
+        contentHash: (() => {
+          const raw = JSON.stringify({
+            items: finalItems,
+            verbs: finalVerbs,
+            grammar: finalGrammarExercises,
+            grammarContent: currentSet?.grammarContent || null,
+            setTitle: currentSet?.title || ''
+          });
+          let h1 = 5381;
+          let h2 = 52711;
+          for (let i = 0; i < raw.length; i++) {
+            const c = raw.charCodeAt(i);
+            h1 = ((h1 << 5) + h1 + c) >>> 0;
+            h2 = ((h2 << 5) + h2) ^ c;
+            h2 = h2 >>> 0;
+          }
+          return `${raw.length}:${h1.toString(36)}:${h2.toString(36)}`;
+        })(),
         questionTypes: activeQuestionTypesForSource,
         questionCounts: sanitizedCounts,
         maxAttempts,
@@ -1782,9 +1872,17 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-start justify-center pt-8 sm:p-4 font-sans" dir="rtl">
-      <div className="bg-surface border border-surface-border rounded-2xl max-w-3xl w-full shadow-2xl overflow-hidden flex flex-col max-h-[88vh] sm:max-h-[92vh] text-text-main">
-        
+    <DrillInPageShell
+      pageId="lernstudio-homework"
+      title="واجبات وتدريبات الطلاب التفاعلية"
+      onBack={onClose}
+      backLabel="رجوع"
+      width="wide"
+      dir="rtl"
+    >
+      <div className="bg-surface w-full flex-1 min-h-0 overflow-hidden flex flex-col text-text-main">
+        <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">{verbGroupSaveSuccess ?? ''}</div>
+
         {/* Header (Glück Standard - Mobile Responsive) */}
         <div className="px-4 py-3 sm:px-5 sm:py-3.5 border-b border-surface-border flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-surface">
           <div className="flex items-center justify-between gap-2.5 w-full sm:w-auto">
@@ -1801,13 +1899,6 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                 </p>
               </div>
             </div>
-            <button
-              onClick={onClose}
-              className="sm:hidden p-1.5 rounded-lg text-text-muted hover:text-text-main hover:bg-surface-hover transition-colors cursor-pointer shrink-0"
-              title="إغلاق"
-            >
-              <X className="w-4 h-4" />
-            </button>
           </div>
 
           <div className="flex items-center gap-2 w-full sm:w-auto justify-between sm:justify-end">
@@ -1846,13 +1937,6 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
               </button>
             </div>
 
-            <button
-              onClick={onClose}
-              className="hidden sm:flex p-1.5 rounded-lg text-text-muted hover:text-text-main hover:bg-surface-hover transition-colors cursor-pointer shrink-0"
-              title="إغلاق"
-            >
-              <X className="w-5 h-5" />
-            </button>
           </div>
         </div>
 
@@ -1907,7 +1991,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
         )}
 
         {/* Modal Body */}
-        <div ref={modalBodyRef} className="p-4 pb-24 sm:p-6 sm:pb-6 overflow-y-auto flex-1 space-y-4">
+        <div ref={modalBodyRef} className="p-4 pb-6 sm:p-6 overflow-y-auto flex-1 min-h-0 space-y-4">
           
           {activeTab === 'create' ? (
             !createdShareLink ? (
@@ -4327,6 +4411,6 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
         </div>
       )}
 
-    </div>
+    </DrillInPageShell>
   );
 };
