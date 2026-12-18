@@ -46,3 +46,4 @@ const oneOff:any={id:'l_manual_judy_oneoff',groupId:'g_judy',date:today,time:'10
 assert.equal(isSweepableStaleAutoLesson(oneOff,judyGroup,today),false,'one-off never swept');
 const projected=getProjectedLessonsForRange(today,today,[{...judyGroup,scheduleDays:['Saturday'],scheduleTime:'09:00'}] as any,[oneOff]);
 assert.ok(projected.some((l:any)=>l.id===oneOff.id),'one-off visible despite parity/slot mismatch');
+assert.equal(isSweepableStaleAutoLesson({...makeup,totalSessionsInPackage:1},{...judyGroup,scheduleDays:['Saturday'],scheduleTime:'09:00'},today),false,'auto one-off never swept');

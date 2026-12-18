@@ -836,6 +836,7 @@ export function isSweepableStaleAutoLesson(
   const dateStr = normalizeDateToISO(lesson.date) || '';
   if (!dateStr || dateStr < todayStr) return false;
   if (lessonCarriesTeacherData(lesson)) return false;
+  if (Number(lesson.totalSessionsInPackage) === 1) return false; // one-off single lesson: never swept
   const slots = getGroupScheduleSlots(group);
   if (slots.length === 0) return false;
   const dayNum = parseLocalDate(dateStr).getDay();
