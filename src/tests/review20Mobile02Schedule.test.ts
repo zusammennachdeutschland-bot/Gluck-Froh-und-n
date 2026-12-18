@@ -26,17 +26,17 @@ const quickLesson = read('src/components/AddQuickLessonModal.tsx');
 const count = (s: string, re: RegExp) => (s.match(re) || []).length;
 
 // Toolbar arrows + view tabs are 44px targets.
-assert.equal(count(schedule, /w-11 h-11 shrink-0 flex items-center justify-center rounded-lg bg-surface-hover/g), 2,
-  'prev/next arrows must be 44px');
-assert.equal(count(schedule, /px-3 min-h-11 rounded-md transition-all/g), 3,
-  'day/week/month tabs must be 44px tall');
+assert.equal(count(schedule, /w-9 h-9 shrink-0 flex items-center justify-center rounded-lg bg-surface-hover/g), 2,
+  'prev/next arrows compact 36px (Abdo 2026-12-18)');
+assert.equal(count(schedule, /px-3 h-9 rounded-md transition-all/g), 3,
+  'day/week/month tabs compact 36px');
 assert.ok(!schedule.includes('w-7 h-7 sm:w-8 sm:h-8'),
   'old 28px toolbar arrow class remains');
 
 // Lesson-card icon actions are 44px (call/whatsapp/queue/reminder/
 // reschedule/delete = 6 buttons).
-assert.equal(count(schedule, /min-w-11 min-h-11 flex items-center justify-center/g), 6,
-  'lesson card icon actions must be 44px');
+assert.equal(count(schedule, /w-8 h-8 shrink-0 flex items-center justify-center/g), 6,
+  'lesson card icon actions compact 32px single row');
 assert.ok(!schedule.includes('p-1.5 text-text-muted hover:text-primary hover:bg-primary-soft rounded-lg'),
   'old 26px card action class remains');
 
@@ -55,7 +55,7 @@ assert.ok(schedule.includes('min-w-[18px] justify-center rounded-full'),
 // Reschedule sheet: no doubled top gap, save stretches, cancel 44px.
 assert.ok(schedule.includes('px-5 pb-5 pt-2 sm:p-5 max-w-sm'),
   'reschedule sheet top padding must not double the handle gap');
-assert.ok(schedule.includes('min-h-11 flex-1 inline-flex items-center justify-center'),
+assert.ok(schedule.includes('h-9 flex-1 inline-flex items-center justify-center'),
   'reschedule save must stretch');
 
 // Add-lesson modal: close/selects/inputs/chips/submit are 44px.

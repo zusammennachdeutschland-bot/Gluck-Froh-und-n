@@ -113,7 +113,7 @@ check('visual9 compound first name عبد الرحمن kept whole', () => {
 check('visual15 drawer name dir=auto; compact items, no scroll hint (Abdo 2026-12-18)', () => {
   assert.ok(header.includes('dir="auto" title={profile.displayName'));
   assert.ok(!header.includes('drawerCanScrollDown'));
-  assert.ok(header.includes('min-h-[36px]'));
+  assert.ok(header.includes('h-8 flex items-center justify-between'));
 });
 
 const dock = read('src/components/BottomNav.tsx');
@@ -125,7 +125,7 @@ check('visual12 dark dock opaque; gradual morph untouched', () => {
 
 const schedule = read('src/components/ScheduleView.tsx');
 check('visual5/18 schedule name wraps/dir-auto, completed not struck pale', () => {
-  assert.ok(schedule.includes('min-w-[140px] flex-1'), 'mobile02: narrower name floor so actions fit 360px');
+  assert.ok(schedule.includes('min-w-0 flex-1 cursor-pointer'), 'compact single-row name+actions (Abdo 2026-12-18)');
   assert.ok(schedule.includes('line-clamp-2 break-words text-start'));
   assert.ok(!schedule.includes("isCompleted\n                                  ? 'line-through"));
   assert.ok(!schedule.includes('opacity-80'));
@@ -213,7 +213,7 @@ check('pass2 settings sticky no negative offset; duplicate overview grid gone', 
 });
 check('drawer compact, no chevron scroll cue (Abdo 2026-12-18)', () => {
   assert.ok(!header.includes('ChevronDown'));
-  assert.ok(header.includes('min-h-[36px]'));
+  assert.ok(header.includes('h-8 flex items-center justify-between'));
 });
 const avail = read('src/components/AvailableTodayWidget.tsx');
 check('pass2 لا يوجد column wider, no mono Arabic', () => {

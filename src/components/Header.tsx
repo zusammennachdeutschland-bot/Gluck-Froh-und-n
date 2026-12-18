@@ -466,7 +466,7 @@ export const Header: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => setShowMainMenuDrawer(false)}
-                    className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center p-1.5 rounded-xl text-text-muted hover:text-text-main hover:bg-surface-hover transition-colors cursor-pointer shrink-0"
+                    className="w-8 h-8 inline-flex items-center justify-center p-1.5 rounded-xl text-text-muted hover:text-text-main hover:bg-surface-hover transition-colors cursor-pointer shrink-0"
                     aria-label="Close menu"
                   >
                     <X className="w-4 h-4" />
@@ -480,7 +480,7 @@ export const Header: React.FC = () => {
                     setShowMainMenuDrawer(false);
                     setIsReorderBottomNavOpen(true);
                   }}
-                  className="w-full min-h-[40px] shrink-0 flex items-center justify-between p-1.5 rounded-xl bg-primary/10 border border-primary/20 text-primary hover:bg-primary hover:text-primary-fg transition-all cursor-pointer group shadow-xs"
+                  className="w-full h-9 shrink-0 flex items-center justify-between p-1.5 rounded-xl bg-primary/10 border border-primary/20 text-primary hover:bg-primary hover:text-primary-fg transition-all cursor-pointer group shadow-xs"
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
                     <div className="w-7 h-7 rounded-lg bg-primary/20 group-hover:bg-primary-fg/15 flex items-center justify-center shrink-0 transition-colors">
@@ -539,7 +539,7 @@ export const Header: React.FC = () => {
                             setShowMainMenuDrawer(false);
                           }}
                           aria-current={isActive ? 'page' : undefined}
-                          className={`w-full min-h-[36px] flex items-center justify-between gap-2 px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer text-start ${
+                          className={`w-full h-8 flex items-center justify-between gap-2 px-2.5 py-0 rounded-lg text-xs font-bold transition-all cursor-pointer text-start ${
                             isActive
                               ? 'bg-primary text-white shadow-xs'
                               : 'text-text-main hover:bg-surface-hover dark:hover:bg-slate-900'
@@ -571,7 +571,7 @@ export const Header: React.FC = () => {
                     setIsRecentlyDeletedModalOpen(true);
                     setShowMainMenuDrawer(false);
                   }}
-                  className="w-full min-h-[36px] flex items-center justify-between px-2.5 py-1 rounded-lg text-xs font-bold text-text-muted hover:text-text-main hover:bg-surface-hover transition-colors cursor-pointer"
+                  className="w-full h-8 flex items-center justify-between px-2.5 py-0 rounded-lg text-xs font-bold text-text-muted hover:text-text-main hover:bg-surface-hover transition-colors cursor-pointer"
                 >
                   <div className="flex items-center gap-2">
                     <Trash2 className="w-4 h-4 text-blue-500" />

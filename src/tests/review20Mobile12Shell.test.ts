@@ -39,7 +39,7 @@ assert.equal(dockPillGeometry(6, 2).visible, true);
 const header = src('components/Header.tsx');
 assert.ok(!header.includes('drawerCanScrollDown') && !header.includes('ChevronDown'),
   'drawer scroll hint removed');
-assert.ok(header.includes('min-h-[36px]'), 'drawer items compact so all fit');
+assert.ok(header.includes('h-8 flex items-center justify-between'), 'drawer items compact so all fit');
 assert.ok(header.includes("aria-current={isActive ? 'page' : undefined}"), 'drawer active item announced');
 // #12 header badge grows instead of spilling at two digits.
 assert.ok(header.includes('min-w-4 h-4 px-1') && header.includes("'99+'"), 'unread badge min-w + cap');
@@ -91,7 +91,7 @@ assert.ok(dock.includes('bottom-[calc(12px+env(safe-area-inset-bottom,0px))]'),
   'dock safe-area offset');
 assert.ok(header.includes('flex items-center gap-2 shrink-0'),
   'header toolbar gap-2 (44px hit areas do not overlap)');
-assert.ok(header.includes('justify-between gap-2 px-2.5 py-1 rounded-lg text-xs font-bold'),
+assert.ok(header.includes('justify-between gap-2 px-2.5 py-0 rounded-lg text-xs font-bold'),
   'drawer nav row label/badge gap');
 assert.ok(!reorder.includes('bg-surface/90 backdrop-blur-md'), 'reorder header/footer bars opaque');
 const trash = src('components/RecentlyDeletedModal.tsx');

@@ -763,7 +763,7 @@ export const ScheduleView: React.FC = () => {
                 setIsAddMenuOpen(false);
               }}
               title={_t('أدوات وتصدير التقويم', 'Calendar Tools & Export', 'Kalender-Tools')}
-              className="px-2.5 sm:px-2.5 min-h-11 bg-surface hover:bg-surface-hover text-text-main border border-surface-border rounded-xl text-xs font-bold transition flex items-center gap-1 cursor-pointer shadow-2xs active:scale-95"
+              className="px-2.5 sm:px-2.5 h-9 bg-surface hover:bg-surface-hover text-text-main border border-surface-border rounded-xl text-xs font-bold transition flex items-center gap-1 cursor-pointer shadow-2xs active:scale-95"
             >
               <Download className="w-3.5 h-3.5 text-text-muted" />
               <span className="hidden sm:inline">{_t('تصدير وأدوات', 'Export', 'Exportieren')}</span>
@@ -777,7 +777,7 @@ export const ScheduleView: React.FC = () => {
                     setIsExportMonthlyModalOpen(true);
                     setIsToolsMenuOpen(false);
                   }}
-                  className="w-full flex items-center gap-2.5 px-3 py-2 min-h-11 text-start rounded-lg hover:bg-surface-hover text-xs font-bold text-text-main transition cursor-pointer"
+                  className="w-full flex items-center gap-2.5 px-3 py-2 h-9 text-start rounded-lg hover:bg-surface-hover text-xs font-bold text-text-main transition cursor-pointer"
                 >
                   <CalendarIcon className="w-4 h-4 text-primary shrink-0" />
                   <div>
@@ -791,7 +791,7 @@ export const ScheduleView: React.FC = () => {
                     handleExportICS();
                     setIsToolsMenuOpen(false);
                   }}
-                  className="w-full flex items-center gap-2.5 px-3 py-2 min-h-11 text-start rounded-lg hover:bg-surface-hover text-xs font-bold text-text-main transition cursor-pointer"
+                  className="w-full flex items-center gap-2.5 px-3 py-2 h-9 text-start rounded-lg hover:bg-surface-hover text-xs font-bold text-text-main transition cursor-pointer"
                 >
                   <Download className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
                   <div>
@@ -807,7 +807,7 @@ export const ScheduleView: React.FC = () => {
                     handleRefreshCalendar();
                     setIsToolsMenuOpen(false);
                   }}
-                  className="w-full flex items-center gap-2.5 px-3 py-2 min-h-11 text-start rounded-lg hover:bg-surface-hover text-xs font-bold text-text-main transition cursor-pointer"
+                  className="w-full flex items-center gap-2.5 px-3 py-2 h-9 text-start rounded-lg hover:bg-surface-hover text-xs font-bold text-text-main transition cursor-pointer"
                 >
                   <RefreshCw className="w-4 h-4 text-slate-500 shrink-0" />
                   <span>{_t('تحديث ومزامنة التقويم', 'Refresh & Sync', 'Aktualisieren')}</span>
@@ -823,7 +823,7 @@ export const ScheduleView: React.FC = () => {
                 setIsAddMenuOpen(!isAddMenuOpen);
                 setIsToolsMenuOpen(false);
               }}
-              className="px-3 sm:px-3.5 min-h-11 bg-primary hover:bg-primary-hover active:scale-95 text-white font-bold text-xs rounded-xl transition flex items-center gap-1.5 cursor-pointer shadow-sm shadow-primary/20"
+              className="px-3 sm:px-3.5 h-9 bg-primary hover:bg-primary-hover active:scale-95 text-white font-bold text-xs rounded-xl transition flex items-center gap-1.5 cursor-pointer shadow-sm shadow-primary/20"
             >
               <Plus className="w-4 h-4" />
               <span>{_t('حصة', 'Lesson', 'Unterricht')}</span>
@@ -838,7 +838,7 @@ export const ScheduleView: React.FC = () => {
                     setIsAddLessonModalOpen(true);
                     setIsAddMenuOpen(false);
                   }}
-                  className="w-full flex items-center gap-2.5 px-2.5 py-2 min-h-11 text-start rounded-lg hover:bg-surface-hover text-xs font-bold text-text-main transition cursor-pointer group"
+                  className="w-full flex items-center gap-2.5 px-2.5 py-2 h-9 text-start rounded-lg hover:bg-surface-hover text-xs font-bold text-text-main transition cursor-pointer group"
                 >
                   <div className="w-7 h-7 rounded-lg bg-primary/10 text-primary flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
                     <CalendarIcon className="w-4 h-4" />
@@ -855,7 +855,7 @@ export const ScheduleView: React.FC = () => {
                     setIsAddQuickLessonModalOpen(true);
                     setIsAddMenuOpen(false);
                   }}
-                  className="w-full flex items-center gap-2.5 px-2.5 py-2 min-h-11 text-start rounded-lg hover:bg-surface-hover text-xs font-bold text-text-main transition cursor-pointer group"
+                  className="w-full flex items-center gap-2.5 px-2.5 py-2 h-9 text-start rounded-lg hover:bg-surface-hover text-xs font-bold text-text-main transition cursor-pointer group"
                 >
                   <div className="w-7 h-7 rounded-lg bg-amber-500/10 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
                     <Zap className="w-4 h-4 fill-amber-500" />
@@ -872,7 +872,7 @@ export const ScheduleView: React.FC = () => {
                     setShowStartLessonNowModal(true);
                     setIsAddMenuOpen(false);
                   }}
-                  className="w-full flex items-center gap-2.5 px-2.5 py-2 min-h-11 text-start rounded-lg bg-primary/5 hover:bg-primary/10 text-xs font-bold text-primary transition cursor-pointer group border border-primary/20"
+                  className="w-full flex items-center gap-2.5 px-2.5 py-2 h-9 text-start rounded-lg bg-primary/5 hover:bg-primary/10 text-xs font-bold text-primary transition cursor-pointer group border border-primary/20"
                 >
                   <div className="w-7 h-7 rounded-lg bg-primary text-white flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform shadow-2xs">
                     <Play className="w-3.5 h-3.5 fill-white" />
@@ -926,7 +926,7 @@ export const ScheduleView: React.FC = () => {
           <button
             onClick={goToPrevious}
             title={calendarView === 'day' ? _t('اليوم السابق', 'Previous Day', 'Vorheriger Tag') : _t('السابق', 'Previous', 'Zurück')}
-            className="w-11 h-11 shrink-0 flex items-center justify-center rounded-lg bg-surface-hover hover:bg-surface-border/60 text-text-main transition cursor-pointer active:scale-95 border border-surface-border/50"
+            className="w-9 h-9 shrink-0 flex items-center justify-center rounded-lg bg-surface-hover hover:bg-surface-border/60 text-text-main transition cursor-pointer active:scale-95 border border-surface-border/50"
           >
             <ChevronLeft className="w-4 h-4 rtl:rotate-180 text-text-main" />
           </button>
@@ -934,7 +934,7 @@ export const ScheduleView: React.FC = () => {
           {/* Interactive Date Picker & Formatted Label */}
           <div className="relative flex items-center">
             {calendarView === 'day' ? (
-              <label className="flex items-center gap-1.5 px-2.5 min-h-11 bg-surface-hover/80 hover:bg-surface-hover border border-surface-border rounded-lg cursor-pointer transition text-xs font-extrabold text-text-main select-none shadow-2xs">
+              <label className="flex items-center gap-1.5 px-2.5 h-9 bg-surface-hover/80 hover:bg-surface-hover border border-surface-border rounded-lg cursor-pointer transition text-xs font-extrabold text-text-main select-none shadow-2xs">
                 <CalendarIcon className="w-3.5 h-3.5 text-primary shrink-0" />
                 <span>
                   {parseLocalDate(selectedDate).toLocaleDateString(language === 'ar' ? 'ar-EG' : undefined, {
@@ -956,12 +956,12 @@ export const ScheduleView: React.FC = () => {
                 />
               </label>
             ) : calendarView === 'week' ? (
-              <div className="flex items-center gap-1.5 px-2.5 min-h-11 bg-surface-hover/80 border border-surface-border rounded-lg text-xs font-mono font-extrabold text-text-main shadow-2xs">
+              <div className="flex items-center gap-1.5 px-2.5 h-9 bg-surface-hover/80 border border-surface-border rounded-lg text-xs font-mono font-extrabold text-text-main shadow-2xs">
                 <CalendarIcon className="w-3.5 h-3.5 text-primary shrink-0" />
                 <span>{weekDays[0].dateStr.substring(5)} — {weekDays[6].dateStr.substring(5)}</span>
               </div>
             ) : (
-              <div className="flex items-center gap-1.5 px-2.5 min-h-11 bg-surface-hover/80 border border-surface-border rounded-lg text-xs font-extrabold text-text-main shadow-2xs">
+              <div className="flex items-center gap-1.5 px-2.5 h-9 bg-surface-hover/80 border border-surface-border rounded-lg text-xs font-extrabold text-text-main shadow-2xs">
                 <CalendarIcon className="w-3.5 h-3.5 text-primary shrink-0" />
                 <span>{monthData.monthName}</span>
               </div>
@@ -972,7 +972,7 @@ export const ScheduleView: React.FC = () => {
           <button
             onClick={goToNext}
             title={calendarView === 'day' ? _t('اليوم التالي', 'Next Day', 'Nächster Tag') : _t('التالي', 'Next', 'Weiter')}
-            className="w-11 h-11 shrink-0 flex items-center justify-center rounded-lg bg-surface-hover hover:bg-surface-border/60 text-text-main transition cursor-pointer active:scale-95 border border-surface-border/50"
+            className="w-9 h-9 shrink-0 flex items-center justify-center rounded-lg bg-surface-hover hover:bg-surface-border/60 text-text-main transition cursor-pointer active:scale-95 border border-surface-border/50"
           >
             <ChevronRight className="w-4 h-4 rtl:rotate-180 text-text-main" />
           </button>
@@ -981,7 +981,7 @@ export const ScheduleView: React.FC = () => {
           {!isSelectedToday && (
             <button
               onClick={() => setSelectedDate(todayStr)}
-              className="text-[11px] font-bold text-primary hover:text-primary-hover bg-primary-soft hover:bg-primary-soft/80 px-3 min-h-11 rounded-lg border border-primary-border transition cursor-pointer shadow-2xs active:scale-95"
+              className="text-[11px] font-bold text-primary hover:text-primary-hover bg-primary-soft hover:bg-primary-soft/80 px-3 h-9 rounded-lg border border-primary-border transition cursor-pointer shadow-2xs active:scale-95"
             >
               {t('schedule_today')}
             </button>
@@ -990,7 +990,7 @@ export const ScheduleView: React.FC = () => {
 
         {/* Current Alternating Week Indicator & View Switcher Tabs (Day / Week / Month) */}
         <div className="flex items-center gap-1.5 flex-wrap sm:flex-nowrap">
-          <div className="flex items-center gap-1 px-2 min-h-11 rounded-lg bg-primary-soft text-primary border border-primary-border/60 text-[10.5px] font-black shrink-0 shadow-2xs">
+          <div className="flex items-center gap-1 px-2 h-9 rounded-lg bg-primary-soft text-primary border border-primary-border/60 text-[10.5px] font-black shrink-0 shadow-2xs">
             <Repeat className="w-3 h-3 shrink-0 text-primary" />
             <span>{_t('هذا الأسبوع:', 'This week:', 'Diese Woche:')}</span>
             <span className="font-mono bg-primary text-white px-1.5 py-0.2 rounded text-[9.5px]">
@@ -1001,7 +1001,7 @@ export const ScheduleView: React.FC = () => {
           <div className="flex items-center bg-surface-hover p-0.5 rounded-lg text-xs font-bold gap-0.5 border border-surface-border/60">
           <button
             onClick={() => setCalendarView('day')}
-            className={`px-3 min-h-11 rounded-md transition-all cursor-pointer whitespace-nowrap text-[11px] sm:text-xs font-extrabold ${
+            className={`px-3 h-9 rounded-md transition-all cursor-pointer whitespace-nowrap text-[11px] sm:text-xs font-extrabold ${
               calendarView === 'day' ? 'bg-primary text-white shadow-2xs' : 'text-text-muted hover:text-text-main'
             }`}
           >
@@ -1009,7 +1009,7 @@ export const ScheduleView: React.FC = () => {
           </button>
           <button
             onClick={() => setCalendarView('week')}
-            className={`px-3 min-h-11 rounded-md transition-all cursor-pointer whitespace-nowrap text-[11px] sm:text-xs font-extrabold ${
+            className={`px-3 h-9 rounded-md transition-all cursor-pointer whitespace-nowrap text-[11px] sm:text-xs font-extrabold ${
               calendarView === 'week' ? 'bg-primary text-white shadow-2xs' : 'text-text-muted hover:text-text-main'
             }`}
           >
@@ -1017,7 +1017,7 @@ export const ScheduleView: React.FC = () => {
           </button>
           <button
             onClick={() => setCalendarView('month')}
-            className={`px-3 min-h-11 rounded-md transition-all cursor-pointer whitespace-nowrap text-[11px] sm:text-xs font-extrabold ${
+            className={`px-3 h-9 rounded-md transition-all cursor-pointer whitespace-nowrap text-[11px] sm:text-xs font-extrabold ${
               calendarView === 'month' ? 'bg-primary text-white shadow-2xs' : 'text-text-muted hover:text-text-main'
             }`}
           >
@@ -1058,7 +1058,7 @@ export const ScheduleView: React.FC = () => {
                 </span>
               </div>
 
-              <div className="space-y-1.5">
+              <div className="space-y-1">
                 {dayConflictPairs.map((pair, idx) => (
                   <div 
                     key={idx} 
@@ -1100,7 +1100,7 @@ export const ScheduleView: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => openReschedule(pair.lessonB)}
-                        className="min-h-11 px-3 py-1 text-[11px] font-bold bg-primary hover:bg-primary-hover text-white rounded-lg transition-colors cursor-pointer inline-flex items-center gap-1 shadow-2xs"
+                        className="h-9 px-3 py-1 text-[11px] font-bold bg-primary hover:bg-primary-hover text-white rounded-lg transition-colors cursor-pointer inline-flex items-center gap-1 shadow-2xs"
                         title={_t('تغيير موعد الحصة لحل التعارض', 'Reschedule to resolve conflict', 'Termin ändern')}
                       >
                         <ArrowLeftRight className="w-3 h-3" />
@@ -1201,7 +1201,7 @@ export const ScheduleView: React.FC = () => {
               <p className="text-xs font-bold text-text-muted">{t('schedule_no_lessons_day')}</p>
               <button
                 onClick={() => setIsAddLessonModalOpen(true)}
-                className="min-h-11 px-3 inline-flex items-center text-xs font-bold text-primary hover:underline cursor-pointer"
+                className="h-9 px-3 inline-flex items-center text-xs font-bold text-primary hover:underline cursor-pointer"
               >
                 + {t('schedule_add_lesson_for')}
               </button>
@@ -1238,7 +1238,7 @@ export const ScheduleView: React.FC = () => {
                           ? 'border-text-muted bg-surface-hover ring-2 ring-surface-border'
                           : 'border-primary bg-primary/20 ring-2 ring-primary/20'
                       }`} />
-                      <div className="w-0.5 bg-surface-border flex-1 -mt-0.5 min-h-[46px] group-last:hidden" />
+                      <div className="w-0.5 bg-surface-border flex-1 -mt-0.5 min-h-[24px] group-last:hidden" />
                     </div>
 
                     {/* Compact Session Card (72-80px Height) */}
@@ -1256,10 +1256,10 @@ export const ScheduleView: React.FC = () => {
                     }`}>
                       <div className="space-y-1.5">
                         {/* Row 1: Student/Group Name + Actions */}
-                        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 min-w-0">
+                        <div className="flex flex-nowrap items-center justify-between gap-x-1 min-w-0">
                           <div
                             onClick={() => openLessonControl(lesson)}
-                            className="min-w-[140px] flex-1 cursor-pointer"
+                            className="min-w-0 flex-1 cursor-pointer"
                           >
                             <div className="flex items-baseline gap-1.5 min-w-0">
                               <h4
@@ -1283,12 +1283,12 @@ export const ScheduleView: React.FC = () => {
                           </div>
 
                           {/* Action Buttons (Quiet Calm Theme Colors) */}
-                          <div className="flex flex-wrap items-center justify-end gap-0.5 ms-auto max-w-full">
+                          <div className="flex flex-nowrap items-center justify-end gap-0 ms-auto shrink-0">
                             <button
                               type="button"
                               onClick={(e) => handleOpenCall(e, lesson)}
                               title={_t('اتصال بولي الأمر', 'Call Parent', 'Elternteil anrufen')}
-                              className="min-w-11 min-h-11 flex items-center justify-center text-text-muted hover:text-primary hover:bg-primary-soft rounded-lg transition-all cursor-pointer"
+                              className="w-8 h-8 shrink-0 flex items-center justify-center text-text-muted hover:text-primary hover:bg-primary-soft rounded-lg transition-all cursor-pointer"
                               aria-label="Call Parent"
                             >
                               <Phone className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
@@ -1304,7 +1304,7 @@ export const ScheduleView: React.FC = () => {
                                   return groupSts.length > 1 ? _t('فتح مجموعة الواتساب / اختيار ولي الأمر', 'Open WhatsApp Group / Select Parent', 'WhatsApp-Gruppe / Elternteil auswählen') : _t('إرسال واتساب لولي الأمر', 'Send WhatsApp to Parent', 'WhatsApp an Eltern senden');
                                 })()
                               }
-                              className="min-w-11 min-h-11 flex items-center justify-center text-text-muted hover:text-primary hover:bg-primary-soft rounded-lg transition-all cursor-pointer"
+                              className="w-8 h-8 shrink-0 flex items-center justify-center text-text-muted hover:text-primary hover:bg-primary-soft rounded-lg transition-all cursor-pointer"
                               aria-label="Open WhatsApp"
                             >
                               <MessageCircle className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
@@ -1322,7 +1322,7 @@ export const ScheduleView: React.FC = () => {
                                       setQueueLesson(lesson);
                                     }}
                                     title={_t(`طابور إرسال الواتساب السريع (${groupSts.length} طلاب)`, `WhatsApp Dispatch Queue (${groupSts.length} students)`, `WhatsApp-Warteschlange (${groupSts.length} Schüler)`)}
-                                    className="min-w-11 min-h-11 flex items-center justify-center text-emerald-600 dark:text-emerald-400 hover:text-emerald-700 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 rounded-lg transition-all cursor-pointer"
+                                    className="w-8 h-8 shrink-0 flex items-center justify-center text-emerald-600 dark:text-emerald-400 hover:text-emerald-700 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 rounded-lg transition-all cursor-pointer"
                                     aria-label="WhatsApp Queue"
                                   >
                                     <Flame className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
@@ -1336,7 +1336,7 @@ export const ScheduleView: React.FC = () => {
                               type="button"
                               onClick={() => setReminderLesson(lesson)}
                               title="إرسال تذكير الحصة"
-                              className="min-w-11 min-h-11 flex items-center justify-center text-primary hover:text-primary-hover hover:bg-primary-soft/80 rounded-lg transition-all cursor-pointer"
+                              className="w-8 h-8 shrink-0 flex items-center justify-center text-primary hover:text-primary-hover hover:bg-primary-soft/80 rounded-lg transition-all cursor-pointer"
                             >
                               <Send className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                             </button>
@@ -1345,7 +1345,7 @@ export const ScheduleView: React.FC = () => {
                               type="button"
                               onClick={() => openReschedule(lesson)}
                               title="إعادة جدولة الحصة"
-                              className="min-w-11 min-h-11 flex items-center justify-center text-text-muted hover:text-text-main hover:bg-surface-hover rounded-lg transition-all cursor-pointer"
+                              className="w-8 h-8 shrink-0 flex items-center justify-center text-text-muted hover:text-text-main hover:bg-surface-hover rounded-lg transition-all cursor-pointer"
                             >
                               <ArrowLeftRight className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                             </button>
@@ -1354,7 +1354,7 @@ export const ScheduleView: React.FC = () => {
                               type="button"
                               onClick={() => setLessonToDelete(lesson)}
                               title="حذف الحصة"
-                              className="min-w-11 min-h-11 flex items-center justify-center text-text-muted hover:text-primary hover:bg-primary-soft rounded-lg transition-all cursor-pointer"
+                              className="w-8 h-8 shrink-0 flex items-center justify-center text-text-muted hover:text-primary hover:bg-primary-soft rounded-lg transition-all cursor-pointer"
                             >
                               <Trash2 className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                             </button>
@@ -1509,7 +1509,7 @@ export const ScheduleView: React.FC = () => {
                               <button
                                 type="button"
                                 onClick={() => openReschedule(lesson)}
-                                className="px-3 min-h-11 text-[11px] font-bold bg-primary hover:bg-primary-hover text-white rounded-md transition-colors shrink-0 cursor-pointer"
+                                className="px-3 h-9 text-[11px] font-bold bg-primary hover:bg-primary-hover text-white rounded-md transition-colors shrink-0 cursor-pointer"
                               >
                                 {_t('حل التعارض', 'Resolve', 'Beheben')}
                               </button>
@@ -1545,7 +1545,7 @@ export const ScheduleView: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setIsAddLessonModalOpen(true)}
-                  className="inline-flex items-center gap-1.5 text-xs font-bold text-primary hover:text-primary-hover hover:bg-primary-soft/60 px-4 min-h-11 rounded-xl transition-all cursor-pointer"
+                  className="inline-flex items-center gap-1.5 text-xs font-bold text-primary hover:text-primary-hover hover:bg-primary-soft/60 px-4 h-9 rounded-xl transition-all cursor-pointer"
                 >
                   <Plus className="w-4 h-4" />
                   <span>{t('schedule_add_lesson_for')}</span>
@@ -1613,7 +1613,7 @@ export const ScheduleView: React.FC = () => {
                   );
                 })() || null}
 
-                <div className="space-y-1.5 min-h-[90px]">
+                <div className="space-y-1 min-h-[64px]">
                   {day.lessons.length === 0 ? (
                     <p className="text-[10px] text-text-muted text-center py-4 font-semibold">
                       {t('schedule_no_lessons')}
@@ -1625,7 +1625,7 @@ export const ScheduleView: React.FC = () => {
                         <div
                           key={l.id}
                           onClick={() => openLessonControl(l)}
-                          className={`p-2 min-h-11 rounded-lg border text-xs cursor-pointer transition-all hover:scale-[1.02] ${
+                          className={`p-2 h-9 rounded-lg border text-xs cursor-pointer transition-all hover:scale-[1.02] ${
                             conflict
                               ? 'bg-primary-soft border-primary-border/60 text-primary'
                               // P21 (fifth-pass): dead ternary removed — both
@@ -1656,7 +1656,7 @@ export const ScheduleView: React.FC = () => {
                     setSelectedDate(day.dateStr);
                     setIsAddLessonModalOpen(true);
                   }}
-                  className="w-full text-xs font-bold text-text-muted hover:text-primary bg-surface-hover hover:bg-primary-soft min-h-11 p-1.5 rounded-xl border border-dashed border-surface-border transition-all cursor-pointer text-center"
+                  className="w-full text-xs font-bold text-text-muted hover:text-primary bg-surface-hover hover:bg-primary-soft h-9 p-1.5 rounded-xl border border-dashed border-surface-border transition-all cursor-pointer text-center"
                 >
                   + {t('add')}
                 </button>
@@ -1682,7 +1682,7 @@ export const ScheduleView: React.FC = () => {
           <div className="grid grid-cols-7 gap-1 sm:gap-1.5">
             {monthData.gridDays.map((cell, index) => {
               if (!cell) {
-                return <div key={`empty_${index}`} className="min-h-[64px] bg-surface-hover/30 rounded-xl" />;
+                return <div key={`empty_${index}`} className="min-h-[52px] bg-surface-hover/30 rounded-xl" />;
               }
 
               const isSelected = cell.dateStr === selectedDate;
@@ -1694,7 +1694,7 @@ export const ScheduleView: React.FC = () => {
                     setSelectedDate(cell.dateStr);
                     setCalendarView('day');
                   }}
-                  className={`min-h-[64px] p-1 sm:p-1.5 rounded-xl border transition-all cursor-pointer active:scale-95 active:bg-surface-hover flex flex-col justify-between ${
+                  className={`min-h-[52px] p-1 sm:p-1.5 rounded-xl border transition-all cursor-pointer active:scale-95 active:bg-surface-hover flex flex-col justify-between ${
                     cell.hasConflict
                       ? 'border-primary/50 bg-primary-soft/40'
                       : cell.isToday
@@ -1785,7 +1785,7 @@ export const ScheduleView: React.FC = () => {
                   type="date"
                   value={newDate}
                   onChange={(e) => setNewDate(e.target.value)}
-                  className="w-full bg-surface-hover text-text-main text-xs font-mono font-bold p-2.5 min-h-11 rounded-xl border border-surface-border dark:border-surface-border-soft focus:outline-none focus:ring-2 focus:ring-primary"
+                  className="w-full bg-surface-hover text-text-main text-xs font-mono font-bold p-2.5 h-9 rounded-xl border border-surface-border dark:border-surface-border-soft focus:outline-none focus:ring-2 focus:ring-primary"
                 />
               </div>
 
@@ -1797,7 +1797,7 @@ export const ScheduleView: React.FC = () => {
                   type="time"
                   value={newTime}
                   onChange={(e) => setNewTime(e.target.value)}
-                  className="w-full bg-surface-hover text-text-main text-xs font-mono font-bold p-2.5 min-h-11 rounded-xl border border-surface-border dark:border-surface-border-soft focus:outline-none focus:ring-2 focus:ring-primary"
+                  className="w-full bg-surface-hover text-text-main text-xs font-mono font-bold p-2.5 h-9 rounded-xl border border-surface-border dark:border-surface-border-soft focus:outline-none focus:ring-2 focus:ring-primary"
                 />
               </div>
 
@@ -1822,14 +1822,14 @@ export const ScheduleView: React.FC = () => {
             <div className="flex items-center justify-end gap-2 pt-2">
               <button
                 onClick={() => setRescheduleLesson(null)}
-                className="px-4 py-2 min-h-11 min-w-11 inline-flex items-center justify-center text-xs font-bold text-text-muted hover:text-text-main hover:bg-surface-hover rounded-xl cursor-pointer"
+                className="px-4 py-2 h-9 min-w-11 inline-flex items-center justify-center text-xs font-bold text-text-muted hover:text-text-main hover:bg-surface-hover rounded-xl cursor-pointer"
               >
                 {t('cancel')}
               </button>
               <button
                 onClick={handleSaveReschedule}
                 disabled={!!rescheduleConflict}
-                className={`px-4 py-2 min-h-11 flex-1 inline-flex items-center justify-center text-xs font-bold rounded-xl transition-all shadow-xs ${rescheduleConflict ? 'bg-surface-border text-text-muted cursor-not-allowed' : 'bg-primary hover:bg-primary-hover text-white cursor-pointer active:scale-95'}`}
+                className={`px-4 py-2 h-9 flex-1 inline-flex items-center justify-center text-xs font-bold rounded-xl transition-all shadow-xs ${rescheduleConflict ? 'bg-surface-border text-text-muted cursor-not-allowed' : 'bg-primary hover:bg-primary-hover text-white cursor-pointer active:scale-95'}`}
               >
                 {t('save')}
               </button>
