@@ -4,7 +4,7 @@ import { X, Save, Landmark, CreditCard, Wallet, Banknote, TrendingUp, RefreshCw,
 import { FinanceAccount } from '../../../types';
 import { BankCard, CARD_THEMES, getDefaultThemeForType } from '../BankCard';
 import { formatLocalDate } from '../../../utils/timeUtils';
-import { investmentCapitalBase, resolveInvestmentCapitalEdit } from '../../../services/financeService';
+import { accountNumberLast4, invalidFinanceAccountMoneyField, investmentCapitalBase, resolveInvestmentCapitalEdit, resolveInvestmentEligibilityReset, financeAccountTypeCurrencyLock } from '../../../services/financeService';
 
 interface AddFinanceAccountModalProps {
   onClose: () => void;
@@ -13,7 +13,7 @@ interface AddFinanceAccountModalProps {
 }
 
 export const AddFinanceAccountModal: React.FC<AddFinanceAccountModalProps> = ({ onClose, existingAccount, defaultType }) => {
-  const { _t, addFinanceAccount, updateFinanceAccount, financeTransactions } = useApp();
+  const { _t, addFinanceAccount, updateFinanceAccount, financeTransactions, financeRecurring, financeInstallments, groups } = useApp();
   
   const [name, setName] = useState(existingAccount?.name || '');
   const [type, setType] = useState<FinanceAccount['type']>(existingAccount?.type || defaultType || 'bank');
@@ -36,7 +36,10 @@ export const AddFinanceAccountModal: React.FC<AddFinanceAccountModalProps> = ({ 
       ? investmentCapitalBase(existingAccount).toString()
       : (existingAccount ? existingAccount.currentBalance.toString() : '')
   );
-  const [accountNumber, setAccountNumber] = useState(existingAccount?.accountNumber || '');
+  // Review20 money (army12): only the last 4 digits are ever kept —
+  // seed/display/save all reduce to last4, never the full number.
+  const [accountNumber, setAccountNumber] = useState(accountNumberLast4(existingAccount?.accountNumber) || '');
+  const [moneyError, setMoneyError] = useState<string | null>(null);
   const [creditLimit, setCreditLimit] = useState(existingAccount?.creditLimit?.toString() || '');
   const [isActive, setIsActive] = useState(existingAccount?.isActive !== false);
 
@@ -53,10 +56,13 @@ export const AddFinanceAccountModal: React.FC<AddFinanceAccountModalProps> = ({ 
   // Review16 #2: changing type/currency reinterprets the WHOLE history
   // (bank→credit flips income sign; USD relabels old EGP txns). Once
   // transactions exist both are locked — create a new account instead.
-  const hasTransactions = !!existingAccount && (financeTransactions || []).some(
-    tx => tx && !tx.deleted && (tx.accountId === existingAccount.id || tx.toAccountId === existingAccount.id)
-  );
-  const typeCurrencyLocked = hasTransactions;
+  // Army12 #4: live linked recurring bills/installments lock
+  // type/currency too (scheduled money was priced in them), and the
+  // default cash account is always locked (army12 #2).
+  const typeCurrencyLock = existingAccount
+    ? financeAccountTypeCurrencyLock(existingAccount.id, financeTransactions, financeRecurring, financeInstallments, undefined, groups)
+    : null;
+  const typeCurrencyLocked = !!typeCurrencyLock?.locked;
 
   const handleTypeChange = (newType: FinanceAccount['type']) => {
     if (typeCurrencyLocked) return;
@@ -74,15 +80,53 @@ export const AddFinanceAccountModal: React.FC<AddFinanceAccountModalProps> = ({ 
     const returnRateNum = parseFloat(annualReturnRate) || 0;
     const recAmountNum = parseFloat(recurringContributionAmount) || 0;
 
+    // Review20 money F4: a negative/zero recurring contribution (or a
+    // negative return rate / credit limit) must not save — it minted
+    // negative adjustments every period / showed negative credit.
+    const invalidField = invalidFinanceAccountMoneyField({
+      type, creditLimit: limitNum, annualInterestRate: returnRateNum,
+      recurringContributionEnabled, recurringContributionAmount: recAmountNum,
+      // Army12 #6 remainder: negative investment capital and a
+      // cleared contribution date must not save either.
+      initialBalance: type === 'investment' ? balanceNum : undefined,
+      nextContributionDate,
+    });
+    if (invalidField) {
+      setMoneyError(invalidField === 'recurringContributionAmount'
+        ? _t('مبلغ المساهمة الدورية يجب أن يكون أكبر من صفر', 'Recurring contribution amount must be greater than zero', 'Der Beitrag muss größer als null sein')
+        : invalidField === 'annualInterestRate'
+          ? _t('العائد السنوي لا يمكن أن يكون سالباً', 'Annual return rate cannot be negative', 'Die Rendite darf nicht negativ sein')
+          : invalidField === 'initialBalance'
+            ? _t('رأس المال لا يمكن أن يكون سالباً', 'Capital cannot be negative', 'Das Kapital darf nicht negativ sein')
+            : invalidField === 'nextContributionDate'
+              ? _t('اختر تاريخاً صحيحاً للمساهمة الدورية القادمة', 'Choose a valid next contribution date', 'Bitte ein gültiges nächstes Beitragsdatum wählen')
+              : _t('الحد الائتماني لا يمكن أن يكون سالباً', 'Credit limit cannot be negative', 'Das Kreditlimit darf nicht negativ sein'));
+      return;
+    }
+    setMoneyError(null);
+
     const baseData = {
       name: name.trim(),
       type: typeCurrencyLocked && existingAccount ? existingAccount.type : type,
       currency: typeCurrencyLocked && existingAccount ? existingAccount.currency : currency,
       bankName: bankName.trim() || undefined,
       color,
-      accountNumber: accountNumber.trim() || undefined,
+      accountNumber: accountNumberLast4(accountNumber),
       isActive
     };
+
+    // Review20 money I1: becoming eligible (reactivation, rate
+    // leaving 0, type becoming investment, contribution turning
+    // positive) resets accrual/contribution markers to today — the
+    // ineligible gap must never mint retroactively at today's terms.
+    // (Hoisted: the create branch reads it too.)
+    const eligibilityReset = resolveInvestmentEligibilityReset(existingAccount, {
+      type, isActive, annualInterestRate: returnRateNum,
+      // FIX165 (team29 P2): a frequency change resets accrual markers.
+      compoundingFrequency: type === 'investment' ? compoundingFrequency : undefined,
+      recurringContributionAmount: recurringContributionEnabled ? recAmountNum : undefined,
+      nextContributionDate,
+    }, formatLocalDate());
 
     if (existingAccount) {
       // Review19 #1: only the delta vs the current capital moves the
@@ -102,6 +146,12 @@ export const AddFinanceAccountModal: React.FC<AddFinanceAccountModalProps> = ({ 
         recurringContributionAmount: (type === 'investment' && recurringContributionEnabled) ? recAmountNum : undefined,
         recurringContributionFrequency: (type === 'investment' && recurringContributionEnabled) ? recurringContributionFrequency : undefined,
         nextContributionDate: (type === 'investment' && recurringContributionEnabled) ? nextContributionDate : undefined,
+        // CROSS165-X8: the eligibility reset spreads LAST. It used to
+        // spread before nextContributionDate, so reactivating a
+        // suspended investment overwrote the reset-to-today with the
+        // stale seeded date and Finance minted the whole suspended
+        // gap of contributions retroactively.
+        ...eligibilityReset,
       });
     } else {
       addFinanceAccount({
@@ -111,16 +161,19 @@ export const AddFinanceAccountModal: React.FC<AddFinanceAccountModalProps> = ({ 
         initialCapital: type === 'investment' ? balanceNum : undefined,
         totalContributions: type === 'investment' ? 0 : undefined,
         accumulatedReturns: type === 'investment' ? 0 : undefined,
+        investmentAccrualStartDate: type === 'investment' ? formatLocalDate() : undefined,
+        lastCompoundedDate: type === 'investment' ? eligibilityReset.lastCompoundedDate : undefined,
         creditLimit: type === 'credit' ? limitNum : undefined,
         annualInterestRate: type === 'investment' ? returnRateNum : undefined,
         compoundingFrequency: type === 'investment' ? compoundingFrequency : undefined,
         reinvestReturns: type === 'investment' ? reinvestReturns : undefined,
         recurringContributionAmount: (type === 'investment' && recurringContributionEnabled) ? recAmountNum : undefined,
         recurringContributionFrequency: (type === 'investment' && recurringContributionEnabled) ? recurringContributionFrequency : undefined,
-        nextContributionDate: (type === 'investment' && recurringContributionEnabled) ? nextContributionDate : undefined,
+        nextContributionDate: eligibilityReset.nextContributionDate
+          ?? ((type === 'investment' && recurringContributionEnabled) ? nextContributionDate : undefined),
       });
     }
-    
+
     onClose();
   };
 
@@ -161,9 +214,9 @@ export const AddFinanceAccountModal: React.FC<AddFinanceAccountModalProps> = ({ 
               </h3>
             </div>
           </div>
-          <button 
+          <button aria-label={_t('إغلاق', 'Close', 'Schließen')} 
             onClick={onClose} 
-            className="w-7 h-7 sm:w-8 sm:h-8 rounded-full hover:bg-surface-hover flex items-center justify-center text-text-muted hover:text-text-main transition-colors shrink-0"
+            className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center w-11 h-11 rounded-full hover:bg-surface-hover flex items-center justify-center text-text-muted hover:text-text-main transition-colors shrink-0"
           >
             <X className="w-4 h-4 sm:w-5 sm:h-5" />
           </button>
@@ -228,29 +281,29 @@ export const AddFinanceAccountModal: React.FC<AddFinanceAccountModalProps> = ({ 
           {/* Account Name & Bank Name */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-bold text-text-muted mb-1.5">
+              <label htmlFor="fld-addfinanceaccountmodal-1" className="block text-xs font-bold text-text-muted mb-1.5">
                 {_t('اسم الحساب', 'Account Name', 'Kontoname')} *
               </label>
-              <input 
+              <input id="fld-addfinanceaccountmodal-1" 
                 type="text" 
                 value={name} 
                 onChange={e => setName(e.target.value)} 
                 placeholder={_t('مثال: الحساب الجاري، كاش', 'e.g. Current Account, Cash', 'z.B. Hauptkonto')}
-                className="w-full px-3.5 py-2.5 bg-surface-hover border border-surface-border rounded-xl text-sm font-semibold focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all"
+                className="w-full min-w-0 min-h-11 px-3.5 py-2.5 bg-surface-hover border border-surface-border rounded-xl text-sm font-semibold focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all"
                 autoFocus
               />
             </div>
             <div>
-              <label className="block text-xs font-bold text-text-muted mb-1.5 flex items-center gap-1">
+              <label htmlFor="fld-addfinanceaccountmodal-2" className="block text-xs font-bold text-text-muted mb-1.5 flex items-center gap-1">
                 <Building2 className="w-3.5 h-3.5 text-text-muted" />
                 {_t('اسم البنك / الجهة', 'Bank / Institution', 'Bank / Institut')}
               </label>
-              <input 
+              <input id="fld-addfinanceaccountmodal-2" 
                 type="text" 
                 value={bankName} 
                 onChange={e => setBankName(e.target.value)} 
                 placeholder={_t('مثال: بنك مصر، CIB، فودافون', 'e.g. Bank Misr, CIB, Wise', 'z.B. CIB, NBE')}
-                className="w-full px-3.5 py-2.5 bg-surface-hover border border-surface-border rounded-xl text-sm font-semibold focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all"
+                className="w-full min-w-0 min-h-11 px-3.5 py-2.5 bg-surface-hover border border-surface-border rounded-xl text-sm font-semibold focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all"
               />
             </div>
           </div>
@@ -287,20 +340,26 @@ export const AddFinanceAccountModal: React.FC<AddFinanceAccountModalProps> = ({ 
 
           {typeCurrencyLocked && (
             <p className="text-[11px] font-bold text-amber-600 dark:text-amber-400">
-              {_t('نوع الحساب وعملته مقفولان لأن عليه عمليات مسجلة — تغييرهما كان سيعيد تفسير كل العمليات القديمة. أنشئ حساباً جديداً بالنوع أو العملة المطلوبة.', 'Type and currency are locked because this account has transactions — changing them would reinterpret its whole history. Create a new account instead.', 'Typ und Währung sind gesperrt, da Buchungen existieren. Bitte ein neues Konto anlegen.')}
+              {typeCurrencyLock?.reason === 'default'
+                ? _t('هذا هو الحساب الافتراضي (الخزينة الرئيسية) — نوعه وعملته مقفولان لأنه وجهة كل المدفوعات الافتراضية، ولا يمكن حذفه.', 'This is the default cash account — its type and currency are locked because all default-routed money lands here, and it cannot be deleted.', 'Dies ist das Standardkonto — Typ und Währung sind gesperrt, und es kann nicht gelöscht werden.')
+                : typeCurrencyLock?.reason === 'linked-groups'
+                  ? _t('نوع الحساب وعملته مقفولان لأنه حساب استلام مرتبط بمجموعة — تغييرهما كان سيعيد تفسير مدفوعات المجموعة القادمة. أنشئ حساباً جديداً بالنوع أو العملة المطلوبة.', 'Type and currency are locked because a group routes its payments to this account — changing them would reinterpret that group\'s future payments. Create a new account instead.', 'Typ und Währung sind gesperrt, da eine Gruppe ihre Zahlungen auf dieses Konto leitet. Bitte ein neues Konto anlegen.')
+                  : typeCurrencyLock?.reason === 'linked-plans'
+                  ? _t('نوع الحساب وعملته مقفولان لأن عليه فواتير دورية/أقساط مرتبطة — تغييرهما كان سيعيد تفسير تلك المدفوعات المجدولة. أنشئ حساباً جديداً بالنوع أو العملة المطلوبة.', 'Type and currency are locked because recurring bills/installments are linked to this account — changing them would reinterpret those scheduled payments. Create a new account instead.', 'Typ und Währung sind gesperrt, da Rechnungen/Raten mit diesem Konto verknüpft sind. Bitte ein neues Konto anlegen.')
+                  : _t('نوع الحساب وعملته مقفولان لأن عليه عمليات مسجلة — تغييرهما كان سيعيد تفسير كل العمليات القديمة. أنشئ حساباً جديداً بالنوع أو العملة المطلوبة.', 'Type and currency are locked because this account has transactions — changing them would reinterpret its whole history. Create a new account instead.', 'Typ und Währung sind gesperrt, da Buchungen existieren. Bitte ein neues Konto anlegen.')}
             </p>
           )}
 
           {/* Currency & Balances */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
-              <label className="block text-xs font-bold text-text-muted mb-1.5">{_t('العملة', 'Currency', 'Währung')}</label>
-              <select
+              <label htmlFor="fld-addfinanceaccountmodal-3" className="block text-xs font-bold text-text-muted mb-1.5">{_t('العملة', 'Currency', 'Währung')}</label>
+              <select id="fld-addfinanceaccountmodal-3"
                 value={currency}
                 disabled={typeCurrencyLocked}
                 title={typeCurrencyLocked ? _t('لا يمكن تغيير عملة الحساب بعد تسجيل عمليات عليه', 'Currency is locked once transactions exist', 'Währung ist nach Buchungen gesperrt') : undefined}
                 onChange={e => setCurrency(e.target.value)}
-                className="w-full px-3 py-2.5 bg-surface-hover border border-surface-border rounded-xl text-sm font-bold focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none"
+                className="w-full min-w-0 min-h-11 px-3 py-2.5 bg-surface-hover border border-surface-border rounded-xl text-sm font-bold focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none"
               >
                 <option value="EGP">EGP (ج.م)</option>
                 <option value="USD">USD ($)</option>
@@ -311,31 +370,32 @@ export const AddFinanceAccountModal: React.FC<AddFinanceAccountModalProps> = ({ 
               </select>
             </div>
             <div>
-              <label className="block text-xs font-bold text-text-muted mb-1.5">
+              <label htmlFor="fld-addfinanceaccountmodal-4" className="block text-xs font-bold text-text-muted mb-1.5">
                 {type === 'investment'
                   ? (existingAccount
                     ? _t('رأس المال الحالي', 'Current Capital', 'Aktuelles Kapital')
                     : _t('رأس المال الأولي', 'Initial Capital', 'Anfangskapital'))
                   : (existingAccount ? _t('الرصيد الحالي', 'Current Balance', 'Aktueller Saldo') : _t('الرصيد الافتتاحي', 'Initial Balance', 'Anfangssaldo'))}
               </label>
-              <input 
+              <input id="fld-addfinanceaccountmodal-4" 
                 type="number" 
                 value={initialBalance} 
                 onChange={e => setInitialBalance(e.target.value)} 
                 disabled={!!existingAccount && type !== 'investment'}
                 placeholder="0.00"
-                className={`w-full px-3 py-2.5 bg-surface-hover border border-surface-border rounded-xl text-sm font-black focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none ${(existingAccount && type !== 'investment') ? 'opacity-60 cursor-not-allowed' : ''}`}
+                className={`w-full min-w-0 min-h-11 px-3 py-2.5 bg-surface-hover border border-surface-border rounded-xl text-sm font-black focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none ${(existingAccount && type !== 'investment') ? 'opacity-60 cursor-not-allowed' : ''}`}
               />
             </div>
             <div>
-              <label className="block text-xs font-bold text-text-muted mb-1.5">{_t('رقم الحساب (آخر 4 أرقام)', 'Account / Card #', 'Konto-Nr.')}</label>
-              <input 
+              <label htmlFor="fld-addfinanceaccountmodal-5" className="block text-xs font-bold text-text-muted mb-1.5">{_t('رقم الحساب (آخر 4 أرقام)', 'Account / Card #', 'Konto-Nr.')}</label>
+              <input id="fld-addfinanceaccountmodal-5" 
                 type="text" 
-                value={accountNumber} 
-                onChange={e => setAccountNumber(e.target.value)} 
+                value={accountNumber}
+                onChange={e => setAccountNumber(e.target.value.replace(/\D/g, '').slice(-4))}
                 placeholder="e.g. 4821"
-                maxLength={16}
-                className="w-full px-3 py-2.5 bg-surface-hover border border-surface-border rounded-xl text-sm font-mono font-bold focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none"
+                inputMode="numeric"
+                maxLength={4}
+                className="w-full min-w-0 min-h-11 px-3 py-2.5 bg-surface-hover border border-surface-border rounded-xl text-sm font-mono font-bold focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none"
               />
             </div>
           </div>
@@ -343,13 +403,14 @@ export const AddFinanceAccountModal: React.FC<AddFinanceAccountModalProps> = ({ 
           {/* Credit limit */}
           {type === 'credit' && (
             <div className="bg-surface-hover/60 p-3.5 rounded-2xl border border-surface-border">
-              <label className="block text-xs font-bold text-text-main mb-1.5">{_t('الحد الائتماني (Credit Limit)', 'Credit Limit', 'Kreditlimit')}</label>
-              <input 
+              <label htmlFor="fld-addfinanceaccountmodal-6" className="block text-xs font-bold text-text-main mb-1.5">{_t('الحد الائتماني (Credit Limit)', 'Credit Limit', 'Kreditlimit')}</label>
+              <input id="fld-addfinanceaccountmodal-6" 
                 type="number" 
-                value={creditLimit} 
+                value={creditLimit}
+                min="0"
                 onChange={e => setCreditLimit(e.target.value)} 
                 placeholder="e.g. 50000"
-                className="w-full px-3 py-2.5 bg-surface border border-surface-border rounded-xl text-sm font-black focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none"
+                className="w-full min-w-0 min-h-11 px-3 py-2.5 bg-surface border border-surface-border rounded-xl text-sm font-black focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none"
               />
             </div>
           )}
@@ -364,21 +425,22 @@ export const AddFinanceAccountModal: React.FC<AddFinanceAccountModalProps> = ({ 
               
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-bold text-text-muted mb-1.5">{_t('العائد السنوي المتوقع %', 'Annual Return %', 'Jährliche Rendite %')}</label>
-                  <input 
+                  <label htmlFor="fld-addfinanceaccountmodal-7" className="block text-xs font-bold text-text-muted mb-1.5">{_t('العائد السنوي المتوقع %', 'Annual Return %', 'Jährliche Rendite %')}</label>
+                  <input id="fld-addfinanceaccountmodal-7" 
                     type="number" 
-                    value={annualReturnRate} 
+                    value={annualReturnRate}
+                    min="0"
                     onChange={e => setAnnualReturnRate(e.target.value)} 
                     placeholder="e.g. 18.5"
-                    className="w-full px-3 py-2 bg-surface border border-surface-border rounded-xl text-sm font-bold focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none"
+                    className="w-full min-w-0 min-h-11 px-3 py-2 bg-surface border border-surface-border rounded-xl text-sm font-bold focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-bold text-text-muted mb-1.5">{_t('دورية حساب الأرباح', 'Compounding', 'Zinseszins')}</label>
-                  <select 
+                  <label htmlFor="fld-addfinanceaccountmodal-8" className="block text-xs font-bold text-text-muted mb-1.5">{_t('دورية حساب الأرباح', 'Compounding', 'Zinseszins')}</label>
+                  <select id="fld-addfinanceaccountmodal-8" 
                     value={compoundingFrequency} 
                     onChange={e => setCompoundingFrequency(e.target.value as any)}
-                    className="w-full px-3 py-2 bg-surface border border-surface-border rounded-xl text-sm font-bold focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none"
+                    className="w-full min-w-0 min-h-11 px-3 py-2 bg-surface border border-surface-border rounded-xl text-sm font-bold focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none"
                   >
                     <option value="daily">{_t('يومياً (Daily)', 'Daily', 'Täglich')}</option>
                     <option value="monthly">{_t('شهرياً (Monthly)', 'Monthly', 'Monatlich')}</option>
@@ -418,18 +480,19 @@ export const AddFinanceAccountModal: React.FC<AddFinanceAccountModalProps> = ({ 
                   <div className="p-3 space-y-3">
                     <div className="grid grid-cols-2 gap-3">
                       <div>
-                        <label className="block text-[10px] font-bold text-text-muted mb-1.5">{_t('المبلغ الدوري', 'Amount', 'Betrag')}</label>
-                        <input 
+                        <label htmlFor="fld-addfinanceaccountmodal-9" className="block text-[10px] font-bold text-text-muted mb-1.5">{_t('المبلغ الدوري', 'Amount', 'Betrag')}</label>
+                        <input id="fld-addfinanceaccountmodal-9" 
                           type="number" 
-                          value={recurringContributionAmount} 
+                          value={recurringContributionAmount}
+                          min="0"
                           onChange={e => setRecurringContributionAmount(e.target.value)} 
                           placeholder="0.00"
                           className="w-full px-2.5 py-1.5 bg-surface-hover border border-surface-border rounded-lg text-sm font-bold focus:ring-1 focus:ring-primary outline-none"
                         />
                       </div>
                       <div>
-                        <label className="block text-[10px] font-bold text-text-muted mb-1.5">{_t('التكرار', 'Frequency', 'Häufigkeit')}</label>
-                        <select 
+                        <label htmlFor="fld-addfinanceaccountmodal-10" className="block text-[10px] font-bold text-text-muted mb-1.5">{_t('التكرار', 'Frequency', 'Häufigkeit')}</label>
+                        <select id="fld-addfinanceaccountmodal-10" 
                           value={recurringContributionFrequency} 
                           onChange={e => setRecurringContributionFrequency(e.target.value as any)}
                           className="w-full px-2.5 py-1.5 bg-surface-hover border border-surface-border rounded-lg text-sm font-bold focus:ring-1 focus:ring-primary outline-none"
@@ -441,8 +504,8 @@ export const AddFinanceAccountModal: React.FC<AddFinanceAccountModalProps> = ({ 
                       </div>
                     </div>
                     <div>
-                      <label className="block text-[10px] font-bold text-text-muted mb-1.5">{_t('تاريخ الاستحقاق القادم', 'Next Due Date', 'Nächstes Datum')}</label>
-                      <input 
+                      <label htmlFor="fld-addfinanceaccountmodal-11" className="block text-[10px] font-bold text-text-muted mb-1.5">{_t('تاريخ الاستحقاق القادم', 'Next Due Date', 'Nächstes Datum')}</label>
+                      <input id="fld-addfinanceaccountmodal-11" 
                         type="date" 
                         value={nextContributionDate} 
                         onChange={e => setNextContributionDate(e.target.value)} 
@@ -468,12 +531,15 @@ export const AddFinanceAccountModal: React.FC<AddFinanceAccountModalProps> = ({ 
           )}
         </div>
         
+        {moneyError && (
+          <p className="px-4 sm:px-5 pb-2 text-[11px] font-bold text-rose-600 dark:text-rose-400" role="alert">{moneyError}</p>
+        )}
         {/* Footer Buttons */}
         <div className="p-4 sm:p-5 border-t border-surface-border shrink-0 bg-surface flex items-center gap-3">
           <button
             type="button"
             onClick={onClose}
-            className="flex-1 py-3 px-4 bg-surface-hover hover:bg-surface-border text-text-main rounded-2xl font-bold transition-colors text-sm"
+            className="flex-1 min-w-0 py-3 px-4 bg-surface-hover hover:bg-surface-border text-text-main rounded-2xl font-bold transition-colors text-sm"
           >
             {_t('إلغاء', 'Cancel', 'Abbrechen')}
           </button>
@@ -481,7 +547,7 @@ export const AddFinanceAccountModal: React.FC<AddFinanceAccountModalProps> = ({ 
             type="button"
             onClick={handleSave}
             disabled={!name.trim()}
-            className="flex-2 py-3 px-4 bg-primary hover:bg-primary-hover text-white rounded-2xl font-extrabold flex items-center justify-center gap-2 transition-all shadow-md hover:shadow-lg disabled:opacity-50 text-sm cursor-pointer"
+            className="flex-2 min-w-0 py-3 px-4 bg-primary hover:bg-primary-hover text-white rounded-2xl font-extrabold flex items-center justify-center gap-2 transition-all shadow-md hover:shadow-lg disabled:opacity-50 text-sm cursor-pointer"
           >
             <Save className="w-4 h-4" />
             {existingAccount ? _t('تحديث الحساب', 'Update Account', 'Konto aktualisieren') : _t('إنشاء وحفظ البطاقة', 'Create & Save Card', 'Konto erstellen')}

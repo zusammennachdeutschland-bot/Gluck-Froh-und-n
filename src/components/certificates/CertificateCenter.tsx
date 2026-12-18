@@ -23,6 +23,8 @@ import {
   Palette, Image as ImageIcon, Trash2, FolderDown, Send, FileText, Loader2, Info
 } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
+import { normalizeSearchText } from '../../utils/nameUtils';
+import { useCertificateExportGuard } from './useCertificateExportGuard';
 import { motion, AnimatePresence } from 'motion/react';
 
 export const CertificateCenter: React.FC = () => {
@@ -52,6 +54,9 @@ export const CertificateCenter: React.FC = () => {
   const [batchFormat, setBatchFormat] = useState<'pdf' | 'png'>('pdf');
   const [batchProgress, setBatchProgress] = useState<{ current: number; total: number; name: string } | null>(null);
   const [batchSummary, setBatchSummary] = useState<string | null>(null);
+  // Certs P2-2: export icons busy/feedback guard (was fire-and-forget).
+  const { busyKey: certExportBusyKey, isBusy: certExportBusy, run: runCertExport, feedbackMsg: certExportFeedback } =
+    useCertificateExportGuard(_t('تعذّر تصدير الشهادة، حاول مرة أخرى', 'Certificate export failed, please try again', 'Zertifikat-Export fehlgeschlagen, bitte erneut versuchen'));
 
   // Active certificates (excluding deleted ones if any)
   const safeCertificates = certificates || [];
@@ -109,8 +114,8 @@ export const CertificateCenter: React.FC = () => {
     if (honoredStudentIds.has(s.id)) return false; // Hide students who already have a certificate
     if (selectedGroupFilter !== 'all' && s.groupId !== selectedGroupFilter) return false;
     if (searchQuery.trim()) {
-      const q = (searchQuery || '').toLowerCase();
-      const nameMatch = (s.name || '').toLowerCase().includes(q) || (s.certificateName && s.certificateName.toLowerCase().includes(q));
+      const q = normalizeSearchText(searchQuery); // Fix165-L
+      const nameMatch = normalizeSearchText(s.name).includes(q) || (s.certificateName && normalizeSearchText(s.certificateName).includes(q));
       if (!nameMatch) return false;
     }
     return true;
@@ -121,8 +126,8 @@ export const CertificateCenter: React.FC = () => {
     if (!honoredStudentIds.has(s.id)) return false;
     if (selectedGroupFilter !== 'all' && s.groupId !== selectedGroupFilter) return false;
     if (searchQuery.trim()) {
-      const q = (searchQuery || '').toLowerCase();
-      const nameMatch = (s.name || '').toLowerCase().includes(q) || (s.certificateName && s.certificateName.toLowerCase().includes(q));
+      const q = normalizeSearchText(searchQuery); // Fix165-L
+      const nameMatch = normalizeSearchText(s.name).includes(q) || (s.certificateName && normalizeSearchText(s.certificateName).includes(q));
       if (!nameMatch) return false;
     }
     return true;
@@ -134,10 +139,10 @@ export const CertificateCenter: React.FC = () => {
     if (selectedTypeFilter !== 'all' && c.type !== selectedTypeFilter) return false;
     if (selectedLanguageFilter !== 'all' && c.language !== selectedLanguageFilter) return false;
     if (searchQuery.trim()) {
-      const q = (searchQuery || '').toLowerCase();
-      const match = (c.studentName || '').toLowerCase().includes(q) ||
-                    (c.studentCertificateName && c.studentCertificateName.toLowerCase().includes(q)) ||
-                    (c.courseOrLevelTitle || '').toLowerCase().includes(q);
+      const q = normalizeSearchText(searchQuery); // Fix165-L
+      const match = normalizeSearchText(c.studentName).includes(q) ||
+                    (c.studentCertificateName && normalizeSearchText(c.studentCertificateName).includes(q)) ||
+                    normalizeSearchText(c.courseOrLevelTitle).includes(q);
       if (!match) return false;
     }
     return true;
@@ -157,6 +162,10 @@ export const CertificateCenter: React.FC = () => {
 
   return (
     <div className="space-y-4 pb-12">
+      <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">{certExportFeedback ?? ''}</div>
+      {certExportFeedback && (
+        <p className="text-[11px] font-bold text-rose-600 dark:text-rose-400">{certExportFeedback}</p>
+      )}
       
       {/* Top Banner / Hero Card */}
       <div className="p-2.5 sm:p-4 bg-linear-to-br from-primary/10 via-primary/5 to-surface dark:from-primary-soft/30 dark:via-primary-soft/10 dark:to-surface rounded-xl border border-primary/20 shadow-2xs space-y-2 sm:space-y-2.5">
@@ -182,7 +191,7 @@ export const CertificateCenter: React.FC = () => {
           <div className="grid grid-cols-2 sm:flex sm:items-center gap-1 sm:gap-1.5 w-full sm:w-auto">
             <button
               onClick={() => setIsAIDesignerOpen(true)}
-              className="px-2 sm:px-2.5 py-1 sm:py-1.5 bg-primary hover:bg-primary-hover text-white rounded-lg sm:rounded-xl font-bold text-[10px] sm:text-xs flex items-center justify-center gap-1 sm:gap-1.5 transition-all shadow-2xs cursor-pointer active:scale-95 whitespace-nowrap"
+              className="min-h-[44px] px-2 sm:px-2.5 py-1 sm:py-1.5 bg-primary hover:bg-primary-hover text-white rounded-lg sm:rounded-xl font-bold text-[10px] sm:text-xs flex items-center justify-center gap-1 sm:gap-1.5 transition-all shadow-2xs cursor-pointer active:scale-95 whitespace-nowrap"
               title="AI Certificate Background Designer"
             >
               <Palette className="w-3.5 h-3.5 text-white/90 shrink-0" />
@@ -191,7 +200,7 @@ export const CertificateCenter: React.FC = () => {
 
             <button
               onClick={() => setIsAiModalOpen(true)}
-              className="px-2 sm:px-2.5 py-1 sm:py-1.5 bg-surface dark:bg-background hover:bg-surface-hover text-text-main border border-surface-border dark:border-surface-border rounded-lg sm:rounded-xl font-bold text-[10px] sm:text-xs flex items-center justify-center gap-1 sm:gap-1.5 transition-colors cursor-pointer active:scale-95 whitespace-nowrap"
+              className="min-h-[44px] px-2 sm:px-2.5 py-1 sm:py-1.5 bg-surface dark:bg-background hover:bg-surface-hover text-text-main border border-surface-border dark:border-surface-border rounded-lg sm:rounded-xl font-bold text-[10px] sm:text-xs flex items-center justify-center gap-1 sm:gap-1.5 transition-colors cursor-pointer active:scale-95 whitespace-nowrap"
               title="AI Name Transliteration"
             >
               <Sparkles className="w-3.5 h-3.5 text-primary shrink-0" />
@@ -200,7 +209,7 @@ export const CertificateCenter: React.FC = () => {
 
             <button
               onClick={() => setIsBulkModalOpen(true)}
-              className="px-2 sm:px-2.5 py-1 sm:py-1.5 bg-surface dark:bg-background hover:bg-surface-hover text-text-main border border-surface-border dark:border-surface-border rounded-lg sm:rounded-xl font-bold text-[10px] sm:text-xs flex items-center justify-center gap-1 sm:gap-1.5 transition-colors shadow-2xs cursor-pointer active:scale-95 whitespace-nowrap"
+              className="min-h-[44px] px-2 sm:px-2.5 py-1 sm:py-1.5 bg-surface dark:bg-background hover:bg-surface-hover text-text-main border border-surface-border dark:border-surface-border rounded-lg sm:rounded-xl font-bold text-[10px] sm:text-xs flex items-center justify-center gap-1 sm:gap-1.5 transition-colors shadow-2xs cursor-pointer active:scale-95 whitespace-nowrap"
             >
               <Layers className="w-3.5 h-3.5 text-primary shrink-0" />
               <span className="truncate">{_t('تكريم جماعي', 'Bulk Issue', 'Gruppe ehren')}</span>
@@ -208,7 +217,7 @@ export const CertificateCenter: React.FC = () => {
 
             <button
               onClick={() => setIsFolderModalOpen(true)}
-              className="px-2 sm:px-2.5 py-1 sm:py-1.5 bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/30 rounded-lg sm:rounded-xl font-bold text-[10px] sm:text-xs flex items-center justify-center gap-1 sm:gap-1.5 transition-colors cursor-pointer active:scale-95 whitespace-nowrap"
+              className="min-h-[44px] px-2 sm:px-2.5 py-1 sm:py-1.5 bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/30 rounded-lg sm:rounded-xl font-bold text-[10px] sm:text-xs flex items-center justify-center gap-1 sm:gap-1.5 transition-colors cursor-pointer active:scale-95 whitespace-nowrap"
               title={_t('مجلد شهادات الهاتف', 'Phone Folder', 'Telefonordner')}
             >
               <FolderDown className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
@@ -222,7 +231,7 @@ export const CertificateCenter: React.FC = () => {
                 setEditingCertificate(undefined);
                 setIsCreateModalOpen(true);
               }}
-              className="col-span-2 sm:col-span-1 px-2.5 sm:px-3 py-1 sm:py-1.5 bg-primary hover:bg-primary-hover text-white rounded-lg sm:rounded-xl font-black text-[10px] sm:text-xs flex items-center justify-center gap-1 sm:gap-1.5 transition-all shadow-2xs cursor-pointer active:scale-95 whitespace-nowrap"
+              className="min-h-[44px] col-span-2 sm:col-span-1 px-2.5 sm:px-3 py-1 sm:py-1.5 bg-primary hover:bg-primary-hover text-white rounded-lg sm:rounded-xl font-black text-[10px] sm:text-xs flex items-center justify-center gap-1 sm:gap-1.5 transition-all shadow-2xs cursor-pointer active:scale-95 whitespace-nowrap"
             >
               <Plus className="w-3.5 h-3.5 stroke-[3] shrink-0" />
               <span className="truncate">{_t('إصدار شهادة', 'New Certificate', 'Neues Zertifikat')}</span>
@@ -265,7 +274,7 @@ export const CertificateCenter: React.FC = () => {
       <div className="flex items-center justify-between gap-1 p-0.5 bg-slate-100 dark:bg-slate-800/60 rounded-xl border border-surface-border dark:border-slate-800">
         <button
           onClick={() => setActiveSubTab('to_honor')}
-          className={`flex-1 py-1.5 px-2 rounded-lg font-black text-xs transition-all cursor-pointer text-center ${
+          className={`flex-1 min-h-[44px] py-1.5 px-2 rounded-lg font-black text-xs transition-all cursor-pointer text-center ${
             activeSubTab === 'to_honor'
               ? 'bg-surface dark:bg-slate-900 text-primary shadow-2xs'
               : 'text-text-muted hover:text-text-main'
@@ -276,7 +285,7 @@ export const CertificateCenter: React.FC = () => {
 
         <button
           onClick={() => setActiveSubTab('honored')}
-          className={`flex-1 py-1.5 px-2 rounded-lg font-black text-xs transition-all cursor-pointer text-center ${
+          className={`flex-1 min-h-[44px] py-1.5 px-2 rounded-lg font-black text-xs transition-all cursor-pointer text-center ${
             activeSubTab === 'honored'
               ? 'bg-surface dark:bg-slate-900 text-primary shadow-2xs'
               : 'text-text-muted hover:text-text-main'
@@ -287,7 +296,7 @@ export const CertificateCenter: React.FC = () => {
 
         <button
           onClick={() => setActiveSubTab('archive')}
-          className={`flex-1 py-1.5 px-2 rounded-lg font-black text-xs transition-all cursor-pointer text-center ${
+          className={`flex-1 min-h-[44px] py-1.5 px-2 rounded-lg font-black text-xs transition-all cursor-pointer text-center ${
             activeSubTab === 'archive'
               ? 'bg-surface dark:bg-slate-900 text-primary shadow-2xs'
               : 'text-text-muted hover:text-text-main'
@@ -306,7 +315,7 @@ export const CertificateCenter: React.FC = () => {
             value={searchQuery}
             onChange={e => setSearchQuery(e.target.value)}
             placeholder={_t('بحث باسم الطالب أو الكورس...', 'Search by student or course...', 'Nach Schüler oder Kurs suchen...')}
-            className="w-full pl-8 pr-2.5 py-1.5 bg-surface dark:bg-slate-900 border border-surface-border dark:border-slate-800 rounded-lg text-xs font-bold text-text-main focus:outline-none focus:ring-1 focus:ring-primary"
+            className="w-full min-h-[44px] pl-8 pr-2.5 py-1.5 bg-surface dark:bg-slate-900 border border-surface-border dark:border-slate-800 rounded-lg text-xs font-bold text-text-main focus:outline-none focus:ring-1 focus:ring-primary"
           />
         </div>
 
@@ -314,7 +323,7 @@ export const CertificateCenter: React.FC = () => {
         <select
           value={selectedGroupFilter}
           onChange={e => setSelectedGroupFilter(e.target.value)}
-          className="bg-surface dark:bg-slate-900 border border-surface-border dark:border-slate-800 rounded-lg px-2.5 py-1.5 text-xs font-bold text-text-main focus:outline-none focus:ring-1 focus:ring-primary"
+          className="min-h-[44px] flex-1 max-w-full min-w-0 bg-surface dark:bg-slate-900 border border-surface-border dark:border-slate-800 rounded-lg px-2.5 py-1.5 text-xs font-bold text-text-main focus:outline-none focus:ring-1 focus:ring-primary"
         >
           <option value="all">{_t('جميع المجموعات', 'All Groups', 'Alle Gruppen')}</option>
           {groups.map(g => (
@@ -327,7 +336,7 @@ export const CertificateCenter: React.FC = () => {
             <select
               value={selectedTypeFilter}
               onChange={e => setSelectedTypeFilter(e.target.value)}
-              className="bg-surface dark:bg-slate-900 border border-surface-border dark:border-slate-800 rounded-lg px-2.5 py-1.5 text-xs font-bold text-text-main focus:outline-none focus:ring-1 focus:ring-primary"
+              className="min-h-[44px] max-w-full min-w-0 bg-surface dark:bg-slate-900 border border-surface-border dark:border-slate-800 rounded-lg px-2.5 py-1.5 text-xs font-bold text-text-main focus:outline-none focus:ring-1 focus:ring-primary"
             >
               <option value="all">{_t('جميع أنواع الشهادات', 'All Types', 'Alle Typen')}</option>
               {CERTIFICATE_TYPES.map(t => (
@@ -338,7 +347,7 @@ export const CertificateCenter: React.FC = () => {
             <select
               value={selectedLanguageFilter}
               onChange={e => setSelectedLanguageFilter(e.target.value)}
-              className="bg-surface dark:bg-slate-900 border border-surface-border dark:border-slate-800 rounded-lg px-2.5 py-1.5 text-xs font-bold text-text-main focus:outline-none focus:ring-1 focus:ring-primary"
+              className="min-h-[44px] max-w-full min-w-0 bg-surface dark:bg-slate-900 border border-surface-border dark:border-slate-800 rounded-lg px-2.5 py-1.5 text-xs font-bold text-text-main focus:outline-none focus:ring-1 focus:ring-primary"
             >
               <option value="all">{_t('جميع اللغات', 'All Languages', 'Alle Sprachen')}</option>
               <option value="de">Deutsch 🇩🇪</option>
@@ -376,7 +385,7 @@ export const CertificateCenter: React.FC = () => {
                     </div>
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5">
-                        <h4 className="font-black text-xs text-text-main truncate">
+                        <h4 dir="auto" className="font-black text-xs text-text-main truncate text-start">
                           {student.name}
                         </h4>
                         {student.certificateName && (
@@ -385,16 +394,16 @@ export const CertificateCenter: React.FC = () => {
                           </span>
                         )}
                       </div>
-                      <div className="flex items-center gap-1.5 text-[10px] text-text-muted mt-0.5 truncate">
-                        <span>{grp?.name || 'Ohne Gruppe'}</span>
-                        <span>•</span>
+                      <div className="flex items-center gap-1.5 text-[10px] text-text-muted mt-0.5 min-w-0">
+                        <span dir="auto" className="truncate min-w-0 text-start">{grp?.name || 'Ohne Gruppe'}</span>
+                        <span className="shrink-0">•</span>
                         {hasCertificates ? (
-                          <span className="text-primary font-bold flex items-center gap-1">
+                          <span className="text-primary font-bold flex items-center gap-1 shrink-0 whitespace-nowrap">
                             <Award className="w-3 h-3" />
                             {studentCerts.length} {_t('شهادات ممنوحة', 'certificates awarded', 'Zertifikate')}
                           </span>
                         ) : (
-                          <span className="text-slate-400 font-medium">
+                          <span className="text-slate-400 font-medium shrink-0 whitespace-nowrap">
                             {_t('لم يتم تكريمه بعد', 'Not yet honored', 'Noch nicht geehrt')}
                           </span>
                         )}
@@ -405,7 +414,7 @@ export const CertificateCenter: React.FC = () => {
                   <div className="flex items-center gap-2 shrink-0">
                     <button
                       onClick={() => handleOpenCreateForStudent(student.id)}
-                      className="px-2.5 py-1.5 bg-primary hover:bg-primary-hover text-white rounded-lg font-black text-xs flex items-center gap-1 transition-all shadow-2xs cursor-pointer"
+                      className="min-h-[44px] px-2.5 py-1.5 bg-primary hover:bg-primary-hover text-white rounded-lg font-black text-xs flex items-center gap-1 transition-all shadow-2xs cursor-pointer"
                     >
                       <Award className="w-3 h-3" />
                       <span>{_t('تكريم الطالب', 'Honor Student', 'Schüler ehren')}</span>
@@ -444,10 +453,10 @@ export const CertificateCenter: React.FC = () => {
                         <Award className="w-4 h-4" />
                       </div>
                       <div className="min-w-0">
-                        <h4 className="font-black text-xs text-text-main truncate">
+                        <h4 dir="auto" className="font-black text-xs text-text-main truncate text-start">
                           {student.name}
                         </h4>
-                        <span className="text-[10px] text-text-muted">
+                        <span dir="auto" className="block truncate min-w-0 text-start text-[10px] text-text-muted">
                           {grp?.name || 'Gruppe'} • {studentCerts.length} {_t('شهادات موثقة', 'certificates', 'Zertifikate')}
                         </span>
                       </div>
@@ -455,7 +464,7 @@ export const CertificateCenter: React.FC = () => {
 
                     <button
                       onClick={() => handleOpenCreateForStudent(student.id)}
-                      className="px-2 py-1 bg-surface dark:bg-slate-800 border border-surface-border dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 text-text-main rounded-lg font-bold text-xs flex items-center gap-1 transition-colors cursor-pointer"
+                      className="min-h-[44px] shrink-0 px-2 py-1 bg-surface dark:bg-slate-800 border border-surface-border dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 text-text-main rounded-lg font-bold text-xs flex items-center gap-1 transition-colors cursor-pointer"
                     >
                       <Plus className="w-3 h-3 text-primary" />
                       <span>{_t('شهادة إضافية', 'Add Another', 'Weiteres')}</span>
@@ -468,67 +477,72 @@ export const CertificateCenter: React.FC = () => {
                       <div
                         key={cert.id}
                         onClick={() => setSelectedCertForPreview(cert)}
-                        className="p-2 bg-slate-50 dark:bg-slate-800/40 border border-surface-border dark:border-slate-800 rounded-lg flex items-center justify-between gap-1.5 hover:border-primary/40 transition-colors cursor-pointer"
+                        className="p-2 bg-slate-50 dark:bg-slate-800/40 border border-surface-border dark:border-slate-800 rounded-lg flex flex-wrap items-center justify-between gap-1.5 hover:border-primary/40 transition-colors cursor-pointer"
                       >
-                        <div className="min-w-0">
-                          <span className="block font-black text-xs text-text-main truncate">{cert.courseOrLevelTitle}</span>
+                        <div className="min-w-0 flex-1 basis-40">
+                          <span dir="auto" className="block font-black text-xs text-text-main truncate text-start">{cert.courseOrLevelTitle}</span>
                           <span className="block text-[9px] text-text-muted truncate">{cert.issueDate} • {cert.type}</span>
                         </div>
                         <div className="flex items-center gap-1 shrink-0">
                           <button
                             type="button"
+                            disabled={certExportBusy} aria-busy={certExportBusyKey === `${cert.id}:pdf`}
                             onClick={e => {
                               e.stopPropagation();
-                              downloadCertificatePDF(cert);
+                              void runCertExport(`${cert.id}:pdf`, () => downloadCertificatePDF(cert));
                             }}
-                            className="p-1 text-text-muted hover:text-primary transition-colors cursor-pointer"
+                            className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] p-1 text-text-muted hover:text-primary transition-colors cursor-pointer"
                             title={_t('تحميل PDF', 'Download PDF', 'PDF')}
                           >
-                            <Download className="w-3.5 h-3.5" />
+                            {certExportBusyKey === `${cert.id}:pdf` ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
                           </button>
                           <button
                             type="button"
+                            disabled={certExportBusy} aria-busy={certExportBusyKey === `${cert.id}:png`}
                             onClick={e => {
                               e.stopPropagation();
-                              downloadCertificateImage(cert, 'png');
+                              void runCertExport(`${cert.id}:png`, () => downloadCertificateImage(cert, 'png'));
                             }}
-                            className="p-1 text-text-muted hover:text-primary transition-colors cursor-pointer"
+                            className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] p-1 text-text-muted hover:text-primary transition-colors cursor-pointer"
                             title={_t('صورة PNG', 'Download PNG', 'PNG')}
                           >
-                            <FileText className="w-3.5 h-3.5" />
+                            {certExportBusyKey === `${cert.id}:png` ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileText className="w-3.5 h-3.5" />}
                           </button>
                           <button
                             type="button"
+                            disabled={certExportBusy} aria-busy={certExportBusyKey === `${cert.id}:folder`}
                             onClick={e => {
                               e.stopPropagation();
-                              saveCertificateToPhoneFolder(cert);
+                              void runCertExport(`${cert.id}:folder`, () => saveCertificateToPhoneFolder(cert));
                             }}
-                            className="p-1 text-text-muted hover:text-amber-600 transition-colors cursor-pointer"
+                            className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] p-1 text-text-muted hover:text-amber-600 transition-colors cursor-pointer"
                             title={_t('حفظ في مجلد الهاتف', 'Save to Phone Folder', 'Im Ordner speichern')}
                           >
-                            <FolderDown className="w-3.5 h-3.5" />
+                            {certExportBusyKey === `${cert.id}:folder` ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FolderDown className="w-3.5 h-3.5" />}
                           </button>
                           <button
                             type="button"
+                            disabled={certExportBusy} aria-busy={certExportBusyKey === `${cert.id}:share`}
                             onClick={e => {
                               e.stopPropagation();
-                              shareCertificate(cert, cert.title, cert.recipientName || cert.studentName, 'png');
+                              void runCertExport(`${cert.id}:share`, () => shareCertificate(cert, cert.title, cert.recipientName || cert.studentName, 'png'));
                             }}
-                            className="p-1 text-text-muted hover:text-primary transition-colors cursor-pointer"
+                            className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] p-1 text-text-muted hover:text-primary transition-colors cursor-pointer"
                             title={_t('مشاركة', 'Share', 'Teilen')}
                           >
-                            <Send className="w-3.5 h-3.5" />
+                            {certExportBusyKey === `${cert.id}:share` ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
                           </button>
                           <button
                             type="button"
+                            disabled={certExportBusy} aria-busy={certExportBusyKey === `${cert.id}:whatsapp`}
                             onClick={e => {
                               e.stopPropagation();
-                              shareCertificateWhatsApp(cert, student.parentPhone || student.studentPhone);
+                              void runCertExport(`${cert.id}:whatsapp`, () => shareCertificateWhatsApp(cert, student.parentPhone || student.studentPhone));
                             }}
-                            className="p-1 text-text-muted hover:text-emerald-500 transition-colors cursor-pointer"
+                            className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] p-1 text-text-muted hover:text-emerald-500 transition-colors cursor-pointer"
                             title="WhatsApp"
                           >
-                            <Share2 className="w-3.5 h-3.5" />
+                            {certExportBusyKey === `${cert.id}:whatsapp` ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Share2 className="w-3.5 h-3.5" />}
                           </button>
                           <button
                             type="button"
@@ -536,7 +550,7 @@ export const CertificateCenter: React.FC = () => {
                               e.stopPropagation();
                               setCertToDelete(cert);
                             }}
-                            className="p-1 text-text-muted hover:text-rose-500 transition-colors cursor-pointer"
+                            className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] p-1 text-text-muted hover:text-rose-500 transition-colors cursor-pointer"
                             title="Delete"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
@@ -583,10 +597,10 @@ export const CertificateCenter: React.FC = () => {
                       </div>
 
                       <div>
-                        <h4 className="font-black text-xs text-text-main truncate">
+                        <h4 dir="auto" className="font-black text-xs text-text-main truncate text-start">
                           {cert.studentName}
                         </h4>
-                        <span className="block text-[11px] font-bold text-primary truncate mt-0.5">
+                        <span dir="auto" className="block text-[11px] font-bold text-primary truncate text-start mt-0.5">
                           {cert.courseOrLevelTitle}
                         </span>
                         {cert.description && (
@@ -597,57 +611,57 @@ export const CertificateCenter: React.FC = () => {
                       </div>
                     </div>
 
-                    <div className="flex items-center justify-between pt-1.5 border-t border-surface-border dark:border-slate-800 text-xs">
-                      <span className="text-[10px] text-text-muted font-bold truncate">
+                    <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 pt-1.5 border-t border-surface-border dark:border-slate-800 text-xs">
+                      <span dir="auto" className="text-[10px] text-text-muted font-bold truncate min-w-0 flex-1 text-start">
                         {cert.centerOrSchoolName || cert.instructorName}
                       </span>
 
                       <div className="flex items-center gap-1">
                         <button
                           onClick={() => setSelectedCertForPreview(cert)}
-                          className="p-1.5 bg-slate-50 dark:bg-slate-800 text-text-main hover:bg-slate-100 dark:hover:bg-slate-700 rounded-lg transition-colors cursor-pointer"
+                          className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] p-1.5 bg-slate-50 dark:bg-slate-800 text-text-main hover:bg-slate-100 dark:hover:bg-slate-700 rounded-lg transition-colors cursor-pointer"
                           title={_t('معاينة', 'Preview', 'Vorschau')}
                         >
                           <Eye className="w-3.5 h-3.5" />
                         </button>
                         <button
-                          onClick={() => downloadCertificatePDF(cert)}
-                          className="p-1.5 bg-primary/10 text-primary hover:bg-primary hover:text-white rounded-lg transition-colors cursor-pointer"
+                          onClick={() => void runCertExport(`${cert.id}:pdf`, () => downloadCertificatePDF(cert))} disabled={certExportBusy} aria-busy={certExportBusyKey === `${cert.id}:pdf`}
+                          className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] p-1.5 bg-primary/10 text-primary hover:bg-primary hover:text-white rounded-lg transition-colors cursor-pointer"
                           title={_t('تحميل PDF', 'Download PDF', 'PDF')}
                         >
-                          <Download className="w-3.5 h-3.5" />
+                          {certExportBusyKey === `${cert.id}:pdf` ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
                         </button>
                         <button
-                          onClick={() => downloadCertificateImage(cert, 'png')}
-                          className="p-1.5 bg-sky-500/10 text-sky-600 hover:bg-sky-600 hover:text-white rounded-lg transition-colors cursor-pointer"
+                          onClick={() => void runCertExport(`${cert.id}:png`, () => downloadCertificateImage(cert, 'png'))} disabled={certExportBusy} aria-busy={certExportBusyKey === `${cert.id}:png`}
+                          className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] p-1.5 bg-sky-500/10 text-sky-600 hover:bg-sky-600 hover:text-white rounded-lg transition-colors cursor-pointer"
                           title={_t('صورة PNG', 'PNG Image', 'PNG Bild')}
                         >
-                          <ImageIcon className="w-3.5 h-3.5" />
+                          {certExportBusyKey === `${cert.id}:png` ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ImageIcon className="w-3.5 h-3.5" />}
                         </button>
                         <button
-                          onClick={() => saveCertificateToPhoneFolder(cert)}
-                          className="p-1.5 bg-amber-500/10 text-amber-700 hover:bg-amber-600 hover:text-white rounded-lg transition-colors cursor-pointer"
+                          onClick={() => void runCertExport(`${cert.id}:folder`, () => saveCertificateToPhoneFolder(cert))} disabled={certExportBusy} aria-busy={certExportBusyKey === `${cert.id}:folder`}
+                          className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] p-1.5 bg-amber-500/10 text-amber-700 hover:bg-amber-600 hover:text-white rounded-lg transition-colors cursor-pointer"
                           title={_t('حفظ في مجلد الهاتف', 'Save to Phone Folder', 'Im Ordner speichern')}
                         >
-                          <FolderDown className="w-3.5 h-3.5" />
+                          {certExportBusyKey === `${cert.id}:folder` ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FolderDown className="w-3.5 h-3.5" />}
                         </button>
                         <button
-                          onClick={() => shareCertificate(cert, cert.title, cert.recipientName || cert.studentName, 'png')}
-                          className="p-1.5 bg-primary/10 text-primary hover:bg-primary hover:text-white rounded-lg transition-colors cursor-pointer"
+                          onClick={() => void runCertExport(`${cert.id}:share`, () => shareCertificate(cert, cert.title, cert.recipientName || cert.studentName, 'png'))} disabled={certExportBusy} aria-busy={certExportBusyKey === `${cert.id}:share`}
+                          className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] p-1.5 bg-primary/10 text-primary hover:bg-primary hover:text-white rounded-lg transition-colors cursor-pointer"
                           title={_t('مشاركة', 'Share', 'Teilen')}
                         >
-                          <Send className="w-3.5 h-3.5" />
+                          {certExportBusyKey === `${cert.id}:share` ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
                         </button>
                         <button
-                          onClick={() => shareCertificateWhatsApp(cert, st?.parentPhone || st?.studentPhone)}
-                          className="p-1.5 bg-emerald-500/10 text-emerald-600 hover:bg-emerald-600 hover:text-white rounded-lg transition-colors cursor-pointer"
+                          onClick={() => void runCertExport(`${cert.id}:whatsapp`, () => shareCertificateWhatsApp(cert, st?.parentPhone || st?.studentPhone))} disabled={certExportBusy} aria-busy={certExportBusyKey === `${cert.id}:whatsapp`}
+                          className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] p-1.5 bg-emerald-500/10 text-emerald-600 hover:bg-emerald-600 hover:text-white rounded-lg transition-colors cursor-pointer"
                           title="WhatsApp"
                         >
-                          <Share2 className="w-3.5 h-3.5" />
+                          {certExportBusyKey === `${cert.id}:whatsapp` ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Share2 className="w-3.5 h-3.5" />}
                         </button>
                         <button
                           onClick={() => setCertToDelete(cert)}
-                          className="p-1.5 bg-rose-500/10 text-rose-600 hover:bg-rose-600 hover:text-white rounded-lg transition-colors cursor-pointer"
+                          className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] p-1.5 bg-rose-500/10 text-rose-600 hover:bg-rose-600 hover:text-white rounded-lg transition-colors cursor-pointer"
                           title="Delete"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -665,7 +679,7 @@ export const CertificateCenter: React.FC = () => {
       {/* Modals */}
       {isFolderModalOpen && (
         <div onClick={() => !isBatchExporting && setIsFolderModalOpen(false)} className="fixed inset-0 z-55 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
-          <div onClick={e => e.stopPropagation()} className="bg-surface dark:bg-slate-900 rounded-3xl p-5 max-w-md w-full border border-surface-border dark:border-slate-800 shadow-2xl space-y-4 animate-scale-up">
+          <div onClick={e => e.stopPropagation()} className="bg-surface dark:bg-slate-900 rounded-3xl p-5 max-w-md w-full border border-surface-border dark:border-slate-800 shadow-2xl space-y-4 animate-scale-up max-h-[92dvh] overflow-y-auto overscroll-contain">
             <div className="flex items-center justify-between border-b border-surface-border dark:border-slate-800 pb-3">
               <div className="flex items-center gap-2.5">
                 <div className="w-10 h-10 rounded-2xl bg-amber-500/10 text-amber-600 dark:text-amber-400 flex items-center justify-center font-bold">
@@ -683,7 +697,7 @@ export const CertificateCenter: React.FC = () => {
               <button
                 onClick={() => !isBatchExporting && setIsFolderModalOpen(false)}
                 disabled={isBatchExporting}
-                className="w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800 text-text-muted hover:text-text-main flex items-center justify-center text-xs font-bold disabled:opacity-40"
+                className="min-w-[44px] min-h-[44px] rounded-full bg-slate-100 dark:bg-slate-800 text-text-muted hover:text-text-main flex items-center justify-center text-xs font-bold disabled:opacity-40"
               >
                 ✕
               </button>
@@ -717,7 +731,7 @@ export const CertificateCenter: React.FC = () => {
                     type="button"
                     disabled={isBatchExporting}
                     onClick={() => setBatchFormat('pdf')}
-                    className={`py-2 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                    className={`min-h-[44px] py-2 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
                       batchFormat === 'pdf'
                         ? 'border-primary bg-primary/10 text-primary'
                         : 'border-surface-border text-text-muted hover:border-slate-300'
@@ -730,7 +744,7 @@ export const CertificateCenter: React.FC = () => {
                     type="button"
                     disabled={isBatchExporting}
                     onClick={() => setBatchFormat('png')}
-                    className={`py-2 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                    className={`min-h-[44px] py-2 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
                       batchFormat === 'png'
                         ? 'border-primary bg-primary/10 text-primary'
                         : 'border-surface-border text-text-muted hover:border-slate-300'
@@ -856,7 +870,7 @@ export const CertificateCenter: React.FC = () => {
 
       {certToDelete && (
         <div onClick={() => setCertToDelete(null)} className="fixed inset-0 z-55 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
-          <div onClick={e => e.stopPropagation()} className="bg-surface dark:bg-slate-900 rounded-3xl p-5 max-w-sm w-full border border-surface-border dark:border-slate-800 shadow-2xl space-y-4 animate-scale-up">
+          <div onClick={e => e.stopPropagation()} className="bg-surface dark:bg-slate-900 rounded-3xl p-5 max-w-sm w-full border border-surface-border dark:border-slate-800 shadow-2xl space-y-4 animate-scale-up max-h-[92dvh] overflow-y-auto overscroll-contain">
             <div className="w-12 h-12 rounded-2xl bg-rose-500/10 text-rose-500 flex items-center justify-center mx-auto">
               <Trash2 className="w-6 h-6 animate-pulse" />
             </div>
@@ -877,7 +891,7 @@ export const CertificateCenter: React.FC = () => {
             <div className="grid grid-cols-2 gap-2 pt-2">
               <button
                 onClick={() => setCertToDelete(null)}
-                className="py-2.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-text-main rounded-xl font-bold text-xs transition-colors cursor-pointer text-center"
+                className="min-h-[44px] py-2.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-text-main rounded-xl font-bold text-xs transition-colors cursor-pointer text-center"
               >
                 {_t('إلغاء', 'Cancel', 'Abbrechen')}
               </button>
@@ -886,7 +900,7 @@ export const CertificateCenter: React.FC = () => {
                   deleteCertificate(certToDelete.id);
                   setCertToDelete(null);
                 }}
-                className="py-2.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-black text-xs transition-colors cursor-pointer text-center"
+                className="min-h-[44px] py-2.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-black text-xs transition-colors cursor-pointer text-center"
               >
                 {_t('حذف', 'Delete', 'Löschen')}
               </button>

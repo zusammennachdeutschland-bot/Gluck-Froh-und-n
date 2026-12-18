@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { DrillInPageShell } from '../../shared/components/DrillInPageShell';
 import { useApp } from '../../context/AppContext';
+import { copyText } from '../../shared/clipboard';
+import { inAppToast } from '../../shared/inAppDialog';
 import { AICertificateBackground, CertificateRecord } from '../../types';
 import { 
   AI_STYLE_PRESETS, 
@@ -93,8 +95,8 @@ export const AIBackgroundDesignerModal: React.FC<AIBackgroundDesignerModalProps>
   }, [selectedStyle, selectedPlatform, customColorPalette, extraDetails]);
 
   // Handle Copy Prompt
-  const handleCopyPrompt = () => {
-    navigator.clipboard.writeText(generatedPrompt);
+  const handleCopyPrompt = async () => {
+    if (!(await copyText(generatedPrompt))) { inAppToast(_t('تعذّر النسخ — انسخ النص يدوياً', 'Copy failed — copy the text manually', 'Kopieren fehlgeschlagen – Text manuell kopieren')); return; }
     setIsCopied(true);
     setTimeout(() => setIsCopied(false), 2500);
   };
@@ -222,13 +224,13 @@ export const AIBackgroundDesignerModal: React.FC<AIBackgroundDesignerModalProps>
         </div>
 
         {/* Navigation Tabs */}
-        <div className="flex items-center gap-2 px-5 pt-3 pb-2 border-b border-surface-border dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/50">
+        <div className="flex items-center gap-2 px-3.5 sm:px-5 pt-3 pb-2 overflow-x-auto border-b border-surface-border dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/50">
           <button
             onClick={() => {
               setActiveTab('library');
               setPreviewingBg(null);
             }}
-            className={`px-4 py-2 rounded-xl text-xs font-black flex items-center gap-2 transition-all cursor-pointer ${
+            className={`px-4 py-2 min-h-[44px] shrink-0 whitespace-nowrap rounded-xl text-xs font-black flex items-center gap-2 transition-all cursor-pointer ${
               activeTab === 'library'
                 ? 'bg-primary text-white shadow-xs'
                 : 'text-text-muted hover:text-text-main hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -240,7 +242,7 @@ export const AIBackgroundDesignerModal: React.FC<AIBackgroundDesignerModalProps>
 
           <button
             onClick={() => setActiveTab('generator')}
-            className={`px-4 py-2 rounded-xl text-xs font-black flex items-center gap-2 transition-all cursor-pointer ${
+            className={`px-4 py-2 min-h-[44px] shrink-0 whitespace-nowrap rounded-xl text-xs font-black flex items-center gap-2 transition-all cursor-pointer ${
               activeTab === 'generator'
                 ? 'bg-primary text-white shadow-xs'
                 : 'text-text-muted hover:text-text-main hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -252,7 +254,7 @@ export const AIBackgroundDesignerModal: React.FC<AIBackgroundDesignerModalProps>
 
           <button
             onClick={() => setActiveTab('import')}
-            className={`px-4 py-2 rounded-xl text-xs font-black flex items-center gap-2 transition-all cursor-pointer ${
+            className={`px-4 py-2 min-h-[44px] shrink-0 whitespace-nowrap rounded-xl text-xs font-black flex items-center gap-2 transition-all cursor-pointer ${
               activeTab === 'import'
                 ? 'bg-primary text-white shadow-xs'
                 : 'text-text-muted hover:text-text-main hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -575,10 +577,10 @@ export const AIBackgroundDesignerModal: React.FC<AIBackgroundDesignerModalProps>
               {/* Target AI Platform & Optional Customizations */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="space-y-1.5">
-                  <label className="block text-xs font-bold text-text-main">
+                  <label htmlFor="fld-aibackgrounddesignermodal-1" className="block text-xs font-bold text-text-main">
                     {_t('منصة الذكاء الاصطناعي المستهدفة', 'Target AI Tool', 'Ziel-KI')}
                   </label>
-                  <select
+                  <select id="fld-aibackgrounddesignermodal-1"
                     value={selectedPlatform}
                     onChange={e => setSelectedPlatform(e.target.value as any)}
                     className="w-full px-3 py-2 bg-surface dark:bg-slate-900 border border-surface-border dark:border-slate-800 rounded-xl text-xs font-bold text-text-main"
@@ -592,10 +594,10 @@ export const AIBackgroundDesignerModal: React.FC<AIBackgroundDesignerModalProps>
                 </div>
 
                 <div className="space-y-1.5">
-                  <label className="block text-xs font-bold text-text-main">
+                  <label htmlFor="fld-aibackgrounddesignermodal-2" className="block text-xs font-bold text-text-main">
                     {_t('ألوان مخصصة (اختياري)', 'Custom Color Palette (Optional)', 'Farben (Optional)')}
                   </label>
-                  <input
+                  <input id="fld-aibackgrounddesignermodal-2"
                     type="text"
                     value={customColorPalette}
                     onChange={e => setCustomColorPalette(e.target.value)}
@@ -605,10 +607,10 @@ export const AIBackgroundDesignerModal: React.FC<AIBackgroundDesignerModalProps>
                 </div>
 
                 <div className="space-y-1.5">
-                  <label className="block text-xs font-bold text-text-main">
+                  <label htmlFor="fld-aibackgrounddesignermodal-3" className="block text-xs font-bold text-text-main">
                     {_t('تفاصيل إضافية (اختياري)', 'Extra Details (Optional)', 'Zusatzdetails (Optional)')}
                   </label>
-                  <input
+                  <input id="fld-aibackgrounddesignermodal-3"
                     type="text"
                     value={extraDetails}
                     onChange={e => setExtraDetails(e.target.value)}
@@ -755,10 +757,10 @@ export const AIBackgroundDesignerModal: React.FC<AIBackgroundDesignerModalProps>
                     <div className="p-4 bg-surface dark:bg-slate-900 border border-surface-border dark:border-slate-800 rounded-2xl space-y-3">
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div className="space-y-1">
-                          <label className="block text-xs font-bold text-text-main">
+                          <label htmlFor="fld-aibackgrounddesignermodal-4" className="block text-xs font-bold text-text-main">
                             {_t('اسم الخلفية في مكتبتك', 'Background Name', 'Hintergrundname')}
                           </label>
-                          <input
+                          <input id="fld-aibackgrounddesignermodal-4"
                             type="text"
                             value={backgroundName}
                             onChange={e => setBackgroundName(e.target.value)}

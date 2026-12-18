@@ -11,7 +11,7 @@
  * Data: one Firestore query (parent_portal_tokens where ownerUid == uid)
  * via useParentPortalTokens; student/group names from AppContext (local).
  */
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
   Check,
@@ -32,8 +32,10 @@ import { auth } from '../shared/firebaseCloudSync';
 import { buildWhatsAppUrl, openWhatsAppUrl } from '../utils/phoneUtils';
 import {
   buildParentPortalLink,
+  buildTokensByStudentMap,
   findSiblingGroups,
   getFamilyStudentIds,
+  isPortalSnapshotStale,
   type ParentPortalTokenDoc
 } from '../shared/parentPortalToken';
 import { getVercelPublicDomain } from '../shared/firebaseCloudSync';
@@ -75,6 +77,8 @@ function isFresh(lastSnapshotAt: string | null | undefined): boolean {
   if (!lastSnapshotAt) return false;
   const t = new Date(lastSnapshotAt).getTime();
   if (Number.isNaN(t)) return false;
+  // A far-future stamp is malformed, not fresh (stale warning honesty).
+  if (t - Date.now() > 5 * 60 * 1000) return false;
   return Date.now() - t < 24 * 60 * 60 * 1000;
 }
 
@@ -114,30 +118,31 @@ export const ParentPortalManagementPage: React.FC = () => {
   const [noticesLoading, setNoticesLoading] = useState(false);
   const [noticesError, setNoticesError] = useState<string | null>(null);
   const [handlingNoticeId, setHandlingNoticeId] = useState<string | null>(null);
+  // Review20 army18: bulk single-flight — create-all / update-all /
+  // sibling-merge had no guard, so a double tap ran two loops over the
+  // same students (double publishes, racing token creates).
+  const bulkRunningRef = useRef(false);
+  const [bulkRunning, setBulkRunning] = useState(false);
+  const beginBulk = (): boolean => {
+    if (bulkRunningRef.current) return false;
+    bulkRunningRef.current = true;
+    setBulkRunning(true);
+    return true;
+  };
+  const endBulk = () => {
+    bulkRunningRef.current = false;
+    setBulkRunning(false);
+  };
 
   const groupsById = useMemo(
     () => new Map((groups || []).map((g) => [g.id, g])),
     [groups]
   );
-  const tokensByStudent = useMemo(() => {
-    const map = new Map<string, ParentPortalTokenDoc>();
-    // Active docs first (family token: every covered student maps to it),
-    // then revoked docs only where no active doc covers the student — the
-    // row still needs to show the "ملغي" badge for revoked links.
-    for (const doc of tokens || []) {
-      if (!doc || doc.revoked) continue;
-      for (const id of getFamilyStudentIds(doc)) {
-        if (id) map.set(id, doc);
-      }
-    }
-    for (const doc of tokens || []) {
-      if (!doc || !doc.revoked) continue;
-      for (const id of getFamilyStudentIds(doc)) {
-        if (id && !map.has(id)) map.set(id, doc);
-      }
-    }
-    return map;
-  }, [tokens]);
+  // Review20 army18: shared deterministic pick (family first, newest)
+  // — the old last-doc-wins map could show/copy/publish an older
+  // duplicate link than create/reuse would choose. Revoked docs still
+  // map where no active doc covers the student ("ملغي" badge).
+  const tokensByStudent = useMemo(() => buildTokensByStudentMap(tokens || []), [tokens]);
 
   const toast = (msg: string) => {
     setNotice(msg);
@@ -476,6 +481,8 @@ export const ParentPortalManagementPage: React.FC = () => {
   }
 
   const handleCreateAll = async () => {
+    if (!beginBulk()) return;
+    try {
     setConfirmCreateAll(false);
     const missing = activeStudents.filter((s) => {
       const doc = tokensByStudent.get(s.id);
@@ -508,9 +515,14 @@ export const ParentPortalManagementPage: React.FC = () => {
     setBusyId(null);
     void refresh();
     toast(_t(`تم إنشاء ${done} رابط`, `Created ${done} links`, `${done} Links erstellt`));
+    } finally {
+      endBulk();
+    }
   };
 
   const handleUpdateAll = async () => {
+    if (!beginBulk()) return;
+    try {
     const uid = auth?.currentUser?.uid || '';
     if (!uid) return;
     // Token-less/revoked students are skipped (not counted as failed):
@@ -574,6 +586,9 @@ export const ParentPortalManagementPage: React.FC = () => {
               `${result.done} aktualisiert, ${result.failed} fehlgeschlagen${firstErrorSuffix}`
             )
     );
+    } finally {
+      endBulk();
+    }
   };
 
   const handleConfirmSiblings = async (group: {
@@ -595,6 +610,7 @@ export const ParentPortalManagementPage: React.FC = () => {
       );
       return;
     }
+    if (!beginBulk()) return;
     setBusyId(ids[0]);
     setConfirmSiblingKey(null);
     // Review20 pass2 #15: one sibling's failure (incl. a partial merge
@@ -656,7 +672,9 @@ export const ParentPortalManagementPage: React.FC = () => {
               uid,
               payments || [],
               undefined,
-              undefined,
+              // Family token directly — the local map may not have
+              // persisted the merge yet (stale-token publish).
+              keepToken,
               // A2 (sixth-pass 2026-12-07): earned certificates ride the snapshot.
               certificates || []
             );
@@ -695,6 +713,7 @@ export const ParentPortalManagementPage: React.FC = () => {
       }
     } finally {
       setBusyId(null);
+      endBulk();
     }
   };
 
@@ -717,11 +736,11 @@ export const ParentPortalManagementPage: React.FC = () => {
   // One button system for the whole Elternportal card: same height/radius,
   // theme primary for the main action, neutral surface for the rest,
   // semantic outline only for warn/danger. Icon-only where the icon is clear.
-  const btnBase = 'h-9 px-2.5 rounded-lg text-[11px] font-black cursor-pointer disabled:opacity-50 inline-flex items-center justify-center gap-1.5 shrink-0';
+  const btnBase = 'min-h-[44px] px-3 rounded-lg text-[11px] font-black cursor-pointer disabled:opacity-50 inline-flex items-center justify-center gap-1.5 shrink-0';
   const btnPrimary = `${btnBase} bg-primary text-primary-fg`;
   const btnNeutral = `${btnBase} bg-surface border border-surface-border text-text-main`;
-  const btnIcon = `${btnNeutral} w-9 px-0`;
-  const btnPrimaryIcon = `${btnPrimary} w-9 px-0`;
+  const btnIcon = `${btnNeutral} w-11 px-0`;
+  const btnPrimaryIcon = `${btnPrimary} w-11 px-0`;
   const btnDangerSolid = `${btnBase} bg-red-600 text-white`;
   const btnGhost = `${btnBase} text-text-muted`;
 
@@ -730,7 +749,7 @@ export const ParentPortalManagementPage: React.FC = () => {
       key={id}
       type="button"
       onClick={() => setFilter(id)}
-      className={`h-9 px-2.5 rounded-lg text-[11px] font-black cursor-pointer inline-flex items-center ${
+      className={`min-h-[44px] px-3 rounded-lg text-[11px] font-black cursor-pointer inline-flex items-center ${
         filter === id
           ? 'bg-primary text-primary-fg'
           : 'bg-surface border border-surface-border text-text-muted'
@@ -792,13 +811,19 @@ export const ParentPortalManagementPage: React.FC = () => {
           <span>
             {_t('آخر تحديث للبيانات:', 'Last data update:', 'Letzte Datenaktualisierung:')}{' '}
             {formatCairo(doc?.lastSnapshotAt)}
-            {doc?.lastSnapshotAt ? (
+            {doc && !doc.revoked ? (
+              // Review20 army18: an active link with NO published
+              // snapshot is the worst stale case — it showed no
+              // warning at all. isPortalSnapshotStale also flags
+              // malformed/future stamps.
               <span
-                className={`ms-1 ${isFresh(doc.lastSnapshotAt) ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}`}
+                className={`ms-1 ${doc.lastSnapshotAt && isFresh(doc.lastSnapshotAt) && !isPortalSnapshotStale(doc.lastSnapshotAt) ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}`}
               >
-                {isFresh(doc.lastSnapshotAt)
-                  ? _t('(محدّث)', '(fresh)', '(aktuell)')
-                  : _t('(قديم)', '(stale)', '(veraltet)')}
+                {!doc.lastSnapshotAt
+                  ? _t('(لا بيانات منشورة)', '(no data published)', '(keine Daten veröffentlicht)')
+                  : isFresh(doc.lastSnapshotAt) && !isPortalSnapshotStale(doc.lastSnapshotAt)
+                    ? _t('(محدّث)', '(fresh)', '(aktuell)')
+                    : _t('(قديم)', '(stale)', '(veraltet)')}
               </span>
             ) : null}
           </span>
@@ -1127,7 +1152,7 @@ export const ParentPortalManagementPage: React.FC = () => {
             aria-label={t('search') || _t('ابحث عن طالب أو مجموعة…', 'Search student or group…', 'Schüler oder Gruppe suchen…')}
             onChange={(e) => setSearch(e.target.value)}
             placeholder={t('search') || _t('ابحث عن طالب أو مجموعة…', 'Search student or group…', 'Schüler oder Gruppe suchen…')}
-            className="w-full ps-9 pe-3 h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-text-main outline-none"
+            className="w-full ps-9 pe-3 h-11 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-text-main outline-none"
           />
         </div>
         <div className="flex flex-wrap gap-1.5">
@@ -1143,6 +1168,7 @@ export const ParentPortalManagementPage: React.FC = () => {
           <span className="flex items-center gap-2">
             <button
               type="button"
+              disabled={bulkRunning}
               onClick={() => void handleCreateAll()}
               className={btnPrimary}
             >
@@ -1160,6 +1186,7 @@ export const ParentPortalManagementPage: React.FC = () => {
         ) : (
           <button
             type="button"
+            disabled={bulkRunning}
             onClick={() => setConfirmCreateAll(true)}
             className={btnPrimary}
           >
@@ -1169,6 +1196,7 @@ export const ParentPortalManagementPage: React.FC = () => {
         )}
         <button
           type="button"
+          disabled={bulkRunning}
           onClick={() => void handleUpdateAll()}
           title={_t('تحديث بيانات الكل', 'Update all data', 'Alle Daten aktualisieren')} aria-label={_t('تحديث بيانات الكل', 'Update all data', 'Alle Daten aktualisieren')} className={btnIcon}
         >

@@ -58,9 +58,12 @@ html {
     user-select: none;
     -webkit-touch-callout: none;
   }
-  input, textarea, p, h1, h2, h3, h4, h5, h6, span {
+  input, textarea, p, h1, h2, h3, h4, h5, h6, span, div, li, td, th, label, a, dd, dt, blockquote {
     user-select: auto;
   }
+  /* Army-ui P3-14: names/amounts/phones in div/li/td were uncopyable
+     on desktop; chrome that must not select already carries
+     select-none, and buttons keep the body default. */
   
   /* Touch-friendly target utilities */
   button, a {
@@ -235,7 +238,7 @@ html {
      set-card buttons on PC and a multiline toast ovals. It is purely
      informational: never intercept taps, card radius not pill, and on
      wide screens park it in the bottom inline-end corner. */
-  .fixed.bottom-16.z-\[9999\].rounded-full {
+  [data-global-toast="true"].fixed.z-\[9999\].rounded-full {
     pointer-events: none;
     border-radius: 16px;
     max-width: min(90vw, 420px);
@@ -243,7 +246,7 @@ html {
     white-space: pre-line;
   }
   @media (min-width: 1024px) {
-    .fixed.bottom-16.z-\[9999\].rounded-full {
+    [data-global-toast="true"].fixed.z-\[9999\].rounded-full {
       left: auto;
       inset-inline-end: 24px;
       bottom: 24px;
@@ -272,6 +275,16 @@ html {
   }
 
   @media (prefers-reduced-motion: reduce) {
+    /* Army31 #11 / army-ui P3-5: Tailwind's own animations and the
+       blanket transition-all were not covered. Pulse/ping stop, spin
+       (genuine loading) slows instead of stopping, transitions become
+       effectively instant so state changes still land. */
+    .animate-pulse, .animate-ping { animation: none; }
+    .animate-spin { animation-duration: 2.4s; }
+    *, *::before, *::after {
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
     .animate-fade-in,
     .animate-in,
     .animate-slide-up,
@@ -281,9 +294,18 @@ html {
     .animate-scale-in,
     .animate-slide-in-right,
     .animate-pulse-subtle,
+    .animate-bounce,
     .animate-tab-switch {
       animation: none;
     }
+  }
+
+  /* Army31 #10 / army-ui P3-12: text-text-muted/40-/70 at 9-11px is
+     ~2.6:1. Opacity de-emphasis on muted TEXT is cancelled centrally;
+     the token itself now passes AA on the app background. */
+  .text-text-muted\/40, .text-text-muted\/50,
+  .text-text-muted\/60, .text-text-muted\/70 {
+    color: var(--text-muted);
   }
 
   @keyframes tabSwitchIn {
@@ -680,7 +702,8 @@ html {
 .tinted nav {
   background-color: color-mix(in srgb, var(--primary) 6%, #ffffff) !important;
   border-color: color-mix(in srgb, var(--primary) 20%, #e2e8f0) !important;
-  backdrop-filter: blur(12px) !important;
+  /* FIX165 M12: no backdrop-blur — fill above is opaque, blur only
+     re-added per-frame cost to the dock/header (lag fix). */
 }
 
 :root, :root.accent-blue {
@@ -696,7 +719,7 @@ html {
   --surface-border-soft: #f1f5f9;
   --background: #f8fafc;
   --text-main: #0f172a;
-  --text-muted: #64748b;
+  --text-muted: #4b5d75;
 }
 .dark, .dark.accent-blue {
   --primary: var(--color-blue-500);
@@ -727,7 +750,7 @@ html {
   --surface-border-soft: #f1f5f9;
   --background: #f8fafc;
   --text-main: #0f172a;
-  --text-muted: #64748b;
+  --text-muted: #4b5d75;
 }
 .dark.dark.accent-green {
   --primary: var(--color-green-500);
@@ -758,7 +781,7 @@ html {
   --surface-border-soft: #f1f5f9;
   --background: #f8fafc;
   --text-main: #0f172a;
-  --text-muted: #64748b;
+  --text-muted: #4b5d75;
 }
 .dark.dark.accent-purple {
   --primary: var(--color-purple-500);
@@ -789,7 +812,7 @@ html {
   --surface-border-soft: #f1f5f9;
   --background: #f8fafc;
   --text-main: #0f172a;
-  --text-muted: #64748b;
+  --text-muted: #4b5d75;
 }
 .dark.dark.accent-orange {
   --primary: var(--color-orange-500);
@@ -820,7 +843,7 @@ html {
   --surface-border-soft: #f1f5f9;
   --background: #f8fafc;
   --text-main: #0f172a;
-  --text-muted: #64748b;
+  --text-muted: #4b5d75;
 }
 .dark.dark.accent-red {
   --primary: var(--color-red-500);
@@ -851,7 +874,7 @@ html {
   --surface-border-soft: #f1f5f9;
   --background: #f8fafc;
   --text-main: #0f172a;
-  --text-muted: #64748b;
+  --text-muted: #4b5d75;
 }
 .dark.dark.accent-teal {
   --primary: var(--color-teal-500);
@@ -882,7 +905,7 @@ html {
   --surface-border-soft: #f1f5f9;
   --background: #f8fafc;
   --text-main: #0f172a;
-  --text-muted: #64748b;
+  --text-muted: #4b5d75;
 }
 .dark.dark.accent-indigo {
   --primary: var(--color-indigo-500);

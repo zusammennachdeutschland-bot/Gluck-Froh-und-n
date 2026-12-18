@@ -1,4 +1,5 @@
 import React, { useState, useMemo } from 'react';
+import { fmtDate } from '../../utils/timeUtils';
 import { useApp } from '../../context/AppContext';
 import { 
   Edit3, Plus, Target, Users, ArrowRightLeft, TrendingUp, TrendingDown, 
@@ -13,7 +14,7 @@ import { AddFinanceTransactionModal } from './modals/AddFinanceTransactionModal'
 import { BalanceAdjustmentModal } from './modals/BalanceAdjustmentModal';
 import { FinanceAccount } from '../../types';
 import { FinanceCategoryManagerModal } from './modals/FinanceCategoryManagerModal';
-import { calculateTodaysIncome, calculateStudentDueBannerTotals, calendarDayDiff, getSignedTransactionAmount, investmentCapitalBase, resolveTransactionDisplayAmount, sumAccountBalancesByCurrency, transactionCurrency, accountCurrencyOf, groupAmountsByCurrency, sortTransactionsByDateDesc } from '../../services/financeService';
+import { calculateTodaysIncome, calculateStudentDueBannerTotals, calendarDayDiff, getSignedTransactionAmount, investmentCapitalBase, resolveTransactionDisplayAmount, sumAccountBalancesByCurrency, transactionCurrency, isKnownAccountTransaction, accountCurrencyOf, groupAmountsByCurrency, sortTransactionsByDateDesc } from '../../services/financeService';
 import { calculateDuePaymentCycles, calculateMonthlyIncomeForecast } from '../../utils/paymentUtils';
 import { BankCard } from './BankCard';
 import { dedupeInvestmentPeriodTransactions } from './FinanceAccounts';
@@ -84,6 +85,9 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
   const thisMonthTransactions = useMemo(() => {
     return financeTransactions.filter(tx => {
       if (tx.deleted) return false;
+      // FIX165 (team04 P3): orphan-account txs are ghost money (in no
+      // balance) — exclude like calculateTodaysIncome (R20P2-9).
+      if (!isKnownAccountTransaction(tx, financeAccounts)) return false;
       // #4: headline sums are EGP — other currencies never fold in 1:1.
       if (transactionCurrency(tx, financeAccounts) !== 'EGP') return false;
       if (!tx.date) return false;
@@ -98,13 +102,13 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
     // once here, exactly as it does in the account balance.
     return dedupeInvestmentPeriodTransactions(thisMonthTransactions)
       .filter(tx => tx.type === 'income' || tx.type === 'investment_return')
-      .reduce((acc, tx) => acc + tx.amount, 0);
+      .reduce((acc, tx) => acc + (Number(tx.amount) || 0), 0);
   }, [thisMonthTransactions]);
 
   const expensesThisMonth = useMemo(() => {
     return thisMonthTransactions
       .filter(tx => tx.type === 'expense')
-      .reduce((acc, tx) => acc + tx.amount, 0);
+      .reduce((acc, tx) => acc + (Number(tx.amount) || 0), 0);
   }, [thisMonthTransactions]);
 
   const netThisMonth = incomeThisMonth - expensesThisMonth;
@@ -230,6 +234,7 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
 
       const monthTxs = financeTransactions.filter(tx => {
         if (tx.deleted) return false;
+        if (!isKnownAccountTransaction(tx, financeAccounts)) return false; // FIX165 ghost money
         if (transactionCurrency(tx, financeAccounts) !== 'EGP') return false; // #4
         if (!tx.date) return false;
         if (tx.date.startsWith(prefix)) return true;
@@ -240,11 +245,11 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
       // Review20 #3: period-key duplicates count once (see above).
       const income = dedupeInvestmentPeriodTransactions(monthTxs)
         .filter(tx => tx.type === 'income' || tx.type === 'investment_return')
-        .reduce((sum, tx) => sum + (tx.amount || 0), 0);
+        .reduce((sum, tx) => sum + (Number(tx.amount) || 0), 0);
 
       const expense = monthTxs
         .filter(tx => tx.type === 'expense')
-        .reduce((sum, tx) => sum + (tx.amount || 0), 0);
+        .reduce((sum, tx) => sum + (Number(tx.amount) || 0), 0);
 
       result.push({
         key: prefix,
@@ -268,7 +273,7 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
     const map: Record<string, number> = {};
     thisMonthTransactions.filter(t => t.type === 'expense').forEach(tx => {
       const catId = tx.categoryId || 'uncategorized';
-      map[catId] = (map[catId] || 0) + tx.amount;
+      map[catId] = (map[catId] || 0) + (Number(tx.amount) || 0);
     });
     return Object.entries(map).map(([catId, amount]) => {
       const cat = financeCategories.find(c => c.id === catId);
@@ -346,10 +351,10 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
             <div key={tx.id} className="p-3.5 flex justify-between items-center hover:bg-surface-hover/50 transition-colors">
               <div>
                 <p className="text-sm font-bold text-text-main">{tx.note || tx.type}</p>
-                <p className="text-xs text-text-muted">{new Date(tx.date).toLocaleDateString()}</p>
+                <p className="text-xs text-text-muted">{fmtDate(tx.date)}</p>
               </div>
               <span className={`text-sm font-black font-sans ${signed >= 0 ? 'text-emerald-500' : 'text-rose-500'}`}>
-                {signed > 0 ? '+' : ''}{signed.toLocaleString('en-US')} EGP
+                {signed > 0 ? '+' : ''}{signed.toLocaleString('en-US')} {(account?.currency || 'EGP').toUpperCase()}
               </span>
             </div>
             );
@@ -459,13 +464,13 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
               type="number"
               value={goalInput}
               onChange={e => setGoalInput(e.target.value)}
-              className="flex-1 px-3 py-1.5 bg-surface-hover border border-surface-border rounded-lg text-xs font-bold text-text-main focus:outline-none focus:ring-1 focus:ring-primary"
+              className="flex-1 min-w-0 min-h-11 px-3 py-1.5 bg-surface-hover border border-surface-border rounded-lg text-xs font-bold text-text-main focus:outline-none focus:ring-1 focus:ring-primary"
               autoFocus
             />
-            <button onClick={handleSaveGoal} className="px-3 py-1.5 bg-primary text-white text-xs font-bold rounded-lg cursor-pointer shadow-2xs">
+            <button onClick={handleSaveGoal} className="min-h-11 px-3 py-1.5 bg-primary text-white text-xs font-bold rounded-lg cursor-pointer shadow-2xs shrink-0">
               {_t('حفظ', 'Save', 'Speichern')}
             </button>
-            <button onClick={() => setIsEditingGoal(false)} className="px-2.5 py-1.5 bg-surface-hover text-text-muted text-xs font-bold rounded-lg cursor-pointer">
+            <button onClick={() => setIsEditingGoal(false)} className="min-h-11 px-2.5 py-1.5 bg-surface-hover text-text-muted text-xs font-bold rounded-lg cursor-pointer shrink-0">
               {_t('إلغاء', 'Cancel', 'Abbrechen')}
             </button>
           </div>
@@ -525,7 +530,7 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
           <div className="flex items-center gap-1.5">
             <button 
               onClick={() => { setEditingAccount(undefined); setIsAddAccountModalOpen(true); }}
-              className="flex items-center gap-1 px-2.5 py-1 bg-surface hover:bg-surface-hover border border-surface-border text-primary rounded-lg text-xs font-bold transition cursor-pointer shadow-2xs active:scale-95"
+              className="flex items-center gap-1 min-h-11 px-2.5 py-1 bg-surface hover:bg-surface-hover border border-surface-border text-primary rounded-lg text-xs font-bold transition cursor-pointer shadow-2xs active:scale-95"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>{_t('إضافة بطاقة', 'Add Card', 'Karte')}</span>
@@ -593,28 +598,28 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
         <button 
           onClick={() => setTxModalType('income')}
-          className="flex items-center justify-center gap-1.5 py-2 px-2.5 bg-surface hover:bg-surface-hover border border-surface-border text-emerald-600 dark:text-emerald-400 rounded-xl transition font-bold text-xs cursor-pointer active:scale-95 shadow-2xs"
+          className="flex items-center justify-center gap-1.5 min-h-11 py-2 px-2.5 bg-surface hover:bg-surface-hover border border-surface-border text-emerald-600 dark:text-emerald-400 rounded-xl transition font-bold text-xs cursor-pointer active:scale-95 shadow-2xs"
         >
           <ArrowDownLeft className="w-3.5 h-3.5" />
           <span>{_t('تسجيل دخل', 'Income', 'Einkommen')}</span>
         </button>
         <button 
           onClick={() => setTxModalType('expense')}
-          className="flex items-center justify-center gap-1.5 py-2 px-2.5 bg-surface hover:bg-surface-hover border border-surface-border text-rose-600 dark:text-rose-400 rounded-xl transition font-bold text-xs cursor-pointer active:scale-95 shadow-2xs"
+          className="flex items-center justify-center gap-1.5 min-h-11 py-2 px-2.5 bg-surface hover:bg-surface-hover border border-surface-border text-rose-600 dark:text-rose-400 rounded-xl transition font-bold text-xs cursor-pointer active:scale-95 shadow-2xs"
         >
           <ArrowUpRight className="w-3.5 h-3.5" />
           <span>{_t('تسجيل مصروف', 'Expense', 'Ausgabe')}</span>
         </button>
         <button 
           onClick={() => setTxModalType('transfer')}
-          className="flex items-center justify-center gap-1.5 py-2 px-2.5 bg-surface hover:bg-surface-hover border border-surface-border text-blue-600 dark:text-blue-400 rounded-xl transition font-bold text-xs cursor-pointer active:scale-95 shadow-2xs"
+          className="flex items-center justify-center gap-1.5 min-h-11 py-2 px-2.5 bg-surface hover:bg-surface-hover border border-surface-border text-blue-600 dark:text-blue-400 rounded-xl transition font-bold text-xs cursor-pointer active:scale-95 shadow-2xs"
         >
           <ArrowRightLeft className="w-3.5 h-3.5" />
           <span>{_t('تحويل حسابات', 'Transfer', 'Überweisung')}</span>
         </button>
         <button 
           onClick={() => setIsCategoryManagerOpen(true)}
-          className="flex items-center justify-center gap-1.5 py-2 px-2.5 bg-surface hover:bg-surface-hover border border-surface-border text-text-muted hover:text-text-main rounded-xl transition font-bold text-xs cursor-pointer active:scale-95 shadow-2xs"
+          className="flex items-center justify-center gap-1.5 min-h-11 py-2 px-2.5 bg-surface hover:bg-surface-hover border border-surface-border text-text-muted hover:text-text-main rounded-xl transition font-bold text-xs cursor-pointer active:scale-95 shadow-2xs"
         >
           <Tag className="w-3.5 h-3.5" />
           <span>{_t('التصنيفات', 'Categories', 'Kategorien')}</span>
@@ -1031,7 +1036,7 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
                         {tx.note || (isIncome ? _t('دخل', 'Income', 'Einkommen') : isExpense ? _t('مصروف', 'Expense', 'Ausgabe') : _t('تحويل', 'Transfer', 'Transfer'))}
                       </h4>
                       <p className="text-[10px] text-text-muted">
-                        {acc?.name || _t('حساب', 'Account', 'Konto')} • {new Date(tx.date).toLocaleDateString()}
+                        {acc?.name || _t('حساب', 'Account', 'Konto')} • {fmtDate(tx.date)}
                       </p>
                     </div>
                   </div>

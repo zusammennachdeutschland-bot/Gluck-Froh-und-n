@@ -101,7 +101,7 @@ export const FinanceCategoryManagerModal: React.FC<Props> = ({ onClose }) => {
             <Tag className="w-4 h-4 sm:w-5 sm:h-5 text-primary shrink-0" />
             <span className="truncate">{_t('إدارة التصنيفات', 'Manage Categories', 'Kategorien verwalten')}</span>
           </h3>
-          <button onClick={onClose} className="p-1 sm:p-1.5 hover:bg-surface-hover rounded-lg text-text-muted cursor-pointer shrink-0">
+          <button aria-label={_t('إغلاق', 'Close', 'Schließen')} onClick={onClose} className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center w-11 h-11 shrink-0 flex items-center justify-center hover:bg-surface-hover rounded-lg text-text-muted cursor-pointer">
             <X className="w-4 h-4 sm:w-5 sm:h-5" />
           </button>
         </div>
@@ -139,14 +139,14 @@ export const FinanceCategoryManagerModal: React.FC<Props> = ({ onClose }) => {
                     </div>
                   </div>
                   <div className="flex items-center gap-1">
-                    <button onClick={() => handleToggleActive(parent.id, parent.isActive !== false)} className="p-1.5 text-text-muted hover:text-primary rounded-lg" title={_t('تفعيل/تعطيل', 'Toggle active', 'Aktivieren/Deaktivieren')}>
+                    <button onClick={() => handleToggleActive(parent.id, parent.isActive !== false)} className="w-11 h-11 shrink-0 flex items-center justify-center text-text-muted hover:text-primary rounded-lg" title={_t('تفعيل/تعطيل', 'Toggle active', 'Aktivieren/Deaktivieren')}>
                       {parent.isActive !== false ? <Check className="w-4 h-4 text-emerald-500" /> : <X className="w-4 h-4 text-rose-500" />}
                     </button>
-                    <button onClick={() => handleEdit(parent)} className="p-1.5 text-text-muted hover:text-primary rounded-lg">
+                    <button onClick={() => handleEdit(parent)} className="w-11 h-11 shrink-0 flex items-center justify-center text-text-muted hover:text-primary rounded-lg">
                       <Edit2 className="w-4 h-4" />
                     </button>
                     {!parent.isDefault && (
-                      <button onClick={() => handleDelete(parent.id)} className="p-1.5 text-rose-500 hover:bg-rose-500/10 rounded-lg">
+                      <button onClick={() => handleDelete(parent.id)} className="w-11 h-11 shrink-0 flex items-center justify-center text-rose-500 hover:bg-rose-500/10 rounded-lg">
                         <Trash2 className="w-4 h-4" />
                       </button>
                     )}
@@ -163,14 +163,14 @@ export const FinanceCategoryManagerModal: React.FC<Props> = ({ onClose }) => {
                         {sub.isActive === false && <span className="text-[9px] bg-rose-500/10 text-rose-500 px-1 py-0.5 rounded">{_t('غير نشط', 'Inactive', 'Inaktiv')}</span>}
                       </div>
                       <div className="flex items-center gap-1 opacity-50 hover:opacity-100">
-                        <button onClick={() => handleToggleActive(sub.id, sub.isActive !== false)} className="p-1 text-text-muted hover:text-primary rounded-lg">
+                        <button onClick={() => handleToggleActive(sub.id, sub.isActive !== false)} className="w-11 h-11 shrink-0 flex items-center justify-center text-text-muted hover:text-primary rounded-lg">
                            {sub.isActive !== false ? <Check className="w-3 h-3 text-emerald-500" /> : <X className="w-3 h-3 text-rose-500" />}
                         </button>
-                        <button onClick={() => handleEdit(sub)} className="p-1 text-text-muted hover:text-primary rounded-lg">
+                        <button onClick={() => handleEdit(sub)} className="w-11 h-11 shrink-0 flex items-center justify-center text-text-muted hover:text-primary rounded-lg">
                           <Edit2 className="w-3 h-3" />
                         </button>
                         {!sub.isDefault && (
-                          <button onClick={() => handleDelete(sub.id)} className="p-1 text-rose-500 hover:bg-rose-500/10 rounded-lg">
+                          <button onClick={() => handleDelete(sub.id)} className="w-11 h-11 shrink-0 flex items-center justify-center text-rose-500 hover:bg-rose-500/10 rounded-lg">
                             <Trash2 className="w-3 h-3" />
                           </button>
                         )}
@@ -190,34 +190,34 @@ export const FinanceCategoryManagerModal: React.FC<Props> = ({ onClose }) => {
             
             <div className="space-y-4">
               <div>
-                <label className="block text-xs font-bold text-text-muted mb-1.5">{_t('الاسم', 'Name', 'Name')}</label>
-                <input 
+                <label htmlFor="fld-financecategorymanagermodal-1" className="block text-xs font-bold text-text-muted mb-1.5">{_t('الاسم', 'Name', 'Name')}</label>
+                <input id="fld-financecategorymanagermodal-1" 
                   type="text" 
                   value={name} 
                   onChange={e => setName(e.target.value)} 
                   placeholder={_t('اسم التصنيف...', 'Category name...', 'Kategoriename...')}
-                  className="w-full px-3 py-2 bg-surface border border-surface-border rounded-xl text-sm focus:ring-1 focus:ring-primary outline-none"
+                  className="w-full min-w-0 min-h-11 px-3 py-2 bg-surface border border-surface-border rounded-xl text-sm focus:ring-1 focus:ring-primary outline-none"
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-text-muted mb-1.5">{_t('أيقونة (اختياري)', 'Icon (Optional)', 'Symbol (Optional)')}</label>
-                <input 
+                <label htmlFor="fld-financecategorymanagermodal-2" className="block text-xs font-bold text-text-muted mb-1.5">{_t('أيقونة (اختياري)', 'Icon (Optional)', 'Symbol (Optional)')}</label>
+                <input id="fld-financecategorymanagermodal-2" 
                   type="text" 
                   value={icon} 
                   onChange={e => setIcon(e.target.value)} 
                   placeholder="🏠"
-                  className="w-full px-3 py-2 bg-surface border border-surface-border rounded-xl text-sm focus:ring-1 focus:ring-primary outline-none"
+                  className="w-full min-w-0 min-h-11 px-3 py-2 bg-surface border border-surface-border rounded-xl text-sm focus:ring-1 focus:ring-primary outline-none"
                 />
                 <p className="text-[10px] text-text-muted mt-1">{_t('يمكنك استخدام Emojis 🚗 🍔 💡', 'You can use emojis 🚗 🍔 💡', 'Sie können Emojis verwenden 🚗 🍔 💡')}</p>
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-text-muted mb-1.5">{_t('تصنيف رئيسي (اختياري)', 'Parent Category (Optional)', 'Hauptkategorie (Optional)')}</label>
-                <select 
+                <label htmlFor="fld-financecategorymanagermodal-3" className="block text-xs font-bold text-text-muted mb-1.5">{_t('تصنيف رئيسي (اختياري)', 'Parent Category (Optional)', 'Hauptkategorie (Optional)')}</label>
+                <select id="fld-financecategorymanagermodal-3" 
                   value={parentId} 
                   onChange={e => setParentId(e.target.value)}
-                  className="w-full px-3 py-2 bg-surface border border-surface-border rounded-xl text-sm focus:ring-1 focus:ring-primary outline-none"
+                  className="w-full min-w-0 min-h-11 px-3 py-2 bg-surface border border-surface-border rounded-xl text-sm focus:ring-1 focus:ring-primary outline-none"
                 >
                   <option value="">-- {_t('بدون (تصنيف رئيسي)', 'None (Main Category)', 'Keine (Hauptkategorie)')} --</option>
                   {parents.filter(p => p.id !== editingId).map(p => (

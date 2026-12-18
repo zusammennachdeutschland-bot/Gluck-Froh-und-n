@@ -3,7 +3,7 @@ import { useApp } from '../../context/AppContext';
 import { Plus, CreditCard, CalendarDays, Wallet, AlertCircle, CheckCircle2, MoreVertical, Edit2, Trash2, Bell, Landmark, ShieldCheck } from 'lucide-react';
 import { FinanceInstallment } from '../../types';
 import { AddFinanceInstallmentModal } from './modals/AddFinanceInstallmentModal';
-import { formatLocalDate, advanceDueDateByFrequency } from '../../utils/timeUtils';
+import { formatLocalDate, advanceDueDateByFrequency, fmtDate, fmtDateTime } from '../../utils/timeUtils';
 import { calendarDayDiff, resolveFinanceAccountId, installmentBookAmount, monthlyCommitmentForInstallment, accountCurrencyOf, groupAmountsByCurrency } from '../../services/financeService';
 import { inAppConfirm } from '../../shared/inAppDialog';
 
@@ -184,7 +184,7 @@ export const FinanceInstallments: React.FC = () => {
               setEditingInstallment(undefined);
               setIsAddModalOpen(true);
             }}
-            className="px-3 py-1.5 bg-primary text-white rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1 shadow-2xs hover:bg-primary-hover cursor-pointer shrink-0 active:scale-95"
+            className="min-h-11 px-3 py-1.5 bg-primary text-white rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1 shadow-2xs hover:bg-primary-hover cursor-pointer shrink-0 active:scale-95"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>{_t('إضافة قسط', 'Add Installment', 'Rate hinzufügen')}</span>
@@ -273,7 +273,7 @@ export const FinanceInstallments: React.FC = () => {
               </div>
 
               {/* Financial Metrics Grid */}
-              <div className="grid grid-cols-4 gap-2 mb-2.5 py-1.5 px-2 bg-surface-hover/50 rounded-lg text-center">
+              <div className="grid grid-cols-4 gap-1.5 sm:gap-2 mb-2.5 py-1.5 px-2 bg-surface-hover/50 rounded-lg text-center">
                 <div>
                   <span className="text-[9px] text-text-muted block">{_t('الأصلي', 'Total', 'Total')}</span>
                   <p className="font-bold text-xs text-text-main font-sans mt-0.5">{origAmt.toLocaleString('en-US')}</p>
@@ -307,12 +307,12 @@ export const FinanceInstallments: React.FC = () => {
               </div>
 
               {/* Bottom Actions */}
-              <div className="flex items-center justify-between border-t border-surface-border pt-2">
+              <div className="flex flex-wrap items-center justify-between gap-1 border-t border-surface-border pt-2">
                 <div className="text-[10px] text-text-muted">
                   {status !== 'completed' && (inst.nextDueDate || inst.firstDueDate) && (
                     <div className="flex items-center gap-1">
                       <CalendarDays className="w-3 h-3 text-text-muted" />
-                      <span>{_t('الاستحقاق:', 'Due:', 'Fällig:')} {new Date(inst.nextDueDate || inst.firstDueDate).toLocaleDateString()}</span>
+                      <span>{_t('الاستحقاق:', 'Due:', 'Fällig:')} {fmtDate(inst.nextDueDate || inst.firstDueDate)}</span>
                     </div>
                   )}
                 </div>
@@ -320,7 +320,7 @@ export const FinanceInstallments: React.FC = () => {
                 <div className="flex items-center gap-1">
                   <button 
                     onClick={() => { setEditingInstallment(inst); setIsAddModalOpen(true); }}
-                    className="p-1 text-text-muted hover:text-text-main hover:bg-surface-hover rounded-lg transition-colors cursor-pointer"
+                    className="w-11 h-11 shrink-0 flex items-center justify-center text-text-muted hover:text-text-main hover:bg-surface-hover rounded-lg transition-colors cursor-pointer"
                     title={_t('تعديل', 'Edit', 'Bearbeiten')}
                   >
                     <Edit2 className="w-3.5 h-3.5" />
@@ -331,7 +331,7 @@ export const FinanceInstallments: React.FC = () => {
                         deleteFinanceInstallment(inst.id);
                       }
                     }}
-                    className="p-1 text-rose-500 hover:bg-rose-500/10 rounded-lg transition-colors cursor-pointer"
+                    className="w-11 h-11 shrink-0 flex items-center justify-center text-rose-500 hover:bg-rose-500/10 rounded-lg transition-colors cursor-pointer"
                     title={_t('حذف', 'Delete', 'Löschen')}
                   >
                     <Trash2 className="w-3.5 h-3.5" />
@@ -339,7 +339,7 @@ export const FinanceInstallments: React.FC = () => {
                   {remAmt > 0 && (
                     <button
                       onClick={() => { setSelectedAccountId(''); setPayingId(inst.id); }}
-                      className="bg-primary hover:bg-primary-hover text-white text-[11px] font-bold px-2.5 py-1 rounded-lg transition-all shadow-2xs cursor-pointer active:scale-95 ml-1"
+                      className="bg-primary hover:bg-primary-hover text-white text-[11px] font-bold px-3 min-h-11 rounded-lg transition-all shadow-2xs cursor-pointer active:scale-95 ml-1"
                     >
                       {_t('دفع القسط', 'Pay Rate', 'Zahlen')}
                     </button>
@@ -362,7 +362,7 @@ export const FinanceInstallments: React.FC = () => {
                     <select
                       value={resolveFinanceAccountId(selectedAccountId || inst.accountId, financeAccounts)}
                       onChange={e => setSelectedAccountId(e.target.value)}
-                      className="w-full px-2 py-1 bg-surface border border-surface-border rounded-lg text-xs font-bold focus:ring-1 focus:ring-primary outline-none"
+                      className="w-full min-h-11 px-2 py-1 bg-surface border border-surface-border rounded-lg text-xs font-bold focus:ring-1 focus:ring-primary outline-none"
                     >
                       {financeAccounts.filter(a => !a.deleted && (a.isActive !== false || a.id === inst.accountId)).map(acc => (
                         <option key={acc.id} value={acc.id}>{acc.name} ({acc.currentBalance.toLocaleString('en-US')} {acc.currency})</option>
@@ -372,13 +372,13 @@ export const FinanceInstallments: React.FC = () => {
                   <div className="flex gap-1.5 max-w-xs mx-auto w-full">
                     <button
                       onClick={() => { setPayingId(null); setSelectedAccountId(''); }}
-                      className="flex-1 py-1 bg-surface-hover hover:bg-surface-border text-text-main rounded-lg text-xs font-bold transition-colors cursor-pointer"
+                      className="flex-1 min-h-11 py-1 bg-surface-hover hover:bg-surface-border text-text-main rounded-lg text-xs font-bold transition-colors cursor-pointer"
                     >
                       {_t('إلغاء', 'Cancel', 'Abbrechen')}
                     </button>
                     <button 
                       onClick={() => handleMarkPaid(inst)}
-                      className="flex-1 py-1 bg-primary hover:bg-primary-hover text-white rounded-lg text-xs font-bold shadow-2xs transition-all cursor-pointer"
+                      className="flex-1 min-h-11 py-1 bg-primary hover:bg-primary-hover text-white rounded-lg text-xs font-bold shadow-2xs transition-all cursor-pointer"
                     >
                       {_t('تأكيد السداد', 'Confirm Payment', 'Zahlung bestätigen')}
                     </button>

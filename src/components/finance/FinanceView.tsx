@@ -3,8 +3,8 @@ import { useApp } from '../../context/AppContext';
 import { PieChart, ArrowRightLeft, Landmark, Repeat, CreditCard, Bell, ChevronLeft, FileText, Wallet, Users, TrendingUp } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { calculateDuePaymentCycles } from '../../utils/paymentUtils';
-import { formatLocalDate, normalizeDateToISO } from '../../utils/timeUtils';
-import { cumulativeContributionsAsOf, investmentCapitalBase, investmentCapitalEvents, resolveFinanceAccountId, investmentPeriodKeyFor, findInvestmentPeriodTx, investmentReturnPeriodFraction } from '../../services/financeService';
+import { formatLocalDate, normalizeDateToISO, parseLocalDate } from '../../utils/timeUtils';
+import { cumulativeContributionsAsOf, investmentCapitalBase, investmentCapitalEvents, resolveFinanceAccountId, investmentPeriodKeyFor, findInvestmentPeriodTx, investmentPeriodReturnBase, isInvestmentPeriodDue } from '../../services/financeService';
 
 import { FinanceDashboard } from './FinanceDashboard';
 import { FinanceAccounts } from './FinanceAccounts';
@@ -64,7 +64,10 @@ export const FinanceView: React.FC = () => {
   const pendingPayments = payments.filter(p => p.status === 'not_paid' || p.status === 'partial');
   
   const dueCycles = calculateDuePaymentCycles(students, groups, lessons, payments);
-  const dueCount = dueCycles.length;
+  // Review20 money P1: a 0-amount cycle (unresolved historical price)
+  // is a pricing problem, not a collectable due — it must not inflate
+  // the badge count.
+  const dueCount = dueCycles.filter(c => (Number(c.amountDue) || 0) > 0).length;
 
   // S8-133: active bills of EVERY frequency whose nextDueDate has
   // arrived (isRecurringDue) — not monthly-only by lastPaidDate.
@@ -84,16 +87,54 @@ export const FinanceView: React.FC = () => {
   });
 
 
-  // Process Investments (Contributions & Returns) once per mount/day
-  const hasProcessedInvestmentsRef = React.useRef(false);
+  // Process Investments (Contributions & Returns). Review20 money I4:
+  // re-runs when the investment accounts' terms/markers change, so an
+  // account created/reactivated/repriced while Finance stays mounted
+  // processes in-mount instead of after leaving and returning. The
+  // signature guard + period keys keep it idempotent; the session cap
+  // bounds total catch-up minted in one mount session.
+  const processedInvestmentsSignatureRef = React.useRef('');
+  const sessionMintedRef = React.useRef(0);
   useEffect(() => {
-    if (hasProcessedInvestmentsRef.current) return;
-    hasProcessedInvestmentsRef.current = true;
+    const signature = financeAccounts
+      .filter(a => !a.deleted && a.type === 'investment')
+      .map(a => [a.id, a.isActive !== false, a.annualInterestRate || 0, a.compoundingFrequency || '',
+        a.recurringContributionAmount || 0, a.recurringContributionFrequency || '',
+        a.nextContributionDate || '', a.lastCompoundedDate || '', a.investmentAccrualStartDate || '',
+        investmentCapitalBase(a), a.totalContributions || 0, a.accumulatedReturns || 0,
+        a.reinvestReturns !== false].join(':'))
+      .join('|');
+    if (signature === processedInvestmentsSignatureRef.current) return;
+    processedInvestmentsSignatureRef.current = signature;
 
     const todayStr = formatLocalDate();
-    const todayDate = new Date();
+    // Army12 #10: due-ness is a CALENDAR-date comparison. The old
+    // `nextDate <= new Date()` compared against UTC midnight of the
+    // period date (= 02:00 Cairo), so today's contribution/return
+    // did not mint between 00:00 and 02:00 Cairo.
     // M39: shared across every account and both loops below.
     let catchupMinted = 0;
+    const sessionCapLeft = Math.max(0, MAX_INVESTMENT_CATCHUP_PER_MOUNT * 3 - sessionMintedRef.current);
+    const mintCap = Math.min(MAX_INVESTMENT_CATCHUP_PER_MOUNT, sessionCapLeft);
+
+    // Review20 money I1: stamp the markers of accounts that are
+    // ineligible RIGHT NOW (suspended, or 0% rate) so the ineligible
+    // gap is never minted retroactively when they become eligible
+    // again — including reactivation arriving by sync, which no modal
+    // on this device stamped. Only writes when a marker is stale.
+    financeAccounts.filter(a => !a.deleted && a.type === 'investment').forEach(acc => {
+      const updates: any = {};
+      const returnIneligible = acc.isActive === false || !((acc.annualInterestRate || 0) > 0);
+      if (returnIneligible && acc.lastCompoundedDate && acc.lastCompoundedDate < todayStr) {
+        updates.lastCompoundedDate = todayStr;
+        updates.investmentAccrualStartDate = todayStr;
+      }
+      const contributionIneligible = acc.isActive === false || !((acc.recurringContributionAmount || 0) > 0);
+      if (contributionIneligible && acc.nextContributionDate && acc.nextContributionDate < todayStr) {
+        updates.nextContributionDate = todayStr;
+      }
+      if (Object.keys(updates).length > 0) updateFinanceAccount(acc.id, updates);
+    });
 
     financeAccounts.filter(a => !a.deleted && a.isActive !== false && a.type === 'investment').forEach(acc => { // #2: inactive = no new operations
       let needsUpdate = false;
@@ -109,16 +150,17 @@ export const FinanceView: React.FC = () => {
         investmentCapitalEvents(financeTransactions || [], acc.id);
 
       // Process recurring contributions
-      if (acc.recurringContributionAmount && acc.nextContributionDate) {
-        let nextDate = new Date(acc.nextContributionDate);
+      // Review20 money F4: a legacy negative/zero contribution never mints.
+      if ((acc.recurringContributionAmount || 0) > 0 && acc.nextContributionDate) {
+        let nextDate = parseLocalDate(acc.nextContributionDate);
         // F17 (fourth-pass 2026-12-07): anchor on the original
         // contribution day (the advanceOnce pattern in FinanceRecurring)
         // so a clamped February still leads back to the 31st in March.
         const contributionDay = nextDate.getDate();
-        let newContributions = acc.totalContributions || 0;
-        let newBalance = acc.currentBalance;
+        // Army12 #7: Number() — a restored string total concatenated.
+        let newContributions = Number(acc.totalContributions) || 0;
         
-        while (nextDate <= todayDate && catchupMinted < MAX_INVESTMENT_CATCHUP_PER_MOUNT) {
+        while (isInvestmentPeriodDue(formatLocalDate(nextDate), todayStr) && catchupMinted < mintCap) {
           // Review16 #1: write the dedupe key + deterministic id, and
           // skip minting when this period already exists (generated on
           // another device and synced, or legacy same-day record).
@@ -139,10 +181,13 @@ export const FinanceView: React.FC = () => {
             });
             catchupMinted++;
             contributionEvents.push({ date: periodDate, amount: acc.recurringContributionAmount });
+            // Army12 #5: ONLY a period minted in this pass adds to
+            // totalContributions. The old code also added periods
+            // that already had a transaction — rewinding
+            // nextContributionDate over minted periods inflated the
+            // total (and shrank displayed capital) with no new money.
+            newContributions += Number(acc.recurringContributionAmount) || 0;
           }
-          const bookedAmount = existingTx ? (existingTx.amount || 0) : acc.recurringContributionAmount;
-          newContributions += bookedAmount;
-          newBalance += bookedAmount;
           
           // Advance date
           if (acc.recurringContributionFrequency === 'daily') nextDate.setDate(nextDate.getDate() + 1);
@@ -175,11 +220,13 @@ export const FinanceView: React.FC = () => {
         if (acc.lastCompoundedDate === todayStr) {
           // no-op
         } else {
-          let lastDate = acc.lastCompoundedDate ? new Date(acc.lastCompoundedDate) : new Date(acc.createdAt);
+          let lastDate = parseLocalDate(
+            (acc.lastCompoundedDate || acc.createdAt || todayStr).substring(0, 10)
+          );
           // Start from next day
           lastDate.setDate(lastDate.getDate() + 1);
           
-          let newReturns = acc.accumulatedReturns || 0;
+          let newReturns = Number(acc.accumulatedReturns) || 0; // army12 #7
           let returnsNeedsUpdate = false;
           // M39: the last date whose compounding was actually evaluated.
           // When the cap stops the loop mid-way, the resume marker is this
@@ -187,7 +234,7 @@ export const FinanceView: React.FC = () => {
           // the next mount instead of being skipped forever.
           let processedThrough: Date | null = null;
 
-          while (lastDate <= todayDate && catchupMinted < MAX_INVESTMENT_CATCHUP_PER_MOUNT) {
+          while (isInvestmentPeriodDue(formatLocalDate(lastDate), todayStr) && catchupMinted < mintCap) {
             processedThrough = new Date(lastDate);
             let returnRate = 0;
             let shouldCalculate = false;
@@ -196,19 +243,13 @@ export const FinanceView: React.FC = () => {
               returnRate = (rate / 100) / 365;
               shouldCalculate = true;
             } else if (acc.compoundingFrequency === 'monthly' && lastDate.getDate() === 1) {
-              // Review18 #3: pro-rate by the elapsed part of the period
-              // — an investment created on the 31st must not mint a
-              // full month's return the next day.
-              returnRate = ((rate / 100) / 12) * investmentReturnPeriodFraction(
-                'monthly', formatLocalDate(lastDate), acc.createdAt
-              );
+              // Review20 money F2: the full monthly rate applies to the
+              // TIME-WEIGHTED base below (average daily capital), which
+              // subsumes the Review18 #3 creation-date fraction.
+              returnRate = (rate / 100) / 12;
               shouldCalculate = true;
             } else if (acc.compoundingFrequency === 'yearly' && lastDate.getMonth() === 0 && lastDate.getDate() === 1) {
-              // Review18 #3: created 31 Dec -> 1/365 of the annual
-              // return on 1 Jan, never the full year for one day.
-              returnRate = (rate / 100) * investmentReturnPeriodFraction(
-                'yearly', formatLocalDate(lastDate), acc.createdAt
-              );
+              returnRate = rate / 100;
               shouldCalculate = true;
             }
 
@@ -224,9 +265,26 @@ export const FinanceView: React.FC = () => {
               // Review19 #2: capital zeroed by an adjustment is 0 —
               // the old `|| initialBalance` minted returns on the
               // phantom opening capital of an empty account.
-              const baseCapital = Math.max(0, acc.reinvestReturns
-                ? investmentCapitalBase(acc) + contributionsAsOf + newReturns
-                : investmentCapitalBase(acc) + contributionsAsOf);
+              // Review20 money F2: monthly/yearly weigh capital by the
+              // days it was present in the period — a deposit two days
+              // before the trigger no longer mints a full period.
+              const accrualStart = [acc.createdAt, acc.investmentAccrualStartDate]
+                .filter(Boolean).sort().pop() as string | undefined;
+              // FIX165 (team29 P3): undefined reinvestReturns = ON,
+              // matching the modal toggle and the signature above —
+              // legacy accounts silently never compounded.
+              const baseCapital = acc.compoundingFrequency === 'daily'
+                ? Math.max(0, acc.reinvestReturns !== false
+                  ? investmentCapitalBase(acc) + contributionsAsOf + newReturns
+                  : investmentCapitalBase(acc) + contributionsAsOf)
+                : investmentPeriodReturnBase({
+                  frequency: acc.compoundingFrequency,
+                  triggerDateStr: formatLocalDate(lastDate),
+                  capitalBase: investmentCapitalBase(acc),
+                  events: contributionEvents,
+                  reinvestedReturns: acc.reinvestReturns !== false ? newReturns : 0,
+                  accrualStartStr: accrualStart,
+                });
                 
               const dailyProfit = baseCapital * returnRate;
               
@@ -248,8 +306,11 @@ export const FinanceView: React.FC = () => {
                     date: periodDate // #26 local, not UTC
                   });
                   catchupMinted++;
+                  // Army12 #5 (returns twin): only a return minted
+                  // in this pass adds to accumulatedReturns — an
+                  // already-minted period is already in the total.
+                  newReturns += dailyProfit;
                 }
-                newReturns += existingTx ? (existingTx.amount || 0) : dailyProfit;
                 returnsNeedsUpdate = true;
               }
             }
@@ -281,7 +342,8 @@ export const FinanceView: React.FC = () => {
         updateFinanceAccount(acc.id, updates);
       }
     });
-  }, [financeAccounts, updateFinanceAccount, addFinanceTransaction]);
+    sessionMintedRef.current += catchupMinted;
+  }, [financeAccounts, financeTransactions, updateFinanceAccount, addFinanceTransaction]);
 
   // Review 15 #2: auto-register ("تسجيل تلقائي") was written by the
   // modal and read by nobody. A due bill with the switch on now
@@ -412,12 +474,13 @@ export const FinanceView: React.FC = () => {
             <button
               key={tab.id}
               onClick={() => setActiveTab(tab.id as any)}
-              className={`relative h-8 sm:h-9 flex items-center justify-center rounded-lg transition-all duration-200 cursor-pointer select-none ${
+              className={`relative h-11 flex items-center justify-center rounded-lg transition-all duration-200 cursor-pointer select-none ${
                 isActive 
-                  ? 'bg-primary text-white px-2 sm:px-3 gap-1 sm:gap-1.5 shadow-xs font-black shrink-0' 
-                  : 'w-7 sm:w-9 text-text-muted hover:bg-surface-hover hover:text-text-main shrink-0'
+                  ? 'bg-primary text-white px-2.5 sm:px-3 gap-1 sm:gap-1.5 shadow-xs font-black shrink-0' 
+                  : 'flex-1 min-w-0 text-text-muted hover:bg-surface-hover hover:text-text-main'
               }`}
               title={tab.label}
+              aria-label={tab.label}
             >
               <Icon className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
               {(tab as any).badge && (

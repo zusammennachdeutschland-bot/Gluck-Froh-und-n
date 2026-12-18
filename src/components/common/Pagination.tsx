@@ -126,7 +126,8 @@ export const Pagination: React.FC<PaginationProps> = ({
                 onPageSizeChange(newSize);
                 onPageChange(1);
               }}
-              className="bg-surface-hover hover:bg-surface border border-surface-border rounded-lg px-2 py-1 text-xs font-bold text-text-main focus:outline-none focus:ring-1 focus:ring-primary cursor-pointer transition-colors"
+              aria-label={_t('عدد العناصر لكل صفحة', 'Items per page', 'Einträge pro Seite')}
+              className="bg-surface-hover hover:bg-surface border border-surface-border rounded-lg px-2 min-h-[44px] text-xs font-bold text-text-main focus:outline-none focus:ring-1 focus:ring-primary cursor-pointer transition-colors"
             >
               {pageSizeOptions.map((opt) => (
                 <option key={opt} value={opt}>

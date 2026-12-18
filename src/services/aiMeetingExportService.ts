@@ -179,7 +179,16 @@ export function buildAllMeetingsExportForAi(params: BuildAiMeetingsExportParams)
   const groupsById = new Map<string, Group>(activeGroups.map((g) => [g.id, g]));
 
   const allLessons = Array.isArray(params.lessons) ? params.lessons : [];
-  const allStudents = Array.isArray(params.students) ? params.students.filter((s) => s && !s.deleted) : [];
+  // Review20 fix26 #4: archived students are gone from the export —
+  // filtering only deleted left archived names in every meeting.
+  const allStudents = Array.isArray(params.students)
+    ? params.students.filter((s) => s && !s.deleted && s.status !== 'archived')
+    : [];
+  const inactiveStudentIds = new Set(
+    (Array.isArray(params.students) ? params.students : [])
+      .filter((s) => s && (s.deleted || s.status === 'archived'))
+      .map((s) => s.id)
+  );
   const weeklySessions = Array.isArray(params.groupWeeklySessions)
     ? params.groupWeeklySessions.filter((s) => s && !s.deleted)
     : [];
@@ -365,7 +374,9 @@ export function buildAllMeetingsExportForAi(params: BuildAiMeetingsExportParams)
     const studentName =
       groupStudents.length > 0
         ? groupStudents.join(', ')
-        : nonEmptyOrNull((lesson as any).studentName);
+        : (lesson as any).studentId && inactiveStudentIds.has((lesson as any).studentId)
+          ? null
+          : nonEmptyOrNull((lesson as any).studentName);
 
     const groupName = nonEmptyOrNull(lesson.groupName) || nonEmptyOrNull(grp?.name);
     const title =

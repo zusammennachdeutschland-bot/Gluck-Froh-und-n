@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import { useApp } from '../../context/AppContext';
 import { CertificateRecord } from '../../types';
 import { CertificateRenderer } from './templates/CertificateRenderer';
@@ -31,6 +31,9 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
 }) => {
   const { students, deleteCertificate, _t } = useApp();
   const [isExporting, setIsExporting] = useState(false);
+  // Pass11 P3-6: aria-disabled keeps focus during export; this
+  // synchronous ref is the real guard (state lags a double tap).
+  const exportingRef = useRef(false);
   // Pass10 P3-4: sequenced toasts + persistent live regions.
   // Progress/success announce politely, errors assertively; the
   // expiry timer starts in the show frame (no bare setTimeout
@@ -57,7 +60,8 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
   const elementId = `cert-node-${certificate.id}`;
 
   const handleDownloadPDF = async () => {
-    if (isExporting) return;
+    if (exportingRef.current) return;
+    exportingRef.current = true;
     setIsExporting(true);
     setExportMessage(_t('جاري إنشاء وحفظ PDF...', 'Generating PDF...', 'PDF wird generiert...'));
     try {
@@ -71,12 +75,14 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
       console.error('Download PDF error:', err);
       setExportErrorMessage(_t('حدث خطأ أثناء حفظ PDF', 'Export error', 'Fehler beim Export'), 3500);
     } finally {
+      exportingRef.current = false;
       setIsExporting(false);
     }
   };
 
   const handleDownloadPNG = async () => {
-    if (isExporting) return;
+    if (exportingRef.current) return;
+    exportingRef.current = true;
     setIsExporting(true);
     setExportMessage(_t('جاري إنشاء وحفظ الصورة...', 'Generating Image...', 'Bild wird generiert...'));
     try {
@@ -90,12 +96,14 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
       console.error('Download PNG error:', err);
       setExportErrorMessage(_t('حدث خطأ أثناء حفظ الصورة', 'Export error', 'Fehler beim Export'), 3500);
     } finally {
+      exportingRef.current = false;
       setIsExporting(false);
     }
   };
 
   const handleSaveToPhoneFolder = async (format: 'pdf' | 'png' = 'pdf') => {
-    if (isExporting) return;
+    if (exportingRef.current) return;
+    exportingRef.current = true;
     setIsExporting(true);
     setExportMessage(_t('جاري الحفظ في مجلد الشهادات بالهاتف...', 'Saving to phone folder...', 'Wird im Ordner gespeichert...'));
     try {
@@ -106,12 +114,14 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
       console.error('Save to folder error:', err);
       setExportErrorMessage(_t('فشل الحفظ في المجلد', 'Save failed', 'Fehler beim Speichern'), 3500);
     } finally {
+      exportingRef.current = false;
       setIsExporting(false);
     }
   };
 
   const handleNativeShare = async (format: 'pdf' | 'png' = 'png') => {
-    if (isExporting) return;
+    if (exportingRef.current) return;
+    exportingRef.current = true;
     setIsExporting(true);
     setExportMessage(_t('جاري تجهيز المشاركة...', 'Preparing share...', 'Wird geteilt...'));
     try {
@@ -121,12 +131,14 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
       console.error('Share error:', err);
       setExportErrorMessage(_t('فشلت المشاركة', 'Share failed', 'Teilen fehlgeschlagen'), 3500);
     } finally {
+      exportingRef.current = false;
       setIsExporting(false);
     }
   };
 
   const handleWhatsAppShare = async () => {
-    if (isExporting) return;
+    if (exportingRef.current) return;
+    exportingRef.current = true;
     setIsExporting(true);
     setExportMessage(_t('جاري تجهيز الشهادة والمشاركة للواتساب...', 'Preparing certificate for WhatsApp...', 'Wird für WhatsApp vorbereitet...'));
     try {
@@ -136,19 +148,28 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
       console.error('WhatsApp share error:', err);
       setExportErrorMessage(_t('فشلت المشاركة عبر واتساب', 'WhatsApp share failed', 'WhatsApp-Teilen fehlgeschlagen'), 3500);
     } finally {
+      exportingRef.current = false;
       setIsExporting(false);
     }
   };
 
+  // Pass12 P3-3: close/edit/delete paths share the export guard —
+  // closing mid-export unmounted the banner/live regions, let a
+  // share sheet pop over the next screen, and delete removed the
+  // record being exported (fix11 P3-5 shape in the P3-6 files).
+  const closeUnlessExporting = () => {
+    if (!exportingRef.current) onClose();
+  };
   const handleDelete = () => {
+    if (exportingRef.current) return;
     deleteCertificate(certificate.id);
     if (onDelete) onDelete(certificate.id);
     onClose();
   };
 
   return (
-    <div onClick={onClose} className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 md:p-6 overflow-y-auto">
-      <div onClick={e => e.stopPropagation()} className="bg-surface dark:bg-slate-900 border border-surface-border dark:border-slate-800 rounded-3xl w-full max-w-5xl shadow-2xl overflow-hidden animate-scale-up flex flex-col my-auto max-h-[96vh]">
+    <div onClick={closeUnlessExporting} className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 md:p-6 overflow-y-auto">
+      <div onClick={e => e.stopPropagation()} className="bg-surface dark:bg-slate-900 border border-surface-border dark:border-slate-800 rounded-3xl w-full max-w-5xl shadow-2xl overflow-hidden animate-scale-up flex flex-col my-auto max-h-[96dvh]">
         
         {/* Header */}
         <div className="flex items-center justify-between px-3.5 py-2.5 sm:px-6 sm:py-3.5 border-b border-surface-border dark:border-slate-800 bg-slate-50/80 dark:bg-slate-800/60 shrink-0">
@@ -170,7 +191,7 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
             {/* View Size / Zoom toggle */}
             <button
               onClick={() => setZoomLevel(prev => prev === 'fit' ? 'large' : 'fit')}
-              className="p-2 text-text-muted hover:text-text-main hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition-colors cursor-pointer"
+              className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] p-2 text-text-muted hover:text-text-main hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition-colors cursor-pointer"
               title={zoomLevel === 'fit' ? _t('تكبير العرض', 'Zoom In', 'Vergrößern') : _t('ملاءمة الشاشة', 'Fit Screen', 'An Bildschirm anpassen')}
             >
               {zoomLevel === 'fit' ? <Maximize2 className="w-4 h-4" /> : <ZoomOut className="w-4 h-4" />}
@@ -179,10 +200,11 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
             {onEdit && (
               <button
                 onClick={() => {
+                  if (exportingRef.current) return;
                   onEdit(certificate);
                   onClose();
                 }}
-                className="p-2 text-text-muted hover:text-text-main hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition-colors cursor-pointer"
+                className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] p-2 text-text-muted hover:text-text-main hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition-colors cursor-pointer"
                 title={_t('تعديل الشهادة', 'Edit Certificate', 'Zertifikat bearbeiten')}
               >
                 <Edit3 className="w-4 h-4" />
@@ -190,24 +212,24 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
             )}
 
             <button
-              onClick={() => setShowDeleteConfirm(true)}
-              className="p-2 text-text-muted hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/30 rounded-xl transition-colors cursor-pointer"
+              onClick={() => { if (!exportingRef.current) setShowDeleteConfirm(true); }}
+              className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] p-2 text-text-muted hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/30 rounded-xl transition-colors cursor-pointer"
               title={_t('حذف الشهادة', 'Delete Certificate', 'Zertifikat löschen')}
             >
               <Trash2 className="w-4 h-4" />
             </button>
 
-            <button onClick={onClose} className="p-2 text-text-muted hover:text-text-main hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition-colors cursor-pointer">
+            <button aria-label={_t('إغلاق', 'Close', 'Schließen')} onClick={closeUnlessExporting} className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] p-2 text-text-muted hover:text-text-main hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition-colors cursor-pointer">
               <X className="w-5 h-5" />
             </button>
           </div>
         </div>
 
         {/* Certificate Display Area */}
-        <div className="flex-1 overflow-auto p-2 sm:p-4 md:p-6 flex items-center justify-center bg-slate-100/90 dark:bg-slate-950/90">
+        <div className="flex-1 min-h-0 overflow-auto p-2 sm:p-4 md:p-6 flex flex-col bg-slate-100/90 dark:bg-slate-950/90">
           <div
-            className={`w-full transition-all duration-200 shadow-2xl rounded-2xl overflow-hidden ${
-              zoomLevel === 'large' ? 'max-w-4xl min-w-[700px]' : 'max-w-3xl'
+            className={`m-auto shrink-0 transition-all duration-200 shadow-2xl rounded-2xl overflow-hidden ${
+              zoomLevel === 'large' ? 'w-[700px] max-w-none' : 'w-full max-w-3xl'
             }`}
           >
             <CertificateRenderer certificate={certificate} elementId={elementId} />
@@ -233,8 +255,8 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
               <button
                 type="button"
                 onClick={handleDownloadPDF}
-                disabled={isExporting}
-                className="px-3 sm:px-3.5 py-2 bg-primary hover:bg-primary-hover text-white rounded-xl font-black text-xs flex items-center gap-1.5 transition-all shadow-xs cursor-pointer disabled:opacity-50 active:scale-95"
+                aria-disabled={isExporting}
+                className={`min-h-[44px] px-3 sm:px-3.5 py-2 bg-primary hover:bg-primary-hover text-white rounded-xl font-black text-xs flex items-center gap-1.5 transition-all shadow-xs cursor-pointer ${isExporting ? 'opacity-50 cursor-not-allowed' : ''} active:scale-95`}
                 title={_t('تحميل ملف PDF مباشرة وحفظه', 'Download PDF', 'PDF herunterladen')}
               >
                 {isExporting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
@@ -244,8 +266,8 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
               <button
                 type="button"
                 onClick={handleDownloadPNG}
-                disabled={isExporting}
-                className="px-3 sm:px-3.5 py-2 bg-surface dark:bg-slate-800 border border-surface-border dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 text-text-main rounded-xl font-bold text-xs flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 active:scale-95"
+                aria-disabled={isExporting}
+                className={`min-h-[44px] px-3 sm:px-3.5 py-2 bg-surface dark:bg-slate-800 border border-surface-border dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 text-text-main rounded-xl font-bold text-xs flex items-center gap-1.5 transition-colors cursor-pointer ${isExporting ? 'opacity-50 cursor-not-allowed' : ''} active:scale-95`}
                 title={_t('تحميل صورة PNG بدقة عالية', 'Download PNG image', 'PNG-Bild herunterladen')}
               >
                 {isExporting ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileText className="w-4 h-4" />}
@@ -256,8 +278,8 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
               <button
                 type="button"
                 onClick={() => handleSaveToPhoneFolder('pdf')}
-                disabled={isExporting}
-                className="px-3 sm:px-3.5 py-2 bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/30 rounded-xl font-bold text-xs flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 active:scale-95"
+                aria-disabled={isExporting}
+                className={`min-h-[44px] px-3 sm:px-3.5 py-2 bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/30 rounded-xl font-bold text-xs flex items-center gap-1.5 transition-colors cursor-pointer ${isExporting ? 'opacity-50 cursor-not-allowed' : ''} active:scale-95`}
                 title={_t('حفظ الشهادة داخل مجلد Documents/AGS_Certificates بهاتفك', 'Save to phone AGS_Certificates folder', 'Im AGS_Certificates Ordner speichern')}
               >
                 <FolderDown className="w-4 h-4 text-amber-600 dark:text-amber-400" />
@@ -270,8 +292,8 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
               <button
                 type="button"
                 onClick={() => handleNativeShare('png')}
-                disabled={isExporting}
-                className="px-3 sm:px-3.5 py-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-text-main rounded-xl font-bold text-xs flex items-center gap-1.5 transition-all cursor-pointer disabled:opacity-50 active:scale-95"
+                aria-disabled={isExporting}
+                className={`min-h-[44px] px-3 sm:px-3.5 py-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-text-main rounded-xl font-bold text-xs flex items-center gap-1.5 transition-all cursor-pointer ${isExporting ? 'opacity-50 cursor-not-allowed' : ''} active:scale-95`}
                 title={_t('مشاركة عبر التطبيقات الأخرى (بلوتوث، تليجرام، درايف...)', 'Share via other apps', 'Über andere Apps teilen')}
               >
                 <Send className="w-4 h-4 text-primary" />
@@ -281,8 +303,8 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
               <button
                 type="button"
                 onClick={handleWhatsAppShare}
-                disabled={isExporting}
-                className="px-3.5 sm:px-4 py-2 bg-primary hover:bg-primary-hover text-white rounded-xl font-black text-xs flex items-center gap-1.5 transition-all shadow-xs cursor-pointer disabled:opacity-50 active:scale-95"
+                aria-disabled={isExporting}
+                className={`min-h-[44px] px-3.5 sm:px-4 py-2 bg-primary hover:bg-primary-hover text-white rounded-xl font-black text-xs flex items-center gap-1.5 transition-all shadow-xs cursor-pointer ${isExporting ? 'opacity-50 cursor-not-allowed' : ''} active:scale-95`}
                 title={_t('إرسال مباشر عبر واتساب لولي الأمر أو الطالب', 'Send directly via WhatsApp', 'Per WhatsApp senden')}
               >
                 <Share2 className="w-4 h-4" />
@@ -298,7 +320,7 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
       {/* Delete Confirmation Modal */}
       {showDeleteConfirm && (
         <div onClick={() => setShowDeleteConfirm(false)} className="fixed inset-0 z-60 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
-          <div onClick={e => e.stopPropagation()} className="bg-surface dark:bg-slate-900 rounded-3xl p-5 max-w-sm w-full border border-surface-border dark:border-slate-800 shadow-2xl space-y-4">
+          <div onClick={e => e.stopPropagation()} className="bg-surface dark:bg-slate-900 rounded-3xl p-5 max-w-sm w-full border border-surface-border dark:border-slate-800 shadow-2xl space-y-4 max-h-[92dvh] overflow-y-auto overscroll-contain">
             <div className="w-12 h-12 rounded-2xl bg-rose-500/10 text-rose-500 flex items-center justify-center mx-auto">
               <Trash2 className="w-6 h-6" />
             </div>
@@ -315,13 +337,13 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
             <div className="grid grid-cols-2 gap-2 pt-2">
               <button
                 onClick={() => setShowDeleteConfirm(false)}
-                className="py-2.5 bg-surface dark:bg-slate-800 border border-surface-border dark:border-slate-700 rounded-xl text-xs font-bold text-text-main cursor-pointer"
+                className="min-h-[44px] py-2.5 bg-surface dark:bg-slate-800 border border-surface-border dark:border-slate-700 rounded-xl text-xs font-bold text-text-main cursor-pointer"
               >
                 {_t('إلغاء', 'Cancel', 'Abbrechen')}
               </button>
               <button
                 onClick={handleDelete}
-                className="py-2.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-black cursor-pointer"
+                className="min-h-[44px] py-2.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-black cursor-pointer"
               >
                 {_t('نعم، حذف', 'Yes, Delete', 'Löschen')}
               </button>

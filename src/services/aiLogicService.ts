@@ -45,9 +45,14 @@ import {
   type GenerativeModel
 } from 'firebase/ai';
 import type { LernstudioDifficulty, LernstudioLevel, LernstudioSet, LernstudioSetKind } from '../types/lernstudio';
-import { clampLernstudioLevel, validateAndParseLernstudioJson } from '../shared/lernstudioAiUtils';
+import {
+  clampLernstudioLevel,
+  resolveSetKindFromContent,
+  validateAndParseLernstudioJson
+} from '../shared/lernstudioAiUtils';
 import { AI_PROMPT_TEMPLATE_AR } from '../utils/aiImportParser';
 import { normalizeLernstudioSet, stripHeavyGrammarMediaForSync } from '../shared/grammarEngine';
+import { SERIES_IDS } from '../shared/seriesMeta';
 
 // ---------------------------------------------------------------------------
 // Model IDs (verified for Firebase AI Logic, late Nov 2026)
@@ -99,10 +104,15 @@ function readRecaptchaSiteKey(): string | undefined {
 
 function readAppCheckDebugToken(): string | undefined {
   try {
-    return readEnvValue(
-      (import.meta as unknown as { env: Record<string, string | undefined> }).env
-        .VITE_APPCHECK_DEBUG_TOKEN
-    );
+    // FIX165-J (team15 P3): gate the READ itself on the literal
+    // import.meta.env.DEV so Vite dead-code-eliminates the token
+    // access from production builds. The old cast read was inlined
+    // whenever the build env defined the variable, shipping an App
+    // Check debug token (attestation bypass) in the JS bundle even
+    // though registration was dev-only. Never set this variable in
+    // Vercel/GitHub build env.
+    if (!import.meta.env.DEV) return undefined;
+    return readEnvValue(import.meta.env.VITE_APPCHECK_DEBUG_TOKEN);
   } catch {
     return undefined;
   }
@@ -181,9 +191,13 @@ export function classifyAiLogicError(error: unknown): AiLogicErrorKind {
   const status = (error as any)?.status ?? (error as any)?.statusCode;
   const message = String((error as any)?.message || '').toLowerCase();
   const haystack = `${code} ${message}`;
+  // army22 #5: status codes match as standalone tokens only — a bare
+  // substring classified 'token count 4290' as quota and 'request id
+  // 4040' as model-not-found (triggering a fallback-model retry).
+  const hasStatusToken = (n: number) => new RegExp(`\\b${n}\\b`).test(haystack);
   if (
     status === 429 ||
-    haystack.includes('429') ||
+    hasStatusToken(429) ||
     haystack.includes('quota') ||
     haystack.includes('resource-exhausted') ||
     haystack.includes('resource_exhausted') ||
@@ -192,24 +206,30 @@ export function classifyAiLogicError(error: unknown): AiLogicErrorKind {
   ) {
     return 'quota';
   }
+  // army22 #5: a bare permission-denied (e.g. 'user not signed in')
+  // is an auth problem, not App Check — only an actual App Check
+  // mention (or a structured/message 403) maps to 'appcheck'.
   if (
     status === 403 ||
-    haystack.includes('403') ||
+    hasStatusToken(403) ||
     haystack.includes('app-check') ||
     haystack.includes('appcheck') ||
     haystack.includes('app_check') ||
-    haystack.includes('permission-denied') ||
-    haystack.includes('permission_denied')
+    haystack.includes('app check')
   ) {
     return 'appcheck';
   }
+  // FIX165-I minor: a bare 'not found' (invalid API key/project) is
+  // not a retired model — only model-specific phrasing / 404 retries
+  // on the fallback model.
   if (
     status === 404 ||
-    haystack.includes('404') ||
-    haystack.includes('not found') ||
-    haystack.includes('not-found') ||
+    hasStatusToken(404) ||
     haystack.includes('model_not_found') ||
-    haystack.includes('model is not found')
+    haystack.includes('model not found') ||
+    haystack.includes('model is not found') ||
+    haystack.includes('model-not-found') ||
+    /\bmodels?\b[^.]*\bnot found\b/.test(haystack)
   ) {
     return 'not-found';
   }
@@ -309,13 +329,49 @@ export function ensureAppCheck(): void {
 // Response schema matching LernstudioSet (fields the model should produce).
 // Kept deliberately to what the model generates; ids/timestamps are added
 // locally afterwards by normalizeLernstudioSet().
-const LERNSTUDIO_SET_RESPONSE_SCHEMA = Schema.object({
+export const LERNSTUDIO_SET_RESPONSE_SCHEMA = Schema.object({
   properties: {
     title: Schema.string({ description: 'Lesson/set title, preferably German' }),
     topic: Schema.string({ description: 'Lesson topic in German or Arabic' }),
     level: Schema.enumString({ enum: ['A1', 'A2'] }),
     difficulty: Schema.enumString({ enum: ['easy', 'medium', 'hard'] }),
     setKind: Schema.enumString({ enum: ['vocab', 'verb_group', 'grammar', 'mixed'] }),
+    // army22 #6: the universal prompt asks for grade/series/edition
+    // and the validator parses them — structured output must allow
+    // them or every in-app extraction lands series:'general'.
+    grade: Schema.string({ description: 'Target grade, e.g. جريد 4' }),
+    // Cross-fix P3-7: enum IS the registry — a hardcoded copy drifted
+    // the moment a series was added to SERIES_IDS.
+    series: Schema.enumString({ enum: [...SERIES_IDS] }),
+    edition: Schema.string({ description: 'Stage inside the series, e.g. A1.2 or grade4' }),
+    verbIds: Schema.array({ items: Schema.string() }),
+    // FIX165 #7: schema must allow every field the universal prompt
+    // asks for, or structured output silently forbids them (custom
+    // exercises, uncertainty flags, emoji... never arrived in-app).
+    description: Schema.string(),
+    hasArticles: Schema.boolean(),
+    sentenceBuilderSupported: Schema.boolean(),
+    customExercises: Schema.array({
+      items: Schema.object({
+        properties: {
+          type: Schema.string(),
+          prompt: Schema.string(),
+          question: Schema.string(),
+          options: Schema.array({ items: Schema.string() }),
+          correctAnswer: Schema.string(),
+          acceptedAnswers: Schema.array({ items: Schema.string() }),
+          tokens: Schema.array({ items: Schema.string() }),
+          sentenceWithBlank: Schema.string(),
+          faultySentence: Schema.string(),
+          explanation: Schema.string(),
+          explanationAr: Schema.string(),
+          source: Schema.enumString({ enum: ['original', 'generated'] }),
+          isUncertain: Schema.boolean(),
+          uncertaintyReason: Schema.string()
+        },
+        optionalProperties: ['prompt', 'options', 'acceptedAnswers', 'tokens', 'sentenceWithBlank', 'faultySentence', 'explanation', 'explanationAr', 'source', 'isUncertain', 'uncertaintyReason']
+      })
+    }),
     items: Schema.array({
       items: Schema.object({
         properties: {
@@ -325,30 +381,70 @@ const LERNSTUDIO_SET_RESPONSE_SCHEMA = Schema.object({
           plural: Schema.string(),
           wordType: Schema.enumString({ enum: ['noun', 'verb', 'adjective', 'phrase', 'other'] }),
           exampleSentenceGerman: Schema.string(),
-          exampleSentenceArabic: Schema.string()
+          exampleSentenceArabic: Schema.string(),
+          // army22 #6: per-verb Präsens conjugation printed on the
+          // page (irregular forms the local conjugator cannot know).
+          english: Schema.string(),
+          syllables: Schema.array({ items: Schema.string() }),
+          emoji: Schema.string(),
+          missingLetterWord: Schema.string(),
+          sentence4Elements: Schema.array({ items: Schema.string() }),
+          category: Schema.string(),
+          conjugation: Schema.object({
+            properties: {
+              ich: Schema.string(),
+              du: Schema.string(),
+              er_sie_es: Schema.string(),
+              wir: Schema.string(),
+              ihr: Schema.string(),
+              sie_Sie: Schema.string()
+            }
+          }),
+          verbId: Schema.string()
         },
-        optionalProperties: ['article', 'plural', 'wordType', 'exampleSentenceGerman', 'exampleSentenceArabic']
+        optionalProperties: ['article', 'plural', 'wordType', 'exampleSentenceGerman', 'exampleSentenceArabic', 'conjugation', 'verbId', 'english', 'syllables', 'emoji', 'missingLetterWord', 'sentence4Elements', 'category']
       })
     }),
     grammarContent: Schema.object({
       properties: {
         lessonTitle: Schema.string(),
+        lessonTitleAr: Schema.string(),
+        lessonTitleDe: Schema.string(),
+        lessonTitleEn: Schema.string(),
         grammarTopic: Schema.string(),
+        grammarTopicAr: Schema.string(),
+        grammarTopicDe: Schema.string(),
+        grammarTopicEn: Schema.string(),
         explanationAr: Schema.string(),
         explanationDe: Schema.string(),
         rules: Schema.array({
           items: Schema.object({
             properties: {
               title: Schema.string(),
+              titleAr: Schema.string(),
               pattern: Schema.string(),
-              summaryAr: Schema.string()
+              summaryAr: Schema.string(),
+              tipAr: Schema.string(),
+              table: Schema.object({
+                properties: {
+                  headers: Schema.array({ items: Schema.string() }),
+                  rows: Schema.array({ items: Schema.array({ items: Schema.string() }) })
+                }
+              })
             },
-            optionalProperties: ['pattern', 'summaryAr']
+            optionalProperties: ['titleAr', 'pattern', 'summaryAr', 'tipAr', 'table']
           })
         }),
         examples: Schema.array({
           items: Schema.object({
-            properties: { german: Schema.string(), arabic: Schema.string() }
+            properties: {
+              german: Schema.string(),
+              arabic: Schema.string(),
+              english: Schema.string(),
+              highlight: Schema.string(),
+              noteAr: Schema.string()
+            },
+            optionalProperties: ['english', 'highlight', 'noteAr']
           })
         }),
         exercises: Schema.array({
@@ -364,20 +460,27 @@ const LERNSTUDIO_SET_RESPONSE_SCHEMA = Schema.object({
                   'short_answer'
                 ]
               }),
+              prompt: Schema.string(),
               question: Schema.string(),
+              sentenceWithBlank: Schema.string(),
+              faultySentence: Schema.string(),
+              tokens: Schema.array({ items: Schema.string() }),
               options: Schema.array({ items: Schema.string() }),
               correctAnswer: Schema.string(),
+              acceptedAnswers: Schema.array({ items: Schema.string() }),
               explanationAr: Schema.string(),
-              source: Schema.enumString({ enum: ['original', 'generated'] })
+              source: Schema.enumString({ enum: ['original', 'generated'] }),
+              isUncertain: Schema.boolean(),
+              uncertaintyReason: Schema.string()
             },
-            optionalProperties: ['options', 'explanationAr', 'source']
+            optionalProperties: ['prompt', 'sentenceWithBlank', 'faultySentence', 'tokens', 'options', 'acceptedAnswers', 'explanationAr', 'source', 'isUncertain', 'uncertaintyReason']
           })
         })
       },
-      optionalProperties: ['explanationDe', 'rules', 'examples', 'exercises']
+      optionalProperties: ['lessonTitleAr', 'lessonTitleDe', 'lessonTitleEn', 'grammarTopicAr', 'grammarTopicDe', 'grammarTopicEn', 'explanationDe', 'rules', 'examples', 'exercises']
     })
   },
-  optionalProperties: ['topic', 'level', 'difficulty', 'setKind', 'items', 'grammarContent']
+  optionalProperties: ['topic', 'level', 'difficulty', 'setKind', 'grade', 'series', 'edition', 'verbIds', 'items', 'grammarContent', 'description', 'hasArticles', 'sentenceBuilderSupported', 'customExercises']
 });
 
 /**
@@ -634,12 +737,13 @@ type GenerateContentResult = { response: { text: () => string } };
 
 async function callModelOnce(
   model: GenerativeModel,
-  parts: Array<{ inlineData: { mimeType: string; data: string } } | { text: string }>
+  parts: Array<{ inlineData: { mimeType: string; data: string } } | { text: string }>,
+  timeoutMs?: number
 ): Promise<string> {
   recordAiExtractionRequest();
   const result = (await withTimeout(
     (model as unknown as { generateContent: (parts: unknown) => Promise<GenerateContentResult> }).generateContent(parts),
-    EXTRACTION_TIMEOUT_MS
+    timeoutMs && timeoutMs > 0 ? timeoutMs : EXTRACTION_TIMEOUT_MS
   )) as GenerateContentResult;
   return result.response.text();
 }
@@ -793,7 +897,9 @@ export async function extractLernstudioSetFromImages(
       : context.exerciseMode === 'original_only'
         ? 'استخرج تمارين الصفحة الأصلية فقط، بدون تمارين مولّدة إضافية.'
         : 'استخرج تمارين الصفحة الأصلية، ويمكنك إضافة تمارين مشابهة مولّدة مع تمييزها بـ source="generated".',
-    'أعد JSON فقط مطابقاً للمخطط المطلوب، من غير أي نص خارج JSON.'
+    // FIX165 #7: the universal prompt's ask-first rule cannot apply
+    // in-app (structured JSON output) — detect instead of asking.
+    'لا تسأل أي سؤال توضيحي أبداً: حدّد نوع المجموعة والجريد بنفسك من الصور. أعد JSON فقط مطابقاً للمخطط المطلوب، من غير أي نص خارج JSON.'
   ]
     .filter(Boolean)
     .join('\n');
@@ -809,7 +915,7 @@ export async function extractLernstudioSetFromImages(
   const primaryModel = opts.model ?? getAiModel(resolveAiLogicModelId());
   let rawText: string;
   try {
-    rawText = await callModelOnce(primaryModel, parts);
+    rawText = await callModelOnce(primaryModel, parts, opts.timeoutMs);
   } catch (err) {
     const kind = classifyAiLogicError(err);
     if (kind === 'quota') throw new AiLogicQuotaError();
@@ -818,7 +924,7 @@ export async function extractLernstudioSetFromImages(
     if (kind === 'not-found' && !opts.model) {
       const fallbackModel = getAiModel(AI_LOGIC_FALLBACK_MODEL);
       try {
-        rawText = await callModelOnce(fallbackModel, parts);
+        rawText = await callModelOnce(fallbackModel, parts, opts.timeoutMs);
       } catch (fallbackErr) {
         const fallbackKind = classifyAiLogicError(fallbackErr);
         if (fallbackKind === 'quota') throw new AiLogicQuotaError();
@@ -843,7 +949,6 @@ export async function extractLernstudioSetFromImages(
   }
 
   const warnings: string[] = [...(parsed.warnings || [])];
-  if (!parsed.data.title && context.title) warnings.push('used-teacher-title');
   const hasItems = Boolean(parsed.data.items?.length);
   const hasGrammar = Boolean(
     parsed.data.grammarContent &&
@@ -860,6 +965,18 @@ export async function extractLernstudioSetFromImages(
     itemCount: extractedItems.length
   });
   if (resolvedKind.warning) warnings.push(resolvedKind.warning);
+  // FIX165-I (team22 P2): auto-detect must not trust the model's
+  // setKind over the content — derive the final kind from what
+  // actually came back (verb_group only when items really are verbs),
+  // warning on disagreement like the explicit-choice path.
+  const finalKind: LernstudioSetKind = context.setKind
+    ? resolvedKind.kind
+    : resolveSetKindFromContent(parsed.data.setKind, extractedItems, hasGrammar);
+  if (!context.setKind && parsed.data.setKind && parsed.data.setKind !== finalKind) {
+    warnings.push(
+      'نوع المجموعة اللي حدده النموذج مش مطابق للمحتوى الفعلي — تم تصنيفها حسب المحتوى الفعلي.'
+    );
+  }
   if (!parsed.data.grammarContent && !parsed.data.items?.length) {
     // validateAndParseLernstudioJson already guarantees one of these exists.
     throw new AiLogicParseError();
@@ -868,8 +985,12 @@ export async function extractLernstudioSetFromImages(
   const draft = stripHeavyGrammarMediaForSync(
     normalizeLernstudioSet({
       id: `set_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
-      title: parsed.data.title || context.title || 'مجموعة مستخرجة من الصور',
-      topic: parsed.data.topic || context.topic || parsed.data.title || context.title || 'ألماني',
+      // FIX165 #8: explicit teacher title/topic override the model's,
+      // like level already does (the validator always synthesizes
+      // title/topic, so the old fallback order made typed ones dead).
+      title: context.title?.trim() || parsed.data.title || 'مجموعة مستخرجة من الصور',
+      topic:
+        context.topic?.trim() || parsed.data.topic || context.title?.trim() || parsed.data.title || 'ألماني',
       // Max level A2 (kids' program): the model may still answer B1+ —
       // clamp it down here, exactly like the pasted-JSON validator does.
       // The response schema already asks for A1/A2 only; this is the guard.
@@ -879,10 +1000,12 @@ export async function extractLernstudioSetFromImages(
       // Book/stage inferred by the model (or the validator default 'general').
       series: parsed.data.series || 'general',
       edition: parsed.data.edition,
+      // army22 #6: grade/verbIds the model now may return must reach
+      // the draft, not die in this constructor.
+      grade: parsed.data.grade,
+      ...(parsed.data.verbIds?.length ? { verbIds: parsed.data.verbIds } : {}),
       difficulty: parsed.data.difficulty || context.difficulty || 'medium',
-      // An explicit teacher choice wins; auto-detect falls back to what
-      // the model/validator resolved from the photos.
-      setKind: context.setKind ? resolvedKind.kind : parsed.data.setKind || resolvedKind.kind,
+      setKind: finalKind,
       contentOrigin: 'teacher_created',
       hasArticles: parsed.data.hasArticles,
       sentenceBuilderSupported: parsed.data.sentenceBuilderSupported,
@@ -892,7 +1015,7 @@ export async function extractLernstudioSetFromImages(
       customExercises: parsed.data.customExercises,
       // Vocab / verb sets carry items only — never a grammarContent.
       grammarContent:
-        resolvedKind.kind === 'vocab' || resolvedKind.kind === 'verb_group'
+        finalKind === 'vocab' || finalKind === 'verb_group'
           ? undefined
           : parsed.data.grammarContent,
       createdAt: new Date().toISOString(),

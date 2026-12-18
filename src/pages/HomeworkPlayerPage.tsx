@@ -49,7 +49,8 @@ import {
   applyBonusCardSelection,
   dismissPendingBonusRound,
   computeHomeworkContentFingerprint,
-  tickGamificationTimer,
+  matchesHomeworkContentFingerprint,
+  advanceGamificationTimerBySeconds,
   formatHudTimer,
   saveActiveHomeworkSession,
   loadActiveHomeworkSession,
@@ -507,6 +508,9 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
   const isSubmittingRef = useRef<boolean>(false);
   const hasSentStartRef = useRef<string>('');
   const lastSyncedAnsweredCountRef = useRef<number>(0);
+  // Review20 army19: one periodic checkpoint in flight; lastSynced
+  // advances only on cloud acknowledgement (see below).
+  const checkpointInFlightRef = useRef(false);
   const phaseRef = useRef(phase);
   useEffect(() => {
     phaseRef.current = phase;
@@ -999,24 +1003,42 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
   // missing from the snapshot) serve the surviving subset — but not
   // silently: the study screen names how many chosen items are gone.
   const staleSelectionCount = useMemo(() => {
-    const countMissing = (selected: unknown, available: Iterable<string>): number => {
-      if (!Array.isArray(selected) || selected.length === 0) return 0;
+    const missingIds = (selected: unknown, available: Iterable<string>): Set<string> => {
+      if (!Array.isArray(selected) || selected.length === 0) return new Set();
       const avail = new Set(available);
-      return [...new Set(selected as string[])].filter((id) => !avail.has(id)).length;
+      return new Set([...new Set(selected as string[])].filter((id) => !avail.has(id)));
     };
     const itemIds = (assignment?.setSnapshot?.items || []).map((it: any) => it.id);
     const grammarIds = getGrammarLessonExercises(assignment?.setSnapshot, {
       allowAnswerless: true
     }).map((ex) => ex.id);
     const verbIds = (assignment?.verbSnapshot || []).map((v: any) => v.id);
-    return (
-      countMissing(assignment?.selectedItemIds, itemIds) +
-      countMissing(assignment?.selectedGrammarExerciseIds, grammarIds) +
-      // Verb ids are only checkable against a verb snapshot; without
-      // one they resolve from the shared library, not the snapshot.
-      (verbIds.length > 0 ? countMissing(assignment?.selectedVerbIds, verbIds) : 0)
-    );
+    const missingItems = missingIds(assignment?.selectedItemIds, itemIds);
+    const missingGrammar = missingIds(assignment?.selectedGrammarExerciseIds, grammarIds);
+    // Review20 fix3 (broad P3-4): verb items are stored in BOTH
+    // selectedItemIds (verb item id = verb id) and selectedVerbIds,
+    // so one vanished verb counted twice. Verb ids already counted
+    // as missing items are not counted again. Verb ids are only
+    // checkable against a verb snapshot; without one they resolve
+    // from the shared library, not the snapshot.
+    const missingVerbs =
+      verbIds.length > 0
+        ? [...missingIds(assignment?.selectedVerbIds, verbIds)].filter(
+            (id) => !missingItems.has(id)
+          ).length
+        : 0;
+    return missingItems.size + missingGrammar.size + missingVerbs;
   }, [assignment]);
+
+  // Review20 fix3 (broad P3-4): ONE banner node rendered in lobby,
+  // study and quiz — when ALL selected content is stale there is no
+  // study item, and the explanation must still reach the student.
+  const staleSelectionBanner =
+    staleSelectionCount > 0 ? (
+      <div className="max-w-2xl w-full mx-auto mb-3 p-3 rounded-xl bg-amber-500/10 border border-amber-500/40 text-amber-700 dark:text-amber-300 text-xs font-bold text-center">
+        ⚠️ فيه {staleSelectionCount} عنصر مختار لم يعد موجوداً في نسخة الواجب — الواجب هيكمل بالعناصر الموجودة. لو ده مش مقصود، بلّغ المعلم.
+      </div>
+    ) : null;
 
   const grammarStudyCards = useMemo<
     Array<
@@ -2367,12 +2389,15 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
     }
     // S8-51: a session saved against an older version of the questions must
     // not merge its answers into the edited list.
-    const currentFingerprint = computeHomeworkContentFingerprint(quizQuestions);
     const currentQuestionIds = new Set(quizQuestions.map((q) => q.id));
     const savedResponses = Array.isArray(saved.responses) ? saved.responses : [];
     const hasStaleResponses = savedResponses.some((r) => !currentQuestionIds.has(r.questionId));
+    // Army-learning #3: fingerprint mismatch alone invalidates — an edit
+    // keeping the same question ids must not resume old answers/points.
+    // Legacy sessions without a fingerprint keep the stale-id check.
     if (
-      (saved.contentFingerprint && saved.contentFingerprint !== currentFingerprint && hasStaleResponses) ||
+      (saved.contentFingerprint &&
+        !matchesHomeworkContentFingerprint(saved.contentFingerprint, quizQuestions)) ||
       (!saved.contentFingerprint && hasStaleResponses)
     ) {
       clearActiveHomeworkSession(assignmentId);
@@ -2498,30 +2523,52 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
   }, [checkingRemoteAnswer, selectedChoice, retryQuestions]);
 
   // Countdown Timer loop during active Quiz phase (paused while Bonus Card Round is open)
+  // Review20 army19: wall-clock elapsed, not one tick per callback —
+  // background throttling (setInterval ~1/min or suspended) froze the
+  // countdown while the tab was hidden. Paused states reset the
+  // baseline so paused time is never deducted.
   useEffect(() => {
     if (phase !== 'quiz') return;
-    const interval = setInterval(() => {
-      if (isSubmittingRef.current) return;
-      if (timerPausedRef.current) return;
-      if (untimedMode) return;
+    let lastTickMs = Date.now();
+    const tick = () => {
+      const nowMs = Date.now();
       const prev = gamificationRef.current;
-      if (prev.pendingBonusRound || activeOverlayRound) return;
-
+      if (
+        isSubmittingRef.current ||
+        timerPausedRef.current ||
+        untimedMode ||
+        prev.pendingBonusRound ||
+        activeOverlayRound
+      ) {
+        lastTickMs = nowMs;
+        return;
+      }
       if (prev.timeRemainingSeconds <= 0) {
+        lastTickMs = nowMs;
         // Q20: time ran out — ask before finishing instead of ending silently
         if (!timeUpDialog) setTimeUpDialog(true);
         return;
       }
-
-      const next = tickGamificationTimer(prev, false);
+      const elapsedSeconds = Math.floor((nowMs - lastTickMs) / 1000);
+      if (elapsedSeconds <= 0) return;
+      lastTickMs += elapsedSeconds * 1000;
+      const next = advanceGamificationTimerBySeconds(prev, elapsedSeconds, false);
       if (next !== prev) {
         syncGamificationState(next);
         if (next.timeRemainingSeconds === 0) {
           setTimeUpDialog(true);
         }
       }
-    }, 1000);
-    return () => clearInterval(interval);
+    };
+    const interval = setInterval(tick, 250);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') tick();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, [phase, activeOverlayRound, syncGamificationState, untimedMode, timeUpDialog]);
 
   // Persist active session periodically & on navigation transitions so page refresh preserves exact timer & state
@@ -2782,8 +2829,27 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
         lastSyncedAnsweredCount: lastSyncedAnsweredCountRef.current
       })
     ) {
-      lastSyncedAnsweredCountRef.current = nextResponses.length;
-      syncLiveProgressToFirestore(nextResponses, nextGam.points, nextGam.maxStreak, undefined, snapshot);
+      // Review20 army19 (checkpoint race): lastSynced used to advance
+      // BEFORE the save — a failed checkpoint was never retried until
+      // 10 more answers, and the exit checkpoint then skipped it as
+      // already synced. Advance only on cloud acknowledgement; a
+      // failure leaves the count so the next answer re-triggers.
+      if (!checkpointInFlightRef.current) {
+        checkpointInFlightRef.current = true;
+        const checkpointCount = nextResponses.length;
+        void syncLiveProgressToFirestore(nextResponses, nextGam.points, nextGam.maxStreak, undefined, snapshot)
+          .then((cloudSynced) => {
+            if (cloudSynced) {
+              lastSyncedAnsweredCountRef.current = Math.max(
+                lastSyncedAnsweredCountRef.current,
+                checkpointCount
+              );
+            }
+          })
+          .finally(() => {
+            checkpointInFlightRef.current = false;
+          });
+      }
     }
 
     if (advanceTimeoutRef.current) {
@@ -3097,8 +3163,8 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
     currMaxStreak: number,
     studyCompletedOverride?: boolean,
     gamificationSnapshotOverride?: ReturnType<typeof toGamificationSnapshot>
-  ) => {
-    if (!assignmentId || !studentName.trim()) return;
+  ): Promise<boolean> => {
+    if (!assignmentId || !studentName.trim()) return Promise.resolve(false);
     const liveSubmissionObj = buildCurrentInProgressSnapshot(
       currResponses,
       currGold,
@@ -3108,12 +3174,14 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
     );
 
     setCloudSyncState('syncing');
-    saveSubmissionWithConfirmation(liveSubmissionObj, assignment)
+    return saveSubmissionWithConfirmation(liveSubmissionObj, assignment)
       .then((res) => {
         setCloudSyncState(res.cloudSynced ? 'synced' : 'pending_retry');
+        return res.cloudSynced;
       })
       .catch(() => {
         setCloudSyncState('pending_retry');
+        return false;
       });
   };
 
@@ -3324,7 +3392,7 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
                     window.dispatchEvent(new Event('glueck-route-change'));
                   }
                 }}
-                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-surface-hover hover:bg-surface border border-surface-border text-text-main font-bold text-xs transition-colors shadow-2xs cursor-pointer whitespace-nowrap shrink-0"
+                className="inline-flex min-h-[44px] items-center gap-2 px-5 py-2.5 rounded-xl bg-surface-hover hover:bg-surface border border-surface-border text-text-main font-bold text-xs transition-colors shadow-2xs cursor-pointer whitespace-nowrap shrink-0"
               >
                 <span>إغلاق الصفحة</span>
               </button>
@@ -3422,6 +3490,8 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
             </div>
           )}
 
+          {staleSelectionBanner}
+
           {audienceMode === 'group' ? (
             /* MODE B: SPECIFIC GROUP ONLY — Display ONLY students from the selected group; fail closed if empty */
             displayStudents.length > 0 ? (
@@ -3513,7 +3583,7 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={() => window.location.reload()}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-surface hover:bg-surface-hover border border-surface-border text-xs font-bold text-text-main cursor-pointer"
+                  className="inline-flex min-h-[44px] items-center gap-1.5 px-4 py-2 rounded-xl bg-surface hover:bg-surface-hover border border-surface-border text-xs font-bold text-text-main cursor-pointer"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                   <span>إعادة المحاولة</span>
@@ -3744,9 +3814,9 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
       <div className="max-w-3xl w-full mx-auto sticky top-2 z-30 mb-3">
         <div className="bg-surface/95 backdrop-blur-md border border-surface-border rounded-2xl px-3 py-2 shadow-sm flex flex-wrap items-center justify-between gap-2">
           {/* Countdown Timer & Powerup Modifiers */}
-          <div className="flex items-center gap-1.5 sm:gap-2">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 min-w-0">
             <span
-              className={`px-2.5 py-1 rounded-xl border text-xs font-black font-mono tabular-nums inline-flex items-center gap-1.5 ${
+              className={`whitespace-nowrap px-2.5 py-1 rounded-xl border text-xs font-black font-mono tabular-nums inline-flex items-center gap-1.5 ${
                 isFrozen
                   ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-600 dark:text-cyan-300'
                   : isSlowMo
@@ -3777,27 +3847,27 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
             </span>
 
             {isTimerPaused && (
-              <span className="px-2 py-1 rounded-xl bg-sky-500/15 border border-sky-500/40 text-sky-600 dark:text-sky-300 text-[10px] font-bold inline-flex items-center gap-1">
+              <span className="whitespace-nowrap px-2 py-1 rounded-xl bg-sky-500/15 border border-sky-500/40 text-sky-600 dark:text-sky-300 text-[10px] font-bold inline-flex items-center gap-1">
                 <Pause className="w-3 h-3 shrink-0" />
                 <span>المؤقت متوقف مؤقتاً</span>
               </span>
             )}
 
             {isStudyPhase ? (
-              <span className="px-2.5 py-1 rounded-xl bg-surface-hover border border-surface-border text-primary text-xs font-bold tabular-nums">
+              <span className="whitespace-nowrap px-2.5 py-1 rounded-xl bg-surface-hover border border-surface-border text-primary text-xs font-bold tabular-nums">
                 📖 {studyIndex + 1} / {Math.max(1, totalStudySteps)}
               </span>
             ) : (
-              <span className="px-2.5 py-1 rounded-xl bg-surface-hover border border-surface-border text-text-main text-xs font-bold tabular-nums">
+              <span className="whitespace-nowrap px-2.5 py-1 rounded-xl bg-surface-hover border border-surface-border text-text-main text-xs font-bold tabular-nums">
                 {currentIdx + 1} / {activeQuizQuestions.length}
               </span>
             )}
           </div>
 
           {/* Points, Streak toward Bonus Card Round, Double Points badge & Audio Mute */}
-          <div className="flex items-center gap-1.5 sm:gap-2">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 min-w-0">
             <span
-              className={`px-2.5 py-1 rounded-xl border text-xs font-bold inline-flex items-center gap-1 tabular-nums ${
+              className={`whitespace-nowrap px-2.5 py-1 rounded-xl border text-xs font-bold inline-flex items-center gap-1 tabular-nums ${
                 gamification.streak >= STREAK_TRIGGER_THRESHOLD - 2
                   ? 'bg-orange-500/15 border-orange-500/40 text-orange-600 dark:text-orange-400'
                   : 'bg-surface-hover border-surface-border text-text-muted'
@@ -3810,13 +3880,13 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
               </span>
             </span>
 
-            <span className="px-2.5 py-1 rounded-xl bg-amber-500/15 border border-amber-500/35 text-amber-700 dark:text-amber-300 text-xs font-black inline-flex items-center gap-1 tabular-nums">
+            <span className="whitespace-nowrap px-2.5 py-1 rounded-xl bg-amber-500/15 border border-amber-500/35 text-amber-700 dark:text-amber-300 text-xs font-black inline-flex items-center gap-1 tabular-nums">
               <Coins className="w-3.5 h-3.5 shrink-0" />
               <span>{gamification.points} نقطة</span>
             </span>
 
             {gamification.doublePointsActive && (
-              <span className="px-2 py-1 rounded-xl bg-violet-500/15 border border-violet-500/40 text-violet-600 dark:text-violet-300 text-[11px] font-black inline-flex items-center gap-1">
+              <span className="whitespace-nowrap px-2 py-1 rounded-xl bg-violet-500/15 border border-violet-500/40 text-violet-600 dark:text-violet-300 text-[11px] font-black inline-flex items-center gap-1">
                 <Zap className="w-3 h-3 shrink-0" />
                 <span>×2</span>
               </span>
@@ -3827,7 +3897,7 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
               onClick={toggleHudMute}
               aria-label={soundMutedState ? 'تشغيل الصوت' : 'كتم الصوت'}
               title={soundMutedState ? 'تشغيل الصوت' : 'كتم الصوت'}
-              className={`p-1.5 rounded-xl border text-xs transition-colors cursor-pointer ${
+              className={`p-1.5 min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl border text-xs transition-colors cursor-pointer ${
                 soundMutedState
                   ? 'bg-rose-500/10 border-rose-500/30 text-rose-500'
                   : 'bg-surface-hover hover:bg-surface border-surface-border text-text-main'
@@ -3843,7 +3913,7 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
                 onClick={handleFinishHomeworkEarly}
                 disabled={checkingRemoteAnswer || selectedChoice !== null}
                 title="إنهاء الواجب وإرسال ما أجبته حتى الآن"
-                className="px-2.5 py-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-xs font-black transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                className="whitespace-nowrap min-h-[44px] px-2.5 py-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-xs font-black transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 🏁 إنهاء وإرسال
               </button>
@@ -3933,11 +4003,7 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
         {/* Always-Visible Compact HUD */}
         {renderCompactGamificationHud(true)}
 
-        {staleSelectionCount > 0 && (
-          <div className="max-w-2xl w-full mx-auto mb-3 p-3 rounded-xl bg-amber-500/10 border border-amber-500/40 text-amber-700 dark:text-amber-300 text-xs font-bold text-center">
-            ⚠️ فيه {staleSelectionCount} عنصر مختار لم يعد موجوداً في نسخة الواجب — الواجب هيكمل بالعناصر الموجودة. لو ده مش مقصود، بلّغ المعلم.
-          </div>
-        )}
+        {staleSelectionBanner}
 
         {/* Icon-Only Stage Bar (Zero Side-Scrolling) */}
         <div className="max-w-2xl w-full mx-auto bg-surface border border-surface-border rounded-2xl p-1.5 mb-3 shadow-2xs">
@@ -3947,7 +4013,7 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
                 key={stg.key}
                 title={stg.title}
                 aria-label={stg.title}
-                className={`flex-1 h-9 rounded-xl text-sm sm:text-base font-black transition-all flex items-center justify-center border select-none ${
+                className={`flex-1 min-h-[44px] rounded-xl text-sm sm:text-base font-black transition-all flex items-center justify-center border select-none ${
                   stg.isActive
                     ? 'bg-primary text-white border-primary shadow-xs scale-[1.03]'
                     : stg.isDone
@@ -4225,7 +4291,7 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
                 type="button"
                 disabled={studyIndex === 0}
                 onClick={() => setStudyIndex((i) => Math.max(0, i - 1))}
-                className="px-3.5 py-2 rounded-xl bg-surface-hover hover:bg-surface border border-surface-border disabled:opacity-30 text-text-muted hover:text-text-main font-bold text-xs flex items-center gap-1.5 cursor-pointer transition-colors"
+                className="min-h-[44px] px-3.5 py-2 rounded-xl bg-surface-hover hover:bg-surface border border-surface-border disabled:opacity-30 text-text-muted hover:text-text-main font-bold text-xs flex items-center gap-1.5 cursor-pointer transition-colors"
               >
                 <ArrowRight className="w-3.5 h-3.5" />
                 <span>السابقة</span>
@@ -4291,7 +4357,7 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
             <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-600 dark:text-rose-400 text-xs font-bold text-center flex items-center justify-center gap-2">
               <XCircle className="w-4 h-4 shrink-0" />
               <span>{error}</span>
-              <button type="button" onClick={() => setError(null)} aria-label="إغلاق التنبيه" className="shrink-0 cursor-pointer">
+              <button type="button" onClick={() => setError(null)} aria-label="إغلاق التنبيه" className="shrink-0 cursor-pointer w-11 h-11 flex items-center justify-center">
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -4659,12 +4725,14 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
       {/* Compact, Always-Visible Top HUD (Timer, Points, Streak/10, Effects & Mute) */}
       {renderCompactGamificationHud(false)}
 
+      {staleSelectionBanner}
+
       {/* S8-126: closed-homework errors must be visible outside the lobby */}
       {error && (
         <div className="max-w-3xl w-full mx-auto mb-2.5 p-3 rounded-2xl bg-rose-500/10 border border-rose-500/40 text-rose-600 dark:text-rose-400 text-xs font-black text-center flex items-center justify-center gap-2">
           <XCircle className="w-4 h-4 shrink-0" />
           <span>{error}</span>
-          <button type="button" onClick={() => setError(null)} aria-label="إغلاق التنبيه" className="shrink-0 cursor-pointer">
+          <button type="button" onClick={() => setError(null)} aria-label="إغلاق التنبيه" className="shrink-0 cursor-pointer w-11 h-11 flex items-center justify-center">
             <X className="w-4 h-4" />
           </button>
         </div>
@@ -4732,7 +4800,7 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
               key={stg.key}
               title={stg.title}
               aria-label={stg.title}
-              className={`flex-1 h-9 rounded-xl text-sm sm:text-base font-black transition-all flex items-center justify-center border select-none ${
+              className={`flex-1 min-h-[44px] rounded-xl text-sm sm:text-base font-black transition-all flex items-center justify-center border select-none ${
                 stg.isActive
                   ? 'bg-primary text-white border-primary shadow-xs scale-[1.03]'
                   : stg.isDone

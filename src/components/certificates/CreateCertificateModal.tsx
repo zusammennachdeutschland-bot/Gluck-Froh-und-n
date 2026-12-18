@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { DrillInPageShell } from '../../shared/components/DrillInPageShell';
 import { useLocalToast } from '../../shared/useLocalToast';
 import { useApp } from '../../context/AppContext';
@@ -258,6 +258,14 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
   const [showPreviewModal, setShowPreviewModal] = useState<boolean>(false);
   const [createdRecord, setCreatedRecord] = useState<CertificateRecord | null>(null);
   const [isExporting, setIsExporting] = useState<boolean>(false);
+  // Pass11 P3-6: aria-disabled keeps focus during export; this
+  // synchronous ref is the real guard (state lags a double tap).
+  const exportingRef = useRef(false);
+  // Pass12 P3-3: shell back / Android Back / Escape / footer
+  // close share the export guard (see CertificatePreviewModal).
+  const closeUnlessExporting = () => {
+    if (!exportingRef.current) onClose();
+  };
   // Pass10 P3-4: sequenced toasts + persistent live regions.
   // Progress/success announce politely, errors assertively; the
   // expiry timer starts in the show frame (no bare setTimeout
@@ -408,8 +416,10 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
         customBackgroundUrl: isCustomBg ? selectedCustomBg.imageUrl : undefined,
         customBackgroundTextColor: isCustomBg ? selectedCustomBg.textColorMode : undefined,
         language,
-        courseOrLevelTitle: courseOrLevelTitle.trim(),
-        title: courseOrLevelTitle.trim(),
+        // Review20 fix26 #6: empty title saved as '' (preview already
+        // fell back) — exports/messages then carried a blank title.
+        courseOrLevelTitle: courseOrLevelTitle.trim() || 'Certificate of Excellence',
+        title: courseOrLevelTitle.trim() || 'Certificate of Excellence',
         description: description.trim(),
         gradeOrScore: gradeOrScore.trim() || undefined,
         score: gradeOrScore.trim() || undefined,
@@ -437,8 +447,10 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
         customBackgroundUrl: isCustomBg ? selectedCustomBg.imageUrl : undefined,
         customBackgroundTextColor: isCustomBg ? selectedCustomBg.textColorMode : undefined,
         language,
-        courseOrLevelTitle: courseOrLevelTitle.trim(),
-        title: courseOrLevelTitle.trim(),
+        // Review20 fix26 #6: empty title saved as '' (preview already
+        // fell back) — exports/messages then carried a blank title.
+        courseOrLevelTitle: courseOrLevelTitle.trim() || 'Certificate of Excellence',
+        title: courseOrLevelTitle.trim() || 'Certificate of Excellence',
         description: description.trim(),
         gradeOrScore: gradeOrScore.trim() || undefined,
         score: gradeOrScore.trim() || undefined,
@@ -455,7 +467,8 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
   };
 
   const handleExportPDF = async () => {
-    if (!createdRecord || isExporting) return;
+    if (!createdRecord || exportingRef.current) return;
+    exportingRef.current = true;
     setIsExporting(true);
     setExportMessage(_t('جاري إنشاء وحفظ ملف PDF...', 'Generating PDF...', 'PDF wird generiert...'));
     try {
@@ -468,12 +481,14 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
       console.error('PDF Export error:', err);
       setExportErrorMessage(_t('حدث خطأ أثناء تصدير PDF.', 'Error exporting PDF.', 'Fehler beim PDF-Export.'), 3000);
     } finally {
+      exportingRef.current = false;
       setIsExporting(false);
     }
   };
 
   const handleExportPNG = async () => {
-    if (!createdRecord || isExporting) return;
+    if (!createdRecord || exportingRef.current) return;
+    exportingRef.current = true;
     setIsExporting(true);
     setExportMessage(_t('جاري إنشاء وحفظ صورة الشهادة...', 'Generating image...', 'Bild wird generiert...'));
     try {
@@ -486,12 +501,14 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
       console.error('Image Export error:', err);
       setExportErrorMessage(_t('حدث خطأ أثناء تصدير الصورة.', 'Error exporting image.', 'Fehler beim Bild-Export.'), 3000);
     } finally {
+      exportingRef.current = false;
       setIsExporting(false);
     }
   };
 
   const handleSaveToPhoneFolder = async (format: 'pdf' | 'png' = 'pdf') => {
-    if (!createdRecord || isExporting) return;
+    if (!createdRecord || exportingRef.current) return;
+    exportingRef.current = true;
     setIsExporting(true);
     setExportMessage(_t('جاري الحفظ في مجلد الهاتف...', 'Saving to phone folder...', 'Wird im Ordner gespeichert...'));
     try {
@@ -501,12 +518,14 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
       console.error('Save to folder error:', err);
       setExportErrorMessage(_t('فشل الحفظ في المجلد', 'Save failed', 'Fehler beim Speichern'), 3000);
     } finally {
+      exportingRef.current = false;
       setIsExporting(false);
     }
   };
 
   const handleNativeShare = async (format: 'pdf' | 'png' = 'png') => {
-    if (!createdRecord || isExporting) return;
+    if (!createdRecord || exportingRef.current) return;
+    exportingRef.current = true;
     setIsExporting(true);
     setExportMessage(_t('جاري تجهيز المشاركة...', 'Preparing share...', 'Wird geteilt...'));
     try {
@@ -516,12 +535,14 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
       console.error('Share error:', err);
       setExportErrorMessage(_t('فشلت المشاركة', 'Share failed', 'Teilen fehlgeschlagen'), 3000);
     } finally {
+      exportingRef.current = false;
       setIsExporting(false);
     }
   };
 
   const handleShareWhatsApp = async () => {
-    if (!createdRecord || !selectedStudent || isExporting) return;
+    if (!createdRecord || !selectedStudent || exportingRef.current) return;
+    exportingRef.current = true;
     setIsExporting(true);
     setExportMessage(_t('جاري تجهيز الشهادة والمشاركة للواتساب...', 'Preparing certificate for WhatsApp...', 'Wird für WhatsApp vorbereitet...'));
     try {
@@ -531,6 +552,7 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
       console.error('WhatsApp share error:', err);
       setExportErrorMessage(_t('فشلت المشاركة عبر واتساب', 'WhatsApp share failed', 'WhatsApp-Teilen fehlgeschlagen'), 3000);
     } finally {
+      exportingRef.current = false;
       setIsExporting(false);
     }
   };
@@ -539,7 +561,7 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
     <DrillInPageShell
       pageId="certificate-create"
       title={initialCertificate ? _t('تعديل الشهادة', 'Edit Certificate', 'Zertifikat bearbeiten') : _t('إصدار شهادة تقدير جديدة', 'Issue Certificate', 'Neues Zertifikat')}
-      onBack={onClose}
+      onBack={closeUnlessExporting}
       backLabel={_t('رجوع', 'Back', 'Zurück')}
       width="narrow"
     >
@@ -596,8 +618,8 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
               <button
                 type="button"
                 onClick={handleExportPDF}
-                disabled={isExporting}
-                className="py-2.5 px-3 bg-primary hover:bg-primary-hover text-white rounded-xl font-black flex items-center justify-center gap-1.5 transition-all shadow-xs cursor-pointer disabled:opacity-50 text-xs"
+                aria-disabled={isExporting}
+                className={`py-2.5 px-3 bg-primary hover:bg-primary-hover text-white rounded-xl font-black flex items-center justify-center gap-1.5 transition-all shadow-xs cursor-pointer ${isExporting ? 'opacity-50 cursor-not-allowed' : ''} text-xs`}
               >
                 {isExporting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
                 <span>{_t('تحميل PDF', 'Download PDF', 'PDF herunterladen')}</span>
@@ -606,8 +628,8 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
               <button
                 type="button"
                 onClick={handleExportPNG}
-                disabled={isExporting}
-                className="py-2.5 px-3 bg-surface dark:bg-slate-800 border border-surface-border dark:border-slate-700 text-text-main hover:bg-slate-100 dark:hover:bg-slate-700 rounded-xl font-black flex items-center justify-center gap-1.5 transition-all cursor-pointer disabled:opacity-50 text-xs"
+                aria-disabled={isExporting}
+                className={`py-2.5 px-3 bg-surface dark:bg-slate-800 border border-surface-border dark:border-slate-700 text-text-main hover:bg-slate-100 dark:hover:bg-slate-700 rounded-xl font-black flex items-center justify-center gap-1.5 transition-all cursor-pointer ${isExporting ? 'opacity-50 cursor-not-allowed' : ''} text-xs`}
               >
                 {isExporting ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileText className="w-4 h-4" />}
                 <span>{_t('صورة PNG', 'PNG Image', 'PNG-Bild')}</span>
@@ -616,8 +638,8 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
               <button
                 type="button"
                 onClick={() => handleSaveToPhoneFolder('pdf')}
-                disabled={isExporting}
-                className="py-2.5 px-3 bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/30 rounded-xl font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer disabled:opacity-50 text-xs col-span-2 sm:col-span-1"
+                aria-disabled={isExporting}
+                className={`py-2.5 px-3 bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/30 rounded-xl font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${isExporting ? 'opacity-50 cursor-not-allowed' : ''} text-xs col-span-2 sm:col-span-1`}
                 title={_t('حفظ في مجلد الهاتف Documents/AGS_Certificates', 'Save to Phone Folder', 'Im Telefonordner speichern')}
               >
                 <FolderDown className="w-4 h-4 text-amber-600 dark:text-amber-400" />
@@ -627,8 +649,8 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
               <button
                 type="button"
                 onClick={() => handleNativeShare('png')}
-                disabled={isExporting}
-                className="py-2.5 px-3 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-text-main rounded-xl font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer disabled:opacity-50 text-xs"
+                aria-disabled={isExporting}
+                className={`py-2.5 px-3 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-text-main rounded-xl font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${isExporting ? 'opacity-50 cursor-not-allowed' : ''} text-xs`}
               >
                 <Send className="w-4 h-4 text-primary" />
                 <span>{_t('مشاركة', 'Share', 'Teilen')}</span>
@@ -637,8 +659,8 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
               <button
                 type="button"
                 onClick={handleShareWhatsApp}
-                disabled={isExporting}
-                className="py-2.5 px-3 bg-primary hover:bg-primary-hover text-white rounded-xl font-black flex items-center justify-center gap-1.5 transition-all shadow-xs cursor-pointer disabled:opacity-50 text-xs col-span-2 sm:col-span-2"
+                aria-disabled={isExporting}
+                className={`py-2.5 px-3 bg-primary hover:bg-primary-hover text-white rounded-xl font-black flex items-center justify-center gap-1.5 transition-all shadow-xs cursor-pointer ${isExporting ? 'opacity-50 cursor-not-allowed' : ''} text-xs col-span-2 sm:col-span-2`}
               >
                 <Share2 className="w-4 h-4" />
                 <span>{_t('مشاركة عبر واتساب', 'Share WhatsApp', 'Per WhatsApp teilen')}</span>
@@ -647,7 +669,7 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
 
             <button
               type="button"
-              onClick={onClose}
+              onClick={closeUnlessExporting}
               className="px-6 py-2.5 text-xs font-black text-text-muted hover:text-text-main transition-colors cursor-pointer"
             >
               {_t('إغلاق والعودة', 'Close & Return', 'Schließen')}
@@ -820,10 +842,10 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
             {/* Type & Language Selector */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               <div className="space-y-1.5">
-                <label className="block text-xs font-black text-text-main">
+                <label htmlFor="fld-createcertificatemodal-1" className="block text-xs font-black text-text-main">
                   {_t('نوع الشهادة والتكريم (مُقسّمة حسب الفئات)', 'Certificate Category & Type', 'Zertifikatskategorie')}
                 </label>
-                <select
+                <select id="fld-createcertificatemodal-1"
                   value={type}
                   onChange={e => handleTypeChange(e.target.value as CertificateTypeKey)}
                   className="w-full bg-surface dark:bg-slate-900 border border-surface-border dark:border-slate-700 rounded-xl px-3 py-2.5 text-xs font-bold text-text-main focus:outline-none focus:ring-2 focus:ring-primary"
@@ -877,17 +899,17 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
 
             {/* Template & AI Background Selector */}
             <div className="space-y-2">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <label className="block text-xs font-black text-text-main">
                   {_t('اختر قالب وتصميم الشهادة', 'Certificate Design Template', 'Designvorlage')}
                 </label>
 
                 {/* Template Mode Tabs */}
-                <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-0.5 rounded-xl text-[11px] font-bold">
+                <div className="flex shrink-0 items-center gap-1 bg-slate-100 dark:bg-slate-800 p-0.5 rounded-xl text-[11px] font-bold">
                   <button
                     type="button"
                     onClick={() => setTemplateTab('standard')}
-                    className={`px-2.5 py-1 rounded-lg transition-all cursor-pointer ${
+                    className={`px-2.5 py-1 whitespace-nowrap rounded-lg transition-all cursor-pointer ${
                       templateTab === 'standard'
                         ? 'bg-surface dark:bg-slate-700 text-text-main shadow-xs'
                         : 'text-text-muted hover:text-text-main'
@@ -899,7 +921,7 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setTemplateTab('ai_custom')}
-                    className={`px-2.5 py-1 rounded-lg transition-all cursor-pointer flex items-center gap-1 ${
+                    className={`px-2.5 py-1 whitespace-nowrap rounded-lg transition-all cursor-pointer flex items-center gap-1 ${
                       templateTab === 'ai_custom'
                         ? 'bg-primary text-white shadow-xs'
                         : 'text-primary hover:text-primary-hover'
@@ -984,7 +1006,7 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
                               )}
                             </div>
                             <div className="px-0.5">
-                              <span className="block font-black text-[11px] text-text-main truncate">
+                              <span dir="auto" className="block font-black text-[11px] text-text-main truncate text-start">
                                 {bg.name}
                               </span>
                               <span className="block text-[9px] text-text-muted">
@@ -1016,23 +1038,23 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
             {/* Course Title & Grade */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               <div className="space-y-1.5">
-                <label className="block text-xs font-black text-text-main">
+                <label htmlFor="fld-createcertificatemodal-2" className="block text-xs font-black text-text-main">
                   {_t('عنوان الشهادة / التكريم', 'Certificate Title', 'Zertifikatstitel')}
                 </label>
-                <input
+                <input id="fld-createcertificatemodal-2"
                   type="text"
                   value={courseOrLevelTitle}
                   onChange={e => setCourseOrLevelTitle(e.target.value)}
-                  placeholder="e.g. Certificate of Achievement"
+                  placeholder={_t('مثال: شهادة تقدير وتفوق', 'e.g. Certificate of Achievement', 'z. B. Anerkennungsurkunde')}
                   className="w-full bg-surface dark:bg-slate-900 border border-surface-border dark:border-slate-700 rounded-xl px-3 py-2.5 text-xs font-bold text-text-main focus:outline-none focus:ring-2 focus:ring-primary"
                 />
               </div>
 
               <div className="space-y-1.5">
-                <label className="block text-xs font-black text-text-main">
+                <label htmlFor="fld-createcertificatemodal-3" className="block text-xs font-black text-text-main">
                   {_t('الدرجة / التقدير أو الوسام (اختياري)', 'Grade / Distinction (Optional)', 'Note / Prädikat (Optional)')}
                 </label>
-                <input
+                <input id="fld-createcertificatemodal-3"
                   type="text"
                   value={gradeOrScore}
                   onChange={e => setGradeOrScore(e.target.value)}
@@ -1044,10 +1066,10 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
 
             {/* Description / Honor Statement */}
             <div className="space-y-1.5">
-              <label className="block text-xs font-black text-text-main">
+              <label htmlFor="fld-createcertificatemodal-4" className="block text-xs font-black text-text-main">
                 {_t('نص التقدير وسبب التكريم', 'Certificate Description / Statement', 'Würdigungstext')}
               </label>
-              <textarea
+              <textarea id="fld-createcertificatemodal-4"
                 value={description}
                 onChange={e => setDescription(e.target.value)}
                 rows={2}
@@ -1058,10 +1080,10 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
             {/* Metadata (Issue Date, Teacher Signature, Center) */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <div className="space-y-1">
-                <label className="block text-[11px] font-bold text-text-muted">
+                <label htmlFor="fld-createcertificatemodal-5" className="block text-[11px] font-bold text-text-muted">
                   {_t('تاريخ الإصدار', 'Issue Date', 'Ausstellungsdatum')}
                 </label>
-                <input
+                <input id="fld-createcertificatemodal-5"
                   type="date"
                   max={formatLocalDate()}
                   value={issueDate}
@@ -1071,10 +1093,10 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
               </div>
 
               <div className="space-y-1">
-                <label className="block text-[11px] font-bold text-text-muted">
+                <label htmlFor="fld-createcertificatemodal-6" className="block text-[11px] font-bold text-text-muted">
                   {_t('توقيع المعلم / المدرب', 'Teacher Signature Name', 'Unterschrift Lehrkraft')}
                 </label>
-                <input
+                <input id="fld-createcertificatemodal-6"
                   type="text"
                   value={instructorName}
                   onChange={e => setInstructorName(e.target.value)}
@@ -1083,10 +1105,10 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
               </div>
 
               <div className="space-y-1">
-                <label className="block text-[11px] font-bold text-text-muted">
+                <label htmlFor="fld-createcertificatemodal-7" className="block text-[11px] font-bold text-text-muted">
                   {_t('اسم المركز / المؤسسة', 'Center / Academy Name', 'Zentrum / Schule')}
                 </label>
-                <input
+                <input id="fld-createcertificatemodal-7"
                   type="text"
                   value={centerOrSchoolName}
                   onChange={e => setCenterOrSchoolName(e.target.value)}
@@ -1109,7 +1131,7 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
             <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-surface-border dark:border-slate-800">
               <button
                 type="button"
-                onClick={onClose}
+                onClick={closeUnlessExporting}
                 className="px-4 py-2.5 bg-surface dark:bg-slate-800 border border-surface-border dark:border-slate-700 text-text-muted hover:text-text-main font-bold rounded-xl transition-colors cursor-pointer text-xs"
               >
                 {_t('إلغاء', 'Cancel', 'Abbrechen')}
@@ -1135,7 +1157,7 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
           <div onClick={e => e.stopPropagation()} className="bg-surface dark:bg-slate-900 rounded-3xl w-full max-w-4xl p-4 shadow-2xl space-y-4 my-auto">
             <div className="flex items-center justify-between border-b border-surface-border dark:border-slate-800 pb-3">
               <span className="font-black text-sm text-text-main">{_t('معاينة الشهادة الحية', 'Live Certificate Preview', 'Live-Zertifikatsvorschau')}</span>
-              <button onClick={() => setShowPreviewModal(false)} className="p-1 text-text-muted hover:text-text-main cursor-pointer">
+              <button onClick={() => setShowPreviewModal(false)} className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center text-text-muted hover:text-text-main cursor-pointer">
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -1149,7 +1171,7 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
             <div className="flex justify-end">
               <button
                 onClick={() => setShowPreviewModal(false)}
-                className="px-5 py-2 bg-primary text-white font-bold rounded-xl text-xs cursor-pointer"
+                className="min-h-[44px] px-5 py-2 bg-primary text-white font-bold rounded-xl text-xs cursor-pointer"
               >
                 {_t('تم، العودة للإصدار', 'Done, Return to Issue', 'Fertig')}
               </button>

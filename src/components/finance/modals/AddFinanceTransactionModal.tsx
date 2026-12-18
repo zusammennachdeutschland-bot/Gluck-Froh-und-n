@@ -4,7 +4,8 @@ import { ArrowLeftRight, X, Save, Search, ChevronRight, Tag, Clock } from 'lucid
 import { useApp } from '../../../context/AppContext';
 import { FinanceCategory, FinanceTransaction } from '../../../types';
 import { formatLocalDate } from '../../../utils/timeUtils';
-import { canSaveFinanceTransactionForm, resolveFinanceAccountId, isCrossCurrencyTransfer, isValidFinanceTransactionInput } from '../../../services/financeService';
+import { canSaveFinanceTransactionForm, resolveFinanceAccountId, isCrossCurrencyTransfer, isValidFinanceTransactionInput, investmentCapitalEventAffectsMintedReturns } from '../../../services/financeService';
+import { inAppConfirm } from '../../../shared/inAppDialog';
 
 interface Props {
   type: 'income' | 'expense' | 'transfer' | 'adjustment';
@@ -76,7 +77,7 @@ export const AddFinanceTransactionModal: React.FC<Props> = ({ type, onClose, edi
 
   const [saveError, setSaveError] = useState<string | null>(null);
 
-  const handleSave = () => {
+  const handleSave = async () => {
     // Review17 #18: an adjustment is signed and category-less — the
     // old positive-amount + category demands made it unsavable.
     if (!canSaveFinanceTransactionForm({
@@ -93,6 +94,20 @@ export const AddFinanceTransactionModal: React.FC<Props> = ({ type, onClose, edi
       return;
     }
     setSaveError(null);
+    // Review20 money I3: a manual capital event dated inside an
+    // already-compounded period does not correct the minted returns
+    // — warn before saving instead of silently desyncing them.
+    const affectedInvestment = [accountId, toAccountId, editingTx?.accountId, editingTx?.toAccountId]
+      .map(id => financeAccounts.find(a => a.id === id))
+      .find(acc => investmentCapitalEventAffectsMintedReturns(acc, date)
+        || (editingTx && investmentCapitalEventAffectsMintedReturns(acc, editingTx.date)));
+    if (affectedInvestment && type !== 'adjustment') {
+      const proceed = await inAppConfirm(_t(
+        `تنبيه: تاريخ هذه العملية داخل فترة حُسبت عوائدها بالفعل في حساب الاستثمار «${affectedInvestment.name}». العوائد المسجلة لن تُصحَّح تلقائياً. متابعة الحفظ؟`,
+        `Warning: this date falls inside a period whose returns are already minted on investment account "${affectedInvestment.name}". Minted returns will not be corrected automatically. Save anyway?`,
+        `Warnung: Dieses Datum liegt in einem Zeitraum, dessen Renditen auf "${affectedInvestment.name}" bereits gebucht sind. Trotzdem speichern?`));
+      if (!proceed) return;
+    }
     if (type === 'transfer' && (!accountId || !toAccountId)) return;
     // N33 (third-pass 2026-12-07): refuse a self-transfer — picking "to"
     // first and then changing "from" to the same account used to save a
@@ -160,7 +175,7 @@ export const AddFinanceTransactionModal: React.FC<Props> = ({ type, onClose, edi
                 )}
                 <span className="truncate">{_t('اختر التصنيف', 'Select Category', 'Kategorie wählen')}</span>
               </h3>
-              <button onClick={() => { setIsSelectingCategory(false); setSelectedParentId(null); setCategorySearch(''); }} className="p-1 sm:p-1.5 hover:bg-surface-hover rounded-lg text-text-muted shrink-0">
+              <button onClick={() => { setIsSelectingCategory(false); setSelectedParentId(null); setCategorySearch(''); }} className="w-11 h-11 shrink-0 flex items-center justify-center hover:bg-surface-hover rounded-lg text-text-muted">
                 <X className="w-4 h-4 sm:w-5 sm:h-5" />
               </button>
             </div>
@@ -290,20 +305,20 @@ export const AddFinanceTransactionModal: React.FC<Props> = ({ type, onClose, edi
                 <ArrowLeftRight className={`w-4 h-4 sm:w-5 sm:h-5 shrink-0 ${type === 'income' ? 'text-emerald-500' : type === 'expense' ? 'text-red-500' : 'text-blue-500'}`} />
                 <span className="truncate">{title}</span>
               </h3>
-              <button onClick={onClose} className="p-1 sm:p-1.5 hover:bg-surface-hover rounded-lg text-text-muted shrink-0">
+              <button aria-label={_t('إغلاق', 'Close', 'Schließen')} onClick={onClose} className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center w-11 h-11 shrink-0 flex items-center justify-center hover:bg-surface-hover rounded-lg text-text-muted">
                 <X className="w-4 h-4 sm:w-5 sm:h-5" />
               </button>
             </div>
             
             <div className="p-3.5 sm:p-4 space-y-3.5 sm:space-y-4 overflow-y-auto">
               <div>
-                <label className="block text-xs font-bold text-text-muted mb-1.5">{_t('المبلغ', 'Amount', 'Betrag')}</label>
-                <input 
+                <label htmlFor="fld-addfinancetransactionmodal-1" className="block text-xs font-bold text-text-muted mb-1.5">{_t('المبلغ', 'Amount', 'Betrag')}</label>
+                <input id="fld-addfinancetransactionmodal-1" 
                   type="number" 
                   value={amount} 
                   onChange={e => setAmount(e.target.value)} 
                   placeholder="0.00"
-                  className="w-full px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-lg font-bold focus:ring-1 focus:ring-primary outline-none"
+                  className="w-full min-w-0 min-h-11 px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-lg font-bold focus:ring-1 focus:ring-primary outline-none"
                   autoFocus
                 />
               </div>
@@ -323,11 +338,11 @@ export const AddFinanceTransactionModal: React.FC<Props> = ({ type, onClose, edi
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-bold text-text-muted mb-1.5">{type === 'transfer' ? _t('من حساب', 'From Account', 'Von Konto') : _t('الحساب', 'Account', 'Konto')}</label>
-                  <select 
+                  <label htmlFor="fld-addfinancetransactionmodal-2" className="block text-xs font-bold text-text-muted mb-1.5">{type === 'transfer' ? _t('من حساب', 'From Account', 'Von Konto') : _t('الحساب', 'Account', 'Konto')}</label>
+                  <select id="fld-addfinancetransactionmodal-2" 
                     value={accountId} 
                     onChange={e => setAccountId(e.target.value)}
-                    className="w-full px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-sm focus:ring-1 focus:ring-primary outline-none"
+                    className="w-full min-w-0 min-h-11 px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-sm focus:ring-1 focus:ring-primary outline-none"
                   >
                     <option value="" disabled>{_t('اختر...', 'Select...', 'Wählen...')}</option>
                     {activeAccounts.map(a => (
@@ -338,11 +353,11 @@ export const AddFinanceTransactionModal: React.FC<Props> = ({ type, onClose, edi
                 
                 {type === 'transfer' ? (
                   <div>
-                    <label className="block text-xs font-bold text-text-muted mb-1.5">{_t('إلى حساب', 'To Account', 'Nach Konto')}</label>
-                    <select 
+                    <label htmlFor="fld-addfinancetransactionmodal-3" className="block text-xs font-bold text-text-muted mb-1.5">{_t('إلى حساب', 'To Account', 'Nach Konto')}</label>
+                    <select id="fld-addfinancetransactionmodal-3" 
                       value={toAccountId} 
                       onChange={e => setToAccountId(e.target.value)}
-                      className="w-full px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-sm focus:ring-1 focus:ring-primary outline-none"
+                      className="w-full min-w-0 min-h-11 px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-sm focus:ring-1 focus:ring-primary outline-none"
                     >
                       <option value="">{_t('اختر...', 'Select...', 'Wählen...')}</option>
                       {activeAccounts.filter(a => a.id !== accountId).map(a => (
@@ -352,12 +367,12 @@ export const AddFinanceTransactionModal: React.FC<Props> = ({ type, onClose, edi
                   </div>
                 ) : (
                   <div>
-                    <label className="block text-xs font-bold text-text-muted mb-1.5">{_t('التاريخ', 'Date', 'Datum')}</label>
-                    <input 
+                    <label htmlFor="fld-addfinancetransactionmodal-4" className="block text-xs font-bold text-text-muted mb-1.5">{_t('التاريخ', 'Date', 'Datum')}</label>
+                    <input id="fld-addfinancetransactionmodal-4" 
                       type="date" 
                       value={date} 
                       onChange={e => setDate(e.target.value)}
-                      className="w-full px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-sm focus:ring-1 focus:ring-primary outline-none"
+                      className="w-full min-w-0 min-h-11 px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-sm focus:ring-1 focus:ring-primary outline-none"
                     />
                   </div>
                 )}
@@ -365,24 +380,24 @@ export const AddFinanceTransactionModal: React.FC<Props> = ({ type, onClose, edi
 
               {type === 'transfer' && (
                 <div>
-                  <label className="block text-xs font-bold text-text-muted mb-1.5">{_t('التاريخ', 'Date', 'Datum')}</label>
-                  <input 
+                  <label htmlFor="fld-addfinancetransactionmodal-5" className="block text-xs font-bold text-text-muted mb-1.5">{_t('التاريخ', 'Date', 'Datum')}</label>
+                  <input id="fld-addfinancetransactionmodal-5" 
                     type="date" 
                     value={date} 
                     onChange={e => setDate(e.target.value)}
-                    className="w-full px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-sm focus:ring-1 focus:ring-primary outline-none"
+                    className="w-full min-w-0 min-h-11 px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-sm focus:ring-1 focus:ring-primary outline-none"
                   />
                 </div>
               )}
 
               <div>
-                <label className="block text-xs font-bold text-text-muted mb-1.5">{_t('ملاحظات (اختياري)', 'Notes (Optional)', 'Notizen (Optional)')}</label>
-                <input 
+                <label htmlFor="fld-addfinancetransactionmodal-6" className="block text-xs font-bold text-text-muted mb-1.5">{_t('ملاحظات (اختياري)', 'Notes (Optional)', 'Notizen (Optional)')}</label>
+                <input id="fld-addfinancetransactionmodal-6" 
                   type="text" 
                   value={note} 
                   onChange={e => setNote(e.target.value)} 
                   placeholder={_t('أي تفاصيل إضافية...', 'Any additional details...', 'Weitere Details...')}
-                  className="w-full px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-sm focus:ring-1 focus:ring-primary outline-none"
+                  className="w-full min-w-0 min-h-11 px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-sm focus:ring-1 focus:ring-primary outline-none"
                 />
               </div>
 

@@ -10,7 +10,7 @@ export const useLessonReminders = () => {
   const {
     lessons, profile, notificationSettings,
     triggerLessonAlarm, activeAlarmLesson, snoozedLessonAlarmMap,
-    language, _t, groups, groupWeeklySessions, getFullLessonsSnapshot
+    language, _t, groups, groupWeeklySessions, getFullLessonsSnapshot, students
   } = useApp();
 
   const lastTriggeredLessonIdRef = useRef<string | null>(null);
@@ -46,7 +46,9 @@ export const useLessonReminders = () => {
             getFullLessonsSnapshot(),
             groups,
             groupWeeklySessions,
-            { defaultZoomLink: profile.defaultZoomLink }
+            // FIX165-A: archived/deleted student's unstarted 1:1 lesson
+            // must not fire a reminder (student no longer exists).
+            { defaultZoomLink: profile.defaultZoomLink, students: students || [] }
           );
           const upcomingLessons = todaysLessons.filter(l => {
             if (!l || l.deleted || !l.time || typeof l.time !== 'string') return false;
@@ -122,8 +124,18 @@ export const useLessonReminders = () => {
           // R17-34: the master switch must silence this too — it only
           // gated the upcoming-lesson reminders above, so turning
           // notifications off still left the daily pending alert firing.
+          const archivedStudentIds = new Set(
+            (students || []).filter(st => st && (st.deleted || st.status === 'archived')).map(st => st.id)
+          );
           const pastPending = notificationSettings.masterEnabled === false ? [] : lessons?.filter(
             l => l && !l.deleted && l.status !== 'cancelled' && l.date && l.date < todayStr && isPendingStatus(l.status)
+              // FIX165-A: same phantom rule — an archived student's
+              // unstarted 1:1 lesson is not a report owed.
+              && !(l.studentId && archivedStudentIds.has(l.studentId)
+                && (!l.groupId || l.groupId === 'quick_group')
+                && (!l.report || (!l.report.attendanceStatus && !l.report.teacherNotes && !l.report.homeworkTitle && l.report.quizScore === undefined))
+                && (!l.studentPayments || Object.keys(l.studentPayments).length === 0)
+                && (!l.amountPaid || l.amountPaid === 0))
           ) || [];
           if (pastPending.length > 0) {
             const notifKey = `rem_past_pending_${todayStr}`;
@@ -185,6 +197,6 @@ export const useLessonReminders = () => {
     } catch (err) {
       console.warn('useLessonReminders effect error:', err);
     }
-  }, [lessons, profile, notificationSettings, triggerLessonAlarm, activeAlarmLesson, snoozedLessonAlarmMap, language, groups, groupWeeklySessions, getFullLessonsSnapshot]);
+  }, [lessons, profile, notificationSettings, triggerLessonAlarm, activeAlarmLesson, snoozedLessonAlarmMap, language, groups, groupWeeklySessions, getFullLessonsSnapshot, students]);
 };
 

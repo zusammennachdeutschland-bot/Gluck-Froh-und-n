@@ -32,7 +32,10 @@ import {
 } from '../../services/sync/qrCodeService';
 import { discoverNewDevices } from '../../services/sync/discoveryService';
 import { useApp } from '../../context/AppContext';
+import { copyText } from '../../shared/clipboard';
+import { inAppToast } from '../../shared/inAppDialog';
 import { QR_IMAGE_MAX_BYTES, isQrImageFileSizeValid } from '../../utils/fileImportGuards';
+import { useLocalToast } from '../../shared/useLocalToast';
 
 export interface PairingWizardProps {
   localDevice: { name: string; id: string };
@@ -40,6 +43,10 @@ export interface PairingWizardProps {
   roomState?: PresenceRoomState | null;
   pairedPeers?: PairedPeer[];
   onRefreshHostStatus?: () => Promise<void>;
+  /** Device-bug fix: actual discovery scan (presence-room refresh
+   * + paired-peer probe). Returns what the scan found so the
+   * button can report it; throws surface as a visible error. */
+  onRefreshDiscovery?: () => Promise<{ discoveredCount: number; roomStatus?: string }>;
   onRegenerateCode?: () => Promise<void>;
   onPair: (targetDeviceId: string, pairingPin: string) => Promise<void>;
   prefillDeviceId?: string;
@@ -54,6 +61,7 @@ export const PairingWizard: React.FC<PairingWizardProps> = ({
   roomState,
   pairedPeers = [],
   onRefreshHostStatus,
+  onRefreshDiscovery,
   onRegenerateCode,
   onPair,
   prefillDeviceId,
@@ -65,8 +73,21 @@ export const PairingWizard: React.FC<PairingWizardProps> = ({
   const [targetDeviceName, setTargetDeviceName] = useState<string>('');
   const [pinInput, setPinInput] = useState<string>('');
   const [isPairing, setIsPairing] = useState(false);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const [errorMessage, setErrorMessageState] = useState<string | null>(null);
+  const [successMessage, setSuccessMessageState] = useState<string | null>(null);
+  // Pass11 P3-7: sequenced announcements behind persistent live
+  // regions — success polite, errors assertive; repeat identical
+  // messages re-announce, visible banners stay put mid-repeat.
+  const { toastMsg: successAnnounce, showToast: announceSuccess, clearToast: clearSuccessAnnounce } = useLocalToast(0);
+  const { toastMsg: errorAnnounce, showToast: announceError, clearToast: clearErrorAnnounce } = useLocalToast(0);
+  const setErrorMessage = (msg: string | null) => {
+    setErrorMessageState(msg);
+    if (msg) { clearSuccessAnnounce(); announceError(msg, 0); } else clearErrorAnnounce();
+  };
+  const setSuccessMessage = (msg: string | null) => {
+    setSuccessMessageState(msg);
+    if (msg) { clearErrorAnnounce(); announceSuccess(msg, 0); } else clearSuccessAnnounce();
+  };
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [secondsLeft, setSecondsLeft] = useState<number>(0);
 
@@ -74,11 +95,78 @@ export const PairingWizard: React.FC<PairingWizardProps> = ({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const scanTimerRef = useRef<any>(null);
-  const [cameraError, setCameraError] = useState<string | null>(null);
+  const [cameraError, setCameraErrorState] = useState<string | null>(null);
+  // Pass11 P3-7 neighbour: camera errors announce assertively too.
+  const setCameraError = (msg: string | null) => {
+    setCameraErrorState(msg);
+    if (msg) announceError(msg, 0);
+  };
   const [isScanningCamera, setIsScanningCamera] = useState(false);
 
   const cameraSupported = canScanQrWithCamera();
   const discoveredUnpaired: DiscoveredRoomDevice[] = discoverNewDevices(pairedPeers);
+
+  // Device-bug fix: discovery refresh button state. It used to call
+  // onRefreshHostStatus (host PIN/outbox refresh only — no presence
+  // scan), with no loading or error feedback, so tapping it looked
+  // like nothing happened. Now it runs the real discovery scan,
+  // shows progress, and surfaces the result or the error.
+  const [isRefreshingDiscovery, setIsRefreshingDiscovery] = useState(false);
+  const [discoveryFeedback, setDiscoveryFeedback] = useState<string | null>(null);
+  const [discoveryError, setDiscoveryError] = useState<string | null>(null);
+  const handleRefreshDiscovery = useCallback(async () => {
+    if (isRefreshingDiscovery) return;
+    setIsRefreshingDiscovery(true);
+    setDiscoveryError(null);
+    setDiscoveryFeedback(
+      _t('جارٍ البحث عن أجهزتك...', 'Searching for your devices...', 'Suche nach Ihren Geräten...')
+    );
+    try {
+      if (onRefreshDiscovery) {
+        const res = await onRefreshDiscovery();
+        if (res.roomStatus === 'signed_out') {
+          setDiscoveryFeedback(null);
+          setDiscoveryError(
+            _t(
+              'سجّل الدخول بنفس حساب Google على الجهازين لاكتشافهما تلقائياً.',
+              'Sign in with the same Google account on both devices for auto-discovery.',
+              'Melden Sie sich auf beiden Geräten mit demselben Google-Konto an.'
+            )
+          );
+        } else if (res.discoveredCount > 0) {
+          setDiscoveryFeedback(
+            _t(
+              `تم العثور على ${res.discoveredCount} جهاز.`,
+              `Found ${res.discoveredCount} device(s).`,
+              `${res.discoveredCount} Gerät(e) gefunden.`
+            )
+          );
+        } else {
+          setDiscoveryFeedback(
+            _t(
+              'لم يظهر جهاز بعد — تأكد أن التطبيق مفتوح على الجهاز الآخر وبنفس حساب Google، ثم حدّث مرة أخرى.',
+              'No device appeared yet — make sure the app is open on the other device with the same Google account, then refresh again.',
+              'Noch kein Gerät sichtbar — App auf dem anderen Gerät mit demselben Google-Konto öffnen und erneut aktualisieren.'
+            )
+          );
+        }
+      } else if (onRefreshHostStatus) {
+        await onRefreshHostStatus();
+        setDiscoveryFeedback(null);
+      }
+    } catch (err: any) {
+      setDiscoveryFeedback(null);
+      setDiscoveryError(
+        _t(
+          `تعذّر البحث عن الأجهزة: ${err?.message || err || ''}`,
+          `Device search failed: ${err?.message || err || ''}`,
+          `Gerätesuche fehlgeschlagen: ${err?.message || err || ''}`
+        )
+      );
+    } finally {
+      setIsRefreshingDiscovery(false);
+    }
+  }, [_t, isRefreshingDiscovery, onRefreshDiscovery, onRefreshHostStatus]);
 
   useEffect(() => {
     if (prefillDeviceId) {
@@ -297,9 +385,9 @@ export const PairingWizard: React.FC<PairingWizardProps> = ({
     await handleParsedQrString(decoded);
   };
 
-  const handleCopy = (key: string, val: string) => {
+  const handleCopy = async (key: string, val: string) => {
     if (!val) return;
-    navigator.clipboard.writeText(val);
+    if (!(await copyText(val))) { inAppToast(_t('تعذّر النسخ — انسخ النص يدوياً', 'Copy failed — copy the text manually', 'Kopieren fehlgeschlagen – Text manuell kopieren')); return; }
     setCopiedKey(key);
     setTimeout(() => setCopiedKey(null), 1600);
   };
@@ -332,6 +420,8 @@ export const PairingWizard: React.FC<PairingWizardProps> = ({
 
   return (
     <div id={id} className="space-y-4">
+      <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">{successAnnounce ?? ''}</div>
+      <div role="alert" aria-live="assertive" aria-atomic="true" className="sr-only">{errorAnnounce ?? ''}</div>
       {/* Sub-navigation Tabs */}
       <div className="flex items-center gap-1 bg-surface-hover p-1 rounded-xl border border-surface-border overflow-x-auto no-scrollbar">
         {tabItems.map(({ key, label, icon: Icon }) => (
@@ -379,17 +469,29 @@ export const PairingWizard: React.FC<PairingWizardProps> = ({
                       )}
                 </p>
               </div>
-              {onRefreshHostStatus && (
+              {(onRefreshDiscovery || onRefreshHostStatus) && (
                 <button
                   type="button"
-                  onClick={onRefreshHostStatus}
-                  className="p-2 rounded-xl border border-surface-border bg-background hover:bg-surface-hover text-text-muted hover:text-primary cursor-pointer shrink-0"
+                  onClick={() => void handleRefreshDiscovery()}
+                  disabled={isRefreshingDiscovery}
+                  aria-label={_t('البحث عن الأجهزة', 'Search for devices', 'Geräte suchen')}
+                  className="min-w-[44px] min-h-[44px] p-2 rounded-xl border border-surface-border bg-background hover:bg-surface-hover text-text-muted hover:text-primary cursor-pointer shrink-0 flex items-center justify-center disabled:opacity-60"
                   title={_t('تحديث', 'Refresh', 'Aktualisieren')}
                 >
-                  <RefreshCw className="w-3.5 h-3.5" />
+                  <RefreshCw className={`w-4 h-4 ${isRefreshingDiscovery ? 'animate-spin' : ''}`} />
                 </button>
               )}
             </div>
+            {discoveryFeedback && (
+              <div role="status" className="text-xs text-text-muted">
+                {discoveryFeedback}
+              </div>
+            )}
+            {discoveryError && (
+              <div role="alert" className="text-xs font-semibold text-red-600 dark:text-red-400">
+                {discoveryError}
+              </div>
+            )}
 
             {discoveredUnpaired.length > 0 ? (
               <div className="divide-y divide-surface-border rounded-xl border border-surface-border overflow-hidden">
@@ -460,7 +562,7 @@ export const PairingWizard: React.FC<PairingWizardProps> = ({
                     setTargetDeviceName('');
                   }}
                   className="text-text-muted hover:text-text-main cursor-pointer"
-                  aria-label="Clear target device"
+                  aria-label={_t('مسح الجهاز المستهدف', 'Clear target device', 'Zielgerät löschen')}
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -488,9 +590,10 @@ export const PairingWizard: React.FC<PairingWizardProps> = ({
 
               <button
                 type="button"
-                onClick={() => handleConnect()}
-                disabled={isPairing || pinInput.replace(/\D/g, '').length !== 6}
-                className="min-h-[44px] px-4 py-2 rounded-xl bg-primary hover:bg-primary-hover text-primary-fg text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-40 cursor-pointer"
+                onClick={() => { if (!isPairing) void handleConnect(); }}
+                disabled={pinInput.replace(/\D/g, '').length !== 6}
+                aria-disabled={isPairing}
+                className="min-h-[44px] px-4 py-2 rounded-xl bg-primary hover:bg-primary-hover text-primary-fg text-xs font-bold flex items-center justify-center gap-1.5 aria-disabled:opacity-40 disabled:opacity-40 cursor-pointer"
               >
                 {isPairing ? <RefreshCw className="w-4 h-4 animate-spin" /> : <ShieldCheck className="w-4 h-4" />}
                 <span>{isPairing ? _t('جاري الاتصال...', 'Connecting...', 'Verbinde...') : _t('ربط وحفظ', 'Connect & Pair', 'Koppeln & Speichern')}</span>
@@ -516,13 +619,14 @@ export const PairingWizard: React.FC<PairingWizardProps> = ({
                 </span>
               </div>
               {hostStatus?.errorMessage && <p className="opacity-90">{hostStatus.errorMessage}</p>}
-              {onRefreshHostStatus && (
+              {(onRefreshDiscovery || onRefreshHostStatus) && (
                 <button
                   type="button"
-                  onClick={onRefreshHostStatus}
-                  className="px-3 py-1.5 rounded-lg bg-amber-500 text-white font-bold cursor-pointer inline-flex items-center gap-1.5"
+                  onClick={() => void handleRefreshDiscovery()}
+                  disabled={isRefreshingDiscovery}
+                  className="min-h-[44px] px-3 py-1.5 rounded-lg bg-amber-500 text-white font-bold cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-60"
                 >
-                  <RefreshCw className="w-3.5 h-3.5" />
+                  <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingDiscovery ? 'animate-spin' : ''}`} />
                   <span>{_t('إعادة المحاولة', 'Retry Connection', 'Erneut versuchen')}</span>
                 </button>
               )}

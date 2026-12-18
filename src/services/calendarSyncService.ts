@@ -434,6 +434,43 @@ export function __setCalendarFetchForTesting(fn: CalendarFetchFn | null): void {
   customCalendarFetchForTesting = fn;
 }
 
+// FIX165-A (final review 14 P3): no client-side timeout on Calendar
+// sync fetches — one half-open connection (network switch mid-sync)
+// hung the await forever, wedging AppContext's auto-sync in-flight
+// flags for the whole session and never engaging retry. Every sync
+// attempt now aborts after this bound and flows into the existing
+// transient/network handling (idempotent methods retry; a POST
+// create timeout propagates as ambiguous, exactly like a network
+// throw today — deterministic event ID + 409 recovery downstream).
+let calendarFetchTimeoutMs = 20_000;
+export function __setCalendarFetchTimeoutForTesting(ms: number | null): void {
+  calendarFetchTimeoutMs = ms && ms > 0 ? ms : 20_000;
+}
+
+async function fetchCalendarWithTimeout(
+  fetchFn: CalendarFetchFn,
+  url: string,
+  init: RequestInit
+): Promise<Response> {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    // Race as well as abort: a fetch implementation that ignores
+    // the signal must not wedge sync either.
+    return await Promise.race([
+      fetchFn(url, controller ? { ...init, signal: controller.signal } : init),
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          try { controller?.abort(); } catch {}
+          reject(new Error(`Google Calendar request timed out after ${calendarFetchTimeoutMs}ms`));
+        }, calendarFetchTimeoutMs);
+      })
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export function __setWebCalendarAuthTestAdapter(adapter: WebCalendarAuthTestAdapter | null): void {
   webCalendarAuthTestAdapter = adapter;
   webRedirectProcessingPromise = null;
@@ -2181,6 +2218,80 @@ function formatIcsUtcStamp(date: Date = new Date()): string {
  * Uses immutable `session.calendarEventUid` (`gluck-session-{id}@glueck.app`) so re-importing
  * updates existing calendar events rather than creating duplicates.
  */
+/**
+ * army21 P3-6: VTIMEZONE for a non-Cairo zone, derived from Intl
+ * offset transitions around the reference year (explicit observances,
+ * no RRULE guessing). RFC 5545 requires a definition for every TZID
+ * used; strict importers drop/shift undefined-TZID events. Returns []
+ * for an unknown zone (event keeps its TZID, previous behaviour).
+ */
+export function buildVTimezoneLines(timeZone: string, referenceDate: Date = new Date()): string[] {
+  if (timeZone === 'Africa/Cairo') return [...AFRICA_CAIRO_VTIMEZONE_LINES];
+  const offsetMinutesAt = (ms: number): number => {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone, hourCycle: 'h23',
+      year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', second: '2-digit'
+    }).formatToParts(new Date(ms));
+    const get = (t: string) => Number(parts.find((x) => x.type === t)?.value || 0);
+    const asUtc = Date.UTC(get('year'), get('month') - 1, get('day'), get('hour') % 24, get('minute'), get('second'));
+    return Math.round((asUtc - ms) / 60000);
+  };
+  const fmtOffset = (mins: number) => {
+    const sign = mins < 0 ? '-' : '+';
+    const abs = Math.abs(mins);
+    return `${sign}${String(Math.floor(abs / 60)).padStart(2, '0')}${String(abs % 60).padStart(2, '0')}`;
+  };
+  const fmtLocal = (ms: number, offsetMins: number) => {
+    const d = new Date(ms + offsetMins * 60000);
+    const p2 = (n: number) => String(n).padStart(2, '0');
+    return `${d.getUTCFullYear()}${p2(d.getUTCMonth() + 1)}${p2(d.getUTCDate())}T${p2(d.getUTCHours())}${p2(d.getUTCMinutes())}00`;
+  };
+  try {
+    const startYear = referenceDate.getUTCFullYear() - 1;
+    const rangeStart = Date.UTC(startYear, 0, 1);
+    const rangeEnd = Date.UTC(startYear + 6, 0, 1);
+    const step = 6 * 60 * 60 * 1000;
+    const transitions: Array<{ atMs: number; from: number; to: number }> = [];
+    let prevMs = rangeStart;
+    let prevOffset = offsetMinutesAt(rangeStart);
+    const offsets = new Set<number>([prevOffset]);
+    for (let ms = rangeStart + step; ms <= rangeEnd; ms += step) {
+      const offset = offsetMinutesAt(ms);
+      offsets.add(offset);
+      if (offset !== prevOffset) {
+        // Binary-refine the transition instant to the minute.
+        let lo = prevMs; let hi = ms;
+        while (hi - lo > 60000) {
+          const mid = lo + Math.floor((hi - lo) / 2 / 60000) * 60000;
+          if (offsetMinutesAt(mid) === prevOffset) lo = mid; else hi = mid;
+        }
+        transitions.push({ atMs: hi, from: prevOffset, to: offset });
+        prevOffset = offset;
+      }
+      prevMs = ms;
+    }
+    const minOffset = Math.min(...offsets);
+    const observance = (atMs: number, from: number, to: number): string[] => [
+      to > minOffset ? 'BEGIN:DAYLIGHT' : 'BEGIN:STANDARD',
+      `DTSTART:${fmtLocal(atMs, from)}`,
+      `TZOFFSETFROM:${fmtOffset(from)}`,
+      `TZOFFSETTO:${fmtOffset(to)}`,
+      to > minOffset ? 'END:DAYLIGHT' : 'END:STANDARD'
+    ];
+    const initialOffset = offsetMinutesAt(rangeStart);
+    return [
+      'BEGIN:VTIMEZONE',
+      `TZID:${timeZone}`,
+      ...observance(rangeStart, initialOffset, initialOffset),
+      ...transitions.flatMap((t) => observance(t.atMs, t.from, t.to)),
+      'END:VTIMEZONE'
+    ];
+  } catch {
+    return [];
+  }
+}
+
 export function generateSessionsIcsContent(
   sessions: GroupWeeklySession[],
   options: { calendarName?: string; referenceDate?: Date } = {}
@@ -2197,8 +2308,10 @@ export function generateSessionsIcsContent(
     'CALSCALE:GREGORIAN',
     'METHOD:PUBLISH',
     foldIcsLine(`X-WR-CALNAME:${calName}`),
-    ...(activeSessions.some((s) => (s.timezone || DEFAULT_ZOOM_TIMEZONE) === 'Africa/Cairo')
-      ? AFRICA_CAIRO_VTIMEZONE_LINES : [])
+    // army21 P3-6: one VTIMEZONE per distinct session timezone —
+    // non-Cairo TZIDs were previously undefined in the file.
+    ...[...new Set(activeSessions.map((s) => s.timezone || DEFAULT_ZOOM_TIMEZONE))]
+      .flatMap((tz) => buildVTimezoneLines(tz, refDate))
   ];
 
   for (const s of activeSessions) {
@@ -2249,7 +2362,10 @@ export function generateSessionsIcsContent(
       lines.push(foldIcsLine(`URL:${joinUrl}`));
     }
     lines.push(foldIcsLine(`DESCRIPTION:${escapeIcsText(descriptionLines.join('\n'))}`));
-    lines.push(`SEQUENCE:${Math.max(Math.floor(Number((s as any).updatedAt || 0) / 1000), Number(s.version || 1) - 1)}`);
+    // Broad-build #5 sibling: NaN updatedAt/version must not emit SEQUENCE:NaN.
+    const seqUpdatedAt = Number((s as any).updatedAt || 0);
+    const seqVersion = Number(s.version || 1);
+    lines.push(`SEQUENCE:${Math.max(Number.isFinite(seqUpdatedAt) ? Math.floor(seqUpdatedAt / 1000) : 0, Number.isFinite(seqVersion) ? seqVersion - 1 : 0, 0)}`);
     lines.push('STATUS:CONFIRMED');
     lines.push('BEGIN:VALARM');
     lines.push('ACTION:DISPLAY');
@@ -2404,7 +2520,7 @@ async function fetchCalendarWithRetry(params: {
   while (true) {
     let res: Response;
     try {
-      res = await params.fetchFn(params.url, params.init);
+      res = await fetchCalendarWithTimeout(params.fetchFn, params.url, params.init);
     } catch (err) {
       if (isIdempotentMethod && attempt < maxRetries) {
         attempt++;
@@ -2479,6 +2595,7 @@ async function resolveExistingGoogleEventId(params: {
     return { classified403: direct403 };
   }
   let cancelledDeterministic: { eventId: string; iCalUID?: string } | undefined;
+  let activeDeterministic: { eventId: string; iCalUID?: string } | undefined;
   if (directRes.ok) {
     const evt = await directRes.json();
     const ownerSessionId = evt?.extendedProperties?.private?.gluckSessionId;
@@ -2491,7 +2608,10 @@ async function resolveExistingGoogleEventId(params: {
           iCalUID: typeof evt.iCalUID === 'string' ? evt.iCalUID : undefined
         };
       } else {
-        return {
+        // army21 P3-3: do NOT return yet — duplicates carrying the
+        // same gluckSessionId must still be found by the property
+        // lookup below and reported for cleanup.
+        activeDeterministic = {
           eventId: String(evt.id),
           iCalUID: typeof evt.iCalUID === 'string' ? evt.iCalUID : undefined
         };
@@ -2528,16 +2648,33 @@ async function resolveExistingGoogleEventId(params: {
   }
   if (matches.length > 0) {
     const active = matches.filter((m) => m.status !== 'cancelled');
+    // An active deterministic event beats a pool of only-cancelled
+    // duplicates (patching a cancelled event + deleting the live one
+    // would be exactly backwards).
+    if (activeDeterministic && active.length === 0) {
+      return {
+        eventId: activeDeterministic.eventId,
+        iCalUID: activeDeterministic.iCalUID,
+        duplicateEventIds: matches.map((m) => String(m.id)).filter((id) => id !== activeDeterministic!.eventId)
+      };
+    }
     const pool = active.length > 0 ? active : matches;
     const chosen = pool.find((m) => String(m.id) === params.deterministicEventId) || pool[0];
+    // (chosen may be a duplicate while the deterministic event is the
+    // active one missing from the property list — then it is a
+    // duplicate to clean, handled by callers via duplicateEventIds.)
     return {
       eventId: String(chosen.id),
       iCalUID: typeof chosen.iCalUID === 'string' ? chosen.iCalUID : undefined,
-      duplicateEventIds: matches
-        .map((m) => String(m.id))
-        .filter((id) => id !== String(chosen.id))
+      duplicateEventIds: [
+        ...matches.map((m) => String(m.id)),
+        ...(activeDeterministic && !matches.some((m) => String(m.id) === activeDeterministic!.eventId)
+          ? [activeDeterministic.eventId]
+          : [])
+      ].filter((id) => id !== String(chosen.id))
     };
   }
+  if (activeDeterministic) return activeDeterministic;
   if (cancelledDeterministic) return cancelledDeterministic;
 
   return {};
@@ -2549,6 +2686,64 @@ async function resolveExistingGoogleEventId(params: {
  * and never patching/deleting unrelated user Calendar events.
  * Stores returned Google `event.id` and Google `iCalUID` separately from Glück's immutable `calendarEventUid`.
  */
+/**
+ * army21 calendar unchanged-check: an existing Google series is
+ * "unchanged" (PATCH may omit start/end/recurrence and keep the
+ * original DTSTART + past exceptions) only when weekday, wall time,
+ * recurrence interval/BYDAY, TIMEZONE and biweekly PHASE all match.
+ * The old check ignored timezone and phase: flipping biweekly_a<->b
+ * or changing the session zone left the series on the wrong weeks /
+ * in the old zone forever while sync reported success.
+ */
+export function isCalendarSeriesUnchanged(args: {
+  existing: any;
+  weekday: number;
+  startTime: string;
+  interval: number;
+  byDay: string;
+  timezone: string;
+  desiredStartIsoLocal: string;
+}): boolean {
+  const existing = args.existing;
+  const rawStart = String(existing?.start?.dateTime || '');
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(rawStart);
+  if (!m) return false;
+  const existingTz = String(existing?.start?.timeZone || '').trim();
+  if (!existingTz || existingTz !== args.timezone) return false;
+  const recLines: string[] = Array.isArray(existing?.recurrence) ? existing.recurrence : [];
+  // army21 P2-2 remainder: an existing RRULE carrying UNTIL=/COUNT=
+  // is a series that ENDS in Google — omitting recurrence from the
+  // PATCH would report synced while no future occurrences exist.
+  // Such a series is never "unchanged"; the PATCH must re-send the
+  // open-ended recurrence. FREQ must be WEEKLY too.
+  const recMatch = recLines.some(
+    (r) =>
+      /FREQ=WEEKLY(;|$)/.test(r) &&
+      new RegExp(`INTERVAL=${args.interval}(;|$)`).test(r) &&
+      r.includes(`BYDAY=${args.byDay}`) &&
+      !/(^|;)UNTIL=/.test(r) &&
+      !/(^|;)COUNT=/.test(r)
+  );
+  if (!recMatch) return false;
+  const weekday = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12)).getUTCDay();
+  const timeHm = `${m[4]}:${m[5]}`;
+  const sessionTime = String(args.startTime || '').padStart(5, '0');
+  if (weekday !== args.weekday || timeHm !== sessionTime) return false;
+  if (args.interval > 1) {
+    // Phase: existing DTSTART and the desired future anchor must lie
+    // on the same interval-week lattice.
+    const dm = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(args.desiredStartIsoLocal || ''));
+    if (!dm) return false;
+    const existingDay = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    const desiredDay = Date.UTC(Number(dm[1]), Number(dm[2]) - 1, Number(dm[3]));
+    const diffDays = Math.round((desiredDay - existingDay) / 86400000);
+    if (((diffDays % (args.interval * 7)) + args.interval * 7) % (args.interval * 7) !== 0) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export async function syncSessionsToGoogleCalendar(params: {
   allSessions: GroupWeeklySession[];
   targetSessionIds?: Set<string>;
@@ -2732,33 +2927,37 @@ export async function syncSessionsToGoogleCalendar(params: {
         });
         if (getRes.res.ok) {
           const existing = await getRes.res.json().catch(() => null);
-          const rawStart = String(existing?.start?.dateTime || '');
-          const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(rawStart);
-          const recLines: string[] = Array.isArray(existing?.recurrence) ? existing.recurrence : [];
-          const recMatch = recLines.some((r) =>
-            new RegExp(`INTERVAL=${interval}(;|$)`).test(r) && r.includes(`BYDAY=${byDay}`));
-          if (m && recMatch) {
-            const weekday = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12)).getUTCDay();
+          if (
+            isCalendarSeriesUnchanged({
+              existing,
+              weekday: session.weekday,
+              startTime: session.startTime,
+              interval,
+              byDay,
+              timezone: tz,
+              desiredStartIsoLocal: startTimeIsoLocal
+            })
+          ) {
+            const rawStart = String(existing?.start?.dateTime || '');
+            const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(rawStart)!;
             const timeHm = `${m[4]}:${m[5]}`;
-            const sessionTime = String(session.startTime || '').padStart(5, '0');
-            if (weekday === session.weekday && timeHm === sessionTime) {
-              const { start, end, recurrence, ...rest } = mutableEventBody as any;
-              void start; void recurrence;
-              // Omit start/recurrence entirely: Google keeps the
-              // original DTSTART and past exceptions. Send end only
-              // when the duration actually changed.
-              const origStartIso = `${m[1]}-${m[2]}-${m[3]}T${timeHm}:00`;
-              const desiredEnd = addMinutesToIsoWallClock(origStartIso, Math.max(15, Number(session.durationMinutes) || 60));
-              const existingEnd = String(existing?.end?.dateTime || '').slice(0, 19);
-              patchBody = {
-                ...rest,
-                ...(existingEnd && existingEnd !== desiredEnd
-                  ? { end: { dateTime: desiredEnd, timeZone: tz } }
-                  : {}),
-                status: 'confirmed'
-              };
-              void end;
-            }
+            const { start, end, recurrence, ...rest } = mutableEventBody as any;
+            void start; void recurrence;
+            // Omit start/recurrence entirely: Google keeps the
+            // original DTSTART and past exceptions. Send end only
+            // when the duration actually changed.
+            const origStartIso = `${m[1]}-${m[2]}-${m[3]}T${timeHm}:00`;
+            const desiredEnd = addMinutesToIsoWallClock(origStartIso, Math.max(15, Number(session.durationMinutes) || 60));
+            const existingEnd = String(existing?.end?.dateTime || '').slice(0, 19);
+            const existingEndTz = String(existing?.end?.timeZone || '').trim();
+            patchBody = {
+              ...rest,
+              ...(existingEnd && (existingEnd !== desiredEnd || existingEndTz !== tz)
+                ? { end: { dateTime: desiredEnd, timeZone: tz } }
+                : {}),
+              status: 'confirmed'
+            };
+            void end;
           }
         }
       } catch { /* GET failed: fall through to the future-anchored PATCH */ }
@@ -2818,6 +3017,34 @@ export async function syncSessionsToGoogleCalendar(params: {
         // succeeds (deletePendingDuplicates below) — deleting first
         // left a stale chosen event with no fallback on PATCH failure.
         pendingDuplicateIds = (lookup.duplicateEventIds || []).filter(id => id && id !== existingEventId);
+      } else {
+        // army21 P3-3: a stored event id skipped the lookup entirely,
+        // so duplicates carrying the same gluckSessionId survived
+        // forever. This branch only runs for sessions actually being
+        // synced (force-update or not-yet-synced), so the extra list
+        // call is bounded. Duplicates delete only after PATCH success.
+        const lookup = await resolveExistingGoogleEventId({
+          fetchFn,
+          calendarId,
+          accessToken: params.accessToken,
+          deterministicEventId,
+          sessionId: session.id,
+          retryDelayMs: params.retryDelayMs
+        });
+        if (lookup.authExpired) {
+          clearInMemoryGoogleCalendarToken(true, params.accessToken);
+          authExpired = true;
+          throw Object.assign(new Error('Google Calendar OAuth token expired or unauthorized (401). Please reconnect.'), {
+            status: 401
+          });
+        }
+        if (lookup.classified403) {
+          throwClassified403(lookup.classified403);
+        }
+        pendingDuplicateIds = [
+          ...(lookup.duplicateEventIds || []),
+          ...(lookup.eventId && lookup.eventId !== existingEventId ? [lookup.eventId] : [])
+        ].filter((id, idx, arr) => id && id !== existingEventId && arr.indexOf(id) === idx);
       }
 
       const nowMs = Date.now();
@@ -2882,6 +3109,10 @@ export async function syncSessionsToGoogleCalendar(params: {
           if (fallbackLookup.classified403) {
             throwClassified403(fallbackLookup.classified403);
           }
+          // army21 P3-3: fallback duplicates were never assigned —
+          // deletePendingDuplicates deleted the stale/empty list.
+          pendingDuplicateIds = (fallbackLookup.duplicateEventIds || [])
+            .filter((id) => id && id !== fallbackLookup.eventId && id !== existingEventId);
           if (fallbackLookup.eventId && fallbackLookup.eventId !== existingEventId) {
             const { res: retryPatch, classified403: retry403 } = await runPatch(fallbackLookup.eventId);
             if (retryPatch.status === 403 && retry403) {
@@ -2965,6 +3196,9 @@ export async function syncSessionsToGoogleCalendar(params: {
           throwClassified403(conflictLookup.classified403);
         }
         const recoverTargetId = conflictLookup.eventId || deterministicEventId;
+        // army21 P3-3: same for the 409 conflict lookup.
+        pendingDuplicateIds = (conflictLookup.duplicateEventIds || [])
+          .filter((id) => id && id !== recoverTargetId);
         const { res: recoverPatch, classified403: recover403 } = await runPatch(recoverTargetId);
         if (recoverPatch.status === 401) {
           clearInMemoryGoogleCalendarToken(true, params.accessToken);
@@ -3148,6 +3382,30 @@ export async function syncSessionsToGoogleCalendar(params: {
       completedWorkItems++;
 
       if (delRes.ok && delRes.deleted) {
+        // army21 P3-3: duplicates of a deleted session (same
+        // gluckSessionId, different event id) stayed live forever.
+        try {
+          const dupLookup = await resolveExistingGoogleEventId({
+            fetchFn,
+            calendarId,
+            accessToken: params.accessToken,
+            deterministicEventId: deriveDeterministicGoogleEventId(delSession.id),
+            sessionId: delSession.id,
+            retryDelayMs: params.retryDelayMs
+          });
+          const dupIds = [
+            ...(dupLookup.duplicateEventIds || []),
+            ...(dupLookup.eventId && dupLookup.eventId !== targetEventId ? [dupLookup.eventId] : [])
+          ].filter((id, idx, arr) => id && id !== targetEventId && arr.indexOf(id) === idx);
+          for (const dupId of dupIds) {
+            await deleteGoogleCalendarEventForCleanup({
+              eventId: dupId,
+              accessToken: params.accessToken,
+              calendarId: params.calendarId,
+              retryDelayMs: params.retryDelayMs ?? (customCalendarFetchForTesting ? 0 : 450)
+            }).catch(() => null);
+          }
+        } catch { /* duplicate cleanup is best-effort after the main delete */ }
         const idx = workingSessions.findIndex((s) => s.id === delSession.id);
         if (idx >= 0) {
           workingSessions[idx] = {
@@ -3466,7 +3724,7 @@ export async function listPrimaryGoogleCalendarEventsForCleanup(params: {
     let res: Response | null = null;
     while (true) {
       try {
-        res = await fetchFn(url, {
+        res = await fetchCalendarWithTimeout(fetchFn, url, {
           method: 'GET',
           headers: {
             Authorization: `Bearer ${params.accessToken}`,
@@ -3818,7 +4076,7 @@ export async function deleteGoogleCalendarEventForCleanup(params: {
   while (true) {
     let res: Response;
     try {
-      res = await fetchFn(url, {
+      res = await fetchCalendarWithTimeout(fetchFn, url, {
         method: 'DELETE',
         headers: {
           Authorization: `Bearer ${currentToken}`,
@@ -3888,7 +4146,7 @@ export async function deleteGoogleCalendarEventForCleanup(params: {
     // 404 or 410: verify via GET before declaring already deleted
     if (res.status === 404 || res.status === 410) {
       try {
-        const verifyRes = await fetchFn(url, {
+        const verifyRes = await fetchCalendarWithTimeout(fetchFn, url, {
           method: 'GET',
           headers: {
             Authorization: `Bearer ${currentToken}`,

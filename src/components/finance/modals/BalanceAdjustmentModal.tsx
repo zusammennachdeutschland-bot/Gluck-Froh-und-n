@@ -59,23 +59,23 @@ export const BalanceAdjustmentModal: React.FC<BalanceAdjustmentModalProps> = ({ 
             <Edit2 className="w-4 h-4 sm:w-5 sm:h-5 text-primary shrink-0" />
             <span className="truncate">{_t('تعديل الرصيد', 'Edit Balance', 'Guthaben bearbeiten')} - {account.name}</span>
           </h3>
-          <button onClick={onClose} className="p-1 sm:p-1.5 hover:bg-surface-hover rounded-lg text-text-muted cursor-pointer shrink-0">
+          <button aria-label={_t('إغلاق', 'Close', 'Schließen')} onClick={onClose} className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center w-11 h-11 shrink-0 flex items-center justify-center hover:bg-surface-hover rounded-lg text-text-muted cursor-pointer">
             <X className="w-4 h-4 sm:w-5 sm:h-5" />
           </button>
         </div>
-        <div className="p-3.5 sm:p-4 space-y-3 sm:space-y-4">
+        <div className="p-3.5 sm:p-4 pb-safe-bottom space-y-3 sm:space-y-4">
           <div className="p-4 bg-surface-hover rounded-xl text-center border border-surface-border">
             <div className="text-xs font-bold text-text-muted mb-1">{_t('الرصيد الحالي', 'Current Balance', 'Aktuelles Guthaben')}</div>
             <div className="text-xl font-black text-text-main">{currentDerivedBalance.toLocaleString('en-US')} {account.currency}</div>
           </div>
           
           <div>
-            <label className="block text-xs font-bold text-text-muted mb-1.5">{_t('الرصيد الجديد', 'New Balance', 'Neues Guthaben')}</label>
-            <input 
+            <label htmlFor="fld-balanceadjustmentmodal-1" className="block text-xs font-bold text-text-muted mb-1.5">{_t('الرصيد الجديد', 'New Balance', 'Neues Guthaben')}</label>
+            <input id="fld-balanceadjustmentmodal-1" 
               type="number" 
               value={newBalance} 
               onChange={e => setNewBalance(e.target.value)} 
-              className="w-full px-3 py-2 bg-surface border border-surface-border rounded-xl text-sm font-bold focus:ring-1 focus:ring-primary outline-hidden"
+              className="w-full min-w-0 min-h-11 px-3 py-2 bg-surface border border-surface-border rounded-xl text-sm font-bold focus:ring-1 focus:ring-primary outline-hidden"
               autoFocus
             />
           </div>

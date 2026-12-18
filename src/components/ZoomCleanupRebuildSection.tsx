@@ -76,7 +76,7 @@ export const ZoomCleanupRebuildSection: React.FC<ZoomCleanupRebuildSectionProps>
   const handleDeleteAmbiguousEvent = async (eventId: string) => {
     const token = getInMemoryGoogleCalendarToken();
     if (!token) {
-      triggerToast(_t('يرجى توصيل تقويم Google أولاً', 'Please connect Google Calendar first'));
+      triggerToast(_t('يرجى توصيل تقويم Google أولاً', 'Please connect Google Calendar first', 'Bitte zuerst Google Kalender verbinden'));
       return;
     }
     setDeletingEventId(eventId);
@@ -89,13 +89,13 @@ export const ZoomCleanupRebuildSection: React.FC<ZoomCleanupRebuildSectionProps>
         retryDelayMs: 1000
       });
       if (res.ok) {
-        triggerToast(_t('تم حذف الحدث بنجاح', 'Calendar event deleted successfully'));
+        triggerToast(_t('تم حذف الحدث بنجاح', 'Calendar event deleted successfully', 'Kalendertermin erfolgreich gelöscht'));
         await handlePreviewCleanup();
       } else {
-        triggerToast(res.error || _t('تعذر حذف الحدث', 'Failed to delete event'));
+        triggerToast(res.error || _t('تعذر حذف الحدث', 'Failed to delete event', 'Termin konnte nicht gelöscht werden'));
       }
     } catch (err: any) {
-      triggerToast(err?.message || _t('تعذر حذف الحدث', 'Failed to delete event'));
+      triggerToast(err?.message || _t('تعذر حذف الحدث', 'Failed to delete event', 'Termin konnte nicht gelöscht werden'));
     } finally {
       setDeletingEventId(null);
     }
@@ -134,7 +134,7 @@ export const ZoomCleanupRebuildSection: React.FC<ZoomCleanupRebuildSectionProps>
 
   const handlePreviewCleanup = async () => {
     if (!zoomConnected) {
-      triggerToast(_t('يرجى ربط حساب Zoom أولاً', 'Please connect your Zoom account first'));
+      triggerToast(_t('يرجى ربط حساب Zoom أولاً', 'Please connect your Zoom account first', 'Bitte zuerst dein Zoom-Konto verbinden'));
       return;
     }
     setIsLoadingPreview(true);
@@ -150,7 +150,7 @@ export const ZoomCleanupRebuildSection: React.FC<ZoomCleanupRebuildSectionProps>
         calendarAccessToken: calToken
       });
       if (!res.ok || !res.preview) {
-        const errMsg = res.error || _t('تعذر إنشاء معاينة التنظيف', 'Failed to generate cleanup preview');
+        const errMsg = res.error || _t('تعذر إنشاء معاينة التنظيف', 'Failed to generate cleanup preview', 'Bereinigungsvorschau konnte nicht erstellt werden');
         setPreviewError(errMsg);
         triggerToast(errMsg);
         return;
@@ -162,7 +162,7 @@ export const ZoomCleanupRebuildSection: React.FC<ZoomCleanupRebuildSectionProps>
         _t(
           `تم الفحص: ${res.preview.totalScheduledZoomMeetingsFound} اجتماع Zoom • ${res.preview.calendarEventsToDeleteCount} حدث تقويم مرتبط`,
           `Preview ready: ${res.preview.totalScheduledZoomMeetingsFound} Zoom meetings • ${res.preview.calendarEventsToDeleteCount} linked Calendar events`
-        )
+        , `Vorschau bereit: ${res.preview.totalScheduledZoomMeetingsFound} Zoom-Meetings • ${res.preview.calendarEventsToDeleteCount} verknüpfte Kalendertermine`)
       );
     } finally {
       setIsLoadingPreview(false);
@@ -215,7 +215,7 @@ export const ZoomCleanupRebuildSection: React.FC<ZoomCleanupRebuildSectionProps>
       });
 
       if (result.locked) {
-        triggerToast(_t('عملية تنظيف أخرى قيد التنفيذ بالفعل', 'Another cleanup operation is already running'));
+        triggerToast(_t('عملية تنظيف أخرى قيد التنفيذ بالفعل', 'Another cleanup operation is already running', 'Eine andere Bereinigung läuft bereits'));
         return;
       }
 
@@ -228,7 +228,7 @@ export const ZoomCleanupRebuildSection: React.FC<ZoomCleanupRebuildSectionProps>
       if (!persistRes.ok || !persistRes.verified) {
         triggerToast(
           persistRes.error ||
-            _t('تعذر حفظ تحديثات Zoom محلياً — يرجى إعادة المحاولة', 'Failed to persist Zoom updates locally — please retry')
+            _t('تعذر حفظ تحديثات Zoom محلياً — يرجى إعادة المحاولة', 'Failed to persist Zoom updates locally — please retry', 'Zoom-Updates konnten lokal nicht gespeichert werden — bitte erneut versuchen')
         );
         return;
       }
@@ -239,26 +239,26 @@ export const ZoomCleanupRebuildSection: React.FC<ZoomCleanupRebuildSectionProps>
             _t(
               `تم المسح بالكامل بنجاح بدون إعادة بناء (${result.operation.report.zoomMeetingsDeleted} اجتماع Zoom • ${result.operation.report.calendarEventsDeleted} حدث تقويم)`,
               `Clean Only completed & verified (${result.operation.report.zoomMeetingsDeleted} Zoom & ${result.operation.report.calendarEventsDeleted} Calendar deleted, 0 rebuilt)`
-            )
+            , `Nur bereinigen abgeschlossen & geprüft (${result.operation.report.zoomMeetingsDeleted} Zoom & ${result.operation.report.calendarEventsDeleted} Kalender gelöscht, 0 neu aufgebaut)`)
           );
         } else {
           triggerToast(
             _t(
               `اكتمل التنظيف وإعادة البناء وتم التحقق: ${result.operation.report.newGluckZoomMeetingsCreated} اجتماع جديد`,
               `Clean & Rebuild completed and verified: ${result.operation.report.newGluckZoomMeetingsCreated} new meetings`
-            )
+            , `Bereinigen & Neuaufbau abgeschlossen und geprüft: ${result.operation.report.newGluckZoomMeetingsCreated} neue Meetings`)
           );
         }
       } else if (result.operation.state === 'paused') {
         triggerToast(
-          _t('تم إيقاف العملية بأمان — يمكنك الاستكمال من نفس النقطة', 'Operation paused safely — you can resume anytime')
+          _t('تم إيقاف العملية بأمان — يمكنك الاستكمال من نفس النقطة', 'Operation paused safely — you can resume anytime', 'Vorgang sicher pausiert — jederzeit fortsetzbar')
         );
       } else {
         triggerToast(
           _t(
             'انتهت العملية مع وجود ملاحظات أو عناصر تحتاج إعادة محاولة',
             'Operation finished with remaining issues — review report below'
-          )
+          , 'Vorgang mit verbleibenden Problemen beendet — Bericht unten prüfen')
         );
       }
     } catch (err: any) {
@@ -312,7 +312,7 @@ export const ZoomCleanupRebuildSection: React.FC<ZoomCleanupRebuildSectionProps>
             {_t(
               'حذف اجتماعات Zoom القديمة من حساب المضيف المتصل وأحداث Google Calendar المرتبطة بها فقط، ثم إعادة إنشاء اجتماعات مجموعات Glück النشطة ومزامنة التقويم.',
               'Deletes old scheduled Zoom meetings in the connected Zoom host account and only confidently linked Google Calendar events, then rebuilds active Glück group meetings and re-syncs Calendar.'
-            )}
+            , 'Löscht alte geplante Zoom-Meetings im verbundenen Host-Konto und nur sicher verknüpfte Google-Kalendertermine, baut dann aktive Glück-Gruppenmeetings neu auf und synchronisiert den Kalender erneut.')}
           </p>
         </div>
       </div>
@@ -332,10 +332,10 @@ export const ZoomCleanupRebuildSection: React.FC<ZoomCleanupRebuildSectionProps>
           <Eye className={`w-3.5 h-3.5 ${preview ? 'text-primary' : ''} ${isLoadingPreview ? 'animate-pulse' : ''}`} />
           <span>
             {isLoadingPreview
-              ? _t('جاري الفحص...', 'Scanning...')
+              ? _t('جاري الفحص...', 'Scanning...', 'Prüfen...')
               : preview
-              ? _t('إعادة الفحص', 'Rescan Preview')
-              : _t('معاينة التنظيف', 'Preview Cleanup')}
+              ? _t('إعادة الفحص', 'Rescan Preview', 'Vorschau erneut prüfen')
+              : _t('معاينة التنظيف', 'Preview Cleanup', 'Bereinigung in Vorschau')}
           </span>
         </button>
 
@@ -350,7 +350,7 @@ export const ZoomCleanupRebuildSection: React.FC<ZoomCleanupRebuildSectionProps>
           className="min-h-[44px] px-3.5 rounded-xl bg-surface hover:bg-rose-500/10 border border-rose-500/40 text-rose-600 dark:text-rose-400 text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap transition-colors"
         >
           <Trash2 className="w-3.5 h-3.5" />
-          <span>{_t('مسح فقط (بدون بناء)', 'Clean Only (No Rebuild)')}</span>
+          <span>{_t('مسح فقط (بدون بناء)', 'Clean Only (No Rebuild)', 'Nur bereinigen (kein Neuaufbau)')}</span>
         </button>
 
         <button
@@ -364,7 +364,7 @@ export const ZoomCleanupRebuildSection: React.FC<ZoomCleanupRebuildSectionProps>
           className="min-h-[44px] px-3.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap transition-colors shadow-2xs"
         >
           <RefreshCw className="w-3.5 h-3.5" />
-          <span>{_t('تنظيف وإعادة بناء', 'Clean & Rebuild')}</span>
+          <span>{_t('تنظيف وإعادة بناء', 'Clean & Rebuild', 'Bereinigen & Neuaufbau')}</span>
         </button>
       </div>
 
@@ -377,7 +377,7 @@ export const ZoomCleanupRebuildSection: React.FC<ZoomCleanupRebuildSectionProps>
               _t(
                 'النطاق: يتم فحص الاجتماعات المجدولة التابعة للمضيف المتصل فقط. جميع بيانات الطلاب والحصص والمدفوعات والحضور وأحداث التقويم الشخصية غير المرتبطة محفوظة ولن تُمس.',
                 'Scope: Only scheduled meetings owned by the connected Zoom host are cleaned. Students, groups, lessons, attendance, payments, Grain matches, and unrelated personal Calendar events are never deleted.'
-              )}
+              , 'Umfang: Nur geplante Meetings des verbundenen Zoom-Hosts werden bereinigt. Schüler, Gruppen, Lektionen, Anwesenheit, Zahlungen, Grain-Treffer und unabhängige persönliche Kalendertermine werden nie gelöscht.')}
           </span>
         </div>
         {!hasCalendarToken && (
@@ -386,14 +386,14 @@ export const ZoomCleanupRebuildSection: React.FC<ZoomCleanupRebuildSectionProps>
               {_t(
                 'Google Calendar غير متصل — اربطه أولاً إذا كنت تريد تنظيف وإعادة بناء أحداث التقويم أيضاً.',
                 'Google Calendar is not connected — connect first if you also want linked Calendar events cleaned and rebuilt.'
-              )}
+              , 'Google Kalender ist nicht verbunden — verbinde ihn zuerst, wenn auch verknüpfte Termine bereinigt und neu aufgebaut werden sollen.')}
             </span>
             <button
               type="button"
               onClick={() => onConnectCalendar(calendarConn.status === 'reconnect_required' || calendarConn.status === 'expired')}
-              className="min-h-[36px] px-3.5 rounded-xl bg-primary hover:bg-primary-hover text-primary-fg font-bold text-xs cursor-pointer transition-colors"
+              className="min-h-[44px] px-3.5 rounded-xl bg-primary hover:bg-primary-hover text-primary-fg font-bold text-xs cursor-pointer transition-colors"
             >
-              {_t('ربط Google Calendar', 'Connect Calendar')}
+              {_t('ربط Google Calendar', 'Connect Calendar', 'Kalender verbinden')}
             </button>
           </div>
         )}
@@ -415,11 +415,11 @@ export const ZoomCleanupRebuildSection: React.FC<ZoomCleanupRebuildSectionProps>
               <span>
                 {progress?.phaseLabel ||
                   (operation.state === 'paused'
-                    ? _t('العملية متوقفة مؤقتاً (قابلة للاستكمال)', 'Operation Paused (Resumable)')
-                    : _t('عملية سابقة غير مكتملة (قابلة للاستكمال)', 'Interrupted Operation Found (Resumable)'))}
+                    ? _t('العملية متوقفة مؤقتاً (قابلة للاستكمال)', 'Operation Paused (Resumable)', 'Vorgang pausiert (fortsetzbar)')
+                    : _t('عملية سابقة غير مكتملة (قابلة للاستكمال)', 'Interrupted Operation Found (Resumable)', 'Unterbrochener Vorgang gefunden (fortsetzbar)'))}
               </span>
               <span className="text-[11px] font-medium text-text-muted">
-                · {operation.cleanupOnly ? _t('مسح فقط', 'Clean Only') : _t('تنظيف وبناء', 'Clean & Rebuild')}
+                · {operation.cleanupOnly ? _t('مسح فقط', 'Clean Only', 'Nur bereinigen') : _t('تنظيف وبناء', 'Clean & Rebuild', 'Bereinigen & Neuaufbau')}
               </span>
             </div>
 
@@ -430,27 +430,27 @@ export const ZoomCleanupRebuildSection: React.FC<ZoomCleanupRebuildSectionProps>
                   onClick={() => {
                     pauseRequestedRef.current = true;
                   }}
-                  className="min-h-[34px] px-3 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                  className="min-h-[44px] px-3 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
                 >
                   <PauseCircle className="w-3.5 h-3.5" />
-                  <span>{_t('إيقاف مؤقت آمن', 'Pause')}</span>
+                  <span>{_t('إيقاف مؤقت آمن', 'Pause', 'Pause')}</span>
                 </button>
               ) : (
                 <>
                   <button
                     type="button"
                     onClick={() => runOperation('resume')}
-                    className="min-h-[34px] px-3 rounded-xl bg-primary hover:bg-primary-hover text-primary-fg text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                    className="min-h-[44px] px-3 rounded-xl bg-primary hover:bg-primary-hover text-primary-fg text-xs font-bold flex items-center gap-1.5 cursor-pointer"
                   >
                     <Play className="w-3.5 h-3.5" />
-                    <span>{_t('استكمال العملية', 'Resume')}</span>
+                    <span>{_t('استكمال العملية', 'Resume', 'Fortsetzen')}</span>
                   </button>
                   <button
                     type="button"
                     onClick={handleDismissSavedOperation}
-                    className="min-h-[34px] px-3 rounded-xl border border-surface-border bg-surface text-xs font-semibold text-text-muted hover:text-text-main cursor-pointer"
+                    className="min-h-[44px] px-3 rounded-xl border border-surface-border bg-surface text-xs font-semibold text-text-muted hover:text-text-main cursor-pointer"
                   >
-                    {_t('تجاهل', 'Dismiss')}
+                    {_t('تجاهل', 'Dismiss', 'Schließen')}
                   </button>
                 </>
               )}
@@ -483,7 +483,7 @@ export const ZoomCleanupRebuildSection: React.FC<ZoomCleanupRebuildSectionProps>
         <div className="space-y-3 pt-2.5 border-t border-surface-border">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-bold text-text-main">
-              {_t('نتائج المعاينة (لم يتم حذف أي شيء بعد)', 'Cleanup Preview (Read-Only)')}
+              {_t('نتائج المعاينة (لم يتم حذف أي شيء بعد)', 'Cleanup Preview (Read-Only)', 'Bereinigungsvorschau (nur Lesen)')}
             </span>
             <span className="text-[11px] font-mono text-text-muted" dir="ltr">
               {preview.timezone} · {preview.hostEmail || 'connected host'}
@@ -494,31 +494,31 @@ export const ZoomCleanupRebuildSection: React.FC<ZoomCleanupRebuildSectionProps>
           <div className="rounded-xl bg-surface-hover/40 border border-surface-border grid grid-cols-2 sm:grid-cols-4 divide-x divide-y divide-surface-border overflow-hidden text-center">
             <div className="px-3 py-2.5">
               <div className="text-base font-bold text-text-main tabular-nums">{preview.totalScheduledZoomMeetingsFound}</div>
-              <div className="text-[11px] text-text-muted">{_t('اجتماعات Zoom', 'Zoom Found')}</div>
+              <div className="text-[11px] text-text-muted">{_t('اجتماعات Zoom', 'Zoom Found', 'Zoom gefunden')}</div>
             </div>
             <div className="px-3 py-2.5">
               <div className="text-base font-bold text-rose-600 dark:text-rose-400 tabular-nums">{preview.zoomMeetingsToDeleteCount}</div>
-              <div className="text-[11px] text-text-muted">{_t('Zoom ستحذف', 'Zoom Delete')}</div>
+              <div className="text-[11px] text-text-muted">{_t('Zoom ستحذف', 'Zoom Delete', 'Zoom löschen')}</div>
             </div>
             <div className="px-3 py-2.5">
               <div className="text-base font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">{preview.activeGluckOnlineSessionsCount}</div>
-              <div className="text-[11px] text-text-muted">{_t('جلسات ستُبنى', 'To Rebuild')}</div>
+              <div className="text-[11px] text-text-muted">{_t('جلسات ستُبنى', 'To Rebuild', 'Neu aufzubauen')}</div>
             </div>
             <div className="px-3 py-2.5">
               <div className="text-base font-bold text-rose-600 dark:text-rose-400 tabular-nums">{preview.calendarEventsToDeleteCount}</div>
-              <div className="text-[11px] text-text-muted">{_t('تقويم سيحذف', 'Cal Delete')}</div>
+              <div className="text-[11px] text-text-muted">{_t('تقويم سيحذف', 'Cal Delete', 'Kal. löschen')}</div>
             </div>
             <div className="px-3 py-2.5">
               <div className="text-base font-bold text-primary tabular-nums">{preview.calendarEventsUntouchedCount}</div>
-              <div className="text-[11px] text-text-muted">{_t('تقويم لن يُمس', 'Cal Safe')}</div>
+              <div className="text-[11px] text-text-muted">{_t('تقويم لن يُمس', 'Cal Safe', 'Kal. sicher')}</div>
             </div>
             <div className="px-3 py-2.5">
               <div className="text-base font-bold text-amber-600 dark:text-amber-400 tabular-nums">{preview.liveMeetingsBlockedCount}</div>
-              <div className="text-[11px] text-text-muted">{_t('جارية الآن', 'Live')}</div>
+              <div className="text-[11px] text-text-muted">{_t('جارية الآن', 'Live', 'Live')}</div>
             </div>
             <div className="px-3 py-2.5 col-span-2">
               <div className="text-base font-bold text-amber-700 dark:text-amber-300 tabular-nums">{preview.manualResolutionItems.length}</div>
-              <div className="text-[11px] text-text-muted">{_t('مراجعة يدوية', 'Manual Review')}</div>
+              <div className="text-[11px] text-text-muted">{_t('مراجعة يدوية', 'Manual Review', 'Manuelle Prüfung')}</div>
             </div>
           </div>
 
@@ -526,7 +526,7 @@ export const ZoomCleanupRebuildSection: React.FC<ZoomCleanupRebuildSectionProps>
           {preview.manualResolutionItems.length > 0 && (
             <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/25 space-y-2 text-xs">
               <div className="font-bold text-amber-800 dark:text-amber-300">
-                {_t('سجلات تتطلب مراجعة يدوية:', 'Items Requiring Attention:')}
+                {_t('سجلات تتطلب مراجعة يدوية:', 'Items Requiring Attention:', 'Elemente, die Aufmerksamkeit brauchen:')}
               </div>
               <ul className="space-y-1.5 list-none text-amber-900 dark:text-amber-200 text-[11px]">
                 {preview.manualResolutionItems.map((item, idx) => (
@@ -539,10 +539,10 @@ export const ZoomCleanupRebuildSection: React.FC<ZoomCleanupRebuildSectionProps>
                         type="button"
                         disabled={deletingEventId === item.id}
                         onClick={() => handleDeleteAmbiguousEvent(item.id)}
-                        className="inline-flex items-center gap-1 min-h-[30px] px-2.5 py-1 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 font-bold text-[11px] transition-colors cursor-pointer shrink-0 disabled:opacity-50"
+                        className="inline-flex items-center gap-1 min-h-[44px] px-2.5 py-1 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 font-bold text-[11px] transition-colors cursor-pointer shrink-0 disabled:opacity-50"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
-                        <span>{_t('حذف', 'Delete')}</span>
+                        <span>{_t('حذف', 'Delete', 'Löschen')}</span>
                       </button>
                     )}
                   </li>
@@ -562,7 +562,7 @@ export const ZoomCleanupRebuildSection: React.FC<ZoomCleanupRebuildSectionProps>
                 {_t(
                   `اجتماعات Zoom المكتشفة (${preview.zoomMeetings.length})`,
                   `Discovered Zoom Meetings (${preview.zoomMeetings.length})`
-                )}
+                , `Gefundene Zoom-Meetings (${preview.zoomMeetings.length})`)}
               </span>
               {showZoomDetails ? <ChevronUp className="w-4 h-4 text-text-muted" /> : <ChevronDown className="w-4 h-4 text-text-muted" />}
             </button>
@@ -570,7 +570,7 @@ export const ZoomCleanupRebuildSection: React.FC<ZoomCleanupRebuildSectionProps>
               <div className="max-h-52 overflow-y-auto divide-y divide-surface-border text-xs">
                 {preview.zoomMeetings.length === 0 ? (
                   <div className="p-3 text-text-muted text-center">
-                    {_t('لا توجد اجتماعات Zoom مجدولة حالياً في هذا الحساب.', 'No scheduled Zoom meetings currently exist in this account.')}
+                    {_t('لا توجد اجتماعات Zoom مجدولة حالياً في هذا الحساب.', 'No scheduled Zoom meetings currently exist in this account.', 'In diesem Konto gibt es aktuell keine geplanten Zoom-Meetings.')}
                   </div>
                 ) : (
                   preview.zoomMeetings.map((m) => (
@@ -578,14 +578,14 @@ export const ZoomCleanupRebuildSection: React.FC<ZoomCleanupRebuildSectionProps>
                       <div className="min-w-0 flex items-start gap-2 flex-1">
                         {/* BUG-14: per-meeting exclusion — only associated, non-live meetings are deletable at all. */}
                         {!m.isLive && m.associationSource !== 'unreferenced_external_or_manual' && (
-                          <label className="flex items-center gap-1 shrink-0 pt-0.5 cursor-pointer" title={_t('استثناء هذا الاجتماع من الحذف', 'Exclude this meeting from deletion')}>
+                          <label className="flex items-center gap-1 shrink-0 pt-0.5 cursor-pointer" title={_t('استثناء هذا الاجتماع من الحذف', 'Exclude this meeting from deletion', 'Dieses Meeting vom Löschen ausschließen')}>
                             <input
                               type="checkbox"
                               checked={excludedMeetingIds.has(m.id)}
                               onChange={() => handleToggleExcludeMeeting(m.id)}
                               className="w-4 h-4 rounded accent-rose-600 shrink-0"
                             />
-                            <span className="text-[11px] font-semibold text-text-muted">{_t('استثناء', 'Exclude')}</span>
+                            <span className="text-[11px] font-semibold text-text-muted">{_t('استثناء', 'Exclude', 'Ausschließen')}</span>
                           </label>
                         )}
                         <div className="min-w-0">
@@ -616,12 +616,12 @@ export const ZoomCleanupRebuildSection: React.FC<ZoomCleanupRebuildSectionProps>
                         }`}
                       >
                         {m.isLive
-                          ? _t('جارٍ الآن · محمي', 'Live · Protected')
+                          ? _t('جارٍ الآن · محمي', 'Live · Protected', 'Live · geschützt')
                           : m.excludedByUser
-                            ? _t('مستثنى · لن يُحذف', 'Excluded · Won\u2019t delete')
+                            ? _t('مستثنى · لن يُحذف', 'Excluded · Won\u2019t delete', 'Ausgeschlossen · wird nicht gelöscht')
                             : m.willDelete
-                              ? _t('سيُحذف', 'Will delete')
-                              : _t('محفوظ · لن يُحذف', 'Kept · Won\u2019t delete')}
+                              ? _t('سيُحذف', 'Will delete', 'Wird gelöscht')
+                              : _t('محفوظ · لن يُحذف', 'Kept · Won\u2019t delete', 'Behalten · wird nicht gelöscht')}
                       </span>
                     </div>
                   ))
@@ -641,7 +641,7 @@ export const ZoomCleanupRebuildSection: React.FC<ZoomCleanupRebuildSectionProps>
                 {_t(
                   `أحداث التقويم المرتبطة (${preview.calendarEventsToDeleteCount}) · محفوظة (${preview.calendarEventsUntouchedCount})`,
                   `Linked Calendar Events (${preview.calendarEventsToDeleteCount}) · Untouched (${preview.calendarEventsUntouchedCount})`
-                )}
+                , `Verknüpfte Kalendertermine (${preview.calendarEventsToDeleteCount}) · Unberührt (${preview.calendarEventsUntouchedCount})`)}
               </span>
               {showCalendarDetails ? <ChevronUp className="w-4 h-4 text-text-muted" /> : <ChevronDown className="w-4 h-4 text-text-muted" />}
             </button>
@@ -649,11 +649,11 @@ export const ZoomCleanupRebuildSection: React.FC<ZoomCleanupRebuildSectionProps>
               <div className="max-h-48 overflow-y-auto divide-y divide-surface-border text-xs">
                 {!preview.calendarConnected ? (
                   <div className="p-3 text-text-muted text-center">
-                    {_t('Google Calendar غير متصل — لم يتم فحص أحداث التقويم.', 'Google Calendar is not connected — Calendar events were not scanned.')}
+                    {_t('Google Calendar غير متصل — لم يتم فحص أحداث التقويم.', 'Google Calendar is not connected — Calendar events were not scanned.', 'Google Kalender ist nicht verbunden — Kalendertermine wurden nicht geprüft.')}
                   </div>
                 ) : preview.calendarEventsToDelete.length === 0 ? (
                   <div className="p-3 text-text-muted text-center">
-                    {_t('لا توجد أحداث Google Calendar مرتبطة باجتماعات Zoom للحذف.', 'No confidently linked Google Calendar events found for deletion.')}
+                    {_t('لا توجد أحداث Google Calendar مرتبطة باجتماعات Zoom للحذف.', 'No confidently linked Google Calendar events found for deletion.', 'Keine sicher verknüpften Google-Kalendertermine zum Löschen gefunden.')}
                   </div>
                 ) : (
                   preview.calendarEventsToDelete.map((e) => (
@@ -666,7 +666,7 @@ export const ZoomCleanupRebuildSection: React.FC<ZoomCleanupRebuildSectionProps>
                         </div>
                       </div>
                       <span className="text-xs font-semibold text-rose-600 dark:text-rose-400 shrink-0">
-                        {_t('سيُحذف', 'Will delete')}
+                        {_t('سيُحذف', 'Will delete', 'Wird gelöscht')}
                       </span>
                     </div>
                   ))
@@ -686,7 +686,7 @@ export const ZoomCleanupRebuildSection: React.FC<ZoomCleanupRebuildSectionProps>
                 {_t(
                   `الحصص التي ستُعاد بناؤها (${preview.activeGluckOnlineSessionsCount})`,
                   `Sessions to Rebuild (${preview.activeGluckOnlineSessionsCount})`
-                )}
+                , `Neu aufzubauende Sitzungen (${preview.activeGluckOnlineSessionsCount})`)}
               </span>
               {showRebuildDetails ? <ChevronUp className="w-4 h-4 text-text-muted" /> : <ChevronDown className="w-4 h-4 text-text-muted" />}
             </button>
@@ -697,16 +697,16 @@ export const ZoomCleanupRebuildSection: React.FC<ZoomCleanupRebuildSectionProps>
                     <div className="min-w-0">
                       <span className="font-semibold text-text-main" dir="ltr">{s.standardizedTitle}</span>
                       <span className="ms-2 text-[11px] text-text-muted tabular-nums">
-                        · {s.durationMinutes} {_t('د', 'm')}
+                        · {s.durationMinutes} {_t('د', 'm', 'm')}
                       </span>
                       {s.planWarning40Min && (
                         <span className="ms-2 text-[11px] font-semibold text-amber-600 dark:text-amber-400">
-                          · {_t('حد 40 د', '40m cap')}
+                          · {_t('حد 40 د', '40m cap', '40-Min.-Limit')}
                         </span>
                       )}
                     </div>
                     <span className="text-xs font-semibold text-emerald-600 dark:text-emerald-400 shrink-0">
-                      {_t('إعادة إنشاء', 'Will rebuild')}
+                      {_t('إعادة إنشاء', 'Will rebuild', 'Wird neu aufgebaut')}
                     </span>
                   </div>
                 ))}
@@ -735,9 +735,9 @@ export const ZoomCleanupRebuildSection: React.FC<ZoomCleanupRebuildSectionProps>
               <span className="text-xs font-bold text-text-main">
                 {operation.state === 'completed' && operation.report.verificationPassed
                   ? operation.cleanupOnly
-                    ? _t('تم المسح بالكامل بنجاح (بدون إعادة بناء)', 'Clean Only Completed & Verified')
-                    : _t('اكتمل التنظيف وإعادة البناء بنجاح', 'Clean & Rebuild Completed & Verified')
-                  : _t('انتهت العملية مع ملاحظات تحتاج مراجعة', 'Completed With Remaining Issues')}
+                    ? _t('تم المسح بالكامل بنجاح (بدون إعادة بناء)', 'Clean Only Completed & Verified', 'Nur bereinigen abgeschlossen & geprüft')
+                    : _t('اكتمل التنظيف وإعادة البناء بنجاح', 'Clean & Rebuild Completed & Verified', 'Bereinigen & Neuaufbau abgeschlossen & geprüft')
+                  : _t('انتهت العملية مع ملاحظات تحتاج مراجعة', 'Completed With Remaining Issues', 'Abgeschlossen mit verbleibenden Problemen')}
               </span>
             </div>
 
@@ -746,18 +746,18 @@ export const ZoomCleanupRebuildSection: React.FC<ZoomCleanupRebuildSectionProps>
                 <button
                   type="button"
                   onClick={() => runOperation('retry_failed')}
-                  className="min-h-[34px] px-3 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold flex items-center gap-1 cursor-pointer"
+                  className="min-h-[44px] px-3 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold flex items-center gap-1 cursor-pointer"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
-                  <span>{_t('إعادة محاولة الفاشلة', 'Retry Failed')}</span>
+                  <span>{_t('إعادة محاولة الفاشلة', 'Retry Failed', 'Fehlgeschlagene erneut versuchen')}</span>
                 </button>
               )}
               <button
                 type="button"
                 onClick={handleDismissSavedOperation}
-                className="min-h-[34px] px-3 rounded-xl border border-surface-border bg-surface text-xs font-semibold text-text-muted hover:text-text-main cursor-pointer"
+                className="min-h-[44px] px-3 rounded-xl border border-surface-border bg-surface text-xs font-semibold text-text-muted hover:text-text-main cursor-pointer"
               >
-                {_t('إغلاق التقرير', 'Dismiss')}
+                {_t('إغلاق التقرير', 'Dismiss', 'Schließen')}
               </button>
             </div>
           </div>
@@ -766,33 +766,33 @@ export const ZoomCleanupRebuildSection: React.FC<ZoomCleanupRebuildSectionProps>
           <div className="rounded-xl bg-surface border border-surface-border grid grid-cols-2 sm:grid-cols-4 divide-x divide-y divide-surface-border overflow-hidden text-center">
             <div className="px-2.5 py-2">
               <div className="text-sm font-bold text-text-main tabular-nums">{operation.report.zoomMeetingsFoundBeforeCleanup}</div>
-              <div className="text-[10.5px] text-text-muted">{_t('Zoom قبل المسح', 'Zoom Before')}</div>
+              <div className="text-[10.5px] text-text-muted">{_t('Zoom قبل المسح', 'Zoom Before', 'Zoom vorher')}</div>
             </div>
             <div className="px-2.5 py-2">
               <div className="text-sm font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">{operation.report.zoomMeetingsDeleted}</div>
-              <div className="text-[10.5px] text-text-muted">{_t('Zoom محذوفة', 'Zoom Deleted')}</div>
+              <div className="text-[10.5px] text-text-muted">{_t('Zoom محذوفة', 'Zoom Deleted', 'Zoom gelöscht')}</div>
             </div>
             <div className="px-2.5 py-2">
               <div className="text-sm font-bold text-amber-600 dark:text-amber-400 tabular-nums">{operation.report.zoomMeetingsSkippedOrFailed}</div>
-              <div className="text-[10.5px] text-text-muted">{_t('متخطى / فاشل', 'Skipped/Failed')}</div>
+              <div className="text-[10.5px] text-text-muted">{_t('متخطى / فاشل', 'Skipped/Failed', 'Übersprungen/fehlgeschlagen')}</div>
             </div>
             <div className="px-2.5 py-2">
               <div className="text-sm font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">{operation.report.calendarEventsDeleted}</div>
-              <div className="text-[10.5px] text-text-muted">{_t('تقويم محذوف', 'Cal Deleted')}</div>
+              <div className="text-[10.5px] text-text-muted">{_t('تقويم محذوف', 'Cal Deleted', 'Kal. gelöscht')}</div>
             </div>
             <div className="px-2.5 py-2">
               <div className="text-sm font-bold text-primary tabular-nums">{operation.report.calendarEventsUntouched}</div>
-              <div className="text-[10.5px] text-text-muted">{_t('تقويم محفوظ', 'Cal Safe')}</div>
+              <div className="text-[10.5px] text-text-muted">{_t('تقويم محفوظ', 'Cal Safe', 'Kal. sicher')}</div>
             </div>
             {!operation.cleanupOnly && (
               <>
                 <div className="px-2.5 py-2">
                   <div className="text-sm font-bold text-primary tabular-nums">{operation.report.newGluckZoomMeetingsCreated}</div>
-                  <div className="text-[10.5px] text-text-muted">{_t('Zoom الجديد', 'New Zoom')}</div>
+                  <div className="text-[10.5px] text-text-muted">{_t('Zoom الجديد', 'New Zoom', 'Neues Zoom')}</div>
                 </div>
                 <div className="px-2.5 py-2">
                   <div className="text-sm font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">{operation.report.calendarEventsRecreatedOrUpdated}</div>
-                  <div className="text-[10.5px] text-text-muted">{_t('التقويم المحدث', 'Cal Synced')}</div>
+                  <div className="text-[10.5px] text-text-muted">{_t('التقويم المحدث', 'Cal Synced', 'Kal. synchronisiert')}</div>
                 </div>
               </>
             )}
@@ -800,7 +800,7 @@ export const ZoomCleanupRebuildSection: React.FC<ZoomCleanupRebuildSectionProps>
               <div className={`text-sm font-bold tabular-nums ${operation.report.failedItemsCount > 0 ? 'text-rose-600' : 'text-emerald-600'}`}>
                 {operation.report.failedItemsCount}
               </div>
-              <div className="text-[10.5px] text-text-muted">{_t('عناصر فاشلة', 'Failed')}</div>
+              <div className="text-[10.5px] text-text-muted">{_t('عناصر فاشلة', 'Failed', 'Fehlgeschlagen')}</div>
             </div>
             <div className="px-2.5 py-2 col-span-2 sm:col-span-4">
               <span
@@ -809,8 +809,8 @@ export const ZoomCleanupRebuildSection: React.FC<ZoomCleanupRebuildSectionProps>
                 }`}
               >
                 {operation.report.verificationPassed
-                  ? _t('حالة التحقق النهائي: ناجح', 'Verification: Passed')
-                  : _t('حالة التحقق النهائي: غير مكتمل', 'Verification: Failed')}
+                  ? _t('حالة التحقق النهائي: ناجح', 'Verification: Passed', 'Prüfung: bestanden')
+                  : _t('حالة التحقق النهائي: غير مكتمل', 'Verification: Failed', 'Prüfung: fehlgeschlagen')}
               </span>
             </div>
           </div>
@@ -818,7 +818,7 @@ export const ZoomCleanupRebuildSection: React.FC<ZoomCleanupRebuildSectionProps>
           {operation.report.remainingProblems.length > 0 && (
             <div className="p-2.5 rounded-xl bg-surface border border-rose-500/25 text-xs space-y-1">
               <div className="font-bold text-rose-600 dark:text-rose-400">
-                {_t('المشاكل المتبقية:', 'Remaining Problems:')}
+                {_t('المشاكل المتبقية:', 'Remaining Problems:', 'Verbleibende Probleme:')}
               </div>
               <ul className="list-disc list-inside space-y-0.5 text-text-main text-[11px]">
                 {operation.report.remainingProblems.map((prob, i) => (
@@ -840,15 +840,14 @@ export const ZoomCleanupRebuildSection: React.FC<ZoomCleanupRebuildSectionProps>
                 <ShieldAlert className="w-4 h-4 shrink-0" />
                 <span>
                   {confirmMode === 'clean_only'
-                    ? _t('تأكيد: مسح اجتماعات Zoom والتقويم فقط', 'Confirm Clean Only (No Rebuild)')
-                    : _t('تأكيد: تنظيف وإعادة بناء اجتماعات Glück', 'Confirm Cleanup & Rebuild')}
+                    ? _t('تأكيد: مسح اجتماعات Zoom والتقويم فقط', 'Confirm Clean Only (No Rebuild)', 'Nur bereinigen bestätigen (kein Neuaufbau)')
+                    : _t('تأكيد: تنظيف وإعادة بناء اجتماعات Glück', 'Confirm Cleanup & Rebuild', 'Bereinigung & Neuaufbau bestätigen')}
                 </span>
               </h5>
               <button
                 type="button"
                 onClick={() => setConfirmModalOpen(false)}
-                className="min-h-[38px] min-w-[38px] rounded-xl flex items-center justify-center text-text-muted hover:text-text-main hover:bg-surface-hover cursor-pointer"
-              >
+                className="min-h-[44px] min-w-[44px] rounded-xl flex items-center justify-center text-text-muted hover:text-text-main hover:bg-surface-hover cursor-pointer" aria-label={_t('إغلاق', 'Close', 'Schließen')}>
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -858,24 +857,24 @@ export const ZoomCleanupRebuildSection: React.FC<ZoomCleanupRebuildSectionProps>
                 {_t(
                   `سيتم حذف ${preview.zoomMeetingsToDeleteCount} اجتماع Zoom مجدول بشكل دائم (بما في ذلك السلاسل المتكررة بالكامل) من حساب المضيف المتصل، وحذف ${preview.calendarEventsToDeleteCount} حدث Google Calendar مرتبط فقط.`,
                   `This will permanently delete ${preview.zoomMeetingsToDeleteCount} scheduled Zoom meeting(s) (including full recurring series) in the connected host account and ${preview.calendarEventsToDeleteCount} confidently linked Google Calendar event(s).`
-                )}
+                , `Dies löscht dauerhaft ${preview.zoomMeetingsToDeleteCount} geplante Zoom-Meeting(s) (einschließlich ganzer Serien) im verbundenen Host-Konto und ${preview.calendarEventsToDeleteCount} sicher verknüpfte Google-Kalendertermin(e).`)}
               </p>
               <p className="text-[11px] text-text-muted">
                 {confirmMode === 'clean_only'
                   ? _t(
                       `وضع المسح فقط: سيتم مسح الروابط القديمة من الجلسات بعد التأكد من خلو Zoom مع أرشفتها لحماية سجلات Grain، ولن يتم إنشاء أي اجتماعات Zoom جديدة أو أحداث تقويم جديدة. لن يتم المساس بـ ${preview.calendarEventsUntouchedCount} حدث تقويم غير مرتبط أو أي بيانات طلاب أو حصص أو مدفوعات.`,
                       `Clean Only Mode: Obsolete links will be archived (preserving Grain history) and cleared from Glück sessions, and ZERO new Zoom meetings or Calendar events will be created. ${preview.calendarEventsUntouchedCount} unrelated Calendar event(s) and all student/lesson/payment/attendance records remain untouched.`
-                    )
+                    , `Nur-bereinigen-Modus: Veraltete Links werden archiviert (Grain-Verlauf bleibt) und aus Glück-Sitzungen entfernt, und NULL neue Zoom-Meetings oder Kalendertermine werden erstellt. ${preview.calendarEventsUntouchedCount} unabhängige Kalendertermin(e) und alle Schüler-/Lektions-/Zahlungs-/Anwesenheitsdaten bleiben unberührt.`)
                   : _t(
                       `بعد التحقق من خلو Zoom من الاجتماعات القديمة، سيتم إنشاء ${preview.activeGluckOnlineSessionsCount} اجتماع Glück جديد وإعادة مزامنة تقويم Google. لن يتم حذف ${preview.calendarEventsUntouchedCount} حدث تقويم غير مرتبط أو أي بيانات طلاب أو حصص أو مدفوعات.`,
                       `After verifying old Zoom meetings are empty, Glück will rebuild ${preview.activeGluckOnlineSessionsCount} active online session meeting(s) and re-sync Google Calendar. ${preview.calendarEventsUntouchedCount} unrelated Calendar event(s) and all student/lesson/payment/attendance records remain untouched.`
-                    )}
+                    , `Nachdem geprüft wurde, dass alte Zoom-Meetings leer sind, baut Glück ${preview.activeGluckOnlineSessionsCount} aktive Online-Sitzungsmeeting(s) neu auf und synchronisiert Google Kalender erneut. ${preview.calendarEventsUntouchedCount} unabhängige Kalendertermin(e) und alle Schüler-/Lektions-/Zahlungs-/Anwesenheitsdaten bleiben unberührt.`)}
               </p>
               <p className="text-[11px] text-text-muted">
                 {_t(
                   'ملاحظة: لقطة الاسترداد تحفظ روابط الاجتماعات المحذوفة للرجوع إليها فقط، ولا تعيد إنشاء أي اجتماع محذوف — الحذف نهائي ولا يمكن التراجع عنه.',
                   'Note: the recovery snapshot only saves the deleted meetings\u2019 links for reference — it cannot re-create a deleted meeting. Deletion is permanent and cannot be undone.'
-                )}
+                , 'Hinweis: Der Wiederherstellungs-Snapshot speichert nur die Links der gelöschten Meetings zur Referenz — er kann ein gelöschtes Meeting nicht neu erstellen. Löschen ist endgültig und kann nicht rückgängig gemacht werden.')}
               </p>
             </div>
 
@@ -884,7 +883,7 @@ export const ZoomCleanupRebuildSection: React.FC<ZoomCleanupRebuildSectionProps>
                 {_t(
                   `تحذير: يوجد ${preview.liveMeetingsBlockedCount} اجتماع جارٍ (Live) حالياً ولن يتم حذفه، ولن تكتمل حالة النظافة الكاملة قبل إنهائه.`,
                   `Warning: ${preview.liveMeetingsBlockedCount} live Zoom meeting(s) are currently running. They will NOT be deleted, and cleanup will not be marked fully complete until they end.`
-                )}
+                , `Warnung: ${preview.liveMeetingsBlockedCount} Live-Zoom-Meeting(s) laufen gerade. Sie werden NICHT gelöscht, und die Bereinigung gilt erst als vollständig, wenn sie enden.`)}
               </div>
             )}
 
@@ -900,11 +899,11 @@ export const ZoomCleanupRebuildSection: React.FC<ZoomCleanupRebuildSectionProps>
                   ? _t(
                       'أؤكد أنني راجعت المعاينة وأوافق على الحذف الدائم لاجتماعات Zoom وأحداث التقويم المرتبطة فقط بدون إعادة بناء.',
                       'I have reviewed the preview and confirm permanent deletion of scheduled Zoom meetings and linked Calendar events ONLY (without rebuilding).'
-                    )
+                    , 'Ich habe die Vorschau geprüft und bestätige das dauerhafte Löschen geplanter Zoom-Meetings und verknüpfter Kalendertermine NUR (ohne Neuaufbau).')
                   : _t(
                       'أؤكد أنني راجعت المعاينة وأوافق على الحذف الدائم لاجتماعات Zoom القديمة وإعادة بناء اجتماعات مجموعات Glück.',
                       'I have reviewed the preview and confirm permanent deletion of old scheduled Zoom meetings and linked Calendar events, followed by rebuilding Glück meetings.'
-                    )}
+                    , 'Ich habe die Vorschau geprüft und bestätige das dauerhafte Löschen alter geplanter Zoom-Meetings und verknüpfter Kalendertermine sowie den Neuaufbau der Glück-Meetings.')}
               </span>
             </label>
 
@@ -914,7 +913,7 @@ export const ZoomCleanupRebuildSection: React.FC<ZoomCleanupRebuildSectionProps>
                 onClick={() => setConfirmModalOpen(false)}
                 className="min-h-[44px] px-4 rounded-xl border border-surface-border text-xs font-semibold text-text-main hover:bg-surface-hover cursor-pointer"
               >
-                {_t('إلغاء', 'Cancel')}
+                {_t('إلغاء', 'Cancel', 'Abbrechen')}
               </button>
               <button
                 type="button"
@@ -925,12 +924,12 @@ export const ZoomCleanupRebuildSection: React.FC<ZoomCleanupRebuildSectionProps>
                 {confirmMode === 'clean_only' ? (
                   <>
                     <Trash2 className="w-3.5 h-3.5" />
-                    <span>{_t('تأكيد وبدء المسح فقط', 'Confirm Clean Only')}</span>
+                    <span>{_t('تأكيد وبدء المسح فقط', 'Confirm Clean Only', 'Nur bereinigen bestätigen')}</span>
                   </>
                 ) : (
                   <>
                     <ShieldCheck className="w-3.5 h-3.5" />
-                    <span>{_t('تأكيد التنظيف وإعادة البناء', 'Confirm Clean & Rebuild')}</span>
+                    <span>{_t('تأكيد التنظيف وإعادة البناء', 'Confirm Clean & Rebuild', 'Bereinigen & Neuaufbau bestätigen')}</span>
                   </>
                 )}
               </button>

@@ -89,6 +89,11 @@ export interface DownloadedFileRecord {
    * entry is listed only. Never share / delete-from-disk a remote entry.
    */
   remoteOnly?: boolean;
+  /** R20-syncfix (army15 #3): original origin of a remoteOnly entry,
+   * preserved so it is not re-stamped as this device's new record
+   * (and re-sent) after every unrelated local edit. */
+  originDeviceId?: string;
+  originRevision?: number;
 }
 
 const STORAGE_KEY_DOWNLOADED_FILES = 'gluck_downloaded_files_registry_v1';
@@ -316,7 +321,9 @@ export function toDownloadedFileSyncMeta(
     groupId: record.groupId,
     groupName: record.groupName,
     fileSizeBytes: record.fileSizeBytes,
-    updatedAt: Date.parse(record.createdAt || '') || 0
+    updatedAt: Date.parse(record.createdAt || '') || 0,
+    ...(record.originDeviceId ? { originDeviceId: record.originDeviceId } : {}),
+    ...(typeof record.originRevision === 'number' ? { originRevision: record.originRevision } : {})
   };
 }
 
@@ -354,7 +361,9 @@ export function mergeDownloadedFilesMetadata(
       groupId: m.groupId,
       groupName: m.groupName,
       fileSizeBytes: m.fileSizeBytes,
-      remoteOnly: true
+      remoteOnly: true,
+      ...(m.originDeviceId ? { originDeviceId: m.originDeviceId } : {}),
+      ...(typeof m.originRevision === 'number' ? { originRevision: m.originRevision } : {})
     });
   }
   return Array.from(byId.values())

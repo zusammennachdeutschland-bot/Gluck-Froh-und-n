@@ -34,10 +34,10 @@ import {
 import {
   hasVodafoneCashTransferMarkers,
   isKnownVodafoneCashSender,
-  normalizePhoneDigits,
   parseVodafoneCashSms,
 } from '../utils/vodafoneCashSmsParser';
 import {
+  foldEgyptianPhone,
   normalizeTransferReference,
   parseTransferMessageWithAi,
   type AiGenerateText,
@@ -45,12 +45,33 @@ import {
 } from '../utils/transferMessageAiParser';
 import { isAiLogicConfigured } from './aiLogicService';
 import { normalizeSearchText } from '../utils/nameUtils';
+import { getPhoneMatchKey } from '../utils/contactsStandardizer';
 import { normalizeDateToISO } from '../utils/timeUtils';
 import type { DuePaymentCycle } from '../utils/paymentUtils';
 import type { Student } from '../types';
 
 export const DETECTED_PAYMENTS_STORAGE_KEY = 'dl_detected_payments_v1';
 export const SENDER_PAYMENT_MAP_STORAGE_KEY = 'dl_sender_payment_map_v1';
+/** army22 #3: hashes (never text) of SMS bodies the AI already answered for. */
+export const SMS_SEEN_HASHES_STORAGE_KEY = 'dl_sms_seen_hashes_v1';
+export interface SmsSeenHashEntry { h: string; atMs: number }
+/** Seen entries outlive the 7-day scan window a little, then prune. */
+export const SMS_SEEN_RETENTION_DAYS = 14;
+
+/** cyrb53 hash of sender+receive-time+body — hash only, text never stored. */
+export function smsSeenHash(sender: string, receivedAtMs: number, body: string): string {
+  const text = `${sender}\u0000${receivedAtMs}\u0000${body}`;
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return `${(h2 >>> 0).toString(16).padStart(8, '0')}${(h1 >>> 0).toString(16).padStart(8, '0')}`;
+}
 /** Manual scan window (plan §8/§11 Phase 1): last 7 days only. */
 export const SCAN_WINDOW_DAYS = 7;
 /** Detected payments are kept 90 days max, then purged (plan §7). */
@@ -190,7 +211,10 @@ export function buildSenderKey(
   accountLast4?: string,
   senderPhone?: string
 ): string {
-  if (senderPhone) return `${source}:${normalizePhoneDigits(senderPhone)}`;
+  // CROSS165-X10: fold +20/0020 to the local 01… form — the same
+  // wallet sender written either way must hit the same learned
+  // mapping. Local form is canonical so existing keys keep matching.
+  if (senderPhone) return `${source}:${foldEgyptianPhone(senderPhone)}`;
   return `${source}:${senderNameNormalized}:${accountLast4 || '----'}`;
 }
 
@@ -212,6 +236,9 @@ export interface DetectionStore {
   saveDetected(list: DetectedTransfer[]): Promise<void>;
   loadMappings(): Promise<SenderPaymentMapping[]>;
   saveMappings(list: SenderPaymentMapping[]): Promise<void>;
+  /** Optional (army22 #3): seen-hash cache; stores without it just rescan. */
+  loadSeenHashes?(): Promise<SmsSeenHashEntry[]>;
+  saveSeenHashes?(list: SmsSeenHashEntry[]): Promise<void>;
 }
 
 export const localDetectionStore: DetectionStore = {
@@ -227,15 +254,22 @@ export const localDetectionStore: DetectionStore = {
   async saveMappings(list) {
     await storage.setItem(SENDER_PAYMENT_MAP_STORAGE_KEY, list);
   },
+  async loadSeenHashes() {
+    return (await storage.getItem<SmsSeenHashEntry[]>(SMS_SEEN_HASHES_STORAGE_KEY)) || [];
+  },
+  async saveSeenHashes(list) {
+    await storage.setItem(SMS_SEEN_HASHES_STORAGE_KEY, list);
+  },
 };
 
 /** In-memory store for tests / web preview. */
 export function createMemoryDetectionStore(
-  initial?: { detected?: DetectedTransfer[]; mappings?: SenderPaymentMapping[] }
-): DetectionStore & { detected: DetectedTransfer[]; mappings: SenderPaymentMapping[] } {
+  initial?: { detected?: DetectedTransfer[]; mappings?: SenderPaymentMapping[]; seenHashes?: SmsSeenHashEntry[] }
+): DetectionStore & { detected: DetectedTransfer[]; mappings: SenderPaymentMapping[]; seenHashes: SmsSeenHashEntry[] } {
   const state = {
     detected: [...(initial?.detected || [])],
     mappings: [...(initial?.mappings || [])],
+    seenHashes: [...(initial?.seenHashes || [])],
   };
   return {
     ...state,
@@ -250,6 +284,14 @@ export function createMemoryDetectionStore(
     },
     async saveMappings(list) {
       state.mappings = [...list];
+    },
+    async loadSeenHashes() {
+      return [...state.seenHashes];
+    },
+    async saveSeenHashes(list) {
+      state.seenHashes = [...list];
+      // Keep the exposed array in sync for tests/inspection.
+      (this as { seenHashes: SmsSeenHashEntry[] }).seenHashes = state.seenHashes;
     },
   };
 }
@@ -284,10 +326,13 @@ export function suggestStudentForTransfer(
   const active = (students || []).filter((s) => s && !s.deleted && s.status !== 'archived');
   // Wallet senders: the sender phone matching a parent's phone is a
   // suggestion (plan §5) — a phone is stronger than a bare name.
-  const senderPhone = transfer.senderPhone ? normalizePhoneDigits(transfer.senderPhone) : '';
-  if (senderPhone) {
+  // FIX165-J (team23 P2-4): compare phone MATCH KEYS — parent phones
+  // are stored +2010… while the wallet sender phone is 010…, so raw
+  // digit comparison never matched for normally-added students.
+  const senderPhoneKey = transfer.senderPhone ? getPhoneMatchKey(transfer.senderPhone) : '';
+  if (senderPhoneKey) {
     const byPhone = active.find(
-      (s) => normalizePhoneDigits(s.parentPhone) === senderPhone
+      (s) => getPhoneMatchKey(s.parentPhone) === senderPhoneKey
     );
     if (byPhone) return { studentId: byPhone.id, confidence: 'suggested' };
   }
@@ -365,10 +410,12 @@ export interface CycleCoverage {
 export function familyStudentsFor(studentId: string, students: Student[]): Student[] {
   const self = (students || []).find((s) => s && s.id === studentId);
   if (!self) return [];
-  const phone = normalizePhoneDigits(self.parentPhone || '');
+  // FIX165-J (team23 P2-4): match-key comparison so siblings stored
+  // in mixed formats (+20… vs 01…) stay one family.
+  const phoneKey = getPhoneMatchKey(self.parentPhone || '');
   const active = (students || []).filter((s) => s && !s.deleted && s.status !== 'archived');
-  if (!phone) return [self];
-  const family = active.filter((s) => normalizePhoneDigits(s.parentPhone || '') === phone);
+  if (!phoneKey) return [self];
+  const family = active.filter((s) => getPhoneMatchKey(s.parentPhone || '') === phoneKey);
   return family.length > 0 ? family : [self];
 }
 
@@ -510,22 +557,39 @@ export async function ingestParsedTransfers(
   const existing = await store.loadDetected();
   const mappings = await store.loadMappings();
   const { kept, purged } = purgeOldDetected(existing, nowMs);
-  const seenRefs = new Set(kept.map((d) => normalizeTransferReference(d.reference)));
+  // FIX165-J (team23 P3-6): dedup key is namespaced by channel —
+  // a Vodafone Cash numeric txn id and an InstaPay/bank reference
+  // with the same normalized value are different transfers. Legacy
+  // stored entries carry source + bare reference, so they namespace
+  // the same way here.
+  const seenRefs = new Set(
+    kept.map((d) => `${d.source}:${normalizeTransferReference(d.reference)}`)
+  );
   let added = 0;
   let duplicates = 0;
   let rejectedZero = 0;
   const next = [...kept];
   for (const transfer of transfers || []) {
-    if (!transfer || transfer.amount <= 0) {
+    // army22 transfer validation: non-finite / absurd amounts and
+    // reference-less transfers (no dedup key — a rescan would
+    // re-add them forever) never enter the pending list.
+    if (
+      !transfer ||
+      !Number.isFinite(transfer.amount) ||
+      transfer.amount <= 0 ||
+      transfer.amount > 10000000 ||
+      !normalizeTransferReference(transfer.reference)
+    ) {
       rejectedZero += 1;
       continue;
     }
     const refKey = normalizeTransferReference(transfer.reference);
-    if (seenRefs.has(refKey)) {
+    const dedupKey = `${transfer.source}:${refKey}`;
+    if (seenRefs.has(dedupKey)) {
       duplicates += 1;
       continue;
     }
-    seenRefs.add(refKey);
+    seenRefs.add(dedupKey);
     const suggestion = suggestStudentForTransfer(transfer, students, mappings);
     // Siblings coverage (2026-12-11): one transfer may pay for both
     // siblings at once, so match across the whole family (same parent
@@ -541,7 +605,7 @@ export async function ingestParsedTransfers(
       : { kind: 'none' as const, cycles: [] as DuePaymentCycle[], total: 0, leftover: 0 };
     const exactCycle = coverage.cycles.length > 0 ? coverage.cycles[0] : undefined;
     next.push({
-      id: refKey,
+      id: dedupKey,
       source: transfer.source,
       amount: transfer.amount,
       senderName: transfer.senderName,
@@ -650,6 +714,54 @@ export function remainingTransferAllocations(
   };
 }
 
+/**
+ * FIX165-J (team23 P3-6): does `key` identify this detected
+ * transfer? New entries carry a namespaced id (`source:reference`);
+ * legacy entries carry the bare reference as id. A namespaced key
+ * matches only its own channel; a bare key matches only legacy
+ * entries (the card now passes transfer.id, so bare keys only come
+ * from pre-namespacing data).
+ */
+export function detectedTransferKey(source: string, reference: string): string {
+  return `${source}:${normalizeTransferReference(reference)}`;
+}
+
+function matchesDetectedKey(d: DetectedTransfer, key: string): boolean {
+  if (!key) return false;
+  if (d.id === key) return true;
+  const sep = key.indexOf(':');
+  if (sep > 0) {
+    return d.source === key.slice(0, sep)
+      && normalizeTransferReference(d.reference) === normalizeTransferReference(key.slice(sep + 1));
+  }
+  return !String(d.id || '').includes(':')
+    && normalizeTransferReference(d.reference) === normalizeTransferReference(key);
+}
+
+/**
+ * FIX165-J (team23 P2-5): why a confirm must NOT proceed.
+ * - 'unrecorded-remainder': part of the transfer is still
+ *   unrecorded but the current selection contains only
+ *   already-recorded cycles — confirming would close the card with
+ *   a success toast and lose the remainder.
+ * - 'already-fully-recorded': recorded allocations already cover
+ *   the whole amount, yet selected cycles are still unrecorded —
+ *   confirming would close without recording them.
+ * Null = safe to confirm. This never records anything itself;
+ * recording stays behind the teacher's tap on the card.
+ */
+export function confirmRemainderBlock(
+  transfer: Pick<DetectedTransfer, 'amount' | 'recordedAllocations'>,
+  selected: DuePaymentCycle[]
+): 'unrecorded-remainder' | 'already-fully-recorded' | null {
+  const recorded = transfer.recordedAllocations || [];
+  if (recorded.length === 0) return null;
+  const { amountLeft, cycles } = remainingTransferAllocations(transfer, selected);
+  if (amountLeft > 0.005 && cycles.length === 0) return 'unrecorded-remainder';
+  if (amountLeft <= 0.005 && cycles.length > 0) return 'already-fully-recorded';
+  return null;
+}
+
 /** #6: persist one recorded allocation immediately, before the next. */
 export async function recordTransferAllocation(
   store: DetectionStore,
@@ -657,10 +769,9 @@ export async function recordTransferAllocation(
   allocation: { cycleId: string; studentId: string; amount: number }
 ): Promise<void> {
   const list = await store.loadDetected();
-  const refKey = normalizeTransferReference(reference);
   await store.saveDetected(
     list.map((d) => {
-      if (normalizeTransferReference(d.id) !== refKey && normalizeTransferReference(d.reference) !== refKey) return d;
+      if (!matchesDetectedKey(d, reference)) return d;
       const existing = d.recordedAllocations || [];
       if (existing.some(r => r.cycleId === allocation.cycleId)) return d;
       return { ...d, recordedAllocations: [...existing, allocation] };
@@ -674,10 +785,9 @@ export async function markDetectedConfirmed(
   confirmedPaymentId?: string
 ): Promise<void> {
   const list = await store.loadDetected();
-  const refKey = normalizeTransferReference(reference);
   await store.saveDetected(
     list.map((d) =>
-      normalizeTransferReference(d.id) === refKey || normalizeTransferReference(d.reference) === refKey
+      matchesDetectedKey(d, reference)
         ? { ...d, status: 'confirmed' as const, ...(confirmedPaymentId ? { confirmedPaymentId } : {}) }
         : d
     )
@@ -689,10 +799,9 @@ export async function markDetectedDismissed(
   reference: string
 ): Promise<void> {
   const list = await store.loadDetected();
-  const refKey = normalizeTransferReference(reference);
   await store.saveDetected(
     list.map((d) =>
-      normalizeTransferReference(d.id) === refKey || normalizeTransferReference(d.reference) === refKey
+      matchesDetectedKey(d, reference)
         ? { ...d, status: 'dismissed' as const }
         : d
     )
@@ -794,6 +903,8 @@ export interface AiScanOptions {
   generateText?: AiGenerateText;
   /** false disables the AI layer entirely (regex only). Default true. */
   enabled?: boolean;
+  /** army22 #3: AI outcome for the seen-cache (see transferMessageAiParser). */
+  onAiOutcome?: (outcome: 'parsed' | 'answered-rejected' | 'unavailable') => void;
 }
 
 /**
@@ -841,11 +952,13 @@ export async function parseTransferMessage(
             generateText: aiOpts.generateText,
             senderId: sender,
             receivedAtMs,
+            onOutcome: aiOpts?.onAiOutcome,
           });
         } else if (isAiLogicConfigured()) {
           ai = await parseTransferMessageWithAi(body, {
             senderId: sender,
             receivedAtMs,
+            onOutcome: aiOpts?.onAiOutcome,
           });
         }
       } catch {
@@ -854,6 +967,7 @@ export async function parseTransferMessage(
       if (ai && ai.source === expected) {
         return { ...ai, parsedBy: 'ai' as const };
       }
+      if (ai) aiOpts?.onAiOutcome?.('answered-rejected');
     }
     const result = parseVodafoneCashSms(sender, body, receivedAtMs);
     return result.ok ? { ...result.transfer, parsedBy: 'regex' as const } : null;
@@ -874,11 +988,13 @@ export async function parseTransferMessage(
           generateText: aiOpts.generateText,
           senderId: sender,
           receivedAtMs,
+          onOutcome: aiOpts?.onAiOutcome,
         });
       } else if (isAiLogicConfigured()) {
         ai = await parseTransferMessageWithAi(body, {
           senderId: sender,
           receivedAtMs,
+          onOutcome: aiOpts?.onAiOutcome,
         });
       }
     } catch {
@@ -889,6 +1005,7 @@ export async function parseTransferMessage(
     if (ai && ai.source === 'instapay') {
       return { ...ai, parsedBy: 'ai' as const };
     }
+    if (ai) aiOpts?.onAiOutcome?.('answered-rejected');
   }
 
   // Regex fallback (Arabic only) when the AI is unavailable/invalid.
@@ -932,34 +1049,122 @@ export async function scanTransferMessages(
     };
   }
   const sinceMs = nowMs - daysBack * 24 * 60 * 60 * 1000;
-  const messages = await reader.listMessages(sinceMs);
+  const rawMessages = await reader.listMessages(sinceMs);
+  // army22 SMS resend: banks re-send the same notice and inboxes
+  // duplicate it — identical sender+body+receive-time must reach the
+  // AI layer (and ingest) once, not once per copy. Same body at a
+  // different time is a different notice and is kept; ingest dedup
+  // by reference remains the second guard.
+  const seenMessageKeys = new Set<string>();
+  const messages = rawMessages.filter((msg) => {
+    const key = `${msg.sender}\u0000${msg.receivedAtMs}\u0000${msg.body}`;
+    if (seenMessageKeys.has(key)) return false;
+    seenMessageKeys.add(key);
+    return true;
+  });
   let ignoredSenders = 0;
   let aiParsed = 0;
+  let seenDuplicates = 0;
   const parsed: ParsedTransfer[] = [];
+  // army22 #3: seen-cache across scans. Without it every scan tap
+  // re-sent the same 7 days of bodies to Gemini (dedup ran only
+  // AFTER the AI parse). Hash-only entries; a quota/unavailable
+  // outcome is never cached so a later scan retries.
+  const seenCutoff = nowMs - SMS_SEEN_RETENTION_DAYS * 24 * 60 * 60 * 1000;
+  let seenEntries: SmsSeenHashEntry[] = [];
+  try {
+    seenEntries = ((await store.loadSeenHashes?.()) || []).filter(
+      (e) => e && typeof e.h === 'string' && (e.atMs || 0) >= seenCutoff
+    );
+  } catch { seenEntries = []; }
+  const seenHashes = new Set(seenEntries.map((e) => e.h));
+  const newSeen: SmsSeenHashEntry[] = [];
+  const markSeen = (hash: string) => {
+    if (!seenHashes.has(hash)) {
+      seenHashes.add(hash);
+      newSeen.push({ h: hash, atMs: nowMs });
+    }
+  };
+  // Regex-known references already ingested skip the AI entirely.
+  // CROSS165-X10: namespaced by channel like ingest dedup (FIX165-J
+  // P3-6) — the bare-reference set skipped a Vodafone transfer whose
+  // txn id happened to equal an existing InstaPay reference.
+  let knownRefs = new Set<string>();
+  try {
+    knownRefs = new Set(
+      (await store.loadDetected())
+        .map((d) => detectedTransferKey(d.source, d.reference))
+        .filter((k) => !k.endsWith(':'))
+    );
+  } catch { knownRefs = new Set(); }
+  const regexReferenceOf = (msg: { sender: string; body: string; receivedAtMs: number }): string => {
+    try {
+      const vf = isKnownVodafoneCashSender(msg.sender)
+        ? parseVodafoneCashSms(msg.sender, msg.body, msg.receivedAtMs)
+        : parseInstaPaySms(msg.sender, msg.body, msg.receivedAtMs);
+      return vf.ok ? detectedTransferKey(vf.transfer.source, vf.transfer.reference) : '';
+    } catch { return ''; }
+  };
   for (const msg of messages) {
+    const hash = smsSeenHash(msg.sender, msg.receivedAtMs, msg.body);
+    if (seenHashes.has(hash)) {
+      seenDuplicates += 1;
+      continue;
+    }
+    const knownRef = regexReferenceOf(msg);
+    if (knownRef && knownRefs.has(knownRef)) {
+      seenDuplicates += 1;
+      markSeen(hash);
+      continue;
+    }
     // No sender pre-filter: InstaPay is content-based (CIB fix) — the
     // content check inside parseTransferMessage decides, and only a
     // strict transfer shape may reach the AI layer.
+    let aiOutcome: 'parsed' | 'answered-rejected' | 'unavailable' | null = null;
+    const aiOpts = opts?.ai === null
+      ? null
+      : { ...(opts?.ai ?? {}), onAiOutcome: (o: 'parsed' | 'answered-rejected' | 'unavailable') => { aiOutcome = o; } };
     const transfer = await parseTransferMessage(
       msg.sender,
       msg.body,
       msg.receivedAtMs,
-      opts?.ai ?? undefined
+      aiOpts
     );
     if (transfer) {
       if (transfer.parsedBy === 'ai') aiParsed += 1;
       parsed.push(transfer);
+      // Cross-fix P2-2: only AI-parsed transfers are marked seen
+      // (the cache exists to avoid re-sending bodies to Gemini;
+      // regex parses are free and the known-reference skip above
+      // covers them once ingested). The mark is only PERSISTED
+      // after ingest succeeds (below) — persisting first meant an
+      // ingest/storage failure left durable hashes for transfers
+      // that never landed, and the 14-day seen retention outlives
+      // the 7-day scan window, so they were lost for good.
+      if (transfer.parsedBy === 'ai') markSeen(hash);
     } else {
       ignoredSenders += 1;
+      // Cache only a definitive model answer; unavailable retries.
+      if (aiOutcome === 'answered-rejected') markSeen(hash);
     }
   }
+  // Cross-fix P2-2: ingest FIRST, persist seen-hashes only after it
+  // succeeds. If ingest throws (storage full is a live condition),
+  // nothing is marked seen and the next scan re-parses/re-ingests
+  // instead of skipping transfers that never landed.
   const ingest = await ingestParsedTransfers(store, parsed, students, cycles, nowMs);
+  if (newSeen.length > 0 || seenEntries.length > 0) {
+    try {
+      await store.saveSeenHashes?.([...seenEntries, ...newSeen]);
+    } catch { /* cache is best-effort; storage-full must not fail the scan */ }
+  }
   return {
     scanned: messages.length,
     parsed: parsed.length,
     ignoredSenders,
     aiParsed,
     ...ingest,
+    duplicates: ingest.duplicates + seenDuplicates,
     permissionGranted: true,
     available: true,
   };

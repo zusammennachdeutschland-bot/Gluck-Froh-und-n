@@ -215,31 +215,31 @@ export const AddFinanceInstallmentModal: React.FC<AddFinanceInstallmentModalProp
             <CreditCard className="w-4 h-4 sm:w-5 sm:h-5 text-primary shrink-0" />
             <span className="truncate">{existingInstallment ? _t('تعديل قسط', 'Edit Installment', 'Rate bearbeiten') : _t('إضافة قسط جديد', 'Add Installment', 'Neue Rate')}</span>
           </h3>
-          <button onClick={onClose} className="p-1 sm:p-1.5 hover:bg-surface-hover rounded-lg text-text-muted transition-colors shrink-0">
+          <button aria-label={_t('إغلاق', 'Close', 'Schließen')} onClick={onClose} className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center w-11 h-11 shrink-0 flex items-center justify-center hover:bg-surface-hover rounded-lg text-text-muted transition-colors">
             <X className="w-4 h-4 sm:w-5 sm:h-5" />
           </button>
         </div>
 
         <div className="p-3.5 sm:p-4 overflow-y-auto space-y-3.5 sm:space-y-4">
           <div>
-            <label className="block text-xs font-bold text-text-muted mb-1.5">{_t('اسم أو وصف القسط', 'Name / Description', 'Name')} *</label>
-            <input 
+            <label htmlFor="fld-addfinanceinstallmentmodal-1" className="block text-xs font-bold text-text-muted mb-1.5">{_t('اسم أو وصف القسط', 'Name / Description', 'Name')} *</label>
+            <input id="fld-addfinanceinstallmentmodal-1" 
               type="text" 
               value={name} 
               onChange={e => setName(e.target.value)} 
               placeholder={_t('مثال: آيفون، سيارة', 'e.g. Phone, Car', 'z.B. Telefon, Auto')}
-              className="w-full px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-sm focus:ring-1 focus:ring-primary outline-none"
+              className="w-full min-w-0 min-h-11 px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-sm focus:ring-1 focus:ring-primary outline-none"
               autoFocus
             />
           </div>
 
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-bold text-text-muted mb-1.5">{_t('التصنيف', 'Category', 'Kategorie')} *</label>
-              <select 
+              <label htmlFor="fld-addfinanceinstallmentmodal-2" className="block text-xs font-bold text-text-muted mb-1.5">{_t('التصنيف', 'Category', 'Kategorie')} *</label>
+              <select id="fld-addfinanceinstallmentmodal-2" 
                 value={categoryId} 
                 onChange={e => setCategoryId(e.target.value)}
-                className="w-full px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-sm focus:ring-1 focus:ring-primary outline-none"
+                className="w-full min-w-0 min-h-11 px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-sm focus:ring-1 focus:ring-primary outline-none"
               >
                 <option value="" disabled>{_t('اختر تصنيف', 'Select Category', 'Kategorie wählen')}</option>
                 {filteredCategories.map(c => (
@@ -248,11 +248,11 @@ export const AddFinanceInstallmentModal: React.FC<AddFinanceInstallmentModalProp
               </select>
             </div>
             <div>
-              <label className="block text-xs font-bold text-text-muted mb-1.5">{_t('حساب الدفع', 'Account', 'Konto')} *</label>
-              <select 
+              <label htmlFor="fld-addfinanceinstallmentmodal-3" className="block text-xs font-bold text-text-muted mb-1.5">{_t('حساب الدفع', 'Account', 'Konto')} *</label>
+              <select id="fld-addfinanceinstallmentmodal-3" 
                 value={accountId} 
                 onChange={e => setAccountId(e.target.value)}
-                className="w-full px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-sm focus:ring-1 focus:ring-primary outline-none"
+                className="w-full min-w-0 min-h-11 px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-sm focus:ring-1 focus:ring-primary outline-none"
               >
                 <option value="" disabled>{_t('اختر حساب', 'Select Account', 'Konto wählen')}</option>
                 {activeAccounts.map(a => (
@@ -264,57 +264,57 @@ export const AddFinanceInstallmentModal: React.FC<AddFinanceInstallmentModalProp
 
           <div className="grid grid-cols-2 gap-3 bg-surface-hover p-3 rounded-xl border border-surface-border">
             <div>
-              <label className="block text-xs font-bold text-text-muted mb-1.5">{_t('المبلغ الأصلي الإجمالي', 'Total Original Amount', 'Gesamtbetrag')} *</label>
-              <input 
+              <label htmlFor="fld-addfinanceinstallmentmodal-4" className="block text-xs font-bold text-text-muted mb-1.5">{_t('المبلغ الأصلي الإجمالي', 'Total Original Amount', 'Gesamtbetrag')} *</label>
+              <input id="fld-addfinanceinstallmentmodal-4" 
                 type="number" 
                 value={originalAmount} 
                 onChange={e => setOriginalAmount(e.target.value)} 
                 placeholder="24000"
-                className="w-full px-3 py-2 bg-surface border border-surface-border rounded-lg text-sm focus:ring-1 focus:ring-primary outline-none"
+                className="w-full min-w-0 min-h-11 px-3 py-2 bg-surface border border-surface-border rounded-lg text-sm focus:ring-1 focus:ring-primary outline-none"
               />
             </div>
             <div>
-              <label className="block text-xs font-bold text-text-muted mb-1.5">{_t('المقدم (إن وجد)', 'Down Payment (Optional)', 'Anzahlung')}</label>
-              <input 
+              <label htmlFor="fld-addfinanceinstallmentmodal-5" className="block text-xs font-bold text-text-muted mb-1.5">{_t('المقدم (إن وجد)', 'Down Payment (Optional)', 'Anzahlung')}</label>
+              <input id="fld-addfinanceinstallmentmodal-5" 
                 type="number" 
                 value={downPayment} 
                 onChange={e => setDownPayment(e.target.value)} 
                 placeholder="4000"
-                className="w-full px-3 py-2 bg-surface border border-surface-border rounded-lg text-sm focus:ring-1 focus:ring-primary outline-none"
+                className="w-full min-w-0 min-h-11 px-3 py-2 bg-surface border border-surface-border rounded-lg text-sm focus:ring-1 focus:ring-primary outline-none"
               />
             </div>
           </div>
 
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-bold text-text-muted mb-1.5">{_t('عدد الأقساط', 'No. of Installments', 'Anzahl der Raten')} *</label>
-              <input 
+              <label htmlFor="fld-addfinanceinstallmentmodal-6" className="block text-xs font-bold text-text-muted mb-1.5">{_t('عدد الأقساط', 'No. of Installments', 'Anzahl der Raten')} *</label>
+              <input id="fld-addfinanceinstallmentmodal-6" 
                 type="number" 
                 value={totalInstallments} 
                 onChange={e => setTotalInstallments(e.target.value)} 
                 placeholder="12"
-                className="w-full px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-sm focus:ring-1 focus:ring-primary outline-none"
+                className="w-full min-w-0 min-h-11 px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-sm focus:ring-1 focus:ring-primary outline-none"
               />
             </div>
             <div>
-              <label className="block text-xs font-bold text-text-muted mb-1.5">{_t('قيمة القسط', 'Installment Amount', 'Ratenbetrag')} *</label>
-              <input 
+              <label htmlFor="fld-addfinanceinstallmentmodal-7" className="block text-xs font-bold text-text-muted mb-1.5">{_t('قيمة القسط', 'Installment Amount', 'Ratenbetrag')} *</label>
+              <input id="fld-addfinanceinstallmentmodal-7" 
                 type="number" 
                 value={installmentAmount} 
                 onChange={e => setInstallmentAmount(e.target.value)} 
                 placeholder="0.00"
-                className="w-full px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-sm focus:ring-1 focus:ring-primary outline-none font-bold text-primary"
+                className="w-full min-w-0 min-h-11 px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-sm focus:ring-1 focus:ring-primary outline-none font-bold text-primary"
               />
             </div>
           </div>
 
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-bold text-text-muted mb-1.5">{_t('دورية الدفع', 'Frequency', 'Häufigkeit')}</label>
-              <select 
+              <label htmlFor="fld-addfinanceinstallmentmodal-8" className="block text-xs font-bold text-text-muted mb-1.5">{_t('دورية الدفع', 'Frequency', 'Häufigkeit')}</label>
+              <select id="fld-addfinanceinstallmentmodal-8" 
                 value={frequency} 
                 onChange={e => setFrequency(e.target.value as any)}
-                className="w-full px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-sm focus:ring-1 focus:ring-primary outline-none"
+                className="w-full min-w-0 min-h-11 px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-sm focus:ring-1 focus:ring-primary outline-none"
               >
                 <option value="weekly">{_t('أسبوعياً', 'Weekly', 'Wöchentlich')}</option>
                 <option value="monthly">{_t('شهرياً', 'Monthly', 'Monatlich')}</option>
@@ -322,12 +322,12 @@ export const AddFinanceInstallmentModal: React.FC<AddFinanceInstallmentModalProp
               </select>
             </div>
             <div>
-              <label className="block text-xs font-bold text-text-muted mb-1.5">{_t('تاريخ أول استحقاق', 'First Due Date', 'Erstes Fälligkeitsdatum')}</label>
-              <input 
+              <label htmlFor="fld-addfinanceinstallmentmodal-9" className="block text-xs font-bold text-text-muted mb-1.5">{_t('تاريخ أول استحقاق', 'First Due Date', 'Erstes Fälligkeitsdatum')}</label>
+              <input id="fld-addfinanceinstallmentmodal-9" 
                 type="date" 
                 value={firstDueDate} 
                 onChange={e => setFirstDueDate(e.target.value)}
-                className="w-full px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-sm focus:ring-1 focus:ring-primary outline-none"
+                className="w-full min-w-0 min-h-11 px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-sm focus:ring-1 focus:ring-primary outline-none"
               />
             </div>
           </div>

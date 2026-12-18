@@ -13,6 +13,9 @@ export type NanoBananaBatchId =
 export interface NanoBananaGameArtSpec {
   gameId: LernstudioGameMode | 'shared_victory_trophy' | 'shared_mystery_chest';
   gameNumber: number;
+  // Army24 #3: category is gameplay truth, not just art grouping — setup
+  // derives solo/team from it. Island/PitStop/Puzzle/Target/Box rotate
+  // activeTeam (team); Rocket is a solo lives game (solo).
   category: 'shared' | 'team' | 'solo';
   batchId: NanoBananaBatchId;
   titleAr: string;
@@ -199,7 +202,7 @@ export const NANO_BANANA_GAME_ART_MANIFEST: Record<string, NanoBananaGameArtSpec
   rocket_countdown: {
     gameId: 'rocket_countdown',
     gameNumber: 7,
-    category: 'team',
+    category: 'solo',
     batchId: 'batch_3_team_space_scifi',
     titleAr: 'إطلاق الصاروخ',
     titleDe: 'Raketen-Countdown',
@@ -336,7 +339,7 @@ export const NANO_BANANA_GAME_ART_MANIFEST: Record<string, NanoBananaGameArtSpec
   island_crossing: {
     gameId: 'island_crossing',
     gameNumber: 13,
-    category: 'solo',
+    category: 'team',
     batchId: 'batch_5_solo_adventure_exploration',
     titleAr: 'العبور إلى الجزيرة',
     titleDe: 'Insel-Überquerung',
@@ -431,7 +434,7 @@ export const NANO_BANANA_GAME_ART_MANIFEST: Record<string, NanoBananaGameArtSpec
   puzzle_masters: {
     gameId: 'puzzle_masters',
     gameNumber: 18,
-    category: 'solo',
+    category: 'team',
     batchId: 'batch_5_solo_adventure_exploration',
     titleAr: 'لغز الصورة',
     titleDe: 'Puzzle-Meister',
@@ -450,7 +453,7 @@ export const NANO_BANANA_GAME_ART_MANIFEST: Record<string, NanoBananaGameArtSpec
   target_attack: {
     gameId: 'target_attack',
     gameNumber: 19,
-    category: 'solo',
+    category: 'team',
     batchId: 'batch_4_solo_arcade_action',
     titleAr: 'رمي السهام',
     titleDe: 'Zielscheiben-Turnier',
@@ -488,7 +491,7 @@ export const NANO_BANANA_GAME_ART_MANIFEST: Record<string, NanoBananaGameArtSpec
   whats_in_box: {
     gameId: 'whats_in_box',
     gameNumber: 21,
-    category: 'solo',
+    category: 'team',
     batchId: 'batch_7_solo_detective_grammar',
     titleAr: 'ماذا في الصندوق؟',
     titleDe: 'Was ist in der Box?',
@@ -564,7 +567,7 @@ export const NANO_BANANA_GAME_ART_MANIFEST: Record<string, NanoBananaGameArtSpec
   pit_stop: {
     gameId: 'pit_stop',
     gameNumber: 25,
-    category: 'solo',
+    category: 'team',
     batchId: 'batch_2_team_racing_construction',
     titleAr: 'سباق الصيانة',
     titleDe: 'Boxenstopp-Challenge',

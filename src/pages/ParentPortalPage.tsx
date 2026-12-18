@@ -68,9 +68,13 @@ import {
   type ParentPortalSubPage
 } from '../shared/parentPortalToken';
 import { buildShortHomeworkShareUrl } from '../shared/homeworkStorageSync';
-import { filterPortalHomeworkRows } from '../services/parentPortalSnapshotPublisher';
+import {
+  dedupePortalHomeworkText,
+  filterPortalHomeworkRows
+} from '../services/parentPortalSnapshotPublisher';
 import { groupPaymentHistoryRows } from '../shared/parentPortalService';
 import {
+  classifyParentConfirmPaymentResponse,
   formatRemainingLessons,
   resolvePortalPaymentPresentation
 } from '../shared/parentPortalPaymentPresentation';
@@ -79,7 +83,11 @@ import type {
   ParentPortalHomeworkDtoRow,
   ParentPortalRecordingEntry
 } from '../shared/parentPortalTypes';
-import { portalStudentDisplayName } from '../shared/parentPortalTypes';
+import {
+  normalizeParentPortalDto,
+  normalizeParentPortalFamilyList,
+  portalStudentDisplayName
+} from '../shared/parentPortalTypes';
 import { isGrainHostUrl, isRecordingHostUrl } from '../shared/recordingMirrors';
 
 type PortalLang = 'ar' | 'de' | 'en';
@@ -541,6 +549,7 @@ const T: Record<PortalLang, Record<string, string>> = {
     paidSent: 'تم إرسال التأكيد',
     paidSentSub: 'المعلم هيشوف التأكيد ويسجّل الدفع',
     paidError: 'تعذّر الإرسال — حاول مرة أخرى',
+    paidNothingDue: 'لا يوجد مبلغ مستحق الآن — حدّث الصفحة عشان تشوف آخر حالة',
     lastPayment: 'آخر دفعة',
     paymentHistory: 'آخر المدفوعات',
     currency: 'جنيه',
@@ -550,8 +559,6 @@ const T: Record<PortalLang, Record<string, string>> = {
     updated: 'آخر تحديث',
     retry: 'حاول مرة أخرى',
     refresh: 'تحديث',
-    stalePrefix: 'البيانات دي من يوم',
-    staleUnknown: 'البيانات دي قديمة، وتاريخ آخر تحديث غير معروف',
     pickChild: 'مين اللي عايز تتابعه؟',
     pickChildSub: 'اختار واحد من ولادك عشان تشوف بياناته',
     switchChild: 'تبديل الطفل',
@@ -649,6 +656,7 @@ const T: Record<PortalLang, Record<string, string>> = {
     paidSent: 'Bestätigung gesendet',
     paidSentSub: 'Der Lehrer sieht die Bestätigung und trägt die Zahlung ein',
     paidError: 'Senden fehlgeschlagen — bitte erneut versuchen',
+    paidNothingDue: 'Aktuell ist kein Betrag fällig — bitte Seite aktualisieren',
     lastPayment: 'Letzte Zahlung',
     paymentHistory: 'Letzte Zahlungen',
     currency: '£',
@@ -658,8 +666,6 @@ const T: Record<PortalLang, Record<string, string>> = {
     updated: 'Zuletzt aktualisiert',
     retry: 'Erneut versuchen',
     refresh: 'Aktualisieren',
-    stalePrefix: 'Diese Daten sind vom',
-    staleUnknown: 'Diese Daten sind veraltet – das letzte Update ist unbekannt',
     pickChild: 'Welches Kind möchtest du verfolgen?',
     pickChildSub: 'Wähle eines deiner Kinder, um seine Daten zu sehen',
     switchChild: 'Kind wechseln',
@@ -757,6 +763,7 @@ const T: Record<PortalLang, Record<string, string>> = {
     paidSent: 'Confirmation sent',
     paidSentSub: 'The teacher will see the confirmation and record the payment',
     paidError: 'Could not send — please try again',
+    paidNothingDue: 'Nothing is due right now — refresh to see the latest status',
     lastPayment: 'Last payment',
     paymentHistory: 'Recent payments',
     currency: 'EGP',
@@ -766,8 +773,6 @@ const T: Record<PortalLang, Record<string, string>> = {
     updated: 'Last updated',
     retry: 'Try again',
     refresh: 'Refresh',
-    stalePrefix: 'This data is from',
-    staleUnknown: 'This data is outdated – the last update date is unknown',
     pickChild: 'Which child do you want to follow?',
     pickChildSub: 'Choose one of your children to see their progress',
     switchChild: 'Switch child',
@@ -998,7 +1003,7 @@ export const ParentPortalPage: React.FC = () => {
   // B6 "I paid" — local UI state only. The button writes a NOTICE on the
   // server (POST /api/parent/confirm-payment); it never changes any number,
   // status, or record shown on the portal.
-  const [paidState, setPaidState] = useState<'idle' | 'sending' | 'sent' | 'error'>('idle');
+  const [paidState, setPaidState] = useState<'idle' | 'sending' | 'sent' | 'error' | 'nothing_due'>('idle');
   const lastTokenRef = useRef<string | null>(null);
   // Family token: the children list from the picker step (for "switch child").
   const [familyStudents, setFamilyStudents] = useState<
@@ -1085,6 +1090,15 @@ export const ParentPortalPage: React.FC = () => {
       window.location.hash
     );
     if (!tok) {
+      // Review20 fix3 (army18 P3-7): a portal route with no/garbage
+      // token must not keep the previous child's DTO (or picker, guest
+      // key, paid state) alive under the new URL.
+      lastTokenRef.current = null;
+      currentStudentIdRef.current = null;
+      courseGuestKeyRef.current = null;
+      setFamilyStudents(null);
+      setToken(null);
+      setPaidState('idle');
       setState({ kind: 'not_found' });
       return;
     }
@@ -1136,7 +1150,12 @@ export const ParentPortalPage: React.FC = () => {
       // Family token: the server returns the children list first — the
       // parent picks one child, then we resolve again with that studentId.
       if (Array.isArray(data?.students)) {
-        const list = data.students as { studentId: string; name: string; nameAr?: string; nameEn?: string; groupName: string; avatarUrl?: string }[];
+        // Review20 army18: drop malformed/duplicate picker entries.
+        const list = normalizeParentPortalFamilyList(data.students);
+        if (list.length === 0) {
+          setState({ kind: 'no_snapshot' });
+          return;
+        }
         setFamilyStudents(list);
         if (!studentId) {
           // Remembered choice (this browser): skip the picker.
@@ -1155,14 +1174,16 @@ export const ParentPortalPage: React.FC = () => {
         setState({ kind: 'pick_child', students: list });
         return;
       }
-      const dto = data as ParentPortalDto;
-      if (!dto || !dto.student?.name) {
+      // Review20 army18: normalize the DTO at the boundary — a
+      // malformed field must degrade, not crash the parent page, and
+      // the course guest key must never echo the raw token.
+      const dto = normalizeParentPortalDto(data, tok);
+      if (!dto) {
         setState({ kind: 'no_snapshot' });
         return;
       }
       currentStudentIdRef.current = studentId || null;
-      courseGuestKeyRef.current =
-        typeof dto.courseGuestKey === 'string' && dto.courseGuestKey ? dto.courseGuestKey : null;
+      courseGuestKeyRef.current = dto.courseGuestKey || null;
       if (studentId) {
         try {
           window.sessionStorage.setItem(`${FAMILY_CHOICE_KEY}:${tok}`, studentId);
@@ -1214,7 +1235,7 @@ export const ParentPortalPage: React.FC = () => {
     // S8-25: pin the child at tap time; a switch mid-flight must not
     // file (or display) the confirmation under the other child.
     const pinnedStudentId = currentStudentIdRef.current;
-    if (!tok || paidState === 'sending' || paidState === 'sent') return;
+    if (!tok || paidState === 'sending' || paidState === 'sent' || paidState === 'nothing_due') return;
     setPaidState('sending');
     try {
       const res = await fetchHomeworkApi('/api/parent/confirm-payment', {
@@ -1224,14 +1245,11 @@ export const ParentPortalPage: React.FC = () => {
           pinnedStudentId ? { token: tok, studentId: pinnedStudentId } : { token: tok }
         )
       });
+      const data = (await res.json().catch(() => null)) as any;
       if (currentStudentIdRef.current !== pinnedStudentId || lastTokenRef.current !== tok) return;
-      if (!res.ok) {
-        setPaidState('error');
-        return;
-      }
-      const data = (await res.json()) as any;
-      if (currentStudentIdRef.current !== pinnedStudentId || lastTokenRef.current !== tok) return;
-      setPaidState(data?.success === true ? 'sent' : 'error');
+      // Review20 army18: 409 nothing_due is not a retryable error —
+      // the amount stopped being due; say so instead of "try again".
+      setPaidState(classifyParentConfirmPaymentResponse(res.status, data));
     } catch {
       if (currentStudentIdRef.current === pinnedStudentId && lastTokenRef.current === tok) {
         setPaidState('error');
@@ -1251,7 +1269,11 @@ export const ParentPortalPage: React.FC = () => {
         window.location.pathname,
         window.location.hash
       );
-      if (nextToken && nextToken !== lastTokenRef.current) {
+      // Review20 fix3 (army18 P3-7): ANY token change refetches —
+      // including to a malformed/missing token, which resolve() lands
+      // on not_found with the previous DTO cleared. Same token (sub-
+      // page switch) still does not refetch.
+      if (nextToken !== lastTokenRef.current) {
         void resolve();
       }
     };
@@ -1315,7 +1337,7 @@ export const ParentPortalPage: React.FC = () => {
         .pp-head h1 { font-size:15px; font-weight:900; letter-spacing:0; line-height:1.25; margin:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
         .pp-head p { font-size:11.5px; font-weight:600; color:var(--pp-muted); margin:1px 0 0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
         .pp-lswitch { margin-inline-start:auto; display:flex; gap:2px; flex:none; padding:2px; border:1px solid var(--pp-border); border-radius:999px; background:var(--pp-page); }
-        .pp-lswitch button { min-width:40px; min-height:44px; border:none; background:transparent; color:var(--pp-muted); border-radius:999px; padding:0 8px; font-size:12.5px; font-weight:800; cursor:pointer; font-family:inherit; }
+        .pp-lswitch button { min-width:44px; min-height:44px; border:none; background:transparent; color:var(--pp-muted); border-radius:999px; padding:0 8px; font-size:12.5px; font-weight:800; cursor:pointer; font-family:inherit; }
         .pp-lswitch button.on { background:var(--pp-accent); color:var(--pp-on-accent); }
         .pp-palbtn { width:44px; height:44px; flex:none; border-radius:50%; border:none; background:transparent; cursor:pointer; padding:0; display:flex; align-items:center; justify-content:center; }
         .pp-palbtn .pp-paldot { width:24px; height:24px; border-radius:50%; border:2px solid var(--pp-card); box-shadow:0 0 0 1px var(--pp-border); }
@@ -1340,7 +1362,7 @@ export const ParentPortalPage: React.FC = () => {
         .pp-text { font-size:15px; font-weight:400; line-height:1.7; margin:4px 0 0; color:var(--pp-secondary); white-space:pre-wrap; }
         .pp-status { font-size:13px; font-weight:700; line-height:1.7; font-variant-numeric:tabular-nums; }
         .pp-good { color:var(--pp-good); } .pp-warn { color:var(--pp-warn); } .pp-bad { color:var(--pp-bad); } .pp-muted { color:var(--pp-muted); }
-        .pp-btn { display:inline-block; margin-top:8px; padding:8px 16px; border-radius:12px; background:var(--pp-accent); color:var(--pp-on-accent); font-size:14px; font-weight:700; text-decoration:none; line-height:1.6; border:none; cursor:pointer; font-family:inherit; box-shadow:0 1px 2px rgba(15,23,42,.12); }
+        .pp-btn { display:inline-flex; align-items:center; justify-content:center; min-height:44px; box-sizing:border-box; margin-top:8px; padding:8px 16px; border-radius:12px; background:var(--pp-accent); color:var(--pp-on-accent); font-size:14px; font-weight:700; text-decoration:none; line-height:1.6; border:none; cursor:pointer; font-family:inherit; box-shadow:0 1px 2px rgba(15,23,42,.12); }
         .pp-btn.ghost { background:transparent; color:var(--pp-accent-text); border:1px solid var(--pp-accent-border); box-shadow:none; }
         .pp-updated { font-size:13px; color:var(--pp-muted); line-height:1.7; text-align:center; margin-top:24px; font-variant-numeric:tabular-nums; }
         .pp-rec-card { background:var(--pp-card); border:1px solid var(--pp-border); border-radius:16px; padding:0 0 16px; margin-bottom:14px; overflow:hidden; box-shadow:0 1px 2px rgba(15,23,42,.05); }
@@ -1405,7 +1427,7 @@ export const ParentPortalPage: React.FC = () => {
         .pp-grade:last-child { border-bottom:none; }
         .pp-grade b { font-size:14px; font-weight:700; font-variant-numeric:tabular-nums; }
         .pp-bar { position:fixed; left:50%; transform:translateX(-50%); bottom:calc(12px + env(safe-area-inset-bottom,0px)); width:min(640px, calc(100% - 24px)); z-index:20; display:flex; gap:2px; background:rgba(255,255,255,.78); -webkit-backdrop-filter:blur(6px) saturate(1.25); backdrop-filter:blur(6px) saturate(1.25); border:1px solid rgba(255,255,255,.6); outline:1px solid var(--pp-border); border-radius:26px; box-shadow:0 8px 30px rgba(0,0,0,.08), inset 0 1px 1px rgba(255,255,255,.4); padding:6px 8px; }
-        .pp-bar button { flex:1 1 auto; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; border:1px solid transparent; background:transparent; color:var(--pp-muted); font-size:12px; font-weight:700; line-height:1.3; padding:8px 2px; cursor:pointer; border-radius:999px; font-family:inherit; }
+        .pp-bar button { min-height:44px; flex:1 1 auto; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; border:1px solid transparent; background:transparent; color:var(--pp-muted); font-size:12px; font-weight:700; line-height:1.3; padding:8px 2px; cursor:pointer; border-radius:999px; font-family:inherit; }
         .pp-bar button svg { display:block; margin:0 auto; }
         .pp-bar button.on { color:var(--pp-accent-text); font-weight:700; background:var(--pp-accent-soft); border-color:var(--pp-accent-border); }
         /* Dark-mode bar override MUST stay after the base .pp-bar rules:
@@ -1726,15 +1748,27 @@ export const ParentPortalPage: React.FC = () => {
 
   const renderHwRow = (hw: ParentPortalHomeworkDtoRow, idx: number) => {
     const linkedRec = getLinkedRecording(hw);
+    // Title == body (report save copies the homework text into both) shows
+    // ONCE — deduping here heals already-published snapshots and live
+    // assignment rows without a republish. Date/status/grade unchanged.
+    const { title: hwTitle, writtenText: hwText } = dedupePortalHomeworkText(
+      hw.title,
+      hw.writtenText
+    );
     return (
     <div className="pp-row" key={hw.assignmentId || `open-${idx}`}>
-      <p className="pp-title">
-        {hw.title}
-        {hw.date ? (
-          <span className="pp-muted"> · {formatDate(hw.date, uiLang)}</span>
-        ) : null}
-      </p>
-      {hw.writtenText ? <p className="pp-text">{hw.writtenText}</p> : null}
+      {hwTitle || hw.date ? (
+        <p className="pp-title">
+          {hwTitle}
+          {hw.date ? (
+            <span className="pp-muted">
+              {hwTitle ? ' · ' : ''}
+              {formatDate(hw.date, uiLang)}
+            </span>
+          ) : null}
+        </p>
+      ) : null}
+      {hwText ? <p className="pp-text">{hwText}</p> : null}
       <p className="pp-status">
         {hw.done ? (
           <span className="pp-good">
@@ -2412,7 +2446,7 @@ export const ParentPortalPage: React.FC = () => {
             <button
               type="button"
               className="pp-btn"
-              disabled={paidState === 'sending'}
+              disabled={paidState === 'sending' || paidState === 'nothing_due'}
               onClick={() => void confirmPayment()}
             >
               {paidState === 'sending' ? `${t.iPaid}…` : t.iPaid}
@@ -2420,6 +2454,10 @@ export const ParentPortalPage: React.FC = () => {
             {paidState === 'error' ? (
               <p className="pp-muted" style={{ marginTop: 8 }}>
                 {t.paidError}
+              </p>
+            ) : paidState === 'nothing_due' ? (
+              <p className="pp-muted" style={{ marginTop: 8 }}>
+                {t.paidNothingDue}
               </p>
             ) : null}
           </div>

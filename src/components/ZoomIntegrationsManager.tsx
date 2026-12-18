@@ -1,4 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useDialogFocus } from '../shared/useDialogFocus';
+import { normalizeSearchText } from '../utils/nameUtils';
+import { normalizeTime } from '../utils/lessonUtils';
 import { isMeetGroup } from '../utils/groupPlatformUtils';
 import {
   Video,
@@ -54,7 +57,8 @@ import {
   linkVerifiedZoomMeetingToSession,
   buildZoomMigrationPreview,
   executeBulkZoomMigration,
-  disableWaitingRoomForExistingZoomMeetings
+  disableWaitingRoomForExistingZoomMeetings,
+  findExpiringZoomSeries
 } from '../services/zoomService';
 import {
   CalendarSyncResult,
@@ -272,7 +276,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
   );
 
   const displayedSessions = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = normalizeSearchText(searchQuery);
     return (groupWeeklySessions || [])
       .filter((s) => s && !s.deleted && s.sessionMode !== 'offline')
       .filter((s) => {
@@ -283,15 +287,15 @@ export const ZoomIntegrationsManager: React.FC = () => {
       .filter((s) => {
         if (!q) return true;
         return (
-          s.standardizedTitle.toLowerCase().includes(q) ||
-          s.sessionCode.toLowerCase().includes(q) ||
-          (s.groupNameSnapshot || '').toLowerCase().includes(q)
+          normalizeSearchText(s.standardizedTitle).includes(q) ||
+          normalizeSearchText(s.sessionCode).includes(q) ||
+          normalizeSearchText(s.groupNameSnapshot).includes(q)
         );
       })
       .sort(
         (a, b) =>
           a.weekday - b.weekday ||
-          a.startTime.localeCompare(b.startTime) ||
+          (normalizeTime(a.startTime) || a.startTime).localeCompare(normalizeTime(b.startTime) || b.startTime) ||
           (a.groupNameSnapshot || '').localeCompare(b.groupNameSnapshot || '')
       );
   }, [groupWeeklySessions, statusFilter, searchQuery]);
@@ -401,9 +405,27 @@ export const ZoomIntegrationsManager: React.FC = () => {
     try {
       const res = await updateZoomDefaultTimezone(cleanTz);
       setMeta(res.state);
+      if (!res.ok) {
+        // calendar #5: invalid/unconfirmed zone — profile untouched.
+        triggerToast(
+          res.error ||
+            _t('منطقة زمنية غير صالحة — لم يتم الحفظ', 'Invalid timezone — not saved', 'Ungültige Zeitzone — nicht gespeichert')
+        );
+        return;
+      }
       updateProfile({ defaultZoomTimezone: cleanTz });
+      const keptOldTz = (groupWeeklySessions || []).filter(
+        (sess: any) => sess && !sess.deleted && sess.timezone && sess.timezone !== cleanTz
+      ).length;
       triggerToast(
-        _t(`تم حفظ المنطقة الزمنية: ${cleanTz}`, `Default timezone saved: ${cleanTz}`, `Zeitzone gespeichert: ${cleanTz}`)
+        _t(`تم حفظ المنطقة الزمنية: ${cleanTz}`, `Default timezone saved: ${cleanTz}`, `Zeitzone gespeichert: ${cleanTz}`) +
+          (keptOldTz > 0
+            ? _t(
+                ` — ملحوظة: ${keptOldTz} جلسة أسبوعية موجودة تحتفظ بمنطقتها الزمنية القديمة`,
+                ` — note: ${keptOldTz} existing weekly session(s) keep their old timezone`,
+                ` — Hinweis: ${keptOldTz} bestehende Sitzung(en) behalten ihre alte Zeitzone`
+              )
+            : '')
       );
     } finally {
       setIsSavingTimezone(false);
@@ -415,6 +437,17 @@ export const ZoomIntegrationsManager: React.FC = () => {
     try {
       const nextState = await disconnectZoomAccount();
       setMeta(nextState);
+      if (nextState.vaultCleared === false) {
+        // calendar #1: server did not confirm the vault delete.
+        triggerToast(
+          _t(
+            'لم يُحفظ الفصل على الخادم — بيانات Zoom قد تظل موجودة، حاول الفصل مرة أخرى',
+            'Disconnect not saved on the server — Zoom credentials may still exist, please retry disconnect',
+            'Trennung nicht gespeichert — bitte erneut trennen'
+          )
+        );
+        return;
+      }
       setShowZoomCredentials(true);
       setAccountIdInput('');
       setClientIdInput('');
@@ -445,7 +478,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
           summary.reconciledHistory.length > 0
             ? [...summary.reconciledHistory, ...zoomMeetingHistory]
             : undefined,
-        error: persistRes.error || _t('فشل حفظ بيانات الجلسات محلياً', 'Failed to persist session state locally')
+        error: persistRes.error || _t('فشل حفظ بيانات الجلسات محلياً', 'Failed to persist session state locally', 'Sitzungsstatus konnte lokal nicht gespeichert werden')
       });
     }
     setPreviewData(summary);
@@ -465,7 +498,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
         history: pendingPersistRetry.history
       });
       if (!retryRes.ok || !retryRes.verified) {
-        const errMsg = retryRes.error || _t('تعذر التحقق من الحفظ المحلي بعد إعادة المحاولة', 'Local persistence verification failed on retry');
+        const errMsg = retryRes.error || _t('تعذر التحقق من الحفظ المحلي بعد إعادة المحاولة', 'Local persistence verification failed on retry', 'Prüfung der lokalen Speicherung beim erneuten Versuch fehlgeschlagen');
         setPendingPersistRetry((prev) => (prev ? { ...prev, error: errMsg } : null));
         triggerToast(errMsg);
         return;
@@ -482,7 +515,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
           : prev
       );
       triggerToast(
-        _t('تم حفظ وتأكيد ربط Zoom محلياً بنجاح', 'Zoom bindings durably saved and verified')
+        _t('تم حفظ وتأكيد ربط Zoom محلياً بنجاح', 'Zoom bindings durably saved and verified', 'Zoom-Verknüpfungen dauerhaft gespeichert und geprüft')
       );
     } finally {
       setIsRetryingPersist(false);
@@ -520,7 +553,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
         history: linked.history
       });
       if (!persistRes.ok || !persistRes.verified) {
-        const errMsg = persistRes.error || _t('فشل حفظ الربط المختار محلياً', 'Failed to persist selected Zoom link');
+        const errMsg = persistRes.error || _t('فشل حفظ الربط المختار محلياً', 'Failed to persist selected Zoom link', 'Ausgewählter Zoom-Link konnte nicht gespeichert werden');
         setPendingPersistRetry({
           sessions: linked.sessions,
           records: linked.records,
@@ -536,7 +569,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
         _t(
           `تم ربط الجلسة بالاجتماع الموجود (${candidate.zoomMeetingId}) وحفظها بنجاح`,
           `Linked session to existing Zoom meeting (${candidate.zoomMeetingId}) and verified save`
-        )
+        , `Sitzung mit vorhandenem Zoom-Meeting (${candidate.zoomMeetingId}) verknüpft und Speicherung geprüft`)
       );
     } finally {
       setLinkingCandidateKey(null);
@@ -613,7 +646,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
       setMeta(loadZoomUiMeta());
 
       if (!persistRes.ok || !persistRes.verified) {
-        const errMsg = persistRes.error || _t('تعذر تأكيد حفظ ربط Zoom محلياً — اضغط إعادة المحاولة للحفظ بدون تكرار الاجتماعات', 'Failed to verify durable Zoom save — click Retry Save without duplicating meetings');
+        const errMsg = persistRes.error || _t('تعذر تأكيد حفظ ربط Zoom محلياً — اضغط إعادة المحاولة للحفظ بدون تكرار الاجتماعات', 'Failed to verify durable Zoom save — click Retry Save without duplicating meetings', 'Dauerhafte Zoom-Speicherung nicht geprüft — Speichern erneut versuchen, ohne Meetings zu duplizieren');
         setPendingPersistRetry({
           sessions: result.sessions,
           records: result.records,
@@ -646,27 +679,27 @@ export const ZoomIntegrationsManager: React.FC = () => {
           _t(
             'لم تتم معالجة أي جلسة — لا توجد جلسات ناقصة أو تحتاج تحقق حالياً',
             'No sessions were processed — nothing missing or pending to sync'
-          )
+          , 'Keine Sitzungen verarbeitet — nichts Fehlendes oder Ausstehendes zu synchronisieren')
         );
       } else if (result.ambiguousCount > 0 && result.succeededCount === 0) {
         triggerToast(
           _t(
             `توجد ${result.ambiguousCount} جلسة تحتاج اختيار الاجتماع الصحيح يدوياً لمنع التكرار`,
             `${result.ambiguousCount} session(s) need manual meeting selection to avoid duplicates`
-          )
+          , `${result.ambiguousCount} Sitzung(en) brauchen manuelle Meeting-Auswahl, um Duplikate zu vermeiden`)
         );
       } else if (result.completed && result.succeededCount > 0) {
         const details = result.linkedExistingCount > 0
           ? _t(
               ` (${result.linkedExistingCount} ربط موجود · ${result.createdCount} جديد)`,
               ` (${result.linkedExistingCount} linked existing · ${result.createdCount} created)`
-            )
+            , ` (${result.linkedExistingCount} vorhandene verknüpft · ${result.createdCount} erstellt)`)
           : '';
         triggerToast(
           _t(
             `اكتمل توحيد Zoom وحفظه: ${result.succeededCount} نجاح${details}`,
             `Zoom sync verified & saved: ${result.succeededCount} succeeded${details}`
-          )
+          , `Zoom-Sync geprüft & gespeichert: ${result.succeededCount} erfolgreich${details}`)
         );
       } else if (result.rateLimited) {
         triggerToast(
@@ -681,7 +714,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
           _t(
             `النتيجة: ${result.succeededCount} نجاح · ${result.ambiguousCount} يحتاج اختيار · ${result.failedCount} فشل`,
             `Result: ${result.succeededCount} succeeded · ${result.ambiguousCount} need selection · ${result.failedCount} failed`
-          )
+          , `Ergebnis: ${result.succeededCount} erfolgreich · ${result.ambiguousCount} brauchen Auswahl · ${result.failedCount} fehlgeschlagen`)
         );
       }
     } finally {
@@ -708,7 +741,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
         history: res.history
       });
       if (!persistRes.ok || !persistRes.verified) {
-        const errMsg = persistRes.error || _t('فشل حفظ التحديث محلياً', 'Failed to persist update locally');
+        const errMsg = persistRes.error || _t('فشل حفظ التحديث محلياً', 'Failed to persist update locally', 'Update konnte lokal nicht gespeichert werden');
         setPendingPersistRetry({
           sessions: res.sessions,
           records: res.records,
@@ -724,14 +757,14 @@ export const ZoomIntegrationsManager: React.FC = () => {
           _t(
             `تم إلغاء غرفة الانتظار (Waiting Room) في ${res.updatedCount} اجتماع بدون تغيير الروابط`,
             `Disabled Waiting Room on ${res.updatedCount} Zoom meeting(s) without changing links`
-          )
+          , `Warteraum bei ${res.updatedCount} Zoom-Meeting(s) deaktiviert, Links unverändert`)
         );
       } else {
         triggerToast(
           _t(
             `تم تحديث ${res.updatedCount} اجتماع وفشل ${res.failedCount}${res.rateLimited ? ' (حد Zoom API)' : ''}`,
             `Updated ${res.updatedCount} meeting(s), ${res.failedCount} failed${res.rateLimited ? ' (Zoom rate limit)' : ''}`
-          )
+          , `${res.updatedCount} Meeting(s) aktualisiert, ${res.failedCount} fehlgeschlagen${res.rateLimited ? ' (Zoom-Ratenlimit)' : ''}`)
         );
       }
     } finally {
@@ -759,7 +792,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
           _t(
             'جاري التحويل إلى Google لإتمام ربط التقويم...',
             'Redirecting to Google to complete Calendar authorization...'
-          )
+          , 'Weiterleitung zu Google, um die Kalender-Autorisierung abzuschließen...')
         );
       } else if (authRes.cancelled) {
         triggerToast(
@@ -771,7 +804,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
         );
       } else {
         triggerToast(
-          authRes.error || _t('فشل ربط Google Calendar', 'Google Calendar authorization failed')
+          authRes.error || _t('فشل ربط Google Calendar', 'Google Calendar authorization failed', 'Google Kalender-Autorisierung fehlgeschlagen')
         );
       }
     } finally {
@@ -856,7 +889,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
         _t(
           `تم نسخ بيانات ${aiMeetingExportPayload.meetingCount} اجتماع بصيغة ${aiExportFormat.toUpperCase()}`,
           `Copied ${aiMeetingExportPayload.meetingCount} meeting(s) as ${aiExportFormat.toUpperCase()}`
-        )
+        , `${aiMeetingExportPayload.meetingCount} Meeting(s) als ${aiExportFormat.toUpperCase()} kopiert`)
       );
     } catch (err: any) {
       const msg =
@@ -864,14 +897,14 @@ export const ZoomIntegrationsManager: React.FC = () => {
         _t(
           'تعذر النسخ التلقائي للحافظة — يمكنك استخدام زر التحميل بدلاً من ذلك.',
           'Clipboard copy failed — use the Download fallback button below.'
-        );
+        , 'Kopieren fehlgeschlagen — nutze die Download-Schaltfläche unten.');
       setAiExportCopyStatus('failed');
       setAiExportCopyError(msg);
       triggerToast(
         _t(
           'فشل النسخ للحافظة — استخدم زر التحميل كبديل',
           'Clipboard copy failed — use Download fallback'
-        )
+        , 'Kopieren fehlgeschlagen — Download-Alternative nutzen')
       );
     }
   };
@@ -894,7 +927,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
         _t(
           `تم تحميل ملف الاجتماعات (.${ext}) بنجاح`,
           `Downloaded meetings export (.${ext})`
-        )
+        , `Meeting-Export heruntergeladen (.${ext})`)
       );
     }
   };
@@ -922,15 +955,15 @@ export const ZoomIntegrationsManager: React.FC = () => {
             _t(
               'جاري التحويل إلى Google لإتمام ربط التقويم...',
               'Redirecting to Google to complete Calendar authorization...'
-            )
+            , 'Weiterleitung zu Google, um die Kalender-Autorisierung abzuschließen...')
           );
           return;
         }
         const errMsg =
           authRes.error ||
           (authRes.cancelled
-            ? _t('تم إلغاء تفويض Google Calendar', 'Google Calendar authorization was cancelled.')
-            : _t('فشل تفويض Google Calendar', 'Google Calendar authorization failed'));
+            ? _t('تم إلغاء تفويض Google Calendar', 'Google Calendar authorization was cancelled.', 'Google Kalender-Autorisierung abgebrochen.')
+            : _t('فشل تفويض Google Calendar', 'Google Calendar authorization failed', 'Google Kalender-Autorisierung fehlgeschlagen'));
         setLastCalendarSyncResult({
           success: false,
           errorCode: authRes.code,
@@ -973,14 +1006,36 @@ export const ZoomIntegrationsManager: React.FC = () => {
         }
       }
 
-      await applyZoomWorkspaceSnapshot({
+      const calendarHistory =
+        livePreviewSummary.reconciledHistory.length > 0
+          ? [...livePreviewSummary.reconciledHistory, ...zoomMeetingHistory]
+          : undefined;
+      const persistRes = await applyZoomWorkspaceSnapshot({
         sessions: syncRes.sessions,
-        history:
-          livePreviewSummary.reconciledHistory.length > 0
-            ? [...livePreviewSummary.reconciledHistory, ...zoomMeetingHistory]
-            : undefined
+        history: calendarHistory
       });
       setLastCalendarSyncResult(syncRes);
+      if (!persistRes.ok || !persistRes.verified) {
+        // calendar #12: remote events exist but the local
+        // session->event bindings were not saved — never claim a
+        // clean sync; keep the modal open with the retry-save flow.
+        const errMsg =
+          persistRes.error ||
+          _t(
+            'تمت المزامنة على Google لكن تعذّر حفظ الربط محلياً — اضغط إعادة محاولة الحفظ',
+            'Synced to Google but the local binding was not saved — click retry save',
+            'Mit Google synchronisiert, aber lokale Speicherung fehlgeschlagen — bitte erneut speichern'
+          );
+        setPendingPersistRetry({
+          sessions: syncRes.sessions,
+          records: zoomMeetingRecords,
+          history: calendarHistory || zoomMeetingHistory,
+          error: errMsg
+        });
+        triggerToast(errMsg);
+        return;
+      }
+      setPendingPersistRetry(null);
 
       if (syncRes.failedCount > 0) {
         const firstErr = syncRes.errors[0]?.error;
@@ -990,14 +1045,14 @@ export const ZoomIntegrationsManager: React.FC = () => {
             : _t(
                 `مزامنة التقويم: ${syncRes.createdCount} جديد، ${syncRes.updatedCount} محدث، ${syncRes.failedCount} فشل`,
                 `Calendar sync: ${syncRes.createdCount} created, ${syncRes.updatedCount} updated, ${syncRes.failedCount} failed`
-              )
+              , `Kalender-Sync: ${syncRes.createdCount} erstellt, ${syncRes.updatedCount} aktualisiert, ${syncRes.failedCount} fehlgeschlagen`)
         );
         // Keep modal open so the teacher immediately sees the exact error details and can retry or reconnect
       } else {
         setCalendarConfirmOpen(false);
         setCalendarTargetSession(null);
         const delPart = syncRes.deletedCount
-          ? _t(`، ${syncRes.deletedCount} محذوف`, `, ${syncRes.deletedCount} removed`)
+          ? _t(`، ${syncRes.deletedCount} محذوف`, `, ${syncRes.deletedCount} removed`, `, ${syncRes.deletedCount} entfernt`)
           : '';
         triggerToast(
           _t(
@@ -1039,7 +1094,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
           _t(
             'توجد أكثر من نتيجة أو تطابق غير مؤكد — يرجى اختيار الاجتماع الصحيح للربط بدون تكرار',
             'Ambiguous Zoom meeting match — please select the right meeting to link without duplicating'
-          )
+          , 'Mehrdeutiges Zoom-Meeting — bitte das richtige Meeting zum Verknüpfen wählen, ohne Duplikate')
         );
         return;
       }
@@ -1051,7 +1106,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
       });
       setMeta(loadZoomUiMeta());
       if (!persistRes.ok || !persistRes.verified) {
-        const errMsg = persistRes.error || _t('تعذر حفظ ربط Zoom محلياً — اضغط إعادة المحاولة', 'Failed to verify Zoom save locally — click retry');
+        const errMsg = persistRes.error || _t('تعذر حفظ ربط Zoom محلياً — اضغط إعادة المحاولة', 'Failed to verify Zoom save locally — click retry', 'Zoom-Speicherung lokal nicht geprüft — Erneut versuchen tippen');
         setPendingPersistRetry({
           sessions: res.sessions,
           records: res.records,
@@ -1066,9 +1121,9 @@ export const ZoomIntegrationsManager: React.FC = () => {
       triggerToast(
         res.ok
           ? res.outcome === 'linked_existing'
-            ? _t(`تم التحقق وربط الاجتماع الموجود: ${syncedTitle}`, `Verified & linked existing meeting: ${syncedTitle}`)
-            : _t(`تمت المزامنة وحفظ الربط: ${syncedTitle}`, `Synced & verified save: ${syncedTitle}`)
-          : res.error || _t('فشل المزامنة', 'Sync failed')
+            ? _t(`تم التحقق وربط الاجتماع الموجود: ${syncedTitle}`, `Verified & linked existing meeting: ${syncedTitle}`, `Geprüft & vorhandenes Meeting verknüpft: ${syncedTitle}`)
+            : _t(`تمت المزامنة وحفظ الربط: ${syncedTitle}`, `Synced & verified save: ${syncedTitle}`, `Synchronisiert & Speicherung geprüft: ${syncedTitle}`)
+          : res.error || _t('فشل المزامنة', 'Sync failed', 'Synchronisierung fehlgeschlagen')
       );
     } finally {
       setBusySessionId(null);
@@ -1097,7 +1152,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
           });
         }, 60000);
       } else {
-        triggerToast(res.error || _t('تعذر فتح رابط المضيف', 'Could not fetch host start URL'));
+        triggerToast(res.error || _t('تعذر فتح رابط المضيف', 'Could not fetch host start URL', 'Host-Startlink fehlgeschlagen'));
       }
     } finally {
       setBusySessionId(null);
@@ -1111,7 +1166,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
       await navigator.clipboard.writeText(url);
       setCopiedSessionId(session.id);
       setTimeout(() => setCopiedSessionId((prev) => (prev === session.id ? null : prev)), 2000);
-      triggerToast(_t('تم نسخ الرابط', 'Join link copied'));
+      triggerToast(_t('تم نسخ الرابط', 'Join link copied', 'Beitrittslink kopiert'));
     } catch {
       triggerToast(url);
     }
@@ -1137,13 +1192,13 @@ export const ZoomIntegrationsManager: React.FC = () => {
       history: res.history
     });
     if (!persistRes.ok || !persistRes.verified) {
-      setManualUrlError(persistRes.error || _t('فشل حفظ الرابط محلياً', 'Failed to persist link locally'));
+      setManualUrlError(persistRes.error || _t('فشل حفظ الرابط محلياً', 'Failed to persist link locally', 'Link konnte lokal nicht gespeichert werden'));
       return;
     }
     setManualModalSession(null);
     setManualUrlInput('');
     setManualUrlError(null);
-    triggerToast(_t('تم تحديث الرابط اليدوي وأرشفة الرابط السابق', 'Manual link saved & previous archived'));
+    triggerToast(_t('تم تحديث الرابط اليدوي وأرشفة الرابط السابق', 'Manual link saved & previous archived', 'Manueller Link gespeichert & vorheriger archiviert'));
   };
 
   const getSessionSyncLabel = (session: GroupWeeklySession): { text: string; toneClass: string } => {
@@ -1248,19 +1303,27 @@ export const ZoomIntegrationsManager: React.FC = () => {
   const calendarActionLabel = (action: 'create' | 'update' | 'delete' | 'skip_synced') => {
     switch (action) {
       case 'create':
-        return { text: _t('إنشاء', 'Create'), cls: 'text-emerald-600 dark:text-emerald-400' };
+        return { text: _t('إنشاء', 'Create', 'Erstellen'), cls: 'text-emerald-600 dark:text-emerald-400' };
       case 'update':
-        return { text: _t('تحديث', 'Update'), cls: 'text-amber-600 dark:text-amber-400' };
+        return { text: _t('تحديث', 'Update', 'Aktualisieren'), cls: 'text-amber-600 dark:text-amber-400' };
       case 'delete':
-        return { text: _t('حذف محذوفة', 'Remove'), cls: 'text-rose-600 dark:text-rose-400' };
+        return { text: _t('حذف محذوفة', 'Remove', 'Entfernen'), cls: 'text-rose-600 dark:text-rose-400' };
       default:
-        return { text: _t('متزامن', 'Synced'), cls: 'text-text-muted' };
+        return { text: _t('متزامن', 'Synced', 'Synchronisiert'), cls: 'text-text-muted' };
     }
   };
 
   const totalPendingCalendarOps =
     calendarPreview.createCount + calendarPreview.updateCount + calendarPreview.deleteCount;
 
+  const zoomPreviewRef = useRef<HTMLDivElement | null>(null);
+  useDialogFocus(zoomPreviewRef, !!(previewMode && previewData)); // Fix165-L
+  const zoomCalConfirmRef = useRef<HTMLDivElement | null>(null);
+  useDialogFocus(zoomCalConfirmRef, calendarConfirmOpen); // Fix165-L
+  const zoomManualRef = useRef<HTMLDivElement | null>(null);
+  useDialogFocus(zoomManualRef, !!manualModalSession); // Fix165-L
+  const zoomAiExportRef = useRef<HTMLDivElement | null>(null);
+  useDialogFocus(zoomAiExportRef, !!(aiExportModalOpen && aiMeetingExportPayload)); // Fix165-L
   return (
     <div dir={isRtl ? 'rtl' : 'ltr'} className="space-y-3.5">
       {/* Clean 3-Tab Segmented Workspace Navigation */}
@@ -1268,7 +1331,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
         <button
           type="button"
           onClick={() => setActiveTab('overview')}
-          className={`min-h-[38px] px-2.5 py-1.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer whitespace-nowrap border ${
+          className={`min-h-[44px] px-2.5 py-1.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer whitespace-nowrap border ${
             activeTab === 'overview'
               ? 'bg-surface text-primary shadow-2xs border-surface-border'
               : 'text-text-muted hover:text-text-main border-transparent'
@@ -1281,7 +1344,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
         <button
           type="button"
           onClick={() => setActiveTab('sessions')}
-          className={`min-h-[38px] px-2.5 py-1.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer whitespace-nowrap border ${
+          className={`min-h-[44px] px-2.5 py-1.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer whitespace-nowrap border ${
             activeTab === 'sessions'
               ? 'bg-surface text-primary shadow-2xs border-surface-border'
               : 'text-text-muted hover:text-text-main border-transparent'
@@ -1295,7 +1358,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
         <button
           type="button"
           onClick={() => setActiveTab('cleanup')}
-          className={`min-h-[38px] px-2.5 py-1.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer whitespace-nowrap border ${
+          className={`min-h-[44px] px-2.5 py-1.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer whitespace-nowrap border ${
             activeTab === 'cleanup'
               ? 'bg-surface text-primary shadow-2xs border-surface-border'
               : 'text-text-muted hover:text-text-main border-transparent'
@@ -1306,6 +1369,31 @@ export const ZoomIntegrationsManager: React.FC = () => {
         </button>
       </div>
 
+      {/* calendar #8: Zoom series run out after 50 occurrences while
+          Google Calendar keeps reminding — warn before it lapses. */}
+      {!previewMode && findExpiringZoomSeries(groupWeeklySessions || []).length > 0 && (
+        <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-800 dark:text-amber-300">
+          <div className="font-bold">
+            {_t(
+              'سلسلة اجتماعات Zoom قربت تخلص (حد Zoom هو 50 مرة) — أعد مزامنة الجلسة لتجديدها',
+              'Zoom series expiring (Zoom caps a series at 50 occurrences) — re-sync the session to renew it',
+              'Zoom-Serie läuft aus (max. 50 Termine) — Sitzung erneut synchronisieren'
+            )}
+          </div>
+          <ul className="mt-1 space-y-0.5">
+            {findExpiringZoomSeries(groupWeeklySessions || []).map(({ session, expiresAt, expired }) => (
+              <li key={session.id}>
+                {session.standardizedTitle} —{' '}
+                {expired
+                  ? _t('انتهت في', 'ended', 'endete am')
+                  : _t('آخر مرة في', 'last occurrence', 'letzter Termin')}{' '}
+                {expiresAt.slice(0, 10)}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       {/* Durable Persistence Retry Alert (if local save failed after Zoom sync) */}
       {pendingPersistRetry && !previewMode && (
         <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-700 dark:text-rose-300">
@@ -1313,7 +1401,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
             <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
             <div className="min-w-0">
               <div className="font-bold">
-                {_t('لم يتم تأكيد حفظ ربط Zoom محلياً بعد', 'Zoom link save not yet verified locally')}
+                {_t('لم يتم تأكيد حفظ ربط Zoom محلياً بعد', 'Zoom link save not yet verified locally', 'Zoom-Link-Speicherung lokal noch nicht geprüft')}
               </div>
               <div className="text-[11px] opacity-90">{pendingPersistRetry.error}</div>
             </div>
@@ -1322,9 +1410,9 @@ export const ZoomIntegrationsManager: React.FC = () => {
             type="button"
             disabled={isRetryingPersist}
             onClick={handleRetryPersistSnapshot}
-            className="min-h-[34px] px-3 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50 shrink-0"
+            className="min-h-[44px] px-3 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50 shrink-0"
           >
-            {isRetryingPersist ? _t('جاري الحفظ...', 'Retrying...') : _t('إعادة محاولة الحفظ', 'Retry Save')}
+            {isRetryingPersist ? _t('جاري الحفظ...', 'Retrying...', 'Erneuter Versuch...') : _t('إعادة محاولة الحفظ', 'Retry Save', 'Speichern erneut versuchen')}
           </button>
         </div>
       )}
@@ -1339,14 +1427,13 @@ export const ZoomIntegrationsManager: React.FC = () => {
                 {_t(
                   `اختر الاجتماع المطابق لربطه بدون إنشاء نسخة مكررة (${ambiguousMatches.length})`,
                   `Select existing Zoom meeting to link without duplicates (${ambiguousMatches.length})`
-                )}
+                , `Vorhandenes Zoom-Meeting ohne Duplikate verknüpfen (${ambiguousMatches.length})`)}
               </span>
             </div>
             <button
               type="button"
               onClick={() => setAmbiguousMatches([])}
-              className="text-text-muted hover:text-text-main p-1 cursor-pointer"
-            >
+              className="text-text-muted hover:text-text-main p-1 cursor-pointer" aria-label={_t('إغلاق', 'Close', 'Schließen')}>
               <X className="w-3.5 h-3.5" />
             </button>
           </div>
@@ -1370,9 +1457,9 @@ export const ZoomIntegrationsManager: React.FC = () => {
                           type="button"
                           disabled={linkingCandidateKey !== null}
                           onClick={() => handleSelectAmbiguousCandidate(item, cand)}
-                          className="min-h-[30px] px-2.5 rounded-lg bg-primary text-primary-fg text-[11px] font-bold shrink-0 cursor-pointer disabled:opacity-50"
+                          className="min-h-[44px] px-2.5 rounded-lg bg-primary text-primary-fg text-[11px] font-bold shrink-0 cursor-pointer disabled:opacity-50"
                         >
-                          {linkingCandidateKey === key ? _t('جاري الربط...', 'Linking...') : _t('ربط هذا الاجتماع', 'Link Meeting')}
+                          {linkingCandidateKey === key ? _t('جاري الربط...', 'Linking...', 'Verknüpfen...') : _t('ربط هذا الاجتماع', 'Link Meeting', 'Meeting verknüpfen')}
                         </button>
                       </div>
                     );
@@ -1398,7 +1485,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
               <div className="mt-1 text-lg font-bold text-text-main tabular-nums">
                 {metrics.total}
                 <span className="text-xs font-normal text-text-muted mx-1.5">
-                  · {activeOnlineGroups.length} {_t('مجموعة', 'groups')}
+                  · {activeOnlineGroups.length} {_t('مجموعة', 'groups', 'Gruppen')}
                 </span>
               </div>
             </div>
@@ -1474,7 +1561,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
                           _t(
                             'اجتماعات أسبوعية موحدة تلقائياً',
                             'Standardized recurring meetings'
-                          )}
+                          , 'Standardisierte wiederkehrende Meetings')}
                       </p>
                     </div>
                   </div>
@@ -1482,10 +1569,10 @@ export const ZoomIntegrationsManager: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => setShowZoomCredentials((v) => !v)}
-                    className="min-h-[36px] px-2.5 rounded-lg text-xs font-semibold text-text-muted hover:text-text-main hover:bg-surface-hover flex items-center gap-1 cursor-pointer shrink-0"
+                    className="min-h-[44px] px-2.5 rounded-lg text-xs font-semibold text-text-muted hover:text-text-main hover:bg-surface-hover flex items-center gap-1 cursor-pointer shrink-0"
                   >
                     <Key className="w-3.5 h-3.5" />
-                    <span>{showZoomCredentials ? _t('إخفاء', 'Hide') : _t('الإعدادات', 'Setup')}</span>
+                    <span>{showZoomCredentials ? _t('إخفاء', 'Hide', 'Ausblenden') : _t('الإعدادات', 'Setup', 'Einrichten')}</span>
                     {showZoomCredentials ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
                   </button>
                 </div>
@@ -1494,7 +1581,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-surface-border text-xs">
                   <div className="flex items-center gap-1.5 text-text-muted">
                     <Globe className="w-3.5 h-3.5 shrink-0" />
-                    <span>{_t('المنطقة الزمنية', 'Timezone')}</span>
+                    <span>{_t('المنطقة الزمنية', 'Timezone', 'Zeitzone')}</span>
                   </div>
                   <div className="flex items-center gap-1.5">
                     {!customTimezoneMode ? (
@@ -1510,14 +1597,14 @@ export const ZoomIntegrationsManager: React.FC = () => {
                         }}
                         disabled={isSavingTimezone}
                         dir="ltr"
-                        className="min-h-[36px] px-2.5 rounded-lg bg-surface-hover border border-surface-border text-xs font-mono text-text-main focus:outline-none focus:border-primary"
+                        className="min-h-[44px] px-2.5 rounded-lg bg-surface-hover border border-surface-border text-xs font-mono text-text-main focus:outline-none focus:border-primary"
                       >
                         {COMMON_TIMEZONES.map((tz) => (
                           <option key={tz} value={tz}>
                             {tz}
                           </option>
                         ))}
-                        <option value="__custom__">{_t('أخرى...', 'Custom...')}</option>
+                        <option value="__custom__">{_t('أخرى...', 'Custom...', 'Benutzerdefiniert...')}</option>
                       </select>
                     ) : (
                       <div className="flex items-center gap-1.5">
@@ -1527,15 +1614,15 @@ export const ZoomIntegrationsManager: React.FC = () => {
                           value={timezoneInput}
                           onChange={(e) => setTimezoneInput(e.target.value)}
                           placeholder="Africa/Cairo"
-                          className="min-h-[36px] w-36 px-2.5 rounded-lg bg-surface-hover border border-surface-border text-xs font-mono text-text-main focus:outline-none focus:border-primary"
+                          className="min-h-[44px] w-36 px-2.5 rounded-lg bg-surface-hover border border-surface-border text-xs font-mono text-text-main focus:outline-none focus:border-primary"
                         />
                         <button
                           type="button"
                           onClick={() => handleSaveTimezone()}
                           disabled={isSavingTimezone}
-                          className="min-h-[36px] px-2.5 rounded-lg bg-primary text-primary-fg text-xs font-bold cursor-pointer disabled:opacity-50"
+                          className="min-h-[44px] px-2.5 rounded-lg bg-primary text-primary-fg text-xs font-bold cursor-pointer disabled:opacity-50"
                         >
-                          {_t('حفظ', 'Save')}
+                          {_t('حفظ', 'Save', 'OK')}
                         </button>
                       </div>
                     )}
@@ -1549,7 +1636,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
                       {_t(
                         `خطة Zoom Basic (حد 40 دقيقة) تنطبق على ${basicPlanAffectedSessions.length} حصة أطول من 40 دقيقة.`,
                         `Zoom Basic 40-min cap applies to ${basicPlanAffectedSessions.length} session(s) over 40 min.`
-                      )}
+                      , `Zoom-Basic-40-Min.-Limit gilt für ${basicPlanAffectedSessions.length} Sitzung(en) über 40 Min.`)}
                     </span>
                   </p>
                 )}
@@ -1568,10 +1655,10 @@ export const ZoomIntegrationsManager: React.FC = () => {
                   >
                     <div className="grid grid-cols-1 gap-2">
                       <div>
-                        <label className="text-[11px] font-semibold text-text-muted block mb-1">
+                        <label htmlFor="fld-zoomintegrationsmanager-1" className="text-[11px] font-semibold text-text-muted block mb-1">
                           Account ID {meta.maskedAccountId ? `(${meta.maskedAccountId})` : ''}
                         </label>
-                        <input
+                        <input id="fld-zoomintegrationsmanager-1"
                           type="text"
                           dir="ltr"
                           autoComplete="off"
@@ -1579,17 +1666,17 @@ export const ZoomIntegrationsManager: React.FC = () => {
                           onChange={(e) => setAccountIdInput(e.target.value)}
                           placeholder={
                             meta.hasCredentials
-                              ? _t('محفوظ — أدخل للاستبدال', 'Saved — enter to replace')
+                              ? _t('محفوظ — أدخل للاستبدال', 'Saved — enter to replace', 'Gespeichert — zum Ersetzen eingeben')
                               : 'Zoom Account ID'
                           }
                           className="w-full min-h-[44px] px-3 rounded-xl bg-surface-hover border border-surface-border text-xs font-mono text-text-main focus:outline-none focus:border-primary"
                         />
                       </div>
                       <div>
-                        <label className="text-[11px] font-semibold text-text-muted block mb-1">
+                        <label htmlFor="fld-zoomintegrationsmanager-2" className="text-[11px] font-semibold text-text-muted block mb-1">
                           Client ID {meta.maskedClientId ? `(${meta.maskedClientId})` : ''}
                         </label>
-                        <input
+                        <input id="fld-zoomintegrationsmanager-2"
                           type="text"
                           dir="ltr"
                           autoComplete="off"
@@ -1597,17 +1684,17 @@ export const ZoomIntegrationsManager: React.FC = () => {
                           onChange={(e) => setClientIdInput(e.target.value)}
                           placeholder={
                             meta.hasCredentials
-                              ? _t('محفوظ — أدخل للاستبدال', 'Saved — enter to replace')
+                              ? _t('محفوظ — أدخل للاستبدال', 'Saved — enter to replace', 'Gespeichert — zum Ersetzen eingeben')
                               : 'Zoom Client ID'
                           }
                           className="w-full min-h-[44px] px-3 rounded-xl bg-surface-hover border border-surface-border text-xs font-mono text-text-main focus:outline-none focus:border-primary"
                         />
                       </div>
                       <div>
-                        <label className="text-[11px] font-semibold text-text-muted block mb-1">
+                        <label htmlFor="fld-zoomintegrationsmanager-3" className="text-[11px] font-semibold text-text-muted block mb-1">
                           Client Secret
                         </label>
-                        <input
+                        <input id="fld-zoomintegrationsmanager-3"
                           type="password"
                           dir="ltr"
                           autoComplete="new-password"
@@ -1615,7 +1702,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
                           onChange={(e) => setClientSecretInput(e.target.value)}
                           placeholder={
                             meta.hasCredentials
-                              ? _t('محفوظ مشفر — أدخل للاستبدال', 'Encrypted in vault — enter to replace')
+                              ? _t('محفوظ مشفر — أدخل للاستبدال', 'Encrypted in vault — enter to replace', 'Im Tresor verschlüsselt — zum Ersetzen eingeben')
                               : 'Zoom Client Secret'
                           }
                           className="w-full min-h-[44px] px-3 rounded-xl bg-surface-hover border border-surface-border text-xs font-mono text-text-main focus:outline-none focus:border-primary"
@@ -1637,8 +1724,8 @@ export const ZoomIntegrationsManager: React.FC = () => {
                         <ShieldCheck className="w-3.5 h-3.5" />
                         <span>
                           {isSavingCreds
-                            ? _t('جاري الحفظ...', 'Saving...')
-                            : _t('حفظ والاتصال', 'Save & Connect')}
+                            ? _t('جاري الحفظ...', 'Saving...', 'Speichern...')
+                            : _t('حفظ والاتصال', 'Save & Connect', 'Speichern & verbinden')}
                         </span>
                       </button>
 
@@ -1651,7 +1738,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
                             className="min-h-[44px] px-3 rounded-xl bg-surface-hover hover:bg-surface border border-surface-border text-text-main text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                           >
                             <RefreshCw className={`w-3.5 h-3.5 ${isTesting ? 'animate-spin' : ''}`} />
-                            <span>{_t('اختبار', 'Test')}</span>
+                            <span>{_t('اختبار', 'Test', 'Test')}</span>
                           </button>
 
                           <button
@@ -1661,7 +1748,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
                             className="min-h-[44px] px-3 rounded-xl text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
-                            <span>{_t('فصل', 'Disconnect')}</span>
+                            <span>{_t('فصل', 'Disconnect', 'Trennen')}</span>
                           </button>
                         </>
                       )}
@@ -1680,7 +1767,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
                     className="flex-1 min-h-[44px] px-3.5 rounded-xl bg-primary hover:bg-primary-hover text-primary-fg text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
                   >
                     <RefreshCw className="w-3.5 h-3.5 shrink-0" />
-                    <span>{_t('توحيد اجتماعات Zoom', 'Standardize Zoom')}</span>
+                    <span>{_t('توحيد اجتماعات Zoom', 'Standardize Zoom', 'Zoom standardisieren')}</span>
                   </button>
 
                   <button
@@ -1690,7 +1777,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
                     className="min-h-[44px] px-3.5 rounded-xl bg-surface-hover hover:bg-surface border border-surface-border text-text-main text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
                   >
                     <PlusCircle className="w-3.5 h-3.5 shrink-0" />
-                    <span>{_t('إنشاء الناقص', 'Create Missing')}</span>
+                    <span>{_t('إنشاء الناقص', 'Create Missing', 'Fehlende erstellen')}</span>
                   </button>
                 </div>
 
@@ -1707,11 +1794,11 @@ export const ZoomIntegrationsManager: React.FC = () => {
                         ? _t(
                             `جاري إلغاء غرفة الانتظار (${waitingRoomProgress.completed}/${waitingRoomProgress.total})...`,
                             `Disabling Waiting Room (${waitingRoomProgress.completed}/${waitingRoomProgress.total})...`
-                          )
+                          , `Warteraum wird deaktiviert (${waitingRoomProgress.completed}/${waitingRoomProgress.total})...`)
                         : _t(
                             `إلغاء غرفة الانتظار لجميع الاجتماعات (${apiManagedSessionsCount})`,
                             `Disable Waiting Room on all meetings (${apiManagedSessionsCount})`
-                          )}
+                          , `Warteraum bei allen Meetings deaktivieren (${apiManagedSessionsCount})`)}
                     </span>
                   </button>
                 )}
@@ -1739,7 +1826,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
                           : _t(
                               'مزامنة الحصص الأسبوعية تلقائياً بدون تكرار',
                               'Sync recurring sessions without duplicates'
-                            )}
+                            , 'Wiederkehrende Sitzungen ohne Duplikate synchronisieren')}
                       </p>
                     </div>
                   </div>
@@ -1748,11 +1835,11 @@ export const ZoomIntegrationsManager: React.FC = () => {
                     type="button"
                     data-testid="disconnect-google-calendar-btn"
                     onClick={handleDisconnectGoogleCalendar}
-                    className="min-h-[36px] px-2.5 rounded-lg text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 border border-rose-500/20 cursor-pointer shrink-0 whitespace-nowrap"
+                    className="min-h-[44px] px-2.5 rounded-lg text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 border border-rose-500/20 cursor-pointer shrink-0 whitespace-nowrap"
                   >
                     {isDisconnectingCalendar
-                      ? _t('جاري الفصل...', 'Disconnecting...')
-                      : _t('فصل Google Calendar', 'Disconnect Google Calendar')}
+                      ? _t('جاري الفصل...', 'Disconnecting...', 'Trennen...')
+                      : _t('فصل Google Calendar', 'Disconnect Google Calendar', 'Google Kalender trennen')}
                   </button>
                 </div>
 
@@ -1778,7 +1865,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
                     {_t(
                       `سيتم تنظيف ${metrics.deletedOrphanCalEvents} حدث محذوف تلقائياً عند المزامنة القادمة.`,
                       `${metrics.deletedOrphanCalEvents} deleted session event(s) will be removed automatically on next sync.`
-                    )}
+                    , `${metrics.deletedOrphanCalEvents} gelöschte Sitzungstermin(e) werden bei der nächsten Synchronisierung automatisch entfernt.`)}
                   </p>
                 )}
 
@@ -1795,7 +1882,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
                       {_t(
                         `آخر مزامنة: ${lastCalendarSyncResult.createdCount} جديد · ${lastCalendarSyncResult.updatedCount} محدث${lastCalendarSyncResult.deletedCount ? ` · ${lastCalendarSyncResult.deletedCount} محذوف` : ''}${lastCalendarSyncResult.failedCount > 0 ? ` · ${lastCalendarSyncResult.failedCount} فشل` : ''}`,
                         `Last sync: ${lastCalendarSyncResult.createdCount} created · ${lastCalendarSyncResult.updatedCount} updated${lastCalendarSyncResult.deletedCount ? ` · ${lastCalendarSyncResult.deletedCount} removed` : ''}${lastCalendarSyncResult.failedCount > 0 ? ` · ${lastCalendarSyncResult.failedCount} failed` : ''}`
-                      )}
+                      , `Letzter Sync: ${lastCalendarSyncResult.createdCount} erstellt · ${lastCalendarSyncResult.updatedCount} aktualisiert${lastCalendarSyncResult.deletedCount ? ` · ${lastCalendarSyncResult.deletedCount} entfernt` : ''}${lastCalendarSyncResult.failedCount > 0 ? ` · ${lastCalendarSyncResult.failedCount} fehlgeschlagen` : ''}`)}
                     </div>
                     {lastCalendarSyncResult.errors.length > 0 && (
                       <p className="text-[11px] opacity-90">{lastCalendarSyncResult.errors[0].error}</p>
@@ -1855,10 +1942,10 @@ export const ZoomIntegrationsManager: React.FC = () => {
                       <Calendar className="w-3.5 h-3.5 shrink-0" />
                       <span>
                         {calendarStatusInfo.isPending || isConnectingCalendar
-                          ? _t('إعادة المحاولة / بدء الربط من جديد', 'Reconnect / Start Again')
+                          ? _t('إعادة المحاولة / بدء الربط من جديد', 'Reconnect / Start Again', 'Erneut verbinden / neu starten')
                           : calendarStatusInfo.needsReconnect
-                          ? _t('إعادة ربط Google Calendar', 'Reconnect Calendar')
-                          : _t('ربط Google Calendar', 'Connect Google Calendar')}
+                          ? _t('إعادة ربط Google Calendar', 'Reconnect Calendar', 'Kalender erneut verbinden')
+                          : _t('ربط Google Calendar', 'Connect Google Calendar', 'Google Kalender verbinden')}
                       </span>
                     </button>
                   )}
@@ -1875,7 +1962,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
                     className="min-h-[44px] px-3.5 rounded-xl bg-surface-hover hover:bg-surface border border-surface-border text-text-main text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
                   >
                     <Download className="w-3.5 h-3.5 shrink-0" />
-                    <span>{_t('تصدير .ics', 'Export .ics')}</span>
+                    <span>{_t('تصدير .ics', 'Export .ics', '.ics exportieren')}</span>
                   </button>
                 </div>
 
@@ -1885,9 +1972,9 @@ export const ZoomIntegrationsManager: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => handleConnectGoogleCalendar(true)}
-                      className="w-full min-h-[38px] px-3 rounded-xl text-xs font-medium text-text-muted hover:text-text-main hover:bg-surface-hover cursor-pointer"
+                      className="w-full min-h-[44px] px-3 rounded-xl text-xs font-medium text-text-muted hover:text-text-main hover:bg-surface-hover cursor-pointer"
                     >
-                      {_t('تغيير حساب Google Calendar', 'Switch Google Calendar account')}
+                      {_t('تغيير حساب Google Calendar', 'Switch Google Calendar account', 'Google-Kalender-Konto wechseln')}
                     </button>
                   )}
               </div>
@@ -1902,13 +1989,13 @@ export const ZoomIntegrationsManager: React.FC = () => {
               </div>
               <div className="min-w-0">
                 <h3 className="text-sm font-bold text-text-main">
-                  {_t('تصدير جميع بيانات الاجتماعات للذكاء الاصطناعي', 'Full Meeting Data Export for AI')}
+                  {_t('تصدير جميع بيانات الاجتماعات للذكاء الاصطناعي', 'Full Meeting Data Export for AI', 'Vollständiger Meeting-Datenexport für KI')}
                 </h3>
                 <p className="text-xs text-text-muted">
                   {_t(
                     'نسخ أو تحميل جميع الحصص القادمة (الأونلاين والأوفلاين والمتكررة) بصيغة JSON أو Markdown جاهزة للاستخدام.',
                     'Preview, copy, or download all upcoming recurring, edited, online & offline meetings as structured JSON or Markdown.'
-                  )}
+                  , 'Alle kommenden wiederkehrenden, bearbeiteten, Online- & Offline-Meetings als strukturiertes JSON oder Markdown ansehen, kopieren oder herunterladen.')}
                 </p>
               </div>
             </div>
@@ -1919,7 +2006,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
               className="min-h-[44px] px-4 rounded-xl bg-surface-hover hover:bg-surface border border-surface-border text-text-main text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
             >
               <Copy className="w-3.5 h-3.5 shrink-0 text-primary" />
-              <span>{_t('نسخ كل بيانات الاجتماعات للـ AI', 'Copy All Meeting Data for AI')}</span>
+              <span>{_t('نسخ كل بيانات الاجتماعات للـ AI', 'Copy All Meeting Data for AI', 'Alle Meeting-Daten für KI kopieren')}</span>
             </button>
           </div>
         </div>
@@ -1942,7 +2029,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder={_t('ابحث باسم المجموعة أو الموعد...', 'Search group or session...')}
+                placeholder={_t('ابحث باسم المجموعة أو الموعد...', 'Search group or session...', 'Gruppe oder Sitzung suchen...')}
                 className={`w-full min-h-[44px] rounded-xl bg-surface border border-surface-border text-xs font-medium text-text-main placeholder:text-text-muted/70 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-colors ${
                   isRtl ? 'pr-8.5 pl-3' : 'pl-8.5 pr-3'
                 }`}
@@ -1952,19 +2039,19 @@ export const ZoomIntegrationsManager: React.FC = () => {
             <div className="flex items-center gap-1 bg-surface-hover p-1 rounded-xl border border-surface-border overflow-x-auto hide-scrollbar">
               {(
                 [
-                  { id: 'all', label: _t('الكل', 'All') },
-                  { id: 'needs_update', label: _t('تحديث', 'Update') },
-                  { id: 'pending', label: _t('انتظار', 'Pending') },
-                  { id: 'synced', label: _t('متزامن', 'Synced') },
-                  { id: 'manual', label: _t('يدوي', 'Manual') },
-                  { id: 'error', label: _t('خطأ', 'Error') }
+                  { id: 'all', label: _t('الكل', 'All', 'Alle') },
+                  { id: 'needs_update', label: _t('تحديث', 'Update', 'Aktualisieren') },
+                  { id: 'pending', label: _t('انتظار', 'Pending', 'Ausstehend') },
+                  { id: 'synced', label: _t('متزامن', 'Synced', 'Synchronisiert') },
+                  { id: 'manual', label: _t('يدوي', 'Manual', 'Manuell') },
+                  { id: 'error', label: _t('خطأ', 'Error', 'Fehler') }
                 ] as const
               ).map((tab) => (
                 <button
                   key={tab.id}
                   type="button"
                   onClick={() => setStatusFilter(tab.id)}
-                  className={`min-h-[34px] px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 transition-all cursor-pointer border ${
+                  className={`min-h-[44px] px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 transition-all cursor-pointer border ${
                     statusFilter === tab.id
                       ? 'bg-surface text-primary border-surface-border shadow-2xs'
                       : 'border-transparent text-text-muted hover:text-text-main hover:bg-surface/50'
@@ -1980,13 +2067,13 @@ export const ZoomIntegrationsManager: React.FC = () => {
           {displayedSessions.length === 0 ? (
             <div className="rounded-2xl bg-surface border border-surface-border p-8 text-center space-y-2">
               <p className="text-sm font-semibold text-text-main">
-                {_t('لا توجد حصص مطابقة للفلتر الحالي', 'No sessions match the current filter')}
+                {_t('لا توجد حصص مطابقة للفلتر الحالي', 'No sessions match the current filter', 'Keine Sitzungen entsprechen dem aktuellen Filter')}
               </p>
               <p className="text-xs text-text-muted">
                 {_t(
                   'أضف مواعيد أسبوعية للمجموعات الأونلاين أو اضغط "توحيد اجتماعات Zoom" من تبويب المزامنة.',
                   'Add weekly schedules to online groups or run Standardize Zoom from the Sync Hub tab.'
-                )}
+                , 'Füge Online-Gruppen Wochenpläne hinzu oder führe Zoom standardisieren im Sync-Hub aus.')}
               </p>
             </div>
           ) : (
@@ -2022,18 +2109,18 @@ export const ZoomIntegrationsManager: React.FC = () => {
                                 : 'text-text-muted'
                             }`}
                           >
-                            {_t('التقويم', 'Cal')}:{' '}
+                            {_t('التقويم', 'Cal', 'Kal.')}:{' '}
                             {calSynced
-                              ? _t('متزامن', 'Synced')
+                              ? _t('متزامن', 'Synced', 'Synchronisiert')
                               : calNeedsUpdate
-                              ? _t('يحتاج تحديث', 'Update')
+                              ? _t('يحتاج تحديث', 'Update', 'Aktualisieren')
                               : session.calendarSyncStatus === 'error'
-                              ? _t('خطأ', 'Error')
-                              : _t('غير مضاف', 'Not synced')}
+                              ? _t('خطأ', 'Error', 'Fehler')
+                              : _t('غير مضاف', 'Not synced', 'Nicht synchronisiert')}
                           </span>
                           <span>·</span>
                           <span>
-                            {session.durationMinutes} {_t('د', 'm')}
+                            {session.durationMinutes} {_t('د', 'm', 'm')}
                           </span>
                           {session.zoomMeetingId && (
                             <>
@@ -2053,10 +2140,10 @@ export const ZoomIntegrationsManager: React.FC = () => {
                             type="button"
                             onClick={() => handleRowHostStart(session)}
                             disabled={isBusy}
-                            className="min-h-[38px] px-3 rounded-xl bg-primary hover:bg-primary-hover text-primary-fg text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                            className="min-h-[44px] px-3 rounded-xl bg-primary hover:bg-primary-hover text-primary-fg text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                           >
                             <ExternalLink className="w-3.5 h-3.5" />
-                            <span>{_t('بدء', 'Host')}</span>
+                            <span>{_t('بدء', 'Host', 'Host')}</span>
                           </button>
                         )}
 
@@ -2065,10 +2152,10 @@ export const ZoomIntegrationsManager: React.FC = () => {
                             href={hostUrl}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="min-h-[38px] px-3 rounded-xl bg-primary-soft border border-primary-border text-primary text-xs font-bold flex items-center gap-1.5"
+                            className="min-h-[44px] px-3 rounded-xl bg-primary-soft border border-primary-border text-primary text-xs font-bold flex items-center gap-1.5"
                           >
                             <ExternalLink className="w-3.5 h-3.5" />
-                            <span>{_t('فتح', 'Open')}</span>
+                            <span>{_t('فتح', 'Open', 'Offen')}</span>
                           </a>
                         )}
 
@@ -2077,7 +2164,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
                             type="button"
                             onClick={() => handleRowSync(session)}
                             disabled={isBusy}
-                            className="min-h-[38px] px-2.5 rounded-xl bg-surface-hover hover:bg-surface border border-surface-border text-text-main text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                            className="min-h-[44px] px-2.5 rounded-xl bg-surface-hover hover:bg-surface border border-surface-border text-text-main text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                           >
                             <RefreshCw className={`w-3.5 h-3.5 ${isBusy ? 'animate-spin' : ''}`} />
                             <span>Zoom</span>
@@ -2087,24 +2174,24 @@ export const ZoomIntegrationsManager: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => openCalendarSyncModal(session)}
-                          className="min-h-[38px] px-2.5 rounded-xl bg-surface-hover hover:bg-surface border border-surface-border text-text-main text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                          className="min-h-[44px] px-2.5 rounded-xl bg-surface-hover hover:bg-surface border border-surface-border text-text-main text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
                         >
                           <Calendar className="w-3.5 h-3.5" />
-                          <span>{_t('التقويم', 'Cal')}</span>
+                          <span>{_t('التقويم', 'Cal', 'Kal.')}</span>
                         </button>
 
                         {joinUrl && (
                           <button
                             type="button"
                             onClick={() => handleCopyUrl(session)}
-                            className="min-h-[38px] px-2.5 rounded-xl bg-surface-hover hover:bg-surface border border-surface-border text-text-main text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                            className="min-h-[44px] px-2.5 rounded-xl bg-surface-hover hover:bg-surface border border-surface-border text-text-main text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
                           >
                             {copiedSessionId === session.id ? (
                               <Check className="w-3.5 h-3.5 text-emerald-600" />
                             ) : (
                               <Copy className="w-3.5 h-3.5" />
                             )}
-                            <span>{_t('نسخ', 'Copy')}</span>
+                            <span>{_t('نسخ', 'Copy', 'Kopieren')}</span>
                           </button>
                         )}
 
@@ -2115,8 +2202,8 @@ export const ZoomIntegrationsManager: React.FC = () => {
                             setManualUrlInput(joinUrl || '');
                             setManualUrlError(null);
                           }}
-                          className="min-h-[38px] px-2.5 rounded-xl bg-surface-hover hover:bg-surface border border-surface-border text-text-muted hover:text-text-main text-xs font-semibold flex items-center gap-1 cursor-pointer"
-                          title={_t('تعيين رابط يدوي', 'Set manual link')}
+                          className="min-h-[44px] px-2.5 rounded-xl bg-surface-hover hover:bg-surface border border-surface-border text-text-muted hover:text-text-main text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                          title={_t('تعيين رابط يدوي', 'Set manual link', 'Manuellen Link setzen')}
                         >
                           <Link2 className="w-3.5 h-3.5" />
                         </button>
@@ -2152,29 +2239,28 @@ export const ZoomIntegrationsManager: React.FC = () => {
           MODAL 1: BULK ZOOM MIGRATION PREVIEW & PROGRESS
       ====================================================================== */}
       {previewMode && previewData && (
-        <div className="fixed inset-0 z-[120] bg-black/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+        <div ref={zoomPreviewRef} role="dialog" aria-modal="true" aria-label={_t('معاينة ترحيل Zoom', 'Zoom migration preview', 'Zoom-Migrationsvorschau')} className="fixed inset-0 z-[120] bg-black/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
           <div className="bg-surface border-t sm:border border-surface-border rounded-t-3xl sm:rounded-2xl max-w-2xl w-full p-4 sm:p-5 pb-safe-bottom sm:pb-5 space-y-4 shadow-2xl max-h-[88dvh] flex flex-col">
             <div data-sheet-handle className="w-10 h-1 bg-surface-border rounded-full mx-auto -mt-1 sm:hidden shrink-0" />
             <div className="flex items-center justify-between gap-2">
               <div>
                 <h4 className="text-sm font-bold text-text-main">
                   {previewMode === 'standardize_all'
-                    ? _t('توحيد جميع اجتماعات Zoom', 'Standardize All Zoom Meetings')
-                    : _t('إنشاء اجتماعات Zoom الناقصة فقط', 'Create Missing Zoom Meetings')}
+                    ? _t('توحيد جميع اجتماعات Zoom', 'Standardize All Zoom Meetings', 'Alle Zoom-Meetings standardisieren')
+                    : _t('إنشاء اجتماعات Zoom الناقصة فقط', 'Create Missing Zoom Meetings', 'Fehlende Zoom-Meetings erstellen')}
                 </h4>
                 <p className="text-xs text-text-muted mt-0.5">
                   {_t(
                     'الحصص التاريخية وسجل روابط Grain القديمة محفوظة ولن تتأثر.',
                     'Historical lessons and archived Grain meeting links remain safely preserved.'
-                  )}
+                  , 'Historische Lektionen und archivierte Grain-Links bleiben sicher erhalten.')}
                 </p>
               </div>
               <button
                 type="button"
                 disabled={isMigrating}
                 onClick={() => setPreviewMode(null)}
-                className="min-h-[44px] min-w-[44px] rounded-xl flex items-center justify-center text-text-muted hover:text-text-main hover:bg-surface-hover cursor-pointer disabled:opacity-40"
-              >
+                className="min-h-[44px] min-w-[44px] rounded-xl flex items-center justify-center text-text-muted hover:text-text-main hover:bg-surface-hover cursor-pointer disabled:opacity-40" aria-label={_t('إغلاق', 'Close', 'Schließen')}>
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -2184,7 +2270,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
                 <div className="text-base font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">
                   {previewData.counts.createNew}
                 </div>
-                <div className="text-[11px] text-text-muted">{_t('إنشاء جديد', 'Create')}</div>
+                <div className="text-[11px] text-text-muted">{_t('إنشاء جديد', 'Create', 'Erstellen')}</div>
               </div>
               <div>
                 <div className="text-base font-bold text-amber-600 dark:text-amber-400 tabular-nums">
@@ -2192,13 +2278,13 @@ export const ZoomIntegrationsManager: React.FC = () => {
                     ? previewData.counts.replaceManual + previewData.counts.updateStandardized + previewData.counts.verifyExistingPending
                     : previewData.counts.updateStandardized + previewData.counts.verifyExistingPending}
                 </div>
-                <div className="text-[11px] text-text-muted">{_t('تحقق / تحديث', 'Verify / Update')}</div>
+                <div className="text-[11px] text-text-muted">{_t('تحقق / تحديث', 'Verify / Update', 'Prüfen / aktualisieren')}</div>
               </div>
               <div>
                 <div className="text-base font-bold text-text-main tabular-nums">
                   {previewData.counts.alreadyStandardized}
                 </div>
-                <div className="text-[11px] text-text-muted">{_t('متزامن مسبقاً', 'Synced')}</div>
+                <div className="text-[11px] text-text-muted">{_t('متزامن مسبقاً', 'Synced', 'Synchronisiert')}</div>
               </div>
             </div>
 
@@ -2229,10 +2315,10 @@ export const ZoomIntegrationsManager: React.FC = () => {
                     onClick={() => {
                       abortMigrationRef.current = true;
                     }}
-                    className="min-h-[36px] px-3 rounded-lg bg-amber-600 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                    className="min-h-[44px] px-3 rounded-lg bg-amber-600 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
                   >
                     <PauseCircle className="w-3.5 h-3.5" />
-                    <span>{_t('إيقاف مؤقت', 'Pause')}</span>
+                    <span>{_t('إيقاف مؤقت', 'Pause', 'Pause')}</span>
                   </button>
                 </div>
               </div>
@@ -2242,7 +2328,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
               <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-700 dark:text-rose-300">
                 <div className="min-w-0">
                   <div className="font-bold">
-                    {_t('فشل تأكيد الحفظ المحلي — لم يتم تعليم الجلسات كـ Synced', 'Local save verification failed — sessions not marked Synced')}
+                    {_t('فشل تأكيد الحفظ المحلي — لم يتم تعليم الجلسات كـ Synced', 'Local save verification failed — sessions not marked Synced', 'Prüfung der lokalen Speicherung fehlgeschlagen — Sitzungen nicht als synchronisiert markiert')}
                   </div>
                   <div className="text-[11px] opacity-90">{pendingPersistRetry.error}</div>
                 </div>
@@ -2250,9 +2336,9 @@ export const ZoomIntegrationsManager: React.FC = () => {
                   type="button"
                   disabled={isRetryingPersist}
                   onClick={handleRetryPersistSnapshot}
-                  className="min-h-[34px] px-3 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50 shrink-0"
+                  className="min-h-[44px] px-3 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50 shrink-0"
                 >
-                  {isRetryingPersist ? _t('جاري الحفظ...', 'Retrying...') : _t('إعادة محاولة الحفظ', 'Retry Save')}
+                  {isRetryingPersist ? _t('جاري الحفظ...', 'Retrying...', 'Erneuter Versuch...') : _t('إعادة محاولة الحفظ', 'Retry Save', 'Speichern erneut versuchen')}
                 </button>
               </div>
             )}
@@ -2275,11 +2361,11 @@ export const ZoomIntegrationsManager: React.FC = () => {
                     ? _t(
                         'لم تتم معالجة أي جلسة — لا توجد جلسات ناقصة أو تحتاج تحقق',
                         '0 sessions processed — no missing or pending sessions required action'
-                      )
+                      , '0 Sitzungen verarbeitet — keine fehlenden oder ausstehenden Sitzungen nötig')
                     : _t(
                         `النتيجة: ${migrationResult.succeededCount} نجاح (${migrationResult.linkedExistingCount} ربط موجود · ${migrationResult.createdCount} جديد) · ${migrationResult.ambiguousCount} يحتاج اختيار · ${migrationResult.failedCount} فشل`,
                         `Result: ${migrationResult.succeededCount} succeeded (${migrationResult.linkedExistingCount} linked · ${migrationResult.createdCount} created) · ${migrationResult.ambiguousCount} need selection · ${migrationResult.failedCount} failed`
-                      )}
+                      , `Ergebnis: ${migrationResult.succeededCount} erfolgreich (${migrationResult.linkedExistingCount} verknüpft · ${migrationResult.createdCount} erstellt) · ${migrationResult.ambiguousCount} brauchen Auswahl · ${migrationResult.failedCount} fehlgeschlagen`)}
                 </div>
                 {migrationResult.errors.slice(0, 3).map((e) => (
                   <div key={e.sessionId} className="text-[11px] opacity-90">
@@ -2292,7 +2378,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
             {ambiguousMatches.length > 0 && !isMigrating && (
               <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 space-y-2 text-xs max-h-48 overflow-y-auto">
                 <div className="font-bold text-amber-800 dark:text-amber-200">
-                  {_t('اختر الاجتماع الموجود للربط (بدون حذف أو تعديل اجتماعات Zoom):', 'Select existing Zoom meeting to link (read-only recovery, no deletions):')}
+                  {_t('اختر الاجتماع الموجود للربط (بدون حذف أو تعديل اجتماعات Zoom):', 'Select existing Zoom meeting to link (read-only recovery, no deletions):', 'Vorhandenes Zoom-Meeting zum Verknüpfen wählen (nur Lesen, kein Löschen):')}
                 </div>
                 {ambiguousMatches.map((item) => (
                   <div key={item.sessionId} className="p-2 rounded-lg bg-surface border border-surface-border space-y-1.5">
@@ -2310,9 +2396,9 @@ export const ZoomIntegrationsManager: React.FC = () => {
                             type="button"
                             disabled={linkingCandidateKey !== null}
                             onClick={() => handleSelectAmbiguousCandidate(item, cand)}
-                            className="min-h-[28px] px-2.5 rounded-lg bg-primary text-primary-fg text-[11px] font-bold shrink-0 cursor-pointer disabled:opacity-50"
+                            className="min-h-[44px] px-2.5 rounded-lg bg-primary text-primary-fg text-[11px] font-bold shrink-0 cursor-pointer disabled:opacity-50"
                           >
-                            {linkingCandidateKey === key ? _t('جاري الربط...', 'Linking...') : _t('ربط', 'Link')}
+                            {linkingCandidateKey === key ? _t('جاري الربط...', 'Linking...', 'Verknüpfen...') : _t('ربط', 'Link', 'Verknüpfen')}
                           </button>
                         </div>
                       );
@@ -2330,7 +2416,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
                       {item.standardizedTitle}
                     </div>
                     <div className="text-[11px] text-text-muted tabular-nums">
-                      {item.durationMinutes} {_t('دقيقة', 'min')}
+                      {item.durationMinutes} {_t('دقيقة', 'min', 'Min.')}
                       {item.previousZoomMeetingId ? ` · ID ${item.previousZoomMeetingId}` : ''}
                     </div>
                   </div>
@@ -2346,14 +2432,14 @@ export const ZoomIntegrationsManager: React.FC = () => {
                     }`}
                   >
                     {item.action === 'create_new'
-                      ? _t('إنشاء', 'Create')
+                      ? _t('إنشاء', 'Create', 'Erstellen')
                       : item.action === 'verify_existing_pending'
-                      ? _t('تحقق وربط', 'Verify & Link')
+                      ? _t('تحقق وربط', 'Verify & Link', 'Prüfen & verknüpfen')
                       : item.action === 'replace_manual_with_standardized'
-                      ? _t('استبدال وأرشفة', 'Replace')
+                      ? _t('استبدال وأرشفة', 'Replace', 'Ersetzen')
                       : item.action === 'update_standardized'
-                      ? _t('تحديث', 'Update')
-                      : _t('متزامن', 'Synced')}
+                      ? _t('تحديث', 'Update', 'Aktualisieren')
+                      : _t('متزامن', 'Synced', 'Synchronisiert')}
                   </span>
                 </div>
               ))}
@@ -2366,7 +2452,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
                 onClick={() => setPreviewMode(null)}
                 className="min-h-[44px] px-4 rounded-xl border border-surface-border text-xs font-semibold text-text-main cursor-pointer disabled:opacity-40"
               >
-                {_t('إغلاق', 'Close')}
+                {_t('إغلاق', 'Close', 'Schließen')}
               </button>
 
               {migrationResult && !migrationResult.completed && !migrationResult.noOp && !pendingPersistRetry && !isMigrating && (
@@ -2376,7 +2462,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
                   className="min-h-[44px] px-4 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
                 >
                   <Play className="w-3.5 h-3.5" />
-                  <span>{_t('استكمال الباقي', 'Resume Remaining')}</span>
+                  <span>{_t('استكمال الباقي', 'Resume Remaining', 'Rest fortsetzen')}</span>
                 </button>
               )}
 
@@ -2387,7 +2473,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
                 className="min-h-[44px] px-4 rounded-xl bg-primary hover:bg-primary-hover text-primary-fg text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
               >
                 <CheckCircle2 className="w-3.5 h-3.5" />
-                <span>{isMigrating ? _t('جاري التنفيذ...', 'Running...') : _t('تنفيذ الآن', 'Run Now')}</span>
+                <span>{isMigrating ? _t('جاري التنفيذ...', 'Running...', 'Läuft...') : _t('تنفيذ الآن', 'Run Now', 'Jetzt ausführen')}</span>
               </button>
             </div>
           </div>
@@ -2398,21 +2484,21 @@ export const ZoomIntegrationsManager: React.FC = () => {
           MODAL 2: GOOGLE CALENDAR SYNC CONFIRMATION & LIVE PROGRESS
       ====================================================================== */}
       {calendarConfirmOpen && (
-        <div className="fixed inset-0 z-[120] bg-black/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+        <div ref={zoomCalConfirmRef} role="dialog" aria-modal="true" aria-label={_t('تأكيد مزامنة التقويم', 'Calendar sync confirmation', 'Kalender-Sync bestätigen')} className="fixed inset-0 z-[120] bg-black/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
           <div className="bg-surface border-t sm:border border-surface-border rounded-t-3xl sm:rounded-2xl max-w-lg w-full p-4 sm:p-5 pb-safe-bottom sm:pb-5 space-y-4 shadow-2xl max-h-[88dvh] flex flex-col">
             <div data-sheet-handle className="w-10 h-1 bg-surface-border rounded-full mx-auto -mt-1 sm:hidden shrink-0" />
             <div className="flex items-start justify-between gap-2">
               <div>
                 <h4 className="text-sm font-bold text-text-main">
                   {calendarTargetSession
-                    ? _t('مزامنة حصة واحدة مع تقويم Google', 'Sync Single Session to Google Calendar')
-                    : _t('مزامنة تقويم Google', 'Sync Google Calendar')}
+                    ? _t('مزامنة حصة واحدة مع تقويم Google', 'Sync Single Session to Google Calendar', 'Einzelsitzung mit Google Kalender synchronisieren')
+                    : _t('مزامنة تقويم Google', 'Sync Google Calendar', 'Google Kalender synchronisieren')}
                 </h4>
                 <p className="text-xs text-text-muted mt-0.5">
                   {_t(
                     'يتم تحديث أحداث Glück فقط — أحداثك الشخصية في التقويم لن تُمس.',
                     'Only Glück session events are modified; personal Calendar events stay untouched.'
-                  )}
+                  , 'Nur Glück-Sitzungstermine werden geändert; persönliche Kalendertermine bleiben unberührt.')}
                 </p>
               </div>
               <button
@@ -2422,8 +2508,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
                   setCalendarConfirmOpen(false);
                   setCalendarTargetSession(null);
                 }}
-                className="min-h-[44px] min-w-[44px] rounded-xl flex items-center justify-center text-text-muted hover:text-text-main hover:bg-surface-hover cursor-pointer disabled:opacity-40"
-              >
+                className="min-h-[44px] min-w-[44px] rounded-xl flex items-center justify-center text-text-muted hover:text-text-main hover:bg-surface-hover cursor-pointer disabled:opacity-40" aria-label={_t('إغلاق', 'Close', 'Schließen')}>
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -2438,27 +2523,27 @@ export const ZoomIntegrationsManager: React.FC = () => {
                 <div className="text-base font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">
                   {calendarPreview.createCount}
                 </div>
-                <div className="text-[11px] text-text-muted">{_t('جديد', 'Create')}</div>
+                <div className="text-[11px] text-text-muted">{_t('جديد', 'Create', 'Erstellen')}</div>
               </div>
               <div>
                 <div className="text-base font-bold text-amber-600 dark:text-amber-400 tabular-nums">
                   {calendarPreview.updateCount}
                 </div>
-                <div className="text-[11px] text-text-muted">{_t('تحديث', 'Update')}</div>
+                <div className="text-[11px] text-text-muted">{_t('تحديث', 'Update', 'Aktualisieren')}</div>
               </div>
               {calendarPreview.deleteCount > 0 && (
                 <div>
                   <div className="text-base font-bold text-rose-600 dark:text-rose-400 tabular-nums">
                     {calendarPreview.deleteCount}
                   </div>
-                  <div className="text-[11px] text-text-muted">{_t('إزالة', 'Remove')}</div>
+                  <div className="text-[11px] text-text-muted">{_t('إزالة', 'Remove', 'Entfernen')}</div>
                 </div>
               )}
               <div>
                 <div className="text-base font-bold text-text-main tabular-nums">
                   {calendarPreview.skipSyncedCount}
                 </div>
-                <div className="text-[11px] text-text-muted">{_t('متزامن', 'Synced')}</div>
+                <div className="text-[11px] text-text-muted">{_t('متزامن', 'Synced', 'Synchronisiert')}</div>
               </div>
             </div>
 
@@ -2477,7 +2562,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
                     {_t(
                       `تضمين الحصص الأوفلاين (الحضورية) (${activeOfflineCalendarSessions.length})`,
                       `Include offline (in-person) lessons (${activeOfflineCalendarSessions.length})`
-                    )}
+                    , `Offline-Lektionen (vor Ort) einbeziehen (${activeOfflineCalendarSessions.length})`)}
                   </span>
                 </span>
               </label>
@@ -2497,7 +2582,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
                   {_t(
                     'إعادة مزامنة الحصص المتزامنة مسبقاً أيضاً (مفيد إذا حذفت أحداثاً يدوياً من التقويم)',
                     'Force re-sync already synced sessions too (useful if events were deleted manually)'
-                  )}
+                  , 'Auch bereits synchronisierte Sitzungen erneut synchronisieren (hilfreich, wenn Termine manuell gelöscht wurden)')}
                 </span>
               </label>
             )}
@@ -2507,7 +2592,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
               <div className="p-3 rounded-xl bg-primary-soft border border-primary-border space-y-2">
                 <div className="flex items-center justify-between text-xs gap-2">
                   <span className="font-semibold text-text-main truncate" dir="ltr">
-                    {calendarSyncProgress.title || _t('جاري الاتصال بـ Google Calendar...', 'Connecting to Google Calendar...')}
+                    {calendarSyncProgress.title || _t('جاري الاتصال بـ Google Calendar...', 'Connecting to Google Calendar...', 'Verbindung zu Google Kalender...')}
                   </span>
                   <span className="font-mono tabular-nums text-text-muted shrink-0">
                     {calendarSyncProgress.completed} / {calendarSyncProgress.total}
@@ -2536,7 +2621,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
                     {_t(
                       `فشل مزامنة ${lastCalendarSyncResult.failedCount} عنصر${lastCalendarSyncResult.errorCode ? ` (${lastCalendarSyncResult.errorCode})` : ''}`,
                       `${lastCalendarSyncResult.failedCount} item(s) failed${lastCalendarSyncResult.errorCode ? ` (${lastCalendarSyncResult.errorCode})` : ''}`
-                    )}
+                    , `${lastCalendarSyncResult.failedCount} Element(e) fehlgeschlagen${lastCalendarSyncResult.errorCode ? ` (${lastCalendarSyncResult.errorCode})` : ''}`)}
                   </span>
                 </div>
                 <div className="space-y-1 max-h-28 overflow-y-auto">
@@ -2566,7 +2651,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
                             isOfflineItem ? 'text-primary' : 'text-text-muted'
                           }`}
                         >
-                          {isOfflineItem ? _t('حضوري', 'In-Person') : _t('أونلاين', 'Online')}
+                          {isOfflineItem ? _t('حضوري', 'In-Person', 'Präsenz') : _t('أونلاين', 'Online', 'Online')}
                         </span>
                       </div>
                       {isOfflineItem && item.locationAddress && (
@@ -2589,7 +2674,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
                 }}
                 className="min-h-[44px] px-4 rounded-xl border border-surface-border text-xs font-semibold text-text-main cursor-pointer disabled:opacity-40"
               >
-                {_t('إلغاء', 'Cancel')}
+                {_t('إلغاء', 'Cancel', 'Abbrechen')}
               </button>
 
               {(lastCalendarSyncResult?.scopeInsufficient ||
@@ -2602,7 +2687,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
                   className="min-h-[44px] px-4 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
-                  <span>{_t('إعادة الربط والمزامنة', 'Reconnect & Sync')}</span>
+                  <span>{_t('إعادة الربط والمزامنة', 'Reconnect & Sync', 'Erneut verbinden & synchronisieren')}</span>
                 </button>
               )}
 
@@ -2615,10 +2700,10 @@ export const ZoomIntegrationsManager: React.FC = () => {
                 <Calendar className="w-3.5 h-3.5" />
                 <span>
                   {isSyncingCalendar
-                    ? _t('جاري المزامنة...', 'Syncing...')
+                    ? _t('جاري المزامنة...', 'Syncing...', 'Synchronisiere...')
                     : totalPendingCalendarOps === 0
-                    ? _t('الكل متزامن', 'All Synced')
-                    : _t(`مزامنة (${totalPendingCalendarOps})`, `Sync (${totalPendingCalendarOps})`)}
+                    ? _t('الكل متزامن', 'All Synced', 'Alles synchronisiert')
+                    : _t(`مزامنة (${totalPendingCalendarOps})`, `Sync (${totalPendingCalendarOps})`, `Synchronisieren (${totalPendingCalendarOps})`)}
                 </span>
               </button>
             </div>
@@ -2630,7 +2715,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
           MODAL 3: MANUAL ZOOM URL OVERRIDE
       ====================================================================== */}
       {manualModalSession && (
-        <div className="fixed inset-0 z-[120] bg-black/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+        <div ref={zoomManualRef} role="dialog" aria-modal="true" aria-label={_t('رابط Zoom اليدوي', 'Manual Zoom link', 'Manueller Zoom-Link')} className="fixed inset-0 z-[120] bg-black/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
           <form
             onSubmit={handleSaveManualOverride}
             className="bg-surface border-t sm:border border-surface-border rounded-t-3xl sm:rounded-2xl max-w-md w-full p-4 sm:p-5 pb-safe-bottom sm:pb-5 space-y-3.5 shadow-2xl"
@@ -2638,13 +2723,12 @@ export const ZoomIntegrationsManager: React.FC = () => {
             <div data-sheet-handle className="w-10 h-1 bg-surface-border rounded-full mx-auto -mt-1 sm:hidden shrink-0" />
             <div className="flex items-center justify-between">
               <h4 className="text-sm font-bold text-text-main">
-                {_t('تعيين رابط Zoom يدوي', 'Manual Zoom Link Override')}
+                {_t('تعيين رابط Zoom يدوي', 'Manual Zoom Link Override', 'Manueller Zoom-Link (Überschreiben)')}
               </h4>
               <button
                 type="button"
                 onClick={() => setManualModalSession(null)}
-                className="min-h-[38px] min-w-[38px] rounded-xl flex items-center justify-center text-text-muted hover:text-text-main cursor-pointer"
-              >
+                className="min-h-[44px] min-w-[44px] rounded-xl flex items-center justify-center text-text-muted hover:text-text-main cursor-pointer" aria-label={_t('إغلاق', 'Close', 'Schließen')}>
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -2667,13 +2751,13 @@ export const ZoomIntegrationsManager: React.FC = () => {
                 onClick={() => setManualModalSession(null)}
                 className="min-h-[44px] px-4 rounded-xl border border-surface-border text-xs font-semibold text-text-main cursor-pointer"
               >
-                {_t('إلغاء', 'Cancel')}
+                {_t('إلغاء', 'Cancel', 'Abbrechen')}
               </button>
               <button
                 type="submit"
                 className="min-h-[44px] px-4 rounded-xl bg-primary hover:bg-primary-hover text-primary-fg text-xs font-bold cursor-pointer"
               >
-                {_t('حفظ الرابط', 'Save Link')}
+                {_t('حفظ الرابط', 'Save Link', 'Speichern')}
               </button>
             </div>
           </form>
@@ -2684,26 +2768,25 @@ export const ZoomIntegrationsManager: React.FC = () => {
           MODAL 4: COPY ALL MEETING DATA FOR AI (PREVIEW + COPY + DOWNLOAD)
       ====================================================================== */}
       {aiExportModalOpen && aiMeetingExportPayload && (
-        <div className="fixed inset-0 z-[120] bg-black/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
-          <div className="bg-surface border-t sm:border border-surface-border rounded-t-3xl sm:rounded-2xl max-w-2xl w-full max-h-[88vh] flex flex-col shadow-2xl overflow-hidden">
+        <div ref={zoomAiExportRef} role="dialog" aria-modal="true" aria-label={_t('تصدير بيانات الاجتماعات', 'Meeting data export', 'Meeting-Datenexport')} className="fixed inset-0 z-[120] bg-black/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="bg-surface border-t sm:border border-surface-border rounded-t-3xl sm:rounded-2xl max-w-2xl w-full max-h-[88dvh] flex flex-col shadow-2xl overflow-hidden">
             <div className="p-4 sm:p-5 border-b border-surface-border flex items-start justify-between gap-3">
               <div className="min-w-0">
                 <h4 className="text-sm font-bold text-text-main flex items-center gap-2">
                   <FileJson className="w-4 h-4 text-primary shrink-0" />
-                  <span>{_t('تصدير جميع بيانات الاجتماعات للـ AI', 'Copy All Meeting Data for AI')}</span>
+                  <span>{_t('تصدير جميع بيانات الاجتماعات للـ AI', 'Copy All Meeting Data for AI', 'Alle Meeting-Daten für KI kopieren')}</span>
                 </h4>
                 <p className="text-xs text-text-muted mt-0.5 tabular-nums">
                   {_t(
                     `إجمالي الاجتماعات المصدّرة: ${aiMeetingExportPayload.meetingCount} · من ${aiMeetingExportPayload.rangeStartDate} إلى ${aiMeetingExportPayload.rangeEndDate} (${aiMeetingExportPayload.timeZone})`,
                     `Exported meetings: ${aiMeetingExportPayload.meetingCount} · ${aiMeetingExportPayload.rangeStartDate} to ${aiMeetingExportPayload.rangeEndDate} (${aiMeetingExportPayload.timeZone})`
-                  )}
+                  , `Exportierte Meetings: ${aiMeetingExportPayload.meetingCount} · ${aiMeetingExportPayload.rangeStartDate} bis ${aiMeetingExportPayload.rangeEndDate} (${aiMeetingExportPayload.timeZone})`)}
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setAiExportModalOpen(false)}
-                className="min-h-[38px] min-w-[38px] rounded-xl flex items-center justify-center text-text-muted hover:text-text-main cursor-pointer shrink-0"
-              >
+                className="min-h-[44px] min-w-[44px] rounded-xl flex items-center justify-center text-text-muted hover:text-text-main cursor-pointer shrink-0" aria-label={_t('إغلاق', 'Close', 'Schließen')}>
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -2716,7 +2799,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
                     setAiExportFormat('json');
                     setAiExportCopyStatus('idle');
                   }}
-                  className={`min-h-[34px] px-3 rounded-lg text-xs font-bold cursor-pointer ${
+                  className={`min-h-[44px] px-3 rounded-lg text-xs font-bold cursor-pointer ${
                     aiExportFormat === 'json'
                       ? 'bg-primary text-primary-fg'
                       : 'text-text-muted hover:text-text-main'
@@ -2730,7 +2813,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
                     setAiExportFormat('markdown');
                     setAiExportCopyStatus('idle');
                   }}
-                  className={`min-h-[34px] px-3 rounded-lg text-xs font-bold cursor-pointer ${
+                  className={`min-h-[44px] px-3 rounded-lg text-xs font-bold cursor-pointer ${
                     aiExportFormat === 'markdown'
                       ? 'bg-primary text-primary-fg'
                       : 'text-text-muted hover:text-text-main'
@@ -2751,20 +2834,21 @@ export const ZoomIntegrationsManager: React.FC = () => {
                     }}
                     className="w-3.5 h-3.5 rounded accent-primary"
                   />
-                  <span>{_t('تضمين الأوفلاين', 'Include offline')}</span>
+                  <span>{_t('تضمين الأوفلاين', 'Include offline', 'Offline einbeziehen')}</span>
                 </label>
 
                 <select
+                  aria-label={_t('النطاق الزمني للتصدير', 'Export time range', 'Export-Zeitraum')}
                   value={aiExportHorizonDays}
                   onChange={(e) => {
                     setAiExportHorizonDays(Number(e.target.value) as 30 | 90 | 180);
                     setAiExportCopyStatus('idle');
                   }}
-                  className="min-h-[34px] px-2.5 rounded-lg bg-surface border border-surface-border text-xs font-semibold text-text-main"
+                  className="min-h-[44px] px-2.5 rounded-lg bg-surface border border-surface-border text-xs font-semibold text-text-main"
                 >
-                  <option value={30}>{_t('30 يوم قادم', 'Next 30 days')}</option>
-                  <option value={90}>{_t('90 يوم قادم', 'Next 90 days')}</option>
-                  <option value={180}>{_t('180 يوم قادم', 'Next 180 days')}</option>
+                  <option value={30}>{_t('30 يوم قادم', 'Next 30 days', 'Nächste 30 Tage')}</option>
+                  <option value={90}>{_t('90 يوم قادم', 'Next 90 days', 'Nächste 90 Tage')}</option>
+                  <option value={180}>{_t('180 يوم قادم', 'Next 180 days', 'Nächste 180 Tage')}</option>
                 </select>
               </div>
             </div>
@@ -2777,7 +2861,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
                     {_t(
                       `تم النسخ بنجاح (${aiMeetingExportPayload.meetingCount} اجتماع).`,
                       `Copied ${aiMeetingExportPayload.meetingCount} meeting(s) to clipboard.`
-                    )}
+                    , `${aiMeetingExportPayload.meetingCount} Meeting(s) in Zwischenablage kopiert.`)}
                   </span>
                 </div>
               )}
@@ -2790,7 +2874,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
                       _t(
                         'فشل النسخ إلى الحافظة — استخدم زر التحميل أدناه كبديل.',
                         'Clipboard copy failed — use Download below as a fallback.'
-                      )}
+                      , 'Kopieren fehlgeschlagen — nutze unten Herunterladen als Alternative.')}
                   </span>
                 </div>
               )}
@@ -2809,7 +2893,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
                 onClick={() => setAiExportModalOpen(false)}
                 className="min-h-[44px] px-4 rounded-xl border border-surface-border text-xs font-semibold text-text-main cursor-pointer"
               >
-                {_t('إغلاق', 'Close')}
+                {_t('إغلاق', 'Close', 'Schließen')}
               </button>
 
               <button
@@ -2820,8 +2904,8 @@ export const ZoomIntegrationsManager: React.FC = () => {
                 <Download className="w-3.5 h-3.5" />
                 <span>
                   {aiExportFormat === 'json'
-                    ? _t('تحميل .json', 'Download .json')
-                    : _t('تحميل .md', 'Download .md')}
+                    ? _t('تحميل .json', 'Download .json', '.json herunterladen')
+                    : _t('تحميل .md', 'Download .md', '.md herunterladen')}
                 </span>
               </button>
 
@@ -2837,8 +2921,8 @@ export const ZoomIntegrationsManager: React.FC = () => {
                 )}
                 <span>
                   {aiExportCopyStatus === 'copied'
-                    ? _t('تم النسخ', 'Copied')
-                    : _t('نسخ إلى الحافظة', 'Copy to Clipboard')}
+                    ? _t('تم النسخ', 'Copied', 'Kopiert')
+                    : _t('نسخ إلى الحافظة', 'Copy to Clipboard', 'In Zwischenablage kopieren')}
                 </span>
               </button>
             </div>

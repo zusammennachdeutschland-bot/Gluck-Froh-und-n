@@ -69,6 +69,31 @@ export function parseContactsPermissionResult(res: any): { granted: boolean; rea
 // In-memory web simulation storage to allow live updates during browser testing
 let simulatedWebContacts: RawDeviceContact[] | null = null;
 
+/**
+ * FIX165-J (team23 P3-9): merging the generated Glück note into a
+ * contact must never destroy a note the teacher already kept there.
+ * Append the suggested block when an unrelated note exists; keep the
+ * existing note untouched when it already contains the suggestion.
+ * (The native plugin applies the same rule on-device.)
+ */
+export function mergeContactNote(existing: string | undefined | null, suggested: string | undefined | null): string {
+  const current = (existing || '').trim();
+  const addition = (suggested || '').trim();
+  if (!addition) return current;
+  if (!current) return addition;
+  if (current.includes(addition)) return current;
+  return `${current}\n${addition}`;
+}
+
+/**
+ * FIX165-J (team23 P2-1): applied standardized name per contact id.
+ * Only SUCCESSFUL renames are recorded, and runAudit treats a contact
+ * as standardized only when its CURRENT name matches the CURRENT
+ * proposal — the old bare-id list marked failed renames standardized
+ * forever and hid proposal changes (Klasse promotion, new sibling).
+ */
+export const STANDARDIZED_CONTACT_NAMES_KEY = 'dl_standardized_contact_names';
+
 export const contactsSyncService = {
   /**
    * Returns whether the current environment is native Android.
@@ -245,14 +270,15 @@ export const contactsSyncService = {
   async runAudit(students: Student[]): Promise<ContactsAuditResult> {
     const activeStudents = students.filter(s => !s.deleted && s.status !== 'archived');
     const rawContacts = await this.fetchRawContacts(activeStudents);
-    const storedStandardizedIds = (await storage.getItem<string[]>('dl_standardized_contact_ids')) || [];
-    const standardizedSet = new Set(storedStandardizedIds);
 
     // 1. Group active students by parent phone match key
     const studentPhoneMap = new Map<string, Student[]>();
     activeStudents.forEach(s => {
       const phone = s.parentPhone?.trim();
-      if (!phone) return;
+      // P3-7: a WhatsApp username is not a phone number — never offer
+      // to create a phone contact / VCF card with '@name' as the number
+      // (auditRosterContacts already filtered these).
+      if (!phone || isWhatsAppUsername(phone) || s.parentContactType === 'username') return;
       const key = getPhoneMatchKey(phone);
       if (!key) return;
 
@@ -268,7 +294,9 @@ export const contactsSyncService = {
         const key = getPhoneMatchKey(p.number);
         if (!key) return;
         const list = phoneContactCountMap.get(key) || [];
-        list.push(contact);
+        // P3-7: duplicate detection is per CONTACT, not per number
+        // entry — one contact listing a number twice is not a duplicate.
+        if (!list.some(c => c.id === contact.id)) list.push(contact);
         phoneContactCountMap.set(key, list);
       });
     });
@@ -278,28 +306,33 @@ export const contactsSyncService = {
     const matchedPhoneKeys = new Set<string>();
 
     rawContacts.forEach(contact => {
-      // Find matching students for this contact
-      let matchedStudents: Student[] = [];
-      let primaryPhone = '';
-      let matchedKey = '';
-
+      // P3-7: match ALL numbers of the contact, not just the first —
+      // a second family's number on the same contact used to report
+      // "missing in phone" and batch-create duplicated it. Each
+      // matched number gets its own item; a multi-family contact is
+      // AMBIGUOUS (renaming it to one family would mislabel the
+      // other), never sibling-merged.
+      const matches: Array<{ key: string; phone: string; students: Student[] }> = [];
       for (const p of contact.phoneNumbers || []) {
         const key = getPhoneMatchKey(p.number);
-        if (key && studentPhoneMap.has(key)) {
-          matchedStudents = studentPhoneMap.get(key)!;
-          primaryPhone = p.number;
-          matchedKey = key;
+        if (key && studentPhoneMap.has(key) && !matches.some(m => m.key === key)) {
+          matches.push({ key, phone: p.number, students: studentPhoneMap.get(key)! });
           matchedPhoneKeys.add(key);
-          break;
         }
       }
 
-      // If contact matches Glück students
-      if (matchedStudents.length > 0 && primaryPhone) {
+      for (const match of matches) {
+        const matchedStudents = match.students;
+        const primaryPhone = match.phone;
+        const matchedKey = match.key;
+        const isMultiFamilyContact = matches.length > 1;
         const proposal = buildStandardizedContactProposal(matchedStudents, primaryPhone);
         const isDuplicate = (phoneContactCountMap.get(matchedKey) || []).length > 1;
-        const wasUpdatedBefore = standardizedSet.has(contact.id);
-        const isStandardized = wasUpdatedBefore || isContactAlreadyStandardized(contact.displayName, proposal.standardizedName);
+        // FIX165-J (team23 P2-1): standardized means the current name
+        // matches the current proposal. A stored "was updated" id
+        // alone used to win forever — failed renames never retried
+        // and a Klasse promotion / added sibling never re-proposed.
+        const isStandardized = isContactAlreadyStandardized(contact.displayName, proposal.standardizedName);
         const isReadOnly = Boolean(contact.isReadOnly);
         const isGoogle = Boolean(contact.isGoogleAccount);
 
@@ -309,13 +342,19 @@ export const contactsSyncService = {
         let statusDescriptionAr = 'الاسم الحالي غير مطابق للصيغة القياسية المعتمدة.';
         let selectedForUpdate = true;
 
-        if (proposal.hasAmbiguity) {
+        if (isMultiFamilyContact) {
+          status = 'AMBIGUOUS';
+          statusLabelAr = 'جهة اتصال بأرقام لأكثر من أسرة';
+          statusLabelDe = 'Kontakt mit Nummern mehrerer Familien';
+          statusDescriptionAr = 'جهة الاتصال دي فيها أرقام لأكتر من أسرة — افصلها يدوياً قبل توحيد الاسم عشان رقم أسرة ما يتسماش باسم أسرة تانية.';
+          selectedForUpdate = false;
+        } else if (proposal.hasAmbiguity) {
           status = 'MISSING_ENGLISH_NAME';
           statusLabelAr = 'ينقصه الاسم الإنجليزي';
           statusLabelDe = 'Englischer Name fehlt';
           statusDescriptionAr = proposal.ambiguityReasons.join(' | ');
           selectedForUpdate = false;
-        } else if (isDuplicate && !wasUpdatedBefore) {
+        } else if (isDuplicate && !isStandardized) {
           status = 'DUPLICATE_ON_PHONE';
           statusLabelAr = 'رقم مكرر بجهات الاتصال';
           statusLabelDe = 'Doppelter Kontakt';
@@ -336,7 +375,8 @@ export const contactsSyncService = {
         }
 
         auditItems.push({
-          id: contact.id,
+          id: isMultiFamilyContact ? `${contact.id}::${matchedKey}` : contact.id,
+          contactId: contact.id,
           rawContactId: contact.rawContactId,
           currentName: contact.displayName || '(بدون اسم)',
           proposedName: proposal.standardizedName,
@@ -399,68 +439,98 @@ export const contactsSyncService = {
     itemsToUpdate: ContactAuditItem[],
     onProgress?: (current: number, total: number, contactName: string) => void
   ): Promise<{ updatedCount: number; failedCount: number; errors: string[] }> {
-    const total = itemsToUpdate.length;
     let updatedCount = 0;
     let failedCount = 0;
     const errors: string[] = [];
+    const succeeded: ContactAuditItem[] = [];
+    const failedItems: ContactAuditItem[] = [];
 
-    if (this.isNativeAndroid()) {
-      // Native Android update loop
-      for (let i = 0; i < total; i++) {
-        const item = itemsToUpdate[i];
-        if (onProgress) {
-          onProgress(i + 1, total, item.proposedName);
+    // FIX165-J (team23 P3-8, defense-in-depth): AMBIGUOUS /
+    // MISSING_ENGLISH_NAME items are never renamed here, even if a
+    // caller selected them — a multi-family contact renamed to one
+    // family mislabels the other family's number. The same contact
+    // submitted twice with conflicting proposals is skipped whole
+    // (last-one-wins was the old behaviour); an exact duplicate is
+    // applied once.
+    const proposalsByContact = new Map<string, Set<string>>();
+    for (const item of itemsToUpdate) {
+      const cid = item.contactId || item.id;
+      const set = proposalsByContact.get(cid) || new Set<string>();
+      set.add(item.proposedName);
+      proposalsByContact.set(cid, set);
+    }
+    const seenContacts = new Set<string>();
+    const queue: ContactAuditItem[] = [];
+    for (const item of itemsToUpdate) {
+      const cid = item.contactId || item.id;
+      if (item.status === 'AMBIGUOUS' || item.status === 'MISSING_ENGLISH_NAME') {
+        failedCount++;
+        failedItems.push(item);
+        errors.push(`تم تخطي "${item.currentName}": يحتاج فصل يدوي أو اسم إنجليزي قبل التوحيد`);
+        continue;
+      }
+      if ((proposalsByContact.get(cid)?.size || 0) > 1) {
+        if (!seenContacts.has(cid)) {
+          seenContacts.add(cid);
+          failedCount++;
+          failedItems.push(item);
+          errors.push(`تم تخطي "${item.currentName}": أكثر من اسم مقترح لنفس جهة الاتصال`);
         }
+        continue;
+      }
+      if (seenContacts.has(cid)) continue;
+      seenContacts.add(cid);
+      queue.push(item);
+    }
 
-        try {
+    const total = queue.length;
+    for (let i = 0; i < total; i++) {
+      const item = queue[i];
+      if (onProgress) {
+        onProgress(i + 1, total, item.proposedName);
+      }
+      try {
+        if (this.isNativeAndroid()) {
           await ContactsManager.updateContactName({
-            contactId: item.id,
+            contactId: item.contactId || item.id,
             newDisplayName: item.proposedName,
             note: item.suggestedNote
           });
-          updatedCount++;
-        } catch (e: any) {
-          failedCount++;
-          errors.push(`خطأ في تعديل "${item.currentName}": ${e?.message || e}`);
-        }
-      }
-    } else {
-      // Web simulator update loop
-      for (let i = 0; i < total; i++) {
-        const item = itemsToUpdate[i];
-        if (onProgress) {
-          onProgress(i + 1, total, item.proposedName);
-        }
-
-        // Simulate tiny async step
-        await new Promise(res => setTimeout(res, 80));
-
-        // Update in simulated array
-        if (simulatedWebContacts) {
-          const match = simulatedWebContacts.find(c => c.id === item.id);
-          if (match) {
-            match.displayName = item.proposedName;
-            if (item.suggestedNote) {
-              match.note = item.suggestedNote;
-            }
+        } else {
+          // Web simulator update loop
+          await new Promise(res => setTimeout(res, 80));
+          const match = simulatedWebContacts?.find(c => c.id === (item.contactId || item.id));
+          if (!match) {
+            throw new Error('Contact not found in web simulation');
           }
+          match.displayName = item.proposedName;
+          // FIX165-J (team23 P3-9): append, never overwrite a note.
+          match.note = mergeContactNote(match.note, item.suggestedNote);
         }
         updatedCount++;
+        succeeded.push(item);
+      } catch (e: any) {
+        failedCount++;
+        failedItems.push(item);
+        errors.push(`خطأ في تعديل "${item.currentName}": ${e?.message || e}`);
       }
     }
 
-    // Record successfully updated items as standardized so they never prompt again
+    // FIX165-J (team23 P2-1): record ONLY the renames that actually
+    // succeeded (applied name per contact id); failures are removed
+    // from the record so the next scan offers the retry again.
     try {
-      const existingIds = (await storage.getItem<string[]>('dl_standardized_contact_ids')) || [];
-      const newIdsSet = new Set(existingIds);
-      itemsToUpdate.forEach(item => {
-        if (item.status !== 'MISSING_ENGLISH_NAME') {
-          newIdsSet.add(item.id);
-        }
-      });
-      await storage.setItem('dl_standardized_contact_ids', Array.from(newIdsSet));
+      const existing = (await storage.getItem<Record<string, string>>(STANDARDIZED_CONTACT_NAMES_KEY)) || {};
+      const next: Record<string, string> = { ...existing };
+      for (const item of succeeded) {
+        next[item.contactId || item.id] = item.proposedName;
+      }
+      for (const item of failedItems) {
+        delete next[item.contactId || item.id];
+      }
+      await storage.setItem(STANDARDIZED_CONTACT_NAMES_KEY, next);
     } catch (e) {
-      console.warn('Failed to persist standardized contact IDs:', e);
+      console.warn('Failed to persist standardized contact names:', e);
     }
 
     return { updatedCount, failedCount, errors };
@@ -469,13 +539,65 @@ export const contactsSyncService = {
   /**
    * Creates a single contact directly in device contacts or web simulation.
    */
-  async createContact(contact: {
-    displayName: string;
-    phoneNumber: string;
-    note?: string;
-  }): Promise<{ success: boolean; error?: string }> {
+  async createContact(
+    contact: {
+      displayName: string;
+      phoneNumber: string;
+      note?: string;
+    },
+    opts?: { existingContacts?: RawDeviceContact[] }
+  ): Promise<{ success: boolean; existed?: boolean; error?: string }> {
     if (!contact.displayName || !contact.phoneNumber) {
       return { success: false, error: 'Name and phone number are required' };
+    }
+
+    // FIX165-J (team23 P2-3): "create" used to insert unconditionally,
+    // so the in-contacts "update" button and every batch re-save
+    // duplicated the contact. Dedup by phone match key: an existing
+    // contact with this number is renamed to the proposed name
+    // instead of duplicated. A multi-number contact is left alone
+    // (renaming it would mislabel its other numbers) — it already
+    // exists, which is what the caller asked to ensure. If the
+    // existing contacts cannot be read (permission denied), fail
+    // instead of blind-creating duplicates.
+    const key = getPhoneMatchKey(contact.phoneNumber);
+    let existingContacts = opts?.existingContacts;
+    if (!existingContacts) {
+      try {
+        existingContacts = await this.fetchRawContacts([]);
+      } catch (e: any) {
+        return {
+          success: false,
+          error: `تعذر قراءة جهات اتصال الهاتف (إذن مرفوض؟) — لم يتم إنشاء نسخة مكررة: ${e?.message || e}`
+        };
+      }
+    }
+    const existing = key
+      ? existingContacts.find(c => (c.phoneNumbers || []).some(p => getPhoneMatchKey(p.number) === key))
+      : undefined;
+    if (existing) {
+      const distinctKeys = new Set(
+        (existing.phoneNumbers || []).map(p => getPhoneMatchKey(p.number)).filter(Boolean)
+      );
+      if (distinctKeys.size > 1) {
+        return { success: true, existed: true };
+      }
+      try {
+        if (this.isNativeAndroid()) {
+          await ContactsManager.updateContactName({
+            contactId: existing.id,
+            newDisplayName: contact.displayName.trim(),
+            note: contact.note?.trim()
+          });
+        } else {
+          existing.displayName = contact.displayName.trim();
+          existing.note = mergeContactNote(existing.note, contact.note);
+        }
+        return { success: true, existed: true };
+      } catch (e: any) {
+        console.error('Failed to update existing contact:', e);
+        return { success: false, existed: true, error: e?.message || String(e) };
+      }
     }
 
     if (this.isNativeAndroid()) {
@@ -485,7 +607,7 @@ export const contactsSyncService = {
           phoneNumber: contact.phoneNumber.trim(),
           note: contact.note?.trim()
         });
-        return { success: true };
+        return { success: true, existed: false };
       } catch (e: any) {
         console.error('Failed to create native contact:', e);
         return { success: false, error: e?.message || String(e) };
@@ -507,12 +629,17 @@ export const contactsSyncService = {
         isGoogleAccount: true,
         isReadOnly: false
       });
-      return { success: true };
+      return { success: true, existed: false };
     }
   },
 
   /**
    * Batch creates multiple contacts in device storage.
+   * FIX165-J (team23 P2-3): deduped by phone match key, within the
+   * batch and against the phone — existing numbers are renamed via
+   * createContact, only genuinely new numbers are inserted. If the
+   * phone contacts cannot be read, everything fails honestly instead
+   * of duplicating every number.
    */
   async batchCreateContacts(
     contacts: Array<{ displayName: string; phoneNumber: string; note?: string }>,
@@ -523,19 +650,64 @@ export const contactsSyncService = {
     let failedCount = 0;
     const errors: string[] = [];
 
+    let existingContacts: RawDeviceContact[];
+    try {
+      existingContacts = await this.fetchRawContacts([]);
+    } catch (e: any) {
+      return {
+        createdCount: 0,
+        failedCount: total,
+        errors: [`تعذر قراءة جهات اتصال الهاتف (إذن مرفوض؟) — لم يتم إنشاء أي نسخ مكررة: ${e?.message || e}`]
+      };
+    }
+    const existingKeys = new Set<string>();
+    existingContacts.forEach(c => (c.phoneNumbers || []).forEach(p => {
+      const k = getPhoneMatchKey(p.number);
+      if (k) existingKeys.add(k);
+    }));
+
+    const seenBatchKeys = new Set<string>();
+    const toInsert: typeof contacts = [];
+    for (let i = 0; i < total; i++) {
+      const c = contacts[i];
+      if (onProgress) onProgress(i + 1, total, c.displayName);
+      const key = getPhoneMatchKey(c.phoneNumber);
+      if (key && seenBatchKeys.has(key)) {
+        createdCount++; // same number twice in one batch = one contact
+        continue;
+      }
+      if (key) seenBatchKeys.add(key);
+      if (key && existingKeys.has(key)) {
+        const res = await this.createContact(c, { existingContacts });
+        if (res.success) createdCount++;
+        else {
+          failedCount++;
+          errors.push(`خطأ في حفظ "${c.displayName}": ${res.error}`);
+        }
+      } else {
+        toInsert.push(c);
+      }
+    }
+
+    if (toInsert.length === 0) {
+      return { createdCount, failedCount, errors };
+    }
+
     if (this.isNativeAndroid()) {
       try {
-        const res = await ContactsManager.batchCreateContacts({ contacts });
+        const res = await ContactsManager.batchCreateContacts({ contacts: toInsert });
         return {
-          createdCount: Number(res?.createdCount) || 0,
-          failedCount: Number(res?.failedCount) || 0,
-          errors: Array.isArray(res?.errors) ? res.errors : []
+          createdCount: createdCount + (Number(res?.createdCount) || 0),
+          failedCount: failedCount + (Number(res?.failedCount) || 0),
+          errors: [...errors, ...(Array.isArray(res?.errors) ? res.errors : [])]
         };
       } catch (e: any) {
-        // Fallback to loop if batch plugin call fails
-        for (let i = 0; i < total; i++) {
-          const c = contacts[i];
-          if (onProgress) onProgress(i + 1, total, c.displayName);
+        // Fallback to loop if batch plugin call fails.
+        // CROSS165-X10: do NOT pass the stale pre-batch contact list —
+        // contacts the native batch inserted before throwing would be
+        // blind-recreated as duplicates. createContact re-reads the
+        // phone book fresh and dedups against what actually landed.
+        for (const c of toInsert) {
           const res = await this.createContact(c);
           if (res.success) createdCount++;
           else {
@@ -550,9 +722,8 @@ export const contactsSyncService = {
       if (!simulatedWebContacts) {
         simulatedWebContacts = [];
       }
-      for (let i = 0; i < total; i++) {
-        const c = contacts[i];
-        if (onProgress) onProgress(i + 1, total, c.displayName);
+      for (let i = 0; i < toInsert.length; i++) {
+        const c = toInsert[i];
         await new Promise(r => setTimeout(r, 60));
         const newId = `sim_contact_${Date.now()}_${i}`;
         simulatedWebContacts.push({
@@ -591,15 +762,23 @@ export const contactsSyncService = {
    * Generates standard vCard (v3.0) content for one or more contacts.
    */
   generateVcf(contacts: Array<{ displayName: string; phoneNumber: string; note?: string }>): string {
+    // CROSS165-X10: vCard text escaping — a newline/semicolon/comma
+    // in an edited contact name or note injected extra vCard lines
+    // (e.g. a second TEL) into the exported file.
+    const esc = (v: string): string => v
+      .replace(/\\/g, '\\\\')
+      .replace(/\r\n|\r|\n/g, '\\n')
+      .replace(/;/g, '\\;')
+      .replace(/,/g, '\\,');
     const cards = contacts.map(c => {
       const lines = [
         'BEGIN:VCARD',
         'VERSION:3.0',
-        `FN:${c.displayName.trim()}`,
-        `TEL;TYPE=CELL:${c.phoneNumber.trim()}`
+        `FN:${esc(c.displayName.trim())}`,
+        `TEL;TYPE=CELL:${esc(c.phoneNumber.trim())}`
       ];
       if (c.note?.trim()) {
-        lines.push(`NOTE:${c.note.trim()}`);
+        lines.push(`NOTE:${esc(c.note.trim())}`);
       }
       lines.push('END:VCARD');
       return lines.join('\r\n');
@@ -637,26 +816,51 @@ export const contactsSyncService = {
    * Audits specifically the contacts for a given roster of students against phone contacts.
    * Useful when creating a group to immediately identify which contacts are missing or need updating.
    */
-  async auditRosterContacts(rosterStudents: Student[]): Promise<{
+  async auditRosterContacts(
+    rosterStudents: Student[],
+    allStudents?: Student[]
+  ): Promise<{
     missingInPhone: Array<{ student: Student; proposedName: string; phone: string; note?: string }>;
     needsUpdate: Array<{ contact: RawDeviceContact; item: ContactAuditItem; student: Student }>;
     alreadyStandardized: Array<{ contact: RawDeviceContact; item: ContactAuditItem; student: Student }>;
   }> {
-    const fullAudit = await this.runAudit(rosterStudents);
+    // FIX165-J (team23 P2-2): audit against ALL active students, then
+    // filter to the roster. Auditing the roster alone hid siblings in
+    // other groups (proposal built from one child, overwriting the
+    // sibling-consolidated name) and hid the second family on a
+    // shared contact (NEEDS_UPDATE instead of AMBIGUOUS — one tap
+    // renamed another family's number). Roster students are merged
+    // in by id so just-created students the caller's list may not
+    // contain yet are still audited.
+    const mergedById = new Map<string, Student>();
+    for (const s of allStudents || []) mergedById.set(s.id, s);
+    for (const s of rosterStudents) mergedById.set(s.id, s);
+    const fullAudit = await this.runAudit([...mergedById.values()]);
     const validStudents = rosterStudents.filter(s => s.parentPhone && !isWhatsAppUsername(s.parentPhone));
     const studentPhoneKeys = new Set(validStudents.map(s => getPhoneMatchKey(s.parentPhone)));
+    const rosterByKey = new Map<string, Student>();
+    for (const s of validStudents) {
+      const k = getPhoneMatchKey(s.parentPhone);
+      if (k && !rosterByKey.has(k)) rosterByKey.set(k, s);
+    }
+    const rosterStudentFor = (item: ContactAuditItem): Student =>
+      rosterByKey.get(getPhoneMatchKey(item.phone)) || item.students[0];
 
     const missingInPhone = fullAudit.missingStudents
       .filter(m => studentPhoneKeys.has(getPhoneMatchKey(m.phone)))
       .map(m => ({
-        student: m.student,
+        student: rosterByKey.get(getPhoneMatchKey(m.phone)) || m.student,
         proposedName: m.proposedName,
         phone: m.phone,
-        note: `طالب في ${m.student.grade} - تطبيق Glück`
+        note: `طالب في ${(rosterByKey.get(getPhoneMatchKey(m.phone)) || m.student).grade} - تطبيق Glück`
       }));
 
+    // FIX165-J (team23 P2-2): DUPLICATE_ON_PHONE items are actionable
+    // here too — they were silently omitted from the roster prompt.
+    // AMBIGUOUS stays excluded: it needs a manual split first.
     const needsUpdateItems = fullAudit.items
-      .filter(i => i.status === 'NEEDS_UPDATE' && studentPhoneKeys.has(getPhoneMatchKey(i.phone)));
+      .filter(i => (i.status === 'NEEDS_UPDATE' || i.status === 'DUPLICATE_ON_PHONE')
+        && studentPhoneKeys.has(getPhoneMatchKey(i.phone)));
 
     const standardizedItems = fullAudit.items
       .filter(i => i.status === 'ALREADY_STANDARDIZED' && studentPhoneKeys.has(getPhoneMatchKey(i.phone)));
@@ -670,7 +874,7 @@ export const contactsSyncService = {
           phoneNumbers: [{ number: i.phone }]
         },
         item: i,
-        student: i.students[0]
+        student: rosterStudentFor(i)
       })),
       alreadyStandardized: standardizedItems.map(i => ({
         contact: {
@@ -679,7 +883,7 @@ export const contactsSyncService = {
           phoneNumbers: [{ number: i.phone }]
         },
         item: i,
-        student: i.students[0]
+        student: rosterStudentFor(i)
       }))
     };
   },

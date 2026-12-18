@@ -10,17 +10,20 @@ import {
 } from '../services/worship/prayerTimes';
 import {
   clearQuiet, getWorshipSettings, isQuietNow, setQuietForMinutes,
-  subscribeWorshipSettings, updateWorshipSettings, type WorshipSettings,
+  subscribeWorshipSettings, updateWorshipSettings, worshipSettingsStorageHealthy,
+  type WorshipSettings,
 } from '../services/worship/worshipSettings';
 import { HISN_CATEGORIES, getHisnCategory } from '../services/worship/azkarData';
 import {
-  azkarCompletion, azkarCount, incrementAzkar, loadAzkarProgress,
-  resetAzkarProgress, saveAzkarProgress, type AzkarProgress,
+  AZKAR_PROGRESS_STORAGE_KEY, azkarCompletion, azkarCount, incrementAzkar,
+  loadAzkarProgress, resetAzkarProgress, saveAzkarProgress,
+  type AzkarProgress,
 } from '../services/worship/azkarProgress';
 import {
-  SURAHS, ayahAudioUrl, currentGlobalAyah, fetchAyah, fetchSurahAyahs,
-  globalToSurahAyah, khatmaProgress, loadQuranReadingState, markAyahRead,
-  normalizeQuranReadingState, saveQuranReadingState, setCurrentAyah,
+  QURAN_READING_STORAGE_KEY, SURAHS, ayahAudioUrl, currentGlobalAyah,
+  fetchAyah, fetchSurahAyahs, globalToSurahAyah, khatmaProgress,
+  loadQuranReadingState, markAyahRead, normalizeQuranReadingState,
+  saveQuranReadingState, setCurrentAyah,
   type QuranAyah, type QuranReadingState,
 } from '../services/worship/quranService';
 import {
@@ -33,12 +36,17 @@ import {
 } from '../services/notificationService';
 import {
   RACE_ITEM_NAMES, cairoDateKey, fetchRaceBoard, isFridayKey, loadRaceName,
-  loadRaceStore, patchRaceDay, pushRaceBoard, raceDayMax, raceDayScore,
-  raceMask, racePid, raceStorageHealthy, saveRaceName, saveRaceStore, shiftDateKey,
+  loadRacePrevNames, loadRaceStore, mergeRaceBoardIntoStore, patchRaceDay,
+  pushRaceBoard, pushRaceBoardMerged, raceBoardDays, raceDayMax,
+  raceDayScore, raceMask, racePid,
+  raceNameStorageHealthy, raceStorageHealthy, retryPersistRaceStore,
+  saveRaceName, saveRacePrevNames, saveRaceStore, shiftDateKey,
+  RACE_TRACK_KEY,
   type BoardPlayer, type BoardResponse, type RaceStore,
 } from '../services/worship/raceTracker';
 import {
-  TASBIH_PHRASES, TASBIH_TARGETS, isTasbihRoundDone, loadTasbih,
+  TASBIH_PHRASES, TASBIH_STORAGE_KEY, TASBIH_TARGETS, isTasbihRoundDone,
+  loadTasbih,
   normalizeTasbih, resetTasbihRound, saveTasbih, setTasbihPhrase, setTasbihTarget,
   tapTasbih, tasbihFeedsRace, tasbihPhrase, type TasbihState, type TasbihTarget,
 } from '../services/worship/tasbih';
@@ -87,9 +95,13 @@ function Toggle(props: { on: boolean; onChange: (v: boolean) => void; label: str
 }
 
 function Row(props: { label: string; children: React.ReactNode }) {
+  // Mobile09: label + select + toggle rows (sahoor worst: long
+  // select text) overflowed the ~316px card on small phones and
+  // page overflow-x-hidden clipped the toggle in RTL. Wrap the
+  // control under the label when it cannot fit beside it.
   return (
-    <div className="flex items-center justify-between gap-3 py-2 min-h-[44px]">
-      <span className="text-sm font-bold text-text-main">{props.label}</span>
+    <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 py-2 min-h-[44px]">
+      <span className="text-sm font-bold text-text-main min-w-0">{props.label}</span>
       {props.children}
     </div>
   );
@@ -102,13 +114,24 @@ export const WorshipView: React.FC = () => {
   const [settings, setSettings] = useState<WorshipSettings>(getWorshipSettings);
   const [raceStore, setRaceStore] = useState<RaceStore>(() => loadRaceStore());
   const raceStoreRef = useRef(raceStore);
-  const [raceSaveFailed, setRaceSaveFailed] = useState(false);
+  // CrossC P3-1/P3-2: banners derive from storage health on
+  // mount (a quota-failed card mark showed nothing here until the
+  // next failed tap), after one recovery re-persist attempt.
+  const [raceSaveFailed, setRaceSaveFailed] = useState(
+    () => !retryPersistRaceStore());
+  // Army27/28 silent save failures: settings writes that quota ate
+  // used to look saved. Surface it like the race banner.
+  const [settingsSaveFailed, setSettingsSaveFailed] = useState(
+    () => !worshipSettingsStorageHealthy());
   // Pass2 P3: no 1s tick for the whole page (Hisn/Quran long lists
   // re-rendered every second). The prayer countdown ticks alone
   // (PrayerCountdown below); here we only watch the Cairo day flip.
   const [todayKey, setTodayKey] = useState(cairoDateKey);
 
-  useEffect(() => subscribeWorshipSettings(setSettings), []);
+  useEffect(() => subscribeWorshipSettings((next) => {
+    setSettings(next);
+    setSettingsSaveFailed(!worshipSettingsStorageHealthy());
+  }), []);
   useEffect(() => {
     const id = window.setInterval(() => {
       const key = cairoDateKey();
@@ -124,15 +147,45 @@ export const WorshipView: React.FC = () => {
   // Pass2 P3: patch from the ref, not a render-stale store prop, so
   // rapid checklist taps in one frame cannot eat each other.
   const applyRacePatch = (dayKey: string, fn: Parameters<typeof patchRaceDay>[2]) => {
-    applyRace(patchRaceDay(raceStoreRef.current, dayKey, fn));
+    // Army27 #5: fresh-read like the prayer card — a second tab's
+    // marks (storage changed behind us) must not be overwritten by
+    // this tab's stale whole store. loadRaceStore already handles
+    // quota-failed own writes (cache wins when raw is unchanged).
+    const fresh = loadRaceStore();
+    const base = fresh === raceStoreRef.current ? fresh
+      : (Object.keys(fresh).length ? fresh : raceStoreRef.current);
+    applyRace(patchRaceDay(base, dayKey, fn));
   };
-  const applyRace = (next: RaceStore) => {
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key !== RACE_TRACK_KEY) return;
+      const fresh = loadRaceStore();
+      raceStoreRef.current = fresh;
+      setRaceStore(fresh);
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
+  // Adopt without pushing (board-merge results, sync merges).
+  const adoptRace = (next: RaceStore) => {
     raceStoreRef.current = next;
     setRaceStore(next);
     // Review20 P2-8: surface quota failure instead of faking "saved".
     setRaceSaveFailed(!saveRaceStore(next) || !raceStorageHealthy());
+  };
+  const applyRace = (next: RaceStore) => {
+    adoptRace(next);
     const name = loadRaceName();
-    if (name) void pushRaceBoard(next, name).catch(() => false);
+    // Fix165 K (team16 P2): fetch-merge before pushing. A tap that
+    // landed before the mount-merge fetch resolved (or after it
+    // failed) used to push this device's stale store over the
+    // other device's board scores. The getter re-reads the latest
+    // store at push time; the merged superset is adopted locally.
+    if (name) {
+      void pushRaceBoardMerged(() => raceStoreRef.current, name, {
+        onMerged: adoptRace,
+      }).catch(() => false);
+    }
   };
 
   // Auto-fill today's azkar/Quran/tasbih bits from this app's own counters
@@ -140,7 +193,12 @@ export const WorshipView: React.FC = () => {
   // runs on mount/day-change AND on section switch AND immediately when
   // Hisn/Quran report completion — finishing azkar in حصن المسلم now
   // credits the race in the same visit.
-  const autoFillRaceBits = (bits?: { morning?: boolean; evening?: boolean; quran?: boolean }) => {
+  const autoFillRaceBits = (
+    bits?: { morning?: boolean; evening?: boolean; quran?: boolean },
+    // CrossC P2-1: a period RE-completed in Hisn after a reset is
+    // a fresh completion event — it clears that bit's tombstone.
+    completedPeriod?: 'morning' | 'evening',
+  ) => {
     const az = loadAzkarProgress();
     const morning = bits?.morning ?? azkarCompletion(az, 'morning').percent >= 100;
     const evening = bits?.evening ?? azkarCompletion(az, 'evening').percent >= 100;
@@ -149,16 +207,43 @@ export const WorshipView: React.FC = () => {
     if (!morning && !evening && !quran && !tasbih) return;
     const prev = raceStoreRef.current;
     const cur = prev[todayKey];
-    const a = (cur?.a ?? 0) | (morning ? 1 : 0) | (evening ? 2 : 0);
-    const q = cur?.q || quran ? 1 : 0;
-    const t = cur?.t || tasbih ? 1 : 0;
-    if (cur && cur.a === a && cur.q === q && cur.t === t) return;
-    applyRace(patchRaceDay(prev, todayKey, (d) => ({ ...d, a, q, t })));
+    // Army28: a manual uncheck of an auto bit sticks (suppression
+    // mask s) — auto-fill used to defeat it on every section switch.
+    let suppressed = cur?.s ?? 0;
+    if (completedPeriod === 'morning') suppressed &= ~(1 << 5);
+    if (completedPeriod === 'evening') suppressed &= ~(1 << 6);
+    const a = (cur?.a ?? 0)
+      | (morning && !(suppressed & (1 << 5)) ? 1 : 0)
+      | (evening && !(suppressed & (1 << 6)) ? 2 : 0);
+    const q = cur?.q || (quran && !(suppressed & (1 << 7))) ? 1 : 0;
+    const t = cur?.t || (tasbih && !(suppressed & (1 << 8))) ? 1 : 0;
+    if (cur && cur.a === a && cur.q === q && cur.t === t
+      && (cur.s ?? 0) === suppressed) return;
+    applyRace(patchRaceDay(prev, todayKey,
+      (d) => ({ ...d, a, q, t, s: suppressed })));
   };
   useEffect(() => {
     autoFillRaceBits();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [todayKey, section]);
+
+  // Army28 P2: merge the board row into this device BEFORE any push
+  // from it can overwrite the other device's scores (PC/fresh phone
+  // opening worship used to zero the board). Once per mount; the
+  // race section re-merges on every sync.
+  useEffect(() => {
+    const name = loadRaceName();
+    if (!name) return;
+    let alive = true;
+    void fetchRaceBoard(name).then((board) => {
+      if (!alive) return;
+      const merged = mergeRaceBoardIntoStore(
+        raceStoreRef.current, board, name, cairoDateKey());
+      if (merged !== raceStoreRef.current) applyRace(merged);
+    }).catch(() => undefined);
+    return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const opts = { cityId: settings.cityId, asrMethod: settings.asrMethod };
   const today = getPrayerTimesForDate(new Date(), opts);
@@ -216,7 +301,7 @@ export const WorshipView: React.FC = () => {
         {quiet && (
           <div className="flex gap-1 mt-2">
             {[30, 60, 120].map((m) => (
-              <button key={m} type="button" className={`${iconBtn} flex-1 px-2 text-xs font-bold text-text-main`}
+              <button key={m} type="button" className={`${iconBtn} flex-1 px-1 py-1.5 leading-tight text-xs font-bold text-text-main`}
                 onClick={() => setQuietForMinutes(m)}>
                 {m === 120 ? 'ساعتين من دلوقتي' : m === 60 ? 'ساعة من دلوقتي' : 'نص ساعة من دلوقتي'}
               </button>
@@ -266,6 +351,13 @@ export const WorshipView: React.FC = () => {
         })}
       </div>
 
+      {settingsSaveFailed && (
+        <div className={`${card} text-sm font-bold text-red-600`}>
+          إعدادات العبادة مش محفوظة على الجهاز دلوقتي (مساحة التخزين
+          مليانة أو البيانات القديمة تالفة) — شغالة في الجلسة دي بس.
+          فضّي مساحة وغيّر أي إعداد عشان تتحفظ.
+        </div>
+      )}
       {raceSaveFailed && (
         <div className={`${card} text-sm font-bold text-red-600`}>
           مساحة التخزين مليانة — نقاط السباق مش بتتحفظ على الجهاز دلوقتي،
@@ -274,14 +366,13 @@ export const WorshipView: React.FC = () => {
       )}
       {section === 'tracker' && (
         <TrackerSection
-          key={todayKey}
           store={raceStore}
           applyRacePatch={applyRacePatch}
           todayKey={todayKey}
         />
       )}
       {section === 'race' && (
-        <RaceSection store={raceStore} applyRace={applyRace} todayKey={todayKey} />
+        <RaceSection store={raceStore} adoptRace={adoptRace} todayKey={todayKey} />
       )}
 
       {section === 'prayer' && (
@@ -315,28 +406,44 @@ export const WorshipView: React.FC = () => {
         </>
       )}
 
-      {/* key={todayKey}: midnight remount reloads each section's daily
-          state instead of carrying yesterday's counters (P2-6). */}
+      {/* Fix165 K (team17 P3-2): NO todayKey-keyed remount — it
+          discarded Quran browsing/audio and the Hisn category at
+          Cairo midnight. Sections get todayKey and reset only
+          their daily counters on the flip (P2-6 intent kept). */}
       {section === 'hisn' && (
         <HisnSection
-          key={todayKey}
-          onAzkarProgress={(progress) => autoFillRaceBits({
-            morning: azkarCompletion(progress, 'morning').percent >= 100,
-            evening: azkarCompletion(progress, 'evening').percent >= 100,
-          })}
+          todayKey={todayKey}
+          onAzkarProgress={(progress, event) => {
+            const morning = azkarCompletion(progress, 'morning').percent >= 100;
+            const evening = azkarCompletion(progress, 'evening').percent >= 100;
+            // CrossC P2-1: ONLY an explicit Hisn reset clears a
+            // race bit. The old level check fired on every tap —
+            // one incomplete zikr tap wiped manually-checked
+            // morning+evening bits and pushed the loss. Reset
+            // also tombstones the bit (P2-2) so board merge
+            // cannot resurrect it; re-completing clears that.
+            if (event?.resetPeriod) {
+              const bit = event.resetPeriod === 'morning' ? 1 : 2;
+              const sBit = event.resetPeriod === 'morning' ? 1 << 5 : 1 << 6;
+              applyRace(patchRaceDay(raceStoreRef.current, todayKey,
+                (d) => ({ ...d, a: d.a & ~bit, s: (d.s ?? 0) | sBit })));
+            }
+            autoFillRaceBits({ morning, evening }, event?.completedPeriod);
+          }}
         />
       )}
       {section === 'quran' && (
         <QuranSection
-          key={todayKey}
+          todayKey={todayKey}
           onQuranRead={() => autoFillRaceBits({ quran: true })}
         />
       )}
       {section === 'tasbih' && (
         <TasbihSection
-          key={todayKey}
+          todayKey={todayKey}
           onRaceBit={() => {
-            if (!raceStoreRef.current[todayKey]?.t) {
+            const day = raceStoreRef.current[todayKey];
+            if (!day?.t && !((day?.s ?? 0) & (1 << 8))) {
               applyRace(patchRaceDay(raceStoreRef.current, todayKey, (d) => ({ ...d, t: 1 })));
             }
           }}
@@ -420,9 +527,15 @@ const SettingsSection: React.FC<{ settings: WorshipSettings; quiet: boolean }> =
 
   // Enabling a worship alert asks for notification permission first,
   // instead of showing ON while Android silently drops everything.
+  // Army27 permission toggle race: enabling waits on the Android
+  // prompt; toggling OFF (or another switch) meanwhile must win —
+  // the stale prompt resolution used to re-apply the old ON patch.
+  const toggleSeqRef = useRef(0);
   const toggleNotif = (patch: Partial<WorshipSettings>, enabling: boolean) => {
+    const seq = ++toggleSeqRef.current;
     if (native && enabling && notifPerm !== 'granted') {
       void requestNotificationPermission().then((ok) => {
+        if (seq !== toggleSeqRef.current) return; // superseded intent
         setNotifPerm(ok ? 'granted' : 'denied');
         // Pass2 P3: permission denied = do NOT save ON. The switch
         // used to show enabled while Android dropped every alert.
@@ -435,6 +548,7 @@ const SettingsSection: React.FC<{ settings: WorshipSettings; quiet: boolean }> =
   // Pass2 P3: master switch off makes every worship switch below
   // dead — say so instead of showing live-looking toggles.
   const [masterOn, setMasterOn] = useState(isWorshipMasterEnabled);
+  const [settingsOpenFailed, setSettingsOpenFailed] = useState(false);
   useEffect(() => {
     const check = () => setMasterOn(isWorshipMasterEnabled());
     check();
@@ -463,7 +577,7 @@ const SettingsSection: React.FC<{ settings: WorshipSettings; quiet: boolean }> =
       </p>
     )}
     {native && notifPerm !== null && notifPerm !== 'granted' && (
-      <div className="flex items-center justify-between gap-3 py-2 min-h-[44px]">
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 py-2 min-h-[44px]">
         <span className="min-w-0">
           <span className="block text-sm font-bold text-red-600">إذن الإشعارات مش مفعّل</span>
           <span className="block text-xs text-text-muted">
@@ -484,7 +598,7 @@ const SettingsSection: React.FC<{ settings: WorshipSettings; quiet: boolean }> =
       </div>
     )}
     {native && settings.fullAdhanEnabled && exactGranted === false && (
-      <div className="flex items-center justify-between gap-3 py-2 min-h-[44px]">
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 py-2 min-h-[44px]">
         <span className="min-w-0">
           <span className="block text-sm font-bold text-red-600">إذن المنبهات الدقيقة مش مفعّل</span>
           <span className="block text-xs text-text-muted">
@@ -495,14 +609,15 @@ const SettingsSection: React.FC<{ settings: WorshipSettings; quiet: boolean }> =
         <button
           type="button"
           className="min-h-[44px] px-4 rounded-xl bg-primary text-primary-fg text-sm font-black cursor-pointer shrink-0"
-          onClick={() => void openExactAdhanSettings()}
+          onClick={() => void openExactAdhanSettings()
+            .then((ok) => setSettingsOpenFailed(!ok))}
         >
           تفعيل
         </button>
       </div>
     )}
     {native && settings.fullAdhanEnabled && fullScreenGranted === false && (
-      <div className="flex items-center justify-between gap-3 py-2 min-h-[44px]">
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 py-2 min-h-[44px]">
         <span className="min-w-0">
           <span className="block text-sm font-bold text-red-600">إذن شاشة الأذان الكاملة مش مفعّل</span>
           <span className="block text-xs text-text-muted">
@@ -513,16 +628,23 @@ const SettingsSection: React.FC<{ settings: WorshipSettings; quiet: boolean }> =
         <button
           type="button"
           className="min-h-[44px] px-4 rounded-xl bg-primary text-primary-fg text-sm font-black cursor-pointer shrink-0"
-          onClick={() => void openFullScreenAdhanSettings()}
+          onClick={() => void openFullScreenAdhanSettings()
+            .then((ok) => setSettingsOpenFailed(!ok))}
         >
           تفعيل
         </button>
       </div>
     )}
+    {settingsOpenFailed && (
+      <p className="text-xs font-bold text-red-600 py-2">
+        مقدرناش نفتح شاشة الإذن من هنا — افتحها من إعدادات أندرويد ←
+        التطبيقات ← البرنامج ← الأذونات الخاصة
+      </p>
+    )}
     <Row label="المدينة">
       <select
         aria-label="المدينة"
-        className="min-h-[44px] rounded-lg border border-surface-border bg-surface px-2 text-sm"
+        className="min-h-[44px] min-w-0 max-w-full rounded-lg border border-surface-border bg-surface px-2 text-sm"
         value={settings.cityId}
         onChange={(e) => updateWorshipSettings({ cityId: e.target.value })}
       >
@@ -534,7 +656,7 @@ const SettingsSection: React.FC<{ settings: WorshipSettings; quiet: boolean }> =
     <Row label="العصر">
       <select
         aria-label="طريقة حساب العصر"
-        className="min-h-[44px] rounded-lg border border-surface-border bg-surface px-2 text-sm"
+        className="min-h-[44px] min-w-0 max-w-full rounded-lg border border-surface-border bg-surface px-2 text-sm"
         value={settings.asrMethod}
         onChange={(e) => updateWorshipSettings({ asrMethod: e.target.value as 'shafi' | 'hanafi' })}
       >
@@ -553,10 +675,10 @@ const SettingsSection: React.FC<{ settings: WorshipSettings; quiet: boolean }> =
       </Row>
     )}
     <Row label="تنبيه قبل الصلاة">
-      <span className="flex items-center gap-2">
+      <span className="flex flex-wrap items-center justify-end gap-2 min-w-0">
         <select
           aria-label="دقائق قبل الصلاة"
-          className="min-h-[44px] rounded-lg border border-surface-border bg-surface px-2 text-sm"
+          className="min-h-[44px] min-w-0 max-w-full rounded-lg border border-surface-border bg-surface px-2 text-sm"
           value={settings.beforePrayerMinutes}
           onChange={(e) => updateWorshipSettings({ beforePrayerMinutes: Number(e.target.value) })}
         >
@@ -567,10 +689,10 @@ const SettingsSection: React.FC<{ settings: WorshipSettings; quiet: boolean }> =
       </span>
     </Row>
     <Row label="أذكار دورية">
-      <span className="flex items-center gap-2">
+      <span className="flex flex-wrap items-center justify-end gap-2 min-w-0">
         <select
           aria-label="كل كام دقيقة"
-          className="min-h-[44px] rounded-lg border border-surface-border bg-surface px-2 text-sm"
+          className="min-h-[44px] min-w-0 max-w-full rounded-lg border border-surface-border bg-surface px-2 text-sm"
           value={settings.azkarIntervalMinutes}
           onChange={(e) => updateWorshipSettings({ azkarIntervalMinutes: Number(e.target.value) })}
         >
@@ -581,14 +703,14 @@ const SettingsSection: React.FC<{ settings: WorshipSettings; quiet: boolean }> =
       </span>
     </Row>
     <Row label="ساعات الأذكار">
-      <span className="flex items-center gap-1 text-sm">
-        <select aria-label="من ساعة" className="min-h-[44px] rounded-lg border border-surface-border bg-surface px-1"
+      <span className="flex flex-wrap items-center justify-end gap-1 text-sm min-w-0">
+        <select aria-label="من ساعة" className="min-w-0 max-w-full min-h-[44px] rounded-lg border border-surface-border bg-surface px-1"
           value={settings.azkarStartHour}
           onChange={(e) => updateWorshipSettings({ azkarStartHour: Number(e.target.value) })}>
           {Array.from({ length: 24 }, (_, h) => <option key={h} value={h}>{h}:00</option>)}
         </select>
         <span>إلى</span>
-        <select aria-label="إلى ساعة" className="min-h-[44px] rounded-lg border border-surface-border bg-surface px-1"
+        <select aria-label="إلى ساعة" className="min-w-0 max-w-full min-h-[44px] rounded-lg border border-surface-border bg-surface px-1"
           value={settings.azkarEndHour}
           onChange={(e) => updateWorshipSettings({ azkarEndHour: Number(e.target.value) })}>
           {Array.from({ length: 24 }, (_, h) => <option key={h} value={h}>{h}:00</option>)}
@@ -601,7 +723,7 @@ const SettingsSection: React.FC<{ settings: WorshipSettings; quiet: boolean }> =
           إلغاء الهدوء
         </button>
       ) : (
-        <span className="flex gap-1">
+        <span className="flex flex-wrap justify-end gap-1 min-w-0">
           {[30, 60, 120].map((m) => (
             <button key={m} type="button" className={`${iconBtn} px-2 text-xs font-bold text-text-main`}
               onClick={() => setQuietForMinutes(m)}>
@@ -612,10 +734,10 @@ const SettingsSection: React.FC<{ settings: WorshipSettings; quiet: boolean }> =
       )}
     </Row>
     <Row label="منبه السحور (رمضان)">
-      <span className="flex items-center gap-2">
+      <span className="flex flex-wrap items-center justify-end gap-2 min-w-0">
         <select
           aria-label="دقائق قبل الفجر"
-          className="min-h-[44px] rounded-lg border border-surface-border bg-surface px-2 text-sm"
+          className="min-h-[44px] min-w-0 max-w-full rounded-lg border border-surface-border bg-surface px-2 text-sm"
           value={settings.sahoorMinutesBeforeFajr}
           onChange={(e) => updateWorshipSettings({ sahoorMinutesBeforeFajr: Number(e.target.value) })}
         >
@@ -625,12 +747,12 @@ const SettingsSection: React.FC<{ settings: WorshipSettings; quiet: boolean }> =
           onChange={(v) => toggleNotif({ sahoorEnabled: v }, v)} />
       </span>
     </Row>
-    {/* Pass4 P3-5: no "draw over other apps" row here — no adhan
-        code uses SYSTEM_ALERT_WINDOW (AdhanActivity launches via
-        full-screen intent, row above). The overlay grant belongs
-        to the lesson timer and already has its row in notification
-        settings; promising it for the adhan sent Abdo into a
-        sensitive-permission screen for no effect. */}
+    {/* Pass4 P3-5 + Fix165 K team18 P3: no "draw over other apps"
+        row and no SYSTEM_ALERT_WINDOW permission — no overlay
+        window exists (AdhanActivity launches via full-screen
+        intent, row above; lesson timer is a foreground service).
+        Promising the grant sent Abdo into a sensitive-permission
+        screen for no effect. */}
   </div>
   );
 };
@@ -662,11 +784,29 @@ const DayChecklist: React.FC<{
   const patch = (fn: Parameters<typeof patchRaceDay>[2]) =>
     applyRacePatch(dayKey, fn);
   const toggleItem = (i: number) => {
-    if (i < 5) patch((d) => { const p = [...d.p]; p[i] = ((p[i] ?? 0) + 1) % 3; return { ...d, p }; });
-    else if (i === 5) patch((d) => ({ ...d, a: d.a ^ 1 }));
-    else if (i === 6) patch((d) => ({ ...d, a: d.a ^ 2 }));
-    else if (i === 7) patch((d) => ({ ...d, q: d.q ? 0 : 1 }));
-    else patch((d) => ({ ...d, t: d.t ? 0 : 1 }));
+    if (i < 5) patch((d) => {
+      const p = [...d.p];
+      p[i] = ((p[i] ?? 0) + 1) % 3;
+      // CrossC P2-2: cycling to 0 tombstones the prayer bit so
+      // board merge cannot resurrect the unmark; marking clears.
+      const s = p[i] === 0 ? (d.s ?? 0) | (1 << i) : (d.s ?? 0) & ~(1 << i);
+      return { ...d, p, s };
+    });
+    else {
+      // Army28: unchecking an auto-filled bit records suppression
+      // so auto-fill/board-merge cannot silently re-check it;
+      // checking it again clears the suppression.
+      patch((d) => {
+        const bit = 1 << i;
+        const on = i === 5 ? !!(d.a & 1) : i === 6 ? !!(d.a & 2)
+          : i === 7 ? !!d.q : !!d.t;
+        const s = on ? (d.s ?? 0) | bit : (d.s ?? 0) & ~bit;
+        if (i === 5) return { ...d, a: d.a ^ 1, s };
+        if (i === 6) return { ...d, a: d.a ^ 2, s };
+        if (i === 7) return { ...d, q: d.q ? 0 : 1, s };
+        return { ...d, t: d.t ? 0 : 1, s };
+      });
+    }
   };
 
   return (
@@ -677,7 +817,7 @@ const DayChecklist: React.FC<{
           type="button"
           aria-pressed={itemOn[i]}
           onClick={() => toggleItem(i)}
-          className={`min-h-[44px] rounded-xl border text-xs font-bold cursor-pointer flex flex-col items-center justify-center gap-0.5 ${itemOn[i] ? selectedFill : 'border-surface-border text-text-main'}`}
+          className={`min-h-[44px] px-1.5 py-2 leading-tight rounded-xl border text-xs font-bold cursor-pointer flex flex-col items-center justify-center gap-0.5 active:scale-[0.98] transition-transform ${itemOn[i] ? selectedFill : 'border-surface-border text-text-main'}`}
         >
           <span>{label}</span>
           {i < 5 && (day?.p[i] ?? 0) === 2 && <span className="text-[10px]">متأخرة</span>}
@@ -688,8 +828,11 @@ const DayChecklist: React.FC<{
         <button
           type="button"
           aria-pressed={!!day?.k}
-          onClick={() => patch((d) => ({ ...d, k: d.k ? 0 : 1 }))}
-          className={`min-h-[44px] rounded-xl border text-xs font-bold cursor-pointer ${day?.k ? selectedFill : 'border-surface-border text-text-main'}`}
+          onClick={() => patch((d) => ({
+            ...d, k: d.k ? 0 : 1,
+            s: d.k ? (d.s ?? 0) | (1 << 9) : (d.s ?? 0) & ~(1 << 9),
+          }))}
+          className={`min-h-[44px] px-1.5 py-2 leading-tight rounded-xl border text-xs font-bold cursor-pointer active:scale-[0.98] transition-transform ${day?.k ? selectedFill : 'border-surface-border text-text-main'}`}
         >
           سورة الكهف
         </button>
@@ -698,7 +841,7 @@ const DayChecklist: React.FC<{
         type="button"
         aria-pressed={!!day?.f}
         onClick={() => patch((d) => ({ ...d, f: d.f ? 0 : 1 }))}
-        className={`min-h-[44px] rounded-xl border text-xs font-bold cursor-pointer ${day?.f ? 'bg-primary-soft text-primary border-primary-border' : 'border-surface-border text-text-muted'}`}
+        className={`min-h-[44px] px-1.5 py-2 leading-tight rounded-xl border text-xs font-bold cursor-pointer active:scale-[0.98] transition-transform ${day?.f ? 'bg-primary-soft text-primary border-primary-border' : 'border-surface-border text-text-muted'}`}
       >
         صايم (من غير نقاط)
       </button>
@@ -707,7 +850,7 @@ const DayChecklist: React.FC<{
 };
 
 /**
- * Tracker (screenshot bottom): date chips for the last 7 days, daily
+ * Tracker (screenshot bottom): date chips for the last 8 days, daily
  * checklist below. Same raceTracker store the race scores from, so
  * marking here moves the race points/board immediately.
  */
@@ -717,7 +860,19 @@ const TrackerSection: React.FC<{
   todayKey: string;
 }> = ({ store, applyRacePatch, todayKey }) => {
   const [selKey, setSelKey] = useState(todayKey);
-  const days = Array.from({ length: 7 }, (_, i) => shiftDateKey(todayKey, -i));
+  // CrossC P3-8: 8 chips = the board push window (raceBoardDays);
+  // the oldest pushed day was uncorrectable. No key={todayKey}
+  // remount: at Cairo midnight a backfill selection stays put,
+  // while a "today" selection advances to the new today.
+  const prevTodayRef = useRef(todayKey);
+  useEffect(() => {
+    const prevToday = prevTodayRef.current;
+    if (prevToday === todayKey) return;
+    prevTodayRef.current = todayKey;
+    setSelKey((sel) => (sel === prevToday
+      || sel < shiftDateKey(todayKey, -7) || sel > todayKey ? todayKey : sel));
+  }, [todayKey]);
+  const days = Array.from({ length: 8 }, (_, i) => shiftDateKey(todayKey, -i));
   const score = raceDayScore(store[selKey], selKey);
   const max = raceDayMax(selKey);
 
@@ -754,16 +909,21 @@ const TrackerSection: React.FC<{
  */
 const RaceSection: React.FC<{
   store: RaceStore;
-  applyRace: (next: RaceStore) => void;
+  adoptRace: (next: RaceStore) => void;
   todayKey: string;
-}> = ({ store, todayKey }) => {
+}> = ({ store, adoptRace, todayKey }) => {
   const [name, setName] = useState(() => loadRaceName());
   const [draft, setDraft] = useState('');
   const [board, setBoard] = useState<BoardResponse | null>(null);
   const [offline, setOffline] = useState(false);
   const [busy, setBusy] = useState(false);
   const [tab, setTab] = useState<'today' | 'week' | 'total'>('week');
-  const prevNameRef = useRef('');
+  // Army28: owed rename cleanups persist across restarts; a name
+  // save quota ate must not look saved either.
+  const prevNamesRef = useRef<string[]>(loadRacePrevNames());
+  const [nameSaveFailed, setNameSaveFailed] = useState(false);
+  const [renamePending, setRenamePending] = useState(
+    () => prevNamesRef.current.length > 0);
 
   const storeRef = useRef(store);
   storeRef.current = store;
@@ -771,15 +931,42 @@ const RaceSection: React.FC<{
   // overlapping 30s/manual syncs let a slow older response overwrite
   // a fresher board and switch busy off early.
   const syncSeqRef = useRef(0);
-  const sync = async (current: RaceStore, who: string) => {
+  const sync = async (who: string) => {
     if (!who) return;
     const seq = ++syncSeqRef.current;
     setBusy(true);
     try {
-      const pushed = await pushRaceBoard(current, who, prevNameRef.current).catch(() => false);
-      // Review20 P3-15: only forget the old name once the rename push
-      // actually landed; a failed push retries on the next sync.
-      if (pushed) prevNameRef.current = '';
+      // Army28 P2: fetch+merge FIRST — pushing this device's stale
+      // store first overwrote the other device's board scores. If
+      // the board cannot be read, skip the push entirely this sync
+      // (offline text shows; next sync retries) rather than risk
+      // the overwrite.
+      const before = await fetchRaceBoard(who);
+      if (seq !== syncSeqRef.current) return;
+      // Fix165 K (team16 P3): merge into the LATEST store, not the
+      // one captured when sync started — a checklist/card tap
+      // during the fetch used to be regressed on the board by this
+      // sync's trailing push of the pre-tap store. Adopt silently
+      // (this sync pushes below, with any owed prevs); every push
+      // re-reads storeRef at call time for the same reason.
+      const latest = storeRef.current;
+      const merged = mergeRaceBoardIntoStore(latest, before, who, cairoDateKey());
+      if (merged !== latest) adoptRace(merged);
+      const prevs = prevNamesRef.current.filter((x) => x !== who);
+      let pushed = true;
+      if (prevs.length) {
+        for (const prev of prevs) {
+          pushed = await pushRaceBoard(storeRef.current, who, prev).catch(() => false) && pushed;
+        }
+      } else {
+        pushed = await pushRaceBoard(storeRef.current, who).catch(() => false);
+      }
+      // Only forget owed prevs once their pushes actually landed.
+      if (pushed && prevs.length) {
+        prevNamesRef.current = [];
+        saveRacePrevNames([]);
+        setRenamePending(false);
+      }
       const data = await fetchRaceBoard(who);
       if (seq !== syncSeqRef.current) return;
       setBoard(data);
@@ -792,13 +979,20 @@ const RaceSection: React.FC<{
   };
 
   useEffect(() => {
+    // Army28 board stale: a renamed/re-entered identity must not
+    // keep showing the previous name's board while syncing.
+    setBoard(null);
+    setOffline(false);
     if (!name) return;
-    // Review20 P2-8: sync the in-memory store, never loadRaceStore()
-    // (a quota-failed save left storage stale and the 30s sync used
-    // to overwrite the board with the old scores).
-    void sync(storeRef.current, name);
-    const id = window.setInterval(() => void sync(storeRef.current, name), 30000);
-    return () => window.clearInterval(id);
+    // Review20 P2-8: sync reads the in-memory storeRef, never
+    // loadRaceStore() (a quota-failed save left storage stale and
+    // the 30s sync used to overwrite the board with old scores).
+    void sync(name);
+    const id = window.setInterval(() => void sync(name), 30000);
+    return () => {
+      window.clearInterval(id);
+      syncSeqRef.current += 1; // in-flight sync may not write after leave/rename
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [name]);
 
@@ -818,12 +1012,27 @@ const RaceSection: React.FC<{
           placeholder="بودا"
           aria-label="اسمك في السباق"
           onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => {
+            // CrossC P3-10: Enter joins too, not only the button.
+            if (e.key === 'Enter' && draft.trim()) {
+              setName(saveRaceName(draft));
+              setNameSaveFailed(!raceNameStorageHealthy());
+            }
+          }}
         />
+        {nameSaveFailed && (
+          <p className="text-xs font-bold text-red-600">
+            مساحة التخزين مليانة — الاسم مش هيتحفظ على الجهاز بعد قفل البرنامج
+          </p>
+        )}
         <button
           type="button"
           disabled={!draft.trim()}
           className="w-full min-h-[44px] rounded-xl bg-primary text-primary-fg font-black cursor-pointer disabled:opacity-50"
-          onClick={() => setName(saveRaceName(draft))}
+          onClick={() => {
+            setName(saveRaceName(draft));
+            setNameSaveFailed(!raceNameStorageHealthy());
+          }}
         >
           ادخل السباق
         </button>
@@ -832,18 +1041,35 @@ const RaceSection: React.FC<{
   }
 
   const meKey = board?.me || racePid();
+  // Army28 #6: my week derives locally too — offline marks were
+  // invisible in the default week ranking until a push landed.
+  const localWeek = Object.values(raceBoardDays(store, todayKey))
+    .reduce((sum, v) => sum + v, 0);
   const mineLocal: BoardPlayer = {
     pid: meKey, name, today: raceDayScore(store[todayKey], todayKey),
-    week: 0, total: 0, seen: Date.now(), mask: raceMask(store[todayKey]),
+    week: localWeek, total: localWeek, seen: Date.now(),
+    mask: raceMask(store[todayKey]),
   };
   const players = (board?.players ?? []).map((p) =>
-    p.pid === meKey ? { ...p, today: mineLocal.today, mask: mineLocal.mask, name } : p);
+    p.pid === meKey ? {
+      ...p, today: mineLocal.today, mask: mineLocal.mask, name,
+      week: Math.max(p.week, localWeek),
+      total: Math.max(p.total, localWeek),
+      seen: Date.now(),
+    } : p);
   if (!players.some((p) => p.pid === meKey)) {
-    players.push({ ...mineLocal, week: mineLocal.today, total: mineLocal.today });
+    players.push({ ...mineLocal });
   }
-  const ranked = [...players].sort(
+  const rankedAll = [...players].sort(
     (a, b) => (b[tab] - a[tab]) || (b.today - a.today) || a.name.localeCompare(b.name),
   );
+  // Army28 #7: cap rendered rows (public board, unbounded) — top 20
+  // plus me wherever I rank.
+  const ranked = rankedAll.slice(0, 20);
+  if (!ranked.some((p) => p.pid === meKey)) {
+    const me = rankedAll.find((p) => p.pid === meKey);
+    if (me) ranked.push(me);
+  }
 
   return (
     <div className="space-y-3">
@@ -869,23 +1095,28 @@ const RaceSection: React.FC<{
           <button type="button" aria-label="تحديث اللوحة"
             aria-disabled={busy || undefined}
             className={`${iconBtn} ${busy ? 'opacity-50 cursor-default' : ''}`}
-            onClick={() => { if (!busy) void sync(store, name); }}>
+            onClick={() => { if (!busy) void sync(name); }}>
             <RefreshCw className={`w-5 h-5 ${busy ? 'animate-spin' : ''}`} />
           </button>
         </div>
         <div className="space-y-2">
-          {ranked.map((p, i) => {
-            const done = board?.show && typeof p.mask === 'number'
+          {ranked.map((p) => {
+            const i = rankedAll.indexOf(p);
+            // Army28 #7: mask lists only when seen today (Cairo) —
+            // yesterday's mask showed as today's done/left.
+            const maskFresh = p.seen > 0
+              && cairoDateKey(new Date(p.seen)) === todayKey;
+            const done = board?.show && maskFresh && typeof p.mask === 'number'
               ? RACE_ITEM_NAMES.filter((_, j) => ((p.mask as number) >> j) & 1) : [];
-            const left = board?.show && typeof p.mask === 'number'
+            const left = board?.show && maskFresh && typeof p.mask === 'number'
               ? RACE_ITEM_NAMES.filter((_, j) => !(((p.mask as number) >> j) & 1)) : [];
             return (
               <div key={p.pid}
                 className={`rounded-xl border p-2 ${p.pid === meKey ? 'border-primary bg-primary-soft' : 'border-surface-border'}`}>
                 <div className="flex items-center gap-2">
-                  <span className="font-black text-text-muted w-6 text-center">{i + 1}</span>
-                  <span className="flex-1 font-black text-text-main">{p.name}</span>
-                  <span className="font-black text-primary">
+                  <span className="font-black text-text-muted min-w-[24px] px-0.5 text-center shrink-0">{i + 1}</span>
+                  <span title={p.name} className="flex-1 min-w-0 truncate font-black text-text-main">{p.name}</span>
+                  <span className="font-black text-primary shrink-0">
                     {p[tab]}{tab === 'today' ? ` / ${raceDayMax(todayKey)}` : ''}
                   </span>
                 </div>
@@ -901,26 +1132,57 @@ const RaceSection: React.FC<{
         </div>
         {offline && (
           <p className="text-xs text-text-muted text-center mt-2">
-            مفيش نت دلوقتي — نقاطك محفوظة وهتتبعت لوحدها
+            مفيش نت دلوقتي — اللوحة المعروضة ممكن تكون قديمة، ونقاطك
+            محفوظة وهتتبعت لوحدها
+          </p>
+        )}
+        {renamePending && (
+          <p className="text-xs text-text-muted text-center mt-2">
+            لسه بنمسح صف الاسم القديم من اللوحة — هيتمسح مع أول مزامنة ناجحة
+          </p>
+        )}
+        {nameSaveFailed && (
+          <p className="text-xs font-bold text-red-600 text-center mt-2">
+            مساحة التخزين مليانة — الاسم مش هيتحفظ على الجهاز بعد قفل البرنامج
           </p>
         )}
         <div className="flex items-center gap-2 mt-3">
           <input
-            className="flex-1 min-h-[44px] rounded-lg border border-surface-border bg-surface px-3 text-sm"
+            className="flex-1 min-w-0 min-h-[44px] rounded-lg border border-surface-border bg-surface px-3 text-sm"
             defaultValue={name}
             maxLength={20}
             aria-label="اسمك في السباق"
-            onBlur={(e) => {
+            onKeyDown={(e) => {
+              // CrossC P3-10: Enter saves (blur), it did nothing.
+              if (e.key === 'Enter') e.currentTarget.blur();
+            }}
+            onBlur={async (e) => {
+              const input = e.currentTarget;
+              const wanted = e.target.value.replace(/\s+/g, ' ').trim().slice(0, 20);
+              // Clearing exits the race — confirm first; cancel
+              // restores the name in the field.
+              if (!wanted && name) {
+                const ok = await inAppConfirm(
+                  'مسح الاسم هيخرجك من السباق ويمسح صفك من اللوحة. متأكد؟');
+                if (!ok) { input.value = name; return; }
+              }
               const next = saveRaceName(e.target.value);
+              setNameSaveFailed(!raceNameStorageHealthy());
               if (next !== name) {
-                // Review20 P3-15: clearing the name leaves the race in
-                // UI too (was: storage cleared, page still "racing").
-                prevNameRef.current = next ? name : '';
+                // Army28: the old row is owed a prev-deletion even
+                // when clearing the name (it rides the next entry's
+                // push) and even across restarts (persisted).
+                if (!prevNamesRef.current.includes(name)) {
+                  prevNamesRef.current = [...prevNamesRef.current, name];
+                }
+                saveRacePrevNames(prevNamesRef.current);
+                setNameSaveFailed(!raceNameStorageHealthy());
+                setRenamePending(true);
                 setName(next);
               }
             }}
           />
-          <span className="text-xs text-text-muted">اسمك في اللوحة</span>
+          <span className="text-xs text-text-muted shrink-0">اسمك في اللوحة</span>
         </div>
       </div>
     </div>
@@ -933,34 +1195,87 @@ const RaceSection: React.FC<{
  * (feeds the race azkar bits); other categories count for the session.
  */
 const HisnSection: React.FC<{
-  onAzkarProgress?: (progress: AzkarProgress) => void;
-}> = ({ onAzkarProgress }) => {
+  todayKey: string;
+  onAzkarProgress?: (
+    progress: AzkarProgress,
+    event?: {
+      resetPeriod?: 'morning' | 'evening';
+      completedPeriod?: 'morning' | 'evening';
+    },
+  ) => void;
+}> = ({ todayKey, onAzkarProgress }) => {
   // Cairo hour (P3-12), not device-local.
   const hour = Math.floor(cairoMinutesOfDay() / 60);
   const [categoryId, setCategoryId] = useState(hour >= 12 ? 'evening' : 'morning');
   const [progress, setProgress] = useState<AzkarProgress>(() => loadAzkarProgress());
   const [sessionCounts, setSessionCounts] = useState<Record<string, number>>({});
+  const [saveFailed, setSaveFailed] = useState(false);
+  // Army28 hisn midnight: non-period session counts are day-scoped
+  // too (the key={todayKey} remount is the belt, this is the guard
+  // if the page stays open across Cairo midnight).
+  const sessionDayRef = useRef(cairoDateKey());
+  // Fix165 K (team17 P3-2): Cairo-midnight flip resets ONLY the
+  // daily counters — category (e.g. sleep duas) and TTS state
+  // survive; the old todayKey-keyed remount discarded both.
+  const hisnDayRef = useRef(todayKey);
+  useEffect(() => {
+    if (hisnDayRef.current === todayKey) return;
+    hisnDayRef.current = todayKey;
+    sessionDayRef.current = todayKey;
+    setSessionCounts({});
+    setProgress(loadAzkarProgress());
+  }, [todayKey]);
+  // Fix165 K (team17 P3-1): another tab's azkar progress shows
+  // here instead of being overwritten by this tab's next tap.
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === AZKAR_PROGRESS_STORAGE_KEY) {
+        setProgress(loadAzkarProgress());
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
   const category = getHisnCategory(categoryId) ?? HISN_CATEGORIES[0];
   const period = category.period;
 
-  const applyProgress = (next: AzkarProgress) => {
+  const applyProgress = (
+    next: AzkarProgress,
+    event?: {
+      resetPeriod?: 'morning' | 'evening';
+      completedPeriod?: 'morning' | 'evening';
+    },
+  ) => {
     setProgress(next);
-    saveAzkarProgress(next);
-    onAzkarProgress?.(next);
+    setSaveFailed(!saveAzkarProgress(next));
+    onAzkarProgress?.(next, event);
   };
 
   // Review20 P3-10: TTS must not keep talking after leaving the
   // section or switching category.
   useEffect(() => () => {
     try { window.speechSynthesis?.cancel(); } catch { /* no TTS */ }
+    // CrossC P3-3: cancelled speech must not leave aria-pressed
+    // stuck on — returning ate the first tap as a stop-toggle.
+    setSpeakingId(null);
   }, [categoryId]);
 
-  const speak = (text: string) => {
+  const [speakingId, setSpeakingId] = useState<string | null>(null);
+  const speak = (id: string, text: string) => {
     try {
+      // Army28 #9: tapping the speaking item stops it.
+      if (speakingId === id) {
+        window.speechSynthesis.cancel();
+        setSpeakingId(null);
+        return;
+      }
       const u = new SpeechSynthesisUtterance(text);
       u.lang = 'ar-EG';
+      u.onend = () => setSpeakingId((cur) => (cur === id ? null : cur));
+      u.onerror = () => setSpeakingId((cur) => (cur === id ? null : cur));
       window.speechSynthesis.cancel();
       window.speechSynthesis.speak(u);
+      setSpeakingId(id);
     } catch { /* TTS unavailable */ }
   };
 
@@ -968,17 +1283,56 @@ const HisnSection: React.FC<{
     period ? azkarCount(progress, period, id) : (sessionCounts[id] ?? 0);
 
   const tap = (id: string, repeat: number) => {
+    // Army28 hisn midnight: resolve TODAY's base first — the done
+    // check used yesterday's count, so a completed zikr blocked the
+    // first tap of the new day, and reset saved yesterday's record.
+    const today = cairoDateKey();
+    // Fix165 K (team17 P3-1): always transition from the freshest
+    // record — load* returns this tab's quota-failed cache when
+    // storage is unchanged, the other tab's write when it changed.
+    // The old date-match shortcut used stale component state and
+    // overwrote the other tab's counts.
+    const base = loadAzkarProgress();
+    if (base !== progress) setProgress(base);
+    // CrossC P3-4: capture staleness BEFORE assigning — the old
+    // order made the ternary always read yesterday's count, so a
+    // completed non-period zikr ate today's first tap.
+    const sessionStale = sessionDayRef.current !== today;
+    if (sessionStale) {
+      sessionDayRef.current = today;
+      setSessionCounts({});
+    }
+    const current = period
+      ? azkarCount(base, period, id)
+      : (sessionStale ? 0 : (sessionCounts[id] ?? 0));
+    const countOf = (x: string) => (x === id ? current : 0);
     // Pass5 P3-4: done items ignore taps (aria-disabled, not
     // disabled — see the button below); no save/progress churn.
     if (countOf(id) >= repeat) return;
-    // Midnight guard (P2-6): never increment yesterday's record.
-    const base = progress.date === cairoDateKey() ? progress : loadAzkarProgress();
-    if (period) applyProgress(incrementAzkar(base, period, id));
+    if (period) {
+      const next = incrementAzkar(base, period, id);
+      const completed = azkarCompletion(base, period).percent < 100
+        && azkarCompletion(next, period).percent >= 100;
+      applyProgress(next, completed ? { completedPeriod: period } : undefined);
+    }
     else setSessionCounts((prev) => ({ ...prev, [id]: Math.min((prev[id] ?? 0) + 1, repeat) }));
   };
 
   const reset = () => {
-    if (period) applyProgress(resetAzkarProgress(progress, period));
+    const today = cairoDateKey();
+    const base = loadAzkarProgress(); // freshest, see tap()
+    if (period) {
+      // Cross-fix P3-8: only a reset that actually clears TODAY's
+      // progress may fire resetPeriod (which clears + tombstones the
+      // race bit). On a stale day / already-empty period nothing was
+      // reset today — a manually-checked race bit must survive.
+      const hadProgressToday = base.date === today
+        && Object.values(base[period] || {}).some((n) => Number(n) > 0);
+      applyProgress(
+        resetAzkarProgress(base, period),
+        hadProgressToday ? { resetPeriod: period } : undefined,
+      );
+    }
     else setSessionCounts((prev) => {
       const next = { ...prev };
       category.items.forEach((z) => { delete next[z.id]; });
@@ -1016,6 +1370,11 @@ const HisnSection: React.FC<{
           <RotateCcw className="w-5 h-5" />
         </button>
       </div>
+      {saveFailed && (
+        <div className={`${card} text-sm font-bold text-red-600`}>
+          مساحة التخزين مليانة — تقدّم الأذكار شغال في الجلسة دي بس ومش بيتحفظ على الجهاز
+        </div>
+      )}
       {category.items.map((z) => {
         const count = countOf(z.id);
         const done = count >= z.repeat;
@@ -1023,8 +1382,9 @@ const HisnSection: React.FC<{
           <div key={z.id} className={`${card} ${done ? 'opacity-70' : ''}`}>
             <div className="flex items-start justify-between gap-2">
               <span className="text-sm font-black text-text-main">{z.title}</span>
-              <button type="button" aria-label={`اسمع ${z.title}`} className={iconBtn}
-                onClick={() => speak(z.text)}>
+              <button type="button" aria-label={`اسمع ${z.title}`}
+                aria-pressed={speakingId === z.id} className={iconBtn}
+                onClick={() => speak(z.id, z.text)}>
                 <Volume2 className="w-4 h-4" />
               </button>
             </div>
@@ -1041,7 +1401,7 @@ const HisnSection: React.FC<{
               aria-disabled={done || undefined}
               aria-label={`${z.title}: ${count} من ${z.repeat}${done ? ' — خلص' : ''}`}
               onClick={() => tap(z.id, z.repeat)}
-              className={`w-full min-h-[44px] rounded-xl font-black flex items-center justify-center gap-2 ${done ? 'bg-primary-soft text-primary cursor-default' : 'bg-primary text-primary-fg cursor-pointer'}`}
+              className={`w-full min-h-[56px] rounded-xl font-black flex items-center justify-center gap-2 ${done ? 'bg-primary-soft text-primary cursor-default' : 'bg-primary text-primary-fg cursor-pointer active:scale-[0.99] transition-transform'}`}
             >
               {done ? <Check className="w-5 h-5" /> : null}
               {count} / {z.repeat}
@@ -1058,20 +1418,41 @@ const HisnSection: React.FC<{
  * reset, daily total (tiny localStorage record). Reaching 33 today
  * feeds the race tasbih bit via onRaceBit.
  */
-const TasbihSection: React.FC<{ onRaceBit: () => void }> = ({ onRaceBit }) => {
+const TasbihSection: React.FC<{
+  todayKey: string;
+  onRaceBit: () => void;
+}> = ({ todayKey, onRaceBit }) => {
   const [state, setState] = useState<TasbihState>(() => loadTasbih());
+  const [saveFailed, setSaveFailed] = useState(false);
+  // Fix165 K (team17 P3-2): midnight flip zeroes daily counts via
+  // loadTasbih normalization (phrase/target kept) without remount.
+  const tasbihDayRef = useRef(todayKey);
+  useEffect(() => {
+    if (tasbihDayRef.current === todayKey) return;
+    tasbihDayRef.current = todayKey;
+    setState(loadTasbih());
+  }, [todayKey]);
+  // Fix165 K (team17 P3-1): other tab's counts show here live.
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === TASBIH_STORAGE_KEY) setState(loadTasbih());
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
   const phrase = tasbihPhrase(state);
   const roundDone = isTasbihRoundDone(state);
 
   const apply = (next: TasbihState) => {
     setState(next);
-    saveTasbih(next);
+    setSaveFailed(!saveTasbih(next));
   };
 
   const tap = () => {
     // Midnight guard (P2-6): normalize zeroes yesterday's total, so
     // one post-midnight tap can't earn today's race bit unearned.
-    const { state: next } = tapTasbih(normalizeTasbih(state));
+    // Fix165 K (team17 P3-1): freshest record first (see Hisn tap).
+    const { state: next } = tapTasbih(normalizeTasbih(loadTasbih()));
     apply(next);
     if (tasbihFeedsRace(next)) onRaceBit();
     try { navigator.vibrate?.(isTasbihRoundDone(next) ? [40, 60, 40] : 10); } catch { /* no vibrate */ }
@@ -1086,7 +1467,7 @@ const TasbihSection: React.FC<{ onRaceBit: () => void }> = ({ onRaceBit }) => {
             type="button"
             role="tab"
             aria-selected={state.phraseId === p.id}
-            onClick={() => apply(setTasbihPhrase(normalizeTasbih(state), p.id))}
+            onClick={() => apply(setTasbihPhrase(normalizeTasbih(loadTasbih()), p.id))}
             className={`min-h-[44px] px-3 rounded-full border text-sm font-black cursor-pointer ${state.phraseId === p.id ? selectedFill : 'border-surface-border text-text-main'}`}
           >
             {p.text}
@@ -1101,14 +1482,14 @@ const TasbihSection: React.FC<{ onRaceBit: () => void }> = ({ onRaceBit }) => {
             type="button"
             role="tab"
             aria-selected={state.target === t}
-            onClick={() => apply(setTasbihTarget(normalizeTasbih(state), t))}
+            onClick={() => apply(setTasbihTarget(normalizeTasbih(loadTasbih()), t))}
             className={`flex-1 min-h-[44px] rounded-xl border text-sm font-black cursor-pointer ${state.target === t ? selectedFill : 'border-surface-border text-text-main'}`}
           >
             {t === 0 ? 'حر' : t}
           </button>
         ))}
         <button type="button" aria-label="تصفير العدّاد" title="تصفير"
-          onClick={() => apply(resetTasbihRound(normalizeTasbih(state)))} className={iconBtn}>
+          onClick={() => apply(resetTasbihRound(normalizeTasbih(loadTasbih())))} className={iconBtn}>
           <RotateCcw className="w-5 h-5" />
         </button>
       </div>
@@ -1132,6 +1513,14 @@ const TasbihSection: React.FC<{ onRaceBit: () => void }> = ({ onRaceBit }) => {
         </span>
       </button>
 
+      <p className="text-xs text-text-muted text-center">
+        تغيير الذكر أو الهدف بيبدأ عدّ الجولة من صفر — مجموع النهاردة ثابت
+      </p>
+      {saveFailed && (
+        <div className={`${card} text-sm font-bold text-red-600`}>
+          مساحة التخزين مليانة — العدّاد شغال في الجلسة دي بس ومش بيتحفظ على الجهاز
+        </div>
+      )}
       <div className={`${card} text-center text-sm font-bold text-text-main`}>
         مجموع النهاردة: <span className="text-primary font-black">{state.total}</span>
         {tasbihFeedsRace(state) && <span className="text-text-muted"> · نقطة التسبيح اتحسبت في المتابعة</span>}
@@ -1140,7 +1529,10 @@ const TasbihSection: React.FC<{ onRaceBit: () => void }> = ({ onRaceBit }) => {
   );
 };
 
-const QuranSection: React.FC<{ onQuranRead?: () => void }> = ({ onQuranRead }) => {
+const QuranSection: React.FC<{
+  todayKey: string;
+  onQuranRead?: () => void;
+}> = ({ todayKey, onQuranRead }) => {
   const [reading, setReading] = useState<QuranReadingState>(() => loadQuranReadingState());
   const [surah, setSurah] = useState(() => globalToSurahAyah(currentGlobalAyah(loadQuranReadingState())).surah);
   const [ayahs, setAyahs] = useState<QuranAyah[]>([]);
@@ -1151,23 +1543,36 @@ const QuranSection: React.FC<{ onQuranRead?: () => void }> = ({ onQuranRead }) =
   const [reloadKey, setReloadKey] = useState(0);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [playing, setPlaying] = useState(false);
+  // Fix165 K (team17 P3-4): play() pending state, set synchronously
+  // on tap — on a slow connection the button showed Play for
+  // seconds and a second tap restarted the load instead of
+  // cancelling it.
+  const [audioPending, setAudioPending] = useState(false);
   const [playingGlobal, setPlayingGlobal] = useState<number | null>(null);
   const [audioError, setAudioError] = useState('');
+  const [saveFailed, setSaveFailed] = useState(false);
+  // Army28 audio generation guard: a superseded play()/error/end
+  // callback must not flip state for the ayah now playing.
+  const audioGenRef = useRef(0);
   // Pass5 P3-4: the roving tab stop follows arrow-key focus, so
   // Tab away + Shift+Tab back returns to the ayah the user had
   // arrowed to, not the current/first ayah.
   const [focusedAyah, setFocusedAyah] = useState<number | null>(null);
 
   const stopAudio = () => {
+    audioGenRef.current += 1;
     const audio = audioRef.current;
     if (audio) {
       try { audio.pause(); audio.removeAttribute('src'); audio.load(); } catch { /* noop */ }
     }
     setPlaying(false);
+    setAudioPending(false);
     setPlayingGlobal(null);
+    setAudioError('');
   };
   // Review20 P3-10: audio stops on unmount (section/tab switch).
   useEffect(() => () => {
+    audioGenRef.current += 1;
     const audio = audioRef.current;
     if (audio) {
       try { audio.pause(); audio.removeAttribute('src'); audio.load(); } catch { /* noop */ }
@@ -1179,10 +1584,35 @@ const QuranSection: React.FC<{ onQuranRead?: () => void }> = ({ onQuranRead }) =
   const currentRef = globalToSurahAyah(current);
   const currentInBrowsedSurah = ayahs.some((x) => x.globalAyah === current);
 
+  const readingRef = useRef(reading);
   const applyReading = (next: QuranReadingState) => {
+    readingRef.current = next;
     setReading(next);
-    saveQuranReadingState(next);
+    setSaveFailed(!saveQuranReadingState(next));
   };
+  // Fix165 K (team17 P3-2): midnight flip resets only the daily
+  // count (load normalization) — browsed surah, verse and playing
+  // audio survive; the old remount stopped تلاوة mid-ayah.
+  const quranDayRef = useRef(todayKey);
+  useEffect(() => {
+    if (quranDayRef.current === todayKey) return;
+    quranDayRef.current = todayKey;
+    const fresh = loadQuranReadingState();
+    readingRef.current = fresh;
+    setReading(fresh);
+  }, [todayKey]);
+  // Fix165 K (team17 P3-1): other tab's khatma position shows
+  // here (surah browsing/audio untouched).
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key !== QURAN_READING_STORAGE_KEY) return;
+      const fresh = loadQuranReadingState();
+      readingRef.current = fresh;
+      setReading(fresh);
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
 
   useEffect(() => {
     let alive = true;
@@ -1215,11 +1645,15 @@ const QuranSection: React.FC<{ onQuranRead?: () => void }> = ({ onQuranRead }) =
   const toggleAudio = (global: number) => {
     if (!audioRef.current) audioRef.current = new Audio();
     const audio = audioRef.current;
-    if (playing && playingGlobal === global) {
+    if ((playing || audioPending) && playingGlobal === global) {
+      // Pause, or cancel a still-pending play() (team17 P3-4).
+      audioGenRef.current += 1;
       audio.pause();
       setPlaying(false);
+      setAudioPending(false);
       return;
     }
+    const gen = ++audioGenRef.current;
     setAudioError('');
     // Pass2 P3: resume the same ayah where it paused instead of
     // resetting src (which restarted it from the beginning).
@@ -1229,15 +1663,25 @@ const QuranSection: React.FC<{ onQuranRead?: () => void }> = ({ onQuranRead }) =
       audio.src = ayahAudioUrl(global);
       setPlayingGlobal(global);
     }
-    audio.onended = () => { setPlaying(false); setPlayingGlobal(null); };
+    audio.onended = () => {
+      if (gen !== audioGenRef.current) return;
+      setPlaying(false); setAudioPending(false); setPlayingGlobal(null);
+    };
     audio.onerror = () => {
-      setPlaying(false);
+      if (gen !== audioGenRef.current) return;
+      setPlaying(false); setAudioPending(false);
       setAudioError('تعذر تشغيل التلاوة — اتأكد من النت وحاول تاني');
     };
+    setAudioPending(true);
     void audio.play()
-      .then(() => setPlaying(true))
+      .then(() => {
+        if (gen !== audioGenRef.current) return;
+        setAudioPending(false);
+        setPlaying(true);
+      })
       .catch(() => {
-        setPlaying(false);
+        if (gen !== audioGenRef.current) return;
+        setPlaying(false); setAudioPending(false);
         setAudioError('تعذر تشغيل التلاوة — اتأكد من النت وحاول تاني');
       });
   };
@@ -1245,10 +1689,21 @@ const QuranSection: React.FC<{ onQuranRead?: () => void }> = ({ onQuranRead }) =
   const markRead = () => {
     // Pass6 P3-2: ignore taps while the ayah loads (the button is
     // aria-disabled then, not disabled — see below).
-    if (!verse && !verseError) return;
+    // CrossC P3-9: also on verse-load ERROR — it used to advance
+    // past an ayah never displayed and credit the race bit.
+    if (!verse) return;
     stopAudio();
+    // Fix165 K (team17 P3-1): transition from the freshest record.
+    // If another tab already advanced past the displayed ayah,
+    // adopt its position instead of regressing/skipping.
+    const fresh = loadQuranReadingState();
+    if (currentGlobalAyah(fresh) !== current) {
+      readingRef.current = fresh;
+      setReading(fresh);
+      return;
+    }
     // Midnight-normalize first (P2-6) so daily count is today's.
-    const next = markAyahRead(normalizeQuranReadingState(reading));
+    const next = markAyahRead(normalizeQuranReadingState(fresh));
     applyReading(next);
     onQuranRead?.();
     // Follow the current ayah across a surah boundary (P3-16).
@@ -1260,14 +1715,17 @@ const QuranSection: React.FC<{ onQuranRead?: () => void }> = ({ onQuranRead }) =
     // Review20 P3-16 + pass2 P2-6: confirm any backward jump with the
     // in-app dialog (window.confirm can be swallowed in the WebView
     // and is banned since the seventh review).
-    if (global - 1 < reading.lastReadGlobal) {
+    if (global - 1 < loadQuranReadingState().lastReadGlobal) {
       const ok = await inAppConfirm(
         'ده هيرجع موضع الختمة لورا للآية دي. متأكد؟',
       );
       if (!ok) return;
     }
     stopAudio();
-    applyReading(setCurrentAyah(normalizeQuranReadingState(reading), global));
+    // Army-worship #9 + Fix165 K team17 P3-1: freshest state after
+    // the confirm await (incl. another tab's write) must not revert.
+    applyReading(setCurrentAyah(
+      normalizeQuranReadingState(loadQuranReadingState()), global));
   };
 
   return (
@@ -1296,7 +1754,7 @@ const QuranSection: React.FC<{ onQuranRead?: () => void }> = ({ onQuranRead }) =
         <div className="flex gap-2 justify-center">
           <button type="button" aria-label="تلاوة الآية" className={iconBtn}
             onClick={() => toggleAudio(current)}>
-            {playing && playingGlobal === current ? <Pause className="w-5 h-5" /> : <Play className="w-5 h-5" />}
+            {(playing || audioPending) && playingGlobal === current ? <Pause className="w-5 h-5" /> : <Play className="w-5 h-5" />}
           </button>
           {/* Pass6 P3-2: aria-disabled while loading, NOT disabled
               — every «قرأتها» advance clears verse until the fetch
@@ -1304,13 +1762,18 @@ const QuranSection: React.FC<{ onQuranRead?: () => void }> = ({ onQuranRead }) =
               and dropped keyboard focus to <body>. markRead()
               ignores taps in that state; focus stays put. */}
           <button type="button"
-            aria-disabled={(!verse && !verseError) || undefined}
-            className={`min-h-[44px] px-4 rounded-xl bg-primary text-primary-fg font-black flex items-center gap-2 ${!verse && !verseError ? 'opacity-50 cursor-default' : 'cursor-pointer'}`}
+            aria-disabled={!verse || undefined}
+            className={`min-h-[44px] px-4 rounded-xl bg-primary text-primary-fg font-black flex items-center gap-2 ${!verse ? 'opacity-50 cursor-default' : 'cursor-pointer'}`}
             onClick={markRead}>
             <Check className="w-5 h-5" /> قرأتها — الآية اللي بعدها
           </button>
         </div>
         {audioError && <p className="text-sm text-red-600 pt-2">{audioError}</p>}
+        {saveFailed && (
+          <p className="text-sm font-bold text-red-600 pt-2">
+            مساحة التخزين مليانة — موضع الختمة شغال في الجلسة دي بس ومش بيتحفظ على الجهاز
+          </p>
+        )}
       </div>
 
       <div className="flex items-center gap-2">
@@ -1320,7 +1783,7 @@ const QuranSection: React.FC<{ onQuranRead?: () => void }> = ({ onQuranRead }) =
         </button>
         <select
           aria-label="اختر سورة"
-          className="flex-1 min-h-[44px] rounded-lg border border-surface-border bg-surface px-2 text-sm"
+          className="flex-1 min-h-[44px] min-w-0 max-w-full rounded-lg border border-surface-border bg-surface px-2 text-sm"
           value={surah}
           onChange={(e) => { stopAudio(); setSurah(Number(e.target.value)); }}
         >
@@ -1364,7 +1827,7 @@ const QuranSection: React.FC<{ onQuranRead?: () => void }> = ({ onQuranRead }) =
                     ? a.globalAyah === focusedAyah
                     : a.globalAyah === current
                       || (!currentInBrowsedSurah && idx === 0)) ? 0 : -1}
-                className="cursor-pointer hover:bg-primary-soft rounded px-0.5"
+                className="inline cursor-pointer hover:bg-primary-soft rounded px-0.5"
                 title="حفظ الموضع هنا"
                 onFocus={() => setFocusedAyah(a.globalAyah)}
                 onClick={() => void jumpToAyah(a.globalAyah)}

@@ -38,12 +38,8 @@ export {
 export type { AutoBackupSnapshotMeta } from '../services/autoBackupSnapshots';
 import {
   AUTO_BACKUP_MAX_TOTAL_BYTES,
-  AUTO_BACKUP_HISTORY_INDEX_KEY,
-  autoBackupSnapshotKey,
-  pruneAutoBackupSnapshotMetas,
-  readAutoBackupSnapshotIndexDetailed
+  saveAutoBackupSnapshot
 } from '../services/autoBackupSnapshots';
-import type { AutoBackupSnapshotMeta } from '../services/autoBackupSnapshots';
 
 export type AutoBackupSnapshot = { date: string; timestamp: string; data: string };
 
@@ -170,58 +166,19 @@ export const useAutomatedDailyBackup = () => {
               );
             }
 
-            // R12-11: read the index FIRST, in its detailed form. A
-            // corrupt index reads back as [] — merging into that and
-            // rewriting it unlisted EVERY old snapshot, orphaning their
-            // per-date data keys (same refusal deleteAutoBackupSnapshot
-            // already makes). Write nothing, delete nothing, and throw
-            // so the failure flag surfaces it instead of silently
-            // losing the whole snapshot history.
-            const { metas: existingMetas, corrupt: indexCorrupt } =
-              await readAutoBackupSnapshotIndexDetailed();
-            if (indexCorrupt) {
-              throw new Error(
-                'Auto-backup snapshot index is corrupt — refusing to overwrite it so existing snapshots are not orphaned. Free up storage and try again.'
-              );
-            }
-
-            // H1: one IndexedDB key per snapshot (dl_auto_backup_snapshot_<date>);
-            // the history key is only the metadata index. Write the data key
-            // BEFORE the index, so the index never points at a missing key.
-            const newMeta: AutoBackupSnapshotMeta = {
+            // R20-fix3 (broad-sync #7): the whole index
+            // read-modify-write (corrupt refusal, data key, prune,
+            // index write, dropped deletion — R12-11/R19-43
+            // ordering) runs under the shared index lock in
+            // saveAutoBackupSnapshot, so a Backup Center delete
+            // during this startup backup can no longer unlist or
+            // re-list snapshots. Throws on corrupt index.
+            await saveAutoBackupSnapshot({
               date: todayStr,
               timestamp: new Date().toISOString(),
-              byteSize: autoBackupSnapshotByteSize({ date: todayStr, timestamp: '', data: dataStr })
-            };
-            await storage.setItem(autoBackupSnapshotKey(todayStr), dataStr);
-
-            const mergedMetas = [newMeta, ...existingMetas.filter((m) => m.date !== todayStr)];
-
-            // Enforce retention limit: the user-configured count AND the
-            // 20 MB total size cap (P2-21) — oldest snapshots drop first.
-            const keptMetas = pruneAutoBackupSnapshotMetas(mergedMetas, retentionCount);
-            // R19-43: never delete a date the kept index still lists
-            // (a duplicated index entry for a kept date shares its
-            // data key — deleting it left the kept snapshot listed
-            // but unrestorable).
-            const keptDates = new Set(keptMetas.map((m) => m.date));
-            const droppedMetas = mergedMetas.filter(
-              (m) => !keptMetas.includes(m) && !keptDates.has(m.date)
-            );
-            // R12-11: write the new index BEFORE deleting dropped
-            // snapshots. The old order deleted first — an index-write
-            // failure then left the old index listing snapshots whose
-            // data was already gone (listed but unrestorable). Now an
-            // index failure leaves every listed snapshot intact, and a
-            // delete failure only leaves a harmless orphan key.
-            await storage.setItem(AUTO_BACKUP_HISTORY_INDEX_KEY, JSON.stringify(keptMetas));
-            for (const dropped of droppedMetas) {
-              try {
-                await storage.removeItem(autoBackupSnapshotKey(dropped.date));
-              } catch {
-                // A leftover orphan key is harmless; the index no longer lists it.
-              }
-            }
+              data: dataStr,
+              retentionCount
+            });
           }
 
           // 3. Update last auto backup date marker

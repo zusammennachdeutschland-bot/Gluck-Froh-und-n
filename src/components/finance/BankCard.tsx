@@ -316,7 +316,7 @@ export const BankCard: React.FC<BankCardProps> = ({
                 e.stopPropagation();
                 onActionButtonClick?.(e);
               }}
-              className="text-[10px] font-bold text-white bg-white/15 hover:bg-white/25 px-2.5 py-1 rounded-lg flex items-center gap-1 transition-colors cursor-pointer border border-white/20"
+              className="text-[10px] font-bold text-white bg-white/15 hover:bg-white/25 px-2.5 min-h-9 rounded-lg flex items-center gap-1 transition-colors cursor-pointer border border-white/20"
             >
               <span>{actionButtonLabel}</span>
               <ArrowUpRight className="w-3 h-3" />

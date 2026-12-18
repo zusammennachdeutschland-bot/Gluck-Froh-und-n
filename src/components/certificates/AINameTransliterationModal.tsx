@@ -192,7 +192,7 @@ ${JSON.stringify(listToTransliterate, null, 2)}`;
 
   return (
     <div onClick={onClose} className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 overflow-y-auto">
-      <div onClick={e => e.stopPropagation()} className="bg-surface dark:bg-slate-900 border border-surface-border dark:border-slate-800 rounded-3xl w-full max-w-2xl shadow-2xl overflow-hidden animate-scale-up flex flex-col my-auto max-h-[92vh]">
+      <div onClick={e => e.stopPropagation()} className="bg-surface dark:bg-slate-900 border border-surface-border dark:border-slate-800 rounded-3xl w-full max-w-2xl shadow-2xl overflow-hidden animate-scale-up flex flex-col my-auto max-h-[92dvh]">
         
         {/* Header */}
         <div className="flex items-center justify-between px-3.5 py-2.5 sm:px-5 sm:py-4 border-b border-surface-border dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/50 shrink-0">
@@ -209,7 +209,7 @@ ${JSON.stringify(listToTransliterate, null, 2)}`;
               </p>
             </div>
           </div>
-          <button onClick={onClose} className="p-1 sm:p-2 text-text-muted hover:text-text-main hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg sm:rounded-xl transition-colors cursor-pointer shrink-0">
+          <button aria-label={_t('إغلاق', 'Close', 'Schließen')} onClick={onClose} className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] p-1 sm:p-2 text-text-muted hover:text-text-main hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg sm:rounded-xl transition-colors cursor-pointer shrink-0">
             <X className="w-4 h-4 sm:w-5 sm:h-5" />
           </button>
         </div>
@@ -407,8 +407,8 @@ ${JSON.stringify(listToTransliterate, null, 2)}`;
                   return (
                     <div key={student.id} className="p-2.5 bg-surface dark:bg-slate-900 border border-surface-border dark:border-slate-800 rounded-xl flex items-center justify-between gap-3">
                       <div className="min-w-0">
-                        <span className="block font-black text-xs text-text-main truncate">{student.name}</span>
-                        <span className="block text-[10px] text-text-muted truncate">
+                        <span dir="auto" className="block font-black text-xs text-text-main truncate text-start">{student.name}</span>
+                        <span dir="auto" className="block text-[10px] text-text-muted truncate text-start">
                           {groups.find(g => g.id === student.groupId)?.name || 'Ohne Gruppe'}
                         </span>
                       </div>

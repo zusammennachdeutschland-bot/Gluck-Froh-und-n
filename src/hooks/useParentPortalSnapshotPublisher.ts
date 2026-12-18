@@ -59,6 +59,7 @@ import {
 import {
   getFamilyStudentIds,
   isValidParentPortalTokenFormat,
+  pickReusableParentPortalToken,
   type ParentPortalTokenDoc
 } from '../shared/parentPortalToken';
 import { PORTAL_REPUBLISH_EVENT } from '../shared/portalPublishEvents';
@@ -79,6 +80,11 @@ export function useParentPortalSnapshotPublisher(): void {
   const { students, groups, lessons, groupWeeklySessions, payments, certificates, getFullLessonsSnapshot } = useApp();
   const publishedHashesRef = useRef<Map<string, string>>(new Map());
   const retryAfterRef = useRef<Map<string, number>>(new Map());
+  // Review20 army18: archived students CONFIRMED clean on the server
+  // (no live token doc) — the sweep no longer gates on the local map,
+  // and this set keeps it from re-querying for them on every pass.
+  // Cleared when the student is seen active again (restore+re-archive).
+  const archivedCleanRef = useRef<Set<string>>(new Set());
   const dataRef = useRef({ students, groups, lessons, groupWeeklySessions, payments, certificates, getFullLessonsSnapshot });
   dataRef.current = { students, groups, lessons, groupWeeklySessions, payments, certificates, getFullLessonsSnapshot };
 
@@ -154,11 +160,15 @@ export function useParentPortalSnapshotPublisher(): void {
         // lacks a local token; a found token is used for this publish AND
         // written back into the local map, so the next pass needs no query.
         let serverTokens: ParentPortalTokenDoc[] | null = null;
+        let serverTokensFailed = false;
         const loadServerTokens = async (): Promise<ParentPortalTokenDoc[]> => {
           if (serverTokens) return serverTokens;
           try {
             serverTokens = await listParentPortalTokens(uid);
           } catch {
+            // A failed read is NOT "no tokens": the archived sweep must
+            // not mark a student clean on it (retry next pass).
+            serverTokensFailed = true;
             serverTokens = [];
           }
           return serverTokens;
@@ -229,24 +239,42 @@ export function useParentPortalSnapshotPublisher(): void {
             // right now — their portal link must be revoked (the server
             // 404s the token), not left live with frozen data. The archive
             // action itself revokes first; this sweep heals archives made
-            // while offline (the failed write keeps the local token) and
-            // students archived before the fix shipped. Gated on a local
-            // token still being present: a successful revoke removes the
-            // map entry, so this runs at most once per archived student
-            // (plus once per failed attempt) and never on every pass.
-            if (getLocalParentPortalToken(student.id)) {
-              void revokePortalAccessForArchivedStudent(student.id, uid);
+            // while offline and students archived before the fix shipped.
+            // Review20 army18: NOT gated on the local token map any more
+            // — on a new/cleared device the map is empty while the server
+            // link is still live, and the old gate skipped the sweep
+            // forever. Server docs decide; confirmed-clean ids are
+            // remembered so this costs no query on later passes.
+            if (!archivedCleanRef.current.has(student.id)) {
+              if (getLocalParentPortalToken(student.id)) {
+                const ok = await revokePortalAccessForArchivedStudent(student.id, uid);
+                if (ok) archivedCleanRef.current.add(student.id);
+              } else {
+                const docs = await loadServerTokens();
+                if (serverTokensFailed) continue;
+                const live = docs.some(
+                  (d) => d && !d.revoked && getFamilyStudentIds(d).includes(student.id)
+                );
+                if (!live) {
+                  archivedCleanRef.current.add(student.id);
+                } else {
+                  const ok = await revokePortalAccessForArchivedStudent(student.id, uid);
+                  if (ok) archivedCleanRef.current.add(student.id);
+                }
+              }
             }
             continue;
           }
+          archivedCleanRef.current.delete(student.id);
           let token = getLocalParentPortalToken(student.id);
           if (!token) {
             const docs = await loadServerTokens();
-            const doc = docs.find(
-              (d) => !d.revoked && getFamilyStudentIds(d).includes(student.id)
-            );
-            if (doc && isValidParentPortalTokenFormat(doc.token)) {
-              token = doc.token;
+            // Review20 army18: duplicate active docs — pick the same
+            // one create/reuse picks (family first, newest), not the
+            // first in Firestore return order.
+            const pick = pickReusableParentPortalToken(docs, student.id);
+            if (pick && isValidParentPortalTokenFormat(pick.reuse.token)) {
+              token = pick.reuse.token;
               setLocalParentPortalToken(student.id, token);
             }
           }

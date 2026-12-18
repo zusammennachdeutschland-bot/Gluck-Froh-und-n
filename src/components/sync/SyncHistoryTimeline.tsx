@@ -9,6 +9,7 @@ import { CopyableBlock } from './CopyableBlock';
 import { useApp } from '../../context/AppContext';
 import { formatLocalDate } from '../../utils/timeUtils';
 import { buildCsv } from '../../utils/exportUtils';
+import { normalizeSearchText } from '../../utils/nameUtils';
 
 interface SyncHistoryTimelineProps {
   history: SyncHistoryEntry[];
@@ -27,11 +28,11 @@ export const SyncHistoryTimeline: React.FC<SyncHistoryTimelineProps> = ({
   const [selectedEntry, setSelectedEntry] = useState<SyncHistoryEntry | null>(null);
 
   const filteredHistory = history.filter(item => {
-    const sQuery = (searchQuery || '').toLowerCase();
+    const sQuery = normalizeSearchText(searchQuery);
     const matchesSearch = !sQuery ||
-      (item.peerName || '').toLowerCase().includes(sQuery) ||
-      (item.trigger || '').toLowerCase().includes(sQuery) ||
-      (item.summary && (item.summary || '').toLowerCase().includes(sQuery));
+      normalizeSearchText(item.peerName).includes(sQuery) ||
+      normalizeSearchText(item.trigger).includes(sQuery) ||
+      (item.summary && normalizeSearchText(item.summary).includes(sQuery));
     
     const matchesStatus = statusFilter === 'all' || item.status === statusFilter;
     return matchesSearch && matchesStatus;

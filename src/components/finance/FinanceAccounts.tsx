@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { fmtDate } from '../../utils/timeUtils';
 import { useApp } from '../../context/AppContext';
 import { 
   Plus, Edit2, Trash2, ArrowRightLeft, CreditCard, Wallet, Landmark, 
@@ -10,7 +11,7 @@ import { BankCard } from './BankCard';
 import { AddFinanceAccountModal } from './modals/AddFinanceAccountModal';
 import { BalanceAdjustmentModal } from './modals/BalanceAdjustmentModal';
 import { AddFinanceTransactionModal } from './modals/AddFinanceTransactionModal';
-import { calculateAccountPerformance, getFinanceAccountDeletionImpact, investmentCapitalBase, resolveTransactionDisplayAmount, sumAccountBalancesByCurrency } from '../../services/financeService';
+import { calculateAccountPerformance, canDeleteFinanceAccount, getFinanceAccountDeletionImpact, investmentCapitalBase, resolveTransactionDisplayAmount, sumAccountBalancesByCurrency } from '../../services/financeService';
 import { inAppConfirm } from '../../shared/inAppDialog';
 
 /**
@@ -178,7 +179,7 @@ export const FinanceAccounts: React.FC = () => {
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               onClick={() => setTxModalType('transfer')}
-              className="px-2.5 py-1.5 bg-surface-hover hover:bg-surface-border text-text-main rounded-lg text-xs font-bold transition flex items-center gap-1.5 border border-surface-border cursor-pointer active:scale-95"
+              className="min-h-11 px-2.5 py-1.5 bg-surface-hover hover:bg-surface-border text-text-main rounded-lg text-xs font-bold transition flex items-center gap-1.5 border border-surface-border cursor-pointer active:scale-95"
             >
               <ArrowRightLeft className="w-3.5 h-3.5 text-blue-500" />
               <span>{_t('تحويل', 'Transfer', 'Überweisung')}</span>
@@ -188,7 +189,7 @@ export const FinanceAccounts: React.FC = () => {
                 setEditingAccount(undefined);
                 setIsAddModalOpen(true);
               }}
-              className="px-3 py-1.5 bg-primary hover:bg-primary-hover text-white rounded-lg text-xs font-bold transition flex items-center gap-1 shadow-2xs cursor-pointer active:scale-95"
+              className="min-h-11 px-3 py-1.5 bg-primary hover:bg-primary-hover text-white rounded-lg text-xs font-bold transition flex items-center gap-1 shadow-2xs cursor-pointer active:scale-95"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>{_t('إضافة كارت', 'Add Account', 'Konto hinzufügen')}</span>
@@ -227,7 +228,7 @@ export const FinanceAccounts: React.FC = () => {
                 setEditingAccount(undefined);
                 setIsAddModalOpen(true);
               }}
-              className="px-3.5 py-1.5 bg-primary text-white rounded-lg text-xs font-bold flex items-center gap-1.5 shadow-2xs hover:bg-primary-hover transition"
+              className="min-h-11 px-3.5 py-1.5 bg-primary text-white rounded-lg text-xs font-bold flex items-center gap-1.5 shadow-2xs hover:bg-primary-hover transition"
             >
               <Plus className="w-3.5 h-3.5" />
               {_t('إضافة أول حساب', 'Add First Account', 'Erstes Konto hinzufügen')}
@@ -290,7 +291,7 @@ export const FinanceAccounts: React.FC = () => {
             <div className="flex items-center gap-1.5 flex-wrap">
               <button
                 onClick={() => setAdjustingAccount(selectedAccount)}
-                className="px-2.5 py-1 bg-surface-hover hover:bg-surface-border text-text-main rounded-lg text-xs font-bold transition flex items-center gap-1 border border-surface-border cursor-pointer"
+                className="min-h-11 px-2.5 py-1 bg-surface-hover hover:bg-surface-border text-text-main rounded-lg text-xs font-bold transition flex items-center gap-1 border border-surface-border cursor-pointer"
               >
                 <Target className="w-3 h-3 text-primary" />
                 <span>{_t('تسوية', 'Adjust', 'Anpassen')}</span>
@@ -300,11 +301,14 @@ export const FinanceAccounts: React.FC = () => {
                   setEditingAccount(selectedAccount);
                   setIsAddModalOpen(true);
                 }}
-                className="px-2.5 py-1 bg-surface-hover hover:bg-surface-border text-text-main rounded-lg text-xs font-bold transition flex items-center gap-1 border border-surface-border cursor-pointer"
+                className="min-h-11 px-2.5 py-1 bg-surface-hover hover:bg-surface-border text-text-main rounded-lg text-xs font-bold transition flex items-center gap-1 border border-surface-border cursor-pointer"
               >
                 <Edit2 className="w-3 h-3 text-blue-500" />
                 <span>{_t('تعديل', 'Edit', 'Bearbeiten')}</span>
               </button>
+              {/* Army12 #2: the default cash account cannot be deleted
+                  (all default-routed money lands there) — no button. */}
+              {canDeleteFinanceAccount(selectedAccount.id) && (
               <button
                 onClick={async () => {
                   // Review 2026-12-16 (#6): name the cost before deleting —
@@ -345,14 +349,15 @@ export const FinanceAccounts: React.FC = () => {
                     setSelectedAccountId(null);
                   }
                 }}
-                className="p-1.5 bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 rounded-lg transition cursor-pointer"
+                className="w-11 h-11 shrink-0 flex items-center justify-center bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 rounded-lg transition cursor-pointer"
                 title={_t('حذف', 'Delete', 'Löschen')}
               >
                 <Trash2 className="w-3.5 h-3.5" />
               </button>
+              )}
               <button
                 onClick={() => setSelectedAccountId(null)}
-                className="p-1.5 hover:bg-surface-hover text-text-muted hover:text-text-main rounded-lg transition cursor-pointer"
+                className="w-11 h-11 shrink-0 flex items-center justify-center hover:bg-surface-hover text-text-muted hover:text-text-main rounded-lg transition cursor-pointer"
                 title={_t('إغلاق', 'Close', 'Schließen')}
               >
                 <X className="w-3.5 h-3.5" />
@@ -423,7 +428,7 @@ export const FinanceAccounts: React.FC = () => {
                           {tx.note || (isIncome ? _t('إيداع', 'Deposit', 'Einzahlung') : _t('سحب / مصروف', 'Withdrawal', 'Ausgabe'))}
                         </p>
                         <p className="text-[10px] text-text-muted">
-                          {new Date(tx.date).toLocaleDateString()}
+                          {fmtDate(tx.date)}
                           {tx.type === 'transfer' && ` • ${_t('تحويل', 'Transfer', 'Überweisung')}`}
                         </p>
                       </div>

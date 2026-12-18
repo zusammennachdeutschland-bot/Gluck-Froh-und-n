@@ -70,7 +70,10 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
   const [isCustomizeModalOpen, setIsCustomizeModalOpen] = useState(false);
   const [activityLogs, setActivityLogs] = useState<{ id: string; message: string; time: string }[]>([]);
   const [isSyncing, setIsSyncing] = useState(false);
-  const [seenDueCount, setSeenDueCount] = useState(0);
+  // Army30 #2: track WHICH due cycles were seen (dock Review12 #23),
+  // not how many — a count baseline hid a new cycle when one was paid
+  // and another became due, returning the count to/below baseline.
+  const [seenDueIds, setSeenDueIds] = useState<ReadonlySet<string>>(() => new Set());
 
   const [isMinimized, setIsMinimized] = useState<boolean>(() => {
     try {
@@ -88,7 +91,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
         if (Array.isArray(parsed)) {
           // Ensure all current IDs are present
           const missing = ALL_NAV_IDS.filter(id => !parsed.includes(id));
-          return [...parsed.filter(id => ALL_NAV_IDS.includes(id)), ...missing];
+          return [...new Set(parsed.filter(id => ALL_NAV_IDS.includes(id))), ...missing]; // Fix165-L dedupe
         }
       }
     } catch {}
@@ -97,7 +100,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
 
   const saveNavOrder = (newOrder: string[]) => {
     const missing = ALL_NAV_IDS.filter(id => !(newOrder || []).includes(id));
-    const sanitized = [...(newOrder || []).filter(id => ALL_NAV_IDS.includes(id)), ...missing];
+    const sanitized = [...new Set((newOrder || []).filter(id => ALL_NAV_IDS.includes(id))), ...missing]; // Fix165-L dedupe
     setNavOrder(sanitized);
     try {
       localStorage.setItem('dl_sidebar_nav_order', JSON.stringify(sanitized));
@@ -111,7 +114,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
       const incomingOrder = (evt as CustomEvent)?.detail?.order;
       if (!Array.isArray(incomingOrder)) return;
       const missing = ALL_NAV_IDS.filter(id => !incomingOrder.includes(id));
-      setNavOrder([...incomingOrder.filter((id: string) => ALL_NAV_IDS.includes(id)), ...missing]);
+      setNavOrder([...new Set(incomingOrder.filter((id: string) => ALL_NAV_IDS.includes(id))), ...missing]); // Fix165-L dedupe
     };
     window.addEventListener('gluck-sidebar-nav-synced', handleSyncedOrder);
     return () => window.removeEventListener('gluck-sidebar-nav-synced', handleSyncedOrder);
@@ -130,6 +133,17 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
   const resetNavOrder = () => {
     saveNavOrder(ALL_NAV_IDS);
   };
+
+  // Army30 #7: customize modal Escape (shell Escape only closes
+  // add-modals, so this one was dead to keyboard).
+  useEffect(() => {
+    if (!isCustomizeModalOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { e.stopPropagation(); setIsCustomizeModalOpen(false); }
+    };
+    document.addEventListener('keydown', onKey, true);
+    return () => document.removeEventListener('keydown', onKey, true);
+  }, [isCustomizeModalOpen]);
 
   const toggleMinimize = () => {
     const next = !isMinimized;
@@ -151,15 +165,26 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
     () => calculateDuePaymentCycles(students, groups, lessons, payments),
     [students, groups, lessons, payments]
   );
-  const dueCount = dueCycles.length;
 
+  const dueIdsKey = dueCycles.filter(c => (Number(c.amountDue) || 0) > 0).map(c => c.id).join('|');
   useEffect(() => {
+    const ids = dueIdsKey ? dueIdsKey.split('|') : [];
     if (activeTab === 'payments' || activeTab === 'finance') {
-      setSeenDueCount(dueCount);
+      setSeenDueIds(prev =>
+        prev.size === ids.length && ids.every(id => prev.has(id)) ? prev : new Set(ids));
+    } else {
+      setSeenDueIds(prev => {
+        if (prev.size === 0) return prev;
+        const current = new Set(ids);
+        const next = new Set([...prev].filter(id => current.has(id)));
+        return next.size === prev.size ? prev : next;
+      });
     }
-  }, [activeTab, dueCount]);
+  }, [activeTab, dueIdsKey]);
 
-  const unreadDueCount = (activeTab === 'payments' || activeTab === 'finance') ? 0 : Math.max(0, dueCount - seenDueCount);
+  const unreadDueCount = (activeTab === 'payments' || activeTab === 'finance')
+    ? 0
+    : dueCycles.filter(c => (Number(c.amountDue) || 0) > 0 && !seenDueIds.has(c.id)).length;
 
   // App-update alert (2026-12-01): a pending newer build puts a badge on
   // the Settings entry so he sees it without opening About & Version.
@@ -251,12 +276,12 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
     addLog(`Renamed peer to ${newName}`);
   };
 
-  const navItemMap: Record<string, { label: string; icon: React.ElementType; badge: any }> = {
+  const navItemMap: Record<string, { label: string; icon: React.ElementType; badge: any; attention?: boolean }> = {
     home: { label: t('nav_home') || 'Startseite', icon: Home, badge: null },
     schedule: { label: t('nav_schedule') || 'Termine & Unterricht', icon: Calendar, badge: lessons.filter(l => l.date === formatLocalDate() && l.status !== 'cancelled').length || null },
     students: { label: t('nav_students') || 'Schüler & Gruppen', icon: Users, badge: `${activeStudentsCount}` },
     parentPortal: { label: _t('بوابة أولياء الأمور', 'Parent Portal', 'Elternportal'), icon: ShieldCheck, badge: null },
-    payments: { label: t('nav_payments') || 'Zahlungen & Finanzen', icon: Wallet, badge: unreadDueCount > 0 ? `${unreadDueCount}` : null },
+    payments: { label: t('nav_payments') || 'Zahlungen & Finanzen', icon: Wallet, badge: unreadDueCount > 0 ? `${unreadDueCount}` : null, attention: unreadDueCount > 0 },
     history: { label: t('nav_history') || 'Sitzungsverlauf', icon: History, badge: null },
     reports: { label: t('nav_reports') || 'Berichte & Analysen', icon: BarChart2, badge: null },
     certificates: { label: t('nav_certificates') || 'Zertifikate-Studio', icon: Award, badge: null },
@@ -266,14 +291,14 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
     lernstudio: { label: 'Glück Lernstudio 🇩🇪', icon: Gamepad2, badge: 'NEU' },
     grainRecordings: { label: _t('تسجيلات الحصص (Grain)', 'Grain Recordings', 'Grain-Aufzeichnungen'), icon: Video, badge: null },
     worship: { label: _t('العبادة', 'Worship', 'Gebet'), icon: MoonStar, badge: null },
-    settings: { label: t('nav_settings') || 'Einstellungen', icon: Settings, badge: pendingUpdate ? '1' : null },
+    settings: { label: t('nav_settings') || 'Einstellungen', icon: Settings, badge: pendingUpdate ? '1' : null, attention: !!pendingUpdate },
   };
 
   const sortedNavItems = navOrder.map(id => ({ id, ...(navItemMap[id] || navItemMap['home']) }));
 
   return (
     <>
-      <aside className={`h-full bg-surface dark:bg-background border-r border-surface-border/70 dark:border-surface-border flex flex-col justify-between select-none shrink-0 z-30 transition-all duration-300 ease-in-out ${isMinimized ? 'w-20' : 'w-64 xl:w-72'}`}>
+      <aside className={`h-full bg-surface dark:bg-background border-e border-surface-border/70 dark:border-surface-border flex flex-col justify-between select-none shrink-0 z-30 transition-all duration-300 ease-in-out ${isMinimized ? 'w-20' : 'w-64 xl:w-72'}`}>
         {/* Brand Header */}
         <div className={`p-4 border-b border-surface-border/60 shrink-0 ${isMinimized ? 'flex flex-col items-center gap-3' : ''}`}>
           <div className={`flex items-center ${isMinimized ? 'flex-col gap-2 w-full justify-center' : 'justify-between gap-3'}`}>
@@ -288,7 +313,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
                     </span>
                   </div>
                   <p className="text-[11px] text-text-muted truncate font-medium">
-                    Deutschlehrer Cockpit
+                    {_t('لوحة مدرس الألماني', 'German Teacher Cockpit', 'Deutschlehrer Cockpit')}
                   </p>
                 </div>
               )}
@@ -298,6 +323,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
             <button
               onClick={toggleMinimize}
               className="p-2 rounded-xl text-text-muted hover:text-text-main hover:bg-surface-hover/80 dark:hover:bg-surface-border/40 transition-all cursor-pointer shrink-0"
+              aria-label={isMinimized ? _t('توسيع القائمة الجانبية', 'Expand Sidebar', 'Sidebar erweitern') : _t('تصغير القائمة الجانبية', 'Minimize Sidebar', 'Sidebar minimieren')}
               title={isMinimized ? _t('توسيع القائمة الجانبية', 'Expand Sidebar', 'Sidebar erweitern') : _t('تصغير القائمة الجانبية', 'Minimize Sidebar', 'Sidebar minimieren')}
             >
               {isMinimized ? <PanelLeftOpen className="w-4 h-4 text-primary" /> : <PanelLeftClose className="w-4 h-4 text-text-muted" />}
@@ -341,15 +367,16 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
         </div>
 
         {/* Navigation Menu */}
-        <div className={`flex-1 min-h-0 py-3 overflow-y-auto space-y-1 ${isMinimized ? 'px-2' : 'px-3'}`}>
+        <nav aria-label={_t('التنقل الرئيسي', 'Main navigation', 'Hauptnavigation')} className={`flex-1 min-h-0 py-3 overflow-y-auto space-y-1 ${isMinimized ? 'px-2' : 'px-3'}`}>
           {!isMinimized && (
             <div className="flex items-center justify-between px-3 py-1 mb-1">
-              <span className="text-[10px] uppercase font-bold tracking-wider text-text-muted/70">
-                Hauptmenü
+              <span className="text-[10px] uppercase font-bold tracking-wider text-text-muted">
+                {_t('القائمة الرئيسية', 'Main Menu', 'Hauptmenü')}
               </span>
               <button
                 onClick={() => setIsCustomizeModalOpen(true)}
                 className="p-1 rounded-lg text-text-muted hover:text-primary hover:bg-surface-hover transition-all cursor-pointer"
+                aria-label={_t('ترتيب الأيقونات والصفحات', 'Rearrange Pages & Icons', 'Seiten & Icons anordnen')}
                 title={_t('ترتيب الأيقونات والصفحات', 'Rearrange Pages & Icons', 'Seiten & Icons anordnen')}
               >
                 <SlidersHorizontal className="w-3.5 h-3.5" />
@@ -364,6 +391,8 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
               <button
                 key={item.id}
                 onClick={() => setActiveTab(item.id as any)}
+                aria-label={item.attention && item.badge ? `${item.label} (${item.badge})` : item.label}
+                aria-current={isActive ? 'page' : undefined}
                 title={isMinimized ? item.label : undefined}
                 className={`w-full flex items-center rounded-xl text-xs font-bold transition-all cursor-pointer relative group min-h-[44px] ${
                   isMinimized ? 'justify-center p-3' : 'justify-between px-3 py-2.5'
@@ -389,8 +418,8 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
                   )}
                 </div>
 
-                {item.badge && isMinimized && (
-                  <span className="absolute top-1 right-1 w-2.5 h-2.5 rounded-full bg-primary ring-2 ring-surface" title={String(item.badge)} />
+                {item.attention && isMinimized && (
+                  <span aria-hidden="true" className={`absolute top-1 end-1 w-2.5 h-2.5 rounded-full ring-2 ring-surface ${isActive ? 'bg-white' : 'bg-red-500'}`} />
                 )}
               </button>
             );
@@ -398,8 +427,8 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
 
           {!isMinimized && (
             <>
-              <div className="pt-3 text-[10px] uppercase font-bold tracking-wider text-text-muted/70 px-3 py-1">
-                Schnellaktionen
+              <div className="pt-3 text-[10px] uppercase font-bold tracking-wider text-text-muted px-3 py-1">
+                {_t('إجراءات سريعة', 'Quick Actions', 'Schnellaktionen')}
               </div>
 
               <div className="space-y-1">
@@ -437,13 +466,14 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
               </div>
             </>
           )}
-        </div>
+        </nav>
 
         {/* Footer Controls */}
         <div className={`p-3 border-t border-surface-border/60 bg-surface-hover/30 space-y-2 shrink-0 ${isMinimized ? 'flex flex-col items-center' : ''}`}>
           {/* Search button with Ctrl+K shortcut badge */}
           <button
             onClick={() => setIsGlobalSearchOpen(true)}
+            aria-label={t('search') || _t('بحث', 'Search', 'Suchen')}
             title={isMinimized ? (t('search') || 'Suchen...') : undefined}
             className={`flex items-center rounded-xl text-xs font-medium text-text-muted bg-surface dark:bg-background border border-surface-border/80 hover:border-primary/40 transition-all cursor-pointer ${
               isMinimized ? 'p-2.5 justify-center w-full' : 'w-full justify-between px-3 py-2'
@@ -473,6 +503,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
             <button
               onClick={toggleTheme}
               className="p-2 rounded-xl hover:bg-surface-hover text-text-muted hover:text-text-main transition-colors cursor-pointer"
+              aria-label={_t('تبديل المظهر', 'Toggle theme', 'Design wechseln')}
               title={theme === 'amoled' ? 'AMOLED Mode (0% OLED Power)' : theme === 'dark' ? 'Dark Mode' : theme === 'tinted' ? 'Soft Tint & Pattern' : 'Light Mode'}
             >
               {theme === 'amoled' ? (
@@ -491,8 +522,8 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
 
       {/* Customize Navigation Order Modal */}
       {isCustomizeModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs">
-          <div className="w-full max-w-md bg-surface dark:bg-background border border-surface-border rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[85vh]">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs" onClick={() => setIsCustomizeModalOpen(false)}>
+          <div role="dialog" aria-modal="true" aria-label={_t('ترتيب القائمة والصفحات', 'Rearrange Menu & Pages', 'Menü & Seiten anordnen')} onClick={(e) => e.stopPropagation()} className="w-full max-w-md bg-surface dark:bg-background border border-surface-border rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[85dvh]">
             <div className="p-4 border-b border-surface-border flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <SlidersHorizontal className="w-5 h-5 text-primary" />
@@ -502,7 +533,8 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
               </div>
               <button
                 onClick={() => setIsCustomizeModalOpen(false)}
-                className="p-1.5 rounded-lg text-text-muted hover:text-text-main hover:bg-surface-hover transition-colors cursor-pointer"
+                aria-label={_t('إغلاق', 'Close', 'Schließen')}
+                className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center -my-2 rounded-lg text-text-muted hover:text-text-main hover:bg-surface-hover transition-colors cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>

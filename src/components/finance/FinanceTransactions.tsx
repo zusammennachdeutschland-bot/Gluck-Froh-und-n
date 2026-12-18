@@ -1,10 +1,11 @@
 import React, { useState } from 'react';
+import { fmtDate } from '../../utils/timeUtils';
 import { useApp } from '../../context/AppContext';
 import { Plus, ArrowDownLeft, ArrowUpRight, ArrowLeftRight, Landmark, Search, Filter, Pencil, Trash2 } from 'lucide-react';
 import { AddFinanceTransactionModal } from './modals/AddFinanceTransactionModal';
 import { FinanceTransaction } from '../../types';
 import { inAppConfirm } from '../../shared/inAppDialog';
-import { transactionCurrency, resolveTransactionDisplayAmount } from '../../services/financeService';
+import { transactionCurrency, resolveTransactionDisplayAmount, investmentCapitalEventAffectsMintedReturns } from '../../services/financeService';
 
 // N30 (third-pass 2026-12-07): system transactions carry a real marker
 // field (relatedInstallmentId / relatedRecurringId) instead of being
@@ -57,21 +58,21 @@ export const FinanceTransactions: React.FC = () => {
       <div className="grid grid-cols-3 gap-2">
         <button 
           onClick={() => setModalType('income')} 
-          className="bg-surface hover:bg-surface-hover text-emerald-600 dark:text-emerald-400 py-2 px-2.5 rounded-xl flex items-center justify-center gap-1.5 transition-all border border-surface-border font-bold text-xs shadow-2xs active:scale-95 cursor-pointer"
+          className="bg-surface hover:bg-surface-hover text-emerald-600 dark:text-emerald-400 min-h-11 py-2 px-2.5 rounded-xl flex items-center justify-center gap-1.5 transition-all border border-surface-border font-bold text-xs shadow-2xs active:scale-95 cursor-pointer"
         >
           <ArrowDownLeft className="w-3.5 h-3.5" />
           <span>{_t('تسجيل دخل', 'Income', 'Einkommen')}</span>
         </button>
         <button 
           onClick={() => setModalType('expense')} 
-          className="bg-surface hover:bg-surface-hover text-rose-600 dark:text-rose-400 py-2 px-2.5 rounded-xl flex items-center justify-center gap-1.5 transition-all border border-surface-border font-bold text-xs shadow-2xs active:scale-95 cursor-pointer"
+          className="bg-surface hover:bg-surface-hover text-rose-600 dark:text-rose-400 min-h-11 py-2 px-2.5 rounded-xl flex items-center justify-center gap-1.5 transition-all border border-surface-border font-bold text-xs shadow-2xs active:scale-95 cursor-pointer"
         >
           <ArrowUpRight className="w-3.5 h-3.5" />
           <span>{_t('تسجيل مصروف', 'Expense', 'Ausgabe')}</span>
         </button>
         <button 
           onClick={() => setModalType('transfer')} 
-          className="bg-surface hover:bg-surface-hover text-blue-600 dark:text-blue-400 py-2 px-2.5 rounded-xl flex items-center justify-center gap-1.5 transition-all border border-surface-border font-bold text-xs shadow-2xs active:scale-95 cursor-pointer"
+          className="bg-surface hover:bg-surface-hover text-blue-600 dark:text-blue-400 min-h-11 py-2 px-2.5 rounded-xl flex items-center justify-center gap-1.5 transition-all border border-surface-border font-bold text-xs shadow-2xs active:scale-95 cursor-pointer"
         >
           <ArrowLeftRight className="w-3.5 h-3.5" />
           <span>{_t('تحويل حسابات', 'Transfer', 'Überweisung')}</span>
@@ -87,14 +88,14 @@ export const FinanceTransactions: React.FC = () => {
             value={searchTerm}
             onChange={e => setSearchTerm(e.target.value)}
             placeholder={_t('بحث في المعاملات...', 'Search transactions...', 'Transaktionen suchen...')}
-            className="w-full bg-transparent text-xs font-semibold text-text-main placeholder:text-text-muted outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:rounded-md"
+            className="w-full min-h-11 bg-transparent text-xs font-semibold text-text-main placeholder:text-text-muted outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:rounded-md"
           />
         </div>
         <div className="flex items-center gap-1.5">
           <select
             value={filterType}
             onChange={e => setFilterType(e.target.value)}
-            className="px-2 py-1 bg-surface-hover border border-surface-border rounded-lg text-xs font-bold text-text-main outline-none focus-visible:ring-2 focus-visible:ring-primary cursor-pointer"
+            className="h-11 px-2 bg-surface-hover border border-surface-border rounded-lg text-xs font-bold text-text-main outline-none focus-visible:ring-2 focus-visible:ring-primary cursor-pointer min-w-0"
           >
             <option value="all">{_t('كل الأنواع', 'All Types', 'Alle Typen')}</option>
             <option value="income">{_t('دخل', 'Income', 'Einkommen')}</option>
@@ -104,7 +105,7 @@ export const FinanceTransactions: React.FC = () => {
           <select
             value={filterAccountId}
             onChange={e => setFilterAccountId(e.target.value)}
-            className="px-2 py-1 bg-surface-hover border border-surface-border rounded-lg text-xs font-bold text-text-main outline-none focus-visible:ring-2 focus-visible:ring-primary max-w-[130px] cursor-pointer"
+            className="h-11 px-2 bg-surface-hover border border-surface-border rounded-lg text-xs font-bold text-text-main outline-none focus-visible:ring-2 focus-visible:ring-primary max-w-[130px] cursor-pointer min-w-0"
           >
             <option value="all">{_t('كل الحسابات', 'All Accounts', 'Alle Konten')}</option>
             {financeAccounts.filter(a => !a.deleted).map(acc => (
@@ -151,7 +152,7 @@ export const FinanceTransactions: React.FC = () => {
                         ? `${getAccountName(tx.accountId)} ➔ ${getAccountName(tx.toAccountId!)}`
                         : getAccountName(tx.accountId)}
                       {' • '}
-                      {new Date(tx.date).toLocaleDateString()}
+                      {fmtDate(tx.date)}
                     </p>
                   </div>
                 </div>
@@ -169,7 +170,7 @@ export const FinanceTransactions: React.FC = () => {
                     <>
                       <button
                         onClick={() => setEditingTx(tx)}
-                        className="p-1.5 text-text-muted hover:text-primary rounded-lg transition"
+                        className="w-11 h-11 shrink-0 flex items-center justify-center text-text-muted hover:text-primary rounded-lg transition"
                         title={_t('تعديل', 'Edit', 'Bearbeiten')}
                         aria-label={_t('تعديل العملية', 'Edit transaction', 'Transaktion bearbeiten')}
                       >
@@ -177,11 +178,19 @@ export const FinanceTransactions: React.FC = () => {
                       </button>
                       <button
                         onClick={async () => {
-                          if (await inAppConfirm(_t('حذف هذه العملية نهائياً؟', 'Delete this transaction permanently?', 'Diese Transaktion endgültig löschen?'))) {
+                          // Review20 money I3: deleting an old capital
+                          // event does not correct minted returns.
+                          const affected = [tx.accountId, tx.toAccountId]
+                            .map(id => financeAccounts.find(a => a.id === id))
+                            .find(acc => investmentCapitalEventAffectsMintedReturns(acc, tx.date));
+                          const message = affected
+                            ? _t(`تنبيه: هذه العملية داخل فترة حُسبت عوائدها بالفعل في «${affected.name}» — حذفها لن يصحح العوائد المسجلة. حذف نهائياً؟`, `Warning: this transaction is inside a period whose returns are already minted on "${affected.name}" — deleting it will not correct those returns. Delete permanently?`, `Warnung: bereits gebuchte Renditen auf "${affected.name}" werden nicht korrigiert. Endgültig löschen?`)
+                            : _t('حذف هذه العملية نهائياً؟', 'Delete this transaction permanently?', 'Diese Transaktion endgültig löschen?');
+                          if (await inAppConfirm(message)) {
                             deleteFinanceTransaction(tx.id);
                           }
                         }}
-                        className="p-1.5 text-text-muted hover:text-rose-500 rounded-lg transition"
+                        className="w-11 h-11 shrink-0 flex items-center justify-center text-text-muted hover:text-rose-500 rounded-lg transition"
                         title={_t('حذف', 'Delete', 'Löschen')}
                         aria-label={_t('حذف العملية', 'Delete transaction', 'Transaktion löschen')}
                       >

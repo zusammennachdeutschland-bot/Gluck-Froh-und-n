@@ -42,8 +42,9 @@ import {
 } from '../../services/sync/localServer';
 import { connectivityEngine } from '../../services/sync/connectivityEngine';
 import { getUnresolvedIceFailure } from '../../services/sync/peerNetwork';
-import { discoverNewDevices } from '../../services/sync/discoveryService';
+import { discoverNewDevices, refreshDiscovery } from '../../services/sync/discoveryService';
 import { isLegacyLanOnlyPeer } from '../../services/sync/syncMigration';
+import { runForceFullSyncForPeers } from '../../services/sync/autoSyncEngine';
 import {
   getPendingHomeworkSyncCount,
   flushPendingHomeworkSyncQueue,
@@ -164,8 +165,82 @@ export const SyncCenterModal: React.FC<SyncCenterModalProps> = ({
     if (!isOpen) return;
     void refreshData();
     const unsub = subscribeP2pHostStatus((st) => setHostStatus(st));
-    return unsub;
-  }, [isOpen, refreshData]);
+    // Device-bug fix (outbox drain progress): recount the outbox
+    // while the Sync Center is open so a draining queue visibly
+    // counts down instead of sitting at its opening value.
+    const outboxTimer = setInterval(() => {
+      if (getPendingOutbox) {
+        try {
+          setOutbox(getPendingOutbox());
+        } catch {}
+      }
+    }, 5000);
+    return () => {
+      unsub();
+      clearInterval(outboxTimer);
+    };
+  }, [isOpen, refreshData, getPendingOutbox]);
+
+  // Device-bug fix: discovery refresh actually scans (presence
+  // room re-announce/rebroadcast/re-election + paired-peer probe)
+  // with loading/feedback/error state. The old button only
+  // refreshed host status and swallowed every error.
+  const [isRefreshingDiscovery, setIsRefreshingDiscovery] = useState(false);
+  const [discoveryFeedback, setDiscoveryFeedback] = useState<string | null>(null);
+  const [discoveryError, setDiscoveryError] = useState<string | null>(null);
+  const handleRefreshDiscovery = useCallback(async () => {
+    const res = await refreshDiscovery(pairedPeers || []);
+    await refreshData();
+    return { discoveredCount: res.discoveredCount, roomStatus: res.roomStatus };
+  }, [pairedPeers, refreshData]);
+  const handleDiscoveryButton = useCallback(async () => {
+    if (isRefreshingDiscovery) return;
+    setIsRefreshingDiscovery(true);
+    setDiscoveryError(null);
+    setDiscoveryFeedback(
+      _t('جارٍ البحث عن أجهزتك...', 'Searching for your devices...', 'Suche nach Ihren Geräten...')
+    );
+    try {
+      const res = await handleRefreshDiscovery();
+      if (res.roomStatus === 'signed_out') {
+        setDiscoveryFeedback(null);
+        setDiscoveryError(
+          _t(
+            'سجّل الدخول بنفس حساب Google على الجهازين لاكتشافهما تلقائياً.',
+            'Sign in with the same Google account on both devices for auto-discovery.',
+            'Melden Sie sich auf beiden Geräten mit demselben Google-Konto an.'
+          )
+        );
+      } else if (res.discoveredCount > 0) {
+        setDiscoveryFeedback(
+          _t(
+            `تم العثور على ${res.discoveredCount} جهاز.`,
+            `Found ${res.discoveredCount} device(s).`,
+            `${res.discoveredCount} Gerät(e) gefunden.`
+          )
+        );
+      } else {
+        setDiscoveryFeedback(
+          _t(
+            'لم يظهر جهاز بعد — تأكد أن التطبيق مفتوح على الجهاز الآخر وبنفس حساب Google، ثم حدّث مرة أخرى.',
+            'No device appeared yet — make sure the app is open on the other device with the same Google account, then refresh again.',
+            'Noch kein Gerät sichtbar — App auf dem anderen Gerät mit demselben Google-Konto öffnen und erneut aktualisieren.'
+          )
+        );
+      }
+    } catch (err: any) {
+      setDiscoveryFeedback(null);
+      setDiscoveryError(
+        _t(
+          `تعذّر البحث عن الأجهزة: ${err?.message || err || ''}`,
+          `Device search failed: ${err?.message || err || ''}`,
+          `Gerätesuche fehlgeschlagen: ${err?.message || err || ''}`
+        )
+      );
+    } finally {
+      setIsRefreshingDiscovery(false);
+    }
+  }, [_t, handleRefreshDiscovery, isRefreshingDiscovery]);
 
   const handleSyncAllOutbox = async () => {
     setIsSyncingAll(true);
@@ -310,6 +385,7 @@ export const SyncCenterModal: React.FC<SyncCenterModalProps> = ({
                 roomState={roomState}
                 pairedPeers={typedPeers}
                 onRefreshHostStatus={refreshData}
+                onRefreshDiscovery={handleRefreshDiscovery}
                 onRegenerateCode={handleRegenerateCode}
                 onPair={async (targetDeviceId, pin) => {
                   await onPair(targetDeviceId, pin);
@@ -439,18 +515,55 @@ export const SyncCenterModal: React.FC<SyncCenterModalProps> = ({
                         )}
                       </span>
                     </div>
-                  ) : nearbyNewDevices.length > 0 ? (
+                  ) : (
                     <div className="p-4 rounded-2xl border border-primary/25 bg-primary-soft/50 space-y-2.5">
-                      <div className="text-xs font-bold text-primary flex items-center gap-1.5">
-                        <Radio className="w-4 h-4" />
-                        <span>
-                          {_t(
-                            `تم اكتشاف ${nearbyNewDevices.length} جهاز على حسابك`,
-                            `${nearbyNewDevices.length} nearby device(s) on your account`,
-                            `${nearbyNewDevices.length} Gerät(e) im Konto entdeckt`
-                          )}
-                        </span>
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="text-xs font-bold text-primary flex items-center gap-1.5">
+                          <Radio className="w-4 h-4" />
+                          <span>
+                            {nearbyNewDevices.length > 0
+                              ? _t(
+                                  `تم اكتشاف ${nearbyNewDevices.length} جهاز على حسابك`,
+                                  `${nearbyNewDevices.length} nearby device(s) on your account`,
+                                  `${nearbyNewDevices.length} Gerät(e) im Konto entdeckt`
+                                )
+                              : _t(
+                                  'أجهزتك على نفس الحساب',
+                                  'Your devices on the same account',
+                                  'Ihre Geräte im selben Konto'
+                                )}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void handleDiscoveryButton()}
+                          disabled={isRefreshingDiscovery}
+                          aria-label={_t('البحث عن الأجهزة', 'Search for devices', 'Geräte suchen')}
+                          className="min-w-[44px] min-h-[44px] px-3 rounded-xl border border-surface-border bg-surface hover:bg-surface-hover text-xs font-bold text-text-main flex items-center justify-center gap-1.5 cursor-pointer shrink-0 disabled:opacity-60"
+                        >
+                          <RefreshCw className={`w-4 h-4 ${isRefreshingDiscovery ? 'animate-spin' : ''}`} />
+                          <span>{_t('بحث', 'Search', 'Suchen')}</span>
+                        </button>
                       </div>
+                      {discoveryFeedback && (
+                        <div role="status" className="text-xs text-text-muted">
+                          {discoveryFeedback}
+                        </div>
+                      )}
+                      {discoveryError && (
+                        <div role="alert" className="text-xs font-semibold text-red-600 dark:text-red-400">
+                          {discoveryError}
+                        </div>
+                      )}
+                      {nearbyNewDevices.length === 0 && !discoveryFeedback && !discoveryError && (
+                        <div className="text-xs text-text-muted">
+                          {_t(
+                            'لم يظهر جهاز جديد بعد — افتح التطبيق على الجهاز الآخر بنفس حساب Google واضغط بحث.',
+                            'No new device visible yet — open the app on the other device with the same Google account and tap Search.',
+                            'Noch kein neues Gerät sichtbar — App auf dem anderen Gerät mit demselben Google-Konto öffnen und Suchen tippen.'
+                          )}
+                        </div>
+                      )}
                       <div className="space-y-2">
                         {nearbyNewDevices.map((dev) => (
                           <div
@@ -469,7 +582,7 @@ export const SyncCenterModal: React.FC<SyncCenterModalProps> = ({
                                 setPairingPrefillDeviceId(dev.deviceId);
                                 setIsPairingOpen(true);
                               }}
-                              className="px-3 py-1.5 rounded-lg bg-primary text-primary-fg font-bold cursor-pointer shrink-0"
+                              className="min-h-[44px] px-3 py-1.5 rounded-lg bg-primary text-primary-fg font-bold cursor-pointer shrink-0"
                             >
                               {_t('ربط', 'Pair', 'Koppeln')}
                             </button>
@@ -477,7 +590,7 @@ export const SyncCenterModal: React.FC<SyncCenterModalProps> = ({
                         ))}
                       </div>
                     </div>
-                  ) : null}
+                  )}
 
                   {legacyPeersCount > 0 && (
                     <div className="p-3 rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-300 text-xs flex items-center justify-between gap-2">
@@ -563,7 +676,13 @@ export const SyncCenterModal: React.FC<SyncCenterModalProps> = ({
                   }}
                   onForceSyncPeer={async (peerId) => {
                     if (onForceFullSync) {
-                      await onForceFullSync(peerId);
+                      // CROSS165-X3: executeSync resolves {success:false}
+                      // on failure/quarantine — ignoring it made a failed
+                      // force sync look identical to a successful one.
+                      const res: any = await onForceFullSync(peerId);
+                      if (res && res.success === false) {
+                        throw new Error(res.report?.errorMessage || 'Force full sync failed.');
+                      }
                     } else {
                       await onForceSync(peerId);
                     }
@@ -610,22 +729,44 @@ export const SyncCenterModal: React.FC<SyncCenterModalProps> = ({
                 <RecoveryTools
                   pairedPeers={typedPeers}
                   onForceFullSync={async () => {
+                    // CROSS165-X3: this button promises a full sync
+                    // against ALL devices, but onForceFullSync is the
+                    // per-peer forceSyncPeer(peerId) — calling it with
+                    // no id always failed on peer "undefined" and the
+                    // success toast still showed. Run each paired peer
+                    // sequentially and throw unless every one synced.
                     if (onForceFullSync) {
-                      await onForceFullSync();
+                      const peerIds = typedPeers.map((peer) => peer.deviceId).filter(Boolean);
+                      if (peerIds.length === 0) {
+                        throw new Error(_t('لا توجد أجهزة مقترنة للمزامنة معها.', 'No paired devices to sync with.', 'Keine gekoppelten Geräte zum Synchronisieren.'));
+                      }
+                      const { syncedPeerIds, failures } = await runForceFullSyncForPeers(peerIds, onForceFullSync);
+                      await refreshData();
+                      if (failures.length > 0) {
+                        throw new Error(_t(
+                          `اكتملت المزامنة مع ${syncedPeerIds.length} من ${peerIds.length} جهاز — فشل: ${failures.map((f) => f.error).join('؛ ')}`,
+                          `Synced ${syncedPeerIds.length} of ${peerIds.length} device(s) — failed: ${failures.map((f) => f.error).join('; ')}`,
+                          `${syncedPeerIds.length} von ${peerIds.length} Gerät(en) synchronisiert — fehlgeschlagen: ${failures.map((f) => f.error).join('; ')}`
+                        ));
+                      }
                     } else {
                       await onForceSync();
+                      await refreshData();
                     }
-                    await refreshData();
                   }}
                   onRecalculateWatermarks={async () => {
-                    if (syncState) {
-                      await updateSyncState({ ...syncState, peerWatermarkTable: {} });
+                    // CROSS165-X3: no sync state = nothing was reset;
+                    // do not let RecoveryTools report success for a no-op.
+                    if (!syncState) {
+                      throw new Error(_t('المزامنة غير مهيأة بعد — لم يتم إعادة تعيين أي فهارس.', 'Sync is not initialized yet — no watermarks were reset.', 'Synchronisation noch nicht initialisiert — keine Revisionsgrenzen zurückgesetzt.'));
                     }
+                    await updateSyncState({ ...syncState, peerWatermarkTable: {} });
                   }}
                   onClearLocalCache={async () => {
-                    if (onClearSyncHistory) {
-                      await onClearSyncHistory();
+                    if (!onClearSyncHistory) {
+                      throw new Error(_t('مسح ذاكرة المزامنة غير متاح هنا — لم يتم مسح شيء.', 'Clearing sync memory is unavailable here — nothing was cleared.', 'Leeren des Sync-Speichers hier nicht verfügbar — nichts wurde geleert.'));
                     }
+                    await onClearSyncHistory();
                     await refreshData();
                   }}
                 />

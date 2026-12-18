@@ -20,6 +20,19 @@ import {
   writeFileAtomicSync
 } from './grainServerProxy.js';
 
+/** calendar #5: real IANA zone names only — a typo must never be
+ * stored as the default or sent to Zoom/Google as a TZID. */
+export function isValidIanaTimezone(tz: unknown): boolean {
+  const clean = typeof tz === 'string' ? tz.trim() : '';
+  if (!clean || clean.length > 64) return false;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: clean });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export const ZOOM_OAUTH_TOKEN_URL = 'https://zoom.us/oauth/token';
 export const ZOOM_API_BASE_URL = 'https://api.zoom.us/v2';
 
@@ -798,6 +811,36 @@ async function probeZoomHostUserProfile(
   }
 }
 
+/** FIX165-A (final review 14 P2): refresh-once-and-retry on an
+ * upstream 401 for EVERY meeting route. List/delete already did
+ * this (and native/Electron do it for all routes — Electron F27),
+ * but create/PATCH/GET on the web/Vercel proxy — the PC path the
+ * teacher actually uses — returned a misleading 502 and kept
+ * replaying the stale cached S2S token until its cache entry aged
+ * out (~55 min). A 401 means the attempt definitively did NOT
+ * create/change anything, so retrying even the create POST after
+ * a forced token refresh is safe (no duplicate meeting). */
+async function performZoomFetchWithTokenRefresh(
+  uid: string,
+  creds: ZoomServerCredentialsPayload,
+  accessToken: string,
+  url: string,
+  init: { method: string; headers: Record<string, string>; body?: string }
+): Promise<{ status: number; bodyText: string; retryAfter?: string }> {
+  const withAuth = (token: string) => ({
+    ...init,
+    headers: { ...init.headers, Authorization: `Bearer ${token}` }
+  });
+  let apiRes = await performZoomFetch(url, withAuth(accessToken));
+  if (apiRes.status === 401) {
+    const refreshed = await getZoomAccessTokenForUid(uid, creds, true);
+    if (refreshed.ok && refreshed.accessToken && refreshed.accessToken !== accessToken) {
+      apiRes = await performZoomFetch(url, withAuth(refreshed.accessToken));
+    }
+  }
+  return apiRes;
+}
+
 export function registerZoomServerRoutes(
   app: Express,
   verifyFirebaseIdToken: VerifyFirebaseIdTokenFn
@@ -933,7 +976,7 @@ export function registerZoomServerRoutes(
       accountId.length < 6 || accountId.length > 200 ||
       clientId.length < 6 || clientId.length > 200 ||
       clientSecret.length < 8 || clientSecret.length > 500 ||
-      defaultTimezone.length > 64
+      !isValidIanaTimezone(defaultTimezone)
     ) {
       return res.status(400).json({
         saved: false,
@@ -1118,6 +1161,13 @@ export function registerZoomServerRoutes(
     }
 
     const defaultTimezone = String(req.body?.defaultTimezone || 'Africa/Cairo').trim().slice(0, 64) || 'Africa/Cairo';
+    if (!isValidIanaTimezone(defaultTimezone)) {
+      return res.status(400).json({
+        saved: false,
+        error: `Invalid timezone: ${defaultTimezone}. Use an IANA name like Africa/Cairo.`,
+        code: 'INVALID_TIMEZONE'
+      });
+    }
     const entry = inMemoryZoomVault.get(authResult.uid);
     if (!entry) {
       // S8-140: nothing was stored — do not report saved:true.
@@ -1211,13 +1261,16 @@ export function registerZoomServerRoutes(
 
     const tokenRes = await getZoomAccessTokenForUid(authResult.uid, creds);
     if (!tokenRes.ok || !tokenRes.accessToken) {
-      return res.status(502).json({ error: tokenRes.error || 'OAuth token unavailable.' });
+      return res.status(tokenRes.status === 401 || tokenRes.status === 403 ? tokenRes.status : 502).json({ error: tokenRes.error || 'OAuth token unavailable.' });
     }
 
     const topic = String(req.body?.topic || '').trim().slice(0, 200);
     const startTime = String(req.body?.startTime || '').trim().slice(0, 64);
     const duration = Math.max(15, Math.min(300, Number(req.body?.duration) || 60));
     const timezone = String(req.body?.timezone || creds.defaultTimezone || 'Africa/Cairo').trim().slice(0, 64) || 'Africa/Cairo';
+    if (!isValidIanaTimezone(timezone)) {
+      return res.status(400).json({ error: `Invalid timezone: ${timezone}.`, code: 'INVALID_TIMEZONE' });
+    }
     const weeklyDay = Math.max(1, Math.min(7, Number(req.body?.weeklyDay) || 2));
     const repeatInterval = Number(req.body?.repeatInterval) === 2 ? 2 : 1;
 
@@ -1247,15 +1300,15 @@ export function registerZoomServerRoutes(
       }
     };
 
-    const apiRes = await performZoomFetch(`${ZOOM_API_BASE_URL}/users/me/meetings`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${tokenRes.accessToken}`,
-        'Content-Type': 'application/json',
-        Accept: 'application/json'
-      },
-      body: JSON.stringify(meetingBody)
-    });
+    const apiRes = await performZoomFetchWithTokenRefresh(
+      authResult.uid, creds, tokenRes.accessToken,
+      `${ZOOM_API_BASE_URL}/users/me/meetings`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify(meetingBody)
+      }
+    );
 
     if (apiRes.status < 200 || apiRes.status >= 300) {
       let msg = `Zoom API error (HTTP ${apiRes.status})`;
@@ -1263,7 +1316,7 @@ export function registerZoomServerRoutes(
         const errObj = JSON.parse(apiRes.bodyText);
         msg = errObj.message || msg;
       } catch {}
-      return res.status(apiRes.status === 429 ? 429 : 502).json({ error: msg });
+      return res.status(apiRes.status === 429 || apiRes.status === 401 || apiRes.status === 403 ? apiRes.status : 502).json({ error: msg, httpStatus: apiRes.status });
     }
 
     try {
@@ -1330,26 +1383,11 @@ export function registerZoomServerRoutes(
       qs.set('next_page_token', nextPageToken);
     }
 
-    let apiRes = await performZoomFetch(`${ZOOM_API_BASE_URL}/users/me/meetings?${qs.toString()}`, {
-      method: 'GET',
-      headers: {
-        Authorization: `Bearer ${tokenRes.accessToken}`,
-        Accept: 'application/json'
-      }
-    });
-
-    if (apiRes.status === 401) {
-      const refreshed = await getZoomAccessTokenForUid(authResult.uid, creds, true);
-      if (refreshed.ok && refreshed.accessToken) {
-        apiRes = await performZoomFetch(`${ZOOM_API_BASE_URL}/users/me/meetings?${qs.toString()}`, {
-          method: 'GET',
-          headers: {
-            Authorization: `Bearer ${refreshed.accessToken}`,
-            Accept: 'application/json'
-          }
-        });
-      }
-    }
+    const apiRes = await performZoomFetchWithTokenRefresh(
+      authResult.uid, creds, tokenRes.accessToken,
+      `${ZOOM_API_BASE_URL}/users/me/meetings?${qs.toString()}`,
+      { method: 'GET', headers: { Accept: 'application/json' } }
+    );
 
     if (apiRes.status < 200 || apiRes.status >= 300) {
       let msg = `Zoom list meetings error (HTTP ${apiRes.status})`;
@@ -1467,7 +1505,7 @@ export function registerZoomServerRoutes(
 
     const tokenRes = await getZoomAccessTokenForUid(authResult.uid, creds);
     if (!tokenRes.ok || !tokenRes.accessToken) {
-      return res.status(502).json({ error: tokenRes.error || 'OAuth token unavailable.' });
+      return res.status(tokenRes.status === 401 || tokenRes.status === 403 ? tokenRes.status : 502).json({ error: tokenRes.error || 'OAuth token unavailable.' });
     }
 
     // Review17 #25: presence-based PATCH — only fields the caller
@@ -1488,7 +1526,13 @@ export function registerZoomServerRoutes(
     if (topic) patchBody.topic = topic;
     if (startTime) patchBody.start_time = startTime;
     if (has('duration')) patchBody.duration = duration;
-    if (has('timezone')) patchBody.timezone = String(body.timezone).trim().slice(0, 64);
+    if (has('timezone')) {
+      const patchTz = String(body.timezone).trim().slice(0, 64);
+      if (!isValidIanaTimezone(patchTz)) {
+        return res.status(400).json({ error: `Invalid timezone: ${patchTz}.`, code: 'INVALID_TIMEZONE' });
+      }
+      patchBody.timezone = patchTz;
+    }
     if (has('weeklyDay') || has('repeatInterval')) {
       const weeklyDay = Math.max(1, Math.min(7, Number(body.weeklyDay) || 2));
       const repeatInterval = Number(body.repeatInterval) === 2 ? 2 : 1;
@@ -1513,15 +1557,15 @@ export function registerZoomServerRoutes(
     }
     if (Object.keys(patchBody.settings).length === 0) delete patchBody.settings;
 
-    const apiRes = await performZoomFetch(`${ZOOM_API_BASE_URL}/meetings/${encodeURIComponent(meetingId)}${occurrenceQs}`, {
-      method: 'PATCH',
-      headers: {
-        Authorization: `Bearer ${tokenRes.accessToken}`,
-        'Content-Type': 'application/json',
-        Accept: 'application/json'
-      },
-      body: JSON.stringify(patchBody)
-    });
+    const apiRes = await performZoomFetchWithTokenRefresh(
+      authResult.uid, creds, tokenRes.accessToken,
+      `${ZOOM_API_BASE_URL}/meetings/${encodeURIComponent(meetingId)}${occurrenceQs}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify(patchBody)
+      }
+    );
 
     if (apiRes.status < 200 || apiRes.status >= 300) {
       let msg = `Zoom PATCH error (HTTP ${apiRes.status})`;
@@ -1529,7 +1573,7 @@ export function registerZoomServerRoutes(
         const errObj = JSON.parse(apiRes.bodyText);
         msg = errObj.message || msg;
       } catch {}
-      return res.status(apiRes.status === 404 ? 404 : 502).json({ error: msg, httpStatus: apiRes.status });
+      return res.status(apiRes.status === 404 || apiRes.status === 401 || apiRes.status === 403 || apiRes.status === 429 ? apiRes.status : 502).json({ error: msg, httpStatus: apiRes.status });
     }
 
     return res.status(200).json({
@@ -1570,16 +1614,14 @@ export function registerZoomServerRoutes(
 
     const tokenRes = await getZoomAccessTokenForUid(authResult.uid, creds);
     if (!tokenRes.ok || !tokenRes.accessToken) {
-      return res.status(502).json({ error: tokenRes.error || 'OAuth token unavailable.' });
+      return res.status(tokenRes.status === 401 || tokenRes.status === 403 ? tokenRes.status : 502).json({ error: tokenRes.error || 'OAuth token unavailable.' });
     }
 
-    const apiRes = await performZoomFetch(`${ZOOM_API_BASE_URL}/meetings/${encodeURIComponent(meetingId)}`, {
-      method: 'GET',
-      headers: {
-        Authorization: `Bearer ${tokenRes.accessToken}`,
-        Accept: 'application/json'
-      }
-    });
+    const apiRes = await performZoomFetchWithTokenRefresh(
+      authResult.uid, creds, tokenRes.accessToken,
+      `${ZOOM_API_BASE_URL}/meetings/${encodeURIComponent(meetingId)}`,
+      { method: 'GET', headers: { Accept: 'application/json' } }
+    );
 
     if (apiRes.status < 200 || apiRes.status >= 300) {
       let msg = `Zoom inspect error (HTTP ${apiRes.status})`;
@@ -1687,26 +1729,11 @@ export function registerZoomServerRoutes(
       });
     }
 
-    let apiRes = await performZoomFetch(`${ZOOM_API_BASE_URL}/meetings/${encodeURIComponent(meetingId)}`, {
-      method: 'DELETE',
-      headers: {
-        Authorization: `Bearer ${tokenRes.accessToken}`,
-        Accept: 'application/json'
-      }
-    });
-
-    if (apiRes.status === 401) {
-      const refreshed = await getZoomAccessTokenForUid(authResult.uid, creds, true);
-      if (refreshed.ok && refreshed.accessToken) {
-        apiRes = await performZoomFetch(`${ZOOM_API_BASE_URL}/meetings/${encodeURIComponent(meetingId)}`, {
-          method: 'DELETE',
-          headers: {
-            Authorization: `Bearer ${refreshed.accessToken}`,
-            Accept: 'application/json'
-          }
-        });
-      }
-    }
+    const apiRes = await performZoomFetchWithTokenRefresh(
+      authResult.uid, creds, tokenRes.accessToken,
+      `${ZOOM_API_BASE_URL}/meetings/${encodeURIComponent(meetingId)}`,
+      { method: 'DELETE', headers: { Accept: 'application/json' } }
+    );
 
     if (apiRes.status === 404) {
       return res.status(404).json({

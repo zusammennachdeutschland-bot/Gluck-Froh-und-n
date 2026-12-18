@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { 
   Wrench, RefreshCw, AlertTriangle, Database, 
   RotateCcw, Trash2, CheckCircle2, ShieldAlert 
@@ -24,22 +24,51 @@ export const RecoveryTools: React.FC<RecoveryToolsProps> = ({
 }) => {
   const { _t } = useApp();
   const [executingAction, setExecutingAction] = useState<string | null>(null);
+  // Pass11 P3-6: aria-disabled keeps focus; synchronous guard.
+  const executingRef = useRef(false);
+  const startButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const [confirmedAction, setConfirmedAction] = useState<string | null>(null);
+  // CROSS165-X3: failures were console-only — the confirm row just
+  // closed with no success and no error, indistinguishable from a
+  // no-op. Keep the failure visible until the next action.
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   // Pass10 P3-4: sequenced toast + persistent live region.
   const { toastMsg: successMessage, showToast: showSuccessMessage, clearToast: clearSuccessMessage } = useLocalToast(4000);
 
-  const handleAction = async (actionKey: string, runner: () => Promise<void>) => {
+  const handleAction = async (actionKey: string, runner: () => Promise<void>, confirmKey?: string) => {
+    if (executingRef.current) return;
+    executingRef.current = true;
+    const invoker = typeof document !== 'undefined' ? document.activeElement : null;
     setExecutingAction(actionKey);
-    setConfirmedAction(null);
+    // Pass11 P3-6: keep the confirm row mounted while executing —
+    // clearing it here unmounted the focused confirm button and
+    // dropped focus to <body> for the whole operation.
     clearSuccessMessage();
+    setErrorMessage(null);
 
     try {
       await runner();
       showSuccessMessage(_t(`تم تنفيذ الإجراء بنجاح: ${actionKey}`, `Successfully completed: ${actionKey}`, `Erfolgreich abgeschlossen: ${actionKey}`), 4000);
     } catch (err: any) {
       console.warn(`Recovery action ${actionKey} failed:`, err);
+      setErrorMessage(_t(
+        `فشل الإجراء (${actionKey}): ${err?.message || err}`,
+        `Action failed (${actionKey}): ${err?.message || err}`,
+        `Aktion fehlgeschlagen (${actionKey}): ${err?.message || err}`
+      ));
     } finally {
+      executingRef.current = false;
       setExecutingAction(null);
+      setConfirmedAction(null);
+      // The confirm row unmounts now: return focus to its start
+      // button instead of stranding it on <body> (unless the user
+      // already moved focus elsewhere during the operation).
+      if (confirmKey && typeof document !== 'undefined'
+        && (!document.activeElement || document.activeElement === document.body
+          || document.activeElement === invoker)
+        && typeof requestAnimationFrame !== 'undefined') {
+        requestAnimationFrame(() => startButtonRefs.current[confirmKey]?.focus({ preventScroll: true }));
+      }
     }
   };
 
@@ -58,6 +87,13 @@ export const RecoveryTools: React.FC<RecoveryToolsProps> = ({
           </span>
         </div>
       </div>
+
+      {errorMessage && (
+        <div role="alert" className="flex items-center gap-2.5 p-3.5 rounded-2xl bg-red-500/10 border border-red-500/20 text-red-800 dark:text-red-300 text-xs font-black shadow-xs">
+          <ShieldAlert className="w-4 h-4 text-red-600 shrink-0" />
+          <span>{errorMessage}</span>
+        </div>
+      )}
 
       {successMessage && (
         <div className="flex items-center gap-2.5 p-3.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-800 dark:text-emerald-300 text-xs font-black shadow-xs">
@@ -89,16 +125,17 @@ export const RecoveryTools: React.FC<RecoveryToolsProps> = ({
               <div className="flex items-center gap-2 shrink-0">
                 <button
                   type="button"
-                  onClick={() => handleAction(_t('مزامنة كاملة شاملة', 'Force Full Sync', 'Vollabgleich'), () => onForceFullSync())}
-                  disabled={executingAction !== null}
-                  className="px-4 py-2 rounded-xl bg-primary hover:bg-primary-hover active:bg-primary text-white font-bold text-xs shadow-xs cursor-pointer"
+                  onClick={() => handleAction(_t('مزامنة كاملة شاملة', 'Force Full Sync', 'Vollabgleich'), () => onForceFullSync(), 'force_full_sync')}
+                  aria-disabled={executingAction !== null}
+                  className={`px-4 py-2 rounded-xl bg-primary hover:bg-primary-hover active:bg-primary text-white font-bold text-xs shadow-xs ${executingAction !== null ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
                 >
                   {executingAction ? _t('جارٍ المزامنة...', 'Syncing...', 'Synchronisiere...') : _t('تأكيد المزامنة الشاملة', 'Confirm Force Sync', 'Bestätigen')}
                 </button>
                 <button
                   type="button"
-                  onClick={() => setConfirmedAction(null)}
-                  className="px-3 py-2 rounded-xl border border-surface-border bg-surface text-xs font-bold text-text-muted hover:bg-surface-hover cursor-pointer"
+                  onClick={() => { if (!executingRef.current) setConfirmedAction(null); }}
+                  aria-disabled={executingAction !== null}
+                  className={`px-3 py-2 rounded-xl border border-surface-border bg-surface text-xs font-bold text-text-muted hover:bg-surface-hover ${executingAction !== null ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
                 >
                   {_t('إلغاء', 'Cancel', 'Abbrechen')}
                 </button>
@@ -106,6 +143,7 @@ export const RecoveryTools: React.FC<RecoveryToolsProps> = ({
             ) : (
               <button
                 type="button"
+                ref={(el) => { startButtonRefs.current['force_full_sync'] = el; }}
                 onClick={() => setConfirmedAction('force_full_sync')}
                 className="px-4 py-2 rounded-xl border border-surface-border bg-surface text-xs font-bold text-text-main hover:bg-surface-hover transition-colors shrink-0 shadow-xs cursor-pointer"
               >
@@ -136,16 +174,17 @@ export const RecoveryTools: React.FC<RecoveryToolsProps> = ({
               <div className="flex items-center gap-2 shrink-0">
                 <button
                   type="button"
-                  onClick={() => handleAction(_t('إعادة معايرة الفهارس', 'Recalculate Watermarks', 'Revisionsgrenzen zurücksetzen'), onRecalculateWatermarks)}
-                  disabled={executingAction !== null}
-                  className="px-4 py-2 rounded-xl bg-primary hover:bg-primary-hover active:bg-primary text-white font-bold text-xs shadow-xs cursor-pointer"
+                  onClick={() => handleAction(_t('إعادة معايرة الفهارس', 'Recalculate Watermarks', 'Revisionsgrenzen zurücksetzen'), onRecalculateWatermarks, 'recalculate_watermarks')}
+                  aria-disabled={executingAction !== null}
+                  className={`px-4 py-2 rounded-xl bg-primary hover:bg-primary-hover active:bg-primary text-white font-bold text-xs shadow-xs ${executingAction !== null ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
                 >
                   {executingAction ? _t('جارٍ المعايرة...', 'Recalculating...', 'Berechne neu...') : _t('تأكيد إعادة التعيين', 'Confirm Reset', 'Bestätigen')}
                 </button>
                 <button
                   type="button"
-                  onClick={() => setConfirmedAction(null)}
-                  className="px-3 py-2 rounded-xl border border-surface-border bg-surface text-xs font-bold text-text-muted hover:bg-surface-hover cursor-pointer"
+                  onClick={() => { if (!executingRef.current) setConfirmedAction(null); }}
+                  aria-disabled={executingAction !== null}
+                  className={`px-3 py-2 rounded-xl border border-surface-border bg-surface text-xs font-bold text-text-muted hover:bg-surface-hover ${executingAction !== null ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
                 >
                   {_t('إلغاء', 'Cancel', 'Abbrechen')}
                 </button>
@@ -153,6 +192,7 @@ export const RecoveryTools: React.FC<RecoveryToolsProps> = ({
             ) : (
               <button
                 type="button"
+                ref={(el) => { startButtonRefs.current['recalculate_watermarks'] = el; }}
                 onClick={() => setConfirmedAction('recalculate_watermarks')}
                 className="px-4 py-2 rounded-xl border border-surface-border bg-surface text-xs font-bold text-text-main hover:bg-surface-hover transition-colors shrink-0 shadow-xs cursor-pointer"
               >
@@ -183,16 +223,17 @@ export const RecoveryTools: React.FC<RecoveryToolsProps> = ({
               <div className="flex items-center gap-2 shrink-0">
                 <button
                   type="button"
-                  onClick={() => handleAction(_t('مسح الذاكرة المؤقتة', 'Clear Sync Memory', 'Cache leeren'), onClearLocalCache)}
-                  disabled={executingAction !== null}
-                  className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white font-bold text-xs shadow-xs cursor-pointer"
+                  onClick={() => handleAction(_t('مسح الذاكرة المؤقتة', 'Clear Sync Memory', 'Cache leeren'), onClearLocalCache, 'clear_cache')}
+                  aria-disabled={executingAction !== null}
+                  className={`px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white font-bold text-xs shadow-xs ${executingAction !== null ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
                 >
                   {executingAction ? _t('جارٍ المسح...', 'Clearing...', 'Löschen...') : _t('تأكيد المسح المؤقت', 'Confirm Clear', 'Bestätigen')}
                 </button>
                 <button
                   type="button"
-                  onClick={() => setConfirmedAction(null)}
-                  className="px-3 py-2 rounded-xl border border-surface-border bg-surface text-xs font-bold text-text-muted hover:bg-surface-hover cursor-pointer"
+                  onClick={() => { if (!executingRef.current) setConfirmedAction(null); }}
+                  aria-disabled={executingAction !== null}
+                  className={`px-3 py-2 rounded-xl border border-surface-border bg-surface text-xs font-bold text-text-muted hover:bg-surface-hover ${executingAction !== null ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
                 >
                   {_t('إلغاء', 'Cancel', 'Abbrechen')}
                 </button>
@@ -200,6 +241,7 @@ export const RecoveryTools: React.FC<RecoveryToolsProps> = ({
             ) : (
               <button
                 type="button"
+                ref={(el) => { startButtonRefs.current['clear_cache'] = el; }}
                 onClick={() => setConfirmedAction('clear_cache')}
                 className="px-4 py-2 rounded-xl border border-red-500/20 bg-red-500/10 text-xs font-bold text-red-600 dark:text-red-400 hover:bg-red-500/20 transition-colors shrink-0 shadow-xs cursor-pointer"
               >

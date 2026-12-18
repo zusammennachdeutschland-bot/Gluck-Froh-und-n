@@ -100,20 +100,20 @@ export const AddFinanceRecurringModal: React.FC<AddFinanceRecurringModalProps> =
             <Repeat className="w-4 h-4 sm:w-5 sm:h-5 text-primary shrink-0" />
             <span className="truncate">{existingRecurring ? _t('تعديل معاملة متكررة', 'Edit Recurring Payment', 'Bearbeiten') : _t('إضافة معاملة متكررة', 'Add Recurring', 'Hinzufügen')}</span>
           </h3>
-          <button onClick={onClose} className="p-1 sm:p-1.5 hover:bg-surface-hover rounded-lg text-text-muted transition-colors shrink-0">
+          <button aria-label={_t('إغلاق', 'Close', 'Schließen')} onClick={onClose} className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center w-11 h-11 shrink-0 flex items-center justify-center hover:bg-surface-hover rounded-lg text-text-muted transition-colors">
             <X className="w-4 h-4 sm:w-5 sm:h-5" />
           </button>
         </div>
 
         <div className="p-3.5 sm:p-4 overflow-y-auto space-y-3.5 sm:space-y-4">
           <div>
-            <label className="block text-xs font-bold text-text-muted mb-1.5">{_t('اسم المعاملة', 'Name', 'Name')} *</label>
-            <input 
+            <label htmlFor="fld-addfinancerecurringmodal-1" className="block text-xs font-bold text-text-muted mb-1.5">{_t('اسم المعاملة', 'Name', 'Name')} *</label>
+            <input id="fld-addfinancerecurringmodal-1" 
               type="text" 
               value={name} 
               onChange={e => setName(e.target.value)} 
               placeholder={_t('مثال: إيجار الشقة، فاتورة الإنترنت', 'e.g. Rent, Internet Bill', 'z.B. Miete')}
-              className="w-full px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-sm focus:ring-1 focus:ring-primary outline-none"
+              className="w-full min-w-0 min-h-11 px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-sm focus:ring-1 focus:ring-primary outline-none"
               autoFocus
             />
           </div>
@@ -137,24 +137,24 @@ export const AddFinanceRecurringModal: React.FC<AddFinanceRecurringModalProps> =
               </div>
             </div>
             <div>
-              <label className="block text-xs font-bold text-text-muted mb-1.5">{_t('المبلغ', 'Amount', 'Betrag')} *</label>
-              <input 
+              <label htmlFor="fld-addfinancerecurringmodal-2" className="block text-xs font-bold text-text-muted mb-1.5">{_t('المبلغ', 'Amount', 'Betrag')} *</label>
+              <input id="fld-addfinancerecurringmodal-2" 
                 type="number" 
                 value={amount} 
                 onChange={e => setAmount(e.target.value)} 
                 placeholder="0.00"
-                className="w-full px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-sm focus:ring-1 focus:ring-primary outline-none"
+                className="w-full min-w-0 min-h-11 px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-sm focus:ring-1 focus:ring-primary outline-none"
               />
             </div>
           </div>
 
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-bold text-text-muted mb-1.5">{_t('التصنيف', 'Category', 'Kategorie')} *</label>
-              <select 
+              <label htmlFor="fld-addfinancerecurringmodal-3" className="block text-xs font-bold text-text-muted mb-1.5">{_t('التصنيف', 'Category', 'Kategorie')} *</label>
+              <select id="fld-addfinancerecurringmodal-3" 
                 value={categoryId} 
                 onChange={e => setCategoryId(e.target.value)}
-                className="w-full px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-sm focus:ring-1 focus:ring-primary outline-none"
+                className="w-full min-w-0 min-h-11 px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-sm focus:ring-1 focus:ring-primary outline-none"
               >
                 <option value="" disabled>{_t('اختر تصنيف', 'Select Category', 'Kategorie wählen')}</option>
                 {filteredCategories.map(c => (
@@ -163,11 +163,11 @@ export const AddFinanceRecurringModal: React.FC<AddFinanceRecurringModalProps> =
               </select>
             </div>
             <div>
-              <label className="block text-xs font-bold text-text-muted mb-1.5">{_t('الحساب', 'Account', 'Konto')} *</label>
-              <select 
+              <label htmlFor="fld-addfinancerecurringmodal-4" className="block text-xs font-bold text-text-muted mb-1.5">{_t('الحساب', 'Account', 'Konto')} *</label>
+              <select id="fld-addfinancerecurringmodal-4" 
                 value={accountId} 
                 onChange={e => setAccountId(e.target.value)}
-                className="w-full px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-sm focus:ring-1 focus:ring-primary outline-none"
+                className="w-full min-w-0 min-h-11 px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-sm focus:ring-1 focus:ring-primary outline-none"
               >
                 <option value="" disabled>{_t('اختر حساب', 'Select Account', 'Konto wählen')}</option>
                 {activeAccounts.map(a => (
@@ -178,11 +178,11 @@ export const AddFinanceRecurringModal: React.FC<AddFinanceRecurringModalProps> =
           </div>
 
           <div>
-            <label className="block text-xs font-bold text-text-muted mb-1.5">{_t('التكرار', 'Frequency', 'Häufigkeit')}</label>
-            <select 
+            <label htmlFor="fld-addfinancerecurringmodal-5" className="block text-xs font-bold text-text-muted mb-1.5">{_t('التكرار', 'Frequency', 'Häufigkeit')}</label>
+            <select id="fld-addfinancerecurringmodal-5" 
               value={frequency} 
               onChange={e => setFrequency(e.target.value as any)}
-              className="w-full px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-sm focus:ring-1 focus:ring-primary outline-none"
+              className="w-full min-w-0 min-h-11 px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-sm focus:ring-1 focus:ring-primary outline-none"
             >
               <option value="daily">{_t('يومياً', 'Daily', 'Täglich')}</option>
               <option value="weekly">{_t('أسبوعياً', 'Weekly', 'Wöchentlich')}</option>
@@ -193,21 +193,21 @@ export const AddFinanceRecurringModal: React.FC<AddFinanceRecurringModalProps> =
 
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-bold text-text-muted mb-1.5">{_t('تاريخ البدء', 'Start Date', 'Startdatum')}</label>
-              <input 
+              <label htmlFor="fld-addfinancerecurringmodal-6" className="block text-xs font-bold text-text-muted mb-1.5">{_t('تاريخ البدء', 'Start Date', 'Startdatum')}</label>
+              <input id="fld-addfinancerecurringmodal-6" 
                 type="date" 
                 value={startDate} 
                 onChange={e => setStartDate(e.target.value)}
-                className="w-full px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-sm focus:ring-1 focus:ring-primary outline-none"
+                className="w-full min-w-0 min-h-11 px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-sm focus:ring-1 focus:ring-primary outline-none"
               />
             </div>
             <div>
-              <label className="block text-xs font-bold text-text-muted mb-1.5">{_t('تاريخ الاستحقاق القادم', 'Next Due Date', 'Nächstes Fälligkeitsdatum')}</label>
-              <input 
+              <label htmlFor="fld-addfinancerecurringmodal-7" className="block text-xs font-bold text-text-muted mb-1.5">{_t('تاريخ الاستحقاق القادم', 'Next Due Date', 'Nächstes Fälligkeitsdatum')}</label>
+              <input id="fld-addfinancerecurringmodal-7" 
                 type="date" 
                 value={nextDueDate} 
                 onChange={e => setNextDueDate(e.target.value)}
-                className="w-full px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-sm focus:ring-1 focus:ring-primary outline-none"
+                className="w-full min-w-0 min-h-11 px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-sm focus:ring-1 focus:ring-primary outline-none"
               />
             </div>
           </div>

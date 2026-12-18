@@ -24,6 +24,20 @@ export function autoBackupSnapshotKey(date: string): string {
 
 export type AutoBackupSnapshotMeta = { date: string; timestamp: string; byteSize: number };
 
+/** R20-fix3 (broad-sync #7): serialize every index read-modify-write
+ * through one chain. deleteAutoBackupSnapshot and the daily-backup
+ * hook used to race: a delete during the startup auto-backup could
+ * unlist the just-written snapshot (orphan data key) or re-list a
+ * deleted one whose data key was gone. Internal helpers below are
+ * the UNLOCKED bodies; public entry points take the lock exactly
+ * once (never call a public entry point from inside the lock). */
+let autoBackupIndexChain: Promise<unknown> = Promise.resolve();
+export function withAutoBackupIndexLock<T>(fn: () => Promise<T>): Promise<T> {
+  const run = autoBackupIndexChain.then(fn, fn);
+  autoBackupIndexChain = run.then(() => {}, () => {});
+  return run;
+}
+
 function utf8ByteSize(data: string): number {
   try {
     return new TextEncoder().encode(data || '').length;
@@ -51,16 +65,32 @@ export function dedupeAutoBackupSnapshotMetas(
   return out;
 }
 
+// R20-syncfix: a NaN/Infinity/negative byteSize (corrupt or hand-edited
+// index) poisoned the running total to NaN, so `total > cap` was never
+// true and the 20 MB cap silently stopped pruning. Sanitize every size
+// (and the cap/count inputs) to finite non-negative numbers.
+export function sanitizeAutoBackupByteSize(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0
+    ? Math.floor(value)
+    : 0;
+}
+
 export function pruneAutoBackupSnapshotMetas(
   metas: AutoBackupSnapshotMeta[],
   maxCount: number,
   maxTotalBytes: number = AUTO_BACKUP_MAX_TOTAL_BYTES
 ): AutoBackupSnapshotMeta[] {
-  const kept = dedupeAutoBackupSnapshotMetas(metas).slice(0, Math.max(1, maxCount));
-  let total = kept.reduce((sum, m) => sum + (m.byteSize || 0), 0);
-  while (kept.length > 1 && total > maxTotalBytes) {
+  const safeMaxCount = Number.isFinite(maxCount) ? Math.max(1, Math.floor(maxCount)) : 1;
+  const safeMaxBytes = Number.isFinite(maxTotalBytes) && maxTotalBytes > 0
+    ? maxTotalBytes
+    : AUTO_BACKUP_MAX_TOTAL_BYTES;
+  const kept = dedupeAutoBackupSnapshotMetas(metas)
+    .map((m) => ({ ...m, byteSize: sanitizeAutoBackupByteSize(m.byteSize) }))
+    .slice(0, safeMaxCount);
+  let total = kept.reduce((sum, m) => sum + m.byteSize, 0);
+  while (kept.length > 1 && total > safeMaxBytes) {
     const dropped = kept.pop();
-    total -= dropped ? dropped.byteSize || 0 : 0;
+    total -= dropped ? dropped.byteSize : 0;
   }
   return kept;
 }
@@ -78,7 +108,7 @@ export function pruneAutoBackupSnapshotMetas(
  * from a genuinely empty one — rewriting a corrupt index as `[]` would
  * unlist every snapshot and orphan their per-date data keys.
  */
-export async function readAutoBackupSnapshotIndexDetailed(): Promise<{
+async function readAutoBackupSnapshotIndexDetailedUnlocked(): Promise<{
   metas: AutoBackupSnapshotMeta[];
   corrupt: boolean;
 }> {
@@ -149,15 +179,67 @@ export async function readAutoBackupSnapshotIndexDetailed(): Promise<{
         .map((entry) => ({
           date: entry.date,
           timestamp: typeof entry.timestamp === 'string' ? entry.timestamp : '',
-          byteSize: typeof entry.byteSize === 'number' ? entry.byteSize : 0
+          byteSize: sanitizeAutoBackupByteSize(entry.byteSize)
         }))
     ),
     corrupt: false
   };
 }
 
+export async function readAutoBackupSnapshotIndexDetailed(): Promise<{
+  metas: AutoBackupSnapshotMeta[];
+  corrupt: boolean;
+}> {
+  // Locked: the legacy-migration path rewrites the index.
+  return withAutoBackupIndexLock(readAutoBackupSnapshotIndexDetailedUnlocked);
+}
+
 export async function readAutoBackupSnapshotIndex(): Promise<AutoBackupSnapshotMeta[]> {
   return (await readAutoBackupSnapshotIndexDetailed()).metas;
+}
+
+/** R20-fix3 (broad-sync #7): the daily-backup save as one locked
+ * index mutation — corrupt-index refusal BEFORE any write, data key
+ * before the index points at it, new index before dropped snapshot
+ * deletion (R12-11 ordering preserved). Throws on corrupt index /
+ * write failure so the hook's failure flag surfaces it. */
+export async function saveAutoBackupSnapshot(params: {
+  date: string;
+  timestamp: string;
+  data: string;
+  retentionCount: number;
+}): Promise<AutoBackupSnapshotMeta[]> {
+  return withAutoBackupIndexLock(async () => {
+    const { metas: existingMetas, corrupt } =
+      await readAutoBackupSnapshotIndexDetailedUnlocked();
+    if (corrupt) {
+      throw new Error(
+        'Auto-backup snapshot index is corrupt — refusing to overwrite it so existing snapshots are not orphaned. Free up storage and try again.'
+      );
+    }
+    const newMeta: AutoBackupSnapshotMeta = {
+      date: params.date,
+      timestamp: params.timestamp,
+      byteSize: utf8ByteSize(params.data)
+    };
+    await storage.setItem(autoBackupSnapshotKey(params.date), params.data);
+    const mergedMetas = [newMeta, ...existingMetas.filter((m) => m.date !== params.date)];
+    const keptMetas = pruneAutoBackupSnapshotMetas(mergedMetas, params.retentionCount);
+    // R19-43: never delete a date the kept index still lists.
+    const keptDates = new Set(keptMetas.map((m) => m.date));
+    const droppedMetas = mergedMetas.filter(
+      (m) => !keptMetas.includes(m) && !keptDates.has(m.date)
+    );
+    await storage.setItem(AUTO_BACKUP_HISTORY_INDEX_KEY, JSON.stringify(keptMetas));
+    for (const dropped of droppedMetas) {
+      try {
+        await storage.removeItem(autoBackupSnapshotKey(dropped.date));
+      } catch {
+        // A leftover orphan key is harmless; the index no longer lists it.
+      }
+    }
+    return keptMetas;
+  });
 }
 
 /** The stored backup JSON for one snapshot date (the performBackup() payload), or null. */
@@ -186,7 +268,11 @@ export async function listAutoBackupSnapshots(): Promise<AutoBackupSnapshotMeta[
  * index entry best-effort before throwing.
  */
 export async function deleteAutoBackupSnapshot(date: string): Promise<void> {
-  const { metas, corrupt } = await readAutoBackupSnapshotIndexDetailed();
+  return withAutoBackupIndexLock(() => deleteAutoBackupSnapshotUnlocked(date));
+}
+
+async function deleteAutoBackupSnapshotUnlocked(date: string): Promise<void> {
+  const { metas, corrupt } = await readAutoBackupSnapshotIndexDetailedUnlocked();
   if (corrupt) {
     throw new Error(
       'Auto-backup index is corrupt — refusing to delete the snapshot so no other snapshot is unlisted. Free up storage and try again.'

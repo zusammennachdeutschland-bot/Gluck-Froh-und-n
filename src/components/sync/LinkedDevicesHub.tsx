@@ -52,6 +52,8 @@ export const LinkedDevicesHub: React.FC<LinkedDevicesHubProps> = ({
   const [openDropdownId, setOpenDropdownId] = useState<string | null>(null);
   const [selectedPeerDetails, setSelectedPeerDetails] = useState<PairedPeer | null>(null);
   const [syncingPeerId, setSyncingPeerId] = useState<string | null>(null);
+  // CROSS165-X3: a failed per-peer sync only stopped the spinner.
+  const [syncError, setSyncError] = useState<string | null>(null);
 
   const getDeviceIcon = (name: string) => {
     const lower = name.toLowerCase();
@@ -80,12 +82,19 @@ export const LinkedDevicesHub: React.FC<LinkedDevicesHubProps> = ({
 
   const handleSyncAction = async (peerId: string, isForce: boolean) => {
     setSyncingPeerId(peerId);
+    setSyncError(null);
     try {
       if (isForce) {
         await onForceSyncPeer(peerId);
       } else {
         await onSyncPeer(peerId);
       }
+    } catch (err: any) {
+      setSyncError(_t(
+        `فشلت المزامنة: ${err?.message || err}`,
+        `Sync failed: ${err?.message || err}`,
+        `Synchronisation fehlgeschlagen: ${err?.message || err}`
+      ));
     } finally {
       setSyncingPeerId(null);
     }
@@ -101,6 +110,12 @@ export const LinkedDevicesHub: React.FC<LinkedDevicesHubProps> = ({
 
   return (
     <div id={id} className="space-y-5">
+      {syncError && (
+        <div role="alert" className="flex items-center gap-2.5 p-3.5 rounded-2xl bg-red-500/10 border border-red-500/20 text-red-800 dark:text-red-300 text-xs font-black">
+          <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
+          <span>{syncError}</span>
+        </div>
+      )}
       {/* This Device Identity Bar */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-2xl border border-primary/20 bg-primary-soft">
         <div className="flex items-center gap-3">

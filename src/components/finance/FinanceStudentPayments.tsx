@@ -2,12 +2,14 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
 import { PaymentRecord, Student, Group, Lesson } from '../../types';
 import { getStudentCyclePricing, calculateDuePaymentCycles, DuePaymentCycle, applyAdvanceCreditCoverage, calculateEstimatedPastDate, getRealPricePerSession, isLessonBeforeStudentJoinedGroup, ESTIMATED_LESSON_DATE_MARKER, freshShareBundleSize, whatsappNoticeLessonCount, whatsappNoticeLessonDates } from '../../utils/paymentUtils';
-import { computeStudentPaymentGains, resolveFinanceAccountId } from '../../services/financeService';
+import { computeStudentPaymentGains, resolveFinanceAccountId, resolveGroupDefaultFinanceAccountId } from '../../services/financeService';
 import { isLessonEffectivelyPaidForStudent } from '../../utils/lessonUtils';
-import { getAdvanceBadgeInfo, selectUnpaidSingleLessons, summarizeDueCyclesForBanner } from '../../utils/moneyUi20261215';
+import { getAdvanceBadgeInfo, isDueCycleOverdue, selectUnpaidSingleLessons, summarizeDueCyclesForBanner } from '../../utils/moneyUi20261215';
 import { formatLocalDate, formatLocalTimeCompact, normalizeDateToISO } from '../../utils/timeUtils';
 import { buildWhatsAppUrl, openWhatsAppUrl, resolveStudentWhatsAppContact, isWhatsAppUsername, cleanWhatsAppUsername } from '../../utils/phoneUtils';
 import { getTimeBasedGreeting } from '../../utils/greetingUtils';
+import { normalizeSearchText } from '../../utils/nameUtils';
+import { copyText } from '../../shared/clipboard';
 import { 
   DollarSign, CheckCircle2, Clock, Send, Search,
   Check, CheckCheck, X, Sparkles, History, Calendar, AlertCircle, TrendingUp, ChevronRight,
@@ -18,6 +20,7 @@ import { Pagination } from '../common/Pagination';
 import { GroupProfileModal } from '../GroupProfileModal';
 import { AutoPaymentDetectionCard } from './AutoPaymentDetectionCard';
 import { saveToPhoneSubfolderAndRegister } from '../../services/downloadedFilesService';
+import { releaseDeferredSingleton } from '../../shared/deferredTabSwitch';
 
 export const FinanceStudentPayments: React.FC = () => {
   const { 
@@ -56,6 +59,10 @@ export const FinanceStudentPayments: React.FC = () => {
       setSearchTerm(payment.studentName || payment.groupName || '');
     }
     setGlobalSearchTarget(null);
+    // Pass11 P3-1: a payment target only filters this list (no
+    // modal to close), so consumption itself releases the search
+    // singleton for the next queued tap.
+    releaseDeferredSingleton('search');
   }, [globalSearchTarget, payments, setGlobalSearchTarget]);
   const [selectedGroupId, setSelectedGroupId] = useState<string>('all');
   const [selectedAccountId, setSelectedAccountId] = useState<string>('');
@@ -119,8 +126,15 @@ export const FinanceStudentPayments: React.FC = () => {
     if (cardAccountMap[itemId]) return cardAccountMap[itemId];
     if (groupId) {
       const grp = groups.find(g => g.id === groupId);
-      if (grp?.defaultFinanceAccountId && financeAccounts.some(a => a.id === grp.defaultFinanceAccountId && !a.deleted)) {
+      // Review20 money F1: a suspended group default must not be the
+      // card's account (the select lists live accounts only, so it
+      // displayed one account and booked another).
+      if (grp?.defaultFinanceAccountId
+        && financeAccounts.some(a => a.id === grp.defaultFinanceAccountId && !a.deleted && a.isActive !== false)) {
         return grp.defaultFinanceAccountId;
+      }
+      if (grp?.defaultFinanceAccountId) {
+        return resolveGroupDefaultFinanceAccountId(grp.defaultFinanceAccountId, financeAccounts);
       }
     }
     // N9-F3: no explicit selection/group default → the DEFAULT cash
@@ -249,10 +263,10 @@ export const FinanceStudentPayments: React.FC = () => {
   // Filtered Due Cycles based on search & group filter
   const filteredDueCycles = useMemo(() => {
     return dueCycles.filter(item => {
-      const sTerm = (searchTerm || '').toLowerCase();
+      const sTerm = normalizeSearchText(searchTerm); // Fix165-L
       const matchesSearch = !sTerm ||
-                            (item.studentName || '').toLowerCase().includes(sTerm) ||
-                            (item.groupName || '').toLowerCase().includes(sTerm);
+                            normalizeSearchText(item.studentName).includes(sTerm) ||
+                            normalizeSearchText(item.groupName).includes(sTerm);
       const matchesGroup = selectedGroupId === 'all' || item.groupId === selectedGroupId;
       return matchesSearch && matchesGroup;
     });
@@ -384,7 +398,7 @@ export const FinanceStudentPayments: React.FC = () => {
         dueCycles.filter(c => c.studentId === st.id)
           .flatMap(c => (c.lessonIds || []).filter(id => id && !id.startsWith('virtual_')))
       );
-      const billableLessons = applyAdvanceCreditCoverage(st.id, activePayments, activeLessons, stCompletedLessons)
+      const billableLessons = applyAdvanceCreditCoverage(st.id, activePayments, activeLessons, stCompletedLessons, { amountDue, cycleLength })
         .filter(l => !dueLessonIds.has(l.id));
 
       // Review 2026-12-14 (#2 mirror): a virtual slot may borrow a real
@@ -492,10 +506,10 @@ export const FinanceStudentPayments: React.FC = () => {
 
   const filteredInProgressCycles = useMemo(() => {
     return inProgressCycles.filter(item => {
-      const sTerm = (searchTerm || '').toLowerCase();
+      const sTerm = normalizeSearchText(searchTerm); // Fix165-L
       const matchesSearch = !sTerm ||
-                            (item.studentName || '').toLowerCase().includes(sTerm) ||
-                            (item.groupName || '').toLowerCase().includes(sTerm);
+                            normalizeSearchText(item.studentName).includes(sTerm) ||
+                            normalizeSearchText(item.groupName).includes(sTerm);
       const matchesGroup = selectedGroupId === 'all' || item.groupId === selectedGroupId;
       return matchesSearch && matchesGroup;
     });
@@ -504,12 +518,12 @@ export const FinanceStudentPayments: React.FC = () => {
   // Paid Payment History
   const paidHistory = useMemo(() => {
     return payments
-      .filter(p => p.status === 'paid')
+      .filter(p => p.status === 'paid' && !p.deleted) // Fix165-L: deleted paid must not reappear in History
       .filter(p => {
-        const sTerm = (searchTerm || '').toLowerCase();
+        const sTerm = normalizeSearchText(searchTerm); // Fix165-L
         const matchesSearch = !sTerm ||
-                              (p.studentName || '').toLowerCase().includes(sTerm) ||
-                              (p.groupName || '').toLowerCase().includes(sTerm);
+                              normalizeSearchText(p.studentName).includes(sTerm) ||
+                              normalizeSearchText(p.groupName).includes(sTerm);
         const matchesGroup = selectedGroupId === 'all' || p.groupId === selectedGroupId;
         return matchesSearch && matchesGroup;
       })
@@ -525,10 +539,21 @@ export const FinanceStudentPayments: React.FC = () => {
     () => summarizeDueCyclesForBanner(filteredDueCycles).total,
     [filteredDueCycles]
   );
+  // Review20 money P1: bulk-pay label counts only what bulk-pay will
+  // actually settle (pricing-review cycles excluded).
+  const bulkPayableCycles = useMemo(
+    () => filteredDueCycles.filter(item => !item.needsPricingReview),
+    [filteredDueCycles]
+  );
+  const bulkPayableTotal = useMemo(
+    () => summarizeDueCyclesForBanner(bulkPayableCycles).total,
+    [bulkPayableCycles]
+  );
 
-  // Total Overdue Calculation (cycles marked as 'not_yet' or overdue)
+  // Review20 money P3: overdue = latest lesson date before today
+  // (the old 'not_yet' status filter matched nothing, always 0).
   const overdueTotal = useMemo(
-    () => summarizeDueCyclesForBanner(filteredDueCycles.filter(item => item.status === 'not_yet')).total,
+    () => summarizeDueCyclesForBanner(filteredDueCycles.filter(item => isDueCycleOverdue(item, formatLocalDate()))).total,
     [filteredDueCycles]
   );
 
@@ -603,10 +628,15 @@ export const FinanceStudentPayments: React.FC = () => {
       setMarkAllPaidArmed(true);
       return;
     }
-    const count = filteredDueCycles.length;
-    // Snapshot the list first: marking items paid removes them from
-    // filteredDueCycles, so iterate over the captured array.
-    const items = [...filteredDueCycles];
+    // Review20 money P1: needsPricingReview cycles are never bulk-paid
+    // at their incomplete amount — they stay for pricing review.
+    const items = filteredDueCycles.filter(item => !item.needsPricingReview);
+    const count = items.length;
+    if (count === 0) {
+      setMarkAllPaidArmed(false);
+      triggerToast(_t('كل الدورات المعروضة تحتاج مراجعة سعر أولاً — لا يمكن تعليمها مدفوعة بمبلغ ناقص', 'Every listed cycle needs a pricing review first — none can be marked paid at an incomplete amount', 'Alle Zyklen brauchen zuerst eine Preisprüfung'));
+      return;
+    }
     let succeeded = 0;
     let failed = 0;
     let succeededTotal = 0;
@@ -645,6 +675,13 @@ export const FinanceStudentPayments: React.FC = () => {
     // P2-3 (re-review 2026-12-01): a cycle with no amount due is "no
     // price", never "0 due" — it must never be markable as paid. (Due
     // cycles exclude zero cycles, so this is defence in depth.)
+    // Review20 money P1: a needsPricingReview cycle's amount excludes
+    // lessons whose fee is unknown — paying it would settle ALL its
+    // lessons at the incomplete sum and erase the missing fee.
+    if (item.needsPricingReview) {
+      triggerToast(_t('لا يمكن تعليم هذه الدورة مدفوعة — سعر بعض حصصها غير معروف والمبلغ المعروض ناقص. سجّل السعر أولاً.', 'Cannot mark this cycle paid — some lesson fees are unknown and the shown amount is incomplete. Record the price first.', 'Dieser Zyklus kann nicht bezahlt werden – einige Preise sind unbekannt und der Betrag ist unvollständig.'));
+      return Promise.resolve({ ok: false, error: 'pricing-review' });
+    }
     if ((item.amountDue ?? 0) <= 0) {
       triggerToast(_t('لا يمكن تعليم الدورة مدفوعة — لا يوجد سعر مسجّل لها. أدخل السعر أولاً.', 'Cannot mark this cycle paid — it has no price recorded. Enter the price first.', 'Dieser Zyklus kann nicht als bezahlt markiert werden – es ist kein Preis hinterlegt. Bitte zuerst den Preis eintragen.'));
       return Promise.resolve({ ok: false, error: 'no-price' });
@@ -834,8 +871,8 @@ export const FinanceStudentPayments: React.FC = () => {
     return `${arG}\n\nإشعار ${isSingle ? 'استحقاق سداد الحصة الدراسية' : 'اكتمال الدورة الدراسية واستحقاق السداد'} 📚\n\nالطالب/ة: ${studentDisplayName}\n${item.groupName ? `المجموعة: ${item.groupName}${recTagAr}\n` : ''}المبلغ المستحق: ${item.amountDue} ${currency} (${noticeLessonCount > 1 ? `عدد ${noticeLessonCount} حصص` : 'حصة واحدة'})\n\nتاريخ الحصص المكتملة:\n${datesFormatted}\n\nشاكرين ومقدرين حسن تعاونكم معنا للتسديد.`;
   };
 
-  const handleCopyMessage = (msg: string) => {
-    navigator.clipboard.writeText(msg);
+  const handleCopyMessage = async (msg: string) => {
+    if (!(await copyText(msg))) { triggerToast(_t('تعذّر النسخ — انسخ النص يدوياً', 'Copy failed — copy the text manually', 'Kopieren fehlgeschlagen – Text manuell kopieren')); return; }
     setCopiedSuccess(true);
     setTimeout(() => setCopiedSuccess(false), 2500);
   };
@@ -907,12 +944,13 @@ export const FinanceStudentPayments: React.FC = () => {
                 key={tab.id}
                 type="button"
                 onClick={() => setActiveTab(tab.id)}
-                className={`relative h-8 sm:h-9 flex items-center justify-center rounded-lg transition-all duration-200 cursor-pointer select-none ${
+                className={`relative h-11 flex items-center justify-center rounded-lg transition-all duration-200 cursor-pointer select-none ${
                   isActive
                     ? 'bg-primary text-white px-2.5 sm:px-3 gap-1.5 shadow-xs font-black shrink-0'
-                    : 'w-8 sm:w-9 text-text-muted hover:bg-surface-hover hover:text-text-main shrink-0'
+                    : 'flex-1 min-w-0 text-text-muted hover:bg-surface-hover hover:text-text-main'
                 }`}
                 title={tab.title}
+                aria-label={tab.title}
               >
                 <Icon className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
                 {isActive && (
@@ -929,7 +967,7 @@ export const FinanceStudentPayments: React.FC = () => {
         <button
           type="button"
           onClick={() => openAdvanceModal()}
-          className="h-8 sm:h-9 px-2.5 sm:px-3 bg-primary-soft hover:bg-primary/20 active:scale-95 text-primary border border-primary-border rounded-lg text-xs font-black flex items-center gap-1.5 shrink-0 transition-all cursor-pointer"
+          className="h-11 px-2.5 sm:px-3 bg-primary-soft hover:bg-primary/20 active:scale-95 text-primary border border-primary-border rounded-lg text-xs font-black flex items-center gap-1.5 shrink-0 transition-all cursor-pointer"
           title={_t('سداد حصص مقدماً (Prepaid)', 'Prepaid Lessons', 'Vorauszahlung')}
         >
           <Coins className="w-3.5 h-3.5 text-primary shrink-0" />
@@ -949,7 +987,7 @@ export const FinanceStudentPayments: React.FC = () => {
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
             placeholder={_t('بحث...', 'Search...', 'Suchen...')}
-            className="w-full h-7 sm:h-8 pr-7 pl-6 bg-background border border-surface-border rounded-lg text-[11px] font-bold text-text-main placeholder:text-text-muted/60 focus:outline-none focus:ring-1 focus:ring-primary transition-all"
+            className="w-full h-11 pr-7 pl-6 bg-background border border-surface-border rounded-lg text-[11px] font-bold text-text-main placeholder:text-text-muted/60 focus:outline-none focus:ring-1 focus:ring-primary transition-all"
           />
           {searchTerm && (
             <button
@@ -967,7 +1005,7 @@ export const FinanceStudentPayments: React.FC = () => {
           <select
             value={selectedGroupId}
             onChange={(e) => setSelectedGroupId(e.target.value)}
-            className="h-7 sm:h-8 px-1.5 bg-background border border-surface-border rounded-lg text-[11px] font-bold text-text-main focus:outline-none focus:ring-1 focus:ring-primary cursor-pointer max-w-[85px] xs:max-w-[110px] sm:max-w-[140px] truncate"
+            className="h-11 px-1.5 bg-background border border-surface-border rounded-lg text-[11px] font-bold text-text-main focus:outline-none focus:ring-1 focus:ring-primary cursor-pointer max-w-[85px] xs:max-w-[110px] sm:max-w-[140px] truncate"
             title={_t('تصفية حسب المجموعة', 'Filter by group', 'Nach Gruppe filtern')}
           >
             <option value="all">{_t('كل المجموعات', 'All Groups', 'Alle')}</option>
@@ -984,7 +1022,7 @@ export const FinanceStudentPayments: React.FC = () => {
           <select
             value={historyAccountId}
             onChange={(e) => setHistoryAccountId(e.target.value)}
-            className="h-7 sm:h-8 px-1.5 bg-background border border-surface-border rounded-lg text-[11px] font-bold text-text-main focus:outline-none focus:ring-1 focus:ring-primary cursor-pointer max-w-[90px] xs:max-w-[115px] sm:max-w-[150px] truncate"
+            className="h-11 px-1.5 bg-background border border-surface-border rounded-lg text-[11px] font-bold text-text-main focus:outline-none focus:ring-1 focus:ring-primary cursor-pointer max-w-[90px] xs:max-w-[115px] sm:max-w-[150px] truncate"
             title={_t('تصفية حسب الخزينة', 'Filter by account', 'Nach Konto filtern')}
           >
             <option value="all">{_t('كل الحسابات', 'All Accounts', 'Alle Konten')}</option>
@@ -1000,7 +1038,7 @@ export const FinanceStudentPayments: React.FC = () => {
             <select
               value={selectedAccountId}
               onChange={(e) => setSelectedAccountId(e.target.value)}
-              className="h-7 sm:h-8 px-1.5 bg-background border border-surface-border rounded-lg text-[11px] font-bold text-text-main focus:outline-none focus:ring-1 focus:ring-primary cursor-pointer max-w-[90px] xs:max-w-[115px] sm:max-w-[150px] truncate"
+              className="h-11 px-1.5 bg-background border border-surface-border rounded-lg text-[11px] font-bold text-text-main focus:outline-none focus:ring-1 focus:ring-primary cursor-pointer max-w-[90px] xs:max-w-[115px] sm:max-w-[150px] truncate"
               title={_t('الحساب الافتراضي للتحصيل', 'Default collection account', 'Standard-Konto')}
             >
               {financeAccounts.filter((a) => !a.deleted && a.isActive !== false).map((acc) => (
@@ -1054,8 +1092,8 @@ export const FinanceStudentPayments: React.FC = () => {
                   type="button"
                   onClick={handleMarkAllPaid}
                   className={markAllPaidArmed
-                    ? "h-9 px-3 bg-amber-500 hover:bg-amber-600 active:scale-95 text-white rounded-xl font-black text-xs shadow-2xs transition-all cursor-pointer flex items-center justify-center gap-1.5"
-                    : "h-9 px-3 bg-primary hover:bg-primary-hover active:scale-95 text-white rounded-xl font-black text-xs shadow-2xs transition-all cursor-pointer flex items-center justify-center gap-1.5"}
+                    ? "min-h-11 px-3 bg-amber-500 hover:bg-amber-600 active:scale-95 text-white rounded-xl font-black text-xs shadow-2xs transition-all cursor-pointer flex items-center justify-center gap-1.5"
+                    : "min-h-11 px-3 bg-primary hover:bg-primary-hover active:scale-95 text-white rounded-xl font-black text-xs shadow-2xs transition-all cursor-pointer flex items-center justify-center gap-1.5"}
                   title={markAllPaidArmed
                     ? _t('اضغط مرة أخرى للتأكيد', 'Tap again to confirm', 'Zum Bestätigen erneut tippen')
                     : _t('تعليم كل الدورات الظاهرة كمدفوعة', 'Mark all shown cycles as paid', 'Alle angezeigten Zyklen als bezahlt markieren')}
@@ -1064,9 +1102,9 @@ export const FinanceStudentPayments: React.FC = () => {
                   <span>
                     {markAllPaidArmed
                       ? _t(
-                          `تأكيد؟ تعليم ${filteredDueCycles.length} دورة مدفوعة — ${totalAmountDue} EGP`,
-                          `Confirm? Mark ${filteredDueCycles.length} cycles as paid — ${totalAmountDue} EGP`,
-                          `Bestätigen? ${filteredDueCycles.length} Zyklen als bezahlt markieren — ${totalAmountDue} EGP`
+                          `تأكيد؟ تعليم ${bulkPayableCycles.length} دورة مدفوعة — ${bulkPayableTotal} EGP`,
+                          `Confirm? Mark ${bulkPayableCycles.length} cycles as paid — ${bulkPayableTotal} EGP`,
+                          `Bestätigen? ${bulkPayableCycles.length} Zyklen als bezahlt markieren — ${bulkPayableTotal} EGP`
                         )
                       : _t('تعليم الكل كمدفوع', 'Mark all as paid', 'Alle als bezahlt markieren')}
                   </span>
@@ -1074,7 +1112,7 @@ export const FinanceStudentPayments: React.FC = () => {
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5 sm:gap-3">
                 {paginatedDueCycles.map((item, idx) => {
-                const studentAdvanceInfo = getAdvanceBadgeInfo(students.find(s => s.id === item.studentId), item.studentId, payments, lessons);
+                const studentAdvanceInfo = getAdvanceBadgeInfo(students.find(s => s.id === item.studentId), item.studentId, payments, lessons, undefined, groups);
                 const targetAccountId = getCardAccountId(item.id, item.groupId);
                 const grp = groups.find(g => g.id === item.groupId);
                 const duration = grp?.duration || 60;
@@ -1103,7 +1141,7 @@ export const FinanceStudentPayments: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => openStudentGroup(item.studentId, item.groupId, item.groupName)}
-                          className="text-sm font-black text-text-main truncate hover:text-primary hover:underline text-right cursor-pointer bg-transparent border-0 p-0"
+                          className="min-w-0 flex-1 text-sm font-black text-text-main truncate hover:text-primary hover:underline text-right cursor-pointer bg-transparent border-0 p-0"
                           title="عرض مجموعة الطالب"
                         >
                           {item.studentName}
@@ -1136,7 +1174,7 @@ export const FinanceStudentPayments: React.FC = () => {
 
                     {/* 2. ACCOUNT & CREDITS ROW */}
                     {(studentAdvanceInfo.remainingAdvanceLessons > 0 || financeAccounts.length > 0) && (
-                      <div className="flex items-center justify-between gap-2 h-6">
+                      <div className="flex items-center justify-between gap-2 min-h-9">
                         <div className="flex items-center gap-1.5 min-w-0">
                           {studentAdvanceInfo.remainingAdvanceLessons > 0 && (
                             <span className="h-6 px-1.5 rounded-md bg-primary-soft text-primary font-bold text-[9.5px] border border-primary-border flex items-center gap-1 shrink-0">
@@ -1152,7 +1190,7 @@ export const FinanceStudentPayments: React.FC = () => {
                             <select
                               value={targetAccountId}
                               onChange={(e) => setCardAccountMap(prev => ({ ...prev, [item.id]: e.target.value }))}
-                              className="h-6 pl-1.5 pr-4 bg-surface-hover/80 hover:bg-surface-hover border border-surface-border rounded-lg text-[10.5px] font-bold text-text-muted hover:text-text-main appearance-none cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-primary transition-colors max-w-[130px] truncate"
+                              className="h-9 pl-1.5 pr-4 bg-surface-hover/80 hover:bg-surface-hover border border-surface-border rounded-lg text-[10.5px] font-bold text-text-muted hover:text-text-main appearance-none cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-primary transition-colors max-w-[130px] truncate"
                               title={_t('تغيير حساب الإيداع', 'Change deposit account', 'Konto ändern')}
                             >
                               {financeAccounts.filter(a => !a.deleted && a.isActive !== false).map(acc => (
@@ -1183,6 +1221,14 @@ export const FinanceStudentPayments: React.FC = () => {
                       </span>
                     </div>
 
+                    {/* Review20 money P1: incomplete historical price warning */}
+                    {item.needsPricingReview && (
+                      <p className="text-[10.5px] font-bold text-amber-600 dark:text-amber-400 bg-amber-500/10 border border-amber-500/30 rounded-lg px-2 py-1.5" role="alert">
+                        {_t('⚠️ سعر بعض الحصص غير معروف — المبلغ المعروض ناقص ولا يمكن تعليمه مدفوعاً حتى تسجيل السعر', '⚠️ Some lesson fees are unknown — the shown amount is incomplete and cannot be marked paid until the price is recorded', '⚠️ Einige Preise sind unbekannt – der Betrag ist unvollständig')}
+                        {item.pricingReviewReason ? <span className="block font-semibold opacity-80">{item.pricingReviewReason}</span> : null}
+                      </p>
+                    )}
+
                     {/* 5. PROGRESS BAR (SHOW ONLY IF TOTAL LESSONS > 1) */}
                     {item.cycleLength > 1 && (
                       <div className="w-full h-1 bg-surface-hover rounded-full overflow-hidden">
@@ -1196,8 +1242,9 @@ export const FinanceStudentPayments: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => handleMarkPaid(item)}
-                        className="flex-1 h-9 px-3 bg-primary hover:bg-primary-hover active:scale-95 text-white rounded-xl font-black text-xs shadow-2xs transition-all cursor-pointer flex items-center justify-center gap-1.5"
-                        title={t('payments_paid_btn')}
+                        disabled={!!item.needsPricingReview}
+                        className="flex-1 h-11 px-3 bg-primary hover:bg-primary-hover active:scale-95 text-white rounded-xl font-black text-xs shadow-2xs transition-all cursor-pointer flex items-center justify-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
+                        title={item.needsPricingReview ? _t('سعر بعض الحصص غير معروف — سجّل السعر أولاً', 'Some lesson fees are unknown — record the price first', 'Einige Preise sind unbekannt') : t('payments_paid_btn')}
                       >
                         <Check className="w-4 h-4 stroke-[3] shrink-0" />
                         <span>{_t('تم السداد', 'PAID', 'Bezahlt')}</span>
@@ -1206,6 +1253,7 @@ export const FinanceStudentPayments: React.FC = () => {
                       {/* Parent WhatsApp button (Icon only) */}
                       <button
                         type="button"
+                        disabled={!!item.needsPricingReview}
                         onClick={() => setSelectedCycleForWhatsApp(item)}
                         className="w-11 h-11 shrink-0 bg-surface hover:bg-primary-soft text-text-muted hover:text-primary active:scale-95 border border-surface-border hover:border-primary-border rounded-xl transition-all cursor-pointer flex items-center justify-center"
                         title={t('payments_parent_notice')}
@@ -1287,7 +1335,7 @@ export const FinanceStudentPayments: React.FC = () => {
                 const cardKey = `lesson_${lesson.id}`;
                 const targetAccountId = getCardAccountId(cardKey, lesson.groupId);
                 const student = students.find(s => s.id === lesson.studentId || s.name === lesson.studentName);
-                const studentAdvanceInfo = getAdvanceBadgeInfo(student, lesson.studentId || student?.id, payments, lessons);
+                const studentAdvanceInfo = getAdvanceBadgeInfo(student, lesson.studentId || student?.id, payments, lessons, undefined, groups);
                 const cleanDate = extractCleanDate(formatDateDisplay(lesson.date));
                 const duration = lesson.duration || 60;
                 const displayName = lesson.studentName || student?.name || lesson.groupName || lesson.title;
@@ -1304,7 +1352,7 @@ export const FinanceStudentPayments: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => openStudentGroup(lesson.studentId, lesson.groupId, lesson.groupName)}
-                          className="text-sm font-black text-text-main truncate hover:text-primary hover:underline text-right cursor-pointer bg-transparent border-0 p-0"
+                          className="min-w-0 flex-1 text-sm font-black text-text-main truncate hover:text-primary hover:underline text-right cursor-pointer bg-transparent border-0 p-0"
                           title="عرض مجموعة الطالب"
                         >
                           {displayName}
@@ -1329,7 +1377,7 @@ export const FinanceStudentPayments: React.FC = () => {
 
                     {/* 2. ACCOUNT & CREDITS ROW */}
                     {(studentAdvanceInfo.remainingAdvanceLessons > 0 || financeAccounts.length > 0) && (
-                      <div className="flex items-center justify-between gap-2 h-6">
+                      <div className="flex items-center justify-between gap-2 min-h-9">
                         <div className="flex items-center gap-1.5 min-w-0">
                           {studentAdvanceInfo.remainingAdvanceLessons > 0 && (
                             <span className="h-6 px-1.5 rounded-md bg-primary-soft text-primary font-bold text-[9.5px] border border-primary-border flex items-center gap-1 shrink-0">
@@ -1345,7 +1393,7 @@ export const FinanceStudentPayments: React.FC = () => {
                             <select
                               value={targetAccountId}
                               onChange={(e) => setCardAccountMap(prev => ({ ...prev, [cardKey]: e.target.value }))}
-                              className="h-6 pl-1.5 pr-4 bg-surface-hover/80 hover:bg-surface-hover border border-surface-border rounded-lg text-[10.5px] font-bold text-text-muted hover:text-text-main appearance-none cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-primary transition-colors max-w-[130px] truncate"
+                              className="h-9 pl-1.5 pr-4 bg-surface-hover/80 hover:bg-surface-hover border border-surface-border rounded-lg text-[10.5px] font-bold text-text-muted hover:text-text-main appearance-none cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-primary transition-colors max-w-[130px] truncate"
                               title={_t('تغيير حساب الإيداع', 'Change deposit account', 'Konto ändern')}
                             >
                               {financeAccounts.filter(a => !a.deleted && a.isActive !== false).map(acc => (
@@ -1384,7 +1432,7 @@ export const FinanceStudentPayments: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => handleMarkSingleLessonPaid(lesson)}
-                        className="flex-1 h-9 px-3 bg-primary hover:bg-primary-hover active:scale-95 text-white rounded-xl font-black text-xs shadow-2xs transition-all cursor-pointer flex items-center justify-center gap-1.5"
+                        className="flex-1 h-11 px-3 bg-primary hover:bg-primary-hover active:scale-95 text-white rounded-xl font-black text-xs shadow-2xs transition-all cursor-pointer flex items-center justify-center gap-1.5"
                         title={_t('سداد الحصة الآن', 'Mark Lesson as Paid', 'Als bezahlt markieren')}
                       >
                         <Check className="w-4 h-4 stroke-[3] shrink-0" />
@@ -1471,7 +1519,7 @@ export const FinanceStudentPayments: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => openStudentGroup(item.studentId, item.groupId, item.groupName)}
-                          className="text-sm font-black text-text-main truncate hover:text-primary hover:underline text-right cursor-pointer bg-transparent border-0 p-0"
+                          className="min-w-0 flex-1 text-sm font-black text-text-main truncate hover:text-primary hover:underline text-right cursor-pointer bg-transparent border-0 p-0"
                           title="عرض مجموعة الطالب"
                         >
                           {item.studentName}
@@ -1578,21 +1626,21 @@ export const FinanceStudentPayments: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => openStudentGroup(p.studentId, p.groupId, p.groupName)}
-                            className="text-sm font-black text-text-main truncate hover:text-primary hover:underline text-right cursor-pointer bg-transparent border-0 p-0"
+                            className="min-w-0 flex-1 text-sm font-black text-text-main truncate hover:text-primary hover:underline text-right cursor-pointer bg-transparent border-0 p-0"
                             title="عرض مجموعة الطالب"
                           >
                             {p.studentName}
                           </button>
-                          <div className="flex items-center gap-1 shrink-0">
+                          <div className="flex items-center gap-1 min-w-0">
                             {p.paymentType === 'advance_payment' && (
-                              <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-primary-soft text-primary border border-primary-border flex items-center gap-1">
+                              <span className="shrink-0 text-[10px] font-bold px-2 py-0.5 rounded-md bg-primary-soft text-primary border border-primary-border flex items-center gap-1">
                                 <Coins className="w-3 h-3 text-primary" />
                                 <span>{_t('سداد مقدم', 'Advance', 'Voraus')} ({p.bundleSize || 1} {_t('حصص', 'lessons', 'Lekt.')})</span>
                               </span>
                             )}
                             <span 
                               onClick={() => openStudentGroup(p.studentId, p.groupId, p.groupName)}
-                              className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-surface-hover text-text-muted cursor-pointer hover:bg-primary-soft hover:text-primary transition-colors"
+                              className="min-w-0 truncate max-w-[120px] text-[10px] font-bold px-2 py-0.5 rounded-md bg-surface-hover text-text-muted cursor-pointer hover:bg-primary-soft hover:text-primary transition-colors"
                               title="عرض تفاصيل المجموعة"
                             >
                               {p.groupName}
@@ -2018,7 +2066,7 @@ export const FinanceStudentPayments: React.FC = () => {
                 <div>
                   <span className="text-xs text-text-muted/70 font-bold block">{t('auto_attendance_progress')}</span>
                   <span className="font-bold text-primary">
-                    {t('auto_attended_proratemodalitem_le')}
+                    {t('auto_attended_proratemodalitem_le', { attended: prorateModalItem.lessonDates.length, total: prorateModalItem.cycleLength })}
                   </span>
                 </div>
                 <div>
@@ -2162,7 +2210,7 @@ export const FinanceStudentPayments: React.FC = () => {
                     bundleSize: prorateScope === 'whole'
                       ? prorateModalItem.cycleLength
                       : Math.max(1, prorateModalItem.lessonIds.length),
-                    notes: t('auto_flexible_prorated_payment_p'),
+                    notes: t('auto_flexible_prorated_payment_p', { attended: prorateModalItem.lessonDates.length, total: prorateModalItem.cycleLength }),
                     accountId: targetAcc
                   });
                   setProrateModalItem(null);
@@ -2207,7 +2255,7 @@ export const FinanceStudentPayments: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setAdvanceModalOpen(false)}
-                className="p-1.5 rounded-lg text-text-muted hover:text-text-main hover:bg-surface-hover transition-colors cursor-pointer"
+                className="w-11 h-11 shrink-0 flex items-center justify-center rounded-lg text-text-muted hover:text-text-main hover:bg-surface-hover transition-colors cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -2237,7 +2285,7 @@ export const FinanceStudentPayments: React.FC = () => {
 
                 {/* Show existing advance balance if student has any */}
                 {advanceStudentId && (() => {
-                  const existingAdv = getAdvanceBadgeInfo(students.find(s => s.id === advanceStudentId), advanceStudentId, payments, lessons);
+                  const existingAdv = getAdvanceBadgeInfo(students.find(s => s.id === advanceStudentId), advanceStudentId, payments, lessons, undefined, groups);
                   if (existingAdv.remainingAdvanceLessons > 0) {
                     return (
                       <div className="p-2 bg-primary-soft border border-primary-border rounded-lg text-[11px] text-primary flex items-center gap-1.5">
@@ -2423,7 +2471,7 @@ export const FinanceStudentPayments: React.FC = () => {
                   setExemptModalCycle(null);
                   setExemptModalLesson(null);
                 }}
-                className="p-1.5 rounded-lg text-text-muted hover:text-text-main hover:bg-surface-hover transition-colors cursor-pointer"
+                className="w-11 h-11 shrink-0 flex items-center justify-center rounded-lg text-text-muted hover:text-text-main hover:bg-surface-hover transition-colors cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>

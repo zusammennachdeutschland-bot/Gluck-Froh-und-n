@@ -236,7 +236,7 @@ export const BulkCertificateModal: React.FC<BulkCertificateModalProps> = ({
 
   return (
     <div onClick={onClose} className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 overflow-y-auto">
-      <div onClick={e => e.stopPropagation()} className="bg-surface dark:bg-slate-900 border border-surface-border dark:border-slate-800 rounded-3xl w-full max-w-2xl shadow-2xl overflow-hidden animate-scale-up flex flex-col my-auto max-h-[92vh]">
+      <div onClick={e => e.stopPropagation()} className="bg-surface dark:bg-slate-900 border border-surface-border dark:border-slate-800 rounded-3xl w-full max-w-2xl shadow-2xl overflow-hidden animate-scale-up flex flex-col my-auto max-h-[92dvh]">
         
         {/* Header */}
         <div className="flex items-center justify-between px-3.5 py-2.5 sm:px-5 sm:py-4 border-b border-surface-border dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/50 shrink-0">
@@ -251,7 +251,7 @@ export const BulkCertificateModal: React.FC<BulkCertificateModalProps> = ({
               </p>
             </div>
           </div>
-          <button onClick={onClose} className="p-1 sm:p-2 text-text-muted hover:text-text-main hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg sm:rounded-xl transition-colors cursor-pointer shrink-0">
+          <button aria-label={_t('إغلاق', 'Close', 'Schließen')} onClick={onClose} className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] p-1 sm:p-2 text-text-muted hover:text-text-main hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg sm:rounded-xl transition-colors cursor-pointer shrink-0">
             <X className="w-4 h-4 sm:w-5 sm:h-5" />
           </button>
         </div>
@@ -300,10 +300,10 @@ export const BulkCertificateModal: React.FC<BulkCertificateModalProps> = ({
 
             {/* Group Selection */}
             <div className="space-y-1.5">
-              <label className="block text-xs font-black text-text-main">
+              <label htmlFor="fld-bulkcertificatemodal-1" className="block text-xs font-black text-text-main">
                 {_t('اختر المجموعة المستهدفة:', 'Select Target Group:', 'Zielgruppe auswählen:')}
               </label>
-              <select
+              <select id="fld-bulkcertificatemodal-1"
                 value={selectedGroupId}
                 onChange={e => handleGroupChange(e.target.value)}
                 className="w-full bg-surface dark:bg-slate-900 border border-surface-border dark:border-slate-700 rounded-xl px-3 py-2.5 text-xs font-bold text-text-main focus:outline-none focus:ring-2 focus:ring-primary"
@@ -324,7 +324,7 @@ export const BulkCertificateModal: React.FC<BulkCertificateModalProps> = ({
                 <button
                   type="button"
                   onClick={toggleSelectAll}
-                  className="text-xs font-bold text-primary hover:underline cursor-pointer"
+                  className="min-h-[44px] px-2 text-xs font-bold text-primary hover:underline cursor-pointer"
                 >
                   {selectedInGroupCount === groupStudents.length && groupStudents.length > 0 ? _t('إلغاء تحديد الكل', 'Deselect All', 'Alle abwählen') : _t('تحديد الكل', 'Select All', 'Alle auswählen')}
                 </button>
@@ -356,14 +356,14 @@ export const BulkCertificateModal: React.FC<BulkCertificateModalProps> = ({
                       >
                         <div
                           onClick={() => toggleStudent(student.id)}
-                          className="flex items-center gap-2 cursor-pointer flex-1 min-w-0"
+                          className="min-h-[44px] flex items-center gap-2 cursor-pointer flex-1 min-w-0"
                         >
                           <div className={`w-4 h-4 rounded-md flex items-center justify-center border transition-colors shrink-0 ${
                             isSelected ? 'bg-primary border-primary text-white' : 'border-slate-300 dark:border-slate-600'
                           }`}>
                             {isSelected && <Check className="w-3 h-3 stroke-[3]" />}
                           </div>
-                          <span className="font-bold text-xs text-text-main truncate">{student.name}</span>
+                          <span dir="auto" className="font-bold text-xs text-text-main truncate text-start min-w-0">{student.name}</span>
                         </div>
 
                         {/* Inline Recipient Name with warning if Latin name missing */}
@@ -381,7 +381,7 @@ export const BulkCertificateModal: React.FC<BulkCertificateModalProps> = ({
                               setLatinNamesEdits(prev => ({ ...prev, [student.id]: e.target.value }));
                               setValidationError(null);
                             }}
-                            className={`w-36 sm:w-44 px-2 py-1 bg-slate-50 dark:bg-slate-800 border rounded-lg text-[11px] font-bold text-text-main focus:outline-none focus:ring-1 focus:ring-primary ${
+                            className={`min-h-[44px] w-36 sm:w-44 px-2 py-1 bg-slate-50 dark:bg-slate-800 border rounded-lg text-[11px] font-bold text-text-main focus:outline-none focus:ring-1 focus:ring-primary ${
                               isMissingLatin && isSelected
                                 ? 'border-amber-400 dark:border-amber-500/70 bg-amber-50/20'
                                 : 'border-surface-border dark:border-slate-700'
@@ -398,13 +398,13 @@ export const BulkCertificateModal: React.FC<BulkCertificateModalProps> = ({
             {/* Type, Language & Template */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               <div className="space-y-1.5">
-                <label className="block text-xs font-black text-text-main">
+                <label htmlFor="fld-bulkcertificatemodal-2" className="block text-xs font-black text-text-main">
                   {_t('نوع الشهادة (مُقسّمة حسب الفئات)', 'Certificate Category & Type', 'Zertifikatstyp')}
                 </label>
-                <select
+                <select id="fld-bulkcertificatemodal-2"
                   value={type}
                   onChange={e => handleTypeChange(e.target.value as CertificateTypeKey)}
-                  className="w-full bg-surface dark:bg-slate-900 border border-surface-border dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-bold text-text-main focus:outline-none focus:ring-2 focus:ring-primary"
+                  className="w-full min-h-[44px] bg-surface dark:bg-slate-900 border border-surface-border dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-bold text-text-main focus:outline-none focus:ring-2 focus:ring-primary"
                 >
                   {Object.values(CERTIFICATE_CATEGORIES_CONFIG).map(cat => {
                     const catTitle = cat.names[language] || cat.names.de;
@@ -440,7 +440,7 @@ export const BulkCertificateModal: React.FC<BulkCertificateModalProps> = ({
                       key={lang.id}
                       type="button"
                       onClick={() => handleLanguageChange(lang.id as CertificateLanguage)}
-                      className={`py-1.5 px-2 rounded-xl text-xs font-black border transition-all cursor-pointer text-center ${
+                      className={`min-h-[44px] py-1.5 px-2 rounded-xl text-xs font-black border transition-all cursor-pointer text-center ${
                         language === lang.id
                           ? 'bg-primary text-white border-primary shadow-xs'
                           : 'bg-surface dark:bg-slate-900 border-surface-border dark:border-slate-700 text-text-muted hover:text-text-main'
@@ -465,7 +465,7 @@ export const BulkCertificateModal: React.FC<BulkCertificateModalProps> = ({
                     <button
                       type="button"
                       onClick={() => setTemplateTab('standard')}
-                      className={`px-2 py-0.5 rounded-md transition-all cursor-pointer ${
+                      className={`min-h-[44px] px-3 py-0.5 rounded-md transition-all cursor-pointer ${
                         templateTab === 'standard'
                           ? 'bg-surface dark:bg-slate-700 text-text-main shadow-xs'
                           : 'text-text-muted hover:text-text-main'
@@ -476,7 +476,7 @@ export const BulkCertificateModal: React.FC<BulkCertificateModalProps> = ({
                     <button
                       type="button"
                       onClick={() => setTemplateTab('ai_custom')}
-                      className={`px-2 py-0.5 rounded-md transition-all cursor-pointer flex items-center gap-1 ${
+                      className={`min-h-[44px] px-3 py-0.5 rounded-md transition-all cursor-pointer flex items-center gap-1 ${
                         templateTab === 'ai_custom'
                           ? 'bg-primary text-white shadow-xs'
                           : 'text-primary'
@@ -540,7 +540,7 @@ export const BulkCertificateModal: React.FC<BulkCertificateModalProps> = ({
                             </div>
                           )}
                         </div>
-                        <span className="block font-bold text-[10px] text-text-main truncate">
+                        <span dir="auto" className="block font-bold text-[10px] text-text-main truncate text-start">
                           {bg.name}
                         </span>
                       </button>
@@ -553,36 +553,36 @@ export const BulkCertificateModal: React.FC<BulkCertificateModalProps> = ({
             {/* Course Title & Date */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               <div className="space-y-1">
-                <label className="block text-xs font-bold text-text-muted">
+                <label htmlFor="fld-bulkcertificatemodal-3" className="block text-xs font-bold text-text-muted">
                   {_t('عنوان الشهادة / التكريم', 'Certificate Title', 'Kurstitel')}
                 </label>
-                <input
+                <input id="fld-bulkcertificatemodal-3"
                   type="text"
                   value={courseOrLevelTitle}
                   onChange={e => setCourseOrLevelTitle(e.target.value)}
-                  className="w-full bg-surface dark:bg-slate-900 border border-surface-border dark:border-slate-700 rounded-xl px-2.5 py-2 text-xs font-bold text-text-main focus:outline-none focus:ring-2 focus:ring-primary"
+                  className="w-full bg-surface dark:bg-slate-900 border border-surface-border dark:border-slate-700 rounded-xl min-h-[44px] px-2.5 py-2 text-xs font-bold text-text-main focus:outline-none focus:ring-2 focus:ring-primary"
                 />
               </div>
 
               <div className="space-y-1">
-                <label className="block text-xs font-bold text-text-muted">
+                <label htmlFor="fld-bulkcertificatemodal-4" className="block text-xs font-bold text-text-muted">
                   {_t('تاريخ الإصدار', 'Issue Date', 'Ausstellungsdatum')}
                 </label>
-                <input
+                <input id="fld-bulkcertificatemodal-4"
                   type="date"
                   value={issueDate}
                   onChange={e => setIssueDate(e.target.value)}
-                  className="w-full bg-surface dark:bg-slate-900 border border-surface-border dark:border-slate-700 rounded-xl px-2.5 py-2 text-xs font-bold text-text-main focus:outline-none focus:ring-2 focus:ring-primary"
+                  className="w-full bg-surface dark:bg-slate-900 border border-surface-border dark:border-slate-700 rounded-xl min-h-[44px] px-2.5 py-2 text-xs font-bold text-text-main focus:outline-none focus:ring-2 focus:ring-primary"
                 />
               </div>
             </div>
 
             {/* Submit */}
-            <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-surface-border dark:border-slate-800">
+            <div className="flex flex-wrap items-center justify-end gap-2.5 pt-3 border-t border-surface-border dark:border-slate-800">
               <button
                 type="button"
                 onClick={onClose}
-                className="px-4 py-2 bg-surface dark:bg-slate-800 border border-surface-border dark:border-slate-700 text-text-muted hover:text-text-main font-bold rounded-xl text-xs cursor-pointer"
+                className="min-h-[44px] px-4 py-2 bg-surface dark:bg-slate-800 border border-surface-border dark:border-slate-700 text-text-muted hover:text-text-main font-bold rounded-xl text-xs cursor-pointer"
               >
                 {_t('إلغاء', 'Cancel', 'Abbrechen')}
               </button>
@@ -591,7 +591,7 @@ export const BulkCertificateModal: React.FC<BulkCertificateModalProps> = ({
                 type="button"
                 onClick={handleGenerateBulk}
                 disabled={selectedInGroupCount === 0}
-                className="px-6 py-2.5 bg-primary hover:bg-primary-hover disabled:opacity-50 text-white font-black rounded-xl text-xs flex items-center gap-2 shadow-sm transition-all cursor-pointer"
+                className="min-h-[44px] px-6 py-2.5 bg-primary hover:bg-primary-hover disabled:opacity-50 text-white font-black rounded-xl text-xs flex items-center gap-2 shadow-sm transition-all cursor-pointer"
               >
                 <Sparkles className="w-4 h-4" />
                 <span>{_t(`إصدار ${selectedInGroupCount} شهادة للمجموعة`, `Generate ${selectedInGroupCount} Certificates`, `${selectedInGroupCount} Zertifikate generieren`)}</span>

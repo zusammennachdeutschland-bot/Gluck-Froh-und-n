@@ -38,6 +38,7 @@ import {
   recordTransferAllocation,
   suggestTransferAccountId,
   remainingTransferAllocations,
+  confirmRemainderBlock,
   scanTransferMessages,
   splitAmountAcrossCycles,
   transferChannelLabel,
@@ -331,6 +332,28 @@ export const AutoPaymentDetectionCard: React.FC<AutoPaymentDetectionCardProps> =
     // already-recorded sibling cycles are skipped and their money is
     // not split again over the remaining cycle.
     const remaining = remainingTransferAllocations(transfer, selected);
+    // FIX165-J (team23 P2-5): never close a partially-recorded
+    // transfer while money is still unrecorded (selection holds only
+    // already-recorded cycles), and never close it while selected
+    // cycles are unrecorded but the amount is already fully
+    // recorded. Warn and keep the card pending instead.
+    const remainderBlock = confirmRemainderBlock(transfer, selected);
+    if (remainderBlock === 'unrecorded-remainder') {
+      triggerToast(_t(
+        `لسه فيه ${remaining.amountLeft} ج من التحويل ده ما اتسجلتش — اختر دورة لسه ما اتسجلتش عشان يتسجل الباقي، البطاقة مش هتتقفل قبل كده.`,
+        `${remaining.amountLeft} EGP of this transfer is still unrecorded — select a cycle that is not recorded yet so the remainder gets recorded; the card will not close before that.`,
+        `${remaining.amountLeft} EGP dieser Überweisung sind noch nicht erfasst – bitte einen noch nicht erfassten Zyklus wählen; die Karte bleibt offen.`
+      ));
+      return;
+    }
+    if (remainderBlock === 'already-fully-recorded') {
+      triggerToast(_t(
+        'مبلغ التحويل ده اتسجل بالكامل قبل كده، بس فيه دورات مختارة لسه ما اتسجلتش — شيل اختيارها أو راجع التسجيل، البطاقة مش هتتقفل وهي مختارة.',
+        'This transfer amount was already fully recorded, but selected cycles are still unrecorded — deselect them or review the recording; the card will not close while they are selected.',
+        'Der Betrag wurde bereits vollständig erfasst, aber gewählte Zyklen sind noch nicht erfasst – bitte Auswahl aufheben oder Erfassung prüfen.'
+      ));
+      return;
+    }
     const allocations = splitAmountAcrossCycles(remaining.amountLeft, remaining.cycles);
     const coveredTotal = allocations.reduce((sum, a) => sum + a.amountPaid, 0)
       + (transfer.recordedAllocations || []).reduce((sum, r) => sum + (Number(r.amount) || 0), 0);
@@ -362,7 +385,7 @@ export const AutoPaymentDetectionCard: React.FC<AutoPaymentDetectionCardProps> =
           paidNames.push(cycleStudent.name);
           // #6: persist this allocation before attempting the next,
           // so a failure (or crash) mid-loop cannot double-record it.
-          await recordTransferAllocation(activeStore, transfer.reference, {
+          await recordTransferAllocation(activeStore, transfer.id, {
             cycleId: cycle.id, studentId: cycle.studentId, amount: amountPaid,
           });
         } else failed += 1;
@@ -378,7 +401,7 @@ export const AutoPaymentDetectionCard: React.FC<AutoPaymentDetectionCardProps> =
       }
       // Learn only AFTER a successful recording (plan §6).
       await learnSenderMapping(activeStore, transfer, student.id);
-      await markDetectedConfirmed(activeStore, transfer.reference);
+      await markDetectedConfirmed(activeStore, transfer.id);
       await reload();
       const names = [...new Set(paidNames)].join('، ');
       triggerToast(_t(
@@ -429,7 +452,7 @@ export const AutoPaymentDetectionCard: React.FC<AutoPaymentDetectionCardProps> =
       return;
     }
     setDismissArmedRef(null);
-    await markDetectedDismissed(activeStore, transfer.reference);
+    await markDetectedDismissed(activeStore, transfer.id);
     await reload();
   };
 
