@@ -1,8 +1,8 @@
 import assert from 'node:assert';
 import { isSweepableStaleAutoLesson } from '../utils/scheduleUtils';
 
-// Judy Fri 10:00 deleted 2026-12-18 evening: Kinda/Judy stand Sat
-// 09:00, a real Fri makeup must never be auto-swept.
+// Judy Fri 10:00 deleted 2026-12-18 evening. Correction: her
+// standing time IS Fri 10:00 (not Sat makeup).
 const group: any = {
   id: 'g_judy', name: 'Kinda und Judy', status: 'active',
   scheduleDays: ['Saturday'], scheduleTime: '09:00', scheduleRecurrence: 'weekly',
@@ -32,3 +32,10 @@ assert.equal(isSweepableStaleAutoLesson(standing, groupMoved, today), false, 'st
 // Teacher data protects.
 assert.equal(isSweepableStaleAutoLesson({ ...stale, report: { teacherNotes: 'x' } }, groupMoved, today), false, 'teacher data kept');
 console.log('review20DeviceJudyDeletedLesson: all passed');
+// Standing Fri 10:00 with wrong biweekly parity + newer schedule
+// stamp: the exact deletion shape — must never sweep.
+const judyGroup: any = { id:'g_judy', status:'active', scheduleDays:['Friday'],
+  scheduleTime:'10:00', scheduleRecurrence:'biweekly_a',
+  _fieldUpdatedAt:{ scheduleTime: 3000 } };
+assert.equal(isSweepableStaleAutoLesson(makeup, judyGroup, today), false,
+  'standing Fri 10 kept despite parity mismatch');

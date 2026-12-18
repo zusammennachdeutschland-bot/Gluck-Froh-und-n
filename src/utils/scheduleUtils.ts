@@ -812,8 +812,11 @@ export function isReplaceableStaleAutoLesson(
  * Device bug 2026-12-18 evening (Judy Fri 10:00 lesson deleted):
  * the sync-arrival stale sweep deleted ANY unstarted auto lesson
  * not on the group's standing slot — including a makeup/extra
- * lesson the teacher placed on another day (Kinda/Judy stand Sat
- * 09:00; the Fri 10:00 lesson was real). Non-slot alone is NOT
+ * lesson the teacher placed on another day. Correction same
+ * evening: Judy's standing time IS Fri 10:00 — a slot-matching
+ * lesson must never sweep even when biweekly parity disagrees
+ * (week B vs a biweekly_a label made her standing lesson look
+ * non-slot). Non-slot alone is NOT
  * proof of staleness. A live auto lesson is sweepable only with
  * positive evidence of a schedule move: the group's SCHEDULE
  * fields changed AFTER the lesson row was last written, and the
@@ -839,7 +842,7 @@ export function isSweepableStaleAutoLesson(
   const matchesSlot = slots.some(
     (s) => getDayNumber(s.day) === dayNum && normalizeTime(s.time) === normalizeTime(lesson.time)
   );
-  if (matchesSlot && isDateMatchingGroupRecurrence(group.scheduleRecurrence, dateStr)) return false;
+  if (matchesSlot) return false; // standing slot: parity never deletes it
   // Moved-lesson guard: deterministic id must embed THIS date/time.
   const autoPrefix = `l_auto_${lesson.groupId}_${dateStr}_`;
   if (typeof lesson.id !== 'string' || !lesson.id.startsWith(autoPrefix)) return false;
@@ -888,8 +891,12 @@ export function getProjectedLessonsForRange(
           (l.amountPaid && l.amountPaid > 0) ||
           (l.studentPayments && Object.keys(l.studentPayments).length > 0)
         );
-        if (!hasEngagement && !isDateMatchingGroupRecurrence(effectiveRecurrence, normalizeDateToISO(l.date) || l.date)) {
-          return false; // Skip unstarted scheduled lesson on the wrong alternating week!
+        const lDateIso = normalizeDateToISO(l.date) || l.date;
+        const onStandingSlot = Boolean(grp && getGroupScheduleSlots(grp).some(
+          (sl) => getDayNumber(sl.day) === parseLocalDate(lDateIso).getDay()
+            && normalizeTime(sl.time) === normalizeTime(l.time)));
+        if (!hasEngagement && !onStandingSlot && !isDateMatchingGroupRecurrence(effectiveRecurrence, lDateIso)) {
+          return false; // Wrong alternating week (standing-slot lessons always show)
         }
       }
     }
