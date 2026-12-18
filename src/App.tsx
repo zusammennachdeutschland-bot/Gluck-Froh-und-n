@@ -36,6 +36,7 @@ const HodHubView = React.lazy(() => import('./components/HodHubView').then(m => 
 const LernstudioView = React.lazy(() => import('./shared/components/LernstudioView').then(m => ({ default: m.LernstudioView })));
 const GrainRecordingsLibraryView = React.lazy(() => import('./components/GrainRecordingsLibraryView').then(m => ({ default: m.GrainRecordingsLibraryView })));
 const WorshipView = React.lazy(() => import('./components/WorshipView').then(m => ({ default: m.WorshipView })));
+const AiAssistantView = React.lazy(() => import('./components/AiAssistantView').then(m => ({ default: m.AiAssistantView })));
 import { SessionHistoryView } from './components/SessionHistoryView';
 import { SettingsView } from './components/SettingsView';
 import { FreeTimeSlotsView } from './components/FreeTimeSlotsView';
@@ -1032,6 +1033,7 @@ function MainApp() {
                   </>
                 ))}
 
+                {activeTab === 'assistant' && <AiAssistantView />}
                 {activeTab === 'schedule' && <ScheduleView />}
                 {activeTab === 'students' && <StudentsView />}
                 {activeTab === 'parentPortal' && <ParentPortalManagementPage />}

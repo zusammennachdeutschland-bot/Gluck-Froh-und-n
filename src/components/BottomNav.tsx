@@ -3,7 +3,7 @@ import { useApp } from '../context/AppContext';
 import { 
   Home, Calendar, Users, Wallet, BarChart2, Settings, 
   History, Clock, Award, BookOpen, Layers, 
-  Gamepad2, Video, ShieldCheck, MoonStar
+  Gamepad2, Video, ShieldCheck, MoonStar, Sparkles
 } from 'lucide-react';
 import { calculateDuePaymentCycles } from '../utils/paymentUtils';
 import { ReorderBottomNavModal } from './ReorderBottomNavModal';
@@ -213,6 +213,7 @@ export const BottomNav: React.FC = () => {
       label: t('nav_home') || (language === 'ar' ? 'الرئيسية' : language === 'de' ? 'Start' : 'Home'), 
       icon: Home 
     },
+    assistant: { label: _t('المساعد الذكي','AI Assistant','KI-Assistent'), icon: Sparkles },
     schedule: { 
       label: t('nav_schedule') || (language === 'ar' ? 'المواعيد' : language === 'de' ? 'Termine' : 'Schedule'), 
       icon: Calendar 

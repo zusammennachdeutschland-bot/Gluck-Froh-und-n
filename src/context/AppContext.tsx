@@ -129,6 +129,7 @@ import { syncSessionsToGoogleCalendar, verifyOrSilentlyReauthorizeGoogleCalendar
 
 export const DEFAULT_BOTTOM_NAV_ORDER = [
   'home',
+  'assistant',
   'schedule',
   'students',
   'grainRecordings',
@@ -608,8 +609,8 @@ interface AppContextType {
   setAccentColor: (color: AccentColor) => void;
   t: (key: TranslationKey, params?: TranslationParams) => string;
   _t: (ar: string, en: string, de?: string) => string;
-  activeTab: 'home' | 'schedule' | 'students' | 'parentPortal' | 'history' | 'payments' | 'finance' | 'reports' | 'settings' | 'freeTime' | 'certificates' | 'schoolSchedule' | 'hod' | 'lernstudio' | 'grainRecordings' | 'worship';
-  setActiveTab: (tab: 'home' | 'schedule' | 'students' | 'history' | 'payments' | 'finance' | 'reports' | 'settings' | 'freeTime' | 'certificates' | 'schoolSchedule' | 'hod' | 'lernstudio' | 'grainRecordings' | 'worship') => void;
+  activeTab: 'home' | 'assistant' | 'schedule' | 'students' | 'parentPortal' | 'history' | 'payments' | 'finance' | 'reports' | 'settings' | 'freeTime' | 'certificates' | 'schoolSchedule' | 'hod' | 'lernstudio' | 'grainRecordings' | 'worship';
+  setActiveTab: (tab: 'home' | 'assistant' | 'schedule' | 'students' | 'history' | 'payments' | 'finance' | 'reports' | 'settings' | 'freeTime' | 'certificates' | 'schoolSchedule' | 'hod' | 'lernstudio' | 'grainRecordings' | 'worship') => void;
 
   // Lernstudio Sets
   lernstudioSets: LernstudioSet[];
@@ -1553,10 +1554,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     persistUnlessCorrupt('dl_quick_todos', todos);
   }, [todos, bootSettled]);
 
-  const [activeTab, setActiveTabState] = useState<'home' | 'schedule' | 'students' | 'parentPortal' | 'history' | 'payments' | 'finance' | 'reports' | 'settings' | 'freeTime' | 'certificates' | 'schoolSchedule' | 'hod' | 'lernstudio' | 'grainRecordings' | 'worship'>('home');
+  const [activeTab, setActiveTabState] = useState<'home' | 'assistant' | 'schedule' | 'students' | 'parentPortal' | 'history' | 'payments' | 'finance' | 'reports' | 'settings' | 'freeTime' | 'certificates' | 'schoolSchedule' | 'hod' | 'lernstudio' | 'grainRecordings' | 'worship'>('home');
 
-  const setActiveTab = useCallback((tab: 'home' | 'schedule' | 'students' | 'parentPortal' | 'history' | 'payments' | 'finance' | 'reports' | 'settings' | 'freeTime' | 'certificates' | 'schoolSchedule' | 'hod' | 'lernstudio' | 'grainRecordings' | 'worship') => {
-    const validTabs = ['home', 'schedule', 'students', 'parentPortal', 'history', 'payments', 'finance', 'reports', 'settings', 'freeTime', 'certificates', 'schoolSchedule', 'hod', 'lernstudio', 'grainRecordings', 'worship'];
+  const setActiveTab = useCallback((tab: 'home' | 'assistant' | 'schedule' | 'students' | 'parentPortal' | 'history' | 'payments' | 'finance' | 'reports' | 'settings' | 'freeTime' | 'certificates' | 'schoolSchedule' | 'hod' | 'lernstudio' | 'grainRecordings' | 'worship') => {
+    const validTabs = ['home', 'assistant', 'schedule', 'students', 'parentPortal', 'history', 'payments', 'finance', 'reports', 'settings', 'freeTime', 'certificates', 'schoolSchedule', 'hod', 'lernstudio', 'grainRecordings', 'worship'];
     if (validTabs.includes(tab)) {
       setActiveTabState(tab);
     } else {

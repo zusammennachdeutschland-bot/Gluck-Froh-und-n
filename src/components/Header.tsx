@@ -353,7 +353,8 @@ export const Header: React.FC = () => {
                     <span>{_t('القسم الحالي', 'Section', 'Bereich')}</span>
                   </p>
                   <h1 className="text-sm sm:text-base font-black text-slate-900 dark:text-slate-100 capitalize leading-snug whitespace-normal break-words truncate">
-                    {activeTab === 'schedule' ? (t('nav_schedule') || 'Termine')
+                    {activeTab === 'assistant' ? _t('المساعد الذكي','AI Assistant','KI-Assistent')
+                     : activeTab === 'schedule' ? (t('nav_schedule') || 'Termine')
                      : activeTab === 'students' ? (t('nav_students') || 'Schüler')
                      : activeTab === 'parentPortal' ? _t('بوابة أولياء الأمور', 'Parent Portal', 'Elternportal')
                      : activeTab === 'history' ? (t('nav_history') || 'Sitzungen')
