@@ -94,6 +94,7 @@ export const TodaysProgressTimeline: React.FC = () => {
   const [now, setNow] = useState(new Date());
   const [isPastPendingExpanded, setIsPastPendingExpanded] = useState(false);
   const [showAllPastPending, setShowAllPastPending] = useState(false);
+  const [showAllToday, setShowAllToday] = useState(false);
   const [selectedGroupForModal, setSelectedGroupForModal] = useState<Group | null>(null);
   const [reminderModalLesson, setReminderModalLesson] = useState<Lesson | null>(null);
   const [expandedLessonIds, setExpandedLessonIds] = useState<string[]>([]);
@@ -535,6 +536,18 @@ export const TodaysProgressTimeline: React.FC = () => {
     state: getLessonState(lesson),
   }));
 
+  // Abdo 2026-12-18: hide finished lessons, keep only the last
+  // finished one; tapping HEUTIGE LEKTIONEN expands all (todo-style).
+  const finishedIdx = processedLessons
+    .map((p, i) => (p.lesson.status === 'completed' || p.lesson.status === 'cancelled') ? i : -1)
+    .filter(i => i >= 0);
+  const lastFinishedIdx = finishedIdx.length ? finishedIdx[finishedIdx.length - 1] : -1;
+  const hiddenFinishedCount = Math.max(0, finishedIdx.length - 1);
+  const visibleLessons = showAllToday
+    ? processedLessons
+    : processedLessons.filter((p, i) =>
+        !(p.lesson.status === 'completed' || p.lesson.status === 'cancelled') || i === lastFinishedIdx);
+
   const completedCount = processedLessons.filter(p => p.lesson.status === 'completed').length;
   const cancelledCount = processedLessons.filter(p => p.lesson.status === 'cancelled').length;
   const activeCount = processedLessons.filter(p => p.state === 'active').length;
@@ -828,11 +841,16 @@ export const TodaysProgressTimeline: React.FC = () => {
         <div className="bg-surface border border-surface-border rounded-xl p-2.5 shadow-2xs space-y-1.5">
           {/* Timeline Header */}
           <div className="flex items-center justify-between gap-1.5 sm:gap-2">
-            <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+            <button type="button" onClick={() => setShowAllToday(prev => !prev)} aria-expanded={showAllToday}
+              className="flex items-center gap-1.5 sm:gap-2 min-w-0 cursor-pointer text-left"
+              title={hiddenFinishedCount > 0 ? _t(`عرض كل الحصص (${hiddenFinishedCount} مخفية)`, `Show all lessons (${hiddenFinishedCount} hidden)`, `Alle Lektionen anzeigen (${hiddenFinishedCount} ausgeblendet)`) : undefined}>
               <Clock className="w-3.5 h-3.5 text-primary dark:text-primary shrink-0" />
               <h3 className="text-xs font-black uppercase tracking-wider text-slate-800 dark:text-slate-200 truncate">
                 {t('todays_lessons_title')}
               </h3>
+              {hiddenFinishedCount > 0 && (showAllToday
+                ? <ChevronUp className="w-3.5 h-3.5 text-primary shrink-0" />
+                : <ChevronDown className="w-3.5 h-3.5 text-primary shrink-0" />)}
               <span 
                 className={`text-[11px] font-bold font-mono transition-colors whitespace-nowrap ${
                   progressPercent === 100
@@ -847,7 +865,7 @@ export const TodaysProgressTimeline: React.FC = () => {
               >
                 {closedCount}/{totalCount} ({progressPercent}%)
               </span>
-            </div>
+            </button>
 
             <div className="flex items-center gap-1.5 shrink-0">
               {progressPercent === 100 && totalCount > 0 && (
@@ -936,7 +954,7 @@ export const TodaysProgressTimeline: React.FC = () => {
 
           {/* Lessons List (Material 3 Compact Agenda Cards) */}
           <div className="space-y-1">
-            {processedLessons.map(({ lesson, state }) => {
+            {visibleLessons.map(({ lesson, state }) => {
               const targetGroup = lesson.groupId 
                 ? (groups.find(g => g.id === lesson.groupId) || groups.find(g => g.name && g.name.trim().toLowerCase() === lesson.groupId!.trim().toLowerCase()))
                 : (lesson.groupName ? groups.find(g => g.name && g.name.trim().toLowerCase() === lesson.groupName!.trim().toLowerCase()) : null);

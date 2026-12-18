@@ -1363,10 +1363,14 @@ async function runAll16GapFixTests() {
       .filter((line) => line.includes('aria-label='))
       .reduce((n, line) => n + (line.match(/tab\.label/g) || []).length, 0);
     assert.ok(titleUses.length >= 1, 'each tab button keeps its title tooltip (single-row dock, 2026-12-12)');
+    // Long-press overflow menu (Abdo 2026-12-18, Telegram-style) is
+    // the ONE visible-label exception: menu items need names while
+    // dragging. Dock buttons themselves stay icon-only.
+    const menuLabelUses = navSrc.includes('data-dock-menu-item') ? 1 : 0;
     assert.equal(
       labelUses.length,
-      titleUses.length + ariaLabelUses,
-      'tab.label must only be used as the title/aria-label attributes (no visible label text)'
+      titleUses.length + ariaLabelUses + menuLabelUses,
+      'tab.label only as title/aria-label, plus long-press menu item text'
     );
 
     // (3) Visible tabs from the current (possibly user-reordered) order:
