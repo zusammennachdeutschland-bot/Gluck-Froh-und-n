@@ -12,6 +12,21 @@ export interface MergeResult<T extends SyncableRecord> {
   deferredIds?: string[];
 }
 
+/**
+ * Judy re-delete loop (2026-12-18): teacher restored a lesson from
+ * trash, but its purge tombstone stayed ("never remove tombstones")
+ * and every sync/startup purge sweep deleted it again, terminally,
+ * regardless of timestamps. An explicit restore stamps restoredAt;
+ * a live record restored AFTER the purge wins over that tombstone.
+ * A stale live copy without a restore stamp still loses (terminal
+ * purge unchanged for genuine permanent deletes).
+ */
+export function isExplicitlyRestoredAfterPurge(item: any, purgedTimeMs: number): boolean {
+  if (!item || item.deleted) return false;
+  const restoredAt = parseTimestampMs(item.restoredAt);
+  return restoredAt > 0 && restoredAt > (purgedTimeMs || 0);
+}
+
 export function parseTimestampMs(val: any): number {
   // R20-syncfix: numeric strings ('1735689600000' from JSON/CSV/backup
   // round-trips) Date.parse to NaN and read as epoch 0 — the record
@@ -1050,7 +1065,7 @@ export function mergeEntities<T extends SyncableRecord>(
     if (localItem && localItem.id) {
       const lid = localItem.id.trim();
       if (
-        purgedMap.has(lid) ||
+        (purgedMap.has(lid) && !isExplicitlyRestoredAfterPurge(localItem, purgedMap.get(lid)!.purgedTime)) ||
         isEntityCascadePurged(localItem, entityTypeName, purgedGroupIds, purgedStudentIds, purgedLessonIds, purgedAssignmentIds)
       ) {
         deletedCount++;
@@ -1105,7 +1120,7 @@ export function mergeEntities<T extends SyncableRecord>(
       purgedLessonIds,
       purgedAssignmentIds
     );
-    if (purgedInfo || isCascadePurged) {
+    if ((purgedInfo && !isExplicitlyRestoredAfterPurge(incomingItem, purgedInfo.purgedTime)) || isCascadePurged) {
       const incomingTime = parseTimestampMs(incomingItem.updatedAt);
       const localPurgeTime = purgedInfo?.purgedTime || Date.now();
       conflicts.push({
@@ -2322,15 +2337,22 @@ export function enforcePurgedTombstonesOnWorkspace<T extends WorkspaceMutableSta
     });
   }
 
+  const lessonPurgedTimeById = new Map<string, number>();
+  for (const p of finalPurged) {
+    if (p && p.id && p.type === 'lesson') {
+      const pid = p.id.trim();
+      lessonPurgedTimeById.set(pid, Math.max(lessonPurgedTimeById.get(pid) || 0, parseTimestampMs(p.purgedAt), parseTimestampMs(p.updatedAt)));
+    }
+  }
   if (Array.isArray(workspace.lessons)) {
     workspace.lessons = workspace.lessons.filter(l => {
       if (!l || !l.id) return false;
       const lid = l.id.trim();
       const grpId = (l.groupId || '').trim();
       const stId = (l.studentId || '').trim();
+      const restoredWins = isExplicitlyRestoredAfterPurge(l, lessonPurgedTimeById.get(lid) || 0);
       return (
-        !allPurgedIds.has(lid) &&
-        !purgedLessonIds.has(lid) &&
+        (restoredWins || (!allPurgedIds.has(lid) && !purgedLessonIds.has(lid))) &&
         (!grpId || !purgedGroupIds.has(grpId)) &&
         (!stId || !purgedStudentIds.has(stId))
       );
