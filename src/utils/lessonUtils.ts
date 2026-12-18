@@ -111,6 +111,11 @@ export function isGroupPerLesson(group?: Partial<Group> | null): boolean {
   const pType = String((group as any).paymentType || (group as any).payment_type || '').toLowerCase();
   const bType = String((group as any).billingType || (group as any).billingModel || '').toLowerCase();
   const pPlan = String((group as any).paymentPlan || (group as any).payment_plan || '').toLowerCase();
+  // Explicit package cycle wins over heuristics (sessionCount<=1/name):
+  // a package group must not bill per lesson before cycle completes.
+  const explicitPackage = [pCycle,pModel,pType,bType,pPlan].some(v =>
+    ['monthly','package','bundle','cycle','4_lessons','8_lessons','12_lessons'].includes(v) || v.includes('package') || v.includes('bundle'));
+  if (explicitPackage) return false;
 
   return Boolean(
     pCycle === 'per_lesson' ||

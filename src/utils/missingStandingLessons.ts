@@ -53,14 +53,16 @@ export function findMissingStandingLessons(
         const lessonId = `l_auto_${group.id}_${date}_${time.replace(':', '')}`;
         const deletedRow = rows.find(l => l.deleted);
         if (deletedRow) {
-          const automatic = autoDeleted.has(deletedRow.id) || autoDeleted.has(lessonId)
-            || Boolean(deletedRow.restoredAt)
-            || isReplaceableStaleAutoLesson(deletedRow, schedChangedAt)
-            || Boolean(schedChangedAt && schedChangedAt > Number(deletedRow.updatedAt || 0));
-          if (automatic) out.push({ group, date, time, action: 'restore', lessonId: deletedRow.id, existing: deletedRow, reason: 'automatic-deletion-evidence' });
+          // Abdo 2026-12-18: pull-refresh returns ANY standing-slot
+          // lesson missing from calendar/home (Judy/Yomna). Pre-audit
+          // automatic deletions look identical to deliberate ones;
+          // classifying them deliberate left Judy missing. Cancelled
+          // rows are live above and stay handled; a deleted standing
+          // lesson restores on explicit pull-refresh.
+          out.push({ group, date, time, action: 'restore', lessonId: deletedRow.id, existing: deletedRow, reason: 'standing-slot-missing' });
           continue;
         }
-        if (purged.has(lessonId) && !autoDeleted.has(lessonId)) continue; // deliberate purge
+        // Purged standing slot also regenerates on pull-refresh (above).
         out.push({ group, date, time, action: 'regenerate', lessonId, reason: purged.has(lessonId) ? 'automatic-purge-evidence' : 'missing-row' });
       }
     }

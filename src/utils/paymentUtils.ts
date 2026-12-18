@@ -4,6 +4,7 @@ import type { LessonCycleResolution } from './lessonUtils';
 import { resolveStudentWhatsAppContact } from './phoneUtils';
 import { normalizeDateToISO, formatLocalDate } from './timeUtils';
 import { alignStudentRecurrenceForGroup, isDateMatchingGroupRecurrence } from './scheduleUtils';
+import { resolvePaymentDueTiming } from '../shared/paymentDueTiming';
 
 export interface CyclePricingResult {
   cycleLength: number;
@@ -1993,8 +1994,12 @@ export const calculateDuePaymentCycles = (
       });
 
       const recStatusStr = String(unpaidRec.status || '');
-      const isExplicitlyDue = recStatusStr === 'due' || recStatusStr === 'overdue' || recStatusStr === 'partial';
       const isFullCycleCompleted = cycleLength === 1 || stCompletedLessons.length >= cycleLength || maxCompletedSessionNum >= cycleLength;
+      // On-completion (default): package money is due only when cycle
+      // completes (Taleen 8-lesson cycle) — an early 'due' record
+      // minted at report save must not surface mid-package.
+      const isExplicitlyDue = (recStatusStr === 'due' || recStatusStr === 'overdue' || recStatusStr === 'partial')
+        && (isFullCycleCompleted || resolvePaymentDueTiming(st) === 'upfront');
 
       if (isExplicitlyDue || isFullCycleCompleted) {
         // Zero-price record + pricing now set: surface at the cycle
@@ -2120,7 +2125,8 @@ export const calculateDuePaymentCycles = (
       const sessNum = sessionMatch ? parseInt(sessionMatch[1], 10) : (p.lessonDates?.length || 0);
       const isFullCycleCompleted = isMovedOldGroupRecord || effectiveCycleLength === 1 || sessNum >= effectiveCycleLength || (p.lessonDates?.length || 0) >= effectiveCycleLength;
       const pStatusStr = String(p.status || '');
-      const isExplicitlyDue = pStatusStr === 'due' || pStatusStr === 'overdue' || pStatusStr === 'partial';
+      const isExplicitlyDue = (pStatusStr === 'due' || pStatusStr === 'overdue' || pStatusStr === 'partial')
+        && (isFullCycleCompleted || !st || resolvePaymentDueTiming(st) === 'upfront');
 
       if (!isFullCycleCompleted && !isExplicitlyDue) {
         return;
@@ -2400,6 +2406,13 @@ export const getStudentCyclePricing = (
       return { cycleLength, amountDue, pricePerSession, isCustomOverride: true };
     }
 
+    // Student package size >1 (e.g. Taleen 8) wins over per-lesson
+    // heuristics unless explicitly per-lesson plan.
+    if (student.paymentPlan !== 'per_lesson' && (student.bundleSize || 0) > 1) {
+      const cycleLength = student.bundleSize!;
+      const amountDue = group.monthlyPackagePrice || (group.pricePerSession ? group.pricePerSession * cycleLength : 0);
+      return { cycleLength, amountDue, pricePerSession: Math.round(amountDue / cycleLength), isCustomOverride: false };
+    }
     if (isGroupPerLessonFlag || isStudentExplicitPerLesson) {
       const cycleLength = 1;
       const pricePerSession = group.pricePerSession || (group.monthlyPackagePrice && group.sessionCount && group.sessionCount > 1 ? Math.round(group.monthlyPackagePrice / group.sessionCount) : (group.monthlyPackagePrice || student.pricePerLesson || 0));
