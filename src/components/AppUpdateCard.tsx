@@ -215,13 +215,21 @@ export default function AppUpdateCard() {
         setOtaChecking(true);
         try { await initOtaUpdates(true); } catch {}
         setOtaChecking(false);
+        // Build #987 loop (2026-12-18): the fresh check proved the
+        // running build is current, but the "old bundle removed —
+        // checking" line stayed on screen forever next to the
+        // up-to-date line, reading as a loop. Clear it once the
+        // check it announced has actually completed up-to-date.
+        if (getOtaDownloadState().phase === 'up-to-date') setOtaApplyError('');
       } else if (!ok) setOtaApplyError(_t('فشل تطبيق التحديث الأونلاين — الحزمة لسه جاهزة، دوس «طبّق الأونلاين» تاني.', 'Applying the online update failed — the bundle is still ready, tap “Apply online update” again.', 'Online-Update konnte nicht angewendet werden — das Paket ist noch bereit, bitte erneut tippen.'));
       try { setOtaDiag(getOtaDiagnostic()); setOtaDl(getOtaDownloadState()); setOtaPending(getPendingOta()); } catch {}
       return;
     }
     setOtaChecking(true);
+    // A fresh check supersedes any stale apply error line.
+    setOtaApplyError('');
     try { await initOtaUpdates(true); } catch {}
-    try { setOtaDiag(getOtaDiagnostic()); } catch {}
+    try { setOtaDiag(getOtaDiagnostic()); setOtaDl(getOtaDownloadState()); setOtaPending(getPendingOta()); } catch {}
     setOtaChecking(false);
   };
   const handleOtaCheck = async () => {

@@ -316,7 +316,7 @@ const read = (rel: string) => fs.readFileSync(path.join(rootDir, rel), 'utf8');
 
   const lern = read('src/shared/components/LernstudioView.tsx');
   assert.ok(lern.includes('data-toast-close="true"'));
-  assert.ok(lern.includes('min-w-[44px] min-h-[44px]'), 'lernstudio toast close 44px');
+  assert.ok(lern.includes('rounded-lg cursor-pointer shrink-0'), 'lernstudio toast close compact');
   assert.ok(lern.includes('onClick={clearCopiedSetMessage}'));
   assert.ok(!lern.includes('✕'), 'text glyph close replaced by icon');
 

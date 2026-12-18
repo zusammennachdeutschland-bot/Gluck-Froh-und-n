@@ -14,9 +14,9 @@ const balance = src('../components/finance/modals/BalanceAdjustmentModal.tsx');
 
 // M02-1 reschedule sheet capped + scrollable
 assert.match(schedule, /max-w-sm w-full max-h-\[92dvh\] overflow-y-auto overscroll-contain/);
-// M02-2 conflict + empty-day actions 44px
-assert.match(schedule, /min-h-11 px-3 py-1 text-\[11px\] font-bold bg-primary/);
-assert.match(schedule, /min-h-11 px-3 inline-flex items-center text-xs font-bold text-primary hover:underline/);
+// M02-2 conflict + empty-day actions compact h-9
+assert.match(schedule, /h-9 px-3 py-1 text-\[11px\] font-bold bg-primary/);
+assert.match(schedule, /h-9 px-3 inline-flex items-center text-xs font-bold text-primary hover:underline/);
 // M02-3 free-time chips/toggle/duration/date 44px (5 sites)
 assert.equal((freeTime.match(/min-h-11/g) || []).length >= 5, true, 'free-time min-h-11 sites');
 // M03 P2 day label no overlap

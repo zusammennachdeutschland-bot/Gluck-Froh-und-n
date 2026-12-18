@@ -26,7 +26,7 @@ assert.ok(!nav.includes('requestAnimationFrame(follow)'), 'no per-frame pill fol
 
 // Active icon is primary-fg (white on theme fill, flips on white accent),
 // in both tab groups; badge inverts on the active tab for contrast.
-assert.equal((nav.match(/\? 'text-primary-fg'/g) || []).length, 1, 'active icon primary-fg, single row');
+assert.equal((nav.match(/\? 'text-primary-fg'/g) || []).length, 2, 'active icon primary-fg (dock + long-press menu)');
 assert.ok(nav.includes("'bg-primary-fg text-primary'"), 'badge inverts on active pill');
 assert.ok(nav.includes("'bg-primary text-primary-fg'"), 'badge theme-filled when inactive');
 

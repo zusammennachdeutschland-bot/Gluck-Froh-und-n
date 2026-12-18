@@ -111,6 +111,18 @@ export function isGroupPerLesson(group?: Partial<Group> | null): boolean {
   const pType = String((group as any).paymentType || (group as any).payment_type || '').toLowerCase();
   const bType = String((group as any).billingType || (group as any).billingModel || '').toLowerCase();
   const pPlan = String((group as any).paymentPlan || (group as any).payment_plan || '').toLowerCase();
+  // paymentCycle is the primary field the group form edits; paymentModel
+  // is a derived mirror that can be stale/inherited ('package' left over
+  // after switching to per-lesson). An explicit per-lesson paymentCycle
+  // therefore wins over a contradictory package mirror (PP-R4) — the
+  // package guard below only arbitrates heuristics (sessionCount<=1/name)
+  // and legacy fields when paymentCycle itself is not explicit per-lesson.
+  if (
+    pCycle === 'حصة' ||
+    pCycle.includes('per_lesson') ||
+    pCycle.includes('per_session') ||
+    pCycle.includes('بالحصة')
+  ) return true;
   // Explicit package cycle wins over heuristics (sessionCount<=1/name):
   // a package group must not bill per lesson before cycle completes.
   const explicitPackage = [pCycle,pModel,pType,bType,pPlan].some(v =>

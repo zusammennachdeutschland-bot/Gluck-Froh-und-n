@@ -694,6 +694,21 @@ export async function pruneStalePendingOta(
 ): Promise<boolean> {
   const pending = readPendingOtaRaw();
   if (!pending) return false;
+  // Build #987 loop (2026-12-18): a verified bundle parked BEFORE a
+  // newer APK was installed short-circuited every boot check
+  // ('awaiting-approval'), so the dashboard notification kept
+  // offering it and the manifest==running up-to-date verdict was
+  // never reached — only an Apply tap discarded it ("old bundle
+  // removed — checking latest"). A parked bundle provably built
+  // before the running bundle (or before the newest build ever
+  // seen) is a downgrade: discard it locally, before the
+  // short-circuit, exactly as apply already did. No manifest or
+  // network needed, and the check then reports up-to-date instead
+  // of redownloading anything.
+  if (isOtaDowngrade({ version: pending.version, builtAt: pending.builtAt ?? undefined }, 'github', readKnownNewestBuiltAt(), runningBundleBuiltAtMs())) {
+    await discardPendingOta(pending, 'اتشالت حزمة تحديث أقدم من النسخة الحالية — النسخة الحالية هي الأحدث');
+    return true;
+  }
   if (isPendingOtaStale(pending.version, currentOtaVersion(), manifestVersion, manifestSource)) {
     await discardPendingOta(pending, 'اتشالت حزمة تحديث قديمة — النسخة الحالية هي الأحدث');
     return true;
@@ -761,7 +776,19 @@ export function pickReadyBundleFromDevice(
     // naming the version again clears the exclusion BEFORE the
     // download/reuse paths, so legitimate re-offers still park.
     if (excludedVersions?.includes(version)) return false;
-    return status !== 'error' && status !== 'deleted' && status !== 'deleting' && status !== 'downloading';
+    // Build #987 loop (2026-12-18): native download() finalizes a
+    // bundle as 'pending'; 'success' means it was already applied
+    // and confirmed ready (setSuccess on notifyAppReady) — i.e. a
+    // PREVIOUS/rollback bundle. Accepting 'success' here parked
+    // that old bundle as a fresh ready update on every reconcile:
+    // dashboard notification -> About -> Apply discards it as
+    // superseded ("old bundle removed") -> next boot reconcile
+    // parks it (or the next old bundle) again, while the running
+    // build was already current. Only a downloaded-not-yet-applied
+    // ('pending') bundle is a ready update. (Manifest reuse in the
+    // check flow still accepts a 'success' bundle naming the
+    // manifest version, so a rollback publish never redownloads.)
+    return status === 'pending';
   });
   if (!usable.length) return null;
   usable.sort((a, b) => (Date.parse(String(b.downloaded || '')) || 0) - (Date.parse(String(a.downloaded || '')) || 0));

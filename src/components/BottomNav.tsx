@@ -406,7 +406,7 @@ export const BottomNav: React.FC = () => {
                       data-dock-menu-item={tab.id}
                       onClick={() => { setDockMenuOpen(false); setDockMenuHighlight(null); setActiveTab(tab.id as any); }}
                       onPointerEnter={() => setDockMenuHighlight(tab.id)}
-                      className={`w-full min-h-[40px] flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs font-bold text-start cursor-pointer transition-colors ${highlighted ? 'bg-primary text-primary-fg' : 'text-text-main hover:bg-surface-hover'}`}
+                      className={`w-full h-10 flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs font-bold text-start cursor-pointer transition-colors ${highlighted ? 'bg-primary text-primary-fg' : 'text-text-main hover:bg-surface-hover'}`}
                     >
                       <IconComponent className={`w-4 h-4 shrink-0 ${highlighted ? 'text-primary-fg' : 'text-primary'}`} />
                       <span className="truncate">{tab.label}</span>

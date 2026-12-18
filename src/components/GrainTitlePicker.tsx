@@ -1162,7 +1162,7 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
       <div className="flex items-center gap-1.5">
         <Sparkles className="w-3.5 h-3.5 text-primary shrink-0" />
         <span className="text-[11px] font-black text-text-main">
-          {_t('عناوين وواجب الحصة من Grain — اختر عنواناً بالألمانية لوضعه في التقرير، واختر الواجب لوضعه في خانة الواجب التالي، أو اكتب بنفسك', 'Lesson titles & homework from Grain — pick a German title for the report and a homework option for the next-homework field, or write them yourself', 'Titel und Hausaufgabe der Stunde von Grain — einen deutschen Titel für den Bericht und eine Hausaufgabe für das Feld „Nächste Hausaufgabe“ antippen, oder selbst schreiben')}
+          {_t('العنوان والواجب', 'Title & homework', 'Titel & Hausaufgabe')}
         </span>
       </div>
 
@@ -1175,7 +1175,7 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
 
       {status === 'not-connected' && (
         <p className="text-[11px] text-text-muted font-medium">
-          {_t('Grain غير متصل — افتح "مساعد Grain الذكي" تحت للتفاصيل.', 'Grain is not connected — open the "Grain assistant" below for details.', 'Grain ist nicht verbunden — Details im „Grain-Assistenten“ unten.')}
+          {_t('Grain غير متصل.', 'Grain is not connected.', 'Grain ist nicht verbunden.')}
         </p>
       )}
 
@@ -1255,7 +1255,7 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
           {onApplyLectureTitle && titleOptions.length > 0 && (
             <div className="space-y-1">
               <p className="text-[11px] font-black text-emerald-700 dark:text-emerald-300">
-                {_t('عنوان ما تم شرحه — اختر واحداً أو أكثر:', 'Title for what was explained — pick one or more:', 'Titel des behandelten Stoffs — einen oder mehrere auswählen:')}
+                {_t('العنوان:', 'Title:', 'Titel:')}
               </p>
               {titleOptions.map((title) => {
                 const applied = selectedTitles.includes(title);

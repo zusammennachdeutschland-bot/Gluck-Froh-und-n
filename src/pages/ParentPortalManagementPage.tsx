@@ -20,7 +20,6 @@ import {
   Link2,
   RefreshCw,
   Search,
-  ShieldCheck,
   Trash2,
   MessageCircle,
   RotateCcw,
@@ -749,7 +748,7 @@ export const ParentPortalManagementPage: React.FC = () => {
       key={id}
       type="button"
       onClick={() => setFilter(id)}
-      className={`min-h-[44px] px-3 rounded-lg text-[11px] font-black cursor-pointer inline-flex items-center ${
+      className={`min-h-[44px] flex-1 sm:flex-none px-3 rounded-md text-[11px] font-black cursor-pointer inline-flex items-center justify-center ${
         filter === id
           ? 'bg-primary text-primary-fg'
           : 'bg-surface border border-surface-border text-text-muted'
@@ -767,7 +766,7 @@ export const ParentPortalManagementPage: React.FC = () => {
     return (
       <div
         key={student.id}
-        className="p-3 bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl space-y-2"
+        className="p-2.5 bg-surface border border-surface-border rounded-xl space-y-1.5"
       >
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
@@ -799,12 +798,12 @@ export const ParentPortalManagementPage: React.FC = () => {
         </div>
 
         {link ? (
-          <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 break-all" dir="ltr">
+          <p className="text-[11px] font-mono text-text-muted truncate" dir="ltr" title={link}>
             {link}
           </p>
         ) : null}
 
-        <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-text-muted font-bold">
+        <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-text-muted font-bold tabular-nums">
           <span>
             {_t('أُنشئ:', 'Created:', 'Erstellt:')} {formatCairo(doc?.createdAt)}
           </span>
@@ -829,7 +828,7 @@ export const ParentPortalManagementPage: React.FC = () => {
           </span>
         </div>
 
-        <div className="flex flex-wrap gap-1.5 pt-0.5">
+        <div className="flex flex-wrap gap-1">
           {!link ? (
             <button
               type="button"
@@ -944,48 +943,26 @@ export const ParentPortalManagementPage: React.FC = () => {
   };
 
   return (
-    <div className="space-y-3" dir={language === 'ar' ? 'rtl' : 'ltr'}>
+    <div className="space-y-2" dir={language === 'ar' ? 'rtl' : 'ltr'}>
       {/* S13 (sixth pass): token/snapshot state on this page comes from
           Firestore, not from P2P — show its staleness when offline or
           when the last successful read is over an hour old. */}
       <MirrorPortalStalenessNote scope="portal" />
-      <div className="p-3 bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl space-y-1.5">
-        <div className="flex items-center gap-2">
-          <ShieldCheck className="w-5 h-5 text-primary" />
-          <h2 className="text-base font-black text-text-main">
-            {_t('بوابة أولياء الأمور', 'Parent Portal', 'Elternportal')}
-          </h2>
-        </div>
-        <p className="text-xs text-text-muted leading-relaxed">
-          {_t(
-            'رابط ثابت لكل طالب — والإخوات ليهم رابط واحد يختار منه ولي الأمر الطفل. ولي الأمر يفتحه من غير باسورد ويشوف الهومورك والحضور والحصة الجاية والدفع وآخر ملاحظة. البيانات بتتحدث تلقائياً من البرنامج.',
-            'One fixed link per student — siblings share one link and the parent picks the child when opening it. Parents open it without a password and see homework, attendance, the next lesson, payment and the latest note. Data updates automatically.',
-            'Ein fester Link pro Schüler — Geschwister teilen einen Link, der Elternteil wählt das Kind beim Öffnen. Eltern öffnen ihn ohne Passwort und sehen Hausaufgaben, Anwesenheit, die nächste Stunde, Zahlungen und die neueste Notiz.'
-          )}
-        </p>
-        <p className="text-xs font-black text-text-main">
-          {_t(
-            `${withLinkCount} من ${activeStudents.length} طالب عندهم رابط`,
-            `${withLinkCount} of ${activeStudents.length} students have a link`,
-            `${withLinkCount} von ${activeStudents.length} Schülern haben einen Link`
-          )}
-        </p>
-        {error ? (
-          <p className="text-xs text-red-600 dark:text-red-400 font-bold flex items-center gap-1.5">
+      {error ? (
+          <p className="px-2.5 py-2 rounded-lg bg-red-500/10 text-xs text-red-600 dark:text-red-400 font-bold flex items-center gap-1.5">
             <AlertTriangle className="w-3.5 h-3.5" />
             {error}
           </p>
         ) : null}
         {notice ? (
-          <p className="text-xs text-emerald-600 dark:text-emerald-400 font-bold flex items-center gap-1.5">
+          <p className="px-2.5 py-2 rounded-lg bg-emerald-500/10 text-xs text-emerald-600 dark:text-emerald-400 font-bold flex items-center gap-1.5">
             <Check className="w-3.5 h-3.5" />
             {notice}
           </p>
-        ) : null}
-      </div>
+      ) : null}
 
       {pricingGroups.length > 0 ? (
-        <div className="p-3.5 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-2xl flex items-start gap-2.5">
+        <div className="px-3 py-2.5 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-xl flex items-start gap-2">
           <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
           <div className="min-w-0">
             <p className="text-xs font-black text-amber-800 dark:text-amber-300">
@@ -995,12 +972,8 @@ export const ParentPortalManagementPage: React.FC = () => {
                 'Gruppen ohne Preis — bitte prüfen'
               )}
             </p>
-            <p className="text-[11px] font-bold text-amber-700 dark:text-amber-400 mt-0.5 leading-relaxed">
-              {_t(
-                'من غير سعر، البرنامج بيحسب 2400 جنيه من عنده — الرقم ده مش حقيقي. عدّل سعر المجموعة من إعداداتها.',
-                'Without a price the app assumes 2400 EGP — that number is invented. Please set the group price.',
-                'Ohne Preis rechnet das Programm mit 2400 EGP — diese Zahl ist erfunden. Bitte den Gruppenpreis prüfen.'
-              )}
+            <p className="text-[11px] font-bold text-amber-700 dark:text-amber-400 mt-0.5">
+              {_t('السعر الافتراضي 2400 جنيه غير حقيقي — عدّله من إعدادات المجموعة.', 'Default 2400 EGP is not real — set the group price.', 'Standard 2400 EGP ist nicht echt — Gruppenpreis setzen.')}
             </p>
             <p className="text-[11px] font-black text-amber-800 dark:text-amber-300 mt-1">
               {pricingGroups.map((g) => g.name).join('، ')}
@@ -1012,7 +985,7 @@ export const ParentPortalManagementPage: React.FC = () => {
       {siblingGroups.map((group) => (
         <div
           key={group.phone}
-          className="p-3 bg-surface border border-primary/30 rounded-2xl space-y-2"
+          className="px-3 py-2.5 bg-surface border border-primary/30 rounded-xl space-y-1.5"
         >
           <p className="text-xs font-black text-text-main">
             {_t(
@@ -1021,12 +994,10 @@ export const ParentPortalManagementPage: React.FC = () => {
               'Geschwister bestätigen'
             )}
           </p>
-          <p className="text-xs text-text-muted leading-relaxed">
-            {_t(
-              `${group.students.map((s) => s.name).join(' و ')} عندهم نفس رقم ولي الأمر — دول إخوات فعلاً؟ لو أيوه، هيبقى ليهم رابط واحد وولي الأمر يختار الطفل لما يفتحه.`,
-              `${group.students.map((s) => s.name).join(' and ')} share the same parent phone — are they really siblings? If yes, they will share one link and the parent picks the child when opening it.`,
-              `${group.students.map((s) => s.name).join(' und ')} haben dieselbe Eltern-Telefonnummer — sind sie wirklich Geschwister? Falls ja, teilen sie einen Link und der Elternteil wählt das Kind beim Öffnen.`
-            )}
+          <p className="text-xs text-text-muted">
+            {group.students.map((s) => s.name).join(' · ')}
+            {' — '}
+            {_t('نفس رقم ولي الأمر. إخوات؟', 'Same parent phone. Siblings?', 'Gleiche Elternnummer. Geschwister?')}
           </p>
           {confirmSiblingKey === group.phone ? (
             <span className="flex flex-wrap items-center gap-2">
@@ -1036,7 +1007,7 @@ export const ParentPortalManagementPage: React.FC = () => {
                 onClick={() => void handleConfirmSiblings(group)}
                 className={btnPrimary}
               >
-                {_t('أيوه، إخوات — ادمجهم في رابط واحد', 'Yes, siblings — merge into one link', 'Ja, Geschwister — zu einem Link zusammenführen')}
+                {_t('ادمج في رابط واحد', 'Merge into one link', 'Zu einem Link zusammenführen')}
               </button>
               <button
                 type="button"
@@ -1073,7 +1044,7 @@ export const ParentPortalManagementPage: React.FC = () => {
           record. The section shows only while loading, on error, or when
           there are unhandled notices. */}
       {noticesLoading || noticesError || paymentNotices.length > 0 ? (
-        <div className="p-3.5 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-2xl space-y-2.5">
+        <div className="px-3 py-2.5 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-xl space-y-1.5">
           <div className="flex items-center justify-between gap-2">
             <p className="text-xs font-black text-amber-800 dark:text-amber-300 flex items-center gap-1.5">
               <Bell className="w-4 h-4 shrink-0" />
@@ -1093,13 +1064,6 @@ export const ParentPortalManagementPage: React.FC = () => {
               <RefreshCw className="w-3.5 h-3.5" />
             </button>
           </div>
-          <p className="text-[11px] font-bold text-amber-700 dark:text-amber-400 leading-relaxed">
-            {_t(
-              'ولي الأمر ضغط "أنا دفعت" من البوابة — دوس "سجّلت الدفع" عشان يتسجّل الدفع في المالية ويتقفل التنبيه. لو مفيش سعر مسجّل للطالب، سجّل الدفع يدوياً من المالية.',
-              'A parent tapped “I paid” in the portal — tap “Payment recorded” to record the payment in Finance and close the notice. If the student has no price recorded, record the payment manually in Finance.',
-              'Ein Elternteil hat im Portal „Ich habe bezahlt“ getippt — tippe auf „Zahlung eingetragen“, um die Zahlung in Finanzen einzutragen und die Mitteilung zu schließen. Wenn für den Schüler kein Preis hinterlegt ist, trage die Zahlung manuell in Finanzen ein.'
-            )}
-          </p>
           {noticesError ? (
             <p className="text-xs text-red-600 dark:text-red-400 font-bold">{noticesError}</p>
           ) : null}
@@ -1114,7 +1078,7 @@ export const ParentPortalManagementPage: React.FC = () => {
               return (
                 <div
                   key={n.id}
-                  className="p-3 bg-white dark:bg-slate-900 border border-amber-200/70 dark:border-amber-800/60 rounded-xl"
+                  className="px-2.5 py-2 bg-surface border border-amber-200/70 dark:border-amber-800/60 rounded-lg"
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
@@ -1144,7 +1108,7 @@ export const ParentPortalManagementPage: React.FC = () => {
         </div>
       ) : null}
 
-      <div className="flex flex-col sm:flex-row gap-2">
+      <div className="flex flex-col sm:flex-row gap-1.5">
         <div className="relative flex-1">
           <Search className="w-4 h-4 absolute top-1/2 -translate-y-1/2 start-3 text-slate-400" />
           <input
@@ -1152,10 +1116,10 @@ export const ParentPortalManagementPage: React.FC = () => {
             aria-label={t('search') || _t('ابحث عن طالب أو مجموعة…', 'Search student or group…', 'Schüler oder Gruppe suchen…')}
             onChange={(e) => setSearch(e.target.value)}
             placeholder={t('search') || _t('ابحث عن طالب أو مجموعة…', 'Search student or group…', 'Schüler oder Gruppe suchen…')}
-            className="w-full ps-9 pe-3 h-11 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-text-main outline-none"
+            className="w-full ps-9 pe-3 h-11 rounded-lg border border-surface-border bg-surface text-xs text-text-main outline-none focus:border-primary"
           />
         </div>
-        <div className="flex flex-wrap gap-1.5">
+        <div className="flex gap-1 bg-surface-hover p-1 rounded-lg border border-surface-border flex-1 sm:flex-none">
           {filterBtn('all', _t('الكل', 'All', 'Alle'))}
           {filterBtn('with_link', _t('عندهم رابط', 'With link', 'Mit Link'))}
           {filterBtn('without_link', _t('بلا رابط', 'No link', 'Ohne Link'))}
@@ -1163,7 +1127,7 @@ export const ParentPortalManagementPage: React.FC = () => {
         </div>
       </div>
 
-      <div className="flex flex-wrap gap-2">
+      <div className="flex flex-wrap items-center gap-1">
         {confirmCreateAll ? (
           <span className="flex items-center gap-2">
             <button
@@ -1212,6 +1176,9 @@ export const ParentPortalManagementPage: React.FC = () => {
         >
           <RefreshCw className="w-3.5 h-3.5" />
         </button>
+        <span className="ms-auto px-2 py-1 rounded-lg text-[11px] font-black bg-primary/10 text-primary tabular-nums" title={_t('عندهم رابط / الكل', 'With link / total', 'Mit Link / gesamt')}>
+          {withLinkCount}/{activeStudents.length}
+        </span>
       </div>
 
       {loading ? (
@@ -1223,7 +1190,7 @@ export const ParentPortalManagementPage: React.FC = () => {
           {_t('لا يوجد طلاب مطابقون للفلتر.', 'No students match this filter.', 'Keine Schüler für diesen Filter.')}
         </p>
       ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-2 2xl:grid-cols-3 gap-2.5 items-start">{visibleStudents.map(renderStudentRow)}</div>
+        <div className="grid grid-cols-1 lg:grid-cols-2 2xl:grid-cols-3 gap-1.5 items-start">{visibleStudents.map(renderStudentRow)}</div>
       )}
 
       {archivedStudents.length > 0 ? (
@@ -1231,13 +1198,13 @@ export const ParentPortalManagementPage: React.FC = () => {
           <h3 className="text-[11px] font-black uppercase tracking-wider text-slate-400 mb-2">
             {_t('طلاب مؤرشفون', 'Archived students', 'Archivierte Schüler')} ({archivedStudents.length})
           </h3>
-          <div className="grid grid-cols-1 lg:grid-cols-2 2xl:grid-cols-3 gap-2.5 items-start opacity-70">
+          <div className="grid grid-cols-1 lg:grid-cols-2 2xl:grid-cols-3 gap-1.5 items-start opacity-70">
             {archivedStudents.map((s) => {
               const doc = tokensByStudent.get(s.id);
               return (
                 <div
                   key={s.id}
-                  className="p-3 bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl flex items-center justify-between gap-2"
+                  className="px-2.5 py-2 bg-surface border border-surface-border rounded-xl flex items-center justify-between gap-2"
                 >
                   <div className="min-w-0">
                     <p className="text-xs font-black text-text-main truncate">{s.name}</p>

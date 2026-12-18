@@ -582,7 +582,7 @@ const MobileRecordingItem = React.memo<RecordingRowProps>(
 
     const partSlot = entry.segments[0]?.slot;
     return (
-      <article className="px-3 py-2.5 space-y-1.5 transition-colors hover:bg-surface-hover/40">
+      <article className="px-2.5 py-2 space-y-1 transition-colors hover:bg-surface-hover/40">
         {/* Compact list row (Abdo 2026-12-12: no video-card look,
             Teil 1 / Teil 2 separate rows): play button + group/title
             + part label + status, all in one line. */}
@@ -657,12 +657,12 @@ const MobileRecordingItem = React.memo<RecordingRowProps>(
         )}
 
         {/* Row 5: Contextual Primary Action + Overflow Menu (44px touch targets) */}
-        <div className="pt-1 flex items-center justify-between gap-2">
+        <div className="flex items-center justify-between gap-1">
           <button
             type="button"
             aria-disabled={isRetrying && entry.primaryAction === 'retry'}
             onClick={() => { if (!(isRetrying && entry.primaryAction === 'retry')) onPrimaryAction(entry); }}
-            className={`min-h-[44px] px-4 rounded-xl text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+            className={`min-h-[44px] px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
               entry.primaryAction === 'retry' || entry.primaryAction === 'resolve_issue'
                 ? 'bg-primary hover:bg-primary-hover text-primary-fg'
                 : 'border border-surface-border bg-surface hover:bg-surface-hover text-text-main'
@@ -1766,7 +1766,7 @@ export const GrainRecordingsLibraryView: React.FC = () => {
   );
 
   return (
-    <div className="w-full min-w-0 space-y-2.5 pb-[calc(6rem+env(safe-area-inset-bottom,16px))] md:pb-8">
+    <div className="w-full min-w-0 space-y-2 pb-[calc(6rem+env(safe-area-inset-bottom,16px))] md:pb-8">
       {/* S13 (sixth pass): mirror/portal chips on this screen come from
           Firestore, not from P2P — show their staleness when offline or
           when the last successful read is over an hour old. */}
@@ -1777,9 +1777,9 @@ export const GrainRecordingsLibraryView: React.FC = () => {
           {!hasConnectedToken ? (
             <span className="font-semibold text-amber-700 dark:text-amber-300">
               {tr(
-                'Grain غير متصل بعد — اربط الحساب من الإعدادات',
-                'Grain is not connected yet — set up in Settings',
-                'Grain nicht verbunden — in Einstellungen einrichten'
+                'Grain غير متصل',
+                'Grain not connected',
+                'Grain nicht verbunden'
               )}
             </span>
           ) : lastSyncAt ? (
@@ -1798,14 +1798,14 @@ export const GrainRecordingsLibraryView: React.FC = () => {
           )}
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0 relative">
+        <div className="flex items-center gap-1 shrink-0 relative">
           {hasConnectedToken ? (
             <>
               <button
                 type="button"
                 onClick={() => { if (!isSyncing) void handleSyncFromGrain(false); }}
                 aria-disabled={isSyncing}
-                className="min-h-[44px] px-3.5 rounded-xl bg-primary hover:bg-primary-hover aria-disabled:opacity-50 disabled:opacity-50 text-primary-fg text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0 shadow-2xs"
+                className="min-h-[44px] px-3 rounded-lg bg-primary hover:bg-primary-hover aria-disabled:opacity-50 disabled:opacity-50 text-primary-fg text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0 shadow-2xs"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
                 <span>{tr('مزامنة', 'Sync', 'Sync')}</span>
@@ -1819,7 +1819,7 @@ export const GrainRecordingsLibraryView: React.FC = () => {
                 aria-disabled={isSyncing}
                 title={tr('استيراد جميع الصفحات', 'Import All Pages', 'Alle Seiten importieren')}
                 aria-label={tr('استيراد جميع الصفحات', 'Import All Pages', 'Alle Seiten importieren')}
-                className="min-h-[44px] min-w-[44px] rounded-xl border border-surface-border bg-surface hover:bg-surface-hover text-text-muted hover:text-text-main flex items-center justify-center aria-disabled:opacity-50 disabled:opacity-50 cursor-pointer transition-colors shrink-0"
+                className="min-h-[44px] min-w-[44px] rounded-lg border border-surface-border bg-surface hover:bg-surface-hover text-text-muted hover:text-text-main flex items-center justify-center aria-disabled:opacity-50 disabled:opacity-50 cursor-pointer transition-colors shrink-0"
               >
                 <Download className="w-4 h-4" />
               </button>
@@ -1828,7 +1828,7 @@ export const GrainRecordingsLibraryView: React.FC = () => {
             <button
               type="button"
               onClick={openGrainSettings}
-              className="min-h-[44px] px-3.5 rounded-xl bg-primary hover:bg-primary-hover text-primary-fg text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0 shadow-2xs"
+              className="min-h-[44px] px-3 rounded-lg bg-primary hover:bg-primary-hover text-primary-fg text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0 shadow-2xs"
             >
               <Settings className="w-3.5 h-3.5" />
               <span>{tr('إعداد Grain', 'Configure Grain', 'Grain einrichten')}</span>
@@ -1840,7 +1840,7 @@ export const GrainRecordingsLibraryView: React.FC = () => {
             onClick={() => setShowHeaderMenu((prev) => !prev)}
             aria-label={tr('خيارات المكتبة', 'Library options', 'Bibliotheksoptionen')}
             aria-expanded={showHeaderMenu}
-            className="min-h-[44px] min-w-[44px] rounded-xl border border-surface-border bg-surface hover:bg-surface-hover text-text-muted hover:text-text-main flex items-center justify-center cursor-pointer transition-colors"
+            className="min-h-[44px] min-w-[44px] rounded-lg border border-surface-border bg-surface hover:bg-surface-hover text-text-muted hover:text-text-main flex items-center justify-center cursor-pointer transition-colors"
           >
             <MoreVertical className="w-4 h-4" />
           </button>
@@ -1884,7 +1884,7 @@ export const GrainRecordingsLibraryView: React.FC = () => {
             htmlFor="grain-import-from-date"
             className="text-[11px] font-bold text-text-muted whitespace-nowrap shrink-0"
           >
-            {tr('استيراد من تاريخ:', 'Import from date:', 'Ab Datum importieren:')}
+            {tr('من تاريخ:', 'From:', 'Ab:')}
           </label>
           <input
             id="grain-import-from-date"
@@ -1902,7 +1902,7 @@ export const GrainRecordingsLibraryView: React.FC = () => {
             aria-disabled={isSyncing}
             title={tr('استيراد التسجيلات من هذا التاريخ', 'Import recordings from this date', 'Aufzeichnungen ab diesem Datum importieren')}
             aria-label={tr('استيراد التسجيلات من هذا التاريخ', 'Import recordings from this date', 'Aufzeichnungen ab diesem Datum importieren')}
-            className="min-h-[44px] min-w-[44px] rounded-xl bg-primary hover:bg-primary-hover aria-disabled:opacity-50 disabled:opacity-50 text-primary-fg flex items-center justify-center cursor-pointer transition-colors shrink-0"
+            className="min-h-[44px] min-w-[44px] rounded-lg bg-primary hover:bg-primary-hover aria-disabled:opacity-50 disabled:opacity-50 text-primary-fg flex items-center justify-center cursor-pointer transition-colors shrink-0"
           >
             <Download className="w-4 h-4" />
           </button>
@@ -1991,7 +1991,7 @@ export const GrainRecordingsLibraryView: React.FC = () => {
         </div>
 
         {/* Single Unified Status Segmented Bar (Counts + Filtering in one bar) */}
-        <div className="flex flex-wrap items-center gap-1 bg-surface-hover p-1 rounded-xl border border-surface-border max-w-full min-w-0">
+        <div className="grid grid-cols-3 md:flex items-center gap-1 bg-surface-hover p-1 rounded-lg border border-surface-border max-w-full min-w-0">
           {filterTabs.map((tab) => {
             const isActive = statusFilter === tab.key;
             return (
@@ -1999,7 +1999,7 @@ export const GrainRecordingsLibraryView: React.FC = () => {
                 key={tab.key}
                 type="button"
                 onClick={() => setStatusFilter(tab.key)}
-                className={`min-h-[44px] px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap transition-all cursor-pointer flex items-center gap-1.5 border ${
+                className={`min-h-[44px] flex-1 px-2 py-1 rounded-md text-[11px] font-bold whitespace-nowrap transition-all cursor-pointer flex items-center justify-center gap-1 border ${
                   isActive
                     ? 'bg-surface text-primary border-surface-border shadow-2xs'
                     : 'border-transparent text-text-muted hover:text-text-main hover:bg-surface/50'
@@ -2024,11 +2024,11 @@ export const GrainRecordingsLibraryView: React.FC = () => {
             makes the arithmetic visible instead of looking like missing
             recordings. */}
         {recordings.length > 0 && (
-          <p className="px-1 text-[11px] leading-relaxed text-text-muted tabular-nums">
+          <p className="px-1 text-[11px] text-text-muted tabular-nums">
             {tr(
-              `${recordings.length} جلسة • كل جزء في صف لوحده`,
-              `${recordings.length} sessions • each part its own row`,
-              `${recordings.length} Sitzungen • jeder Teil eine eigene Zeile`
+              `${recordings.length} جلسة`,
+              `${recordings.length} sessions`,
+              `${recordings.length} Sitzungen`
             )}
           </p>
         )}
@@ -2039,7 +2039,7 @@ export const GrainRecordingsLibraryView: React.FC = () => {
         {isSyncing && filteredEntries.length === 0 ? (
           <RecordingSkeletonList rows={GRAIN_LIBRARY_PAGE_SIZE} />
         ) : filteredEntries.length === 0 ? (
-          <div className="px-4 py-6 text-center space-y-2">
+          <div className="px-4 py-5 text-center space-y-2">
             <div className="w-9 h-9 rounded-xl bg-primary-soft border border-primary-border/60 text-primary flex items-center justify-center mx-auto">
               <Inbox className="w-4 h-4" />
             </div>
@@ -2048,30 +2048,11 @@ export const GrainRecordingsLibraryView: React.FC = () => {
                 ? tr('لا توجد تسجيلات مستوردة بعد', 'No recordings imported yet', 'Noch keine Aufzeichnungen importiert')
                 : tr('لا توجد تسجيلات مطابقة للتصفية الحالية', 'No recordings match your filters', 'Keine Aufzeichnungen entsprechen den Filtern')}
             </p>
-            <p className="text-[11px] text-text-muted max-w-sm mx-auto leading-relaxed">
-              {libraryEntries.length === 0
-                ? !hasConnectedToken
-                  ? tr(
-                      'اربط حساب Grain أولاً من الإعدادات لتظهر تسجيلات حصصك وتُطابق تلقائياً.',
-                      'Connect Grain in Settings first to automatically import and match your lesson recordings.',
-                      'Verbinden Sie Grain zuerst in den Einstellungen, um Aufzeichnungen automatisch zu importieren.'
-                    )
-                  : tr(
-                      'استخدم زر «مزامنة» بالأعلى لاستيراد تسجيلات Grain وربطها بمجموعاتك.',
-                      'Use Sync above to import your Grain recordings and match them with your Zoom groups.',
-                      'Tippen Sie oben auf Sync, um Grain-Aufzeichnungen zu importieren.'
-                    )
-                : tr(
-                    'جرّب تغيير كلمات البحث أو مسح الفلاتر لعرض جميع التسجيلات.',
-                    'Try adjusting your search or clearing filters to view all recordings.',
-                    'Ändern Sie die Suche oder setzen Sie die Filter zurück.'
-                  )}
-            </p>
             {hasAnyActiveFilters && (
               <button
                 type="button"
                 onClick={clearAllFilters}
-                className="min-h-[38px] px-3.5 rounded-xl border border-surface-border bg-surface-hover hover:bg-surface text-xs font-bold text-text-main cursor-pointer"
+                className="min-h-[44px] px-3 rounded-lg border border-surface-border bg-surface-hover hover:bg-surface text-xs font-bold text-text-main cursor-pointer"
               >
                 {tr('مسح الفلاتر', 'Clear Filters', 'Filter zurücksetzen')}
               </button>

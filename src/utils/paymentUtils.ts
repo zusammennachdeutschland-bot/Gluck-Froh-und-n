@@ -2123,7 +2123,27 @@ export const calculateDuePaymentCycles = (
       const lastDateStr = (p.lessonDates && p.lessonDates.length > 0) ? p.lessonDates[p.lessonDates.length - 1] : '';
       const sessionMatch = lastDateStr ? lastDateStr.match(/Session (\d+)\//) : null;
       const sessNum = sessionMatch ? parseInt(sessionMatch[1], 10) : (p.lessonDates?.length || 0);
-      const isFullCycleCompleted = isMovedOldGroupRecord || effectiveCycleLength === 1 || sessNum >= effectiveCycleLength || (p.lessonDates?.length || 0) >= effectiveCycleLength;
+      // N2: completion evidence must not depend on lessonDates alone —
+      // a partial record (400/1600) covering 4 COMPLETED lessons with
+      // legacy paid entries and empty lessonDates is a completed cycle,
+      // so its 1200 remainder surfaces under on_completion. Count only
+      // lessons actually completed (not future-dated, not absent for
+      // this student): merely linking a full cycle of scheduled lessons
+      // to an early record must not defeat the Taleen mid-cycle gate.
+      const todayIsoForRecord = formatLocalDate();
+      const completedRecordLessons = uniqueLessonIds
+        .map(id => activeLessons.find(l => l.id === id))
+        .filter((l): l is Lesson => {
+          if (!l || l.status !== 'completed') return false;
+          const iso = normalizeDateToISO(l.date || '');
+          if (iso && iso > todayIsoForRecord) return false;
+          const att = (p.studentId && l.report?.studentAttendance?.[p.studentId])
+            || l.report?.attendanceStatus || 'present';
+          return att !== 'absent';
+        });
+      const recordCycleCompleted = completedRecordLessons.length >= effectiveCycleLength
+        || completedRecordLessons.some(l => (l.sessionNumber || 0) >= effectiveCycleLength);
+      const isFullCycleCompleted = isMovedOldGroupRecord || effectiveCycleLength === 1 || sessNum >= effectiveCycleLength || (p.lessonDates?.length || 0) >= effectiveCycleLength || recordCycleCompleted;
       const pStatusStr = String(p.status || '');
       const isExplicitlyDue = (pStatusStr === 'due' || pStatusStr === 'overdue' || pStatusStr === 'partial')
         && (isFullCycleCompleted || !st || resolvePaymentDueTiming(st) === 'upfront');

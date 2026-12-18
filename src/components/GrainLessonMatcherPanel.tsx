@@ -860,7 +860,7 @@ export const GrainLessonMatcherPanel: React.FC<GrainLessonMatcherPanelProps> = (
                 <button
                   type="button"
                   onClick={() => setIsEditingExtractedContent(false)}
-                  className="min-h-[34px] px-3 rounded-xl border border-surface-border bg-surface-hover hover:bg-surface text-xs font-bold text-text-main cursor-pointer transition-colors"
+                  className="min-h-[44px] px-2.5 rounded-lg border border-surface-border bg-surface-hover hover:bg-surface text-xs font-bold text-text-main cursor-pointer transition-colors"
                 >
                   {_t('إلغاء', 'Cancel', 'Abbrechen')}
                 </button>
@@ -986,11 +986,7 @@ export const GrainLessonMatcherPanel: React.FC<GrainLessonMatcherPanelProps> = (
         >
           <Sparkles className="w-3.5 h-3.5 text-primary" />
           <span>
-            {_t(
-              'مساعد Grain الذكي (مطابقة الحصص المتكررة والجزء 2 واستخراج الشرح)',
-              'Grain Assistant (Smart Recurring Matcher, Part 2 & Content Extractor)',
-              'Grain-Assistent (Serien-Abgleich, Teil 2 & Inhaltsextraktion)'
-            )}
+            {_t('Grain', 'Grain', 'Grain')}
           </span>
           {isExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
         </button>
@@ -1002,13 +998,13 @@ export const GrainLessonMatcherPanel: React.FC<GrainLessonMatcherPanelProps> = (
                 type="button"
                 onClick={() => handleRunLessonContentExtraction(effectiveSelectedLesson, recordings)}
                 aria-disabled={extractingContent}
-                className="inline-flex items-center gap-1 min-h-[34px] px-3 rounded-xl text-[11px] font-bold bg-primary-soft hover:bg-primary/20 text-primary border border-primary-border transition-colors cursor-pointer aria-disabled:opacity-50 disabled:opacity-50"
+                className="inline-flex items-center gap-1 min-h-[44px] px-2.5 rounded-lg text-[11px] font-bold bg-primary-soft hover:bg-primary/20 text-primary border border-primary-border transition-colors cursor-pointer aria-disabled:opacity-50 disabled:opacity-50"
               >
                 <BookOpen className="w-3.5 h-3.5" />
                 <span>
                   {extractingContent
                     ? _t('جاري الاستخراج...', 'Extracting...', 'Extrahiere...')
-                    : _t('تحديث ملخص الحصة (7 أقسام)', 'Extract 7-Section Content', 'Inhalt extrahieren')}
+                    : _t('الملخص', 'Summary', 'Zusammenfassung')}
                 </span>
               </button>
             )}
@@ -1016,13 +1012,13 @@ export const GrainLessonMatcherPanel: React.FC<GrainLessonMatcherPanelProps> = (
               type="button"
               onClick={handleSyncRecordings}
               aria-disabled={syncing}
-              className="inline-flex items-center gap-1 min-h-[34px] px-3 rounded-xl text-[11px] font-bold bg-primary hover:bg-primary-hover text-primary-fg transition-colors cursor-pointer aria-disabled:opacity-50 disabled:opacity-50 shadow-2xs"
+              className="inline-flex items-center gap-1 min-h-[44px] px-2.5 rounded-lg text-[11px] font-bold bg-primary hover:bg-primary-hover text-primary-fg transition-colors cursor-pointer aria-disabled:opacity-50 disabled:opacity-50 shadow-2xs"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
               <span>
                 {syncing
                   ? _t('جاري الفحص...', 'Syncing...', 'Synchronisiere...')
-                  : _t('جلب التسجيلات من Grain', 'Fetch Grain Recordings', 'Aufnahmen abrufen')}
+                  : _t('جلب', 'Fetch', 'Abrufen')}
               </span>
             </button>
           </div>
@@ -1030,16 +1026,9 @@ export const GrainLessonMatcherPanel: React.FC<GrainLessonMatcherPanelProps> = (
       </div>
 
       {isExpanded && (
-        <div className="p-3 rounded-2xl bg-surface-hover/50 border border-surface-border space-y-2.5">
+        <div className="p-2.5 rounded-xl bg-surface-hover/50 border border-surface-border space-y-2">
           {/* Mandatory Rule 2 & Rule 5 Notice */}
-          <div className="flex items-center justify-between flex-wrap gap-1.5 text-[11px] text-text-muted">
-            <span>
-              {_t(
-                'التعيين اليدوي لأول مرة يعلّم النظام نمط الحصة المتكررة تلقائياً للأسابيع القادمة ويكتشف الجزء 2 (+40-42 دقيقة).',
-                'First manual assignment permanently learns the recurring schedule and auto-detects Part 2 (+40-42 min).',
-                'Die erste manuelle Zuordnung lernt das Serienmuster dauerhaft und erkennt Teil 2 (+40-42 Min.).'
-              )}
-            </span>
+          <div className="flex items-center justify-end flex-wrap gap-1.5 text-[11px] text-text-muted">
             <button
               type="button"
               onClick={() => setShowAllRecordings((prev) => !prev)}
@@ -1078,14 +1067,14 @@ export const GrainLessonMatcherPanel: React.FC<GrainLessonMatcherPanelProps> = (
                       true
                     )
                   }
-                  className="min-h-[34px] px-3 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold cursor-pointer transition-colors"
+                  className="min-h-[44px] px-2.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold cursor-pointer transition-colors"
                 >
                   {_t('نعم، استبدال الرابط', 'Yes, Replace Link', 'Ja, ersetzen')}
                 </button>
                 <button
                   type="button"
                   onClick={() => setOverwritePromptRecording(null)}
-                  className="min-h-[34px] px-3 rounded-xl bg-surface hover:bg-surface-hover text-text-main border border-surface-border text-xs font-bold cursor-pointer transition-colors"
+                  className="min-h-[44px] px-2.5 rounded-lg bg-surface hover:bg-surface-hover text-text-main border border-surface-border text-xs font-bold cursor-pointer transition-colors"
                 >
                   {_t('إلغاء', 'Cancel', 'Abbrechen')}
                 </button>
@@ -1247,7 +1236,7 @@ export const GrainLessonMatcherPanel: React.FC<GrainLessonMatcherPanelProps> = (
                         <button
                           type="button"
                           onClick={() => handleConfirmMatch(rec, slot)}
-                          className="inline-flex items-center gap-1 min-h-[34px] px-3 rounded-xl bg-primary hover:bg-primary-hover text-primary-fg text-[11px] font-bold cursor-pointer transition-colors"
+                          className="inline-flex items-center gap-1 min-h-[44px] px-2.5 rounded-lg bg-primary hover:bg-primary-hover text-primary-fg text-[11px] font-bold cursor-pointer transition-colors"
                         >
                           <Check className="w-3.5 h-3.5" />
                           <span>
@@ -1275,7 +1264,7 @@ export const GrainLessonMatcherPanel: React.FC<GrainLessonMatcherPanelProps> = (
                         type="button"
                         onClick={() => handleAnalyzeRecording(rec)}
                         aria-disabled={analyzingRecordingId === rec.id}
-                        className="inline-flex items-center gap-1 min-h-[34px] px-3 rounded-xl bg-primary-soft hover:bg-primary/20 text-primary border border-primary-border text-[11px] font-bold cursor-pointer aria-disabled:opacity-50 disabled:opacity-50 transition-colors"
+                        className="inline-flex items-center gap-1 min-h-[44px] px-2.5 rounded-lg bg-primary-soft hover:bg-primary/20 text-primary border border-primary-border text-[11px] font-bold cursor-pointer aria-disabled:opacity-50 disabled:opacity-50 transition-colors"
                       >
                         <Sparkles className="w-3.5 h-3.5" />
                         <span>

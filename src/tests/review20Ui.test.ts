@@ -125,7 +125,7 @@ check('visual12 dark dock opaque; gradual morph untouched', () => {
 
 const schedule = read('src/components/ScheduleView.tsx');
 check('visual5/18 schedule name wraps/dir-auto, completed not struck pale', () => {
-  assert.ok(schedule.includes('min-w-0 flex-1 cursor-pointer'), 'compact single-row name+actions (Abdo 2026-12-18)');
+  assert.ok(schedule.includes('min-w-0 w-full cursor-pointer'), 'compact single-row name+actions (Abdo 2026-12-18)');
   assert.ok(schedule.includes('line-clamp-2 break-words text-start'));
   assert.ok(!schedule.includes("isCompleted\n                                  ? 'line-through"));
   assert.ok(!schedule.includes('opacity-80'));
@@ -195,7 +195,7 @@ check('pass2 Lernstudio card buttons compact, icons own row', () => {
 const recordings = read('src/components/GrainRecordingsLibraryView.tsx');
 const worship = read('src/components/WorshipView.tsx');
 check('pass2 recordings chips wrap; worship chips fade cue', () => {
-  assert.ok(recordings.includes('flex flex-wrap items-center gap-1 bg-surface-hover p-1 rounded-xl'));
+  assert.ok(recordings.includes('flex flex-wrap items-center gap-1'));
   assert.equal((worship.match(/scroll-fade-x/g) || []).length, 2);
 });
 const portalPage = read('src/pages/ParentPortalManagementPage.tsx');

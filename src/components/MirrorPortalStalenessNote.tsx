@@ -51,26 +51,23 @@ export const MirrorPortalStalenessNote: React.FC<{ scope?: 'mirror' | 'portal' }
 
   const lastReadText =
     stalest.lastReadAt === null
-      ? 'لم تتم قراءتها بعد من هذا الجهاز'
-      : `آخر قراءة ناجحة: ${new Date(stalest.lastReadAt).toLocaleString('ar-EG', {
+      ? 'لا قراءة بعد'
+      : `آخر قراءة ${new Date(stalest.lastReadAt).toLocaleString('ar-EG', {
           day: '2-digit',
           month: '2-digit',
           hour: '2-digit',
           minute: '2-digit'
         })}${stalest.ageHours !== null ? ` (منذ ${stalest.ageHours} ساعة)` : ''}`;
-  const scopeText = (scope ?? stalest.scope) === 'mirror' ? 'التسجيلات (YouTube / Telegram)' : 'البوابة (الروابط)';
+  const scopeText = (scope ?? stalest.scope) === 'mirror' ? 'التسجيلات' : 'الروابط';
 
   return (
     <div
-      className="flex items-start gap-2 rounded-xl border border-amber-300/70 bg-amber-50 dark:bg-amber-950/40 dark:border-amber-700/60 px-3 py-2 text-[12px] font-bold text-amber-800 dark:text-amber-200"
+      className="flex items-center gap-1.5 rounded-lg border border-amber-300/70 bg-amber-50 dark:bg-amber-950/40 dark:border-amber-700/60 px-2.5 py-1.5 text-[11px] font-bold text-amber-800 dark:text-amber-200"
       role="status"
     >
-      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+      <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
       <span>
-        {online
-          ? `حالة ${scopeText} قد تكون قديمة — ${lastReadText}.`
-          : `أنت غير متصل — حالة ${scopeText} المعروضة من آخر قراءة، وقد تكون قديمة. ${lastReadText}.`}
-        {' '}الحالة المزامنة بين الجهازين (الحصص والطلاب) غير مشمولة بهذا التنبيه.
+        {online ? `${scopeText} قديمة — ${lastReadText}` : `غير متصل — ${scopeText} قديمة · ${lastReadText}`}
       </span>
     </div>
   );

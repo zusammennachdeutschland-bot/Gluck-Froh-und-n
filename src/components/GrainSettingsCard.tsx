@@ -298,7 +298,7 @@ export const GrainSettingsCard: React.FC = () => {
   return (
     <div
       dir={isRtl ? 'rtl' : 'ltr'}
-      className="bg-surface border border-surface-border rounded-2xl p-4 space-y-3.5 shadow-2xs"
+      className="bg-surface border border-surface-border rounded-xl p-3 space-y-2.5 shadow-2xs"
     >
       {/* Header & Connection Status */}
       <div className="flex items-start sm:items-center justify-between gap-2.5 flex-wrap">
@@ -309,7 +309,7 @@ export const GrainSettingsCard: React.FC = () => {
           <div className="min-w-0">
             <div className="flex items-center gap-1.5 flex-wrap">
               <h3 className="text-xs sm:text-sm font-bold text-text-main">
-                {_t('تكامل تسجيلات Grain الشخصي', 'Grain Personal API Integration', 'Grain Personal-API-Integration')}
+                {_t('Grain', 'Grain', 'Grain')}
               </h3>
               {meta.runtime === 'unsupported' ? (
                 <span className="text-[11px] font-semibold text-rose-600 dark:text-rose-400">
@@ -331,13 +331,6 @@ export const GrainSettingsCard: React.FC = () => {
                 </span>
               )}
             </div>
-            <p className="text-[11px] text-text-muted mt-0.5 leading-snug">
-              {_t(
-                'ربط آمن لتسجيلات Zoom عبر Grain بالحصة وتقارير أولياء الأمور مع مراجعة المعلم الإلزامية',
-                'Securely link Zoom recordings via Grain to lessons and teacher-reviewed parent reports',
-                'Zoom-Aufnahmen über Grain sicher mit Lektionen und Elternberichten verknüpfen'
-              )}
-            </p>
           </div>
         </div>
 
@@ -345,7 +338,7 @@ export const GrainSettingsCard: React.FC = () => {
         <button
           type="button"
           onClick={handleToggleEnabled}
-          className={`min-h-[44px] px-3 rounded-xl text-xs font-bold border transition-colors flex items-center gap-1.5 cursor-pointer shrink-0 ${
+          className={`min-h-[44px] px-3 rounded-lg text-xs font-bold border transition-colors flex items-center gap-1.5 cursor-pointer shrink-0 ${
             meta.enabled
               ? 'bg-primary-soft text-primary border-primary-border'
               : 'bg-surface-hover text-text-muted border-surface-border hover:text-text-main'
@@ -361,11 +354,11 @@ export const GrainSettingsCard: React.FC = () => {
       </div>
 
       {/* Secure Storage & Token Input */}
-      <form onSubmit={handleSaveToken} className="space-y-2.5 pt-2.5 border-t border-surface-border">
+      <form onSubmit={handleSaveToken} className="space-y-2 pt-2 border-t border-surface-border">
         <div className="flex items-center justify-between gap-2 text-xs">
           <label htmlFor="fld-grain-token" className="font-bold text-text-main flex items-center gap-1.5">
             <Key className="w-3.5 h-3.5 text-primary" />
-            <span>{_t('توكن Grain الشخصي (Personal Access Token):', 'Grain Personal Access Token:', 'Grain Personal Access Token:')}</span>
+            <span>{_t('التوكن:', 'Token:', 'Token:')}</span>
           </label>
           {meta.maskedToken && (
             <span className="font-mono text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
@@ -393,7 +386,7 @@ export const GrainSettingsCard: React.FC = () => {
             type="submit"
             disabled={!meta.enabled || !meta.secureStorageAvailable || !tokenInput.trim()}
             aria-disabled={isSaving}
-            className="min-h-[44px] px-4 bg-primary hover:bg-primary-hover text-primary-fg rounded-xl text-xs font-bold transition-colors aria-disabled:opacity-50 disabled:opacity-50 cursor-pointer shrink-0 shadow-2xs"
+            className="min-h-[44px] px-4 bg-primary hover:bg-primary-hover text-primary-fg rounded-lg text-xs font-bold transition-colors aria-disabled:opacity-50 disabled:opacity-50 cursor-pointer shrink-0 shadow-2xs"
           >
             {isSaving
               ? _t('جاري الحفظ...', 'Saving...', 'Speichern...')
@@ -402,19 +395,19 @@ export const GrainSettingsCard: React.FC = () => {
         </div>
 
         {/* Action Buttons Row */}
-        <div className="flex flex-wrap items-center gap-2 pt-0.5">
+        <div className="flex flex-wrap items-center gap-1">
           <button
             type="button"
             onClick={handleTestConnection}
             disabled={!meta.enabled || !meta.hasToken}
             aria-disabled={isTesting}
-            className="min-h-[44px] px-3.5 bg-surface-hover hover:bg-surface text-text-main border border-surface-border rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer aria-disabled:opacity-50 disabled:opacity-50 transition-colors"
+            className="min-h-[44px] px-2.5 bg-surface-hover hover:bg-surface text-text-main border border-surface-border rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer aria-disabled:opacity-50 disabled:opacity-50 transition-colors"
           >
             <ShieldCheck className="w-3.5 h-3.5 text-primary" />
             <span>
               {isTesting
                 ? _t('جاري الفحص...', 'Testing...', 'Prüfe...')
-                : _t('اختبار الاتصال وفحص الصلاحيات', 'Test Connection & Capabilities', 'Verbindung & Funktionen prüfen')}
+                : _t('فحص', 'Test', 'Prüfen')}
             </span>
           </button>
 
@@ -423,24 +416,24 @@ export const GrainSettingsCard: React.FC = () => {
             onClick={handleSyncRecordings}
             disabled={!meta.enabled || !meta.hasToken}
             aria-disabled={isSyncing}
-            className="min-h-[44px] px-3.5 bg-surface-hover hover:bg-surface text-text-main border border-surface-border rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer aria-disabled:opacity-50 disabled:opacity-50 transition-colors"
+            className="min-h-[44px] px-2.5 bg-surface-hover hover:bg-surface text-text-main border border-surface-border rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer aria-disabled:opacity-50 disabled:opacity-50 transition-colors"
           >
             <RefreshCw className={`w-3.5 h-3.5 text-primary ${isSyncing ? 'animate-spin' : ''}`} />
             <span>
               {isSyncing
                 ? _t('جاري المزامنة...', 'Syncing...', 'Synchronisiere...')
-                : _t('مزامنة التسجيلات الآن', 'Sync Recordings Now', 'Aufnahmen jetzt synchronisieren')}
+                : _t('مزامنة', 'Sync', 'Sync')}
             </span>
           </button>
 
           <button
             type="button"
             onClick={() => setActiveTab('grainRecordings')}
-            className="min-h-[44px] px-3.5 bg-primary-soft hover:bg-primary/20 text-primary border border-primary-border rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
+            className="min-h-[44px] px-2.5 bg-primary-soft hover:bg-primary/20 text-primary border border-primary-border rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
           >
             <Video className="w-3.5 h-3.5" />
             <span>
-              {_t('فتح مكتبة تسجيلات الحصص', 'Open Grain Recordings Library', 'Aufzeichnungsbibliothek öffnen')}
+              {_t('المكتبة', 'Library', 'Bibliothek')}
             </span>
           </button>
 
@@ -449,13 +442,13 @@ export const GrainSettingsCard: React.FC = () => {
               type="button"
               onClick={handleDisconnect}
               aria-disabled={isDisconnecting}
-              className="min-h-[44px] px-3.5 hover:bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/30 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer aria-disabled:opacity-50 disabled:opacity-50 ms-auto transition-colors"
+              className="min-h-[44px] px-2.5 hover:bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/30 rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer aria-disabled:opacity-50 disabled:opacity-50 ms-auto transition-colors"
             >
               <Trash2 className="w-3.5 h-3.5" />
               <span>
                 {isDisconnecting
                   ? _t('جاري الفصل...', 'Disconnecting...', 'Trennen...')
-                  : _t('فصل الحساب', 'Disconnect', 'Trennen')}
+                  : _t('فصل', 'Disconnect', 'Trennen')}
               </span>
             </button>
           )}
@@ -463,29 +456,29 @@ export const GrainSettingsCard: React.FC = () => {
       </form>
 
       {/* Recording Mirror Provider */}
-      <div className="space-y-2 pt-2.5 border-t border-surface-border">
+      <div className="space-y-1.5 pt-2 border-t border-surface-border">
         <div className="text-xs font-bold text-text-main">
-          {_t('مرآة التسجيلات (Recording Mirror):', 'Recording mirror:', 'Aufnahme-Spiegel:')}
+          {_t('الرفع على:', 'Upload to:', 'Hochladen auf:')}
         </div>
-        <div role="radiogroup" aria-label={_t('مرآة التسجيلات', 'Recording mirror', 'Aufnahme-Spiegel')} className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+        <div role="radiogroup" aria-label={_t('مرآة التسجيلات', 'Recording mirror', 'Aufnahme-Spiegel')} className="grid grid-cols-2 gap-1.5">
           {(
             [
               {
                 value: 'youtube' as MirrorProvider,
                 label: _t('يوتيوب', 'YouTube', 'YouTube'),
                 note: _t(
-                  'الفيديوهات الطويلة تحتاج تحقق برقم الهاتف',
-                  'Long videos need phone verification',
-                  'Lange Videos brauchen Telefon-Verifizierung'
+                  'تحقق برقم الهاتف للطويل',
+                  'Phone check for long videos',
+                  'Telefonprüfung für lange Videos'
                 )
               },
               {
                 value: 'dailymotion' as MirrorProvider,
                 label: _t('ديليموشن', 'Dailymotion', 'Dailymotion'),
                 note: _t(
-                  'يعمل الآن بدون تحقق، مع إعلانات قبل الفيديو',
-                  'Works now without verification, with ads before the video',
-                  'Funktioniert jetzt ohne Verifizierung, mit Werbung vor dem Video'
+                  'بدون تحقق · إعلانات',
+                  'No verification · ads',
+                  'Ohne Prüfung · Werbung'
                 )
               }
             ] as const
@@ -523,18 +516,18 @@ export const GrainSettingsCard: React.FC = () => {
       </div>
 
       {/* Hairline-Divided Metadata Strip: Scope, Last Sync, Runtime */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 rounded-xl bg-surface-hover/50 border border-surface-border divide-y sm:divide-y-0 sm:divide-x divide-surface-border overflow-hidden text-xs">
-        <div className="p-2.5">
+      <div className="grid grid-cols-3 rounded-lg bg-surface-hover/50 border border-surface-border divide-x divide-surface-border overflow-hidden text-xs">
+        <div className="p-2 min-w-0">
           <span className="text-[11px] text-text-muted font-medium block">
-            {_t('نطاق التوكن (Scope):', 'Token Scope:', 'Token-Bereich:')}
+            {_t('النطاق', 'Scope', 'Bereich')}
           </span>
           <span className="font-mono font-bold text-text-main mt-0.5 block truncate">
             {meta.tokenScope || _t('غير متاح', 'N/A', 'N/A')}
           </span>
         </div>
-        <div className="p-2.5">
+        <div className="p-2 min-w-0">
           <span className="text-[11px] text-text-muted font-medium block">
-            {_t('آخر مزامنة ناجحة:', 'Last Successful Sync:', 'Letzte Synchronisierung:')}
+            {_t('آخر مزامنة', 'Last sync', 'Letzter Sync')}
           </span>
           <span className="font-mono font-bold text-text-main mt-0.5 block tabular-nums">
             {meta.lastSuccessfulSyncAt
@@ -542,9 +535,9 @@ export const GrainSettingsCard: React.FC = () => {
               : _t('لم تتم بعد', 'Never', 'Noch nie')}
           </span>
         </div>
-        <div className="p-2.5">
+        <div className="p-2 min-w-0">
           <span className="text-[11px] text-text-muted font-medium block">
-            {_t('بيئة التخزين الآمن:', 'Secure Storage Runtime:', 'Sichere Laufzeitumgebung:')}
+            {_t('التخزين', 'Storage', 'Speicher')}
           </span>
           <span className="font-mono font-bold text-text-main uppercase mt-0.5 block">
             {meta.runtime} {meta.secureStorageAvailable ? '✓' : '✗'}
@@ -571,16 +564,13 @@ export const GrainSettingsCard: React.FC = () => {
       {/* Account Capability Matrix */}
       <div className="space-y-1.5 pt-1">
         <div className="text-xs font-bold text-text-main flex items-center justify-between gap-2 flex-wrap">
-          <span>{_t('حالة قدرات حساب Grain الفعلي:', 'Account Capability Status:', 'Konto-Funktionsstatus:')}</span>
-          <span className="text-[11px] text-text-muted font-normal">
-            {_t('لا يتم عرض أي ميزة كمتاحة إلا بعد اختبارها فعلياً', 'Only verified features are shown as Available', 'Nur getestete Funktionen werden als verfügbar markiert')}
-          </span>
+          <span>{_t('قدرات الحساب', 'Capabilities', 'Funktionen')}</span>
         </div>
         <div className="border border-surface-border rounded-xl divide-y divide-surface-border overflow-hidden text-xs">
           {capabilityRows.map((row, idx) => (
             <div
               key={idx}
-              className="px-3 py-2 bg-surface flex items-center justify-between gap-2 hover:bg-surface-hover/40"
+              className="px-2.5 py-1.5 bg-surface flex items-center justify-between gap-2 hover:bg-surface-hover/40"
             >
               <span className="text-[11px] font-medium text-text-main">{row.label}</span>
               {renderCapabilityStatus(row.state)}
@@ -592,11 +582,7 @@ export const GrainSettingsCard: React.FC = () => {
         {meta.lastDiagnostics && meta.lastDiagnostics.length > 0 && (
           <details className="pt-1 group">
             <summary className="text-[11px] font-semibold text-text-muted hover:text-text-main cursor-pointer select-none py-1">
-              {_t(
-                'تشخيص اكتشاف التسجيلات (Tests A–D — عرض التفاصيل الفنية)',
-                'Recording Discovery Diagnostics (Tests A–D — technical log)',
-                'Aufnahme-Erkennungsdiagnose (Tests A–D — Details)'
-              )}
+              {_t('التشخيص (A–D)', 'Diagnostics (A–D)', 'Diagnose (A–D)')}
             </summary>
             <div className="mt-1.5 border border-surface-border rounded-xl divide-y divide-surface-border overflow-hidden text-[11px] font-mono">
               {meta.lastDiagnostics.map((step) => (
