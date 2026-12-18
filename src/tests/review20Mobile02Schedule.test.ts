@@ -26,17 +26,17 @@ const quickLesson = read('src/components/AddQuickLessonModal.tsx');
 const count = (s: string, re: RegExp) => (s.match(re) || []).length;
 
 // Toolbar arrows + view tabs are 44px targets.
-assert.equal(count(schedule, /w-9 h-9 shrink-0 flex items-center justify-center rounded-lg bg-surface-hover/g), 2,
-  'prev/next arrows compact 36px (Abdo 2026-12-18)');
-assert.equal(count(schedule, /px-3 h-9 rounded-md transition-all/g), 3,
-  'day/week/month tabs compact 36px');
+assert.equal(count(schedule, /w-8 h-8 shrink-0 flex items-center justify-center rounded-lg bg-surface-hover/g), 2,
+  'prev/next arrows compact 32px (Abdo 2026-12-18 top section still big)');
+assert.equal(count(schedule, /px-2 h-8 rounded-md transition-all/g), 3,
+  'day/week/month tabs compact 32px');
 assert.ok(!schedule.includes('w-7 h-7 sm:w-8 sm:h-8'),
   'old 28px toolbar arrow class remains');
 
 // Lesson-card icon actions are 44px (call/whatsapp/queue/reminder/
 // reschedule/delete = 6 buttons).
-assert.equal(count(schedule, /w-8 h-8 shrink-0 flex items-center justify-center/g), 6,
-  'lesson card icon actions compact 32px single row');
+assert.equal(count(schedule, /w-7 h-7 shrink-0 flex items-center justify-center/g), 6,
+  'lesson card icon actions compact 28px second row, name full width');
 assert.ok(!schedule.includes('p-1.5 text-text-muted hover:text-primary hover:bg-primary-soft rounded-lg'),
   'old 26px card action class remains');
 

@@ -314,7 +314,7 @@ async function main() {
     assert.ok(view.includes('grid grid-cols-2 lg:grid-cols-5'), 'filters wrap 2-col mobile');
     assert.ok(!view.includes('sm:w-auto px-2.5 py-1.5 bg-surface-hover/70'), 'selects full width');
     assert.ok(view.includes('scroll-px-2'), 'chip rows scroll padding');
-    assert.ok(view.includes('leading-tight text-center break-words'), 'hub tabs wrap');
+    assert.ok(view.includes('leading-tight text-center whitespace-nowrap min-w-0'), 'hub tabs compact nowrap (device compact revert)');
   });
 
 

@@ -9,7 +9,6 @@ import android.content.SharedPreferences;
 import android.net.Uri;
 import android.widget.RemoteViews;
 import java.util.Calendar;
-import java.util.TimeZone;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -117,7 +116,7 @@ public class PrayerTimesWidget extends AppWidgetProvider {
         try {
             if (android.os.Build.VERSION.SDK_INT < 24) return "";
             android.icu.util.IslamicCalendar cal = new android.icu.util.IslamicCalendar();
-            cal.setTimeZone(TimeZone.getTimeZone("Africa/Cairo"));
+            cal.setTimeZone(android.icu.util.TimeZone.getTimeZone("Africa/Cairo"));
             cal.setTimeInMillis(System.currentTimeMillis());
             int day = cal.get(Calendar.DAY_OF_MONTH);
             int month = cal.get(Calendar.MONTH); // 0-based
