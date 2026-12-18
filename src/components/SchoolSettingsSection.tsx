@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
+import { useLocalToast } from '../shared/useLocalToast';
 import { SchoolSettings, SchoolDayPresence, SchoolPeriodSettings, StageManager, StageSecretary } from '../types';
 import { 
   Clock, Calendar, BookOpen, Save, CheckCircle2, 
@@ -13,8 +14,10 @@ import {
 import {
   validateSchoolLogoFile,
   downscaleSchoolLogoDataUrl,
+  schoolLogoDimensionsTooLargeMessage,
   SCHOOL_LOGO_MAX_BYTES
 } from '../utils/schoolLogoUpload';
+import { isImageDimensionsTooLargeError } from '../utils/fileImportGuards';
 
 interface Props {
   onBack?: () => void;
@@ -107,7 +110,7 @@ export const SchoolSettingsSection: React.FC<Props> = ({ onBack }) => {
     setCustomDurations({});
   };
   
-  const [showToast, setShowToast] = useState(false);
+  const { toastMsg, showToast } = useLocalToast(3000); // pass8 P3-2
   // N9-C6: rejection feedback for the logo upload (type/size validation).
   const [logoError, setLogoError] = useState('');
   const isRtl = language === 'ar';
@@ -154,11 +157,31 @@ export const SchoolSettingsSection: React.FC<Props> = ({ onBack }) => {
       return;
     }
     setLogoError('');
+    const input = e.target;
     const reader = new FileReader();
     reader.onload = async (event) => {
       if (event.target?.result) {
         const base64Data = event.target.result as string;
-        setSchoolLogoUrl(await downscaleSchoolLogoDataUrl(base64Data, file.type));
+        try {
+          // Only replace the logo on success — an over-cap-dimension
+          // refusal (pass9 #5) preserves the previous logo untouched.
+          setSchoolLogoUrl(await downscaleSchoolLogoDataUrl(base64Data, file.type));
+        } catch (err) {
+          if (isImageDimensionsTooLargeError(err)) {
+            const dims = err as { width?: unknown; height?: unknown };
+            setLogoError(
+              schoolLogoDimensionsTooLargeMessage({
+                width: typeof dims.width === 'number' ? dims.width : 0,
+                height: typeof dims.height === 'number' ? dims.height : 0
+              })
+            );
+          } else {
+            setLogoError(
+              _t('تعذّرت قراءة صورة الشعار', 'Could not read the logo image', 'Logo-Bild konnte nicht gelesen werden')
+            );
+          }
+          input.value = '';
+        }
       }
     };
     reader.readAsDataURL(file);
@@ -246,19 +269,18 @@ export const SchoolSettingsSection: React.FC<Props> = ({ onBack }) => {
       schoolSettings: updatedSchoolSettings
     });
 
-    setShowToast(true);
-    setTimeout(() => {
-      setShowToast(false);
-    }, 3000);
+    showToast(_t('تم حفظ إعدادات المدرسة بنجاح!', 'School settings saved successfully!', 'Schuleinstellungen erfolgreich gespeichert!'));
   };
 
   return (
     <div className="space-y-4" id="school-settings-container">
       {/* Save Toast Banner */}
-      {showToast && (
-        <div className="fixed top-5 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 bg-emerald-600 text-white px-4 py-2.5 rounded-xl shadow-lg font-bold text-xs animate-bounce" id="school-toast-alert">
+      {/* Pass7 P3-1: persistent empty live region; visual toast below is aria-hidden */}
+      <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">{toastMsg ?? ''}</div>
+      {toastMsg && (
+        <div aria-hidden="true" className="fixed top-5 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 bg-emerald-600 text-white px-4 py-2.5 rounded-xl shadow-lg font-bold text-xs animate-bounce" id="school-toast-alert">
           <CheckCircle2 className="w-4 h-4" />
-          <span>{_t('تم حفظ إعدادات المدرسة بنجاح!', 'School settings saved successfully!', 'Schuleinstellungen erfolgreich gespeichert!')}</span>
+          <span>{toastMsg}</span>
         </div>
       )}
 

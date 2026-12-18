@@ -1,5 +1,6 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useApp } from '../context/AppContext';
+import { useLocalToast } from '../shared/useLocalToast';
 import { AppLanguage, Lesson } from '../types';
 import {
   User,
@@ -71,7 +72,7 @@ import { getDownloadedFilesRegistry } from '../services/downloadedFilesService';
 import { loadZoomUiMeta } from '../services/zoomService';
 import { loadGrainIntegrationMeta } from '../services/grainService';
 import { getPendingHomeworkSyncCount } from '../shared/homeworkStorageSync';
-import { BACK_STEP_EVENT } from '../shared/backNavigation';
+import { BACK_STEP_EVENT, getDismissableOverlays } from '../shared/backNavigation';
 import { APP_BUILD_NUMBER, formatAppBuildTimestamp, getRuntimeAppInfo } from '../shared/appVersion';
 import { getOtaDiagnostic } from '../shared/otaUpdate';
 import { TeacherCrestLogo } from '../shared/components/TeacherCrestLogo';
@@ -158,20 +159,26 @@ export const SettingsView: React.FC = () => {
     lastBackupTime
   } = useApp();
 
-  const [activeCategory, setActiveCategory] = useState<SettingsCategory | null>(() => {
+  // Deep-link from elsewhere in the app: the updater banner /
+  // notification sets this to 'about', the Recordings "Configure Grain"
+  // button sets it to 'grain'. Captured and consumed ONCE here, before
+  // both states below read it (the category initializer used to delete
+  // it, so the integration tab never saw 'grain' and Zoom showed).
+  const [initialPendingCategory] = useState<string | null>(() => {
     try {
-      // Deep-link from elsewhere in the app (see App.tsx): the updater
-      // banner / notification sets this to 'about', the integrations
-      // entry sets it to 'grain'. Consumed once on mount.
       const pending = (window as any).__glueckPendingSettingsCategory;
-      if (pending === 'grain' || pending === 'about') {
-        delete (window as any).__glueckPendingSettingsCategory;
-        return pending;
-      }
+      delete (window as any).__glueckPendingSettingsCategory;
+      return pending === 'grain' || pending === 'zoom' || pending === 'about' ? pending : null;
     } catch {}
     return null;
   });
-  const [integrationTab, setIntegrationTab] = useState<'zoom' | 'grain'>('zoom');
+  const [activeCategory, setActiveCategory] = useState<SettingsCategory | null>(
+    // 'zoom' and 'grain' are tabs of the one integrations category.
+    () => (initialPendingCategory === 'zoom' ? 'grain' : (initialPendingCategory as SettingsCategory | null)) ?? null
+  );
+  const [integrationTab, setIntegrationTab] = useState<'zoom' | 'grain'>(
+    () => (initialPendingCategory === 'grain' ? 'grain' : 'zoom')
+  );
   const [searchQuery, setSearchQuery] = useState('');
   const [showClearConfirm, setShowClearConfirm] = useState(false);
   const [isWiping, setIsWiping] = useState(false); // S7-69: before back-step effect (deps TDZ)
@@ -179,6 +186,11 @@ export const SettingsView: React.FC = () => {
   const [isContactsModalOpen, setIsContactsModalOpen] = useState(false);
   const [biweeklyCleanupPreview, setBiweeklyCleanupPreview] = useState<Lesson[] | null>(null);
   const [isBiweeklyCleanupLoading, setIsBiweeklyCleanupLoading] = useState(false);
+  // Pass8 P3-3: synchronous re-entry guards for the aria-disabled
+  // cleanup/wipe buttons (state alone lags a same-tick double tap;
+  // the destructive wipe must never run twice or auto-run).
+  const biweeklyCleanupBusyRef = useRef(false);
+  const wipingRef = useRef(false);
 
   // Live overview signals
   const [cloudUser, setCloudUser] = useState<any>(() => getActiveCloudUser());
@@ -234,20 +246,26 @@ export const SettingsView: React.FC = () => {
   }, []);
 
   const handleOpenBiweeklyCleanupPreview = async () => {
+    // Pass8 P3-3: aria-disabled (not disabled) keeps focus; guard here.
+    if (biweeklyCleanupBusyRef.current) return;
+    biweeklyCleanupBusyRef.current = true;
     setIsBiweeklyCleanupLoading(true);
     try {
       const items = await previewInvalidBiweeklyAutoLessons();
       setBiweeklyCleanupPreview(items);
     } finally {
+      biweeklyCleanupBusyRef.current = false;
       setIsBiweeklyCleanupLoading(false);
     }
   };
 
   const handleConfirmBiweeklyCleanup = async () => {
+    if (biweeklyCleanupBusyRef.current) return; // pass8 P3-3 guard
     if (!biweeklyCleanupPreview || biweeklyCleanupPreview.length === 0) {
       setBiweeklyCleanupPreview(null);
       return;
     }
+    biweeklyCleanupBusyRef.current = true;
     setIsBiweeklyCleanupLoading(true);
     try {
       const ids = biweeklyCleanupPreview.map((l) => l.id);
@@ -261,6 +279,7 @@ export const SettingsView: React.FC = () => {
         )
       );
     } finally {
+      biweeklyCleanupBusyRef.current = false;
       setIsBiweeklyCleanupLoading(false);
     }
   };
@@ -327,6 +346,42 @@ export const SettingsView: React.FC = () => {
     };
   }, [activeCategory, searchQuery, showClearConfirm, showDataHealthCenterModal, isContactsModalOpen, biweeklyCleanupPreview, isColorPickerModalOpen, isManagingMessages, isAddMsgModalOpen, editingMsg, deletingMsgId, showRestoreDefaultsConfirm, isWiping]);
 
+  // Pass10 P3-2: desktop Escape cancels this view's overlay confirms
+  // exactly like Android Back / their Cancel buttons (the wipe confirm
+  // was the odd destructive dialog Escape could not dismiss). Render
+  // order is restore-defaults → wipe → cleanup-preview, so check in
+  // reverse: only the topmost confirm answers, and mid-wipe Escape is
+  // a handled no-op, never a cancel under the running wipe.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (!showClearConfirm && !showRestoreDefaultsConfirm && biweeklyCleanupPreview === null) return;
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      // A drill-in page over Settings (confirm hidden beneath it) or
+      // any dismissable modal over the confirm (add-modal, search,
+      // Data Health…) owns this press — these confirms have no X, so
+      // they never count in getDismissableOverlays themselves. Without
+      // this, one Escape would close two layers at once.
+      if (typeof document !== 'undefined'
+        && (document.querySelector('[data-drill-in-page]')
+          || getDismissableOverlays(document).length > 0)) {
+        return;
+      }
+      event.preventDefault();
+      if (biweeklyCleanupPreview !== null) {
+        setBiweeklyCleanupPreview(null);
+      } else if (showClearConfirm) {
+        if (!isWiping && !wipingRef.current) setShowClearConfirm(false);
+      } else if (showRestoreDefaultsConfirm) {
+        setShowRestoreDefaultsConfirm(false);
+      }
+    };
+    window.addEventListener('keydown', onEscape);
+    return () => {
+      window.removeEventListener('keydown', onEscape);
+    };
+  }, [showClearConfirm, showRestoreDefaultsConfirm, biweeklyCleanupPreview, isWiping]);
+
   // Payment Profile Fields
   const [phone, setPhone] = useState(profile.phone || '');
   const [instaPayId, setInstaPayId] = useState(profile.instaPayId || '');
@@ -386,15 +441,14 @@ export const SettingsView: React.FC = () => {
   // UI Toast & Modal States
   const [copiedPaymentDetails, setCopiedPaymentDetails] = useState(false);
   const [copiedTemplateText, setCopiedTemplateText] = useState(false);
-  const [savedSuccessToast, setSavedSuccessToast] = useState(false);
+  const { toastMsg: savedSuccessToast, showToast: showSavedSuccessToast } = useLocalToast(3000); // pass8 P3-2
 
   const isRtl = language === 'ar';
   const BackIcon = isRtl ? ArrowRight : ArrowLeft;
   const ForwardChevron = isRtl ? ChevronLeft : ChevronRight;
 
   const triggerSaveToast = () => {
-    setSavedSuccessToast(true);
-    setTimeout(() => setSavedSuccessToast(false), 3000);
+    showSavedSuccessToast(t('settings_save_success'));
   };
 
   const handleSharePaymentInfo = () => {
@@ -666,7 +720,7 @@ export const SettingsView: React.FC = () => {
       ),
       icon: BookOpen,
       metaText: profile.schoolSettings?.schoolName
-        ? profile.schoolSettings.schoolName.slice(0, 14)
+        ? profile.schoolSettings.schoolName
         : _t('المدرسة', 'School', 'Schule'),
       keywords: 'school hod periods arrival departure schedule مدرسة قسم حصص حضور انصراف جدول'
     },
@@ -773,7 +827,7 @@ export const SettingsView: React.FC = () => {
         }`}
       >
         {/* Pinned search + status strip */}
-        <div className="sticky top-0 z-10 space-y-2 bg-background/95 backdrop-blur pb-1">
+        <div className="sticky top-0 z-20 space-y-2 bg-background pt-1 pb-2 shadow-[0_8px_12px_-10px_rgba(0,0,0,0.35)]">
           <label className="flex items-center gap-2 bg-surface border border-surface-border rounded-2xl px-3 min-h-[48px]">
             <Search className="w-4 h-4 text-primary shrink-0" />
             <input
@@ -814,7 +868,9 @@ export const SettingsView: React.FC = () => {
               <div className="bg-surface border border-surface-border rounded-2xl overflow-hidden divide-y divide-surface-border/70 shadow-2xs">
                 {group.items.map((item) => {
                   const IconComponent = item.icon;
-                  const isActive = activeCategory === item.id;
+                  const isActive = item.id === 'zoom' || item.id === 'grain'
+                    ? activeCategory === 'grain' && integrationTab === item.id
+                    : activeCategory === item.id;
                   return (
                     <button
                       key={item.id}
@@ -881,7 +937,7 @@ export const SettingsView: React.FC = () => {
       <div className={`w-full flex-1 min-w-0 ${activeCategory === null ? 'hidden lg:block' : 'block'}`}>
         {activeCategory === null ? (
           /* Desktop Smart Overview Dashboard */
-          <div className="hidden lg:flex flex-col gap-4 animate-fade-in">
+          <div className="hidden lg:flex flex-col gap-4 animate-fade-in min-h-[55vh]">
             {/* Quick Settings Overview Grid */}
             <div className="grid grid-cols-1 xl:grid-cols-3 gap-3">
               <button
@@ -1287,13 +1343,13 @@ export const SettingsView: React.FC = () => {
                                   <div
                                     className={`w-9 h-9 rounded-full flex items-center justify-center shadow-xs relative transition-transform duration-150 group-hover:scale-110 active:scale-95 ${
                                       isSelected
-                                        ? 'ring-2 ring-offset-2 ring-offset-surface scale-105'
-                                        : 'opacity-90 hover:opacity-100 border border-black/10 dark:border-white/20'
+                                        ? 'ring-2 ring-offset-2 ring-offset-surface scale-105 border-2 border-slate-300 dark:border-white/40'
+                                        : 'opacity-90 hover:opacity-100 border-2 border-slate-300 dark:border-white/30'
                                     }`}
                                     style={
                                       {
                                         backgroundColor: shade.hex,
-                                        ...(isSelected ? { '--tw-ring-color': shade.hex } : {})
+                                        ...(isSelected ? { '--tw-ring-color': getContrastTextColor(shade.hex) === '#000000' ? '#94a3b8' : shade.hex } : {})
                                       } as React.CSSProperties
                                     }
                                   >
@@ -1521,10 +1577,12 @@ export const SettingsView: React.FC = () => {
                       </div>
                     </div>
 
+                    {/* Pass8 P3-2: persistent live region; visual aria-hidden */}
+                    <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">{savedSuccessToast ?? ''}</div>
                     {savedSuccessToast && (
-                      <div className="bg-primary text-primary-fg text-xs font-bold p-2.5 rounded-xl flex items-center justify-center gap-2 animate-scale-up">
+                      <div aria-hidden="true" className="bg-primary text-primary-fg text-xs font-bold p-2.5 rounded-xl flex items-center justify-center gap-2 animate-scale-up">
                         <CheckCircle2 className="w-4 h-4" />
-                        <span>{t('settings_save_success')}</span>
+                        <span>{savedSuccessToast}</span>
                       </div>
                     )}
 
@@ -1683,10 +1741,12 @@ export const SettingsView: React.FC = () => {
                       </div>
                     </div>
 
+                    {/* Pass8 P3-2: persistent live region; visual aria-hidden */}
+                    <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">{savedSuccessToast ?? ''}</div>
                     {savedSuccessToast && (
-                      <div className="bg-primary text-primary-fg text-xs font-bold p-2.5 rounded-xl flex items-center justify-center gap-2 animate-scale-up">
+                      <div aria-hidden="true" className="bg-primary text-primary-fg text-xs font-bold p-2.5 rounded-xl flex items-center justify-center gap-2 animate-scale-up">
                         <CheckCircle2 className="w-3.5 h-3.5" />
-                        <span>{t('settings_save_success')}</span>
+                        <span>{savedSuccessToast}</span>
                       </div>
                     )}
 
@@ -2040,8 +2100,8 @@ export const SettingsView: React.FC = () => {
                   <button
                     type="button"
                     onClick={handleOpenBiweeklyCleanupPreview}
-                    disabled={isBiweeklyCleanupLoading}
-                    className="w-full min-h-[44px] bg-surface-hover/50 hover:bg-surface-hover text-text-main border border-surface-border font-bold text-xs py-2.5 px-4 rounded-xl transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+                    aria-disabled={isBiweeklyCleanupLoading}
+                    className={`w-full min-h-[44px] bg-surface-hover/50 hover:bg-surface-hover text-text-main border border-surface-border font-bold text-xs py-2.5 px-4 rounded-xl transition-all flex items-center justify-center gap-2 ${isBiweeklyCleanupLoading ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}
                   >
                     <Calendar className="w-4 h-4 text-amber-500" />
                     <span>
@@ -2419,29 +2479,36 @@ export const SettingsView: React.FC = () => {
             <div className="flex items-center gap-2 pt-1">
               <button
                 type="button"
-                onClick={() => setShowClearConfirm(false)}
-                disabled={isWiping}
-                className="flex-1 min-h-[44px] py-2 bg-surface-hover border border-surface-border text-text-main rounded-xl font-bold text-xs cursor-pointer disabled:opacity-50"
+                onClick={() => { if (!isWiping) setShowClearConfirm(false); }}
+                aria-disabled={isWiping}
+                className={`flex-1 min-h-[44px] py-2 bg-surface-hover border border-surface-border text-text-main rounded-xl font-bold text-xs ${isWiping ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
               >
                 {t('cancel')}
               </button>
               <button
                 type="button"
-                disabled={isWiping}
+                aria-disabled={isWiping}
                 onClick={async () => {
+                  // Pass8 P3-3: focus stays on the button while
+                  // wiping; re-activation is guarded, never auto-run.
+                  if (wipingRef.current) return;
+                  wipingRef.current = true;
                   setIsWiping(true);
                   try {
                     await clearAllData();
                   } catch (err) {
                     console.error('Data wipe failed:', err);
                     triggerToast(_t('تعذّر مسح البيانات — لم يُمسح شيء، أعد المحاولة.', 'Data wipe failed — nothing was deleted, please retry.', 'Löschen fehlgeschlagen — nichts wurde gelöscht.'));
+                    wipingRef.current = false;
                     setIsWiping(false);
                     return;
                   }
+                  wipingRef.current = false;
+                  setIsWiping(false);
                   setShowClearConfirm(false);
                   setActiveCategory(null);
                 }}
-                className="flex-1 min-h-[44px] py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-bold text-xs cursor-pointer shadow-2xs disabled:opacity-50"
+                className={`flex-1 min-h-[44px] py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-bold text-xs shadow-2xs ${isWiping ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
               >
                 {isWiping ? _t('جارٍ المسح…', 'Wiping…', 'Wird gelöscht…') : t('confirm')}
               </button>
@@ -2554,8 +2621,8 @@ export const SettingsView: React.FC = () => {
                 <button
                   type="button"
                   onClick={handleConfirmBiweeklyCleanup}
-                  disabled={isBiweeklyCleanupLoading}
-                  className="flex-1 min-h-[44px] py-2 bg-amber-500 hover:bg-amber-600 text-white rounded-xl font-bold text-xs cursor-pointer shadow-2xs disabled:opacity-60"
+                  aria-disabled={isBiweeklyCleanupLoading}
+                  className={`flex-1 min-h-[44px] py-2 bg-amber-500 hover:bg-amber-600 text-white rounded-xl font-bold text-xs shadow-2xs ${isBiweeklyCleanupLoading ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}
                 >
                   {_t('تأكيد', 'Confirm', 'Bestätigen')}
                 </button>

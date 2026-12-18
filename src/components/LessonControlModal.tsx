@@ -1,4 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { DrillInPageShell } from '../shared/components/DrillInPageShell';
+import { escapeBelongsToOverlayOverPage } from '../shared/backNavigation';
+import { useLocalToast } from '../shared/useLocalToast';
 import { useApp } from '../context/AppContext';
 import { storage } from '../services/storageService';
 import { Lesson, Student, AttendanceStatus, HomeworkStatus, PaymentStatus, LessonReport, StudentSessionPerformance, GrainLessonMetadata } from '../types';
@@ -8,7 +11,6 @@ import {
   Zap, UserPlus, XCircle, Ban, Edit2, Plus, ClipboardCheck, Wallet, Landmark,
   MessageCircle, Users, Copy, Trash2, RefreshCw, BookOpen, Link2
 } from 'lucide-react';
-import { ParentSummaryModal } from './ParentSummaryModal';
 import { StudentSessionPerformanceSelector } from './StudentSessionPerformanceSelector';
 import { ArabicParentReportModal } from './ArabicParentReportModal';
 import { CreateCertificateModal, buildOneTapCertificatePrefill } from './certificates/CreateCertificateModal';
@@ -22,7 +24,8 @@ import { LernstudioHomeworkModal } from '../shared/components/LernstudioHomework
 import { useSyncedHomeworkData } from '../hooks/useSyncedHomeworkData';
 import { resolveLinkedOnlineHomeworkForLesson } from '../utils/lessonHomeworkLinkUtils';
 import { getPendingHomeworkFollowUps } from '../utils/homeworkFollowUpUtils';
-import { buildWhatsAppUrl, whatsAppLinkTarget, openWhatsAppUrl, buildWhatsAppGroupUrl, formatWhatsAppPhone, resolveStudentWhatsAppContact } from '../utils/phoneUtils';
+import { buildWhatsAppUrl, whatsAppLinkTarget, openWhatsAppUrl, buildWhatsAppGroupUrl, copyTextThenOpenWhatsApp, formatWhatsAppPhone, resolveStudentWhatsAppContact } from '../utils/phoneUtils';
+import { resolveGroupInviteLink } from '../utils/reportCardShare';
 import { getTeacherArabicName, getTeacherEnglishName } from '../utils/teacherUtils';
 import { calculateSequentialSessionNumber, getLessonSessionNumber, computeStartingSessionNumberForTargetLesson, isGroupPerLesson, shouldShowLessonPaymentCollection, resolveEffectiveLessonPaid, isEffectivelyOnlineLesson, isEffectivelyOfflineLesson } from '../utils/lessonUtils';
 import { getMissingGradesGaps } from '../utils/gradesNudge';
@@ -395,7 +398,6 @@ export const LessonControlModal: React.FC = () => {
   const [isTimerRunning, setIsTimerRunning] = useState(false);
   const [showReportForm, setShowReportForm] = useState(false);
   const [isEditingReport, setIsEditingReport] = useState(false);
-  const [showParentSummaryModal, setShowParentSummaryModal] = useState(false);
   const [showArabicParentReportModal, setShowArabicParentReportModal] = useState(false);
   const [showGroupProfile, setShowGroupProfile] = useState(false);
 
@@ -492,7 +494,7 @@ export const LessonControlModal: React.FC = () => {
   // Cycle session override state
   const [isEditingSessionNumber, setIsEditingSessionNumber] = useState(false);
   const [customSessionNumber, setCustomSessionNumber] = useState<number | null>(null);
-  const [cycleSaveToast, setCycleSaveToast] = useState<string | null>(null);
+  const { toastMsg: cycleSaveToast, showToast: showCycleSaveToast, clearToast: clearCycleSaveToast } = useLocalToast(0); // pass8 P3-2
 
   // Payment Status & Receiving Account Controls (Integrated with Finance System)
   const [isLessonPaid, setIsLessonPaid] = useState<boolean>(selectedLesson?.paymentStatus === 'paid');
@@ -502,12 +504,12 @@ export const LessonControlModal: React.FC = () => {
   const [selectedReceivingAccountId, setSelectedReceivingAccountId] = useState<string>(() => {
     return resolveFinanceAccountId(undefined, financeAccounts);
   });
-  const [paymentToastMessage, setPaymentToastMessage] = useState<string | null>(null);
+  const { toastMsg: paymentToastMessage, showToast: showPaymentToast } = useLocalToast(3000); // pass8 P3-2
 
   useEffect(() => {
     setCustomSessionNumber(null);
     setIsEditingSessionNumber(false);
-    setCycleSaveToast(null);
+    clearCycleSaveToast();
   }, [selectedLesson?.id]);
 
   // Check pending follow-ups for this group
@@ -1099,7 +1101,7 @@ export const LessonControlModal: React.FC = () => {
       });
     }
 
-    setCycleSaveToast(_t(
+    showCycleSaveToast(_t(
       `✓ تم حفظ تعديل الحصة (${clampedNumber} من ${cycleTotalSessions}) وتطبيق التسلسل على جميع الحصص بنجاح`,
       `✓ Saved session (${clampedNumber}/${cycleTotalSessions}) & applied sequence to all lessons`,
       `✓ Sitzungsnummer (${clampedNumber}/${cycleTotalSessions}) gespeichert`
@@ -1137,8 +1139,7 @@ export const LessonControlModal: React.FC = () => {
     if (markPaid && selectedLesson) {
       const lessonIso = normalizeDateToISO(selectedLesson.date || '');
       if (lessonIso && lessonIso > formatLocalDate()) {
-        setPaymentToastMessage(_t('هذه الحصة لم تُدرَّس بعد — لا يمكن تسجيل سداد لها قبل موعدها', 'This lesson has not been taught yet — it cannot be marked paid before its date', 'Diese Stunde hat noch nicht stattgefunden – sie kann nicht vor ihrem Termin als bezahlt markiert werden.'));
-        setTimeout(() => setPaymentToastMessage(null), 3000);
+        showPaymentToast(_t('هذه الحصة لم تُدرَّس بعد — لا يمكن تسجيل سداد لها قبل موعدها', 'This lesson has not been taught yet — it cannot be marked paid before its date', 'Diese Stunde hat noch nicht stattgefunden – sie kann nicht vor ihrem Termin als bezahlt markiert werden.'), 3000);
         return;
       }
     }
@@ -1149,8 +1150,7 @@ export const LessonControlModal: React.FC = () => {
       // ("no price") the tap is refused with the price prompt instead of
       // recording a 0 payment. Marking pending is unaffected.
       if (markPaid && fee <= 0) {
-        setPaymentToastMessage(_t('لا يوجد سعر مسجّل لهذا الطالب — أدخل السعر قبل تعليمه مدفوع', 'This student has no price recorded — enter the price before marking them paid', 'Für diesen Schüler ist kein Preis hinterlegt – bitte zuerst den Preis eintragen.'));
-        setTimeout(() => setPaymentToastMessage(null), 3000);
+        showPaymentToast(_t('لا يوجد سعر مسجّل لهذا الطالب — أدخل السعر قبل تعليمه مدفوع', 'This student has no price recorded — enter the price before marking them paid', 'Für diesen Schüler ist kein Preis hinterlegt – bitte zuerst den Preis eintragen.'), 3000);
         return;
       }
       // F-P1-2: never fund an absent student. A 'paid' tap on a student
@@ -1169,12 +1169,11 @@ export const LessonControlModal: React.FC = () => {
       if (selectedLesson) {
         updateLessonPaymentStatus(selectedLesson.id, effectiveMarkPaid ? 'paid' : 'pending', effectiveMarkPaid ? fee : 0, targetAcc, stId, selectedLesson);
       }
-      setPaymentToastMessage(_t(
+      showPaymentToast(_t(
         effectiveMarkPaid ? `تم تسجيل سداد الطالب (${targetSt?.name}) بنجاح! ✓` : `تم تحويل حالة الطالب (${targetSt?.name}) إلى معلقة`,
         effectiveMarkPaid ? `Recorded payment for ${targetSt?.name}! ✓` : `Payment marked pending for ${targetSt?.name}`,
         effectiveMarkPaid ? `Zahlung für ${targetSt?.name} erfasst! ✓` : `Zahlung für ${targetSt?.name} ausstehend`
-      ));
-      setTimeout(() => setPaymentToastMessage(null), 3000);
+      ), 3000);
       return;
     }
 
@@ -1196,8 +1195,7 @@ export const LessonControlModal: React.FC = () => {
     // fee-less students one by one instead.
     const singleAmount = paymentAmountInput > 0 ? paymentAmountInput : (selectedLesson?.amountDue || 0);
     if (!isGroup && singleEffectiveMarkPaid && singleAmount <= 0) {
-      setPaymentToastMessage(_t('لا يوجد سعر مسجّل لهذه الحصة — أدخل السعر قبل تعليمها مدفوعة', 'This lesson has no price recorded — enter its price before marking it paid', 'Für diese Stunde ist kein Preis hinterlegt – bitte zuerst den Preis eintragen.'));
-      setTimeout(() => setPaymentToastMessage(null), 3000);
+      showPaymentToast(_t('لا يوجد سعر مسجّل لهذه الحصة — أدخل السعر قبل تعليمها مدفوعة', 'This lesson has no price recorded — enter its price before marking it paid', 'Für diese Stunde ist kein Preis hinterlegt – bitte zuerst den Preis eintragen.'), 3000);
       return;
     }
     setIsLessonPaid(isGroup ? markPaid : singleEffectiveMarkPaid);
@@ -1247,12 +1245,11 @@ export const LessonControlModal: React.FC = () => {
       toastPaid = singleEffectiveMarkPaid;
     }
 
-    setPaymentToastMessage(_t(
+    showPaymentToast(_t(
       toastPaid ? `تم تسجيل سداد ${amount} EGP في المالية بنجاح! ✓` : 'تم تحويل حالة السداد إلى معلقة (لم تسدد)',
       toastPaid ? `Recorded payment of ${amount} EGP in Finance! ✓` : 'Payment marked as pending',
       toastPaid ? `Zahlung von ${amount} EGP in Finanzen erfasst! ✓` : 'Zahlung als ausstehend markiert'
-    ));
-    setTimeout(() => setPaymentToastMessage(null), 3500);
+    ), 3500);
     if (markPaid) {
       try {
         /* confetti removed */
@@ -1281,17 +1278,21 @@ export const LessonControlModal: React.FC = () => {
   useEffect(() => {
     if (!selectedLesson) return;
     const nestedOpen =
-      showCancelPrompt || showParentSummaryModal || showArabicParentReportModal ||
+      showCancelPrompt || showArabicParentReportModal ||
       showGroupProfile || showOnlineHomeworkModal || showLessonReminderModal ||
       showFollowUpModal || Boolean(certificateStudent) || showGroupWhatsAppModal;
     if (nestedOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') closeLessonControl();
+      // Pass8 P3-1: any visible modal over the page owns Escape,
+      // including ones not in the nestedOpen list above.
+      if (e.key === 'Escape' && !escapeBelongsToOverlayOverPage()) {
+        closeLessonControl();
+      }
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
   }, [
-    selectedLesson, closeLessonControl, showCancelPrompt, showParentSummaryModal,
+    selectedLesson, closeLessonControl, showCancelPrompt,
     showArabicParentReportModal, showGroupProfile, showOnlineHomeworkModal,
     showLessonReminderModal, showFollowUpModal, certificateStudent, showGroupWhatsAppModal
   ]);
@@ -1308,9 +1309,10 @@ export const LessonControlModal: React.FC = () => {
   const handleWhatsAppClick = () => {
     if (isGroupLesson) {
       if (groupWhatsAppLink) {
-        let link = groupWhatsAppLink.trim();
-        if (!link.startsWith('http://') && !link.startsWith('https://')) {
-          link = `https://${link}`;
+        const link = resolveGroupInviteLink(groupWhatsAppLink.trim());
+        if (!link) {
+          inAppToast(_t('رابط مجموعة واتساب المحفوظ غير صالح — صحّحه أولاً. لم يُفتح شيء.', 'The saved WhatsApp group link is invalid — fix it first. Nothing was opened.', 'Der gespeicherte WhatsApp-Gruppenlink ist ungültig – bitte zuerst korrigieren. Nichts wurde geöffnet.'));
+          return;
         }
         openWhatsAppUrl(buildWhatsAppGroupUrl(link));
       } else {
@@ -1353,11 +1355,13 @@ export const LessonControlModal: React.FC = () => {
   };
 
   const handleSaveAndOpenGroupWhatsApp = () => {
-    let link = groupWhatsAppLinkInput.trim();
-    if (link && !link.startsWith('http://') && !link.startsWith('https://')) {
-      link = `https://${link}`;
+    const raw = groupWhatsAppLinkInput.trim();
+    const link = raw ? resolveGroupInviteLink(raw) : '';
+    if (raw && !link) {
+      inAppToast(_t('رابط مجموعة واتساب غير صالح — يجب أن يكون رابط دعوة chat.whatsapp.com. لم يُحفظ ولم يُفتح شيء.', 'The WhatsApp group link is invalid — it must be a chat.whatsapp.com invite link. Nothing was saved or opened.', 'Der WhatsApp-Gruppenlink ist ungültig – es muss ein chat.whatsapp.com-Einladungslink sein. Nichts wurde gespeichert oder geöffnet.'));
+      return;
     }
-    if (targetGroup?.id) {
+    if (targetGroup?.id && link) {
       updateGroup(targetGroup.id, { whatsAppGroupLink: link });
     }
     if (link) {
@@ -1366,24 +1370,19 @@ export const LessonControlModal: React.FC = () => {
     setShowGroupWhatsAppModal(false);
   };
 
-  const sendWhatsAppWithGroupCheck = (text: string) => {
+  const sendWhatsAppWithGroupCheck = async (text: string) => {
     if (isGroupLesson) {
-      try {
-        navigator.clipboard.writeText(text);
-      } catch (e) {
-        console.warn('Clipboard write failed:', e);
-      }
-
-      if (groupWhatsAppLink) {
-        openWhatsAppUrl(buildWhatsAppGroupUrl(groupWhatsAppLink));
-        return;
-      } else {
-        // Even if no group WhatsApp link is registered:
-        // Text is copied, and open WhatsApp so teacher can select the chat manually!
-        const url = buildWhatsAppUrl('', text);
-        openWhatsAppUrl(url);
+      const link = groupWhatsAppLink ? resolveGroupInviteLink(groupWhatsAppLink.trim()) : '';
+      if (groupWhatsAppLink && !link) {
+        inAppToast(_t('رابط مجموعة واتساب المحفوظ غير صالح — صحّحه أولاً. لم يُفتح شيء.', 'The saved WhatsApp group link is invalid — fix it first. Nothing was opened.', 'Der gespeicherte WhatsApp-Gruppenlink ist ungültig – bitte zuerst korrigieren. Nichts wurde geöffnet.'));
         return;
       }
+      // Review20 #9: open only after the copy succeeds.
+      const opened = await copyTextThenOpenWhatsApp(text, link ? buildWhatsAppGroupUrl(link) : buildWhatsAppUrl('', text));
+      if (!opened) {
+        inAppToast(_t('تعذّر نسخ النص — انسخه يدوياً قبل فتح الجروب. لم يُفتح شيء.', 'Could not copy the text — copy it manually before opening the group. Nothing was opened.', 'Text konnte nicht kopiert werden – bitte manuell kopieren. Nichts wurde geöffnet.'));
+      }
+      return;
     }
     const url = buildWhatsAppUrl(recipientPhone, text);
     openWhatsAppUrl(url);
@@ -1772,29 +1771,20 @@ export const LessonControlModal: React.FC = () => {
   };
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      data-modal="true"
-      onTouchStart={(e) => e.stopPropagation()}
-      onTouchMove={(e) => e.stopPropagation()}
-      onTouchEnd={(e) => e.stopPropagation()}
-      style={{ overscrollBehaviorY: 'contain' }}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) {
-          closeLessonControl();
-        }
-      }} 
-      className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 pb-0 overflow-hidden overscroll-contain"
+    <DrillInPageShell
+      pageId="lesson-report"
+      title={_t('تقرير الحصة', 'Lesson Report', 'Stundenbericht')}
+      onBack={closeLessonControl}
+      backLabel={_t('رجوع', 'Back', 'Zurück')}
+      width="narrow"
     >
       <div 
         onClick={(e) => e.stopPropagation()} 
         onTouchStart={(e) => e.stopPropagation()}
         onTouchMove={(e) => e.stopPropagation()}
         onTouchEnd={(e) => e.stopPropagation()}
-        className="bg-surface border border-surface-border rounded-t-[20px] sm:rounded-xl mb-0 w-full max-w-xl shadow-xl overflow-hidden animate-scale-up overscroll-contain flex flex-col max-h-[94dvh] sm:max-h-[90vh]"
+        className="bg-surface w-full flex-1 min-h-0 overflow-hidden overscroll-contain flex flex-col"
       >
-        <div className="w-8 h-1 bg-slate-200 dark:bg-slate-800 rounded-full mx-auto mt-1.5 mb-0.5 sm:hidden shrink-0" />
         {/* Top Header */}
         <div className="bg-surface border-b border-surface-border px-3 py-1.5 sm:p-2.5 flex items-center justify-between relative shrink-0">
           <div className="flex items-center gap-2 min-w-0">
@@ -1832,7 +1822,7 @@ export const LessonControlModal: React.FC = () => {
                   className="group/grouplink flex items-center gap-1 mt-0.5 max-w-full text-start cursor-pointer hover:opacity-95 active:scale-[0.99] transition-all"
                   title={_t('انقر لفتح قائمة وبيانات المجموعة', 'Click to open group details & profile', 'Klicken, um Gruppendetails zu öffnen')}
                 >
-                  <h2 className="text-xs sm:text-sm font-black tracking-tight text-text-main group-hover/grouplink:text-primary transition-colors truncate">
+                  <h2 dir="auto" title={selectedLesson.title} className="text-xs sm:text-sm font-black tracking-tight text-text-main group-hover/grouplink:text-primary transition-colors line-clamp-2 break-words text-start min-w-0">
                     {selectedLesson.title}
                   </h2>
                   <span className="inline-flex items-center justify-center w-4 h-4 rounded-md bg-primary/10 text-primary shrink-0 opacity-80 group-hover/grouplink:opacity-100 group-hover/grouplink:bg-primary group-hover/grouplink:text-white transition-all">
@@ -1845,17 +1835,10 @@ export const LessonControlModal: React.FC = () => {
             </div>
           </div>
 
-          <button
-            onClick={closeLessonControl}
-            aria-label={_t('إغلاق', 'Close', 'Schließen')}
-            className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center p-1 bg-surface-hover hover:bg-slate-200 dark:hover:bg-slate-800 text-text-muted hover:text-text-main rounded-full transition-colors cursor-pointer shrink-0"
-          >
-            <X className="w-4 h-4" />
-          </button>
         </div>
 
         {/* Modal Body */}
-        <div className="p-2.5 sm:p-3.5 space-y-2 sm:space-y-2.5 flex-1 min-h-0 overflow-y-auto font-sans pb-[max(16px,env(safe-area-inset-bottom,16px))]">
+        <div className="p-2.5 sm:p-3.5 space-y-2 sm:space-y-2.5 flex-1 min-h-0 overflow-y-auto overscroll-contain scroll-pb-[160px] font-sans pb-[max(16px,env(safe-area-inset-bottom,16px))]">
           {/* Homework Follow-Up Pending Banner */}
           {groupPendingFollowUp && !dismissFollowUpBanner && (
             <div className="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 p-2.5 rounded-lg flex items-center justify-between gap-2.5 mb-1.5">
@@ -2037,8 +2020,10 @@ export const LessonControlModal: React.FC = () => {
                                 </button>
                               ))}
                             </div>
+                            {/* Pass8 P3-2: persistent live region; visual aria-hidden */}
+                            <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">{cycleSaveToast ?? ''}</div>
                             {cycleSaveToast && (
-                              <div className="p-2 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 text-xs font-bold rounded-lg border border-emerald-200/60 dark:border-emerald-800/60 flex items-center gap-1.5 animate-scale-up">
+                              <div aria-hidden="true" className="p-2 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 text-xs font-bold rounded-lg border border-emerald-200/60 dark:border-emerald-800/60 flex items-center gap-1.5 animate-scale-up">
                                 <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
                                 <span>{cycleSaveToast}</span>
                               </div>
@@ -3056,9 +3041,10 @@ export const LessonControlModal: React.FC = () => {
                         </div>
                       )}
 
-                      {/* Feedback Toast Notice */}
+                      {/* Feedback Toast Notice — pass8 P3-2 live region */}
+                      <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">{paymentToastMessage ?? ''}</div>
                       {paymentToastMessage && (
-                        <div className="py-1 px-2.5 bg-emerald-500/10 border border-emerald-500/20 text-emerald-600 dark:text-emerald-400 rounded-lg text-[11px] font-black text-center animate-in fade-in">
+                        <div aria-hidden="true" className="py-1 px-2.5 bg-emerald-500/10 border border-emerald-500/20 text-emerald-600 dark:text-emerald-400 rounded-lg text-[11px] font-black text-center animate-in fade-in">
                           {paymentToastMessage}
                         </div>
                       )}
@@ -3115,7 +3101,7 @@ export const LessonControlModal: React.FC = () => {
                             >
                               {financeAccounts.filter(a => !a.deleted && a.isActive !== false).map(acc => (
                                 <option key={acc.id} value={acc.id}>
-                                  {acc.name} ({acc.currentBalance.toLocaleString()} {acc.currency || 'EGP'})
+                                  {acc.name} ({acc.currentBalance.toLocaleString('en-US')} {acc.currency || 'EGP'})
                                 </option>
                               ))}
                             </select>
@@ -3168,7 +3154,8 @@ export const LessonControlModal: React.FC = () => {
                         border + shadow so scrolling content never shows
                         through. The quiet red cancel line stays under Save
                         inside the bar, and the cancel prompt opens there. */}
-                    <div className="sticky bottom-0 -mx-2.5 sm:-mx-3.5 -mb-[max(16px,env(safe-area-inset-bottom,16px))] mt-2 px-2.5 sm:px-3.5 pt-2.5 pb-[max(10px,env(safe-area-inset-bottom,10px))] bg-surface border-t border-surface-border shadow-[0_-4px_16px_rgba(0,0,0,0.08)] z-10">
+                    <div className="sticky bottom-0 -mx-2.5 sm:-mx-3.5 -mb-[max(16px,env(safe-area-inset-bottom,16px))] mt-6 px-2.5 sm:px-3.5 pt-2.5 pb-[max(10px,env(safe-area-inset-bottom,10px))] bg-surface border-t border-surface-border shadow-[0_-4px_16px_rgba(0,0,0,0.08)] z-10">
+                      <div aria-hidden="true" className="pointer-events-none absolute -top-7 inset-x-0 h-7 bg-gradient-to-t from-surface to-transparent" />
                       <div className="flex items-center gap-2">
                       {isEditingReport && (
                         <button
@@ -3602,6 +3589,6 @@ export const LessonControlModal: React.FC = () => {
           onClose={() => setCertificateStudent(null)}
         />
       )}
-    </div>
+    </DrillInPageShell>
   );
 };

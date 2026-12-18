@@ -15,9 +15,10 @@
  */
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { DrillInPageShell } from '../../shared/components/DrillInPageShell';
 import {
   ScanSearch, Check, X, Trash2, AlertTriangle, ShieldCheck,
-  Banknote, HelpCircle, BookOpen, Eraser,
+  Banknote, HelpCircle, BookOpen, Eraser, ChevronLeft,
 } from 'lucide-react';
 import type { FinanceAccount, Student } from '../../types';
 import { freshShareBundleSize, type DuePaymentCycle } from '../../utils/paymentUtils';
@@ -122,6 +123,10 @@ export const AutoPaymentDetectionCard: React.FC<AutoPaymentDetectionCardProps> =
   const [pasteOpen, setPasteOpen] = useState(false);
   const [showMappings, setShowMappings] = useState(false);
   const [clearArmed, setClearArmed] = useState(false);
+  // Cards-to-pages: the tool lives on its own drill-in page; this
+  // component stays mounted in Finance so scan results / unconfirmed
+  // matches survive leaving and re-entering the page.
+  const [pageOpen, setPageOpen] = useState(false);
   // Review18 #4: dismissing a partially-recorded transfer needs a
   // second, warned tap — the first only arms it.
   const [dismissArmedRef, setDismissArmedRef] = useState<string | null>(null);
@@ -448,8 +453,39 @@ export const AutoPaymentDetectionCard: React.FC<AutoPaymentDetectionCardProps> =
     ));
   };
 
+  if (!pageOpen) {
+    return (
+      <button
+        type="button"
+        onClick={() => setPageOpen(true)}
+        aria-label={_t('كشف الدفع من الرسائل', 'Payment detection from messages', 'Zahlungserkennung aus Nachrichten')}
+        className="w-full bg-surface border border-surface-border rounded-xl p-3 shadow-2xs flex items-center justify-between gap-2 text-start cursor-pointer hover:bg-surface-hover transition-colors min-h-[44px]"
+      >
+        <span className="flex items-center gap-2 min-w-0">
+          <Banknote className="w-4 h-4 text-primary shrink-0" />
+          <span className="text-sm font-black truncate">
+            {_t('كشف الدفع من الرسائل', 'Payment detection from messages', 'Zahlungserkennung aus Nachrichten')}
+          </span>
+          {pending.length > 0 && (
+            <span className="bg-amber-500 text-white text-[10px] font-bold px-1.5 py-0.5 rounded-full shrink-0">
+              {pending.length}
+            </span>
+          )}
+        </span>
+        <ChevronLeft className="w-5 h-5 text-text-muted shrink-0 rtl:rotate-180" />
+      </button>
+    );
+  }
+
   return (
-    <div className="bg-surface border border-surface-border rounded-xl p-3 space-y-3 shadow-2xs">
+    <DrillInPageShell
+      pageId="auto-payment-detection"
+      title={_t('كشف الدفع من الرسائل', 'Payment detection from messages', 'Zahlungserkennung aus Nachrichten')}
+      onBack={() => setPageOpen(false)}
+      backLabel={_t('رجوع', 'Back', 'Zurück')}
+      width="wide"
+    >
+    <div className="bg-surface flex-1 min-h-0 overflow-y-auto p-3 space-y-3">
       <div className="flex items-center justify-between gap-2 flex-wrap">
         <div className="flex items-center gap-2">
           <Banknote className="w-4 h-4 text-primary shrink-0" />
@@ -947,5 +983,6 @@ export const AutoPaymentDetectionCard: React.FC<AutoPaymentDetectionCardProps> =
         )}
       </div>
     </div>
+    </DrillInPageShell>
   );
 };

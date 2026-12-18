@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useApp } from '../context/AppContext';
 import { Group, Student } from '../types';
 import { contactsSyncService } from '../services/contactsSyncService';
@@ -7,6 +7,7 @@ import {
   X, CheckCircle2, AlertTriangle, Smartphone, UserPlus, 
   RefreshCw, Check, ArrowRight, Download, Edit3, ShieldCheck, Sparkles 
 } from 'lucide-react';
+import { useLocalToast } from '../shared/useLocalToast';
 
 interface NewGroupContactsPromptModalProps {
   group: Group;
@@ -42,7 +43,24 @@ export const NewGroupContactsPromptModal: React.FC<NewGroupContactsPromptModalPr
   }>>([]);
 
   const [isProcessing, setIsProcessing] = useState(false);
-  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  // Pass9 P3-5: sequenced status toast + persistent live region.
+  // Progress messages use duration 0 (stay until the result replaces
+  // them); results/errors carry their own expiry.
+  const { toastMsg: statusMessage, showToast: showStatusToast, clearToast: clearStatusToast } = useLocalToast(3500);
+  // Pass10 P3-4: errors announce assertively under a red banner —
+  // they used to ride the polite region under a green check icon.
+  const { toastMsg: errorMessage, showToast: showErrorToast, clearToast: clearErrorToast } = useLocalToast(3500);
+  const showStatusMessage = (msg: string, durationMs?: number) => {
+    clearErrorToast();
+    showStatusToast(msg, durationMs);
+  };
+  const showStatusError = (msg: string, durationMs?: number) => {
+    clearStatusToast();
+    showErrorToast(msg, durationMs);
+  };
+  const clearStatusMessage = () => { clearStatusToast(); clearErrorToast(); };
+  // Pass10 P3-5: aria-disabled keeps focus; synchronous guard.
+  const processingRef = useRef(false);
   const [createdPhones, setCreatedPhones] = useState<Set<string>>(new Set());
   const [updatedIds, setUpdatedIds] = useState<Set<string>>(new Set());
 
@@ -67,8 +85,10 @@ export const NewGroupContactsPromptModal: React.FC<NewGroupContactsPromptModalPr
 
   // Create single contact
   const handleCreateContact = async (item: { proposedName: string; phone: string; note?: string }) => {
+    if (processingRef.current) return;
+    processingRef.current = true;
     setIsProcessing(true);
-    setStatusMessage(_t('جاري الحفظ في الهاتف...', 'Saving to phone...', 'Wird gespeichert...'));
+    showStatusMessage(_t('جاري الحفظ في الهاتف...', 'Saving to phone...', 'Wird gespeichert...'), 0);
     try {
       const res = await contactsSyncService.createContact({
         displayName: item.proposedName,
@@ -77,25 +97,25 @@ export const NewGroupContactsPromptModal: React.FC<NewGroupContactsPromptModalPr
       });
       if (res.success) {
         setCreatedPhones(prev => new Set(prev).add(item.phone));
-        setStatusMessage(_t('تم حفظ جهة الاتصال بنجاح!', 'Contact saved successfully!', 'Kontakt erfolgreich gespeichert!'));
+        showStatusMessage(_t('تم حفظ جهة الاتصال بنجاح!', 'Contact saved successfully!', 'Kontakt erfolgreich gespeichert!'));
       } else {
-        setStatusMessage(_t('تعذر الحفظ: ' + res.error, 'Could not save: ' + res.error, 'Fehler: ' + res.error));
+        showStatusError(_t('تعذر الحفظ: ' + res.error, 'Could not save: ' + res.error, 'Fehler: ' + res.error));
       }
     } catch {
-      setStatusMessage(_t('حدث خطأ أثناء الحفظ', 'Error saving contact', 'Fehler beim Speichern'));
+      showStatusError(_t('حدث خطأ أثناء الحفظ', 'Error saving contact', 'Fehler beim Speichern'));
     } finally {
+      processingRef.current = false;
       setIsProcessing(false);
-      setTimeout(() => setStatusMessage(null), 3500);
     }
   };
 
   // Batch create all missing contacts
   const handleBatchCreateAll = async () => {
     const uncreated = missingInPhone.filter(m => !createdPhones.has(m.phone));
-    if (uncreated.length === 0) return;
-
+    if (uncreated.length === 0 || processingRef.current) return;
+    processingRef.current = true;
     setIsProcessing(true);
-    setStatusMessage(_t('جاري تسجيل جهات الاتصال في الهاتف...', 'Saving contacts to phone...', 'Kontakte werden gespeichert...'));
+    showStatusMessage(_t('جاري تسجيل جهات الاتصال في الهاتف...', 'Saving contacts to phone...', 'Kontakte werden gespeichert...'), 0);
     try {
       const contactsToSave = uncreated.map(m => ({
         displayName: m.proposedName,
@@ -108,64 +128,68 @@ export const NewGroupContactsPromptModal: React.FC<NewGroupContactsPromptModalPr
       uncreated.forEach(m => newCreated.add(m.phone));
       setCreatedPhones(newCreated);
 
-      setStatusMessage(
+      showStatusMessage(
         _t(
           `تم تسجيل ${res.createdCount} جهة اتصال في الهاتف بنجاح!`,
           `Successfully saved ${res.createdCount} contact(s) to phone!`,
           `${res.createdCount} Kontakte erfolgreich gespeichert!`
-        )
+        ), 4000
       );
     } catch {
-      setStatusMessage(_t('حدث خطأ أثناء التسجيل الجماعي', 'Batch creation error', 'Fehler bei Sammelspeicherung'));
+      showStatusError(_t('حدث خطأ أثناء التسجيل الجماعي', 'Batch creation error', 'Fehler bei Sammelspeicherung'), 4000);
     } finally {
+      processingRef.current = false;
       setIsProcessing(false);
-      setTimeout(() => setStatusMessage(null), 4000);
     }
   };
 
   // Update existing contacts with standardized names
   const handleUpdateContact = async (item: ContactAuditItem) => {
+    if (processingRef.current) return;
+    processingRef.current = true;
     setIsProcessing(true);
-    setStatusMessage(_t('جاري تعديل الاسم بالهاتف...', 'Updating contact name...', 'Name wird aktualisiert...'));
+    showStatusMessage(_t('جاري تعديل الاسم بالهاتف...', 'Updating contact name...', 'Name wird aktualisiert...'), 0);
     try {
       const res = await contactsSyncService.executeUpdates([item]);
       if (res.updatedCount > 0) {
         setUpdatedIds(prev => new Set(prev).add(item.id));
-        setStatusMessage(_t('تم توحيد اسم جهة الاتصال بالهاتف!', 'Contact name updated!', 'Kontaktname aktualisiert!'));
+        showStatusMessage(_t('تم توحيد اسم جهة الاتصال بالهاتف!', 'Contact name updated!', 'Kontaktname aktualisiert!'));
+      } else {
+        clearStatusMessage();
       }
     } catch {
-      setStatusMessage(_t('حدث خطأ أثناء تعديل الاسم', 'Error updating name', 'Fehler beim Aktualisieren'));
+      showStatusError(_t('حدث خطأ أثناء تعديل الاسم', 'Error updating name', 'Fehler beim Aktualisieren'));
     } finally {
+      processingRef.current = false;
       setIsProcessing(false);
-      setTimeout(() => setStatusMessage(null), 3500);
     }
   };
 
   // Batch update all contacts that need standardization
   const handleBatchUpdateAll = async () => {
     const unupdated = needsUpdate.filter(n => !updatedIds.has(n.item.id)).map(n => n.item);
-    if (unupdated.length === 0) return;
-
+    if (unupdated.length === 0 || processingRef.current) return;
+    processingRef.current = true;
     setIsProcessing(true);
-    setStatusMessage(_t('جاري توحيد وتعديل الأسماء بالهاتف...', 'Standardizing contact names...', 'Namen werden vereinheitlicht...'));
+    showStatusMessage(_t('جاري توحيد وتعديل الأسماء بالهاتف...', 'Standardizing contact names...', 'Namen werden vereinheitlicht...'), 0);
     try {
       const res = await contactsSyncService.executeUpdates(unupdated);
       const newUpdated = new Set(updatedIds);
       unupdated.forEach(u => newUpdated.add(u.id));
       setUpdatedIds(newUpdated);
 
-      setStatusMessage(
+      showStatusMessage(
         _t(
           `تم توحيد ${res.updatedCount} اسم جهة اتصال في الهاتف بنجاح!`,
           `Successfully standardized ${res.updatedCount} contact(s)!`,
           `${res.updatedCount} Kontaktnamen vereinheitlicht!`
-        )
+        ), 4000
       );
     } catch {
-      setStatusMessage(_t('حدث خطأ أثناء التحديث', 'Update error', 'Fehler beim Aktualisieren'));
+      showStatusError(_t('حدث خطأ أثناء التحديث', 'Update error', 'Fehler beim Aktualisieren'), 4000);
     } finally {
+      processingRef.current = false;
       setIsProcessing(false);
-      setTimeout(() => setStatusMessage(null), 4000);
     }
   };
 
@@ -210,11 +234,19 @@ export const NewGroupContactsPromptModal: React.FC<NewGroupContactsPromptModalPr
           </button>
         </div>
 
+        <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">{statusMessage ?? ''}</div>
+        <div role="alert" aria-live="assertive" aria-atomic="true" className="sr-only">{errorMessage ?? ''}</div>
         {/* Status Toast */}
         {statusMessage && (
           <div className="px-4 py-2.5 bg-emerald-50 dark:bg-emerald-950/60 border-b border-emerald-200 dark:border-emerald-800 text-xs text-emerald-800 dark:text-emerald-200 font-bold flex items-center gap-2 shrink-0 animate-fade-in">
             <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
             <span>{statusMessage}</span>
+          </div>
+        )}
+        {errorMessage && (
+          <div className="px-4 py-2.5 bg-rose-50 dark:bg-rose-950/60 border-b border-rose-200 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-200 font-bold flex items-center gap-2 shrink-0 animate-fade-in">
+            <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+            <span>{errorMessage}</span>
           </div>
         )}
 
@@ -263,8 +295,8 @@ export const NewGroupContactsPromptModal: React.FC<NewGroupContactsPromptModalPr
                     {missingInPhone.length - createdPhones.size > 1 && (
                       <button
                         onClick={handleBatchCreateAll}
-                        disabled={isProcessing}
-                        className="px-2.5 py-1 rounded-lg bg-primary hover:bg-primary-hover text-white font-bold text-[11px] flex items-center gap-1 transition-all cursor-pointer shadow-2xs active:scale-95 disabled:opacity-50"
+                        aria-disabled={isProcessing}
+                        className={`px-2.5 py-1 rounded-lg bg-primary hover:bg-primary-hover text-white font-bold text-[11px] flex items-center gap-1 transition-all cursor-pointer shadow-2xs active:scale-95 ${isProcessing ? 'opacity-50 cursor-not-allowed' : ''}`}
                       >
                         <UserPlus className="w-3 h-3" />
                         <span>{_t('تسجيل الكل بالهاتف', 'Save all to phone', 'Alle speichern')}</span>
@@ -305,8 +337,8 @@ export const NewGroupContactsPromptModal: React.FC<NewGroupContactsPromptModalPr
                             ) : (
                               <button
                                 onClick={() => handleCreateContact(item)}
-                                disabled={isProcessing}
-                                className="px-3 py-1.5 rounded-lg bg-primary hover:bg-primary-hover text-white font-bold text-xs flex items-center gap-1.5 transition-all cursor-pointer shadow-2xs active:scale-95 disabled:opacity-50"
+                                aria-disabled={isProcessing}
+                                className={`px-3 py-1.5 rounded-lg bg-primary hover:bg-primary-hover text-white font-bold text-xs flex items-center gap-1.5 transition-all cursor-pointer shadow-2xs active:scale-95 ${isProcessing ? 'opacity-50 cursor-not-allowed' : ''}`}
                               >
                                 <UserPlus className="w-3.5 h-3.5" />
                                 <span>{_t('تسجيل في الهاتف', 'Save to phone', 'Auf Telefon speichern')}</span>
@@ -337,8 +369,8 @@ export const NewGroupContactsPromptModal: React.FC<NewGroupContactsPromptModalPr
                     {needsUpdate.length - updatedIds.size > 1 && (
                       <button
                         onClick={handleBatchUpdateAll}
-                        disabled={isProcessing}
-                        className="px-2.5 py-1 rounded-lg bg-primary hover:bg-primary-hover text-white font-bold text-[11px] flex items-center gap-1 transition-all cursor-pointer shadow-2xs active:scale-95 disabled:opacity-50"
+                        aria-disabled={isProcessing}
+                        className={`px-2.5 py-1 rounded-lg bg-primary hover:bg-primary-hover text-white font-bold text-[11px] flex items-center gap-1 transition-all cursor-pointer shadow-2xs active:scale-95 ${isProcessing ? 'opacity-50 cursor-not-allowed' : ''}`}
                       >
                         <RefreshCw className="w-3 h-3" />
                         <span>{_t('تعديل الكل بالهاتف', 'Update all names', 'Alle aktualisieren')}</span>
@@ -382,8 +414,8 @@ export const NewGroupContactsPromptModal: React.FC<NewGroupContactsPromptModalPr
                             ) : (
                               <button
                                 onClick={() => handleUpdateContact(item.item)}
-                                disabled={isProcessing}
-                                className="px-3 py-1.5 rounded-lg bg-primary hover:bg-primary-hover text-white font-bold text-xs flex items-center gap-1.5 transition-all cursor-pointer shadow-2xs active:scale-95 disabled:opacity-50"
+                                aria-disabled={isProcessing}
+                                className={`px-3 py-1.5 rounded-lg bg-primary hover:bg-primary-hover text-white font-bold text-xs flex items-center gap-1.5 transition-all cursor-pointer shadow-2xs active:scale-95 ${isProcessing ? 'opacity-50 cursor-not-allowed' : ''}`}
                               >
                                 <Edit3 className="w-3.5 h-3.5" />
                                 <span>{_t('تعديل الاسم بالهاتف', 'Update name', 'Name aktualisieren')}</span>

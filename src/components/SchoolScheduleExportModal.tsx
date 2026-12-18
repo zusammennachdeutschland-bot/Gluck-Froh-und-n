@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { 
   X, Download, Share2, FileText, Image as ImageIcon, Sparkles, 
@@ -17,6 +17,7 @@ import {
 } from '../services/schoolScheduleExportService';
 import { getSchoolSettings } from '../utils/schoolUtils';
 import { exportMasterSchedule } from '../services/masterScheduleExportService';
+import { useLocalToast } from '../shared/useLocalToast';
 
 interface SchoolScheduleExportModalProps {
   onClose: () => void;
@@ -31,8 +32,15 @@ export const SchoolScheduleExportModal: React.FC<SchoolScheduleExportModalProps>
   const [includePresenceInIcs, setIncludePresenceInIcs] = useState<boolean>(false);
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
   const [statusMessage, setStatusMessage] = useState<string>('');
-  const [errorFeedback, setErrorFeedback] = useState<string | null>(null);
-  const [successToast, setSuccessToast] = useState<string | null>(null);
+  // Pass9 P3-5: sequenced toasts + persistent live regions (repeat
+  // identical message re-announces; first timer can't clear early).
+  // Error has no auto-expiry (duration 0), as before.
+  const { toastMsg: errorFeedback, showToast: showErrorFeedback, clearToast: clearErrorFeedback } = useLocalToast(0);
+  const { toastMsg: successToast, showToast: showSuccessToast } = useLocalToast(2000);
+  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+  }, []);
   const [exportScope, setExportScope] = useState<string>('my_schedule');
 
   // Quick export model preview stats
@@ -63,10 +71,14 @@ export const SchoolScheduleExportModal: React.FC<SchoolScheduleExportModalProps>
     });
   }, [schoolSettings, profile, language, selectedTheme, exportScope, _t]);
 
+  // Pass10 P3-5: aria-disabled keeps focus; synchronous ref guard
+  // (state alone lags a same-tick double tap).
+  const processingRef = useRef(false);
   const handleExecuteSave = async () => {
-    if (isProcessing) return;
+    if (processingRef.current) return;
+    processingRef.current = true;
     setIsProcessing(true);
-    setErrorFeedback(null);
+    clearErrorFeedback();
     setStatusMessage(_t('جاري إعداد الجدول للتصدير...', 'Preparing schedule for export...', 'Stundenplan wird vorbereitet...'));
 
     try {
@@ -108,25 +120,29 @@ export const SchoolScheduleExportModal: React.FC<SchoolScheduleExportModalProps>
         }
       }
 
-      setSuccessToast(_t('تم تجهيز الملف وحفظه بنجاح!', 'File created and saved successfully!', 'Datei erfolgreich gespeichert!'));
-      setTimeout(() => {
-        setSuccessToast(null);
-        onClose();
-      }, 1500);
+      // Pass10 P3-3: close timer starts when the toast lands
+      // (onShown), so a delayed frame can't close before feedback.
+      showSuccessToast(_t('تم تجهيز الملف وحفظه بنجاح!', 'File created and saved successfully!', 'Datei erfolgreich gespeichert!'), 1500, () => {
+        if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = setTimeout(onClose, 1500);
+      });
     } catch (err: any) {
       console.error('[Export School Schedule Error]:', err);
-      setErrorFeedback(_t(
+      showErrorFeedback(_t(
         'تعذر إنشاء ملف التصدير. يرجى المحاولة مرة أخرى.',
         'Failed to generate export file. Please try again.',
         'Fehler beim Erstellen der Exportdatei. Bitte erneut versuchen.'
       ));
     } finally {
+      processingRef.current = false;
       setIsProcessing(false);
       setStatusMessage('');
     }
   };
 
   const handleExecutePrint = () => {
+    // Pass10 P3-5: aria-disabled print button — guard here.
+    if (processingRef.current || selectedFormat === 'ics') return;
     try {
       let settingsToUse = schoolSettings;
       let tName = profile?.displayName || '';
@@ -150,7 +166,7 @@ export const SchoolScheduleExportModal: React.FC<SchoolScheduleExportModalProps>
       }
     } catch (err: any) {
       console.error('[Print School Schedule Error]:', err);
-      setErrorFeedback(_t(
+      showErrorFeedback(_t(
         'تعذر فتح نافذة الطباعة مباشرة. يرجى تصدير ملف PDF والطباعة منه.',
         'Could not open print window. Please export as PDF to print.',
         'Druckfenster konnte nicht geöffnet werden. Bitte als PDF exportieren.'
@@ -159,9 +175,10 @@ export const SchoolScheduleExportModal: React.FC<SchoolScheduleExportModalProps>
   };
 
   const handleExecuteShare = async () => {
-    if (isProcessing) return;
+    if (processingRef.current) return;
+    processingRef.current = true;
     setIsProcessing(true);
-    setErrorFeedback(null);
+    clearErrorFeedback();
     setStatusMessage(_t('جاري تجهيز الملف للمشاركة...', 'Preparing file for sharing...', 'Datei wird für Freigabe vorbereitet...'));
 
     try {
@@ -188,18 +205,16 @@ export const SchoolScheduleExportModal: React.FC<SchoolScheduleExportModalProps>
         throw new Error(result.error || 'Failed to share schedule');
       }
 
-      setSuccessToast(_t('تم فتح قائمة المشاركة بنجاح!', 'Share dialog opened successfully!', 'Freigabedialog geöffnet!'));
-      setTimeout(() => {
-        setSuccessToast(null);
-      }, 2000);
+      showSuccessToast(_t('تم فتح قائمة المشاركة بنجاح!', 'Share dialog opened successfully!', 'Freigabedialog geöffnet!'), 2000);
     } catch (err: any) {
       console.error('[Share School Schedule Error]:', err);
-      setErrorFeedback(_t(
+      showErrorFeedback(_t(
         'تعذر فتح المشاركة. يرجى المحاولة مرة أخرى أو استخدام خيار الحفظ.',
         'Could not open share dialog. Please try again or download the file.',
         'Freigabe konnte nicht geöffnet werden. Bitte Datei speichern oder erneut versuchen.'
       ));
     } finally {
+      processingRef.current = false;
       setIsProcessing(false);
       setStatusMessage('');
     }
@@ -231,10 +246,12 @@ export const SchoolScheduleExportModal: React.FC<SchoolScheduleExportModalProps>
             </div>
           </div>
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            <button 
-              onClick={onClose}
-              disabled={isProcessing}
-              className="p-1 sm:p-1.5 rounded-lg sm:rounded-xl text-text-muted hover:text-text-main hover:bg-surface-border/40 transition-colors cursor-pointer shrink-0"
+            <button
+              type="button"
+              onClick={() => { if (!processingRef.current) onClose(); }}
+              aria-disabled={isProcessing}
+              aria-label={_t('إغلاق', 'Close', 'Schließen')}
+              className={`p-1 sm:p-1.5 rounded-lg sm:rounded-xl text-text-muted hover:text-text-main hover:bg-surface-border/40 transition-colors shrink-0 min-w-[44px] min-h-[44px] inline-flex items-center justify-center ${isProcessing ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
             >
               <X className="w-4 h-4 sm:w-5 sm:h-5" />
             </button>
@@ -243,6 +260,8 @@ export const SchoolScheduleExportModal: React.FC<SchoolScheduleExportModalProps>
 
         {/* MODAL BODY */}
         <div className="p-3.5 sm:p-5 overflow-y-auto space-y-3.5 sm:space-y-4 custom-scrollbar">
+          <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">{successToast ?? ''}</div>
+          <div role="alert" aria-live="assertive" aria-atomic="true" className="sr-only">{errorFeedback ?? ''}</div>
           {/* SUCCESS NOTIFICATION */}
           {successToast && (
             <div className="p-3.5 rounded-2xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 text-xs font-bold flex items-center gap-2.5 animate-scale-up">
@@ -296,13 +315,13 @@ export const SchoolScheduleExportModal: React.FC<SchoolScheduleExportModalProps>
               {/* ICS CALENDAR BUTTON */}
               <button
                 type="button"
-                onClick={() => setSelectedFormat('ics')}
-                disabled={isProcessing || exportScope === 'master'}
+                onClick={() => { if (!processingRef.current && exportScope !== 'master') setSelectedFormat('ics'); }}
+                aria-disabled={isProcessing || exportScope === 'master'}
                 className={`p-3 rounded-2xl border text-start flex flex-col justify-between gap-2 transition-all cursor-pointer ${
                   (selectedFormat === 'ics'
                     ? 'bg-primary-soft border-primary text-primary shadow-xs '
                     : 'bg-surface border-surface-border text-text-muted hover:border-surface-border-soft hover:bg-surface-hover ') +
-                  (exportScope === 'master' ? 'opacity-40 cursor-not-allowed grayscale' : '')
+                  (exportScope === 'master' || isProcessing ? 'opacity-40 cursor-not-allowed grayscale' : '')
                 }`}
               >
                 <div className="flex items-center justify-between">
@@ -324,13 +343,13 @@ export const SchoolScheduleExportModal: React.FC<SchoolScheduleExportModalProps>
               {/* PDF BUTTON */}
               <button
                 type="button"
-                onClick={() => setSelectedFormat('pdf')}
-                disabled={isProcessing}
+                onClick={() => { if (!processingRef.current) setSelectedFormat('pdf'); }}
+                aria-disabled={isProcessing}
                 className={`p-3 rounded-2xl border text-start flex flex-col justify-between gap-2 transition-all cursor-pointer ${
                   selectedFormat === 'pdf'
                     ? 'bg-primary-soft border-primary text-primary shadow-xs'
                     : 'bg-surface border-surface-border text-text-muted hover:border-surface-border-soft hover:bg-surface-hover'
-                }`}
+                } ${isProcessing ? 'opacity-50 cursor-not-allowed' : ''}`}
               >
                 <div className="flex items-center justify-between">
                   <FileText className="w-5 h-5" />
@@ -351,13 +370,13 @@ export const SchoolScheduleExportModal: React.FC<SchoolScheduleExportModalProps>
               {/* PNG BUTTON */}
               <button
                 type="button"
-                onClick={() => setSelectedFormat('png')}
-                disabled={isProcessing}
+                onClick={() => { if (!processingRef.current) setSelectedFormat('png'); }}
+                aria-disabled={isProcessing}
                 className={`p-3 rounded-2xl border text-start flex flex-col justify-between gap-2 transition-all cursor-pointer ${
                   selectedFormat === 'png'
                     ? 'bg-primary-soft border-primary text-primary shadow-xs'
                     : 'bg-surface border-surface-border text-text-muted hover:border-surface-border-soft hover:bg-surface-hover'
-                }`}
+                } ${isProcessing ? 'opacity-50 cursor-not-allowed' : ''}`}
               >
                 <div className="flex items-center justify-between">
                   <ImageIcon className="w-5 h-5" />
@@ -378,13 +397,13 @@ export const SchoolScheduleExportModal: React.FC<SchoolScheduleExportModalProps>
               {/* JPG BUTTON */}
               <button
                 type="button"
-                onClick={() => setSelectedFormat('jpeg')}
-                disabled={isProcessing}
+                onClick={() => { if (!processingRef.current) setSelectedFormat('jpeg'); }}
+                aria-disabled={isProcessing}
                 className={`p-3 rounded-2xl border text-start flex flex-col justify-between gap-2 transition-all cursor-pointer ${
                   selectedFormat === 'jpeg'
                     ? 'bg-primary-soft border-primary text-primary shadow-xs'
                     : 'bg-surface border-surface-border text-text-muted hover:border-surface-border-soft hover:bg-surface-hover'
-                }`}
+                } ${isProcessing ? 'opacity-50 cursor-not-allowed' : ''}`}
               >
                 <div className="flex items-center justify-between">
                   <ImageIcon className="w-5 h-5" />
@@ -438,13 +457,13 @@ export const SchoolScheduleExportModal: React.FC<SchoolScheduleExportModalProps>
               <div className="grid grid-cols-2 gap-2.5">
                 <button
                   type="button"
-                  onClick={() => setSelectedTheme('clean_light')}
-                  disabled={isProcessing}
+                  onClick={() => { if (!processingRef.current) setSelectedTheme('clean_light'); }}
+                  aria-disabled={isProcessing}
                   className={`p-3 rounded-2xl border text-start flex items-center gap-3 transition-all cursor-pointer ${
                     selectedTheme === 'clean_light'
                       ? 'bg-primary-soft border-primary text-primary shadow-xs'
                       : 'bg-surface border-surface-border text-text-muted hover:bg-surface-hover'
-                  }`}
+                  } ${isProcessing ? 'opacity-50 cursor-not-allowed' : ''}`}
                 >
                   <Printer className="w-4 h-4 shrink-0" />
                   <div className="min-w-0">
@@ -459,13 +478,13 @@ export const SchoolScheduleExportModal: React.FC<SchoolScheduleExportModalProps>
 
                 <button
                   type="button"
-                  onClick={() => setSelectedTheme('brand_accent')}
-                  disabled={isProcessing}
+                  onClick={() => { if (!processingRef.current) setSelectedTheme('brand_accent'); }}
+                  aria-disabled={isProcessing}
                   className={`p-3 rounded-2xl border text-start flex items-center gap-3 transition-all cursor-pointer ${
                     selectedTheme === 'brand_accent'
                       ? 'bg-primary-soft border-primary text-primary shadow-xs'
                       : 'bg-surface border-surface-border text-text-muted hover:bg-surface-hover'
-                  }`}
+                  } ${isProcessing ? 'opacity-50 cursor-not-allowed' : ''}`}
                 >
                   <Palette className="w-4 h-4 shrink-0" />
                   <div className="min-w-0">
@@ -521,8 +540,8 @@ export const SchoolScheduleExportModal: React.FC<SchoolScheduleExportModalProps>
           <button
             type="button"
             onClick={handleExecutePrint}
-            disabled={isProcessing || selectedFormat === 'ics'}
-            className={`w-full sm:w-auto flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-surface border border-surface-border text-text-main hover:bg-surface-hover font-black text-xs transition-all active:scale-95 cursor-pointer shadow-2xs ${selectedFormat === 'ics' ? 'opacity-40 cursor-not-allowed' : ''}`}
+            aria-disabled={isProcessing || selectedFormat === 'ics'}
+            className={`w-full sm:w-auto flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-surface border border-surface-border text-text-main hover:bg-surface-hover font-black text-xs transition-all active:scale-95 cursor-pointer shadow-2xs ${selectedFormat === 'ics' || isProcessing ? 'opacity-40 cursor-not-allowed' : ''}`}
             title={_t('طباعة فورية للجدول', 'Print Schedule Directly', 'Direkt drucken')}
           >
             <Printer className="w-4 h-4 text-primary shrink-0" />
@@ -533,8 +552,8 @@ export const SchoolScheduleExportModal: React.FC<SchoolScheduleExportModalProps>
           <button
             type="button"
             onClick={handleExecuteShare}
-            disabled={isProcessing}
-            className="w-full sm:flex-1 flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-surface border border-surface-border text-text-main hover:bg-surface-hover font-bold text-xs transition-all active:scale-95 cursor-pointer shadow-2xs"
+            aria-disabled={isProcessing}
+            className={`w-full sm:flex-1 flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-surface border border-surface-border text-text-main hover:bg-surface-hover font-bold text-xs transition-all active:scale-95 shadow-2xs ${isProcessing ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
           >
             {isProcessing ? (
               <Loader2 className="w-4 h-4 animate-spin text-primary shrink-0" />
@@ -548,8 +567,8 @@ export const SchoolScheduleExportModal: React.FC<SchoolScheduleExportModalProps>
           <button
             type="button"
             onClick={handleExecuteSave}
-            disabled={isProcessing}
-            className="w-full sm:flex-1 flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-primary hover:bg-primary-hover text-white font-black text-xs transition-all active:scale-95 cursor-pointer shadow-sm"
+            aria-disabled={isProcessing}
+            className={`w-full sm:flex-1 flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-primary hover:bg-primary-hover text-white font-black text-xs transition-all active:scale-95 shadow-sm ${isProcessing ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
           >
             {isProcessing ? (
               <>

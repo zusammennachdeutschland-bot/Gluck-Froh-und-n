@@ -1,6 +1,7 @@
-import { checkOverlap, isEffectivelyOnlineLesson } from "../utils/lessonUtils";
+import { checkOverlap, checkOverlapIncludingSameGroup, isEffectivelyOnlineLesson } from "../utils/lessonUtils";
 import React, { useState, useMemo } from 'react';
 import { useApp } from '../context/AppContext';
+import { useLocalToast } from '../shared/useLocalToast';
 import { Lesson, Group, Student } from '../types';
 import { parseLocalDate, formatLocalDate, parseTimeForSort, parseTime, formatTime, icsDateTimeRange } from '../utils/timeUtils';
 import { getProjectedLessonsForRange, getCurrentAlternatingWeek, getAlternatingWeek, getRecurrenceLabel, addMonthsClamped } from '../utils/scheduleUtils';
@@ -9,7 +10,7 @@ import {
   Video, MapPin, CheckCircle2, AlertTriangle, Trash2, ArrowLeftRight, 
   Download, X, Check, Zap, RefreshCw, Play, Send, BookOpen, Plus, Repeat, MessageCircle, Phone, Flame
 } from 'lucide-react';
-import { buildWhatsAppUrl, openWhatsAppUrl, buildWhatsAppGroupUrl, resolveStudentWhatsAppContact, cleanPhoneNumberForTel } from '../utils/phoneUtils';
+import { buildWhatsAppUrl, openWhatsAppUrl, buildWhatsAppGroupUrl, resolveGroupInviteLink, resolveStudentWhatsAppContact, cleanPhoneNumberForTel } from '../utils/phoneUtils';
 import { StartLessonNowModal } from './StartLessonNowModal';
 import { LessonReminderModal } from './LessonReminderModal';
 import { ExportMonthlyCalendarModal } from './ExportMonthlyCalendarModal';
@@ -102,8 +103,8 @@ export const ScheduleView: React.FC = () => {
   const todayStr = formatLocalDate(new Date());
   const [selectedDate, setSelectedDate] = useState<string>(todayStr);
   const [calendarView, setCalendarView] = useState<'day' | 'week' | 'month'>('day');
-  const [showRefreshToast, setShowRefreshToast] = useState(false);
-  const [exportToastMessage, setExportToastMessage] = useState<string | null>(null);
+  const { toastMsg: refreshToastMsg, showToast: showRefreshToast } = useLocalToast(2500); // pass8 P3-2
+  const { toastMsg: exportToastMessage, showToast: showExportToast } = useLocalToast(4000);
   const [showStartLessonNowModal, setShowStartLessonNowModal] = useState(false);
   const [isExportMonthlyModalOpen, setIsExportMonthlyModalOpen] = useState(false);
   const [reminderLesson, setReminderLesson] = useState<Lesson | null>(null);
@@ -177,10 +178,7 @@ export const ScheduleView: React.FC = () => {
 
   const handleRefreshCalendar = () => {
     refreshCalendarAndDashboard();
-    setShowRefreshToast(true);
-    setTimeout(() => {
-      setShowRefreshToast(false);
-    }, 2500);
+    showRefreshToast(t('dataRefreshed'));
   };
 
   // Reschedule Modal State
@@ -236,7 +234,10 @@ export const ScheduleView: React.FC = () => {
     Object.values(lessonsByDate).forEach(dayLessonsList => {
       for (let i = 0; i < dayLessonsList.length; i++) {
         for (let j = i + 1; j < dayLessonsList.length; j++) {
-          if (checkOverlap(dayLessonsList[i], dayLessonsList[j])) {
+          // Pass10 #3: display probes include same-group pairs (exact-slot
+          // duplicates stay exempt inside) — an existing same-group
+          // double-booking must badge like a cross-group one.
+          if (checkOverlapIncludingSameGroup(dayLessonsList[i], dayLessonsList[j])) {
             if (!conflicts.includes(dayLessonsList[i].id)) conflicts.push(dayLessonsList[i].id);
             if (!conflicts.includes(dayLessonsList[j].id)) conflicts.push(dayLessonsList[j].id);
           }
@@ -255,7 +256,7 @@ export const ScheduleView: React.FC = () => {
 
   const getConflictingLessonsForLesson = (lesson: Lesson) => {
     if (lesson.status === 'cancelled' || lesson.status === 'completed') return [];
-    return dayLessons.filter(l => l.id !== lesson.id && l.status !== 'cancelled' && l.status !== 'completed' && checkOverlap(lesson, l));
+    return dayLessons.filter(l => l.id !== lesson.id && l.status !== 'cancelled' && l.status !== 'completed' && checkOverlapIncludingSameGroup(lesson, l));
   };
 
   const findConflictingLesson = (date: string, time: string, excludeLessonId?: string, durationMinutes?: number) => {
@@ -308,7 +309,7 @@ export const ScheduleView: React.FC = () => {
         if (
           dayLessons[i].status !== 'cancelled' && dayLessons[i].status !== 'completed' &&
           dayLessons[j].status !== 'cancelled' && dayLessons[j].status !== 'completed' &&
-          checkOverlap(dayLessons[i], dayLessons[j])
+          checkOverlapIncludingSameGroup(dayLessons[i], dayLessons[j])
         ) {
           pairs.push({ lessonA: dayLessons[i], lessonB: dayLessons[j] });
         }
@@ -449,7 +450,9 @@ export const ScheduleView: React.FC = () => {
             newTime,
             // X-P1-12: the lesson's real duration, never an assumed 60 minutes.
             durationMinutes: lessonBefore.durationMinutes || targetGroup?.lessonDurationMinutes || 60,
-            timezone: session.timezone
+            timezone: session.timezone,
+            originalDate: lessonBefore.date,
+            originalTime: lessonBefore.time
           });
           if (!zoomRes.ok && !zoomRes.skipped) {
             // No API-managed meeting (skipped) needs no warning: there is
@@ -537,7 +540,7 @@ export const ScheduleView: React.FC = () => {
     const effectiveStudents = groupSts.length > 0 ? groupSts : (targetStudent ? [targetStudent] : []);
 
     if (effectiveStudents.length > 1) {
-      if (targetGroup?.whatsAppGroupLink?.trim()) {
+      if (resolveGroupInviteLink(targetGroup?.whatsAppGroupLink)) {
         openWhatsAppUrl(buildWhatsAppGroupUrl(targetGroup.whatsAppGroupLink));
       } else {
         setSelectParentModalData({
@@ -675,8 +678,7 @@ export const ScheduleView: React.FC = () => {
     const summaryToast = language === 'ar'
       ? `تم تصدير ${tutoringLessonsCount} درس خصوصي و ${weeklySchoolClassesCount} حصة مدرسية أسبوعية إلى ملف التقويم`
       : `Exported ${tutoringLessonsCount} lessons & ${weeklySchoolClassesCount} weekly school classes to calendar`;
-    setExportToastMessage(summaryToast);
-    setTimeout(() => setExportToastMessage(null), 4000);
+    showExportToast(summaryToast);
 
     if (Capacitor.isNativePlatform()) {
       try {
@@ -875,17 +877,19 @@ export const ScheduleView: React.FC = () => {
         </div>
       </div>
 
-      {/* REFRESH TOAST BANNER */}
-      {showRefreshToast && (
-        <div className="bg-primary text-white text-xs font-bold p-2.5 rounded-lg flex items-center justify-center gap-2 shadow-md animate-scale-up">
+      {/* REFRESH TOAST BANNER — pass8 P3-2 live region */}
+      <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">{refreshToastMsg ?? ''}</div>
+      {refreshToastMsg && (
+        <div aria-hidden="true" className="bg-primary text-white text-xs font-bold p-2.5 rounded-lg flex items-center justify-center gap-2 shadow-md animate-scale-up">
           <CheckCircle2 className="w-4 h-4" />
-          <span>✓ {t('dataRefreshed')}</span>
+          <span>✓ {refreshToastMsg}</span>
         </div>
       )}
 
-      {/* EXPORT TOAST BANNER */}
+      {/* EXPORT TOAST BANNER — pass8 P3-2 live region */}
+      <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">{exportToastMessage ?? ''}</div>
       {exportToastMessage && (
-        <div className="bg-primary text-white text-xs font-bold p-2.5 rounded-lg flex items-center justify-center gap-2 shadow-md animate-scale-up">
+        <div aria-hidden="true" className="bg-primary text-white text-xs font-bold p-2.5 rounded-lg flex items-center justify-center gap-2 shadow-md animate-scale-up">
           <CheckCircle2 className="w-4 h-4" />
           <span>{exportToastMessage}</span>
         </div>
@@ -1192,7 +1196,7 @@ export const ScheduleView: React.FC = () => {
               </button>
             </div>
           ) : (
-            <div className="space-y-1.5 sm:space-y-2">
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-1.5 sm:gap-2 items-start">
               {dayLessons.map((lesson) => {
                 const isCompleted = lesson.status === 'completed';
                 const isCancelled = lesson.status === 'cancelled';
@@ -1206,7 +1210,7 @@ export const ScheduleView: React.FC = () => {
                     {/* Time Column on Timeline */}
                     <div
                       className={`w-11 sm:w-12 text-end text-xs font-black font-mono shrink-0 pt-2 ${
-                        isCompleted ? 'text-text-muted line-through' : 'text-primary'
+                        isCompleted ? 'text-text-muted' : 'text-primary'
                       }`}
                     >
                       <span className="block">{lesson.time}</span>
@@ -1234,22 +1238,25 @@ export const ScheduleView: React.FC = () => {
                       conflict
                         ? 'border-primary/40 bg-primary-soft/30'
                         : isCompleted
-                        ? 'bg-surface-hover/50 border-surface-border opacity-80'
+                        ? 'bg-surface-hover/50 border-surface-border'
                         : isCancelled
                         ? 'bg-surface-hover/30 border-surface-border opacity-70'
                         : 'bg-surface hover:bg-surface-hover/60 border-surface-border hover:border-primary/40'
                     }`}>
                       <div className="space-y-1.5">
                         {/* Row 1: Student/Group Name + Actions */}
-                        <div className="flex items-center justify-between gap-2 min-w-0">
+                        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 min-w-0">
                           <div
                             onClick={() => openLessonControl(lesson)}
-                            className="min-w-0 flex-1 cursor-pointer"
+                            className="min-w-[160px] flex-1 cursor-pointer"
                           >
                             <div className="flex items-baseline gap-1.5 min-w-0">
-                              <h4 className={`text-sm sm:text-[15px] font-black truncate transition-colors ${
+                              <h4
+                                dir="auto"
+                                title={groups.find(g => g.id === lesson.groupId)?.name || lesson.studentName || lesson.groupName || lesson.title}
+                                className={`text-sm sm:text-[15px] font-black line-clamp-2 break-words text-start transition-colors ${
                                 isCompleted
-                                  ? 'line-through text-text-muted/70'
+                                  ? 'text-text-muted'
                                   : isCancelled
                                   ? 'line-through text-text-muted'
                                   : 'text-text-main group-hover:text-primary'
@@ -1265,7 +1272,7 @@ export const ScheduleView: React.FC = () => {
                           </div>
 
                           {/* Action Buttons (Quiet Calm Theme Colors) */}
-                          <div className="flex items-center gap-0.5 shrink-0">
+                          <div className="flex items-center gap-0.5 shrink-0 ms-auto">
                             <button
                               type="button"
                               onClick={(e) => handleOpenCall(e, lesson)}

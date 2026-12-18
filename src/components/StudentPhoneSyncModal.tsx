@@ -1,4 +1,6 @@
 import React, { useState, useMemo, useEffect, useCallback } from 'react';
+import { DrillInPageShell } from '../shared/components/DrillInPageShell';
+import { useLocalToast } from '../shared/useLocalToast';
 import { useApp } from '../context/AppContext';
 import { Student } from '../types';
 import { 
@@ -46,20 +48,13 @@ export const StudentPhoneSyncModal: React.FC<StudentPhoneSyncModalProps> = ({
   // Map of phoneMatchKey -> displayName found on the actual phone contacts
   const [deviceContactsByKey, setDeviceContactsByKey] = useState<Record<string, string>>({});
   const [isScanningContacts, setIsScanningContacts] = useState<boolean>(false);
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const { toastMsg: toastMessage, showToast, clearToast } = useLocalToast(3800); // pass8 P3-2
 
   // Filter States
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | StudentPhoneCategory>('all');
   const [selectedGrade, setSelectedGrade] = useState<string>('all');
   const [selectedGroupId, setSelectedGroupId] = useState<string>('all');
-
-  const showToast = useCallback((msg: string) => {
-    setToastMessage(msg);
-    setTimeout(() => {
-      setToastMessage((prev) => (prev === msg ? null : prev));
-    }, 3800);
-  }, []);
 
   // S8-85: this modal is phone-only — a WhatsApp username (or input
   // that does not normalize to a plausible number) is rejected, never
@@ -384,8 +379,14 @@ export const StudentPhoneSyncModal: React.FC<StudentPhoneSyncModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center px-1.5 sm:px-3 pt-[calc(0.375rem+env(safe-area-inset-top,24px))] pb-[calc(0.375rem+env(safe-area-inset-bottom,0px))] z-50 animate-in fade-in duration-200">
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl w-full max-w-3xl max-h-full min-h-0 flex flex-col shadow-2xl overflow-hidden">
+    <DrillInPageShell
+      pageId="student-phone-sync"
+      title={_t('أرقام الطلاب وجهات اتصال الهاتف', 'Student Phone & Contacts', 'Schüler-Telefon & Kontakte')}
+      onBack={onClose}
+      backLabel={_t('رجوع', 'Back', 'Zurück')}
+      width="wide"
+    >
+      <div className="bg-white dark:bg-slate-900 w-full flex-1 min-h-0 flex flex-col overflow-hidden">
         
         {/* Modal Header */}
         <div className="px-3 py-2 bg-surface border-b border-surface-border flex items-center justify-between gap-2 shrink-0">
@@ -415,25 +416,28 @@ export const StudentPhoneSyncModal: React.FC<StudentPhoneSyncModalProps> = ({
               <span>فحص الهاتف</span>
             </button>
 
-            <button
-              type="button"
-              onClick={onClose}
-              className="p-1 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
-            >
-              <X className="w-4 h-4" />
-            </button>
           </div>
         </div>
 
         {/* Toast Alert Banner */}
+        {/* Pass8 P3-2: persistent empty live region (visual toast has a
+            focusable close button, so it is not aria-hidden) */}
+        <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">{toastMessage ?? ''}</div>
         {toastMessage && (
           <div className="bg-emerald-600 text-white px-3 py-1.5 text-xs font-bold flex items-center justify-between shadow-xs shrink-0 animate-in slide-in-from-top-2">
             <div className="flex items-center gap-2">
               <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
               <span>{toastMessage}</span>
             </div>
-            <button type="button" onClick={() => setToastMessage(null)} className="p-0.5 hover:bg-emerald-700 rounded">
-              <X className="w-3 h-3" />
+            <button
+              type="button"
+              data-toast-close="true"
+              onClick={clearToast}
+              aria-label="إغلاق"
+              title="إغلاق"
+              className="min-w-[44px] min-h-[44px] flex items-center justify-center hover:bg-emerald-700 rounded-lg cursor-pointer shrink-0"
+            >
+              <X className="w-4 h-4" />
             </button>
           </div>
         )}
@@ -797,7 +801,7 @@ export const StudentPhoneSyncModal: React.FC<StudentPhoneSyncModalProps> = ({
           </div>
         </div>
       </div>
-    </div>
+    </DrillInPageShell>
   );
 };
 

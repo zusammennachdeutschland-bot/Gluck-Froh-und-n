@@ -1,4 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { DrillInPageShell } from '../../shared/components/DrillInPageShell';
+import { useLocalToast } from '../../shared/useLocalToast';
 import { useApp } from '../../context/AppContext';
 import { CertificateRecord, CertificateTypeKey, CertificateTemplateId, CertificateLanguage, AICertificateBackground } from '../../types';
 import {
@@ -256,7 +258,21 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
   const [showPreviewModal, setShowPreviewModal] = useState<boolean>(false);
   const [createdRecord, setCreatedRecord] = useState<CertificateRecord | null>(null);
   const [isExporting, setIsExporting] = useState<boolean>(false);
-  const [exportMessage, setExportMessage] = useState<string>('');
+  // Pass10 P3-4: sequenced toasts + persistent live regions.
+  // Progress/success announce politely, errors assertively; the
+  // expiry timer starts in the show frame (no bare setTimeout
+  // clearing a repeat early / resurrecting after a delayed frame).
+  const { toastMsg: exportInfo, showToast: showExportInfo, clearToast: clearExportInfo } = useLocalToast(0);
+  const { toastMsg: exportError, showToast: showExportError, clearToast: clearExportError } = useLocalToast(0);
+  const exportMessage = exportError ?? exportInfo;
+  const setExportMessage = (msg: string, durationMs = 0) => {
+    clearExportError();
+    if (msg) showExportInfo(msg, durationMs); else clearExportInfo();
+  };
+  const setExportErrorMessage = (msg: string, durationMs = 0) => {
+    clearExportInfo();
+    showExportError(msg, durationMs);
+  };
 
   // When student changes, update student certificate name default according to language
   useEffect(() => {
@@ -447,12 +463,10 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
       const msg = Capacitor.isNativePlatform() 
         ? _t(`تم حفظ PDF في مجلد: ${res.path}`, `Saved PDF to ${res.path}`, 'PDF gespeichert')
         : _t('تم تحميل ملف PDF بنجاح!', 'PDF downloaded successfully!', 'PDF erfolgreich heruntergeladen!');
-      setExportMessage(msg);
-      setTimeout(() => setExportMessage(''), 4000);
+      setExportMessage(msg, 4000);
     } catch (err) {
       console.error('PDF Export error:', err);
-      setExportMessage(_t('حدث خطأ أثناء تصدير PDF.', 'Error exporting PDF.', 'Fehler beim PDF-Export.'));
-      setTimeout(() => setExportMessage(''), 3000);
+      setExportErrorMessage(_t('حدث خطأ أثناء تصدير PDF.', 'Error exporting PDF.', 'Fehler beim PDF-Export.'), 3000);
     } finally {
       setIsExporting(false);
     }
@@ -467,12 +481,10 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
       const msg = Capacitor.isNativePlatform()
         ? _t(`تم حفظ الصورة في مجلد: ${res.path}`, `Saved image to ${res.path}`, 'Bild gespeichert')
         : _t('تم تحميل صورة الشهادة بنجاح!', 'Image downloaded successfully!', 'Bild erfolgreich heruntergeladen!');
-      setExportMessage(msg);
-      setTimeout(() => setExportMessage(''), 4000);
+      setExportMessage(msg, 4000);
     } catch (err) {
       console.error('Image Export error:', err);
-      setExportMessage(_t('حدث خطأ أثناء تصدير الصورة.', 'Error exporting image.', 'Fehler beim Bild-Export.'));
-      setTimeout(() => setExportMessage(''), 3000);
+      setExportErrorMessage(_t('حدث خطأ أثناء تصدير الصورة.', 'Error exporting image.', 'Fehler beim Bild-Export.'), 3000);
     } finally {
       setIsExporting(false);
     }
@@ -484,12 +496,10 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
     setExportMessage(_t('جاري الحفظ في مجلد الهاتف...', 'Saving to phone folder...', 'Wird im Ordner gespeichert...'));
     try {
       const res = await saveCertificateToPhoneFolder(createdRecord, format);
-      setExportMessage(_t(`تم الحفظ في: ${res.path}`, `Saved to ${res.path}`, 'Gespeichert'));
-      setTimeout(() => setExportMessage(''), 5000);
+      setExportMessage(_t(`تم الحفظ في: ${res.path}`, `Saved to ${res.path}`, 'Gespeichert'), 5000);
     } catch (err) {
       console.error('Save to folder error:', err);
-      setExportMessage(_t('فشل الحفظ في المجلد', 'Save failed', 'Fehler beim Speichern'));
-      setTimeout(() => setExportMessage(''), 3000);
+      setExportErrorMessage(_t('فشل الحفظ في المجلد', 'Save failed', 'Fehler beim Speichern'), 3000);
     } finally {
       setIsExporting(false);
     }
@@ -504,6 +514,7 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
       setExportMessage('');
     } catch (err) {
       console.error('Share error:', err);
+      setExportErrorMessage(_t('فشلت المشاركة', 'Share failed', 'Teilen fehlgeschlagen'), 3000);
     } finally {
       setIsExporting(false);
     }
@@ -518,15 +529,24 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
       setExportMessage('');
     } catch (err) {
       console.error('WhatsApp share error:', err);
+      setExportErrorMessage(_t('فشلت المشاركة عبر واتساب', 'WhatsApp share failed', 'WhatsApp-Teilen fehlgeschlagen'), 3000);
     } finally {
       setIsExporting(false);
     }
   };
 
   return (
-    <div onClick={onClose} className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 overflow-y-auto">
-      <div onClick={e => e.stopPropagation()} className="bg-surface dark:bg-slate-900 border border-surface-border dark:border-slate-800 rounded-3xl w-full max-w-2xl shadow-2xl overflow-hidden animate-scale-up flex flex-col my-auto max-h-[92vh]">
-        
+    <DrillInPageShell
+      pageId="certificate-create"
+      title={initialCertificate ? _t('تعديل الشهادة', 'Edit Certificate', 'Zertifikat bearbeiten') : _t('إصدار شهادة تقدير جديدة', 'Issue Certificate', 'Neues Zertifikat')}
+      onBack={onClose}
+      backLabel={_t('رجوع', 'Back', 'Zurück')}
+      width="narrow"
+    >
+      <div onClick={e => e.stopPropagation()} className="bg-surface dark:bg-slate-900 w-full flex-1 min-h-0 overflow-hidden flex flex-col">
+        <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">{exportInfo ?? ''}</div>
+        <div role="alert" aria-live="assertive" aria-atomic="true" className="sr-only">{exportError ?? ''}</div>
+
         {/* Modal Header */}
         <div className="flex items-center justify-between px-3.5 py-2.5 sm:px-5 sm:py-4 border-b border-surface-border dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/50 shrink-0">
           <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
@@ -544,9 +564,6 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
               </p>
             </div>
           </div>
-          <button onClick={onClose} className="p-1 sm:p-2 text-text-muted hover:text-text-main hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg sm:rounded-xl transition-colors cursor-pointer shrink-0">
-            <X className="w-4 h-4 sm:w-5 sm:h-5" />
-          </button>
         </div>
 
         {/* Success Dialog state after creating */}
@@ -568,7 +585,7 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
                 )}
               </p>
               {exportMessage && (
-                <p className="text-xs font-bold text-primary animate-pulse pt-1">
+                <p className={`text-xs font-bold pt-1 ${exportError ? 'text-rose-600 dark:text-rose-400' : 'text-primary animate-pulse'}`}>
                   {exportMessage}
                 </p>
               )}
@@ -638,7 +655,7 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
           </div>
         ) : (
           /* Main Create Form */
-          <form onSubmit={handleSave} className="flex-1 overflow-y-auto p-5 space-y-4 text-xs sm:text-sm">
+          <form onSubmit={handleSave} className="flex-1 min-h-0 overflow-y-auto p-5 space-y-4 text-xs sm:text-sm">
             
             {/* Validation Error Banner if any */}
             {validationError && (
@@ -1141,6 +1158,6 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
         </div>
       )}
 
-    </div>
+    </DrillInPageShell>
   );
 };

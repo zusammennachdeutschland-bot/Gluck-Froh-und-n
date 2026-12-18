@@ -1,5 +1,6 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
+import { useLocalToast } from '../../shared/useLocalToast';
 import { 
   Search, RefreshCw, Bell, Trash2, Clock, Plus, Zap,
   CheckCircle2, MonitorSmartphone
@@ -51,10 +52,24 @@ export const DesktopTopBar: React.FC<DesktopTopBarProps> = () => {
   } = useApp();
 
   const [showNotifications, setShowNotifications] = useState(false);
-  const [showToast, setShowToast] = useState(false);
+  const { toastMsg, showToast } = useLocalToast(2000); // pass8 P3-2
 
   // Sync state management
   const [isSyncModalOpen, setIsSyncModalOpen] = useState(false);
+  // Review20 pass2 P2-1: Settings dispatches glueck:open-sync-center;
+  // only the mobile Header listened, so the PC settings button was dead.
+  useEffect(() => {
+    const openSyncCenter = () => setIsSyncModalOpen(true);
+    window.addEventListener('glueck:open-sync-center', openSyncCenter);
+    return () => window.removeEventListener('glueck:open-sync-center', openSyncCenter);
+  }, []);
+  // Review20 pass2 P2-1: Settings dispatches glueck:open-sync-center;
+  // only the mobile Header listened, so the PC settings button was dead.
+  useEffect(() => {
+    const openSyncCenter = () => setIsSyncModalOpen(true);
+    window.addEventListener('glueck:open-sync-center', openSyncCenter);
+    return () => window.removeEventListener('glueck:open-sync-center', openSyncCenter);
+  }, []);
   const [activityLogs, setActivityLogs] = useState<{ id: string; message: string; time: string }[]>([]);
   const [isSyncing, setIsSyncing] = useState(false);
 
@@ -144,8 +159,7 @@ export const DesktopTopBar: React.FC<DesktopTopBarProps> = () => {
 
   const handleRefreshClick = () => {
     refreshCalendarAndDashboard();
-    setShowToast(true);
-    setTimeout(() => setShowToast(false), 2000);
+    showToast(t('dataRefreshed') || 'Daten erfolgreich aktualisiert');
   };
 
   // Check for upcoming lesson in 30 mins
@@ -204,7 +218,7 @@ export const DesktopTopBar: React.FC<DesktopTopBarProps> = () => {
             <h1 className="text-base font-black text-text-main tracking-tight truncate">
               {getTabTitle()}
             </h1>
-            <p className="text-xs text-text-muted font-medium capitalize">
+            <p className="text-xs text-text-muted font-medium capitalize truncate">
               {currentDateFormatted}
             </p>
           </div>
@@ -228,13 +242,13 @@ export const DesktopTopBar: React.FC<DesktopTopBarProps> = () => {
           {/* Quick Search Field */}
           <button
             onClick={() => setIsGlobalSearchOpen(true)}
-            className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-surface-hover/80 dark:bg-surface-border/40 border border-surface-border hover:border-primary/40 text-text-muted text-xs font-medium transition-all cursor-pointer w-44 xl:w-56 justify-between"
+            className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-surface-hover/80 dark:bg-surface-border/40 border border-surface-border hover:border-primary/40 text-text-muted text-xs font-medium transition-all cursor-pointer w-60 xl:w-72 justify-between shrink-0"
           >
-            <div className="flex items-center gap-2 truncate">
-              <Search className="w-3.5 h-3.5 text-text-muted" />
+            <div className="flex items-center gap-2 min-w-0 flex-1">
+              <Search className="w-3.5 h-3.5 text-text-muted shrink-0" />
               <span className="truncate">{t('search_placeholder') || 'Suchen...'}</span>
             </div>
-            <kbd className="text-[10px] font-mono px-1 py-0.5 rounded bg-surface-border/60 text-text-muted">
+            <kbd className="text-[10px] font-mono px-1 py-0.5 rounded bg-surface-border/60 text-text-muted shrink-0 whitespace-nowrap">
               ⌘K
             </kbd>
           </button>
@@ -336,10 +350,12 @@ export const DesktopTopBar: React.FC<DesktopTopBarProps> = () => {
       </header>
 
       {/* Toast Alert */}
-      {showToast && (
-        <div className="fixed top-18 right-6 z-50 bg-primary text-white text-xs font-bold py-2 px-4 rounded-xl shadow-lg flex items-center gap-2 animate-scale-up">
+      {/* Pass7 P3-1: persistent empty live region; visual toast below is aria-hidden */}
+      <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">{toastMsg ?? ''}</div>
+      {toastMsg && (
+        <div aria-hidden="true" className="fixed top-18 right-6 z-50 bg-primary text-white text-xs font-bold py-2 px-4 rounded-xl shadow-lg flex items-center gap-2 animate-scale-up">
           <CheckCircle2 className="w-4 h-4" />
-          <span>✓ {t('dataRefreshed') || 'Daten erfolgreich aktualisiert'}</span>
+          <span>✓ {toastMsg}</span>
         </div>
       )}
 

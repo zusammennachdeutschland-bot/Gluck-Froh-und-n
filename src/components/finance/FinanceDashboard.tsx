@@ -16,6 +16,7 @@ import { FinanceCategoryManagerModal } from './modals/FinanceCategoryManagerModa
 import { calculateTodaysIncome, calculateStudentDueBannerTotals, calendarDayDiff, getSignedTransactionAmount, investmentCapitalBase, resolveTransactionDisplayAmount, sumAccountBalancesByCurrency, transactionCurrency, accountCurrencyOf, groupAmountsByCurrency, sortTransactionsByDateDesc } from '../../services/financeService';
 import { calculateDuePaymentCycles, calculateMonthlyIncomeForecast } from '../../utils/paymentUtils';
 import { BankCard } from './BankCard';
+import { dedupeInvestmentPeriodTransactions } from './FinanceAccounts';
 
 interface FinanceDashboardProps {
   onNavigateTab?: (tab: 'dashboard' | 'accounts' | 'investments' | 'transactions' | 'student-payments' | 'recurring' | 'installments') => void;
@@ -93,7 +94,9 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
   }, [financeTransactions, financeAccounts, currentMonthPrefix, currentMonth, currentYear]);
 
   const incomeThisMonth = useMemo(() => {
-    return thisMonthTransactions
+    // Review20 #3: a return minted on two devices before sync counts
+    // once here, exactly as it does in the account balance.
+    return dedupeInvestmentPeriodTransactions(thisMonthTransactions)
       .filter(tx => tx.type === 'income' || tx.type === 'investment_return')
       .reduce((acc, tx) => acc + tx.amount, 0);
   }, [thisMonthTransactions]);
@@ -234,7 +237,8 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
         return !isNaN(txD.getTime()) && txD.getMonth() === m && txD.getFullYear() === y;
       });
 
-      const income = monthTxs
+      // Review20 #3: period-key duplicates count once (see above).
+      const income = dedupeInvestmentPeriodTransactions(monthTxs)
         .filter(tx => tx.type === 'income' || tx.type === 'investment_return')
         .reduce((sum, tx) => sum + (tx.amount || 0), 0);
 
@@ -302,15 +306,15 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
           <p className="font-extrabold text-text-main border-b border-surface-border pb-1">{label}</p>
           <div className="flex items-center justify-between text-emerald-500 font-bold gap-3">
             <span>{_t('الدخل', 'Income', 'Einkommen')}:</span>
-            <span className="font-sans font-black">+{incomeVal.toLocaleString()} EGP</span>
+            <span className="font-sans font-black">+{incomeVal.toLocaleString('en-US')} EGP</span>
           </div>
           <div className="flex items-center justify-between text-rose-500 font-bold gap-3">
             <span>{_t('المصروف', 'Expense', 'Ausgaben')}:</span>
-            <span className="font-sans font-black">-{expenseVal.toLocaleString()} EGP</span>
+            <span className="font-sans font-black">-{expenseVal.toLocaleString('en-US')} EGP</span>
           </div>
           <div className={`flex items-center justify-between font-black pt-1.5 border-t border-surface-border gap-3 ${netVal >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
             <span>{_t('الصافي', 'Net', 'Saldo')}:</span>
-            <span className="font-sans">{netVal >= 0 ? '+' : ''}{netVal.toLocaleString()} EGP</span>
+            <span className="font-sans">{netVal >= 0 ? '+' : ''}{netVal.toLocaleString('en-US')} EGP</span>
           </div>
         </div>
       );
@@ -345,7 +349,7 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
                 <p className="text-xs text-text-muted">{new Date(tx.date).toLocaleDateString()}</p>
               </div>
               <span className={`text-sm font-black font-sans ${signed >= 0 ? 'text-emerald-500' : 'text-rose-500'}`}>
-                {signed > 0 ? '+' : ''}{signed.toLocaleString()} EGP
+                {signed > 0 ? '+' : ''}{signed.toLocaleString('en-US')} EGP
               </span>
             </div>
             );
@@ -382,7 +386,7 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
               <p className="text-[11px] text-text-muted mt-0.5">
                 {totalStudentsNeedingPayment} {_t('طلاب لديهم حصص أو دورات مكتملة', 'students awaiting payment', 'ausstehende Zahlungen')}
                 {' • '}
-                <span className="font-bold text-primary font-sans">{totalAmountDueFromStudents.toLocaleString()} EGP</span>
+                <span className="font-bold text-primary font-sans">{totalAmountDueFromStudents.toLocaleString('en-US')} EGP</span>
               </p>
             </div>
           </div>
@@ -405,13 +409,13 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
             </div>
             <div className="flex items-baseline gap-2 mt-1">
               <span className="text-2xl sm:text-3xl font-black text-text-main font-sans tracking-tight">
-                {netWorth.toLocaleString()}
+                {netWorth.toLocaleString('en-US')}
               </span>
               <span className="text-xs font-bold text-text-muted">EGP</span>
             </div>
             {otherCurrencyNet.length > 0 && (
               <div className="text-[11px] font-bold text-text-muted mt-0.5">
-                {otherCurrencyNet.map(entry => `${entry.total.toLocaleString()} ${entry.currency}`).join(' • ')}
+                {otherCurrencyNet.map(entry => `${entry.total.toLocaleString('en-US')} ${entry.currency}`).join(' • ')}
               </div>
             )}
 
@@ -420,12 +424,12 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
               <div className="inline-flex items-center gap-1 bg-surface-hover/70 px-2 py-0.5 rounded-md border border-surface-border text-text-muted">
                 <CreditCard className="w-3 h-3 text-primary" />
                 <span>{_t('البطاقات والحسابات:', 'Cards & Accounts:', 'Konten:')}</span>
-                <strong className="text-text-main font-sans">{totalCardsBalance.toLocaleString()} EGP</strong>
+                <strong className="text-text-main font-sans">{totalCardsBalance.toLocaleString('en-US')} EGP</strong>
               </div>
               {totalDebt > 0 && (
                 <div className="inline-flex items-center gap-1 bg-rose-500/10 px-2 py-0.5 rounded-md border border-rose-500/20 text-rose-600 dark:text-rose-400">
                   <span>{_t('ائتمان:', 'Credit:', 'Kredit:')}</span>
-                  <strong className="font-sans">-{totalDebt.toLocaleString()} EGP</strong>
+                  <strong className="font-sans">-{totalDebt.toLocaleString('en-US')} EGP</strong>
                 </div>
               )}
             </div>
@@ -469,7 +473,7 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
           <div className="flex items-end justify-between mb-2 cursor-pointer group" onClick={() => setIsEditingGoal(true)}>
             <div>
               <div className="text-lg sm:text-xl font-black text-text-main font-sans tracking-tight">
-                {incomeThisMonth.toLocaleString()} {currentGoal > 0 && (<span className="text-xs text-text-muted font-bold">/ {currentGoal.toLocaleString()} EGP</span>)}
+                {incomeThisMonth.toLocaleString('en-US')} {currentGoal > 0 && (<span className="text-xs text-text-muted font-bold">/ {currentGoal.toLocaleString('en-US')} EGP</span>)}
               </div>
               <div className="text-[11px] font-medium text-primary mt-0.5 flex items-center gap-1 group-hover:underline">
                 {currentGoal > 0 ? (
@@ -483,7 +487,7 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
             </div>
             <div className="text-end">
               <div className="text-[10px] text-text-muted">{_t("دخل اليوم", "Today", "Heute")}</div>
-              <div className="text-xs sm:text-sm font-black text-emerald-500 font-sans">+{todaysIncome.toLocaleString()} EGP</div>
+              <div className="text-xs sm:text-sm font-black text-emerald-500 font-sans">+{todaysIncome.toLocaleString('en-US')} EGP</div>
             </div>
           </div>
         )}
@@ -512,7 +516,7 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
             <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 bg-surface border border-surface-border rounded-full text-xs shadow-2xs">
               <span className="text-[10px] font-bold text-text-muted">{_t('الإجمالي:', 'Total:', 'Gesamt:')}</span>
               <span className="font-black text-text-main font-sans">
-                {totalCardsBalance.toLocaleString()} EGP
+                {totalCardsBalance.toLocaleString('en-US')} EGP
               </span>
             </div>
           </div>
@@ -647,13 +651,13 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
                 </h4>
                 <p className="text-[10px] text-text-muted">
                   {activeAccounts.length} {_t('حسابات نشطة', 'active accounts', 'aktive Konten')}
-                  {totalDebt > 0 && ` • ${_t('ائتمان', 'Credit', 'Kredit')}: ${totalDebt.toLocaleString()} EGP`}
+                  {totalDebt > 0 && ` • ${_t('ائتمان', 'Credit', 'Kredit')}: ${totalDebt.toLocaleString('en-US')} EGP`}
                 </p>
               </div>
             </div>
             <div className="text-end">
               <span className="text-sm sm:text-base font-black text-text-main font-sans">
-                {netWorth.toLocaleString()}
+                {netWorth.toLocaleString('en-US')}
               </span>
               <span className="text-[10px] font-bold text-text-muted ms-1">EGP</span>
             </div>
@@ -671,13 +675,13 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
                 </h4>
                 <p className="text-[10px] text-text-muted">
                   {thisMonthTransactions.filter(t => t.type === 'income' || t.type === 'investment_return').length} {_t('عمليات إيداع', 'records', 'Einnahmen')}
-                  {todaysIncome > 0 && ` • ${_t('اليوم', 'Today', 'Heute')}: +${todaysIncome.toLocaleString()} EGP`}
+                  {todaysIncome > 0 && ` • ${_t('اليوم', 'Today', 'Heute')}: +${todaysIncome.toLocaleString('en-US')} EGP`}
                 </p>
               </div>
             </div>
             <div className="text-end">
               <span className="text-sm sm:text-base font-black text-emerald-500 font-sans">
-                +{incomeThisMonth.toLocaleString()}
+                +{incomeThisMonth.toLocaleString('en-US')}
               </span>
               <span className="text-[10px] font-bold text-emerald-500/80 ms-1">EGP</span>
             </div>
@@ -700,7 +704,7 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
             </div>
             <div className="text-end">
               <span className="text-sm sm:text-base font-black text-rose-500 font-sans">
-                -{expensesThisMonth.toLocaleString()}
+                -{expensesThisMonth.toLocaleString('en-US')}
               </span>
               <span className="text-[10px] font-bold text-rose-500/80 ms-1">EGP</span>
             </div>
@@ -725,7 +729,7 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
             </div>
             <div className="text-end">
               <span className={`text-sm sm:text-base font-black font-sans ${netThisMonth >= 0 ? 'text-emerald-500' : 'text-rose-500'}`}>
-                {netThisMonth > 0 ? '+' : ''}{netThisMonth.toLocaleString()}
+                {netThisMonth > 0 ? '+' : ''}{netThisMonth.toLocaleString('en-US')}
               </span>
               <span className={`text-[10px] font-bold ms-1 ${netThisMonth >= 0 ? 'text-emerald-500/80' : 'text-rose-500/80'}`}>EGP</span>
             </div>
@@ -752,11 +756,11 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
               </div>
               <div className="text-end">
                 <span className="text-sm sm:text-base font-black text-amber-500 font-sans">
-                  {upcomingDues.amount.toLocaleString()}
+                  {upcomingDues.amount.toLocaleString('en-US')}
                 </span>
                 <span className="text-[10px] font-bold text-amber-500/80 ms-1">EGP</span>
                 {upcomingDues.otherAmount.map(entry => (
-                  <div key={entry.currency} className="text-[10px] font-bold text-text-muted font-sans">+ {entry.total.toLocaleString()} {entry.currency}</div>
+                  <div key={entry.currency} className="text-[10px] font-bold text-text-muted font-sans">+ {entry.total.toLocaleString('en-US')} {entry.currency}</div>
                 ))}
               </div>
             </div>
@@ -785,11 +789,11 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
               </div>
               <div className="text-end">
                 <span className="text-sm sm:text-base font-black text-rose-500 font-sans">
-                  {upcomingDues.overdueAmount.toLocaleString()}
+                  {upcomingDues.overdueAmount.toLocaleString('en-US')}
                 </span>
                 <span className="text-[10px] font-bold text-rose-500/80 ms-1">EGP</span>
                 {upcomingDues.otherOverdueAmount.map(entry => (
-                  <div key={entry.currency} className="text-[10px] font-bold text-text-muted font-sans">+ {entry.total.toLocaleString()} {entry.currency}</div>
+                  <div key={entry.currency} className="text-[10px] font-bold text-text-muted font-sans">+ {entry.total.toLocaleString('en-US')} {entry.currency}</div>
                 ))}
               </div>
             </div>
@@ -825,16 +829,16 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
         <div className="grid grid-cols-3 gap-2 py-1 border-b border-surface-border text-center">
           <div>
             <div className="text-[10px] text-text-muted">{_t('الدخل', 'Income', 'Einnahmen')}</div>
-            <div className="text-xs font-black text-emerald-500 font-sans">+{sixMonthTotals.totalInc.toLocaleString()}</div>
+            <div className="text-xs font-black text-emerald-500 font-sans">+{sixMonthTotals.totalInc.toLocaleString('en-US')}</div>
           </div>
           <div>
             <div className="text-[10px] text-text-muted">{_t('المصروف', 'Expenses', 'Ausgaben')}</div>
-            <div className="text-xs font-black text-rose-500 font-sans">-{sixMonthTotals.totalExp.toLocaleString()}</div>
+            <div className="text-xs font-black text-rose-500 font-sans">-{sixMonthTotals.totalExp.toLocaleString('en-US')}</div>
           </div>
           <div>
             <div className="text-[10px] text-text-muted">{_t('الصافي', 'Net', 'Saldo')}</div>
             <div className={`text-xs font-black font-sans ${sixMonthTotals.net >= 0 ? 'text-primary' : 'text-rose-500'}`}>
-              {sixMonthTotals.net >= 0 ? '+' : ''}{sixMonthTotals.net.toLocaleString()}
+              {sixMonthTotals.net >= 0 ? '+' : ''}{sixMonthTotals.net.toLocaleString('en-US')}
             </div>
           </div>
         </div>
@@ -920,7 +924,7 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
                 </div>
                 <div className="text-end">
                   <span className="text-sm sm:text-base font-black text-emerald-500 font-sans">
-                    +{monthRow.totalAmount.toLocaleString()}
+                    +{monthRow.totalAmount.toLocaleString('en-US')}
                   </span>
                   <span className="text-[10px] font-bold text-emerald-500/80 ms-1">EGP</span>
                 </div>
@@ -939,7 +943,7 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
               </div>
               <div className="text-end">
                 <span className="text-sm sm:text-base font-black text-emerald-600 dark:text-emerald-400 font-sans">
-                  +{forecastTotal.toLocaleString()}
+                  +{forecastTotal.toLocaleString('en-US')}
                 </span>
                 <span className="text-[10px] font-bold text-emerald-500/80 ms-1">EGP</span>
               </div>
@@ -974,7 +978,7 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
                     <span>{item.icon}</span> {item.name}
                   </span>
                   <span className="text-text-muted font-sans text-[11px] font-bold">
-                    {item.amount.toLocaleString()} EGP <span className="text-primary">({item.percent}%)</span>
+                    {item.amount.toLocaleString('en-US')} EGP <span className="text-primary">({item.percent}%)</span>
                   </span>
                 </div>
                 <div className="h-1 w-full bg-surface-hover rounded-full overflow-hidden">
@@ -1034,7 +1038,7 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
                   <div className={`font-black text-xs sm:text-sm font-sans whitespace-nowrap ${
                     isIncome ? 'text-emerald-500' : isExpense ? 'text-rose-500' : 'text-blue-500'
                   }`}>
-                    {isIncome ? '+' : ''}{displayAmount.toLocaleString()} {transactionCurrency(tx, financeAccounts)}
+                    {isIncome ? '+' : ''}{displayAmount.toLocaleString('en-US')} {transactionCurrency(tx, financeAccounts)}
                   </div>
                 </div>
               );

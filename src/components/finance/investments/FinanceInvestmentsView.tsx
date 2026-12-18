@@ -53,7 +53,7 @@ export const FinanceInvestmentsView: React.FC = () => {
                     </div>
                   </div>
                   <div className="text-right">
-                    <span className="text-xs font-black text-text-main">{acc.currentBalance.toLocaleString()} {acc.currency}</span>
+                    <span className="text-xs font-black text-text-main">{acc.currentBalance.toLocaleString('en-US')} {acc.currency}</span>
                     <span className="block text-[9px] text-emerald-500 font-bold">+{acc.annualInterestRate || 0}% / YR</span>
                   </div>
                 </div>

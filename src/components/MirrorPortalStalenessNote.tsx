@@ -19,7 +19,7 @@ import {
   getMirrorPortalFreshness
 } from '../shared/firestoreReadFreshness';
 
-export const MirrorPortalStalenessNote: React.FC = () => {
+export const MirrorPortalStalenessNote: React.FC<{ scope?: 'mirror' | 'portal' }> = ({ scope }) => {
   const [online, setOnline] = useState<boolean>(
     () => typeof navigator === 'undefined' || navigator.onLine !== false
   );
@@ -42,8 +42,11 @@ export const MirrorPortalStalenessNote: React.FC = () => {
     };
   }, []);
 
-  const { mirror, portal, stalest } = getMirrorPortalFreshness();
-  const show = !online || mirror.isStale || portal.isStale;
+  const { mirror, portal, stalest: stalestAny } = getMirrorPortalFreshness();
+  // Review20 pass2 P3-5: each page reports only its own scope — the
+  // recordings banner was topping Parent Portal management too.
+  const stalest = scope === 'mirror' ? mirror : scope === 'portal' ? portal : stalestAny;
+  const show = !online || stalest.isStale;
   if (!show) return null;
 
   const lastReadText =
@@ -55,7 +58,7 @@ export const MirrorPortalStalenessNote: React.FC = () => {
           hour: '2-digit',
           minute: '2-digit'
         })}${stalest.ageHours !== null ? ` (منذ ${stalest.ageHours} ساعة)` : ''}`;
-  const scopeText = stalest.scope === 'mirror' ? 'التسجيلات (YouTube / Telegram)' : 'البوابة (الروابط)';
+  const scopeText = (scope ?? stalest.scope) === 'mirror' ? 'التسجيلات (YouTube / Telegram)' : 'البوابة (الروابط)';
 
   return (
     <div

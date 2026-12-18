@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useApp } from '../context/AppContext';
+import { useLocalToast } from '../shared/useLocalToast';
 import { 
   Calendar, Clock, CheckCircle2, AlertTriangle, RefreshCw, Printer, Download,
   Filter, Users, User, BookOpen, Layers, Check, X, ShieldAlert, Sparkles,
@@ -45,7 +46,7 @@ export const TermVisitPlannerView: React.FC = () => {
   const [showConfigDrawer, setShowConfigDrawer] = useState<boolean>(false);
   const [showRegenConfirm, setShowRegenConfirm] = useState<boolean>(false);
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
-  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const { toastMsg, showToast: triggerToast } = useLocalToast(3500); // pass8 P3-2
 
   // Reschedule Modal State
   const [editingVisit, setEditingVisit] = useState<PlannedVisitRecord | null>(null);
@@ -77,11 +78,6 @@ export const TermVisitPlannerView: React.FC = () => {
         termVisitPlannerSettings: settingsToSave
       }
     });
-  };
-
-  const triggerToast = (msg: string) => {
-    setToastMsg(msg);
-    setTimeout(() => setToastMsg(null), 3500);
   };
 
   // Toggle Working Day Selection
@@ -444,8 +440,10 @@ export const TermVisitPlannerView: React.FC = () => {
   return (
     <div className="space-y-3 max-w-7xl mx-auto pb-12 font-sans text-xs select-none">
       {/* Toast */}
+      {/* Pass7 P3-1: persistent empty live region; visual toast below is aria-hidden */}
+      <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">{toastMsg ? (toastMsg) : ''}</div>
       {toastMsg && (
-        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 bg-emerald-600 text-white px-3 py-1.5 rounded-xl shadow-xl font-bold text-xs animate-bounce">
+        <div aria-hidden="true" className="fixed top-4 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 bg-emerald-600 text-white px-3 py-1.5 rounded-xl shadow-xl font-bold text-xs animate-bounce">
           <CheckCircle2 className="w-4 h-4" />
           <span>{toastMsg}</span>
         </div>
@@ -1130,7 +1128,10 @@ export const TermVisitPlannerView: React.FC = () => {
 
                             <button
                               type="button"
-                              className={`px-2.5 py-1 rounded-lg text-[10px] font-black shrink-0 cursor-pointer transition-all ${
+                              aria-pressed={isSelected}
+                              aria-label={`${slot.teacherName} — ${slot.gradeClass} — ${_t('الحصة', 'Period', 'Stunde')} ${pNum}`}
+                              onClick={(e) => { e.stopPropagation(); handleToggleManualVisit({ ...slot, periodNumber: pNum }); }}
+                              className={`px-2.5 py-1 rounded-lg text-[10px] font-black shrink-0 cursor-pointer transition-all min-h-[44px] ${
                                 isSelected
                                   ? 'bg-primary text-white shadow-2xs'
                                   : 'bg-primary/10 hover:bg-primary text-primary hover:text-white'

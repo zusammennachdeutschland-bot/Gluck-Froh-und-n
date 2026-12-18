@@ -10,7 +10,7 @@ import { storage } from '../services/storageService';
 import { 
   CheckCircle2, Clock, PlayCircle, ChevronRight, ChevronDown, ChevronUp, AlertCircle, XCircle, X, Video, MapPin, Users, Check, MessageCircle, Phone, User, Send
 } from 'lucide-react';
-import { buildWhatsAppUrl, openWhatsAppUrl, buildWhatsAppGroupUrl, resolveStudentWhatsAppContact, cleanPhoneNumberForTel, formatWhatsAppPhone } from '../utils/phoneUtils';
+import { buildWhatsAppUrl, openWhatsAppUrl, buildWhatsAppGroupUrl, resolveGroupInviteLink, resolveStudentWhatsAppContact, cleanPhoneNumberForTel, formatWhatsAppPhone } from '../utils/phoneUtils';
 import { motion, AnimatePresence } from 'motion/react';
 import { GroupProfileModal } from './GroupProfileModal';
 import { SelectParentCallModal } from './SelectParentCallModal';
@@ -362,7 +362,7 @@ export const TodaysProgressTimeline: React.FC = () => {
     const effectiveStudents = groupSts.length > 0 ? groupSts : (targetStudent ? [targetStudent] : []);
 
     if (effectiveStudents.length > 1) {
-      if (targetGroup?.whatsAppGroupLink?.trim()) {
+      if (resolveGroupInviteLink(targetGroup?.whatsAppGroupLink)) {
         openWhatsAppUrl(buildWhatsAppGroupUrl(targetGroup.whatsAppGroupLink));
       } else {
         setSelectParentModalData({
@@ -1027,7 +1027,7 @@ export const TodaysProgressTimeline: React.FC = () => {
 
                     {/* 2. Group / Student Main Title */}
                     <div className="pt-0.5">
-                      <h4 className="text-base sm:text-lg font-black text-text-main dark:text-white leading-snug truncate">
+                      <h4 dir="auto" title={targetGroup ? targetGroup.name : (lesson.studentName || lesson.groupName || lesson.title)} className="text-base sm:text-lg font-black text-text-main dark:text-white leading-snug line-clamp-2 break-words text-start">
                         {targetGroup ? targetGroup.name : (lesson.studentName || lesson.groupName || lesson.title)}
                       </h4>
                     </div>
@@ -1257,7 +1257,7 @@ export const TodaysProgressTimeline: React.FC = () => {
                   onTouchEnd={(e) => handleCardTouchEnd(e, lesson.id)}
                   className={`group relative flex items-center gap-1.5 sm:gap-2 px-2 py-1 rounded-lg border transition-all cursor-pointer ${
                     isCompletedState
-                      ? 'bg-slate-50/50 dark:bg-slate-900/30 border-slate-200/50 dark:border-slate-800/50 opacity-75 hover:opacity-100'
+                      ? 'bg-slate-50/50 dark:bg-slate-900/30 border-slate-200/50 dark:border-slate-800/50'
                       : isCancelledState
                       ? 'bg-primary-deepest/[0.09] dark:bg-primary-deepest/25 border-primary-deepest/55 opacity-90 hover:opacity-100'
                       : 'bg-white dark:bg-slate-900/70 border-slate-200/70 dark:border-surface-border/70 hover:border-slate-300 dark:hover:border-slate-700 hover:shadow-2xs'
@@ -1269,7 +1269,7 @@ export const TodaysProgressTimeline: React.FC = () => {
                   >
                     <span className={`text-[11px] sm:text-xs font-bold tracking-tight leading-none ${
                       isCompletedState 
-                        ? 'text-text-muted line-through opacity-80' 
+                        ? 'text-text-muted' 
                         : isCancelledState 
                         ? 'text-primary-deepest line-through' 
                         : state === 'active'
@@ -1293,9 +1293,9 @@ export const TodaysProgressTimeline: React.FC = () => {
                     <div className="flex items-center justify-between gap-1.5 min-w-0">
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5 min-w-0">
-                          <h4 className={`text-xs sm:text-[12.5px] font-bold truncate leading-tight ${
+                          <h4 dir="auto" title={targetGroup ? targetGroup.name : (lesson.studentName || lesson.groupName || lesson.title)} className={`text-xs sm:text-[12.5px] font-bold line-clamp-2 break-words text-start leading-tight ${
                             isCompletedState
-                              ? 'line-through text-text-muted/80'
+                              ? 'text-text-muted'
                               : isCancelledState
                               ? 'line-through text-primary-deepest'
                               : state === 'active'

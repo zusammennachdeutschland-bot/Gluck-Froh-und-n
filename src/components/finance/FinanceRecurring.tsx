@@ -321,7 +321,7 @@ export const FinanceRecurring: React.FC = () => {
             </div>
             <div className="flex items-baseline gap-1.5 mt-0.5">
               <span className="text-xl sm:text-2xl font-black text-text-main tracking-tight font-sans">
-                {summary.totalMonthlyCost.toLocaleString()}
+                {summary.totalMonthlyCost.toLocaleString('en-US')}
               </span>
               <span className="text-xs font-bold text-text-muted">
                 EGP / {_t('شهرياً', 'Month', 'Monat')}
@@ -329,7 +329,7 @@ export const FinanceRecurring: React.FC = () => {
             </div>
             {summary.otherMonthly.map(entry => (
               <div key={entry.currency} className="text-[11px] font-bold text-text-muted font-sans">
-                + {entry.total.toLocaleString()} {entry.currency} / {_t('شهرياً', 'Month', 'Monat')}
+                + {entry.total.toLocaleString('en-US')} {entry.currency} / {_t('شهرياً', 'Month', 'Monat')}
               </div>
             ))}
           </div>
@@ -397,7 +397,7 @@ export const FinanceRecurring: React.FC = () => {
                 
                 <div className="flex items-center justify-between sm:justify-end gap-2">
                   <p className={`font-black text-sm sm:text-base font-sans ${rec.type === 'income' ? 'text-emerald-500' : 'text-text-main'}`}>
-                    {rec.type === 'income' ? '+' : ''}{rec.amount.toLocaleString()} {accountCurrencyOf(rec.accountId, financeAccounts)}
+                    {rec.type === 'income' ? '+' : ''}{rec.amount.toLocaleString('en-US')} {accountCurrencyOf(rec.accountId, financeAccounts)}
                   </p>
                   <div>
                     {getStatusBadge(status, diffDays)}
@@ -419,9 +419,9 @@ export const FinanceRecurring: React.FC = () => {
                   {rec.skippedPeriods && rec.skippedPeriods.length > 0 && (
                     <span className="text-amber-600 dark:text-amber-400 font-bold flex items-center gap-1.5">
                       {_t(
-                        `${rec.skippedPeriods.length} فترات متأخرة غير مدفوعة (${skippedPeriodsTotal(rec).toLocaleString()} EGP)`,
-                        `${rec.skippedPeriods.length} unpaid skipped periods (${skippedPeriodsTotal(rec).toLocaleString()} EGP)`,
-                        `${rec.skippedPeriods.length} unbezahlte Zeiträume (${skippedPeriodsTotal(rec).toLocaleString()} EGP)`
+                        `${rec.skippedPeriods.length} فترات متأخرة غير مدفوعة (${skippedPeriodsTotal(rec).toLocaleString('en-US')} ${accountCurrencyOf(rec.accountId, financeAccounts)})`,
+                        `${rec.skippedPeriods.length} unpaid skipped periods (${skippedPeriodsTotal(rec).toLocaleString('en-US')} ${accountCurrencyOf(rec.accountId, financeAccounts)})`,
+                        `${rec.skippedPeriods.length} unbezahlte Zeiträume (${skippedPeriodsTotal(rec).toLocaleString('en-US')} ${accountCurrencyOf(rec.accountId, financeAccounts)})`
                       )}
                       <button
                         onClick={() => handlePaySkippedPeriod(rec)}
@@ -469,7 +469,7 @@ export const FinanceRecurring: React.FC = () => {
                 <div className="absolute inset-0 bg-surface/95 backdrop-blur-sm rounded-xl p-3 flex flex-col justify-center border border-primary/30 z-10 animate-in fade-in zoom-in-95">
                   <h4 className="font-bold text-center text-text-main text-xs mb-2">
                     {_t('تأكيد دفع الفاتورة', 'Confirm Bill Payment', 'Zahlung bestätigen')}
-                    <span className="block text-sm text-primary font-black mt-0.5 font-sans">{rec.amount.toLocaleString()} {accountCurrencyOf(rec.accountId, financeAccounts)}</span>
+                    <span className="block text-sm text-primary font-black mt-0.5 font-sans">{rec.amount.toLocaleString('en-US')} {accountCurrencyOf(rec.accountId, financeAccounts)}</span>
                   </h4>
                   <div className="mb-2 max-w-xs mx-auto w-full">
                     <label className="block text-[10px] text-text-muted mb-0.5">{_t('حساب الدفع', 'Account', 'Konto')}</label>
@@ -479,7 +479,7 @@ export const FinanceRecurring: React.FC = () => {
                       className="w-full px-2 py-1 bg-surface border border-surface-border rounded-lg text-xs font-bold focus:ring-1 focus:ring-primary outline-none"
                     >
                       {financeAccounts.filter(a => !a.deleted && (a.isActive !== false || a.id === rec.accountId)).map(acc => (
-                        <option key={acc.id} value={acc.id}>{acc.name} ({acc.currentBalance.toLocaleString()} {acc.currency})</option>
+                        <option key={acc.id} value={acc.id}>{acc.name} ({acc.currentBalance.toLocaleString('en-US')} {acc.currency})</option>
                       ))}
                     </select>
                   </div>

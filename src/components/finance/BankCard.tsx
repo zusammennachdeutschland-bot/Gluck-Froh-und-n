@@ -259,7 +259,7 @@ export const BankCard: React.FC<BankCardProps> = ({
           </span>
           <div className="flex items-baseline justify-end gap-1 mt-0.5">
             <span className="text-base sm:text-xl font-black font-sans tracking-tight drop-shadow-xs">
-              {totalValue.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
+              {totalValue.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
             </span>
             <span className="text-[10px] sm:text-xs font-bold text-white/80">
               {account.currency || 'EGP'}
@@ -291,7 +291,7 @@ export const BankCard: React.FC<BankCardProps> = ({
             <div className="text-end">
               <span className="text-[8px] text-white/60 block">AVAIL</span>
               <span className="text-[10px] font-bold text-emerald-200 font-sans">
-                {availableCredit.toLocaleString()}
+                {availableCredit.toLocaleString('en-US')}
               </span>
             </div>
           ) : isInvestment && account.annualInterestRate ? (

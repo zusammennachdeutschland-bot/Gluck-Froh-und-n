@@ -161,7 +161,7 @@ export const FinanceTransactions: React.FC = () => {
                     isNegative ? 'text-rose-500' : 'text-blue-500'
                 }`}>
                   {isPositive ? '+' : ''}
-                  {displayAmount.toLocaleString()} {transactionCurrency(tx, financeAccounts)}
+                  {displayAmount.toLocaleString('en-US')} {transactionCurrency(tx, financeAccounts)}
                   </div>
                   {/* M28 (2026-12-06): icon-only edit/delete for MANUAL
                       transactions — system-linked ones have no actions. */}

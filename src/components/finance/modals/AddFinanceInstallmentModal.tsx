@@ -5,6 +5,26 @@ import { FinanceInstallment } from '../../../types';
 import { formatLocalDate } from '../../../utils/timeUtils';
 import { defaultNewFinanceAccountId, resolveInstallmentStatusAfterEdit, recomputeInstallmentRemainingAmount, resolveInstallmentNextDueDateAfterEdit } from '../../../services/financeService';
 
+/**
+ * Review20 #11: save blockers the amount-mismatch prompt must not wave
+ * through. A down payment above the principal is not an installment
+ * expense (the excess was booked in full), and a cleared first-due
+ * date saved nextDueDate: '' — a plan invisible to every due surface.
+ * Pure so the guard is testable; checked in BOTH handleSave and the
+ * save-anyway doSave path.
+ */
+export function installmentSaveBlockReason(
+  originalAmount: number,
+  downPayment: number,
+  firstDueDate: string
+): 'down-exceeds-original' | 'missing-first-due-date' | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test((firstDueDate || '').trim())) {
+    return 'missing-first-due-date';
+  }
+  if (downPayment > originalAmount) return 'down-exceeds-original';
+  return null;
+}
+
 interface AddFinanceInstallmentModalProps {
   onClose: () => void;
   existingInstallment?: FinanceInstallment;
@@ -61,6 +81,14 @@ export const AddFinanceInstallmentModal: React.FC<AddFinanceInstallmentModalProp
     // S8-134: reject non-positive amounts/count and a negative down
     // payment — they invert balances and remaining-amount math.
     if (!(orig > 0) || !(instAmt > 0) || !(count >= 1) || !(down >= 0)) return;
+    // Review20 #11: down > principal / no first-due date never save.
+    const blockReason = installmentSaveBlockReason(orig, down, firstDueDate);
+    if (blockReason) {
+      setSaveError(blockReason === 'down-exceeds-original'
+        ? _t('المقدم أكبر من المبلغ الأصلي — صحّح أحد الرقمين قبل الحفظ', 'Down payment exceeds the original amount — fix one of the numbers before saving', 'Anzahlung übersteigt den Gesamtbetrag – bitte korrigieren')
+        : _t('اختر تاريخ أول استحقاق قبل الحفظ', 'Pick the first due date before saving', 'Bitte das erste Fälligkeitsdatum wählen'));
+      return;
+    }
     // Review16 #4: fewer installments than already paid is impossible
     // history — block instead of leaving a dead active plan.
     if (existingInstallment && count < (existingInstallment.paidInstallments || 0)) {
@@ -87,6 +115,15 @@ export const AddFinanceInstallmentModal: React.FC<AddFinanceInstallmentModalProp
   const doSave = (orig: number, down: number, count: number, instAmt: number, remaining: number) => {
     // S8-134: same guard on the save-anyway path. #36: account too.
     if (!(orig > 0) || !(instAmt > 0) || !(count >= 1) || !(down >= 0) || !accountSelectable) return;
+    // Review20 #11: save-anyway must not bypass these either.
+    const blockReason = installmentSaveBlockReason(orig, down, firstDueDate);
+    if (blockReason) {
+      setAmountWarning(null);
+      setSaveError(blockReason === 'down-exceeds-original'
+        ? _t('المقدم أكبر من المبلغ الأصلي — صحّح أحد الرقمين قبل الحفظ', 'Down payment exceeds the original amount — fix one of the numbers before saving', 'Anzahlung übersteigt den Gesamtbetrag – bitte korrigieren')
+        : _t('اختر تاريخ أول استحقاق قبل الحفظ', 'Pick the first due date before saving', 'Bitte das erste Fälligkeitsdatum wählen'));
+      return;
+    }
     if (existingInstallment) {
       // Review16 #4: count == paid (or nothing remaining) completes the
       // plan; raising the count above paid reactivates it. The modal
@@ -358,7 +395,7 @@ export const AddFinanceInstallmentModal: React.FC<AddFinanceInstallmentModalProp
           )}
           <button
             onClick={handleSave}
-            disabled={!name.trim() || !(parseFloat(originalAmount) > 0) || !(parseInt(totalInstallments) >= 1) || !(parseFloat(installmentAmount) > 0) || !((parseFloat(downPayment) || 0) >= 0) || !categoryId || !accountId}
+            disabled={!name.trim() || !(parseFloat(originalAmount) > 0) || !(parseInt(totalInstallments) >= 1) || !(parseFloat(installmentAmount) > 0) || !((parseFloat(downPayment) || 0) >= 0) || !categoryId || !accountId || !firstDueDate}
             className="w-full py-3 bg-primary hover:bg-primary-hover text-white rounded-xl font-bold flex items-center justify-center gap-2 transition-colors disabled:opacity-50 shadow-xs"
           >
             <Save className="w-5 h-5" />

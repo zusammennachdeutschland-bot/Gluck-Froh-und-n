@@ -126,11 +126,11 @@ export const SmartDailySummaryWidget: React.FC = () => {
       }
 
       if (language === 'ar') {
-        text = `لديك اليوم ${todaysLessonsCount} حصص، و ${todaysStudentsCount} طالبًا. تم تحصيل ${collectedToday.toLocaleString()} ${currency} اليوم. ${lateText} ${firstText}`;
+        text = `لديك اليوم ${todaysLessonsCount} حصص، و ${todaysStudentsCount} طالبًا. تم تحصيل ${collectedToday.toLocaleString('en-US')} ${currency} اليوم. ${lateText} ${firstText}`;
       } else if (language === 'de') {
-        text = `Sie haben heute ${todaysLessonsCount} Stunde(n) und ${todaysStudentsCount} Schüler. Heute eingenommen: ${collectedToday.toLocaleString()} ${currency}. ${lateText} ${firstText}`;
+        text = `Sie haben heute ${todaysLessonsCount} Stunde(n) und ${todaysStudentsCount} Schüler. Heute eingenommen: ${collectedToday.toLocaleString('en-US')} ${currency}. ${lateText} ${firstText}`;
       } else {
-        text = `You have ${todaysLessonsCount} lesson(s) today with ${todaysStudentsCount} student(s). Collected today: ${collectedToday.toLocaleString()} ${currency}. ${lateText} ${firstText}`;
+        text = `You have ${todaysLessonsCount} lesson(s) today with ${todaysStudentsCount} student(s). Collected today: ${collectedToday.toLocaleString('en-US')} ${currency}. ${lateText} ${firstText}`;
       }
     }
 
@@ -223,7 +223,7 @@ export const SmartDailySummaryWidget: React.FC = () => {
               {t('daily_stats_revenue_today')}
             </p>
             <p className="text-xs font-extrabold text-primary font-mono">
-              {summary.collectedToday.toLocaleString()} <span className="text-[9px]">{summary.currency}</span>
+              {summary.collectedToday.toLocaleString('en-US')} <span className="text-[9px]">{summary.currency}</span>
             </p>
           </div>
         </div>

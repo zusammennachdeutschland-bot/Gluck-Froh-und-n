@@ -1,7 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useApp } from '../context/AppContext';
 import { Trash2, RefreshCw, X, AlertTriangle, Users, BookOpen, Calendar, User, Wallet } from 'lucide-react';
 import { inAppConfirm } from '../shared/inAppDialog';
+import { overlayInHiddenBranch } from '../shared/backNavigation';
 
 export const RecentlyDeletedModal: React.FC = () => {
   const { 
@@ -14,6 +15,7 @@ export const RecentlyDeletedModal: React.FC = () => {
     _t
   } = useApp();
 
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const [activeType, setActiveType] = useState<'all' | 'students' | 'groups' | 'lessons' | 'payments' | 'sets'>('all');
 
   // S8-162: every individual permanent delete needs confirmation.
@@ -32,6 +34,9 @@ export const RecentlyDeletedModal: React.FC = () => {
     if (!isRecentlyDeletedModalOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        // Pass9 P3-2: hidden behind a drill-in page — Escape steps
+        // the page back and reveals this modal intact.
+        if (rootRef.current && overlayInHiddenBranch(rootRef.current)) return;
         setIsRecentlyDeletedModalOpen(false);
       }
     };
@@ -44,7 +49,7 @@ export const RecentlyDeletedModal: React.FC = () => {
   const totalCount = recentlyDeleted.students.length + recentlyDeleted.groups.length + recentlyDeleted.lessons.length + (recentlyDeleted.payments || []).length + (recentlyDeleted.sets || []).length;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center pt-[max(24px,env(safe-area-inset-top,24px))] bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-200 p-0 sm:p-4 pb-0">
+    <div ref={rootRef} className="fixed inset-0 z-50 flex items-end sm:items-center justify-center pt-[max(24px,env(safe-area-inset-top,24px))] bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-200 p-0 sm:p-4 pb-0">
       <div 
         className="w-full max-w-2xl bg-surface dark:bg-slate-800 rounded-lg shadow-2xl border border-surface-border dark:border-surface-border-soft overflow-hidden flex flex-col max-h-[85vh]"
         onClick={(e) => e.stopPropagation()}

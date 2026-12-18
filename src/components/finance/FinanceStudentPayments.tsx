@@ -2046,7 +2046,7 @@ export const FinanceStudentPayments: React.FC = () => {
                     {financeAccounts.filter(a => !a.deleted && a.isActive !== false).map(acc => (
                       <option key={acc.id} value={acc.id}>
                         {acc.type === 'cash' ? '💵 ' : acc.type === 'wallet' ? '📱 ' : acc.type === 'bank' ? '🏦 ' : '💳 '}
-                        {acc.name} ({acc.currentBalance.toLocaleString()} {acc.currency || currency})
+                        {acc.name} ({acc.currentBalance.toLocaleString('en-US')} {acc.currency || currency})
                       </option>
                     ))}
                   </select>
@@ -2350,7 +2350,7 @@ export const FinanceStudentPayments: React.FC = () => {
                     {financeAccounts.filter(a => !a.deleted && a.isActive !== false).map(acc => (
                       <option key={acc.id} value={acc.id}>
                         {acc.type === 'cash' ? '💵 ' : acc.type === 'wallet' ? '📱 ' : acc.type === 'bank' ? '🏦 ' : '💳 '}
-                        {acc.name} ({acc.currentBalance.toLocaleString()} {acc.currency || currency})
+                        {acc.name} ({acc.currentBalance.toLocaleString('en-US')} {acc.currency || currency})
                       </option>
                     ))}
                   </select>

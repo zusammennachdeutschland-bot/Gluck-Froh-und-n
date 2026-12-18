@@ -37,7 +37,7 @@ export const BalanceAdjustmentModal: React.FC<BalanceAdjustmentModalProps> = ({ 
       amount: difference,
       accountId: account.id,
       date: formatLocalDate(), // #26 local date, not UTC (month slip at dawn on the 1st)
-      note: _t('تسوية رصيد', 'Balance Adjustment', 'Kontenabstimmung') + ` (${difference > 0 ? '+' : ''}${difference.toLocaleString()} ${account.currency})`
+      note: _t('تسوية رصيد', 'Balance Adjustment', 'Kontenabstimmung') + ` (${difference > 0 ? '+' : ''}${difference.toLocaleString('en-US')} ${account.currency})`
     });
 
     // If this is an investment account, keep initialCapital updated as well
@@ -66,7 +66,7 @@ export const BalanceAdjustmentModal: React.FC<BalanceAdjustmentModalProps> = ({ 
         <div className="p-3.5 sm:p-4 space-y-3 sm:space-y-4">
           <div className="p-4 bg-surface-hover rounded-xl text-center border border-surface-border">
             <div className="text-xs font-bold text-text-muted mb-1">{_t('الرصيد الحالي', 'Current Balance', 'Aktuelles Guthaben')}</div>
-            <div className="text-xl font-black text-text-main">{currentDerivedBalance.toLocaleString()} {account.currency}</div>
+            <div className="text-xl font-black text-text-main">{currentDerivedBalance.toLocaleString('en-US')} {account.currency}</div>
           </div>
           
           <div>

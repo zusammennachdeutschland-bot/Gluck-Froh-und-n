@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
+import { useLocalToast } from '../shared/useLocalToast';
 import { SchoolSettings, SchoolPeriodRecord, SchoolPeriodSettings, SchoolDayPresence, CustomTimedSession, SchoolNote, SchoolNoteType } from '../types';
 import { 
   BookOpen, Sparkles, Copy, Check, Upload, AlertTriangle, Info,
@@ -17,6 +18,7 @@ import {
   getCustomSessionsForPeriod,
   getUnmatchedCustomSessions,
   getMergedDayScheduleItems,
+  customSessionBelongsToTeacher,
   UnifiedDayTimelineItem
 } from '../utils/schoolUtils';
 import { SchoolScheduleExportModal } from './SchoolScheduleExportModal';
@@ -49,6 +51,13 @@ export const SchoolScheduleView: React.FC = () => {
   } = useApp();
   
   const currentSettings = getSchoolSettings(profile);
+  const hodIdentity = { legacyIds: [profile?.id], names: [(currentSettings as any)?.hodName, profile?.displayName, (profile as any)?.name] };
+  const knownTeacherIds = (currentSettings.teachers || []).map(t => t.id);
+  // Review20 pass3 learning #1: customTimedSessions is a SHARED all-teacher
+  // store — this personal surface may only copy/clear/reset the HOD's own
+  // (positively identified) rows; staff rows are always preserved.
+  const isOwnCustomSession = (cs: CustomTimedSession) =>
+    customSessionBelongsToTeacher(cs, 'hod', knownTeacherIds, hodIdentity);
   const [selectedDay, setSelectedDay] = useState<string>('0'); // '0' = Sunday
   const [editingPeriod, setEditingPeriod] = useState<{ dayKey: string; periodNumber: number } | null>(null);
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
@@ -85,7 +94,7 @@ export const SchoolScheduleView: React.FC = () => {
   const [isConfirmResetOpen, setIsConfirmResetOpen] = useState(false);
   const [resetConfirmInput, setResetConfirmInput] = useState('');
   const [isResetting, setIsResetting] = useState(false);
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const { toastMsg: toastMessage, showToast: showSchoolToast } = useLocalToast(3000); // pass8 P3-2
 
   // ===== NEW SYSTEM & HOD COMMAND BUTTONS STATE =====
   const [highlightedClass, setHighlightedClass] = useState<string | null>(null);
@@ -156,8 +165,7 @@ export const SchoolScheduleView: React.FC = () => {
         await rebuildNotificationSchedules();
       }
 
-      setToastMessage(_t('تم تحديث أوقات ومدد الحصص بنجاح في الجداول والسيستم!', 'Period timings and durations updated successfully across all schedules and system!', 'Stundenzeiten erfolgreich im System aktualisiert!'));
-      setTimeout(() => setToastMessage(null), 3000);
+      showSchoolToast(_t('تم تحديث أوقات ومدد الحصص بنجاح في الجداول والسيستم!', 'Period timings and durations updated successfully across all schedules and system!', 'Stundenzeiten erfolgreich im System aktualisiert!'), 3000);
       setIsPeriodDurationsModalOpen(false);
     } catch (err) {
       console.error('Failed to update period durations:', err);
@@ -223,7 +231,10 @@ export const SchoolScheduleView: React.FC = () => {
     let updatedCustoms: CustomTimedSession[];
     const nowTime = Date.now();
 
-    const teacherId = profile?.id || 'hod';
+    // Review20 #7: sessions created from the HOD's own schedule belong
+    // to 'hod' — profile.id matched no teacher column and the session
+    // vanished from the master schedule / HOD panels.
+    const teacherId = 'hod';
     const teacherName = profile?.displayName || profile?.name || 'المعلم';
 
     if (editingCustomSession) {
@@ -231,6 +242,10 @@ export const SchoolScheduleView: React.FC = () => {
         if (s.id === editingCustomSession.id) {
           return {
             ...s,
+            // Pass2 #4: normalize ONLY positively-identified legacy HOD
+            // rows to 'hod'; staff and unknown/deleted-teacher rows keep
+            // their original owner (never silently reassigned).
+            teacherId: customSessionBelongsToTeacher(s, 'hod', knownTeacherIds, hodIdentity) ? 'hod' : s.teacherId,
             dayKey: customDayKey,
             startTime: customStartTime,
             endTime: customEndTime,
@@ -270,8 +285,7 @@ export const SchoolScheduleView: React.FC = () => {
 
     updateProfile({ schoolSettings: updatedSettings });
     setIsCustomSessionModalOpen(false);
-    setToastMessage(_t('تم حفظ الحصة المخصصة بنجاح ✅', 'Custom session saved successfully ✅', 'Spezielle Stunde erfolgreich gespeichert ✅'));
-    setTimeout(() => setToastMessage(null), 3000);
+    showSchoolToast(_t('تم حفظ الحصة المخصصة بنجاح ✅', 'Custom session saved successfully ✅', 'Spezielle Stunde erfolgreich gespeichert ✅'), 3000);
   };
 
   const handleDeleteCustomSession = (sessionId: string) => {
@@ -285,8 +299,7 @@ export const SchoolScheduleView: React.FC = () => {
 
     updateProfile({ schoolSettings: updatedSettings });
     setIsCustomSessionModalOpen(false);
-    setToastMessage(_t('تم حذف الحصة بنجاح', 'Session deleted successfully', 'Stunde gelöscht'));
-    setTimeout(() => setToastMessage(null), 3000);
+    showSchoolToast(_t('تم حذف الحصة بنجاح', 'Session deleted successfully', 'Stunde gelöscht'), 3000);
   };
 
   const handleFullReset = async () => {
@@ -305,9 +318,12 @@ export const SchoolScheduleView: React.FC = () => {
         derivedNotifications: preflightLessonsCount
       });
 
-      // 2. Perform Full Cascade Delete on School Settings schedule and custom durations
+      // 2. Perform Full Cascade Delete on School Settings schedule and custom durations.
+      // Pass3 learning #1: also remove the HOD's OWN custom sessions (the old
+      // reset left them behind while claiming a full clear) — staff rows stay.
       const resetSchoolSettings = {
         ...currentSettings,
+        customTimedSessions: (currentSettings.customTimedSessions || []).filter(cs => !isOwnCustomSession(cs)),
         periodSettings: {
           ...currentSettings.periodSettings,
           customDurations: {}
@@ -340,8 +356,7 @@ export const SchoolScheduleView: React.FC = () => {
       }
 
       // 5. Success State
-      setToastMessage(_t('تم مسح جدول المدرسة بالكامل.', 'School schedule cleared successfully.', 'Schulplan erfolgreich gelöscht.'));
-      setTimeout(() => setToastMessage(null), 3000);
+      showSchoolToast(_t('تم مسح جدول المدرسة بالكامل.', 'School schedule cleared successfully.', 'Schulplan erfolgreich gelöscht.'), 3000);
 
       // Close all modals
       setIsConfirmResetOpen(false);
@@ -369,6 +384,10 @@ export const SchoolScheduleView: React.FC = () => {
       }
     }
     if (Object.keys(settings.periodSettings?.customDurations || {}).length > 0) {
+      return false;
+    }
+    // Pass3 learning #1: no positively-HOD custom session may survive.
+    if ((settings.customTimedSessions || []).some((cs: CustomTimedSession) => isOwnCustomSession(cs))) {
       return false;
     }
     return true;
@@ -455,7 +474,8 @@ export const SchoolScheduleView: React.FC = () => {
   // 1. Copy Selected Day to Target Day
   const handleCopyDaySchedule = (targetDayKey: string) => {
     const sourceSchedule = currentSettings.schedule[selectedDay] || [];
-    const sourceCustoms = (currentSettings.customTimedSessions || []).filter(s => s.dayKey === selectedDay);
+    // Pass3 learning #1: copy only the HOD's own source-day customs…
+    const sourceCustoms = (currentSettings.customTimedSessions || []).filter(s => s.dayKey === selectedDay && isOwnCustomSession(s));
     
     // Copy periods
     const updatedSchedule = {
@@ -463,8 +483,10 @@ export const SchoolScheduleView: React.FC = () => {
       [targetDayKey]: JSON.parse(JSON.stringify(sourceSchedule))
     };
 
-    // Also copy any custom timed sessions to the new day with new IDs
-    const otherCustoms = (currentSettings.customTimedSessions || []).filter(s => s.dayKey !== targetDayKey);
+    // Also copy any custom timed sessions to the new day with new IDs.
+    // …and replace only his own target-day customs: colleagues' sessions on
+    // the target day are preserved, never deleted by his copy.
+    const otherCustoms = (currentSettings.customTimedSessions || []).filter(s => !(s.dayKey === targetDayKey && isOwnCustomSession(s)));
     const copiedCustoms: CustomTimedSession[] = sourceCustoms.map(s => ({
       ...s,
       id: `custom_sess_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
@@ -483,8 +505,7 @@ export const SchoolScheduleView: React.FC = () => {
     const srcDayName = daysList.find(d => d.key === selectedDay)?.label || selectedDay;
     const tgtDayName = daysList.find(d => d.key === targetDayKey)?.label || targetDayKey;
     setIsCopyDayModalOpen(false);
-    setToastMessage(_t(`تم نسخ جدول يوم (${srcDayName}) إلى يوم (${tgtDayName}) بنجاح ✅`, `Schedule of ${srcDayName} copied to ${tgtDayName} successfully ✅`, `Tagesplan erfolgreich nach ${tgtDayName} kopiert ✅`));
-    setTimeout(() => setToastMessage(null), 3500);
+    showSchoolToast(_t(`تم نسخ جدول يوم (${srcDayName}) إلى يوم (${tgtDayName}) بنجاح ✅`, `Schedule of ${srcDayName} copied to ${tgtDayName} successfully ✅`, `Tagesplan erfolgreich nach ${tgtDayName} kopiert ✅`), 3500);
   };
 
   // 2. Clear Only Selected Day
@@ -497,7 +518,8 @@ export const SchoolScheduleView: React.FC = () => {
       [selectedDay]: []
     };
 
-    const remainingCustoms = (currentSettings.customTimedSessions || []).filter(s => s.dayKey !== selectedDay);
+    // Pass3 learning #1: clearing his day removes only his own customs.
+    const remainingCustoms = (currentSettings.customTimedSessions || []).filter(s => !(s.dayKey === selectedDay && isOwnCustomSession(s)));
 
     updateProfile({
       schoolSettings: {
@@ -507,8 +529,7 @@ export const SchoolScheduleView: React.FC = () => {
       }
     });
 
-    setToastMessage(_t(`تم تفريغ حصص يوم (${dayLabel}) بنجاح 🗑️`, `Cleared schedule for ${dayLabel} 🗑️`, `Stunden für ${dayLabel} geleert 🗑️`));
-    setTimeout(() => setToastMessage(null), 3000);
+    showSchoolToast(_t(`تم تفريغ حصص يوم (${dayLabel}) بنجاح 🗑️`, `Cleared schedule for ${dayLabel} 🗑️`, `Stunden für ${dayLabel} geleert 🗑️`), 3000);
   };
 
   // 3. Quick Print
@@ -533,8 +554,7 @@ export const SchoolScheduleView: React.FC = () => {
     });
 
     setNoteFormText('');
-    setToastMessage(_t('تم تسجيل الملاحظة المدرسية بنجاح 📝', 'School note saved successfully 📝', 'Schulnotiz erfolgreich gespeichert 📝'));
-    setTimeout(() => setToastMessage(null), 3000);
+    showSchoolToast(_t('تم تسجيل الملاحظة المدرسية بنجاح 📝', 'School note saved successfully 📝', 'Schulnotiz erfolgreich gespeichert 📝'), 3000);
   };
 
   // AI Import Prompt Generator
@@ -933,7 +953,9 @@ export const SchoolScheduleView: React.FC = () => {
     }
 
     // Check custom timed sessions
-    const todaysCustoms = (currentSettings.customTimedSessions || []).filter(s => s.dayKey === todayDayKey);
+    // Pass3 learning #1 (same class): the "current session" banner is his
+    // own — a colleague's custom session must not present as his.
+    const todaysCustoms = (currentSettings.customTimedSessions || []).filter(s => s.dayKey === todayDayKey && isOwnCustomSession(s));
     for (const cs of todaysCustoms) {
       const s = parseTimeToMinutes(cs.startTime);
       const e = parseTimeToMinutes(cs.endTime);
@@ -1056,7 +1078,7 @@ export const SchoolScheduleView: React.FC = () => {
         </div>
       )}
 
-      {isEmpty && (currentSettings.customTimedSessions || []).length === 0 ? (
+      {isEmpty && (currentSettings.customTimedSessions || []).filter(isOwnCustomSession).length === 0 ? (
         <div className="p-6 sm:p-8 rounded-2xl bg-white dark:bg-gray-900 border border-slate-150/60 dark:border-gray-850 text-center space-y-3 shadow-xs" id="school-empty-state">
           <div className="w-12 h-12 rounded-xl bg-primary-soft text-primary flex items-center justify-center mx-auto border border-primary-border/40">
             <BookOpen className="w-6 h-6" />
@@ -1212,7 +1234,7 @@ export const SchoolScheduleView: React.FC = () => {
                           const daySchedule = currentSettings.schedule[dayKey] || [];
                           const record = daySchedule.find(p => p.periodNumber === period.periodNumber);
                           const isFilled = record && (record.subjectName || record.className);
-                          const matchingCustoms = getCustomSessionsForPeriod(currentSettings.customTimedSessions, dayKey, period.periodNumber, calculatedPeriods);
+                          const matchingCustoms = getCustomSessionsForPeriod(currentSettings.customTimedSessions, dayKey, period.periodNumber, calculatedPeriods, 'hod', knownTeacherIds, hodIdentity);
                           const isCellSelected = selectedDay === dayKey;
 
                           return (
@@ -1329,7 +1351,7 @@ export const SchoolScheduleView: React.FC = () => {
                     const activeDaysKeys = daysList.filter(day => currentSettings.presence[day.key]?.active).map(day => day.key);
                     const columnsDayKeys = activeDaysKeys.length > 0 ? activeDaysKeys : ['0', '1', '2', '3', '4'];
                     const hasAnyUnmatched = columnsDayKeys.some(dayKey => 
-                      getUnmatchedCustomSessions(currentSettings.customTimedSessions, dayKey, calculatedPeriods).length > 0
+                      getUnmatchedCustomSessions(currentSettings.customTimedSessions, dayKey, calculatedPeriods, 'hod', knownTeacherIds, hodIdentity).length > 0
                     );
 
                     if (!hasAnyUnmatched) return null;
@@ -1350,7 +1372,7 @@ export const SchoolScheduleView: React.FC = () => {
                           </div>
                         </td>
                         {columnsDayKeys.map(dayKey => {
-                          const unmatchedCustoms = getUnmatchedCustomSessions(currentSettings.customTimedSessions, dayKey, calculatedPeriods);
+                          const unmatchedCustoms = getUnmatchedCustomSessions(currentSettings.customTimedSessions, dayKey, calculatedPeriods, 'hod', knownTeacherIds, hodIdentity);
                           return (
                             <td 
                               key={dayKey}
@@ -1446,7 +1468,10 @@ export const SchoolScheduleView: React.FC = () => {
                 currentSettings.schedule[selectedDay],
                 currentSettings.customTimedSessions,
                 selectedDay,
-                calculatedPeriods
+                calculatedPeriods,
+                'hod',
+                knownTeacherIds,
+                hodIdentity
               );
 
               if (mergedItems.length === 0) {
@@ -3087,8 +3112,10 @@ export const SchoolScheduleView: React.FC = () => {
       )}
 
       {/* TOAST ALERT */}
+      {/* Pass7 P3-1: persistent empty live region; visual toast below is aria-hidden */}
+      <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">{toastMessage ? (toastMessage) : ''}</div>
       {toastMessage && (
-        <div className="fixed top-5 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 bg-emerald-600 text-white px-4 py-3 rounded-xl shadow-lg font-semibold text-xs animate-bounce" id="school-schedule-toast-alert">
+        <div aria-hidden="true" className="fixed top-5 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 bg-emerald-600 text-white px-4 py-3 rounded-xl shadow-lg font-semibold text-xs animate-bounce" id="school-schedule-toast-alert">
           <CheckCircle2 className="w-4 h-4 shrink-0" />
           <span>{toastMessage}</span>
         </div>

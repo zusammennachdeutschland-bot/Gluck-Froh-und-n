@@ -497,12 +497,12 @@ export const StudentsView: React.FC = () => {
         </h2>
 
         {/* Action Buttons in ONE Single Row - Icon-Only with Unified App Theme Color */}
-        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 max-w-full">
+        <div className="flex flex-wrap items-center gap-1 sm:gap-2 shrink-0 max-w-full">
           {/* 1. Add Student (Primary Theme) */}
           <button
             type="button"
             onClick={() => setIsAddStudentModalOpen(true)}
-            className="p-2.5 bg-primary hover:bg-primary-hover active:scale-95 text-primary-fg rounded-xl transition-all flex items-center justify-center cursor-pointer shadow-xs shrink-0"
+            className="min-w-[44px] min-h-[44px] p-2 sm:p-2.5 bg-primary hover:bg-primary-hover active:scale-95 text-primary-fg rounded-xl transition-all flex items-center justify-center cursor-pointer shadow-xs shrink-0"
             title={_t('إضافة طالب جديد', 'Add New Student', 'Neuen Schüler hinzufügen')}
             aria-label={_t('إضافة طالب جديد', 'Add New Student', 'Neuen Schüler hinzufügen')}
           >
@@ -513,7 +513,7 @@ export const StudentsView: React.FC = () => {
           <button
             type="button"
             onClick={() => setIsAddGroupModalOpen(true)}
-            className="p-2.5 bg-surface hover:bg-surface-hover active:scale-95 text-primary border border-surface-border rounded-xl transition-all flex items-center justify-center cursor-pointer shrink-0"
+            className="min-w-[44px] min-h-[44px] p-2 sm:p-2.5 bg-surface hover:bg-surface-hover active:scale-95 text-primary border border-surface-border rounded-xl transition-all flex items-center justify-center cursor-pointer shrink-0"
             title={_t('إضافة مجموعة جديدة', 'Add New Group', 'Neue Gruppe hinzufügen')}
             aria-label={_t('إضافة مجموعة جديدة', 'Add New Group', 'Neue Gruppe hinzufügen')}
           >
@@ -524,7 +524,7 @@ export const StudentsView: React.FC = () => {
           <button
             type="button"
             onClick={() => setIsAiImportModalOpen(true)}
-            className="p-2.5 bg-surface hover:bg-surface-hover active:scale-95 text-primary border border-surface-border rounded-xl transition-all flex items-center justify-center cursor-pointer shrink-0"
+            className="min-w-[44px] min-h-[44px] p-2 sm:p-2.5 bg-surface hover:bg-surface-hover active:scale-95 text-primary border border-surface-border rounded-xl transition-all flex items-center justify-center cursor-pointer shrink-0"
             title={_t('استيراد طلاب المجموعة بالذكاء الاصطناعي', 'AI Group Import', 'KI-Gruppenimport')}
             aria-label={_t('استيراد طلاب المجموعة بالذكاء الاصطناعي', 'AI Group Import', 'KI-Gruppenimport')}
           >
@@ -535,7 +535,7 @@ export const StudentsView: React.FC = () => {
           <button
             type="button"
             onClick={() => setIsGenderAssignModalOpen(true)}
-            className="p-2.5 bg-surface hover:bg-surface-hover active:scale-95 text-primary border border-surface-border rounded-xl transition-all flex items-center justify-center cursor-pointer shrink-0 relative"
+            className="min-w-[44px] min-h-[44px] p-2 sm:p-2.5 bg-surface hover:bg-surface-hover active:scale-95 text-primary border border-surface-border rounded-xl transition-all flex items-center justify-center cursor-pointer shrink-0 relative"
             title={_t('تحديد جنس الطلاب (ولد / بنت)', 'Assign Student Gender', 'Geschlecht zuweisen')}
             aria-label={_t('تحديد جنس الطلاب (ولد / بنت)', 'Assign Student Gender', 'Geschlecht zuweisen')}
           >
@@ -551,7 +551,7 @@ export const StudentsView: React.FC = () => {
           <button
             type="button"
             onClick={() => setIsStudentPhoneSyncModalOpen(true)}
-            className="p-2.5 bg-surface hover:bg-surface-hover active:scale-95 text-primary border border-surface-border rounded-xl transition-all flex items-center justify-center cursor-pointer shrink-0"
+            className="min-w-[44px] min-h-[44px] p-2 sm:p-2.5 bg-surface hover:bg-surface-hover active:scale-95 text-primary border border-surface-border rounded-xl transition-all flex items-center justify-center cursor-pointer shrink-0"
             title={_t('إضافة أو تعديل أرقام هواتف الطلاب والربط بجهات الاتصال', 'Student Phones & Contacts', 'Schüler-Telefon & Kontakte')}
             aria-label={_t('إضافة أو تعديل أرقام هواتف الطلاب والربط بجهات الاتصال', 'Student Phones & Contacts', 'Schüler-Telefon & Kontakte')}
           >
@@ -562,7 +562,7 @@ export const StudentsView: React.FC = () => {
           <button
             type="button"
             onClick={() => setIsContactsModalOpen(true)}
-            className="p-2.5 bg-surface hover:bg-surface-hover active:scale-95 text-primary border border-surface-border rounded-xl transition-all flex items-center justify-center cursor-pointer shrink-0"
+            className="min-w-[44px] min-h-[44px] p-2 sm:p-2.5 bg-surface hover:bg-surface-hover active:scale-95 text-primary border border-surface-border rounded-xl transition-all flex items-center justify-center cursor-pointer shrink-0"
             title={_t('توحيد صيغ أسماء الاتصال بحافظة الهاتف', 'Contacts Cleanup', 'Kontakte vereinheitlichen')}
             aria-label={_t('توحيد صيغ أسماء الاتصال بحافظة الهاتف', 'Contacts Cleanup', 'Kontakte vereinheitlichen')}
           >
@@ -573,7 +573,7 @@ export const StudentsView: React.FC = () => {
           <button
             type="button"
             onClick={() => setIsWhatsAppQueueOpen(true)}
-            className="p-2.5 bg-surface hover:bg-surface-hover active:scale-95 text-primary border border-surface-border rounded-xl transition-all flex items-center justify-center cursor-pointer shrink-0"
+            className="min-w-[44px] min-h-[44px] p-2 sm:p-2.5 bg-surface hover:bg-surface-hover active:scale-95 text-primary border border-surface-border rounded-xl transition-all flex items-center justify-center cursor-pointer shrink-0"
             title={_t('طابور إرسال رسائل وتقارير الواتساب', 'WhatsApp Dispatch Queue', 'WhatsApp-Warteschlange')}
             aria-label={_t('طابور إرسال رسائل وتقارير الواتساب', 'WhatsApp Dispatch Queue', 'WhatsApp-Warteschlange')}
           >
@@ -584,7 +584,7 @@ export const StudentsView: React.FC = () => {
           <button
             type="button"
             onClick={() => setIsBulkCertificatesModalOpen(true)}
-            className="p-2.5 bg-surface hover:bg-surface-hover active:scale-95 text-primary border border-surface-border rounded-xl transition-all flex items-center justify-center cursor-pointer shrink-0"
+            className="min-w-[44px] min-h-[44px] p-2 sm:p-2.5 bg-surface hover:bg-surface-hover active:scale-95 text-primary border border-surface-border rounded-xl transition-all flex items-center justify-center cursor-pointer shrink-0"
             title={_t('إصدار شهادات التقدير والتفوق للطلاب', 'Issue Certificates', 'Zertifikate ausstellen')}
             aria-label={_t('إصدار شهادات التقدير والتفوق للطلاب', 'Issue Certificates', 'Zertifikate ausstellen')}
           >
@@ -595,7 +595,7 @@ export const StudentsView: React.FC = () => {
           <button
             type="button"
             onClick={() => setIsGroupAnalyticsModalOpen(true)}
-            className="p-2.5 bg-surface hover:bg-surface-hover active:scale-95 text-primary border border-surface-border rounded-xl transition-all flex items-center justify-center cursor-pointer shrink-0"
+            className="min-w-[44px] min-h-[44px] p-2 sm:p-2.5 bg-surface hover:bg-surface-hover active:scale-95 text-primary border border-surface-border rounded-xl transition-all flex items-center justify-center cursor-pointer shrink-0"
             title={_t('إحصائيات وتقارير المجموعات', 'Group Analytics & Reports', 'Gruppenstatistiken')}
             aria-label={_t('إحصائيات وتقارير المجموعات', 'Group Analytics & Reports', 'Gruppenstatistiken')}
           >
@@ -606,7 +606,7 @@ export const StudentsView: React.FC = () => {
           <button
             type="button"
             onClick={() => setIsRandomPickerModalOpen(true)}
-            className="p-2.5 bg-surface hover:bg-surface-hover active:scale-95 text-primary border border-surface-border rounded-xl transition-all flex items-center justify-center cursor-pointer shrink-0"
+            className="min-w-[44px] min-h-[44px] p-2 sm:p-2.5 bg-surface hover:bg-surface-hover active:scale-95 text-primary border border-surface-border rounded-xl transition-all flex items-center justify-center cursor-pointer shrink-0"
             title={_t('عجلة اختيار طالب عشوائي للحصة', 'Random Student Picker', 'Zufällige Schülerauswahl')}
             aria-label={_t('عجلة اختيار طالب عشوائي للحصة', 'Random Student Picker', 'Zufällige Schülerauswahl')}
           >
@@ -690,11 +690,11 @@ export const StudentsView: React.FC = () => {
           )}
         </div>
 
-        <div className="flex items-center gap-1.5 w-full sm:w-auto">
+        <div className="flex flex-wrap items-center gap-1.5 w-full sm:w-auto min-w-0">
           <select
             value={selectedGrade}
             onChange={(e) => setSelectedGrade(e.target.value)}
-            className="flex-1 sm:flex-initial px-2.5 py-1.5 bg-surface border border-surface-border rounded-lg text-xs font-bold text-text-main focus:outline-none focus:ring-1 focus:ring-primary cursor-pointer"
+            className="flex-1 min-w-[118px] sm:flex-initial min-h-[44px] px-2.5 py-1.5 bg-surface border border-surface-border rounded-lg text-xs font-bold text-text-main focus:outline-none focus:ring-1 focus:ring-primary cursor-pointer"
           >
             <option value="all">{t('students_all_grades')}</option>
             <optgroup label={_t('مستويات الكورسات واللغات (Courses)', 'Course Levels (Language)', 'Sprachniveaus')}>
@@ -712,7 +712,7 @@ export const StudentsView: React.FC = () => {
           <select
             value={selectedMode}
             onChange={(e) => setSelectedMode(e.target.value as any)}
-            className="px-2.5 py-1.5 bg-surface border border-surface-border rounded-lg text-xs font-bold text-text-main focus:outline-none focus:ring-1 focus:ring-primary cursor-pointer shrink-0"
+            className="flex-1 min-w-[104px] sm:flex-initial min-h-[44px] px-2.5 py-1.5 bg-surface border border-surface-border rounded-lg text-xs font-bold text-text-main focus:outline-none focus:ring-1 focus:ring-primary cursor-pointer"
             title={_t('تصفية حسب نمط الحضور (أونلاين / حضوري)', 'Filter by learning mode (Online / Offline)', 'Nach Modus filtern')}
           >
             <option value="all">{_t('كل الأنماط', 'All Modes', 'Alle Modi')}</option>
@@ -724,7 +724,7 @@ export const StudentsView: React.FC = () => {
             <select
               value={studentSortBy}
               onChange={(e) => setStudentSortBy(e.target.value as any)}
-              className="flex-1 sm:flex-initial px-2.5 py-1.5 bg-surface border border-surface-border rounded-lg text-xs font-bold text-text-main focus:outline-none focus:ring-1 focus:ring-primary cursor-pointer"
+              className="flex-1 min-w-[128px] sm:flex-initial min-h-[44px] px-2.5 py-1.5 bg-surface border border-surface-border rounded-lg text-xs font-bold text-text-main focus:outline-none focus:ring-1 focus:ring-primary cursor-pointer"
             >
               <option value="name">{_t('ترتيب: أبجدي', 'Sort: Alphabetical', 'Sortierung: Alphabetisch')}</option>
               <option value="attendance">{_t('ترتيب: نسبة الحضور', 'Sort: Attendance Rate', 'Sortierung: Anwesenheitsquote')}</option>
@@ -934,7 +934,7 @@ export const StudentsView: React.FC = () => {
                               setSelectedStudentTab('overview');
                             }
                           }}
-                          className="text-xs sm:text-sm font-black text-text-main group-hover:text-primary transition-colors tracking-tight truncate max-w-[150px] sm:max-w-[220px] cursor-pointer hover:underline"
+                          dir="auto" className="text-xs sm:text-sm font-black text-text-main group-hover:text-primary transition-colors tracking-tight line-clamp-2 break-words text-start min-w-0 cursor-pointer hover:underline"
                           title={studentGroup ? _t('انقر لفتح مجموعة الطالب', 'Click to open student group', 'Klicken zum Öffnen der Gruppe') : _t('عرض ملف الطالب', 'View student profile', 'Schülerprofil anzeigen')}
                         >
                           {student.name}
@@ -992,13 +992,13 @@ export const StudentsView: React.FC = () => {
                               e.stopPropagation();
                               setSelectedGroup(studentGroup);
                             }}
-                            className="font-extrabold text-text-main hover:text-primary hover:underline bg-surface-hover border border-surface-border px-1.5 py-0.2 rounded text-[9px] truncate max-w-[130px] sm:max-w-[220px] shrink-0 cursor-pointer transition-colors"
+                            dir="auto" className="font-extrabold text-text-main hover:text-primary hover:underline bg-surface-hover border border-surface-border px-1.5 py-1 rounded text-[9px] break-words text-start min-w-0 cursor-pointer transition-colors"
                             title={_t('انقر لفتح قائمة وبيانات المجموعة', 'Click to open group details & profile', 'Klicken, um Gruppendetails zu öffnen')}
                           >
                             {studentGroup.name}
                           </button>
                         ) : (
-                          <span className="font-extrabold text-text-main bg-surface-hover border border-surface-border px-1.5 py-0.2 rounded text-[9px] truncate max-w-[130px] sm:max-w-[220px] shrink-0">
+                          <span dir="auto" className="font-extrabold text-text-main bg-surface-hover border border-surface-border px-1.5 py-1 rounded text-[9px] break-words text-start min-w-0">
                             Gruppe A1
                           </span>
                         )}
@@ -1297,7 +1297,7 @@ export const StudentsView: React.FC = () => {
                   </div>
 
                   <div className="flex-1 min-w-0 space-y-1">
-                    <h3 className="text-xs sm:text-sm font-black text-text-main group-hover:text-primary transition-colors truncate leading-tight">
+                    <h3 dir="auto" title={group.name} className="text-xs sm:text-sm font-black text-text-main group-hover:text-primary transition-colors line-clamp-2 break-words text-start leading-tight">
                       {group.name}
                     </h3>
 
@@ -1336,7 +1336,7 @@ export const StudentsView: React.FC = () => {
                             : _t(`الحصة ${cycleInfo.currentSessionNumber} من ${cycleInfo.sessionCount}`, `Session ${cycleInfo.currentSessionNumber} of ${cycleInfo.sessionCount}`, `Sitzung ${cycleInfo.currentSessionNumber} von ${cycleInfo.sessionCount}`)}
                       </span>
 
-                      <span className="text-text-muted/70 text-[10px] truncate max-w-[130px] sm:max-w-[200px]" title={formatGroupScheduleDisplay(group, language)}>
+                      <span dir="auto" className="text-text-muted/70 text-[10px] break-words text-start min-w-0" title={formatGroupScheduleDisplay(group, language)}>
                         • {formatGroupScheduleDisplay(group, language)}
                       </span>
                     </div>
@@ -1555,11 +1555,11 @@ export const StudentsView: React.FC = () => {
           {/* Grade Breakdown (كام واحد في كام جريد + تفاصيل الأونلاين والأوفلاين) */}
           <div className="p-2.5 sm:p-3 rounded-xl bg-surface border border-surface-border shadow-2xs space-y-2">
             <div className="flex items-center justify-between">
-              <h3 className="text-xs font-black text-text-main flex items-center gap-1.5">
-                <GraduationCap className="w-4 h-4 text-primary" />
+              <h3 className="text-xs font-black text-text-main flex items-center gap-1.5 min-w-0">
+                <GraduationCap className="w-4 h-4 text-primary shrink-0" />
                 <span>{_t('توزيع الطلاب حسب المراحل والصفوف الدراسية', 'Distribution by Grade', 'Verteilung nach Klassen')}</span>
               </h3>
-              <span className="text-[10px] font-bold text-text-muted font-mono bg-surface-hover px-2 py-0.5 rounded-md border border-surface-border">
+              <span className="text-[10px] font-bold text-text-muted bg-surface-hover px-2 py-0.5 rounded-md border border-surface-border whitespace-nowrap shrink-0">
                 {studentSummary.sortedGrades.length} {_t('صفوف / مستويات', 'grades/levels', 'Stufen')}
               </span>
             </div>
@@ -1579,7 +1579,7 @@ export const StudentsView: React.FC = () => {
                         setSelectedGrade(gradeName);
                         setActiveSegment('students');
                       }}
-                      className="p-2 sm:p-2.5 rounded-xl bg-surface-hover/60 hover:bg-surface-hover border border-surface-border/70 transition-all cursor-pointer flex flex-col gap-1.5 group active:scale-[0.99]"
+                      className="min-w-[44px] min-h-[44px] p-2 sm:p-2.5 rounded-xl bg-surface-hover/60 hover:bg-surface-hover border border-surface-border/70 transition-all cursor-pointer flex flex-col gap-1.5 group active:scale-[0.99]"
                       title={_t(`انقر لعرض طلاب ${gradeName}`, `Click to view students in ${gradeName}`, `Klicken, um Schüler anzuzeigen`)}
                     >
                       <div className="flex items-center justify-between gap-1 text-xs">

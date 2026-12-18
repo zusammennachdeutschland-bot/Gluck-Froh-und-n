@@ -26,10 +26,15 @@ export const AddFinanceAccountModal: React.FC<AddFinanceAccountModalProps> = ({ 
   // CURRENT capital (initialCapital — balance adjustments fold into
   // it), not the stale initialBalance. Seeding initialBalance made a
   // rename wipe a +10000 adjustment back to the opening capital.
+  // Review20 (below threshold): the edit field is labelled "Current
+  // Balance" and disabled for non-investment accounts, so seed it with
+  // currentBalance — seeding initialBalance showed the OPENING balance
+  // mislabelled as current (and in the live card preview). Save keeps
+  // the stored initialBalance untouched on edit, so this is display.
   const [initialBalance, setInitialBalance] = useState(
     existingAccount?.type === 'investment'
       ? investmentCapitalBase(existingAccount).toString()
-      : (existingAccount?.initialBalance?.toString() || (existingAccount ? existingAccount.currentBalance.toString() : ''))
+      : (existingAccount ? existingAccount.currentBalance.toString() : '')
   );
   const [accountNumber, setAccountNumber] = useState(existingAccount?.accountNumber || '');
   const [creditLimit, setCreditLimit] = useState(existingAccount?.creditLimit?.toString() || '');

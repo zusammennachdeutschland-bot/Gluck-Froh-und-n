@@ -1,9 +1,13 @@
 import React, { useState } from 'react';
+import { DrillInPageShell } from '../shared/components/DrillInPageShell';
 import { createPortal } from 'react-dom';
 import { useApp } from '../context/AppContext';
+import { useLocalToast } from '../shared/useLocalToast';
 import { PendingFollowUp, SeparatedHomeworkTrackingLists } from '../utils/homeworkFollowUpUtils';
 import { X, Check, Send, BookOpen, User, Sparkles, AtSign, Phone, Copy, Users, CheckCircle2, Link as LinkIcon, ExternalLink, MessageSquare, AlertCircle, Clock, RefreshCw } from 'lucide-react';
-import { buildWhatsAppUrl, openWhatsAppUrl, buildWhatsAppGroupUrl, resolveStudentWhatsAppContact } from '../utils/phoneUtils';
+import { buildWhatsAppUrl, openWhatsAppUrl, buildWhatsAppGroupUrl, copyTextThenOpenWhatsApp, resolveStudentWhatsAppContact } from '../utils/phoneUtils';
+import { resolveGroupInviteLink } from '../utils/reportCardShare';
+import { inAppToast } from '../shared/inAppDialog';
 import { getStudentRoleLabel, isLikelyFemaleStudent } from '../utils/genderUtils';
 import { ReportLanguageToggle } from './ReportLanguageToggle';
 import { getTimeBasedGreeting } from '../utils/greetingUtils';
@@ -58,7 +62,7 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
   const [sentContacts, setSentContacts] = useState<Set<string>>(new Set());
   const [resentLinkStudents, setResentLinkStudents] = useState<Set<string>>(new Set());
   const [copiedContact, setCopiedContact] = useState<string | null>(null);
-  const [copiedGroupToast, setCopiedGroupToast] = useState<boolean>(false);
+  const { toastMsg: copiedGroupToast, showToast: showCopiedGroupToast } = useLocalToast(4000); // pass8 P3-2
   const [copiedShortLinkToast, setCopiedShortLinkToast] = useState<boolean>(false);
 
   // Link management state
@@ -262,17 +266,22 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
     } catch (e) {}
   };
 
-  const handleCopySingleText = (contactKey: string, text: string) => {
-    navigator.clipboard.writeText(text);
+  const handleCopySingleText = async (contactKey: string, text: string) => {
+    try { await navigator.clipboard.writeText(text); } catch {
+      inAppToast(_t('تعذّر النسخ — انسخ النص يدوياً.', 'Copy failed — please copy the text manually.', 'Kopieren fehlgeschlagen – bitte Text manuell kopieren.'));
+      return;
+    }
     setCopiedContact(contactKey);
     setTimeout(() => setCopiedContact(null), 2500);
   };
 
   const handleSaveGroupLink = (groupId: string) => {
     if (!newGroupLinkInput.trim()) return;
-    let url = newGroupLinkInput.trim();
-    if (!url.startsWith('http://') && !url.startsWith('https://')) {
-      url = `https://${url}`;
+    // Review20 #10: only a real chat.whatsapp.com invite may save.
+    const url = resolveGroupInviteLink(newGroupLinkInput.trim());
+    if (!url) {
+      inAppToast(_t('رابط مجموعة واتساب غير صالح — يجب أن يكون رابط دعوة chat.whatsapp.com. لم يُحفظ شيء.', 'The WhatsApp group link is invalid — it must be a chat.whatsapp.com invite link. Nothing was saved.', 'Der WhatsApp-Gruppenlink ist ungültig – es muss ein chat.whatsapp.com-Einladungslink sein. Nichts wurde gespeichert.'));
+      return;
     }
     updateGroup(groupId, { whatsAppGroupLink: url });
     setIsEditingGroupLink(false);
@@ -281,20 +290,21 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
     } catch (e) {}
   };
 
-  const handleOpenGroupWhatsApp = (groupLink: string, groupMessageText: string) => {
-    // 1. Copy message text to clipboard
-    navigator.clipboard.writeText(groupMessageText);
-    setCopiedGroupToast(true);
-    setTimeout(() => setCopiedGroupToast(false), 4000);
-
-    // 2. Open group WhatsApp link if available
-    let url = groupLink ? groupLink.trim() : '';
-    if (url) {
-      if (!url.startsWith('http://') && !url.startsWith('https://')) {
-        url = `https://${url}`;
-      }
-      openWhatsAppUrl(buildWhatsAppGroupUrl(url));
+  const handleOpenGroupWhatsApp = async (groupLink: string, groupMessageText: string) => {
+    // Review20 #10: never open an unvalidated stored link.
+    const url = resolveGroupInviteLink((groupLink || '').trim());
+    if ((groupLink || '').trim() && !url) {
+      inAppToast(_t('رابط مجموعة واتساب المحفوظ غير صالح — صحّحه أولاً. لم يُفتح شيء.', 'The saved WhatsApp group link is invalid — fix it first. Nothing was opened.', 'Der gespeicherte WhatsApp-Gruppenlink ist ungültig – bitte zuerst korrigieren. Nichts wurde geöffnet.'));
+      return;
     }
+    if (!url) return;
+    // Review20 #9: open only after the copy succeeds.
+    const opened = await copyTextThenOpenWhatsApp(groupMessageText, buildWhatsAppGroupUrl(url));
+    if (!opened) {
+      inAppToast(_t('تعذّر نسخ النص — انسخه يدوياً قبل فتح الجروب. لم يُفتح شيء.', 'Could not copy the text — copy it manually before opening the group. Nothing was opened.', 'Text konnte nicht kopiert werden – bitte manuell kopieren. Nichts wurde geöffnet.'));
+      return;
+    }
+    showCopiedGroupToast(_t('✓ تم نسخ تقرير الجروب وفتح الواتساب! يمكنك الآن لصق الرسالة مباشرة في الجروب.', 'Group report copied & WhatsApp opened! Paste directly into group.', 'Kopiert & WhatsApp geöffnet!'));
 
     try {
       /* confetti removed */
@@ -594,50 +604,39 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
     };
 
     return createPortal(
-      <div 
-        onClick={(e) => {
-          if (e.target === e.currentTarget) {
-            onClose();
-          }
+      <DrillInPageShell
+        pageId="homework-followup-detail"
+        title={_t('متابعة الواجب', 'Homework Follow-up', 'Hausaufgaben-Nachverfolgung')}
+        onBack={() => {
+          setSelectedGroup(null);
+          setSentContacts(new Set());
+          setResentLinkStudents(new Set());
+          setShowManualLinkInput(false);
+          setManualLinkInput('');
+          setLinkActionMessage(null);
         }}
-        className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-xs flex items-start justify-center pt-8 font-sans"
+        backLabel={_t('عودة للقائمة', 'Back to list', 'Zurück zur Liste')}
+        width="narrow"
       >
         <div 
           onClick={(e) => e.stopPropagation()}
-          className="bg-surface w-full max-w-lg rounded-2xl shadow-2xl overflow-hidden animate-scale-up flex flex-col max-h-[88vh]"
+          className="bg-surface w-full flex-1 min-h-0 overflow-hidden flex flex-col"
         >
-          <div className="mx-auto mt-2 h-1 w-10 shrink-0 rounded-full bg-slate-300 dark:bg-slate-600" />
           
           {/* Header */}
           <div className="px-2.5 py-2 sm:px-4 flex items-center justify-between border-b border-surface-border sticky top-0 bg-surface z-10 shrink-0">
             <div className="min-w-0">
-              <button 
-                onClick={() => {
-                  setSelectedGroup(null);
-                  setSentContacts(new Set());
-                  setResentLinkStudents(new Set());
-                  setShowManualLinkInput(false);
-                  setManualLinkInput('');
-                  setLinkActionMessage(null);
-                }}
-                className="text-[10px] sm:text-xs font-bold text-primary mb-0.5 flex items-center hover:underline cursor-pointer"
-              >
-                {_t('← عودة للقائمة', '← Back to list', '← Zurück zur Liste')}
-              </button>
-              <h2 className="text-xs sm:text-base font-black text-text-main flex items-center gap-1.5 truncate">
+              <h2 dir="auto" title={selectedGroup.groupName} className="text-xs sm:text-base font-black text-text-main flex items-center gap-1.5 min-w-0">
                 <span className="w-7 h-7 rounded-lg bg-primary-soft text-primary flex items-center justify-center shrink-0"><BookOpen className="w-4 h-4" /></span>
-                <span className="truncate">{selectedGroup.groupName}</span>
+                <span className="line-clamp-2 break-words text-start min-w-0">{selectedGroup.groupName}</span>
               </h2>
             </div>
             <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
               <ReportLanguageToggle showLabel={false} />
-              <button onClick={onClose} className="p-1 sm:p-1.5 bg-slate-100 dark:bg-slate-800 rounded-full text-text-muted hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors shrink-0 cursor-pointer">
-                <X className="w-4 h-4 sm:w-5 sm:h-5" />
-              </button>
             </div>
           </div>
 
-          <div className="p-2.5 sm:p-3 pb-24 overflow-y-auto space-y-4">
+          <div className="p-2.5 sm:p-3 pb-6 overflow-y-auto space-y-4">
             {/* Homework & Lesson Summary Card */}
             <div className="bg-primary-soft border border-primary-border p-2.5 rounded-xl space-y-2">
               <div className="flex items-center justify-between">
@@ -1076,11 +1075,12 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
             </div>
             )}
 
-            {/* Toast feedback when copied */}
+            {/* Toast feedback when copied — pass8 P3-2 live region */}
+            <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">{copiedGroupToast ?? ''}</div>
             {copiedGroupToast && (
-              <div className="p-3 bg-emerald-600 text-white rounded-xl text-xs font-black flex items-center gap-2 animate-fade-in shadow-md">
+              <div aria-hidden="true" className="p-3 bg-emerald-600 text-white rounded-xl text-xs font-black flex items-center gap-2 animate-fade-in shadow-md">
                 <CheckCircle2 className="w-4 h-4 text-emerald-200 shrink-0" />
-                <span>{_t('✓ تم نسخ تقرير الجروب وفتح الواتساب! يمكنك الآن لصق الرسالة مباشرة في الجروب.', 'Group report copied & WhatsApp opened! Paste directly into group.', 'Kopiert & WhatsApp geöffnet!')}</span>
+                <span>{copiedGroupToast}</span>
               </div>
             )}
 
@@ -1382,35 +1382,30 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
             </button>
           </div>
         </div>
-      </div>
+      </DrillInPageShell>
     , document.body);
   }
 
   return createPortal(
-    <div 
-      onClick={(e) => {
-        if (e.target === e.currentTarget) {
-          onClose();
-        }
-      }}
-      className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-xs flex items-start justify-center pt-8 font-sans"
+    <DrillInPageShell
+      pageId="homework-followup"
+      title={_t('متابعة الواجبات وإرسال الرسائل', 'Homework Follow-up & Messaging', 'Hausaufgaben-Nachverfolgung')}
+      onBack={onClose}
+      backLabel={_t('رجوع', 'Back', 'Zurück')}
+      width="narrow"
     >
       <div 
         onClick={(e) => e.stopPropagation()}
-        className="bg-surface w-full max-w-lg rounded-2xl shadow-2xl overflow-hidden animate-scale-up flex flex-col max-h-[80vh]"
+        className="bg-surface w-full flex-1 min-h-0 overflow-hidden flex flex-col"
       >
-        <div className="mx-auto mt-2 h-1 w-10 shrink-0 rounded-full bg-slate-300 dark:bg-slate-600" />
         
         <div className="px-2.5 py-2 sm:px-4 flex items-center justify-between border-b border-surface-border sticky top-0 bg-surface z-10 shrink-0">
-          <h2 className="text-xs sm:text-base font-black text-text-main flex items-center gap-2 truncate">
+          <span className="text-[11px] font-bold text-text-muted flex items-center gap-2 min-w-0">
             <span className="w-7 h-7 rounded-lg bg-primary-soft text-primary flex items-center justify-center shrink-0"><BookOpen className="w-4 h-4" /></span>
-            <span className="truncate">{_t('متابعة الواجبات وإرسال الرسائل', 'Homework Follow-up & Messaging', 'Hausaufgaben-Nachverfolgung')}</span>
-          </h2>
+            {_t('اختر مجموعة لمتابعة واجبها', 'Pick a group to follow up', 'Gruppe auswählen')}
+          </span>
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <ReportLanguageToggle showLabel={false} />
-            <button onClick={onClose} className="p-1 sm:p-1.5 bg-slate-100 dark:bg-slate-800 rounded-full text-text-muted hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors shrink-0 cursor-pointer">
-              <X className="w-4 h-4 sm:w-5 sm:h-5" />
-            </button>
           </div>
         </div>
 
@@ -1449,7 +1444,7 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
           </div>
         )}
 
-        <div className="p-2 pb-24 overflow-y-auto">
+        <div className="p-2 pb-6 overflow-y-auto">
           {modalList.length === 0 ? (
             <div className="p-8 text-center text-text-muted text-xs sm:text-sm font-medium">
               {trackingMode === 'online'
@@ -1471,7 +1466,7 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
                 <div className="min-w-0 space-y-1">
                   <div className="flex items-center gap-2">
                     <BookOpen className="w-4 h-4 text-primary shrink-0" />
-                    <span className="font-bold text-sm sm:text-base text-text-main truncate">{p.groupName}</span>
+                    <span dir="auto" title={p.groupName} className="font-bold text-sm sm:text-base text-text-main line-clamp-2 break-words text-start min-w-0">{p.groupName}</span>
                     {p.scopeType === 'student' && (
                       <span className="text-[10px] font-bold bg-primary-soft text-primary px-1.5 py-0.5 rounded">
                         {_t('طالب فردي', 'Private', 'Einzeln')}
@@ -1510,6 +1505,6 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
           )}
         </div>
       </div>
-    </div>
+    </DrillInPageShell>
   , document.body);
 };

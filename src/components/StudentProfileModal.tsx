@@ -1,4 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { DrillInPageShell } from '../shared/components/DrillInPageShell';
+import { escapeBelongsToOverlayOverPage } from '../shared/backNavigation';
 import { useApp } from '../context/AppContext';
 import { Student, GradeLevel, CertificateRecord, ScheduleRecurrence, PaymentDueTiming } from '../types';
 import { resolvePaymentDueTiming } from '../shared/paymentDueTiming';
@@ -33,6 +35,7 @@ import { isLikelyFemaleStudent } from '../utils/genderUtils';
 import { ensureTwoPartName, transliterateArabicNameToEnglish } from '../utils/nameUtils';
 import { normalizeEgyptianPhone } from '../utils/contactsStandardizer';
 import { inAppToast } from '../shared/inAppDialog';
+import { useLocalToast } from '../shared/useLocalToast';
 
 interface StudentProfileModalProps {
   student: Student;
@@ -52,7 +55,9 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
   const [isIssueCertModalOpen, setIsIssueCertModalOpen] = useState(false);
   const [previewCert, setPreviewCert] = useState<CertificateRecord | null>(null);
   const [latinNameInput, setLatinNameInput] = useState(currentStudent.certificateName || '');
-  const [isLatinSaved, setIsLatinSaved] = useState(false);
+  // Pass10 P3-4: sequenced toast + persistent live region (was a
+  // boolean + bare timer; repeat saves never re-announced).
+  const { toastMsg: latinSavedToast, showToast: showLatinSavedToast } = useLocalToast(2000);
   const [copiedRecId, setCopiedRecId] = useState<string | null>(null);
 
   // --- Parent portal link (fixed per student; token map is local-only) ---
@@ -82,7 +87,13 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
     ? buildParentPortalLink(getVercelPublicDomain(), portalToken)
     : null;
 
+  // Review20 P2-2: archived = portal link revoked + snapshot deleted.
+  // No create/regenerate/publish/copy/send from an archived profile;
+  // only revoking a leftover link stays available as cleanup.
+  const portalArchived = currentStudent.status === 'archived';
+
   const handlePortalPublishNow = async (): Promise<boolean> => {
+    if (portalArchived) return false;
     const uid = auth?.currentUser?.uid || '';
     if (!uid) return false;
     const ok = await publishParentPortalSnapshotForStudentNow(
@@ -103,6 +114,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
   };
 
   const handlePortalCreate = async () => {
+    if (portalArchived) return;
     setPortalBusy(true);
     setPortalNotice(null);
     try {
@@ -125,6 +137,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
   };
 
   const handlePortalRegenerate = async () => {
+    if (portalArchived) return;
     setPortalBusy(true);
     setPortalNotice(null);
     try {
@@ -201,7 +214,10 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
     document.body.style.overflow = 'hidden';
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      // Pass8 P3-1: a visible modal inside this page (delete-confirm)
+      // owns Escape — the desktop shortcut dismisses it; closing the
+      // whole profile here would lose the form edits/place.
+      if (e.key === 'Escape' && !escapeBelongsToOverlayOverPage()) {
         onClose();
       }
     };
@@ -232,7 +248,12 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
   // value stored — resolvePaymentDueTiming() falls back to 'on_completion'.
   const [editPaymentDueTiming, setEditPaymentDueTiming] = useState<PaymentDueTiming>(() => resolvePaymentDueTiming(currentStudent));
   const [editStatus, setEditStatus] = useState<'active' | 'archived'>(currentStudent.status || 'active');
-  const [saveSuccessToast, setSaveSuccessToast] = useState(false);
+  // Pass9 P3-5: sequenced toast + persistent live region.
+  const { toastMsg: saveSuccessToast, showToast: showSaveSuccessToast } = useLocalToast(1000);
+  const saveTabTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (saveTabTimerRef.current) clearTimeout(saveTabTimerRef.current);
+  }, []);
 
   // S8-81: synchronize the edit form only when a DIFFERENT student is
   // opened — an external update to the same student must not wipe
@@ -476,11 +497,11 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
     });
     if (groupChanged) moveStudent(currentStudent.id, editGroupId || '');
 
-    setSaveSuccessToast(true);
-    setTimeout(() => {
-      setSaveSuccessToast(false);
-      setActiveTab('overview');
-    }, 1000);
+    // Pass10 P3-3: tab-switch timer starts when the toast lands.
+    showSaveSuccessToast('✓ Schülerdaten erfolgreich aktualisiert!', 1000, () => {
+      if (saveTabTimerRef.current) clearTimeout(saveTabTimerRef.current);
+      saveTabTimerRef.current = setTimeout(() => setActiveTab('overview'), 1000);
+    });
   };
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -496,22 +517,22 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
   
 
   return (
-    <div
-      role="dialog"
-      data-modal="true"
-      onClick={onClose}
-      onTouchStart={(e) => e.stopPropagation()}
-      onTouchMove={(e) => e.stopPropagation()}
-      onTouchEnd={(e) => e.stopPropagation()}
-      className="fixed inset-0 z-[70] bg-black/60 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 overflow-hidden overscroll-contain"
+    <DrillInPageShell
+      pageId="student-profile"
+      title={_t('بطاقة الطالب', 'Student Card', 'Schülerkarte')}
+      onBack={onClose}
+      backLabel={_t('رجوع', 'Back', 'Zurück')}
+      width="wide"
     >
       <div
         onClick={(e) => e.stopPropagation()}
         onTouchStart={(e) => e.stopPropagation()}
         onTouchMove={(e) => e.stopPropagation()}
         onTouchEnd={(e) => e.stopPropagation()}
-        className="bg-surface border border-surface-border rounded-2xl sm:rounded-3xl w-full max-w-2xl shadow-2xl overflow-hidden animate-scale-up flex flex-col max-h-[92vh] sm:max-h-[88vh]"
+        className="bg-surface w-full flex-1 min-h-0 overflow-hidden flex flex-col"
       >
+        <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">{saveSuccessToast ?? ''}</div>
+        <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">{latinSavedToast ?? ''}</div>
         
         {/* Fixed Top Control Bar */}
         <div className="flex items-center justify-between px-3.5 sm:px-5 py-2.5 border-b border-surface-border bg-surface shrink-0">
@@ -534,14 +555,6 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
             </span>
           </div>
 
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1 sm:p-1.5 rounded-lg text-text-muted hover:text-text-main hover:bg-surface-hover transition-colors cursor-pointer shrink-0"
-            title="Schließen"
-          >
-            <X className="w-4 h-4 sm:w-5 sm:h-5" />
-          </button>
         </div>
 
         {/* Scroll Container with tightened compact spacing */}
@@ -557,7 +570,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                 />
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1.5 flex-wrap">
-                    <h2 className="text-sm sm:text-base font-black text-text-main tracking-tight truncate">
+                    <h2 dir="auto" title={currentStudent.name} className="text-sm sm:text-base font-black text-text-main tracking-tight line-clamp-2 break-words text-start min-w-0">
                       {currentStudent.name}
                     </h2>
                     <button
@@ -575,7 +588,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
 
                   <div className="flex items-center gap-1.5 flex-wrap text-[10.5px] text-text-muted mt-0.5">
                     {assignedGroup ? (
-                      <span className="font-extrabold text-primary bg-primary-soft border border-primary-border/40 px-1.5 py-0.2 rounded-md truncate max-w-[150px] sm:max-w-[220px]">
+                      <span dir="auto" title={assignedGroup.name} className="font-extrabold text-primary bg-primary-soft border border-primary-border/40 px-1.5 py-1 rounded-md break-words text-start min-w-0">
                         {assignedGroup.name}
                       </span>
                     ) : (
@@ -895,7 +908,48 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                     <span>{_t('رابط متابعة ولي الأمر', 'PARENT PORTAL LINK', 'ELTERNPORTAL-LINK')}</span>
                   </div>
 
-                  {!portalLink ? (
+                  {portalArchived ? (
+                    <div className="space-y-2">
+                      <p className="text-xs text-text-muted leading-relaxed">
+                        {_t(
+                          'الطالب مؤرشف — رابط متابعة ولي الأمر ملغى وبيانات البوابة محذوفة. فك الأرشفة الأول لو رجع عشان تعمل رابط جديد.',
+                          'This student is archived — the parent portal link is revoked and portal data deleted. Unarchive first to create a new link.',
+                          'Dieser Schüler ist archiviert — der Elternportal-Link ist widerrufen. Zuerst entarchivieren, um einen neuen Link zu erstellen.'
+                        )}
+                      </p>
+                      {portalLink ? (
+                        portalConfirm === 'revoke' ? (
+                          <span className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={portalBusy}
+                              onClick={() => void handlePortalRevoke()}
+                              className="px-3 py-2 rounded-xl bg-red-600 text-white text-[11px] font-black cursor-pointer disabled:opacity-50"
+                            >
+                              {_t('تأكيد الإلغاء؟', 'Confirm revoke?', 'Wirklich widerrufen?')}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setPortalConfirm(null)}
+                              className="px-2 py-2 rounded-xl text-[11px] font-bold cursor-pointer"
+                            >
+                              {_t('إلغاء', 'Cancel', 'Abbrechen')}
+                            </button>
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={portalBusy}
+                            onClick={() => setPortalConfirm('revoke')}
+                            className="px-3 py-2 rounded-xl bg-red-50 dark:bg-red-950/30 text-red-600 dark:text-red-400 text-[11px] font-black cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            {_t('إلغاء الرابط المتبقي', 'Revoke leftover link', 'Restlink widerrufen')}
+                          </button>
+                        )
+                      ) : null}
+                    </div>
+                  ) : !portalLink ? (
                     <div className="space-y-2">
                       <p className="text-xs text-text-muted leading-relaxed">
                         {_t(
@@ -1279,9 +1333,9 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                     <label className="text-[11px] font-black text-slate-700 dark:text-slate-300">
                       {_t('الاسم بالإنجليزية / اللاتينية للشهادات:', 'Name on Certificate (Latin):', 'Name auf dem Zertifikat (Latein):')}
                     </label>
-                    {isLatinSaved && (
+                    {latinSavedToast && (
                       <span className="text-[10px] font-bold text-emerald-500 flex items-center gap-1">
-                        <Check className="w-3 h-3" /> {_t('تم الحفظ', 'Saved', 'Gespeichert')}
+                        <Check className="w-3 h-3" /> {latinSavedToast}
                       </span>
                     )}
                   </div>
@@ -1298,8 +1352,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                       type="button"
                       onClick={() => {
                         updateStudentCertificateName(student.id, latinNameInput);
-                        setIsLatinSaved(true);
-                        setTimeout(() => setIsLatinSaved(false), 2000);
+                        showLatinSavedToast(_t('تم الحفظ', 'Saved', 'Gespeichert'), 2000);
                       }}
                       className="px-3 py-1.5 bg-primary text-white text-xs font-bold rounded-xl hover:bg-primary-hover transition-colors cursor-pointer"
                     >
@@ -2164,7 +2217,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                 {saveSuccessToast && (
                   <div className="bg-primary text-white text-xs font-bold p-2.5 rounded-xl flex items-center justify-center gap-2 animate-scale-up">
                     <Check className="w-4 h-4" />
-                    <span>✓ Schülerdaten erfolgreich aktualisiert!</span>
+                    <span>{saveSuccessToast}</span>
                   </div>
                 )}
 
@@ -2219,6 +2272,6 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
           onClose={() => setPreviewCert(null)}
         />
       )}
-    </div>
+    </DrillInPageShell>
   );
 };

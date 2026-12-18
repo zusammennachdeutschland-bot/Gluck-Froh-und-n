@@ -139,8 +139,8 @@ export const TomorrowsLessonsWidget: React.FC = () => {
                       <Clock className="w-2.5 h-2.5 text-primary" />
                       <span>{lesson.time}</span>
                     </div>
-                    <div className="flex flex-col truncate">
-                      <span className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
+                    <div className="flex flex-col min-w-0">
+                      <span dir="auto" title={displayName} className="text-xs font-bold text-slate-900 dark:text-slate-100 line-clamp-2 break-words text-start">
                         {displayName}
                       </span>
                     </div>

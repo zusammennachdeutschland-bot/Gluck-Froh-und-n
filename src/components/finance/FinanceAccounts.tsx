@@ -5,13 +5,67 @@ import {
   Banknote, TrendingUp, TrendingDown, ArrowDownLeft, ArrowUpRight, 
   Target, ShieldCheck, Activity, Layers, Filter, ChevronRight, X
 } from 'lucide-react';
-import { FinanceAccount } from '../../types';
+import { FinanceAccount, FinanceTransaction } from '../../types';
 import { BankCard } from './BankCard';
 import { AddFinanceAccountModal } from './modals/AddFinanceAccountModal';
 import { BalanceAdjustmentModal } from './modals/BalanceAdjustmentModal';
 import { AddFinanceTransactionModal } from './modals/AddFinanceTransactionModal';
 import { calculateAccountPerformance, getFinanceAccountDeletionImpact, investmentCapitalBase, resolveTransactionDisplayAmount, sumAccountBalancesByCurrency } from '../../services/financeService';
 import { inAppConfirm } from '../../shared/inAppDialog';
+
+/**
+ * Review20 #3: one investmentPeriodKey = ONE generated contribution /
+ * return, even when two devices minted it before syncing and both
+ * records survive (computeAccountBalance already dedupes this way).
+ * Income displays must count it once too, or the balance and the
+ * income headline disagree by the duplicate. First record wins;
+ * keyless rows always pass. Pure.
+ */
+export function dedupeInvestmentPeriodTransactions<T extends { investmentPeriodKey?: string; deleted?: boolean }>(
+  transactions: T[]
+): T[] {
+  const seen = new Set<string>();
+  return (transactions || []).filter(tx => {
+    if (!tx || tx.deleted || !tx.investmentPeriodKey) return Boolean(tx) && !tx.deleted;
+    if (seen.has(tx.investmentPeriodKey)) return false;
+    seen.add(tx.investmentPeriodKey);
+    return true;
+  });
+}
+
+/**
+ * Review20 #10: per-account income/expense stats. Investment returns
+ * are income (the dashboard already counts them; the account card
+ * showed 0), and a signed adjustment lands on the side its sign says
+ * (positive = money in, negative = money out). Period-key duplicates
+ * count once (#3). A legacy self-transfer moves no money and counts
+ * in neither total (P16). Pure.
+ */
+export function computeFinanceAccountStats(
+  transactions: FinanceTransaction[],
+  accountId: string
+): { income: number; expense: number; count: number } {
+  const txs = (transactions || []).filter(tx => tx && !tx.deleted && (tx.accountId === accountId || tx.toAccountId === accountId));
+  const isSelfTransfer = (tx: FinanceTransaction) =>
+    tx.type === 'transfer' && tx.accountId === accountId && tx.toAccountId === accountId;
+  let income = 0;
+  let expense = 0;
+  for (const tx of dedupeInvestmentPeriodTransactions(txs)) {
+    const amount = Number(tx.amount) || 0;
+    if (tx.type === 'income' || tx.type === 'investment_return') {
+      if (tx.accountId === accountId) income += amount;
+    } else if (tx.type === 'expense') {
+      if (tx.accountId === accountId) expense += amount;
+    } else if (tx.type === 'adjustment') {
+      if (tx.accountId !== accountId) continue;
+      if (amount >= 0) income += amount; else expense += -amount;
+    } else if (tx.type === 'transfer' && !isSelfTransfer(tx)) {
+      if (tx.toAccountId === accountId) income += amount;
+      if (tx.accountId === accountId) expense += amount;
+    }
+  }
+  return { income, expense, count: txs.length };
+}
 
 export const FinanceAccounts: React.FC = () => {
   const { _t, financeAccounts, financeTransactions, financeRecurring, financeInstallments, deleteFinanceAccount } = useApp();
@@ -71,17 +125,10 @@ export const FinanceAccounts: React.FC = () => {
         .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime() || b.createdAt.localeCompare(a.createdAt))
     : [];
 
-  const getAccountStats = (accountId: string) => {
-    const txs = financeTransactions.filter(tx => !tx.deleted && (tx.accountId === accountId || tx.toAccountId === accountId));
-    // P16 (fifth-pass 2026-12-07, N33 residual): a legacy self-transfer
-    // matches BOTH the income filter (toAccountId) and the expense filter
-    // (accountId) — it must be counted in NEITHER total, it moves no money.
-    const isSelfTransfer = (tx: { type: string; accountId?: string; toAccountId?: string }) =>
-      tx.type === 'transfer' && tx.accountId === accountId && tx.toAccountId === accountId;
-    const income = txs.filter(tx => tx.type === 'income' || (tx.type === 'transfer' && tx.toAccountId === accountId && !isSelfTransfer(tx))).reduce((sum, tx) => sum + tx.amount, 0);
-    const expense = txs.filter(tx => tx.type === 'expense' || (tx.type === 'transfer' && tx.accountId === accountId && !isSelfTransfer(tx))).reduce((sum, tx) => sum + tx.amount, 0);
-    return { income, expense, count: txs.length };
-  };
+  // Review20 #10/#3: shared pure stats — investment returns and signed
+  // adjustments count, period-key duplicates count once.
+  const getAccountStats = (accountId: string) =>
+    computeFinanceAccountStats(financeTransactions, accountId);
 
   return (
     <div className="space-y-3.5 animate-in fade-in pb-12">
@@ -95,7 +142,7 @@ export const FinanceAccounts: React.FC = () => {
             </div>
             <div className="flex items-baseline gap-1.5 mt-0.5">
               <span className="text-xl sm:text-2xl font-black text-text-main font-sans tracking-tight">
-                {netBalance.toLocaleString()}
+                {netBalance.toLocaleString('en-US')}
               </span>
               <span className="text-xs font-bold text-text-muted">
                 EGP
@@ -103,7 +150,7 @@ export const FinanceAccounts: React.FC = () => {
             </div>
             {otherCurrencyNet.length > 0 && (
               <div className="text-[11px] font-bold text-text-muted mt-0.5">
-                {otherCurrencyNet.map(entry => `${entry.total.toLocaleString()} ${entry.currency}`).join(' • ')}
+                {otherCurrencyNet.map(entry => `${entry.total.toLocaleString('en-US')} ${entry.currency}`).join(' • ')}
               </div>
             )}
             <div className="flex flex-wrap items-center gap-2 mt-1.5 text-xs text-text-muted">
@@ -112,7 +159,7 @@ export const FinanceAccounts: React.FC = () => {
                 <>
                   <span>•</span>
                   <span className="text-emerald-600 dark:text-emerald-400 font-medium">
-                    {_t('استثمارات أخرى', 'Other Investments', 'Andere Investitionen')}: {totalTraditionalInvestments.toLocaleString()}
+                    {_t('استثمارات أخرى', 'Other Investments', 'Andere Investitionen')}: {totalTraditionalInvestments.toLocaleString('en-US')}
                   </span>
                 </>
               )}
@@ -120,7 +167,7 @@ export const FinanceAccounts: React.FC = () => {
                 <>
                   <span>•</span>
                   <span className="text-rose-600 dark:text-rose-400 font-medium">
-                    {_t('ديون ائتمان', 'Credit Debt', 'Kreditschulden')}: {totalCreditDebt.toLocaleString()}
+                    {_t('ديون ائتمان', 'Credit Debt', 'Kreditschulden')}: {totalCreditDebt.toLocaleString('en-US')}
                   </span>
                 </>
               )}
@@ -232,7 +279,7 @@ export const FinanceAccounts: React.FC = () => {
                 <p className="text-[11px] text-text-muted mt-0.5">
                   {_t('الرصيد:', 'Balance:', 'Saldo:')}{' '}
                   <span className="font-black text-text-main">
-                    {selectedAccount.currentBalance.toLocaleString()} {selectedAccount.currency}
+                    {selectedAccount.currentBalance.toLocaleString('en-US')} {selectedAccount.currency}
                   </span>
                   {selectedAccount.accountNumber && ` • •••• ${selectedAccount.accountNumber.slice(-4)}`}
                 </p>
@@ -271,9 +318,9 @@ export const FinanceAccounts: React.FC = () => {
                     const lines = [message];
                     if (Math.abs(impact.balance) > 0.004) {
                       lines.push(_t(
-                        `رصيده ${impact.balance.toLocaleString()} ${selectedAccount.currency} سيختفي من الإجماليات.`,
-                        `Its balance of ${impact.balance.toLocaleString()} ${selectedAccount.currency} will disappear from the totals.`,
-                        `Sein Saldo von ${impact.balance.toLocaleString()} ${selectedAccount.currency} verschwindet aus den Summen.`
+                        `رصيده ${impact.balance.toLocaleString('en-US')} ${selectedAccount.currency} سيختفي من الإجماليات.`,
+                        `Its balance of ${impact.balance.toLocaleString('en-US')} ${selectedAccount.currency} will disappear from the totals.`,
+                        `Sein Saldo von ${impact.balance.toLocaleString('en-US')} ${selectedAccount.currency} verschwindet aus den Summen.`
                       ));
                     }
                     if (impact.transactionCount > 0) {
@@ -323,19 +370,19 @@ export const FinanceAccounts: React.FC = () => {
                     selectedAccount.currentBalance !== undefined && selectedAccount.accumulatedReturns !== undefined
                       ? Math.max(0, Math.round((selectedAccount.currentBalance - (selectedAccount.totalContributions || 0) - (selectedAccount.accumulatedReturns || 0)) * 100) / 100)
                       : investmentCapitalBase(selectedAccount)
-                  ).toLocaleString()} {selectedAccount.currency}
+                  ).toLocaleString('en-US')} {selectedAccount.currency}
                 </span>
               </div>
               <div>
                 <span className="block text-[10px] text-text-muted uppercase">{_t('المساهمات', 'Contributions', 'Beiträge')}</span>
                 <span className="font-black text-xs text-text-main">
-                  {(selectedAccount.totalContributions || 0).toLocaleString()} {selectedAccount.currency}
+                  {(selectedAccount.totalContributions || 0).toLocaleString('en-US')} {selectedAccount.currency}
                 </span>
               </div>
               <div>
                 <span className="block text-[10px] text-text-muted uppercase">{_t('الأرباح', 'Returns', 'Gewinne')}</span>
                 <span className="font-black text-xs text-emerald-500">
-                  +{(selectedAccount.accumulatedReturns || 0).toLocaleString()} {selectedAccount.currency}
+                  +{(selectedAccount.accumulatedReturns || 0).toLocaleString('en-US')} {selectedAccount.currency}
                 </span>
               </div>
               <div>
@@ -382,7 +429,7 @@ export const FinanceAccounts: React.FC = () => {
                       </div>
                     </div>
                     <div className={`font-black text-xs whitespace-nowrap ${isIncome ? 'text-emerald-500' : 'text-rose-500'}`}>
-                      {signed > 0 ? '+' : ''}{signed.toLocaleString()} {selectedAccount.currency}
+                      {signed > 0 ? '+' : ''}{signed.toLocaleString('en-US')} {selectedAccount.currency}
                     </div>
                   </div>
                 );

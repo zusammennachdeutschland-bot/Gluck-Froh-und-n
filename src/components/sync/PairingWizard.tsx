@@ -32,6 +32,7 @@ import {
 } from '../../services/sync/qrCodeService';
 import { discoverNewDevices } from '../../services/sync/discoveryService';
 import { useApp } from '../../context/AppContext';
+import { QR_IMAGE_MAX_BYTES, isQrImageFileSizeValid } from '../../utils/fileImportGuards';
 
 export interface PairingWizardProps {
   localDevice: { name: string; id: string };
@@ -266,6 +267,20 @@ export const PairingWizard: React.FC<PairingWizardProps> = ({
   const handleUploadImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    // Review20 pass7 core #5: size gate before decode — a huge pick
+    // used to be createImageBitmap'd at full resolution twice.
+    if (!isQrImageFileSizeValid(file.size)) {
+      const limitMb = Math.round(QR_IMAGE_MAX_BYTES / 1024 / 1024);
+      setErrorMessage(
+        _t(
+          `الصورة كبيرة جدًا (${(file.size / 1024 / 1024).toFixed(1)} ميجا) — الحد الأقصى ${limitMb} ميجا، اختر صورة أصغر لرمز QR.`,
+          `Image too large (${(file.size / 1024 / 1024).toFixed(1)} MB) — max ${limitMb} MB, pick a smaller QR image.`,
+          `Bild zu groß (${(file.size / 1024 / 1024).toFixed(1)} MB) — max. ${limitMb} MB, bitte ein kleineres QR-Bild wählen.`
+        )
+      );
+      e.target.value = '';
+      return;
+    }
     setErrorMessage(null);
     const decoded = await scanQrFromSource(file);
     if (!decoded) {
@@ -276,6 +291,7 @@ export const PairingWizard: React.FC<PairingWizardProps> = ({
           'Kein gültiger QR-Code im Bild gefunden.'
         )
       );
+      e.target.value = '';
       return;
     }
     await handleParsedQrString(decoded);

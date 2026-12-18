@@ -71,7 +71,7 @@ export const PaymentAlertsCard: React.FC = () => {
               </span>
             </div>
             <p className="text-[11px] font-black text-primary dark:text-primary font-mono mt-0.5">
-              {totalPendingAmount.toLocaleString()} {currency} {t('payments_total_pending')}
+              {totalPendingAmount.toLocaleString('en-US')} {currency} {t('payments_total_pending')}
             </p>
           </div>
         </div>

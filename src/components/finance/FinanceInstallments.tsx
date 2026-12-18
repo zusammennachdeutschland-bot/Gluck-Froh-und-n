@@ -165,7 +165,7 @@ export const FinanceInstallments: React.FC = () => {
             </div>
             <div className="flex items-baseline gap-1.5 mt-0.5">
               <span className="text-xl sm:text-2xl font-black text-rose-500 tracking-tight font-sans">
-                {summary.totalRemaining.toLocaleString()}
+                {summary.totalRemaining.toLocaleString('en-US')}
               </span>
               <span className="text-xs font-bold text-text-muted">EGP</span>
               <span className="text-[10px] text-text-muted">
@@ -174,7 +174,7 @@ export const FinanceInstallments: React.FC = () => {
             </div>
             {summary.otherRemaining.map(entry => (
               <div key={entry.currency} className="text-[11px] font-bold text-text-muted font-sans">
-                + {entry.total.toLocaleString()} {entry.currency}
+                + {entry.total.toLocaleString('en-US')} {entry.currency}
               </div>
             ))}
           </div>
@@ -199,9 +199,9 @@ export const FinanceInstallments: React.FC = () => {
           </div>
           <div>
             <span className="text-[10px] text-text-muted block font-medium">{_t('التزام شهري', 'Monthly', 'Monatlich')}</span>
-            <p className="font-black text-xs sm:text-sm text-text-main mt-0.5">{summary.monthlyCommitment.toLocaleString()} <span className="text-[10px] text-text-muted font-normal">EGP</span></p>
+            <p className="font-black text-xs sm:text-sm text-text-main mt-0.5">{summary.monthlyCommitment.toLocaleString('en-US')} <span className="text-[10px] text-text-muted font-normal">EGP</span></p>
             {summary.otherMonthly.map(entry => (
-              <p key={entry.currency} className="text-[10px] font-bold text-text-muted font-sans">+ {entry.total.toLocaleString()} {entry.currency}</p>
+              <p key={entry.currency} className="text-[10px] font-bold text-text-muted font-sans">+ {entry.total.toLocaleString('en-US')} {entry.currency}</p>
             ))}
           </div>
           <div>
@@ -276,19 +276,19 @@ export const FinanceInstallments: React.FC = () => {
               <div className="grid grid-cols-4 gap-2 mb-2.5 py-1.5 px-2 bg-surface-hover/50 rounded-lg text-center">
                 <div>
                   <span className="text-[9px] text-text-muted block">{_t('الأصلي', 'Total', 'Total')}</span>
-                  <p className="font-bold text-xs text-text-main font-sans mt-0.5">{origAmt.toLocaleString()}</p>
+                  <p className="font-bold text-xs text-text-main font-sans mt-0.5">{origAmt.toLocaleString('en-US')}</p>
                 </div>
                 <div>
                   <span className="text-[9px] text-text-muted block">{_t('المدفوع', 'Paid', 'Bezahlt')}</span>
-                  <p className="font-bold text-xs text-emerald-500 font-sans mt-0.5">{paidAmt.toLocaleString()}</p>
+                  <p className="font-bold text-xs text-emerald-500 font-sans mt-0.5">{paidAmt.toLocaleString('en-US')}</p>
                 </div>
                 <div>
                   <span className="text-[9px] text-text-muted block">{_t('المتبقي', 'Left', 'Rest')}</span>
-                  <p className="font-bold text-xs text-rose-500 font-sans mt-0.5">{remAmt.toLocaleString()}</p>
+                  <p className="font-bold text-xs text-rose-500 font-sans mt-0.5">{remAmt.toLocaleString('en-US')}</p>
                 </div>
                 <div>
                   <span className="text-[9px] text-text-muted block">{_t('القسط', 'Rate', 'Rate')}</span>
-                  <p className="font-bold text-xs text-primary font-sans mt-0.5">{instAmt.toLocaleString()}</p>
+                  <p className="font-bold text-xs text-primary font-sans mt-0.5">{instAmt.toLocaleString('en-US')}</p>
                 </div>
               </div>
 
@@ -355,7 +355,7 @@ export const FinanceInstallments: React.FC = () => {
                     {/* Review19 #9: show what will actually be booked
                         (the capped remainder, e.g. 100 of a 1000
                         installment), never the nominal installment. */}
-                    <span className="block text-sm text-primary font-black mt-0.5 font-sans">{installmentBookAmount(instAmt, remAmt, paidCount + 1 >= totalCount && paidCount < totalCount).toLocaleString()} {accountCurrencyOf(inst.accountId, financeAccounts)}</span>
+                    <span className="block text-sm text-primary font-black mt-0.5 font-sans">{installmentBookAmount(instAmt, remAmt, paidCount + 1 >= totalCount && paidCount < totalCount).toLocaleString('en-US')} {accountCurrencyOf(inst.accountId, financeAccounts)}</span>
                   </h4>
                   <div className="mb-2 max-w-xs mx-auto w-full">
                     <label className="block text-[10px] text-text-muted mb-0.5">{_t('حساب السحب', 'Deduct from Account', 'Konto')}</label>
@@ -365,7 +365,7 @@ export const FinanceInstallments: React.FC = () => {
                       className="w-full px-2 py-1 bg-surface border border-surface-border rounded-lg text-xs font-bold focus:ring-1 focus:ring-primary outline-none"
                     >
                       {financeAccounts.filter(a => !a.deleted && (a.isActive !== false || a.id === inst.accountId)).map(acc => (
-                        <option key={acc.id} value={acc.id}>{acc.name} ({acc.currentBalance.toLocaleString()} {acc.currency})</option>
+                        <option key={acc.id} value={acc.id}>{acc.name} ({acc.currentBalance.toLocaleString('en-US')} {acc.currency})</option>
                       ))}
                     </select>
                   </div>

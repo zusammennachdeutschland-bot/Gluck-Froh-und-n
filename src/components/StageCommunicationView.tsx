@@ -1,5 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { useApp } from '../context/AppContext';
+import { useLocalToast } from '../shared/useLocalToast';
 import { 
   Shield, Send, Printer, MessageCircle, Download, CheckCircle2, 
   AlertTriangle, Phone, FileText, Sparkles, Filter, ChevronDown, Check,
@@ -69,16 +70,9 @@ export const StageCommunicationView: React.FC = () => {
   const [includeAttendance, setIncludeAttendance] = useState<boolean>(true);
 
   // Toast and Loading States
-  const [showToast, setShowToast] = useState(false);
-  const [toastMsg, setToastMsg] = useState('');
+  const { toastMsg, showToast: triggerToast } = useLocalToast(3500); // pass8 P3-2
   const [activeLoadingAction, setActiveLoadingAction] = useState<{ id: string; type: 'download' | 'share' | 'dispatch' } | null>(null);
   const [isPreviewModalOpen, setIsPreviewModalOpen] = useState(false);
-
-  const triggerToast = (msg: string) => {
-    setToastMsg(msg);
-    setShowToast(true);
-    setTimeout(() => setShowToast(false), 3500);
-  };
 
   // Helper to extract grade numbers (1 to 12) from strings or arrays
   const extractGradeNumbers = (input: string | string[]): Set<number> => {
@@ -506,8 +500,10 @@ export const StageCommunicationView: React.FC = () => {
   return (
     <div className="space-y-3 max-w-7xl mx-auto pb-12 font-sans dir-rtl text-right">
       {/* Toast Notification */}
-      {showToast && (
-        <div className="fixed top-3 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2.5 bg-emerald-700 text-white px-5 py-3 rounded-xl shadow-2xl font-bold text-[11px] animate-bounce border border-emerald-500">
+      {/* Pass7 P3-1: persistent empty live region; visual toast below is aria-hidden */}
+      <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">{toastMsg ?? ''}</div>
+      {toastMsg && (
+        <div aria-hidden="true" className="fixed top-3 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2.5 bg-emerald-700 text-white px-5 py-3 rounded-xl shadow-2xl font-bold text-[11px] animate-bounce border border-emerald-500">
           <CheckCircle2 className="w-3.5 h-3.5 text-emerald-200" />
           <span>{toastMsg}</span>
         </div>

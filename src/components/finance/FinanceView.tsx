@@ -3,7 +3,7 @@ import { useApp } from '../../context/AppContext';
 import { PieChart, ArrowRightLeft, Landmark, Repeat, CreditCard, Bell, ChevronLeft, FileText, Wallet, Users, TrendingUp } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { calculateDuePaymentCycles } from '../../utils/paymentUtils';
-import { formatLocalDate } from '../../utils/timeUtils';
+import { formatLocalDate, normalizeDateToISO } from '../../utils/timeUtils';
 import { cumulativeContributionsAsOf, investmentCapitalBase, investmentCapitalEvents, resolveFinanceAccountId, investmentPeriodKeyFor, findInvestmentPeriodTx, investmentReturnPeriodFraction } from '../../services/financeService';
 
 import { FinanceDashboard } from './FinanceDashboard';
@@ -19,6 +19,37 @@ import { FinanceInvestmentsView } from './investments/FinanceInvestmentsView';
 // a year of missed daily contributions) used to mint hundreds of
 // transactions in one mount, freezing the app.
 const MAX_INVESTMENT_CATCHUP_PER_MOUNT = 100;
+
+/**
+ * Review20 #13: an installment is due when its due DATE has arrived —
+ * calendar-date comparison, not `new Date(dueDateStr) <= now` (UTC
+ * midnight of tomorrow's due date is already <= local now from ~02:00
+ * Cairo today, so tomorrow's installment alerted a day early). Pure.
+ */
+export function isInstallmentDueOnOrBefore(
+  dueDateStr: string | undefined | null,
+  todayStr: string
+): boolean {
+  if (!dueDateStr) return false;
+  const iso = normalizeDateToISO(String(dueDateStr).substring(0, 10)) || String(dueDateStr).substring(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(iso) && iso <= todayStr;
+}
+
+/**
+ * Review20 #13: one notification per DUE PERIOD, keyed on the
+ * period's own due date. The old dedupe keyed on the CURRENT month
+ * (and stamped dueDate: today), so a late-January bill first notified
+ * on 1 Feb suppressed February's own notification. Pure.
+ */
+export function financeNotificationExistsForPeriod(
+  notifications: { relatedId?: string; dueDate?: string; deleted?: boolean }[] | undefined | null,
+  relatedId: string,
+  periodDueDateStr: string
+): boolean {
+  return (notifications || []).some(n =>
+    n && !n.deleted && n.relatedId === relatedId && n.dueDate === periodDueDateStr
+  );
+}
 
 export const FinanceView: React.FC = () => {
   const { _t, payments, financeRecurring, financeInstallments, financeNotifications, addFinanceNotification, markAllFinanceNotificationsAsRead, updateFinanceAccount, updateFinanceRecurring, addFinanceTransaction, financeAccounts, financeTransactions, students, groups, lessons, globalSearchTarget } = useApp();
@@ -48,10 +79,8 @@ export const FinanceView: React.FC = () => {
       ?? Math.max(0, (inst.originalAmount || 0) - (inst.paidInstallments || 0) * (inst.installmentAmount || 0));
     if (remaining <= 0) return false;
     const dueDateStr = inst.nextDueDate || inst.firstDueDate || (inst as any).startDate;
-    if (!dueDateStr) return false;
-    const nextDate = new Date(dueDateStr);
-    const today = new Date();
-    return nextDate <= today;
+    // Review20 #13: calendar-date due check (no UTC-midnight early alert).
+    return isInstallmentDueOnOrBefore(dueDateStr, formatLocalDate());
   });
 
 
@@ -274,9 +303,17 @@ export const FinanceView: React.FC = () => {
         const anchorDay = rec.dueDayOfMonth && rec.dueDayOfMonth >= 1 && rec.dueDayOfMonth <= 31
           ? Math.floor(rec.dueDayOfMonth)
           : parseInt(baseDueStr.substring(8, 10), 10) || undefined;
+        // Review20 pass3 core #4: clamp the catch-up to endDate — when the
+        // app is first opened after BOTH the last in-range period and a
+        // post-end period passed, the old `lastDueDate > endDate` return
+        // abandoned the final in-range period forever (no transaction, no
+        // reminder). Settling as of endDate registers that final period,
+        // records earlier ones skipped, and advances nextDueDate past end.
+        const endDateStr = rec.endDate ? rec.endDate.substring(0, 10) : null;
+        const catchUpThrough = endDateStr && endDateStr < today ? endDateStr : today;
         const { nextDueDate, lastDueDate, skippedPeriods } =
-          computeRecurringCatchUp(baseDueStr, today, rec.frequency, rec.amount, anchorDay);
-        if (rec.endDate && lastDueDate > rec.endDate.substring(0, 10)) return;
+          computeRecurringCatchUp(baseDueStr, catchUpThrough, rec.frequency, rec.amount, anchorDay);
+        if (endDateStr && lastDueDate > endDateStr) return;
         addFinanceTransaction({
           type: rec.type || 'expense',
           amount: rec.amount,
@@ -309,14 +346,12 @@ export const FinanceView: React.FC = () => {
     dueRecurring
       .filter(rec => rec.notificationsEnabled !== false && !rec.autoGenerateTransaction)
       .forEach(rec => {
-      // S8-133: one notification per DUE PERIOD. Monthly bills keep
-      // the year-month dedupe; daily/weekly/yearly bills dedupe on
-      // their exact due date, so each period can notify once.
+      // S8-133: one notification per DUE PERIOD. Review20 #13: EVERY
+      // frequency dedupes on the period's exact due date and stamps
+      // that date — the old monthly current-month key let a late
+      // January bill notified on 1 Feb suppress February's alert.
       const recDueStr = (rec.nextDueDate || rec.startDate || today).substring(0, 10);
-      const existing = financeNotifications.find(n => n.relatedId === rec.id && !n.deleted &&
-        (rec.frequency === 'monthly'
-          ? n.dueDate?.startsWith(today.substring(0, 7))
-          : n.dueDate === recDueStr));
+      const existing = financeNotificationExistsForPeriod(financeNotifications, rec.id, recDueStr);
       if (!existing) {
         addFinanceNotification({
           title: 'Payment Due Today',
@@ -326,14 +361,17 @@ export const FinanceView: React.FC = () => {
           read: false,
           relatedId: rec.id,
           type: 'recurring',
-          dueDate: rec.frequency === 'monthly' ? today : recDueStr
+          dueDate: recDueStr
         });
       }
     });
 
-    // Check due installments
+    // Check due installments — Review20 #13: dedupe/stamp on the
+    // installment period's own due date, not the current month, so a
+    // late-notified period cannot suppress the next period's alert.
     dueInstallments.forEach(inst => {
-      const existing = financeNotifications.find(n => n.relatedId === inst.id && !n.deleted && n.dueDate?.startsWith(today.substring(0,7)));
+      const instDueStr = (inst.nextDueDate || inst.firstDueDate || (inst as any).startDate || today).substring(0, 10);
+      const existing = financeNotificationExistsForPeriod(financeNotifications, inst.id, instDueStr);
       if (!existing) {
         addFinanceNotification({
           title: 'Installment Due',
@@ -345,7 +383,7 @@ export const FinanceView: React.FC = () => {
           read: false,
           relatedId: inst.id,
           type: 'installment',
-          dueDate: today
+          dueDate: instDueStr
         });
       }
     });

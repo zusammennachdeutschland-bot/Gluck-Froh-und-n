@@ -1,12 +1,13 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, MoonStar } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
   getNextPrayer, getHijriDate, getPrayerTimesForDate,
-  formatCountdown, formatPrayerTimeAr,
+  formatCountdown, formatCountdownMinutes, formatPrayerTimeAr,
 } from '../services/worship/prayerTimes';
 import { getWorshipSettings, subscribeWorshipSettings } from '../services/worship/worshipSettings';
 import { pushPrayerWidgetData } from '../services/worship/adhanNative';
+import { buildPrayerWidgetData } from '../services/worship/worshipSync';
 import { requestWorshipSection } from '../services/worship/worshipNav';
 
 /**
@@ -14,8 +15,11 @@ import { requestWorshipSection } from '../services/worship/worshipNav';
  * corner: two nested arches, an eight-pointed star inside, and a small
  * circle above it. Pure inline SVG, stroke = currentColor, so it inherits
  * text-primary-fg and follows every accent in light/dark — including
- * white/black, where --primary-fg flips against --primary. Fixed 150px,
- * offset -18px past the corner and clipped by the card; no fade mask.
+ * white/black, where --primary-fg flips against --primary.
+ * Review20 visual: at 150px/opacity .22 the arch lines struck through
+ * the prayer title/countdown and the expanded rows. Now 104px, pushed
+ * further past the corner, opacity .12, and faded out toward the top
+ * (mask) so it stays a corner ornament under the text, never over it.
  * pointer-events-none so tap/long-press are untouched.
  */
 const PrayerCardPattern: React.FC = () => (
@@ -23,7 +27,7 @@ const PrayerCardPattern: React.FC = () => (
     aria-hidden="true"
     focusable="false"
     viewBox="0 0 144 144"
-    className="pointer-events-none absolute -bottom-[18px] -right-[18px] h-[150px] w-[150px] opacity-[0.22]"
+    className="pointer-events-none absolute -bottom-[34px] -right-[30px] h-[104px] w-[104px] opacity-[0.12] [mask-image:linear-gradient(to_top,black_45%,transparent_92%)]"
   >
     <g fill="none" stroke="currentColor" strokeWidth="1.25">
       <path d="M22 144 V74 Q22 30 72 14 Q122 30 122 74 V144" />
@@ -66,26 +70,34 @@ export const PrayerHomeCard: React.FC = () => {
 
   useEffect(() => subscribeWorshipSettings(setSettings), []);
   useEffect(() => {
-    const id = window.setInterval(() => setTick((v) => v + 1), 30000);
+    // Review20 P3-14: countdown shows seconds; tick every second.
+    const id = window.setInterval(() => setTick((v) => v + 1), 1000);
     return () => window.clearInterval(id);
   }, []);
 
   const now = new Date();
   const opts = { cityId: settings.cityId, asrMethod: settings.asrMethod };
   const next = getNextPrayer(now, { ...opts, includeSunrise: false } as any);
-  const today = getPrayerTimesForDate(now, opts as any);
-  const hijri = getHijriDate();
+  // Pass3 P3-6: today's list + Hijri (Intl) recomputed every second;
+  // they only change with the day / settings.
+  const dayKey = `${now.getFullYear()}-${now.getMonth()}-${now.getDate()}`;
+  const today = useMemo(
+    () => getPrayerTimesForDate(new Date(), opts as any),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [dayKey, settings.cityId, settings.asrMethod],
+  );
+  const hijri = useMemo(
+    () => getHijriDate(),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [dayKey],
+  );
 
   useEffect(() => {
-    pushPrayerWidgetData({
-      nextName: next.labelAr,
-      nextTime: formatPrayerTimeAr(next.time),
-      countdown: `بعد ${formatCountdown(next.msUntil, true)}`,
-      city: '',
-      hijri: hijri.formattedAr,
-    });
+    // Review20 P2-4: shared payload (real city + upcoming rollover);
+    // the card used to push city:'' over worshipSync's city.
+    pushPrayerWidgetData(buildPrayerWidgetData(settings));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [next.name, next.time.getTime(), settings.cityId]);
+  }, [next.name, next.time.getTime(), settings.cityId, settings.asrMethod]);
 
   return (
     <div className="relative w-full bg-primary text-primary-fg border border-primary rounded-xl shadow-2xs overflow-hidden transition-all">
@@ -112,7 +124,8 @@ export const PrayerHomeCard: React.FC = () => {
         onPointerCancel={clearPressTimer}
         onContextMenu={(e) => e.preventDefault()}
         className="relative w-full min-h-[44px] text-start p-3 flex items-center gap-3 cursor-pointer select-none [-webkit-touch-callout:none]"
-        aria-label={_t('مواقيت الصلاة — دوسة طويلة لصفحة العبادة', 'Prayer times — long-press for worship page', 'Gebetszeiten — lang drücken für Gebetsseite')}
+        // Pass4 P3-7: minute-granularity in the label (visual keeps seconds).
+        aria-label={`${next.labelAr} · ${formatPrayerTimeAr(next.time)} · ${_t('بعد', 'in', 'in')} ${formatCountdownMinutes(next.msUntil)} · ${hijri.formattedAr} — ${_t('مواقيت الصلاة — دوسة طويلة لصفحة العبادة', 'Prayer times — long-press for worship page', 'Gebetszeiten — lang drücken für Gebetsseite')}`}
         title={_t('دوسة: باقي المواقيت · دوسة طويلة: صفحة العبادة', 'Tap: all prayer times · Long-press: worship page', 'Tippen: alle Gebetszeiten · Lang drücken: Gebetsseite')}
       >
         <span className="p-2 bg-primary-fg/15 rounded-lg shrink-0 flex items-center justify-center">

@@ -11,9 +11,10 @@ import {
 } from '../../utils/certificateExportUtils';
 import { 
   X, Download, Share2, FileText, Trash2, Edit3, User, Loader2, 
-  ZoomIn, ZoomOut, Maximize2, FolderDown, Send, CheckCircle2 
+  ZoomIn, ZoomOut, Maximize2, FolderDown, Send, CheckCircle2, AlertCircle 
 } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
+import { useLocalToast } from '../../shared/useLocalToast';
 
 interface CertificatePreviewModalProps {
   certificate: CertificateRecord;
@@ -30,7 +31,21 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
 }) => {
   const { students, deleteCertificate, _t } = useApp();
   const [isExporting, setIsExporting] = useState(false);
-  const [exportMessage, setExportMessage] = useState('');
+  // Pass10 P3-4: sequenced toasts + persistent live regions.
+  // Progress/success announce politely, errors assertively; the
+  // expiry timer starts in the show frame (no bare setTimeout
+  // clearing a repeat early / resurrecting after a delayed frame).
+  const { toastMsg: exportInfo, showToast: showExportInfo, clearToast: clearExportInfo } = useLocalToast(0);
+  const { toastMsg: exportError, showToast: showExportError, clearToast: clearExportError } = useLocalToast(0);
+  const exportMessage = exportError ?? exportInfo;
+  const setExportMessage = (msg: string, durationMs = 0) => {
+    clearExportError();
+    if (msg) showExportInfo(msg, durationMs); else clearExportInfo();
+  };
+  const setExportErrorMessage = (msg: string, durationMs = 0) => {
+    clearExportInfo();
+    showExportError(msg, durationMs);
+  };
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [zoomLevel, setZoomLevel] = useState<'fit' | 'large'>('fit');
   const [saveSuccessDetails, setSaveSuccessDetails] = useState<string | null>(null);
@@ -50,13 +65,11 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
       const msg = isNative 
         ? _t(`تم حفظ PDF في مجلد: ${res.path}`, `Saved PDF to ${res.path}`, `PDF gespeichert`)
         : _t('تم تحميل ملف PDF بنجاح', 'PDF downloaded successfully', 'PDF heruntergeladen');
-      setExportMessage(msg);
+      setExportMessage(msg, 4000);
       setSaveSuccessDetails(res.path || null);
-      setTimeout(() => setExportMessage(''), 4000);
     } catch (err) {
       console.error('Download PDF error:', err);
-      setExportMessage(_t('حدث خطأ أثناء حفظ PDF', 'Export error', 'Fehler beim Export'));
-      setTimeout(() => setExportMessage(''), 3500);
+      setExportErrorMessage(_t('حدث خطأ أثناء حفظ PDF', 'Export error', 'Fehler beim Export'), 3500);
     } finally {
       setIsExporting(false);
     }
@@ -71,13 +84,11 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
       const msg = isNative 
         ? _t(`تم حفظ الصورة في مجلد: ${res.path}`, `Saved image to ${res.path}`, `Bild gespeichert`)
         : _t('تم تحميل صورة الشهادة بنجاح', 'Image downloaded successfully', 'Bild heruntergeladen');
-      setExportMessage(msg);
+      setExportMessage(msg, 4000);
       setSaveSuccessDetails(res.path || null);
-      setTimeout(() => setExportMessage(''), 4000);
     } catch (err) {
       console.error('Download PNG error:', err);
-      setExportMessage(_t('حدث خطأ أثناء حفظ الصورة', 'Export error', 'Fehler beim Export'));
-      setTimeout(() => setExportMessage(''), 3500);
+      setExportErrorMessage(_t('حدث خطأ أثناء حفظ الصورة', 'Export error', 'Fehler beim Export'), 3500);
     } finally {
       setIsExporting(false);
     }
@@ -89,13 +100,11 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
     setExportMessage(_t('جاري الحفظ في مجلد الشهادات بالهاتف...', 'Saving to phone folder...', 'Wird im Ordner gespeichert...'));
     try {
       const res = await saveCertificateToPhoneFolder(certificate, format);
-      setExportMessage(_t(`تم الحفظ في: ${res.path}`, `Saved to ${res.path}`, `Gespeichert`));
+      setExportMessage(_t(`تم الحفظ في: ${res.path}`, `Saved to ${res.path}`, `Gespeichert`), 5000);
       setSaveSuccessDetails(res.path);
-      setTimeout(() => setExportMessage(''), 5000);
     } catch (err) {
       console.error('Save to folder error:', err);
-      setExportMessage(_t('فشل الحفظ في المجلد', 'Save failed', 'Fehler beim Speichern'));
-      setTimeout(() => setExportMessage(''), 3500);
+      setExportErrorMessage(_t('فشل الحفظ في المجلد', 'Save failed', 'Fehler beim Speichern'), 3500);
     } finally {
       setIsExporting(false);
     }
@@ -110,6 +119,7 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
       setExportMessage('');
     } catch (err) {
       console.error('Share error:', err);
+      setExportErrorMessage(_t('فشلت المشاركة', 'Share failed', 'Teilen fehlgeschlagen'), 3500);
     } finally {
       setIsExporting(false);
     }
@@ -124,6 +134,7 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
       setExportMessage('');
     } catch (err) {
       console.error('WhatsApp share error:', err);
+      setExportErrorMessage(_t('فشلت المشاركة عبر واتساب', 'WhatsApp share failed', 'WhatsApp-Teilen fehlgeschlagen'), 3500);
     } finally {
       setIsExporting(false);
     }
@@ -207,9 +218,11 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
         <div className="px-4 sm:px-6 py-3.5 border-t border-surface-border dark:border-slate-800 bg-surface dark:bg-slate-900 shrink-0 flex flex-col gap-2">
           
           {/* Status Message & Storage Path Indicator */}
+          <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">{exportInfo ?? ''}</div>
+          <div role="alert" aria-live="assertive" aria-atomic="true" className="sr-only">{exportError ?? ''}</div>
           {exportMessage && (
-            <div className="flex items-center gap-2 text-xs text-primary font-bold bg-primary/10 px-3 py-1.5 rounded-lg">
-              {isExporting ? <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" /> : <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />}
+            <div className={`flex items-center gap-2 text-xs font-bold px-3 py-1.5 rounded-lg ${exportError ? 'text-rose-600 dark:text-rose-400 bg-rose-500/10' : 'text-primary bg-primary/10'}`}>
+              {isExporting ? <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" /> : exportError ? <AlertCircle className="w-3.5 h-3.5 shrink-0" /> : <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />}
               <span className="truncate">{exportMessage}</span>
             </div>
           )}

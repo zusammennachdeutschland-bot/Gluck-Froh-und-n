@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { DrillInPageShell } from '../../shared/components/DrillInPageShell';
 import {
   X,
   LayoutDashboard,
@@ -223,8 +224,14 @@ export const SyncCenterModal: React.FC<SyncCenterModalProps> = ({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-2 pb-[calc(0.5rem+env(safe-area-inset-bottom,0px))] pt-[calc(0.5rem+env(safe-area-inset-top,24px))] sm:px-4 sm:pb-4 backdrop-blur-xs">
-      <div className="flex h-full w-full max-w-4xl flex-col overflow-hidden bg-background text-text-main sm:max-h-[90vh] rounded-3xl shadow-2xl border border-surface-border">
+    <DrillInPageShell
+      pageId="sync-center"
+      title={_t('المزامنة المباشرة WebRTC P2P', 'Direct WebRTC P2P Sync', 'Direkte WebRTC-P2P-Synchronisation')}
+      onBack={onClose}
+      backLabel={_t('رجوع', 'Back', 'Zurück')}
+      width="wide"
+    >
+      <div className="flex flex-1 min-h-0 w-full flex-col overflow-hidden bg-background text-text-main">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-surface-border bg-surface px-4 py-3 sm:px-6">
           <div className="flex items-center gap-3 min-w-0">
@@ -232,10 +239,7 @@ export const SyncCenterModal: React.FC<SyncCenterModalProps> = ({
               <Wifi className={`w-4 h-4 ${syncStatus === 'syncing' ? 'animate-pulse' : ''}`} />
             </div>
             <div className="min-w-0">
-              <h2 className="text-sm sm:text-base font-bold tracking-tight text-text-main truncate">
-                {_t('المزامنة المباشرة WebRTC P2P', 'Direct WebRTC P2P Sync', 'Direkte WebRTC-P2P-Synchronisation')}
-              </h2>
-              <p className="text-[11px] text-text-muted truncate">{statusSummary.label}</p>
+<p className="text-xs font-bold text-text-main break-words">{statusSummary.label}</p>
             </div>
           </div>
 
@@ -249,26 +253,18 @@ export const SyncCenterModal: React.FC<SyncCenterModalProps> = ({
                     await refreshData();
                   } catch {}
                 }}
-                className="min-h-[36px] px-3 rounded-xl border border-surface-border bg-surface hover:bg-surface-hover text-xs font-semibold text-text-main flex items-center gap-1.5 cursor-pointer"
+                className="min-h-[44px] px-3 rounded-xl border border-surface-border bg-surface hover:bg-surface-hover text-xs font-semibold text-text-main flex items-center gap-1.5 cursor-pointer"
                 title={_t('مسح السجل المؤقت', 'Clear Sync Log', 'Synchronisierungsverlauf löschen')}
               >
                 <span>{_t('مسح', 'Clear', 'Löschen')}</span>
               </button>
             )}
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-full p-2 text-text-muted hover:bg-surface-hover hover:text-text-main border border-surface-border cursor-pointer"
-              aria-label="Close"
-            >
-              <X className="w-4 h-4" />
-            </button>
           </div>
         </div>
 
         {/* Navigation Strip */}
         <div className="border-b border-surface-border bg-surface px-4 py-2">
-          <div className="flex items-center gap-1 bg-surface-hover p-1 rounded-xl border border-surface-border overflow-x-auto no-scrollbar">
+          <div className="flex flex-wrap items-center gap-1 bg-surface-hover p-1 rounded-xl border border-surface-border">
             {tabs.map(({ key, label, icon: Icon }) => {
               const isActive = activeTab === key;
               return (
@@ -279,7 +275,7 @@ export const SyncCenterModal: React.FC<SyncCenterModalProps> = ({
                     setActiveTab(key as any);
                     setIsPairingOpen(false);
                   }}
-                  className={`min-h-[34px] flex items-center gap-1.5 py-1.5 px-3 rounded-lg text-xs font-bold whitespace-nowrap transition-colors cursor-pointer border ${
+                  className={`min-h-[44px] flex-1 sm:flex-initial justify-center flex items-center gap-1.5 py-1.5 px-3 rounded-lg text-xs font-bold whitespace-nowrap transition-colors cursor-pointer border ${
                     isActive
                       ? 'bg-surface text-primary border-surface-border shadow-2xs'
                       : 'border-transparent text-text-muted hover:text-text-main'
@@ -638,6 +634,6 @@ export const SyncCenterModal: React.FC<SyncCenterModalProps> = ({
           )}
         </div>
       </div>
-    </div>
+    </DrillInPageShell>
   );
 };

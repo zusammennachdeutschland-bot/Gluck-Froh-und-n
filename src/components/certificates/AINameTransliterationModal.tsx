@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { Sparkles, Copy, Check, X, AlertCircle, FileSpreadsheet, CheckCircle2, Edit3, ArrowRight, Search } from 'lucide-react';
+import { useLocalToast } from '../../shared/useLocalToast';
 
 interface AINameTransliterationModalProps {
   onClose: () => void;
@@ -17,9 +18,16 @@ export const AINameTransliterationModal: React.FC<AINameTransliterationModalProp
   const [copiedPrompt, setCopiedPrompt] = useState(false);
   const [aiResponseText, setAiResponseText] = useState('');
   const [parsedResults, setParsedResults] = useState<{ id: string; originalName: string; certificateName: string; matched: boolean }[] | null>(null);
-  const [parseError, setParseError] = useState<string | null>(null);
+  // Pass9 P3-5 neighbour: parse-error banner had no live region.
+  const { toastMsg: parseError, showToast: showParseError, clearToast: clearParseError } = useLocalToast(0);
   const [manualEdits, setManualEdits] = useState<Record<string, string>>({});
-  const [savedToast, setSavedToast] = useState(false);
+  // Pass9 P3-5: this toast was set/timed but never rendered —
+  // applying names gave no feedback before the modal closed.
+  const { toastMsg: savedToast, showToast: showSavedToast } = useLocalToast(1200);
+  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+  }, []);
 
   const filteredStudents = students.filter(s => {
     if (s.status === 'archived') return false;
@@ -73,12 +81,12 @@ ${JSON.stringify(listToTransliterate, null, 2)}`;
   };
 
   const handleParseAiResponse = () => {
-    setParseError(null);
+    clearParseError();
     setParsedResults(null);
 
     const raw = aiResponseText.trim();
     if (!raw) {
-      setParseError(_t('يرجى لصق رد الذكاء الاصطناعي أولاً', 'Please paste the AI response first', 'Bitte fügen Sie zuerst die KI-Antwort ein'));
+      showParseError(_t('يرجى لصق رد الذكاء الاصطناعي أولاً', 'Please paste the AI response first', 'Bitte fügen Sie zuerst die KI-Antwort ein'));
       return;
     }
 
@@ -134,13 +142,13 @@ ${JSON.stringify(listToTransliterate, null, 2)}`;
       }).filter(res => res.certificateName.length > 0);
 
       if (mapped.length === 0) {
-        setParseError(_t('لم يتم العثور على أسماء صالحة للتطبيق', 'No valid names found in the response', 'Keine gültigen Namen gefunden'));
+        showParseError(_t('لم يتم العثور على أسماء صالحة للتطبيق', 'No valid names found in the response', 'Keine gültigen Namen gefunden'));
         return;
       }
 
       setParsedResults(mapped);
     } catch (err: any) {
-      setParseError(err.message || _t('حدث خطأ أثناء معالجة الرد', 'Failed to parse response', 'Fehler beim Parsen der Antwort'));
+      showParseError(err.message || _t('حدث خطأ أثناء معالجة الرد', 'Failed to parse response', 'Fehler beim Parsen der Antwort'));
     }
   };
 
@@ -157,11 +165,15 @@ ${JSON.stringify(listToTransliterate, null, 2)}`;
     if (entriesToApply.length > 0) {
       updateStudentCertificateNamesBulk(entriesToApply);
       /* confetti removed */
-      setSavedToast(true);
-      setTimeout(() => {
-        setSavedToast(false);
-        onClose();
-      }, 1200);
+      showSavedToast(_t(
+        `تم تطبيق ${entriesToApply.length} اسم بنجاح ✓`,
+        `Applied ${entriesToApply.length} name(s) successfully ✓`,
+        `${entriesToApply.length} Name(n) erfolgreich übernommen ✓`
+      ), 1200, () => {
+        // Pass10 P3-3: close timer starts when the toast lands.
+        if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = setTimeout(onClose, 1200);
+      });
     }
   };
 
@@ -204,6 +216,14 @@ ${JSON.stringify(listToTransliterate, null, 2)}`;
 
         {/* Content */}
         <div className="p-3.5 sm:p-5 overflow-y-auto space-y-4 sm:space-y-5 text-xs sm:text-sm">
+          <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">{savedToast ?? ''}</div>
+          <div role="alert" aria-live="assertive" aria-atomic="true" className="sr-only">{parseError ?? ''}</div>
+          {savedToast && (
+            <div className="p-3 rounded-2xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 text-xs font-bold flex items-center gap-2.5 animate-scale-up">
+              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-500" />
+              <span>{savedToast}</span>
+            </div>
+          )}
           
           {/* Search Input */}
           <div className="relative">

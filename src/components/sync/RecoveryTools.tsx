@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import { PairedPeer } from '../../types';
 import { useApp } from '../../context/AppContext';
+import { useLocalToast } from '../../shared/useLocalToast';
 
 interface RecoveryToolsProps {
   pairedPeers: PairedPeer[];
@@ -24,17 +25,17 @@ export const RecoveryTools: React.FC<RecoveryToolsProps> = ({
   const { _t } = useApp();
   const [executingAction, setExecutingAction] = useState<string | null>(null);
   const [confirmedAction, setConfirmedAction] = useState<string | null>(null);
-  const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  // Pass10 P3-4: sequenced toast + persistent live region.
+  const { toastMsg: successMessage, showToast: showSuccessMessage, clearToast: clearSuccessMessage } = useLocalToast(4000);
 
   const handleAction = async (actionKey: string, runner: () => Promise<void>) => {
     setExecutingAction(actionKey);
     setConfirmedAction(null);
-    setSuccessMessage(null);
+    clearSuccessMessage();
 
     try {
       await runner();
-      setSuccessMessage(_t(`تم تنفيذ الإجراء بنجاح: ${actionKey}`, `Successfully completed: ${actionKey}`, `Erfolgreich abgeschlossen: ${actionKey}`));
-      setTimeout(() => setSuccessMessage(null), 4000);
+      showSuccessMessage(_t(`تم تنفيذ الإجراء بنجاح: ${actionKey}`, `Successfully completed: ${actionKey}`, `Erfolgreich abgeschlossen: ${actionKey}`), 4000);
     } catch (err: any) {
       console.warn(`Recovery action ${actionKey} failed:`, err);
     } finally {
@@ -44,6 +45,7 @@ export const RecoveryTools: React.FC<RecoveryToolsProps> = ({
 
   return (
     <div id={id} className="space-y-6">
+      <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">{successMessage ?? ''}</div>
       {/* Warning Notice */}
       <div className="flex items-start gap-3.5 p-4 rounded-2xl bg-amber-500/10 border border-amber-500/20 text-amber-900 dark:text-amber-200 text-xs sm:text-sm">
         <AlertTriangle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />

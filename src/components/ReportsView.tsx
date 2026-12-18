@@ -9,6 +9,7 @@ import { Lesson, PaymentRecord } from '../types';
 import { calculateOverallAttendance, filterBillableReportLessons, filterBillableReportPayments } from '../utils/lessonUtils';
 import { getPaymentRecordNetRemaining, getStudentCyclePricing, isLessonBeforeStudentJoinedGroup, isPaymentRecordDueBy } from '../utils/paymentUtils';
 import { formatLocalDate, normalizeDateToISO } from '../utils/timeUtils';
+import { reconcilePaymentHistoryEntries } from '../services/financeService';
 
 /**
  * Review 2026-12-16 P2: who the Reports 'سداد' button may actually bill
@@ -108,6 +109,43 @@ export function reportCollectedAmount(p: PaymentRecord): number {
     return Math.max(0, (p.amountDue || 0) - (p.discountAmount || 0));
   }
   return 0;
+}
+
+/**
+ * Review20 #2 (display side): collected money as dated entries. A
+ * partial payment topped up later must land in the weeks the money
+ * actually arrived — bucketing the whole amountPaid by the single
+ * paidDate backdates the top-up to the first partial. When the record
+ * carries a per-collection history (`paymentHistory`, written by the
+ * payment paths), each entry buckets by its own date; without one
+ * (legacy records) the whole collected amount keeps the old
+ * paidDate/dueDate/createdAt bucket — never invent a split. Pure.
+ */
+export function reportCollectedEntries(
+  p: PaymentRecord
+): { date: string; amount: number }[] {
+  const collected = reportCollectedAmount(p);
+  if (collected <= 0) return [];
+  const history = (p as PaymentRecord & {
+    paymentHistory?: { date?: string; amount?: number }[];
+  }).paymentHistory;
+  if (Array.isArray(history) && history.length > 0) {
+    const entries = history
+      .map(h => ({
+        date: String(h?.date || '').substring(0, 10),
+        amount: Math.max(0, Number(h?.amount) || 0)
+      }))
+      .filter(h => h.amount > 0 && /^\d{4}-\d{2}-\d{2}$/.test(h.date));
+    // R20P2-2: reconcile to the collected total — a drifted history
+    // must not make weekly revenue exceed total collected.
+    if (entries.length > 0) {
+      const fallback = (p.paidDate || p.dueDate || p.createdAt || '').substring(0, 10);
+      const reconciled = reconcilePaymentHistoryEntries(entries, collected, fallback);
+      if (reconciled.length > 0) return reconciled;
+    }
+  }
+  const d = (p.paidDate || p.dueDate || p.createdAt || '').substring(0, 10);
+  return d ? [{ date: d, amount: collected }] : [];
 }
 
 export const ReportsView: React.FC = () => {
@@ -287,12 +325,11 @@ export const ReportsView: React.FC = () => {
       const todayStr = formatLocalDate();
       for (let i = 0; i < validPayments.length; i++) {
         const p = validPayments[i];
-        // #20: collected money (incl. partial) lands in the week it
-        // was paid (paidDate, else due/created as the only evidence).
-        const collected = reportCollectedAmount(p);
-        if (collected > 0) {
-          const d = (p.paidDate || p.dueDate || p.createdAt || '').substring(0, 10);
-          if (d >= wStartStr && d <= wEndStr) rev += collected;
+        // #20 + Review20 #2: collected money (incl. partial) lands in
+        // the week it was paid; a topped-up partial splits by its
+        // per-collection history when the record carries one.
+        for (const entry of reportCollectedEntries(p)) {
+          if (entry.date >= wStartStr && entry.date <= wEndStr) rev += entry.amount;
         }
         // #20: week unpaid uses the SAME due rule as the main total
         // (isPaymentRecordDueBy) — not_yet / future-dated records no
@@ -520,7 +557,7 @@ export const ReportsView: React.FC = () => {
           </span>
           <div className="flex items-baseline gap-1 mt-0.5">
             <span className="text-base sm:text-lg font-black font-mono text-primary">
-              +{totalCollectedRevenue.toLocaleString()}
+              +{totalCollectedRevenue.toLocaleString('en-US')}
             </span>
             <span className="text-[10px] font-bold text-text-muted">{profile.currency}</span>
           </div>
@@ -535,7 +572,7 @@ export const ReportsView: React.FC = () => {
           </span>
           <div className="flex items-baseline gap-1 mt-0.5">
             <span className="text-base sm:text-lg font-black font-mono text-primary">
-              {totalUnpaidAmount.toLocaleString()}
+              {totalUnpaidAmount.toLocaleString('en-US')}
             </span>
             <span className="text-[10px] font-bold text-text-muted">{profile.currency}</span>
           </div>
@@ -663,26 +700,26 @@ export const ReportsView: React.FC = () => {
               return (
                 <div key={weekTitle} className="space-y-1.5 border border-surface-border rounded-lg overflow-hidden bg-surface">
                   {/* Week Header */}
-                  <div 
+                  <button
+                    type="button"
                     onClick={() => toggleWeekExpand(weekTitle)}
-                    className="bg-surface-hover/80 hover:bg-surface-hover px-3 py-2 flex flex-wrap items-center justify-between gap-1.5 border-b border-surface-border cursor-pointer transition-colors select-none"
+                    aria-expanded={open}
+                    aria-label={`${weekTitle} — ${weekLessons.length} ${_t('حصة', 'Sessions', 'Sitzungen')}`}
+                    className="w-full text-start bg-surface-hover/80 hover:bg-surface-hover px-3 py-2 flex flex-wrap items-center justify-between gap-1.5 border-b border-surface-border cursor-pointer transition-colors select-none min-h-[44px]"
                   >
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        className="text-text-muted hover:text-text-main p-0.5 rounded transition-transform"
-                      >
+                    <span className="flex items-center gap-1.5">
+                      <span aria-hidden="true" className="text-text-muted p-0.5 rounded">
                         {open ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-                      </button>
+                      </span>
                       <span className="font-extrabold text-xs text-text-main font-mono">
                         📅 {weekTitle}
                       </span>
                       <span className="text-[9px] bg-surface px-1.5 py-0.5 rounded border border-surface-border font-bold text-text-muted">
                         {weekLessons.length} {_t('حصة', 'Sessions', 'Sitzungen')}
                       </span>
-                    </div>
+                    </span>
 
-                    <div className="flex items-center gap-2 text-xs font-mono font-bold">
+                    <span className="flex items-center gap-2 text-xs font-mono font-bold">
                       <span className="text-primary flex items-center gap-1 text-[11px]">
                         <DollarSign className="w-3 h-3" />
                         +{fin.weekRevenue} {profile.currency}
@@ -692,8 +729,8 @@ export const ReportsView: React.FC = () => {
                           ⚠️ {fin.weekUnpaid} {profile.currency} {_t('متبقي', 'due', 'offen')}
                         </span>
                       )}
-                    </div>
-                  </div>
+                    </span>
+                  </button>
 
                   {/* Session Rows */}
                   {open && (

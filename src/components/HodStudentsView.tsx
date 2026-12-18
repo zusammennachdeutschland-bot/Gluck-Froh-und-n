@@ -8,6 +8,7 @@ import {
   SlidersHorizontal, Check, ArrowRightLeft
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { useLocalToast } from '../shared/useLocalToast';
 import { HodGermanStudent, Complaint, StudentActionPlan } from '../types';
 import { storage } from '../services/storageService';
 import { buildCsv } from '../utils/exportUtils';
@@ -110,12 +111,7 @@ export const HodStudentsView: React.FC = () => {
   const [pasteSuccessCount, setPasteSuccessCount] = useState<number | null>(null);
 
   // Toast Banner
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
-
-  const showToast = (msg: string) => {
-    setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 3500);
-  };
+  const { toastMsg: toastMessage, showToast } = useLocalToast(3500); // pass8 P3-2
 
   // Helper migration for existing storage records with normalization
   const sanitizeStudentData = (rawList: any[]): HodGermanStudent[] => {
@@ -734,7 +730,10 @@ export const HodStudentsView: React.FC = () => {
     if (filteredStudents.length === 0) return;
     let title = `📊 *قائمة طلاب اللغة الألمانية - German Student Roster*\n`;
     if (classFilter !== 'all') title += `🏫 الفصل / Class: ${classFilter}\n`;
-    title += `إجمالي الطلاب: ${filteredStudents.length} (👦 ${stats.boysCount} Boys | 👧 ${stats.girlsCount} Girls)\n\n`;
+    // Review20 #10: gender counts from the FILTERED roster, like the total.
+    const filteredBoys = filteredStudents.filter(s => s.gender === 'Boy').length;
+    const filteredGirls = filteredStudents.filter(s => s.gender === 'Girl').length;
+    title += `إجمالي الطلاب: ${filteredStudents.length} (👦 ${filteredBoys} Boys | 👧 ${filteredGirls} Girls)\n\n`;
 
     const rows = filteredStudents.map((s, idx) => 
       `${idx + 1}. ${s.gender === 'Boy' ? '👦' : '👧'} ${s.nameAr} | ${s.nameEn} - [${s.gradeClass}] - 🚌 ${s.busLine}`
@@ -898,8 +897,10 @@ export const HodStudentsView: React.FC = () => {
   return (
     <div className="space-y-3.5 max-w-7xl mx-auto pb-12 animate-fade-in">
       {/* Toast Banner */}
+      {/* Pass7 P3-1: persistent empty live region; visual toast below is aria-hidden */}
+      <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">{toastMessage ? (toastMessage) : ''}</div>
       {toastMessage && (
-        <div className="fixed top-3 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 bg-emerald-600 text-white px-2.5 py-1 rounded-xl shadow-xl font-bold text-[11px] animate-bounce">
+        <div aria-hidden="true" className="fixed top-3 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 bg-emerald-600 text-white px-2.5 py-1 rounded-xl shadow-xl font-bold text-[11px] animate-bounce">
           <CheckCircle2 className="w-4 h-4" />
           <span>{toastMessage}</span>
         </div>

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { DrillInPageShell } from '../shared/components/DrillInPageShell';
 import { 
   X, Calendar, Clock, AlertTriangle, UserCheck, CheckCircle2, 
   ArrowRight, ArrowLeft, Shield, Bell, FileText, UserMinus, LogOut,
@@ -27,6 +28,7 @@ import {
 } from '../utils/staffAttendanceUtils';
 import { formatLocalDate } from '../utils/timeUtils';
 import { buildWhatsAppUrl, openWhatsAppUrl, formatWhatsAppPhone } from '../utils/phoneUtils';
+import { inAppToast } from '../shared/inAppDialog';
 
 const WEEKDAY_NAMES_MAP: Record<string, string> = {
   '0': 'الأحد',
@@ -431,6 +433,18 @@ export const TeacherAttendanceModal: React.FC<TeacherAttendanceModalProps> = ({
     e.preventDefault();
     if (!selectedTeacher) return;
 
+    // Review20 #11: zero minutes is not a violation — actual arrival at
+    // or before the scheduled time (or leaving at/after it) must not be
+    // saved as late/early, counted, or sent to the secretary as "0 دقيقة".
+    if (attendanceType === 'late_arrival' && calculatedDelay <= 0) {
+      inAppToast(_t('وقت الحضور الفعلي ليس بعد الموعد المقرر — لا يوجد تأخير لتسجيله', 'Actual arrival is not after the scheduled time — no delay to log', 'Keine Verspätung zu erfassen'));
+      return;
+    }
+    if (attendanceType === 'early_leave' && calculatedLost <= 0) {
+      inAppToast(_t('وقت الانصراف الفعلي ليس قبل الموعد المقرر — لا يوجد انصراف مبكر لتسجيله', 'Actual leave is not before the scheduled time — no early leave to log', 'Kein früher Feierabend zu erfassen'));
+      return;
+    }
+
     const teacherName = selectedTeacher.name;
     const now = Date.now();
     const record: StaffAttendanceRecord = {
@@ -502,9 +516,15 @@ export const TeacherAttendanceModal: React.FC<TeacherAttendanceModalProps> = ({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-[110] bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto animate-fade-in" onClick={onClose}>
+    <DrillInPageShell
+      pageId="teacher-attendance"
+      title={editingRecord ? _t('تعديل سجل الانضباط', 'Edit Record', 'Anwesenheit bearbeiten') : _t('تسجيل الحضور والانضباط', 'Log Teacher Attendance', 'Anwesenheit erfassen')}
+      onBack={onClose}
+      backLabel={_t('رجوع', 'Back', 'Zurück')}
+      width="narrow"
+    >
       <div 
-        className="bg-surface border border-surface-border rounded-t-3xl sm:rounded-2xl w-full max-w-xl max-h-[92vh] shadow-2xl flex flex-col overflow-hidden animate-scale-up"
+        className="bg-surface w-full flex-1 min-h-0 flex flex-col overflow-hidden"
         onClick={e => e.stopPropagation()}
       >
         {/* Modal Header */}
@@ -528,13 +548,10 @@ export const TeacherAttendanceModal: React.FC<TeacherAttendanceModalProps> = ({
               </p>
             </div>
           </div>
-          <button onClick={onClose} className="p-1 sm:p-1.5 hover:bg-surface-hover rounded-lg sm:rounded-xl text-text-muted cursor-pointer transition-colors shrink-0">
-            <X className="w-4 h-4 sm:w-5 sm:h-5" />
-          </button>
         </div>
 
         {/* Form Body */}
-        <form onSubmit={handleSubmit} className="p-3.5 sm:p-5 overflow-y-auto space-y-3 sm:space-y-4 text-xs">
+        <form onSubmit={handleSubmit} className="p-3.5 sm:p-5 flex-1 min-h-0 overflow-y-auto space-y-3 sm:space-y-4 text-xs">
           
           {/* Teacher Selection & Stage Badge */}
           <div className="space-y-1.5">
@@ -1154,6 +1171,6 @@ export const TeacherAttendanceModal: React.FC<TeacherAttendanceModalProps> = ({
           </div>
         )}
       </div>
-    </div>
+    </DrillInPageShell>
   );
 };

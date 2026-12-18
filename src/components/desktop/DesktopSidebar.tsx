@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useApp } from '../../context/AppContext';
 import { 
   Home, Calendar, Users, Wallet, BarChart2, Settings, 
@@ -144,7 +144,13 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
   const activeStudentsCount = students.filter(s => s.status !== 'archived').length;
   const activeGroupsCount = groups.filter(g => g.status !== 'archived').length;
 
-  const dueCycles = calculateDuePaymentCycles(students, groups, lessons, payments);
+  // Memoized like BottomNav: full due-cycle computation on every
+  // context render (toasts/sync/timers) stuttered the always-mounted
+  // sidebar.
+  const dueCycles = useMemo(
+    () => calculateDuePaymentCycles(students, groups, lessons, payments),
+    [students, groups, lessons, payments]
+  );
   const dueCount = dueCycles.length;
 
   useEffect(() => {
@@ -269,7 +275,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
     <>
       <aside className={`h-full bg-surface dark:bg-background border-r border-surface-border/70 dark:border-surface-border flex flex-col justify-between select-none shrink-0 z-30 transition-all duration-300 ease-in-out ${isMinimized ? 'w-20' : 'w-64 xl:w-72'}`}>
         {/* Brand Header */}
-        <div className={`p-4 border-b border-surface-border/60 ${isMinimized ? 'flex flex-col items-center gap-3' : ''}`}>
+        <div className={`p-4 border-b border-surface-border/60 shrink-0 ${isMinimized ? 'flex flex-col items-center gap-3' : ''}`}>
           <div className={`flex items-center ${isMinimized ? 'flex-col gap-2 w-full justify-center' : 'justify-between gap-3'}`}>
             <div className="flex items-center gap-3 min-w-0">
               <TeacherCrestLogo size="sm" />
@@ -335,7 +341,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
         </div>
 
         {/* Navigation Menu */}
-        <div className={`flex-1 py-3 overflow-y-auto space-y-1 ${isMinimized ? 'px-2' : 'px-3'}`}>
+        <div className={`flex-1 min-h-0 py-3 overflow-y-auto space-y-1 ${isMinimized ? 'px-2' : 'px-3'}`}>
           {!isMinimized && (
             <div className="flex items-center justify-between px-3 py-1 mb-1">
               <span className="text-[10px] uppercase font-bold tracking-wider text-text-muted/70">
@@ -359,7 +365,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
                 key={item.id}
                 onClick={() => setActiveTab(item.id as any)}
                 title={isMinimized ? item.label : undefined}
-                className={`w-full flex items-center rounded-xl text-xs font-bold transition-all cursor-pointer relative group ${
+                className={`w-full flex items-center rounded-xl text-xs font-bold transition-all cursor-pointer relative group min-h-[44px] ${
                   isMinimized ? 'justify-center p-3' : 'justify-between px-3 py-2.5'
                 } ${
                   isActive
@@ -367,22 +373,21 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
                     : 'text-text-muted hover:text-text-main hover:bg-surface-hover/80 dark:hover:bg-surface-border/40'
                 }`}
               >
-                <div className={`flex items-center min-w-0 ${isMinimized ? 'justify-center' : 'gap-2.5 truncate'}`}>
+                <div className={`flex items-center min-w-0 flex-1 ${isMinimized ? 'justify-center' : 'gap-2.5'}`}>
                   <Icon className={`w-4 h-4 shrink-0 transition-colors ${isActive ? 'text-white' : 'text-primary'}`} />
-                  {!isMinimized && <span className="truncate">{item.label}</span>}
+                  {!isMinimized && <span className="truncate min-w-0">{item.label}</span>}
+                  {item.badge && !isMinimized && (
+                    <span
+                      className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full shrink-0 ${
+                        isActive
+                          ? 'bg-white/20 text-white'
+                          : 'bg-surface-hover text-text-muted dark:bg-surface-border/80'
+                      }`}
+                    >
+                      {item.badge}
+                    </span>
+                  )}
                 </div>
-
-                {item.badge && !isMinimized && (
-                  <span
-                    className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full shrink-0 ${
-                      isActive
-                        ? 'bg-white/20 text-white'
-                        : 'bg-surface-hover text-text-muted dark:bg-surface-border/80'
-                    }`}
-                  >
-                    {item.badge}
-                  </span>
-                )}
 
                 {item.badge && isMinimized && (
                   <span className="absolute top-1 right-1 w-2.5 h-2.5 rounded-full bg-primary ring-2 ring-surface" title={String(item.badge)} />
@@ -435,7 +440,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
         </div>
 
         {/* Footer Controls */}
-        <div className={`p-3 border-t border-surface-border/60 bg-surface-hover/30 space-y-2 ${isMinimized ? 'flex flex-col items-center' : ''}`}>
+        <div className={`p-3 border-t border-surface-border/60 bg-surface-hover/30 space-y-2 shrink-0 ${isMinimized ? 'flex flex-col items-center' : ''}`}>
           {/* Search button with Ctrl+K shortcut badge */}
           <button
             onClick={() => setIsGlobalSearchOpen(true)}
@@ -524,21 +529,28 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
                     </div>
 
                     <div className="flex items-center gap-1">
+                      {/* Pass7 P3-2: aria-disabled + moveNavItem edge guard
+                          (never `disabled` — moving to an edge disabled the
+                          focused arrow and dropped focus); 44px targets. */}
                       <button
+                        type="button"
                         onClick={() => moveNavItem(index, 'up')}
-                        disabled={index === 0}
-                        className="p-1.5 rounded-lg bg-surface border border-surface-border text-text-muted hover:text-text-main disabled:opacity-30 disabled:cursor-not-allowed transition-all cursor-pointer"
-                        title="Nach oben"
+                        aria-disabled={index === 0}
+                        aria-label={_t('نقل لأعلى', 'Move up', 'Nach oben')}
+                        className={`min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg bg-surface border border-surface-border text-text-muted hover:text-text-main transition-all ${index === 0 ? 'opacity-30 cursor-not-allowed' : 'cursor-pointer'}`}
+                        title={_t('نقل لأعلى', 'Move up', 'Nach oben')}
                       >
-                        <ArrowUp className="w-3.5 h-3.5" />
+                        <ArrowUp className="w-4 h-4" />
                       </button>
                       <button
+                        type="button"
                         onClick={() => moveNavItem(index, 'down')}
-                        disabled={index === navOrder.length - 1}
-                        className="p-1.5 rounded-lg bg-surface border border-surface-border text-text-muted hover:text-text-main disabled:opacity-30 disabled:cursor-not-allowed transition-all cursor-pointer"
-                        title="Nach unten"
+                        aria-disabled={index === navOrder.length - 1}
+                        aria-label={_t('نقل لأسفل', 'Move down', 'Nach unten')}
+                        className={`min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg bg-surface border border-surface-border text-text-muted hover:text-text-main transition-all ${index === navOrder.length - 1 ? 'opacity-30 cursor-not-allowed' : 'cursor-pointer'}`}
+                        title={_t('نقل لأسفل', 'Move down', 'Nach unten')}
                       >
-                        <ArrowDown className="w-3.5 h-3.5" />
+                        <ArrowDown className="w-4 h-4" />
                       </button>
                     </div>
                   </div>

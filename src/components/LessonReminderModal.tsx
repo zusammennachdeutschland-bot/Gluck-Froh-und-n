@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
 import { Lesson, Group } from '../types';
-import { buildWhatsAppUrl, openWhatsAppUrl, buildWhatsAppGroupUrl, formatWhatsAppPhone, resolveStudentWhatsAppContact, isWhatsAppUsername, cleanWhatsAppUsername } from '../utils/phoneUtils';
+import { buildWhatsAppUrl, openWhatsAppUrl, buildWhatsAppGroupUrl, copyTextThenOpenWhatsApp, formatWhatsAppPhone, resolveStudentWhatsAppContact, isWhatsAppUsername, cleanWhatsAppUsername } from '../utils/phoneUtils';
 import { isStudentMatchingLessonWeek, resolveReminderSchedule, pickUpcomingGroupLesson } from '../utils/scheduleUtils';
 import { getLocalDateStr, parseLocalDate } from '../utils/timeUtils';
 import { getGroupCycleInfo, calculateSequentialSessionNumber, resolveLessonCycleNumber, getLessonSessionNumber, computeStartingSessionNumberForTargetLesson, isEffectivelyOnlineLesson, normalizeTime } from '../utils/lessonUtils';
@@ -594,7 +594,7 @@ export const LessonReminderModal: React.FC<LessonReminderModalProps> = ({
     setTimeout(() => setCopied(false), 2000);
   };
 
-  const handleSendWhatsApp = () => {
+  const handleSendWhatsApp = async () => {
     if (isOnline && !resolvedZoomLink.trim()) {
       inAppToast(_t('برجاء إضافة رابط الزووم أولاً قبل إرسال التذكير.', 'Please add the Zoom link before sending the reminder.', 'Bitte fügen Sie zuerst den Zoom-Link hinzu.'));
       return;
@@ -630,18 +630,15 @@ export const LessonReminderModal: React.FC<LessonReminderModalProps> = ({
         inAppToast(_t('رابط مجموعة واتساب غير صالح — يجب أن يكون رابط دعوة chat.whatsapp.com. لم يُفتح شيء.', 'The WhatsApp group link is invalid — it must be a chat.whatsapp.com invite link. Nothing was opened.', 'Der WhatsApp-Gruppenlink ist ungültig — es muss ein chat.whatsapp.com-Einladungslink sein. Es wurde nichts geöffnet.'));
         return;
       }
-      try {
-        navigator.clipboard.writeText(activeMessage);
-      } catch (e) {
-        console.warn('Clipboard write failed:', e);
-      }
-
-      if (activeLink) {
-        openWhatsAppUrl(buildWhatsAppGroupUrl(activeLink));
-      } else {
-        // Copy text and open WhatsApp so user can choose chat
-        const url = buildWhatsAppUrl('', activeMessage);
-        openWhatsAppUrl(url);
+      // Review20 #9: invite link carries no text — open only after
+      // the copy actually succeeded, else stale clipboard gets pasted.
+      const opened = await copyTextThenOpenWhatsApp(
+        activeMessage,
+        activeLink ? buildWhatsAppGroupUrl(activeLink) : buildWhatsAppUrl('', activeMessage)
+      );
+      if (!opened) {
+        inAppToast(_t('تعذّر نسخ نص التذكير — انسخه يدوياً قبل فتح الجروب. لم يُفتح شيء.', 'Could not copy the reminder text — copy it manually before opening the group. Nothing was opened.', 'Erinnerungstext konnte nicht kopiert werden – bitte manuell kopieren. Nichts wurde geöffnet.'));
+        return;
       }
       try {
         /* confetti removed */

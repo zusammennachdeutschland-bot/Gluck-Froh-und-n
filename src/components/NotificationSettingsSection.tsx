@@ -38,6 +38,20 @@ export const NotificationSettingsSection: React.FC<Props> = ({ onBack }) => {
   const [showCustomInput, setShowCustomInput] = useState<boolean>(
     ![5, 10, 15, 30, 60].includes(notificationSettings.lessonReminderMinutesBefore)
   );
+  // R20-ui9: custom minutes clamp 1..720, invalid input reverts to the
+  // saved value, Enter commits (blur alone left 9999 / blank displayed).
+  const commitCustomMinutes = () => {
+    const v = parseInt(customMinutes, 10);
+    if (!Number.isFinite(v)) {
+      setCustomMinutes(notificationSettings.lessonReminderMinutesBefore.toString());
+      return;
+    }
+    const clamped = Math.max(1, Math.min(720, v));
+    setCustomMinutes(clamped.toString());
+    if (clamped !== notificationSettings.lessonReminderMinutesBefore) {
+      updateNotificationSettings({ lessonReminderMinutesBefore: clamped });
+    }
+  };
   const [isPlayingTest, setIsPlayingTest] = useState<boolean>(false);
   const [showQueue, setShowQueue] = useState<boolean>(false);
 
@@ -79,6 +93,9 @@ export const NotificationSettingsSection: React.FC<Props> = ({ onBack }) => {
   };
 
   const handleRebuild = async () => {
+    // Pass6 P3-2: ignore taps while rebuilding (button is
+    // aria-disabled then, not disabled — see below).
+    if (isRebuilding) return;
     setIsRebuilding(true);
     try {
       await rebuildNotificationSchedules();
@@ -115,14 +132,18 @@ export const NotificationSettingsSection: React.FC<Props> = ({ onBack }) => {
         </div>
 
         <div className="flex items-center gap-1.5">
+          {/* Pass6 P3-2: aria-disabled, NOT disabled — handleRebuild
+              set isRebuilding synchronously, disabling the focused
+              button and dropping keyboard/SR focus to <body>.
+              44px target too (was ~26px tall). */}
           <button
             type="button"
             onClick={handleRebuild}
-            disabled={isRebuilding}
-            className="px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover text-text-main border border-surface-border font-medium flex items-center gap-1 cursor-pointer disabled:opacity-50"
+            aria-disabled={isRebuilding || undefined}
+            className={`min-h-[44px] px-3 rounded-lg bg-surface hover:bg-surface-hover text-text-main border border-surface-border font-medium flex items-center gap-1 ${isRebuilding ? 'opacity-50 cursor-default' : 'cursor-pointer'}`}
             title={_t('إعادة جدولة كل التنبيهات', 'Sync All Alarms', 'Synchronisieren')}
           >
-            <RefreshCw className={`w-3 h-3 text-primary ${isRebuilding ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`w-3.5 h-3.5 text-primary ${isRebuilding ? 'animate-spin' : ''}`} />
             <span>{_t('مزامنة', 'Sync', 'Sync')}</span>
           </button>
         </div>
@@ -139,7 +160,7 @@ export const NotificationSettingsSection: React.FC<Props> = ({ onBack }) => {
               {_t('تفعيل التنبيهات والمنبهات', 'Enable Notifications & Alarms', 'Benachrichtigungen aktivieren')}
             </span>
             <span className="text-[11px] text-text-muted">
-              {notificationSettings.masterEnabled ? _t('نشط حالياً', 'Currently active', 'Aktiv') : _t('معطل بالكامل', 'Disabled', 'Deaktiviert')}
+              {notificationSettings.masterEnabled ? _t('نشط حالياً — شامل الأذان والأذكار', 'Currently active — incl. adhan & azkar', 'Aktiv — inkl. Adhan & Azkar') : _t('معطل بالكامل — شامل الأذان والأذكار', 'Disabled — incl. adhan & azkar', 'Deaktiviert — inkl. Adhan & Azkar')}
             </span>
           </div>
         </div>
@@ -213,9 +234,13 @@ export const NotificationSettingsSection: React.FC<Props> = ({ onBack }) => {
                     max="720"
                     value={customMinutes}
                     onChange={e => setCustomMinutes(e.target.value)}
-                    onBlur={() => {
-                      const v = parseInt(customMinutes, 10);
-                      if (v > 0) updateNotificationSettings({ lessonReminderMinutesBefore: v });
+                    onBlur={commitCustomMinutes}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        commitCustomMinutes();
+                        (e.target as HTMLInputElement).blur();
+                      }
                     }}
                     className="w-14 px-1.5 py-1 text-center rounded-lg bg-surface-hover border border-surface-border font-mono font-bold text-text-main"
                   />

@@ -64,8 +64,8 @@ import {
 // schedule categories.
 import { loadGrainGroupLearningRecords, saveGrainGroupLearningRecords } from '../services/grainService';
 import { getPrunedLessonIds, setPrunedLessonIds, addPrunedLessonIds } from '../services/lessonCleanupService';
-import { readMergedPickerNames } from '../utils/pickerNamesUtils';
-import { collectDispatchedSentState } from '../utils/whatsappQueueUtils';
+import { readMergedPickerNames, writeSyncedPickerNames } from '../utils/pickerNamesUtils';
+import { collectDispatchedSentState, restoreDispatchedSentState, isDispatchedSentKey } from '../utils/whatsappQueueUtils';
 import { 
   Download, Upload, ShieldCheck, Database, Lock, Unlock, 
   RefreshCw, RotateCcw, CheckSquare, Square, Users, User, 
@@ -73,11 +73,20 @@ import {
   MessageSquare, Video, FileText, Layout, Bell, AlertTriangle, 
   CheckCircle2, Share2, Save, HardDrive, Sparkles, History, 
   Eye, Sliders, ArrowRight, ShieldAlert, FileCode, Check, Building, School,
-  GraduationCap, Trophy, Trash2
+  GraduationCap, Trophy, Trash2, X
 } from 'lucide-react';
 import { GoogleCloudSyncCard } from './GoogleCloudSyncCard';
+import { useLocalToast } from '../shared/useLocalToast';
 import { SmartDataCleanupCard } from './SmartDataCleanupCard';
-import { exportPageImagesBundle, importPageImagesBundle } from '../shared/lernstudioPageImageStore';
+import {
+  exportPageImagesBundle,
+  importPageImagesBundle,
+  serializePageImagesBundle,
+  PageImagesBundleExportError,
+  MAX_PAGE_IMAGES_PER_BUNDLE,
+  MAX_PAGE_IMAGES_BUNDLE_CHARS,
+  isPageImagesBundleFileSizeValid,
+} from '../shared/lernstudioPageImageStore';
 
 interface SmartBackupCenterProps {
   onBack?: () => void;
@@ -231,12 +240,51 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
   // Active Tab: 'simple' | 'backup' | 'restore' | 'auto_settings' | 'history'
   const [activeTab, setActiveTab] = useState<'simple' | 'backup' | 'restore' | 'auto_settings' | 'history'>('simple');
 
+  // Pass10 P3-4: per-banner announcement toasts behind persistent
+  // sr-only regions at the root. Visible banner state is unchanged
+  // (focus on a banner close never unmounts mid-repeat); the
+  // sequenced toast clear-firsts the region so a repeat identical
+  // message re-announces. Errors assertive, success/progress polite.
+  const { toastMsg: simpleSuccessAnnounce, showToast: announceSimpleSuccess, clearToast: clearSimpleSuccessAnnounce } = useLocalToast(0);
+  const { toastMsg: simpleErrorAnnounce, showToast: announceSimpleError, clearToast: clearSimpleErrorAnnounce } = useLocalToast(0);
+  const { toastMsg: exportAnnounce, showToast: announceExport, clearToast: clearExportAnnounce } = useLocalToast(0);
+  const { toastMsg: exportErrorAnnounce, showToast: announceExportError, clearToast: clearExportErrorAnnounce } = useLocalToast(0);
+  const { toastMsg: restoreAnnounce, showToast: announceRestore, clearToast: clearRestoreAnnounce } = useLocalToast(0);
+  const { toastMsg: restoreErrorAnnounce, showToast: announceRestoreError, clearToast: clearRestoreErrorAnnounce } = useLocalToast(0);
+  const { toastMsg: autoAnnounce, showToast: announceAuto, clearToast: clearAutoAnnounce } = useLocalToast(0);
+  const { toastMsg: autoErrorAnnounce, showToast: announceAutoError, clearToast: clearAutoErrorAnnounce } = useLocalToast(0);
+  // Pass10 P3-5: synchronous guards for the aria-disabled
+  // destructive/processing buttons (state lags a same-tick tap;
+  // restore/rollback/delete must never run twice).
+  const rollbackBusyRef = useRef(false);
+  const simpleExportBusyRef = useRef(false);
+  const simpleRestoreBusyRef = useRef(false);
+  const pageBundleBusyRef = useRef(false);
+  const categoryExportBusyRef = useRef(false);
+  const selectiveRestoreBusyRef = useRef(false);
+  const autoSnapshotBusyRef = useRef(false);
+  const emergencyBusyRef = useRef(false);
+  const autoSnapshotsHeadingRef = useRef<HTMLHeadingElement | null>(null);
+
   // Simple Tab states
   const [isSimpleExporting, setIsSimpleExporting] = useState<boolean>(false);
   const [isSimpleRestoring, setIsSimpleRestoring] = useState<boolean>(false);
   const [simpleRestoreFileName, setSimpleRestoreFileName] = useState<string>('');
-  const [simpleSuccessMsg, setSimpleSuccessMsg] = useState<string | null>(null);
-  const [simpleErrorMsg, setSimpleErrorMsg] = useState<string | null>(null);
+  const [simpleSuccessMsg, setSimpleSuccessMsgState] = useState<string | null>(null);
+  const simpleSuccessValueRef = useRef<string | null>(null);
+  const setSimpleSuccessMsg = (value: React.SetStateAction<string | null>) => {
+    const msg = typeof value === 'function'
+      ? (value as (prev: string | null) => string | null)(simpleSuccessValueRef.current)
+      : value;
+    simpleSuccessValueRef.current = msg;
+    setSimpleSuccessMsgState(msg);
+    if (msg) announceSimpleSuccess(msg, 0); else clearSimpleSuccessAnnounce();
+  };
+  const [simpleErrorMsg, setSimpleErrorMsgState] = useState<string | null>(null);
+  const setSimpleErrorMsg = (msg: string | null) => {
+    setSimpleErrorMsgState(msg);
+    if (msg) announceSimpleError(msg, 0); else clearSimpleErrorAnnounce();
+  };
   const simpleFileInputRef = useRef<HTMLInputElement>(null);
   const pageImagesInputRef = useRef<HTMLInputElement>(null);
   const [isPageBundleBusy, setIsPageBundleBusy] = useState<boolean>(false);
@@ -254,7 +302,14 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
   // Export State & Progress
   const [isExporting, setIsExporting] = useState<boolean>(false);
   const [exportProgress, setExportProgress] = useState<number>(0);
-  const [exportStatusMsg, setExportStatusMsg] = useState<string | null>(null);
+  const [exportStatusMsg, setExportStatusMsgState] = useState<string | null>(null);
+  const setExportStatusMsg = (msg: string | null) => {
+    setExportStatusMsgState(msg);
+    if (!msg) { clearExportAnnounce(); clearExportErrorAnnounce(); }
+    else if (msg.includes('❌') || msg.startsWith('⚠️')) {
+      clearExportAnnounce(); announceExportError(msg, 0);
+    } else { clearExportErrorAnnounce(); announceExport(msg, 0); }
+  };
 
   // Restore State
   const [restoreFileContent, setRestoreFileContent] = useState<string | null>(null);
@@ -265,7 +320,19 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
   const [restoreMode, setRestoreMode] = useState<'smart' | 'merge' | 'replace'>('smart');
   const [isRestoring, setIsRestoring] = useState<boolean>(false);
   const [restoreProgress, setRestoreProgress] = useState<number>(0);
-  const [restoreSuccessMsg, setRestoreSuccessMsg] = useState<string | null>(null);
+  const [restoreSuccessMsg, setRestoreSuccessMsgState] = useState<string | null>(null);
+  const restoreValueRef = useRef<string | null>(null);
+  const setRestoreSuccessMsg = (value: React.SetStateAction<string | null>) => {
+    const msg = typeof value === 'function'
+      ? (value as (prev: string | null) => string | null)(restoreValueRef.current)
+      : value;
+    restoreValueRef.current = msg;
+    setRestoreSuccessMsgState(msg);
+    if (!msg) { clearRestoreAnnounce(); clearRestoreErrorAnnounce(); }
+    else if (msg.includes('❌') || msg.startsWith('Restore failed')) {
+      clearRestoreAnnounce(); announceRestoreError(msg, 0);
+    } else { clearRestoreErrorAnnounce(); announceRestore(msg, 0); }
+  };
   const [showReplaceWarning, setShowReplaceWarning] = useState<boolean>(false);
 
   // Restore Point / Rollback State
@@ -321,7 +388,14 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
   const [restoringAutoSnapshot, setRestoringAutoSnapshot] = useState<string | null>(null);
   const [emergencyBackups, setEmergencyBackups] = useState<EmergencyBackupInfo[]>([]);
   const [restoringEmergency, setRestoringEmergency] = useState<string | null>(null);
-  const [autoTabMsg, setAutoTabMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [autoTabMsg, setAutoTabMsgState] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const setAutoTabMsg = (msg: { kind: 'ok' | 'err'; text: string } | null) => {
+    setAutoTabMsgState(msg);
+    if (!msg) { clearAutoAnnounce(); clearAutoErrorAnnounce(); }
+    else if (msg.kind === 'err') { clearAutoAnnounce(); announceAutoError(msg.text, 0); }
+    else { clearAutoErrorAnnounce(); announceAuto(msg.text, 0); }
+  };
+  const [deletingAutoSnapshot, setDeletingAutoSnapshot] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -449,8 +523,37 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
       activeLessonSessionState: {
         session: activeLessonSession || null,
         updatedAt: activeSessionUpdatedAt
-      }
+      },
+      // R20-sync10: so Undo/rollback can revert picker names and
+      // dispatched-sent markers a restore applied.
+      pickerNames: readMergedPickerNames().names,
+      dispatchedSentState: collectDispatchedSentState()
     });
+  };
+
+  // R20-sync10: exact (not merge) restore of picker names + dispatched
+  // markers from a snapshot — keys the restore added are removed, values
+  // it changed go back. Used by advanced-restore rollback and Undo.
+  const restorePickerAndDispatchedExact = (snap: RestorePointSnapshot) => {
+    // null in a fresh snapshot means "no picker names existed before
+    // the restore" -> exact restore writes [] so names the restore
+    // added are removed. undefined = legacy snapshot without the
+    // field -> leave current names untouched.
+    if (snap.pickerNames !== undefined) {
+      writeSyncedPickerNames(snap.pickerNames ?? [], true);
+    }
+    if (snap.dispatchedSentState) {
+      const current = collectDispatchedSentState();
+      for (const k of Object.keys(current)) {
+        if (!(k in snap.dispatchedSentState)) {
+          try { localStorage.removeItem(k); } catch {}
+        }
+      }
+      for (const [k, v] of Object.entries(snap.dispatchedSentState)) {
+        if (!isDispatchedSentKey(k)) continue;
+        try { localStorage.setItem(k, v); } catch {}
+      }
+    }
   };
 
   // F7: IndexedDB restore point (P1-4: no localStorage mirror), with
@@ -488,8 +591,15 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
   // yesterday's snapshot after today's bad edit could never revert the
   // edit — the H6 defect, on the auto path. Auto snapshots restore with
   // the simple restore's replace semantics for lessons/payments.
-  const handleRestoreAutoSnapshot = (date: string) =>
-    runSyncMergeExclusive(() => handleRestoreAutoSnapshotLocked(date));
+  const handleRestoreAutoSnapshot = async (date: string) => {
+    if (autoSnapshotBusyRef.current) return;
+    autoSnapshotBusyRef.current = true;
+    try {
+      await runSyncMergeExclusive(() => handleRestoreAutoSnapshotLocked(date));
+    } finally {
+      autoSnapshotBusyRef.current = false;
+    }
+  };
   const handleRestoreAutoSnapshotLocked = async (date: string) => {
     setRestoringAutoSnapshot(date);
     setAutoTabMsg(null);
@@ -552,10 +662,18 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
   };
 
   const handleDeleteAutoSnapshot = async (date: string) => {
+    if (autoSnapshotBusyRef.current) return;
+    autoSnapshotBusyRef.current = true;
+    setDeletingAutoSnapshot(date);
     setAutoTabMsg(null);
     try {
       await deleteAutoBackupSnapshot(date);
       setAutoSnapshots((prev) => prev.filter((s) => s.date !== date));
+      // The deleted row unmounts with focus inside it — land focus
+      // on the snapshots heading instead of <body>.
+      if (typeof requestAnimationFrame !== 'undefined') {
+        requestAnimationFrame(() => autoSnapshotsHeadingRef.current?.focus({ preventScroll: true }));
+      }
     } catch (err: any) {
       console.error('Failed to delete auto snapshot:', err);
       // F19 (fourth-pass review 2026-12-07): the delete is REFUSED when
@@ -570,13 +688,23 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
           `Automatisches Backup konnte nicht gelöscht werden — es wurde nichts gelöscht. Bitte erneut versuchen.${err?.message ? ` (${err.message})` : ''}`
         )
       });
+    } finally {
+      autoSnapshotBusyRef.current = false;
+      setDeletingAutoSnapshot(null);
     }
   };
 
   // H5: restore an emergency backup — writes the snapshotted collections
   // back, then reloads so the app rehydrates from them.
-  const handleRestoreEmergencyBackup = (timestamp: string) =>
-    runSyncMergeExclusive(() => handleRestoreEmergencyBackupLocked(timestamp));
+  const handleRestoreEmergencyBackup = async (timestamp: string) => {
+    if (emergencyBusyRef.current) return;
+    emergencyBusyRef.current = true;
+    try {
+      await runSyncMergeExclusive(() => handleRestoreEmergencyBackupLocked(timestamp));
+    } finally {
+      emergencyBusyRef.current = false;
+    }
+  };
   const handleRestoreEmergencyBackupLocked = async (timestamp: string) => {
     setRestoringEmergency(timestamp);
     setAutoTabMsg(null);
@@ -700,11 +828,12 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
 
   // Execute Backup Export
   const handleCreateAndDownloadBackup = async () => {
+    if (categoryExportBusyRef.current) return;
     if (selectedCategories.length === 0) {
       setExportStatusMsg(t('auto_please_select_at_least_one_cat'));
       return;
     }
-
+    categoryExportBusyRef.current = true;
     setIsExporting(true);
     setExportProgress(10);
     setExportStatusMsg(t('auto_gathering_and_preparing_backup'));
@@ -889,6 +1018,7 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
         console.error('Backup creation error', e);
         setExportStatusMsg(`❌ Error: ${e.message || 'Failed to create backup'}`);
       } finally {
+        categoryExportBusyRef.current = false;
         setIsExporting(false);
       }
     }, 300);
@@ -896,6 +1026,8 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
 
   // Simple 1-Click Backup All
   const handleSimpleBackup = async () => {
+    if (simpleExportBusyRef.current) return;
+    simpleExportBusyRef.current = true;
     setIsSimpleExporting(true);
     setSimpleSuccessMsg(null);
     setSimpleErrorMsg(null);
@@ -975,6 +1107,7 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
         console.error('Simple backup failed:', e);
         setSimpleErrorMsg(t('auto_backup_failed') + (e.message || 'Error'));
       } finally {
+        simpleExportBusyRef.current = false;
         setIsSimpleExporting(false);
       }
     }, 400);
@@ -983,7 +1116,7 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
   // Simple 1-Click Restore All
   const handleSimpleRestoreUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file) return;
+    if (!file || simpleRestoreBusyRef.current) return;
 
     if (!isBackupFileSizeValid(file.size)) {
       setSimpleErrorMsg(
@@ -997,6 +1130,7 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
       return;
     }
 
+    simpleRestoreBusyRef.current = true;
     setSimpleRestoreFileName(file.name);
     setSimpleSuccessMsg(null);
     setSimpleErrorMsg(null);
@@ -1004,7 +1138,10 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
     const reader = new FileReader();
     reader.onload = async (evt) => {
       const content = evt.target?.result as string;
-      if (!content) return;
+      if (!content) {
+        simpleRestoreBusyRef.current = false;
+        return;
+      }
       // R13-20: snapshot + import inside the sync merge lock.
       await runSyncMergeExclusive(async () => {
       setIsSimpleRestoring(true);
@@ -1096,6 +1233,7 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
           console.error('Simple restore failed:', err);
           setSimpleErrorMsg(t('auto_failed_to_restore_data_plea'));
         } finally {
+          simpleRestoreBusyRef.current = false;
           setIsSimpleRestoring(false);
           // Reset file input
           if (simpleFileInputRef.current) {
@@ -1104,6 +1242,11 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
         }
       })();
       });
+    };
+    reader.onerror = () => {
+      simpleRestoreBusyRef.current = false;
+      setSimpleErrorMsg(t('auto_failed_to_restore_data_plea'));
+      if (simpleFileInputRef.current) simpleFileInputRef.current.value = '';
     };
     reader.readAsText(file);
   };
@@ -1182,8 +1325,24 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
   };
 
   // Execute Selective Restore
-  const triggerExecuteRestore = () =>
-    runSyncMergeExclusive(() => triggerExecuteRestoreLocked());
+  const triggerExecuteRestore = () => {
+    if (selectiveRestoreBusyRef.current) return;
+    // aria-disabled with zero categories selected: never execute
+    // an empty restore (the old disabled attribute blocked this).
+    if (selectedRestoreCategories.length === 0) return;
+    // The replace-warning first tap only arms the warning; the
+    // executing tap takes the synchronous guard so a same-tick
+    // double tap can't queue two destructive restores.
+    const armingWarning = restoreMode === 'replace' && !showReplaceWarning;
+    if (!armingWarning) selectiveRestoreBusyRef.current = true;
+    void runSyncMergeExclusive(async () => {
+      try {
+        await triggerExecuteRestoreLocked();
+      } finally {
+        selectiveRestoreBusyRef.current = false;
+      }
+    });
+  };
   const triggerExecuteRestoreLocked = async () => {
     if (!analysis || !analysis.isValid || !restoreFileContent) return;
 
@@ -1271,10 +1430,42 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
           entityTypeName: string
         ): T[] => {
           if (!incoming) return [...local];
-          return mergeEntities(local as any, incoming as any, {
-            entityTypeName,
-            purgedRecords: activeRestorePurged
-          }).merged as T[];
+          // R20-sync3: soft-delete tombstones must take part in the merge.
+          // A locally soft-deleted student/group/lesson absent from the
+          // local base would otherwise be resurrected by an older backup
+          // copy. Synthesize a deleted record stamped at deletedAt so LWW
+          // keeps the deletion (a genuinely newer incoming copy still
+          // wins), then drop synthesized tombstones that won — except
+          // lessons, whose deleted records are stored in the full list.
+          const kind = entityTypeName.toLowerCase().replace(/s$/, '');
+          const tombEntries: any[] =
+            kind === 'student' ? (mergedRestoreRecentlyDeleted.students || [])
+            : kind === 'group' ? (mergedRestoreRecentlyDeleted.groups || [])
+            : kind === 'lesson' ? (mergedRestoreRecentlyDeleted.lessons || [])
+            : [];
+          const localIds = new Set(local.map((x) => x.id));
+          const synthesized = new Map<string, any>();
+          for (const entry of tombEntries) {
+            const item = entry?.item || entry;
+            if (!item?.id || localIds.has(item.id) || synthesized.has(item.id)) continue;
+            const deletedMs = Math.max(
+              entry?.deletedAt ? new Date(entry.deletedAt).getTime() || 0 : 0,
+              typeof item.deletedAt === 'number' ? item.deletedAt : 0,
+              typeof item.updatedAt === 'number' ? item.updatedAt : 0
+            );
+            synthesized.set(item.id, { ...item, deleted: true, deletedAt: deletedMs, updatedAt: deletedMs });
+          }
+          const merged = mergeEntities(
+            [...local, ...synthesized.values()] as any,
+            incoming as any,
+            {
+              entityTypeName,
+              purgedRecords: activeRestorePurged,
+              recentlyDeleted: mergedRestoreRecentlyDeleted
+            }
+          ).merged as T[];
+          if (kind === 'lesson' || synthesized.size === 0) return merged;
+          return merged.filter((x: any) => !(synthesized.has(x.id) && x.deleted));
         };
 
         // P1-12: 'replace' mode is an explicit full replace — but it must
@@ -1315,8 +1506,15 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
         // Prepare final state variables in-memory
         let finalStudents = [...students];
         let finalGroups = [...groups];
-        let finalLessons = [...lessons];
-        let finalPayments = [...payments];
+        // R20-sync3: merge base = FULL collections from the restore-point
+        // snapshot (storage), not the windowed React state — the window
+        // excludes deleted/old-settled lessons and deleted payments, so
+        // merging against it resurrected soft-deletes and reverted edits
+        // outside the window.
+        const fullLocalLessons = currentSnapshot.lessons?.length ? currentSnapshot.lessons : lessons;
+        const fullLocalPayments = currentSnapshot.payments?.length ? currentSnapshot.payments : payments;
+        let finalLessons = [...fullLocalLessons];
+        let finalPayments = [...fullLocalPayments];
         let finalProfile = profile ? { ...profile } : undefined;
         let finalCertificates = [...certificates];
         let finalSchoolNotes = [...schoolNotes];
@@ -1353,6 +1551,8 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
         let finalReportLanguage: typeof reportLanguage | undefined;
         let finalBottomNavOrder: string[] | undefined;
         let finalSidebarNavOrder: string[] | undefined;
+        let finalPickerNames: string[] | undefined;
+        let finalDispatchedSentState: Record<string, string> | undefined;
         let finalPrunedLessonIds: string[] | undefined;
         let finalActiveLessonSessionState: { session: any; updatedAt: number } | undefined;
 
@@ -1381,7 +1581,7 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
         // Process Schedule (Lessons)
         if (selectedRestoreCategories.includes('schedule') && data.lessons) {
           if (restoreMode === 'smart' || restoreMode === 'merge') {
-            finalLessons = mergeRestoreCollection(lessons, data.lessons, 'lesson');
+            finalLessons = mergeRestoreCollection(fullLocalLessons, data.lessons, 'lesson');
           } else if (restoreMode === 'replace') {
             // P1-12: full replace, minus permanently deleted lessons.
             finalLessons = sweepPurgedFromReplace(data.lessons, 'lesson');
@@ -1415,7 +1615,7 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
         if (selectedRestoreCategories.includes('financial')) {
           if (data.payments) {
             if (restoreMode === 'smart' || restoreMode === 'merge') {
-              finalPayments = mergeRestoreCollection(payments, data.payments, 'payment');
+              finalPayments = mergeRestoreCollection(fullLocalPayments, data.payments, 'payment');
             } else if (restoreMode === 'replace') {
               // OLD-P1-12p: full replace, minus permanently deleted
               // payments — id-based sweep, mirroring merge mode
@@ -1518,6 +1718,17 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
           if (data.reportLanguage && ['ar', 'en', 'de'].includes(data.reportLanguage)) finalReportLanguage = data.reportLanguage;
           if (Array.isArray(data.mobileBottomNavOrder)) finalBottomNavOrder = data.mobileBottomNavOrder;
           if (Array.isArray(data.sidebarNavOrder)) finalSidebarNavOrder = data.sidebarNavOrder;
+          // R20-sync10: picker names + dispatched markers are settings
+          // sections — advanced restore never applied them at all.
+          if (hasBackupSection(parsed, 'pickerNames') && Array.isArray((data as any).pickerNames)) {
+            const localPicker = readMergedPickerNames().names || [];
+            finalPickerNames = restoreMode === 'replace'
+              ? [...(data as any).pickerNames]
+              : Array.from(new Set([...localPicker, ...(data as any).pickerNames]));
+          }
+          if (hasBackupSection(parsed, 'dispatchedSentState') && (data as any).dispatchedSentState) {
+            finalDispatchedSentState = (data as any).dispatchedSentState;
+          }
           if (data.customAiBackgrounds) {
             if (restoreMode === 'replace') finalCustomAiBackgrounds = sweepPurgedIdsFromReplace(data.customAiBackgrounds, activeRestorePurged);
             else {
@@ -1745,6 +1956,8 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
               window.dispatchEvent(new CustomEvent('gluck-ai-backgrounds-updated'));
             }
           }
+          if (finalPickerNames !== undefined) writeSyncedPickerNames(finalPickerNames, true);
+          if (finalDispatchedSentState !== undefined) restoreDispatchedSentState(finalDispatchedSentState);
         }
         if ((selectedRestoreCategories.includes('lernstudio') || selectedRestoreCategories.includes('settings')) && data.lernstudioSets) {
           // P0-2: smart/merge must merge sets through mergeEntities (newer wins,
@@ -1947,6 +2160,41 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
             // leaves the teacher's deletes forgotten and the records come
             // back via P2P.
             if (currentSnapshot.recentlyDeleted) { setRecentlyDeleted(currentSnapshot.recentlyDeleted); await tracker.attempt('recentlyDeleted', () => storage.setItem('dl_recently_deleted', currentSnapshot.recentlyDeleted)); }
+            // R20-sync10: rollback must also revert every F7 section the
+            // commit writes (homework, finance notifications, Zoom/Grain,
+            // dismissed, pruned, backgrounds, theme/nav, session) plus
+            // picker names + dispatched markers — the old list left the
+            // restored mix in place after a "rolled back" restore.
+            if (currentSnapshot.homeworkAssignments) { writeLocalAssignmentsForScope(currentSnapshot.homeworkAssignments); await tracker.attempt('homeworkAssignments', () => storage.setItem(getAssignmentsStorageKey(), currentSnapshot.homeworkAssignments)); }
+            if (currentSnapshot.homeworkSubmissions) { writeLocalSubmissionsForScope(currentSnapshot.homeworkSubmissions); await tracker.attempt('homeworkSubmissions', () => storage.setItem(getSubmissionsStorageKey(), currentSnapshot.homeworkSubmissions)); }
+            if (currentSnapshot.financeNotifications) { setFinanceNotifications(currentSnapshot.financeNotifications); await tracker.attempt('financeNotifications', () => storage.setItem('dl_finance_notifications', currentSnapshot.financeNotifications)); }
+            if (currentSnapshot.zoomMeetingRecords) { setZoomMeetingRecords(currentSnapshot.zoomMeetingRecords); await tracker.attempt('zoomMeetingRecords', () => storage.setItem('glueck_zoom_meeting_records_v1', currentSnapshot.zoomMeetingRecords)); }
+            if (currentSnapshot.zoomMeetingHistory) { setZoomMeetingHistory(currentSnapshot.zoomMeetingHistory); await tracker.attempt('zoomMeetingHistory', () => storage.setItem('glueck_zoom_meeting_history_v1', currentSnapshot.zoomMeetingHistory)); }
+            if (currentSnapshot.grainRecordingMatches) { setGrainRecordingMatches(currentSnapshot.grainRecordingMatches); await tracker.attempt('grainRecordingMatches', () => storage.setItem('glueck_grain_recording_matches_v1', currentSnapshot.grainRecordingMatches)); }
+            if (currentSnapshot.groupWeeklySessions) { setGroupWeeklySessions(currentSnapshot.groupWeeklySessions); await tracker.attempt('groupWeeklySessions', () => storage.setItem('glueck_group_weekly_sessions_v1', currentSnapshot.groupWeeklySessions)); }
+            if (currentSnapshot.grainGroupLearningRecords) { await tracker.attempt('grainGroupLearningRecords', async () => { saveGrainGroupLearningRecords(currentSnapshot.grainGroupLearningRecords!); }); }
+            if (currentSnapshot.dismissedDashboardLessons) { setDismissedDashboardLessonIds(currentSnapshot.dismissedDashboardLessons); await tracker.attempt('dismissedDashboardLessons', () => storage.setItem('dl_dismissed_dashboard_lessons', currentSnapshot.dismissedDashboardLessons)); }
+            if (currentSnapshot.prunedLessonIds) { setPrunedLessonIds(currentSnapshot.prunedLessonIds); await tracker.attempt('prunedLessonIds', () => storage.setItem('dl_pruned_lesson_ids', currentSnapshot.prunedLessonIds)); }
+            if (currentSnapshot.customAiBackgrounds) { setCustomAiBackgrounds(currentSnapshot.customAiBackgrounds); await tracker.attempt('customAiBackgrounds', () => storage.setItem('dl_custom_ai_backgrounds', currentSnapshot.customAiBackgrounds)); }
+            if (currentSnapshot.theme) setTheme(currentSnapshot.theme);
+            if (currentSnapshot.accentColor) setAccentColor(currentSnapshot.accentColor);
+            if (currentSnapshot.reportLanguage) setReportLanguage(currentSnapshot.reportLanguage);
+            if (currentSnapshot.mobileBottomNavOrder) setBottomNavOrder(currentSnapshot.mobileBottomNavOrder);
+            if (currentSnapshot.sidebarNavOrder) setSidebarNavOrder(currentSnapshot.sidebarNavOrder);
+            if (currentSnapshot.activeLessonSessionState) {
+              const snapSession = currentSnapshot.activeLessonSessionState;
+              await tracker.attempt('activeLessonSession', async () => {
+                if (snapSession.session) {
+                  setActiveLessonSession(snapSession.session);
+                  await storage.setItem('dl_active_lesson_session', snapSession.session);
+                } else {
+                  setActiveLessonSession(null);
+                  await storage.removeItem('dl_active_lesson_session');
+                }
+                await storage.setItem('dl_active_lesson_session_updated_at', snapSession.updatedAt);
+              });
+            }
+            await tracker.attempt('pickerNames/dispatchedSentState', async () => { restorePickerAndDispatchedExact(currentSnapshot); });
             bumpExternalDataVersion();
             if (tracker.failedSections.length > 0) {
               throw new Error(formatPartialRollbackMessage(tracker.failedSections));
@@ -1965,16 +2213,30 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
 
   // Rollback Action
   const handleUndoLastRestore = async () => {
+    if (rollbackBusyRef.current) return;
+    rollbackBusyRef.current = true;
     // R13-49: undo stayed armed after use — a second tap re-applied
     // the same snapshot and wiped every edit made since the undo, with
     // no confirmation. Confirm first; a successful undo disarms below.
-    const confirmed = await inAppConfirm(_t(
-      'التراجع هيستبدل بياناتك الحالية بالنسخة اللي قبل آخر استعادة. متأكد؟',
-      'Undo will replace your current data with the snapshot from before the last restore. Continue?',
-      'Rückgängig ersetzt Ihre aktuellen Daten durch den Stand vor der letzten Wiederherstellung. Fortfahren?'
-    ));
-    if (!confirmed) return;
-    void runSyncMergeExclusive(() => handleUndoLastRestoreLocked());
+    let confirmed = false;
+    try {
+      confirmed = await inAppConfirm(_t(
+        'التراجع هيستبدل بياناتك الحالية بالنسخة اللي قبل آخر استعادة. متأكد؟',
+        'Undo will replace your current data with the snapshot from before the last restore. Continue?',
+        'Rückgängig ersetzt Ihre aktuellen Daten durch den Stand vor der letzten Wiederherstellung. Fortfahren?'
+      ));
+    } catch {
+      confirmed = false;
+    }
+    if (!confirmed) {
+      rollbackBusyRef.current = false;
+      return;
+    }
+    try {
+      await runSyncMergeExclusive(() => handleUndoLastRestoreLocked());
+    } finally {
+      rollbackBusyRef.current = false;
+    }
   };
   const handleUndoLastRestoreLocked = async () => {
     setIsRollingBack(true);
@@ -2143,6 +2405,8 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
             window.dispatchEvent(new CustomEvent('gluck-ai-backgrounds-updated'));
           }
         }
+        // R20-sync10: picker names + dispatched markers revert too.
+        await tracker.attempt('pickerNames/dispatchedSentState', async () => { restorePickerAndDispatchedExact(rp); });
         if (rp.theme) setTheme(rp.theme);
         if (rp.accentColor) setAccentColor(rp.accentColor);
         if (rp.reportLanguage) setReportLanguage(rp.reportLanguage);
@@ -2212,6 +2476,15 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
 
   return (
     <div className="space-y-3.5" id="smart-backup-center-root">
+      {/* Pass10 P3-4: persistent banner live regions */}
+      <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">{simpleSuccessAnnounce ?? ''}</div>
+      <div role="alert" aria-live="assertive" aria-atomic="true" className="sr-only">{simpleErrorAnnounce ?? ''}</div>
+      <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">{exportAnnounce ?? ''}</div>
+      <div role="alert" aria-live="assertive" aria-atomic="true" className="sr-only">{exportErrorAnnounce ?? ''}</div>
+      <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">{restoreAnnounce ?? ''}</div>
+      <div role="alert" aria-live="assertive" aria-atomic="true" className="sr-only">{restoreErrorAnnounce ?? ''}</div>
+      <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">{autoAnnounce ?? ''}</div>
+      <div role="alert" aria-live="assertive" aria-atomic="true" className="sr-only">{autoErrorAnnounce ?? ''}</div>
       {/* Google Account Full Cloud Sync Panel */}
       <GoogleCloudSyncCard />
 
@@ -2293,8 +2566,8 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
           <button
             type="button"
             onClick={handleUndoLastRestore}
-            disabled={isRollingBack}
-            className="px-3 py-1.5 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 text-amber-600 dark:text-amber-400 border border-amber-500/30 text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs shrink-0 active:scale-95"
+            aria-disabled={isRollingBack}
+            className={`px-3 py-1.5 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 text-amber-600 dark:text-amber-400 border border-amber-500/30 text-xs font-bold transition-all flex items-center justify-center gap-1.5 shadow-2xs shrink-0 active:scale-95 ${isRollingBack ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
             title={t('auto_undo_last_restore')}
           >
             <RotateCcw className={`w-3.5 h-3.5 ${isRollingBack ? 'animate-spin' : ''}`} />
@@ -2311,7 +2584,7 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
             : 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/30'
         }`}>
           <span>{exportStatusMsg}</span>
-          <button type="button" onClick={() => setExportStatusMsg(null)} className="text-text-muted hover:text-text-main cursor-pointer">✕</button>
+          <button type="button" data-toast-close onClick={() => setExportStatusMsg(null)} aria-label={_t('إغلاق', 'Close', 'Schließen')} className="text-text-muted hover:text-text-main cursor-pointer min-w-[44px] min-h-[44px] inline-flex items-center justify-center shrink-0"><X className="w-4 h-4" /></button>
         </div>
       )}
 
@@ -2322,7 +2595,7 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
             : 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/30'
         }`}>
           <span>{restoreSuccessMsg}</span>
-          <button type="button" onClick={() => setRestoreSuccessMsg(null)} className="text-text-muted hover:text-text-main cursor-pointer">✕</button>
+          <button type="button" data-toast-close onClick={() => setRestoreSuccessMsg(null)} aria-label={_t('إغلاق', 'Close', 'Schließen')} className="text-text-muted hover:text-text-main cursor-pointer min-w-[44px] min-h-[44px] inline-flex items-center justify-center shrink-0"><X className="w-4 h-4" /></button>
         </div>
       )}
 
@@ -2338,7 +2611,7 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
                 <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
                 <span>{simpleSuccessMsg}</span>
               </span>
-              <button type="button" onClick={() => setSimpleSuccessMsg(null)} className="text-text-muted hover:text-text-main cursor-pointer">✕</button>
+              <button type="button" data-toast-close onClick={() => setSimpleSuccessMsg(null)} aria-label={_t('إغلاق', 'Close', 'Schließen')} className="text-text-muted hover:text-text-main cursor-pointer min-w-[44px] min-h-[44px] inline-flex items-center justify-center shrink-0"><X className="w-4 h-4" /></button>
             </div>
           )}
 
@@ -2348,7 +2621,7 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
                 <AlertTriangle className="w-4 h-4 text-rose-500 shrink-0" />
                 <span>{simpleErrorMsg}</span>
               </span>
-              <button type="button" onClick={() => setSimpleErrorMsg(null)} className="text-text-muted hover:text-text-main cursor-pointer">✕</button>
+              <button type="button" data-toast-close onClick={() => setSimpleErrorMsg(null)} aria-label={_t('إغلاق', 'Close', 'Schließen')} className="text-text-muted hover:text-text-main cursor-pointer min-w-[44px] min-h-[44px] inline-flex items-center justify-center shrink-0"><X className="w-4 h-4" /></button>
             </div>
           )}
 
@@ -2365,8 +2638,8 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
             <button
               type="button"
               onClick={handleSimpleBackup}
-              disabled={isSimpleExporting}
-              className="py-3 px-4 rounded-xl bg-primary text-white hover:bg-primary-hover disabled:bg-slate-300 dark:disabled:bg-slate-800 text-xs font-bold transition-all flex items-center justify-center gap-2 cursor-pointer shadow-2xs active:scale-98"
+              aria-disabled={isSimpleExporting}
+              className={`py-3 px-4 rounded-xl text-white text-xs font-bold transition-all flex items-center justify-center gap-2 shadow-2xs active:scale-98 ${isSimpleExporting ? 'bg-slate-300 dark:bg-slate-800 opacity-50 cursor-not-allowed' : 'bg-primary hover:bg-primary-hover cursor-pointer'}`}
             >
               {isSimpleExporting ? (
                 <>
@@ -2384,9 +2657,9 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
             {/* Restore Button */}
             <button
               type="button"
-              onClick={() => simpleFileInputRef.current?.click()}
-              disabled={isSimpleRestoring}
-              className="py-3 px-4 rounded-xl bg-surface hover:bg-surface-hover border border-surface-border text-text-main disabled:opacity-50 text-xs font-bold transition-all flex items-center justify-center gap-2 cursor-pointer shadow-2xs active:scale-98"
+              onClick={() => { if (!isSimpleRestoring) simpleFileInputRef.current?.click(); }}
+              aria-disabled={isSimpleRestoring}
+              className={`py-3 px-4 rounded-xl bg-surface hover:bg-surface-hover border border-surface-border text-text-main text-xs font-bold transition-all flex items-center justify-center gap-2 shadow-2xs active:scale-98 ${isSimpleRestoring ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
             >
               {isSimpleRestoring ? (
                 <>
@@ -2424,8 +2697,10 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
               <div className="flex items-center gap-2 shrink-0 flex-wrap">
                 <button
                   type="button"
-                  disabled={isPageBundleBusy}
+                  aria-disabled={isPageBundleBusy}
                   onClick={async () => {
+                    if (pageBundleBusyRef.current) return;
+                    pageBundleBusyRef.current = true;
                     setIsPageBundleBusy(true);
                     setSimpleSuccessMsg(null);
                     setSimpleErrorMsg(null);
@@ -2441,7 +2716,9 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
                         );
                         return;
                       }
-                      const jsonStr = JSON.stringify(bundle, null, 2);
+                      // Compact only: pretty-printing can push the file past the
+                      // import char cap and make it unrestorable (pass5 core #2).
+                      const jsonStr = serializePageImagesBundle(bundle);
                       const fileName = `Glueck_Page_Images_${formatLocalDate()}.glueck-pages.json`;
                       const blob = new Blob([jsonStr], { type: 'application/json' });
                       const url = URL.createObjectURL(blob);
@@ -2455,16 +2732,34 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
                       setSimpleSuccessMsg(
                         _t(
                           `تم تصدير ${bundle.images.length} صورة صفحة كتاب بنجاح.`,
-                          `Exported ${bundle.images.length} textbook page image(s).`
+                          `Exported ${bundle.images.length} textbook page image(s).`,
+                          `${bundle.images.length} Lehrbuch-Seitenbilder exportiert.`
                         )
                       );
                     } catch (err: any) {
-                      setSimpleErrorMsg(err?.message || 'Failed to export page images bundle');
+                      // Pass5 core #2: honest, localized refusal — never
+                      // write a bundle import would reject wholesale.
+                      if (err instanceof PageImagesBundleExportError && err.code === 'too_many_images') {
+                        setSimpleErrorMsg(_t(
+                          `لم يتم التصدير: لديك ${err.imageCount} صورة صفحة، والملف الواحد يستوعب ${MAX_PAGE_IMAGES_PER_BUNDLE} صورة كحد أقصى عند الاستيراد. انقل الصور عبر مزامنة P2P بدلاً من ذلك.`,
+                          `Export refused: you have ${err.imageCount} page images, but one file can hold at most ${MAX_PAGE_IMAGES_PER_BUNDLE} on import. Transfer them via P2P sync instead.`,
+                          `Export abgelehnt: ${err.imageCount} Seitenbilder vorhanden, eine Datei fasst beim Import höchstens ${MAX_PAGE_IMAGES_PER_BUNDLE}. Bitte stattdessen per P2P-Sync übertragen.`
+                        ));
+                      } else if (err instanceof PageImagesBundleExportError) {
+                        setSimpleErrorMsg(_t(
+                          'لم يتم التصدير: حجم صور الصفحات أكبر مما يستوعبه ملف واحد قابل للاستيراد. انقل الصور عبر مزامنة P2P بدلاً من ذلك.',
+                          'Export refused: the page images are larger than one importable file can hold. Transfer them via P2P sync instead.',
+                          'Export abgelehnt: Die Seitenbilder sind größer, als eine importierbare Datei fassen kann. Bitte stattdessen per P2P-Sync übertragen.'
+                        ));
+                      } else {
+                        setSimpleErrorMsg(err?.message || _t('فشل تصدير حزمة صور الصفحات.', 'Failed to export page images bundle.', 'Export der Seitenbilder fehlgeschlagen.'));
+                      }
                     } finally {
+                      pageBundleBusyRef.current = false;
                       setIsPageBundleBusy(false);
                     }
                   }}
-                  className="px-3 py-1.5 rounded-lg bg-surface border border-surface-border text-text-main hover:border-primary/40 text-[11px] font-bold cursor-pointer inline-flex items-center gap-1"
+                  className={`px-3 py-1.5 rounded-lg bg-surface border border-surface-border text-text-main hover:border-primary/40 text-[11px] font-bold inline-flex items-center gap-1 ${isPageBundleBusy ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
                 >
                   <Download className="w-3.5 h-3.5 text-primary" />
                   <span>{_t('تصدير صور الصفحات', 'Export Pages')}</span>
@@ -2478,6 +2773,21 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
                     const file = e.target.files?.[0];
                     e.target.value = '';
                     if (!file) return;
+                    // Pass6 core #3: size gate BEFORE readAsText — the
+                    // import char cap runs only after the whole file is
+                    // in memory, so an oversized/wrong file must refuse
+                    // here instead of hanging/OOM-ing the WebView.
+                    if (!isPageImagesBundleFileSizeValid(file.size)) {
+                      setSimpleSuccessMsg(null);
+                      setSimpleErrorMsg(_t(
+                        `لم يتم الاستيراد: حجم الملف أكبر من الحد الأقصى لحزمة صور الصفحات (${Math.round(MAX_PAGE_IMAGES_BUNDLE_CHARS / (1024 * 1024))} ميجابايت). اختر ملف .glueck-pages.json الصحيح، أو انقل الصور عبر مزامنة P2P.`,
+                        `Import refused: the file is larger than the page-images bundle limit (${Math.round(MAX_PAGE_IMAGES_BUNDLE_CHARS / (1024 * 1024))} MB). Pick the correct .glueck-pages.json file, or transfer the images via P2P sync.`,
+                        `Import abgelehnt: Die Datei ist größer als das Limit für Seitenbilder-Bundles (${Math.round(MAX_PAGE_IMAGES_BUNDLE_CHARS / (1024 * 1024))} MB). Bitte die richtige .glueck-pages.json-Datei wählen oder die Bilder per P2P-Sync übertragen.`
+                      ));
+                      return;
+                    }
+                    if (pageBundleBusyRef.current) return;
+                    pageBundleBusyRef.current = true;
                     setIsPageBundleBusy(true);
                     setSimpleSuccessMsg(null);
                     setSimpleErrorMsg(null);
@@ -2496,8 +2806,18 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
                           err?.message || _t('ملف حزمة الصور غير صالح.', 'Invalid page images bundle file.')
                         );
                       } finally {
+                        pageBundleBusyRef.current = false;
                         setIsPageBundleBusy(false);
                       }
+                    };
+                    reader.onerror = () => {
+                      pageBundleBusyRef.current = false;
+                      setIsPageBundleBusy(false);
+                      setSimpleErrorMsg(_t(
+                        'تعذّرت قراءة ملف حزمة الصور.',
+                        'Could not read the page images bundle file.',
+                        'Die Seitenbilder-Datei konnte nicht gelesen werden.'
+                      ));
                     };
                     reader.readAsText(file);
                   }}
@@ -2506,9 +2826,9 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
 
                 <button
                   type="button"
-                  disabled={isPageBundleBusy}
-                  onClick={() => pageImagesInputRef.current?.click()}
-                  className="px-3 py-1.5 rounded-lg bg-primary/10 text-primary hover:bg-primary/20 text-[11px] font-bold cursor-pointer inline-flex items-center gap-1"
+                  aria-disabled={isPageBundleBusy}
+                  onClick={() => { if (!pageBundleBusyRef.current) pageImagesInputRef.current?.click(); }}
+                  className={`px-3 py-1.5 rounded-lg bg-primary/10 text-primary hover:bg-primary/20 text-[11px] font-bold inline-flex items-center gap-1 ${isPageBundleBusy ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
                 >
                   <Upload className="w-3.5 h-3.5" />
                   <span>{_t('استيراد صور الصفحات', 'Import Pages')}</span>
@@ -2723,8 +3043,8 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
             <button
               type="button"
               onClick={handleCreateAndDownloadBackup}
-              disabled={isExporting || selectedCategories.length === 0}
-              className="w-full bg-primary hover:bg-primary-hover active:scale-[0.99] disabled:opacity-50 text-white font-bold py-2.5 px-4 rounded-lg shadow-2xs transition-all flex items-center justify-center gap-1.5 cursor-pointer text-xs"
+              aria-disabled={isExporting || selectedCategories.length === 0}
+              className={`w-full bg-primary hover:bg-primary-hover active:scale-[0.99] text-white font-bold py-2.5 px-4 rounded-lg shadow-2xs transition-all flex items-center justify-center gap-1.5 text-xs ${isExporting || selectedCategories.length === 0 ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
             >
               <Download className="w-4 h-4" />
               <span>
@@ -2991,7 +3311,8 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
                     <button
                       type="button"
                       onClick={triggerExecuteRestore}
-                      className="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs rounded-lg cursor-pointer"
+                      aria-disabled={isRestoring}
+                      className={`px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs rounded-lg ${isRestoring ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
                     >
                       {t('auto_confirm_replace_restore')}
                     </button>
@@ -3011,8 +3332,8 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
                 <button
                   type="button"
                   onClick={triggerExecuteRestore}
-                  disabled={isRestoring || selectedRestoreCategories.length === 0}
-                  className="w-full bg-primary hover:bg-primary-hover active:scale-[0.99] disabled:opacity-50 text-white font-bold py-2.5 px-4 rounded-lg shadow-2xs transition-all flex items-center justify-center gap-1.5 cursor-pointer text-xs"
+                  aria-disabled={isRestoring || selectedRestoreCategories.length === 0}
+                  className={`w-full bg-primary hover:bg-primary-hover active:scale-[0.99] text-white font-bold py-2.5 px-4 rounded-lg shadow-2xs transition-all flex items-center justify-center gap-1.5 text-xs ${isRestoring || selectedRestoreCategories.length === 0 ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
                   <span>
@@ -3068,8 +3389,9 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
               </span>
               <button
                 type="button"
+                aria-disabled={isExporting}
                 onClick={() => void handleCreateAndDownloadBackup()}
-                className="px-3 py-1.5 bg-amber-500 text-white rounded-lg text-xs font-bold hover:bg-amber-600 transition-colors cursor-pointer shrink-0"
+                className={`px-3 py-1.5 bg-amber-500 text-white rounded-lg text-xs font-bold hover:bg-amber-600 transition-colors shrink-0 ${isExporting ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
               >
                 {_t('تصدير', 'Export', 'Exportieren')}
               </button>
@@ -3138,7 +3460,7 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
               fix the snapshots were write-only — up to 10 of them with no
               screen, button or code path that could ever read them back. */}
           <div className="pt-1.5 space-y-1.5 border-t border-surface-border">
-            <h4 className="text-xs font-bold text-text-main">
+            <h4 ref={autoSnapshotsHeadingRef} tabIndex={-1} className="text-xs font-bold text-text-main outline-none">
               {_t('النسخ التلقائية المحفوظة على الجهاز', 'Automatic backups on this device', 'Automatische Sicherungen auf diesem Gerät')}
             </h4>
             {autoTabMsg && (
@@ -3183,19 +3505,19 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
                     <div className="flex items-center gap-1.5 shrink-0">
                       <button
                         type="button"
-                        disabled={restoringAutoSnapshot !== null}
+                        aria-disabled={restoringAutoSnapshot !== null || deletingAutoSnapshot !== null}
                         onClick={() => void handleRestoreAutoSnapshot(snap.date)}
-                        className="px-2.5 py-1.5 rounded-lg bg-primary text-white text-[11px] font-bold hover:bg-primary-hover disabled:opacity-50 cursor-pointer inline-flex items-center gap-1"
+                        className={`px-2.5 py-1.5 rounded-lg bg-primary text-white text-[11px] font-bold hover:bg-primary-hover inline-flex items-center gap-1 ${restoringAutoSnapshot !== null || deletingAutoSnapshot !== null ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
                       >
                         <RotateCcw className="w-3.5 h-3.5" />
                         <span>{restoringAutoSnapshot === snap.date ? _t('جارٍ الاستعادة…', 'Restoring…', 'Wird wiederhergestellt…') : _t('استعادة', 'Restore', 'Wiederherstellen')}</span>
                       </button>
                       <button
                         type="button"
-                        disabled={restoringAutoSnapshot !== null}
+                        aria-disabled={restoringAutoSnapshot !== null || deletingAutoSnapshot !== null}
                         onClick={() => void handleDeleteAutoSnapshot(snap.date)}
                         aria-label={_t('حذف النسخة', 'Delete snapshot', 'Sicherung löschen')}
-                        className="p-1.5 rounded-lg bg-surface border border-surface-border text-text-muted hover:text-rose-600 hover:border-rose-500/40 disabled:opacity-50 cursor-pointer"
+                        className={`p-1.5 rounded-lg bg-surface border border-surface-border text-text-muted hover:text-rose-600 hover:border-rose-500/40 min-w-[44px] min-h-[44px] inline-flex items-center justify-center ${restoringAutoSnapshot !== null || deletingAutoSnapshot !== null ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -3220,9 +3542,9 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
                     </div>
                     <button
                       type="button"
-                      disabled={restoringEmergency !== null}
+                      aria-disabled={restoringEmergency !== null}
                       onClick={() => void handleRestoreEmergencyBackup(backup.timestamp)}
-                      className="px-2.5 py-1.5 rounded-lg bg-amber-500 text-white text-[11px] font-bold hover:bg-amber-600 disabled:opacity-50 cursor-pointer inline-flex items-center gap-1 shrink-0"
+                      className={`px-2.5 py-1.5 rounded-lg bg-amber-500 text-white text-[11px] font-bold hover:bg-amber-600 inline-flex items-center gap-1 shrink-0 ${restoringEmergency !== null ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
                     >
                       <RotateCcw className="w-3.5 h-3.5" />
                       <span>{restoringEmergency === backup.timestamp ? _t('جارٍ الاستعادة…', 'Restoring…', 'Wird wiederhergestellt…') : _t('استعادة', 'Restore', 'Wiederherstellen')}</span>

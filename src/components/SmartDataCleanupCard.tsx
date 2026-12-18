@@ -395,7 +395,7 @@ export const SmartDataCleanupCard: React.FC<Props> = ({ className = '', onCleanu
                   <div className="p-2 rounded-lg bg-surface border border-surface-border">
                     <div className="text-[11px] text-text-muted">{isRtl ? 'إجمالي الأرباح' : 'Gesamteinnahmen'}</div>
                     <div className="font-bold text-emerald-600 dark:text-emerald-400 font-mono mt-0.5">
-                      {analysis.preTotalRevenue.toLocaleString()} EGP
+                      {analysis.preTotalRevenue.toLocaleString('en-US')} EGP
                     </div>
                     <div className="text-[10px] text-emerald-500 font-bold">✓ 100% {isRtl ? 'متطابق' : 'identisch'}</div>
                   </div>
@@ -403,7 +403,7 @@ export const SmartDataCleanupCard: React.FC<Props> = ({ className = '', onCleanu
                   <div className="p-2 rounded-lg bg-surface border border-surface-border">
                     <div className="text-[11px] text-text-muted">{isRtl ? 'سجلات السداد' : 'Zahlungssumme'}</div>
                     <div className="font-bold text-primary font-mono mt-0.5">
-                      {analysis.preTotalPayments.toLocaleString()} EGP
+                      {analysis.preTotalPayments.toLocaleString('en-US')} EGP
                     </div>
                     <div className="text-[10px] text-emerald-500 font-bold">✓ 100% {isRtl ? 'متطابق' : 'identisch'}</div>
                   </div>
@@ -411,7 +411,7 @@ export const SmartDataCleanupCard: React.FC<Props> = ({ className = '', onCleanu
                   <div className="p-2 rounded-lg bg-surface border border-surface-border">
                     <div className="text-[11px] text-text-muted">{isRtl ? 'ديون الطلاب المستحقة' : 'Offene Schülersalden'}</div>
                     <div className="font-bold text-rose-600 dark:text-rose-400 font-mono mt-0.5">
-                      {analysis.preUnpaidBalancesTotal.toLocaleString()} EGP
+                      {analysis.preUnpaidBalancesTotal.toLocaleString('en-US')} EGP
                     </div>
                     <div className="text-[10px] text-emerald-500 font-bold">✓ 100% {isRtl ? 'محفوظة تماماً' : 'unverändert'}</div>
                   </div>

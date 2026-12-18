@@ -5,6 +5,7 @@ import {
   Save, CheckCircle2, ArrowLeft, ArrowRight, UserCheck, ShieldCheck
 } from 'lucide-react';
 import { GoogleCloudSyncCard } from './GoogleCloudSyncCard';
+import { useLocalToast } from '../shared/useLocalToast';
 
 interface Props {
   onBack?: () => void;
@@ -50,7 +51,8 @@ export const TeacherProfileSection: React.FC<Props> = ({ onBack }) => {
     6: { isOff: false, startTime: '09:00', endTime: '21:00' },
   });
 
-  const [isSaved, setIsSaved] = useState(false);
+  // Pass9 P3-5: sequenced toast + persistent live region.
+  const { toastMsg: savedToast, showToast: showSavedToast } = useLocalToast(3000);
 
   const handleSaveAll = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -78,9 +80,8 @@ export const TeacherProfileSection: React.FC<Props> = ({ onBack }) => {
       weeklyWorkingHours: weeklyHours
     });
 
-    setIsSaved(true);
+    showSavedToast(_t('تم حفظ بيانات الملف التعريفي بنجاح', 'Profile updated successfully', 'Profil erfolgreich gespeichert'), 3000);
     /* confetti removed */
-    setTimeout(() => setIsSaved(false), 3000);
   };
 
   const daysConfig = [
@@ -138,10 +139,11 @@ export const TeacherProfileSection: React.FC<Props> = ({ onBack }) => {
       </div>
 
       {/* Save Toast Feedback */}
-      {isSaved && (
+      <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">{savedToast ?? ''}</div>
+      {savedToast && (
         <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-600 dark:text-emerald-400 font-bold text-xs flex items-center justify-center gap-1.5 animate-fadeIn">
           <CheckCircle2 className="w-4 h-4" />
-          <span>{_t('تم حفظ بيانات الملف التعريفي بنجاح', 'Profile updated successfully', 'Profil erfolgreich gespeichert')}</span>
+          <span>{savedToast}</span>
         </div>
       )}
 
