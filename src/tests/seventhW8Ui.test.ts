@@ -65,7 +65,7 @@ const ok = (cond: unknown, msg: string) => { assert.ok(cond, msg); n++; };
   ok(!nav.includes('min-w-[44px]'), '72 no fixed 44px min-width forcing overflow');
   ok(nav.includes('min-h-[44px]'), '72 44px touch height kept');
   ok((nav.match(/flex-1 min-w-0/g) || []).length >= 1, '72 tab groups/buttons flex-shrink');
-  ok(!/>\s*\{tab\.label\}\s*</.test(nav), '72 icons only, no text labels');
+  ok((nav.match(/>\s*\{tab\.label\}\s*</g)||[]).length===1 && nav.includes('data-dock-menu-item'), '72 dock icons only; label only in long-press overflow menu');
   // arithmetic: 320 - outer margins (2x4) - dock padding (2x2) - border (2) = 306; /8 = 38.25 visible each
   ok((320 - 8 - 4 - 2) / 8 >= 36, '72 each of 8 icons fully visible at 320px');
 }
