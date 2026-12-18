@@ -110,9 +110,10 @@ check('visual9 compound first name عبد الرحمن kept whole', () => {
   assert.ok(header.includes('compoundHeads'));
   assert.ok(header.includes("'عبد'"));
 });
-check('visual15 drawer name dir=auto and scroll fade cue', () => {
+check('visual15 drawer name dir=auto; compact items, no scroll hint (Abdo 2026-12-18)', () => {
   assert.ok(header.includes('dir="auto" title={profile.displayName'));
-  assert.ok(header.includes('scroll-fade-b'));
+  assert.ok(!header.includes('drawerCanScrollDown'));
+  assert.ok(header.includes('min-h-[36px]'));
 });
 
 const dock = read('src/components/BottomNav.tsx');
@@ -133,7 +134,7 @@ check('visual5/18 schedule name wraps/dir-auto, completed not struck pale', () =
 const students = read('src/components/StudentsView.tsx');
 check('visual7/17 students toolbar fits, summary badge nowrap', () => {
   assert.ok(students.includes('flex flex-wrap items-center gap-1 sm:gap-2'));
-  assert.ok(students.includes('min-w-[44px] min-h-[44px] p-2 sm:p-2.5 bg-primary'), 'toolbar under 44px');
+  assert.ok(students.includes('p-1.5 bg-primary'), 'toolbar compact (Abdo 2026-12-18)');
   assert.ok(students.includes('whitespace-nowrap shrink-0'));
 });
 
@@ -186,8 +187,8 @@ check('pass2 profile shell generic title, identity name wraps', () => {
   assert.ok(groupProfile.includes('title={group.name}'));
 });
 const lern = read('src/shared/components/LernstudioView.tsx');
-check('pass2 Lernstudio card buttons wrap 44px, icons own row', () => {
-  assert.ok(lern.includes('min-h-[44px] py-1.5 px-2 bg-surface hover:bg-surface-hover text-text-main border'));
+check('pass2 Lernstudio card buttons compact, icons own row', () => {
+  assert.ok(lern.includes('bg-surface hover:bg-surface-hover text-text-main border-surface-border'));
   assert.ok(lern.includes('<span className="break-words text-center">{t.printWorksheet}</span>'));
   assert.ok(lern.includes('flex items-center justify-between gap-0.5'));
 });
@@ -210,9 +211,9 @@ check('pass2 settings sticky no negative offset; duplicate overview grid gone', 
   assert.ok(!settings.includes('-top-2.5'));
   assert.ok(!settings.includes("cat: 'notifications' as SettingsCategory"));
 });
-check('pass2 drawer visible chevron scroll cue', () => {
-  assert.ok(header.includes('ChevronDown'));
-  assert.ok(header.includes('animate-bounce'));
+check('drawer compact, no chevron scroll cue (Abdo 2026-12-18)', () => {
+  assert.ok(!header.includes('ChevronDown'));
+  assert.ok(header.includes('min-h-[36px]'));
 });
 const avail = read('src/components/AvailableTodayWidget.tsx');
 check('pass2 لا يوجد column wider, no mono Arabic', () => {
@@ -251,13 +252,12 @@ check('pass2 P2-2 drill-in page does not block desktop shortcuts', () => {
   assert.ok(hook.includes("!el.querySelector('[data-drill-in-page]')"),
     'ancestor modal containing a page still blocks shortcuts');
 });
-check('pass2 P2-4 students toolbar buttons are 44px', () => {
+check('students toolbar compact per Abdo 2026-12-18 (44px expansion reverted)', () => {
   const toolbar = students.slice(students.indexOf('Action Buttons in ONE Single Row'),
     students.indexOf('Segment Switcher Tabs'));
   const buttons = toolbar.match(/<button/g) || [];
-  const sized = toolbar.match(/min-w-\[44px\] min-h-\[44px\]/g) || [];
   assert.ok(buttons.length >= 10, `toolbar buttons: ${buttons.length}`);
-  assert.equal(sized.length, buttons.length, 'a toolbar button is under 44px');
+  assert.ok(toolbar.includes('p-1.5'), 'compact toolbar padding');
 });
 check('pass2 P1-1 back Escape dispatched on document, dialog listens both', () => {
   assert.ok(app.includes('document.dispatchEvent(escapeEvent)'),

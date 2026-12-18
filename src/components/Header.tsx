@@ -6,7 +6,7 @@ import { isPendingStatus, pickAuthoritativeLesson, normalizeTime } from '../util
 import { getGroupScheduleSlots, getDayNumber, isDateMatchingGroupRecurrence } from '../utils/scheduleUtils';
 import { useLocalDateKey } from '../utils/dailyLessonUtils';
 import { getDashboardTodaySummary } from '../utils/dashboardStatsUtils';
-import { Bell, CheckCircle2, Clock, Trash2, Award, History, BarChart2, Settings, Menu, Sparkles, BookOpen, Layers, X, Users, Gamepad2, Video, SlidersHorizontal, ShieldCheck, MoonStar, ChevronDown } from 'lucide-react';
+import { Bell, CheckCircle2, Clock, Trash2, Award, History, BarChart2, Settings, Menu, Sparkles, BookOpen, Layers, X, Users, Gamepad2, Video, SlidersHorizontal, ShieldCheck, MoonStar } from 'lucide-react';
 import { NotificationsModal } from './NotificationsModal';
 import { motion, AnimatePresence } from 'motion/react';
 import { SyncHeaderButton } from './sync/SyncHeaderButton';
@@ -63,21 +63,6 @@ export const Header: React.FC = () => {
   const [showMainMenuDrawer, setShowMainMenuDrawer] = useState(false);
   const drawerRef = useRef<HTMLDivElement | null>(null);
   useDialogFocus(drawerRef, showMainMenuDrawer, true); // Fix165-L focus/trap/isolate/restore
-  // Army30 #8: the bouncing scroll hint rendered unconditionally —
-  // even when the whole list fit or was already at the bottom.
-  const drawerListRef = useRef<HTMLDivElement | null>(null);
-  const [drawerCanScrollDown, setDrawerCanScrollDown] = useState(false);
-  const updateDrawerHint = () => {
-    const el = drawerListRef.current;
-    if (!el) return;
-    setDrawerCanScrollDown(el.scrollTop + el.clientHeight < el.scrollHeight - 4);
-  };
-  useEffect(() => {
-    if (!showMainMenuDrawer) return;
-    const raf = requestAnimationFrame(updateDrawerHint);
-    window.addEventListener('resize', updateDrawerHint);
-    return () => { cancelAnimationFrame(raf); window.removeEventListener('resize', updateDrawerHint); };
-  }, [showMainMenuDrawer]);
   useEffect(() => {
     if (!showMainMenuDrawer) return;
     const onKey = (e: KeyboardEvent) => {
@@ -464,13 +449,13 @@ export const Header: React.FC = () => {
               animate={{ x: 0 }}
               exit={{ x: isRtl ? '-100%' : '100%' }}
               transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-              className={`relative z-10 w-72 max-w-[80vw] h-full bg-surface border-surface-border px-3 pt-[calc(0.75rem+env(safe-area-inset-top,24px))] pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] flex flex-col shadow-2xl ${
+              className={`relative z-10 w-72 max-w-[80vw] h-full bg-surface border-surface-border px-2.5 pt-[calc(0.5rem+env(safe-area-inset-top,24px))] pb-[calc(0.5rem+env(safe-area-inset-bottom,0px))] flex flex-col shadow-2xl ${
                 isRtl ? 'mr-auto border-r' : 'ml-auto border-l'
               }`}
             >
-              <div className="flex flex-col flex-1 min-h-0 gap-2">
+              <div className="flex flex-col flex-1 min-h-0 gap-1.5">
                 {/* Header */}
-                <div className="flex items-center justify-between gap-3 pb-2 border-b shrink-0 border-surface-border">
+                <div className="flex items-center justify-between gap-2 pb-1.5 border-b shrink-0 border-surface-border">
                   <div className="flex items-center gap-3 min-w-0">
                     <TeacherCrestLogo size="sm" />
                     <div className="min-w-0 flex-1">
@@ -495,10 +480,10 @@ export const Header: React.FC = () => {
                     setShowMainMenuDrawer(false);
                     setIsReorderBottomNavOpen(true);
                   }}
-                  className="w-full min-h-[44px] shrink-0 flex items-center justify-between p-2 rounded-2xl bg-primary/10 border border-primary/20 text-primary hover:bg-primary hover:text-primary-fg transition-all cursor-pointer group shadow-xs"
+                  className="w-full min-h-[40px] shrink-0 flex items-center justify-between p-1.5 rounded-xl bg-primary/10 border border-primary/20 text-primary hover:bg-primary hover:text-primary-fg transition-all cursor-pointer group shadow-xs"
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <div className="w-8 h-8 rounded-xl bg-primary/20 group-hover:bg-primary-fg/15 flex items-center justify-center shrink-0 transition-colors">
+                    <div className="w-7 h-7 rounded-lg bg-primary/20 group-hover:bg-primary-fg/15 flex items-center justify-center shrink-0 transition-colors">
                       <SlidersHorizontal className="w-4 h-4" />
                     </div>
                     <div className="text-start min-w-0">
@@ -517,7 +502,7 @@ export const Header: React.FC = () => {
 
                 {/* Navigation Items (Reflects bottomNavOrder) */}
                 <div className="relative flex-1 min-h-0 flex flex-col">
-                <div ref={drawerListRef} onScroll={updateDrawerHint} className="space-y-0.5 flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y pb-12 scroll-fade-b">
+                <div className="space-y-0 flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y">
                   {(() => {
                     const drawerItemMap: Record<string, { label: string; icon: any }> = {
                       home: { label: t('nav_home') || (language === 'ar' ? 'الرئيسية' : language === 'de' ? 'Startseite' : 'Home'), icon: Sparkles },
@@ -554,7 +539,7 @@ export const Header: React.FC = () => {
                             setShowMainMenuDrawer(false);
                           }}
                           aria-current={isActive ? 'page' : undefined}
-                          className={`w-full min-h-[44px] flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer text-start ${
+                          className={`w-full min-h-[36px] flex items-center justify-between gap-2 px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer text-start ${
                             isActive
                               ? 'bg-primary text-white shadow-xs'
                               : 'text-text-main hover:bg-surface-hover dark:hover:bg-slate-900'
@@ -576,24 +561,17 @@ export const Header: React.FC = () => {
                     });
                   })()}
                 </div>
-                {drawerCanScrollDown && (
-                <div aria-hidden="true" className="pointer-events-none absolute bottom-0 inset-x-0 h-10 bg-gradient-to-t from-surface via-surface/80 to-transparent flex items-end justify-center pb-0.5">
-                  <span className="w-8 h-8 rounded-full bg-primary text-white shadow-lg flex items-center justify-center animate-bounce motion-reduce:animate-none">
-                    <ChevronDown className="w-4 h-4" />
-                  </span>
-                </div>
-                )}
                 </div>
               </div>
 
               {/* Drawer Footer: Trash & Settings */}
-              <div className="pt-2 border-t border-surface-border shrink-0">
+              <div className="pt-1.5 border-t border-surface-border shrink-0">
                 <button
                   onClick={() => {
                     setIsRecentlyDeletedModalOpen(true);
                     setShowMainMenuDrawer(false);
                   }}
-                  className="w-full min-h-[44px] flex items-center justify-between px-3 py-1.5 rounded-xl text-xs font-bold text-text-muted hover:text-text-main hover:bg-surface-hover transition-colors cursor-pointer"
+                  className="w-full min-h-[36px] flex items-center justify-between px-2.5 py-1 rounded-lg text-xs font-bold text-text-muted hover:text-text-main hover:bg-surface-hover transition-colors cursor-pointer"
                 >
                   <div className="flex items-center gap-2">
                     <Trash2 className="w-4 h-4 text-blue-500" />

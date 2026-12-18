@@ -672,9 +672,11 @@ export default function AppUpdateCard() {
           aria-checked={wifiOnly}
           aria-label={_t('التحميل على الواي فاي فقط', 'Download on Wi-Fi only', 'Nur über WLAN laden')}
           onClick={toggleWifiOnly}
-          className={`relative w-12 min-w-[44px] min-h-[44px] rounded-full shrink-0 transition-colors cursor-pointer ${wifiOnly ? 'bg-primary' : 'bg-surface-border'}`}
+          className="min-h-[44px] min-w-[44px] flex items-center justify-center shrink-0 cursor-pointer bg-transparent border-0 p-0"
         >
-          <span className={`absolute top-1/2 -translate-y-1/2 w-6 h-6 rounded-full bg-white shadow transition-all ${wifiOnly ? 'inset-inline-end-0.5' : 'inset-inline-start-0.5'}`} style={wifiOnly ? { insetInlineEnd: 2 } : { insetInlineStart: 2 }} />
+          <span className={`relative w-11 h-6 rounded-full transition-colors ${wifiOnly ? 'bg-primary' : 'bg-surface-border'}`}>
+            <span className="absolute top-1/2 -translate-y-1/2 w-5 h-5 rounded-full bg-white shadow transition-all" style={wifiOnly ? { insetInlineEnd: 2 } : { insetInlineStart: 2 }} />
+          </span>
         </button>
       </div>
 

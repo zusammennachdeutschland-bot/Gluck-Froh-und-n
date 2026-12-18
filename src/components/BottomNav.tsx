@@ -311,6 +311,70 @@ export const BottomNav: React.FC = () => {
     setActiveTab(tabId as any);
   };
 
+  // Telegram-style long-press on the rightmost dock button (Abdo
+  // 2026-12-18): hold opens the remaining pages above it, drag the
+  // finger up over an item to highlight it, release to open it.
+  // Release on the button keeps the menu open for a tap; dragging
+  // away and releasing outside cancels. Normal tap unchanged.
+  const remainingTabs = (bottomNavOrder || Object.keys(allTabDefs))
+    .filter((id) => !dockTabIds.includes(id) && allTabDefs[id])
+    .map((id) => ({ id, ...allTabDefs[id] }));
+  const [dockMenuOpen, setDockMenuOpen] = useState(false);
+  const [dockMenuHighlight, setDockMenuHighlight] = useState<string | null>(null);
+  const longPressTimerRef = useRef(0);
+  const longPressFiredRef = useRef(false);
+  const pressStartRef = useRef<{ x: number; y: number } | null>(null);
+  const suppressDockClickRef = useRef(0);
+  const clearLongPress = () => { window.clearTimeout(longPressTimerRef.current); };
+  const dockMenuItemAt = (x: number, y: number) =>
+    document.elementFromPoint(x, y)?.closest?.('[data-dock-menu-item]')?.getAttribute('data-dock-menu-item') || null;
+  const onLastDockPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (remainingTabs.length === 0) return;
+    longPressFiredRef.current = false;
+    pressStartRef.current = { x: e.clientX, y: e.clientY };
+    clearLongPress();
+    longPressTimerRef.current = window.setTimeout(() => {
+      longPressFiredRef.current = true;
+      setDockMenuHighlight(null);
+      setDockMenuOpen(true);
+      try { navigator.vibrate?.(10); } catch { /* noop */ }
+    }, 350);
+  };
+  const onLastDockPointerMove = (e: React.PointerEvent<HTMLButtonElement>) => {
+    const start = pressStartRef.current;
+    if (!longPressFiredRef.current) {
+      if (start && Math.hypot(e.clientX - start.x, e.clientY - start.y) > 12) clearLongPress();
+      return;
+    }
+    setDockMenuHighlight(dockMenuItemAt(e.clientX, e.clientY));
+  };
+  const onLastDockPointerUp = (e: React.PointerEvent<HTMLButtonElement>) => {
+    clearLongPress();
+    if (!longPressFiredRef.current) return;
+    const picked = dockMenuItemAt(e.clientX, e.clientY);
+    const start = pressStartRef.current;
+    const draggedUp = !!start && start.y - e.clientY > 24;
+    longPressFiredRef.current = false;
+    pressStartRef.current = null;
+    suppressDockClickRef.current = Date.now();
+    if (picked) {
+      setDockMenuOpen(false);
+      setDockMenuHighlight(null);
+      setActiveTab(picked as any);
+    } else if (draggedUp) {
+      // Released outside the menu after dragging: cancel.
+      setDockMenuOpen(false);
+      setDockMenuHighlight(null);
+    }
+    // Released on the button: menu stays open for a tap.
+  };
+  const onLastDockPointerCancel = () => {
+    clearLongPress();
+    if (longPressFiredRef.current) { setDockMenuOpen(false); setDockMenuHighlight(null); }
+    longPressFiredRef.current = false;
+    pressStartRef.current = null;
+  };
+
   return (
     <>
       {/* Telegram-style shading (2026-12-12): gradient scrim behind the
@@ -327,6 +391,31 @@ export const BottomNav: React.FC = () => {
       />
       <div className="absolute bottom-[calc(12px+env(safe-area-inset-bottom,0px))] left-1 sm:left-4 right-1 sm:right-4 z-40 max-w-lg mx-auto select-none pointer-events-none">
         <div className="relative w-full flex justify-center">
+          {dockMenuOpen && remainingTabs.length > 0 && (
+            <>
+              <button type="button" aria-label={_t('إغلاق', 'Close', 'Schließen')} className="fixed inset-0 z-[39] cursor-default" onClick={() => { setDockMenuOpen(false); setDockMenuHighlight(null); }} />
+              <div role="menu" aria-label={_t('بقية الصفحات', 'More pages', 'Weitere Seiten')} className="absolute bottom-full right-1 z-[41] mb-2 w-52 max-h-[60dvh] overflow-y-auto rounded-2xl border border-surface-border bg-surface shadow-2xl p-1 pointer-events-auto">
+                {remainingTabs.map((tab) => {
+                  const IconComponent = tab.icon;
+                  const highlighted = dockMenuHighlight === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      role="menuitem"
+                      data-dock-menu-item={tab.id}
+                      onClick={() => { setDockMenuOpen(false); setDockMenuHighlight(null); setActiveTab(tab.id as any); }}
+                      onPointerEnter={() => setDockMenuHighlight(tab.id)}
+                      className={`w-full min-h-[40px] flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs font-bold text-start cursor-pointer transition-colors ${highlighted ? 'bg-primary text-primary-fg' : 'text-text-main hover:bg-surface-hover'}`}
+                    >
+                      <IconComponent className={`w-4 h-4 shrink-0 ${highlighted ? 'text-primary-fg' : 'text-primary'}`} />
+                      <span className="truncate">{tab.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          )}
           {/* Floating Dock container (mostly opaque, no backdrop blur) */}
           <nav
             ref={dockElRef}
@@ -369,15 +458,20 @@ export const BottomNav: React.FC = () => {
               }}
             />
 
-            {dockTabs.map((tab) => {
+            {dockTabs.map((tab, tabIndex) => {
               const IconComponent = tab.icon;
               const isActive = activeTab === tab.id;
               return (
                 <button
                   key={tab.id}
-                  onClick={(e) => handleTabClick(tab.id, e.currentTarget)}
+                  onClick={(e) => { if (Date.now() - suppressDockClickRef.current < 400) return; if (dockMenuOpen) { setDockMenuOpen(false); setDockMenuHighlight(null); return; } handleTabClick(tab.id, e.currentTarget); }}
+                  onPointerDown={tabIndex === dockTabs.length - 1 ? onLastDockPointerDown : undefined}
+                  onPointerMove={tabIndex === dockTabs.length - 1 ? onLastDockPointerMove : undefined}
+                  onPointerUp={tabIndex === dockTabs.length - 1 ? onLastDockPointerUp : undefined}
+                  onPointerCancel={tabIndex === dockTabs.length - 1 ? onLastDockPointerCancel : undefined}
+                  onContextMenu={tabIndex === dockTabs.length - 1 ? (e) => e.preventDefault() : undefined}
+                  style={tabIndex === dockTabs.length - 1 ? { WebkitTapHighlightColor: 'transparent', touchAction: 'none' } : { WebkitTapHighlightColor: 'transparent' }}
                   className="relative z-[2] flex flex-1 min-w-0 items-center justify-center min-h-[44px] rounded-full cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-                  style={{ WebkitTapHighlightColor: 'transparent' }}
                   title={tab.label}
                   aria-label={(tab as any).badge ? `${tab.label} (${(tab as any).badge})` : tab.label}
                   aria-current={isActive ? 'page' : undefined}

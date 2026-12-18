@@ -34,12 +34,12 @@ const hidden = dockPillGeometry(6, -1);
 assert.equal(hidden.visible, false, 'outside dock tabs pill hidden (geometry helper unchanged)');
 assert.equal(dockPillGeometry(6, 2).visible, true);
 
-// #8 drawer hint only when more below + list clears the 40px overlay.
+// #8 superseded 2026-12-18 (Abdo): compact drawer, all items visible,
+// scroll-down hint removed entirely.
 const header = src('components/Header.tsx');
-assert.ok(header.includes('drawerCanScrollDown') && header.includes('onScroll={updateDrawerHint}'),
-  'drawer hint is scroll-aware');
-assert.ok(header.includes('pb-12 scroll-fade-b'), 'drawer list padding clears hint overlay');
-assert.ok(header.includes('motion-reduce:animate-none'), 'hint honours reduced motion');
+assert.ok(!header.includes('drawerCanScrollDown') && !header.includes('ChevronDown'),
+  'drawer scroll hint removed');
+assert.ok(header.includes('min-h-[36px]'), 'drawer items compact so all fit');
 assert.ok(header.includes("aria-current={isActive ? 'page' : undefined}"), 'drawer active item announced');
 // #12 header badge grows instead of spilling at two digits.
 assert.ok(header.includes('min-w-4 h-4 px-1') && header.includes("'99+'"), 'unread badge min-w + cap');
@@ -91,7 +91,7 @@ assert.ok(dock.includes('bottom-[calc(12px+env(safe-area-inset-bottom,0px))]'),
   'dock safe-area offset');
 assert.ok(header.includes('flex items-center gap-2 shrink-0'),
   'header toolbar gap-2 (44px hit areas do not overlap)');
-assert.ok(header.includes('justify-between gap-2 px-3 py-1.5 rounded-xl text-xs font-bold'),
+assert.ok(header.includes('justify-between gap-2 px-2.5 py-1 rounded-lg text-xs font-bold'),
   'drawer nav row label/badge gap');
 assert.ok(!reorder.includes('bg-surface/90 backdrop-blur-md'), 'reorder header/footer bars opaque');
 const trash = src('components/RecentlyDeletedModal.tsx');

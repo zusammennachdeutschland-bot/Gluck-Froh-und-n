@@ -171,7 +171,7 @@ export const NotificationSettingsSection: React.FC<Props> = ({ onBack }) => {
           aria-label={_t('تفعيل التنبيهات والمنبهات', 'Enable Notifications & Alarms', 'Benachrichtigungen aktivieren')}
           className="min-h-[44px] min-w-[44px] flex items-center justify-center shrink-0 cursor-pointer"
         >
-          <span className={`w-11 h-6 rounded-full flex items-center px-0.5 transition-colors duration-200 ${notificationSettings.masterEnabled ? 'bg-primary' : 'bg-slate-300 dark:bg-slate-700'}`}>
+          <span className={`w-11 h-6 rounded-full flex items-center px-0.5 transition-colors duration-200 ${notificationSettings.masterEnabled ? 'bg-primary' : 'bg-surface-border'}`}>
             <span
               className={`inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
                 notificationSettings.masterEnabled ? 'ltr:translate-x-5 rtl:-translate-x-5' : 'translate-x-0'
@@ -265,7 +265,7 @@ export const NotificationSettingsSection: React.FC<Props> = ({ onBack }) => {
                 aria-label={_t('إشعارات تذكير الحصص على الجهاز', 'Device Lesson Reminder Notifications', 'Geräte-Lektionsbenachrichtigungen')}
                 className="min-h-[44px] min-w-[44px] flex items-center justify-center shrink-0 cursor-pointer"
               >
-                <span className={`w-9 h-5 rounded-full flex items-center px-0.5 transition-colors ${notificationSettings.alarmModeEnabled !== false ? 'bg-primary' : 'bg-slate-300 dark:bg-slate-700'}`}>
+                <span className={`w-9 h-5 rounded-full flex items-center px-0.5 transition-colors ${notificationSettings.alarmModeEnabled !== false ? 'bg-primary' : 'bg-surface-border'}`}>
                   <span
                     className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition ${
                       notificationSettings.alarmModeEnabled !== false ? 'ltr:translate-x-4 rtl:-translate-x-4' : 'translate-x-0'
