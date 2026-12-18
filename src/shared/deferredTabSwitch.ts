@@ -22,7 +22,14 @@
  * Pass10 P3-1: kinds carry their target (lesson:<id>,
  * quick:<type>, search:<kind>:<id>) — dedupe is exact-repeat only,
  * so two distinct lesson/quick/search taps both queue instead of
- * the first silently dropping. Pass10 P3-6: the deferred observer
+ * the first silently dropping. Pass11 P3-1: those consumers are
+ * singletons (one selectedLesson / quickTransactionType /
+ * globalSearchTarget), so flushing both back-to-back overwrote
+ * the first anyway. Singleton actions now run ONE at a time:
+ * the group stays held until the consumer closes and calls
+ * releaseDeferredSingleton(), then the next queued tap opens.
+ * Head-of-line blocking preserves tap order across groups.
+ * Pass10 P3-6: the deferred observer
  * only rescans when a mutation actually removes a drill-in page
  * subtree (the only change that can unblock the queue).
  */
@@ -34,6 +41,13 @@ export interface DeferredActionOptions {
   kind?: string;
   /** 0 = tab landing, 1 = explicit open (default). Lower flushes first. */
   priority?: number;
+  /**
+   * Pass11 P3-1: singleton consumer group ('lesson' | 'quick' |
+   * 'search'). Only one action of the group runs until its close
+   * path releases it; later taps stay queued instead of
+   * overwriting the first in the single-slot consumer state.
+   */
+  singleton?: string;
 }
 
 interface QueuedDeferredAction {
@@ -41,11 +55,16 @@ interface QueuedDeferredAction {
   kind: string | null;
   priority: number;
   seq: number;
+  singleton: string | null;
 }
 
 let pendingQueue: QueuedDeferredAction[] = [];
+const activeSingletons = new Set<string>();
 let nextDeferredSeq = 0;
 let flushingDeferred = false;
+// Pass12 P3-1: seq of the singleton tap currently showing; actions
+// tapped AFTER it wait for its close instead of running under it.
+let activeSingletonSeq = -1;
 let observer: MutationObserver | null = null;
 
 /** Is any drill-in page open? (Pass5 P3-2: the OTA banner hides
@@ -142,10 +161,41 @@ function flushIfPagesClosed(): void {
   try {
     while (pendingQueue.length > 0 && !pagesOpen()) {
       pendingQueue.sort((a, b) => a.priority - b.priority || a.seq - b.seq);
-      const next = pendingQueue.shift() as QueuedDeferredAction;
+      // Pass11 P3-1: a singleton consumer is still showing the
+      // previous tap — hold the next singleton tap (tap order)
+      // until it closes and releases. ANY held group blocks it:
+      // cross-group stacking would bury e.g. a z-50
+      // quick-transaction under the z-[100] lesson control.
+      // Pass12 P3-1: non-singleton actions tapped AFTER a queued
+      // or showing singleton tap must not jump it either — a
+      // priority-0 tab landing used to run under the held
+      // consumer (queued tap revealed on the wrong tab) and, at
+      // release, priority sorting ran it before the singleton.
+      // Actions tapped BEFORE the singleton keep priority order.
+      if (activeSingletons.size === 0) activeSingletonSeq = -1;
+      const queuedSingletonSeqs = pendingQueue
+        .filter((q) => q.singleton !== null).map((q) => q.seq);
+      const barrierSeq = Math.max(activeSingletonSeq,
+        ...(queuedSingletonSeqs.length ? [Math.min(...queuedSingletonSeqs)] : [-1]));
+      const nextIdx = pendingQueue.findIndex((q) =>
+        q.singleton !== null || q.seq < barrierSeq || barrierSeq < 0);
+      if (nextIdx < 0) break;
+      const next = pendingQueue[nextIdx];
+      if (next.singleton !== null && activeSingletons.size > 0) break;
+      pendingQueue.splice(nextIdx, 1);
+      if (next.singleton !== null) {
+        activeSingletons.add(next.singleton);
+        activeSingletonSeq = next.seq;
+      }
       try {
         next.action();
       } catch (err) {
+        // A failed open never showed anything: release its group so
+        // the next tap is not held forever behind a phantom.
+        if (next.singleton !== null) {
+          activeSingletons.delete(next.singleton);
+          if (activeSingletons.size === 0) activeSingletonSeq = -1;
+        }
         // One failing open must not silently drop the rest of the
         // queue; surface the first error after all have run.
         if (firstError === null) firstError = err;
@@ -185,12 +235,43 @@ export function deferUntilPagesClosed(
     kind,
     priority: options?.priority ?? 1,
     seq: nextDeferredSeq++,
+    singleton: options?.singleton ?? null,
   });
   if (pagesOpen()) {
     ensureDeferredObserver();
   } else {
     flushIfPagesClosed();
   }
+}
+
+/**
+ * Pass11 P3-1: mark a singleton consumer as showing something
+ * opened OUTSIDE the queue (a lesson/profile opened by hand), so a
+ * queued tap waits for it instead of overwriting it. Idempotent;
+ * the queue's own flush holds the group the same way.
+ */
+export function holdDeferredSingleton(group: string): void {
+  activeSingletons.add(group);
+}
+
+/**
+ * Pass11 P3-1: the singleton consumer closed — release its group
+ * and flush the next queued tap (if no page blocks it). Safe to
+ * call when nothing is held / queued (close paths fire for
+ * hand-opened consumers too).
+ */
+export function releaseDeferredSingleton(group: string): void {
+  activeSingletons.delete(group);
+  if (pendingQueue.length > 0 && !pagesOpen()) {
+    flushIfPagesClosed();
+  } else if (pendingQueue.length > 0) {
+    ensureDeferredObserver();
+  }
+}
+
+/** Test/diagnostic: is a singleton group currently held? */
+export function isDeferredSingletonHeld(group: string): boolean {
+  return activeSingletons.has(group);
 }
 
 /**

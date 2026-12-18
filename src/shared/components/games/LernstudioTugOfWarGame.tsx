@@ -13,7 +13,7 @@ import {
 import { GameSetupConfig } from '../LernstudioGameSetupScreen';
 import { GameStageBanner, SharedVictoryTrophyArt } from '../GameArtAssets';
 import { useGameEffects } from '../effects/useGameEffects';
-import { decideTemplateGameEnd } from './useTemplateGameQuestions';
+import { buildTeamScoresMap, decideTemplateGameEnd, scheduleWhenGameUncovered, stripLeadingGermanArticle } from './useTemplateGameQuestions';
 import {
   ArrowLeft,
   RotateCcw,
@@ -130,16 +130,19 @@ export const LernstudioTugOfWarGame: React.FC<Props> = ({
   const totalRef = useRef(0);
   const reportedRef = useRef(false);
   const startedAtRef = useRef(Date.now());
-  const timeoutsRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+  const timeoutsRef = useRef<Array<() => void>>([]);
 
+  // Fix2 crossB P3-2: advance + bot-answer timeouts defer while
+  // covered — a plain timeout let the bot answer/score (and possibly
+  // end the match) invisibly behind a modal/page.
   const scheduleTimeout = useCallback((fn: () => void, ms: number) => {
-    const id = setTimeout(fn, ms);
-    timeoutsRef.current.push(id);
-    return id;
+    const cancel = scheduleWhenGameUncovered(fn, ms);
+    timeoutsRef.current.push(cancel);
+    return cancel;
   }, []);
 
   const clearAllTimeouts = useCallback(() => {
-    timeoutsRef.current.forEach(clearTimeout);
+    timeoutsRef.current.forEach((cancel) => cancel());
     timeoutsRef.current = [];
   }, []);
 
@@ -168,10 +171,11 @@ export const LernstudioTugOfWarGame: React.FC<Props> = ({
         accuracy,
         passed: decideTemplateGameEnd(accuracy).passed,
         durationSeconds: Math.max(1, Math.round((Date.now() - startedAtRef.current) / 1000)),
-        teamScores: {
-          [team1Name]: team1ScoreRef.current,
-          [gameMode === 'vs_bot' ? t.smartBot : team2Name]: team2ScoreRef.current
-        },
+        // Army24 #5: identical team names must not overwrite each other.
+        teamScores: buildTeamScoresMap(
+          [team1Name, gameMode === 'vs_bot' ? t.smartBot : team2Name],
+          [team1ScoreRef.current, team2ScoreRef.current]
+        ),
         difficulty
       });
     },
@@ -240,12 +244,20 @@ export const LernstudioTugOfWarGame: React.FC<Props> = ({
 
   const currentQ = questions[questionIndex % Math.max(1, questions.length)];
 
-  // Trigger sound and speech when turn starts
+  // Trigger sound and speech when turn starts. Army24 #1: an article
+  // question must not auto-speak "der Hund" (that is the answer) — speak
+  // the bare noun, like the manual pronounce button below. Speak on both
+  // human teams' turns, not only team 1 (the bot's turn stays silent).
   useEffect(() => {
-    if (enableAudio && currentQ?.item?.german && currentTurn === 1 && !isGameOver) {
-      speakGermanText(currentQ.item.german);
+    const isHumanTurn = currentTurn === 1 || gameMode !== 'vs_bot';
+    if (enableAudio && currentQ?.item?.german && isHumanTurn && !isGameOver) {
+      speakGermanText(
+        currentQ.type === 'article'
+          ? stripLeadingGermanArticle(currentQ.item.german)
+          : currentQ.item.german
+      );
     }
-  }, [questionIndex, currentTurn, currentQ, enableAudio, isGameOver]);
+  }, [questionIndex, currentTurn, currentQ, enableAudio, isGameOver, gameMode]);
 
   const triggerGameOver = useCallback(
     (victor: 1 | 2) => {
@@ -398,7 +410,7 @@ export const LernstudioTugOfWarGame: React.FC<Props> = ({
   useEffect(() => {
     if (gameMode === 'vs_bot' && currentTurn === 2 && !isGameOver && !isAnswered && currentQ) {
       setIsBotThinking(true);
-      const botDelay = setTimeout(() => {
+      const cancelBotDelay = scheduleWhenGameUncovered(() => {
         setIsBotThinking(false);
         const rng = createSeededRandom(sessionSeed + roundRef.current * 47);
         const willBeCorrect = rng() < botAccuracy;
@@ -409,7 +421,7 @@ export const LernstudioTugOfWarGame: React.FC<Props> = ({
         handleAnswer(botAnswer, 2);
       }, 1200);
 
-      return () => clearTimeout(botDelay);
+      return () => cancelBotDelay();
     }
   }, [currentTurn, gameMode, isGameOver, isAnswered, currentQ, botAccuracy, sessionSeed]);
 
@@ -498,7 +510,7 @@ export const LernstudioTugOfWarGame: React.FC<Props> = ({
                 setGameMode('teams');
                 restartGame();
               }}
-              className={`px-3 py-1 rounded-lg transition-all cursor-pointer flex items-center gap-1.5 ${
+              className={`min-h-[44px] px-3 py-1 rounded-lg transition-all cursor-pointer flex items-center gap-1.5 ${
                 gameMode === 'teams' ? 'bg-primary text-white shadow-xs' : 'text-text-muted hover:text-text-main'
               }`}
             >
@@ -511,7 +523,7 @@ export const LernstudioTugOfWarGame: React.FC<Props> = ({
                 setGameMode('vs_bot');
                 restartGame();
               }}
-              className={`px-3 py-1 rounded-lg transition-all cursor-pointer flex items-center gap-1.5 ${
+              className={`min-h-[44px] px-3 py-1 rounded-lg transition-all cursor-pointer flex items-center gap-1.5 ${
                 gameMode === 'vs_bot' ? 'bg-primary text-white shadow-xs' : 'text-text-muted hover:text-text-main'
               }`}
             >
@@ -523,7 +535,7 @@ export const LernstudioTugOfWarGame: React.FC<Props> = ({
           <button
             type="button"
             onClick={restartGame}
-            className="p-2 bg-surface-hover hover:bg-surface-border text-text-main rounded-xl border border-surface-border transition-all cursor-pointer"
+            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center p-2 bg-surface-hover hover:bg-surface-border text-text-main rounded-xl border border-surface-border transition-all cursor-pointer"
             title={language === 'ar' ? 'إعادة اللعبة' : language === 'de' ? 'Spiel neu starten' : 'Restart game'}
           >
             <RotateCcw className="w-4 h-4" />

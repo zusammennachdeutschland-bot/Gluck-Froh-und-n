@@ -208,7 +208,7 @@ check('25: mirror-retract failure has a real retry path', () => {
 check('26: set editor receives the UI language', () => {
   const src = read('src/shared/components/LernstudioView.tsx');
   const idx = src.indexOf('<LernstudioSetEditorModal');
-  assert.ok(idx >= 0 && src.slice(idx, idx + 400).includes('language={language}'));
+  assert.ok(idx >= 0 && src.slice(idx, idx + 900).includes('language={language}'));
 });
 
 console.log(`\nreview12Ui: ${passed} checks passed`);

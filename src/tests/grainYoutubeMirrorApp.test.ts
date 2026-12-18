@@ -354,7 +354,11 @@ await check('loadRecordingMirrors returns complete mirrors (+ Telegram-status do
     return null;
   });
   assert.deepEqual(seen, ['rec_p1', 'rec_p2', 'rec_tg_held', 'rec_missing']);
-  assert.equal(found.size, 2, 'uploaded + missing docs are not mirrors; a held Telegram doc is');
+  // army20 #3: YouTube/Dailymotion status docs parse like Telegram
+  // ones — 'uploaded' (not complete) is status-only, never usable.
+  assert.equal(found.size, 3, 'uploaded status doc + held Telegram doc parse; missing does not');
+  assert.equal(found.get('rec_p2')?.youtubeStatus?.status, 'uploaded');
+  assert.equal(found.get('rec_p2')?.providers?.youtube, undefined, 'uploaded is not a usable mirror');
   assert.equal(found.get('rec_p1')?.youtubeUrl, YT_P1);
   assert.equal(found.get('rec_tg_held')?.telegramStatus?.status, 'held');
   assert.equal(found.get('rec_tg_held')?.telegramStatus?.reason, 'session unconfirmed');
@@ -606,7 +610,7 @@ check('multi-lesson report swaps a verified mirrored recording to YouTube', () =
   assert.equal(withoutMirror.entries[0].verifiedPublicRecordingUrl, GRAIN_P1);
 });
 
-check('multi-lesson report keeps a non-public Grain link excluded even with a mirror', () => {
+check('multi-lesson report: complete mirror satisfies inclusion for a non-public Grain link (army20 #1)', () => {
   const lesson = makeLesson({
     id: 'l-multi-2',
     date: '2026-12-04',
@@ -624,10 +628,35 @@ check('multi-lesson report keeps a non-public Grain link excluded even with a mi
     language: 'ar',
     recordingMirrors: mirrorsP1
   });
-  assert.equal(res.entries[0].verifiedPublicRecordingUrl, undefined);
-  assert.equal(res.excludedNonPublicCount, 1);
-  assert.ok(!res.formattedReportText.includes(YT_P1));
+  assert.equal(res.entries[0].verifiedPublicRecordingUrl, YT_P1);
+  assert.equal(res.excludedNonPublicCount, 0, 'no non-public warning when the mirror carries it');
+  assert.ok(res.formattedReportText.includes(YT_P1));
   assert.ok(!res.formattedReportText.includes(GRAIN_P1));
+
+  // Without a complete mirror the non-public Grain link stays excluded.
+  const noMirror = buildMultiLessonParentReportData({
+    lessons: [lesson],
+    discoveredRecordings: [],
+    language: 'ar'
+  });
+  assert.equal(noMirror.entries[0].verifiedPublicRecordingUrl, undefined);
+  assert.equal(noMirror.excludedNonPublicCount, 1);
+  assert.ok(!noMirror.formattedReportText.includes(GRAIN_P1));
+
+  // Slot known only by grainMeta.recordingId (no URL anywhere).
+  const idOnly = makeLesson({
+    id: 'l-multi-3',
+    date: '2026-12-04',
+    grainMeta: { recordingId: 'rec_p1', matchingStatus: 'confirmed' } as any
+  });
+  const idOnlyRes = buildMultiLessonParentReportData({
+    lessons: [idOnly],
+    discoveredRecordings: [],
+    language: 'ar',
+    recordingMirrors: mirrorsP1
+  });
+  assert.equal(idOnlyRes.entries[0].verifiedPublicRecordingUrl, YT_P1);
+  assert.equal(idOnlyRes.excludedNonPublicCount, 0);
 });
 
 // --- 8. firestore.rules: recording_mirrors -----------------------------------
@@ -797,24 +826,28 @@ check('parse accepts the legacy flat shape and derives providers.youtube', () =>
   assert.equal(isCompleteRecordingMirror(parsed), true);
 });
 
-check('parse returns null when no provider is complete', () => {
-  assert.equal(
-    parseRecordingMirrorDoc('rec_p1', {
-      providers: {
-        youtube: { url: YT_P1, status: 'uploaded' },
-        dailymotion: { url: DM_P1, privateId: 'kAbC123x', status: 'processing' }
-      }
-    }),
-    null,
-    "'uploaded' / 'processing' providers are not mirrors yet"
-  );
+check('parse keeps status-only docs when no provider is complete (army20 #3)', () => {
+  const statusOnly = parseRecordingMirrorDoc('rec_p1', {
+    providers: {
+      youtube: { url: YT_P1, status: 'uploaded' },
+      dailymotion: { url: DM_P1, privateId: 'kAbC123x', status: 'processing' }
+    }
+  });
+  assert.ok(statusOnly, 'status doc parses for the library chips');
+  assert.equal(isCompleteRecordingMirror(statusOnly), false, 'not a usable mirror');
+  assert.equal(statusOnly.providers?.youtube, undefined);
+  assert.equal(statusOnly.youtubeStatus?.status, 'uploaded');
+  assert.equal(statusOnly.dailymotionStatus?.status, 'processing');
   assert.equal(
     parseRecordingMirrorDoc('rec_p1', {
       providers: { youtube: { url: YT_P1, status: 'uploaded' } }
-    }),
-    null
+    })?.youtubeStatus?.status,
+    'uploaded'
   );
-  assert.equal(parseRecordingMirrorDoc('rec_p1', { youtubeUrl: YT_P1, status: 'uploaded' }), null);
+  assert.equal(
+    parseRecordingMirrorDoc('rec_p1', { youtubeUrl: YT_P1, status: 'uploaded' })?.youtubeStatus?.status,
+    'uploaded'
+  );
   assert.equal(parseRecordingMirrorDoc('rec_p1', null), null);
   // A v2 doc with YouTube 'uploaded' but Dailymotion 'complete' parses —
   // only the complete provider is kept.

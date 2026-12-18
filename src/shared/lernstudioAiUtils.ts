@@ -17,7 +17,6 @@ import {
 import {
   getGrammarLessonExercises,
   hasGrammarContent,
-  inferSetKind,
   isGrammarSet,
   isValidGrammarExerciseType,
   normalizeGrammarContent,
@@ -588,6 +587,32 @@ function sanitizeStringArray(raw: unknown, maxItems: number, maxChars: number): 
   return out;
 }
 
+/**
+ * FIX165-I (team22 P2): setKind is derived from the ACTUAL content,
+ * never trusted from the model/pasted JSON alone — a 'grammar' label
+ * over items-only (or 'vocab' over grammar content) mislabels the set
+ * with no warning. 'verb_group' survives only when the items really
+ * are verbs; a grammar set may keep a few (<6) anchor items.
+ */
+export function resolveSetKindFromContent(
+  claimedKind: LernstudioSetKind | undefined,
+  items: Array<{ wordType?: string; verbId?: string; conjugation?: { ich?: string } }>,
+  hasGrammar: boolean
+): LernstudioSetKind {
+  const hasItems = (items || []).length > 0;
+  if (hasItems && hasGrammar) {
+    return claimedKind === 'grammar' && items.length < 6 ? 'grammar' : 'mixed';
+  }
+  if (hasGrammar) return 'grammar';
+  if (hasItems && claimedKind === 'verb_group') {
+    const verbCount = items.filter(
+      (i) => i.wordType === 'verb' || Boolean(i.verbId) || Boolean(i.conjugation?.ich)
+    ).length;
+    if (verbCount > 0 && verbCount === items.length) return 'verb_group';
+  }
+  return 'vocab';
+}
+
 export function validateAndParseLernstudioJson(
   jsonText: string
 ): { success: boolean; data?: Partial<LernstudioSet>; error?: string; warnings?: string[] } {
@@ -645,6 +670,11 @@ export function validateAndParseLernstudioJson(
         warnings.push(`الأمثلة ${rawGrammar.examples.length} والحد الأقصى 100 — الباقي لن يُستورد.`);
     }
     const sanitizedItems: LernstudioItem[] = [];
+    // FIX165 #10: nothing drops silently — count incomplete/duplicate
+    // items and exercises and name them in warnings below.
+    let droppedIncompleteItems = 0;
+    let droppedDuplicateItems = 0;
+    let droppedCustomExercises = 0;
     // S7-57: duplicate pasted ids are reminted — shared ids break React
     // keys, distractor filtering and answered-question tracking.
     const seenItemIds = new Set<string>();
@@ -652,12 +682,15 @@ export function validateAndParseLernstudioJson(
     if (Array.isArray(itemsRaw)) {
       for (let i = 0; i < Math.min(itemsRaw.length, MAX_IMPORTED_ITEMS); i++) {
         const it = itemsRaw[i];
-        if (!it || typeof it !== 'object') continue;
+        if (!it || typeof it !== 'object') { droppedIncompleteItems++; continue; }
 
         const german = capStr(it.german || it.word || it.term || '', 200);
         const arabic = capStr(it.arabic || it.meaning || it.translation || '', 200);
+        // FIX165 #10: English-only items are kept (the editor keeps
+        // them too) instead of vanishing at import.
+        const englishOnly = !arabic && it.english ? capStr(it.english, 200) : '';
 
-        if (!german || !arabic) continue;
+        if (!german || (!arabic && !englishOnly)) { droppedIncompleteItems++; continue; }
         // Review20 #18 + pass2 #8: exact duplicates collapse, but the
         // article is part of the identity — homonyms with the same
         // meaning and a different article (der See / die See) are two
@@ -665,8 +698,8 @@ export function validateAndParseLernstudioJson(
         const dupArticle =
           String(it.article || '').toLowerCase().trim() ||
           (german.match(/^(der|die|das)\b/i)?.[1].toLowerCase() ?? '');
-        const dupKey = `${dupArticle}␞${german.toLowerCase()}␞${arabic.toLowerCase()}`;
-        if (seenItemContent.has(dupKey)) continue;
+        const dupKey = `${dupArticle}␞${german.toLowerCase()}␞${(arabic || englishOnly).toLowerCase()}`;
+        if (seenItemContent.has(dupKey)) { droppedDuplicateItems++; continue; }
         seenItemContent.add(dupKey);
 
         let article: 'der' | 'die' | 'das' | undefined = undefined;
@@ -808,6 +841,7 @@ export function validateAndParseLernstudioJson(
           plural: it.plural ? capStr(it.plural, 200) : undefined,
           exampleSentenceGerman: exGerman,
           exampleSentenceArabic: it.exampleSentenceArabic ? capStr(it.exampleSentenceArabic, 500) : undefined,
+          ...(it.example ? { example: capStr(it.example, 500) } : {}),
           emoji: it.emoji ? capStr(it.emoji, 16) : wordType === 'verb' ? '🔤' : '📚',
           missingLetterWord,
           sentence4Elements: sentence4,
@@ -819,7 +853,14 @@ export function validateAndParseLernstudioJson(
           ...(sanitizeStringArray(it.classifications, 20, 100).length > 0 ? { classifications: sanitizeStringArray(it.classifications, 20, 100) as any } : {}),
           ...(it.separablePrefix ? { separablePrefix: capStr(it.separablePrefix, 50) } : {}),
           ...(it.preposition ? { preposition: capStr(it.preposition, 50) } : {}),
-          ...(it.prepositionCase ? { prepositionCase: capStr(it.prepositionCase, 50) } : {})
+          ...(it.prepositionCase ? { prepositionCase: capStr(it.prepositionCase, 50) } : {}),
+          // FIX165 #14: short external image URLs survive export->import
+          // (data: blobs stay out — sync stripping drops them anyway).
+          ...(typeof it.imageUrl === 'string' &&
+          /^https?:\/\//i.test(it.imageUrl.trim()) &&
+          it.imageUrl.trim().length <= 500
+            ? { imageUrl: it.imageUrl.trim() }
+            : {})
         });
       }
     }
@@ -828,7 +869,10 @@ export function validateAndParseLernstudioJson(
     const seenExerciseIds = new Set<string>();
     if (Array.isArray(parsed.customExercises) && parsed.customExercises.length > 0) {
       parsed.customExercises.slice(0, MAX_IMPORTED_EXERCISES).forEach((ex: any, idx: number) => {
-        if (!ex || (!ex.question && !ex.sentenceWithBlank && !ex.faultySentence) || !ex.correctAnswer) return;
+        if (!ex || (!ex.question && !ex.sentenceWithBlank && !ex.faultySentence) || !ex.correctAnswer) {
+          droppedCustomExercises++;
+          return;
+        }
         const correctAns = capStr(ex.correctAnswer, 500);
         const exType = ex.type || 'multiple_choice';
         const requiresMcOptions = exType === 'multiple_choice' || exType === 'choose_correct_sentence';
@@ -904,6 +948,33 @@ export function validateAndParseLernstudioJson(
         }
       : undefined;
 
+    if (droppedIncompleteItems > 0)
+      warnings.push(`تم تخطي ${droppedIncompleteItems} كلمة ناقصة (بدون كلمة ألمانية أو بدون معنى عربي/إنجليزي) ولم تُستورد.`);
+    if (droppedDuplicateItems > 0)
+      warnings.push(`تم تخطي ${droppedDuplicateItems} كلمة مكررة بالضبط ولم تُستورد مرة تانية.`);
+    if (droppedCustomExercises > 0)
+      warnings.push(`تم تخطي ${droppedCustomExercises} تمرين إضافي ناقص (بدون سؤال أو بدون إجابة صحيحة) ولم يُستورد.`);
+    // FIX165 #10: grammar sub-collections dropped by normalization
+    // (incomplete rules/examples/exercises) are counted too. Caps
+    // already warned above, so compare against the capped raw counts.
+    if (rawGrammar && grammarContent) {
+      const droppedGrammarExercises =
+        Math.min(Array.isArray(rawGrammar.exercises) ? rawGrammar.exercises.length : 0, MAX_IMPORTED_EXERCISES) -
+        grammarContent.exercises.length;
+      const droppedRules =
+        Math.min(Array.isArray(rawGrammar.rules) ? rawGrammar.rules.length : 0, 50) -
+        grammarContent.rules.length;
+      const droppedExamples =
+        Math.min(Array.isArray(rawGrammar.examples) ? rawGrammar.examples.length : 0, 100) -
+        grammarContent.examples.length;
+      if (droppedGrammarExercises > 0)
+        warnings.push(`تم تخطي ${droppedGrammarExercises} تمرين قواعد ناقص (بدون سؤال أو بدون إجابة صحيحة) ولم يُستورد.`);
+      if (droppedRules > 0)
+        warnings.push(`تم تخطي ${droppedRules} قاعدة شرح ناقصة ولم تُستورد.`);
+      if (droppedExamples > 0)
+        warnings.push(`تم تخطي ${droppedExamples} مثال ناقص ولم يُستورد.`);
+    }
+
     if (
       sanitizedItems.length === 0 &&
       (!grammarContent ||
@@ -934,13 +1005,23 @@ export function validateAndParseLernstudioJson(
 
     const validSetKinds: LernstudioSetKind[] = ['vocab', 'verb_group', 'grammar', 'mixed'];
     const rawKind = validSetKinds.includes(parsed.setKind) ? (parsed.setKind as LernstudioSetKind) : undefined;
-    const resolvedSetKind: LernstudioSetKind =
-      rawKind ||
-      inferSetKind({
-        items: sanitizedItems,
-        grammarContent,
-        customExercises: sanitizedExercises
-      });
+    const hasGrammarContent = Boolean(
+      grammarContent &&
+        ((grammarContent.exercises?.length || 0) > 0 ||
+          (grammarContent.rules?.length || 0) > 0 ||
+          (grammarContent.examples?.length || 0) > 0 ||
+          grammarContent.explanationAr)
+    );
+    const resolvedSetKind: LernstudioSetKind = resolveSetKindFromContent(
+      rawKind,
+      sanitizedItems,
+      hasGrammarContent
+    );
+    if (rawKind && rawKind !== resolvedSetKind) {
+      warnings.push(
+        'نوع المجموعة المذكور في الكود مش مطابق للمحتوى الفعلي — تم تصنيفها حسب المحتوى الفعلي.'
+      );
+    }
 
     const newSet: Partial<LernstudioSet> = stripHeavyGrammarMediaForSync({
       title,
@@ -954,7 +1035,13 @@ export function validateAndParseLernstudioJson(
       ...(sanitizeTranslations(parsed.topicTranslations) ? { topicTranslations: sanitizeTranslations(parsed.topicTranslations) } : {}),
       ...(cleanedTeacherName ? { createdByTeacherName: cleanedTeacherName } : {}),
       hasArticles,
-      sentenceBuilderSupported: true,
+      // Army23: preserve exported fields instead of forcing/dropping them.
+      sentenceBuilderSupported:
+        typeof parsed.sentenceBuilderSupported === 'boolean' ? parsed.sentenceBuilderSupported : true,
+      ...(parsed.category ? { category: capStr(parsed.category, 100) } : {}),
+      ...(sanitizeTranslations(parsed.descriptionTranslations)
+        ? { descriptionTranslations: sanitizeTranslations(parsed.descriptionTranslations) }
+        : {}),
       description: parsed.description
         ? capStr(parsed.description, 1000)
         : `مجموعة ${topic} (${level})`,

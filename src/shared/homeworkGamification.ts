@@ -527,16 +527,56 @@ export function dismissPendingBonusRound(
  * of the assignment is detected instead of merged into edited questions.
  */
 export function computeHomeworkContentFingerprint(
-  questions: Array<{ id: string; correctAnswer?: string; options?: string[] }>
+  questions: Array<Record<string, any> & { id: string; correctAnswer?: string; options?: string[] }>
 ): string {
+  // Review20 army19: id+answer+options missed prompt/type/tile/accepted
+  // -answer edits — a session resumed against edited questions with
+  // answers graded on the old content. Fingerprint every content field
+  // that changes what the student sees or how it is graded (stable key
+  // order, presentation-only fields excluded).
+  const FIELDS = [
+    'type', 'itemId', 'germanWord', 'arabicMeaning', 'promptMainText',
+    'promptSubText', 'article', 'wordOnly', 'chars', 'missingIndex',
+    'missingChar', 'missingIndices', 'expectedChars', 'expectedSyllables',
+    'tileChoices', 'audioPromptText', 'verbId', 'infinitive', 'subject',
+    'sentence', 'exerciseId', 'grammarType', 'acceptedAnswers'
+  ];
   const material = (questions || [])
-    .map((q) => `${q.id}=${q.correctAnswer || ''}[${(q.options || []).join('|')}]`)
+    .map((q) => {
+      const parts = FIELDS.map((f) => {
+        const v = q?.[f];
+        return v === undefined ? '' : JSON.stringify(v);
+      });
+      return `${q.id}=${q.correctAnswer || ''}[${(q.options || []).join('|')}](${parts.join(',')})`;
+    })
     .join(';');
   let hash = 5381;
   for (let i = 0; i < material.length; i++) {
     hash = ((hash << 5) + hash + material.charCodeAt(i)) >>> 0;
   }
   return `fp_${material.length}_${hash.toString(36)}`;
+}
+
+/**
+ * True when a saved session fingerprint matches the current questions.
+ * Also accepts the pre-army19 legacy material (id+answer+options) so
+ * sessions saved before this build resume once instead of all
+ * restarting on update; every new save writes the full fingerprint.
+ */
+export function matchesHomeworkContentFingerprint(
+  savedFingerprint: string | undefined | null,
+  questions: Array<Record<string, any> & { id: string; correctAnswer?: string; options?: string[] }>
+): boolean {
+  if (!savedFingerprint) return false;
+  if (savedFingerprint === computeHomeworkContentFingerprint(questions)) return true;
+  const legacyMaterial = (questions || [])
+    .map((q) => `${q.id}=${q.correctAnswer || ''}[${(q.options || []).join('|')}]`)
+    .join(';');
+  let hash = 5381;
+  for (let i = 0; i < legacyMaterial.length; i++) {
+    hash = ((hash << 5) + hash + legacyMaterial.charCodeAt(i)) >>> 0;
+  }
+  return savedFingerprint === `fp_${legacyMaterial.length}_${hash.toString(36)}`;
 }
 
 /**
@@ -577,6 +617,28 @@ export function tickGamificationTimer(
     ...state,
     timeRemainingSeconds: Math.max(0, state.timeRemainingSeconds - 1)
   };
+}
+
+/**
+ * Review20 army19 (quiz timer throttling): background tabs throttle
+ * setInterval to ~1/min (or suspend it), so ticking once per callback
+ * froze the countdown while hidden. Advance by WALL-CLOCK elapsed
+ * seconds instead, preserving freeze/slow-motion per-second semantics.
+ */
+export function advanceGamificationTimerBySeconds(
+  state: HomeworkGamificationState,
+  elapsedSeconds: number,
+  isPausedForOverlay = false
+): HomeworkGamificationState {
+  let next = state;
+  const steps = Math.max(0, Math.min(3600, Math.floor(elapsedSeconds) || 0));
+  for (let i = 0; i < steps; i += 1) {
+    const ticked = tickGamificationTimer(next, isPausedForOverlay);
+    if (ticked === next) break;
+    next = ticked;
+    if (next.timeRemainingSeconds <= 0 && next.freezeRemainingSeconds <= 0) break;
+  }
+  return next;
 }
 
 export function formatHudTimer(totalSeconds: number): string {

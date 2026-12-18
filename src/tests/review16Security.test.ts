@@ -39,7 +39,8 @@ check('#15 legacy set without published is not public', () => {
   assert.ok(!/allow (get|list)[^;]*published == true/.test(sets), 'published must not grant raw read (answer key)');
   assert.match(sets, /resource\.data\.get\('createdByUid', ''\) == request\.auth\.uid/);
   assert.match(sets, /allow list: if isTeacher\(\);/);
-  assert.match(sets, /allow list: if isSignedIn\(\) && resource\.data\.createdByUid == request\.auth\.uid;/);
+  // FIX165-J: list is teacher-only (own-draft listing was a quota surface).
+  assert.ok(!/allow list: if isSignedIn/.test(sets), 'no signed-in list branch');
 });
 
 // #14: mirror workflows least-privilege + pinned deps, no floating refs.

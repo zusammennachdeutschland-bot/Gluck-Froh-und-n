@@ -991,7 +991,9 @@ async function runMcpServerTests() {
             details: { studentName: 'Ghost Kid' },
             createdAt: '2026-12-03T12:00:00.000Z'
           }
-        ]
+        ],
+        // army22 #9: snapshot-cap truncation is signalled, never silent.
+        snapshotsTruncated: false
       });
       // No phone number string anywhere in the output.
       const raw = JSON.stringify(data);
@@ -1256,7 +1258,7 @@ async function runMcpServerTests() {
       });
       // S8-110 assignments capped+reported; Review18 #26 tokens joined
       // the truncation map too (a partial token list must say so).
-      assert.deepEqual(data.truncated, { submissions: false, commands: false, sets: false, assignments: false, tokens: false });
+      assert.deepEqual(data.truncated, { snapshots: false, submissions: false, commands: false, sets: false, assignments: false, tokens: false }); // army22 #9 snapshots joined the map
       assert.deepEqual(data.reads, {
         parent_portal_snapshots: 3,
         parent_portal_tokens: 4,

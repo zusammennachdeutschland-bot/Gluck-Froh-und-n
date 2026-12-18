@@ -12,7 +12,7 @@ import {
   createSeededRandom
 } from '../../../utils/lernstudioVocabularyAdapter';
 import { playLernstudioSound, playGermanVoiceFeedback } from '../../../utils/lernstudioAudioUtils';
-import { computeTemplateGameAccuracy, decideTemplateGameEnd } from './useTemplateGameQuestions';
+import { buildTeamScoresMap, computeTemplateGameAccuracy, decideTemplateGameEnd, pickGameText, resolveTemplateTeamCount } from './useTemplateGameQuestions';
 import { speakGermanText, stopGermanSpeech } from '../../../utils/audioSpeechUtils';
 import { getLernstudioTranslations } from '../../../utils/lernstudioTranslations';
 import { ArrowLeft, Volume2, RotateCcw, Eye } from 'lucide-react';
@@ -67,12 +67,20 @@ export const LernstudioWhatsInTheBoxGame: React.FC<Props> = ({
     );
   }, [set, language, gameConfig?.questionCount, allVocabPool.length, sessionNonce]);
 
-  const team1Name = gameConfig?.teamNames?.[0] || (isRtl ? 'الفريق 1 (🔴)' : 'Team 1 (🔴)');
-  const team2Name = gameConfig?.teamNames?.[1] || (isRtl ? 'الفريق 2 (🔵)' : 'Team 2 (🔵)');
+  // Army24 #3: Box is a team game — honour the setup team count /
+  // individual roster (was hard-coded to exactly two teams, so 3/4-team
+  // and roster choices were silently dropped).
+  const teamNames = useMemo(() => {
+    const count = resolveTemplateTeamCount(gameConfig);
+    return Array.from({ length: count }, (_, idx) => {
+      const provided = gameConfig?.teamNames?.[idx]?.trim();
+      return provided || `${pickGameText(language, 'الفريق', 'Team', 'Team')} ${idx + 1}`;
+    });
+  }, [gameConfig, language]);
 
   const [currentIndex, setCurrentIndex] = useState(0);
-  const [activeTeam, setActiveTeam] = useState<0 | 1>(0);
-  const [teamScores, setTeamScores] = useState<[number, number]>([0, 0]);
+  const [activeTeam, setActiveTeam] = useState(0);
+  const [teamScores, setTeamScores] = useState<number[]>(() => teamNames.map(() => 0));
   const [clueStage, setClueStage] = useState<number>(1);
   const [selectedChoice, setSelectedChoice] = useState<string | null>(null);
   const [isAnswerSubmitted, setIsAnswerSubmitted] = useState(false);
@@ -108,7 +116,7 @@ export const LernstudioWhatsInTheBoxGame: React.FC<Props> = ({
     );
   }
 
-  const reportFinish = (finalTeamScores: [number, number]) => {
+  const reportFinish = (finalTeamScores: number[]) => {
     if (completedRef.current || !onGameComplete) return;
     completedRef.current = true;
     const total = Math.max(1, vocabItems.length);
@@ -116,15 +124,13 @@ export const LernstudioWhatsInTheBoxGame: React.FC<Props> = ({
     const end = decideTemplateGameEnd(accuracy);
     onGameComplete({
       gameMode: 'whats_in_box',
-      score: Math.max(finalTeamScores[0], finalTeamScores[1]),
+      score: Math.max(0, ...finalTeamScores),
       maxScore: total * 100,
       accuracy,
       passed: end.passed,
       difficulty: gameConfig?.difficulty,
-      teamScores: {
-        [team1Name]: finalTeamScores[0],
-        [team2Name]: finalTeamScores[1]
-      }
+      // Army24 #5: duplicate names must not overwrite each other.
+      teamScores: buildTeamScoresMap(teamNames, finalTeamScores)
     });
   };
 
@@ -142,7 +148,7 @@ export const LernstudioWhatsInTheBoxGame: React.FC<Props> = ({
       if (gameConfig?.enableAudio !== false) playGermanVoiceFeedback('correct');
       triggerSparkles(50, 45, '#f59e0b');
       triggerScorePopup(`+${awardPoints} 📦`, 50, 35, 'positive');
-      const nextScores: [number, number] = [...teamScores] as [number, number];
+      const nextScores: number[] = [...teamScores];
       nextScores[activeTeam] += awardPoints;
       setTeamScores(nextScores);
 
@@ -162,7 +168,7 @@ export const LernstudioWhatsInTheBoxGame: React.FC<Props> = ({
           reportFinish(nextScores);
         } else {
           setCurrentIndex((prev) => prev + 1);
-          setActiveTeam((prev) => (prev === 0 ? 1 : 0));
+          setActiveTeam((prev) => (prev + 1) % teamNames.length);
           setClueStage(1);
           setIsAnswerSubmitted(false);
           setSelectedChoice(null);
@@ -191,7 +197,7 @@ export const LernstudioWhatsInTheBoxGame: React.FC<Props> = ({
           reportFinish(teamScores);
         } else {
           setCurrentIndex((prev) => prev + 1);
-          setActiveTeam((prev) => (prev === 0 ? 1 : 0));
+          setActiveTeam((prev) => (prev + 1) % teamNames.length);
           setClueStage(1);
           setIsAnswerSubmitted(false);
           setSelectedChoice(null);
@@ -211,7 +217,7 @@ export const LernstudioWhatsInTheBoxGame: React.FC<Props> = ({
     setCurrentIndex(0);
     setActiveTeam(0);
     setClueStage(1);
-    setTeamScores([0, 0]);
+    setTeamScores(teamNames.map(() => 0));
     setIsAnswerSubmitted(false);
     setSelectedChoice(null);
     setIsCorrect(null);
@@ -219,14 +225,20 @@ export const LernstudioWhatsInTheBoxGame: React.FC<Props> = ({
     setIsGameOver(false);
   };
 
+  const bestTeamScore = Math.max(0, ...teamScores);
+  const leadingTeams = teamNames.filter((_, idx) => (teamScores[idx] || 0) === bestTeamScore);
   const winningTeamName =
-    teamScores[0] > teamScores[1]
-      ? team1Name
-      : teamScores[1] > teamScores[0]
-      ? team2Name
+    leadingTeams.length === 1
+      ? leadingTeams[0]
       : isRtl
-      ? 'تعادل الفريقين! 🤝'
+      ? 'تعادل! 🤝'
       : 'Draw! 🤝';
+  const teamChipClasses = [
+    'bg-red-500 border-red-500 ring-red-400',
+    'bg-blue-500 border-blue-500 ring-blue-400',
+    'bg-emerald-500 border-emerald-500 ring-emerald-400',
+    'bg-amber-500 border-amber-500 ring-amber-400'
+  ];
 
   return (
     <div className="p-4 sm:p-6 rounded-3xl min-h-[85vh] flex flex-col justify-between bg-background text-text-main relative overflow-hidden" dir={isRtl ? 'rtl' : 'ltr'}>
@@ -245,12 +257,11 @@ export const LernstudioWhatsInTheBoxGame: React.FC<Props> = ({
 
         <div className="flex items-center gap-2 flex-wrap">
           <SettingsBar />
-          <div className={`px-3 py-1.5 rounded-xl border font-black text-xs ${activeTeam === 0 ? 'bg-red-500 text-white border-red-500 shadow-md ring-2 ring-red-400' : 'bg-surface text-text-muted border-surface-border'}`}>
-            {team1Name}: {teamScores[0]} ن
-          </div>
-          <div className={`px-3 py-1.5 rounded-xl border font-black text-xs ${activeTeam === 1 ? 'bg-blue-500 text-white border-blue-500 shadow-md ring-2 ring-blue-400' : 'bg-surface text-text-muted border-surface-border'}`}>
-            {team2Name}: {teamScores[1]} ن
-          </div>
+          {teamNames.map((name, idx) => (
+            <div key={idx} className={`px-3 py-1.5 rounded-xl border font-black text-xs ${activeTeam === idx ? `${teamChipClasses[idx % teamChipClasses.length]} text-white shadow-md ring-2` : 'bg-surface text-text-muted border-surface-border'}`}>
+              {name}: {teamScores[idx] || 0} ن
+            </div>
+          ))}
         </div>
       </div>
 
@@ -261,12 +272,12 @@ export const LernstudioWhatsInTheBoxGame: React.FC<Props> = ({
             mode="whats_in_box"
             title="ماذا في الصندوق؟ (What's in the Box?)"
             subtitle="اكتشف سر الصندوق الخشبي قبل طلب أدلة إضافية!"
-            badgeText={`📦 ${teamScores[0]} : ${teamScores[1]}`}
+            badgeText={`📦 ${teamScores.join(' : ')}`}
           />
           <div className="bg-surface border border-surface-border p-6 rounded-3xl text-center space-y-4 shadow-sm relative">
             <div className="flex items-center justify-between">
-              <span className={`px-3 py-1 rounded-full text-xs font-black text-white ${activeTeam === 0 ? 'bg-red-500' : 'bg-blue-500'}`}>
-                دور {activeTeam === 0 ? 'الفريق الأوّل (🔴)' : 'الفريق الثاني (🔵)'}
+              <span className={`px-3 py-1 rounded-full text-xs font-black text-white ${teamChipClasses[activeTeam % teamChipClasses.length].split(' ')[0]}`}>
+                دور {teamNames[activeTeam]}
               </span>
               <span className="text-xs font-bold text-text-muted">الكلمة {currentIndex + 1} / {vocabItems.length}</span>
             </div>
@@ -295,7 +306,7 @@ export const LernstudioWhatsInTheBoxGame: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={() => setClueStage((s) => s + 1)}
-                  className="px-3 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                  className="min-h-[44px] px-3 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
                 >
                   <Eye className="w-3.5 h-3.5" /> كشف دليل إضافي
                 </button>
@@ -309,7 +320,7 @@ export const LernstudioWhatsInTheBoxGame: React.FC<Props> = ({
               </h2>
               <button
                 onClick={() => speakGermanText(currentItem.german)}
-                className="p-2 rounded-xl bg-primary text-white hover:bg-primary-hover transition-colors cursor-pointer"
+                className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center p-2 rounded-xl bg-primary text-white hover:bg-primary-hover transition-colors cursor-pointer"
               >
                 <Volume2 className="w-4 h-4" />
               </button>
@@ -353,8 +364,9 @@ export const LernstudioWhatsInTheBoxGame: React.FC<Props> = ({
           <div className="space-y-2">
             <h2 className="text-2xl font-black text-text-main">فوز {winningTeamName}! 📦🎉</h2>
             <div className="text-xs font-bold text-text-muted space-y-1">
-              <p>نقاط فريق 1: {teamScores[0]}</p>
-              <p>نقاط فريق 2: {teamScores[1]}</p>
+              {teamNames.map((name, idx) => (
+                <p key={idx}>نقاط {name}: {teamScores[idx] || 0}</p>
+              ))}
             </div>
           </div>
           <div className="flex gap-3 justify-center">
@@ -372,8 +384,9 @@ export const LernstudioWhatsInTheBoxGame: React.FC<Props> = ({
           <div className="space-y-2">
             <h2 className="text-2xl font-black text-text-main">انتهت المسابقة — الدقة أقل من 60%، حاول مرة أخرى! 📦</h2>
             <div className="text-xs font-bold text-text-muted space-y-1">
-              <p>نقاط فريق 1: {teamScores[0]}</p>
-              <p>نقاط فريق 2: {teamScores[1]}</p>
+              {teamNames.map((name, idx) => (
+                <p key={idx}>نقاط {name}: {teamScores[idx] || 0}</p>
+              ))}
               <p>الدقة: {computeTemplateGameAccuracy(correctRef.current, vocabItems.length)}%</p>
             </div>
           </div>

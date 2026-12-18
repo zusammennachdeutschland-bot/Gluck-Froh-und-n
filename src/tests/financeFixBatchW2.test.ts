@@ -335,7 +335,8 @@ check('wiring L19: no invented 30,000 goal', () => {
 check('wiring M39: investment catch-up is capped per mount', () => {
   const view = read('src/components/finance/FinanceView.tsx');
   assert.ok(view.includes('MAX_INVESTMENT_CATCHUP_PER_MOUNT = 100'), 'named cap');
-  assert.ok(view.includes('catchupMinted < MAX_INVESTMENT_CATCHUP_PER_MOUNT'), 'cap enforced');
+  assert.ok(view.includes('const mintCap = Math.min(MAX_INVESTMENT_CATCHUP_PER_MOUNT, sessionCapLeft);'), 'per-mount cap folded into mintCap (Review20 session cap)');
+  assert.ok(view.includes('catchupMinted < mintCap'), 'cap enforced');
   assert.ok(view.includes('processedThrough'), 'returns resume from the last processed date');
 });
 

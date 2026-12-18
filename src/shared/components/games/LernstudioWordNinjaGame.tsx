@@ -7,11 +7,12 @@ import {
 } from '../../../types/lernstudio';
 import { playLernstudioSound, playGermanVoiceFeedback } from '../../../utils/lernstudioAudioUtils';
 import {
-  computeTemplateGameAccuracy,
+  computeWholeDeckAccuracy,
   decideHeartsOutGameEnd,
   computeWordNinjaMaxScore,
   decideTemplateGameEnd,
-  handleGameKeyActivate
+  handleGameKeyActivate,
+  createGameCoveredCache
 } from './useTemplateGameQuestions';
 import { speakGermanText, stopGermanSpeech } from '../../../utils/audioSpeechUtils';
 import { getLernstudioTranslations, getLocalizedSetTitle } from '../../../utils/lernstudioTranslations';
@@ -148,12 +149,11 @@ export const LernstudioWordNinjaGame: React.FC<Props> = ({
   const [fruits, setFruits] = useState<FloatingFruit[]>([]);
   const targetItem: LernstudioItem | undefined = items[currentTargetIndex % Math.max(1, items.length)];
 
-  // Pronounce current target when it appears
-  useEffect(() => {
-    if (gameConfig?.enableAudio !== false && targetItem?.german && !isGameOver && !isVictory) {
-      speakGermanText(targetItem.german);
-    }
-  }, [currentTargetIndex, targetItem, gameConfig?.enableAudio, isGameOver, isVictory]);
+  // FIX165: No auto-pronunciation of the target (same P0 language
+  // bypass removed from BalloonPop/BasketCatch) — the prompt shows the
+  // meaning and the fruits carry German words, so auto-speaking the
+  // target let the child sound-match instead of reading/recalling.
+  // Manual speaker button + post-correct pronunciation remain.
 
   // Spawn new wave of floating fruits whenever target changes
   useEffect(() => {
@@ -203,7 +203,7 @@ export const LernstudioWordNinjaGame: React.FC<Props> = ({
         text: decoy.german,
         emoji: decoy.emoji || '🍏',
         isTarget: false,
-        x: 15 + rng() * 70,
+        x: 20 + rng() * 60,
         y: 15 + rng() * 60,
         vx: (rng() - 0.5) * 0.42 * speedMultiplier,
         vy: (rng() - 0.5) * 0.42 * speedMultiplier,
@@ -241,7 +241,10 @@ export const LernstudioWordNinjaGame: React.FC<Props> = ({
   useEffect(() => {
     if (isGameOver || isVictory) return;
 
+    const covered = createGameCoveredCache();
     const interval = setInterval(() => {
+      // Mobile08: pause float motion while covered/hidden.
+      if (covered()) return;
       setFruits((prev) =>
         prev.map((f) => {
           if (f.isSliced) return f;
@@ -252,12 +255,12 @@ export const LernstudioWordNinjaGame: React.FC<Props> = ({
           let nextVy = f.vy;
 
           // Bounce off boundary walls
-          if (nextX <= 10 || nextX >= 85) nextVx = -nextVx;
+          if (nextX <= 18 || nextX >= 82) nextVx = -nextVx;
           if (nextY <= 12 || nextY >= 78) nextVy = -nextVy;
 
           return {
             ...f,
-            x: Math.max(10, Math.min(85, nextX)),
+            x: Math.max(18, Math.min(82, nextX)),
             y: Math.max(12, Math.min(78, nextY)),
             vx: nextVx,
             vy: nextVy,
@@ -273,8 +276,8 @@ export const LernstudioWordNinjaGame: React.FC<Props> = ({
   const reportResultOnce = (finalScore: number, passed: boolean) => {
     if (completedRef.current || !onGameComplete) return;
     completedRef.current = true;
-    const totalAttempts = Math.max(1, correctRef.current + wrongRef.current);
-    const accuracy = Math.min(100, Math.round((correctRef.current / totalAttempts) * 100));
+    // Army24 #9: stored accuracy is whole-deck, not answered-only.
+    const accuracy = computeWholeDeckAccuracy(correctRef.current, correctRef.current + wrongRef.current, items.length);
     onGameComplete({
       gameMode: 'word_ninja',
       score: finalScore,
@@ -312,7 +315,7 @@ export const LernstudioWordNinjaGame: React.FC<Props> = ({
         const next = prev - 1;
         if (next <= 0) {
           // R15-17: hearts-out still wins at >=60% accuracy.
-          const end = decideHeartsOutGameEnd(correctRef.current, correctRef.current + wrongRef.current);
+          const end = decideHeartsOutGameEnd(correctRef.current, correctRef.current + wrongRef.current, items.length);
           if (end.showVictory) {
             setIsVictory(true);
             if (gameConfig?.enableSoundFx !== false) playLernstudioSound('victory');
@@ -353,7 +356,7 @@ export const LernstudioWordNinjaGame: React.FC<Props> = ({
       if (currentTargetIndex + 1 >= items.length) {
         safeTimeout(() => {
           // OLD-12: victory gated on first-attempt accuracy >= 60%.
-          const end = decideTemplateGameEnd(computeTemplateGameAccuracy(correctRef.current, correctRef.current + wrongRef.current));
+          const end = decideTemplateGameEnd(computeWholeDeckAccuracy(correctRef.current, correctRef.current + wrongRef.current, items.length));
           if (end.showVictory) {
             setIsVictory(true);
             if (gameConfig?.enableSoundFx !== false) playLernstudioSound('victory');

@@ -1357,11 +1357,15 @@ async function runAll16GapFixTests() {
     // added aria-label for accessibility — D1 icons-only still respected.
     const labelUses = navSrc.match(/tab\.label/g) || [];
     const titleUses = navSrc.match(/title=\{tab\.label\}/g) || [];
-    const ariaUses = navSrc.match(/aria-label=\{tab\.label\}/g) || [];
+    // Review20 mobile12: badge count folds into the aria-label template
+    // (`${tab.label} (${badge})`), still screen-reader only.
+    const ariaLabelUses = navSrc.split('\n')
+      .filter((line) => line.includes('aria-label='))
+      .reduce((n, line) => n + (line.match(/tab\.label/g) || []).length, 0);
     assert.ok(titleUses.length >= 1, 'each tab button keeps its title tooltip (single-row dock, 2026-12-12)');
     assert.equal(
       labelUses.length,
-      titleUses.length + ariaUses.length,
+      titleUses.length + ariaLabelUses,
       'tab.label must only be used as the title/aria-label attributes (no visible label text)'
     );
 
@@ -1411,7 +1415,10 @@ async function runAll16GapFixTests() {
     assert.ok(modalSrc.includes('index >= bottomNavTabCount'), 'move-out guard by chosen count');
     assert.ok(modalSrc.includes('index === bottomNavTabCount'), 'additional-pages divider at count');
     assert.ok(modalSrc.includes('splice(bottomNavTabCount - 1, 0, item)'), 'move-to-bar inserts at last bar position');
-    assert.ok(modalSrc.includes('Math.ceil(bottomNavTabCount / 2)'), 'halves follow chosen count');
+    // Review20 mobile12: single-row dock — left/right-half labels replaced
+    // by the exact bar position.
+    assert.ok(!modalSrc.includes('Math.ceil(bottomNavTabCount / 2)'), 'no stale halves in single-row dock');
+    assert.ok(modalSrc.includes('In the bar — position ${index + 1}'), 'bar position label');
     assert.ok(modalSrc.includes('BOTTOM_NAV_TAB_COUNT_OPTIONS'), 'count picker present');
 
     // (3) Strings use the chosen count in all three languages.

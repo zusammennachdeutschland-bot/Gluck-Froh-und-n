@@ -1132,7 +1132,7 @@ export interface TeacherCommandContext {
   payments: PaymentRecord[];
   addStudent: (student: Omit<Student, 'id' | 'documents' | 'joinedDate'>, opts?: { silent?: boolean }) => Student;
   updateStudent: (id: string, updates: Partial<Student>) => void;
-  moveStudent: (studentId: string, newGroupId: string) => void;
+  moveStudent: (studentId: string, newGroupId: string) => boolean;
   addGroup: (group: Omit<Group, 'id'>, opts?: { silent?: boolean }) => Group;
   updateGroup: (id: string, updates: Partial<Group>) => void | Promise<void>;
   addLesson: (

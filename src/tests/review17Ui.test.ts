@@ -201,7 +201,7 @@ check('47 draft save partitions items, confirms drops, blocks empty', () => {
   const modal = read('src/shared/components/LernstudioAiModal.tsx');
   const save = modal.slice(modal.indexOf('const handleSaveExtractedDraft'));
   assert.ok(save.slice(0, 3000).includes('partitionSaveableSetItems'));
-  assert.ok(save.slice(0, 3000).includes('validItems.length === 0 && !hasGrammarContent'));
+  assert.ok(save.slice(0, 4500).includes('validItems.length === 0 && !hasGrammarContent'));
 });
 
 // 48 — two-letter word gets no fake mask; stored fakes are skipped

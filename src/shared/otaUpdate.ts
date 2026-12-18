@@ -779,12 +779,36 @@ function parkDownloadedBundle(id: string, version: string, sizeBytes: number | n
 }
 
 /** Park a bundle already downloaded on device if our record is missing. */
-export async function reconcilePendingOtaFromDevice(
+async function reconcilePendingOtaFromDeviceInner(
   expectedVersion?: string | null,
   sizeBytes: number | null = null,
   builtAt: string | null = null,
 ): Promise<PendingOta | null> {
+  // FIX165-F (review08 P3-3): a stale 100% timer for an older bundle
+  // firing while a newer version downloads must not re-offer/park
+  // the old one over the live download state.
+  if (
+    otaState.phase === 'downloading' &&
+    otaState.version &&
+    otaState.version !== expectedVersion
+  ) {
+    // Covers expectedVersion naming another bundle AND the unnamed
+    // mount-time reconcile: while a download is live, only a
+    // reconcile for that exact version may park/announce ready.
+    const liveExisting = getPendingOta();
+    if (!liveExisting || liveExisting.version !== otaState.version) return liveExisting;
+  }
   const existing = getPendingOta();
+  // FIX165-F: never announce a different parked bundle as ready
+  // while another version is downloading (see queue note below).
+  if (
+    existing &&
+    otaState.phase === 'downloading' &&
+    otaState.version &&
+    existing.version !== otaState.version
+  ) {
+    return existing;
+  }
   if (existing && readDiscardedVersions().includes(existing.version)) {
     // R19-20: excluded after parking (e.g. superseded within
     // seconds of the download finishing) — a late reconcile timer
@@ -842,6 +866,26 @@ function enqueueOta<T>(fn: () => Promise<T>): Promise<T> {
   const run = otaQueue.then(fn, fn);
   otaQueue = run.catch(() => {});
   return run;
+}
+
+/**
+ * FIX165-F (review08 P3-3): external reconcile calls (About card,
+ * approval banner) go through the same queue as check/download/
+ * apply. Running them directly let a mount-time reconcile overwrite
+ * live download state with a superseded parked bundle ("X ready"
+ * mid-download of Y; Apply then applied Y, not the X shown).
+ * Callers already inside the queue use the Inner impl directly —
+ * queueing from inside would deadlock — and the 100%-download
+ * timers also call Inner, because parking must not wait behind a
+ * download() promise that may never resolve (2026-12-15); Inner
+ * guards those timers against a different version downloading.
+ */
+export function reconcilePendingOtaFromDevice(
+  expectedVersion?: string | null,
+  sizeBytes: number | null = null,
+  builtAt: string | null = null,
+): Promise<PendingOta | null> {
+  return enqueueOta(() => reconcilePendingOtaFromDeviceInner(expectedVersion, sizeBytes, builtAt));
 }
 
 /** Apply only on Abdo's tap. Problem 14: in-flight guard — a double
@@ -1042,7 +1086,7 @@ async function initOtaUpdatesInner(manual = false): Promise<string> {
     // written (lost download() resolution) is parked from the device
     // list here — before Wi-Fi/throttle gates, so the Apply button
     // appears even on mobile data or inside the throttle window.
-    await reconcilePendingOtaFromDevice();
+    await reconcilePendingOtaFromDeviceInner();
     await noteOtaRollbackIfAny(running, manual);
     // A ready bundle is NEVER re-checked/redownloaded (video
     // 2026-12-15 frame-by-frame: 68% -> ready Apply button -> a
@@ -1191,7 +1235,7 @@ async function initOtaUpdatesInner(manual = false): Promise<string> {
         if (percent >= 100 && !reconciledAt100) {
           reconciledAt100 = true;
           for (const delay of [0, 1500, 4000]) {
-            setTimeout(() => { void reconcilePendingOtaFromDevice(manifest.version, fetched.sizeBytes, manifest.builtAt ?? null); }, delay);
+            setTimeout(() => { void reconcilePendingOtaFromDeviceInner(manifest.version, fetched.sizeBytes, manifest.builtAt ?? null); }, delay);
           }
         }
       });
@@ -1262,7 +1306,7 @@ async function initOtaUpdatesInner(manual = false): Promise<string> {
           // R18-7: Wi-Fi lost mid-attempt — no retry on mobile data.
           // If the bundle had already landed, park it; else wait.
           if (isOtaWifiLostError(e)) {
-            const parked = await reconcilePendingOtaFromDevice(manifest.version, fetched.sizeBytes, manifest.builtAt ?? null);
+            const parked = await reconcilePendingOtaFromDeviceInner(manifest.version, fetched.sizeBytes, manifest.builtAt ?? null);
             if (parked) {
               bundle = { id: parked.id, version: parked.version };
             } else {
@@ -1274,14 +1318,14 @@ async function initOtaUpdatesInner(manual = false): Promise<string> {
           // natively — retrying would run two downloads at once.
           // Stop here; the 100% reconcile parks it if it lands.
           if (isOtaDownloadTimeoutError(e)) {
-            const parked = await reconcilePendingOtaFromDevice(manifest.version, fetched.sizeBytes, manifest.builtAt ?? null);
+            const parked = await reconcilePendingOtaFromDeviceInner(manifest.version, fetched.sizeBytes, manifest.builtAt ?? null);
             if (parked) bundle = { id: parked.id, version: parked.version };
             break;
           }
           // The bundle may already be fully on device (100% reached,
           // promise rejected/lost afterwards) — reuse it instead of
           // redownloading 5MB from zero.
-          const parked = await reconcilePendingOtaFromDevice(manifest.version, fetched.sizeBytes, manifest.builtAt ?? null);
+          const parked = await reconcilePendingOtaFromDeviceInner(manifest.version, fetched.sizeBytes, manifest.builtAt ?? null);
           if (parked) bundle = { id: parked.id, version: parked.version };
         }
       }

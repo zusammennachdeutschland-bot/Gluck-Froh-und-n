@@ -32,7 +32,7 @@ check('pattern: decorative only — aria-hidden, no pointer events, text above i
   assert.match(home, /pointer-events-none absolute/);
   // Button and expanded list paint above the pattern.
   assert.match(home, /className="relative w-full min-h-\[44px\]/);
-  assert.match(home, /<ul dir="rtl" className="relative px-3 pb-3/);
+  assert.match(home, /<ul dir="rtl" className="relative px-2\.5 pb-2\.5/);
 });
 
 check('pattern: subtle — R20 opacity 0.12 with top fade mask', () => {

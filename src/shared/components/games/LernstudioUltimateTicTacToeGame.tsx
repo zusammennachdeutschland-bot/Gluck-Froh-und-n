@@ -14,7 +14,7 @@ import {
 import { GameSetupConfig } from '../LernstudioGameSetupScreen';
 import { SharedVictoryTrophyArt } from '../GameArtAssets';
 import { useGameEffects } from '../effects/useGameEffects';
-import { capUltimateTicTacToeScore, decideTemplateGameEnd, ULTIMATE_TICTACTOE_MAX_SCORE } from './useTemplateGameQuestions';
+import { capUltimateTicTacToeScore, decideTemplateGameEnd, gameCoveredIgnoringOwnOverlays, scheduleWhenGameUncovered, ULTIMATE_TICTACTOE_MAX_SCORE } from './useTemplateGameQuestions';
 import {
   ArrowLeft,
   RotateCcw,
@@ -532,6 +532,8 @@ export const LernstudioUltimateTicTacToeGame: React.FC<Props> = ({
   );
   const [currentPlayer, setCurrentPlayer] = useState<Player>('X');
   const [activeBoardIndex, setActiveBoardIndex] = useState<number | null>(null);
+  // Mobile zoom: which mini-board the enlarged (44px+) panel shows when free choice.
+  const [zoomBoardIdx, setZoomBoardIdx] = useState(0);
   const [lastMove, setLastMove] = useState<{ boardIdx: number; cellIdx: number; player: Player } | null>(null);
 
   // Match Outcome State
@@ -568,8 +570,9 @@ export const LernstudioUltimateTicTacToeGame: React.FC<Props> = ({
     selectedId: string;
   } | null>(null);
 
-  const aiTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const uiTimeoutsRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+  // Fix2 crossB P3-2: cancel fns of covered-deferred timeouts.
+  const aiTimeoutRef = useRef<(() => void) | null>(null);
+  const uiTimeoutsRef = useRef<Array<() => void>>([]);
   const moveCounterRef = useRef(0);
   const vocabCorrectRef = useRef(0);
   const vocabTotalRef = useRef(0);
@@ -577,8 +580,8 @@ export const LernstudioUltimateTicTacToeGame: React.FC<Props> = ({
 
   useEffect(() => {
     return () => {
-      if (aiTimeoutRef.current) clearTimeout(aiTimeoutRef.current);
-      uiTimeoutsRef.current.forEach(clearTimeout);
+      if (aiTimeoutRef.current) aiTimeoutRef.current();
+      uiTimeoutsRef.current.forEach((cancel) => cancel());
       uiTimeoutsRef.current = [];
     };
   }, []);
@@ -727,10 +730,10 @@ export const LernstudioUltimateTicTacToeGame: React.FC<Props> = ({
   const startNewMatch = useCallback(
     (goToStartScreen = false) => {
       if (aiTimeoutRef.current) {
-        clearTimeout(aiTimeoutRef.current);
+        aiTimeoutRef.current();
         aiTimeoutRef.current = null;
       }
-      uiTimeoutsRef.current.forEach(clearTimeout);
+      uiTimeoutsRef.current.forEach((cancel) => cancel());
       uiTimeoutsRef.current = [];
       moveCounterRef.current = 0;
       vocabCorrectRef.current = 0;
@@ -774,17 +777,18 @@ export const LernstudioUltimateTicTacToeGame: React.FC<Props> = ({
     if (showStartScreen || gameWinner !== null || pendingMove !== null) return;
 
     if (opponentMode === 'ai' && currentPlayer === 'O') {
-      aiTimeoutRef.current = setTimeout(() => {
+      // Deferred while covered: the AI must not move invisibly.
+      aiTimeoutRef.current = scheduleWhenGameUncovered(() => {
         const aiMove = chooseUltimateAIMove(subBoards, macroBoard, activeBoardIndex, 'O', aiDifficulty);
         if (aiMove) {
           executeMove(aiMove, 'O');
         }
-      }, 520);
+      }, 520, { isCovered: gameCoveredIgnoringOwnOverlays });
     }
 
     return () => {
       if (aiTimeoutRef.current) {
-        clearTimeout(aiTimeoutRef.current);
+        aiTimeoutRef.current();
       }
     };
   }, [
@@ -878,12 +882,12 @@ export const LernstudioUltimateTicTacToeGame: React.FC<Props> = ({
       });
 
       const moveToRun = pendingMove;
-      const tid = setTimeout(() => {
+      const tid = scheduleWhenGameUncovered(() => {
         setPendingMove(null);
         setVocabQuestion(null);
         setQuestionFeedback(null);
         executeMove(moveToRun, currentPlayer);
-      }, 1100);
+      }, 1100, { isCovered: gameCoveredIgnoringOwnOverlays });
       uiTimeoutsRef.current.push(tid);
     } else {
       playGameSfx('wrong');
@@ -902,12 +906,12 @@ export const LernstudioUltimateTicTacToeGame: React.FC<Props> = ({
       });
 
       // Turn passes to opponent after showing the correct answer
-      const tid = setTimeout(() => {
+      const tid = scheduleWhenGameUncovered(() => {
         setPendingMove(null);
         setVocabQuestion(null);
         setQuestionFeedback(null);
         setCurrentPlayer((prev) => (prev === 'X' ? 'O' : 'X'));
-      }, 1900);
+      }, 1900, { isCovered: gameCoveredIgnoringOwnOverlays });
       uiTimeoutsRef.current.push(tid);
     }
   };
@@ -945,7 +949,7 @@ export const LernstudioUltimateTicTacToeGame: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => setShowRulesModal(true)}
-              className="px-3.5 py-2 rounded-2xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-300 text-xs font-black cursor-pointer inline-flex items-center gap-1.5 transition-all"
+              className="min-h-[44px] px-3.5 py-2 rounded-2xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-300 text-xs font-black cursor-pointer inline-flex items-center gap-1.5 transition-all"
             >
               <HelpCircle className="w-4 h-4" />
               <span>{isRtl ? 'كيف تلعب؟ (شرح القواعد)' : language === 'de' ? 'Spielregeln' : 'How to Play'}</span>
@@ -1242,7 +1246,7 @@ export const LernstudioUltimateTicTacToeGame: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={() => setVocabGateEnabled((prev) => !prev)}
-                className={`px-3.5 py-1.5 rounded-xl text-xs font-black transition-all cursor-pointer shrink-0 ${
+                className={`min-h-[44px] px-3.5 py-1.5 rounded-xl text-xs font-black transition-all cursor-pointer shrink-0 ${
                   vocabGateEnabled
                     ? 'bg-emerald-500 text-slate-950'
                     : 'bg-white/10 text-slate-300 hover:bg-white/20'
@@ -1291,7 +1295,7 @@ export const LernstudioUltimateTicTacToeGame: React.FC<Props> = ({
   // ============================================================================
   return (
     <div
-      className="relative overflow-hidden rounded-3xl border border-amber-400/30 bg-slate-950 text-white shadow-2xl p-3.5 sm:p-6 space-y-4"
+      className="relative overflow-hidden rounded-3xl border border-amber-400/30 bg-slate-950 text-white shadow-2xl p-2 sm:p-6 space-y-4"
       dir={isRtl ? 'rtl' : 'ltr'}
     >
       <EffectsOverlay />
@@ -1311,7 +1315,7 @@ export const LernstudioUltimateTicTacToeGame: React.FC<Props> = ({
           <button
             type="button"
             onClick={() => startNewMatch(true)}
-            className="px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/30 text-amber-300 text-xs font-black cursor-pointer inline-flex items-center gap-1.5 transition-all"
+            className="min-h-[44px] px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/30 text-amber-300 text-xs font-black cursor-pointer inline-flex items-center gap-1.5 transition-all"
           >
             <span>{isRtl ? 'لعبة جديدة (الإعدادات)' : language === 'de' ? 'Neues Spiel' : 'New Game'}</span>
           </button>
@@ -1328,7 +1332,7 @@ export const LernstudioUltimateTicTacToeGame: React.FC<Props> = ({
           <button
             type="button"
             onClick={() => setShowRulesModal(true)}
-            className="px-2.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-amber-300 text-xs font-black cursor-pointer inline-flex items-center gap-1"
+            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center px-2.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-amber-300 text-xs font-black cursor-pointer inline-flex items-center gap-1"
             title={isRtl ? 'شرح القواعد' : 'Rules'}
           >
             <HelpCircle className="w-3.5 h-3.5" />
@@ -1348,7 +1352,7 @@ export const LernstudioUltimateTicTacToeGame: React.FC<Props> = ({
           <button
             type="button"
             onClick={() => startNewMatch(false)}
-            className="px-3 py-1.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/40 text-rose-200 text-xs font-black cursor-pointer inline-flex items-center gap-1 transition-all"
+            className="min-h-[44px] px-3 py-1.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/40 text-rose-200 text-xs font-black cursor-pointer inline-flex items-center gap-1 transition-all"
           >
             <RotateCcw className="w-3.5 h-3.5" />
             <span>{isRtl ? 'إعادة (Restart)' : 'Restart'}</span>
@@ -1484,7 +1488,7 @@ export const LernstudioUltimateTicTacToeGame: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => speakGermanText(conqueredVocabBanner.item.german, 0.88)}
-              className="px-2.5 py-1 rounded-xl bg-white/10 hover:bg-white/20 text-amber-300 font-black inline-flex items-center gap-1 cursor-pointer shrink-0"
+              className="min-h-[44px] px-2.5 py-1 rounded-xl bg-white/10 hover:bg-white/20 text-amber-300 font-black inline-flex items-center gap-1 cursor-pointer shrink-0"
             >
               <Volume2 className="w-3.5 h-3.5" />
               <span>{isRtl ? 'نطق' : 'Speak'}</span>
@@ -1498,7 +1502,7 @@ export const LernstudioUltimateTicTacToeGame: React.FC<Props> = ({
       ======================================================================== */}
       <div className="flex justify-center py-1">
         <div
-          className="w-full max-w-[560px] aspect-square p-2.5 sm:p-4 rounded-3xl bg-gradient-to-b from-slate-900 via-indigo-950/90 to-slate-950 border-4 border-amber-400/40 shadow-[0_12px_40px_rgba(0,0,0,0.75)] grid grid-cols-3 gap-2.5 sm:gap-3.5"
+          className="w-full max-w-[560px] aspect-square p-1.5 sm:p-4 rounded-3xl bg-gradient-to-b from-slate-900 via-indigo-950/90 to-slate-950 border-4 border-amber-400/40 shadow-[0_12px_40px_rgba(0,0,0,0.75)] grid grid-cols-3 gap-1.5 sm:gap-3.5"
           dir="ltr"
         >
           {subBoards.map((subBoard, boardIdx) => {
@@ -1513,7 +1517,7 @@ export const LernstudioUltimateTicTacToeGame: React.FC<Props> = ({
               <motion.div
                 key={boardIdx}
                 layout
-                className={`relative rounded-2xl p-1.5 sm:p-2 flex flex-col justify-between transition-all duration-300 ${
+                className={`relative rounded-2xl p-1 sm:p-2 flex flex-col justify-between transition-all duration-300 ${
                   isMacroWinBoard
                     ? 'bg-amber-400/30 border-2 border-amber-300 ring-4 ring-amber-400 shadow-2xl scale-[1.02] z-20'
                     : subState === 'X'
@@ -1626,6 +1630,50 @@ export const LernstudioUltimateTicTacToeGame: React.FC<Props> = ({
         </div>
       </div>
 
+      {/* Mobile zoom panel: 9x9 cells are ~29px at 360px wide, below the
+          44px touch target. This enlarged copy of the playable mini-board
+          (forced board, or the selected one on free choice) gives every
+          move a 44px+ target; it calls the same handleCellClick. */}
+      {gameWinner === null && (
+        <div className="sm:hidden rounded-2xl border border-amber-400/40 bg-slate-900/90 p-2.5 space-y-2">
+          <div className="flex flex-wrap items-center justify-center gap-1" dir="ltr">
+            {subBoards.map((_, bIdx) => {
+              const selectable = macroBoard[bIdx] === null && (activeBoardIndex === null || activeBoardIndex === bIdx);
+              const shown = (activeBoardIndex ?? zoomBoardIdx) === bIdx;
+              return (
+                <button
+                  key={bIdx}
+                  type="button"
+                  disabled={!selectable}
+                  onClick={() => setZoomBoardIdx(bIdx)}
+                  aria-pressed={shown}
+                  className={`min-h-[44px] min-w-[44px] rounded-xl text-xs font-black cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${shown ? 'bg-amber-400 text-slate-950' : 'bg-white/10 text-slate-200'}`}
+                >
+                  #{bIdx + 1}
+                </button>
+              );
+            })}
+          </div>
+          <div className="grid grid-cols-3 gap-2 max-w-[320px] mx-auto" dir="ltr">
+            {subBoards[activeBoardIndex ?? zoomBoardIdx].map((cellVal, cellIdx) => {
+              const bIdx = activeBoardIndex ?? zoomBoardIdx;
+              const available = macroBoard[bIdx] === null && cellVal === null && !(opponentMode === 'ai' && currentPlayer === 'O');
+              return (
+                <button
+                  key={cellIdx}
+                  type="button"
+                  disabled={!available}
+                  onClick={() => handleCellClick(bIdx, cellIdx)}
+                  className={`min-h-[64px] min-w-[44px] rounded-xl border flex items-center justify-center text-sm font-black ${available ? 'bg-slate-800 hover:bg-amber-400/20 border-amber-400/50 text-slate-300 cursor-pointer' : 'bg-slate-900/60 border-white/10 text-slate-500 cursor-not-allowed'}`}
+                >
+                  {cellVal === 'X' ? <AnimatedMarkX size="sm" /> : cellVal === 'O' ? <AnimatedMarkO size="sm" /> : cellIdx + 1}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* ========================================================================
           CELL CHALLENGE VOCABULARY QUESTION MODAL (On Every Cell Selection)
       ======================================================================== */}
@@ -1635,13 +1683,14 @@ export const LernstudioUltimateTicTacToeGame: React.FC<Props> = ({
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 z-[130] bg-slate-950/85 backdrop-blur-md flex items-center justify-center p-3 sm:p-5"
+            data-game-own-overlay
+            className="fixed inset-0 z-[130] bg-slate-950/85 backdrop-blur-md flex items-center justify-center p-3 sm:p-5 overflow-y-auto"
           >
             <motion.div
               initial={{ scale: 0.9, y: 16 }}
               animate={{ scale: 1, y: 0 }}
               exit={{ scale: 0.9, y: 16 }}
-              className="bg-slate-900 border-2 border-amber-400/60 rounded-3xl p-5 sm:p-6 max-w-md w-full space-y-4 text-center shadow-2xl text-white"
+              className="my-auto bg-slate-900 border-2 border-amber-400/60 rounded-3xl p-5 sm:p-6 max-w-md w-full space-y-4 text-center shadow-2xl text-white"
               dir={isRtl ? 'rtl' : 'ltr'}
             >
               {/* Header with Sub-board & Cell routing info */}
@@ -1669,7 +1718,7 @@ export const LernstudioUltimateTicTacToeGame: React.FC<Props> = ({
                         setVocabQuestion(null);
                         setQuestionFeedback(null);
                       }}
-                      className="p-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-slate-300 hover:text-white cursor-pointer"
+                      className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center p-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-slate-300 hover:text-white cursor-pointer"
                     >
                       <X className="w-4 h-4" />
                     </button>
@@ -1713,34 +1762,25 @@ export const LernstudioUltimateTicTacToeGame: React.FC<Props> = ({
                   }
 
                   return (
-                    <button
-                      key={ch.id}
-                      type="button"
-                      disabled={questionFeedback !== null}
-                      onClick={() => handleVocabAnswer(ch)}
-                      className={`w-full py-3.5 px-4 rounded-2xl border-2 font-black text-sm font-mono transition-all cursor-pointer flex items-center justify-between gap-2 ${btnStyle}`}
-                      dir="ltr"
-                    >
-                      <span className="truncate">{ch.german}</span>
-                      <span
-                        role="button"
-                        tabIndex={0}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          speakGermanText(ch.german, 0.88);
-                        }}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.stopPropagation();
-                            speakGermanText(ch.german, 0.88);
-                          }
-                        }}
-                        className="p-1.5 rounded-xl bg-black/30 hover:bg-amber-400 hover:text-slate-950 text-amber-300 transition-colors shrink-0"
+                    <div key={ch.id} className="flex items-stretch gap-2" dir="ltr">
+                      <button
+                        type="button"
+                        disabled={questionFeedback !== null}
+                        onClick={() => handleVocabAnswer(ch)}
+                        className={`flex-1 min-w-0 min-h-[44px] py-3.5 px-4 rounded-2xl border-2 font-black text-sm font-mono transition-all cursor-pointer flex items-center justify-between gap-2 ${btnStyle}`}
+                      >
+                        <span className="truncate">{ch.german}</span>
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={isRtl ? 'استمع للنطق' : 'Listen'}
+                        onClick={() => speakGermanText(ch.german, 0.88)}
+                        className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-2xl bg-black/30 hover:bg-amber-400 hover:text-slate-950 text-amber-300 transition-colors shrink-0 cursor-pointer"
                         title={isRtl ? 'استمع للنطق' : 'Listen'}
                       >
                         <Volume2 className="w-4 h-4" />
-                      </span>
-                    </button>
+                      </button>
+                    </div>
                   );
                 })}
               </div>
@@ -1773,14 +1813,14 @@ export const LernstudioUltimateTicTacToeGame: React.FC<Props> = ({
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 z-[110] bg-slate-950/85 backdrop-blur-md flex items-center justify-center p-4"
+            className="fixed inset-0 z-[110] bg-slate-950/85 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto"
           >
             <motion.div
               initial={{ scale: 0.85, y: 24 }}
               animate={{ scale: 1, y: 0 }}
               exit={{ scale: 0.85, y: 24 }}
               transition={{ type: 'spring', stiffness: 300, damping: 24 }}
-              className="bg-gradient-to-b from-slate-900 via-indigo-950 to-slate-950 border-2 border-amber-400 rounded-3xl p-6 sm:p-8 max-w-md w-full text-center space-y-5 shadow-2xl text-white"
+              className="my-auto bg-gradient-to-b from-slate-900 via-indigo-950 to-slate-950 border-2 border-amber-400 rounded-3xl p-6 sm:p-8 max-w-md w-full text-center space-y-5 shadow-2xl text-white"
               dir={isRtl ? 'rtl' : 'ltr'}
             >
               {matchVictory && (

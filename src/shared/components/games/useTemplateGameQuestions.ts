@@ -22,6 +22,91 @@ import {
 } from '../../../utils/lernstudioAudioUtils';
 import { speakGermanText, stopGermanSpeech } from '../../../utils/audioSpeechUtils';
 import { GameSetupConfig } from '../LernstudioGameSetupScreen';
+import { documentCoveredForGame, overlayInHiddenBranch } from '../../backNavigation';
+
+/** Pass12 P3-2: timer tick pause check shared by the 17 template
+ * games — covered (page/modal/hidden tab) ticks must not count
+ * down, penalise, or complete invisibly (Basket twin, pass11). */
+export function templateGameTimerCovered(): boolean {
+  return documentCoveredForGame();
+}
+
+/** Mobile08: cached variant for 40ms arcade loops (Balloon/Ninja) —
+ * the direct check is a full-DOM scan; 25x/sec was pass12 P3-8. */
+export function createGameCoveredCache(
+  ttlMs = 200,
+  isCovered: () => boolean = () => documentCoveredForGame(),
+): () => boolean {
+  let lastAt = -Infinity;
+  let lastValue = false;
+  return () => {
+    const t = Date.now();
+    if (t - lastAt < ttlMs) return lastValue;
+    lastAt = t;
+    lastValue = isCovered();
+    return lastValue;
+  };
+}
+
+/** Fix2 (crossB P2-1): covered check for a game whose OWN question
+ * modal is a `.fixed.inset-0` overlay (ClassroomBoard tile modal).
+ * documentCoveredForGame counted that modal as a cover, so the turn
+ * timer — which only runs while the tile is open — never ticked.
+ * Overlays the game marks `data-game-own-overlay` are its own surface,
+ * not a cover; any OTHER visible overlay (or a hidden tab) still
+ * pauses. Loading screens, pointer-events-none effect layers and
+ * hidden-branch overlays do not count (same rules as
+ * documentCoveredForGame). */
+export function gameCoveredIgnoringOwnOverlays(doc?: Document): boolean {
+  try {
+    const scope = doc ?? (typeof document !== 'undefined' ? document : null);
+    if (!scope) return false;
+    if ((scope as Document).hidden) return true;
+    if (typeof scope.querySelectorAll !== 'function') return false;
+    for (const overlay of Array.from(scope.querySelectorAll(
+      '.fixed.inset-0:not([data-loading-screen])'))) {
+      if (overlay.classList && overlay.classList.contains('pointer-events-none')) continue;
+      if (typeof overlay.hasAttribute === 'function'
+        && overlay.hasAttribute('data-game-own-overlay')) continue;
+      if (overlayInHiddenBranch(overlay)) continue;
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+/** Fix2 (crossB P3-1/P3-2): setTimeout that only fires while the game
+ * is uncovered. Bot/AI moves and Wheel turn advances scheduled with a
+ * plain timeout executed (score/sound/completion) behind a modal or
+ * drill-in page; deferring re-checks every retryMs until reveal, so
+ * the move happens visibly instead of being dropped or hidden. The
+ * returned cancel function clears the pending (re)try — callers store
+ * it where they stored the timeout id. `isCovered` injectable for
+ * tests. */
+export function scheduleWhenGameUncovered(
+  fn: () => void,
+  ms: number,
+  options?: { retryMs?: number; isCovered?: () => boolean },
+): () => void {
+  const retryMs = options?.retryMs ?? 250;
+  const isCovered = options?.isCovered ?? (() => documentCoveredForGame());
+  let cancelled = false;
+  let id: ReturnType<typeof setTimeout> | null = null;
+  const arm = (delay: number) => {
+    id = setTimeout(() => {
+      if (cancelled) return;
+      if (isCovered()) { arm(retryMs); return; }
+      fn();
+    }, delay);
+  };
+  arm(ms);
+  return () => {
+    cancelled = true;
+    if (id !== null) clearTimeout(id);
+  };
+}
 
 export interface TemplateChoice {
   id: string;
@@ -111,6 +196,66 @@ export function resolveTemplateTeamCount(gameConfig?: GameSetupConfig): number {
   return gameConfig?.gameMode === 'pvp_4teams' ? 4 : gameConfig?.gameMode === 'pvp_3teams' ? 3 : 2;
 }
 
+/**
+ * Review20 army24 #1 (P2): pre-answer speech must never reveal the answer.
+ * The template games auto-speak `speakText` on question show (and the
+ * speaker button speaks the same text), but the dynamic pool built it from
+ * `itemRef.german` unconditionally — for ar_to_de that IS the correct
+ * answer, for article questions it is "der Hund" (the article being
+ * asked), and for missing_letter it is the unmasked word. Mirror
+ * GameRunner's nonSpoilerSpeech / Balloon's article strip: speak only
+ * text the prompt already shows. Pure/testable.
+ */
+export function stripLeadingGermanArticle(text: string): string {
+  return String(text || '').replace(/^(der|die|das)\s+/i, '').trim();
+}
+
+export function resolveNonSpoilerSpeakText(q: {
+  type: string;
+  correctAnswer: string;
+  acceptedAnswers?: string[];
+  itemRef?: { german: string };
+  verbRef?: { infinitive: string };
+}): string {
+  // The unmasked word would give away the missing letter.
+  if (q.type === 'missing_letter') return '';
+  const candidate = (q.itemRef?.german || q.verbRef?.infinitive || '').trim();
+  // Grammar/custom questions carry no item/verb ref; their prompt can
+  // contain the answer (or its word order), so speak nothing pre-answer.
+  if (!candidate) return '';
+  // Article question: pronounce the noun only, never its article.
+  if (q.type === 'der_die_das') return stripLeadingGermanArticle(candidate);
+  const key = candidate.toLowerCase();
+  const answers = [q.correctAnswer, ...(q.acceptedAnswers || [])];
+  // ar_to_de (and any type whose answer is the German word itself):
+  // speaking the candidate speaks the correct choice.
+  if (answers.some((a) => String(a || '').trim().toLowerCase() === key)) return '';
+  return candidate;
+}
+
+/**
+ * Review20 army24 #5: duplicate team/student display names (two Ahmeds in
+ * individual-roster mode, or two identically named teams) used to overwrite
+ * each other in the `teamScores` payload map, silently losing a score.
+ * Keys stay the display name for the first team and gain a " (2)", " (3)"…
+ * suffix for repeats — in-game display names are unchanged, every score
+ * survives in the stored payload. Pure/testable.
+ */
+export function buildTeamScoresMap(names: string[], scores: number[]): Record<string, number> {
+  const map: Record<string, number> = {};
+  names.forEach((rawName, idx) => {
+    const name = String(rawName || '').trim() || `Team ${idx + 1}`;
+    let key = name;
+    let suffix = 2;
+    while (Object.prototype.hasOwnProperty.call(map, key)) {
+      key = `${name} (${suffix})`;
+      suffix += 1;
+    }
+    map[key] = scores[idx] ?? 0;
+  });
+  return map;
+}
+
 export interface TemplateGameEndOutcome {
   /** First-attempt accuracy >= 60%: the player genuinely passed. */
   passed: boolean;
@@ -132,17 +277,40 @@ export function decideTemplateGameEnd(accuracy: number): TemplateGameEndOutcome 
 }
 
 /**
+ * Army24 #9 (army-learning #2): whole-deck accuracy. The >=60% victory
+ * rule's denominator is ALL questions in the deck, not only the ones
+ * answered before hearts ran out — 3 correct + 2 wrong on a 10-question
+ * deck is 30%, not 60%. Unanswered questions count as not correct,
+ * exactly like the template recorder (Review16 #24). Attempts beyond the
+ * deck (repeat wrong taps) still count, hence max(attempts, deck).
+ */
+export function computeWholeDeckAccuracy(
+  correctAttempts: number,
+  totalAttempts: number,
+  totalQuestions?: number
+): number {
+  return computeTemplateGameAccuracy(
+    correctAttempts,
+    Math.max(totalAttempts, totalQuestions || 0)
+  );
+}
+
+/**
  * R15-17: running out of hearts/shields/mistakes ends the game, but it is
  * NOT an automatic failure — the >=60% victory rule applies to every
  * ending. Seven non-template games hardcoded passed:false on hearts-out,
- * so 7 correct + 3 wrong (70%) still failed. Same decision as finishing
- * the set, from the attempts made so far.
+ * so 7 correct + 3 wrong (70%) still failed. Army24 #9: the decision
+ * uses whole-deck accuracy (pass the deck size as totalQuestions), the
+ * same denominator the stored payload accuracy must use.
  */
 export function decideHeartsOutGameEnd(
   correctAttempts: number,
-  totalAttempts: number
+  totalAttempts: number,
+  totalQuestions?: number
 ): TemplateGameEndOutcome {
-  return decideTemplateGameEnd(computeTemplateGameAccuracy(correctAttempts, totalAttempts));
+  return decideTemplateGameEnd(
+    computeWholeDeckAccuracy(correctAttempts, totalAttempts, totalQuestions)
+  );
 }
 
 /**
@@ -414,7 +582,9 @@ export function useTemplateGameSession(
             id: q.id || `tpl_dyn_${idx}`,
             prompt: q.prompt,
             subPrompt: q.subPrompt,
-            speakText: q.itemRef?.german || q.verbRef?.infinitive || q.prompt,
+            // Army24 #1: never auto-speak/speaker-button the answer
+            // (ar_to_de word, article, unmasked missing-letter word).
+            speakText: resolveNonSpoilerSpeakText(q),
             emoji: q.emoji || q.itemRef?.emoji || '🎯',
             article: q.itemRef?.article,
             choices: finalOpts.map((opt, optIdx) => ({

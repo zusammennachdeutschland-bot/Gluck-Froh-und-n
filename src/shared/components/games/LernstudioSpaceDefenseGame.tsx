@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { LernstudioSet, LernstudioTheme, LernstudioGameCompletionPayload } from '../../../types/lernstudio';
 import { playLernstudioSound, playGermanVoiceFeedback } from '../../../utils/lernstudioAudioUtils';
-import { computeSpaceDefenseMaxScore, computeTemplateGameAccuracy, decideHeartsOutGameEnd, decideTemplateGameEnd, handleGameKeyActivate } from './useTemplateGameQuestions';
+import { buildTeamScoresMap, computeSpaceDefenseMaxScore, computeWholeDeckAccuracy, decideHeartsOutGameEnd, decideTemplateGameEnd, handleGameKeyActivate } from './useTemplateGameQuestions';
 import { speakGermanText } from '../../../utils/audioSpeechUtils';
 import { getLernstudioTranslations, getLocalizedSetTitle } from '../../../utils/lernstudioTranslations';
 import {
@@ -113,10 +113,12 @@ export const LernstudioSpaceDefenseGame: React.FC<Props> = ({
         gameMode: 'space_defense',
         score: Math.max(nextTeamScores.team1, nextTeamScores.team2),
         maxScore: computeSpaceDefenseMaxScore(total),
-        accuracy: totalRef.current > 0 ? Math.min(100, Math.round((correctRef.current / totalRef.current) * 100)) : 0,
+        // Army24 #9: stored accuracy is whole-deck, not answered-only.
+        accuracy: computeWholeDeckAccuracy(correctRef.current, totalRef.current, items.length),
         passed,
         durationSeconds: Math.max(1, Math.round((Date.now() - startedAtRef.current) / 1000)),
-        teamScores: playMode === 'teams' ? { [team1Label]: nextTeamScores.team1, [team2Label]: nextTeamScores.team2 } : undefined,
+        // Army24 #5: identical labels must not overwrite each other.
+        teamScores: playMode === 'teams' ? buildTeamScoresMap([team1Label, team2Label], [nextTeamScores.team1, nextTeamScores.team2]) : undefined,
         difficulty
       });
     },
@@ -135,7 +137,7 @@ export const LernstudioSpaceDefenseGame: React.FC<Props> = ({
     const initialShips: AlienShip[] = candidates.map((it, idx) => ({
       id: `${it.id}_${targetIndex}_${idx}`,
       item: it,
-      xPercent: Math.min(88, Math.max(12, 14 + idx * 24 + (rng() * 6 - 3))),
+      xPercent: Math.min(82, Math.max(18, 14 + idx * 24 + (rng() * 6 - 3))),
       yPercent: 22 + (idx % 2 === 0 ? 0 : 18) + (rng() * 8 - 4),
       color: SHIP_COLORS[idx % SHIP_COLORS.length],
       isTarget: it.id === targetItem.id,
@@ -199,7 +201,7 @@ export const LernstudioSpaceDefenseGame: React.FC<Props> = ({
 
       if (targetIndex + 1 >= items.length) {
         // OLD-12: victory gated on first-attempt accuracy >= 60%.
-        const end = decideTemplateGameEnd(computeTemplateGameAccuracy(correctRef.current, totalRef.current));
+        const end = decideTemplateGameEnd(computeWholeDeckAccuracy(correctRef.current, totalRef.current, items.length));
         if (end.showVictory) {
           setIsVictory(true);
           if (enableSoundFx) {
@@ -228,7 +230,7 @@ export const LernstudioSpaceDefenseGame: React.FC<Props> = ({
       setShields(nextShields);
       if (nextShields <= 0) {
         // R15-17: shields-out still wins at >=60% accuracy.
-        const end = decideHeartsOutGameEnd(correctRef.current, totalRef.current);
+        const end = decideHeartsOutGameEnd(correctRef.current, totalRef.current, items.length);
         if (end.showVictory) {
           setIsVictory(true);
           if (enableSoundFx) {
@@ -308,7 +310,7 @@ export const LernstudioSpaceDefenseGame: React.FC<Props> = ({
                 setPlayMode('solo');
                 handleRestart();
               }}
-              className={`px-2.5 py-1 rounded-lg transition-all cursor-pointer flex items-center gap-1 ${
+              className={`min-h-[44px] px-2.5 py-1 rounded-lg transition-all cursor-pointer flex items-center gap-1 ${
                 playMode === 'solo' ? 'bg-primary text-white shadow-xs' : 'text-slate-400 hover:text-white'
               }`}
             >
@@ -321,7 +323,7 @@ export const LernstudioSpaceDefenseGame: React.FC<Props> = ({
                 setPlayMode('teams');
                 handleRestart();
               }}
-              className={`px-2.5 py-1 rounded-lg transition-all cursor-pointer flex items-center gap-1 ${
+              className={`min-h-[44px] px-2.5 py-1 rounded-lg transition-all cursor-pointer flex items-center gap-1 ${
                 playMode === 'teams' ? 'bg-primary text-white shadow-xs' : 'text-slate-400 hover:text-white'
               }`}
             >

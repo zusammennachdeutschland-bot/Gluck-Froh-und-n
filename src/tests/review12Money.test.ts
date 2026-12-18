@@ -251,8 +251,11 @@ await check('P6 heal: a pre-existing bundleSize:0 advance discounts lessons once
   };
   const cycles = calculateDuePaymentCycles([student], [groupPriced], lessons8.slice(0, 6), [stranded]);
   assert.equal(cycles.length, 1);
-  assert.equal(cycles[0].amountDue, 1600);
-  assert.deepEqual(cycles[0].lessonIds, ['l3', 'l4', 'l5', 'l6'],
+  // FIX165-C settled-slot model: waived l1-l2 keep cycle slots, so
+  // cycle 1 (l1-l4) owes its unsettled half 800 now; l5-l6 wait for
+  // their own cycle to complete.
+  assert.equal(cycles[0].amountDue, 800);
+  assert.deepEqual(cycles[0].lessonIds, ['l3', 'l4'],
     '800 at 400/lesson waives the first two lessons');
 });
 

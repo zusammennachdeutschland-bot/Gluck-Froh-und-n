@@ -77,10 +77,10 @@ assert.ok(nav.includes('dockTabs.map'), 'single tab row');
 assert.ok(nav.includes('dir="ltr"'), 'dock direction pinned for geometry');
 assert.ok(nav.includes('ignoreScrollUntilRef'), 'page-switch scroll ignore');
 assert.ok(nav.includes('scrollElRef'), 'scroll container identity guard');
-assert.ok(nav.includes('bg-white/95') && nav.includes('dark:bg-black') && !nav.includes('dark:bg-black/85'), 'R20-visual12: light+dark dock surface, dark opaque');
+assert.ok(nav.includes('bg-white dark:bg-black') && !nav.includes('bg-white/95') && !nav.includes('dark:bg-black/85'), 'device dock fix: light+dark dock surface fully opaque');
 assert.ok(nav.includes("'bg-primary-fg text-primary'"), 'badge inverts on selected');
 assert.ok(nav.includes('shadow-[0_14px_36px'), 'shadow kept');
-assert.ok(nav.includes('dockScaleForProgress'), 'WhatsApp shrink kept (interpolated scaleX)');
+assert.ok(nav.includes('dockScaleForProgress'), 'WhatsApp shrink kept (interpolated uniform scale)');
 
 // Lernstudio flicker: no transition-all repaint storm, off-screen set
 // cards skip rendering, page wrapper has no permanent transform layer.

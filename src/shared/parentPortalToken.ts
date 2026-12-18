@@ -146,11 +146,28 @@ export interface ParentPortalTokenDoc {
 
 /** All students one token covers (family token or the single student). */
 export function getFamilyStudentIds(doc: ParentPortalTokenDoc): string[] {
-  if (Array.isArray(doc.studentIds) && doc.studentIds.length > 0) {
-    const ids = doc.studentIds.filter((id) => typeof id === 'string' && id.trim());
-    return ids.length > 0 ? ids : [doc.studentId];
+  const primary = typeof doc?.studentId === 'string' ? doc.studentId.trim() : '';
+  if (Array.isArray(doc?.studentIds) && doc.studentIds.length > 0) {
+    // Review20 army18: a malformed family doc (duplicate ids, blanks, or
+    // a primary studentId missing from studentIds) must not double-count
+    // a child in the picker or drop the primary child from their own
+    // link. Dedupe, trim, and keep the primary first (the doc contract).
+    const seen = new Set<string>();
+    const ids: string[] = [];
+    for (const raw of doc.studentIds) {
+      if (typeof raw !== 'string') continue;
+      const id = raw.trim();
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      ids.push(id);
+    }
+    if (primary && !seen.has(primary)) ids.unshift(primary);
+    else if (primary && ids[0] !== primary) {
+      return [primary, ...ids.filter((id) => id !== primary)];
+    }
+    return ids.length > 0 ? ids : primary ? [primary] : [];
   }
-  return [doc.studentId];
+  return primary ? [primary] : [];
 }
 
 /**
@@ -203,7 +220,23 @@ export function isParentPortalTokenDoc(value: unknown): value is ParentPortalTok
  * too: otherwise the ">48h" badge could never appear for exactly the
  * snapshots it exists for (F-P2-9).
  */
+/** Review20 fix3 (army18 P2-1): is this token doc a LIVE link covering
+ * the student? Missing/revoked/not-covering (removed from a family
+ * token on the paired device) all mean the local copy is dead and must
+ * never be shown/copied/sent/published as live. */
+export function isLivePortalTokenDocForStudent(
+  doc: ParentPortalTokenDoc | null | undefined,
+  studentId: string
+): boolean {
+  return Boolean(
+    doc && !doc.revoked && studentId && getFamilyStudentIds(doc).includes(studentId)
+  );
+}
+
 export const PARENT_PORTAL_STALE_AFTER_MS = 48 * 60 * 60 * 1000;
+
+/** Clock-skew allowance before a future stamp counts as malformed. */
+export const PORTAL_STAMP_FUTURE_SKEW_MS = 5 * 60 * 1000;
 
 export function isPortalSnapshotStale(
   lastUpdatedAt: string | null | undefined,
@@ -212,6 +245,10 @@ export function isPortalSnapshotStale(
   if (!lastUpdatedAt) return true;
   const t = new Date(lastUpdatedAt).getTime();
   if (Number.isNaN(t)) return true;
+  // Review20 army18: a far-future stamp (corrupt snapshot / wrong device
+  // clock at publish) read as "fresh" forever and suppressed the stale
+  // warning permanently. Beyond a small skew it is malformed = stale.
+  if (t - nowMs > PORTAL_STAMP_FUTURE_SKEW_MS) return true;
   return nowMs - t > PARENT_PORTAL_STALE_AFTER_MS;
 }
 
@@ -241,8 +278,14 @@ export function pickReusableParentPortalToken(
       getFamilyStudentIds(d).includes(studentId)
   );
   if (active.length === 0) return null;
-  const byCreatedDesc = [...active].sort((a, b) =>
-    String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
+  // Review20 army18: duplicate docs with equal/missing createdAt picked
+  // by Firestore return order — different devices could reuse (and
+  // revoke) different duplicates. Token tie-break makes the pick
+  // identical everywhere for the same doc set.
+  const byCreatedDesc = [...active].sort(
+    (a, b) =>
+      String(b.createdAt || '').localeCompare(String(a.createdAt || '')) ||
+      String(a.token).localeCompare(String(b.token))
   );
   const reuse =
     byCreatedDesc.find((d) => getFamilyStudentIds(d).length > 1) || byCreatedDesc[0];
@@ -250,6 +293,109 @@ export function pickReusableParentPortalToken(
     (d) => d.token !== reuse.token && getFamilyStudentIds(d).length <= 1
   );
   return { reuse, revoke };
+}
+
+/**
+ * Review20 army18: ONE student→token-doc map for every teacher surface.
+ * The management page built its own map last-doc-wins in Firestore
+ * return order, so with duplicate active docs it could display/copy/
+ * publish a different (older) link than create/reuse would pick.
+ * Active pick = pickReusableParentPortalToken (family first, newest,
+ * deterministic); revoked fallback = newest revoked (same tie-break),
+ * only where no active doc covers the student.
+ */
+export function buildTokensByStudentMap(
+  docs: ParentPortalTokenDoc[]
+): Map<string, ParentPortalTokenDoc> {
+  const map = new Map<string, ParentPortalTokenDoc>();
+  const valid = (docs || []).filter(
+    (d) => d && isValidParentPortalTokenFormat(d.token) && getFamilyStudentIds(d).length > 0
+  );
+  const covered = new Set<string>();
+  for (const d of valid) for (const id of getFamilyStudentIds(d)) covered.add(id);
+  for (const id of covered) {
+    const pick = pickReusableParentPortalToken(valid, id);
+    if (pick) map.set(id, pick.reuse);
+  }
+  const revoked = valid
+    .filter((d) => d.revoked)
+    .sort(
+      (a, b) =>
+        String(b.createdAt || '').localeCompare(String(a.createdAt || '')) ||
+        String(a.token).localeCompare(String(b.token))
+    );
+  for (const d of revoked) {
+    for (const id of getFamilyStudentIds(d)) {
+      if (!map.has(id)) map.set(id, d);
+    }
+  }
+  return map;
+}
+
+export type PortalTokenMutation =
+  | { kind: 'created' | 'regenerated'; studentId: string; token: string; ownerUid?: string }
+  | { kind: 'revoked'; studentId: string }
+  | { kind: 'merged'; keepToken: string; mergeToken?: string; studentIds: string[] };
+
+/**
+ * Review20 army18 (stale token after rotate): apply a mutation that the
+ * SERVER already accepted to the local doc list, so the UI never keeps
+ * showing/copying the pre-rotation link while the follow-up refresh is
+ * slow or fails. The refresh still overwrites with server truth.
+ * Detach semantics mirror the service: solo doc → revoked, family doc
+ * → student removed (siblings keep the link).
+ */
+export function applyPortalTokenMutation(
+  docs: ParentPortalTokenDoc[],
+  mutation: PortalTokenMutation,
+  nowIso: string = new Date().toISOString()
+): ParentPortalTokenDoc[] {
+  const detach = (list: ParentPortalTokenDoc[], studentId: string) =>
+    list.map((d) => {
+      if (!d || d.revoked) return d;
+      const plan = planArchivedStudentTokenCleanup(d, studentId);
+      if (plan.action === 'revoke') return { ...d, revoked: true };
+      if (plan.action === 'remove-from-family') {
+        return { ...d, studentIds: plan.remainingIds, studentId: plan.remainingIds[0] };
+      }
+      return d;
+    });
+  if (mutation.kind === 'revoked') return detach(docs || [], mutation.studentId);
+  if (mutation.kind === 'merged') {
+    const ids = [...new Set(mutation.studentIds.filter(Boolean))];
+    return (docs || []).map((d) => {
+      if (!d) return d;
+      if (d.token === mutation.keepToken) {
+        return { ...d, revoked: false, studentIds: ids, studentId: ids[0] || d.studentId };
+      }
+      if (mutation.mergeToken && d.token === mutation.mergeToken) {
+        return { ...d, revoked: true };
+      }
+      return d;
+    });
+  }
+  // created / regenerated: a regenerated link detaches the old docs
+  // first; a created link may be a reuse of an existing doc (then the
+  // list already holds it and nothing is detached).
+  const alreadyKnown = (docs || []).some(
+    (d) => d && d.token === mutation.token && !d.revoked
+  );
+  const base =
+    mutation.kind === 'regenerated' && !alreadyKnown
+      ? detach(docs || [], mutation.studentId)
+      : [...(docs || [])];
+  if (alreadyKnown) return base;
+  return [
+    ...base,
+    {
+      token: mutation.token,
+      studentId: mutation.studentId,
+      ownerUid: mutation.ownerUid || '',
+      createdAt: nowIso,
+      revoked: false,
+      lastSnapshotAt: null
+    }
+  ];
 }
 
 /** Result of verifying a sibling-merge before it revokes anything. */

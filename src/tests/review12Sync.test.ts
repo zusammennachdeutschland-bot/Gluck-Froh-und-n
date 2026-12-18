@@ -54,12 +54,18 @@ async function run() {
   console.log('✓ 10 restore-history quota write cannot roll back or misreport a restore');
 
   // ---------- 11: corrupt index refusal + index-before-delete ----------
+  // R20-fix3 (broad-sync #7): the locked save lives in the service;
+  // the hook must delegate to it (no bare index RMW in the hook).
   const hook = read('src/hooks/useAutomatedDailyBackup.ts');
-  const detailedAt = hook.indexOf('readAutoBackupSnapshotIndexDetailed()');
-  const corruptThrowAt = hook.indexOf('index is corrupt — refusing to overwrite');
-  const dataWriteAt = hook.indexOf('await storage.setItem(autoBackupSnapshotKey(todayStr), dataStr)');
-  const indexWriteAt = hook.indexOf('await storage.setItem(AUTO_BACKUP_HISTORY_INDEX_KEY, JSON.stringify(keptMetas))');
-  const deleteDroppedAt = hook.indexOf('await storage.removeItem(autoBackupSnapshotKey(dropped.date))');
+  assert.ok(hook.includes('await saveAutoBackupSnapshot({'), '11: hook delegates to locked save');
+  assert.ok(!hook.includes('JSON.stringify(keptMetas)'), '11: no unlocked index write in hook');
+  const svc = read('src/services/autoBackupSnapshots.ts');
+  const saveBody = svc.slice(svc.indexOf('export async function saveAutoBackupSnapshot'));
+  const detailedAt = saveBody.indexOf('readAutoBackupSnapshotIndexDetailedUnlocked()');
+  const corruptThrowAt = saveBody.indexOf('index is corrupt — refusing to overwrite');
+  const dataWriteAt = saveBody.indexOf('await storage.setItem(autoBackupSnapshotKey(params.date), params.data)');
+  const indexWriteAt = saveBody.indexOf('await storage.setItem(AUTO_BACKUP_HISTORY_INDEX_KEY, JSON.stringify(keptMetas))');
+  const deleteDroppedAt = saveBody.indexOf('await storage.removeItem(autoBackupSnapshotKey(dropped.date))');
   assert.ok(detailedAt >= 0 && corruptThrowAt > detailedAt, '11: detailed index read + corrupt refusal');
   assert.ok(corruptThrowAt < dataWriteAt, '11: corrupt index refuses BEFORE writing anything (no orphans)');
   assert.ok(dataWriteAt < indexWriteAt, '11: snapshot data written before the index points at it');

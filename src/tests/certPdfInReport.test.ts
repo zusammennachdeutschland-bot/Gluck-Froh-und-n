@@ -249,7 +249,10 @@ check('payment reminder send has a busy guard', () => {
   const nextFnAt = queueSrc.indexOf('const handleConfirmPaymentReminderSent', handlerAt);
   const handlerBody = queueSrc.slice(handlerAt, nextFnAt);
   assert.ok(handlerBody.includes('paymentReminderSendingRef.current'), 'Reminder handler must check the ref');
-  assert.ok(handlerBody.includes('pendingPaymentConfirm'), 'Reminder handler must also block while another reminder waits for confirmation');
+  // Review20 queue: unified anySendBusy() guard (includes
+  // pendingPaymentConfirm + send/group confirms) blocks the handler.
+  assert.ok(handlerBody.includes('if (anySendBusy()) return;'), 'Reminder handler must block while any send/confirmation is pending');
+  assert.ok(queueSrc.includes('pendingConfirmRef.current.payment'), 'anySendBusy includes the payment confirmation');
   assert.ok(handlerBody.includes('finally'), 'Reminder handler must release the guard in finally');
   assert.ok(handlerBody.includes("openWhatsAppUrl(buildWhatsAppUrl(phoneToUse, textToSend))"), 'Reminder must still open exactly one wa.me tab');
   assert.equal(
@@ -259,7 +262,7 @@ check('payment reminder send has a busy guard', () => {
   );
 });
 check('reminder buttons disable while sending or confirming', () => {
-  assert.ok(queueSrc.includes('disabled={!cycleContact.hasContact || isPending || isSendingPaymentReminder || Boolean(pendingPaymentConfirm)}'), 'Reminder button must disable while sending or while any reminder confirmation is pending');
+  assert.ok(queueSrc.includes('disabled={!cycleContact.hasContact || isPending || isSending || isSendingPaymentReminder || Boolean(pendingPaymentConfirm) || Boolean(pendingSendConfirm) || Boolean(pendingGroupSendConfirm)}'), 'Reminder button must disable while sending or while any confirmation is pending');
 });
 check('reminder is still recorded ONLY after the teacher confirms it', () => {
   assert.ok(queueSrc.includes('recordPaymentReminderSent'), 'Confirm handler must record the reminder');

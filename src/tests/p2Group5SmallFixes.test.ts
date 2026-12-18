@@ -103,9 +103,13 @@ check('P2-21: external-export reminder is overdue without an export or after 30 
 check('P2-21: backup failure is recorded and surfaced in the health center', () => {
   const hookSrc = read('src/hooks/useAutomatedDailyBackup.ts');
   assert.ok(hookSrc.includes('dl_auto_backup_last_failure'), 'hook must record the failure flag');
+  // Review20 backup: storage moved to services/autoBackupSnapshots;
+  // the hook delegates with retentionCount and the service prunes.
+  assert.ok(hookSrc.includes('await saveAutoBackupSnapshot({'), 'hook must delegate snapshot storage');
+  const svcSrc = read('src/services/autoBackupSnapshots.ts');
   assert.ok(
-    hookSrc.includes('pruneAutoBackupSnapshotMetas(mergedMetas, retentionCount)'),
-    'hook must apply the size cap'
+    svcSrc.includes('pruneAutoBackupSnapshotMetas(mergedMetas, params.retentionCount)'),
+    'service must apply the size cap'
   );
   assert.ok(hookSrc.includes('dl_backup_export_reminder_due'), 'hook must flag the export reminder');
   const healthSrc = read('src/components/DataHealthCenterModal.tsx');
@@ -123,7 +127,7 @@ check('P2-22: bottom-nav tabs are 44px targets with labels for assistive tech', 
   const src = read('src/components/BottomNav.tsx');
   assert.ok(src.includes('min-h-[44px]'), 'tab buttons must be at least 44px tall');
   assert.ok(src.includes('flex-1') && src.includes('min-w-0'), 'S7-72: tabs flex so all 8 fit 320px (44px at >=~380px)');
-  assert.ok(src.includes('aria-label={tab.label}'), 'tabs need an aria-label');
+  assert.ok(src.includes('aria-label={(tab as any).badge ? `${tab.label} (${(tab as any).badge})` : tab.label}'), 'tabs need an aria-label (badge folded in, mobile12)');
   assert.ok(src.includes("aria-current={isActive ? 'page' : undefined}"), 'the active tab needs aria-current');
   assert.ok(src.includes('focus-visible:ring-2'), 'focus must be visible via a focus-visible ring');
   assert.ok(src.includes('text-[10px]'), 'the count badge must be at least 10px');
@@ -164,7 +168,7 @@ check('Filled pill: one shared pill shifts lightly between tabs', () => {
   // Reduced motion: instant switch, no shift, no icon pop.
   assert.ok(src.includes('prefers-reduced-motion'), 'reduced-motion is respected');
   // Percentage geometry seats the pill correctly on first render too.
-  assert.ok(src.includes('pill.leftPercent'), 'pill left from geometry');
+  assert.ok(src.includes('pillShown.leftPercent'), 'pill left from geometry (army30 #13 last-visible)');
 });
 
 console.log('--- All P2 Group 5 Small Fixes Tests passed ---');

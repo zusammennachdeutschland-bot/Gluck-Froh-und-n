@@ -10,6 +10,7 @@ import {
   inferSetKind
 } from '../grammarEngine';
 import { GrammarPageImagesPanel } from './GrammarPageImagesPanel';
+import { isSafePublicImageUrl } from '../shortLinkSanitizer';
 import { X, Volume2, Search, Gamepad2, BookOpen, Printer, Snail, GraduationCap, HelpCircle, CheckCircle2 } from 'lucide-react';
 
 interface Props {
@@ -122,7 +123,7 @@ export const LernstudioWordsModal: React.FC<Props> = ({
       className="fixed inset-0 z-[120] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 overflow-hidden"
       dir={isRtl ? 'rtl' : 'ltr'}
     >
-      <div className="bg-surface border border-surface-border rounded-2xl w-full max-w-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
+      <div className="bg-surface border border-surface-border rounded-2xl w-full max-w-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90dvh]">
         {/* Header */}
         <div className="px-5 py-4 border-b border-surface-border flex items-center justify-between bg-surface shrink-0">
           <div className="flex items-center gap-3 min-w-0">
@@ -156,7 +157,8 @@ export const LernstudioWordsModal: React.FC<Props> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-2 rounded-xl text-text-muted hover:text-text-main hover:bg-surface-hover transition-colors cursor-pointer shrink-0"
+            aria-label={isRtl ? 'إغلاق' : 'Close'}
+            className="p-2 min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl text-text-muted hover:text-text-main hover:bg-surface-hover transition-colors cursor-pointer shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
@@ -168,7 +170,7 @@ export const LernstudioWordsModal: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => setActiveSection('vocab')}
-              className={`py-1.5 px-3 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+              className={`py-1.5 px-3 min-h-[44px] rounded-lg text-xs font-bold transition-all cursor-pointer ${
                 activeSection === 'vocab'
                   ? 'bg-surface text-primary shadow-2xs border border-surface-border'
                   : 'text-text-muted hover:text-text-main'
@@ -179,7 +181,7 @@ export const LernstudioWordsModal: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => setActiveSection('grammar')}
-              className={`py-1.5 px-3 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+              className={`py-1.5 px-3 min-h-[44px] rounded-lg text-xs font-bold transition-all cursor-pointer ${
                 activeSection === 'grammar'
                   ? 'bg-surface text-primary shadow-2xs border border-surface-border'
                   : 'text-text-muted hover:text-text-main'
@@ -201,13 +203,13 @@ export const LernstudioWordsModal: React.FC<Props> = ({
               placeholder={t.searchWordsPlaceholder}
               className={`w-full py-2 bg-background text-text-main rounded-xl border border-surface-border focus:outline-none focus:border-primary text-xs sm:text-sm font-medium ${
                 isRtl ? 'pr-9 pl-3' : 'pl-9 pr-3'
-              }`}
+              } min-h-[44px]`}
             />
           </div>
         </div>
 
         {/* Modal Body */}
-        <div className="p-3 sm:p-5 overflow-y-auto space-y-3 flex-1 min-h-[250px]">
+        <div className="p-3 sm:p-5 overflow-y-auto space-y-3 flex-1 min-h-0">
           {activeSection === 'vocab' ? (
             filteredItems.length === 0 ? (
               <div className="py-12 text-center text-text-muted text-xs sm:text-sm">
@@ -221,23 +223,23 @@ export const LernstudioWordsModal: React.FC<Props> = ({
                 >
                   <div className="space-y-1 min-w-0 flex-1">
                     <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-sm sm:text-base font-bold text-text-main tracking-wide" dir="ltr">
+                      <span className="text-sm sm:text-base font-bold text-text-main tracking-wide break-words min-w-0" dir="ltr">
                         {item.german}
                       </span>
                       <div className="inline-flex items-center gap-1">
                         <button
                           type="button"
                           onClick={() => handleSpeakGerman(item.german, 0.85)}
-                          className="p-1 rounded-lg text-primary/80 hover:text-primary hover:bg-primary/10 transition-colors cursor-pointer shrink-0"
-                          title={t.listenAudio}
+                          className="p-1 rounded-lg text-primary/80 hover:text-primary hover:bg-primary/10 transition-colors cursor-pointer shrink-0 min-h-[44px] min-w-[44px] inline-flex items-center justify-center"
+                          title={t.listenAudio} aria-label={t.listenAudio}
                         >
                           <Volume2 className="w-4 h-4" />
                         </button>
                         <button
                           type="button"
                           onClick={() => handleSpeakGerman(item.german, 0.6)}
-                          className="px-1.5 py-0.5 rounded-md text-amber-600 dark:text-amber-400 hover:bg-amber-500/10 transition-colors cursor-pointer shrink-0 text-[10px] font-bold border border-amber-500/20 inline-flex items-center gap-0.5"
-                          title="0.6x"
+                          className="px-1.5 py-0.5 rounded-md text-amber-600 dark:text-amber-400 hover:bg-amber-500/10 transition-colors cursor-pointer shrink-0 text-[10px] font-bold border border-amber-500/20 inline-flex items-center gap-0.5 min-h-[44px]"
+                          title="0.6x" aria-label="0.6x"
                         >
                           <Snail className="w-3 h-3" />
                           <span>0.6x</span>
@@ -256,7 +258,7 @@ export const LernstudioWordsModal: React.FC<Props> = ({
                     )}
                   </div>
 
-                  {item.imageUrl && (
+                  {item.imageUrl && isSafePublicImageUrl(item.imageUrl) && (
                     <img
                       src={item.imageUrl}
                       alt={item.german}
@@ -320,11 +322,11 @@ export const LernstudioWordsModal: React.FC<Props> = ({
                       </p>
                       {rule.table && rule.table.headers.length > 0 && (
                         <div className="overflow-x-auto pt-1" dir="ltr">
-                          <table className="w-full text-[11px] border-collapse border border-surface-border rounded-lg overflow-hidden">
+                          <table className="w-full min-w-[480px] text-[11px] border-collapse border border-surface-border rounded-lg overflow-hidden">
                             <thead>
                               <tr className="bg-surface">
                                 {rule.table.headers.map((h, hIdx) => (
-                                  <th key={hIdx} className="p-1.5 text-left font-bold text-text-main border-b border-surface-border">
+                                  <th scope="col" key={hIdx} className="p-1.5 text-left font-bold text-text-main border-b border-surface-border">
                                     {h}
                                   </th>
                                 ))}
@@ -368,8 +370,8 @@ export const LernstudioWordsModal: React.FC<Props> = ({
                           <button
                             type="button"
                             onClick={() => handleSpeakGerman(ex.german, 0.85)}
-                            className="p-1 rounded-lg text-primary/80 hover:text-primary hover:bg-primary/10 transition-colors cursor-pointer"
-                            title={t.listenAudio}
+                            className="p-1 rounded-lg text-primary/80 hover:text-primary hover:bg-primary/10 transition-colors cursor-pointer min-h-[44px] min-w-[44px] inline-flex items-center justify-center"
+                            title={t.listenAudio} aria-label={t.listenAudio}
                           >
                             <Volume2 className="w-3.5 h-3.5" />
                           </button>
@@ -401,7 +403,7 @@ export const LernstudioWordsModal: React.FC<Props> = ({
                       className="p-3 rounded-xl bg-surface-hover/50 border border-surface-border space-y-1.5"
                     >
                       <div className="flex items-center justify-between gap-2 text-xs font-bold text-text-main">
-                        <span dir="ltr">{exIdx + 1}. {ex.question}</span>
+                        <span dir="ltr" className="min-w-0 flex-1 break-words">{exIdx + 1}. {ex.question}</span>
                         <span className="text-[10px] px-1.5 py-0.5 rounded bg-surface border border-surface-border text-text-muted shrink-0">
                           {ex.type}
                         </span>
@@ -411,7 +413,7 @@ export const LernstudioWordsModal: React.FC<Props> = ({
                       )}
                       <div className="flex items-center gap-1.5 text-[11px] font-bold text-emerald-600 dark:text-emerald-400 pt-0.5">
                         <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                        <span dir="ltr">{ex.correctAnswer}</span>
+                        <span dir="ltr" className="min-w-0 break-words">{ex.correctAnswer}</span>
                       </div>
                     </div>
                   ))}
@@ -433,7 +435,7 @@ export const LernstudioWordsModal: React.FC<Props> = ({
             <button
               type="button"
               onClick={onStartGames}
-              className="py-2 px-3.5 rounded-xl bg-primary hover:bg-primary-hover text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-xs transition-colors"
+              className="py-2 px-3.5 min-h-[44px] rounded-xl bg-primary hover:bg-primary-hover text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-xs transition-colors"
             >
               <Gamepad2 className="w-4 h-4" />
               <span>{t.playGame}</span>
@@ -442,7 +444,7 @@ export const LernstudioWordsModal: React.FC<Props> = ({
             <button
               type="button"
               onClick={onStartTeach}
-              className="py-2 px-3 rounded-xl bg-surface-hover hover:bg-surface text-text-main border border-surface-border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+              className="py-2 px-3 min-h-[44px] rounded-xl bg-surface-hover hover:bg-surface text-text-main border border-surface-border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
             >
               <BookOpen className="w-4 h-4 text-primary" />
               <span>{t.teachMode}</span>
@@ -451,7 +453,7 @@ export const LernstudioWordsModal: React.FC<Props> = ({
             <button
               type="button"
               onClick={onStartWorksheet}
-              className="py-2 px-3 rounded-xl bg-surface-hover hover:bg-surface border border-surface-border text-text-main text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+              className="py-2 px-3 rounded-xl bg-surface-hover hover:bg-surface border border-surface-border text-text-main text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors min-h-[44px]"
             >
               <Printer className="w-4 h-4 text-primary" />
               <span>{t.printWorksheet}</span>
@@ -461,7 +463,7 @@ export const LernstudioWordsModal: React.FC<Props> = ({
           <button
             type="button"
             onClick={onClose}
-            className="py-2 px-4 rounded-xl bg-surface-hover hover:bg-surface text-text-muted hover:text-text-main text-xs font-bold border border-surface-border cursor-pointer transition-colors shrink-0"
+            className="py-2 px-4 min-h-[44px] rounded-xl bg-surface-hover hover:bg-surface text-text-muted hover:text-text-main text-xs font-bold border border-surface-border cursor-pointer transition-colors shrink-0"
           >
             {isRtl ? 'إغلاق' : 'Close'}
           </button>

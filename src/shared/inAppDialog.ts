@@ -58,7 +58,8 @@ export function inAppConfirm(message: string): Promise<boolean> {
     overlay.setAttribute('data-inapp-confirm', 'true');
     overlay.style.cssText =
       'position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,0.6);' +
-      'display:flex;align-items:center;justify-content:center;padding:16px;';
+      'display:flex;align-items:center;justify-content:center;' +
+      'padding:calc(16px + env(safe-area-inset-top,0px)) calc(16px + env(safe-area-inset-right,0px)) calc(16px + env(safe-area-inset-bottom,0px)) calc(16px + env(safe-area-inset-left,0px));';
 
     const card = document.createElement('div');
     card.setAttribute('role', 'alertdialog');
@@ -72,6 +73,7 @@ export function inAppConfirm(message: string): Promise<boolean> {
     card.style.cssText =
       `background:${SURFACE};color:${TEXT};border:1px solid ${BORDER};` +
       'border-radius:16px;max-width:384px;width:100%;padding:20px;' +
+      'max-height:calc(100dvh - 32px - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px));overflow-y:auto;overscroll-behavior:contain;' +
       'box-shadow:0 20px 50px rgba(0,0,0,0.35);font-family:inherit;';
 
     const body = document.createElement('p');

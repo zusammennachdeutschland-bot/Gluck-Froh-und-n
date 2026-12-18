@@ -268,12 +268,14 @@ async function testUpdaterPaging(): Promise<void> {
     'the shared releases URL must request 100 per page (was 10)'
   );
 
-  // The newest usable APK build sits on page 2, past 12 non-APK releases
-  // on page 1 — the old per_page=10 check could never have seen it.
+  // The newest usable APK build sits on page 2, past a full page of
+  // non-APK releases on page 1 — the old per_page=10 check could
+  // never have seen it. (Page 1 must be FULL: a short page is the
+  // last page under GitHub pagination, fix3 broad-sync #8.)
   {
     const calls: string[] = [];
     const pages = new Map([
-      [1, { ok: true, data: Array.from({ length: 12 }, (_, i) => release(`v9.${i}.0`)) }],
+      [1, { ok: true, data: Array.from({ length: 100 }, (_, i) => release(`v9.${i}.0`)) }],
       [2, { ok: true, data: [release('apk-450')] }]
     ]);
     const res = await checkForAppUpdate(743, pagedFetch(pages, calls));
@@ -282,7 +284,7 @@ async function testUpdaterPaging(): Promise<void> {
       assert.equal(res.latest.runNumber, 450, 'newest usable build is apk-450');
       assert.equal(res.latest.versionCode, VERSION_CODE_BASE + 450);
     }
-    assert.equal(calls.length, 2, 'check must stop at the first page holding a usable release');
+    assert.equal(calls.length, 2, 'check stops once a newer build is found');
     assert.ok(calls[0].includes('per_page=100&page=1'), 'page 1 requested with per_page=100');
     assert.ok(calls[1].includes('per_page=100&page=2'), 'page 2 requested with per_page=100');
   }
@@ -309,14 +311,14 @@ async function testUpdaterPaging(): Promise<void> {
     assert.equal(calls.length, 1, 'a usable release on page 1 must not page further');
   }
 
-  // Short page with no usable release: the walk continues to the next
-  // page and ends on the empty page after it.
+  // Short page with no usable release: that IS the last page
+  // (GitHub pagination), so up-to-date is proven in one fetch.
   {
     const calls: string[] = [];
     const pages = new Map([[1, { ok: true, data: [release('v1.0.0'), release('v1.0.1')] }]]);
     const res = await checkForAppUpdate(743, pagedFetch(pages, calls));
     assert.deepEqual(res, { status: 'up-to-date', latest: null });
-    assert.equal(calls.length, 2, 'a short page does not end the walk; the empty page does');
+    assert.equal(calls.length, 1, 'a short page ends the walk (last page)');
   }
 
   // Empty first page: up-to-date, one fetch.
@@ -331,7 +333,7 @@ async function testUpdaterPaging(): Promise<void> {
   {
     const calls: string[] = [];
     const pages = new Map([
-      [1, { ok: true, data: [release('v1.0.0')] }],
+      [1, { ok: true, data: Array.from({ length: 100 }, (_, i) => release(`v6.${i}.0`)) }],
       [2, { ok: false, data: [] }]
     ]);
     const res = await checkForAppUpdate(743, pagedFetch(pages, calls));
@@ -340,7 +342,8 @@ async function testUpdaterPaging(): Promise<void> {
   }
 
   // The walk is capped: endless full pages of unusable releases stop at
-  // MAX_RELEASE_PAGES and report up-to-date rather than looping forever.
+  // MAX_RELEASE_PAGES and report check-incomplete (cross-fix P3-8:
+  // cap exhaustion is not proof of up-to-date), never looping forever.
   {
     const calls: string[] = [];
     const neverEnding = (async (input: string) => {
@@ -352,7 +355,7 @@ async function testUpdaterPaging(): Promise<void> {
       };
     }) as never;
     const res = await checkForAppUpdate(743, neverEnding);
-    assert.deepEqual(res, { status: 'up-to-date', latest: null });
+    assert.deepEqual(res, { status: 'check-incomplete', latest: null });
     assert.equal(calls.length, MAX_RELEASE_PAGES, 'walk must stop at the page cap');
   }
   console.log('✓ [OLD-C6] updater finds builds past page 1 and stops at the page cap');

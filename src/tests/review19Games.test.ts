@@ -9,8 +9,8 @@
  * now follow the same >=60% decision as their fanfare/`passed` payload.
  *
  * Also pins the dock smooth-shrink fix (Abdo: "الشريط بيصغر ببطء" /
- * make it ناعم): transform scaleX + counter-scaled icons, never a
- * width/layout transition.
+ * make it ناعم): uniform transform scale (width+height together,
+ * 2026-12-18 device bug), never a width/layout transition.
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -23,7 +23,6 @@ import {
 } from '../shared/components/games/useTemplateGameQuestions';
 import {
   DOCK_COMPACT_SCALE,
-  DOCK_ICON_COUNTER_SCALE,
   DOCK_MORPH_SCROLL_PX,
 } from '../utils/dockMorph';
 
@@ -120,14 +119,12 @@ assert.ok(trophyCount >= 25, `audited all game trophies (found ${trophyCount})`)
 
 // --- Dock smooth shrink: transform only, icons undistorted ---
 assert.ok(Math.abs(DOCK_COMPACT_SCALE - 70 / 92) < 1e-9, 'compact visual size = old 70% of 92%');
-assert.ok(
-  Math.abs(DOCK_COMPACT_SCALE * DOCK_ICON_COUNTER_SCALE - 1) < 1e-9,
-  'icon counter-scale exactly cancels dock scale'
-);
+assert.ok(DOCK_COMPACT_SCALE < 1, 'compact scale shrinks both axes uniformly');
 assert.equal(DOCK_MORPH_SCROLL_PX, 120, 'full shrink over 120px of scroll');
 const nav = read('../components/BottomNav.tsx');
-assert.ok(nav.includes('dockScaleForProgress(progress)'), 'dock shrinks via interpolated scaleX');
-assert.ok(nav.includes('dockIconScaleForProgress(progress)'), 'icons counter-scaled');
+assert.ok(nav.includes('scale(${dockScaleForProgress(progress)'), 'dock shrinks via interpolated uniform scale');
+assert.ok(!nav.includes('scaleX('), 'no scaleX-only shrink (height stayed full/distorted)');
+assert.ok(!nav.includes('dockIconScaleForProgress'), 'icons shrink with dock, no counter-scale');
 assert.ok(!/transition:[^}]*width/.test(nav), 'no width/layout transition (jank source)');
 assert.ok(nav.includes('width: DOCK_FULL_WIDTH'), 'dock width never animates');
 assert.ok(!nav.includes('backdrop-blur') && !nav.includes('BackdropFilter'), 'no backdrop blur over scroll');

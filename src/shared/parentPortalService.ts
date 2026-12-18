@@ -121,23 +121,34 @@ export function removeLocalParentPortalToken(studentId: string): void {
  * caller falls back to whatever the local map already holds).
  */
 let lastTokenRefreshAtMs = 0;
+let tokenRefreshInFlight: Promise<number> | null = null;
 export const PORTAL_TOKEN_REFRESH_THROTTLE_MS = 60 * 1000;
 
 export async function refreshLocalParentPortalTokensFromFirestore(
   opts?: { force?: boolean }
 ): Promise<number> {
   if (typeof window === 'undefined') return 0;
+  // Review20 army18: single-flight — a burst of sends/publishes each
+  // fired its own token query, and the throttle stamp was set BEFORE
+  // the read, so one failed/offline attempt suppressed retries for a
+  // full minute and kept serving the pre-rotation (stale) token.
+  if (tokenRefreshInFlight) return tokenRefreshInFlight;
   const now = Date.now();
   if (!opts?.force && now - lastTokenRefreshAtMs < PORTAL_TOKEN_REFRESH_THROTTLE_MS) return 0;
-  lastTokenRefreshAtMs = now;
-  try {
-    const uid = auth?.currentUser?.uid || '';
-    if (!uid) return 0;
-    const docs = await listParentPortalTokens(uid);
-    return syncLocalParentPortalTokens(docs);
-  } catch {
-    return 0;
-  }
+  tokenRefreshInFlight = (async () => {
+    try {
+      const uid = auth?.currentUser?.uid || '';
+      if (!uid) return 0;
+      const docs = await listParentPortalTokens(uid);
+      lastTokenRefreshAtMs = Date.now();
+      return syncLocalParentPortalTokens(docs);
+    } catch {
+      return 0;
+    } finally {
+      tokenRefreshInFlight = null;
+    }
+  })();
+  return tokenRefreshInFlight;
 }
 
 /**
@@ -701,12 +712,15 @@ export async function listParentPortalTokens(
   return out;
 }
 
-/** Read one token doc by token (for the profile-modal "last update" line). */
-export async function getParentPortalTokenDoc(
+/** Read one token doc by token. THROWS on a failed read so callers can
+ * tell "doc is gone/revoked" (null / revoked) apart from "could not
+ * verify" (network) — the profile must never treat an unverifiable
+ * local token as live, nor delete a live one on a network blip. */
+export async function getParentPortalTokenDocStrict(
   token: string
 ): Promise<ParentPortalTokenDoc | null> {
   if (!isValidParentPortalTokenFormat(token)) return null;
-  try {
+  {
     const snap = await getDoc(doc(db, 'parent_portal_tokens', token));
     if (!snap.exists()) return null;
     const raw = snap.data() || {};
@@ -725,6 +739,15 @@ export async function getParentPortalTokenDoc(
           }
         : {})
     };
+  }
+}
+
+/** Read one token doc by token (for the profile-modal "last update" line). */
+export async function getParentPortalTokenDoc(
+  token: string
+): Promise<ParentPortalTokenDoc | null> {
+  try {
+    return await getParentPortalTokenDocStrict(token);
   } catch {
     return null;
   }
@@ -1049,7 +1072,20 @@ export function hasSameDayPaidRecord(
  * (the publisher hook does).
  */
 export function hashParentPortalSnapshot(snapshot: ParentPortalSnapshotDoc): string {
-  const json = JSON.stringify({ ...snapshot, lastUpdatedAt: undefined });
+  // Review20 army18 (malformed DTO): a snapshot carrying NaN/Infinity
+  // hashed identically to one carrying null (JSON collapses both), so
+  // the dedupe could skip a real change; BigInt/circular values threw
+  // and killed the publish pass. Mark non-JSON values distinctly.
+  const seen = new WeakSet<object>();
+  const json = JSON.stringify({ ...snapshot, lastUpdatedAt: undefined }, (_key, value) => {
+    if (typeof value === 'number' && !Number.isFinite(value)) return `__nonfinite_${value}`;
+    if (typeof value === 'bigint') return `__bigint_${value.toString()}`;
+    if (value && typeof value === 'object') {
+      if (seen.has(value)) return '__circular';
+      seen.add(value);
+    }
+    return value;
+  });
   let hash = 0x811c9dc5;
   for (let i = 0; i < json.length; i += 1) {
     hash ^= json.charCodeAt(i);
@@ -1130,7 +1166,13 @@ export async function publishParentPortalSnapshot(
     onError?.(new Error('quota cooldown active'));
     return false;
   }
-  const token = tokenOverride || getLocalParentPortalToken(snapshot.studentId);
+  // Review20 army18: never stamp a snapshot with a malformed override
+  // token (stale/garbage caller value) — fall back to the local map /
+  // server refresh path instead of publishing under a dead stamp.
+  const token =
+    tokenOverride && isValidParentPortalTokenFormat(tokenOverride)
+      ? tokenOverride
+      : getLocalParentPortalToken(snapshot.studentId);
   if (!token) {
     // S9 (sixth pass): the local map is only a cache, refreshed before on
     // management-page load alone — a token created/regenerated on the

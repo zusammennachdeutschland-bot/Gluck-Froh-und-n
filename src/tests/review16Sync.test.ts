@@ -36,8 +36,9 @@ async function run() {
   const { storage } = storageMod;
   storageMod.__setSimulatePrimaryDbForTests(true);
   const withFastFlush = async <T>(fn: () => Promise<T>): Promise<T> => {
-    const timer = setInterval(() => { void storage.flushPendingWrites(); }, 5);
-    try { return await fn(); } finally { clearInterval(timer); await storage.flushPendingWrites(); }
+    // R20-syncfix: flush rethrows write failures; fn's result is asserted.
+    const timer = setInterval(() => { void storage.flushPendingWrites().catch(() => {}); }, 5);
+    try { return await fn(); } finally { clearInterval(timer); try { await storage.flushPendingWrites(); } catch { /* asserted via fn */ } }
   };
   const fastSet = async (key: string, value: unknown) => {
     const p = storage.setItem(key, value);

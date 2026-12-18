@@ -310,24 +310,23 @@ async function runAppUpdateTests() {
   console.log('Testing [AU-08] download size from release metadata...');
   const sizedFetch = (data: unknown, ok = true) =>
     (async () => ({ ok, status: ok ? 200 : 500, json: async () => data })) as never;
-  const sizedReleases = [
-    release('apk-462', {
-      assets: [
-        {
-          name: APK_ASSET_NAME,
-          browser_download_url:
-            'https://github.com/zusammennachdeutschland-bot/Gluck-Froh-und-n/releases/download/apk-462/app-release.apk',
-          size: 8743346
-        } as never
-      ]
-    }),
-    release('apk-447')
-  ];
-  assert.equal(await fetchApkAssetSize('apk-462', sizedFetch(sizedReleases)), 8743346);
-  assert.equal(await fetchApkAssetSize('apk-447', sizedFetch(sizedReleases)), null);
-  assert.equal(await fetchApkAssetSize('apk-999', sizedFetch(sizedReleases)), null);
-  assert.equal(await fetchApkAssetSize('apk-462', sizedFetch(sizedReleases, false)), null);
-  assert.equal(await fetchApkAssetSize('apk-462', sizedFetch({ not: 'an array' })), null);
+  // R20-syncfix: fetchApkAssetSize queries /releases/tags/<tag>
+  // (single release object), not page 1 of the releases list.
+  const sizedRelease = release('apk-462', {
+    assets: [
+      {
+        name: APK_ASSET_NAME,
+        browser_download_url:
+          'https://github.com/zusammennachdeutschland-bot/Gluck-Froh-und-n/releases/download/apk-462/app-release.apk',
+        size: 8743346
+      } as never
+    ]
+  });
+  assert.equal(await fetchApkAssetSize('apk-462', sizedFetch(sizedRelease)), 8743346);
+  assert.equal(await fetchApkAssetSize('apk-447', sizedFetch(sizedRelease)), null);
+  assert.equal(await fetchApkAssetSize('apk-999', sizedFetch(sizedRelease)), null);
+  assert.equal(await fetchApkAssetSize('apk-462', sizedFetch(sizedRelease, false)), null);
+  assert.equal(await fetchApkAssetSize('apk-462', sizedFetch([{ not: 'an object' }])), null);
   assert.equal(
     await fetchApkAssetSize('apk-462', (async () => {
       throw new Error('offline');
@@ -626,6 +625,32 @@ async function runAppUpdateTests() {
   // the next throttled check re-shows the banner + badge after 7 days.
   assert.ok(appSrc.includes('isUpdateAlertDismissed'), 'watcher gates the pending alert on the dismiss check');
   console.log('✅ [AU-12] Dismiss is quiet for 7 days, then one reminder; re-dismiss restarts the clock');
+
+  // FIX165-F (review08 P3-1): size fetch times out (null, not a wedge),
+  // stale size replies are generation-guarded, Wi-Fi watch starts
+  // before the size fetch, Cancel during the fetch is honoured.
+  {
+    let sawSignal = false;
+    const hangingFetch = ((_url: string, init?: { signal?: AbortSignal }) =>
+      new Promise((_resolve, reject) => {
+        sawSignal = !!init?.signal;
+        init?.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+      })) as never;
+    const t0 = Date.now();
+    assert.equal(await fetchApkAssetSize('apk-462', hangingFetch, 25), null, 'hung size fetch returns null on timeout');
+    assert.ok(sawSignal, 'size fetch passes an AbortSignal');
+    assert.ok(Date.now() - t0 < 5000, 'size fetch timeout is bounded');
+    const card = readFileSync(join(repoRoot, 'src', 'components', 'AppUpdateCard.tsx'), 'utf8');
+    assert.ok(card.includes('apkCheckGenRef'), 'stale size reply generation guard');
+    assert.ok(card.includes('if (apkCheckGenRef.current === checkGen) setDownloadSizeBytes(size)'));
+    const dl = card.slice(card.indexOf('handleDownloadAndInstallInner'));
+    assert.ok(
+      dl.indexOf('watchWifiOnlyDuringDownload') < dl.indexOf('await fetchApkAssetSize(latest.tag)'),
+      'Wi-Fi watch starts before the size fetch'
+    );
+    assert.ok(card.includes('apkCancelRef'), 'cancel during size fetch honoured');
+  }
+  console.log('✅ [FIX165-F] APK size timeout + stale-size/Wi-Fi/cancel guards');
 
   console.log('================================================================================');
   console.log('🎉 ALL IN-APP UPDATER TESTS PASSED!');

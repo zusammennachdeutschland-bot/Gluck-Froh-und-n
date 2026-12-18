@@ -18,6 +18,14 @@ import { hasGrammarContent, getGrammarLessonExercises, shuffleGrammarExerciseFor
 
 export const WORKSHEET_BUILD_ID = 'ws-8';
 
+/** Army-learning #4: only strict inline raster data URLs may reach
+ * worksheet HTML (injected via innerHTML) — `data:image/png" onerror=…`
+ * must never break out of the src attribute. */
+export function isSafeWorksheetImageUrl(value: unknown): boolean {
+  return typeof value === 'string' &&
+    /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i.test(value.trim());
+}
+
 export const A4_PAGE_WIDTH_PX = 794;
 export const A4_PAGE_HEIGHT_PX = 1123;
 export const PAGE_PADDING_TOP_PX = 28;
@@ -1205,7 +1213,7 @@ export function buildWorksheetData(
   // -------------------------------------------------------------
   if (options.includePictures !== false && validItems.length >= 3) {
     const picEligible = validItems.filter((i) => {
-      if (i.imageUrl && i.imageUrl.startsWith('data:image')) return true;
+      if (i.imageUrl && isSafeWorksheetImageUrl(i.imageUrl)) return true;
       if (i.emoji && i.emoji.trim()) return true;
       if (isNumberSet && extractNumeralForItem(i)) return true;
       return false;
@@ -1229,7 +1237,7 @@ export function buildWorksheetData(
         return {
           number: idx + 1,
           imageUrl:
-            item.imageUrl && item.imageUrl.startsWith('data:image') ? item.imageUrl : undefined,
+            item.imageUrl && isSafeWorksheetImageUrl(item.imageUrl) ? item.imageUrl : undefined,
           emoji: numeralBadge ? undefined : normEmoji.text || undefined,
           numeralBadge,
           correctWord,
@@ -2431,7 +2439,7 @@ export function buildWorksheetBlocks(
         .map((p) => {
           answersList.push(`${p.number}) ${p.correctWord}`);
           const visualContent = p.imageUrl
-            ? `<img src="${p.imageUrl}" alt="picture" style="max-height: 46px; max-width: 100%; object-fit: contain;" />`
+            ? `<img src="${escapeHtml(p.imageUrl)}" alt="picture" style="max-height: 46px; max-width: 100%; object-fit: contain;" />`
             : p.numeralBadge
             ? `<span class="numeral-badge">${escapeHtml(p.numeralBadge)}</span>`
             : `<span style="font-size: 34px; letter-spacing: 0px;">${escapeHtml(p.emoji || '📷')}</span>`;

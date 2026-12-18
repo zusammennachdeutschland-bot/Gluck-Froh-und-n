@@ -233,4 +233,101 @@ check('print documents carry no inline script/handlers (CSP would block them)', 
   console.log(`ok ${n} - wirePrintWindow behaviour (auto-print/buttons/close)`);
 }
 
+
+check('CSP mirrors: vercel == server.ts == build meta (mod frame-ancestors), release-assets allowed', () => {
+  assert.ok(directive('connect-src').includes('https://release-assets.githubusercontent.com'),
+    'OTA bundle download redirects github.com -> release-assets; connect-src must allow it');
+  const server = read('server.ts');
+  const serverCsp = /setHeader\('Content-Security-Policy',\s*"([^"]+)"\)/.exec(server)![1];
+  assert.equal(serverCsp, csp, 'server.ts CSP must mirror vercel.json exactly');
+  const vite = read('vite.config.ts');
+  const metaCsp = /const META_CSP =\s*"([^"]+)"/.exec(vite)![1];
+  assert.equal(metaCsp, csp.replace("frame-ancestors 'self'; ", ''),
+    'build-time meta CSP (Android/Electron) must mirror vercel minus frame-ancestors');
+  assert.ok(vite.includes("apply: 'build'"), 'meta CSP is build-only so dev/HMR still works');
+  assert.ok(vite.includes('http-equiv="Content-Security-Policy"'));
+});
+
+check('cache headers: hashed assets immutable, entry/sw/manifest no-cache (vercel + server)', () => {
+  const bySource = new Map(vercel.headers.map((b: any) => [b.source,
+    Object.fromEntries(b.headers.map((h: any) => [h.key, h.value]))]));
+  assert.match(bySource.get('/assets/(.*).js')['Cache-Control'], /immutable/);
+  assert.match(bySource.get('/assets/(.*).css')['Cache-Control'], /immutable/);
+  for (const src of ['/index.html', '/sw.js', '/manifest.webmanifest']) {
+    assert.equal(bySource.get(src)['Cache-Control'], 'no-cache', src);
+  }
+  const server = read('server.ts');
+  assert.ok(server.includes('max-age=31536000, immutable'));
+  assert.ok(server.includes("app.get(['/server.cjs', '/server.cjs.map']"),
+    'self-hosted server must not serve its own bundle from dist');
+});
+
+check('dist/server.cjs does not statically require the vite devDependency', () => {
+  const server = read('server.ts');
+  assert.ok(!/^import .* from 'vite';/m.test(server), 'static vite import breaks prod-only install');
+  assert.ok(server.includes("await import('vite')"), 'vite loaded lazily in the dev branch only');
+  const pkg = JSON.parse(read('package.json'));
+  assert.ok(pkg.devDependencies.vite && !pkg.dependencies.vite);
+});
+
+check('dead public assets stripped from dist/OTA/APK/Electron', () => {
+  const vite = read('vite.config.ts');
+  for (const dead of ['logo.svg', 'alsunLogo.svg', 'asset_provenance.json']) {
+    assert.ok(vite.includes(dead), `vite strip list missing ${dead}`);
+  }
+  const ota = read('scripts/make-ota-bundle.mjs');
+  assert.ok(ota.includes("rel === 'alsunLogo.svg'"));
+  assert.ok(ota.includes("rel === 'assets/games/asset_provenance.json'"));
+  const pkg = JSON.parse(read('package.json'));
+  for (const excl of ['!dist/logo.svg', '!dist/alsunLogo.svg', '!dist/assets/games/asset_provenance.json']) {
+    assert.ok(pkg.build.files.includes(excl), `electron-builder files missing ${excl}`);
+  }
+});
+
+check('Electron: GPU flags, atomic vault, bounded bodies, load failure, notification hang', () => {
+  const main = read('electron/main.cjs');
+  assert.ok(!main.includes("appendSwitch('ignore-gpu-blocklist')"), 'must respect GPU blocklist');
+  assert.ok(main.includes('GLUCK_DISABLE_GPU'));
+  assert.ok(main.includes("process.platform === 'linux'"), 'VAAPI/Ozone gated to Linux');
+  assert.ok(main.includes('setAppUserModelId'));
+  // Atomic vault: both saves go through tmp+fsync+rename, no direct write.
+  assert.ok(main.includes('writeVaultFileAtomic(vaultPath, encryptedBuf)'));
+  assert.ok(main.includes('writeVaultFileAtomic(getZoomEncryptedVaultPath(), encryptedBuf)'));
+  assert.ok(main.includes('fs.renameSync(tmpPath, vaultPath)'));
+  assert.ok(!/writeFileSync\((vaultPath|getZoomEncryptedVaultPath\(\))/.test(main));
+  // Bounded upstream bodies on both Grain and Zoom paths.
+  assert.ok(main.includes('readBoundedResponseText(response)'));
+  assert.ok(main.includes('readBoundedResponseText(resp)'));
+  assert.equal(main.split('await response.text()').length - 1, 1, 'only the bounded helper fallback may call .text()');
+  assert.ok(!main.includes('await resp.text()'));
+  assert.ok(main.includes('RESPONSE_TOO_LARGE'));
+  // Load failure surfaces instead of a hidden window; show fallback exists.
+  assert.ok(main.includes("on('did-fail-load'"));
+  assert.ok(main.includes('setTimeout(showMainWindow, 10000)'));
+  // serviceWorker.ready bound so the Notification fallback can run on file://.
+  assert.ok(main.includes('__gluckReadyBounded'));
+  assert.ok(main.includes('serviceWorker.ready timeout'));
+});
+
+check('FIX165-F: Electron win icon exists, OTA skips it, firebase.json targets named DB', () => {
+  const pkg = JSON.parse(read('package.json'));
+  assert.equal(pkg.build.win.icon, 'public/icon.ico');
+  // Binary icon.ico cannot ride the text-only connector push; it is
+  // generated from icon.png by scripts/ensure_icon_ico.cjs (prepare).
+  execFileSync('node', ['scripts/ensure_icon_ico.cjs'], { encoding: 'utf8' });
+  const ico = readFileSync('public/icon.ico');
+  assert.ok(ico.length > 1000, 'icon.ico is a real file');
+  assert.equal(ico.readUInt16LE(0), 0, 'ICO reserved field');
+  assert.equal(ico.readUInt16LE(2), 1, 'ICO type = icon');
+  assert.ok(ico.readUInt16LE(4) >= 1, 'ICO has entries');
+  const ota = read('scripts/make-ota-bundle.mjs');
+  assert.ok(ota.includes("rel === 'icon.ico'"), 'OTA bundle skips Windows icon');
+  const fb = JSON.parse(read('firebase.json'));
+  assert.ok(Array.isArray(fb.firestore), 'firebase.json firestore is a database array');
+  const cfg = read('src/shared/firebaseConfig.ts');
+  const dbId = cfg.match(/firestoreDatabaseId:\s*'([^']+)'/)?.[1];
+  assert.ok(dbId, 'named database id in firebaseConfig');
+  assert.equal(fb.firestore[0].database, dbId, 'firebase.json deploys rules to the named database the app uses');
+});
+
 console.log(`review20Build: ${n} checks passed`);

@@ -82,7 +82,7 @@ const ok = (cond: unknown, msg: string) => { assert.ok(cond, msg); n++; };
 // S8-83 global search excludes deleted/archived
 {
   const s = read('src/components/GlobalSearchModal.tsx');
-  ok(s.includes("s.deleted || s.status === 'archived'"), '83 students filtered');
+  ok(s.includes("!s.deleted && s.status !== 'archived'"), '83 students filtered'); // FIX165-L form
   ok(s.includes("!g.deleted && g.status !== 'archived'"), '83 groups filtered');
   ok(s.includes('!l.deleted') && s.includes('!p.deleted'), '83 lessons/payments filtered');
 }

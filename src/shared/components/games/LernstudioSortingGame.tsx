@@ -7,15 +7,13 @@ import { getLernstudioTranslations, getLocalizedSetTitle } from '../../../utils/
 import { GameSetupConfig } from '../LernstudioGameSetupScreen';
 import { GameStageBanner, SharedVictoryTrophyArt } from '../GameArtAssets';
 import { useGameEffects } from '../effects/useGameEffects';
-import { decideHeartsOutGameEnd, decideTemplateGameEnd } from './useTemplateGameQuestions';
+import { computeWholeDeckAccuracy, decideHeartsOutGameEnd, decideTemplateGameEnd } from './useTemplateGameQuestions';
 import { GameEffectsOverlay, GameSettingsControls } from '../effects/GameEffectsOverlay';
 import {
   ArrowLeft,
   RotateCcw,
   Flame,
   Heart,
-  Volume2,
-  VolumeX,
   CheckCircle2,
   XCircle
 } from 'lucide-react';
@@ -74,7 +72,7 @@ export const LernstudioSortingGame: React.FC<Props> = ({
   const [streak, setStreak] = useState(0);
   const [lives, setLives] = useState(maxLives);
   const [feedback, setFeedback] = useState<{ isCorrect: boolean; selectedArticle: string } | null>(null);
-  const [soundEnabled, setSoundEnabled] = useState(gameConfig?.enableSoundFx ?? true);
+  const [soundEnabled] = useState(gameConfig?.enableSoundFx ?? true);
   const [isGameOver, setIsGameOver] = useState(false);
   // OLD-12 (2026-12-01): finishing all items is not a victory below 60%
   // first-attempt accuracy — the trophy and `passed` are gated.
@@ -102,7 +100,8 @@ export const LernstudioSortingGame: React.FC<Props> = ({
         gameMode: 'sorting',
         score: finalScore,
         maxScore: sortingPerfectScore(itemsPool.length),
-        accuracy: totalRef.current > 0 ? Math.min(100, Math.round((correctRef.current / totalRef.current) * 100)) : 0,
+        // Army24 #9: stored accuracy is whole-deck, not answered-only.
+        accuracy: computeWholeDeckAccuracy(correctRef.current, totalRef.current, itemsPool.length),
         passed,
         durationSeconds: Math.max(1, Math.round((Date.now() - startedAtRef.current) / 1000)),
         difficulty
@@ -145,7 +144,7 @@ export const LernstudioSortingGame: React.FC<Props> = ({
       setLives(newLives);
       if (newLives <= 0) {
         // R15-17: hearts-out still wins at >=60% accuracy.
-        const end = decideHeartsOutGameEnd(correctRef.current, totalRef.current);
+        const end = decideHeartsOutGameEnd(correctRef.current, totalRef.current, itemsPool.length);
         setIsGameOver(true);
         setGamePassed(end.passed);
         if (end.showVictory) {
@@ -165,7 +164,7 @@ export const LernstudioSortingGame: React.FC<Props> = ({
         // OLD-12 (2026-12-01): finishing all items is not a victory below
         // 60% first-attempt accuracy — the trophy and `passed` are gated.
         setIsGameOver(true);
-        const accuracy = totalRef.current > 0 ? Math.min(100, Math.round((correctRef.current / totalRef.current) * 100)) : 0;
+        const accuracy = computeWholeDeckAccuracy(correctRef.current, totalRef.current, itemsPool.length);
         const end = decideTemplateGameEnd(accuracy);
         setGamePassed(end.passed);
         if (end.showVictory) {
@@ -221,7 +220,7 @@ export const LernstudioSortingGame: React.FC<Props> = ({
   return (
     <div className="min-h-screen bg-background text-text-main flex flex-col font-sans select-none" dir={isRtl ? 'rtl' : 'ltr'}>
       {/* Top Header */}
-      <div className="h-16 border-b border-slate-800 bg-slate-900/90 backdrop-blur px-4 sm:px-6 flex items-center justify-between shrink-0">
+      <div className="min-h-16 border-b border-slate-800 bg-slate-900/90 backdrop-blur px-3 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-3">
           <button
             onClick={onBack}
@@ -233,12 +232,12 @@ export const LernstudioSortingGame: React.FC<Props> = ({
           <div className="h-6 w-px bg-slate-700 hidden sm:block" />
           <h1 className="text-sm sm:text-base font-black flex items-center gap-2">
             <span>📦 {t.sortingGameHeader}</span>
-            <span className="text-xs font-normal text-slate-400">· {displaySetTitle}</span>
+            <span className="hidden sm:inline text-xs font-normal text-slate-400">· {displaySetTitle}</span>
           </h1>
         </div>
 
         {/* Lives, Streak & Score */}
-        <div className="flex items-center gap-3 sm:gap-4">
+        <div className="flex flex-wrap items-center gap-2 sm:gap-4 min-w-0">
           {/* Lives */}
           <div className="flex items-center gap-1 bg-slate-900 px-3 py-1.5 rounded-xl border border-slate-800">
             {Array.from({ length: maxLives }, (_, i) => i + 1).map((heart) => (
@@ -264,13 +263,6 @@ export const LernstudioSortingGame: React.FC<Props> = ({
             <span>{score}</span>
             <span className="text-slate-400 font-normal">{t.scorePts}</span>
           </div>
-
-          <button
-            type="button" aria-label={isRtl ? 'تشغيل أو كتم الصوت' : language === 'de' ? 'Ton an oder aus' : 'Toggle sound'} aria-pressed={soundEnabled} onClick={() => setSoundEnabled(!soundEnabled)}
-            className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors cursor-pointer min-w-[44px] min-h-[44px] inline-flex items-center justify-center"
-          >
-            {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4 text-rose-400" />}
-          </button>
           <GameSettingsControls compact />
         </div>
       </div>
@@ -339,11 +331,11 @@ export const LernstudioSortingGame: React.FC<Props> = ({
                   ? feedback.isCorrect
                     ? 'bg-blue-600 border-white text-white'
                     : 'bg-rose-600 border-rose-400 text-white'
-                  : 'bg-blue-900/40 border-blue-500/60 hover:bg-blue-900/60 hover:border-blue-400 text-blue-200'
+                  : 'bg-blue-100 dark:bg-blue-900/40 border-blue-500/60 hover:bg-blue-200 dark:hover:bg-blue-900/60 hover:border-blue-400 text-blue-800 dark:text-blue-200'
               }`}
             >
               <span className="text-3xl sm:text-4xl font-black tracking-wider">der</span>
-              <span className="text-[11px] font-bold text-blue-300">Maskulin</span>
+              <span className="text-[11px] font-bold text-blue-700 dark:text-blue-300">Maskulin</span>
             </button>
 
             {/* DIE BIN */}
@@ -355,11 +347,11 @@ export const LernstudioSortingGame: React.FC<Props> = ({
                   ? feedback.isCorrect
                     ? 'bg-rose-600 border-white text-white'
                     : 'bg-rose-600 border-rose-400 text-white'
-                  : 'bg-rose-900/40 border-rose-500/60 hover:bg-rose-900/60 hover:border-rose-400 text-rose-200'
+                  : 'bg-rose-100 dark:bg-rose-900/40 border-rose-500/60 hover:bg-rose-200 dark:hover:bg-rose-900/60 hover:border-rose-400 text-rose-800 dark:text-rose-200'
               }`}
             >
               <span className="text-3xl sm:text-4xl font-black tracking-wider">die</span>
-              <span className="text-[11px] font-bold text-rose-300">Feminin</span>
+              <span className="text-[11px] font-bold text-rose-700 dark:text-rose-300">Feminin</span>
             </button>
 
             {/* DAS BIN */}
@@ -371,11 +363,11 @@ export const LernstudioSortingGame: React.FC<Props> = ({
                   ? feedback.isCorrect
                     ? 'bg-emerald-600 border-white text-white'
                     : 'bg-rose-600 border-rose-400 text-white'
-                  : 'bg-emerald-900/40 border-emerald-500/60 hover:bg-emerald-900/60 hover:border-emerald-400 text-emerald-200'
+                  : 'bg-emerald-100 dark:bg-emerald-900/40 border-emerald-500/60 hover:bg-emerald-200 dark:hover:bg-emerald-900/60 hover:border-emerald-400 text-emerald-800 dark:text-emerald-200'
               }`}
             >
               <span className="text-3xl sm:text-4xl font-black tracking-wider">das</span>
-              <span className="text-[11px] font-bold text-emerald-300">Neutral</span>
+              <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300">Neutral</span>
             </button>
           </div>
         )}

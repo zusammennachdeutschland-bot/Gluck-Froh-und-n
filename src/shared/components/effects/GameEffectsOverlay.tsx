@@ -552,7 +552,7 @@ export const GameEffectsProvider: React.FC<{ children: React.ReactNode }> = ({ c
                   onClick={() => {
                     dismissVictory();
                   }}
-                  className="px-6 py-3 bg-primary hover:bg-primary-hover text-white rounded-2xl font-black text-sm shadow-lg cursor-pointer transition-all"
+                  className="px-6 py-3 bg-primary hover:bg-primary-hover text-white rounded-2xl font-black text-sm shadow-lg cursor-pointer transition-all min-h-[44px]"
                 >
                   Weiter / Continue 🎉
                 </button>
@@ -592,8 +592,8 @@ export const GameSettingsControls: React.FC<{ compact?: boolean }> = ({ compact 
           muted
             ? 'bg-rose-500/10 border-rose-500/30 text-rose-500'
             : 'bg-surface hover:bg-surface-hover border-surface-border text-text-main'
-        }`}
-        title={muted ? 'Sound Muted' : 'Sound Enabled'}
+        } min-h-[44px] min-w-[44px]`}
+        title={muted ? 'Sound Muted' : 'Sound Enabled'} aria-label={muted ? 'Sound Muted' : 'Sound Enabled'}
       >
         {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4 text-emerald-500" />}
       </button>
@@ -602,8 +602,8 @@ export const GameSettingsControls: React.FC<{ compact?: boolean }> = ({ compact 
       <button
         type="button"
         onClick={cycleIntensity}
-        className={`${compact ? 'px-2 py-1' : 'px-2.5 py-1.5'} rounded-xl text-xs font-bold border border-surface-border bg-surface hover:bg-surface-hover text-text-main transition-all cursor-pointer flex items-center gap-1`}
-        title="Animation Intensity (Full / Reduced / Off)"
+        className={`${compact ? 'px-2 py-1' : 'px-2.5 py-1.5'} rounded-xl text-xs font-bold border border-surface-border bg-surface hover:bg-surface-hover text-text-main transition-all cursor-pointer flex items-center gap-1 min-h-[44px]`}
+        title="Animation Intensity (Full / Reduced / Off)" aria-label="Animation Intensity (Full / Reduced / Off)"
       >
         <Sparkles className="w-3.5 h-3.5 text-amber-500" />
         <span className="hidden sm:inline">FX:</span>

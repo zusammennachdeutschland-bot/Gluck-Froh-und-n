@@ -183,9 +183,10 @@ async function run() {
     await storage.flushPendingWrites(); await p;
     const index = await snaps.readAutoBackupSnapshotIndex();
     assert.deepEqual(index.map((m) => m.date), ['2026-12-17', '2026-12-16', '2026-12-15']);
-    // Hook never deletes a date the kept index still lists.
-    const hook = read('src/hooks/useAutomatedDailyBackup.ts');
-    assert.ok(hook.includes('!keptDates.has(m.date)'));
+    // Service never deletes a date the kept index still lists
+    // (storage moved out of the hook, Review20 backup).
+    const svc = read('src/services/autoBackupSnapshots.ts');
+    assert.ok(svc.includes('!keptDates.has(m.date)'));
   });
 
   // ---------- 44: future presence timestamp ----------

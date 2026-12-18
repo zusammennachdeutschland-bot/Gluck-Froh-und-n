@@ -104,7 +104,9 @@ async function runParentPortalResolveTests() {
         cancelled: 2,
         last: [{ date: '2026-11-27', title: 'Lektion 15', status: 'present' }]
       },
-      nextLesson: { date: '2026-11-30', time: '08:00', type: 'online', title: 'Lektion 16' },
+      // FIX165 integrator: relative future date — FIX165-G drops stale
+      // past nextLessons, so a fixed 2026-11-30 fixture time-bombed.
+      nextLesson: { date: new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10), time: '08:00', type: 'online', title: 'Lektion 16' },
       payment: { status: 'pending', amountDue: 200 },
       // Idea 4: 7 seeded entries — the DTO must cap at 5 and drop the
       // invalid (negative-amount) entry inside the window.

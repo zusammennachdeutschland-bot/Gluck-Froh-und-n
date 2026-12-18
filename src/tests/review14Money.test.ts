@@ -220,7 +220,7 @@ await check('#23: remaining excludes not-yet-due money; last-lesson alert exclud
   assert.equal(isPaymentRecordDueBy({ status: 'partial', dueDate: today } as any, today), true);
   assert.equal(isPaymentRecordDueBy({ status: 'paid', dueDate: '2026-12-01' } as any, today), false);
   const src = read('src/components/ReportsView.tsx');
-  assert.ok(src.includes('isPaymentRecordDueBy(p, todayStr)'), 'remaining total is due-only');
+  assert.ok(src.includes('getReportUnpaidContributions(validPayments, students, formatLocalDate())'), 'remaining total is due-only (shared contributions, Review20 money P2)');
   assert.ok(src.includes("l.status === 'completed' && l.paymentStatus !== 'paid'"),
     'last-lesson alert counts taught lessons only');
 });

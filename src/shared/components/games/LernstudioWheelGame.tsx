@@ -31,7 +31,7 @@ import {
   getLocalizedTeamName,
   WheelSegment
 } from '../../../utils/lernstudioTranslations';
-import { decideTemplateGameEnd, handleGameKeyActivate } from './useTemplateGameQuestions';
+import { buildTeamScoresMap, createGameCoveredCache, decideTemplateGameEnd, gameCoveredIgnoringOwnOverlays, handleGameKeyActivate, scheduleWhenGameUncovered } from './useTemplateGameQuestions';
 
 interface Props {
   set: LernstudioSet;
@@ -100,6 +100,13 @@ export const LernstudioWheelGame: React.FC<Props> = ({
   // Wheel state
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [isSpinning, setIsSpinning] = useState(false);
+  // Cross-fix P3-3: turn advance pending (bonus/steal/answer landed,
+  // nextTeamTurn deferred). Spin must stay locked through the whole
+  // window — it used to re-enable immediately, so a second spin
+  // awarded again and scheduled a second advance (two turns).
+  const [advancePending, setAdvancePending] = useState(false);
+  const advancePendingRef = useRef(false);
+  const setAdvancePendingBoth = (v: boolean) => { advancePendingRef.current = v; setAdvancePending(v); };
   const [currentRotation, setCurrentRotation] = useState(0);
   const [selectedSegment, setSelectedSegment] = useState<WheelSegment | null>(null);
 
@@ -121,7 +128,7 @@ export const LernstudioWheelGame: React.FC<Props> = ({
   const [eventAlert, setEventAlert] = useState<string | null>(null);
 
   const rafRef = useRef<number | null>(null);
-  const timeoutsRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+  const timeoutsRef = useRef<Array<() => void>>([]);
   const teamsRef = useRef(teams);
   const turnsRef = useRef(0);
   const correctRef = useRef(0);
@@ -136,7 +143,7 @@ export const LernstudioWheelGame: React.FC<Props> = ({
   useEffect(() => {
     return () => {
       if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
-      timeoutsRef.current.forEach(clearTimeout);
+      timeoutsRef.current.forEach((cancel) => cancel());
       timeoutsRef.current = [];
     };
   }, []);
@@ -236,7 +243,7 @@ export const LernstudioWheelGame: React.FC<Props> = ({
 
   // Spin wheel action
   const handleSpin = () => {
-    if (isSpinning || activeQuestion) return;
+    if (isSpinning || activeQuestion || advancePendingRef.current) return;
 
     setIsSpinning(true);
     setSelectedSegment(null);
@@ -246,15 +253,27 @@ export const LernstudioWheelGame: React.FC<Props> = ({
     const randomStopOffset = Math.random() * (2 * Math.PI);
     const totalRotationTarget = currentRotation + spinRotations * 2 * Math.PI + randomStopOffset;
 
-    const start = performance.now();
     const duration = 4000;
     const initialRot = currentRotation;
 
     let lastTickAngle = initialRot;
+    // Fix2 crossB P3-1: accumulate only uncovered frame time. The old
+    // elapsed-from-start progress landed (bonus/steal/question +
+    // sounds) invisibly behind a modal/page, and a hidden tab jumped
+    // straight to progress=1 on return. Covered frames freeze the
+    // wheel; the per-frame cap also absorbs the rAF gap after a
+    // hidden tab (first frame back is uncovered again). Cached check:
+    // no full-DOM scan per frame.
+    const covered = createGameCoveredCache(200, gameCoveredIgnoringOwnOverlays);
+    let activeMs = 0;
+    let lastFrameAt: number | null = null;
 
     const animate = (time: number) => {
-      const elapsed = time - start;
-      const progress = Math.min(elapsed / duration, 1);
+      if (lastFrameAt !== null && !covered()) {
+        activeMs += Math.min(time - lastFrameAt, 64);
+      }
+      lastFrameAt = time;
+      const progress = Math.min(activeMs / duration, 1);
       // Ease out cubic
       const ease = 1 - Math.pow(1 - progress, 3);
       const newRot = initialRot + (totalRotationTarget - initialRot) * ease;
@@ -286,7 +305,9 @@ export const LernstudioWheelGame: React.FC<Props> = ({
   };
 
   const finishWheelMatch = useCallback(() => {
-    timeoutsRef.current.forEach(clearTimeout);
+    advancePendingRef.current = false;
+    setAdvancePending(false);
+    timeoutsRef.current.forEach((cancel) => cancel());
     timeoutsRef.current = [];
     setActiveQuestion(null);
     setEventAlert(null);
@@ -318,10 +339,8 @@ export const LernstudioWheelGame: React.FC<Props> = ({
       reportedRef.current = true;
       const latestTeams = teamsRef.current;
       const bestScore = latestTeams.reduce((max, tm) => Math.max(max, tm.score), 0);
-      const teamScores: Record<string, number> = {};
-      latestTeams.forEach((tm) => {
-        teamScores[tm.name] = tm.score;
-      });
+      // Army24 #5: duplicate names must not overwrite each other.
+      const teamScores = buildTeamScoresMap(latestTeams.map((tm) => tm.name), latestTeams.map((tm) => tm.score));
       onGameComplete({
         gameMode: 'wheel',
         score: bestScore,
@@ -345,7 +364,8 @@ export const LernstudioWheelGame: React.FC<Props> = ({
         : `🎉 ${t.luckyBonusAlert} ${activeTeam.name} gets ${seg.value} ${t.pointsUnit} without a question!`;
       setEventAlert(bonusText);
       awardActiveTeamPoints(seg.value);
-      const tid = setTimeout(nextTeamTurn, 2200);
+      setAdvancePendingBoth(true);
+      const tid = scheduleWhenGameUncovered(nextTeamTurn, 2200, { isCovered: gameCoveredIgnoringOwnOverlays });
       timeoutsRef.current.push(tid);
     } else if (seg.type === 'steal') {
       if (soundEnabled) playLernstudioSound('powerup_steal');
@@ -373,7 +393,8 @@ export const LernstudioWheelGame: React.FC<Props> = ({
           : `🥷 ${activeTeam.name} attempted a steal, but rival has 0 ${t.pointsUnit}!`;
         setEventAlert(zeroMsg);
       }
-      const tid = setTimeout(nextTeamTurn, 2200);
+      setAdvancePendingBoth(true);
+      const tid = scheduleWhenGameUncovered(nextTeamTurn, 2200, { isCovered: gameCoveredIgnoringOwnOverlays });
       timeoutsRef.current.push(tid);
     } else {
       const q = questionsPool[questionIndex % Math.max(1, questionsPool.length)] || questionsPool[0];
@@ -393,6 +414,7 @@ export const LernstudioWheelGame: React.FC<Props> = ({
   };
 
   const nextTeamTurn = () => {
+    setAdvancePendingBoth(false);
     turnsRef.current += 1;
     setTurnsCompleted(turnsRef.current);
     if (turnsRef.current >= maxTurns) {
@@ -434,15 +456,16 @@ export const LernstudioWheelGame: React.FC<Props> = ({
       }
     }
 
-    const tid = setTimeout(() => {
+    setAdvancePendingBoth(true);
+    const tid = scheduleWhenGameUncovered(() => {
       nextTeamTurn();
-    }, isCorrect ? 1600 : 2200);
+    }, isCorrect ? 1600 : 2200, { isCovered: gameCoveredIgnoringOwnOverlays });
     timeoutsRef.current.push(tid);
   };
 
   const handleRestartWheel = () => {
     if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
-    timeoutsRef.current.forEach(clearTimeout);
+    timeoutsRef.current.forEach((cancel) => cancel());
     timeoutsRef.current = [];
     turnsRef.current = 0;
     correctRef.current = 0;
@@ -455,6 +478,7 @@ export const LernstudioWheelGame: React.FC<Props> = ({
     setWheelPassed(false);
     setAnsweredCount(0);
     setIsSpinning(false);
+    setAdvancePendingBoth(false);
     setSelectedSegment(null);
     setActiveQuestion(null);
     setEventAlert(null);
@@ -465,7 +489,7 @@ export const LernstudioWheelGame: React.FC<Props> = ({
   // Add / Remove teams
   const handleToggleTeamCount = (count: number) => {
     if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
-    timeoutsRef.current.forEach(clearTimeout);
+    timeoutsRef.current.forEach((cancel) => cancel());
     timeoutsRef.current = [];
     turnsRef.current = 0;
     // P2-1 (re-review 2026-12-01): a team-count change restarts the match,
@@ -484,6 +508,7 @@ export const LernstudioWheelGame: React.FC<Props> = ({
     startedAtRef.current = Date.now();
     setSessionSeed(Date.now());
     setIsSpinning(false);
+    setAdvancePendingBoth(false);
     setSelectedSegment(null);
     setActiveQuestion(null);
     setEventAlert(null);
@@ -563,7 +588,7 @@ export const LernstudioWheelGame: React.FC<Props> = ({
               <button
                 key={cnt}
                 onClick={() => handleToggleTeamCount(cnt)}
-                className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${
+                className={`min-h-[44px] min-w-[44px] inline-flex items-center justify-center px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${
                   teams.length === cnt ? 'bg-primary text-white shadow-xs' : 'text-slate-400 hover:text-white'
                 }`}
               >
@@ -668,7 +693,7 @@ export const LernstudioWheelGame: React.FC<Props> = ({
             {/* Center Spin Button Overlay */}
             <button
               onClick={handleSpin}
-              disabled={isSpinning || !!activeQuestion}
+              disabled={isSpinning || !!activeQuestion || advancePending}
               className={`absolute w-24 h-24 rounded-full flex flex-col items-center justify-center font-black text-sm transition-transform cursor-pointer shadow-2xl ${
                 isSpinning
                   ? 'bg-slate-800 text-slate-400 scale-95 border-4 border-slate-700 cursor-not-allowed'
@@ -683,7 +708,7 @@ export const LernstudioWheelGame: React.FC<Props> = ({
           <div className="mt-4 flex items-center gap-3">
             <button
               onClick={handleSpin}
-              disabled={isSpinning || !!activeQuestion}
+              disabled={isSpinning || !!activeQuestion || advancePending}
               className="px-6 py-3 rounded-2xl bg-primary hover:bg-primary-hover text-white font-black text-sm shadow-xl hover:shadow-primary/30 transition-all flex items-center gap-2 cursor-pointer disabled:opacity-50"
             >
               <Play className="w-4 h-4 fill-current" />
@@ -695,8 +720,8 @@ export const LernstudioWheelGame: React.FC<Props> = ({
 
       {/* Dynamic Question Modal for landed segment */}
       {activeQuestion && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
-          <div className="bg-slate-800 border-2 border-slate-700 rounded-3xl w-full max-w-xl shadow-2xl overflow-hidden p-6 text-white flex flex-col gap-5 animate-scale-up">
+        <div data-game-own-overlay className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto">
+          <div className="my-auto bg-slate-800 border-2 border-slate-700 rounded-3xl w-full max-w-xl shadow-2xl overflow-hidden p-6 text-white flex flex-col gap-5 animate-scale-up">
             {/* Modal Header */}
             <div className="flex items-center justify-between pb-4 border-b border-slate-700">
               <div className="flex items-center gap-2">
@@ -798,7 +823,7 @@ export const LernstudioWheelGame: React.FC<Props> = ({
                         key={idx}
                         disabled={isUsed || !!answeredState}
                         onClick={() => setSentenceArranged((prev) => [...prev, piece])}
-                        className={`px-3 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                        className={`min-h-[44px] px-3 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
                           isUsed
                             ? 'opacity-30 bg-slate-700 text-slate-400'
                             : 'bg-slate-700 hover:bg-slate-600 text-white border border-slate-600'
@@ -865,14 +890,14 @@ export const LernstudioWheelGame: React.FC<Props> = ({
                 <button
                   onClick={() => handleAnswerSubmit(true)}
                   disabled={!!answeredState}
-                  className="px-3 py-1.5 rounded-xl bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30 font-bold transition-colors cursor-pointer flex items-center gap-1"
+                  className="min-h-[44px] px-3 py-1.5 rounded-xl bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30 font-bold transition-colors cursor-pointer flex items-center gap-1"
                 >
                   <CheckCircle2 className="w-3.5 h-3.5" /> {t.markCorrect}
                 </button>
                 <button
                   onClick={() => handleAnswerSubmit(false)}
                   disabled={!!answeredState}
-                  className="px-3 py-1.5 rounded-xl bg-rose-500/20 text-rose-300 hover:bg-rose-500/30 font-bold transition-colors cursor-pointer flex items-center gap-1"
+                  className="min-h-[44px] px-3 py-1.5 rounded-xl bg-rose-500/20 text-rose-300 hover:bg-rose-500/30 font-bold transition-colors cursor-pointer flex items-center gap-1"
                 >
                   <XCircle className="w-3.5 h-3.5" /> {t.markWrong}
                 </button>
@@ -883,8 +908,8 @@ export const LernstudioWheelGame: React.FC<Props> = ({
       )}
       {/* Victory Summary Modal */}
       {isGameFinished && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
-          <div className="bg-slate-900 border-2 border-amber-400/50 rounded-3xl max-w-md w-full p-7 text-center space-y-5 shadow-2xl animate-scale-up">
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto">
+          <div className="my-auto bg-slate-900 border-2 border-amber-400/50 rounded-3xl max-w-md w-full p-7 text-center space-y-5 shadow-2xl animate-scale-up">
             {wheelPassed && (
               <SharedVictoryTrophyArt className="w-24 h-24 mx-auto rounded-3xl shadow-xl border border-amber-400/40" />
             )}

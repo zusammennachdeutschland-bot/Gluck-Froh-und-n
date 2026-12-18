@@ -12,13 +12,11 @@ import {
   RotateCcw,
   Clock,
   Sparkles,
-  Volume2,
-  VolumeX,
   Star,
   CheckCircle2
 } from 'lucide-react';
 import { getLernstudioTranslations, getLocalizedSetTitle } from '../../../utils/lernstudioTranslations';
-import { decideTemplateGameEnd, handleGameKeyActivate, resolveMemoryPairCount } from './useTemplateGameQuestions';
+import { decideTemplateGameEnd, handleGameKeyActivate, resolveMemoryPairCount, templateGameTimerCovered } from './useTemplateGameQuestions';
 
 interface Props {
   set: LernstudioSet;
@@ -59,7 +57,7 @@ export const LernstudioMemoryGame: React.FC<Props> = ({
   // OLD-12 (2026-12-01): victory is gated on accuracy >= 60% — matching
   // all pairs with too many wrong flips finishes the game, not a victory.
   const [gamePassed, setGamePassed] = useState(false);
-  const [soundEnabled, setSoundEnabled] = useState(gameConfig?.enableSoundFx ?? true);
+  const [soundEnabled] = useState(gameConfig?.enableSoundFx ?? true);
   const { particles, popups, triggerCorrect, triggerWrong, triggerVictory } = useGameEffects();
 
   const timeoutsRef = useRef<ReturnType<typeof setTimeout>[]>([]);
@@ -82,6 +80,8 @@ export const LernstudioMemoryGame: React.FC<Props> = ({
     let interval: NodeJS.Timeout | null = null;
     if (isTimerRunning && !isGameCompleted) {
       interval = setInterval(() => {
+        // Mobile08: elapsed timer pauses while covered/hidden.
+        if (templateGameTimerCovered()) return;
         setTimerSeconds((prev) => prev + 1);
       }, 1000);
     }
@@ -227,7 +227,7 @@ export const LernstudioMemoryGame: React.FC<Props> = ({
   return (
     <div className="min-h-screen bg-slate-950 text-white flex flex-col font-sans select-none" dir={isRtl ? 'rtl' : 'ltr'}>
       {/* Top Header */}
-      <div className="h-16 border-b border-slate-800 bg-slate-900/90 backdrop-blur px-4 sm:px-6 flex items-center justify-between shrink-0">
+      <div className="min-h-16 border-b border-slate-800 bg-slate-900/90 backdrop-blur px-3 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-3">
           <button
             onClick={onBack}
@@ -239,12 +239,12 @@ export const LernstudioMemoryGame: React.FC<Props> = ({
           <div className="h-6 w-px bg-slate-700 hidden sm:block" />
           <h1 className="text-sm sm:text-base font-black flex items-center gap-2">
             <span>🃏 {t.memoryGameTitle}</span>
-            <span className="text-xs font-normal text-slate-400">· {displaySetTitle}</span>
+            <span className="hidden sm:inline text-xs font-normal text-slate-400">· {displaySetTitle}</span>
           </h1>
         </div>
 
         {/* Stats */}
-        <div className="flex items-center gap-4">
+        <div className="flex flex-wrap items-center gap-2 sm:gap-4 min-w-0">
           <div className="flex items-center gap-1.5 text-xs text-slate-300 font-bold bg-slate-800/80 px-3 py-1.5 rounded-xl border border-slate-700">
             <Clock className="w-4 h-4 text-primary" />
             <span className="font-mono">{formatTime(timerSeconds)}</span>
@@ -254,13 +254,6 @@ export const LernstudioMemoryGame: React.FC<Props> = ({
             <Sparkles className="w-4 h-4 text-amber-400" />
             <span>{movesCount} حركة</span>
           </div>
-
-          <button
-            type="button" aria-label={isRtl ? 'تشغيل أو كتم الصوت' : language === 'de' ? 'Ton an oder aus' : 'Toggle sound'} aria-pressed={soundEnabled} onClick={() => setSoundEnabled(!soundEnabled)}
-            className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors cursor-pointer min-w-[44px] min-h-[44px] inline-flex items-center justify-center"
-          >
-            {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4 text-rose-400" />}
-          </button>
           <GameSettingsControls compact />
         </div>
       </div>
@@ -288,7 +281,7 @@ export const LernstudioMemoryGame: React.FC<Props> = ({
             <button
               key={lvl.count}
               onClick={() => handleRestart(lvl.count)}
-              className={`px-3 py-1.5 rounded-xl transition-all cursor-pointer ${
+              className={`min-h-[44px] px-3 py-1.5 rounded-xl transition-all cursor-pointer ${
                 cardsCount === lvl.count ? 'bg-primary text-white shadow-xs font-black' : 'text-slate-400 hover:text-white'
               }`}
             >
@@ -366,8 +359,8 @@ export const LernstudioMemoryGame: React.FC<Props> = ({
 
       {/* Completion Overlay */}
       {isGameCompleted && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
-          <div className="bg-slate-900 border-2 border-primary/60 rounded-3xl max-w-md w-full p-8 text-center shadow-2xl flex flex-col items-center gap-5 animate-scale-up">
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto">
+          <div className="my-auto bg-slate-900 border-2 border-primary/60 rounded-3xl max-w-md w-full p-8 text-center shadow-2xl flex flex-col items-center gap-5 animate-scale-up">
             {gamePassed && (
               <SharedVictoryTrophyArt className="w-24 h-24 rounded-3xl shadow-xl border border-amber-400/30" />
             )}

@@ -204,7 +204,7 @@ check('listener is guarded; adhan/native paths untouched', () => {
   assert.ok(sync.includes('scheduleFullAdhanAlarms'));
   const plugin = read('android/app/src/main/java/com/glueck/app/WorshipPlugin.java');
   assert.ok(plugin.includes('setExactAndAllowWhileIdle'));
-  assert.ok(plugin.includes('if (at <= now) continue;'));
+  assert.ok(plugin.includes('if (at <= now - 120000L) continue;'), 'army27 #1: 2-min late adhan still fires');
 });
 
 console.log(`alarmSpontaneous20261217: ${passed} checks passed`);

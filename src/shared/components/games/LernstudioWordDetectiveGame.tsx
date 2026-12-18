@@ -71,6 +71,27 @@ export function recordWordDetectiveHint(
   };
 }
 
+/**
+ * Army24 #2: per-character uppercase that never changes length.
+ * `'ß'.toUpperCase()` is `'SS'`, so building the required set from
+ * `targetWord.toUpperCase()` put S,S in the set and never ß: the ß
+ * keyboard key always counted as a wrong guess and the ß slot could
+ * never reveal (`guessedLetters.has('SS')` is unreachable). ß stays ß
+ * everywhere — required set, keyboard, hint, and slot reveal.
+ */
+export function normalizeWordDetectiveChar(char: string): string {
+  if (char === 'ß' || char === 'ẞ') return 'ß';
+  return char.toUpperCase();
+}
+
+/** The guessable letters of a target word, ß preserved as one letter. */
+export function wordDetectiveRequiredChars(targetWord: string): string[] {
+  return String(targetWord || '')
+    .split('')
+    .map(normalizeWordDetectiveChar)
+    .filter((char) => /[A-ZÄÖÜß]/.test(char));
+}
+
 /** First-attempt letter accuracy (0–100) — the 60% gate input. 0 guesses is 0%. */
 export function computeWordDetectiveAccuracy(tally: WordDetectiveLetterTally): number {
   return computeTemplateGameAccuracy(tally.correctGuesses, tally.totalGuesses);
@@ -145,12 +166,7 @@ export const LernstudioWordDetectiveGame: React.FC<Props> = ({
   const targetWord = (currentItem?.german || '').trim();
 
   // Normalize target characters (ignoring spaces and punctuation in guess requirements)
-  const requiredChars = useMemo(() => {
-    return targetWord
-      .toUpperCase()
-      .split('')
-      .filter((char) => /[A-ZÄÖÜß]/.test(char));
-  }, [targetWord]);
+  const requiredChars = useMemo(() => wordDetectiveRequiredChars(targetWord), [targetWord]);
 
   // Check if fully solved
   const isWordSolved = useMemo(() => {
@@ -320,7 +336,7 @@ export const LernstudioWordDetectiveGame: React.FC<Props> = ({
             type="button"
             onClick={handleUseHint}
             disabled={isWordSolved || isGameOver}
-            className="p-2 rounded-xl bg-surface-hover hover:bg-primary-soft text-amber-500 hover:text-amber-600 border border-surface-border transition-colors cursor-pointer disabled:opacity-40"
+            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center p-2 rounded-xl bg-surface-hover hover:bg-primary-soft text-amber-500 hover:text-amber-600 border border-surface-border transition-colors cursor-pointer disabled:opacity-40"
             title="تلميح بحرف"
           >
             <Lightbulb className="w-4 h-4" />
@@ -371,7 +387,7 @@ export const LernstudioWordDetectiveGame: React.FC<Props> = ({
           {/* Hidden Word Letter Slots */}
           <div className="flex items-center justify-center gap-1.5 sm:gap-2.5 flex-wrap pt-3 font-mono" dir="ltr">
             {targetWord.split('').map((char, idx) => {
-              const upper = char.toUpperCase();
+              const upper = normalizeWordDetectiveChar(char);
               const isLetter = /[A-ZÄÖÜß]/.test(upper);
               const isRevealed = !isLetter || guessedLetters.has(upper) || isGameOver;
 
@@ -416,7 +432,7 @@ export const LernstudioWordDetectiveGame: React.FC<Props> = ({
       {!isGameOver && !isVictory && (
         <div className="space-y-2 max-w-2xl mx-auto w-full pt-2">
           {[GERMAN_LETTERS_ROW1, GERMAN_LETTERS_ROW2, GERMAN_LETTERS_ROW3].map((row, rIdx) => (
-            <div key={rIdx} className="flex items-center justify-center gap-1 sm:gap-1.5">
+            <div key={rIdx} className="flex flex-wrap items-center justify-center gap-1 sm:gap-1.5">
               {row.map((letter) => {
                 const isGuessed = guessedLetters.has(letter);
                 const isHit = isGuessed && requiredChars.includes(letter);
@@ -437,7 +453,7 @@ export const LernstudioWordDetectiveGame: React.FC<Props> = ({
                     type="button"
                     disabled={isGuessed}
                     onClick={() => handleGuessLetter(letter)}
-                    className={`h-11 sm:h-12 flex-1 max-w-[44px] rounded-xl font-black font-mono text-sm sm:text-base border shadow-2xs transition-all cursor-pointer flex items-center justify-center ${keyClass}`}
+                    className={`h-11 sm:h-12 flex-1 basis-[44px] min-w-[44px] max-w-[52px] rounded-xl font-black font-mono text-sm sm:text-base border shadow-2xs transition-all cursor-pointer flex items-center justify-center ${keyClass}`}
                   >
                     {letter}
                   </button>

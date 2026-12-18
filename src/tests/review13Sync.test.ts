@@ -42,8 +42,9 @@ async function run() {
     await p;
   };
   const withFastFlush = async <T>(fn: () => Promise<T>): Promise<T> => {
-    const timer = setInterval(() => { void storage.flushPendingWrites(); }, 5);
-    try { return await fn(); } finally { clearInterval(timer); await storage.flushPendingWrites(); }
+    // R20-syncfix: flush rethrows write failures; fn's result is asserted.
+    const timer = setInterval(() => { void storage.flushPendingWrites().catch(() => {}); }, 5);
+    try { return await fn(); } finally { clearInterval(timer); try { await storage.flushPendingWrites(); } catch { /* asserted via fn */ } }
   };
 
   // ---------- 16: id-keyed list deletions propagate ----------

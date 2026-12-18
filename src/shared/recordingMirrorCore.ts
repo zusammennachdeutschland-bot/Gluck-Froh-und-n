@@ -114,6 +114,18 @@ export interface TelegramMirrorStatus {
   reason?: string;
 }
 
+export interface ProviderMirrorStatus {
+  status: 'complete' | 'uploading' | 'uploaded' | 'processing' | 'failed' | 'ignored' | 'held' | 'blocked';
+  reason?: string;
+  /** FIX165-G (30 P3): runner processing-failure count. 'failed' is
+   * terminal only at MIRROR_MAX_PROCESSING_ATTEMPTS; below that the
+   * runner retries/re-uploads. */
+  processingAttempts?: number;
+}
+
+/** Keep in sync with MAX_PROCESSING_ATTEMPTS in scripts/grainMirrorCommon.mjs. */
+export const MIRROR_MAX_PROCESSING_ATTEMPTS = 3;
+
 export interface RecordingMirror {
   grainRecordingId: string;
   youtubeVideoId?: string;
@@ -145,6 +157,11 @@ export interface RecordingMirror {
    * complete or not — so 'uploading' / 'held' / 'failed' / 'blocked'
    * are visible too, not just complete uploads. */
   telegramStatus?: TelegramMirrorStatus;
+  /** army20 #3: YouTube/Dailymotion runner state for ANY status, like
+   * telegramStatus — an ignored (nonstandard title, terminal) or
+   * failed entry must not render as "pending" forever. */
+  youtubeStatus?: ProviderMirrorStatus;
+  dailymotionStatus?: ProviderMirrorStatus;
 }
 
 /** A mirror is usable only when the script finished it: status ===
@@ -326,12 +343,53 @@ export function parseRecordingMirrorDoc(
       };
     }
   }
+  // army20 #3: keep YouTube/Dailymotion status for any runner state
+  // (ignored = nonstandard title, terminal; failed = terminal
+  // processing failure; uploading/uploaded/processing = in flight),
+  // exactly like telegramStatus above. Legacy flat status counts too.
+  const parseProviderStatus = (
+    raw: unknown
+  ): ProviderMirrorStatus | undefined => {
+    if (!raw || typeof raw !== 'object') return undefined;
+    const entry = raw as Record<string, unknown>;
+    const rawStatus = typeof entry.status === 'string' ? entry.status.trim() : '';
+    if (
+      rawStatus === 'complete' ||
+      rawStatus === 'uploading' ||
+      rawStatus === 'uploaded' ||
+      rawStatus === 'processing' ||
+      rawStatus === 'failed' ||
+      rawStatus === 'ignored' ||
+      rawStatus === 'held' ||
+      rawStatus === 'blocked'
+    ) {
+      return {
+        status: rawStatus,
+        ...(typeof entry.reason === 'string' && entry.reason.trim()
+          ? { reason: entry.reason.trim() }
+          : {}),
+        ...(typeof entry.processingAttempts === 'number' &&
+        Number.isFinite(entry.processingAttempts) &&
+        entry.processingAttempts >= 0
+          ? { processingAttempts: entry.processingAttempts }
+          : {})
+      };
+    }
+    return undefined;
+  };
+  const youtubeStatus =
+    parseProviderStatus(rawProviders?.youtube) ||
+    (typeof d.status === 'string' && d.status.trim() !== 'complete'
+      ? parseProviderStatus({ status: d.status, reason: d.reason })
+      : undefined);
+  const dailymotionStatus = parseProviderStatus(rawProviders?.dailymotion);
+
   // No provider complete -> no mirror (an 'uploaded' video may not be
   // watchable yet and may not be in its playlist, so it must never
   // replace the Grain link — same rule as the legacy shape) — UNLESS
   // the runner recorded a Telegram status: the recordings page needs
   // that state even with no complete provider.
-  if (!providers.youtube && !providers.dailymotion && !providers.telegram && !telegramStatus) return null;
+  if (!providers.youtube && !providers.dailymotion && !providers.telegram && !telegramStatus && !youtubeStatus && !dailymotionStatus) return null;
 
   return {
     grainRecordingId,
@@ -349,7 +407,9 @@ export function parseRecordingMirrorDoc(
       : {}),
     ...(flatStatus ? { status: flatStatus } : {}),
     providers,
-    ...(telegramStatus ? { telegramStatus } : {})
+    ...(telegramStatus ? { telegramStatus } : {}),
+    ...(youtubeStatus ? { youtubeStatus } : {}),
+    ...(dailymotionStatus ? { dailymotionStatus } : {})
   };
 }
 
@@ -694,24 +754,40 @@ export function getLessonSnapshotRecordingGrainIds(
     slot: 'part1' | 'part2';
     url: string;
   }> = [];
-  const url1 = String(lesson.report?.recordingLink || lesson.recordingLink || '').trim();
-  if (url1) {
+  // Review20 army20 #2: SAME slot rule as the snapshot publisher,
+  // including the grainMeta fallback for part 1 (Review12 #14 fixed
+  // only the publisher, so the prefetch never fetched the part-1
+  // mirror and the slot dropped whenever the Grain link was not
+  // public-verified). A slot known only by its Grain id (no URL
+  // anywhere) is listed too — its complete mirror is the recording.
+  const grainId1 = String(lesson.grainMeta?.recordingId || '').trim();
+  const grainUrl1 = String(lesson.grainMeta?.recordingUrl || '').trim();
+  const rawUrl1 = String(lesson.report?.recordingLink || lesson.recordingLink || '').trim();
+  const url1 =
+    rawUrl1 && isRecordingHostUrl(rawUrl1) && !isZoomJoinUrl(rawUrl1)
+      ? rawUrl1
+      : grainUrl1 || rawUrl1;
+  if (url1 || grainId1) {
     out.push({
-      grainRecordingId: String(lesson.grainMeta?.recordingId || '').trim(),
-      grainRecordingUrl: String(lesson.grainMeta?.recordingUrl || '').trim(),
+      grainRecordingId: grainId1,
+      grainRecordingUrl: grainUrl1,
       slot: 'part1',
       url: url1
     });
   }
-  const url2 = String(
-    lesson.report?.recordingLink2 || lesson.grainMeta?.recordingUrlPart2 || ''
-  ).trim();
-  if (url2 && url2 !== url1) {
+  const grainId2 = String(lesson.grainMeta?.recordingIdPart2 || '').trim();
+  const grainUrl2 = String(lesson.grainMeta?.recordingUrlPart2 || '').trim();
+  const rawUrl2 = String(lesson.report?.recordingLink2 || lesson.recordingLink2 || '').trim();
+  const url2 =
+    rawUrl2 && isRecordingHostUrl(rawUrl2) && !isZoomJoinUrl(rawUrl2)
+      ? rawUrl2
+      : grainUrl2 || rawUrl2;
+  if ((url2 && url2 !== url1) || (grainId2 && grainId2 !== grainId1 && !url2)) {
     out.push({
-      grainRecordingId: String(lesson.grainMeta?.recordingIdPart2 || '').trim(),
-      grainRecordingUrl: String(lesson.grainMeta?.recordingUrlPart2 || '').trim(),
+      grainRecordingId: grainId2,
+      grainRecordingUrl: grainUrl2,
       slot: 'part2',
-      url: url2
+      url: url2 === url1 ? '' : url2
     });
   }
   return out;
@@ -985,9 +1061,37 @@ export async function loadRecordingMirrorsForLessons(
 export function getRecordingProviderStatus(
   mirror: RecordingMirror | null | undefined,
   provider: 'youtube' | 'dailymotion'
-): { status: 'uploaded'; url: string } | { status: 'pending'; url: null } {
+): {
+  status: 'uploaded' | 'uploading' | 'failed' | 'ignored' | 'pending';
+  url: string | null;
+  reason?: string;
+  processingAttempts?: number;
+  /** FIX165-G (30 P3): failed but below the attempt cap — runner retries. */
+  willRetry?: boolean;
+} {
   const pm = getProviderMirror(mirror, provider);
   if (pm) return { status: 'uploaded', url: pm.url };
+  // army20 #3: surface the runner's terminal/in-flight state instead
+  // of calling everything "pending" forever.
+  const raw = provider === 'youtube' ? mirror?.youtubeStatus : mirror?.dailymotionStatus;
+  if (raw?.status === 'ignored') {
+    return { status: 'ignored', url: null, ...(raw.reason ? { reason: raw.reason } : {}) };
+  }
+  if (raw?.status === 'failed') {
+    return {
+      status: 'failed',
+      url: null,
+      ...(raw.reason ? { reason: raw.reason } : {}),
+      ...(typeof raw.processingAttempts === 'number'
+        ? { processingAttempts: raw.processingAttempts }
+        : {}),
+      // Mirrors isTerminalProcessingFailure: terminal only at the cap.
+      willRetry: !(typeof raw.processingAttempts === 'number' && raw.processingAttempts >= MIRROR_MAX_PROCESSING_ATTEMPTS)
+    };
+  }
+  if (raw?.status === 'uploading' || raw?.status === 'uploaded' || raw?.status === 'processing') {
+    return { status: 'uploading', url: null };
+  }
   return { status: 'pending', url: null };
 }
 
@@ -995,24 +1099,46 @@ export function getRecordingProviderStatus(
 export function getRecordingYoutubeStatus(
   grainRecordingId: string | null | undefined,
   mirrors: ReadonlyMap<string, RecordingMirror> | null | undefined
-): { status: 'uploaded'; youtubeUrl: string } | { status: 'pending'; youtubeUrl: null } {
+): {
+  status: 'uploaded' | 'uploading' | 'failed' | 'ignored' | 'pending';
+  youtubeUrl: string | null;
+  reason?: string;
+  processingAttempts?: number;
+  willRetry?: boolean;
+} {
   const id = String(grainRecordingId || '').trim();
   const mirror = id && mirrors ? mirrors.get(id) : undefined;
   const s = getRecordingProviderStatus(mirror ?? null, 'youtube');
-  if (s.status === 'uploaded') return { status: 'uploaded', youtubeUrl: s.url };
-  return { status: 'pending', youtubeUrl: null };
+  return {
+    status: s.status,
+    youtubeUrl: s.status === 'uploaded' ? s.url : null,
+    ...(s.reason ? { reason: s.reason } : {}),
+    ...(typeof s.processingAttempts === 'number' ? { processingAttempts: s.processingAttempts } : {}),
+    ...(s.willRetry !== undefined ? { willRetry: s.willRetry } : {})
+  };
 }
 
 /** Per-recording Dailymotion status for the recordings library page. */
 export function getRecordingDailymotionStatus(
   grainRecordingId: string | null | undefined,
   mirrors: ReadonlyMap<string, RecordingMirror> | null | undefined
-): { status: 'uploaded'; dailymotionUrl: string } | { status: 'pending'; dailymotionUrl: null } {
+): {
+  status: 'uploaded' | 'uploading' | 'failed' | 'ignored' | 'pending';
+  dailymotionUrl: string | null;
+  reason?: string;
+  processingAttempts?: number;
+  willRetry?: boolean;
+} {
   const id = String(grainRecordingId || '').trim();
   const mirror = id && mirrors ? mirrors.get(id) : undefined;
   const s = getRecordingProviderStatus(mirror ?? null, 'dailymotion');
-  if (s.status === 'uploaded') return { status: 'uploaded', dailymotionUrl: s.url };
-  return { status: 'pending', dailymotionUrl: null };
+  return {
+    status: s.status,
+    dailymotionUrl: s.status === 'uploaded' ? s.url : null,
+    ...(s.reason ? { reason: s.reason } : {}),
+    ...(typeof s.processingAttempts === 'number' ? { processingAttempts: s.processingAttempts } : {}),
+    ...(s.willRetry !== undefined ? { willRetry: s.willRetry } : {})
+  };
 }
 
 /** Per-recording Telegram upload status for the recordings library page.
@@ -1069,4 +1195,32 @@ export async function hasAnyRecordingMirror(
   } catch {
     return false;
   }
+}
+
+/**
+ * army20 #3: client twin of scripts/grainMirrorCommon.mjs
+ * isStandardizedMirrorTitle — only "{Weekday} - {HH:mm} - {Group}"
+ * (English or German weekday) may enter a mirror upload queue. The
+ * library validates before writing an upload request so it never
+ * promises an upload the runner will terminally ignore.
+ */
+export function isStandardizedMirrorTitle(title: string | null | undefined): boolean {
+  const clean = String(title || '')
+    .trim()
+    .replace(/\s+[—–-]\s+\d{4}-\d{2}-\d{2}(\s+[—–-]\s+الجزء\s+\S+)?$/, '')
+    .replace(/\s+[—–-]\s+الجزء\s+\S+$/, '')
+    .trim();
+  const m =
+    /^(Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sonntag|Montag|Dienstag|Mittwoch|Donnerstag|Freitag|Samstag)\s*-\s*(\d{1,2}):(\d{2})\s*-\s*(.+)$/i.exec(
+      clean
+    );
+  if (!m) return false;
+  const hour = Number(m[2]);
+  const minute = Number(m[3]);
+  const groupName = m[4].trim();
+  if (hour > 23 || minute > 59 || !groupName) return false;
+  if (/الجزء/.test(groupName) || /\(Part \d+\)\s*$/i.test(groupName) || /\d{4}-\d{2}-\d{2}|\d{2}\.\d{2}\.\d{4}/.test(groupName)) {
+    return false;
+  }
+  return true;
 }

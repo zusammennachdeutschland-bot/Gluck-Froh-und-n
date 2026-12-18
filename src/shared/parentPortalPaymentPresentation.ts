@@ -125,3 +125,21 @@ export function formatRemainingLessons(n: number, lang: PortalPaymentLang): stri
   }
   return remaining === 1 ? '1 lesson left' : `${remaining} lessons left`;
 }
+
+/**
+ * Review20 army18: classify POST /api/parent/confirm-payment.
+ * 200 {success:true} → 'sent'. 409 {code:'nothing_due'} → the amount
+ * is no longer due (teacher already recorded it, or the cycle is not
+ * due yet): retrying can never succeed, so the page shows that and
+ * refreshes instead of a generic "try again" error. Anything else
+ * (network, 5xx, malformed body) → 'error' (retryable).
+ */
+export function classifyParentConfirmPaymentResponse(
+  status: number,
+  body: unknown
+): 'sent' | 'nothing_due' | 'error' {
+  const b = body && typeof body === 'object' ? (body as Record<string, unknown>) : null;
+  if (status === 409 && b?.code === 'nothing_due') return 'nothing_due';
+  if (status >= 200 && status < 300 && b?.success === true) return 'sent';
+  return 'error';
+}

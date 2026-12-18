@@ -44,6 +44,11 @@ export const FIRESTORE_READ_RECORDED_EVENT = 'gluck-firestore-read-recorded';
 
 export function recordFirestoreRead(scope: FirestoreReadScope, atMs: number = Date.now()): void {
   if (!Number.isFinite(atMs) || atMs <= 0) return;
+  // Review20 army18: a future stamp (wrong clock / corrupt storage)
+  // suppressed the stale warning until real time caught up with it.
+  // Clamp to now on write; the read side also distrusts future stamps
+  // persisted by older builds.
+  atMs = Math.min(atMs, Date.now());
   memoryLastRead[scope] = atMs;
   try {
     localStorage.setItem(storageKey(scope), String(atMs));
@@ -95,6 +100,10 @@ export function getFirestoreReadFreshness(
   const lastReadAt = getLastFirestoreReadAt(scope);
   if (lastReadAt === null) {
     return { scope, lastReadAt: null, ageMs: null, ageHours: null, isStale: true };
+  }
+  if (lastReadAt - nowMs > 5 * 60 * 1000) {
+    // Future stamp beyond clock skew: malformed — warn, don't trust it.
+    return { scope, lastReadAt, ageMs: null, ageHours: null, isStale: true };
   }
   const ageMs = Math.max(0, nowMs - lastReadAt);
   return {

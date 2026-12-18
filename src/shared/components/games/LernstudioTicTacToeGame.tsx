@@ -11,7 +11,7 @@ import {
   createSeededRandom
 } from '../../../utils/lernstudioVocabularyAdapter';
 import { GameSetupConfig } from '../LernstudioGameSetupScreen';
-import { TEMPLATE_GAME_PASS_THRESHOLD } from './useTemplateGameQuestions';
+import { buildTeamScoresMap, gameCoveredIgnoringOwnOverlays, scheduleWhenGameUncovered, TEMPLATE_GAME_PASS_THRESHOLD } from './useTemplateGameQuestions';
 import { GameStageBanner } from '../GameArtAssets';
 import { useGameEffects } from '../effects/useGameEffects';
 import {
@@ -116,20 +116,23 @@ export const LernstudioTicTacToeGame: React.FC<Props> = ({
   const [showVictory, setShowVictory] = useState(false);
   const [winningLine, setWinningLine] = useState<number[] | null>(null);
 
-  const timeoutsRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+  const timeoutsRef = useRef<Array<() => void>>([]);
   const turnCounterRef = useRef(0);
   const correctAnswersRef = useRef(0);
   const totalAnswersRef = useRef(0);
   const startedAtRef = useRef(Date.now());
 
+  // Fix2 crossB P3-2: AI-move + advance timeouts defer while covered
+  // (own cell-question modal excluded — the advance is what closes
+  // it). A plain timeout let the AI move/win/report invisibly.
   const scheduleTimeout = useCallback((fn: () => void, ms: number) => {
-    const id = setTimeout(fn, ms);
-    timeoutsRef.current.push(id);
-    return id;
+    const cancel = scheduleWhenGameUncovered(fn, ms, { isCovered: gameCoveredIgnoringOwnOverlays });
+    timeoutsRef.current.push(cancel);
+    return cancel;
   }, []);
 
   const clearAllTimeouts = useCallback(() => {
-    timeoutsRef.current.forEach(clearTimeout);
+    timeoutsRef.current.forEach((cancel) => cancel());
     timeoutsRef.current = [];
   }, []);
 
@@ -154,7 +157,8 @@ export const LernstudioTicTacToeGame: React.FC<Props> = ({
         accuracy,
         passed: decideTicTacToeMatchPassed({ matchWinner, opponentMode, accuracy }),
         durationSeconds: Math.max(1, Math.round((Date.now() - startedAtRef.current) / 1000)),
-        teamScores: { [teamXName]: updatedScores.X, [teamOName]: updatedScores.O },
+        // Army24 #5: identical names must not overwrite each other.
+        teamScores: buildTeamScoresMap([teamXName, teamOName], [updatedScores.X, updatedScores.O]),
         difficulty
       });
     },
@@ -443,7 +447,7 @@ export const LernstudioTicTacToeGame: React.FC<Props> = ({
                 setOpponentMode('pvp');
                 handleResetBoard();
               }}
-              className={`px-2.5 py-1 rounded-lg transition-all cursor-pointer flex items-center gap-1 ${
+              className={`min-h-[44px] px-2.5 py-1 rounded-lg transition-all cursor-pointer flex items-center gap-1 ${
                 opponentMode === 'pvp' ? 'bg-primary text-white shadow-xs' : 'text-text-muted hover:text-text-main'
               }`}
             >
@@ -456,7 +460,7 @@ export const LernstudioTicTacToeGame: React.FC<Props> = ({
                 setOpponentMode('ai');
                 handleResetBoard();
               }}
-              className={`px-2.5 py-1 rounded-lg transition-all cursor-pointer flex items-center gap-1 ${
+              className={`min-h-[44px] px-2.5 py-1 rounded-lg transition-all cursor-pointer flex items-center gap-1 ${
                 opponentMode === 'ai' ? 'bg-primary text-white shadow-xs' : 'text-text-muted hover:text-text-main'
               }`}
             >
@@ -468,7 +472,7 @@ export const LernstudioTicTacToeGame: React.FC<Props> = ({
           <button
             type="button"
             onClick={handleResetBoard}
-            className="p-2 rounded-xl bg-surface-hover hover:bg-surface-border text-text-muted hover:text-text-main transition-colors cursor-pointer"
+            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center p-2 rounded-xl bg-surface-hover hover:bg-surface-border text-text-muted hover:text-text-main transition-colors cursor-pointer"
             title="إعادة الجولة"
           >
             <RotateCcw className="w-4 h-4" />
@@ -576,8 +580,8 @@ export const LernstudioTicTacToeGame: React.FC<Props> = ({
 
       {/* Cell Challenge Question Modal */}
       {activeQuestion && (
-        <div className="fixed inset-0 z-[130] bg-black/70 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5 animate-fade-in">
-          <div className="bg-surface border border-surface-border rounded-3xl p-5 sm:p-6 max-w-md w-full shadow-2xl text-center space-y-4 animate-scale-up" dir={isRtl ? 'rtl' : 'ltr'}>
+        <div data-game-own-overlay className="fixed inset-0 z-[130] bg-black/70 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5 animate-fade-in overflow-y-auto">
+          <div className="my-auto bg-surface border border-surface-border rounded-3xl p-5 sm:p-6 max-w-md w-full shadow-2xl text-center space-y-4 animate-scale-up" dir={isRtl ? 'rtl' : 'ltr'}>
             <div className="flex items-center justify-between border-b border-surface-border pb-2">
               <span className="text-xs font-black text-primary">
                 تحدي السيطرة على المربع #{activeCellIndex! + 1} ({currentPlayer})
@@ -602,23 +606,24 @@ export const LernstudioTicTacToeGame: React.FC<Props> = ({
             {/* Choices */}
             <div className="grid grid-cols-1 gap-2 pt-1">
               {activeQuestion.choices.map((choice) => (
-                <button
-                  key={choice.id}
-                  type="button"
-                  disabled={questionFeedback !== null}
-                  onClick={() => handleAnswerQuestion(choice)}
-                  className="py-3 px-4 rounded-xl bg-surface hover:bg-surface-hover border border-surface-border hover:border-primary text-text-main font-black text-sm font-mono transition-all cursor-pointer flex items-center justify-between gap-2"
-                  dir="ltr"
-                >
-                  <span>{choice.german}</span>
-                  <Volume2
-                    className="w-4 h-4 text-text-muted hover:text-primary shrink-0"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      speakGermanText(choice.german);
-                    }}
-                  />
-                </button>
+                <div key={choice.id} className="flex items-stretch gap-2" dir="ltr">
+                  <button
+                    type="button"
+                    disabled={questionFeedback !== null}
+                    onClick={() => handleAnswerQuestion(choice)}
+                    className="flex-1 min-h-[44px] py-3 px-4 rounded-xl bg-surface hover:bg-surface-hover border border-surface-border hover:border-primary text-text-main font-black text-sm font-mono transition-all cursor-pointer flex items-center justify-between gap-2"
+                  >
+                    <span>{choice.german}</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={isRtl ? 'استمع للنطق' : 'Listen'}
+                    onClick={() => speakGermanText(choice.german)}
+                    className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl bg-surface hover:bg-surface-hover border border-surface-border text-text-muted hover:text-primary cursor-pointer shrink-0"
+                  >
+                    <Volume2 className="w-4 h-4" />
+                  </button>
+                </div>
               ))}
             </div>
 

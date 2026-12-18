@@ -243,7 +243,7 @@ assert.ok(
   'L4: single confirm skips the dispatch record for projected/synthetic lessons'
 );
 assert.ok(
-  modal.includes("stLesson.id.startsWith('proj_') || stLesson.id.startsWith('queue_synthetic_')"),
+  modal.includes("!ls.id.startsWith('proj_') && !ls.id.startsWith('queue_synthetic_')"),
   'L4: mark-all excludes projected/synthetic students'
 );
 assert.ok(modal.includes('skippedProjected'), 'L4: mark-all reports how many were skipped');

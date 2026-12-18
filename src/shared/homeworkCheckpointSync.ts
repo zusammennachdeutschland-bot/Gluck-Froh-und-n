@@ -55,10 +55,14 @@ export const MAX_KEEPALIVE_PAYLOAD_BYTES = 56 * 1024;
 
 const lastExitCheckpointSignatureById = new Map<string, string>();
 const inFlightExitCheckpointIds = new Set<string>();
+// Per-submission send chain: checkpoint sends serialize so an older
+// body can never land on the server after a newer one.
+const exitCheckpointChains = new Map<string, Promise<void>>();
 
 export function resetExitCheckpointDedupeForTesting(): void {
   lastExitCheckpointSignatureById.clear();
   inFlightExitCheckpointIds.clear();
+  exitCheckpointChains.clear();
 }
 
 function computeCheckpointProgressSignature(submission: HomeworkSubmission): string {
@@ -178,6 +182,27 @@ export function clearPendingExitCheckpoint(submissionId: string): void {
   } catch {}
 }
 
+/**
+ * Review20 army19 (checkpoint race): only clear the stored pending
+ * checkpoint if it is still the exact body that was just delivered.
+ * A newer checkpoint stored while this send was in flight must not be
+ * deleted by the older send's success/terminal handling.
+ */
+export function clearPendingExitCheckpointIfUnchanged(
+  submissionId: string,
+  sentBodyJson: string
+): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const raw = localStorage.getItem(pendingExitCheckpointKey(submissionId));
+    if (!raw) return;
+    const stored = JSON.parse(raw) as { bodyJson?: string } | null;
+    if (stored?.bodyJson === sentBodyJson) {
+      localStorage.removeItem(pendingExitCheckpointKey(submissionId));
+    }
+  } catch {}
+}
+
 // S7-35: only explicit terminal statuses drop a checkpoint; other 4xx
 // (400 grading/snapshot lag, 401, 429...) stay pending for retry instead
 // of being treated as delivered.
@@ -217,10 +242,10 @@ export async function flushPendingExitCheckpoints(exceptSubmissionId?: string): 
           body: stored.bodyJson
         });
         if (res && typeof res.ok === 'boolean' && res.ok) {
-          clearPendingExitCheckpoint(id);
+          clearPendingExitCheckpointIfUnchanged(id, stored.bodyJson);
           flushed++;
         } else if (res && TERMINAL_CHECKPOINT_STATUSES.has(res.status)) {
-          clearPendingExitCheckpoint(id);
+          clearPendingExitCheckpointIfUnchanged(id, stored.bodyJson);
         }
         // Other 4xx / 5xx / network failure: keep stored for next flush.
       } catch {
@@ -272,12 +297,14 @@ export async function sendExitProgressCheckpointKeepalive(
   }
 
   const signature = computeCheckpointProgressSignature(submission);
-  if (
-    lastExitCheckpointSignatureById.get(submission.id) === signature ||
-    inFlightExitCheckpointIds.has(submission.id)
-  ) {
+  if (lastExitCheckpointSignatureById.get(submission.id) === signature) {
     return false;
   }
+  // Review20 army19: a checkpoint with NEWER progress arriving while
+  // an older send is in flight used to be dropped outright (exit
+  // during the flight lost the newest answers). It now proceeds —
+  // same submission doc id, server keeps the latest — and the
+  // compare-and-clear below protects its pending copy.
 
   // P2-23: retry checkpoints stored by earlier failed attempts (except
   // this submission — its fresh checkpoint is sent below), and listen for
@@ -323,6 +350,19 @@ export async function sendExitProgressCheckpointKeepalive(
     return false;
   }
 
+  // Serialize per submission (see exitCheckpointChains). If an older
+  // send is still in flight, persist this newer body first so a page
+  // death while waiting cannot lose it.
+  const priorSend = exitCheckpointChains.get(submission.id);
+  let releaseSend: () => void = () => {};
+  const mySend = new Promise<void>((resolve) => {
+    releaseSend = resolve;
+  });
+  exitCheckpointChains.set(submission.id, mySend);
+  if (priorSend) {
+    storePendingExitCheckpoint(submission.id, bodyJson);
+    await priorSend;
+  }
   inFlightExitCheckpointIds.add(submission.id);
   lastExitCheckpointSignatureById.set(submission.id, signature);
   try {
@@ -335,14 +375,14 @@ export async function sendExitProgressCheckpointKeepalive(
     if (res && typeof res.ok === 'boolean' && !res.ok) {
       lastExitCheckpointSignatureById.delete(submission.id);
       if (TERMINAL_CHECKPOINT_STATUSES.has(res.status)) {
-        clearPendingExitCheckpoint(submission.id);
+        clearPendingExitCheckpointIfUnchanged(submission.id, bodyJson);
       } else {
         // S7-35: 4xx is NOT success — keep pending for retry.
         storePendingExitCheckpoint(submission.id, bodyJson);
       }
       return false;
     }
-    clearPendingExitCheckpoint(submission.id);
+    clearPendingExitCheckpointIfUnchanged(submission.id, bodyJson);
     return true;
   } catch {
     lastExitCheckpointSignatureById.delete(submission.id);
@@ -350,6 +390,10 @@ export async function sendExitProgressCheckpointKeepalive(
     return false;
   } finally {
     inFlightExitCheckpointIds.delete(submission.id);
+    if (exitCheckpointChains.get(submission.id) === mySend) {
+      exitCheckpointChains.delete(submission.id);
+    }
+    releaseSend();
   }
 }
 

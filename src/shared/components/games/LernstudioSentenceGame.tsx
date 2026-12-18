@@ -9,7 +9,7 @@ import { getLernstudioTranslations, getLocalizedTeamName } from '../../../utils/
 import { GameSetupConfig } from '../LernstudioGameSetupScreen';
 import { GameStageBanner, SharedVictoryTrophyArt } from '../GameArtAssets';
 import { useGameEffects } from '../effects/GameEffectsOverlay';
-import { decideTemplateGameEnd } from './useTemplateGameQuestions';
+import { buildTeamScoresMap, decideTemplateGameEnd } from './useTemplateGameQuestions';
 import {
   ArrowLeft,
   Volume2,
@@ -252,12 +252,10 @@ export const LernstudioSentenceGame: React.FC<Props> = ({
           gameMode === 'solo'
             ? soloScore
             : teams.reduce((max, tm) => Math.max(max, tm.score), 0);
-        const teamScores: Record<string, number> = {};
-        if (gameMode === 'team') {
-          teams.forEach((tm) => {
-            teamScores[tm.name] = tm.score;
-          });
-        }
+        // Army24 #5: duplicate names must not overwrite each other.
+        const teamScores = gameMode === 'team'
+          ? buildTeamScoresMap(teams.map((tm) => tm.name), teams.map((tm) => tm.score))
+          : {};
         onGameComplete({
           gameMode: gameMode === 'solo' ? 'solo_sentence' : 'sentence_builder',
           score: finalScore,
@@ -435,7 +433,7 @@ export const LernstudioSentenceGame: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => handleModeSwitch('solo')}
-              className={`px-3 py-1 rounded-xl text-xs font-bold transition-all cursor-pointer inline-flex items-center gap-1 ${
+              className={`min-h-[44px] px-3 py-1 rounded-xl text-xs font-bold transition-all cursor-pointer inline-flex items-center gap-1 ${
                 gameMode === 'solo' ? 'bg-primary text-white shadow-xs' : 'text-slate-400 hover:text-white'
               }`}
             >
@@ -445,7 +443,7 @@ export const LernstudioSentenceGame: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => handleModeSwitch('team')}
-              className={`px-3 py-1 rounded-xl text-xs font-bold transition-all cursor-pointer inline-flex items-center gap-1 ${
+              className={`min-h-[44px] px-3 py-1 rounded-xl text-xs font-bold transition-all cursor-pointer inline-flex items-center gap-1 ${
                 gameMode === 'team' ? 'bg-amber-500 text-white shadow-xs' : 'text-slate-400 hover:text-white'
               }`}
             >
@@ -503,14 +501,14 @@ export const LernstudioSentenceGame: React.FC<Props> = ({
             <div className="flex items-center justify-center gap-2 pt-1">
               <button
                 onClick={() => speakGermanText(currentQ.germanFull, 0.85)}
-                className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition-colors cursor-pointer inline-flex items-center gap-1.5 text-xs font-bold"
+                className="min-h-[44px] p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition-colors cursor-pointer inline-flex items-center gap-1.5 text-xs font-bold"
               >
                 <Volume2 className="w-4 h-4 text-sky-400" />
                 <span>{t.listenAudio} (1.0x)</span>
               </button>
               <button
                 onClick={() => speakGermanText(currentQ.germanFull, 0.6)}
-                className="p-2 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/30 transition-colors cursor-pointer inline-flex items-center gap-1.5 text-xs font-bold"
+                className="min-h-[44px] p-2 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/30 transition-colors cursor-pointer inline-flex items-center gap-1.5 text-xs font-bold"
               >
                 <Snail className="w-4 h-4 text-amber-400" />
                 <span>بطيء (0.6x)</span>
@@ -546,7 +544,7 @@ export const LernstudioSentenceGame: React.FC<Props> = ({
                 type="button"
                 disabled={checkedState !== 'idle' || selectedWordIndices.length === 0}
                 onClick={handleUndo}
-                className="p-2.5 rounded-2xl bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-300 font-bold text-xs cursor-pointer border border-slate-700 inline-flex items-center gap-1.5"
+                className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center p-2.5 rounded-2xl bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-300 font-bold text-xs cursor-pointer border border-slate-700 inline-flex items-center gap-1.5"
               >
                 <Undo2 className="w-4 h-4" />
                 <span className="hidden sm:inline">{t.undoBtnLabel}</span>
@@ -555,7 +553,7 @@ export const LernstudioSentenceGame: React.FC<Props> = ({
                 type="button"
                 disabled={checkedState !== 'idle' || selectedWordIndices.length === 0}
                 onClick={handleReset}
-                className="p-2.5 rounded-2xl bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-300 font-bold text-xs cursor-pointer border border-slate-700 inline-flex items-center gap-1.5"
+                className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center p-2.5 rounded-2xl bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-300 font-bold text-xs cursor-pointer border border-slate-700 inline-flex items-center gap-1.5"
               >
                 <RotateCcw className="w-4 h-4" />
                 <span className="hidden sm:inline">{t.resetBtnLabel}</span>
@@ -563,7 +561,7 @@ export const LernstudioSentenceGame: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={() => setShowHint(!showHint)}
-                className="p-2.5 rounded-2xl bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 font-bold text-xs cursor-pointer border border-amber-500/30 inline-flex items-center gap-1.5"
+                className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center p-2.5 rounded-2xl bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 font-bold text-xs cursor-pointer border border-amber-500/30 inline-flex items-center gap-1.5"
               >
                 <Lightbulb className="w-4 h-4" />
                 <span>{t.hintBtnLabel}</span>
@@ -593,28 +591,28 @@ export const LernstudioSentenceGame: React.FC<Props> = ({
 
           {/* Hint Overlay */}
           {showHint && (
-            <div className="bg-amber-500/10 border border-amber-500/30 p-3 rounded-2xl text-amber-300 text-xs font-bold text-center animate-fade-in">
+            <div className="bg-amber-500/10 border border-amber-500/30 p-3 rounded-2xl text-amber-700 dark:text-amber-300 text-xs font-bold text-center animate-fade-in">
               💡 {t.targetWordMsg} <span className="font-mono underline">{currentQ.germanFull.split(' ')[0]} ...</span>
             </div>
           )}
 
           {/* Feedback Banner */}
           {checkedState === 'correct' && (
-            <div className="bg-emerald-500/20 border border-emerald-500/40 p-4 rounded-2xl flex items-center gap-3 text-emerald-400 animate-fade-in">
+            <div className="bg-emerald-500/20 border border-emerald-500/40 p-4 rounded-2xl flex items-center gap-3 text-emerald-700 dark:text-emerald-400 animate-fade-in">
               <CheckCircle2 className="w-6 h-6 shrink-0" />
               <div>
                 <p className="font-black text-sm">{t.perfectSentenceMsg}</p>
-                <p className="text-xs text-emerald-300/80 mt-0.5">{currentQ.germanFull}</p>
+                <p className="text-xs text-emerald-700 dark:text-emerald-300/80 mt-0.5">{currentQ.germanFull}</p>
               </div>
             </div>
           )}
 
           {checkedState === 'wrong' && (
-            <div className="bg-rose-500/20 border border-rose-500/40 p-4 rounded-2xl flex items-center gap-3 text-rose-400 animate-fade-in">
+            <div className="bg-rose-500/20 border border-rose-500/40 p-4 rounded-2xl flex items-center gap-3 text-rose-700 dark:text-rose-400 animate-fade-in">
               <XCircle className="w-6 h-6 shrink-0" />
               <div>
                 <p className="font-black text-sm">{t.wrongAnswerMsg}</p>
-                <p className="text-xs font-bold text-white mt-0.5" dir="ltr">{currentQ.germanFull}</p>
+                <p className="text-xs font-bold text-rose-900 dark:text-white mt-0.5" dir="ltr">{currentQ.germanFull}</p>
               </div>
             </div>
           )}
@@ -633,7 +631,7 @@ export const LernstudioSentenceGame: React.FC<Props> = ({
                     type="button"
                     disabled={isUsed || checkedState !== 'idle'}
                     onClick={() => handleSelectWord(bankIdx)}
-                    className={`px-4 py-2.5 rounded-2xl font-bold text-sm transition-all cursor-pointer border ${
+                    className={`min-h-[44px] px-4 py-2.5 rounded-2xl font-bold text-sm transition-all cursor-pointer border ${
                       isUsed
                         ? 'bg-slate-800/40 text-slate-600 border-slate-800/40 opacity-40 cursor-not-allowed scale-95'
                         : 'bg-slate-800 hover:bg-slate-700 text-white border-slate-700 hover:border-primary shadow-sm hover:scale-105 active:scale-95'

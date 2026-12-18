@@ -75,6 +75,7 @@ export const LernstudioWorksheetModal: React.FC<Props> = ({
   const [variant, setVariant] = useState(1);
 
   const [isGenerating, setIsGenerating] = useState(false);
+  const [generationError, setGenerationError] = useState<string | null>(null);
   const [previewResult, setPreviewResult] = useState<WorksheetRenderResult | null>(null);
   const [previewIsTeacher, setPreviewIsTeacher] = useState(false);
 
@@ -126,6 +127,7 @@ export const LernstudioWorksheetModal: React.FC<Props> = ({
 
   const handlePreview = async (isTeacherKey: boolean) => {
     setIsGenerating(true);
+    setGenerationError(null);
     try {
       const opts = getOptions(isTeacherKey);
       const rendered = await renderWorksheetWithDiagnostics(set, opts);
@@ -133,6 +135,11 @@ export const LernstudioWorksheetModal: React.FC<Props> = ({
       setPreviewIsTeacher(isTeacherKey);
     } catch (err) {
       console.error('Worksheet Preview error:', err);
+      setGenerationError(
+        isRtl
+          ? 'تعذّر إنشاء ورقة العمل على هذا الجهاز — جرّب تاني، ولو استمرت المشكلة قلّل عدد الأسئلة أو الصور.'
+          : 'Could not generate the worksheet on this device — try again, or reduce questions/pictures.'
+      );
     } finally {
       setIsGenerating(false);
     }
@@ -140,6 +147,7 @@ export const LernstudioWorksheetModal: React.FC<Props> = ({
 
   const handleGeneratePdf = async (isTeacherKey: boolean) => {
     setIsGenerating(true);
+    setGenerationError(null);
     try {
       const opts = getOptions(isTeacherKey);
       // Reuse preview if it already matches the requested student/teacher mode
@@ -150,6 +158,11 @@ export const LernstudioWorksheetModal: React.FC<Props> = ({
       setPreviewIsTeacher(isTeacherKey);
     } catch (err) {
       console.error('Worksheet PDF Generation error:', err);
+      setGenerationError(
+        isRtl
+          ? 'تعذّر إنشاء ورقة العمل على هذا الجهاز — جرّب تاني، ولو استمرت المشكلة قلّل عدد الأسئلة أو الصور.'
+          : 'Could not generate the worksheet on this device — try again, or reduce questions/pictures.'
+      );
     } finally {
       setIsGenerating(false);
     }
@@ -157,6 +170,7 @@ export const LernstudioWorksheetModal: React.FC<Props> = ({
 
   const handleDirectPrint = async (isTeacherKey: boolean) => {
     setIsGenerating(true);
+    setGenerationError(null);
     try {
       const opts = getOptions(isTeacherKey);
       const preRendered =
@@ -164,6 +178,11 @@ export const LernstudioWorksheetModal: React.FC<Props> = ({
       await printLernstudioWorksheetDirectly(set, opts, preRendered);
     } catch (err) {
       console.error('Worksheet Print error:', err);
+      setGenerationError(
+        isRtl
+          ? 'تعذّر إنشاء ورقة العمل على هذا الجهاز — جرّب تاني، ولو استمرت المشكلة قلّل عدد الأسئلة أو الصور.'
+          : 'Could not generate the worksheet on this device — try again, or reduce questions/pictures.'
+      );
     } finally {
       setIsGenerating(false);
     }
@@ -176,10 +195,10 @@ export const LernstudioWorksheetModal: React.FC<Props> = ({
     >
       <div className="bg-surface border border-surface-border rounded-2xl w-full max-w-xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
         {/* Header */}
-        <div className="px-5 py-4 border-b border-surface-border flex items-center justify-between bg-surface shrink-0">
-          <div className="flex items-center gap-2 flex-wrap">
-            <Printer className="w-4 h-4 text-primary" />
-            <h2 className="text-sm sm:text-base font-bold text-text-main">
+        <div className="px-5 py-4 border-b border-surface-border flex items-center justify-between gap-2 bg-surface shrink-0">
+          <div className="flex items-center gap-2 flex-wrap min-w-0 flex-1">
+            <Printer className="w-4 h-4 text-primary shrink-0" />
+            <h2 className="text-sm sm:text-base font-bold text-text-main break-words min-w-0">
               {t.worksheetModalTitle} - ({cleanTitle})
             </h2>
             <span className="px-2 py-0.5 rounded-md bg-primary/10 text-primary text-[11px] font-mono font-bold">
@@ -189,7 +208,9 @@ export const LernstudioWorksheetModal: React.FC<Props> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-text-muted hover:text-text-main hover:bg-surface-hover transition-colors cursor-pointer"
+            aria-label={isRtl ? 'إغلاق' : 'Close'}
+            disabled={isGenerating}
+            className="p-1.5 rounded-lg text-text-muted hover:text-text-main hover:bg-surface-hover transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed min-h-[44px] min-w-[44px] inline-flex items-center justify-center"
           >
             <X className="w-5 h-5" />
           </button>
@@ -206,6 +227,13 @@ export const LernstudioWorksheetModal: React.FC<Props> = ({
               {WORKSHEET_BUILD_ID}
             </span>
           </div>
+
+          {generationError && (
+            <div role="alert" className="p-3 bg-red-500/10 border border-red-500/30 rounded-2xl text-xs font-bold text-red-600 dark:text-red-400 flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>{generationError}</span>
+            </div>
+          )}
 
           {/* Warnings / Validation Banner (TASK 2.5) */}
           {previewResult && (previewResult.warnings.length > 0 || previewResult.usedFallback) && (
@@ -237,11 +265,11 @@ export const LernstudioWorksheetModal: React.FC<Props> = ({
                   {previewResult.buildId}
                 </span>
               </div>
-              <div className="flex items-start gap-3 overflow-x-auto pb-2 pt-1">
+              <div className="flex items-start gap-3 overflow-x-auto pb-2 pt-1 snap-x overscroll-x-contain">
                 {previewResult.pageDataUrls.map((dataUrl, idx) => (
                   <div
                     key={idx}
-                    className="shrink-0 flex flex-col items-center gap-1 bg-white p-1.5 rounded-xl border border-surface-border shadow-sm"
+                    className="shrink-0 snap-start flex flex-col items-center gap-1 bg-white p-1.5 rounded-xl border border-surface-border shadow-sm"
                   >
                     <img
                       src={dataUrl}
@@ -259,52 +287,52 @@ export const LernstudioWorksheetModal: React.FC<Props> = ({
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="text-xs font-bold text-text-muted block mb-1">
+              <label className="text-xs font-bold text-text-muted block mb-1" htmlFor="ls-ws-1">
                 اسم المدرسة / المؤسسة:
               </label>
-              <input
+              <input id="ls-ws-1"
                 type="text"
                 value={schoolName}
                 onChange={(e) => setSchoolName(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border border-surface-border bg-surface text-text-main text-xs font-bold focus:outline-none focus:border-primary"
+                className="w-full px-3 py-2 rounded-xl border border-surface-border bg-surface text-text-main text-xs font-bold focus:outline-none focus:border-primary min-h-[44px]"
               />
             </div>
 
             <div>
-              <label className="text-xs font-bold text-text-muted block mb-1">
+              <label className="text-xs font-bold text-text-muted block mb-1" htmlFor="ls-ws-2">
                 اسم المعلم / المعلمة:
               </label>
-              <input
+              <input id="ls-ws-2"
                 type="text"
                 placeholder="اتركه فارغاً لطباعة خط كتابة"
                 value={teacherName}
                 onChange={(e) => setTeacherName(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border border-surface-border bg-surface text-text-main text-xs font-bold focus:outline-none focus:border-primary"
+                className="w-full px-3 py-2 rounded-xl border border-surface-border bg-surface text-text-main text-xs font-bold focus:outline-none focus:border-primary min-h-[44px]"
               />
             </div>
 
             <div>
-              <label className="text-xs font-bold text-text-muted block mb-1">
+              <label className="text-xs font-bold text-text-muted block mb-1" htmlFor="ls-ws-3">
                 الصف / المرحلة:
               </label>
-              <input
+              <input id="ls-ws-3"
                 type="text"
                 placeholder="اتركه فارغاً ليكتبه الطالب"
                 value={gradeName}
                 onChange={(e) => setGradeName(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border border-surface-border bg-surface text-text-main text-xs font-bold focus:outline-none focus:border-primary"
+                className="w-full px-3 py-2 rounded-xl border border-surface-border bg-surface text-text-main text-xs font-bold focus:outline-none focus:border-primary min-h-[44px]"
               />
             </div>
 
             <div>
-              <label className="text-xs font-bold text-text-muted block mb-1">
+              <label className="text-xs font-bold text-text-muted block mb-1" htmlFor="ls-ws-4">
                 المادة الدراسية:
               </label>
-              <input
+              <input id="ls-ws-4"
                 type="text"
                 value={subjectName}
                 onChange={(e) => setSubjectName(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border border-surface-border bg-surface text-text-main text-xs font-bold focus:outline-none focus:border-primary"
+                className="w-full px-3 py-2 rounded-xl border border-surface-border bg-surface text-text-main text-xs font-bold focus:outline-none focus:border-primary min-h-[44px]"
               />
             </div>
           </div>
@@ -312,10 +340,10 @@ export const LernstudioWorksheetModal: React.FC<Props> = ({
           {/* Quantity & Variant Options */}
           <div className="grid grid-cols-2 gap-3 pt-2 border-t border-surface-border">
             <div>
-              <label className="text-xs font-bold text-text-muted block mb-1">
+              <label className="text-xs font-bold text-text-muted block mb-1" htmlFor="ls-ws-5">
                 عدد الأسئلة/الفقرات لكل تمرين:
               </label>
-              <input
+              <input id="ls-ws-5"
                 type="number"
                 min={3}
                 max={12}
@@ -323,12 +351,12 @@ export const LernstudioWorksheetModal: React.FC<Props> = ({
                 onChange={(e) =>
                   setQuestionsPerExercise(Math.max(3, Math.min(12, Number(e.target.value) || 8)))
                 }
-                className="w-full px-3 py-2 rounded-xl border border-surface-border bg-surface text-text-main text-xs font-bold focus:outline-none focus:border-primary"
+                className="w-full px-3 py-2 rounded-xl border border-surface-border bg-surface text-text-main text-xs font-bold focus:outline-none focus:border-primary min-h-[44px]"
               />
             </div>
 
             <div>
-              <label className="text-xs font-bold text-text-muted block mb-1">
+              <label htmlFor="ls-ws-variant" className="text-xs font-bold text-text-muted block mb-1">
                 رقم النموذج/النسخة (Variant):
               </label>
               <div className="flex items-center gap-1.5">
@@ -336,15 +364,16 @@ export const LernstudioWorksheetModal: React.FC<Props> = ({
                   type="number"
                   min={1}
                   max={99}
+                  id="ls-ws-variant"
                   value={variant}
                   onChange={(e) => setVariant(Math.max(1, Number(e.target.value) || 1))}
-                  className="w-full px-3 py-2 rounded-xl border border-surface-border bg-surface text-text-main text-xs font-bold focus:outline-none focus:border-primary"
+                  className="w-full px-3 py-2 rounded-xl border border-surface-border bg-surface text-text-main text-xs font-bold focus:outline-none focus:border-primary min-h-[44px]"
                 />
                 <button
                   type="button"
                   onClick={() => setVariant((v) => v + 1)}
-                  className="p-2 bg-surface-hover hover:bg-primary-soft border border-surface-border rounded-xl text-primary cursor-pointer transition-colors"
-                  title="توليد ترتيب نموذج جديد"
+                  className="p-2 bg-surface-hover hover:bg-primary-soft border border-surface-border rounded-xl text-primary cursor-pointer transition-colors min-h-[44px] min-w-[44px] inline-flex items-center justify-center"
+                  title="توليد ترتيب نموذج جديد" aria-label="توليد ترتيب نموذج جديد"
                 >
                   <RefreshCw className="w-4 h-4" />
                 </button>
@@ -358,72 +387,72 @@ export const LernstudioWorksheetModal: React.FC<Props> = ({
               تمارين ورقة العمل (اختر التمارين المطلوبة):
             </span>
 
-            <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-text-muted">
+            <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-text-muted min-h-[44px]">
               <input
                 type="checkbox"
                 checked={includeMatching}
                 onChange={(e) => setIncludeMatching(e.target.checked)}
-                className="rounded border-surface-border text-primary focus:ring-primary"
+                className="rounded border-surface-border text-primary focus:ring-primary w-5 h-5 shrink-0"
               />
               <span>1. توصيل المفردات بالمعنى العربي (Matching)</span>
             </label>
 
-            <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-text-muted">
+            <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-text-muted min-h-[44px]">
               <input
                 type="checkbox"
                 checked={includeMissingLetters}
                 onChange={(e) => setIncludeMissingLetters(e.target.checked)}
-                className="rounded border-surface-border text-primary focus:ring-primary"
+                className="rounded border-surface-border text-primary focus:ring-primary w-5 h-5 shrink-0"
               />
               <span>2. إكمال الحروف الناقصة (Missing Letters)</span>
             </label>
 
-            <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-text-muted">
+            <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-text-muted min-h-[44px]">
               <input
                 type="checkbox"
                 checked={includeOddOneOut}
                 onChange={(e) => setIncludeOddOneOut(e.target.checked)}
-                className="rounded border-surface-border text-primary focus:ring-primary"
+                className="rounded border-surface-border text-primary focus:ring-primary w-5 h-5 shrink-0"
               />
               <span>3. ما الكلمة المختلفة؟ (Odd One Out)</span>
             </label>
 
-            <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-text-muted">
+            <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-text-muted min-h-[44px]">
               <input
                 type="checkbox"
                 checked={includeGrammar}
                 onChange={(e) => setIncludeGrammar(e.target.checked)}
-                className="rounded border-surface-border text-primary focus:ring-primary"
+                className="rounded border-surface-border text-primary focus:ring-primary w-5 h-5 shrink-0"
               />
               <span>4. القواعد وتصريف الأفعال / الجمع والأرتيكل (Grammar)</span>
             </label>
 
-            <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-text-muted">
+            <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-text-muted min-h-[44px]">
               <input
                 type="checkbox"
                 checked={includePictures}
                 onChange={(e) => setIncludePictures(e.target.checked)}
-                className="rounded border-surface-border text-primary focus:ring-primary"
+                className="rounded border-surface-border text-primary focus:ring-primary w-5 h-5 shrink-0"
               />
               <span>5. صور ورموز الكلمات / كتابة الأرقام بالحروف (Pictures Grid)</span>
             </label>
 
-            <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-text-muted">
+            <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-text-muted min-h-[44px]">
               <input
                 type="checkbox"
                 checked={includeSentenceBuilder}
                 onChange={(e) => setIncludeSentenceBuilder(e.target.checked)}
-                className="rounded border-surface-border text-primary focus:ring-primary"
+                className="rounded border-surface-border text-primary focus:ring-primary w-5 h-5 shrink-0"
               />
               <span>6. ترتيب أجزاء الجملة (Sentence Order)</span>
             </label>
 
-            <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-text-muted">
+            <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-text-muted min-h-[44px]">
               <input
                 type="checkbox"
                 checked={includeVocabularyTable}
                 onChange={(e) => setIncludeVocabularyTable(e.target.checked)}
-                className="rounded border-surface-border text-primary focus:ring-primary"
+                className="rounded border-surface-border text-primary focus:ring-primary w-5 h-5 shrink-0"
               />
               <span>جدول المفردات والمعاني في صفحة مستقلة (Vocabulary Table)</span>
             </label>
@@ -443,7 +472,7 @@ export const LernstudioWorksheetModal: React.FC<Props> = ({
               type="button"
               disabled={isGenerating}
               onClick={() => handlePreview(false)}
-              className="py-2 px-3 bg-surface-hover hover:bg-primary/10 border border-surface-border text-text-main rounded-xl text-xs font-bold cursor-pointer inline-flex items-center justify-center gap-1.5 disabled:opacity-60 transition-all"
+              className="py-2 px-3 bg-surface-hover hover:bg-primary/10 border border-surface-border text-text-main rounded-xl text-xs font-bold cursor-pointer inline-flex items-center justify-center gap-1.5 disabled:opacity-60 transition-all min-h-[44px]"
             >
               <Eye className="w-4 h-4 text-primary" />
               <span>معاينة (نسخة الطالب)</span>
@@ -453,7 +482,7 @@ export const LernstudioWorksheetModal: React.FC<Props> = ({
               type="button"
               disabled={isGenerating}
               onClick={() => handlePreview(true)}
-              className="py-2 px-3 bg-surface-hover hover:bg-emerald-500/10 border border-surface-border text-text-main rounded-xl text-xs font-bold cursor-pointer inline-flex items-center justify-center gap-1.5 disabled:opacity-60 transition-all"
+              className="py-2 px-3 bg-surface-hover hover:bg-emerald-500/10 border border-surface-border text-text-main rounded-xl text-xs font-bold cursor-pointer inline-flex items-center justify-center gap-1.5 disabled:opacity-60 transition-all min-h-[44px]"
             >
               <Eye className="w-4 h-4 text-emerald-600" />
               <span>معاينة (نموذج المعلم)</span>
@@ -466,7 +495,7 @@ export const LernstudioWorksheetModal: React.FC<Props> = ({
               type="button"
               disabled={isGenerating}
               onClick={() => handleGeneratePdf(false)}
-              className="py-2.5 px-3 bg-primary text-white rounded-xl text-xs font-black shadow-md cursor-pointer inline-flex items-center justify-center gap-1.5 disabled:opacity-60 disabled:cursor-not-allowed transition-all"
+              className="py-2.5 px-3 bg-primary text-white rounded-xl text-xs font-black shadow-md cursor-pointer inline-flex items-center justify-center gap-1.5 disabled:opacity-60 disabled:cursor-not-allowed transition-all min-h-[44px]"
             >
               {isGenerating ? (
                 <>
@@ -485,7 +514,7 @@ export const LernstudioWorksheetModal: React.FC<Props> = ({
               type="button"
               disabled={isGenerating}
               onClick={() => handleGeneratePdf(true)}
-              className="py-2.5 px-3 bg-primary hover:bg-primary-hover text-white rounded-xl text-xs font-black shadow-md cursor-pointer inline-flex items-center justify-center gap-1.5 disabled:opacity-60 disabled:cursor-not-allowed transition-all"
+              className="py-2.5 px-3 bg-primary hover:bg-primary-hover text-white rounded-xl text-xs font-black shadow-md cursor-pointer inline-flex items-center justify-center gap-1.5 disabled:opacity-60 disabled:cursor-not-allowed transition-all min-h-[44px]"
             >
               {isGenerating ? (
                 <>
@@ -505,7 +534,7 @@ export const LernstudioWorksheetModal: React.FC<Props> = ({
             type="button"
             disabled={isGenerating}
             onClick={() => handleDirectPrint(false)}
-            className="w-full py-2 bg-surface hover:bg-surface-hover border border-surface-border text-text-main rounded-xl text-xs font-bold transition-all cursor-pointer inline-flex items-center justify-center gap-1.5 disabled:opacity-60 disabled:cursor-not-allowed"
+            className="w-full py-2 bg-surface hover:bg-surface-hover border border-surface-border text-text-main rounded-xl text-xs font-bold transition-all cursor-pointer inline-flex items-center justify-center gap-1.5 disabled:opacity-60 disabled:cursor-not-allowed min-h-[44px]"
           >
             {isGenerating ? (
               <>

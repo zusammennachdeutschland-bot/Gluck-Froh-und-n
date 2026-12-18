@@ -8,10 +8,11 @@ import {
 import { playLernstudioSound, playGermanVoiceFeedback } from '../../../utils/lernstudioAudioUtils';
 import {
   computeStreakArcadeMaxScore,
-  computeTemplateGameAccuracy,
+  computeWholeDeckAccuracy,
   decideHeartsOutGameEnd,
   decideTemplateGameEnd,
-  handleGameKeyActivate
+  handleGameKeyActivate,
+  templateGameTimerCovered
 } from './useTemplateGameQuestions';
 import { speakGermanText, stopGermanSpeech } from '../../../utils/audioSpeechUtils';
 import { getLernstudioTranslations, getLocalizedSetTitle } from '../../../utils/lernstudioTranslations';
@@ -128,8 +129,8 @@ export const LernstudioWhackAMoleGame: React.FC<Props> = ({
   const reportFinishOnce = (finalScore: number, passed: boolean) => {
     if (completedRef.current || !onGameComplete) return;
     completedRef.current = true;
-    const total = Math.max(1, correctRef.current + wrongRef.current);
-    const accuracy = Math.min(100, Math.round((correctRef.current / total) * 100));
+    // Army24 #9: stored accuracy is whole-deck, not answered-only.
+    const accuracy = computeWholeDeckAccuracy(correctRef.current, correctRef.current + wrongRef.current, items.length);
     onGameComplete({
       gameMode: 'whack_a_mole',
       score: finalScore,
@@ -188,7 +189,12 @@ export const LernstudioWhackAMoleGame: React.FC<Props> = ({
     };
 
     spawnWave();
-    const interval = setInterval(spawnWave, moleIntervalMs);
+    // Mobile08: no new waves while covered/hidden — moles spawned
+    // and expired invisibly behind a page/modal.
+    const interval = setInterval(() => {
+      if (templateGameTimerCovered()) return;
+      spawnWave();
+    }, moleIntervalMs);
 
     return () => clearInterval(interval);
   }, [targetItem, targetIndex, isGameOver, isVictory, items.length, rawItems, moleIntervalMs, set.id, sessionNonce, difficulty]);
@@ -232,7 +238,7 @@ export const LernstudioWhackAMoleGame: React.FC<Props> = ({
 
       if (targetIndex + 1 >= items.length) {
         // OLD-12: victory gated on first-attempt accuracy >= 60%.
-        const end = decideTemplateGameEnd(computeTemplateGameAccuracy(correctRef.current, correctRef.current + wrongRef.current));
+        const end = decideTemplateGameEnd(computeWholeDeckAccuracy(correctRef.current, correctRef.current + wrongRef.current, items.length));
         if (end.showVictory) {
           setIsVictory(true);
           triggerVictory();
@@ -261,7 +267,7 @@ export const LernstudioWhackAMoleGame: React.FC<Props> = ({
         const next = l - 1;
         if (next <= 0) {
           // R15-17: hearts-out still wins at >=60% accuracy.
-          const end = decideHeartsOutGameEnd(correctRef.current, correctRef.current + wrongRef.current);
+          const end = decideHeartsOutGameEnd(correctRef.current, correctRef.current + wrongRef.current, items.length);
           if (end.showVictory) {
             setIsVictory(true);
             triggerVictory();

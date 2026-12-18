@@ -8,10 +8,11 @@ import {
 import { playLernstudioSound, playGermanVoiceFeedback } from '../../../utils/lernstudioAudioUtils';
 import {
   computeStreakArcadeMaxScore,
-  computeTemplateGameAccuracy,
+  computeWholeDeckAccuracy,
   decideHeartsOutGameEnd,
   decideTemplateGameEnd,
-  handleGameKeyActivate
+  handleGameKeyActivate,
+  createGameCoveredCache
 } from './useTemplateGameQuestions';
 import { speakGermanText, stopGermanSpeech } from '../../../utils/audioSpeechUtils';
 import { getLernstudioTranslations, getLocalizedSetTitle } from '../../../utils/lernstudioTranslations';
@@ -152,8 +153,8 @@ export const LernstudioBalloonPopGame: React.FC<Props> = ({
   const reportFinishOnce = (finalScore: number, passed: boolean) => {
     if (completedRef.current || !onGameComplete) return;
     completedRef.current = true;
-    const total = Math.max(1, correctRef.current + wrongRef.current);
-    const accuracy = Math.min(100, Math.round((correctRef.current / total) * 100));
+    // Army24 #9: stored accuracy is whole-deck, not answered-only.
+    const accuracy = computeWholeDeckAccuracy(correctRef.current, correctRef.current + wrongRef.current, items.length);
     onGameComplete({
       gameMode: 'balloon_pop',
       score: finalScore,
@@ -211,7 +212,7 @@ export const LernstudioBalloonPopGame: React.FC<Props> = ({
       id: `${it.id}_${targetIndex}_${waveRev}_${idx}`,
       item: it,
       color: BALLOON_COLORS[idx % BALLOON_COLORS.length],
-      xPercent: 12 + idx * 22 + (rng() * 8 - 4),
+      xPercent: Math.min(82, Math.max(18, 12 + idx * 22 + (rng() * 8 - 4))),
       yPercent: 85 + (idx % 2 === 0 ? 0 : 12),
       speed: (0.28 + rng() * 0.15) * speedMultiplier,
       popped: false
@@ -229,7 +230,11 @@ export const LernstudioBalloonPopGame: React.FC<Props> = ({
   useEffect(() => {
     if (isGameOver || isVictory || !targetItem) return;
 
+    const covered = createGameCoveredCache();
     const interval = setInterval(() => {
+      // Mobile08: pause while covered/hidden — balloons floated off
+      // and waves respawned invisibly behind a page/modal.
+      if (covered()) return;
       const prev = balloonsRef.current;
       let missedTarget = false;
       const next: Balloon[] = [];
@@ -312,7 +317,7 @@ export const LernstudioBalloonPopGame: React.FC<Props> = ({
       // Check if finished all words
       if (targetIndex + 1 >= items.length) {
         // OLD-12: victory gated on first-attempt accuracy >= 60%.
-        const end = decideTemplateGameEnd(computeTemplateGameAccuracy(correctRef.current, correctRef.current + wrongRef.current));
+        const end = decideTemplateGameEnd(computeWholeDeckAccuracy(correctRef.current, correctRef.current + wrongRef.current, items.length));
         if (end.showVictory) {
           setIsVictory(true);
           triggerVictory();
@@ -342,7 +347,7 @@ export const LernstudioBalloonPopGame: React.FC<Props> = ({
       setLives(nextL);
       if (nextL <= 0) {
         // R15-17: hearts-out still wins at >=60% accuracy.
-        const end = decideHeartsOutGameEnd(correctRef.current, correctRef.current + wrongRef.current);
+        const end = decideHeartsOutGameEnd(correctRef.current, correctRef.current + wrongRef.current, items.length);
         if (end.showVictory) {
           setIsVictory(true);
           triggerVictory();

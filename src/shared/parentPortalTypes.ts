@@ -390,6 +390,244 @@ export interface ParentPortalDto {
   courseGuestKey?: string;
 }
 
+/**
+ * Review20 army18 (malformed DTO): the parent page trusted the resolve
+ * payload after checking only `student.name` — a malformed snapshot
+ * field (homework not an array, payment null, string amounts, a
+ * courseGuestKey echoing the raw token) crashed the render or leaked
+ * the token into the course URL. Normalize at the boundary: coerce
+ * scalars, drop malformed rows, default missing sections. Returns
+ * null only when there is no usable student identity (→ no_snapshot).
+ * The guest key is accepted only as an opaque string that is NOT the
+ * portal token itself.
+ */
+export function normalizeParentPortalDto(
+  raw: unknown,
+  portalToken?: string | null
+): ParentPortalDto | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const d = raw as Record<string, any>;
+  const str = (v: unknown, max = 2000): string =>
+    typeof v === 'string' ? v.slice(0, max) : '';
+  const num = (v: unknown): number => {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : 0;
+  };
+  const arr = (v: unknown): any[] => (Array.isArray(v) ? v : []);
+  const obj = (v: unknown): Record<string, any> =>
+    v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+  const student = obj(d.student);
+  const name = str(student.name, 200).trim();
+  if (!name) return null;
+  const payment = obj(d.payment);
+  const attendance = obj(d.attendance);
+  const cycleRaw = obj(d.cycle);
+  const cycle =
+    d.cycle && typeof d.cycle === 'object' && num(cycleRaw.total) > 0
+      ? { current: Math.max(0, num(cycleRaw.current)), total: num(cycleRaw.total) }
+      : null;
+  const guestKey = str(d.courseGuestKey, 256).trim();
+  const rows = <T,>(v: unknown, map: (r: Record<string, any>) => T | null): T[] =>
+    arr(v)
+      .map((r) => (r && typeof r === 'object' && !Array.isArray(r) ? map(r) : null))
+      .filter((r): r is T => r !== null);
+  const dto: ParentPortalDto = {
+    student: {
+      name,
+      ...(str(student.nameAr, 200).trim() ? { nameAr: str(student.nameAr, 200).trim() } : {}),
+      ...(str(student.nameEn, 200).trim() ? { nameEn: str(student.nameEn, 200).trim() } : {}),
+      groupName: str(student.groupName, 200),
+      ...(str(student.grade, 40) ? { grade: str(student.grade, 40) } : {}),
+      ...(/^https?:\/\//i.test(str(student.avatarUrl, 2048))
+        ? { avatarUrl: str(student.avatarUrl, 2048) }
+        : {})
+    },
+    homework: rows(d.homework, (r) => ({
+      assignmentId: typeof r.assignmentId === 'string' ? r.assignmentId : null,
+      title: str(r.title, 500),
+      writtenText: str(r.writtenText, 4000),
+      date: typeof r.date === 'string' ? r.date : null,
+      deadline: typeof r.deadline === 'string' ? r.deadline : null,
+      done: r.done === true,
+      upcoming: r.upcoming === true,
+      grade: Number.isFinite(Number(r.grade)) && r.grade !== null && r.grade !== undefined ? Number(r.grade) : null,
+      scorePercent: Number.isFinite(Number(r.scorePercent)) && r.scorePercent !== null && r.scorePercent !== undefined ? Number(r.scorePercent) : null,
+      attempts: Math.max(0, num(r.attempts)),
+      completedAt: typeof r.completedAt === 'string' ? r.completedAt : null,
+      shortId: typeof r.shortId === 'string' ? r.shortId : null,
+      ...(r.linkedRecording && typeof r.linkedRecording === 'object'
+        ? { linkedRecording: r.linkedRecording }
+        : {})
+    })),
+    attendance: {
+      present: Math.max(0, num(attendance.present)),
+      absent: Math.max(0, num(attendance.absent)),
+      late: Math.max(0, num(attendance.late)),
+      ...(attendance.cancelled !== undefined
+        ? { cancelled: Math.max(0, num(attendance.cancelled)) }
+        : {}),
+      last: rows(attendance.last, (r) =>
+        str(r.date, 40)
+          ? {
+              date: str(r.date, 40),
+              ...(str(r.title, 300) ? { title: str(r.title, 300) } : {}),
+              status: (['present', 'absent', 'late'].includes(r.status) ? r.status : 'present') as
+                | 'present'
+                | 'absent'
+                | 'late'
+            }
+          : null
+      )
+    },
+    // FIX165-G (09 minor): a dateless next-lesson row must not block
+    // the fallback / render an empty card — mirror the server's
+    // cleanLesson, which drops dateless rows.
+    nextLesson:
+      d.nextLesson && typeof d.nextLesson === 'object' && str(obj(d.nextLesson).date, 40).trim()
+        ? {
+            date: str(obj(d.nextLesson).date, 40),
+            time: str(obj(d.nextLesson).time, 40),
+            type: str(obj(d.nextLesson).type, 80),
+            title: str(obj(d.nextLesson).title, 300)
+          }
+        : null,
+    payment: {
+      status: str(payment.status, 40) || 'pending',
+      amountDue: Math.max(0, num(payment.amountDue)),
+      ...(payment.dueTiming === 'upfront' || payment.dueTiming === 'on_completion'
+        ? { dueTiming: payment.dueTiming }
+        : {}),
+      ...(typeof payment.cycleDue === 'boolean' ? { cycleDue: payment.cycleDue } : {}),
+      ...(Number.isFinite(Number(payment.cycleTotal)) && payment.cycleTotal !== undefined
+        ? { cycleTotal: num(payment.cycleTotal) }
+        : {}),
+      ...(Number.isFinite(Number(payment.cyclePaid)) && payment.cyclePaid !== undefined
+        ? { cyclePaid: num(payment.cyclePaid) }
+        : {}),
+      ...(Number.isFinite(Number(payment.cycleDiscount)) && payment.cycleDiscount !== undefined
+        ? { cycleDiscount: num(payment.cycleDiscount) }
+        : {})
+    },
+    feedback:
+      d.feedback && typeof d.feedback === 'object' && str(obj(d.feedback).text, 4000)
+        ? { text: str(obj(d.feedback).text, 4000) }
+        : null,
+    lastUpdatedAt: str(d.lastUpdatedAt, 64),
+    cycle,
+    dictationGrades: rows(d.dictationGrades, (r) => ({ date: str(r.date, 40), ...(str(r.title, 300) ? { title: str(r.title, 300) } : {}), grade: num(r.grade) })),
+    examGrades: rows(d.examGrades, (r) => ({ date: str(r.date, 40), ...(str(r.title, 300) ? { title: str(r.title, 300) } : {}), grade: num(r.grade) })),
+    homeworkGrades: rows(d.homeworkGrades, (r) => ({ date: str(r.date, 40), ...(str(r.title, 300) ? { title: str(r.title, 300) } : {}), grade: num(r.grade) })),
+    level:
+      d.level && typeof d.level === 'object' && str(obj(d.level).current, 40)
+        ? {
+            current: str(obj(d.level).current, 40),
+            date: str(obj(d.level).date, 40),
+            trend: arr(obj(d.level).trend).map((v) => num(v)).slice(0, 12)
+          }
+        : null,
+    skills: Array.isArray(d.skills)
+      ? rows(d.skills, (r) => (str(r.key, 80) ? { key: str(r.key, 80), value: num(r.value) } : null))
+      : null,
+    taught: typeof d.taught === 'string' ? str(d.taught, 4000) : null,
+    nextLessons: rows(d.nextLessons, (r) =>
+      str(r.date, 40).trim()
+        ? {
+            date: str(r.date, 40),
+            time: str(r.time, 40),
+            type: str(r.type, 80),
+            title: str(r.title, 300)
+          }
+        : null
+    ),
+    lastPayment:
+      d.lastPayment && typeof d.lastPayment === 'object'
+        ? { date: str(obj(d.lastPayment).date, 40), amount: num(obj(d.lastPayment).amount) }
+        : null,
+    paymentHistory: rows(d.paymentHistory, (r) =>
+      str(r.date, 40)
+        ? {
+            date: str(r.date, 40),
+            amount: num(r.amount),
+            ...(r.status === 'partial' || r.status === 'paid' ? { status: r.status } : {})
+          }
+        : null
+    ),
+    homeworkCompletion:
+      d.homeworkCompletion && typeof d.homeworkCompletion === 'object'
+        ? {
+            done: Math.max(0, num(obj(d.homeworkCompletion).done)),
+            total: Math.max(0, num(obj(d.homeworkCompletion).total))
+          }
+        : null,
+    recordings: rows(d.recordings, (r) =>
+      str(r.url, 2048)
+        ? {
+            date: str(r.date, 40),
+            title: str(r.title, 500),
+            url: str(r.url, 2048),
+            ...(str(r.grainUrl, 2048) ? { grainUrl: str(r.grainUrl, 2048) } : {}),
+            ...(str(r.youtubeUrl, 2048) ? { youtubeUrl: str(r.youtubeUrl, 2048) } : {}),
+            ...(str(r.dailymotionUrl, 2048) ? { dailymotionUrl: str(r.dailymotionUrl, 2048) } : {}),
+            ...(str(r.dailymotionEmbedUrl, 2048)
+              ? { dailymotionEmbedUrl: str(r.dailymotionEmbedUrl, 2048) }
+              : {}),
+            ...(str(r.telegramUrl, 2048) ? { telegramUrl: str(r.telegramUrl, 2048) } : {})
+          }
+        : null
+    ),
+    certificates: rows(d.certificates, (r) => ({
+      title: str(r.title, 300),
+      type: str(r.type, 80),
+      issueDate: str(r.issueDate, 40),
+      ...(str(r.score, 80) ? { score: str(r.score, 80) } : {})
+    })),
+    feedbackHistory: rows(d.feedbackHistory, (r) =>
+      str(r.text, 4000) ? { date: str(r.date, 40), text: str(r.text, 4000) } : null
+    ),
+    taughtHistory: rows(d.taughtHistory, (r) =>
+      str(r.text, 4000)
+        ? { date: str(r.date, 40), ...(str(r.title, 300) ? { title: str(r.title, 300) } : {}), text: str(r.text, 4000) }
+        : null
+    ),
+    telegramInviteLink:
+      typeof d.telegramInviteLink === 'string' && /^https?:\/\//i.test(d.telegramInviteLink)
+        ? str(d.telegramInviteLink, 2048)
+        : null,
+    // Guest key: opaque, never the raw portal token (standing rule).
+    ...(guestKey && guestKey !== String(portalToken || '').trim()
+      ? { courseGuestKey: guestKey }
+      : {})
+  };
+  return dto;
+}
+
+/** Family-picker list from resolve: drop malformed/duplicate children. */
+export function normalizeParentPortalFamilyList(
+  raw: unknown
+): { studentId: string; name: string; nameAr?: string; nameEn?: string; groupName: string; avatarUrl?: string }[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: ReturnType<typeof normalizeParentPortalFamilyList> = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const r = entry as Record<string, any>;
+    const studentId = typeof r.studentId === 'string' ? r.studentId.trim() : '';
+    if (!studentId || seen.has(studentId)) continue;
+    seen.add(studentId);
+    out.push({
+      studentId,
+      name: typeof r.name === 'string' ? r.name.slice(0, 200) : '',
+      ...(typeof r.nameAr === 'string' && r.nameAr.trim() ? { nameAr: r.nameAr.slice(0, 200) } : {}),
+      ...(typeof r.nameEn === 'string' && r.nameEn.trim() ? { nameEn: r.nameEn.slice(0, 200) } : {}),
+      groupName: typeof r.groupName === 'string' ? r.groupName.slice(0, 200) : '',
+      ...(typeof r.avatarUrl === 'string' && /^https?:\/\//i.test(r.avatarUrl)
+        ? { avatarUrl: r.avatarUrl.slice(0, 2048) }
+        : {})
+    });
+  }
+  return out;
+}
+
 export function emptyParentPortalDto(): ParentPortalDto {
   return {
     student: { name: '', groupName: '' },

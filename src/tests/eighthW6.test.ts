@@ -186,7 +186,9 @@ check('S8-63 net remaining subtracts paid and discount, floors at 0', () => {
   assert.equal(getPaymentRecordNetRemaining({ amountDue: 0, amountPaid: 0 } as any), 0);
   assert.equal(getPaymentRecordNetRemaining({ amountPaid: 100 } as any), 0);
   const src = read('src/components/ReportsView.tsx');
-  assert.ok(src.includes('unp += getPaymentRecordNetRemaining(p);'));
+  // Review20 money P2: weekly unpaid comes from the shared
+  // getReportUnpaidContributions (net-remaining based, prorated).
+  assert.ok(src.includes('unp += amount;'));
   assert.ok(!src.includes('unp += p.amountDue;'));
   assert.ok(!src.includes('sum + p.amountDue, 0'));
 });

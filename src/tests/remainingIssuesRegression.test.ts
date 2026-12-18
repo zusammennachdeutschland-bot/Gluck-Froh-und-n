@@ -1846,7 +1846,9 @@ async function runTests() {
     // previous tab's scroll depth.
     assert.ok(appSrc.includes('scrollMainToTop();'), 'back-to-Home resets the main scroll container');
     assert.ok(
-      appSrc.indexOf('scrollMainToTop();') > appSrc.indexOf("cb.setActiveTab('home')"),
+      // mobile12 army30 #1 added an earlier tab-switch scroll reset;
+      // the back-to-Home one is the LAST occurrence.
+      appSrc.lastIndexOf('scrollMainToTop();') > appSrc.indexOf("cb.setActiveTab('home')"),
       'scroll reset runs with the back-to-Home step'
     );
     // BB-4: the 6s startup grace and the double-tap-to-minimize on Home are

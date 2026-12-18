@@ -33,13 +33,13 @@ await check('S8-72 lernstudio_sets get/list split, list branches filter-provable
   assert.ok(!rules.includes('match /lernstudio_sets/{setId} {\n      allow get, list:'), 'no combined get,list');
   assert.ok(rules.includes('allow list: if isTeacher();'), 'R15-5 raw set list is teacher-only');
   assert.ok(!rules.includes('allow list: if isSignedIn() && resource.data.published == true;'), 'R15-5 published no longer grants raw list');
-  assert.ok(rules.includes('allow list: if isSignedIn() && resource.data.createdByUid == request.auth.uid;'));
+  assert.ok(!rules.includes('allow list: if isSignedIn() && resource.data.createdByUid == request.auth.uid;'), 'FIX165-J/F: own-draft list removed, teacher-only');
   assert.ok(rules.includes('allow get: if isSignedIn() && isValidId(setId)'), 'get keeps id check');
 });
 await check('S8-72 user_workspaces list proved by owner path only', () => {
   const rules = read('firestore.rules');
   const block = rules.slice(rules.indexOf('match /user_workspaces/{uid}/categories/{docId}'));
-  assert.ok(block.includes('allow list: if isOwner(uid);'));
+  assert.ok(block.includes('allow list: if isOwner(uid) && isTeacher();'), 'FIX165-J: workspace list teacher-pinned');
   assert.ok(!block.slice(0, 600).includes('allow get, list:'), 'no combined get,list');
 });
 
@@ -299,6 +299,15 @@ await check('S8-33 widget sync date-stamps + drops cancelled/deleted; native fil
   assert.ok(j('UpcomingLessonsWidgetFactory.java').includes('compareTo(today) < 0'));
   assert.ok(j('ScheduleDayWidgetFactory.java').includes('!"cancelled".equals(obj.optString("status"))'));
   assert.ok(j('CurrentLessonWidget.java').includes('12L * 60 * 60 * 1000'), 'stale active session dropped');
+});
+
+await check('FIX165-F review26: missing control doc get allowed, manual reactivation on permission-denied', () => {
+  const rules = read('firestore.rules');
+  const block = rules.slice(rules.indexOf('match /user_workspaces/{uid}/categories/{docId}'));
+  assert.ok(block.includes('(resource == null || existing().ownerUid == uid)'), 'missing-doc get returns exists()==false, not denied');
+  const sync = read('src/services/firebaseWorkspaceSync.ts');
+  assert.ok(sync.includes('isPermissionDenied'), 'control state surfaces permission-denied');
+  assert.ok(sync.includes('(!controlState.isError || controlState.isPermissionDenied)'), 'manual upload can reactivate a fresh workspace');
 });
 
 console.log(`eighthW7: ${passed} checks passed`);

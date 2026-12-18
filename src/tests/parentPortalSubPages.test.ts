@@ -1074,7 +1074,7 @@ check('PP-HEAD: compact one-line header + segmented language (Abdo 2026-12-10)',
     'title is one line, no wrap'
   );
   assert.ok(PAGE_SRC.includes('border-radius:999px; background:var(--pp-page); }'), 'segmented control shell');
-  assert.ok(PAGE_SRC.includes('min-width:40px; min-height:44px;'), 'language targets are 44px tall');
+  assert.ok(PAGE_SRC.includes('min-width:44px; min-height:44px;'), 'language targets are 44x44px (Review20 mobile)');
   assert.ok(PAGE_SRC.includes('.pp-palbtn { width:44px; height:44px;'), 'accent button is a 44px target');
   assert.ok(PAGE_SRC.includes('className="pp-paldot"'), 'accent dot inside the button');
   assert.ok(PAGE_SRC.includes('<TeacherCrestLogo size="xs" />'), 'compact logo in header');
@@ -3073,7 +3073,8 @@ check('PP-W4-PINS: page + hook + server carry the fix-batch pins (source pins)',
   assert.ok(page.includes('attTotal === 0'), 'zero-lesson branch renders instead of counts');
   // R1-18: DTO homework is newest-first (live rows no longer trail snapshot rows).
   assert.ok(
-    server.includes("String(b.date || '').localeCompare(String(a.date || ''))"),
+    // CROSS165-X4: parsed-date compare (DD.MM.YYYY no longer beats ISO).
+    server.includes('portalLessonYmd(b.date).localeCompare(portalLessonYmd(a.date))'),
     'DTO homework sorts newest-first'
   );
   // R1-27: the course URL carries the guest key only — never the child's name.
@@ -3226,9 +3227,11 @@ check('PP-26.5: every archive path revokes the portal link (source pin)', () => 
     fileURLToPath(new URL('../hooks/useParentPortalSnapshotPublisher.ts', import.meta.url)),
     'utf8'
   );
+  // Review20 army18: sweep is no longer gated on the local token map;
+  // both branches await the revoke and remember confirmed-clean ids.
   assert.ok(
-    hookSrc.includes('void revokePortalAccessForArchivedStudent(student.id, uid);'),
-    'publisher sweep retries the revoke for archived students with a local token'
+    (hookSrc.match(/await revokePortalAccessForArchivedStudent\(student\.id, uid\)/g) || []).length >= 2,
+    'publisher sweep retries the revoke for archived students (local-token and server-doc branches)'
   );
   assert.ok(
     !hookSrc.includes('Archived students: kept (snapshot retained), never deleted here.'),
@@ -3261,7 +3264,9 @@ check('PP-26.5: every archive path revokes the portal link (source pin)', () => 
     'utf8'
   );
   assert.ok(
-    dailySrc.includes('options?.students') && dailySrc.includes('st.deleted || st.status === \'archived\''),
+    // CROSS165-X1: shared isPhantomLesson predicate (archived/deleted
+    // student check lives in scheduleUtils, pinned by review20Cross165X1).
+    dailySrc.includes('options?.students && isPhantomLesson(l, options.students)'),
     'getLessonsForDate drops unstarted 1:1 lessons of archived students when students are passed'
   );
 });

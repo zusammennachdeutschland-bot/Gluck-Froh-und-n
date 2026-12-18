@@ -62,7 +62,14 @@ check('F-P2-9.3: stamp older than 48h is stale, newer is fresh', () => {
   assert.equal(isPortalSnapshotStale(isoAgo(49), NOW), true);
   assert.equal(isPortalSnapshotStale(isoAgo(47), NOW), false);
   assert.equal(isPortalSnapshotStale(isoAgo(0), NOW), false);
-  assert.equal(isPortalSnapshotStale(isoAgo(-1), NOW), false, 'future stamp is fresh');
+  // Review20 army18: far-future stamp is malformed = stale (it used to
+  // suppress the stale warning forever); small clock skew stays fresh.
+  assert.equal(isPortalSnapshotStale(isoAgo(-1), NOW), true, 'far-future stamp is stale');
+  assert.equal(
+    isPortalSnapshotStale(new Date(NOW + 60 * 1000).toISOString(), NOW),
+    false,
+    'small future skew is fresh'
+  );
 });
 
 check('F-P2-9.4: exactly 48h old is NOT stale (strictly greater)', () => {
@@ -286,13 +293,13 @@ check('OLD-C5.1: portal page has a reduced-motion block disabling its animations
   assert.ok(block.includes('.pp-lang:active { transform:none; }'), 'press scale must be off');
 });
 
-check('OLD-C5.2: portal page renders the no-date stale message when the stamp is empty', () => {
+check('OLD-C5.2: no stale banner/strings on parent page; empty stamp not formatted', () => {
   const src = read('src/pages/ParentPortalPage.tsx');
-  assert.ok(src.includes('staleUnknown'), 'page must have a no-date stale string');
-  assert.ok(
-    src.includes('البيانات دي قديمة، وتاريخ آخر تحديث غير معروف'),
-    'Arabic no-date stale string must exist'
-  );
+  // Abdo removed the big stale banner 2026-12-02; review20 fix3
+  // deleted the dead stalePrefix/staleUnknown strings instead of
+  // re-adding the banner. Freshness = the "last update" line only.
+  assert.ok(!src.includes('staleUnknown'), 'dead stale strings must stay deleted');
+  assert.ok(!src.includes('stalePrefix'), 'dead stale strings must stay deleted');
   assert.ok(
     src.includes("{dto.lastUpdatedAt ? formatDateTime(dto.lastUpdatedAt, uiLang) : '—'}"),
     'updated line must not format an empty stamp'

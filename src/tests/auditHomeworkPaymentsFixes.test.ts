@@ -168,7 +168,9 @@ async function run(): Promise<void> {
   });
   check('mark-all-paid: execution loops over ALL filtered cycles, not just the page', () => {
     const fn = extractFunction(finance, 'const handleMarkAllPaid =');
-    assert.ok(fn.includes('[...filteredDueCycles]'), 'must snapshot filteredDueCycles before marking');
+    // Review20 money: pricing-review cycles are excluded from bulk pay;
+    // the filter both snapshots and excludes.
+    assert.ok(fn.includes('const items = filteredDueCycles.filter(item => !item.needsPricingReview);'), 'must snapshot filteredDueCycles (minus pricing-review) before marking');
     assert.ok(fn.includes('handleMarkPaid(item)'), 'must delegate each item to handleMarkPaid');
     assert.ok(!fn.includes('paginatedDueCycles'), 'must NOT limit execution to the current page');
     assert.ok(fn.includes('setMarkAllPaidArmed(false)'), 'must disarm after execution');

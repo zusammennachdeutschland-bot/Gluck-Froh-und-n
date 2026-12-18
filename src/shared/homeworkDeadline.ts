@@ -54,6 +54,29 @@ export function getHomeworkCloseAtMs(
   return candidates.length ? Math.min(...candidates) : null;
 }
 
+/** Review20 fix3 (army19 #5): a stored deadline as a `YYYY-MM-DD`
+ * date-input value in Africa/Cairo. Date-only values pass through;
+ * a legacy full-ISO instant converts via Cairo date parts (slicing
+ * the UTC date shifted the day and silently converted an instant
+ * deadline into Cairo end-of-day on the wrong day). '' when absent/
+ * unparseable. */
+export function homeworkDeadlineToCairoDateInput(raw: unknown): string {
+  if (typeof raw !== 'string' || !raw.trim()) return '';
+  const trimmed = raw.trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    return Number.isFinite(cairoEndOfDayMs(trimmed)) ? trimmed : '';
+  }
+  const ms = Date.parse(trimmed);
+  if (!Number.isFinite(ms)) return '';
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: HOMEWORK_TIME_ZONE,
+    year: 'numeric', month: '2-digit', day: '2-digit'
+  }).formatToParts(new Date(ms));
+  const get = (t: string) => parts.find((p) => p.type === t)?.value || '';
+  const y = get('year'); const mo = get('month'); const d = get('day');
+  return y && mo && d ? `${y}-${mo}-${d}` : '';
+}
+
 export function isHomeworkClosedByDate(
   hw: { deadline?: unknown; dueDate?: unknown; manualReopenedAt?: unknown } | null | undefined,
   nowMs: number = Date.now()

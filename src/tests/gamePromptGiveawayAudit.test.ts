@@ -185,11 +185,10 @@ check('sentence builder prompt never falls back to the German sentence', () => {
     assert.notEqual(q.arabicFull, q.germanFull);
     assert.ok(!q.arabicFull.includes('Ich trinke'), `prompt reveals order: ${q.arabicFull}`);
   }
+  // Army24 #4: no real sentence material = no questions. The old
+  // synthesis fallback invented sentences and graded them as correct.
   const synthDe = buildSentenceGameQuestions(makeSet(noTransItems), 'de', () => 0.5);
-  assert.ok(synthDe.length > 0);
-  for (const q of synthDe) {
-    assert.notEqual(q.arabicFull, q.germanFull, 'de prompt is an instruction, not the answer');
-  }
+  assert.equal(synthDe.length, 0, 'no invented sentences for a vocab-only set');
 });
 
 check('sequence taps: duplicate syllables each consume their own tile', () => {

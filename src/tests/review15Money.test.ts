@@ -255,8 +255,10 @@ check('#20: partial collection counts in collected totals; weeks share the due r
   const reports = read('src/components/ReportsView.tsx');
   assert.ok(reports.includes('validPayments.reduce((sum, p) => sum + reportCollectedAmount(p), 0)'),
     'headline collected includes partials');
-  assert.ok(reports.includes('if (isPaymentRecordDueBy(p, todayStr))'),
-    'week unpaid uses the same due rule as the headline');
+  // Review20 money P2: week unpaid and the headline both come from
+  // getReportUnpaidContributions (Finance's debt rule).
+  assert.ok((reports.match(/getReportUnpaidContributions\(validPayments, students, formatLocalDate\(\)\)/g) || []).length >= 2,
+    'week unpaid uses the same contributions as the headline');
 });
 
 // ----------------------------------------------------------------- #21
@@ -284,7 +286,10 @@ check('#21: investment returns are computed on capital still present', () => {
   const view = read('src/components/finance/FinanceView.tsx');
   assert.ok(view.includes('investmentCapitalEvents(financeTransactions || [], acc.id)'),
     'return base reads every capital movement');
-  assert.ok(view.includes('const baseCapital = Math.max(0,'), 'base never negative');
+  // Review20 money F2: daily base clamped inline; monthly/yearly go
+  // through investmentPeriodReturnBase, floored per segment.
+  assert.ok(view.includes("? Math.max(0, acc.reinvestReturns"), 'daily base never negative');
+  assert.ok(view.includes(': investmentPeriodReturnBase({'), 'monthly/yearly base is day-weighted');
 });
 
 console.log(`\nreview15Money: ${passed} checks passed`);

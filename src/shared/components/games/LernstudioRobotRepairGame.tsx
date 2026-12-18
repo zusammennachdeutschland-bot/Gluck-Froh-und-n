@@ -5,7 +5,7 @@ import { GameStageBanner, SharedVictoryTrophyArt } from '../GameArtAssets';
 import { useGameEffects } from '../effects/GameEffectsOverlay';
 import { ArrowLeft, Volume2, RotateCcw, Cpu, Heart, Clock } from 'lucide-react';
 import { GameSetupConfig } from '../LernstudioGameSetupScreen';
-import { decideTemplateGameEnd, TemplateChoice, useTemplateGameSession, pickGameText } from './useTemplateGameQuestions';
+import { decideTemplateGameEnd, TemplateChoice, useTemplateGameSession, pickGameText, templateGameTimerCovered } from './useTemplateGameQuestions';
 
 interface Props {
   set: LernstudioSet;
@@ -88,6 +88,8 @@ export const LernstudioRobotRepairGame: React.FC<Props> = ({
     if (!effectiveTimerSeconds || isVictory || isGameOver || isAnswerSubmitted || !currentQuestion) return;
     setTimeLeft(effectiveTimerSeconds);
     const interval = setInterval(() => {
+      // Pass12 P3-2: pause while covered (page/modal/hidden tab).
+      if (templateGameTimerCovered()) return;
       setTimeLeft((prev) => {
         if (prev <= 1) {
           clearInterval(interval);

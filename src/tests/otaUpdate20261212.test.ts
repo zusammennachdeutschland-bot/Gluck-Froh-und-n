@@ -108,7 +108,7 @@ assert.equal(pickReadyBundleFromDevice([
   { id: 'b', version: 'sha-b', status: 'pending', downloaded: '2026-12-15T00:00:00Z' },
 ], 'oldsha')?.id, 'b', 'newest downloaded bundle wins');
 assert.equal(pickReadyBundleFromDevice([{ id: 'a', version: 'sha-a', status: 'pending' }], 'oldsha', 'sha-b'), null, 'expected-version filter honoured');
-assert.ok(otaSrc.includes('reconcilePendingOtaFromDevice(manifest.version'), '100%/failed-promise path reconciles from device');
+assert.ok(otaSrc.includes('reconcilePendingOtaFromDeviceInner(manifest.version'), '100%/failed-promise path reconciles from device (FIX165-F inner, unqueued)');
 assert.ok(card.includes('reconcilePendingOtaFromDevice'), 'About card reconciles ready state on mount/100%');
 assert.ok(banner.includes('reconcilePendingOtaFromDevice'), 'dashboard banner reconciles ready state');
 // Never redownload a ready bundle (video 2026-12-15: ready Apply ->
@@ -140,3 +140,15 @@ assert.ok(card.includes('otaProgressStage(otaDl.percent)'), 'update card names t
 assert.ok(card.includes('النسبة بتقف عند 70%'), 'card explains the 70% plateau');
 assert.ok(card.includes('بيفك التحديث ويثبّته'), 'card says unpacking/installing after download');
 console.log('otaUpdate20261212 ready-state: all assertions passed');
+
+// FIX165-F (review08 P3-3): external reconcile is queued with
+// check/download/apply; in-queue callers + 100% timers use Inner
+// (queueing from inside would deadlock / wait out the download
+// timeout), and Inner never announces a different parked bundle
+// while another version downloads.
+assert.ok(otaSrc.includes('return enqueueOta(() => reconcilePendingOtaFromDeviceInner('), 'external reconcile goes through OTA queue');
+assert.ok(otaSrc.includes('async function reconcilePendingOtaFromDeviceInner('), 'inner reconcile impl exists');
+assert.ok(otaSrc.includes('void reconcilePendingOtaFromDeviceInner(manifest.version'), '100% timer uses inner reconcile');
+assert.ok(!otaSrc.includes('void reconcilePendingOtaFromDevice(manifest.version'), '100% timer must not queue behind download');
+assert.ok(otaSrc.includes('existing.version !== otaState.version'), 'reconcile cannot announce superseded bundle mid-download');
+console.log('FIX165-F ota reconcile queue: assertions passed');

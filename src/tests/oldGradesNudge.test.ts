@@ -309,19 +309,20 @@ check('SUM-5: the ten dead auto_* translation keys are gone from translations.ts
 });
 
 
-// --- 8b. Save + Send are large and sticky (2026-12-01 decision) --------
-// Abdo delegated the call ("شوف الصح إيه و اعمله"): LARGE + STICKY — the
+// --- 8b. Save + Send are large and pinned (2026-12-01 decision) --------
+// Abdo delegated the call ("شوف الصح إيه و اعمله"): LARGE + PINNED — the
 // report is a long scrolling form on a phone, so the primary action must
-// stay in the thumb zone. Save: a sticky bottom bar inside the modal's
-// scroll container (no overflow ancestor between it and the scrollport),
-// full-bleed, Save 56px. Send: the footer row was already pinned by the
+// stay in the thumb zone. Save: originally a sticky bar inside the scroll
+// container; device bug 2026-12-18 (raised bar, content peeking below)
+// moved it to a pinned shrink-0 footer below the scroll area, Save 56px.
+// Send: the footer row was already pinned by the
 // flex-column structure (shrink-0 outside the scroll area); the Send
 // button itself grows to 56px and stays dominant. No new text labels.
-check('OGN-8: report Save is large + sticky, send-screen Send is large + pinned', () => {
+check('OGN-8: report Save is large + pinned footer, send-screen Send is large + pinned', () => {
   const modalSrc = src('../components/LessonControlModal.tsx');
   assert.ok(
-    modalSrc.includes('sticky bottom-0'),
-    'Save bar sticks to the bottom of the scroll container'
+    modalSrc.includes('data-lesson-report-action-bar') && !modalSrc.includes('sticky bottom-0'),
+    'Save bar is a pinned footer below the scroll area, not sticky inside it'
   );
   assert.ok(
     modalSrc.includes('min-h-[56px]'),
@@ -329,7 +330,7 @@ check('OGN-8: report Save is large + sticky, send-screen Send is large + pinned'
   );
   assert.ok(
     modalSrc.includes("onClick={() => handleSaveReport()}"),
-    'sticky Save still calls handleSaveReport (gate + guards intact)'
+    'footer Save still calls handleSaveReport (gate + guards intact)'
   );
   assert.ok(
     modalSrc.includes("t('auto_cancel_session')"),
@@ -337,7 +338,7 @@ check('OGN-8: report Save is large + sticky, send-screen Send is large + pinned'
   );
   assert.ok(
     modalSrc.includes('setShowCancelPrompt(true)'),
-    'cancel prompt still reachable from the sticky bar'
+    'cancel prompt still reachable from the footer bar'
   );
   const reportSrc = src('../components/ArabicParentReportModal.tsx');
   assert.ok(
@@ -398,11 +399,11 @@ check('SUM-2: opening a lesson with a saved report pre-fills the form', () => {
   assert.ok(modalSrc.includes('handleSaveReport'), 'save handler still wired');
   // Lesson-report cleanup (approved 2026-12-01): the header bar with the
   // unified-report title + quick Save + "hide report" is REMOVED — Save
-  // lives at the bottom of the form only, now as a large sticky bar
+  // lives at the bottom only, now as a large pinned footer bar
   // (LARGE + STICKY, 2026-12-01) so it stays reachable while scrolling.
   assert.ok(!modalSrc.includes('auto_unified_session_report'), 'report header bar removed');
   assert.ok(!modalSrc.includes('auto_hide_report'), 'hide-report button removed');
-  assert.ok(modalSrc.includes('sticky bottom-0'), 'Save lives in a sticky bottom bar');
+  assert.ok(modalSrc.includes('data-lesson-report-action-bar'), 'Save lives in the pinned bottom footer');
   assert.ok(modalSrc.includes('min-h-[56px]'), 'Save is large (56px)');
   assert.ok(modalSrc.includes('onClick={() => handleSaveReport()}'), 'bottom Save still present and wired');
 });
@@ -528,7 +529,8 @@ check('LRC-2b: v2 — 28px grade pills, one session-number edit', () => {
   // explicit save button are gone; one pencil opens a compact 30px pill row.
   assert.ok(!modalSrc.includes('Zyklusänderung speichern'), 'big session-save button still present');
   assert.ok(!modalSrc.includes('Save Cycle Edit & Apply Sequence'), 'big session-save button still present');
-  assert.ok(modalSrc.includes('w-[30px] h-[30px]'), 'compact session pill row present');
+  // CROSS165-X6: session pills 30px -> 44px touch targets.
+  assert.ok(modalSrc.includes('min-w-[44px] min-h-[44px] text-xs font-black rounded-lg'), 'compact session pill row present');
   // The "none" toggles moved into the label rows (so the 11 pills fit).
   assert.ok(modalSrc.includes("key={`dict-${st.id}-none`}"), 'dictation none-toggle present');
   assert.ok(modalSrc.includes("key={`exam-${st.id}-none`}"), 'exam none-toggle present');

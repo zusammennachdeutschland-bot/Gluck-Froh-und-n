@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { LernstudioSet, LernstudioTheme, LernstudioGameCompletionPayload } from '../../../types/lernstudio';
 import { playLernstudioSound, playGermanVoiceFeedback } from '../../../utils/lernstudioAudioUtils';
-import { computeTemplateGameAccuracy, decideHeartsOutGameEnd, decideTemplateGameEnd } from './useTemplateGameQuestions';
+import { computeWholeDeckAccuracy, decideHeartsOutGameEnd, decideTemplateGameEnd } from './useTemplateGameQuestions';
 import { speakGermanText, stopGermanSpeech } from '../../../utils/audioSpeechUtils';
 import { getLernstudioTranslations, getLocalizedSetTitle } from '../../../utils/lernstudioTranslations';
 import {
@@ -15,7 +15,7 @@ import { GameSetupConfig } from '../LernstudioGameSetupScreen';
 import { GameStageBanner, SharedVictoryTrophyArt } from '../GameArtAssets';
 import { useGameEffects } from '../effects/useGameEffects';
 import { GameEffectsOverlay, GameSettingsControls } from '../effects/GameEffectsOverlay';
-import { overlayInHiddenBranch } from '../../backNavigation';
+import { createOverlayAboveCache, overlayInHiddenBranch, visibleOverlayAbove } from '../../backNavigation';
 import {
   ArrowLeft,
   RotateCcw,
@@ -123,8 +123,8 @@ export const LernstudioBasketCatchGame: React.FC<Props> = ({
       if (reportedRef.current || !onGameComplete) return;
       reportedRef.current = true;
       const total = Math.max(1, items.length);
-      const attempts = Math.max(1, attemptsCountRef.current);
-      const accuracy = Math.min(100, Math.round((correctCountRef.current / attempts) * 100));
+      // Army24 #9: stored accuracy is whole-deck, not answered-only.
+      const accuracy = computeWholeDeckAccuracy(correctCountRef.current, attemptsCountRef.current, items.length);
       onGameComplete({
         gameMode: 'basket_catch',
         score: finalScore,
@@ -195,8 +195,20 @@ export const LernstudioBasketCatchGame: React.FC<Props> = ({
   useEffect(() => {
     if (isGameOver || isVictory || !targetItem) return;
 
+    // Pass12 P3-8: cached covered check (200ms TTL) — the direct
+    // full-DOM scan ran 25x/sec for the whole game.
+    const overlayAboveCached = createOverlayAboveCache();
     const interval = setInterval(() => {
       if (isGameOverRef.current || isVictoryRef.current) return;
+      // Pass11 P3-3: pause the simulation while covered — behind a
+      // drill-in page (lesson tap over the game), under a modal,
+      // or in a hidden tab, words kept falling, lives/sounds/
+      // completion happened invisibly. Ticks resume on reveal;
+      // fallingWordsRef is untouched, so the wave freezes as-is.
+      if (typeof document !== 'undefined' && document.hidden) return;
+      if (containerRef.current
+        && (overlayInHiddenBranch(containerRef.current)
+          || overlayAboveCached(containerRef.current))) return;
 
       const currentWords = fallingWordsRef.current;
       const nextWords: FallingWord[] = [];
@@ -234,7 +246,7 @@ export const LernstudioBasketCatchGame: React.FC<Props> = ({
 
             if (targetIndexRef.current + 1 >= items.length) {
               // OLD-12: victory gated on first-attempt accuracy >= 60%.
-              const end = decideTemplateGameEnd(computeTemplateGameAccuracy(correctCountRef.current, attemptsCountRef.current));
+              const end = decideTemplateGameEnd(computeWholeDeckAccuracy(correctCountRef.current, attemptsCountRef.current, items.length));
               if (end.showVictory) {
                 isVictoryRef.current = true;
                 setIsVictory(true);
@@ -268,7 +280,7 @@ export const LernstudioBasketCatchGame: React.FC<Props> = ({
             setLives(nextLives);
             if (nextLives <= 0) {
               // R15-17: hearts-out still wins at >=60% accuracy.
-              const end = decideHeartsOutGameEnd(correctCountRef.current, attemptsCountRef.current);
+              const end = decideHeartsOutGameEnd(correctCountRef.current, attemptsCountRef.current, items.length);
               if (end.showVictory) {
                 isVictoryRef.current = true;
                 setIsVictory(true);
@@ -299,7 +311,7 @@ export const LernstudioBasketCatchGame: React.FC<Props> = ({
             setLives(nextLives);
             if (nextLives <= 0) {
               // R15-17: hearts-out still wins at >=60% accuracy.
-              const end = decideHeartsOutGameEnd(correctCountRef.current, attemptsCountRef.current);
+              const end = decideHeartsOutGameEnd(correctCountRef.current, attemptsCountRef.current, items.length);
               if (end.showVictory) {
                 isVictoryRef.current = true;
                 setIsVictory(true);
@@ -354,6 +366,8 @@ export const LernstudioBasketCatchGame: React.FC<Props> = ({
       // Pass10 P3-2: hidden behind a drill-in page — arrows belong
       // to the visible page, not the basket behind it.
       if (containerRef.current && overlayInHiddenBranch(containerRef.current)) return;
+      // Pass11 P3-2: arrows belong to a modal/search above the game.
+      if (containerRef.current && visibleOverlayAbove(containerRef.current)) return;
       if (e.key === 'ArrowLeft') {
         setBasketXPercent((x) => {
           const next = Math.max(10, x - 7);

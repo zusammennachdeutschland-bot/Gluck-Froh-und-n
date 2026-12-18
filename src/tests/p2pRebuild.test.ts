@@ -477,7 +477,11 @@ async function runP2pRebuildRegressionTests() {
     assert.equal(pairResponse.deviceId, 'pc_host_01');
     assert.ok(pairResponse.authToken && pairResponse.authToken.startsWith('glk_'));
 
-    // Host must have immediately rotated away from used PIN -> reusing activePin fails!
+    // Device P2P fix: PIN is consumed immediately (single-use) but the
+    // listener rotation is deferred ~1.2s so Peer.destroy() cannot kill
+    // the pairing response (the asymmetry bug). After the deferral the
+    // host must have rotated away from the used PIN.
+    await new Promise((r) => setTimeout(r, 1500));
     const postPairHostStatus = getLocalHostStatus();
     assert.notEqual(postPairHostStatus.pin, activePin, 'Single-use PIN must rotate after pairing persists');
 
@@ -492,6 +496,7 @@ async function runP2pRebuildRegressionTests() {
     } catch (e) {
       reuseErr = e;
     }
+    // After deferred rotation the consumed PIN is forgotten: reuse is invalid.
     assert.equal(reuseErr?.errorCode, 'PIN_INVALID');
     console.log('[PASS] Pairing validates PIN_EXPIRED vs PIN_INVALID, checks protocol, and rotates single-use PIN');
 

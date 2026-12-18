@@ -146,7 +146,10 @@ export function normalizeGrammarExample(raw: any, index = 0): GrammarExample | n
     german,
     arabic: arabic || (raw.english ? capField(raw.english, 1000) : german),
     ...(raw.english ? { english: capField(raw.english, 1000) } : {}),
-    ...(raw.highlight ? { highlight: capField(raw.highlight, 300) } : {}),
+    // FIX165 #5: a highlight that is not in the sentence is stale.
+    ...(raw.highlight && german.toLowerCase().includes(capField(raw.highlight, 300).toLowerCase())
+      ? { highlight: capField(raw.highlight, 300) }
+      : {}),
     ...(raw.noteAr ? { noteAr: capField(raw.noteAr, 1000) } : {}),
     ...(raw.noteDe ? { noteDe: capField(raw.noteDe, 1000) } : {}),
     ...(raw.noteEn ? { noteEn: capField(raw.noteEn, 1000) } : {})
@@ -253,12 +256,17 @@ export function normalizeGrammarExercise(
         .map((t: any) => capField(t, 100))
         .filter(Boolean)
     : undefined;
-  if (type === 'sentence_ordering' && (!tokens || tokens.length < 2) && correctAnswer) {
+  if (type === 'sentence_ordering' && correctAnswer) {
+    // FIX165 #5: tokens must be able to compose the correct answer —
+    // stale tokens (answer edited after import) made the exercise
+    // unwinnable. Rebuild from the answer when the multiset differs.
     const splitTokens = correctAnswer.split(/\s+/).filter(Boolean).slice(0, MAX_GRAMMAR_TOKENS);
-    if (splitTokens.length >= 2) {
+    const multiset = (arr: string[]) => [...arr].map((s) => s.toLowerCase()).sort().join('␞');
+    if (splitTokens.length >= 2 && (!tokens || multiset(tokens) !== multiset(splitTokens))) {
       tokens = [...splitTokens];
     }
   }
+
 
   const acceptedAnswers =
     correctAnswer && Array.isArray(raw.acceptedAnswers)

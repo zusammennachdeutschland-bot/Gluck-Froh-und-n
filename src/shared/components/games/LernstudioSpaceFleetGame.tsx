@@ -5,7 +5,7 @@ import { ArrowLeft, Volume2, RotateCcw, Zap, Clock } from 'lucide-react';
 import { GameStageBanner, SharedVictoryTrophyArt } from '../GameArtAssets';
 import { useGameEffects } from '../effects/useGameEffects';
 import { GameSetupConfig } from '../LernstudioGameSetupScreen';
-import { TEMPLATE_GAME_PASS_THRESHOLD, TemplateChoice, useTemplateGameSession, pickGameText, resolveTemplateTeamCount } from './useTemplateGameQuestions';
+import { TEMPLATE_GAME_PASS_THRESHOLD, TemplateChoice, useTemplateGameSession, pickGameText, templateGameTimerCovered, resolveTemplateTeamCount, buildTeamScoresMap } from './useTemplateGameQuestions';
 
 interface Props {
   set: LernstudioSet;
@@ -84,18 +84,20 @@ export const LernstudioSpaceFleetGame: React.FC<Props> = ({
   }, [teamNames.length]);
 
   useEffect(() => {
-    if (currentQuestion && !isVictory && !isGameOver) {
+    if (currentQuestion && !isVictory && !isGameOver && !isAnswerSubmitted) {
       const timer = scheduleTimeout(() => {
         safeSpeak(currentQuestion.speakText);
       }, 300);
       return () => clearTimeout(timer);
     }
-  }, [currentIndex, isVictory, isGameOver, currentQuestion, scheduleTimeout, safeSpeak]);
+  }, [currentIndex, isVictory, isGameOver, currentQuestion, scheduleTimeout, safeSpeak, isAnswerSubmitted]); // FIX165: isAnswerSubmitted true->false re-speaks a same-index retry question
 
   useEffect(() => {
     if (!effectiveTimerSeconds || isVictory || isGameOver || isAnswerSubmitted || !currentQuestion) return;
     setTimeLeft(effectiveTimerSeconds);
     const interval = setInterval(() => {
+      // Pass12 P3-2: pause while covered (page/modal/hidden tab).
+      if (templateGameTimerCovered()) return;
       setTimeLeft((prev) => {
         if (prev <= 1) {
           clearInterval(interval);
@@ -122,10 +124,8 @@ export const LernstudioSpaceFleetGame: React.FC<Props> = ({
       setIsGameOver(true);
       safePlaySound('wrong');
     }
-    const teamScoresMap: Record<string, number> = {};
-    teamNames.forEach((name, idx) => {
-      teamScoresMap[name] = energyPct(finalHits[idx] || 0);
-    });
+    // Army24 #5: duplicate names must not overwrite each other.
+    const teamScoresMap = buildTeamScoresMap(teamNames, teamNames.map((_, idx) => energyPct(finalHits[idx] || 0)));
     const bestPct = Math.max(0, ...finalHits.map(energyPct));
     reportCompletion({
       score: bestPct,

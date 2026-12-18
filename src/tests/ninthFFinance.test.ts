@@ -267,7 +267,10 @@ check('N9-F3: modals default to resolveFinanceAccountId, not find-first-live', (
   assert.ok(!finPay.includes("financeAccounts.find(a => !a.deleted)?.id || 'acc_main_cash'"), 'no first-account default may remain in FinanceStudentPayments');
   assert.ok(finPay.includes('resolveFinanceAccountId(undefined, financeAccounts)'), 'finance list must use the M22 resolver');
   const modalCount = (modal.match(/resolveFinanceAccountId\(undefined, financeAccounts\)/g) || []).length;
-  assert.ok(modalCount >= 5, `LessonControlModal must route all 5 default sites through the resolver (found ${modalCount})`);
+  // Review20 money F1: the group-default site now routes through
+  // resolveGroupDefaultFinanceAccountId, leaving 4 plain default sites.
+  assert.ok(modalCount >= 4, `LessonControlModal must route all 4 plain default sites through the resolver (found ${modalCount})`);
+  assert.ok(modal.includes('resolveGroupDefaultFinanceAccountId(targetGroup?.defaultFinanceAccountId, financeAccounts)'), 'group-default site uses the group resolver');
 });
 
 // ---------------------------------------------------------------- N9-F5

@@ -98,7 +98,9 @@ async function main(): Promise<void> {
       assert.equal((await post('/api/teacher/assignments', 'teacher_r14', hw)).status, 200);
       const set = { id: 'set_r14_pub', title: 'Set', items: [], published: true, createdByTeacherName: 'Herr Fake' };
       assert.equal((await post('/api/homework/sets', 'attacker_r14', { set })).status, 403);
-      assert.equal((await post('/api/homework/sets', 'attacker_r14', { set: { ...set, id: 'set_r14_draft', published: false } })).status, 200);
+      // CROSS165-X10: drafts are teacher-only too (FIX165-J pinned them
+      // in rules; the Admin-SDK route must not bypass that pin).
+      assert.equal((await post('/api/homework/sets', 'attacker_r14', { set: { ...set, id: 'set_r14_draft', published: false } })).status, 403);
       assert.equal((await post('/api/homework/sets', 'teacher_r14', { set })).status, 200);
     });
 

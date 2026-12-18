@@ -1382,74 +1382,12 @@ export function buildSentenceGameQuestions(
     }
   });
 
-  // 4. Fallback: Synthesize sentences from items
-  if (results.length === 0 && items.length > 0) {
-    items.slice(0, 8).forEach((item, idx) => {
-      const art = isItemVerb(item) ? null : item.article || extractGermanArticle(item.german);
-      let sentenceDe = '';
-      let sentenceAr = '';
-      const trans = getItemPromptText(item, safeLang);
-
-      if (art === 'der') {
-        sentenceDe = `Der ${cleanGermanNoun(item.german)} ist sehr schön.`;
-        sentenceAr =
-          safeLang === 'en'
-            ? trans ? `The ${trans} is very nice.` : 'Arrange the German words in the correct order.'
-            : safeLang === 'de'
-            ? 'Ordne die Wörter richtig an.'
-            : trans
-            ? `${trans} جميل جداً.`
-            : 'رتّب الكلمات لتكوين الجملة الصحيحة.';
-      } else if (art === 'die') {
-        sentenceDe = `Die ${cleanGermanNoun(item.german)} ist sehr nützlich.`;
-        sentenceAr =
-          safeLang === 'en'
-            ? trans ? `The ${trans} is very useful.` : 'Arrange the German words in the correct order.'
-            : safeLang === 'de'
-            ? 'Ordne die Wörter richtig an.'
-            : trans
-            ? `${trans} مفيدة جداً.`
-            : 'رتّب الكلمات لتكوين الجملة الصحيحة.';
-      } else if (art === 'das') {
-        sentenceDe = `Das ${cleanGermanNoun(item.german)} gefällt mir gut.`;
-        sentenceAr =
-          safeLang === 'en'
-            ? trans ? `I really like the ${trans}.` : 'Arrange the German words in the correct order.'
-            : safeLang === 'de'
-            ? 'Ordne die Wörter richtig an.'
-            : trans
-            ? `${trans} يعجبني كثيراً.`
-            : 'رتّب الكلمات لتكوين الجملة الصحيحة.';
-      } else {
-        sentenceDe = `Wir lernen heute ${item.german} zusammen.`;
-        sentenceAr =
-          safeLang === 'en'
-            ? trans ? `We are learning ${trans} together today.` : 'Arrange the German words in the correct order.'
-            : safeLang === 'de'
-            ? 'Ordne die Wörter richtig an.'
-            : trans
-            ? `نحن نتعلم ${trans} اليوم معاً.`
-            : 'رتّب الكلمات لتكوين الجملة الصحيحة.';
-      }
-
-      const words = sentenceDe.split(/\s+/).filter(Boolean);
-      const shuffled = scrambleWordsNonEqual(words);
-      results.push({
-        id: `synth_${item.id}_${idx}`,
-        germanFull: sentenceDe,
-        arabicFull: sentenceAr,
-        words,
-        scrambledWords: shuffled,
-        emoji: item.emoji || '⭐',
-        grammarTip:
-          safeLang === 'en'
-            ? 'Verb is always in Position 2 in German sentences.'
-            : safeLang === 'de'
-            ? 'Das Verb steht immer an Position 2 im deutschen Satz.'
-            : 'الفعل يأتي دائماً في المركز الثاني في الجملة الألمانية.'
-      });
-    });
-  }
+  // Army24 #4: NO synthesis fallback. When the set carries no real
+  // sentence material (grammar examples / custom / sentence4 / example
+  // sentences) this returns [] and the existing compatibility/empty
+  // states say so — the old fallback invented sentences ("Wir lernen
+  // heute spielen zusammen", "Der Kinder ist sehr schön") and graded
+  // them as correct word order (twin of Review20 #15 in GameRunner).
 
   return results;
 }

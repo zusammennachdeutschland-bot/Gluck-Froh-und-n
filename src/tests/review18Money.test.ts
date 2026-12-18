@@ -141,7 +141,9 @@ check('#3: monthly/yearly return pro-rates by elapsed period', () => {
   assert.equal(investmentReturnPeriodFraction('daily', '2026-02-01', '2026-01-31'), 1);
   assert.equal(investmentReturnPeriodFraction('yearly', '2027-01-01', undefined), 1);
   const view = read('src/components/finance/FinanceView.tsx');
-  assert.ok(view.includes('investmentReturnPeriodFraction('), 'FinanceView pro-rates');
+  // Review20 money F2: pro-rating moved into the day-weighted
+  // investmentPeriodReturnBase (capital weighted by days present).
+  assert.ok(view.includes('investmentPeriodReturnBase({'), 'FinanceView pro-rates via day-weighted base');
 });
 
 // ------------------------------------------------------------------ #4

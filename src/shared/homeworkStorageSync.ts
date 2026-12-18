@@ -577,7 +577,9 @@ export function normalizeHomeworkAssignment(hw: HomeworkAssignment): HomeworkAss
   const cleanRoster = getAuthorizedGroupStudentsForAssignment(hw);
 
   const grouped: HomeworkAssignment = {
-    ...hw,
+    // Review20 fix3 (army19 #3): deduped questionTypes in the group
+    // branch too — legacy duplicates generated duplicate question ids.
+    ...hwWithDedupedTypes,
     ...autoCloseOverrides,
     ...(normalizedSnapshot ? { setSnapshot: normalizedSnapshot } : {}),
     ...normalizedOriginalShortId,
@@ -2436,6 +2438,27 @@ export async function updateHomeworkAssignmentMetadata(
     String(updates.deadline || '').trim() !== String(existing.deadline || '').trim()
   ) {
     delete updated.manualReopenedAt;
+  }
+  // FIX165-G (10 P2): extending/clearing the deadline of an
+  // auto-closed assignment must reopen it. `existing` comes from
+  // getLocalAssignments, whose normalizer already derived
+  // isActive:false/status:'closed' from the past deadline, and the
+  // save-path normalizer only ever adds closure — so the derived
+  // closure was persisted forever. Reopen only when the old closure
+  // was date-derived (a manual close with a future/no deadline stays
+  // closed) and the new close moment is in the future or gone.
+  if (
+    updates.deadline !== undefined &&
+    (existing.isActive === false || existing.status === 'closed') &&
+    existing.status !== 'deleted' &&
+    isHomeworkAutoClosedAfterDueDate(existing)
+  ) {
+    const nextCloseAtMs = getHomeworkAutoCloseAtMs(updated);
+    if (nextCloseAtMs === null || nextCloseAtMs > Date.now()) {
+      updated.isActive = true;
+      updated.status = 'active';
+      if (existing.shortId) clearShortIdRevokedLocally(existing.shortId);
+    }
   }
 
   return await saveAssignmentWithConfirmation(updated);

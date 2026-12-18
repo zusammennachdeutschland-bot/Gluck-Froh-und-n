@@ -612,8 +612,18 @@ async function runTests() {
     const pairedTarget = new InMemoryPeer(formatDevicePeerId('already_paired_p2p'));
     await new Promise<void>((r) => pairedTarget.on('open', () => r()));
     pairedTarget.on('connection', (conn: any) => {
-      conn.on('data', (msg: any) => {
-        if (msg?.route === '/api/sync/ping') {
+      conn.on('data', async (msg: any) => {
+        // Review20 army15 #5: rediscovery is authenticated — answer the
+        // auth challenge with the pairing-token proof, then heartbeat.
+        if (msg?.route === '/api/sync/auth-challenge') {
+          const proof = await computePeerAuthProof({
+            pairingToken: 'tok1',
+            nonce: msg.data.nonce,
+            responderDeviceId: 'already_paired_p2p',
+            initiatorDeviceId: msg.data.deviceId
+          });
+          conn.send({ type: 'response', id: msg.id, data: { ok: true, deviceId: 'already_paired_p2p', proof } });
+        } else if (msg?.route === '/api/sync/heartbeat' || msg?.route === '/api/sync/ping') {
           conn.send({ type: 'response', id: msg.id, data: { ok: true, deviceId: 'already_paired_p2p' } });
         }
       });

@@ -137,7 +137,8 @@ const ok = (label: string) => { passed++; console.log(`✓ ${label}`); };
   assert.equal(shouldShowGrainTitleOptions('error', false), false);
   const src = read('src/components/GrainTitlePicker.tsx');
   assert.ok(src.includes('hasReadyDraftRef.current = true'));
-  assert.ok(src.includes('res.draft.composedSummary || !hasReadyDraftRef.current'), 'ready draft not overwritten');
+  // FIX165-I: zero-option draft also must not overwrite a ready draft.
+  assert.ok(src.includes('(res.draft.composedSummary && resHasOptions) || !hasReadyDraftRef.current'), 'ready draft not overwritten');
   ok('38 Grain options stay visible through retry/error');
 }
 
