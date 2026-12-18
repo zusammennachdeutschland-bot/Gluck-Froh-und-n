@@ -5,6 +5,8 @@ import { getLessonsForDate, useLocalDateKey } from '../utils/dailyLessonUtils';
 import { isEffectivelyOnlineLesson } from '../utils/lessonUtils';
 import { Calendar, Video, MapPin, Home, User, Clock, ChevronRight, Link2, Copy, Check, ExternalLink, AlertCircle } from 'lucide-react';
 import { useSyncedHomeworkData } from '../hooks/useSyncedHomeworkData';
+import { copyText } from '../shared/clipboard';
+import { inAppToast } from '../shared/inAppDialog';
 import {
   findLatestEligiblePreviousLesson,
   resolveLinkedOnlineHomeworkForLesson
@@ -90,14 +92,14 @@ export const TomorrowsLessonsWidget: React.FC = () => {
   };
 
   return (
-    <div className="bg-surface border border-surface-border rounded-xl p-1.5 sm:p-2 shadow-2xs transition-all">
+    <div className="bg-surface border border-surface-border rounded-xl p-2.5 shadow-2xs transition-all">
       {/* Header */}
-      <div className="flex items-center justify-between mb-1.5 px-0.5">
-        <div className="flex items-center gap-1.5">
-          <div className="p-1 rounded-md bg-primary-soft dark:bg-primary-soft text-primary dark:text-primary border border-primary-border dark:border-primary-border">
+      <div className="flex items-center justify-between gap-2 mb-1.5">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <div className="p-1 rounded-md bg-primary-soft dark:bg-primary-soft text-primary dark:text-primary border border-primary-border dark:border-primary-border shrink-0">
             <Calendar className="w-3.5 h-3.5" />
           </div>
-          <h3 className="text-xs font-black text-text-main uppercase tracking-wider">
+          <h3 className="text-xs font-black text-text-main uppercase tracking-wider truncate">
             {t('tomorrows_lessons_title')}
           </h3>
         </div>
@@ -181,9 +183,9 @@ export const TomorrowsLessonsWidget: React.FC = () => {
                         </span>
                         <button
                           type="button"
-                          onClick={(e) => {
+                          onClick={async (e) => {
                             e.stopPropagation();
-                            navigator.clipboard.writeText(prevOnlineHw.shareUrl!);
+                            if (!(await copyText(prevOnlineHw.shareUrl!))) { inAppToast(_t('تعذّر النسخ — انسخ النص يدوياً', 'Copy failed — copy the text manually', 'Kopieren fehlgeschlagen – Text manuell kopieren')); return; }
                             setCopiedLessonId(lesson.id);
                             setTimeout(() => setCopiedLessonId(null), 2000);
                           }}

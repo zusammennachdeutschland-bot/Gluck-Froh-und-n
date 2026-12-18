@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { calculateDuePaymentCycles } from '../utils/paymentUtils';
+import { computeStudentPaymentGains } from '../services/financeService';
 import { useLocalDateKey } from '../utils/dailyLessonUtils';
 import { getDashboardTodaySummary } from '../utils/dashboardStatsUtils';
 import { useSyncedHomeworkData } from '../hooks/useSyncedHomeworkData';
@@ -45,13 +46,9 @@ export const SmartDailySummaryWidget: React.FC = () => {
     const todaysLessonsCount = todaySummary.lessonsCount;
     const todaysStudentsCount = todaySummary.studentsCount;
 
-    // Revenue collected today (matching Payments View)
-    const paidOnly = payments.filter(p => p.status === 'paid');
-    const dailyPayments = paidOnly.filter(p => {
-      const d = p.paidDate || p.dueDate;
-      return d && d.startsWith(todayStr);
-    });
-    const collectedToday = dailyPayments.reduce((sum, p) => sum + (p.amountPaid || 0), 0);
+    // Revenue collected today — canonical gains (excludes deleted/
+    // exemption/refund, includes partials + payment-history entries).
+    const collectedToday = computeStudentPaymentGains(payments, todayStr).dailyTotal;
 
     // Overdue students count
     const dueCycles = calculateDuePaymentCycles(students, groups, lessons, payments);
@@ -154,22 +151,22 @@ export const SmartDailySummaryWidget: React.FC = () => {
     hasAlerts;
 
   return (
-    <div className="relative overflow-hidden bg-surface border border-primary-border dark:border-primary-border rounded-xl p-2 sm:p-2.5 shadow-2xs transition-all">
+    <div className="relative overflow-hidden bg-surface border border-primary-border dark:border-primary-border rounded-xl p-2.5 shadow-2xs transition-all">
       {/* Subtle Background Glow Accent */}
       <div className="absolute top-0 right-0 w-32 h-32 bg-primary/5 dark:bg-primary/10 rounded-full blur-2xl pointer-events-none" />
       <div className="absolute bottom-0 left-0 w-32 h-32 bg-primary/5 dark:bg-primary/10 rounded-full blur-2xl pointer-events-none" />
 
       {/* Header */}
-      <div className="flex items-center justify-between mb-1.5 relative z-10">
-        <div className="flex items-center gap-1.5">
+      <div className="flex items-center justify-between gap-2 mb-1.5 relative z-10">
+        <div className="flex items-center gap-1.5 min-w-0">
           <div className="p-1 rounded-md bg-primary-soft text-primary border border-primary-border">
             <Sparkles className="w-3.5 h-3.5 text-primary dark:text-primary animate-pulse" />
           </div>
-          <h3 className="text-xs font-black uppercase tracking-wider text-text-main">
+          <h3 className="text-xs font-black uppercase tracking-wider text-text-main truncate">
             {t('smart_summary_title')}
           </h3>
         </div>
-        <span className="text-[9px] font-extrabold bg-primary-soft text-primary px-2 py-0.5 rounded-full border border-primary-border">
+        <span className="text-[9px] font-extrabold bg-primary-soft text-primary px-2 py-0.5 rounded-full border border-primary-border shrink-0 whitespace-nowrap">
           {t('smart_summary_badge')}
         </span>
       </div>

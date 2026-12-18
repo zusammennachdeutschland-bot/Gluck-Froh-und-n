@@ -63,7 +63,7 @@ export const RecordingSkeletonList: React.FC<{ rows: number }> = ({ rows }) => (
         <thead>
           <tr className="border-b border-surface-border bg-background/60">
             {[0, 1, 2, 3, 4, 5].map((i) => (
-              <th key={i} className="py-2.5 px-3"><Skel className="h-4 w-16" /></th>
+              <th scope="col" key={i} className="py-2.5 px-3"><Skel className="h-4 w-16" /></th>
             ))}
           </tr>
         </thead>

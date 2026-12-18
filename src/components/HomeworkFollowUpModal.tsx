@@ -3,7 +3,7 @@ import { DrillInPageShell } from '../shared/components/DrillInPageShell';
 import { createPortal } from 'react-dom';
 import { useApp } from '../context/AppContext';
 import { useLocalToast } from '../shared/useLocalToast';
-import { PendingFollowUp, SeparatedHomeworkTrackingLists } from '../utils/homeworkFollowUpUtils';
+import { PendingFollowUp, SeparatedHomeworkTrackingLists, markHomeworkFollowUpDismissed } from '../utils/homeworkFollowUpUtils';
 import { X, Check, Send, BookOpen, User, Sparkles, AtSign, Phone, Copy, Users, CheckCircle2, Link as LinkIcon, ExternalLink, MessageSquare, AlertCircle, Clock, RefreshCw } from 'lucide-react';
 import { buildWhatsAppUrl, openWhatsAppUrl, buildWhatsAppGroupUrl, copyTextThenOpenWhatsApp, resolveStudentWhatsAppContact } from '../utils/phoneUtils';
 import { resolveGroupInviteLink } from '../utils/reportCardShare';
@@ -42,12 +42,17 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
   const currentMsgLang = reportLanguage || 'ar';
   
   const [trackingMode, setTrackingMode] = useState<'normal' | 'online'>(initialTrackingMode);
-  const modalList =
+  // FIX165-G (10 P2): standalone items dismissed in this session
+  // leave the list immediately (the persisted marker handles the
+  // widget badge / next open).
+  const [dismissedAssignmentIds, setDismissedAssignmentIds] = useState<Set<string>>(new Set());
+  const modalList = (
     separatedLists
       ? trackingMode === 'online'
         ? separatedLists.onlineFollowUps
         : separatedLists.normalFollowUps
-      : pendingFollowUps;
+      : pendingFollowUps
+  ).filter((item) => !item.assignmentId || !dismissedAssignmentIds.has(item.assignmentId));
 
   const [selectedGroup, setSelectedGroup] = useState<PendingFollowUp | null>(() => {
     const initial = initialGroupId ? modalList.find(p => p.groupId === initialGroupId) || null : null;
@@ -241,11 +246,22 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
   };
 
   const handleMarkDone = (lessonId: string) => {
-    updateLesson(lessonId, { homeworkFollowUpSentAt: new Date().toISOString() });
+    // FIX165-G (10 P2): a standalone online assignment's lesson is
+    // synthetic (online_hw_lesson_<assignmentId>) — updateLesson
+    // found nothing and Mark Done was a no-op. Persist the
+    // dismissed-assignment marker instead.
+    if (String(lessonId || '').startsWith('online_hw_lesson_')) {
+      const assignmentId =
+        selectedGroup?.assignmentId || String(lessonId).slice('online_hw_lesson_'.length);
+      markHomeworkFollowUpDismissed(assignmentId);
+      setDismissedAssignmentIds((prev) => new Set(prev).add(assignmentId));
+    } else {
+      updateLesson(lessonId, { homeworkFollowUpSentAt: new Date().toISOString() });
+    }
     setSelectedGroup(null);
     setSentContacts(new Set());
     setResentLinkStudents(new Set());
-    if (pendingFollowUps.length <= 1) {
+    if (modalList.length <= 1) {
       onClose();
     }
   };
@@ -404,16 +420,28 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
 
     const lessonDate = selectedGroup.latestCompletedLesson?.date;
     const isPrivateScope = selectedGroup.scopeType === 'student' || !prevLesson?.groupId || prevLesson.groupId === 'quick_group';
+    // FIX165-G (10 P2): when a studentId is known, match by id ONLY —
+    // the old OR name clause also matched a same-named student's
+    // parent. Name fallback only with no id, and only when unique.
+    const privateStudentId = selectedGroup.studentId || prevLesson?.studentId || '';
+    const privateNameMatches =
+      !privateStudentId && prevLesson?.studentName
+        ? students.filter(
+            (s) =>
+              s &&
+              !s.deleted &&
+              s.status !== 'archived' &&
+              normalizeName(s.name) === normalizeName(prevLesson.studentName)
+          )
+        : [];
     const groupStudents = isPrivateScope
-      ? students.filter(
-          (s) =>
-            s &&
-            !s.deleted &&
-            s.status !== 'archived' &&
-            ((selectedGroup.studentId && s.id === selectedGroup.studentId) ||
-              (prevLesson?.studentId && s.id === prevLesson.studentId) ||
-              (prevLesson?.studentName && normalizeName(s.name) === normalizeName(prevLesson.studentName)))
-        )
+      ? privateStudentId
+        ? students.filter(
+            (s) => s && !s.deleted && s.status !== 'archived' && s.id === privateStudentId
+          )
+        : privateNameMatches.length === 1
+          ? privateNameMatches
+          : []
       : students.filter(
           (s) =>
             !s.deleted &&
@@ -596,7 +624,7 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
           onClick={() => handleResendHomeworkLink(st.studentId, st.studentName)}
           title={label}
           aria-label={label}
-          className="p-1.5 rounded-md bg-primary-soft text-primary hover:bg-primary/20 transition-colors cursor-pointer shrink-0"
+          className="w-11 h-11 flex items-center justify-center rounded-md bg-primary-soft text-primary hover:bg-primary/20 transition-colors cursor-pointer shrink-0"
         >
           {wasResent ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Send className="w-3.5 h-3.5" />}
         </button>
@@ -752,7 +780,7 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
                         disabled={isRefreshingOnlineData}
                         onClick={() => handleRefreshOnlineHomeworkData(activeOnlineValidation.assignmentId)}
                         title={_t('تحديث نتائج الطلاب الآن', 'Refresh Student Results', 'Ergebnisse aktualisieren')}
-                        className="p-1 rounded-md bg-surface-hover hover:bg-primary-soft text-text-muted hover:text-primary border border-surface-border transition-colors cursor-pointer disabled:opacity-50"
+                        className="w-11 h-11 flex items-center justify-center rounded-md bg-surface-hover hover:bg-primary-soft text-text-muted hover:text-primary border border-surface-border transition-colors cursor-pointer disabled:opacity-50"
                       >
                         <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingOnlineData ? 'animate-spin text-primary' : ''}`} />
                       </button>
@@ -784,7 +812,7 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
                           setCopiedShortLinkToast(true);
                           setTimeout(() => setCopiedShortLinkToast(false), 2000);
                         }}
-                        className="px-2 py-1 text-[10px] font-bold bg-primary-soft text-primary hover:bg-primary/20 rounded-md flex items-center gap-1 cursor-pointer"
+                        className="min-h-[44px] px-2.5 text-[10px] font-bold bg-primary-soft text-primary hover:bg-primary/20 rounded-md flex items-center gap-1 cursor-pointer"
                       >
                         {copiedShortLinkToast ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
                         <span>{copiedShortLinkToast ? _t('تم', 'Copied', 'Kopiert') : _t('نسخ', 'Copy', 'Kopieren')}</span>
@@ -793,7 +821,7 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
                         href={activeOnlineValidation.shareUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="p-1 text-primary hover:bg-primary-soft rounded-md"
+                        className="w-11 h-11 flex items-center justify-center text-primary hover:bg-primary-soft rounded-md"
                       >
                         <ExternalLink className="w-3.5 h-3.5" />
                       </a>
@@ -1097,7 +1125,7 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
                     <button
                       type="button"
                       onClick={() => setFollowUpStyle('egyptian')}
-                      className={`px-2.5 py-1 text-[11px] font-black rounded-md transition-all cursor-pointer ${
+                      className={`min-h-[44px] px-2.5 text-[11px] font-black rounded-md transition-all cursor-pointer ${
                         followUpStyle === 'egyptian'
                           ? 'bg-amber-500 text-white shadow-2xs'
                           : 'text-text-muted hover:text-text-main'
@@ -1108,7 +1136,7 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
                     <button
                       type="button"
                       onClick={() => setFollowUpStyle('standard')}
-                      className={`px-2.5 py-1 text-[11px] font-black rounded-md transition-all cursor-pointer ${
+                      className={`min-h-[44px] px-2.5 text-[11px] font-black rounded-md transition-all cursor-pointer ${
                         followUpStyle === 'standard'
                           ? 'bg-primary text-white shadow-2xs'
                           : 'text-text-muted hover:text-text-main'
@@ -1199,7 +1227,7 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
                   <button
                     type="button"
                     onClick={() => handleCopySingleText('group_msg', groupBroadcastMsg)}
-                    className="w-full bg-surface hover:bg-surface-hover border border-surface-border text-text-main font-bold text-xs py-2.5 px-4 rounded-xl flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+                    className="w-full min-h-[44px] bg-surface hover:bg-surface-hover border border-surface-border text-text-main font-bold text-xs py-2.5 px-4 rounded-xl flex items-center justify-center gap-1.5 transition-all cursor-pointer"
                   >
                     {copiedContact === 'group_msg' ? (
                       <>
@@ -1244,7 +1272,7 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
                     <button
                       type="button"
                       onClick={() => setFollowUpStyle('egyptian')}
-                      className={`px-2 py-0.5 text-[10px] font-black rounded-md transition-all cursor-pointer ${
+                      className={`min-h-[44px] px-2.5 text-[10px] font-black rounded-md transition-all cursor-pointer ${
                         followUpStyle === 'egyptian'
                           ? 'bg-amber-500 text-white shadow-2xs'
                           : 'text-text-muted hover:text-text-main'
@@ -1255,7 +1283,7 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
                     <button
                       type="button"
                       onClick={() => setFollowUpStyle('standard')}
-                      className={`px-2 py-0.5 text-[10px] font-black rounded-md transition-all cursor-pointer ${
+                      className={`min-h-[44px] px-2.5 text-[10px] font-black rounded-md transition-all cursor-pointer ${
                         followUpStyle === 'standard'
                           ? 'bg-primary text-white shadow-2xs'
                           : 'text-text-muted hover:text-text-main'
@@ -1415,7 +1443,7 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
               <button
                 type="button"
                 onClick={() => setTrackingMode('normal')}
-                className={`py-1.5 px-3 text-xs font-black rounded-md flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                className={`min-h-[44px] px-3 text-xs font-black rounded-md flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
                   trackingMode === 'normal'
                     ? 'bg-surface text-primary shadow-2xs font-black'
                     : 'text-text-muted hover:text-text-main font-bold'
@@ -1429,7 +1457,7 @@ export const HomeworkFollowUpModal: React.FC<HomeworkFollowUpModalProps> = ({
               <button
                 type="button"
                 onClick={() => setTrackingMode('online')}
-                className={`py-1.5 px-3 text-xs font-black rounded-md flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                className={`min-h-[44px] px-3 text-xs font-black rounded-md flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
                   trackingMode === 'online'
                     ? 'bg-surface text-primary shadow-2xs font-black'
                     : 'text-text-muted hover:text-text-main font-bold'

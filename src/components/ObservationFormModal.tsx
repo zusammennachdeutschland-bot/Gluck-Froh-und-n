@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { X, Check } from 'lucide-react';
 import { Teacher, VisitRecord, ObservationRating, SchoolSettings } from '../types';
 import { formatLocalDate } from '../utils/timeUtils';
+import { inAppConfirm } from '../shared/inAppDialog';
 
 interface ObservationFormModalProps {
   isOpen: boolean;
@@ -72,9 +73,9 @@ export const ObservationFormModal: React.FC<ObservationFormModalProps> = ({
   }, [isOpen, initialTeacherId]);
 
   // Filter out HOD
-  const validTeachers = teachers.filter(
-    t => t.id !== 'hod' && !t.isHod && (schoolSettings.hodName ? t.name !== schoolSettings.hodName : true)
-  );
+  // Review20 fix2 (army25 #14): exclude by identity only — a
+  // colleague sharing the HOD's name could never be observed.
+  const validTeachers = teachers.filter(t => t.id !== 'hod' && !t.isHod);
 
   // Dynamically extract classes for the selected teacher
   const teacherClasses = useMemo(() => {
@@ -88,7 +89,14 @@ export const ObservationFormModal: React.FC<ObservationFormModalProps> = ({
         });
       }
     });
+    // Review20 fix2 (army25 #14): custom-session + assigned classes too.
+    (schoolSettings.customTimedSessions || []).forEach((cs: any) => {
+      if (cs.teacherId === form.teacherId && cs.className) classes.add(cs.className.trim());
+    });
     const currentTeacher = teachers.find(t => t.id === form.teacherId);
+    ((currentTeacher as any)?.assignedClasses || []).forEach((c: string) => {
+      if (c) classes.add(c.trim());
+    });
     if (currentTeacher?.classes && Array.isArray(currentTeacher.classes)) {
       currentTeacher.classes.forEach(c => {
         if (c) classes.add(c.trim());
@@ -103,7 +111,7 @@ export const ObservationFormModal: React.FC<ObservationFormModalProps> = ({
   }, [form.teacherId, schoolSettings.teacherSchedules, teachers, schoolSettings.visitRecords]);
 
   // Dynamically extract period count
-  const periodsCount = schoolSettings.periodSettings?.periodsCount || 8;
+  const periodsCount = schoolSettings.periodSettings?.periodsCount || 7; // schoolUtils default
   const periodOptions = Array.from({ length: periodsCount }, (_, i) => i + 1);
 
   const handleRatingChange = (field: keyof VisitRecord, rating: ObservationRating) => {
@@ -193,15 +201,22 @@ export const ObservationFormModal: React.FC<ObservationFormModalProps> = ({
     });
   };
 
+  // Fix165-L: accidental backdrop/X/drag must not wipe a filled visit.
+  const requestClose = async () => {
+    const initial = { ...emptyForm(), teacherId: initialTeacherId || '' };
+    const dirty = JSON.stringify(form) !== JSON.stringify(initial);
+    if (!dirty || await inAppConfirm(_t('لديك تعديلات غير محفوظة. هل تريد الإغلاق وفقدانها؟', 'You have unsaved changes. Close and discard them?', 'Ungespeicherte Änderungen. Schließen und verwerfen?'))) onClose();
+  };
+
   if (!isOpen) return null;
 
   return (
     <div
       className="fixed inset-0 z-[120] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/60 backdrop-blur-xs animate-fade-in"
-      onClick={onClose}
+      onClick={requestClose}
     >
       <div
-        className="bg-surface rounded-t-2xl sm:rounded-2xl shadow-2xl w-full max-w-4xl h-[92vh] sm:h-auto sm:max-h-[90vh] overflow-hidden flex flex-col border border-surface-border animate-scale-up"
+        className="bg-surface rounded-t-2xl sm:rounded-2xl shadow-2xl w-full max-w-4xl h-[92dvh] sm:h-auto sm:max-h-[90dvh] overflow-hidden flex flex-col border border-surface-border animate-scale-up"
         onClick={e => e.stopPropagation()}
       >
         {/* Header - Compact */}
@@ -211,9 +226,9 @@ export const ObservationFormModal: React.FC<ObservationFormModalProps> = ({
               {_t('نموذج تقييم زيارة صفية', 'Classroom Observation Form', 'Klassenbeobachtungsformular')}
             </h2>
           </div>
-          <button
-            onClick={onClose}
-            className="p-1 sm:p-1.5 text-text-muted hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg sm:rounded-xl transition-all cursor-pointer shrink-0"
+          <button aria-label={_t('إغلاق', 'Close', 'Schließen')}
+            onClick={requestClose}
+            className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center p-1 sm:p-1.5 text-text-muted hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg sm:rounded-xl transition-all cursor-pointer shrink-0"
           >
             <X className="w-4 h-4 sm:w-5 sm:h-5" />
           </button>
@@ -226,10 +241,10 @@ export const ObservationFormModal: React.FC<ObservationFormModalProps> = ({
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-3 p-2.5 sm:p-3 bg-surface rounded-xl border border-surface-border shadow-2xs">
               {/* Teacher */}
               <div className="col-span-2 sm:col-span-1 space-y-1">
-                <label className="text-[10px] sm:text-[11px] font-black text-text-muted uppercase">
+                <label htmlFor="fld-observationformmodal-1" className="text-[10px] sm:text-[11px] font-black text-text-muted uppercase">
                   {_t('المعلم', 'Teacher', 'Lehrer')}
                 </label>
-                <select
+                <select id="fld-observationformmodal-1"
                   value={form.teacherId}
                   onChange={e => setForm({ ...form, teacherId: e.target.value, className: '' })}
                   required
@@ -244,10 +259,10 @@ export const ObservationFormModal: React.FC<ObservationFormModalProps> = ({
 
               {/* Class */}
               <div className="space-y-1">
-                <label className="text-[10px] sm:text-[11px] font-black text-text-muted uppercase">
+                <label htmlFor="fld-observationformmodal-2" className="text-[10px] sm:text-[11px] font-black text-text-muted uppercase">
                   {_t('الفصل', 'Class', 'Klasse')}
                 </label>
-                <select
+                <select id="fld-observationformmodal-2"
                   value={isManualClass ? 'Manual Entry' : form.className}
                   onChange={e => {
                     if (e.target.value === 'Manual Entry') {
@@ -281,10 +296,10 @@ export const ObservationFormModal: React.FC<ObservationFormModalProps> = ({
 
               {/* Date */}
               <div className="space-y-1">
-                <label className="text-[10px] sm:text-[11px] font-black text-text-muted uppercase">
+                <label htmlFor="fld-observationformmodal-3" className="text-[10px] sm:text-[11px] font-black text-text-muted uppercase">
                   {_t('التاريخ', 'Date', 'Datum')}
                 </label>
-                <input
+                <input id="fld-observationformmodal-3"
                   type="date"
                   value={form.visitedDate}
                   onChange={e => setForm({ ...form, visitedDate: e.target.value })}
@@ -295,10 +310,10 @@ export const ObservationFormModal: React.FC<ObservationFormModalProps> = ({
 
               {/* Period */}
               <div className="col-span-2 sm:col-span-1 space-y-1">
-                <label className="text-[10px] sm:text-[11px] font-black text-text-muted uppercase">
+                <label htmlFor="fld-observationformmodal-4" className="text-[10px] sm:text-[11px] font-black text-text-muted uppercase">
                   {_t('الحصة', 'Period', 'Stunde')}
                 </label>
-                <select
+                <select id="fld-observationformmodal-4"
                   value={form.periodNumber}
                   onChange={e => setForm({ ...form, periodNumber: e.target.value })}
                   className="w-full px-2.5 py-1.5 bg-surface-hover border border-surface-border rounded-lg text-xs font-bold text-text-main focus:outline-none focus:border-primary"
@@ -377,10 +392,10 @@ export const ObservationFormModal: React.FC<ObservationFormModalProps> = ({
               </div>
 
               <div className="space-y-1">
-                <label className="text-[11px] font-bold text-text-muted">
+                <label htmlFor="fld-observationformmodal-5" className="text-[11px] font-bold text-text-muted">
                   {_t('ملاحظات وتوصيات المشرف', 'Supervisor Notes & Recommendations', 'Notizen & Empfehlungen')}
                 </label>
-                <textarea
+                <textarea id="fld-observationformmodal-5"
                   value={form.consolidatedNotes}
                   onChange={e => setForm({ ...form, consolidatedNotes: e.target.value })}
                   rows={3}
@@ -394,18 +409,18 @@ export const ObservationFormModal: React.FC<ObservationFormModalProps> = ({
 
         {/* Footer */}
         <div className="px-3.5 py-2.5 sm:px-4 sm:py-3 border-t border-surface-border flex items-center justify-end gap-2 bg-surface-hover/40 shrink-0">
-          {formError && <span className="text-[11px] font-bold text-rose-600 me-auto">{formError}</span>}
+          {formError && <span className="text-[11px] font-bold text-rose-600 me-auto min-w-0 truncate">{formError}</span>}
           <button
             type="button"
-            onClick={onClose}
-            className="h-9 px-3 text-xs font-bold text-text-muted hover:text-text-main bg-surface hover:bg-surface-hover border border-surface-border rounded-xl transition-all cursor-pointer"
+            onClick={requestClose}
+            className="h-9 px-3 text-xs font-bold text-text-muted hover:text-text-main bg-surface hover:bg-surface-hover border border-surface-border rounded-xl transition-all cursor-pointer shrink-0"
           >
             {_t('إلغاء', 'Cancel', 'Abbrechen')}
           </button>
           <button
             type="submit"
             form="obsForm"
-            className="h-9 px-4 bg-primary text-white text-xs font-bold rounded-xl hover:bg-primary-hover transition-all shadow-xs flex items-center gap-1.5 cursor-pointer active:scale-95"
+            className="h-9 px-4 bg-primary text-white text-xs font-bold rounded-xl hover:bg-primary-hover transition-all shadow-xs flex items-center gap-1.5 cursor-pointer active:scale-95 shrink-0"
           >
             <Check className="w-3.5 h-3.5" />
             <span>{_t('حفظ الزيارة', 'Save Observation', 'Beobachtung speichern')}</span>

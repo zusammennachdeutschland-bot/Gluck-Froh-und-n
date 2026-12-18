@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useCallback } from 'react';
+import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import { DrillInPageShell } from '../shared/components/DrillInPageShell';
 import { useLocalToast } from '../shared/useLocalToast';
 import { useApp } from '../context/AppContext';
@@ -48,6 +48,13 @@ export const StudentPhoneSyncModal: React.FC<StudentPhoneSyncModalProps> = ({
   // Map of phoneMatchKey -> displayName found on the actual phone contacts
   const [deviceContactsByKey, setDeviceContactsByKey] = useState<Record<string, string>>({});
   const [isScanningContacts, setIsScanningContacts] = useState<boolean>(false);
+  // FIX165-J (team23 P2-3/P3-7): a denied permission / failed scan
+  // used to classify everyone in_app_only and batch-save duplicated
+  // the whole phone book. scanFailed surfaces it and blocks batch
+  // creation until a scan succeeds. On web/Vercel there is no phone
+  // book at all — writes are simulation only and must say so.
+  const [scanFailed, setScanFailed] = useState<boolean>(false);
+  const isNative = contactsSyncService.isNativeAndroid();
   const { toastMsg: toastMessage, showToast, clearToast } = useLocalToast(3800); // pass8 P3-2
 
   // Filter States
@@ -67,23 +74,40 @@ export const StudentPhoneSyncModal: React.FC<StudentPhoneSyncModalProps> = ({
   };
   const clearedPhoneFields = { studentPhone: '', phone: '', studentUsername: '', username: '', studentContactType: 'phone' as const };
 
+  // P3-10: scan on open / explicit request only. Depending on the
+  // activeStudents identity rescanned the whole device address book
+  // after every phone save/delete (students array identity change).
+  const activeStudentsRef = useRef(activeStudents);
+  activeStudentsRef.current = activeStudents;
+  const batchSavingRef = useRef(false);
+  const [isBatchSaving, setIsBatchSaving] = useState(false);
+
   // Scan device contacts & persisted synced student phone keys
   const scanDeviceContacts = useCallback(async () => {
     setIsScanningContacts(true);
     try {
-      const storedKeys = (await storage.getItem<string[]>(SYNCED_STUDENT_PHONE_KEYS_STORAGE)) || [];
+      // FIX165-J (team23 P3-7): persisted synced keys are only
+      // meaningful on the phone that wrote them; on web they were
+      // fake simulation state surviving reloads — ignore them there.
+      const storedKeys = contactsSyncService.isNativeAndroid()
+        ? ((await storage.getItem<string[]>(SYNCED_STUDENT_PHONE_KEYS_STORAGE)) || [])
+        : [];
       const keySetObj: Record<string, boolean> = {};
       storedKeys.forEach((k) => {
         if (k) keySetObj[k] = true;
       });
       setSyncedPhoneKeys(keySetObj);
 
-      const perms = await contactsSyncService.checkPermissions();
+      let perms = await contactsSyncService.checkPermissions();
       if (!perms.read && contactsSyncService.isNativeAndroid()) {
-        await contactsSyncService.requestPermissions();
+        perms = await contactsSyncService.requestPermissions();
+      }
+      if (contactsSyncService.isNativeAndroid() && !perms.read) {
+        setScanFailed(true);
+        return;
       }
 
-      const rawContacts = await contactsSyncService.fetchRawContacts(activeStudents);
+      const rawContacts = await contactsSyncService.fetchRawContacts(activeStudentsRef.current);
       const map: Record<string, string> = {};
       rawContacts.forEach((contact) => {
         (contact.phoneNumbers || []).forEach((p) => {
@@ -94,12 +118,14 @@ export const StudentPhoneSyncModal: React.FC<StudentPhoneSyncModalProps> = ({
         });
       });
       setDeviceContactsByKey(map);
+      setScanFailed(false);
     } catch (e) {
       console.warn('Could not scan device contacts for student phones:', e);
+      setScanFailed(true);
     } finally {
       setIsScanningContacts(false);
     }
-  }, [activeStudents]);
+  }, []);
 
   useEffect(() => {
     if (isOpen) {
@@ -116,7 +142,10 @@ export const StudentPhoneSyncModal: React.FC<StudentPhoneSyncModalProps> = ({
       } else {
         next[phoneKey] = true;
       }
-      storage.setItem(SYNCED_STUDENT_PHONE_KEYS_STORAGE, Object.keys(next)).catch(() => {});
+      // FIX165-J (team23 P3-7): never persist simulation state on web.
+      if (contactsSyncService.isNativeAndroid()) {
+        storage.setItem(SYNCED_STUDENT_PHONE_KEYS_STORAGE, Object.keys(next)).catch(() => {});
+      }
       return next;
     });
   };
@@ -135,7 +164,10 @@ export const StudentPhoneSyncModal: React.FC<StudentPhoneSyncModalProps> = ({
   // 3) 'no_phone': ملوش رقم في البرنامج
   // 4) 'same_as_parent': رقمه هو هو رقم ولي الأمر
   const getStudentPhoneCategory = (student: Student): StudentPhoneCategory => {
-    const raw = getRawPhone(student).trim();
+    // P3-10: classify by the STORED phone, never the unsaved draft —
+    // typing the parent's number (unsaved) used to make
+    // delete-all-same-as-parent clear the real stored number.
+    const raw = (student.studentPhone || '').trim();
     if (!raw || raw.length < 8) {
       return 'no_phone';
     }
@@ -201,7 +233,7 @@ export const StudentPhoneSyncModal: React.FC<StudentPhoneSyncModalProps> = ({
 
   // Delete student phone number from the app
   const handleDeleteStudentPhone = async (student: Student) => {
-    const oldRaw = getRawPhone(student);
+    const oldRaw = student.studentPhone || '';
     const oldKey = getPhoneMatchKey(oldRaw);
 
     setDeletingStudentId(student.id);
@@ -322,12 +354,23 @@ export const StudentPhoneSyncModal: React.FC<StudentPhoneSyncModalProps> = ({
 
   // Batch Save & Sync All Eligible Students (in_app_only or newly typed valid phones)
   const handleBatchSaveAll = async () => {
+    if (batchSavingRef.current) return; // P3-10 double-tap guard
+    // FIX165-J (team23 P2-3): no batch-create on a failed scan —
+    // every number would look unregistered and be duplicated.
+    if (scanFailed) {
+      showToast('⚠️ تعذر فحص جهات اتصال الهاتف (إذن مرفوض؟) — فعّل إذن جهات الاتصال ثم اضغط «فحص الهاتف» قبل التسجيل الجماعي');
+      return;
+    }
     const studentsToSave = filteredStudents.filter((s) => {
       const raw = getRawPhone(s).trim();
       if (!raw || raw.length < 8) return false;
       if (isStudentPhoneIdenticalToParent(raw, s.parentPhone)) return false;
       const cat = getStudentPhoneCategory(s);
-      const hasUnsavedInput = phoneInputs[s.id] !== undefined && phoneInputs[s.id].trim() !== (s.studentPhone || '').trim();
+      // FIX165-J (team23 P2-3): compare normalized match keys —
+      // retyping the same number in local format (010… vs stored
+      // +2010…) is not an unsaved change and must not re-create.
+      const hasUnsavedInput = phoneInputs[s.id] !== undefined
+        && getPhoneMatchKey(phoneInputs[s.id]) !== getPhoneMatchKey(s.studentPhone || '');
       return cat === 'in_app_only' || hasUnsavedInput;
     });
 
@@ -336,8 +379,12 @@ export const StudentPhoneSyncModal: React.FC<StudentPhoneSyncModalProps> = ({
       return;
     }
 
+    batchSavingRef.current = true;
+    setIsBatchSaving(true);
     let successCount = 0;
     let skippedCount = 0;
+    const failedNames: string[] = [];
+    try {
     for (const student of studentsToSave) {
       const rawInput = getRawPhone(student).trim();
       const formattedPhone = validatedPhone(rawInput);
@@ -372,10 +419,23 @@ export const StudentPhoneSyncModal: React.FC<StudentPhoneSyncModalProps> = ({
           }));
         }
         successCount++;
+      } else {
+        // P3-10: failures are counted and named — never toasted as
+        // success ("0 طالب … بنجاح" when every save failed).
+        failedNames.push(student.name);
       }
     }
+    } finally {
+      batchSavingRef.current = false;
+      setIsBatchSaving(false);
+    }
 
-    showToast(`✅ تم حفظ وتسجيل أرقام ${successCount} طالب في جهات اتصال التليفون بنجاح!${skippedCount ? ` (تم تخطي ${skippedCount} رقم غير صالح)` : ''}`);
+    const parts = [
+      successCount > 0 ? `✅ تم حفظ وتسجيل أرقام ${successCount} طالب في جهات اتصال التليفون بنجاح!` : '',
+      failedNames.length > 0 ? `⚠️ فشل تسجيل ${failedNames.length} طالب بالهاتف (${failedNames.join('، ')}) — الرقم محفوظ في البرنامج، حاول تاني` : '',
+      skippedCount ? `(تم تخطي ${skippedCount} رقم غير صالح)` : ''
+    ].filter(Boolean);
+    showToast(parts.join(' ') || '⚠️ لم يتم تسجيل أي رقم');
   };
 
   return (
@@ -385,6 +445,7 @@ export const StudentPhoneSyncModal: React.FC<StudentPhoneSyncModalProps> = ({
       onBack={onClose}
       backLabel={_t('رجوع', 'Back', 'Zurück')}
       width="wide"
+      flushBottom
     >
       <div className="bg-white dark:bg-slate-900 w-full flex-1 min-h-0 flex flex-col overflow-hidden">
         
@@ -410,7 +471,7 @@ export const StudentPhoneSyncModal: React.FC<StudentPhoneSyncModalProps> = ({
               onClick={scanDeviceContacts}
               disabled={isScanningContacts}
               title="إعادة فحص جهات اتصال الهاتف"
-              className="px-2 py-1 rounded-lg text-[10px] font-bold bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 flex items-center gap-1 cursor-pointer transition-colors"
+              className="min-h-[44px] px-2 py-1 rounded-lg text-[10px] font-bold bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 flex items-center gap-1 cursor-pointer transition-colors"
             >
               <RefreshCw className={`w-3 h-3 ${isScanningContacts ? 'animate-spin text-indigo-600' : ''}`} />
               <span>فحص الهاتف</span>
@@ -442,6 +503,19 @@ export const StudentPhoneSyncModal: React.FC<StudentPhoneSyncModalProps> = ({
           </div>
         )}
 
+        {/* FIX165-J (team23 P2-3/P3-7): scan failure + web simulation
+            are stated plainly instead of fake phone writes. */}
+        {scanFailed && (
+          <div role="alert" className="bg-rose-600 text-white px-3 py-2 text-xs font-bold shrink-0">
+            ⚠️ تعذر قراءة جهات اتصال الهاتف — غالباً إذن جهات الاتصال مرفوض. التصنيفات تحت ممكن تكون غلط، والتسجيل الجماعي مقفول لحد ما الفحص ينجح. فعّل الإذن من إعدادات التطبيق ثم اضغط «فحص الهاتف».
+          </div>
+        )}
+        {!isNative && (
+          <div role="alert" className="bg-amber-500 text-white px-3 py-2 text-xs font-bold shrink-0">
+            ⚠️ وضع معاينة الويب (محاكاة): مفيش جهات اتصال هاتف هنا — أي «تسجيل بالكونتاكتس» على الكمبيوتر/الويب محاكاة بس ومش بيتحفظ على التليفون. سجّل من التطبيق على الهاتف.
+          </div>
+        )}
+
         {/* Search & 4-State Filter Bar */}
         <div className="p-1.5 sm:p-2 bg-surface border-b border-surface-border space-y-1.5 shrink-0">
           {/* 5 Filter Tabs: All + 4 Categories */}
@@ -449,7 +523,7 @@ export const StudentPhoneSyncModal: React.FC<StudentPhoneSyncModalProps> = ({
             <button
               type="button"
               onClick={() => setStatusFilter('all')}
-              className={`px-2 py-1.5 rounded-lg text-[11px] font-bold transition-all cursor-pointer flex items-center justify-between border ${
+              className={`min-h-[44px] px-2 py-1.5 rounded-lg text-[11px] font-bold transition-all cursor-pointer flex items-center justify-between border ${
                 statusFilter === 'all'
                   ? 'bg-primary text-white border-primary shadow-2xs font-extrabold'
                   : 'bg-slate-50 dark:bg-slate-800/70 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100'
@@ -464,7 +538,7 @@ export const StudentPhoneSyncModal: React.FC<StudentPhoneSyncModalProps> = ({
             <button
               type="button"
               onClick={() => setStatusFilter('in_contacts')}
-              className={`px-2 py-1.5 rounded-lg text-[11px] font-bold transition-all cursor-pointer flex items-center justify-between border ${
+              className={`min-h-[44px] px-2 py-1.5 rounded-lg text-[11px] font-bold transition-all cursor-pointer flex items-center justify-between border ${
                 statusFilter === 'in_contacts'
                   ? 'bg-primary text-white border-primary shadow-2xs font-extrabold'
                   : 'bg-emerald-50/60 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/70 hover:bg-emerald-100/70'
@@ -479,7 +553,7 @@ export const StudentPhoneSyncModal: React.FC<StudentPhoneSyncModalProps> = ({
             <button
               type="button"
               onClick={() => setStatusFilter('in_app_only')}
-              className={`px-2 py-1.5 rounded-lg text-[11px] font-bold transition-all cursor-pointer flex items-center justify-between border ${
+              className={`min-h-[44px] px-2 py-1.5 rounded-lg text-[11px] font-bold transition-all cursor-pointer flex items-center justify-between border ${
                 statusFilter === 'in_app_only'
                   ? 'bg-amber-600 text-white border-amber-600 shadow-2xs font-extrabold'
                   : 'bg-amber-50/60 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800/70 hover:bg-amber-100/70'
@@ -494,7 +568,7 @@ export const StudentPhoneSyncModal: React.FC<StudentPhoneSyncModalProps> = ({
             <button
               type="button"
               onClick={() => setStatusFilter('no_phone')}
-              className={`px-2 py-1.5 rounded-lg text-[11px] font-bold transition-all cursor-pointer flex items-center justify-between border ${
+              className={`min-h-[44px] px-2 py-1.5 rounded-lg text-[11px] font-bold transition-all cursor-pointer flex items-center justify-between border ${
                 statusFilter === 'no_phone'
                   ? 'bg-slate-700 text-white border-slate-700 shadow-2xs font-extrabold'
                   : 'bg-slate-100/80 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:bg-slate-200/70'
@@ -509,7 +583,7 @@ export const StudentPhoneSyncModal: React.FC<StudentPhoneSyncModalProps> = ({
             <button
               type="button"
               onClick={() => setStatusFilter('same_as_parent')}
-              className={`px-2 py-1.5 rounded-lg text-[11px] font-bold transition-all cursor-pointer flex items-center justify-between border col-span-2 sm:col-span-1 ${
+              className={`min-h-[44px] px-2 py-1.5 rounded-lg text-[11px] font-bold transition-all cursor-pointer flex items-center justify-between border col-span-2 sm:col-span-1 ${
                 statusFilter === 'same_as_parent'
                   ? 'bg-rose-600 text-white border-rose-600 shadow-2xs font-extrabold'
                   : 'bg-rose-50/70 dark:bg-rose-950/30 text-rose-800 dark:text-rose-300 border-rose-200 dark:border-rose-800/70 hover:bg-rose-100/70'
@@ -525,16 +599,16 @@ export const StudentPhoneSyncModal: React.FC<StudentPhoneSyncModalProps> = ({
           {/* Search & Dropdown Filters Row */}
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-1.5">
             <div className="relative flex-1">
-              <Search className="w-3.5 h-3.5 absolute left-2.5 top-2 text-slate-400" />
+              <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
               <input
                 type="text"
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
                 placeholder="ابحث باسم الطالب أو الرقم..."
-                className="w-full pl-8 pr-2.5 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-bold text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                className="min-h-[44px] w-full pl-8 pr-11 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-bold text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-indigo-500"
               />
               {searchTerm && (
-                <button type="button" onClick={() => setSearchTerm('')} className="absolute right-2 top-2 text-slate-400 hover:text-slate-600">
+                <button type="button" onClick={() => setSearchTerm('')} className="min-h-[44px] min-w-[44px] absolute right-0 top-1/2 -translate-y-1/2 inline-flex items-center justify-center text-slate-400 hover:text-slate-600">
                   <X className="w-3 h-3" />
                 </button>
               )}
@@ -544,7 +618,7 @@ export const StudentPhoneSyncModal: React.FC<StudentPhoneSyncModalProps> = ({
               <select
                 value={selectedGrade}
                 onChange={(e) => setSelectedGrade(e.target.value)}
-                className="flex-1 sm:w-36 px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-bold text-slate-800 dark:text-slate-200 focus:outline-none cursor-pointer"
+                className="min-h-[44px] flex-1 sm:w-36 px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-bold text-slate-800 dark:text-slate-200 focus:outline-none cursor-pointer"
               >
                 <option value="all">{_t('جميع الصفوف', 'All Grades', 'Alle Klassen')}</option>
                 {grades.map((g) => (
@@ -555,7 +629,7 @@ export const StudentPhoneSyncModal: React.FC<StudentPhoneSyncModalProps> = ({
               <select
                 value={selectedGroupId}
                 onChange={(e) => setSelectedGroupId(e.target.value)}
-                className="flex-1 sm:w-40 px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-bold text-slate-800 dark:text-slate-200 focus:outline-none cursor-pointer"
+                className="min-h-[44px] flex-1 sm:w-40 px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-bold text-slate-800 dark:text-slate-200 focus:outline-none cursor-pointer"
               >
                 <option value="all">{_t('جميع المجموعات', 'All Groups', 'Alle Gruppen')}</option>
                 {groups.map((g) => (
@@ -574,7 +648,7 @@ export const StudentPhoneSyncModal: React.FC<StudentPhoneSyncModalProps> = ({
               <button
                 type="button"
                 onClick={handleDeleteAllSameAsParentPhones}
-                className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold flex items-center gap-1 shrink-0 cursor-pointer"
+                className="min-h-[44px] px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold flex items-center gap-1 shrink-0 cursor-pointer"
               >
                 <Trash2 className="w-3 h-3" />
                 <span>حذف كل الأرقام المكررة ({counts.same_as_parent})</span>
@@ -698,13 +772,13 @@ export const StudentPhoneSyncModal: React.FC<StudentPhoneSyncModalProps> = ({
                   {/* Phone Input & Action Cluster */}
                   <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5">
                     <div className="relative flex-1 min-w-[170px]">
-                      <Phone className="w-3.5 h-3.5 absolute left-2.5 top-2 text-slate-400" />
+                      <Phone className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
                       <input
                         type="tel"
                         value={currentInput}
                         onChange={(e) => handlePhoneInputChange(student.id, e.target.value)}
                         placeholder="أدخل رقم الطالب الشخصي (01xxxxxxxxx)..."
-                        className={`w-full pl-8 pr-2.5 py-1 bg-slate-50 dark:bg-slate-800 border rounded-lg text-xs font-mono font-bold focus:outline-none focus:ring-1 ${
+                        className={`min-h-[44px] w-full pl-8 pr-2.5 py-1 bg-slate-50 dark:bg-slate-800 border rounded-lg text-xs font-mono font-bold focus:outline-none focus:ring-1 ${
                           category === 'same_as_parent'
                             ? 'border-rose-400 text-rose-700 dark:text-rose-300 focus:ring-rose-500'
                             : category === 'in_contacts'
@@ -721,7 +795,7 @@ export const StudentPhoneSyncModal: React.FC<StudentPhoneSyncModalProps> = ({
                       type="button"
                       onClick={() => handleSaveAndSyncStudent(student)}
                       disabled={isSaving || category === 'same_as_parent'}
-                      className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1 cursor-pointer shadow-2xs shrink-0 whitespace-nowrap ${
+                      className={`min-h-[44px] px-2.5 py-1 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1 cursor-pointer shadow-2xs shrink-0 whitespace-nowrap ${
                         category === 'same_as_parent'
                           ? 'bg-slate-200 dark:bg-slate-800 text-slate-400 cursor-not-allowed'
                           : category === 'in_contacts'
@@ -752,7 +826,7 @@ export const StudentPhoneSyncModal: React.FC<StudentPhoneSyncModalProps> = ({
                         onClick={() => handleDeleteStudentPhone(student)}
                         disabled={isDeleting}
                         title="حذف رقم الطالب من البرنامج"
-                        className="px-2.5 py-1 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1 cursor-pointer bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/60 dark:hover:bg-rose-900/70 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 shrink-0 whitespace-nowrap"
+                        className="min-h-[44px] px-2.5 py-1 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1 cursor-pointer bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/60 dark:hover:bg-rose-900/70 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 shrink-0 whitespace-nowrap"
                       >
                         {isDeleting ? (
                           <RefreshCw className="w-3 h-3 animate-spin" />
@@ -770,7 +844,7 @@ export const StudentPhoneSyncModal: React.FC<StudentPhoneSyncModalProps> = ({
         </div>
 
         {/* Modal Footer */}
-        <div className="p-1.5 sm:p-2.5 bg-surface border-t border-surface-border flex flex-wrap items-center justify-between gap-1.5 shrink-0">
+        <div className="px-1.5 pt-1.5 pb-[max(6px,env(safe-area-inset-bottom,6px))] sm:px-2.5 sm:pt-2.5 sm:pb-[max(10px,env(safe-area-inset-bottom,10px))] bg-surface border-t border-surface-border flex flex-wrap items-center justify-between gap-1.5 shrink-0">
           <div className="text-[10px] font-bold text-slate-500 dark:text-slate-400 flex items-center gap-2 flex-wrap">
             <span className="text-emerald-600 dark:text-emerald-400">✅ ع التليفون: {counts.in_contacts}</span>
             <span>•</span>
@@ -785,7 +859,8 @@ export const StudentPhoneSyncModal: React.FC<StudentPhoneSyncModalProps> = ({
             <button
               type="button"
               onClick={handleBatchSaveAll}
-              className="px-3 py-1.5 bg-primary hover:bg-primary-hover active:scale-95 text-white font-bold text-xs rounded-xl transition-all shadow-2xs flex items-center justify-center gap-1 cursor-pointer"
+              disabled={isBatchSaving || scanFailed}
+              className="min-h-[44px] px-3 py-1.5 bg-primary hover:bg-primary-hover active:scale-95 text-white font-bold text-xs rounded-xl transition-all shadow-2xs flex items-center justify-center gap-1 cursor-pointer"
             >
               <Sparkles className="w-3.5 h-3.5" />
               <span>تسجيل غير المسجلين بالكونتاكتس ({counts.in_app_only})</span>
@@ -794,7 +869,7 @@ export const StudentPhoneSyncModal: React.FC<StudentPhoneSyncModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="px-3 py-1.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 font-bold text-xs rounded-xl transition-all border border-slate-200 dark:border-slate-700 cursor-pointer"
+              className="min-h-[44px] px-3 py-1.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 font-bold text-xs rounded-xl transition-all border border-slate-200 dark:border-slate-700 cursor-pointer"
             >
               إغلاق
             </button>

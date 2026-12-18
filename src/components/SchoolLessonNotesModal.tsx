@@ -1,5 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { useApp } from '../context/AppContext';
+import { normalizeSearchText } from '../utils/nameUtils';
 import { SchoolNote, SchoolNoteType } from '../types';
 import { 
   X, Plus, Trash2, Pin, Tag, User, BookOpen, Users, 
@@ -67,6 +68,7 @@ export const SchoolLessonNotesModal: React.FC<SchoolLessonNotesModalProps> = ({
   const [studentSearch, setStudentSearch] = useState('');
   const [isStudentPickerOpen, setIsStudentPickerOpen] = useState(false);
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
+  const [editingNote, setEditingNote] = useState<SchoolNote | null>(null);
 
   const matchingStudents = useMemo(() => {
     const list: { id: string; name: string; source: string }[] = [];
@@ -92,7 +94,7 @@ export const SchoolLessonNotesModal: React.FC<SchoolLessonNotesModalProps> = ({
 
   const filteredPickerStudents = useMemo(() => {
     if (!studentSearch.trim()) return matchingStudents;
-    return matchingStudents.filter(s => s.name.toLowerCase().includes(studentSearch.trim().toLowerCase()));
+    const q = normalizeSearchText(studentSearch); return matchingStudents.filter(s => normalizeSearchText(s.name).includes(q));
   }, [matchingStudents, studentSearch]);
 
   // Retrieve existing notes relevant to this lesson/class
@@ -131,20 +133,27 @@ export const SchoolLessonNotesModal: React.FC<SchoolLessonNotesModalProps> = ({
 
   const handleSaveNote = () => {
     if (!noteText.trim()) return;
+    // Review20 fix2 (army25 #14): a student note needs a student.
+    if (noteType === 'student' && !selectedStudentId) return;
 
     const schoolSettings = profile?.schoolSettings;
     let resolvedTeacherId = teacherId;
     let resolvedTeacherName = teacherName;
 
     if (!resolvedTeacherId && className && schoolSettings?.teachers) {
+      // Review20 fix2 (army25 #14): attribute to the teacher of THIS
+      // lesson (same day + period + class), not the first teacher who
+      // teaches that class on any day/period.
+      const [yy, mm, dd] = dateStr.split('-').map(Number);
+      const dayKey = yy && mm && dd ? String(new Date(yy, mm - 1, dd).getDay()) : '';
       const matched = (schoolSettings.teachers || []).find((t: any) => {
-        const tSched = schoolSettings.teacherSchedules?.[t.id];
-        if (tSched) {
-          return Object.values(tSched).some((periods: any) =>
-            Array.isArray(periods) && periods.some((p: any) => (p.className || '').trim().toLowerCase() === className.trim().toLowerCase())
-          );
-        }
-        return false;
+        const dayRows = schoolSettings.teacherSchedules?.[t.id]?.[dayKey] || [];
+        if (dayRows.some((row: any) =>
+          Number(row.periodNumber) === periodNumber &&
+          (row.className || '').trim().toLowerCase() === className.trim().toLowerCase())) return true;
+        return (schoolSettings.customTimedSessions || []).some((cs: any) =>
+          cs.teacherId === t.id && cs.dayKey === dayKey &&
+          (cs.className || '').trim().toLowerCase() === className.trim().toLowerCase());
       });
       if (matched) {
         resolvedTeacherId = matched.id;
@@ -153,20 +162,24 @@ export const SchoolLessonNotesModal: React.FC<SchoolLessonNotesModalProps> = ({
     }
 
     if (editingNoteId) {
+      // Review20 fix2 (army25 #14): editing preserves the note's own
+      // class/teacher/date/period — it was re-stamped with the
+      // current lesson's class.
       updateSchoolNote(editingNoteId, {
         type: noteType,
         text: noteText.trim(),
         tags: selectedTags,
         pinned: isPinned,
-        className: className.trim(),
-        teacherId: resolvedTeacherId,
-        teacherName: resolvedTeacherName,
-        periodNumber: noteType === 'lesson' ? periodNumber : undefined,
-        date: noteType === 'lesson' ? dateStr : undefined,
+        className: editingNote?.className ?? className.trim(),
+        teacherId: editingNote?.teacherId ?? resolvedTeacherId,
+        teacherName: editingNote?.teacherName ?? resolvedTeacherName,
+        periodNumber: noteType === 'lesson' ? (editingNote?.periodNumber ?? periodNumber) : undefined,
+        date: noteType === 'lesson' ? (editingNote?.date ?? dateStr) : undefined,
         studentId: noteType === 'student' ? selectedStudentId : undefined,
         studentName: noteType === 'student' ? selectedStudentName : undefined,
       });
       setEditingNoteId(null);
+      setEditingNote(null);
     } else {
       addSchoolNote({
         type: noteType,
@@ -193,6 +206,7 @@ export const SchoolLessonNotesModal: React.FC<SchoolLessonNotesModalProps> = ({
 
   const handleStartEdit = (note: SchoolNote) => {
     setEditingNoteId(note.id);
+    setEditingNote(note);
     setNoteType(note.type);
     setNoteText(note.text);
     setSelectedTags(note.tags || []);
@@ -212,7 +226,7 @@ export const SchoolLessonNotesModal: React.FC<SchoolLessonNotesModalProps> = ({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-200">
       <div 
-        className="bg-surface border border-surface-border w-full max-w-xl max-h-[90vh] rounded-2xl shadow-2xl flex flex-col overflow-hidden text-start"
+        className="bg-surface border border-surface-border w-full max-w-xl max-h-[90dvh] rounded-2xl shadow-2xl flex flex-col overflow-hidden text-start"
         id="school-lesson-notes-modal"
       >
         {/* Modal Header */}
@@ -250,9 +264,9 @@ export const SchoolLessonNotesModal: React.FC<SchoolLessonNotesModalProps> = ({
               </div>
             </div>
           </div>
-          <button
+          <button aria-label={_t('إغلاق', 'Close', 'Schließen')}
             onClick={onClose}
-            className="p-1.5 text-text-muted hover:text-text-main hover:bg-surface-hover rounded-lg transition-colors"
+            className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center p-1.5 text-text-muted hover:text-text-main hover:bg-surface-hover rounded-lg transition-colors"
             title={_t('إغلاق', 'Close', 'Schließen')}
           >
             <X className="w-4 h-4" />
@@ -369,7 +383,7 @@ export const SchoolLessonNotesModal: React.FC<SchoolLessonNotesModalProps> = ({
                             selectedStudentId === st.id ? 'bg-primary text-white font-bold' : 'hover:bg-surface-hover text-text-main'
                           }`}
                         >
-                          <span className="truncate">{st.name}</span>
+                          <span dir="auto" className="truncate text-start min-w-0">{st.name}</span>
                           <span className="text-[9px] opacity-70 font-mono">{st.source}</span>
                         </button>
                       ))}

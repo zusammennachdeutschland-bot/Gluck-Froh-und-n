@@ -98,7 +98,7 @@ export const QuickGenderAssignModal: React.FC<QuickGenderAssignModalProps> = ({
       className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 animate-fade-in"
       dir="rtl"
     >
-      <div 
+      <div role="dialog" aria-modal="true" aria-label={_t('تحديد جنس الطلاب السريع', 'Quick Gender Assignment', 'Geschlechtszuweisung')} 
         onClick={(e) => e.stopPropagation()}
         className="bg-surface border border-surface-border w-full max-w-lg rounded-2xl sm:rounded-3xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh] animate-scale-up"
       >
@@ -122,10 +122,10 @@ export const QuickGenderAssignModal: React.FC<QuickGenderAssignModalProps> = ({
               </p>
             </div>
           </div>
-          <button 
+          <button aria-label={_t('إغلاق', 'Close', 'Schließen')} 
             type="button" 
             onClick={onClose}
-            className="p-1 sm:p-2 bg-surface-hover hover:bg-slate-200 dark:hover:bg-slate-800 rounded-full text-text-muted hover:text-text-main transition-colors cursor-pointer shrink-0"
+            className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center p-1 sm:p-2 bg-surface-hover hover:bg-slate-200 dark:hover:bg-slate-800 rounded-full text-text-muted hover:text-text-main transition-colors cursor-pointer shrink-0"
           >
             <X className="w-4 h-4 sm:w-5 sm:h-5" />
           </button>
@@ -155,7 +155,7 @@ export const QuickGenderAssignModal: React.FC<QuickGenderAssignModalProps> = ({
                 setFilterMode(filterMode === 'unassigned' ? 'all' : 'unassigned');
                 setCurrentIndex(0);
               }}
-              className="text-[11px] font-bold px-2 py-1 rounded-lg border border-surface-border bg-surface hover:bg-surface-hover text-text-main transition-all flex items-center gap-1 cursor-pointer"
+              className="min-h-[44px] text-[11px] font-bold px-2 py-1 rounded-lg border border-surface-border bg-surface hover:bg-surface-hover text-text-main transition-all flex items-center gap-1 cursor-pointer"
             >
               <Filter className="w-3 h-3 text-primary" />
               <span>{filterMode === 'unassigned' ? _t('غير المحددين فقط', 'Unassigned only', 'Nur ohne') : _t('كل الطلاب', 'All students', 'Alle')}</span>
@@ -187,14 +187,14 @@ export const QuickGenderAssignModal: React.FC<QuickGenderAssignModalProps> = ({
                     setFilterMode('all');
                     setCurrentIndex(0);
                   }}
-                  className="px-4 py-2 bg-surface border border-surface-border hover:bg-surface-hover text-text-main text-xs font-bold rounded-xl transition-all cursor-pointer"
+                  className="min-h-[44px] px-4 py-2 bg-surface border border-surface-border hover:bg-surface-hover text-text-main text-xs font-bold rounded-xl transition-all cursor-pointer"
                 >
                   {_t('مراجعة وتعديل كل الطلاب', 'Review all students', 'Alle überprüfen')}
                 </button>
                 <button
                   type="button"
                   onClick={onClose}
-                  className="px-5 py-2 bg-primary hover:bg-primary-hover text-white text-xs font-black rounded-xl transition-all cursor-pointer shadow-md shadow-primary/20"
+                  className="min-h-[44px] px-5 py-2 bg-primary hover:bg-primary-hover text-white text-xs font-black rounded-xl transition-all cursor-pointer shadow-md shadow-primary/20"
                 >
                   {_t('تم الانتهاء والعودة', 'Done & Back', 'Fertig')}
                 </button>
@@ -302,7 +302,7 @@ export const QuickGenderAssignModal: React.FC<QuickGenderAssignModalProps> = ({
                   type="button"
                   onClick={handleUndo}
                   disabled={history.length === 0}
-                  className="text-text-muted hover:text-text-main font-bold flex items-center gap-1 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                  className="min-h-[44px] text-text-muted hover:text-text-main font-bold flex items-center gap-1 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer transition-colors"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
                   <span>{_t('تراجع عن السابق', 'Undo previous', 'Rückgängig')}</span>
@@ -311,7 +311,7 @@ export const QuickGenderAssignModal: React.FC<QuickGenderAssignModalProps> = ({
                 <button
                   type="button"
                   onClick={handleSkip}
-                  className="text-primary hover:underline font-bold flex items-center gap-1 cursor-pointer"
+                  className="min-h-[44px] text-primary hover:underline font-bold flex items-center gap-1 cursor-pointer"
                 >
                   <span>{_t('تخطي للطالب التالي', 'Skip student', 'Überspringen')}</span>
                   <ArrowLeft className="w-3.5 h-3.5" />
@@ -326,7 +326,7 @@ export const QuickGenderAssignModal: React.FC<QuickGenderAssignModalProps> = ({
           <button
             type="button"
             onClick={() => setShowClassifiedList(!showClassifiedList)}
-            className="w-full px-4 py-2.5 flex items-center justify-between text-xs font-bold text-text-muted hover:text-text-main transition-colors cursor-pointer"
+            className="min-h-[44px] w-full px-4 py-2.5 flex items-center justify-between text-xs font-bold text-text-muted hover:text-text-main transition-colors cursor-pointer"
           >
             <span className="flex items-center gap-1.5">
               <UserCheck className="w-3.5 h-3.5 text-emerald-600" />
@@ -349,7 +349,7 @@ export const QuickGenderAssignModal: React.FC<QuickGenderAssignModalProps> = ({
                       <button
                         type="button"
                         onClick={() => updateStudent(st.id, { gender: 'male' })}
-                        className={`px-2 py-0.5 rounded text-[10px] font-black cursor-pointer transition-all ${
+                        className={`min-h-[44px] px-2 py-0.5 rounded text-[10px] font-black cursor-pointer transition-all ${
                           st.gender === 'male'
                             ? 'bg-blue-600 text-white shadow-2xs'
                             : 'bg-blue-100/70 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300'
@@ -360,7 +360,7 @@ export const QuickGenderAssignModal: React.FC<QuickGenderAssignModalProps> = ({
                       <button
                         type="button"
                         onClick={() => updateStudent(st.id, { gender: 'female' })}
-                        className={`px-2 py-0.5 rounded text-[10px] font-black cursor-pointer transition-all ${
+                        className={`min-h-[44px] px-2 py-0.5 rounded text-[10px] font-black cursor-pointer transition-all ${
                           st.gender === 'female'
                             ? 'bg-rose-600 text-white shadow-2xs'
                             : 'bg-rose-100/70 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300'

@@ -53,9 +53,9 @@ export const PaymentAlertsCard: React.FC = () => {
         : 'Without a price the app charges nothing — the cycle won\'t appear in due payments until you set the group price.';
 
   return (
-    <div className="space-y-2">
+    <div className="space-y-2.5">
     {bannerSummary.count > 0 ? (
-    <div className="bg-primary-soft dark:bg-primary-soft border border-primary-border dark:border-primary-border rounded-xl p-2 sm:p-2.5 shadow-2xs transition-all font-sans">
+    <div className="bg-primary-soft dark:bg-primary-soft border border-primary-border dark:border-primary-border rounded-xl p-2.5 shadow-2xs transition-all font-sans">
       <div className="flex items-center justify-between gap-2.5">
         <div className="flex items-center gap-2.5 min-w-0">
           <div className="w-8 h-8 rounded-lg bg-primary/15 text-primary dark:text-primary flex items-center justify-center shrink-0 border border-primary-border/20">
@@ -78,7 +78,7 @@ export const PaymentAlertsCard: React.FC = () => {
 
         <button
           onClick={() => setActiveTab('payments')}
-          className="bg-primary hover:bg-primary-hover active:scale-95 text-white font-bold text-xs px-2.5 py-1.5 rounded-lg transition-all flex items-center gap-1 shrink-0 cursor-pointer shadow-xs"
+          className="bg-primary hover:bg-primary-hover active:scale-95 text-primary-fg font-bold text-xs px-2.5 py-1.5 rounded-lg transition-all flex items-center gap-1 shrink-0 cursor-pointer shadow-xs"
         >
           <span>{t('open')}</span>
           <ChevronRight className="w-3 h-3" />
@@ -87,7 +87,7 @@ export const PaymentAlertsCard: React.FC = () => {
     </div>
     ) : null}
     {pricingGroups.length > 0 ? (
-      <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-xl p-2 sm:p-2.5 shadow-2xs font-sans">
+      <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-xl p-2.5 shadow-2xs font-sans">
         <div className="flex items-start gap-2.5">
           <div className="w-8 h-8 rounded-lg bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-400 flex items-center justify-center shrink-0">
             <AlertTriangle className="w-4 h-4" />

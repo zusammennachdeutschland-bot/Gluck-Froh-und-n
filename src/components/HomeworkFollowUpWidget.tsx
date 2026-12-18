@@ -66,7 +66,7 @@ export const HomeworkFollowUpWidget: React.FC = () => {
         <button
           type="button"
           onClick={() => setIsModalOpen(true)}
-          className="flex items-center gap-0.5 text-[11px] font-bold text-primary hover:underline shrink-0 px-1"
+          className="flex min-h-[44px] min-w-[44px] items-center justify-center gap-0.5 text-[11px] font-bold text-primary hover:underline shrink-0 px-2"
         >
           <span>{_t('عرض', 'View', 'Öffnen')}</span>
           <ChevronRight className={`w-3.5 h-3.5 ${isRtl ? 'rotate-180' : ''}`} />

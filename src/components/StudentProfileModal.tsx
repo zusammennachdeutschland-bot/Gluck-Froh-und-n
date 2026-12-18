@@ -6,7 +6,7 @@ import { Student, GradeLevel, CertificateRecord, ScheduleRecurrence, PaymentDueT
 import { resolvePaymentDueTiming } from '../shared/paymentDueTiming';
 import { COURSE_LEVELS, SCHOOL_GRADES } from '../data/initialData';
 import { getStudentCyclePricing } from '../utils/paymentUtils';
-import { isLessonEffectivelyPaidForStudent } from '../utils/lessonUtils';
+import { isLessonEffectivelyPaidForStudent, compareLessonsChronologically, filterSelectableGroups, isSelectableGroup } from '../utils/lessonUtils';
 import { buildWhatsAppUrl, whatsAppLinkTarget, openWhatsAppUrl, isWhatsAppUsername, cleanWhatsAppUsername, formatContactDisplay, resolveStudentWhatsAppContact, cleanPhoneNumberForTel } from '../utils/phoneUtils';
 import { CARTOON_AVATARS, DEFAULT_OFFLINE_AVATAR } from '../data/avatarPresets';
 import { AvatarImage } from './AvatarImage';
@@ -14,23 +14,28 @@ import {
   X, Phone, Send, FileText, Upload, Trash2, Calendar, Award, DollarSign, 
   BookOpen, CheckCircle2, AlertCircle, Download, FileCheck, User, Edit3, Save, Check, Sparkles,
   RefreshCw, Shield, Lock, MoreHorizontal, MessageSquare, Info, Star, GraduationCap, Users, Plus, Eye, Share2,
-  AtSign, Video, ExternalLink, Copy, Play, Repeat, RotateCcw, Link2, ShieldCheck, MessageCircle
+  AtSign, Video, ExternalLink, Loader2, Copy, Play, Repeat, RotateCcw, Link2, ShieldCheck, MessageCircle
 } from 'lucide-react';
 import { auth, getVercelPublicDomain } from '../shared/firebaseCloudSync';
 import {
   buildParentPortalLink,
   createParentPortalToken,
   getLocalParentPortalToken,
-  getParentPortalTokenDoc,
+  getParentPortalTokenDocStrict,
+  isParentPortalPartialError,
+  refreshLocalParentPortalTokensFromFirestore,
   regenerateParentPortalToken,
+  removeLocalParentPortalToken,
   revokeParentPortalToken
 } from '../shared/parentPortalService';
+import { isLivePortalTokenDocForStudent } from '../shared/parentPortalToken';
 import { publishParentPortalSnapshotForStudentNow } from '../services/parentPortalSnapshotPublisher';
 import { requestPortalRepublish } from '../shared/portalPublishEvents';
 import { DeleteConfirmModal } from './DeleteConfirmModal';
 import { CreateCertificateModal, buildOneTapCertificatePrefill } from './certificates/CreateCertificateModal';
 import { CertificatePreviewModal } from './certificates/CertificatePreviewModal';
 import { downloadCertificatePDF, shareCertificateWhatsApp } from '../utils/certificateExportUtils';
+import { useCertificateExportGuard } from './certificates/useCertificateExportGuard';
 import { isLikelyFemaleStudent } from '../utils/genderUtils';
 import { ensureTwoPartName, transliterateArabicNameToEnglish } from '../utils/nameUtils';
 import { normalizeEgyptianPhone } from '../utils/contactsStandardizer';
@@ -58,6 +63,9 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
   // Pass10 P3-4: sequenced toast + persistent live region (was a
   // boolean + bare timer; repeat saves never re-announced).
   const { toastMsg: latinSavedToast, showToast: showLatinSavedToast } = useLocalToast(2000);
+  // Certs P2-2: profile cert icons busy/feedback guard.
+  const { busyKey: certExportBusyKey, isBusy: certExportBusy, run: runCertExport, feedbackMsg: certExportFeedback } =
+    useCertificateExportGuard(_t('تعذّر تصدير الشهادة، حاول مرة أخرى', 'Certificate export failed, please try again', 'Zertifikat-Export fehlgeschlagen, bitte erneut versuchen'));
   const [copiedRecId, setCopiedRecId] = useState<string | null>(null);
 
   // --- Parent portal link (fixed per student; token map is local-only) ---
@@ -68,34 +76,89 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
   const [portalNotice, setPortalNotice] = useState<string | null>(null);
   const [portalConfirm, setPortalConfirm] = useState<'regenerate' | 'revoke' | null>(null);
   const [portalLastSnapshotAt, setPortalLastSnapshotAt] = useState<string | null>(null);
+  // Review20 fix3 (army18 P2-1): the local token map is only a cache.
+  // The link is shown/copied/sent/published ONLY after the server doc
+  // proves it live for THIS student (or it was just minted/reused by a
+  // server-accepted create/regenerate/partial). A revoked/missing/
+  // no-longer-covering doc refreshes the map from the server list and
+  // re-seeds, or clears to the create state — never a dead link
+  // presented as live, never "update succeeded" behind a dead link.
+  const [portalVerifiedToken, setPortalVerifiedToken] = useState<string | null>(null);
+  const [portalVerifyFailed, setPortalVerifyFailed] = useState(false);
+  const [portalVerifyNonce, setPortalVerifyNonce] = useState(0);
+  const portalStudentIdRef = useRef(student.id);
+  useEffect(() => {
+    if (portalStudentIdRef.current === student.id) return;
+    portalStudentIdRef.current = student.id;
+    setPortalVerifiedToken(null);
+    setPortalVerifyFailed(false);
+    setPortalToken(getLocalParentPortalToken(student.id));
+  }, [student.id]);
 
   useEffect(() => {
     if (!portalToken) {
       setPortalLastSnapshotAt(null);
+      setPortalVerifiedToken(null);
       return;
     }
+    if (portalVerifiedToken === portalToken) return;
     let cancelled = false;
-    void getParentPortalTokenDoc(portalToken).then((doc) => {
-      if (!cancelled) setPortalLastSnapshotAt(doc?.lastSnapshotAt || null);
-    });
+    setPortalVerifyFailed(false);
+    void (async () => {
+      let doc;
+      try {
+        doc = await getParentPortalTokenDocStrict(portalToken);
+      } catch {
+        // Could not verify (offline/network): keep the token, show
+        // nothing copyable, offer retry. Never guess live or dead.
+        if (!cancelled) setPortalVerifyFailed(true);
+        return;
+      }
+      if (cancelled) return;
+      if (isLivePortalTokenDocForStudent(doc, currentStudent.id)) {
+        setPortalLastSnapshotAt(doc?.lastSnapshotAt || null);
+        setPortalVerifiedToken(portalToken);
+        return;
+      }
+      // Dead local token: refresh the map from server truth (a family
+      // link created on the paired device may cover this student now).
+      await refreshLocalParentPortalTokensFromFirestore({ force: true }).catch(() => 0);
+      if (cancelled) return;
+      const refreshed = getLocalParentPortalToken(currentStudent.id);
+      if (refreshed && refreshed !== portalToken) {
+        setPortalToken(refreshed); // effect re-verifies the new token
+      } else {
+        removeLocalParentPortalToken(currentStudent.id);
+        setPortalToken(null);
+        setPortalLastSnapshotAt(null);
+      }
+    })();
     return () => {
       cancelled = true;
     };
-  }, [portalToken]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [portalToken, portalVerifyNonce, currentStudent.id]);
 
-  const portalLink = portalToken
-    ? buildParentPortalLink(getVercelPublicDomain(), portalToken)
-    : null;
+  const portalLink =
+    portalToken && portalVerifiedToken === portalToken
+      ? buildParentPortalLink(getVercelPublicDomain(), portalToken)
+      : null;
 
   // Review20 P2-2: archived = portal link revoked + snapshot deleted.
   // No create/regenerate/publish/copy/send from an archived profile;
   // only revoking a leftover link stays available as cleanup.
   const portalArchived = currentStudent.status === 'archived';
 
-  const handlePortalPublishNow = async (): Promise<boolean> => {
+  const handlePortalPublishNow = async (freshToken?: string): Promise<boolean> => {
     if (portalArchived) return false;
     const uid = auth?.currentUser?.uid || '';
     if (!uid) return false;
+    // Publish stamps the snapshot with this token: only a verified-live
+    // (or just server-accepted) token may stamp it.
+    const stampToken =
+      freshToken ||
+      (portalToken && portalVerifiedToken === portalToken ? portalToken : null);
+    if (!stampToken) return false;
     const ok = await publishParentPortalSnapshotForStudentNow(
       currentStudent,
       assignedGroup,
@@ -105,7 +168,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
       uid,
       payments || [],
       undefined,
-      undefined,
+      stampToken,
       // A2 (sixth-pass 2026-12-07): earned certificates ride the snapshot.
       certificates || []
     );
@@ -120,7 +183,8 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
     try {
       const token = await createParentPortalToken(currentStudent.id);
       setPortalToken(token);
-      const published = await handlePortalPublishNow();
+      setPortalVerifiedToken(token);
+      const published = await handlePortalPublishNow(token);
       // R1-19: the notice promises an automatic publish — make it true:
       // the publisher hook runs a (debounced) pass with its own 60s retry.
       if (!published) requestPortalRepublish();
@@ -130,6 +194,15 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
           : _t('تم إنشاء الرابط — سيتم نشر البيانات تلقائياً', 'Link created — data will publish automatically', 'Link erstellt — Daten werden automatisch veröffentlicht')
       );
     } catch (err: any) {
+      // Review20 fix3 (broad P2-1): partial = live link + old duplicate
+      // still live. Adopt + publish the live token, then warn — the
+      // profile must not keep showing "create" over a working link.
+      if (isParentPortalPartialError(err)) {
+        setPortalToken(err.token);
+        setPortalVerifiedToken(err.token);
+        const published = await handlePortalPublishNow(err.token).catch(() => false);
+        if (!published) requestPortalRepublish();
+      }
       setPortalNotice(err?.message || _t('تعذر إنشاء الرابط', 'Could not create link', 'Link konnte nicht erstellt werden'));
     } finally {
       setPortalBusy(false);
@@ -143,7 +216,8 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
     try {
       const token = await regenerateParentPortalToken(currentStudent.id);
       setPortalToken(token);
-      await handlePortalPublishNow();
+      setPortalVerifiedToken(token);
+      await handlePortalPublishNow(token);
       setPortalNotice(_t('تم إنشاء رابط جديد — الرابط القديم توقف', 'New link created — old link stopped', 'Neuer Link erstellt'));
     } catch (err: any) {
       setPortalNotice(err?.message || _t('تعذر إعادة التوليد', 'Could not regenerate', 'Regenerierung fehlgeschlagen'));
@@ -166,6 +240,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
         return;
       }
       setPortalToken(null);
+      setPortalVerifiedToken(null);
       setPortalNotice(_t('تم إلغاء الرابط', 'Link revoked', 'Link widerrufen'));
     } catch (err: any) {
       setPortalNotice(err?.message || _t('تعذر الإلغاء', 'Could not revoke', 'Widerruf fehlgeschlagen'));
@@ -340,13 +415,18 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
     const matchesStudent = l.studentId === currentStudent.id || l.studentName === currentStudent.name;
     return matchesGroup || matchesStudent;
   });
-  const studentPayments = (payments || []).filter(p => p.studentId === student.id || p.studentName === student.name);
+  // Review20 money P4: identity by studentId (name only as a legacy
+  // fallback when the record has no studentId), never deleted rows —
+  // a same-name classmate's or a soft-deleted record must not show
+  // in this student's payment history.
+  const studentPayments = (payments || []).filter(p => !p.deleted
+    && (p.studentId ? p.studentId === student.id : p.studentName === student.name));
 
   const studentRecordings = (studentLessons || []).filter(l => {
     const r1 = l.recordingLink?.trim() || l.report?.recordingLink?.trim();
     const r2 = l.recordingLink2?.trim() || l.report?.recordingLink2?.trim();
     return Boolean(r1 || r2);
-  }).sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.time || '').localeCompare(a.time || ''));
+  }).sort((a, b) => compareLessonsChronologically(b, a)); // Fix165-L
 
   const handleCopyStudentRecLink = (lessonId: string, link: string) => {
     navigator.clipboard.writeText(link);
@@ -400,7 +480,9 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
   });
 
   // One source of truth for cycle progress
-  const openPaymentRecord = studentPayments.find(p => !p.deleted && (p.status === 'pending' || p.status === 'partial' || p.status === 'due' || (p.lessonDates && p.lessonDates.length > 0)));
+  // Review20 money P4: only a genuinely open record drives cycle
+  // progress — a paid/exempted record with lessonDates is not open.
+  const openPaymentRecord = studentPayments.find(p => p.status === 'pending' || p.status === 'partial' || p.status === 'due');
 
   const unbilledCompletedLessons = lessons.filter(l => {
     if (l.status !== 'completed') return false;
@@ -473,13 +555,36 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
       : '';
 
     const groupChanged = editStatus !== 'archived' && (editGroupId || '') !== (currentStudent.groupId || '');
-    updateStudent(currentStudent.id, {
+    const restoring = currentStudent.status === 'archived' && editStatus === 'active';
+    // FIX165-B: validate the target group BEFORE any write — a refused
+    // move used to land after updateStudent, silently partial-saving
+    // (incl. un-archiving groupless). Archived/deleted/missing targets
+    // abort the whole save; nothing is persisted.
+    if (editStatus !== 'archived' && editGroupId && (groupChanged || restoring)
+      && !isSelectableGroup(groups.find(g => g.id === editGroupId))) {
+      inAppToast(_t(
+        'المجموعة المستهدفة مؤرشفة أو محذوفة — لم يتم حفظ أي تغيير',
+        'Target group is archived/deleted — nothing was saved',
+        'Zielgruppe archiviert/gelöscht — nichts wurde gespeichert'
+      ));
+      return;
+    }
+    // Review20 pass11 P3-5: scope updateStudent's duplicate guard to
+    // the TARGET group when a move follows (it used the group being
+    // left, silently vetoing the whole edit while the success toast
+    // still showed). A refused save/move aborts — no fake success.
+    const saved = updateStudent(currentStudent.id, {
       name: editName.trim(),
       certificateName: editCertificateName.trim(),
       gender: editGender,
       // S8-77: an active group change goes through moveStudent below
-      // (history/pricing/portal), not a raw groupId write.
-      ...(editStatus === 'archived' ? { groupId: '' } : groupChanged ? {} : { groupId: editGroupId }),
+      // (history/pricing/portal), not a raw groupId write. FIX165-B
+      // exception: restoring an archived student writes groupId here —
+      // moveStudent refuses archived students (and its closure still
+      // sees the pre-save archived status), so restore+assign in one
+      // save could never land via moveStudent. updateStudent's
+      // restore alignment handles the recurrence for this path.
+      ...(editStatus === 'archived' ? { groupId: '' } : groupChanged && !restoring ? {} : { groupId: editGroupId }),
       archivedGroupId: editStatus === 'archived' ? (editGroupId || currentStudent.groupId || currentStudent.archivedGroupId || '') : '',
       scheduleRecurrence: editScheduleRecurrence,
       paymentDueTiming: editPaymentDueTiming,
@@ -494,8 +599,9 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
       notes: editNotes.trim(),
       status: editStatus,
       updatedAt: Date.now()
-    });
-    if (groupChanged) moveStudent(currentStudent.id, editGroupId || '');
+    }, groupChanged ? { duplicateScopeGroupId: editGroupId || '' } : undefined);
+    if (!saved) return;
+    if (groupChanged && !restoring && !moveStudent(currentStudent.id, editGroupId || '')) return;
 
     // Pass10 P3-3: tab-switch timer starts when the toast lands.
     showSaveSuccessToast('✓ Schülerdaten erfolgreich aktualisiert!', 1000, () => {
@@ -533,6 +639,8 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
       >
         <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">{saveSuccessToast ?? ''}</div>
         <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">{latinSavedToast ?? ''}</div>
+        <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">{certExportFeedback ?? ''}</div>
+        {certExportFeedback && <p className="text-[11px] font-bold text-rose-600 dark:text-rose-400 px-4">{certExportFeedback}</p>}
         
         {/* Fixed Top Control Bar */}
         <div className="flex items-center justify-between px-3.5 sm:px-5 py-2.5 border-b border-surface-border bg-surface shrink-0">
@@ -579,7 +687,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                         const nextGender = (currentStudent.gender || (isLikelyFemaleStudent(currentStudent.name) ? 'female' : 'male')) === 'female' ? 'male' : 'female';
                         updateStudent(currentStudent.id, { gender: nextGender });
                       }}
-                      className="text-[10px] font-bold text-text-muted hover:text-primary transition-colors cursor-pointer"
+                      className="min-h-[44px] text-[10px] font-bold text-text-muted hover:text-primary transition-colors cursor-pointer"
                       title={_t('انقر لتغيير التحديد بين ولد وبنت', 'Click to toggle gender', 'Klicken zum Ändern')}
                     >
                       ✏️
@@ -616,7 +724,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                 <button
                   type="button"
                   onClick={() => setActiveTab('edit')}
-                  className="px-2 py-1 bg-surface hover:bg-surface-hover border border-surface-border text-text-main rounded-lg text-xs font-bold transition-all cursor-pointer inline-flex items-center gap-1 shadow-2xs"
+                  className="min-h-[44px] px-2 py-1 bg-surface hover:bg-surface-hover border border-surface-border text-text-main rounded-lg text-xs font-bold transition-all cursor-pointer inline-flex items-center gap-1 shadow-2xs"
                 >
                   <Edit3 className="w-3.5 h-3.5 text-primary" />
                   <span>{_t('تعديل', 'Edit', 'Bearbeiten')}</span>
@@ -625,7 +733,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                 <button
                   type="button"
                   onClick={() => setIsConfirmingDelete(true)}
-                  className="px-2 py-1 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/30 text-rose-600 dark:text-rose-400 border border-rose-200/70 dark:border-rose-900/40 rounded-lg text-xs font-bold transition-all cursor-pointer inline-flex items-center gap-1 shadow-2xs"
+                  className="min-h-[44px] px-2 py-1 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/30 text-rose-600 dark:text-rose-400 border border-rose-200/70 dark:border-rose-900/40 rounded-lg text-xs font-bold transition-all cursor-pointer inline-flex items-center gap-1 shadow-2xs"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                   <span>{_t('حذف', 'Delete', 'Löschen')}</span>
@@ -655,7 +763,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                   href={resolvedWhatsApp.hasContact ? buildWhatsAppUrl(resolvedWhatsApp.contact) : '#'}
                   target={resolvedWhatsApp.hasContact ? whatsAppLinkTarget(buildWhatsAppUrl(resolvedWhatsApp.contact)) : '_blank'}
                   rel="noreferrer"
-                  className={`font-black text-[11px] sm:text-xs py-2 sm:py-2.5 px-2 rounded-xl transition-all flex items-center justify-center gap-1.5 min-w-0 ${
+                  className={`min-h-[44px] font-black text-[11px] sm:text-xs py-2 sm:py-2.5 px-2 rounded-xl transition-all flex items-center justify-center gap-1.5 min-w-0 ${
                     resolvedWhatsApp.hasContact
                       ? 'bg-primary hover:bg-primary-hover active:scale-[0.98] text-white cursor-pointer shadow-xs'
                       : 'bg-surface-hover text-text-muted cursor-not-allowed pointer-events-none'
@@ -667,7 +775,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
 
                 <a
                   href={parentHasCallNumber ? `tel:${student.parentPhone}` : '#'}
-                  className={`font-black text-[11px] sm:text-xs py-2 sm:py-2.5 px-2 rounded-xl transition-all flex items-center justify-center gap-1.5 text-center min-w-0 ${
+                  className={`min-h-[44px] font-black text-[11px] sm:text-xs py-2 sm:py-2.5 px-2 rounded-xl transition-all flex items-center justify-center gap-1.5 text-center min-w-0 ${
                     parentHasCallNumber 
                       ? 'bg-primary hover:bg-primary-hover active:scale-[0.98] text-white cursor-pointer shadow-xs' 
                       : 'bg-surface-hover text-text-muted cursor-not-allowed pointer-events-none'
@@ -679,7 +787,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
 
                 <a
                   href={studentHasCallNumber ? `tel:${student.studentPhone}` : '#'}
-                  className={`font-black text-[11px] sm:text-xs py-2 sm:py-2.5 px-2 rounded-xl transition-all flex items-center justify-center gap-1.5 text-center min-w-0 ${
+                  className={`min-h-[44px] font-black text-[11px] sm:text-xs py-2 sm:py-2.5 px-2 rounded-xl transition-all flex items-center justify-center gap-1.5 text-center min-w-0 ${
                     studentHasCallNumber 
                       ? 'bg-slate-800 hover:bg-slate-700 active:scale-[0.98] text-white cursor-pointer shadow-xs' 
                       : 'bg-surface-hover text-text-muted cursor-not-allowed pointer-events-none'
@@ -730,7 +838,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
           <button
             type="button"
             onClick={() => setIsIssueCertModalOpen(true)}
-            className="w-full py-2.5 px-3 bg-amber-500 hover:bg-amber-600 active:scale-[0.98] text-white rounded-xl font-black text-xs flex items-center justify-center gap-2 transition-all cursor-pointer shadow-xs"
+            className="min-h-[44px] w-full py-2.5 px-3 bg-amber-500 hover:bg-amber-600 active:scale-[0.98] text-white rounded-xl font-black text-xs flex items-center justify-center gap-2 transition-all cursor-pointer shadow-xs"
           >
             <Award className="w-4 h-4 shrink-0" />
             <span>{_t('شهادة بضغطة واحدة 🏆', 'One-tap certificate 🏆', 'Zertifikat mit einem Klick 🏆')}</span>
@@ -754,10 +862,10 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                   key={tab.id}
                   type="button"
                   onClick={() => setActiveTab(tab.id)}
-                  className={`relative h-8 sm:h-9 flex items-center justify-center rounded-lg transition-all duration-200 cursor-pointer select-none shrink-0 ${
+                  className={`min-h-[44px] relative h-8 sm:h-9 flex items-center justify-center rounded-lg transition-all duration-200 cursor-pointer select-none shrink-0 ${
                     isActive 
                       ? `${tab.activeClass} px-2.5 sm:px-3 gap-1 sm:gap-1.5 shadow-xs font-black` 
-                      : 'w-7 sm:w-8.5 text-text-muted hover:bg-surface-hover hover:text-text-main'
+                      : 'w-11 sm:w-11 text-text-muted hover:bg-surface-hover hover:text-text-main'
                   }`}
                   title={tab.title}
                 >
@@ -917,21 +1025,21 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                           'Dieser Schüler ist archiviert — der Elternportal-Link ist widerrufen. Zuerst entarchivieren, um einen neuen Link zu erstellen.'
                         )}
                       </p>
-                      {portalLink ? (
+                      {portalToken ? (
                         portalConfirm === 'revoke' ? (
                           <span className="flex items-center gap-2">
                             <button
                               type="button"
                               disabled={portalBusy}
                               onClick={() => void handlePortalRevoke()}
-                              className="px-3 py-2 rounded-xl bg-red-600 text-white text-[11px] font-black cursor-pointer disabled:opacity-50"
+                              className="min-h-[44px] px-3 py-2 rounded-xl bg-red-600 text-white text-[11px] font-black cursor-pointer disabled:opacity-50"
                             >
                               {_t('تأكيد الإلغاء؟', 'Confirm revoke?', 'Wirklich widerrufen?')}
                             </button>
                             <button
                               type="button"
                               onClick={() => setPortalConfirm(null)}
-                              className="px-2 py-2 rounded-xl text-[11px] font-bold cursor-pointer"
+                              className="min-h-[44px] px-2 py-2 rounded-xl text-[11px] font-bold cursor-pointer"
                             >
                               {_t('إلغاء', 'Cancel', 'Abbrechen')}
                             </button>
@@ -941,12 +1049,31 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                             type="button"
                             disabled={portalBusy}
                             onClick={() => setPortalConfirm('revoke')}
-                            className="px-3 py-2 rounded-xl bg-red-50 dark:bg-red-950/30 text-red-600 dark:text-red-400 text-[11px] font-black cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+                            className="min-h-[44px] px-3 py-2 rounded-xl bg-red-50 dark:bg-red-950/30 text-red-600 dark:text-red-400 text-[11px] font-black cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                             {_t('إلغاء الرابط المتبقي', 'Revoke leftover link', 'Restlink widerrufen')}
                           </button>
                         )
+                      ) : null}
+                    </div>
+                  ) : portalToken && !portalLink ? (
+                    <div className="space-y-2">
+                      <p className="text-xs text-text-muted leading-relaxed">
+                        {portalVerifyFailed
+                          ? _t('تعذر التحقق من رابط المتابعة الآن — الرابط مش هيظهر ولا يتبعت غير لما نتأكد إنه شغال.', 'Could not verify the follow-up link right now — it stays hidden until verified live.', 'Der Link konnte nicht verifiziert werden.')
+                          : _t('جاري التحقق من رابط المتابعة…', 'Verifying the follow-up link…', 'Link wird verifiziert…')}
+                      </p>
+                      {portalVerifyFailed ? (
+                        <button
+                          type="button"
+                          disabled={portalBusy}
+                          onClick={() => setPortalVerifyNonce((n) => n + 1)}
+                          className="min-h-[44px] px-3.5 py-2.5 rounded-xl bg-primary text-white text-xs font-black cursor-pointer disabled:opacity-50 flex items-center gap-2"
+                        >
+                          <RefreshCw className="w-4 h-4" />
+                          {_t('حاول التحقق تاني', 'Retry verification', 'Erneut verifizieren')}
+                        </button>
                       ) : null}
                     </div>
                   ) : !portalLink ? (
@@ -962,7 +1089,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                         type="button"
                         disabled={portalBusy}
                         onClick={() => void handlePortalCreate()}
-                        className="px-3.5 py-2.5 rounded-xl bg-primary text-white text-xs font-black cursor-pointer disabled:opacity-50 flex items-center gap-2"
+                        className="min-h-[44px] px-3.5 py-2.5 rounded-xl bg-primary text-white text-xs font-black cursor-pointer disabled:opacity-50 flex items-center gap-2"
                       >
                         <Link2 className="w-4 h-4" />
                         {_t('إنشاء رابط المتابعة', 'Create follow-up link', 'Follow-up-Link erstellen')}
@@ -984,7 +1111,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                           type="button"
                           disabled={portalBusy}
                           onClick={() => void handlePortalCopy()}
-                          className="px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-black cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+                          className="min-h-[44px] px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-black cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
                         >
                           <Copy className="w-3.5 h-3.5" />
                           {_t('نسخ الرابط', 'Copy link', 'Link kopieren')}
@@ -993,7 +1120,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                           type="button"
                           disabled={portalBusy}
                           onClick={handlePortalWhatsApp}
-                          className="px-3 py-2 rounded-xl bg-primary text-white text-[11px] font-black cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+                          className="min-h-[44px] px-3 py-2 rounded-xl bg-primary text-white text-[11px] font-black cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
                         >
                           <MessageCircle className="w-3.5 h-3.5" />
                           {_t('إرسال واتساب', 'Send WhatsApp', 'Per WhatsApp senden')}
@@ -1002,7 +1129,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                           type="button"
                           disabled={portalBusy}
                           onClick={() => void handlePortalUpdateNow()}
-                          className="px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-black cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+                          className="min-h-[44px] px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-black cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
                         >
                           <RefreshCw className="w-3.5 h-3.5" />
                           {_t('تحديث البيانات الآن', 'Update data now', 'Daten jetzt aktualisieren')}
@@ -1013,14 +1140,14 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                               type="button"
                               disabled={portalBusy}
                               onClick={() => void handlePortalRegenerate()}
-                              className="px-3 py-2 rounded-xl bg-amber-600 text-white text-[11px] font-black cursor-pointer disabled:opacity-50"
+                              className="min-h-[44px] px-3 py-2 rounded-xl bg-amber-600 text-white text-[11px] font-black cursor-pointer disabled:opacity-50"
                             >
                               {_t('تأكيد إعادة التوليد؟', 'Confirm regenerate?', 'Wirklich neu generieren?')}
                             </button>
                             <button
                               type="button"
                               onClick={() => setPortalConfirm(null)}
-                              className="px-2 py-2 rounded-xl text-[11px] font-bold cursor-pointer"
+                              className="min-h-[44px] px-2 py-2 rounded-xl text-[11px] font-bold cursor-pointer"
                             >
                               {_t('إلغاء', 'Cancel', 'Abbrechen')}
                             </button>
@@ -1030,7 +1157,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                             type="button"
                             disabled={portalBusy}
                             onClick={() => setPortalConfirm('regenerate')}
-                            className="px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-400 text-[11px] font-black cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+                            className="min-h-[44px] px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-400 text-[11px] font-black cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
                           >
                             <RotateCcw className="w-3.5 h-3.5" />
                             {_t('إعادة توليد', 'Regenerate', 'Neu generieren')}
@@ -1042,14 +1169,14 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                               type="button"
                               disabled={portalBusy}
                               onClick={() => void handlePortalRevoke()}
-                              className="px-3 py-2 rounded-xl bg-red-600 text-white text-[11px] font-black cursor-pointer disabled:opacity-50"
+                              className="min-h-[44px] px-3 py-2 rounded-xl bg-red-600 text-white text-[11px] font-black cursor-pointer disabled:opacity-50"
                             >
                               {_t('تأكيد الإلغاء؟', 'Confirm revoke?', 'Wirklich widerrufen?')}
                             </button>
                             <button
                               type="button"
                               onClick={() => setPortalConfirm(null)}
-                              className="px-2 py-2 rounded-xl text-[11px] font-bold cursor-pointer"
+                              className="min-h-[44px] px-2 py-2 rounded-xl text-[11px] font-bold cursor-pointer"
                             >
                               {_t('إلغاء', 'Cancel', 'Abbrechen')}
                             </button>
@@ -1059,7 +1186,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                             type="button"
                             disabled={portalBusy}
                             onClick={() => setPortalConfirm('revoke')}
-                            className="px-3 py-2 rounded-xl bg-red-50 dark:bg-red-950/30 text-red-600 dark:text-red-400 text-[11px] font-black cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+                            className="min-h-[44px] px-3 py-2 rounded-xl bg-red-50 dark:bg-red-950/30 text-red-600 dark:text-red-400 text-[11px] font-black cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                             {_t('إلغاء الرابط', 'Revoke link', 'Link widerrufen')}
@@ -1216,7 +1343,12 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                         <p className="text-[10px] text-slate-400 dark:text-slate-500 font-bold">Fällig am: {p.dueDate}</p>
                       </div>
                       <span className={`font-mono font-black text-xs px-2 py-1 rounded-lg ${p.status === 'paid' ? 'bg-emerald-50 text-emerald-600' : 'bg-red-50 text-red-600'}`}>
-                        {p.amountDue} {profile.currency} ({(p.status || '').toUpperCase()})
+                        {/* Review20 money P4: paid shows what was collected,
+                            open shows the net still owed — never gross. */}
+                        {(p.status === 'paid'
+                          ? (Number(p.amountPaid) || Math.max(0, (p.amountDue || 0) - (p.discountAmount || 0)))
+                          : Math.max(0, Math.round(((p.amountDue || 0) - (Number(p.amountPaid) || 0) - (Number(p.discountAmount) || 0)) * 100) / 100)
+                        )} {profile.currency} ({(p.status || '').toUpperCase()})
                       </span>
                     </div>
                   ))
@@ -1234,7 +1366,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                   <select
                     value={selectedCategory}
                     onChange={(e) => setSelectedCategory(e.target.value as 'homework' | 'exam' | 'doc')}
-                    className="px-2 py-1 bg-surface-hover border border-surface-border rounded-lg text-[11px] font-bold"
+                    className="min-h-[44px] px-2 py-1 bg-surface-hover border border-surface-border rounded-lg text-[11px] font-bold"
                   >
                     <option value="homework">Homework File</option>
                     <option value="exam">Exam File</option>
@@ -1280,14 +1412,14 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                           <a
                             href={doc.url}
                             download={doc.fileName}
-                            className="p-1.5 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors text-primary"
+                            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center p-1.5 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors text-primary"
                             title="Herunterladen"
                           >
                             <Download className="w-4 h-4" />
                           </a>
                           <button
                             onClick={() => deleteStudentDocument(student.id, doc.id)}
-                            className="p-1.5 hover:bg-red-100 text-red-600 rounded-lg transition-colors cursor-pointer"
+                            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center p-1.5 hover:bg-red-100 text-red-600 rounded-lg transition-colors cursor-pointer"
                             title="Löschen"
                           >
                             <Trash2 className="w-4 h-4" />
@@ -1320,7 +1452,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                   <button
                     type="button"
                     onClick={() => setIsIssueCertModalOpen(true)}
-                    className="px-3 py-1.5 bg-amber-500 hover:bg-amber-600 text-white rounded-xl font-black text-xs flex items-center gap-1 shadow-xs transition-all cursor-pointer"
+                    className="min-h-[44px] px-3 py-1.5 bg-amber-500 hover:bg-amber-600 text-white rounded-xl font-black text-xs flex items-center gap-1 shadow-xs transition-all cursor-pointer"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     <span>{_t('شهادة بضغطة واحدة', 'One-tap certificate', 'Zertifikat mit einem Klick')}</span>
@@ -1346,7 +1478,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                       value={latinNameInput}
                       onChange={e => setLatinNameInput(e.target.value)}
                       placeholder="e.g. Ahmed Ali"
-                      className="flex-1 px-3 py-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-bold text-slate-800 dark:text-white focus:outline-none focus:ring-1 focus:ring-primary"
+                      className="min-h-[44px] flex-1 px-3 py-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-bold text-slate-800 dark:text-white focus:outline-none focus:ring-1 focus:ring-primary"
                     />
                     <button
                       type="button"
@@ -1354,7 +1486,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                         updateStudentCertificateName(student.id, latinNameInput);
                         showLatinSavedToast(_t('تم الحفظ', 'Saved', 'Gespeichert'), 2000);
                       }}
-                      className="px-3 py-1.5 bg-primary text-white text-xs font-bold rounded-xl hover:bg-primary-hover transition-colors cursor-pointer"
+                      className="min-h-[44px] px-3 py-1.5 bg-primary text-white text-xs font-bold rounded-xl hover:bg-primary-hover transition-colors cursor-pointer"
                     >
                       {_t('حفظ', 'Save', 'Speichern')}
                     </button>
@@ -1404,26 +1536,28 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                           <button
                             type="button"
                             onClick={() => setPreviewCert(cert)}
-                            className="p-1.5 text-slate-400 hover:text-primary transition-colors cursor-pointer"
+                            className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center text-slate-400 hover:text-primary transition-colors cursor-pointer"
                             title="View"
                           >
                             <Eye className="w-4 h-4" />
                           </button>
                           <button
                             type="button"
-                            onClick={() => downloadCertificatePDF(cert)}
-                            className="p-1.5 text-slate-400 hover:text-primary transition-colors cursor-pointer"
+                            onClick={() => void runCertExport(`${cert.id}:pdf`, () => downloadCertificatePDF(cert))}
+                            disabled={certExportBusy} aria-busy={certExportBusyKey === `${cert.id}:pdf`}
+                            className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center text-slate-400 hover:text-primary transition-colors cursor-pointer disabled:opacity-50"
                             title="Download PDF"
                           >
-                            <Download className="w-4 h-4" />
+                            {certExportBusyKey === `${cert.id}:pdf` ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
                           </button>
                           <button
                             type="button"
-                            onClick={() => shareCertificateWhatsApp(cert, student.parentPhone || student.studentPhone)}
-                            className="p-1.5 text-slate-400 hover:text-emerald-500 transition-colors cursor-pointer"
+                            onClick={() => void runCertExport(`${cert.id}:whatsapp`, () => shareCertificateWhatsApp(cert, student.parentPhone || student.studentPhone))}
+                            disabled={certExportBusy} aria-busy={certExportBusyKey === `${cert.id}:whatsapp`}
+                            className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center text-slate-400 hover:text-emerald-500 transition-colors cursor-pointer disabled:opacity-50"
                             title="Share WhatsApp"
                           >
-                            <Share2 className="w-4 h-4" />
+                            {certExportBusyKey === `${cert.id}:whatsapp` ? <Loader2 className="w-4 h-4 animate-spin" /> : <Share2 className="w-4 h-4" />}
                           </button>
                         </div>
                       </div>
@@ -1454,7 +1588,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                     href="https://grain.com/app/meetings"
                     target="_blank"
                     rel="noreferrer"
-                    className="px-3 py-1.5 bg-primary hover:bg-primary-hover text-white rounded-xl font-black text-xs flex items-center gap-1.5 shadow-xs transition-all cursor-pointer shrink-0"
+                    className="min-h-[44px] px-3 py-1.5 bg-primary hover:bg-primary-hover text-white rounded-xl font-black text-xs flex items-center gap-1.5 shadow-xs transition-all cursor-pointer shrink-0"
                   >
                     <ExternalLink className="w-3.5 h-3.5" />
                     <span>Open Grain</span>
@@ -1554,7 +1688,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                                   href={r1}
                                   target="_blank"
                                   rel="noreferrer"
-                                  className="px-2.5 py-1 bg-violet-600 hover:bg-violet-700 text-white font-black text-xs rounded-lg transition-all flex items-center gap-1 shadow-2xs"
+                                  className="min-h-[44px] px-2.5 py-1 bg-violet-600 hover:bg-violet-700 text-white font-black text-xs rounded-lg transition-all flex items-center gap-1 shadow-2xs"
                                 >
                                   <Play className="w-3 h-3 fill-white" />
                                   <span>{r2 ? _t('مشاهدة الجزء 1', 'Watch Part 1', 'Teil 1 ansehen') : _t('مشاهدة التسجيل', 'Watch Recording', 'Aufnahme ansehen')}</span>
@@ -1562,7 +1696,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                                 <button
                                   type="button"
                                   onClick={() => handleCopyStudentRecLink(lesson.id, r1)}
-                                  className="p-1.5 hover:bg-violet-200 dark:hover:bg-violet-900/50 text-violet-700 dark:text-violet-300 rounded-lg cursor-pointer transition-colors"
+                                  className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center p-1.5 hover:bg-violet-200 dark:hover:bg-violet-900/50 text-violet-700 dark:text-violet-300 rounded-lg cursor-pointer transition-colors"
                                   title={_t('نسخ رابط التسجيل', 'Copy Link', 'Link kopieren')}
                                 >
                                   {copiedRecId === `${lesson.id}_${r1}` ? (
@@ -1580,7 +1714,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                                   href={r2}
                                   target="_blank"
                                   rel="noreferrer"
-                                  className="px-2.5 py-1 bg-fuchsia-600 hover:bg-fuchsia-700 text-white font-black text-xs rounded-lg transition-all flex items-center gap-1 shadow-2xs"
+                                  className="min-h-[44px] px-2.5 py-1 bg-fuchsia-600 hover:bg-fuchsia-700 text-white font-black text-xs rounded-lg transition-all flex items-center gap-1 shadow-2xs"
                                 >
                                   <Play className="w-3 h-3 fill-white" />
                                   <span>{_t('مشاهدة الجزء 2', 'Watch Part 2', 'Teil 2 ansehen')}</span>
@@ -1588,7 +1722,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                                 <button
                                   type="button"
                                   onClick={() => handleCopyStudentRecLink(lesson.id, r2)}
-                                  className="p-1.5 hover:bg-fuchsia-200 dark:hover:bg-fuchsia-900/50 text-fuchsia-700 dark:text-fuchsia-300 rounded-lg cursor-pointer transition-colors"
+                                  className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center p-1.5 hover:bg-fuchsia-200 dark:hover:bg-fuchsia-900/50 text-fuchsia-700 dark:text-fuchsia-300 rounded-lg cursor-pointer transition-colors"
                                   title={_t('نسخ رابط الجزء 2', 'Copy Part 2 Link', 'Link kopieren')}
                                 >
                                   {copiedRecId === `${lesson.id}_${r2}` ? (
@@ -1604,7 +1738,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                             <button
                               type="button"
                               onClick={() => handleShareStudentRecWhatsApp(lesson)}
-                              className="px-3 py-1 bg-primary hover:bg-primary-hover text-white font-bold text-xs rounded-xl transition-all flex items-center gap-1.5 cursor-pointer shadow-2xs ml-auto"
+                              className="min-h-[44px] px-3 py-1 bg-primary hover:bg-primary-hover text-white font-bold text-xs rounded-xl transition-all flex items-center gap-1.5 cursor-pointer shadow-2xs ml-auto"
                               title={_t('إرسال التسجيل عبر واتساب', 'Send via WhatsApp', 'Per WhatsApp senden')}
                             >
                               <Send className="w-3.5 h-3.5" />
@@ -1665,7 +1799,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                     <button
                       type="button"
                       onClick={handleResetAllEdits}
-                      className="px-2.5 py-1.5 bg-surface hover:bg-surface-hover text-rose-600 dark:text-rose-400 border border-surface-border hover:border-rose-300 rounded-xl text-xs font-extrabold transition-all cursor-pointer shrink-0 flex items-center gap-1 shadow-2xs"
+                      className="min-h-[44px] px-2.5 py-1.5 bg-surface hover:bg-surface-hover text-rose-600 dark:text-rose-400 border border-surface-border hover:border-rose-300 rounded-xl text-xs font-extrabold transition-all cursor-pointer shrink-0 flex items-center gap-1 shadow-2xs"
                       title={_t('استعادة القيمة الأصلية لكافة الحقول', 'Revert all fields to initial state', 'Alle zurücksetzen')}
                     >
                       <RotateCcw className="w-3.5 h-3.5" />
@@ -1700,7 +1834,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                               setEditCertificateName(transliterateArabicNameToEnglish(formatted));
                             }
                           }}
-                          className="text-[10px] font-bold text-primary hover:underline flex items-center gap-1 cursor-pointer"
+                          className="min-h-[44px] text-[10px] font-bold text-primary hover:underline flex items-center gap-1 cursor-pointer"
                         >
                           <Sparkles className="w-3 h-3 text-primary" />
                           <span>{_t('ضبط كاسم ثنائي', '2-Part Name', '2-Teiliger Name')}</span>
@@ -1712,7 +1846,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                       required
                       value={editName}
                       onChange={(e) => setEditName(e.target.value)}
-                      className={`w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800 border rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-primary text-slate-800 dark:text-white transition-all ${
+                      className={`min-h-[44px] w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800 border rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-primary text-slate-800 dark:text-white transition-all ${
                         isNameDiff ? 'ring-2 ring-amber-500/40 border-amber-500/60 bg-amber-500/5 dark:bg-amber-950/20' : 'border-slate-100 dark:border-slate-800'
                       }`}
                     />
@@ -1735,7 +1869,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                         <button
                           type="button"
                           onClick={() => setEditCertificateName(ensureTwoPartName(editCertificateName))}
-                          className="text-[10px] font-bold text-primary hover:underline flex items-center gap-1 cursor-pointer"
+                          className="min-h-[44px] text-[10px] font-bold text-primary hover:underline flex items-center gap-1 cursor-pointer"
                         >
                           <Sparkles className="w-3 h-3 text-primary" />
                           <span>{_t('ضبط كاسم ثنائي', '2-Part Name', '2-Teiliger Name')}</span>
@@ -1747,7 +1881,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                       value={editCertificateName}
                       onChange={(e) => setEditCertificateName(e.target.value)}
                       placeholder="e.g. Ahmed Ali"
-                      className={`w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800 border rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-primary text-slate-800 dark:text-white font-mono tracking-wide transition-all ${
+                      className={`min-h-[44px] w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800 border rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-primary text-slate-800 dark:text-white font-mono tracking-wide transition-all ${
                         isCertificateNameDiff ? 'ring-2 ring-amber-500/40 border-amber-500/60 bg-amber-500/5 dark:bg-amber-950/20' : 'border-slate-100 dark:border-slate-800'
                       }`}
                     />
@@ -1773,7 +1907,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                     <button
                       type="button"
                       onClick={() => setEditGender('male')}
-                      className={`py-2 px-3 rounded-xl text-xs font-black border transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                      className={`min-h-[44px] py-2 px-3 rounded-xl text-xs font-black border transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
                         editGender === 'male'
                           ? 'bg-primary text-white border-primary shadow-xs'
                           : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-700'
@@ -1785,7 +1919,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                     <button
                       type="button"
                       onClick={() => setEditGender('female')}
-                      className={`py-2 px-3 rounded-xl text-xs font-black border transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                      className={`min-h-[44px] py-2 px-3 rounded-xl text-xs font-black border transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
                         editGender === 'female'
                           ? 'bg-rose-600 text-white border-rose-500 shadow-xs'
                           : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-700'
@@ -1806,7 +1940,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                         {isGroupDiff ? (
                           <span className="inline-flex items-center gap-1 text-[10px] font-extrabold px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">
                             <span>✏️ {_t('مُعدَّل', 'Modified', 'Geändert')}</span>
-                            <button type="button" onClick={() => setEditGroupId(student.groupId)} className="ms-1 text-rose-600 dark:text-rose-400 hover:underline cursor-pointer" title={_t('تراجع', 'Revert', 'Zurück')}>↺</button>
+                            <button type="button" onClick={() => setEditGroupId(currentStudent.groupId || '')} className="ms-1 text-rose-600 dark:text-rose-400 hover:underline cursor-pointer" title={_t('تراجع', 'Revert', 'Zurück')}>↺</button>
                           </span>
                         ) : (
                           <span className="text-[10px] font-medium text-text-muted/60">✓ {_t('غير مُعدَّل', 'Original', 'Original')}</span>
@@ -1816,15 +1950,26 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                     <select
                       value={editGroupId}
                       onChange={(e) => setEditGroupId(e.target.value)}
-                      className={`w-full px-3 py-2.5 bg-slate-50 dark:bg-slate-800 border rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-primary text-slate-800 dark:text-white transition-all ${
+                      className={`min-h-[44px] w-full px-3 py-2.5 bg-slate-50 dark:bg-slate-800 border rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-primary text-slate-800 dark:text-white transition-all ${
                         isGroupDiff ? 'ring-2 ring-amber-500/40 border-amber-500/60 bg-amber-500/5 dark:bg-amber-950/20' : 'border-slate-100 dark:border-slate-800'
                       }`}
                     >
-                      {groups.map(g => (
+                      {/* FIX165-B: only selectable groups + explicit
+                          no-group; current group stays visible (disabled)
+                          if archived/deleted so the select never lies. */}
+                      <option value="">{_t('بدون مجموعة', 'No group', 'Keine Gruppe')}</option>
+                      {filterSelectableGroups(groups).map(g => (
                         <option key={g.id} value={g.id}>
                           {g.name} ({g.grade})
                         </option>
                       ))}
+                      {editGroupId && !isSelectableGroup(groups.find(g => g.id === editGroupId)) && (
+                        <option value={editGroupId} disabled>
+                          {groups.find(g => g.id === editGroupId)
+                            ? `${groups.find(g => g.id === editGroupId)!.name} (${_t('مؤرشفة/محذوفة', 'archived/deleted', 'archiviert/gelöscht')})`
+                            : _t('مجموعة غير موجودة', 'Missing group', 'Fehlende Gruppe')}
+                        </option>
+                      )}
                     </select>
                   </div>
 
@@ -1845,7 +1990,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                     <select
                       value={editGrade}
                       onChange={(e) => setEditGrade(e.target.value as GradeLevel)}
-                      className={`w-full px-3 py-2.5 bg-slate-50 dark:bg-slate-800 border rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-primary text-slate-800 dark:text-white transition-all ${
+                      className={`min-h-[44px] w-full px-3 py-2.5 bg-slate-50 dark:bg-slate-800 border rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-primary text-slate-800 dark:text-white transition-all ${
                         isGradeDiff ? 'ring-2 ring-amber-500/40 border-amber-500/60 bg-amber-500/5 dark:bg-amber-950/20' : 'border-slate-100 dark:border-slate-800'
                       }`}
                     >
@@ -1889,7 +2034,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                     <button
                       type="button"
                       onClick={() => setEditScheduleRecurrence('weekly')}
-                      className={`py-2 px-1.5 rounded-lg text-xs font-bold border transition-all text-center cursor-pointer ${
+                      className={`min-h-[44px] py-2 px-1.5 rounded-lg text-xs font-bold border transition-all text-center cursor-pointer ${
                         editScheduleRecurrence === 'weekly'
                           ? 'bg-primary text-white border-primary shadow-xs'
                           : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white border-slate-200 dark:border-slate-700'
@@ -1901,7 +2046,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                     <button
                       type="button"
                       onClick={() => setEditScheduleRecurrence('biweekly_a')}
-                      className={`py-2 px-1.5 rounded-lg text-xs font-bold border transition-all text-center cursor-pointer ${
+                      className={`min-h-[44px] py-2 px-1.5 rounded-lg text-xs font-bold border transition-all text-center cursor-pointer ${
                         editScheduleRecurrence === 'biweekly_a'
                           ? 'bg-sky-600 text-white border-sky-600 shadow-xs'
                           : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white border-slate-200 dark:border-slate-700'
@@ -1913,7 +2058,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                     <button
                       type="button"
                       onClick={() => setEditScheduleRecurrence('biweekly_b')}
-                      className={`py-2 px-1.5 rounded-lg text-xs font-bold border transition-all text-center cursor-pointer ${
+                      className={`min-h-[44px] py-2 px-1.5 rounded-lg text-xs font-bold border transition-all text-center cursor-pointer ${
                         editScheduleRecurrence === 'biweekly_b'
                           ? 'bg-purple-600 text-white border-purple-600 shadow-xs'
                           : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white border-slate-200 dark:border-slate-700'
@@ -1959,7 +2104,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                     <button
                       type="button"
                       onClick={() => setEditPaymentDueTiming('upfront')}
-                      className={`py-2 px-1.5 rounded-lg text-xs font-bold border transition-all text-center cursor-pointer ${
+                      className={`min-h-[44px] py-2 px-1.5 rounded-lg text-xs font-bold border transition-all text-center cursor-pointer ${
                         editPaymentDueTiming === 'upfront'
                           ? 'bg-primary text-white border-primary shadow-xs'
                           : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white border-slate-200 dark:border-slate-700'
@@ -1971,7 +2116,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                     <button
                       type="button"
                       onClick={() => setEditPaymentDueTiming('on_completion')}
-                      className={`py-2 px-1.5 rounded-lg text-xs font-bold border transition-all text-center cursor-pointer ${
+                      className={`min-h-[44px] py-2 px-1.5 rounded-lg text-xs font-bold border transition-all text-center cursor-pointer ${
                         editPaymentDueTiming === 'on_completion'
                           ? 'bg-primary text-white border-primary shadow-xs'
                           : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white border-slate-200 dark:border-slate-700'
@@ -2004,7 +2149,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                       value={editParentName}
                       onChange={(e) => setEditParentName(e.target.value)}
                       placeholder="Herr / Frau Ali"
-                      className={`w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800 border rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-primary text-slate-800 dark:text-white transition-all ${
+                      className={`min-h-[44px] w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800 border rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-primary text-slate-800 dark:text-white transition-all ${
                         isParentNameDiff ? 'ring-2 ring-amber-500/40 border-amber-500/60 bg-amber-500/5 dark:bg-amber-950/20' : 'border-slate-100 dark:border-slate-800'
                       }`}
                     />
@@ -2032,7 +2177,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                             setEditParentContactType('phone');
                             if (editParentPhone.startsWith('@')) setEditParentPhone(editParentPhone.replace(/^@/, ''));
                           }}
-                          className={`px-2 py-0.5 rounded-md flex items-center gap-1 transition-all cursor-pointer ${
+                          className={`min-h-[44px] px-2 py-0.5 rounded-md flex items-center gap-1 transition-all cursor-pointer ${
                             editParentContactType === 'phone'
                               ? 'bg-primary text-white shadow-2xs'
                               : 'text-slate-500 hover:text-slate-700 dark:text-slate-400'
@@ -2047,7 +2192,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                             setEditParentContactType('username');
                             if (editParentPhone && !editParentPhone.startsWith('@')) setEditParentPhone(`@${editParentPhone}`);
                           }}
-                          className={`px-2 py-0.5 rounded-md flex items-center gap-1 transition-all cursor-pointer ${
+                          className={`min-h-[44px] px-2 py-0.5 rounded-md flex items-center gap-1 transition-all cursor-pointer ${
                             editParentContactType === 'username'
                               ? 'bg-primary text-white shadow-2xs'
                               : 'text-slate-500 hover:text-slate-700 dark:text-slate-400'
@@ -2079,7 +2224,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                           }
                         }}
                         placeholder={editParentContactType === 'username' ? '@username (e.g. @ahmed_ali)' : '+20 10...'}
-                        className="w-full ps-9 pe-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-mono font-semibold focus:outline-none focus:ring-2 focus:ring-primary text-slate-800 dark:text-white"
+                        className="min-h-[44px] w-full ps-9 pe-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-mono font-semibold focus:outline-none focus:ring-2 focus:ring-primary text-slate-800 dark:text-white"
                       />
                     </div>
                   </div>
@@ -2109,7 +2254,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                             setEditStudentContactType('phone');
                             if (editStudentPhone.startsWith('@')) setEditStudentPhone(editStudentPhone.replace(/^@/, ''));
                           }}
-                          className={`px-2 py-0.5 rounded-md flex items-center gap-1 transition-all cursor-pointer ${
+                          className={`min-h-[44px] px-2 py-0.5 rounded-md flex items-center gap-1 transition-all cursor-pointer ${
                             editStudentContactType === 'phone'
                               ? 'bg-primary text-white shadow-2xs'
                               : 'text-slate-500 hover:text-slate-700 dark:text-slate-400'
@@ -2124,7 +2269,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                             setEditStudentContactType('username');
                             if (editStudentPhone && !editStudentPhone.startsWith('@')) setEditStudentPhone(`@${editStudentPhone}`);
                           }}
-                          className={`px-2 py-0.5 rounded-md flex items-center gap-1 transition-all cursor-pointer ${
+                          className={`min-h-[44px] px-2 py-0.5 rounded-md flex items-center gap-1 transition-all cursor-pointer ${
                             editStudentContactType === 'username'
                               ? 'bg-primary text-white shadow-2xs'
                               : 'text-slate-500 hover:text-slate-700 dark:text-slate-400'
@@ -2156,7 +2301,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                           }
                         }}
                         placeholder={editStudentContactType === 'username' ? '@student_user' : '+20 11...'}
-                        className="w-full ps-9 pe-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-mono font-semibold focus:outline-none focus:ring-2 focus:ring-primary text-slate-800 dark:text-white"
+                        className="min-h-[44px] w-full ps-9 pe-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-mono font-semibold focus:outline-none focus:ring-2 focus:ring-primary text-slate-800 dark:text-white"
                       />
                     </div>
                   </div>
@@ -2178,7 +2323,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                     <select
                       value={editStatus}
                       onChange={(e) => setEditStatus(e.target.value as 'active' | 'archived')}
-                      className={`w-full px-3 py-2.5 bg-slate-50 dark:bg-slate-800 border rounded-xl text-xs font-bold focus:outline-none focus:ring-2 focus:ring-primary text-slate-800 dark:text-white transition-all ${
+                      className={`min-h-[44px] w-full px-3 py-2.5 bg-slate-50 dark:bg-slate-800 border rounded-xl text-xs font-bold focus:outline-none focus:ring-2 focus:ring-primary text-slate-800 dark:text-white transition-all ${
                         isStatusDiff ? 'ring-2 ring-amber-500/40 border-amber-500/60 bg-amber-500/5 dark:bg-amber-950/20' : 'border-slate-100 dark:border-slate-800'
                       }`}
                     >
@@ -2208,7 +2353,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                     value={editNotes}
                     onChange={(e) => setEditNotes(e.target.value)}
                     placeholder="Notizen zum Schüler, Lernstand..."
-                    className={`w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800 border rounded-xl text-xs font-medium focus:outline-none focus:ring-2 focus:ring-primary text-slate-800 dark:text-white transition-all ${
+                    className={`min-h-[44px] w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800 border rounded-xl text-xs font-medium focus:outline-none focus:ring-2 focus:ring-primary text-slate-800 dark:text-white transition-all ${
                       isNotesDiff ? 'ring-2 ring-amber-500/40 border-amber-500/60 bg-amber-500/5 dark:bg-amber-950/20' : 'border-slate-100 dark:border-slate-800'
                     }`}
                   />
@@ -2223,7 +2368,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
 
                 <button
                   type="submit"
-                  className="w-full bg-primary hover:bg-primary-hover active:scale-[0.99] text-white font-black text-xs py-3 rounded-xl shadow-md transition-all cursor-pointer flex items-center justify-center gap-1.5"
+                  className="min-h-[44px] w-full bg-primary hover:bg-primary-hover active:scale-[0.99] text-white font-black text-xs py-3 rounded-xl shadow-md transition-all cursor-pointer flex items-center justify-center gap-1.5"
                 >
                   <Save className="w-4 h-4" />
                   <span>Änderungen Speichern (Save Changes)</span>
@@ -2239,6 +2384,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
         isOpen={isConfirmingDelete}
         itemType="student"
         itemName={student.name}
+        alreadyArchived={currentStudent.status === 'archived'}
         recordsSummary={{
           lessonsCount: studentLessons.length,
           paymentsCount: studentPayments.length,

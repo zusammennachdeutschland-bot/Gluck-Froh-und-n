@@ -4,7 +4,7 @@ import { NotificationSound } from '../types';
 import { 
   getNotificationPermission, requestNotificationPermission, 
   openAndroidNotificationSettings, checkExactAlarmPermission,
-  openExactAlarmSettings, checkOverlayPermission, openOverlayPermissionSettings, sendTestOutsideNotification
+  openExactAlarmSettings, sendTestOutsideNotification
 } from '../services/notificationService';
 import { 
   Bell, BellOff, Volume2, Shield, Clock, Calendar, DollarSign, 
@@ -30,7 +30,6 @@ export const NotificationSettingsSection: React.FC<Props> = ({ onBack }) => {
 
   const [permissionStatus, setPermissionStatus] = useState<string>('checking');
   const [exactAlarmGranted, setExactAlarmGranted] = useState<boolean>(true);
-  const [overlayGranted, setOverlayGranted] = useState<boolean>(true);
   const [isRebuilding, setIsRebuilding] = useState<boolean>(false);
   const [customMinutes, setCustomMinutes] = useState<string>(
     notificationSettings.lessonReminderMinutesBefore.toString()
@@ -69,8 +68,6 @@ export const NotificationSettingsSection: React.FC<Props> = ({ onBack }) => {
     setPermissionStatus(status);
     const exactStatus = await checkExactAlarmPermission();
     setExactAlarmGranted(exactStatus);
-    const overlayStatus = await checkOverlayPermission();
-    setOverlayGranted(overlayStatus);
   };
 
   const handleToggleMaster = async () => {
@@ -117,17 +114,18 @@ export const NotificationSettingsSection: React.FC<Props> = ({ onBack }) => {
     <div className="space-y-3.5 max-w-3xl mx-auto pb-8 text-xs select-none">
       {/* Header */}
       <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-surface-border">
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 min-w-0 flex-1">
           <button
             type="button"
             onClick={onBack}
-            className="lg:hidden p-1.5 rounded-lg bg-surface-hover hover:bg-surface-border text-text-main border border-surface-border cursor-pointer transition-colors"
+            aria-label={_t('العودة للإعدادات', 'Back to Settings', 'Zurück zu den Einstellungen')}
+            className="lg:hidden min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl bg-surface-hover hover:bg-surface-border text-text-main border border-surface-border cursor-pointer transition-colors shrink-0"
           >
             <BackIcon className="w-4 h-4" />
           </button>
-          <div className="flex items-center gap-1.5 font-bold text-sm text-text-main">
+          <div className="flex items-center gap-1.5 font-bold text-sm text-text-main min-w-0">
             <Bell className="w-4 h-4 text-primary" />
-            <span>{_t('إعدادات الإشعارات والتنبيهات', 'Notification Settings', 'Benachrichtigungen')}</span>
+            <span className="truncate">{_t('إعدادات الإشعارات والتنبيهات', 'Notification Settings', 'Benachrichtigungen')}</span>
           </div>
         </div>
 
@@ -140,7 +138,7 @@ export const NotificationSettingsSection: React.FC<Props> = ({ onBack }) => {
             type="button"
             onClick={handleRebuild}
             aria-disabled={isRebuilding || undefined}
-            className={`min-h-[44px] px-3 rounded-lg bg-surface hover:bg-surface-hover text-text-main border border-surface-border font-medium flex items-center gap-1 ${isRebuilding ? 'opacity-50 cursor-default' : 'cursor-pointer'}`}
+            className={`min-h-[44px] shrink-0 px-3 rounded-lg bg-surface hover:bg-surface-hover text-text-main border border-surface-border font-medium flex items-center gap-1 ${isRebuilding ? 'opacity-50 cursor-default' : 'cursor-pointer'}`}
             title={_t('إعادة جدولة كل التنبيهات', 'Sync All Alarms', 'Synchronisieren')}
           >
             <RefreshCw className={`w-3.5 h-3.5 text-primary ${isRebuilding ? 'animate-spin' : ''}`} />
@@ -150,9 +148,9 @@ export const NotificationSettingsSection: React.FC<Props> = ({ onBack }) => {
       </div>
 
       {/* Master Toggle Bar */}
-      <div className="flex items-center justify-between p-3 rounded-xl bg-surface border border-surface-border shadow-2xs">
-        <div className="flex items-center gap-2.5">
-          <div className={`p-1.5 rounded-lg ${notificationSettings.masterEnabled ? 'bg-primary/10 text-primary' : 'bg-surface-hover text-text-muted'}`}>
+      <div className="flex items-center justify-between gap-3 p-3 rounded-xl bg-surface border border-surface-border shadow-2xs">
+        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+          <div className={`p-1.5 rounded-lg shrink-0 ${notificationSettings.masterEnabled ? 'bg-primary/10 text-primary' : 'bg-surface-hover text-text-muted'}`}>
             {notificationSettings.masterEnabled ? <Bell className="w-4 h-4" /> : <BellOff className="w-4 h-4" />}
           </div>
           <div>
@@ -168,15 +166,18 @@ export const NotificationSettingsSection: React.FC<Props> = ({ onBack }) => {
         <button
           type="button"
           onClick={handleToggleMaster}
-          className={`relative inline-flex h-5 w-10 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out ${
-            notificationSettings.masterEnabled ? 'bg-primary' : 'bg-slate-300 dark:bg-slate-700'
-          }`}
+          role="switch"
+          aria-checked={notificationSettings.masterEnabled}
+          aria-label={_t('تفعيل التنبيهات والمنبهات', 'Enable Notifications & Alarms', 'Benachrichtigungen aktivieren')}
+          className="min-h-[44px] min-w-[44px] flex items-center justify-center shrink-0 cursor-pointer"
         >
-          <span
-            className={`inline-block h-4 w-4 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
-              notificationSettings.masterEnabled ? 'ltr:translate-x-5 rtl:-translate-x-5' : 'translate-x-0'
-            }`}
-          />
+          <span className={`w-11 h-6 rounded-full flex items-center px-0.5 transition-colors duration-200 ${notificationSettings.masterEnabled ? 'bg-primary' : 'bg-slate-300 dark:bg-slate-700'}`}>
+            <span
+              className={`inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
+                notificationSettings.masterEnabled ? 'ltr:translate-x-5 rtl:-translate-x-5' : 'translate-x-0'
+              }`}
+            />
+          </span>
         </button>
       </div>
 
@@ -203,7 +204,7 @@ export const NotificationSettingsSection: React.FC<Props> = ({ onBack }) => {
                       setCustomMinutes(m.toString());
                       updateNotificationSettings({ lessonReminderMinutesBefore: m });
                     }}
-                    className={`px-2.5 py-1 rounded-lg text-xs font-semibold cursor-pointer transition-all ${
+                    className={`min-h-[44px] px-3 py-1 rounded-lg text-xs font-semibold cursor-pointer transition-all ${
                       isSelected
                         ? 'bg-primary text-white shadow-2xs font-bold'
                         : 'bg-surface-hover text-text-muted hover:text-text-main border border-surface-border'
@@ -217,7 +218,7 @@ export const NotificationSettingsSection: React.FC<Props> = ({ onBack }) => {
               <button
                 type="button"
                 onClick={() => setShowCustomInput(true)}
-                className={`px-2.5 py-1 rounded-lg text-xs font-semibold cursor-pointer transition-all ${
+                className={`min-h-[44px] px-3 py-1 rounded-lg text-xs font-semibold cursor-pointer transition-all ${
                   showCustomInput
                     ? 'bg-primary text-white shadow-2xs font-bold'
                     : 'bg-surface-hover text-text-muted hover:text-text-main border border-surface-border'
@@ -242,7 +243,7 @@ export const NotificationSettingsSection: React.FC<Props> = ({ onBack }) => {
                         (e.target as HTMLInputElement).blur();
                       }
                     }}
-                    className="w-14 px-1.5 py-1 text-center rounded-lg bg-surface-hover border border-surface-border font-mono font-bold text-text-main"
+                    className="w-16 min-h-[44px] px-2 py-1 text-center rounded-lg bg-surface-hover border border-surface-border font-mono font-bold text-text-main text-sm sm:text-xs"
                   />
                   <span className="text-[10px] text-text-muted">{_t('دقيقة', 'min', 'Min')}</span>
                 </div>
@@ -252,22 +253,25 @@ export const NotificationSettingsSection: React.FC<Props> = ({ onBack }) => {
 
           {/* Alarm Mode & Tone Selection */}
           <div className="pt-2.5 border-t border-surface-border flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-            <div className="flex items-center justify-between sm:justify-start gap-3">
-              <span className="font-bold text-text-main">
+            <div className="flex items-center justify-between sm:justify-start gap-3 min-w-0">
+              <span className="font-bold text-text-main min-w-0">
                 {_t('إشعارات تذكير الحصص على الجهاز', 'Device Lesson Reminder Notifications', 'Geräte-Lektionsbenachrichtigungen')}
               </span>
               <button
                 type="button"
                 onClick={() => updateNotificationSettings({ alarmModeEnabled: notificationSettings.alarmModeEnabled === false ? true : false })}
-                className={`relative inline-flex h-4 w-8 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
-                  notificationSettings.alarmModeEnabled !== false ? 'bg-primary' : 'bg-slate-300 dark:bg-slate-700'
-                }`}
+                role="switch"
+                aria-checked={notificationSettings.alarmModeEnabled !== false}
+                aria-label={_t('إشعارات تذكير الحصص على الجهاز', 'Device Lesson Reminder Notifications', 'Geräte-Lektionsbenachrichtigungen')}
+                className="min-h-[44px] min-w-[44px] flex items-center justify-center shrink-0 cursor-pointer"
               >
-                <span
-                  className={`inline-block h-3 w-3 transform rounded-full bg-white shadow transition ${
-                    notificationSettings.alarmModeEnabled !== false ? 'ltr:translate-x-4 rtl:-translate-x-4' : 'translate-x-0'
-                  }`}
-                />
+                <span className={`w-9 h-5 rounded-full flex items-center px-0.5 transition-colors ${notificationSettings.alarmModeEnabled !== false ? 'bg-primary' : 'bg-slate-300 dark:bg-slate-700'}`}>
+                  <span
+                    className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition ${
+                      notificationSettings.alarmModeEnabled !== false ? 'ltr:translate-x-4 rtl:-translate-x-4' : 'translate-x-0'
+                    }`}
+                  />
+                </span>
               </button>
             </div>
 
@@ -280,7 +284,7 @@ export const NotificationSettingsSection: React.FC<Props> = ({ onBack }) => {
                     key={tone.id}
                     type="button"
                     onClick={() => updateNotificationSettings({ alarmTone: tone.id })}
-                    className={`px-2 py-0.5 rounded-md text-[11px] font-semibold cursor-pointer transition-all ${
+                    className={`min-h-[44px] px-3 py-1 rounded-lg text-[11px] font-semibold cursor-pointer transition-all ${
                       isSelected
                         ? 'bg-primary/15 text-primary border border-primary/40 font-bold'
                         : 'bg-surface-hover text-text-muted hover:text-text-main border border-surface-border'
@@ -294,7 +298,8 @@ export const NotificationSettingsSection: React.FC<Props> = ({ onBack }) => {
               <button
                 type="button"
                 onClick={handleTestTone}
-                className={`p-1 rounded-md text-white font-bold cursor-pointer transition-all flex items-center justify-center ${
+                aria-label={_t('تجربة الصوت', 'Test Tone', 'Ton testen')}
+                className={`min-h-[44px] min-w-[44px] rounded-lg text-white font-bold cursor-pointer transition-all flex items-center justify-center ${
                   isPlayingTest ? 'bg-rose-500 animate-pulse' : 'bg-primary hover:bg-primary-hover'
                 }`}
                 title={_t('تجربة الصوت', 'Test Tone', 'Ton testen')}
@@ -315,12 +320,15 @@ export const NotificationSettingsSection: React.FC<Props> = ({ onBack }) => {
                 {_t('تنبيه الحصص الخاصة', 'Private Lesson Reminder', 'Private Lektionen')}
               </span>
             </div>
-            <input
+            <label className="min-h-[44px] min-w-[44px] -me-2 flex items-center justify-center cursor-pointer shrink-0">
+              <input
               type="checkbox"
               checked={notificationSettings.lessonReminder?.enabled ?? true}
+              aria-label={_t('تنبيه الحصص الخاصة', 'Private Lesson Reminder', 'Private Lektionen')}
               onChange={e => updateNotificationSettings({ lessonReminder: { ...notificationSettings.lessonReminder, enabled: e.target.checked } })}
-              className="rounded text-primary focus:ring-primary w-4 h-4 cursor-pointer"
+              className="rounded text-primary focus:ring-primary w-5 h-5 cursor-pointer"
             />
+              </label>
           </div>
 
           {/* School Lessons */}
@@ -331,12 +339,15 @@ export const NotificationSettingsSection: React.FC<Props> = ({ onBack }) => {
                 {_t('تنبيه حصص المدرسة (قبل 5 دقائق)', 'School Lessons Alert (5m)', 'Schulstunden (5m)')}
               </span>
             </div>
-            <input
+            <label className="min-h-[44px] min-w-[44px] -me-2 flex items-center justify-center cursor-pointer shrink-0">
+              <input
               type="checkbox"
               checked={notificationSettings.schoolLessonReminder?.enabled ?? true}
+              aria-label={_t('تنبيه حصص المدرسة (قبل 5 دقائق)', 'School Lessons Alert (5m)', 'Schulstunden (5m)')}
               onChange={e => updateNotificationSettings({ schoolLessonReminder: { ...notificationSettings.schoolLessonReminder, enabled: e.target.checked } })}
-              className="rounded text-primary focus:ring-primary w-4 h-4 cursor-pointer"
+              className="rounded text-primary focus:ring-primary w-5 h-5 cursor-pointer"
             />
+              </label>
           </div>
 
           {/* Lesson Start */}
@@ -347,12 +358,15 @@ export const NotificationSettingsSection: React.FC<Props> = ({ onBack }) => {
                 {_t('تنبيه بدء الحصة في موعدها', 'Lesson Start Alert', 'Lektionsbeginn')}
               </span>
             </div>
-            <input
+            <label className="min-h-[44px] min-w-[44px] -me-2 flex items-center justify-center cursor-pointer shrink-0">
+              <input
               type="checkbox"
               checked={notificationSettings.lessonStart?.enabled ?? true}
+              aria-label={_t('تنبيه بدء الحصة في موعدها', 'Lesson Start Alert', 'Lektionsbeginn')}
               onChange={e => updateNotificationSettings({ lessonStart: { ...notificationSettings.lessonStart, enabled: e.target.checked } })}
-              className="rounded text-primary focus:ring-primary w-4 h-4 cursor-pointer"
+              className="rounded text-primary focus:ring-primary w-5 h-5 cursor-pointer"
             />
+              </label>
           </div>
 
           {/* Payments */}
@@ -363,12 +377,15 @@ export const NotificationSettingsSection: React.FC<Props> = ({ onBack }) => {
                 {_t('تنبيهات المدفوعات والاشتراكات', 'Payment Reminders', 'Zahlungserinnerungen')}
               </span>
             </div>
-            <input
+            <label className="min-h-[44px] min-w-[44px] -me-2 flex items-center justify-center cursor-pointer shrink-0">
+              <input
               type="checkbox"
               checked={notificationSettings.paymentDue?.enabled ?? true}
+              aria-label={_t('تنبيهات المدفوعات والاشتراكات', 'Payment Reminders', 'Zahlungserinnerungen')}
               onChange={e => updateNotificationSettings({ paymentDue: { ...notificationSettings.paymentDue, enabled: e.target.checked } })}
-              className="rounded text-primary focus:ring-primary w-4 h-4 cursor-pointer"
+              className="rounded text-primary focus:ring-primary w-5 h-5 cursor-pointer"
             />
+              </label>
           </div>
 
           {/* Attendance */}
@@ -379,12 +396,15 @@ export const NotificationSettingsSection: React.FC<Props> = ({ onBack }) => {
                 {_t('تذكير تسجيل الحضور والغياب', 'Attendance Follow-up', 'Anwesenheitserfassung')}
               </span>
             </div>
-            <input
+            <label className="min-h-[44px] min-w-[44px] -me-2 flex items-center justify-center cursor-pointer shrink-0">
+              <input
               type="checkbox"
               checked={notificationSettings.attendanceReminder?.enabled ?? true}
+              aria-label={_t('تذكير تسجيل الحضور والغياب', 'Attendance Follow-up', 'Anwesenheitserfassung')}
               onChange={e => updateNotificationSettings({ attendanceReminder: { ...notificationSettings.attendanceReminder, enabled: e.target.checked } })}
-              className="rounded text-primary focus:ring-primary w-4 h-4 cursor-pointer"
+              className="rounded text-primary focus:ring-primary w-5 h-5 cursor-pointer"
             />
+              </label>
           </div>
 
           {/* Daily Summary */}
@@ -401,15 +421,18 @@ export const NotificationSettingsSection: React.FC<Props> = ({ onBack }) => {
                   type="time"
                   value={notificationSettings.dailySummaryTime || '07:30'}
                   onChange={e => updateNotificationSettings({ dailySummaryTime: e.target.value })}
-                  className="px-1.5 py-0.5 rounded bg-surface-hover border border-surface-border text-[11px] font-mono font-bold text-text-main"
+                  className="min-h-[44px] min-w-0 px-2 py-1 rounded-lg bg-surface-hover border border-surface-border text-sm sm:text-xs font-mono font-bold text-text-main"
                 />
               )}
-              <input
+              <label className="min-h-[44px] min-w-[44px] -me-2 flex items-center justify-center cursor-pointer shrink-0">
+                <input
                 type="checkbox"
                 checked={notificationSettings.dailySummary?.enabled ?? false}
+              aria-label={_t('الملخص اليومي الصباحي', 'Daily Summary Report', 'Tägliche Zusammenfassung')}
                 onChange={e => updateNotificationSettings({ dailySummary: { ...notificationSettings.dailySummary, enabled: e.target.checked } })}
-                className="rounded text-primary focus:ring-primary w-4 h-4 cursor-pointer"
+                className="rounded text-primary focus:ring-primary w-5 h-5 cursor-pointer"
               />
+                </label>
             </div>
           </div>
         </div>
@@ -431,7 +454,7 @@ export const NotificationSettingsSection: React.FC<Props> = ({ onBack }) => {
                   await requestNotificationPermission();
                   await checkPermissions();
                 }}
-                className="px-2.5 py-1 rounded-lg bg-primary text-white font-bold text-[11px] cursor-pointer"
+                className="min-h-[44px] px-3 py-1 rounded-lg bg-primary text-white font-bold text-[11px] cursor-pointer"
               >
                 {_t('تفعيل الإشعارات', 'Enable Push', 'Aktivieren')}
               </button>
@@ -445,7 +468,7 @@ export const NotificationSettingsSection: React.FC<Props> = ({ onBack }) => {
             <button
               type="button"
               onClick={openExactAlarmSettings}
-              className="px-2.5 py-1 rounded-lg bg-surface-hover hover:bg-surface-border text-text-main border border-surface-border font-semibold text-[11px] cursor-pointer transition-colors"
+              className="min-h-[44px] px-3 py-1 rounded-lg bg-surface-hover hover:bg-surface-border text-text-main border border-surface-border font-semibold text-[11px] cursor-pointer transition-colors"
             >
               {exactAlarmGranted ? (
                 <span className="flex items-center gap-1">
@@ -464,7 +487,7 @@ export const NotificationSettingsSection: React.FC<Props> = ({ onBack }) => {
           <button
             type="button"
             onClick={() => setShowQueue(!showQueue)}
-            className="w-full flex items-center justify-between cursor-pointer text-text-main font-bold"
+            className="w-full min-h-[44px] flex items-center justify-between cursor-pointer text-text-main font-bold"
           >
             <span className="flex items-center gap-1.5">
               <span>{_t('قائمة التنبيهات المجدولة', 'Scheduled Alerts Queue', 'Geplante Alarme')}</span>
@@ -487,7 +510,7 @@ export const NotificationSettingsSection: React.FC<Props> = ({ onBack }) => {
                     <button
                       type="button"
                       onClick={cancelAllPendingScheduledNotifications}
-                      className="text-rose-600 dark:text-rose-400 font-semibold text-[10px] hover:underline cursor-pointer flex items-center gap-1"
+                      className="min-h-[44px] px-2 text-rose-600 dark:text-rose-400 font-semibold text-[11px] hover:underline cursor-pointer flex items-center gap-1"
                     >
                       <Trash2 className="w-3 h-3" />
                       <span>{_t('مسح الكل', 'Clear all', 'Alle löschen')}</span>
@@ -498,14 +521,15 @@ export const NotificationSettingsSection: React.FC<Props> = ({ onBack }) => {
                       key={`${item.id}_${item.category || ''}_${idx}`}
                       className="p-2 rounded-lg bg-surface-hover flex items-center justify-between gap-2 text-[11px]"
                     >
-                      <div className="truncate">
+                      <div className="min-w-0 flex-1">
                         <span className="font-semibold text-text-main block truncate">{item.title}</span>
-                        <span className="text-[10px] text-text-muted font-mono">{item.scheduledAt}</span>
+                        <span className="text-[11px] text-text-muted font-mono">{item.scheduledAt}</span>
                       </div>
                       <button
                         type="button"
                         onClick={() => cancelSingleScheduledNotification(item.id)}
-                        className="p-1 rounded text-text-muted hover:text-rose-500 cursor-pointer"
+                        aria-label={_t('حذف', 'Delete', 'Löschen')}
+                        className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg text-text-muted hover:text-rose-500 cursor-pointer shrink-0"
                       >
                         <Trash2 className="w-3 h-3" />
                       </button>

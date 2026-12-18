@@ -1,4 +1,5 @@
-import { isPendingStatus } from "../utils/lessonUtils";
+import { isPendingStatus, compareLessonsChronologically } from "../utils/lessonUtils";
+import { normalizeSearchText } from "../utils/nameUtils";
 import React, { useState, useMemo } from 'react';
 import { useApp } from '../context/AppContext';
 import { AttendanceStatus, Lesson, Student } from '../types';
@@ -155,11 +156,11 @@ export const SessionHistoryView: React.FC = () => {
 
         // Search term
         if (searchTerm && searchTerm.trim() !== '') {
-          const term = searchTerm.toLowerCase();
-          const matchTitle = (lesson.title || '').toLowerCase().includes(term);
-          const matchStudent = (lesson.studentName || '').toLowerCase().includes(term);
-          const matchGroup = (lesson.groupName || '').toLowerCase().includes(term);
-          const matchNotes = (lesson.notes || '').toLowerCase().includes(term);
+          const term = normalizeSearchText(searchTerm); // Fix165-L
+          const matchTitle = normalizeSearchText(lesson.title).includes(term);
+          const matchStudent = normalizeSearchText(lesson.studentName).includes(term);
+          const matchGroup = normalizeSearchText(lesson.groupName).includes(term);
+          const matchNotes = normalizeSearchText(lesson.notes).includes(term);
           const matchDate = (lesson.date || '').includes(term);
           if (!matchTitle && !matchStudent && !matchGroup && !matchNotes && !matchDate) {
             return false;
@@ -168,12 +169,8 @@ export const SessionHistoryView: React.FC = () => {
 
         return true;
       })
-      .sort((a, b) => {
-        // Compare date & time descending
-        const dateA = `${a.date}T${a.time}`;
-        const dateB = `${b.date}T${b.time}`;
-        return dateB.localeCompare(dateA);
-      });
+      // Fix165-L: normalized date+time descending (12h times sorted wrong raw)
+      .sort((a, b) => compareLessonsChronologically(b, a));
   }, [lessons, statusFilter, entityFilter, periodFilter, searchTerm, todayStr, currentWeekStart, currentMonthPrefix, students]);
 
   // Pagination calculations

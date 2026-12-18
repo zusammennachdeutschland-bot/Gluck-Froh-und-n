@@ -16,7 +16,7 @@ import {
   buildSchoolScheduleExportModel
 } from '../services/schoolScheduleExportService';
 import { getSchoolSettings } from '../utils/schoolUtils';
-import { exportMasterSchedule } from '../services/masterScheduleExportService';
+import { exportMasterSchedule, printMasterSchedule } from '../services/masterScheduleExportService';
 import { useLocalToast } from '../shared/useLocalToast';
 
 interface SchoolScheduleExportModalProps {
@@ -38,6 +38,15 @@ export const SchoolScheduleExportModal: React.FC<SchoolScheduleExportModalProps>
   const { toastMsg: errorFeedback, showToast: showErrorFeedback, clearToast: clearErrorFeedback } = useLocalToast(0);
   const { toastMsg: successToast, showToast: showSuccessToast } = useLocalToast(2000);
   const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Broad-build #4: a success close-timer must not fire into NEW work
+  // started inside its 1500ms window. Every execute bumps the
+  // generation + cancels the pending timer; the timer callback also
+  // re-checks processing/generation before closing.
+  const exportGenRef = useRef(0);
+  const cancelPendingClose = () => {
+    exportGenRef.current += 1;
+    if (closeTimerRef.current) { clearTimeout(closeTimerRef.current); closeTimerRef.current = null; }
+  };
   useEffect(() => () => {
     if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
   }, []);
@@ -67,7 +76,9 @@ export const SchoolScheduleExportModal: React.FC<SchoolScheduleExportModalProps>
 
     return buildSchoolScheduleExportModel(settingsToUse, { ...profile, displayName: tName } as any, {
       language: language as any,
-      theme: selectedTheme
+      theme: selectedTheme,
+      // FIX165-D (06 P2): colleague scope = colleague's custom sessions.
+      exportTeacherId: exportScope !== 'my_schedule' && exportScope !== 'master' ? exportScope : undefined
     });
   }, [schoolSettings, profile, language, selectedTheme, exportScope, _t]);
 
@@ -76,13 +87,19 @@ export const SchoolScheduleExportModal: React.FC<SchoolScheduleExportModalProps>
   const processingRef = useRef(false);
   const handleExecuteSave = async () => {
     if (processingRef.current) return;
+    cancelPendingClose();
     processingRef.current = true;
     setIsProcessing(true);
     clearErrorFeedback();
     setStatusMessage(_t('جاري إعداد الجدول للتصدير...', 'Preparing schedule for export...', 'Stundenplan wird vorbereitet...'));
 
     try {
-      
+      // Review20 fix2: no master ICS generator exists — master+ICS
+      // silently exported the HOD's own ICS. Block it explicitly.
+      if (exportScope === 'master' && selectedFormat === 'ics') {
+        showErrorFeedback(_t('التقويم ICS غير متاح للجدول الموحد — اختر PDF أو صورة', 'ICS is not available for the master schedule — choose PDF or image', 'ICS für Abteilungsplan nicht verfügbar'));
+        return;
+      }
       let settingsToUse = schoolSettings;
       let tName = profile?.displayName || '';
       if (exportScope !== 'my_schedule' && exportScope !== 'master') {
@@ -97,7 +114,8 @@ export const SchoolScheduleExportModal: React.FC<SchoolScheduleExportModalProps>
         format: selectedFormat,
         theme: selectedTheme,
         language: language as any,
-        includeSchoolTimes: includePresenceInIcs
+        includeSchoolTimes: includePresenceInIcs,
+        exportTeacherId: exportScope !== 'my_schedule' && exportScope !== 'master' ? exportScope : undefined
       };
 
       if (selectedFormat === 'ics') {
@@ -108,13 +126,13 @@ export const SchoolScheduleExportModal: React.FC<SchoolScheduleExportModalProps>
         }
       } else if (selectedFormat === 'pdf') {
         setStatusMessage(_t('جاري إنشاء مستند PDF عالي الجودة...', 'Generating high quality PDF...', 'Hochwertiges PDF wird erstellt...'));
-        const result = exportScope === 'master' ? await exportMasterSchedule(schoolSettings, profile as any, options, 'pdf') : await exportSchoolScheduleAsPdf(settingsToUse, { ...profile, displayName: tName } as any, options);
+        const result = exportScope === 'master' ? await exportMasterSchedule(schoolSettings, profile as any, options, 'pdf', 'save') : await exportSchoolScheduleAsPdf(settingsToUse, { ...profile, displayName: tName } as any, options);
         if (!result.success) {
           throw new Error(result.error || 'Failed to export PDF');
         }
       } else {
         setStatusMessage(_t('جاري معالجة الصورة بجودة عالية...', 'Rendering high resolution image...', 'Bild wird in hoher Qualität gerendert...'));
-        const result = exportScope === 'master' ? await exportMasterSchedule(schoolSettings, profile as any, options, 'image') : await exportSchoolScheduleAsImage(settingsToUse, { ...profile, displayName: tName } as any, options);
+        const result = exportScope === 'master' ? await exportMasterSchedule(schoolSettings, profile as any, options, 'image', 'save') : await exportSchoolScheduleAsImage(settingsToUse, { ...profile, displayName: tName } as any, options);
         if (!result.success) {
           throw new Error(result.error || 'Failed to export image');
         }
@@ -122,9 +140,13 @@ export const SchoolScheduleExportModal: React.FC<SchoolScheduleExportModalProps>
 
       // Pass10 P3-3: close timer starts when the toast lands
       // (onShown), so a delayed frame can't close before feedback.
+      const successGen = exportGenRef.current;
       showSuccessToast(_t('تم تجهيز الملف وحفظه بنجاح!', 'File created and saved successfully!', 'Datei erfolgreich gespeichert!'), 1500, () => {
+        if (exportGenRef.current !== successGen) return;
         if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
-        closeTimerRef.current = setTimeout(onClose, 1500);
+        closeTimerRef.current = setTimeout(() => {
+          if (!processingRef.current && exportGenRef.current === successGen) onClose();
+        }, 1500);
       });
     } catch (err: any) {
       console.error('[Export School Schedule Error]:', err);
@@ -143,6 +165,7 @@ export const SchoolScheduleExportModal: React.FC<SchoolScheduleExportModalProps>
   const handleExecutePrint = () => {
     // Pass10 P3-5: aria-disabled print button — guard here.
     if (processingRef.current || selectedFormat === 'ics') return;
+    cancelPendingClose();
     try {
       let settingsToUse = schoolSettings;
       let tName = profile?.displayName || '';
@@ -157,10 +180,14 @@ export const SchoolScheduleExportModal: React.FC<SchoolScheduleExportModalProps>
       const options = {
         format: selectedFormat,
         theme: selectedTheme,
-        language: language as any
+        language: language as any,
+        exportTeacherId: exportScope !== 'my_schedule' && exportScope !== 'master' ? exportScope : undefined
       };
 
-      const result = printSchoolScheduleNative(settingsToUse, { ...profile, displayName: tName } as any, options);
+      // Review20 fix2 (crossF P2-2): master scope prints the master.
+      const result = exportScope === 'master'
+        ? printMasterSchedule(schoolSettings, profile as any, options)
+        : printSchoolScheduleNative(settingsToUse, { ...profile, displayName: tName } as any, options);
       if (!result.success) {
         throw new Error(result.error || 'Failed to print schedule');
       }
@@ -176,12 +203,17 @@ export const SchoolScheduleExportModal: React.FC<SchoolScheduleExportModalProps>
 
   const handleExecuteShare = async () => {
     if (processingRef.current) return;
+    cancelPendingClose();
     processingRef.current = true;
     setIsProcessing(true);
     clearErrorFeedback();
     setStatusMessage(_t('جاري تجهيز الملف للمشاركة...', 'Preparing file for sharing...', 'Datei wird für Freigabe vorbereitet...'));
 
     try {
+      if (exportScope === 'master' && selectedFormat === 'ics') {
+        showErrorFeedback(_t('التقويم ICS غير متاح للجدول الموحد — اختر PDF أو صورة', 'ICS is not available for the master schedule — choose PDF or image', 'ICS für Abteilungsplan nicht verfügbar'));
+        return;
+      }
       
       let settingsToUse = schoolSettings;
       let tName = profile?.displayName || '';
@@ -197,15 +229,18 @@ export const SchoolScheduleExportModal: React.FC<SchoolScheduleExportModalProps>
         format: selectedFormat,
         theme: selectedTheme,
         language: language as any,
-        includeSchoolTimes: includePresenceInIcs
+        includeSchoolTimes: includePresenceInIcs,
+        exportTeacherId: exportScope !== 'my_schedule' && exportScope !== 'master' ? exportScope : undefined
       };
 
-      const result = exportScope === 'master' ? await exportMasterSchedule(schoolSettings, profile as any, options, selectedFormat === 'pdf' ? 'pdf' : 'image') : await shareSchoolSchedule(settingsToUse, { ...profile, displayName: tName } as any, options);
+      const result = exportScope === 'master' ? await exportMasterSchedule(schoolSettings, profile as any, options, selectedFormat === 'pdf' ? 'pdf' : 'image', 'share') : await shareSchoolSchedule(settingsToUse, { ...profile, displayName: tName } as any, options);
       if (!result.success) {
         throw new Error(result.error || 'Failed to share schedule');
       }
 
-      showSuccessToast(_t('تم فتح قائمة المشاركة بنجاح!', 'Share dialog opened successfully!', 'Freigabedialog geöffnet!'), 2000);
+      showSuccessToast((result as any).shared === false
+        ? _t('تم حفظ الملف — لم تُفتح قائمة مشاركة', 'File saved — no share dialog opened', 'Datei gespeichert')
+        : _t('تم فتح قائمة المشاركة بنجاح!', 'Share dialog opened successfully!', 'Freigabedialog geöffnet!'), 2000);
     } catch (err: any) {
       console.error('[Share School Schedule Error]:', err);
       showErrorFeedback(_t(
@@ -223,10 +258,13 @@ export const SchoolScheduleExportModal: React.FC<SchoolScheduleExportModalProps>
   return (
     <div 
       className="fixed inset-0 z-[120] flex items-center justify-center p-3 sm:p-4 bg-slate-950/60 backdrop-blur-xs animate-fade-in"
-      onClick={onClose}
+      // Pass11 P3-5: backdrop close routes through the same
+      // processing guard as X/format/print/share/save — a backdrop
+      // tap mid-export unmounted the success toast + close timer.
+      onClick={() => { if (!processingRef.current) onClose(); }}
     >
-      <div 
-        className="w-full max-w-lg bg-surface border border-surface-border rounded-3xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh] animate-scale-up"
+      <div
+        className="w-full max-w-lg bg-surface border border-surface-border rounded-3xl shadow-2xl overflow-hidden flex flex-col max-h-[92dvh] animate-scale-up"
         onClick={(e) => e.stopPropagation()}
         id="school-schedule-export-modal"
       >
@@ -282,10 +320,10 @@ export const SchoolScheduleExportModal: React.FC<SchoolScheduleExportModalProps>
           {/* TEACHER SELECTION (IF HOD) */}
           {schoolSettings.teachers && schoolSettings.teachers.length > 0 && (
             <div className="space-y-2.5">
-              <label className="text-xs font-black text-text-muted uppercase tracking-wider block">
+              <label htmlFor="fld-schoolscheduleexportmodal-1" className="text-xs font-black text-text-muted uppercase tracking-wider block">
                 {_t('اختر الجدول للتصدير', 'Select Schedule to Export', 'Wählen Sie den zu exportierenden Stundenplan')}
               </label>
-              <select
+              <select id="fld-schoolscheduleexportmodal-1"
                 value={exportScope}
                 onChange={(e) => {
                   setExportScope(e.target.value);
@@ -426,18 +464,18 @@ export const SchoolScheduleExportModal: React.FC<SchoolScheduleExportModalProps>
           {/* ICS SPECIFIC OPTIONS */}
           {selectedFormat === 'ics' && (
             <div className="p-3.5 rounded-2xl bg-surface-hover border border-surface-border space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-xs font-bold text-text-main">
+              <label className="min-h-[44px] flex items-center justify-between gap-2 cursor-pointer">
+                <span className="flex items-center gap-2 text-xs font-bold text-text-main">
                   <Clock className="w-4 h-4 text-primary" />
                   <span>{_t('تضمين كتلة الدوام والحضور المدرسي', 'Include school presence hours', 'Schulanwesenheitszeiten einbeziehen')}</span>
-                </div>
+                </span>
                 <input
                   type="checkbox"
                   checked={includePresenceInIcs}
                   onChange={(e) => setIncludePresenceInIcs(e.target.checked)}
-                  className="w-4 h-4 rounded text-primary focus:ring-primary cursor-pointer"
+                  className="w-5 h-5 rounded text-primary focus:ring-primary cursor-pointer shrink-0"
                 />
-              </div>
+              </label>
               <p className="text-[11px] text-text-muted">
                 {_t(
                   'سيتم إنشاء أحداث أسبوعية متكررة (RRULE) لكل حصة دراسية مع تنبيهات مسبقة قبل كل حصة بـ 15 دقيقة.',

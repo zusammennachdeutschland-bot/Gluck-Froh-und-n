@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, MoonStar } from 'lucide-react';
+import { Check, ChevronDown, MoonStar } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
   getNextPrayer, getHijriDate, getPrayerTimesForDate,
@@ -9,6 +9,11 @@ import { getWorshipSettings, subscribeWorshipSettings } from '../services/worshi
 import { pushPrayerWidgetData } from '../services/worship/adhanNative';
 import { buildPrayerWidgetData } from '../services/worship/worshipSync';
 import { requestWorshipSection } from '../services/worship/worshipNav';
+import {
+  RACE_PRAYER_INDEX, cairoDateKey, loadRaceName, loadRaceStore,
+  pushRaceBoardMerged, raceStorageHealthy, retryPersistRaceStore, saveRaceStore,
+  toggleRacePrayer,
+} from '../services/worship/raceTracker';
 
 /**
  * Decorative mihrab arch (chosen design 6) rising from the bottom-right
@@ -45,13 +50,26 @@ const PrayerCardPattern: React.FC = () => (
 /**
  * Home card: next prayer + countdown + Hijri date.
  * Tap expands the rest of today's prayer times inline (todo-card style);
- * long-press opens the worship page (tracker).
+ * long-press opens the worship page (tracker). In the expanded list each
+ * of the 5 prayers is tappable: tap marks "prayed today", retap unmarks.
+ * It writes the SAME raceTracker store the worship tracker checklist and
+ * the race points/board use (toggleRacePrayer + save + fetch-merge board push, the
+ * exact applyRace steps in WorshipView) — no duplicate state, so a mark
+ * here is instantly the tracker/race state and vice versa. Sunrise and
+ * tomorrow's Fajr rows stay static (not tracked prayers for today).
  */
 export const PrayerHomeCard: React.FC = () => {
   const { setActiveTab, _t } = useApp() as any;
   const [, setTick] = useState(0);
   const [expanded, setExpanded] = useState(false);
   const [settings, setSettings] = useState(getWorshipSettings);
+  // Army27 #7: banner is day-scoped + derived from live health, so
+  // it cannot outlive its truth (storage recovery / Cairo midnight).
+  // CrossC P3-1/P3-2 (logic only, layout untouched): seed from
+  // live store health after a recovery re-persist, so a mark
+  // quota ate in the tracker still warns here on expand.
+  const [raceSaveFailedDay, setRaceSaveFailedDay] = useState(
+    () => (retryPersistRaceStore() ? '' : cairoDateKey()));
   const pressTimer = useRef<number | null>(null);
   const longPressed = useRef(false);
 
@@ -69,10 +87,21 @@ export const PrayerHomeCard: React.FC = () => {
   };
 
   useEffect(() => subscribeWorshipSettings(setSettings), []);
+  // Recovery check on expand: freeing space + reopening clears
+  // the warning only once the store actually re-persists.
+  useEffect(() => {
+    if (expanded && retryPersistRaceStore()) setRaceSaveFailedDay('');
+  }, [expanded]);
   useEffect(() => {
     // Review20 P3-14: countdown shows seconds; tick every second.
-    const id = window.setInterval(() => setTick((v) => v + 1), 1000);
-    return () => window.clearInterval(id);
+    // Army-ui P3-7: pause while hidden (no re-render/race-store read
+    // for a card nobody sees); resume with an immediate tick.
+    const id = window.setInterval(() => {
+      if (!document.hidden) setTick((v) => v + 1);
+    }, 1000);
+    const onVis = () => { if (!document.hidden) setTick((v) => v + 1); };
+    document.addEventListener('visibilitychange', onVis);
+    return () => { window.clearInterval(id); document.removeEventListener('visibilitychange', onVis); };
   }, []);
 
   const now = new Date();
@@ -80,7 +109,10 @@ export const PrayerHomeCard: React.FC = () => {
   const next = getNextPrayer(now, { ...opts, includeSunrise: false } as any);
   // Pass3 P3-6: today's list + Hijri (Intl) recomputed every second;
   // they only change with the day / settings.
-  const dayKey = `${now.getFullYear()}-${now.getMonth()}-${now.getDate()}`;
+  // Army27 Cairo-day keying (logic only, mobile01 owns layout):
+  // device-local dayKey flipped the list/Hijri at the wrong midnight
+  // on PC/travel; prayer times are Cairo civil days.
+  const dayKey = cairoDateKey(now);
   const today = useMemo(
     () => getPrayerTimesForDate(new Date(), opts as any),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -91,6 +123,40 @@ export const PrayerHomeCard: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [dayKey],
   );
+
+  // Tracker day = Cairo day (raceTracker rule), same as dayKey above. Read the store fresh on every render
+  // (the 1s countdown tick re-renders anyway; loadRaceStore serves its
+  // in-memory cache unless storage changed behind it), so marks made in
+  // the worship tracker show here without a remount and vice versa.
+  const raceDayKey = cairoDateKey(now);
+  const raceDay = loadRaceStore()[raceDayKey];
+
+  const togglePrayed = (prayerName: string) => {
+    // Patch from the freshest store, never a render-stale copy, so rapid
+    // taps on different rows cannot eat each other.
+    const nextStore = toggleRacePrayer(loadRaceStore(), cairoDateKey(), prayerName);
+    if (!nextStore) return; // sunrise: not a tracked prayer
+    // Same steps as WorshipView.applyRace: persist (surface quota
+    // failure instead of faking "saved"), then push the race board.
+    setRaceSaveFailedDay(
+      (!saveRaceStore(nextStore) || !raceStorageHealthy()) ? cairoDateKey() : '');
+    const name = loadRaceName();
+    // Fix165 K (team16 P2): fetch-merge before pushing — a stale
+    // PC/fresh-phone card tap used to overwrite the other device's
+    // 8-day board scores. Merged superset is adopted into the same
+    // tracker/race store (no duplicate state).
+    if (name) {
+      void pushRaceBoardMerged(() => loadRaceStore(), name, {
+        onMerged: (merged) => {
+          setRaceSaveFailedDay(
+            (!saveRaceStore(merged) || !raceStorageHealthy())
+              ? cairoDateKey() : '');
+          setTick((v) => v + 1);
+        },
+      }).catch(() => false);
+    }
+    setTick((v) => v + 1); // immediate check flip, not on the next second
+  };
 
   useEffect(() => {
     // Review20 P2-4: shared payload (real city + upcoming rollover);
@@ -123,7 +189,16 @@ export const PrayerHomeCard: React.FC = () => {
         onPointerLeave={clearPressTimer}
         onPointerCancel={clearPressTimer}
         onContextMenu={(e) => e.preventDefault()}
-        className="relative w-full min-h-[44px] text-start p-3 flex items-center gap-3 cursor-pointer select-none [-webkit-touch-callout:none]"
+        onKeyDown={(e) => {
+          // Army-worship #10: keyboard/AT path to the worship page
+          // (long-press is pointer-only). Enter expands (native
+          // button click); Shift+Enter opens worship.
+          if (e.key === 'Enter' && e.shiftKey) {
+            e.preventDefault();
+            openWorshipPage();
+          }
+        }}
+        className="relative w-full min-h-[44px] text-start px-2.5 py-3 flex items-center gap-2.5 cursor-pointer select-none [-webkit-touch-callout:none]"
         // Pass4 P3-7: minute-granularity in the label (visual keeps seconds).
         aria-label={`${next.labelAr} · ${formatPrayerTimeAr(next.time)} · ${_t('بعد', 'in', 'in')} ${formatCountdownMinutes(next.msUntil)} · ${hijri.formattedAr} — ${_t('مواقيت الصلاة — دوسة طويلة لصفحة العبادة', 'Prayer times — long-press for worship page', 'Gebetszeiten — lang drücken für Gebetsseite')}`}
         title={_t('دوسة: باقي المواقيت · دوسة طويلة: صفحة العبادة', 'Tap: all prayer times · Long-press: worship page', 'Tippen: alle Gebetszeiten · Lang drücken: Gebetsseite')}
@@ -132,38 +207,107 @@ export const PrayerHomeCard: React.FC = () => {
           <MoonStar className="w-5 h-5" />
         </span>
         <span className="flex-1 min-w-0">
-          <span className="block text-base font-black">
+          <span className="block text-base font-black truncate tabular-nums">
             {next.labelAr} · {formatPrayerTimeAr(next.time)}
           </span>
-          <span className="block text-xs opacity-80">
+          <span className="block text-xs opacity-90 truncate tabular-nums">
             {_t('بعد', 'in', 'in')} {formatCountdown(next.msUntil)} · {hijri.formattedAr}
           </span>
         </span>
         <ChevronDown className={`w-5 h-5 shrink-0 transition-transform ${expanded ? 'rotate-180' : ''}`} />
       </button>
       {expanded && (
-        <ul dir="rtl" className="relative px-3 pb-3 space-y-1">
+        <ul dir="rtl" className="relative px-2.5 pb-2.5 space-y-1">
           {today.list.map((p) => {
             const isNext = !next.isTomorrow && p.name === next.name;
             const isPast = p.time.getTime() <= now.getTime();
+            const raceIndex = RACE_PRAYER_INDEX[p.name];
+            // Sunrise has no race index: static row, no check, no tap.
+            if (raceIndex === undefined) {
+              return (
+                <li
+                  key={p.name}
+                  className={`flex items-center gap-2 min-h-[44px] px-2.5 py-1.5 rounded-lg text-sm bg-primary-fg/10 ${
+                    isPast ? 'opacity-75' : ''
+                  }`}
+                >
+                  <span className="w-6 shrink-0" aria-hidden="true" />
+                  <span className="flex-1 min-w-0 truncate">{p.labelAr}</span>
+                  <span className="shrink-0 tabular-nums">{formatPrayerTimeAr(p.time)}</span>
+                </li>
+              );
+            }
+            const prayedState = raceDay?.p[raceIndex] ?? 0;
+            const prayed = prayedState > 0;
             return (
-              <li
-                key={p.name}
-                className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-sm ${
-                  isNext ? 'bg-primary-fg/25 font-black' : 'bg-primary-fg/10'
-                } ${isPast && !isNext ? 'opacity-60' : ''}`}
-              >
-                <span>{p.labelAr}</span>
-                <span>{formatPrayerTimeAr(p.time)}</span>
+              <li key={p.name}>
+                <button
+                  type="button"
+                  aria-pressed={prayed}
+                  onClick={() => togglePrayed(p.name)}
+                  aria-label={`${p.labelAr} · ${formatPrayerTimeAr(p.time)} — ${
+                    prayed
+                      ? _t('صليتها النهاردة، دوس تاني للإلغاء', 'Prayed today, tap again to unmark', 'Heute gebetet, erneut tippen zum Aufheben')
+                      : _t('دوس لو صليتها النهاردة', 'Tap if you prayed it today', 'Tippen, wenn du es heute gebetet hast')
+                  }`}
+                  title={prayed
+                    ? _t('صليتها — دوسة تانية تلغيها', 'Prayed — tap again to unmark', 'Gebetet — erneut tippen zum Aufheben')
+                    : _t('دوس لو صليتها', 'Tap if you prayed it', 'Tippen, wenn du es gebetet hast')}
+                  className={`flex w-full items-center gap-2 min-h-[44px] px-2.5 py-1.5 rounded-lg text-sm text-start cursor-pointer select-none active:bg-primary-fg/30 ${
+                    isNext || prayed ? 'bg-primary-fg/25' : 'bg-primary-fg/10'
+                  } ${isNext ? 'font-black' : ''} ${isPast && !isNext && !prayed ? 'opacity-75' : ''}`}
+                >
+                  <span
+                    aria-hidden="true"
+                    // text-[var(--primary)], NOT text-primary: index.css
+                    // forces .bg-primary .text-primary to --primary-fg
+                    // !important, which would paint the check white on
+                    // the white filled circle (invisible).
+                    className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full border-2 ${
+                      prayed
+                        ? 'border-primary-fg bg-primary-fg text-[var(--primary)]'
+                        : 'border-primary-fg/50 text-transparent'
+                    }`}
+                  >
+                    <Check className="h-4 w-4" strokeWidth={3.5} />
+                  </span>
+                  <span className="flex-1 min-w-0 truncate">{p.labelAr}</span>
+                  {prayed && (
+                    <span className="text-[11px] font-black">
+                      {_t('صليتها', 'Prayed', 'Gebetet')}
+                      {prayedState === 2 ? ` · ${_t('متأخرة', 'late', 'verspätet')}` : ''}
+                    </span>
+                  )}
+                  <span className="shrink-0 tabular-nums">{formatPrayerTimeAr(p.time)}</span>
+                </button>
               </li>
             );
           })}
           {next.isTomorrow && (
-            <li className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-sm bg-primary-fg/25 font-black">
-              <span>{next.labelAr} ({_t('بكرة', 'tomorrow', 'morgen')})</span>
-              <span>{formatPrayerTimeAr(next.time)}</span>
+            // Tomorrow's Fajr is not today's tracker day: static, never
+            // marks today (the tracker only marks today/past days).
+            <li className="flex items-center gap-2 min-h-[44px] px-2.5 py-1.5 rounded-lg text-sm bg-primary-fg/25 font-black">
+              <span className="w-6 shrink-0" aria-hidden="true" />
+              <span className="flex-1 min-w-0 truncate">{next.labelAr} ({_t('بكرة', 'tomorrow', 'morgen')})</span>
+              <span className="shrink-0 tabular-nums">{formatPrayerTimeAr(next.time)}</span>
             </li>
           )}
+          {raceSaveFailedDay === raceDayKey && !raceStorageHealthy() && (
+            <li className="px-2.5 pt-1 text-[11px] font-bold" role="alert">
+              {_t('العلامة مش محفوظة — مساحة الجهاز مليانة', 'Mark not saved — device storage is full', 'Markierung nicht gespeichert — Speicher voll')}
+            </li>
+          )}
+          {/* Army-ui P3-7: visible keyboard/AT path to the worship page
+              (long-press + Shift+Enter are undiscoverable). */}
+          <li>
+            <button
+              type="button"
+              onClick={openWorshipPage}
+              className="flex w-full items-center justify-center gap-2 min-h-[44px] px-2.5 py-1.5 rounded-lg text-sm font-black bg-primary-fg/25 hover:bg-primary-fg/35 cursor-pointer select-none"
+            >
+              {_t('فتح صفحة العبادة', 'Open worship page', 'Gebetsseite öffnen')}
+            </button>
+          </li>
         </ul>
       )}
     </div>

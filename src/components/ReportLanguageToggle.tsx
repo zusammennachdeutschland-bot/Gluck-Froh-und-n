@@ -46,7 +46,9 @@ export const ReportLanguageToggle: React.FC<ReportLanguageToggleProps> = ({
               key={opt.code}
               type="button"
               onClick={() => handleSelect(opt.code)}
-              className={`px-1.5 sm:px-2 py-0.5 rounded-md text-[10px] sm:text-[10.5px] font-bold transition-all cursor-pointer flex items-center gap-1 ${
+              aria-label={opt.label}
+              aria-pressed={isActive}
+              className={`px-2 sm:px-2.5 min-h-[44px] min-w-[44px] justify-center rounded-md text-[10px] sm:text-[10.5px] font-bold transition-all cursor-pointer flex items-center gap-1 ${
                 isActive
                   ? 'bg-primary text-white shadow-2xs font-black'
                   : 'text-text-muted hover:text-text-main'

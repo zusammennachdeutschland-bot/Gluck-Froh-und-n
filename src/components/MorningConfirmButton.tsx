@@ -50,11 +50,17 @@ export const MorningConfirmButton: React.FC = () => {
   // check) without waiting for a data-driven re-render. The interval
   // is cheap (one date-string compare) and cleared on unmount.
   const [todayStr, setTodayStr] = useState(() => getLocalDateStr());
+  // FIX165-A (final review 21 P3): eligibility is time-dependent
+  // (filterMorningLessons drops lessons past start+grace), but the
+  // memo below had no time dependency — the button/badge never aged
+  // out while Home sat idle. Bump a tick on the same 30s interval.
+  const [minuteTick, setMinuteTick] = useState(0);
 
   useEffect(() => {
     const id = window.setInterval(() => {
       const now = getLocalDateStr();
       setTodayStr((prev) => (prev === now ? prev : now));
+      setMinuteTick((v) => v + 1);
     }, 30_000);
     return () => window.clearInterval(id);
   }, []);
@@ -69,6 +75,7 @@ export const MorningConfirmButton: React.FC = () => {
     // sentTick is read only through the dependency list: each morning send
     // forces this memo to recompute from the fresh sent record.
     void sentTick;
+    void minuteTick; // FIX165-A: re-check eligibility as time passes
     const todaysLessons = getLessonsForDate(
       todayStr,
       lessons || [],
@@ -89,7 +96,7 @@ export const MorningConfirmButton: React.FC = () => {
       remaining: getMorningRemainingCount(eligible, students || [], sent),
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [lessons, groups, students, groupWeeklySessions, todayStr, sentTick]);
+  }, [lessons, groups, students, groupWeeklySessions, todayStr, sentTick, minuteTick]);
 
   if (done) return null;
 

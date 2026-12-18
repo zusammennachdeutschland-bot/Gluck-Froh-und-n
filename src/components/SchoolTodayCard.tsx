@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useApp } from '../context/AppContext';
-import { getSchoolSettings, calculatePeriodsTimings, parseTimeToMinutes } from '../utils/schoolUtils';
+import { getSchoolSettings, calculatePeriodsTimings, parseTimeToMinutes, getMergedDayScheduleItems } from '../utils/schoolUtils';
 import { Clock, ChevronRight, CheckCircle2, Calendar, BookOpen, AlertCircle, MessageSquare, Plus, Edit3 } from 'lucide-react';
 import { SchoolLessonNotesModal } from './SchoolLessonNotesModal';
 
@@ -60,13 +60,41 @@ export const SchoolTodayCard: React.FC = () => {
     const currentSettings = getSchoolSettings(profile);
     const dayKey = cairoNow.dayOfWeekStr;
     const isDayActive = currentSettings.presence[dayKey]?.active;
+    const calculatedPeriods = calculatePeriodsTimings(currentSettings.periodSettings);
 
-    // Retrieve today's school records
-    const todayRecords = currentSettings.schedule[dayKey] || [];
-    const scheduledRecords = todayRecords.filter(r => r.subjectName || r.className);
+    // Review20 fix2 (army25 #10): merge own custom sessions — a day
+    // whose only lesson is custom-timed hid the card, a current
+    // custom session never showed as "now", and the header count
+    // (raw records incl. period-0 mirrors) disagreed with the rows.
+    const hodIdentity = {
+      legacyIds: [profile?.id],
+      names: [(currentSettings as any).hodName, profile?.displayName, (profile as any)?.name]
+    };
+    const knownTeacherIds = ((currentSettings as any).teachers || []).map((x: any) => x.id);
+    const merged = getMergedDayScheduleItems(
+      currentSettings.schedule[dayKey] || [],
+      currentSettings.customTimedSessions,
+      dayKey,
+      calculatedPeriods,
+      'hod',
+      knownTeacherIds,
+      hodIdentity
+    );
+    const timeline = merged.map(item => ({
+      period: {
+        periodNumber: item.periodNumber || 0,
+        startTime: item.startTime,
+        endTime: item.endTime
+      },
+      record: { className: item.className, subjectName: item.subjectName },
+      isFilled: true,
+      isCustom: item.type === 'custom_session',
+      startMin: parseTimeToMinutes(item.startTime),
+      endMin: parseTimeToMinutes(item.endTime)
+    }));
+    const filledTimeline = timeline;
 
-    // If there is no schedule or it's empty, do not show the card
-    if (!isDayActive || scheduledRecords.length === 0) {
+    if (filledTimeline.length === 0) {
       return {
         showCard: false,
         totalClassesToday: 0,
@@ -80,27 +108,6 @@ export const SchoolTodayCard: React.FC = () => {
         filledTimeline: []
       };
     }
-
-    // Get calculated periods
-    const calculatedPeriods = calculatePeriodsTimings(currentSettings.periodSettings);
-
-    // Build timeline matching scheduled lessons
-    const timeline = calculatedPeriods.map(period => {
-      const record = todayRecords.find(r => r.periodNumber === period.periodNumber);
-      const isFilled = record && (record.subjectName || record.className);
-      const startMin = parseTimeToMinutes(period.startTime);
-      const endMin = parseTimeToMinutes(period.endTime);
-
-      return {
-        period,
-        record,
-        isFilled: !!isFilled,
-        startMin,
-        endMin
-      };
-    });
-
-    const filledTimeline = timeline.filter(item => item.isFilled);
 
     // Classify lessons based on cairoNow.currentMinutes
     const currentMinutes = cairoNow.currentMinutes;
@@ -144,7 +151,7 @@ export const SchoolTodayCard: React.FC = () => {
 
     // Calculate unique classes/groups for today
     const uniqueClasses = new Set<string>();
-    scheduledRecords.forEach(r => {
+    filledTimeline.forEach(item => { const r = item.record;
       if (r.className && r.className.trim()) {
         uniqueClasses.add(r.className.trim());
       }
@@ -161,7 +168,7 @@ export const SchoolTodayCard: React.FC = () => {
     return {
       showCard: true,
       totalClassesToday: uniqueClasses.size,
-      totalLessonsToday: scheduledRecords.length,
+      totalLessonsToday: filledTimeline.length,
       currentLesson: currentItem || null,
       upcomingLessons: upcomingItems,
       completedLessons: completedItems,
@@ -183,12 +190,11 @@ export const SchoolTodayCard: React.FC = () => {
         map.set(n.periodNumber, (map.get(n.periodNumber) || 0) + 1);
       }
       if (n.type === 'class' && n.className) {
-        // Also associate with any period that has this class today
-        filledTimeline.forEach(item => {
-          if (item.record?.className && item.record.className.trim().toLowerCase() === n.className?.trim().toLowerCase()) {
-            map.set(item.period.periodNumber, (map.get(item.period.periodNumber) || 0) + 1);
-          }
-        });
+        // Review20 fix2 (army25 #10): badge the first row of that
+        // class only — every period row was inflated by the same note.
+        const first = filledTimeline.find(item =>
+          item.record?.className && item.record.className.trim().toLowerCase() === n.className?.trim().toLowerCase());
+        if (first) map.set(first.period.periodNumber, (map.get(first.period.periodNumber) || 0) + 1);
       }
     });
 
@@ -218,17 +224,17 @@ export const SchoolTodayCard: React.FC = () => {
     <>
       <div
         onClick={() => setActiveTab('schoolSchedule')}
-        className="bg-surface border border-surface-border rounded-xl p-2 sm:p-2.5 shadow-2xs space-y-1.5 hover:bg-slate-50/50 dark:hover:bg-slate-800/40 transition-all cursor-pointer text-start"
+        className="bg-surface border border-surface-border rounded-xl p-2.5 shadow-2xs space-y-1.5 hover:bg-slate-50/50 dark:hover:bg-slate-800/40 transition-all cursor-pointer text-start"
         id="school-today-card"
       >
         {/* 1. Header Block */}
-        <div className="flex items-center justify-between pb-1.5 border-b border-surface-border/60">
-          <div className="flex items-center gap-1.5">
+        <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-surface-border/60">
+          <div className="flex items-center gap-1.5 min-w-0">
             <span className="text-xs">🏫</span>
-            <h3 className="text-xs font-black text-text-main tracking-wider uppercase">
+            <h3 className="text-xs font-black text-text-main tracking-wider uppercase truncate">
               {_t('مدرستي اليوم', 'My School Today', 'Meine Schule heute')}
             </h3>
-            <span className="text-[9px] text-text-muted font-bold px-1.5 py-0.5 rounded bg-surface-hover">
+            <span className="text-[9px] text-text-muted font-bold px-1.5 py-0.5 rounded bg-surface-hover shrink-0 whitespace-nowrap">
               {_t(
                 `${totalClassesToday} فصول • ${totalLessonsToday} حصص`,
                 `${totalClassesToday} Classes • ${totalLessonsToday} Lessons`,
@@ -255,8 +261,8 @@ export const SchoolTodayCard: React.FC = () => {
         {/* 2. Compact Rows Block */}
         <div className="space-y-1">
           {filledTimeline.map((item, idx) => {
-            const isCurrent = currentLesson?.period.periodNumber === item.period.periodNumber;
-            const isUpcoming = upcomingLessons.some(u => u.period.periodNumber === item.period.periodNumber);
+            const isCurrent = !!currentLesson && currentLesson.period.periodNumber === item.period.periodNumber && currentLesson.period.startTime === item.period.startTime;
+            const isUpcoming = upcomingLessons.some(u => u.period.periodNumber === item.period.periodNumber && u.period.startTime === item.period.startTime);
             const notesCount = notesCountMap.get(item.period.periodNumber) || 0;
             
             let statusDot = <span className="w-1.5 h-1.5 rounded-full bg-slate-300 dark:bg-slate-700 shrink-0" />;
@@ -265,7 +271,7 @@ export const SchoolTodayCard: React.FC = () => {
             
             if (isCurrent) {
               statusDot = <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />;
-              rowBg = "bg-emerald-500/10 dark:bg-emerald-500/10 px-2 py-1 rounded-lg border border-emerald-500/20";
+              rowBg = "bg-emerald-500/10 dark:bg-emerald-500/10 rounded-lg border border-emerald-500/20";
               textStyle = "text-text-main font-black";
             } else if (isUpcoming) {
               statusDot = <span className="w-1.5 h-1.5 rounded-full bg-primary shrink-0" />;
@@ -282,7 +288,9 @@ export const SchoolTodayCard: React.FC = () => {
                 <div className="flex items-center gap-1.5 min-w-0">
                   {statusDot}
                   <div className="text-[10px] font-black text-primary font-mono">
-                    {_t(`ح${item.period.periodNumber}`, `P${item.period.periodNumber}`, `S${item.period.periodNumber}`)}
+                    {(item as any).isCustom && !item.period.periodNumber
+                      ? _t('مخصص', 'Custom', 'Spez.')
+                      : _t(`ح${item.period.periodNumber}`, `P${item.period.periodNumber}`, `S${item.period.periodNumber}`)}
                   </div>
                   <div className={`text-xs truncate ${textStyle}`}>
                     {item.record?.className ? (

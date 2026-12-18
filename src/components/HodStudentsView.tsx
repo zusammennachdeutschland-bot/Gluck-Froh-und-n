@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { 
   Users, Search, Plus, Trash2, Edit3, Sparkles, Upload, 
   X, Copy, RefreshCw, CheckCircle2, Bus, GraduationCap, 
@@ -172,19 +172,22 @@ export const HodStudentsView: React.FC = () => {
     loadGermanStudents();
   }, []);
 
-  // Save persistence
+  // Review20 fix2 (army25 #8): merge against latest profile after
+  // the await — stale spread reverted concurrent schoolSettings writes.
+  const profileRef = useRef(profile);
+  profileRef.current = profile;
   const persistStudents = async (updated: HodGermanStudent[]) => {
     setStudents(updated);
     try {
       await storage.setItem('hod_german_students', updated);
-      if (profile && profile.schoolSettings && updateProfile) {
+      const latest = profileRef.current;
+      if (latest && latest.schoolSettings && updateProfile) {
         updateProfile({
-          ...profile,
           schoolSettings: {
-            ...profile.schoolSettings,
+            ...latest.schoolSettings,
             germanStudents: updated,
           },
-        });
+        } as any);
       }
     } catch (err) {
       console.error('Error persisting german students:', err);
@@ -1459,10 +1462,10 @@ export const HodStudentsView: React.FC = () => {
             </div>
           </div>
         ) : (
-          <div className="max-h-[620px] overflow-y-auto scrollbar-thin">
+          <div className="max-h-[620px] overflow-auto scrollbar-thin">
             {/* Selection Toolbar Banner */}
             {selectedStudentIds.length > 0 && (
-              <div className="bg-primary/10 border-b border-primary/20 px-3 py-2 flex items-center justify-between gap-2 flex-wrap text-xs sticky top-0 z-20 backdrop-blur-md">
+              <div className="bg-primary/10 border-b border-primary/20 px-3 py-2 flex items-center justify-between gap-2 flex-wrap text-xs sticky top-0 start-0 z-30 backdrop-blur-md w-full">
                 <div className="flex items-center gap-2">
                   <span className="px-2 py-0.5 bg-primary text-white rounded-md font-black text-[11px]">
                     {selectedStudentIds.length}
@@ -1504,15 +1507,15 @@ export const HodStudentsView: React.FC = () => {
               </div>
             )}
 
-            <table className="w-full text-right border-collapse text-[11px]">
+            <table className="w-full min-w-[680px] text-right border-collapse text-[11px]">
               {/* Sticky Header */}
-              <thead className="sticky top-0 z-10 bg-surface-hover/95 backdrop-blur border-b border-surface-border text-[11px] font-bold text-text-muted uppercase tracking-wider">
+              <thead style={{ top: selectedStudentIds.length > 0 ? 52 : 0 }} className="sticky z-10 bg-surface-hover/95 backdrop-blur border-b border-surface-border text-[11px] font-bold text-text-muted uppercase tracking-wider">
                 <tr>
                   {/* Select All Checkbox */}
                   <th className="py-2 px-2 text-center w-8 border-r border-surface-border/50">
                     <button
                       onClick={handleToggleSelectAll}
-                      className="text-text-muted hover:text-primary transition-colors cursor-pointer"
+                      className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center text-text-muted hover:text-primary transition-colors cursor-pointer"
                       title={_t('تحديد/إلغاء تحديد الكل', 'Toggle Select All', 'Alle auswählen')}
                     >
                       {isAllFilteredSelected ? (
@@ -1596,7 +1599,8 @@ export const HodStudentsView: React.FC = () => {
                       <td className="py-1.5 px-2 text-center border-r border-surface-border/40">
                         <button
                           onClick={() => handleToggleSelectRow(s.id)}
-                          className="text-text-muted hover:text-primary transition-colors cursor-pointer"
+                          aria-label={_t('تحديد الطالب', 'Select student', 'Schüler auswählen')}
+                          className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center text-text-muted hover:text-primary transition-colors cursor-pointer"
                         >
                           {isSelected ? (
                             <CheckSquare className="w-4 h-4 text-primary" />
@@ -1695,7 +1699,7 @@ export const HodStudentsView: React.FC = () => {
                       </td>
 
                       {/* English Name (nameEn) */}
-                      <td className="py-1.5 px-3 font-semibold text-text-main/90 border-r border-surface-border/40 ltr text-left">
+                      <td dir="ltr" className="py-1.5 px-3 font-semibold text-text-main/90 border-r border-surface-border/40 text-left">
                         <span className="truncate max-w-[180px] sm:max-w-none">{s.nameEn || s.nameAr}</span>
                       </td>
 
@@ -1734,7 +1738,7 @@ export const HodStudentsView: React.FC = () => {
                         <div className="flex items-center justify-center gap-1 opacity-90 group-hover:opacity-100 transition-opacity">
                           <button
                             onClick={() => handleCopyStudentRow(s)}
-                            className="p-1 hover:bg-surface-border text-text-muted hover:text-text-main rounded transition-all cursor-pointer"
+                            className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] p-1 hover:bg-surface-border text-text-muted hover:text-text-main rounded transition-all cursor-pointer"
                             title={_t('نسخ الصف', 'Copy row', 'Zeile kopieren')}
                           >
                             <Copy className="w-3.5 h-3.5" />
@@ -1751,7 +1755,7 @@ export const HodStudentsView: React.FC = () => {
                           </button>
                           <button
                             onClick={() => handleOpenEdit(s)}
-                            className="p-1 hover:bg-primary/10 text-text-muted hover:text-primary rounded transition-all cursor-pointer"
+                            className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] p-1 hover:bg-primary/10 text-text-muted hover:text-primary rounded transition-all cursor-pointer"
                             title={_t('تعديل', 'Edit', 'Bearbeiten')}
                           >
                             <Edit3 className="w-3.5 h-3.5" />
@@ -1760,7 +1764,7 @@ export const HodStudentsView: React.FC = () => {
                           {/* DELETE BUTTON (Triggers custom confirm modal to guarantee smooth execution without window.confirm blockage) */}
                           <button
                             onClick={() => setStudentToDelete(s)}
-                            className="p-1 hover:bg-rose-500/10 text-rose-600 hover:text-rose-700 dark:text-rose-400 rounded transition-all cursor-pointer"
+                            className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] p-1 hover:bg-rose-500/10 text-rose-600 hover:text-rose-700 dark:text-rose-400 rounded transition-all cursor-pointer"
                             title={_t('حذف الطالب', 'Delete student', 'Schüler löschen')}
                           >
                             <Trash2 className="w-3.5 h-3.5" />
@@ -1835,7 +1839,7 @@ export const HodStudentsView: React.FC = () => {
                   <select
                     value={targetDeleteClass}
                     onChange={e => setTargetDeleteClass(e.target.value)}
-                    className="flex-1 px-2 py-1 bg-surface-hover border border-surface-border rounded-xl text-[11px] font-bold text-text-main focus:outline-none focus:ring-1 focus:ring-primary cursor-pointer"
+                    className="flex-1 min-w-0 min-h-[44px] px-2 py-1 bg-surface-hover border border-surface-border rounded-xl text-[11px] font-bold text-text-main focus:outline-none focus:ring-1 focus:ring-primary cursor-pointer"
                   >
                     {uniqueClasses.length === 0 && <option value="">{_t('لا توجد فصول', 'No classes', 'Keine Klassen')}</option>}
                     {uniqueClasses.map(c => {
@@ -1867,7 +1871,7 @@ export const HodStudentsView: React.FC = () => {
                   <select
                     value={targetDeleteGrade}
                     onChange={e => setTargetDeleteGrade(e.target.value)}
-                    className="flex-1 px-2 py-1 bg-surface-hover border border-surface-border rounded-xl text-[11px] font-bold text-text-main focus:outline-none focus:ring-1 focus:ring-primary cursor-pointer"
+                    className="flex-1 min-w-0 min-h-[44px] px-2 py-1 bg-surface-hover border border-surface-border rounded-xl text-[11px] font-bold text-text-main focus:outline-none focus:ring-1 focus:ring-primary cursor-pointer"
                   >
                     {uniqueGrades.length === 0 && <option value="">{_t('لا توجد صفوف', 'No grades', 'Keine Stufen')}</option>}
                     {uniqueGrades.map(g => {
@@ -1940,7 +1944,7 @@ export const HodStudentsView: React.FC = () => {
       {/* ================= MODAL: CONFIRM SINGLE STUDENT DELETE ================= */}
       {studentToDelete && (
         <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-2.5 animate-fade-in">
-          <div className="bg-surface border border-surface-border rounded-xl max-w-md w-full p-2.5 sm:p-3 shadow-2xl space-y-2 my-auto">
+          <div className="bg-surface border border-surface-border rounded-xl max-w-md w-full p-2.5 sm:p-3 shadow-2xl space-y-2 my-auto max-h-[92dvh] overflow-y-auto overscroll-contain">
             <div className="flex items-center gap-1.5 text-rose-600">
               <div className="w-10 h-10 rounded-xl bg-rose-500/10 flex items-center justify-center border border-rose-500/20 shrink-0">
                 <Trash2 className="w-3.5 h-3.5" />
@@ -1960,7 +1964,7 @@ export const HodStudentsView: React.FC = () => {
                 <span>{studentToDelete.gender === 'Boy' ? '👦' : '👧'}</span>
                 <span>{studentToDelete.nameAr}</span>
               </div>
-              <div className="text-text-muted ltr text-left font-semibold">
+              <div dir="ltr" className="text-text-muted text-left font-semibold">
                 {studentToDelete.nameEn}
               </div>
               <div className="flex items-center gap-2 pt-1 text-[11px] font-bold text-text-muted">
@@ -1993,7 +1997,7 @@ export const HodStudentsView: React.FC = () => {
       {/* ================= MODAL 1: EXTERNAL AI PROMPT GENERATOR & PASTE DATA ================= */}
       {isPromptModalOpen && (
         <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-2.5 animate-fade-in overflow-y-auto">
-          <div className="bg-surface border border-surface-border rounded-xl max-w-2xl w-full p-3 sm:p-4 shadow-2xl space-y-3 my-auto max-h-[92vh] overflow-y-auto">
+          <div className="bg-surface border border-surface-border rounded-xl max-w-2xl w-full p-3 sm:p-4 shadow-2xl space-y-3 my-auto max-h-[92dvh] overflow-y-auto">
             {/* Modal Header */}
             <div className="flex items-center justify-between pb-2.5 border-b border-surface-border">
               <div className="flex items-center gap-2">
@@ -2161,7 +2165,7 @@ export const HodStudentsView: React.FC = () => {
                 </button>
               </div>
 
-              <div className="p-2.5 bg-surface-hover/90 border border-surface-border rounded-xl text-[10px] sm:text-[10.5px] font-mono text-text-main leading-relaxed relative group ltr text-left select-all max-h-36 overflow-y-auto">
+              <div dir="ltr" className="p-2.5 bg-surface-hover/90 border border-surface-border rounded-xl text-[10px] sm:text-[10.5px] font-mono text-text-main leading-relaxed relative group text-left select-all max-h-36 overflow-y-auto">
                 {activePromptText}
               </div>
 
@@ -2248,7 +2252,7 @@ export const HodStudentsView: React.FC = () => {
       {/* ================= MODAL 3: ADD / EDIT STUDENT ================= */}
       {isAddEditModalOpen && (
         <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-2.5 animate-fade-in overflow-y-auto">
-          <div className="bg-surface border border-surface-border rounded-xl max-w-md w-full p-2.5 sm:p-3 shadow-2xl space-y-2 my-auto">
+          <div className="bg-surface border border-surface-border rounded-xl max-w-md w-full p-2.5 sm:p-3 shadow-2xl space-y-2 my-auto max-h-[92dvh] overflow-y-auto overscroll-contain">
             {/* Modal Header */}
             <div className="flex items-center justify-between pb-2.5 border-b border-surface-border">
               <h3 className="text-[11px] font-black text-text-main flex items-center gap-2">
@@ -2288,7 +2292,7 @@ export const HodStudentsView: React.FC = () => {
                   value={studentForm.nameEn}
                   onChange={e => setStudentForm({ ...studentForm, nameEn: e.target.value })}
                   placeholder={_t('e.g., Ahmed Mahmoud Elabd', 'e.g., Ahmed Mahmoud Elabd', 'z.B. Ahmed Mahmoud Elabd')}
-                  className="w-full px-2 py-1 bg-surface-hover border border-surface-border rounded-xl text-[11px] font-bold text-text-main focus:outline-none focus:ring-1 focus:ring-primary ltr text-left font-mono"
+                  dir="ltr" className="w-full px-2 py-1 bg-surface-hover border border-surface-border rounded-xl text-[11px] font-bold text-text-main focus:outline-none focus:ring-1 focus:ring-primary text-left font-mono"
                 />
               </div>
 
@@ -2504,7 +2508,7 @@ export const HodStudentsView: React.FC = () => {
       {/* STUDENT ACTION PLAN EMBEDDED MODAL */}
       {selectedStudentForActionPlanModal && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 animate-fade-in overflow-y-auto">
-          <div className="bg-surface border border-surface-border rounded-xl w-full max-w-3xl p-3 shadow-2xl space-y-2 max-h-[90vh] flex flex-col my-auto">
+          <div className="bg-surface border border-surface-border rounded-xl w-full max-w-3xl p-3 shadow-2xl space-y-2 max-h-[90dvh] flex flex-col my-auto">
             <div className="flex items-center justify-between border-b border-surface-border pb-3">
               <div className="flex items-center gap-2">
                 <span className="p-2 bg-amber-500/10 text-amber-600 rounded-xl">
@@ -2546,7 +2550,7 @@ export const HodStudentsView: React.FC = () => {
       {/* SINGLE STUDENT MOVE TO CLASS MODAL */}
       {studentToMove && (
         <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 animate-fade-in">
-          <div className="bg-surface border border-surface-border rounded-2xl max-w-md w-full p-4 sm:p-5 shadow-2xl space-y-4 animate-scale-up">
+          <div className="bg-surface border border-surface-border rounded-2xl max-w-md w-full p-4 sm:p-5 shadow-2xl space-y-4 animate-scale-up max-h-[90dvh] overflow-y-auto">
             <div className="flex items-center justify-between pb-3 border-b border-surface-border">
               <div className="flex items-center gap-2.5">
                 <div className="w-9 h-9 rounded-xl bg-blue-500/10 text-blue-600 flex items-center justify-center border border-blue-500/20">
@@ -2646,7 +2650,7 @@ export const HodStudentsView: React.FC = () => {
       {/* BULK MOVE STUDENTS TO CLASS MODAL */}
       {isBulkMoveModalOpen && (
         <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 animate-fade-in">
-          <div className="bg-surface border border-surface-border rounded-2xl max-w-md w-full p-4 sm:p-5 shadow-2xl space-y-4 animate-scale-up">
+          <div className="bg-surface border border-surface-border rounded-2xl max-w-md w-full p-4 sm:p-5 shadow-2xl space-y-4 animate-scale-up max-h-[90dvh] overflow-y-auto">
             <div className="flex items-center justify-between pb-3 border-b border-surface-border">
               <div className="flex items-center gap-2.5">
                 <ArrowRightLeft className="w-6 h-6 text-primary shrink-0" />
@@ -2751,7 +2755,7 @@ export const HodStudentsView: React.FC = () => {
       {/* MOVE WHOLE CLASS TO ANOTHER CLASS MODAL */}
       {classToMoveFrom && (
         <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 animate-fade-in">
-          <div className="bg-surface border border-surface-border rounded-2xl max-w-md w-full p-4 sm:p-5 shadow-2xl space-y-4 animate-scale-up">
+          <div className="bg-surface border border-surface-border rounded-2xl max-w-md w-full p-4 sm:p-5 shadow-2xl space-y-4 animate-scale-up max-h-[90dvh] overflow-y-auto">
             <div className="flex items-center justify-between pb-3 border-b border-surface-border">
               <div className="flex items-center gap-2.5">
                 <ArrowRightLeft className="w-6 h-6 text-primary shrink-0" />

@@ -12,7 +12,7 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({ onClose 
   
   return (
     <div onClick={onClose} className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center pt-[max(24px,env(safe-area-inset-top,24px))] p-0 sm:p-4 pb-0">
-      <div onClick={(e) => e.stopPropagation()} className="bg-surface border border-surface-border rounded-t-[28px] sm:rounded-2xl pb-safe-bottom sm:pb-0 mb-0 w-full max-w-md shadow-2xl overflow-hidden animate-scale-up flex flex-col max-h-[85vh]">
+      <div role="dialog" aria-modal="true" aria-label={t('notifications_title')} onClick={(e) => e.stopPropagation()} className="bg-surface border border-surface-border rounded-t-[28px] sm:rounded-2xl pb-safe-bottom sm:pb-0 mb-0 w-full max-w-md shadow-2xl overflow-hidden animate-scale-up flex flex-col max-h-[85dvh]">
         <div data-sheet-handle className="w-12 h-1.5 bg-slate-200 dark:bg-slate-800 rounded-full mx-auto mt-2.5 mb-1 sm:hidden shrink-0" />
         
         {/* Header */}
@@ -23,24 +23,24 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({ onClose 
             </div>
             <h2 className="text-xs sm:text-base font-black text-text-main">{t('notifications_title')}</h2>
           </div>
-          <button onClick={onClose} className="p-1 sm:p-1.5 hover:bg-surface-hover rounded-full cursor-pointer text-text-muted hover:text-text-main transition-colors shrink-0">
+          <button aria-label={t('close')} onClick={onClose} className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center p-1 sm:p-1.5 hover:bg-surface-hover rounded-full cursor-pointer text-text-muted hover:text-text-main transition-colors shrink-0">
             <X className="w-4 h-4 sm:w-5 sm:h-5" />
           </button>
         </div>
 
         {/* Actions Bar */}
         {notifications.length > 0 && (
-          <div className="bg-surface-hover/80 px-4 py-3 border-b border-surface-border flex items-center justify-between text-xs shrink-0">
+          <div className="bg-surface-hover/80 px-4 py-1 border-b border-surface-border flex items-center justify-between text-xs shrink-0">
             <button
               onClick={markAllNotificationsRead}
-              className="text-primary font-bold hover:underline flex items-center gap-1.5 cursor-pointer"
+              className="min-h-[44px] px-2 -mx-2 text-primary font-bold hover:underline inline-flex items-center gap-1.5 cursor-pointer"
             >
               <CheckCheck className="w-4 h-4" />
               <span>{t('auto_mark_all_as_read')}</span>
             </button>
             <button
               onClick={clearAllNotifications}
-              className="text-red-500 font-bold hover:underline flex items-center gap-1.5 cursor-pointer"
+              className="min-h-[44px] px-2 -mx-2 text-red-500 font-bold hover:underline inline-flex items-center gap-1.5 cursor-pointer"
             >
               <Trash2 className="w-4 h-4" />
               <span>{t('auto_clear_all')}</span>

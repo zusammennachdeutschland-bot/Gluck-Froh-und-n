@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useApp } from '../context/AppContext';
 import { useLocalToast } from '../shared/useLocalToast';
+import { copyText } from '../shared/clipboard';
 import { AppLanguage, Lesson } from '../types';
 import {
   User,
@@ -53,7 +54,7 @@ import { SmartBackupCenter } from './SmartBackupCenter';
 import { DataHealthCenterModal } from './DataHealthCenterModal';
 import { SchoolSettingsSection } from './SchoolSettingsSection';
 import { TeacherProfileSection } from './TeacherProfileSection';
-import { COLOR_FAMILIES, getContrastTextColor } from '../utils/colorUtils';
+import { COLOR_FAMILIES, getContrastTextColor, localizedShadeName } from '../utils/colorUtils';
 import { Capacitor } from '@capacitor/core';
 import {
   buildWhatsAppUrl, whatsAppLinkTarget,
@@ -318,17 +319,18 @@ export const SettingsView: React.FC = () => {
         setShowDataHealthCenterModal(false);
         return;
       }
-      if (
-        isContactsModalOpen ||
-        biweeklyCleanupPreview !== null ||
-        isColorPickerModalOpen ||
-        isManagingMessages ||
-        isAddMsgModalOpen ||
-        editingMsg !== null ||
-        deletingMsgId !== null ||
-        showRestoreDefaultsConfirm
-      ) {
-        return;
+      // Fix165-L: these overlays/inline states have no X/data-dismissable,
+      // so App's generic fallback cannot close them — returning here used
+      // to dump the user Home and lose the draft. Close topmost one,
+      // preserving newMsgText/editingMsg drafts.
+      if (biweeklyCleanupPreview !== null) { event.preventDefault(); setBiweeklyCleanupPreview(null); return; }
+      if (showRestoreDefaultsConfirm) { event.preventDefault(); setShowRestoreDefaultsConfirm(false); return; }
+      if (isAddMsgModalOpen) { event.preventDefault(); setIsAddMsgModalOpen(false); return; }
+      if (deletingMsgId !== null) { event.preventDefault(); setDeletingMsgId(null); return; }
+      if (editingMsg !== null) { event.preventDefault(); setEditingMsg(null); return; }
+      if (isManagingMessages) { event.preventDefault(); setIsManagingMessages(false); return; }
+      if (isContactsModalOpen || isColorPickerModalOpen) {
+        return; // these have a real dismiss path; generic fallback closes
       }
       if (activeCategory === null && searchQuery) {
         event.preventDefault();
@@ -354,7 +356,7 @@ export const SettingsView: React.FC = () => {
   // a handled no-op, never a cancel under the running wipe.
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    if (!showClearConfirm && !showRestoreDefaultsConfirm && biweeklyCleanupPreview === null) return;
+    if (!showClearConfirm && !showRestoreDefaultsConfirm && biweeklyCleanupPreview === null && !isAddMsgModalOpen) return; // Fix165-L
     const onEscape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
       // A drill-in page over Settings (confirm hidden beneath it) or
@@ -374,13 +376,15 @@ export const SettingsView: React.FC = () => {
         if (!isWiping && !wipingRef.current) setShowClearConfirm(false);
       } else if (showRestoreDefaultsConfirm) {
         setShowRestoreDefaultsConfirm(false);
+      } else if (isAddMsgModalOpen) {
+        setIsAddMsgModalOpen(false); // draft kept in state
       }
     };
     window.addEventListener('keydown', onEscape);
     return () => {
       window.removeEventListener('keydown', onEscape);
     };
-  }, [showClearConfirm, showRestoreDefaultsConfirm, biweeklyCleanupPreview, isWiping]);
+  }, [showClearConfirm, showRestoreDefaultsConfirm, biweeklyCleanupPreview, isWiping, isAddMsgModalOpen]);
 
   // Payment Profile Fields
   const [phone, setPhone] = useState(profile.phone || '');
@@ -802,7 +806,7 @@ export const SettingsView: React.FC = () => {
           )}
 
           <div className="min-w-0 flex-1">
-            <h2 className="text-sm sm:text-base font-black text-text-main truncate leading-tight">
+            <h2 className="text-sm sm:text-base font-black text-text-main leading-tight break-words">
               {title}
             </h2>
             {subtitle && (
@@ -836,7 +840,7 @@ export const SettingsView: React.FC = () => {
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder={_t('دوّر على إعداد…', 'Search settings…', 'Einstellung suchen…')}
               aria-label={_t('دوّر على إعداد…', 'Search settings…', 'Einstellung suchen…')}
-              className="flex-1 min-w-0 bg-transparent outline-none text-sm font-semibold text-text-main placeholder:text-text-muted"
+              className="flex-1 min-w-0 min-h-[44px] bg-transparent outline-none text-sm font-semibold text-text-main placeholder:text-text-muted"
             />
             {searchQuery && (
               <button type="button" onClick={() => setSearchQuery('')} aria-label={_t('مسح البحث', 'Clear search', 'Suche löschen')} className="min-h-[44px] min-w-[44px] flex items-center justify-center text-text-muted cursor-pointer">
@@ -844,10 +848,10 @@ export const SettingsView: React.FC = () => {
               </button>
             )}
           </label>
-          <div className="flex items-center justify-between gap-2 bg-primary-soft/70 border border-primary-border/50 rounded-2xl px-2 py-1 text-[11px] font-bold text-primary">
-            <button type="button" onClick={() => setActiveCategory('sync')} className="min-h-[44px] px-2 flex items-center gap-1 cursor-pointer">{syncStatusText}</button>
-            <button type="button" onClick={() => setActiveCategory('backup')} className="min-h-[44px] px-2 flex items-center cursor-pointer">{lastBackupText}</button>
-            <button type="button" onClick={() => setActiveCategory('about')} className="min-h-[44px] px-2 flex items-center cursor-pointer">{_t('تحديث البرنامج', 'App update', 'App-Update')}</button>
+          <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 bg-primary-soft/70 border border-primary-border/50 rounded-2xl px-2 py-1 text-[11px] font-bold text-primary">
+            <button type="button" onClick={() => setActiveCategory('sync')} className="min-h-[44px] min-w-0 px-2 flex items-center justify-center gap-1 cursor-pointer text-center">{syncStatusText}</button>
+            <button type="button" onClick={() => setActiveCategory('backup')} className="min-h-[44px] min-w-0 px-2 flex items-center justify-center cursor-pointer text-center">{lastBackupText}</button>
+            <button type="button" onClick={() => setActiveCategory('about')} className="min-h-[44px] min-w-0 px-2 flex items-center justify-center cursor-pointer text-center">{_t('تحديث البرنامج', 'App update', 'App-Update')}</button>
           </div>
         </div>
 
@@ -902,7 +906,7 @@ export const SettingsView: React.FC = () => {
                             {item.title}
                           </span>
                           {(item.metaText || item.showAccentDot) && (
-                            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-text-muted tabular-nums shrink-0 max-w-[110px] truncate">
+                            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-text-muted tabular-nums shrink-0 max-w-[72px] sm:max-w-[110px] truncate">
                               {item.showAccentDot && (
                                 <span
                                   className="w-2.5 h-2.5 rounded-full border border-surface-border shrink-0"
@@ -1011,7 +1015,7 @@ export const SettingsView: React.FC = () => {
 
           </div>
         ) : (
-          <div className="animate-fade-in bg-surface rounded-2xl border border-surface-border shadow-2xs p-3.5 sm:p-5 min-h-[55vh]">
+          <div className="animate-fade-in bg-surface rounded-2xl border border-surface-border shadow-2xs p-3.5 sm:p-5 lg:min-h-[55vh]">
             {/* ==========================================
                 SUBPAGE: INTEGRATIONS (ZOOM + CALENDAR + GRAIN)
             ========================================== */}
@@ -1187,6 +1191,7 @@ export const SettingsView: React.FC = () => {
                         <button
                           key={langItem.id}
                           type="button"
+                          aria-pressed={isSelected}
                           onClick={() => {
                             if (language !== langItem.id) {
                               setLanguage(langItem.id);
@@ -1224,12 +1229,12 @@ export const SettingsView: React.FC = () => {
                     </h3>
                     <span className="text-[11px] text-text-muted font-medium">
                       {theme === 'amoled'
-                        ? '100% OLED Black'
+                        ? _t('أسود OLED كامل 100%', '100% OLED Black', '100% OLED-Schwarz')
                         : theme === 'dark'
-                        ? 'Midnight Slate'
+                        ? _t('أردوازي منتصف الليل', 'Midnight Slate', 'Mitternachts-Schiefer')
                         : theme === 'tinted'
                         ? _t('أورا ملوّنة متناسقة', 'Tinted Aura', 'Farbig Weich')
-                        : 'Clean Light'}
+                        : _t('فاتح نظيف', 'Clean Light', 'Helles Klar')}
                     </span>
                   </div>
 
@@ -1241,6 +1246,7 @@ export const SettingsView: React.FC = () => {
                         <button
                           key={mode.id}
                           type="button"
+                          aria-pressed={isSelected}
                           onClick={() => setTheme(mode.id)}
                           className={`min-h-[44px] p-2.5 rounded-xl font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer border ${
                             isSelected
@@ -1269,7 +1275,7 @@ export const SettingsView: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => setIsColorPickerModalOpen(true)}
-                      className="min-h-[36px] flex items-center gap-1.5 px-3 py-1.5 bg-primary-soft hover:bg-primary/20 text-primary border border-primary-border rounded-xl text-xs font-bold transition-all active:scale-95 cursor-pointer"
+                      className="min-h-[44px] flex items-center gap-1.5 px-3 py-1.5 bg-primary-soft hover:bg-primary/20 text-primary border border-primary-border rounded-xl text-xs font-bold transition-all active:scale-95 cursor-pointer"
                     >
                       <Palette className="w-3.5 h-3.5" />
                       <span>{_t('منتقي الألوان المخصص', 'Custom Color Picker', 'Farbauswahl')}</span>
@@ -1282,13 +1288,15 @@ export const SettingsView: React.FC = () => {
                       type="button"
                       onClick={() => setActiveFamilyTab('all')}
                       title={_t('جميع العائلات', 'All Families', 'Alle Familien')}
-                      className={`w-9 h-9 rounded-xl text-sm font-bold flex items-center justify-center transition-all cursor-pointer border ${
+                      aria-label={_t('جميع العائلات', 'All Families', 'Alle Familien')}
+                      aria-pressed={activeFamilyTab === 'all'}
+                      className={`w-11 h-11 rounded-xl text-sm font-bold flex items-center justify-center transition-all cursor-pointer border ${
                         activeFamilyTab === 'all'
                           ? 'bg-primary text-primary-fg border-primary shadow-2xs'
                           : 'bg-surface text-text-muted hover:text-text-main border-surface-border hover:border-primary-border'
                       }`}
                     >
-                      🎨
+                      <Palette className="w-5 h-5" />
                     </button>
                     {COLOR_FAMILIES.map((fam) => {
                       const famName = language === 'ar' ? fam.nameAr : language === 'de' ? fam.nameDe : fam.nameEn;
@@ -1299,13 +1307,15 @@ export const SettingsView: React.FC = () => {
                           type="button"
                           onClick={() => setActiveFamilyTab(fam.id)}
                           title={famName}
-                          className={`w-9 h-9 rounded-xl text-sm font-semibold flex items-center justify-center transition-all cursor-pointer border ${
+                          aria-label={famName}
+                          aria-pressed={isActive}
+                          className={`w-11 h-11 rounded-xl text-sm font-semibold flex items-center justify-center transition-all cursor-pointer border ${
                             isActive
                               ? 'bg-primary-soft text-primary border-primary shadow-2xs'
                               : 'bg-surface text-text-muted hover:text-text-main border-surface-border hover:border-primary-border'
                           }`}
                         >
-                          <span>{fam.icon}</span>
+                          <span className="w-5 h-5 rounded-full border border-surface-border shadow-2xs" style={{ backgroundColor: fam.shades[2]?.hex || fam.shades[0].hex }} />
                         </button>
                       );
                     })}
@@ -1318,7 +1328,7 @@ export const SettingsView: React.FC = () => {
                       return (
                         <div key={fam.id} className="space-y-1.5">
                           <div className="flex items-center gap-1.5 text-[11px] font-bold text-text-muted">
-                            <span>{fam.icon}</span>
+                            <span className="w-3.5 h-3.5 rounded-full border border-surface-border shrink-0" style={{ backgroundColor: fam.shades[2]?.hex || fam.shades[0].hex }} />
                             <span>{famName}</span>
                           </div>
                           <div className="grid grid-cols-4 sm:grid-cols-8 gap-2">
@@ -1337,8 +1347,10 @@ export const SettingsView: React.FC = () => {
                                       setAccentColor(targetValue as any);
                                     }
                                   }}
-                                  className="flex flex-col items-center gap-1 focus:outline-none group cursor-pointer py-0.5"
-                                  title={`${shade.name} (${shade.hex})`}
+                                  className="flex flex-col items-center justify-start gap-1 focus:outline-none group cursor-pointer py-1 min-h-[44px]"
+                                  title={`${localizedShadeName(shade, language)} (${shade.hex})`}
+                                  aria-label={`${localizedShadeName(shade, language)} (${shade.hex})`}
+                                  aria-pressed={isSelected}
                                 >
                                   <div
                                     className={`w-9 h-9 rounded-full flex items-center justify-center shadow-xs relative transition-transform duration-150 group-hover:scale-110 active:scale-95 ${
@@ -1361,8 +1373,8 @@ export const SettingsView: React.FC = () => {
                                       />
                                     )}
                                   </div>
-                                  <span className="text-[10px] text-text-muted truncate w-full text-center font-medium group-hover:text-text-main">
-                                    {shade.name}
+                                  <span className="text-[11px] leading-tight text-text-muted w-full text-center font-medium group-hover:text-text-main break-words">
+                                    {localizedShadeName(shade, language)}
                                   </span>
                                 </button>
                               );
@@ -1392,7 +1404,7 @@ export const SettingsView: React.FC = () => {
                           triggerToast(_t('تم اختبار الزر الرئيسي بنجاح — الألوان متناسقة', 'Primary theme accent verified', 'Hauptfarbe erfolgreich getestet'));
                           setTimeout(() => setPreviewFeedbackText(null), 2500);
                         }}
-                        className="flex-1 min-h-[38px] bg-primary text-primary-fg py-1.5 rounded-xl text-xs font-bold shadow-xs transition-all hover:bg-primary-hover active:scale-98 cursor-pointer"
+                        className="flex-1 min-h-[44px] bg-primary text-primary-fg py-1.5 rounded-xl text-xs font-bold shadow-xs transition-all hover:bg-primary-hover active:scale-98 cursor-pointer"
                       >
                         {t('settings_primary_button')}
                       </button>
@@ -1404,7 +1416,7 @@ export const SettingsView: React.FC = () => {
                           triggerToast(_t('تم اختبار الزر الثانوي بنجاح — الألوان متناسقة', 'Secondary theme accent verified', 'Sekundärfarbe erfolgreich getestet'));
                           setTimeout(() => setPreviewFeedbackText(null), 2500);
                         }}
-                        className="flex-1 min-h-[38px] bg-surface text-primary border border-primary-border py-1.5 rounded-xl text-xs font-bold transition-all hover:bg-primary-soft active:scale-98 cursor-pointer"
+                        className="flex-1 min-h-[44px] bg-surface text-primary border border-primary-border py-1.5 rounded-xl text-xs font-bold transition-all hover:bg-primary-soft active:scale-98 cursor-pointer"
                       >
                         {t('settings_secondary_button')}
                       </button>
@@ -1430,16 +1442,19 @@ export const SettingsView: React.FC = () => {
                           );
                           setTimeout(() => setPreviewFeedbackText(null), 2500);
                         }}
-                        className={`w-10 h-5 rounded-full relative cursor-pointer transition-colors p-0.5 shrink-0 ${
-                          previewSwitchOn ? 'bg-primary' : 'bg-surface-border'
-                        }`}
+                        role="switch"
+                        aria-checked={previewSwitchOn}
+                        aria-label={_t('تبديل حالة المفتاح التجريبي', 'Toggle switch preview', 'Schalter testen')}
+                        className="min-h-[44px] min-w-[44px] flex items-center justify-center cursor-pointer shrink-0"
                         title={_t('تبديل حالة المفتاح التجريبي', 'Toggle switch preview', 'Schalter testen')}
                       >
-                        <div
-                          className={`w-4 h-4 bg-white rounded-full shadow-2xs transition-transform ${
-                            previewSwitchOn ? (isRtl ? '-translate-x-5' : 'translate-x-5') : 'translate-x-0'
-                          }`}
-                        />
+                        <span className={`w-11 h-6 rounded-full flex items-center px-0.5 transition-colors ${previewSwitchOn ? 'bg-primary' : 'bg-surface-border'}`}>
+                          <span
+                            className={`w-5 h-5 bg-white rounded-full shadow-2xs transition-transform ${
+                              previewSwitchOn ? (isRtl ? '-translate-x-5' : 'translate-x-5') : 'translate-x-0'
+                            }`}
+                          />
+                        </span>
                       </button>
                     </div>
                   </div>
@@ -1495,7 +1510,7 @@ export const SettingsView: React.FC = () => {
                     <button
                       type="button"
                       onClick={handleSharePaymentInfo}
-                      className="min-h-[34px] bg-primary hover:bg-primary-hover text-primary-fg font-bold text-[11px] px-3 py-1.5 rounded-lg transition-all shadow-2xs flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                      className="min-h-[44px] bg-primary hover:bg-primary-hover text-primary-fg font-bold text-[11px] px-3 py-1.5 rounded-lg transition-all shadow-2xs flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                     >
                       {copiedPaymentDetails ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
                       <span>{copiedPaymentDetails ? t('copied') : t('auto_copy_payment_info')}</span>
@@ -1505,74 +1520,74 @@ export const SettingsView: React.FC = () => {
                   <form onSubmit={handleSavePaymentInfo} className="space-y-3">
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                       <div className="space-y-1">
-                        <label className="font-bold text-text-main text-xs">{t('settings_phone')}</label>
-                        <input
+                        <label htmlFor="fld-settingsview-1" className="font-bold text-text-main text-xs">{t('settings_phone')}</label>
+                        <input id="fld-settingsview-1" inputMode="tel" autoComplete="tel"
                           type="text"
                           dir="ltr"
                           value={phone}
                           onChange={(e) => setPhone(e.target.value)}
                           placeholder="01012345678"
-                          className="w-full min-h-[44px] px-3 py-2 bg-surface border border-surface-border rounded-xl text-xs font-mono font-bold text-text-main focus:outline-none focus:border-primary"
+                          className="w-full min-h-[44px] px-3 py-2 bg-surface border border-surface-border rounded-xl text-sm sm:text-xs font-mono font-bold text-text-main focus:outline-none focus:border-primary"
                         />
                       </div>
 
                       <div className="space-y-1">
-                        <label className="font-bold text-text-main text-xs">{t('settings_instapay')}</label>
-                        <input
+                        <label htmlFor="fld-settingsview-2" className="font-bold text-text-main text-xs">{t('settings_instapay')}</label>
+                        <input id="fld-settingsview-2"
                           type="text"
                           dir="ltr"
                           value={instaPayId}
                           onChange={(e) => setInstaPayId(e.target.value)}
                           placeholder="name@instapay"
-                          className="w-full min-h-[44px] px-3 py-2 bg-surface border border-surface-border rounded-xl text-xs font-mono font-bold text-text-main focus:outline-none focus:border-primary"
+                          className="w-full min-h-[44px] px-3 py-2 bg-surface border border-surface-border rounded-xl text-sm sm:text-xs font-mono font-bold text-text-main focus:outline-none focus:border-primary"
                         />
                       </div>
 
                       <div className="space-y-1">
-                        <label className="font-bold text-text-main text-xs">{t('settings_vodafone')}</label>
-                        <input
+                        <label htmlFor="fld-settingsview-3" className="font-bold text-text-main text-xs">{t('settings_vodafone')}</label>
+                        <input id="fld-settingsview-3"
                           type="text"
                           dir="ltr"
                           value={vodafoneCashNumber}
                           onChange={(e) => setVodafoneCashNumber(e.target.value)}
                           placeholder="01012345678"
-                          className="w-full min-h-[44px] px-3 py-2 bg-surface border border-surface-border rounded-xl text-xs font-mono font-bold text-text-main focus:outline-none focus:border-primary"
+                          className="w-full min-h-[44px] px-3 py-2 bg-surface border border-surface-border rounded-xl text-sm sm:text-xs font-mono font-bold text-text-main focus:outline-none focus:border-primary"
                         />
                       </div>
 
                       <div className="space-y-1">
-                        <label className="font-bold text-text-main text-xs">{t('settings_bank')}</label>
-                        <input
+                        <label htmlFor="fld-settingsview-4" className="font-bold text-text-main text-xs">{t('settings_bank')}</label>
+                        <input id="fld-settingsview-4"
                           type="text"
                           dir="ltr"
                           value={bankAccount}
                           onChange={(e) => setBankAccount(e.target.value)}
                           placeholder="EG1234567890..."
-                          className="w-full min-h-[44px] px-3 py-2 bg-surface border border-surface-border rounded-xl text-xs font-mono text-text-main focus:outline-none focus:border-primary"
+                          className="w-full min-h-[44px] px-3 py-2 bg-surface border border-surface-border rounded-xl text-sm sm:text-xs font-mono text-text-main focus:outline-none focus:border-primary"
                         />
                       </div>
 
                       <div className="space-y-1">
-                        <label className="font-bold text-text-main text-xs">{t('settings_payment_link')}</label>
-                        <input
+                        <label htmlFor="fld-settingsview-5" className="font-bold text-text-main text-xs">{t('settings_payment_link')}</label>
+                        <input id="fld-settingsview-5"
                           type="text"
                           dir="ltr"
                           value={paymentLink}
                           onChange={(e) => setPaymentLink(e.target.value)}
                           placeholder="https://pay.link/..."
-                          className="w-full min-h-[44px] px-3 py-2 bg-surface border border-surface-border rounded-xl text-xs font-mono text-text-main focus:outline-none focus:border-primary"
+                          className="w-full min-h-[44px] px-3 py-2 bg-surface border border-surface-border rounded-xl text-sm sm:text-xs font-mono text-text-main focus:outline-none focus:border-primary"
                         />
                       </div>
 
                       <div className="space-y-1">
-                        <label className="font-bold text-text-main text-xs">WhatsApp</label>
-                        <input
+                        <label htmlFor="fld-settingsview-6" className="font-bold text-text-main text-xs">WhatsApp</label>
+                        <input id="fld-settingsview-6" inputMode="tel" autoComplete="tel"
                           type="text"
                           dir="ltr"
                           value={whatsappNumber}
                           onChange={(e) => setWhatsappNumber(e.target.value)}
                           placeholder="+201012345678"
-                          className="w-full min-h-[44px] px-3 py-2 bg-surface border border-surface-border rounded-xl text-xs font-mono text-text-main focus:outline-none focus:border-primary"
+                          className="w-full min-h-[44px] px-3 py-2 bg-surface border border-surface-border rounded-xl text-sm sm:text-xs font-mono text-text-main focus:outline-none focus:border-primary"
                         />
                       </div>
                     </div>
@@ -1675,7 +1690,7 @@ export const SettingsView: React.FC = () => {
                           key={tab.id}
                           type="button"
                           onClick={() => setActiveMessageTab(tab.id as any)}
-                          className={`min-h-[36px] px-3 py-1.5 rounded-xl font-bold whitespace-nowrap shrink-0 transition-all flex items-center gap-1.5 cursor-pointer border ${
+                          className={`min-h-[44px] px-3 py-1.5 rounded-xl font-bold whitespace-nowrap shrink-0 transition-all flex items-center gap-1.5 cursor-pointer border ${
                             isSelected
                               ? 'bg-primary text-primary-fg border-primary shadow-2xs'
                               : 'bg-surface text-text-main border-surface-border hover:border-primary-border'
@@ -1691,30 +1706,30 @@ export const SettingsView: React.FC = () => {
                   {/* Selected Template Editor */}
                   <div className="space-y-2.5 pt-2 border-t border-surface-border">
                     <div className="flex items-center justify-between gap-2">
-                      <label className="text-xs font-bold text-primary flex items-center gap-1.5">
+                      <label htmlFor="fld-settingsview-template" className="text-xs font-bold text-primary flex items-center gap-1.5">
                         <MessageSquare className="w-3.5 h-3.5" />
                         <span>{t('auto_message_template_text_arabic')}</span>
                       </label>
 
                       <button
                         type="button"
-                        onClick={() => {
-                          navigator.clipboard.writeText(messageTemplates[activeMessageTab] || '');
+                        onClick={async () => {
+                          if (!(await copyText(messageTemplates[activeMessageTab] || ''))) { triggerToast(_t('تعذّر النسخ — انسخ النص يدوياً', 'Copy failed — copy the text manually', 'Kopieren fehlgeschlagen – Text manuell kopieren')); return; }
                           setCopiedTemplateText(true);
                           setTimeout(() => setCopiedTemplateText(false), 2000);
                         }}
-                        className="px-2.5 py-1 bg-surface hover:bg-primary-soft border border-surface-border text-text-main text-[11px] font-bold rounded-lg transition-all flex items-center gap-1 cursor-pointer"
+                        className="min-h-[44px] px-3 py-1 bg-surface hover:bg-primary-soft border border-surface-border text-text-main text-[11px] font-bold rounded-lg transition-all flex items-center gap-1 cursor-pointer shrink-0"
                       >
                         {copiedTemplateText ? <Check className="w-3 h-3 text-primary" /> : <Copy className="w-3 h-3 text-primary" />}
                         <span>{copiedTemplateText ? t('copied') : t('auto_copy_text')}</span>
                       </button>
                     </div>
 
-                    <textarea
+                    <textarea id="fld-settingsview-template"
                       rows={5}
                       value={messageTemplates[activeMessageTab] || ''}
                       onChange={(e) => setMessageTemplates((prev) => ({ ...prev, [activeMessageTab]: e.target.value }))}
-                      className="w-full p-3 bg-surface border border-surface-border rounded-xl text-xs font-medium leading-relaxed text-text-main focus:outline-none focus:border-primary font-sans"
+                      className="w-full p-3 bg-surface border border-surface-border rounded-xl text-sm sm:text-xs font-medium leading-relaxed text-text-main focus:outline-none focus:border-primary font-sans"
                       dir="rtl"
                     />
 
@@ -1732,7 +1747,7 @@ export const SettingsView: React.FC = () => {
                                 [activeMessageTab]: `${prev[activeMessageTab] || ''} ${token}`.trim()
                               }))
                             }
-                            className="bg-surface hover:bg-primary hover:text-primary-fg px-2 py-0.5 rounded-md border border-primary-border font-bold transition-colors cursor-pointer"
+                            className="min-h-[44px] bg-surface hover:bg-primary hover:text-primary-fg px-2.5 py-1 rounded-lg border border-primary-border font-bold transition-colors cursor-pointer"
                             title={_t('اضغط لإدراج المتغير', 'Click to insert placeholder', 'Zum Einfügen klicken')}
                           >
                             {token}
@@ -1799,10 +1814,10 @@ export const SettingsView: React.FC = () => {
 
                       <div className="space-y-2.5">
                         <div>
-                          <label className="block text-xs font-bold text-text-main mb-1">
+                          <label htmlFor="fld-settingsview-7" className="block text-xs font-bold text-text-main mb-1">
                             {t('auto_frequency')}
                           </label>
-                          <select
+                          <select id="fld-settingsview-7"
                             value={inspirationSettings.frequency}
                             onChange={(e) => updateInspirationSettings({ frequency: e.target.value as any })}
                             className="w-full min-h-[44px] p-2 bg-surface border border-surface-border rounded-xl focus:outline-none focus:border-primary font-medium text-xs text-text-main transition-all"
@@ -1815,10 +1830,10 @@ export const SettingsView: React.FC = () => {
                         </div>
 
                         <div>
-                          <label className="block text-xs font-bold text-text-main mb-1">
+                          <label htmlFor="fld-settingsview-8" className="block text-xs font-bold text-text-main mb-1">
                             {t('auto_display_method')}
                           </label>
-                          <select
+                          <select id="fld-settingsview-8"
                             value={inspirationSettings.displayMethod}
                             onChange={(e) => updateInspirationSettings({ displayMethod: e.target.value as any })}
                             className="w-full min-h-[44px] p-2 bg-surface border border-surface-border rounded-xl focus:outline-none focus:border-primary font-medium text-xs text-text-main transition-all disabled:opacity-50"
@@ -1831,10 +1846,10 @@ export const SettingsView: React.FC = () => {
                         </div>
 
                         <div>
-                          <label className="block text-xs font-bold text-text-main mb-1">
+                          <label htmlFor="fld-settingsview-9" className="block text-xs font-bold text-text-main mb-1">
                             {t('auto_message_source')}
                           </label>
-                          <select
+                          <select id="fld-settingsview-9"
                             value={inspirationSettings.source}
                             onChange={(e) => updateInspirationSettings({ source: e.target.value as any })}
                             className="w-full min-h-[44px] p-2 bg-surface border border-surface-border rounded-xl focus:outline-none focus:border-primary font-medium text-xs text-text-main transition-all disabled:opacity-50"
@@ -1891,7 +1906,7 @@ export const SettingsView: React.FC = () => {
                           setEditingMsg(null);
                           setDeletingMsgId(null);
                         }}
-                        className="flex items-center gap-1.5 text-xs font-bold text-text-muted hover:text-primary transition-colors cursor-pointer"
+                        className="min-h-[44px] px-2 -ms-2 flex items-center gap-1.5 text-xs font-bold text-text-muted hover:text-primary transition-colors cursor-pointer"
                       >
                         <BackIcon className="w-3.5 h-3.5" />
                         <span>{t('auto_back')}</span>
@@ -1900,7 +1915,7 @@ export const SettingsView: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => setMsgFilterSource('all')}
-                          className={`px-2.5 py-1 text-[11px] font-bold rounded-lg transition-colors cursor-pointer ${
+                          className={`min-h-[44px] px-3 py-1 text-[11px] font-bold rounded-lg transition-colors cursor-pointer ${
                             msgFilterSource === 'all' ? 'bg-primary text-primary-fg' : 'text-text-muted hover:text-text-main'
                           }`}
                         >
@@ -1909,7 +1924,7 @@ export const SettingsView: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => setMsgFilterSource('favorites')}
-                          className={`px-2.5 py-1 text-[11px] font-bold rounded-lg transition-colors flex items-center gap-1 cursor-pointer ${
+                          className={`min-h-[44px] px-3 py-1 text-[11px] font-bold rounded-lg transition-colors flex items-center gap-1 cursor-pointer ${
                             msgFilterSource === 'favorites' ? 'bg-primary text-primary-fg' : 'text-text-muted hover:text-text-main'
                           }`}
                         >
@@ -1936,7 +1951,8 @@ export const SettingsView: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => setShowRestoreDefaultsConfirm(true)}
-                        className="min-h-[44px] px-3.5 py-2 bg-surface hover:bg-surface-hover border border-surface-border text-text-main font-bold text-xs rounded-xl transition-all cursor-pointer flex items-center justify-center gap-1.5"
+                        className="min-h-[44px] min-w-[44px] px-3.5 py-2 bg-surface hover:bg-surface-hover border border-surface-border text-text-main font-bold text-xs rounded-xl transition-all cursor-pointer flex items-center justify-center gap-1.5"
+                        aria-label={t('auto_restore_default_messages')}
                         title={t('auto_restore_default_messages')}
                       >
                         <RotateCcw className="w-3.5 h-3.5 text-primary" />
@@ -1944,7 +1960,7 @@ export const SettingsView: React.FC = () => {
                     </div>
 
                     {/* Message List */}
-                    <div className="space-y-2 max-h-[50vh] overflow-y-auto pe-1 pb-2">
+                    <div className="space-y-2 sm:max-h-[50vh] sm:overflow-y-auto pe-1 pb-2">
                       {inspirationMessages
                         .filter((m) => msgFilterSource === 'all' || m.isFavorite)
                         .map((msg) => (
@@ -1963,7 +1979,9 @@ export const SettingsView: React.FC = () => {
                                 <button
                                   type="button"
                                   onClick={() => toggleFavoriteInspirationMessage(msg.id)}
-                                  className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                                  aria-label={_t('المفضلة', 'Favorite', 'Favorit')}
+                                  aria-pressed={msg.isFavorite}
+                                  className={`min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg transition-colors cursor-pointer ${
                                     msg.isFavorite
                                       ? 'text-primary bg-primary-soft'
                                       : 'text-text-muted hover:bg-surface-hover'
@@ -1977,14 +1995,16 @@ export const SettingsView: React.FC = () => {
                                     setEditingMsg({ id: msg.id, text: msg.text });
                                     setIsAddMsgModalOpen(true);
                                   }}
-                                  className="p-1.5 rounded-lg text-text-muted hover:text-primary hover:bg-primary-soft transition-colors cursor-pointer"
+                                  aria-label={t('auto_edit_message')}
+                                  className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg text-text-muted hover:text-primary hover:bg-primary-soft transition-colors cursor-pointer"
                                 >
                                   <Pencil className="w-3.5 h-3.5" />
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => setDeletingMsgId(msg.id)}
-                                  className="p-1.5 rounded-lg text-text-muted hover:text-rose-600 hover:bg-rose-500/10 transition-colors cursor-pointer"
+                                  aria-label={t('delete')}
+                                  className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg text-text-muted hover:text-rose-600 hover:bg-rose-500/10 transition-colors cursor-pointer"
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
                                 </button>
@@ -2000,7 +2020,7 @@ export const SettingsView: React.FC = () => {
                                   <button
                                     type="button"
                                     onClick={() => setDeletingMsgId(null)}
-                                    className="px-2.5 py-1 text-[11px] font-bold text-text-muted hover:bg-surface rounded-lg transition-colors cursor-pointer"
+                                    className="min-h-[44px] px-3 py-1 text-[11px] font-bold text-text-muted hover:bg-surface rounded-lg transition-colors cursor-pointer"
                                   >
                                     {t('auto_cancel')}
                                   </button>
@@ -2010,7 +2030,7 @@ export const SettingsView: React.FC = () => {
                                       deleteInspirationMessage(msg.id);
                                       setDeletingMsgId(null);
                                     }}
-                                    className="px-2.5 py-1 text-[11px] font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-lg transition-colors cursor-pointer"
+                                    className="min-h-[44px] px-3 py-1 text-[11px] font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-lg transition-colors cursor-pointer"
                                   >
                                     {t('delete')}
                                   </button>
@@ -2201,9 +2221,9 @@ export const SettingsView: React.FC = () => {
 
                     <button
                       type="button"
-                      onClick={() => {
+                      onClick={async () => {
                         const info = `Glück fröhlich und froh (Build #${appBuildNumberDisplay}) • Online ${getOtaDiagnostic()?.version ?? '—'} • Updated: ${formatAppBuildTimestamp(language)} • Mr. Abdul Rahman`;
-                        navigator.clipboard.writeText(info);
+                        if (!(await copyText(info))) { triggerToast(_t('تعذّر النسخ — انسخ النص يدوياً', 'Copy failed — copy the text manually', 'Kopieren fehlgeschlagen – Text manuell kopieren')); return; }
                         setCopiedBuildInfo(true);
                         setTimeout(() => setCopiedBuildInfo(false), 2000);
                       }}
@@ -2298,15 +2318,15 @@ export const SettingsView: React.FC = () => {
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-2 w-full sm:w-auto justify-center sm:justify-end">
+                    <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto justify-center sm:justify-end">
                       <button
                         type="button"
-                        onClick={() => {
-                          navigator.clipboard.writeText('01156435802');
+                        onClick={async () => {
+                          if (!(await copyText('01156435802'))) { triggerToast(_t('تعذّر النسخ — انسخ النص يدوياً', 'Copy failed — copy the text manually', 'Kopieren fehlgeschlagen – Text manuell kopieren')); return; }
                           setCopiedDevPhone(true);
                           setTimeout(() => setCopiedDevPhone(false), 2000);
                         }}
-                        className="min-h-[36px] px-3 py-1.5 bg-surface-hover border border-surface-border hover:border-primary-border text-text-main font-mono font-bold text-xs rounded-xl transition-all flex items-center gap-1.5 cursor-pointer"
+                        className="min-h-[44px] px-3 py-1.5 bg-surface-hover border border-surface-border hover:border-primary-border text-text-main font-mono font-bold text-xs rounded-xl transition-all flex items-center gap-1.5 cursor-pointer"
                         title={_t('نسخ رقم الواتساب', 'Copy WhatsApp number', 'Nummer kopieren')}
                       >
                         <Phone className="w-3 h-3 text-primary" />
@@ -2318,7 +2338,7 @@ export const SettingsView: React.FC = () => {
                         href={buildWhatsAppUrl('201156435802', 'Hallo Mr. Abdul Rahman, ich nutze die GLÜCK App!')}
                         target={whatsAppLinkTarget(buildWhatsAppUrl('201156435802', 'Hallo Mr. Abdul Rahman, ich nutze die GLÜCK App!'))}
                         rel="noreferrer"
-                        className="min-h-[36px] px-3.5 py-1.5 bg-primary hover:bg-primary-hover text-primary-fg font-bold text-xs rounded-xl transition-all shadow-2xs flex items-center gap-1.5 shrink-0 active:scale-95"
+                        className="min-h-[44px] px-3.5 py-1.5 bg-primary hover:bg-primary-hover text-primary-fg font-bold text-xs rounded-xl transition-all shadow-2xs flex items-center gap-1.5 shrink-0 active:scale-95"
                       >
                         <span>WhatsApp</span>
                         <ExternalLink className="w-3 h-3" />
@@ -2346,7 +2366,7 @@ export const SettingsView: React.FC = () => {
       {/* Add/Edit Motivation Message Modal */}
       {isAddMsgModalOpen && (
         <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overscroll-contain">
-          <div className="bg-surface rounded-t-3xl sm:rounded-2xl pb-safe-bottom sm:pb-5 w-full max-w-sm border border-surface-border shadow-xl p-5 space-y-4 animate-scale-up">
+          <div className="bg-surface rounded-t-3xl sm:rounded-2xl pb-safe-bottom sm:pb-5 w-full max-w-sm border border-surface-border shadow-xl p-5 space-y-4 animate-scale-up max-h-[88dvh] overflow-y-auto overscroll-contain">
             <div data-sheet-handle className="w-10 h-1.5 bg-surface-border rounded-full mx-auto sm:hidden shrink-0" />
             <h3 className="text-sm font-black text-text-main">
               {editingMsg ? t('auto_edit_message') : t('auto_add_new_message')}
@@ -2397,7 +2417,7 @@ export const SettingsView: React.FC = () => {
       {/* Restore Default Motivation Messages Confirm Modal */}
       {showRestoreDefaultsConfirm && (
         <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overscroll-contain">
-          <div className="bg-surface rounded-t-3xl sm:rounded-2xl pb-safe-bottom sm:pb-5 w-full max-w-sm border border-surface-border shadow-xl p-5 space-y-4 animate-scale-up">
+          <div className="bg-surface rounded-t-3xl sm:rounded-2xl pb-safe-bottom sm:pb-5 w-full max-w-sm border border-surface-border shadow-xl p-5 space-y-4 animate-scale-up max-h-[88dvh] overflow-y-auto overscroll-contain">
             <div data-sheet-handle className="w-10 h-1.5 bg-surface-border rounded-full mx-auto sm:hidden shrink-0" />
             <div className="w-11 h-11 bg-primary-soft text-primary border border-primary-border rounded-xl flex items-center justify-center mx-auto">
               <RotateCcw className="w-5 h-5" />
@@ -2432,7 +2452,7 @@ export const SettingsView: React.FC = () => {
       {/* Confirmation Modal for Data Clear */}
       {showClearConfirm && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overscroll-contain">
-          <div className="bg-surface rounded-t-3xl sm:rounded-2xl pb-safe-bottom sm:pb-5 max-w-sm w-full p-5 border border-surface-border shadow-xl space-y-3.5 animate-scale-up text-center">
+          <div className="bg-surface rounded-t-3xl sm:rounded-2xl pb-safe-bottom sm:pb-5 max-w-sm w-full p-5 border border-surface-border shadow-xl space-y-3.5 animate-scale-up text-center max-h-[88dvh] overflow-y-auto overscroll-contain">
             <div data-sheet-handle className="w-10 h-1.5 bg-surface-border rounded-full mx-auto sm:hidden shrink-0" />
             <div className="w-11 h-11 rounded-xl bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/25 flex items-center justify-center mx-auto">
               <AlertTriangle className="w-5 h-5" />
@@ -2538,7 +2558,7 @@ export const SettingsView: React.FC = () => {
       {/* Biweekly Auto-Lessons Cleanup Preview Modal */}
       {biweeklyCleanupPreview !== null && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overscroll-contain">
-          <div className="bg-surface rounded-t-3xl sm:rounded-2xl pb-safe-bottom sm:pb-4 max-w-md w-full p-4 border border-surface-border shadow-xl space-y-3 animate-scale-up">
+          <div className="bg-surface rounded-t-3xl sm:rounded-2xl pb-safe-bottom sm:pb-4 max-w-md w-full p-4 border border-surface-border shadow-xl space-y-3 animate-scale-up max-h-[88dvh] overflow-y-auto overscroll-contain">
             <div className="flex items-center gap-2.5">
               <div className="w-9 h-9 rounded-xl bg-amber-500/10 text-amber-500 border border-amber-500/20 flex items-center justify-center shrink-0">
                 <Calendar className="w-5 h-5" />

@@ -45,6 +45,7 @@ import {
   PendingDispatchMessage,
   PendingDispatchKind,
   morningLessonKey,
+  sessionConfirmedKey,
   isMorningCoverageComplete,
   resolveDispatchQueueStudentIds
 } from '../utils/whatsappQueueUtils';
@@ -63,7 +64,7 @@ import {
 } from '../utils/phoneUtils';
 import { playLernstudioSound } from '../utils/lernstudioAudioUtils';
 import { isLikelyFemaleStudent } from '../utils/genderUtils';
-import { resolveStudentReportAttendance, isEffectivelyOnlineLesson, normalizeTime } from '../utils/lessonUtils';
+import { resolveStudentReportAttendance, isEffectivelyOnlineLesson, normalizeTime, compareLessonsChronologically } from '../utils/lessonUtils';
 import { getGroupScheduleSlots, getDayNumber, isDateMatchingGroupRecurrence } from '../utils/scheduleUtils';
 import { getLocalDateStr, normalizeDateToISO, parseLocalDate } from '../utils/timeUtils';
 import { saveToPhoneSubfolderAndRegister } from '../services/downloadedFilesService';
@@ -75,7 +76,7 @@ import {
   resolveStudentPersonalOnlineHomeworkResult
 } from '../utils/lessonHomeworkLinkUtils';
 import { getLocalParentPortalToken } from '../shared/parentPortalService';
-import { getFamilyStudentIds } from '../shared/parentPortalToken';
+import { buildTokensByStudentMap } from '../shared/parentPortalToken';
 import { useParentPortalTokens } from '../hooks/useParentPortalTokens';
 import { inAppConfirm, inAppToast } from '../shared/inAppDialog';
 import { accompanyReportSend, shareLessonReportCard } from '../utils/reportCardShare';
@@ -119,12 +120,12 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
   // counter; local map stays as fallback. Group sends never get tokens.
   const { tokens: portalTokenDocs } = useParentPortalTokens(isOpen);
   const portalTokensByStudent = useMemo<Record<string, string>>(() => {
+    // Review20 fix3 (army18 P2-2): family-first canonical pick, not
+    // last-doc-wins — a solo duplicate sent here is exactly the link a
+    // later cleanup revokes, while the family link would survive.
     const map: Record<string, string> = {};
-    for (const doc of portalTokenDocs || []) {
-      if (!doc || doc.revoked || !doc.token) continue;
-      for (const id of getFamilyStudentIds(doc)) {
-        if (id) map[id] = doc.token;
-      }
+    for (const [id, doc] of buildTokensByStudentMap(portalTokenDocs || [])) {
+      if (!doc.revoked) map[id] = doc.token;
     }
     return map;
   }, [portalTokenDocs]);
@@ -268,7 +269,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
     });
 
     const allLessons = [...matchingExplicit, ...projectedForDate];
-    return allLessons.sort((a, b) => (a.time || '').localeCompare(b.time || ''));
+    return allLessons.sort(compareLessonsChronologically); // Fix165-L
   }, [effectiveDateStr, lessons, groups]);
 
   // Filter lessons if a specific session is selected
@@ -278,8 +279,11 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
     // not completed yet, start time not passed (or already in progress).
     const base = morningMode ? filterMorningLessons(dayLessons) : dayLessons;
     if (selectedSessionId !== 'all') {
-      const found = base.filter(l => l.id === selectedSessionId);
-      if (found.length > 0) return found;
+      // Army10 P3-6: a vanished session (completed/cancelled/deleted via
+      // sync, aged out of the morning filter) must yield an EMPTY queue,
+      // never silently expand to the whole day — sends could go to
+      // parents outside the session the teacher scoped to.
+      return base.filter(l => l.id === selectedSessionId);
     }
     return base;
   }, [dayLessons, selectedSessionId, effectiveDateStr, morningMode]);
@@ -461,6 +465,10 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
   // reminder could overwrite the first one's pending confirmation, so the
   // first was never recorded as sent.
   const paymentReminderSendingRef = useRef(false);
+  // Army10 two-lessons-today: lessons confirmed sent this session
+  // (projected lessons write no dispatch record, so the store alone
+  // cannot tell lesson A is done while lesson B is still pending).
+  const sessionConfirmedLessonIdsRef = useRef<Set<string>>(new Set());
   const [isSendingPaymentReminder, setIsSendingPaymentReminder] = useState(false);
   const [activeFilter, setActiveFilter] = useState<'all' | 'pending' | 'sent' | 'skipped' | 'noNumber'>('all');
   
@@ -485,6 +493,14 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
      *  pending-dispatch section): handleConfirmSent clears that entry. */
     pendingDispatchId?: string;
     pendingDispatchKind?: PendingDispatchKind;
+    /** Calendar #4: captured at send time — confirm must mark the
+     * parent group/template actually sent, not whoever is active when
+     * the teacher taps "yes, sent". */
+    templateType?: QueueTemplateType;
+    morningStudentIds?: string[];
+    morningLessonKeys?: string[];
+    morningParentKey?: string;
+    morningDisplayName?: string;
   } | null>(null);
   // Group send — one combined message to the lesson group's WhatsApp
   // group instead of per-student sends. Same BUG-07 confirm pattern as
@@ -510,6 +526,24 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
     studentName: string;
     timeStr: string;
   } | null>(null);
+
+  // Calendar #9: ONE send-in-flight / pending-confirm guard across all
+  // four send paths (main, group, pending outbox, payment reminder) —
+  // two in flight meant two wa.me tabs and a clipboard holding the
+  // wrong message for the paste. Refs mirror the pending states so a
+  // stale keyboard closure cannot slip past.
+  const pendingConfirmRef = useRef({ send: false, group: false, payment: false });
+  useEffect(() => {
+    pendingConfirmRef.current = {
+      send: Boolean(pendingSendConfirm),
+      group: Boolean(pendingGroupSendConfirm),
+      payment: Boolean(pendingPaymentConfirm)
+    };
+  }, [pendingSendConfirm, pendingGroupSendConfirm, pendingPaymentConfirm]);
+  const anySendBusy = () =>
+    isSendingRef.current || paymentReminderSendingRef.current || isSending || isSendingPaymentReminder ||
+    pendingConfirmRef.current.send || pendingConfirmRef.current.group || pendingConfirmRef.current.payment ||
+    Boolean(pendingSendConfirm) || Boolean(pendingGroupSendConfirm) || Boolean(pendingPaymentConfirm);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -541,6 +575,36 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
     });
   };
 
+  // Army10 two-lessons-today (report mode): a student is only "sent"
+  // when EVERY lesson of theirs in this queue was dispatched; the
+  // active lesson is their first unsent one, so lesson A's report can
+  // never silently swallow lesson B's.
+  const lessonsForQueueStudent = (st: Student): Lesson[] =>
+    studentLessonsMap[st.id]?.length ? studentLessonsMap[st.id] : [studentLessonMap[st.id] || fallbackSyntheticLesson];
+  const dispatchedInfoForLesson = (st: Student, ls: Lesson, templateOverride?: QueueTemplateType, recipientOverride?: 'parent' | 'student') => {
+    // FIX165-B: scoped session check — recipient/template switches in
+    // the open queue must re-offer the lesson for the new scope.
+    const scopeRecipient = recipientOverride || effectiveRecipientTarget;
+    const scopeTemplate = templateOverride || templateType;
+    if (sessionConfirmedLessonIdsRef.current.has(sessionConfirmedKey(st.id, ls.id, scopeRecipient, scopeTemplate))) {
+      return { isSent: true, time: undefined as string | undefined };
+    }
+    return isStudentReportDispatched(st.id, {
+      lessonId: ls?.id,
+      dateStr: effectiveDateStr === 'all' ? ls?.date : effectiveDateStr,
+      lessonDispatchedStudents: scopeRecipient === 'parent' && scopeTemplate !== 'reminder'
+        ? ls?.whatsAppDispatchedStudents : undefined,
+      target: scopeRecipient,
+      templateType: scopeTemplate
+    });
+  };
+  const allLessonsDispatched = (st: Student, templateOverride?: QueueTemplateType): boolean =>
+    lessonsForQueueStudent(st).every(ls => dispatchedInfoForLesson(st, ls, templateOverride).isSent);
+  const firstUnsentLesson = (st: Student): Lesson => {
+    const list = lessonsForQueueStudent(st);
+    return list.find(ls => !dispatchedInfoForLesson(st, ls).isSent) || list[list.length - 1] || fallbackSyntheticLesson;
+  };
+
   // 8. Cross-Modal Sent Synchronization
   useEffect(() => {
     if (!isOpen) return;
@@ -568,22 +632,18 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
         }
       });
     } else {
-      // Check each student in queue against cross-modal dispatch store & lesson state
+      // Check each student against the dispatch store: sent only when
+      // ALL their lessons today were dispatched (two-lessons-today).
+      // Saved queue progress alone cannot mark a multi-lesson student
+      // sent — it may predate the second lesson.
       queueStudents.forEach(st => {
-        const stLesson = studentLessonMap[st.id] || fallbackSyntheticLesson;
-        const dispatched = isStudentReportDispatched(st.id, {
-          lessonId: stLesson?.id,
-          dateStr: effectiveDateStr === 'all' ? stLesson?.date : effectiveDateStr,
-          // Lesson map has no recipient/template: only trust it for
-          // the parent report templates it was written for.
-          lessonDispatchedStudents: effectiveRecipientTarget === 'parent' && templateType !== 'reminder'
-            ? stLesson?.whatsAppDispatchedStudents : undefined,
-          target: effectiveRecipientTarget,
-          templateType
-        });
-
-        if (dispatched.isSent && !initialSent[st.id]) {
-          initialSent[st.id] = dispatched.time || 'تم مسبقاً';
+        const infos = lessonsForQueueStudent(st).map(ls => dispatchedInfoForLesson(st, ls));
+        if (infos.length > 0 && infos.every(i => i.isSent)) {
+          if (!initialSent[st.id]) {
+            initialSent[st.id] = [...infos].reverse().find(i => i.time)?.time || 'تم مسبقاً';
+          }
+        } else if (lessonsForQueueStudent(st).length > 1) {
+          delete initialSent[st.id];
         }
       });
     }
@@ -613,10 +673,21 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
       const handleMorningDispatch = (e: any) => {
         const detail = e.detail;
         if (!detail || !Array.isArray(detail.studentIds)) return;
+        // Army10: an external morning send for another date, or for
+        // students outside this queue, must not mark rows here.
+        const queueDate = effectiveDateStr === 'all' ? getLocalDateStr() : effectiveDateStr;
+        if (detail.dateStr && detail.dateStr !== queueDate) return;
+        const queueIds = new Set(queueStudents.map(st => st.id));
         setSentMap(prev => {
           const updated = { ...prev };
           let changed = false;
-          detail.studentIds.forEach((stId: string) => {
+          detail.studentIds.filter((stId: string) => queueIds.has(stId)).filter((stId: string) => {
+            // A merged message covering only one of two lessons today
+            // must not mark the student fully morning-sent.
+            if (!Array.isArray(detail.lessonKeys) || detail.lessonKeys.length === 0) return true;
+            const mine = (studentLessonsMap[stId] || []).map(ls => morningLessonKey(stId, ls.id));
+            return mine.every(k => detail.lessonKeys.includes(k));
+          }).forEach((stId: string) => {
             if (!updated[stId]) {
               updated[stId] = detail.timeStr || detail.time || 'الآن';
               changed = true;
@@ -634,6 +705,23 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
     const handleExternalDispatch = (e: any) => {
       const detail = e.detail;
       if (!detail || !detail.studentId) return;
+      // Army10 external-dispatch marking: only a dispatch for THIS
+      // queue's student + lesson + date + recipient + template marks
+      // the row. A report sent from the lesson modal for yesterday, to
+      // the student, or with another template used to mark today's
+      // parent-report queue row sent.
+      const st = queueStudents.find(q => q.id === detail.studentId);
+      if (!st) return;
+      if (detail.target && detail.target !== effectiveRecipientTarget) return;
+      if (detail.templateType && detail.templateType !== templateType) return;
+      const stLessons = lessonsForQueueStudent(st);
+      if (detail.lessonId && !stLessons.some(ls => ls.id === detail.lessonId)) return;
+      if (!detail.lessonId && stLessons.length > 1) return;
+      if (detail.dateStr && effectiveDateStr !== 'all' && detail.dateStr !== effectiveDateStr) return;
+      if (detail.dateStr && effectiveDateStr === 'all' &&
+          !stLessons.some(ls => ls.date === detail.dateStr)) return;
+      // Two lessons today: mark sent only once every lesson is done.
+      if (!allLessonsDispatched(st)) return;
       setSentMap(prev => {
         if (prev[detail.studentId]) return prev;
         const updated = { ...prev, [detail.studentId]: detail.timeStr || detail.time || 'الآن' };
@@ -644,10 +732,12 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
 
     window.addEventListener('gluck_whatsapp_dispatched', handleExternalDispatch);
     return () => window.removeEventListener('gluck_whatsapp_dispatched', handleExternalDispatch);
-  }, [isOpen, skippedSet, morningMode]);
+  }, [isOpen, skippedSet, morningMode, queueStudents, studentLessonMap, studentLessonsMap, fallbackSyntheticLesson, effectiveDateStr, effectiveRecipientTarget, templateType]);
 
   const activeStudent: Student | undefined = queueStudents[currentIndex];
-  const activeStudentLesson: Lesson = (activeStudent ? studentLessonMap[activeStudent.id] : undefined) || fallbackSyntheticLesson;
+  const activeStudentLesson: Lesson = activeStudent
+    ? (morningMode ? (studentLessonMap[activeStudent.id] || fallbackSyntheticLesson) : firstUnsentLesson(activeStudent))
+    : fallbackSyntheticLesson;
 
   // --- Morning mode: canonical meeting links per lesson (Zoom / Meet) ---
   // Resolved with the same authoritative resolver as LessonReminderModal,
@@ -1048,17 +1138,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
         return keys.length > 0 && isMorningCoverageComplete(morningSent, keys);
       }).length;
     }
-    return queueStudents.filter(st => {
-      const stLesson = studentLessonMap[st.id] || fallbackSyntheticLesson;
-      return isStudentReportDispatched(st.id, {
-        lessonId: stLesson?.id,
-        dateStr: effectiveDateStr === 'all' ? stLesson?.date : effectiveDateStr,
-        lessonDispatchedStudents: effectiveRecipientTarget === 'parent' && templateType !== 'reminder'
-          ? stLesson?.whatsAppDispatchedStudents : undefined,
-        target: effectiveRecipientTarget,
-        templateType
-      }).isSent;
-    }).length;
+    return queueStudents.filter(st => allLessonsDispatched(st)).length;
   }, [queueStudents, studentLessonMap, studentLessonsMap, fallbackSyntheticLesson, effectiveDateStr, morningMode, effectiveRecipientTarget, templateType]);
 
   // Resolved contact for active student (same helper as the filter/rows).
@@ -1100,7 +1180,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
     // or dismisses it — otherwise the second reminder would overwrite the
     // first one's pending confirmation and the first would never be
     // recorded as sent.
-    if (paymentReminderSendingRef.current || pendingPaymentConfirm) return;
+    if (anySendBusy()) return;
     paymentReminderSendingRef.current = true;
     setIsSendingPaymentReminder(true);
     try {
@@ -1158,6 +1238,8 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
   // SEND & ADVANCE HANDLER
   const handleSendAndAdvance = async () => {
     if (!activeStudent) return;
+    // Ctrl+Enter bypassed the button's disabled state: no contact, no send.
+    if (!activeContact.hasContact) return;
     if (reminderZoomBlocked) {
       inAppToast(_t('لا يوجد لينك حصة متزامن لهذه الحصة الأونلاين — زامن جلسة Zoom أولاً.', 'No synced lesson link for this online lesson — sync the Zoom session first.', 'Kein synchronisierter Link für diese Online-Stunde – Zoom-Sitzung zuerst synchronisieren.'));
       return;
@@ -1167,7 +1249,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
     // a fast double-click used to open two wa.me tabs and write two
     // Morning_Reminder_*.txt files. The ref check is synchronous, so the
     // second invocation sees it before the first await yields.
-    if (isSendingRef.current || isSending || pendingSendConfirm || pendingGroupSendConfirm) return;
+    if (anySendBusy()) return;
     isSendingRef.current = true;
     setIsSending(true);
     try {
@@ -1228,7 +1310,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
         () => shareLessonReportCard({
           lesson: activeStudentLesson,
           group: activeLessonGroup,
-          students: queueStudents.filter(st => studentLessonMap[st.id]?.id === activeStudentLesson.id),
+          students: queueStudents.filter(st => lessonsForQueueStudent(st).some(ls => ls.id === activeStudentLesson.id)),
           student: activeStudent,
           mode: 'individual',
           recipientPhone: phoneToUse,
@@ -1248,7 +1330,14 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
       lessonId: activeStudentLesson.id,
       dateStr: effectiveDateStr === 'all' ? activeStudentLesson.date : effectiveDateStr,
       recipient: effectiveRecipientTarget,
-      timeStr
+      timeStr,
+      templateType,
+      ...(morningMode ? {
+        morningStudentIds: [...new Set(morningGroupEntries.map(e => e.student.id))],
+        morningLessonKeys: morningGroupEntries.map(e => morningLessonKey(e.student.id, e.lesson.id)),
+        morningParentKey,
+        morningDisplayName: sendTargetDisplayName
+      } : {})
     });
     } finally {
       isSendingRef.current = false;
@@ -1265,7 +1354,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
   // sent (see handleConfirmGroupSent).
   const handleSendGroup = async () => {
     if (!activeLessonGroup || groupSendEntries.length < 2) return;
-    if (isSendingRef.current || isSending || pendingSendConfirm || pendingGroupSendConfirm) return;
+    if (anySendBusy()) return;
     // Review 12 #16: normalize/validate the stored invite BEFORE any
     // side effect — a schemeless link opened a blank page and the
     // confirm prompt could still mark the group sent. A stored but
@@ -1282,13 +1371,23 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
     try {
       const textToSend = groupSendMessageText;
 
-      // 1. Copy to clipboard
+      // 1. Copy to clipboard. With a stored invite link the group chat
+      // opens with NO text — the paste IS the message, so a failed copy
+      // must stop here or stale clipboard text gets pasted and then
+      // confirmed as this group's send. Without a link wa.me carries
+      // the text, so a copy failure is harmless there.
+      let groupCopyOk = true;
       try {
         await navigator.clipboard.writeText(textToSend);
         setCopiedNotice(true);
         setTimeout(() => setCopiedNotice(false), 2000);
       } catch (e) {
+        groupCopyOk = false;
         console.warn('Clipboard write failed:', e);
+      }
+      if (groupLink && !groupCopyOk) {
+        inAppToast(_t('تعذّر نسخ نص رسالة الجروب — انسخه يدوياً قبل فتح الجروب. لم يُفتح شيء ولم يُسجَّل إرسال.', 'Could not copy the group message — copy it manually before opening the group. Nothing was opened or recorded.', 'Gruppennachricht konnte nicht kopiert werden – bitte manuell kopieren. Nichts wurde geöffnet oder vermerkt.'));
+        return;
       }
 
       // 2. Save one copy to the phone (same folder as queue reports)
@@ -1398,7 +1497,11 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
   // sentMap/skipped change). The teacher pastes it wherever they want.
   // The row button shows a ✓ tick for 2s as the confirmation.
   const handleCopyRowMessage = async (st: Student) => {
-    const lesson = studentLessonMap[st.id] || fallbackSyntheticLesson;
+    // Clipboard bypass: copying another message while a send waits for
+    // confirmation overwrites the text the teacher is about to paste
+    // into WhatsApp (group sends rely on that paste).
+    if (anySendBusy()) return;
+    const lesson = morningMode ? (studentLessonMap[st.id] || fallbackSyntheticLesson) : firstUnsentLesson(st);
     const txt = buildMessageTextForStudent(st, lesson);
     try {
       await navigator.clipboard.writeText(txt);
@@ -1418,7 +1521,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
   const handleSendPendingDispatch = async (entry: PendingDispatchMessage) => {
     // Same busy guard as the main send: no second send while one is in
     // flight or waiting for its "yes, sent" confirmation.
-    if (isSendingRef.current || isSending || pendingSendConfirm || pendingGroupSendConfirm) return;
+    if (anySendBusy()) return;
     const contact = getPendingDispatchContact(entry);
     const phoneToUse = contact.cleanForUrl || contact.contact;
     // L11 (2026-12-06): a pending entry with no parent phone used to
@@ -1524,6 +1627,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
   const handleConfirmSent = () => {
     if (!pendingSendConfirm) return;
     const { studentId, lessonId, dateStr, recipient, timeStr } = pendingSendConfirm;
+    const sentTemplate = pendingSendConfirm.templateType || templateType;
     const lessonForDispatch = lessons.find(l => l.id === lessonId) || activeStudentLesson;
 
     // Morning mode: one merged message covers the whole parent group, so
@@ -1536,8 +1640,12 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
         setPendingSendConfirm(null);
         return;
       }
-      // R1-9: distinct ids — the merged group may hold two lessons for one student.
-      const groupStudentIds = [...new Set(morningGroupEntries.map(e => e.student.id))];
+      // Calendar #4: mark the group captured at send time, never
+      // whoever is active now. Fallback only for legacy pending state.
+      const capturedIds = pendingSendConfirm.morningStudentIds || [];
+      const groupStudentIds = capturedIds.length > 0
+        ? capturedIds
+        : [...new Set(morningGroupEntries.map(e => e.student.id))];
       const idsToMark = groupStudentIds.length > 0 ? groupStudentIds : [studentId];
       const newSent = { ...sentMap };
       idsToMark.forEach(id => { newSent[id] = timeStr; });
@@ -1549,11 +1657,13 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
       syncToStorage(newSent, newSkipped);
 
       recordMorningReminderSent(
-        morningParentKey || getMorningParentKey(confirmStudent, effectiveRecipientTarget),
+        pendingSendConfirm.morningParentKey || morningParentKey || getMorningParentKey(confirmStudent, effectiveRecipientTarget),
         idsToMark,
         dateStr,
         timeStr,
-        morningGroupEntries.map(e => morningLessonKey(e.student.id, e.lesson.id))
+        pendingSendConfirm.morningLessonKeys?.length
+          ? pendingSendConfirm.morningLessonKeys
+          : morningGroupEntries.map(e => morningLessonKey(e.student.id, e.lesson.id))
       );
 
       try {
@@ -1570,7 +1680,19 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
     // pending send can never inflate sentCount or fake the "all sent"
     // success card.
     const inQueue = queueStudents.some(s => s.id === studentId);
-    const newSent = inQueue ? { ...sentMap, [studentId]: timeStr } : { ...sentMap };
+    // Two lessons today: this confirm covers ONE lesson. The student
+    // stays pending (and is re-offered) until the other lesson's
+    // report is also confirmed.
+    sessionConfirmedLessonIdsRef.current.add(sessionConfirmedKey(studentId, lessonId, recipient, sentTemplate));
+    const confirmQueueStudent = queueStudents.find(s => s.id === studentId);
+    const remainingLessons = confirmQueueStudent
+      ? lessonsForQueueStudent(confirmQueueStudent).filter(ls =>
+          ls.id !== lessonId && !dispatchedInfoForLesson(confirmQueueStudent, ls, sentTemplate, recipient).isSent)
+      : [];
+    const newSent = inQueue && remainingLessons.length === 0
+      ? { ...sentMap, [studentId]: timeStr }
+      : { ...sentMap };
+    if (inQueue && remainingLessons.length > 0) delete newSent[studentId];
     const newSkipped = new Set<string>(skippedSet);
     newSkipped.delete(studentId);
 
@@ -1600,7 +1722,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
           recipient,
           'queue',
           timeStr,
-          templateType
+          sentTemplate
         );
       }
     }
@@ -1610,7 +1732,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
     // N9-L4: never under a projected/synthetic id either.
     const isProjectedDispatchLesson = lessonId.startsWith('proj_') || lessonId.startsWith('queue_synthetic_');
     if (!isProjectedDispatchLesson && lessonId && updateLesson && lessonForDispatch &&
-      templateType !== 'reminder' && recipient === 'parent' &&
+      sentTemplate !== 'reminder' && recipient === 'parent' &&
       (!pendingSendConfirm.pendingDispatchId || pendingSendConfirm.pendingDispatchKind === 'parent_report')) {
       updateLesson(lessonId, {
         whatsAppDispatchedStudents: {
@@ -1634,6 +1756,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
   // SKIP HANDLER
   const handleSkipCurrent = () => {
     if (!activeStudent) return;
+    if (anySendBusy()) return;
     // Morning mode: skipping skips the whole merged parent group (the
     // message covers all its children).
     if (morningMode) {
@@ -1668,12 +1791,14 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
   // It deliberately does NOT mark the student skipped in the main queue
   // (the entry is a separate MCP-queued message, not a queue row).
   const handleSkipPendingDispatch = (entry: PendingDispatchMessage) => {
+    if (anySendBusy()) return;
     clearPendingDispatchMessage(entry.id);
     setPendingDispatchEntries(prev => prev.filter(m => m.id !== entry.id));
   };
 
   // RESET QUEUE HANDLER
   const handleResetQueue = async () => {
+    if (anySendBusy()) return;
     if (await inAppConfirm(_t('إعادة ضبط الطابور وبدء الإرسال من الصفر؟', 'Reset queue progress?', 'Zurücksetzen?'))) {
       clearQueueProgress(queueKey);
       // S7-3: also clear the sent-marker stores the reopened queue
@@ -1684,22 +1809,29 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
       if (morningMode) {
         clearMorningSentForStudents(queueStudents.map(st => st.id), resetDate);
       } else {
-        clearReportDispatchedForStudents(queueStudents.map(st => {
-          const stLesson = studentLessonMap[st.id] || fallbackSyntheticLesson;
-          return {
+        clearReportDispatchedForStudents(queueStudents.flatMap(st =>
+          lessonsForQueueStudent(st).map(stLesson => ({
             studentId: st.id,
             lessonId: stLesson?.id,
             dateStr: effectiveDateStr === 'all' ? (stLesson?.date || resetDate) : effectiveDateStr,
-          };
+          }))
+        ));
+        // FIX165-B: reset clears every recipient/template scope variant.
+        queueStudents.forEach(st => lessonsForQueueStudent(st).forEach(ls => {
+          const prefix = `${st.id}::${ls.id}::`;
+          [...sessionConfirmedLessonIdsRef.current].forEach(k => {
+            if (k === `${st.id}::${ls.id}` || k.startsWith(prefix)) sessionConfirmedLessonIdsRef.current.delete(k);
+          });
         }));
         // Lesson-level dispatched map (read back on reopen).
         const byLesson = new Map<string, { lesson: Lesson; studentIds: string[] }>();
         queueStudents.forEach(st => {
-          const stLesson = studentLessonMap[st.id];
-          if (!stLesson?.id || !stLesson.whatsAppDispatchedStudents?.[st.id]) return;
-          const entry = byLesson.get(stLesson.id) || { lesson: stLesson, studentIds: [] };
-          entry.studentIds.push(st.id);
-          byLesson.set(stLesson.id, entry);
+          lessonsForQueueStudent(st).forEach(stLesson => {
+            if (!stLesson?.id || !stLesson.whatsAppDispatchedStudents?.[st.id]) return;
+            const entry = byLesson.get(stLesson.id) || { lesson: stLesson, studentIds: [] };
+            if (!entry.studentIds.includes(st.id)) entry.studentIds.push(st.id);
+            byLesson.set(stLesson.id, entry);
+          });
         });
         byLesson.forEach(({ lesson: stLesson, studentIds }) => {
           const next = { ...(stLesson.whatsAppDispatchedStudents || {}) };
@@ -1719,6 +1851,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
   // MARK ALL AS SENT — BUG-07/I1 fix: forging a whole queue's dispatch log
   // needs an explicit confirmation (the neighboring Reset button has one).
   const handleMarkAllSent = async () => {
+    if (anySendBusy()) return;
     if (!(await inAppConfirm(_t('وسم كل طلاب الطابور كمرسلين؟ تأكد أنك أرسلت الرسائل فعلاً على واتساب — سيُسجَّل إرسال لكل طالب.', 'Mark every student in the queue as sent? Make sure you actually sent the messages on WhatsApp — a dispatch will be recorded for each student.', 'Alle Schüler der Warteschlange als gesendet markieren? Bitte sicherstellen, dass die Nachrichten wirklich über WhatsApp gesendet wurden – für jeden Schüler wird ein Versand vermerkt.')))) return;
     const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     const newSent: Record<string, string> = {};
@@ -1758,24 +1891,47 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
     // pending in the queue (a previous sent mark is preserved, not
     // re-claimed).
     let skippedProjected = 0;
+    // Army10 P3-8: mark-all must also write the synced
+    // lesson.whatsAppDispatchedStudents map (handleConfirmSent does);
+    // localStorage records alone leave the paired device re-offering
+    // every report as unsent. Batched per lesson below, same scope as
+    // confirm: parent recipient, non-reminder template, real lessons.
+    const dispatchedByLesson = new Map<string, { lesson: Lesson; studentIds: string[] }>();
     queueStudents.forEach(st => {
-      const stLesson = studentLessonMap[st.id] || fallbackSyntheticLesson;
-      if (stLesson.id.startsWith('proj_') || stLesson.id.startsWith('queue_synthetic_')) {
+      const stLessons = lessonsForQueueStudent(st);
+      const realLessons = stLessons.filter(ls =>
+        !ls.id.startsWith('proj_') && !ls.id.startsWith('queue_synthetic_'));
+      if (realLessons.length < stLessons.length) {
         skippedProjected += 1;
-        if (sentMap[st.id]) newSent[st.id] = sentMap[st.id];
-        return;
+        if (sentMap[st.id] && realLessons.length === 0) newSent[st.id] = sentMap[st.id];
+      } else {
+        newSent[st.id] = sentMap[st.id] || timeStr;
       }
-      newSent[st.id] = sentMap[st.id] || timeStr;
-      recordStudentReportDispatched(
-        stLesson.id,
-        st.id,
-        effectiveDateStr === 'all' ? stLesson.date : effectiveDateStr,
-        recipientTarget,
-        'queue',
-        timeStr,
-        templateType
-      );
+      realLessons.forEach(stLesson => {
+        sessionConfirmedLessonIdsRef.current.add(sessionConfirmedKey(st.id, stLesson.id, recipientTarget, templateType));
+        if (recipientTarget === 'parent' && templateType !== 'reminder') {
+          const entry = dispatchedByLesson.get(stLesson.id) || { lesson: stLesson, studentIds: [] };
+          if (!entry.studentIds.includes(st.id)) entry.studentIds.push(st.id);
+          dispatchedByLesson.set(stLesson.id, entry);
+        }
+        recordStudentReportDispatched(
+          stLesson.id,
+          st.id,
+          effectiveDateStr === 'all' ? stLesson.date : effectiveDateStr,
+          recipientTarget,
+          'queue',
+          timeStr,
+          templateType
+        );
+      });
     });
+    if (updateLesson) {
+      dispatchedByLesson.forEach(({ lesson: dispatchedLesson, studentIds }) => {
+        const next = { ...(dispatchedLesson.whatsAppDispatchedStudents || {}) };
+        studentIds.forEach(id => { next[id] = next[id] || timeStr; });
+        updateLesson(dispatchedLesson.id, { whatsAppDispatchedStudents: next }, dispatchedLesson);
+      });
+    }
     setSentMap(newSent);
     setSkippedSet(new Set<string>());
     syncToStorage(newSent, new Set<string>());
@@ -1797,12 +1953,13 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
         e.preventDefault();
+        if (e.repeat) return;
         handleSendAndAdvance();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, activeStudent, activeMessageText, editedPreviewText, isEditingActiveMessage, activeContact, currentIndex, sentMap, skippedSet, pendingGroupSendConfirm]);
+  }, [isOpen, activeStudent, activeMessageText, editedPreviewText, isEditingActiveMessage, activeContact, currentIndex, sentMap, skippedSet, pendingSendConfirm, pendingGroupSendConfirm, pendingPaymentConfirm, isSending, isSendingPaymentReminder, morningMode, templateType, morningGroupEntries, morningParentKey, activeStudentLesson, effectiveDateStr, effectiveRecipientTarget, queueStudents, studentLessonMap, studentLessonsMap]);
 
   if (!isOpen) return null;
 
@@ -1890,7 +2047,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                 <button
                   type="button"
                   onClick={() => setSelectedDateMode('today')}
-                  className={`px-2 py-0.5 rounded-md cursor-pointer transition-all ${
+                  className={`px-2.5 py-0.5 min-h-[44px] rounded-md cursor-pointer transition-all ${
                     selectedDateMode === 'today'
                       ? 'bg-primary text-white font-black shadow-2xs'
                       : 'text-text-muted hover:text-text-main'
@@ -1901,7 +2058,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                 <button
                   type="button"
                   onClick={() => setSelectedDateMode('yesterday')}
-                  className={`px-2 py-0.5 rounded-md cursor-pointer transition-all ${
+                  className={`px-2.5 py-0.5 min-h-[44px] rounded-md cursor-pointer transition-all ${
                     selectedDateMode === 'yesterday'
                       ? 'bg-primary text-white font-black shadow-2xs'
                       : 'text-text-muted hover:text-text-main'
@@ -1912,7 +2069,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                 <button
                   type="button"
                   onClick={() => setSelectedDateMode('all')}
-                  className={`px-2 py-0.5 rounded-md cursor-pointer transition-all ${
+                  className={`px-2.5 py-0.5 min-h-[44px] rounded-md cursor-pointer transition-all ${
                     selectedDateMode === 'all'
                       ? 'bg-primary text-white font-black shadow-2xs'
                       : 'text-text-muted hover:text-text-main'
@@ -1927,7 +2084,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                     setCustomDateStr(e.target.value);
                     setSelectedDateMode('custom');
                   }}
-                  className={`px-1 py-0.5 text-[10px] font-mono rounded-md border-0 bg-transparent cursor-pointer ${
+                  className={`px-1.5 py-0.5 min-h-[44px] max-w-full text-[10px] font-mono rounded-md border-0 bg-transparent cursor-pointer ${
                     selectedDateMode === 'custom' ? 'bg-primary text-white font-black' : 'text-text-muted'
                   }`}
                   title={_t('تاريخ محدد', 'Custom Date', 'Anderes Datum')}
@@ -1935,13 +2092,16 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
               </div>
 
               {/* Sub-filter: Sessions on this day (if multiple) */}
-              {effectiveDateStr !== 'all' && sessionPickerLessons.length > 1 && (
+              {effectiveDateStr !== 'all' && (sessionPickerLessons.length > 1 || (selectedSessionId !== 'all' && !sessionPickerLessons.some((l) => l.id === selectedSessionId))) && (
                 <select
                   value={selectedSessionId}
                   onChange={(e) => setSelectedSessionId(e.target.value)}
-                  className="px-2 py-1 bg-surface-hover border border-surface-border rounded-lg text-[11px] font-bold text-text-main cursor-pointer"
+                  className="px-2 py-1 min-h-[44px] min-w-0 max-w-full bg-surface-hover border border-surface-border rounded-lg text-[11px] font-bold text-text-main cursor-pointer"
                 >
                   <option value="all">{_t(`كل حصص اليوم (${sessionPickerLessons.length})`, `All Today (${sessionPickerLessons.length})`, `Alle Stunden (${sessionPickerLessons.length})`)}</option>
+                  {selectedSessionId !== 'all' && !sessionPickerLessons.some((l) => l.id === selectedSessionId) && (
+                    <option value={selectedSessionId} disabled>{_t('الحصة المحددة لم تعد متاحة', 'Selected session no longer available', 'Ausgewählte Stunde nicht mehr verfügbar')}</option>
+                  )}
                   {sessionPickerLessons.map((l) => (
                     <option key={l.id} value={l.id}>
                       {l.groupName || l.title} ({formatArabicTimeDisplay(l.time)})
@@ -1964,7 +2124,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                   type="button"
                   disabled={morningMode}
                   onClick={() => setRecipientTarget('parent')}
-                  className={`px-1.5 py-0.5 rounded-md transition-all ${
+                  className={`px-2 py-0.5 min-h-[44px] rounded-md transition-all ${
                     morningMode
                       ? 'cursor-not-allowed opacity-60'
                       : 'cursor-pointer'
@@ -1980,7 +2140,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                   type="button"
                   disabled={morningMode}
                   onClick={() => setRecipientTarget('student')}
-                  className={`px-1.5 py-0.5 rounded-md transition-all ${
+                  className={`px-2 py-0.5 min-h-[44px] rounded-md transition-all ${
                     morningMode
                       ? 'cursor-not-allowed opacity-60'
                       : 'cursor-pointer'
@@ -1999,7 +2159,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
               <select
                 value={templateType}
                 onChange={(e) => setTemplateType(e.target.value as QueueTemplateType)}
-                className="px-2 py-1 bg-surface-hover border border-surface-border rounded-lg text-[11px] font-bold text-text-main cursor-pointer"
+                className="px-2 py-1 min-h-[44px] min-w-0 max-w-full bg-surface-hover border border-surface-border rounded-lg text-[11px] font-bold text-text-main cursor-pointer"
               >
                 <option value="egyptian">🇪🇬 مصري مفصل</option>
                 <option value="streamlined">⚡ منقح سريع</option>
@@ -2026,7 +2186,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                 <h3 className="text-sm font-black text-amber-900 dark:text-amber-200">
                   {_t(`لا توجد حصص مسجلة في هذا اليوم (${formatArabicDateDisplay(effectiveDateStr)})`, `No lessons on ${effectiveDateStr}`, `Keine Stunden am ${effectiveDateStr}`)}
                 </h3>
-                <div className="pt-1 flex items-center justify-center gap-2">
+                <div className="pt-1 flex flex-wrap items-center justify-center gap-2">
                   {/* Morning mode has no "show all" escape hatch: switching to
                       the all-students view would build confirmations for
                       students with no lesson today (synthetic lessons). */}
@@ -2034,7 +2194,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                   <button
                     type="button"
                     onClick={() => setSelectedDateMode('all')}
-                    className="px-3 py-1.5 bg-primary hover:bg-primary-hover text-white text-xs font-bold rounded-xl transition-all cursor-pointer shadow-xs inline-flex items-center gap-1.5"
+                    className="px-3 py-1.5 min-h-[44px] bg-primary hover:bg-primary-hover text-white text-xs font-bold rounded-xl transition-all cursor-pointer shadow-xs inline-flex items-center gap-1.5"
                   >
                     <Users className="w-3.5 h-3.5" />
                     <span>{_t(`عرض كل الطلاب (${students.length})`, `Show All Students (${students.length})`, `Alle Schüler (${students.length})`)}</span>
@@ -2043,7 +2203,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                   <button
                     type="button"
                     onClick={() => setSelectedDateMode('today')}
-                    className="px-3 py-1.5 bg-surface hover:bg-surface-hover text-text-main text-xs font-bold rounded-xl border border-surface-border transition-all cursor-pointer"
+                    className="px-3 py-1.5 min-h-[44px] bg-surface hover:bg-surface-hover text-text-main text-xs font-bold rounded-xl border border-surface-border transition-all cursor-pointer"
                   >
                     {_t('حصص اليوم', 'Today Lessons', 'Heutige Stunden')}
                   </button>
@@ -2061,11 +2221,11 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                 <h3 className="text-sm font-black text-primary">
                   {_t('اكتمل الطابور! تم إرسال رسائل جميع الطلاب 🎉', 'All Reports Sent! 🎉', 'Alle Berichte gesendet! 🎉')}
                 </h3>
-                <div className="pt-1 flex items-center justify-center gap-2">
+                <div className="pt-1 flex flex-wrap items-center justify-center gap-2">
                   <button
                     type="button"
                     onClick={handleResetQueue}
-                    className="px-3 py-1.5 bg-surface hover:bg-surface-hover text-text-main text-xs font-bold rounded-xl border border-surface-border transition-all cursor-pointer inline-flex items-center gap-1"
+                    className="px-3 py-1.5 min-h-[44px] bg-surface hover:bg-surface-hover text-text-main text-xs font-bold rounded-xl border border-surface-border transition-all cursor-pointer inline-flex items-center gap-1"
                   >
                     <RefreshCw className="w-3 h-3" />
                     <span>{_t('إعادة ضبط', 'Reset', 'Neu starten')}</span>
@@ -2073,7 +2233,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                   <button
                     type="button"
                     onClick={onClose}
-                    className="px-4 py-1.5 bg-primary hover:bg-primary-hover text-white text-xs font-bold rounded-xl transition-all cursor-pointer shadow-xs"
+                    className="px-4 py-1.5 min-h-[44px] bg-primary hover:bg-primary-hover text-white text-xs font-bold rounded-xl transition-all cursor-pointer shadow-xs"
                   >
                     {_t('إغلاق', 'Close', 'Schließen')}
                   </button>
@@ -2094,11 +2254,11 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                 <p className="text-xs font-bold text-text-muted">
                   {_t(`تم إرسال ${sentCount} • تم تخطي ${skippedCount}`, `${sentCount} sent • ${skippedCount} skipped`, `${sentCount} gesendet • ${skippedCount} übersprungen`)}
                 </p>
-                <div className="pt-1 flex items-center justify-center gap-2">
+                <div className="pt-1 flex flex-wrap items-center justify-center gap-2">
                   <button
                     type="button"
                     onClick={handleResetQueue}
-                    className="px-3 py-1.5 bg-surface hover:bg-surface-hover text-text-main text-xs font-bold rounded-xl border border-surface-border transition-all cursor-pointer inline-flex items-center gap-1"
+                    className="px-3 py-1.5 min-h-[44px] bg-surface hover:bg-surface-hover text-text-main text-xs font-bold rounded-xl border border-surface-border transition-all cursor-pointer inline-flex items-center gap-1"
                   >
                     <RefreshCw className="w-3 h-3" />
                     <span>{_t('إعادة ضبط', 'Reset', 'Neu starten')}</span>
@@ -2106,7 +2266,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                   <button
                     type="button"
                     onClick={onClose}
-                    className="px-4 py-1.5 bg-primary hover:bg-primary-hover text-white text-xs font-bold rounded-xl transition-all cursor-pointer shadow-xs"
+                    className="px-4 py-1.5 min-h-[44px] bg-primary hover:bg-primary-hover text-white text-xs font-bold rounded-xl transition-all cursor-pointer shadow-xs"
                   >
                     {_t('إغلاق', 'Close', 'Schließen')}
                   </button>
@@ -2118,7 +2278,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
             {activeStudent && (
               <div className="bg-surface-hover/60 border border-surface-border rounded-2xl p-2.5 sm:p-3 space-y-2 shadow-xs">
                 {/* Active Student Top Info */}
-                <div className="flex items-start justify-between gap-2">
+                <div className="flex flex-wrap items-start justify-between gap-2">
                   <div className="flex items-center gap-2.5 min-w-0">
                     <div className="w-9 h-9 rounded-xl bg-primary text-white flex items-center justify-center font-black text-sm shadow-2xs shrink-0">
                       {currentIndex + 1}
@@ -2194,7 +2354,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                     <button
                       type="button"
                       onClick={handleSkipCurrent}
-                      className="px-2 py-0.5 bg-primary text-white rounded-md text-[10px] font-black shrink-0 cursor-pointer shadow-xs hover:bg-primary-hover"
+                      className="px-3 py-0.5 min-h-[44px] bg-primary text-white rounded-md text-[10px] font-black shrink-0 cursor-pointer shadow-xs hover:bg-primary-hover"
                     >
                       {_t('التالي ⏭️', 'Next ⏭️', 'Weiter ⏭️')}
                     </button>
@@ -2203,7 +2363,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
 
                 {/* Live Message Preview / Editor Box */}
                 <div className="space-y-1">
-                  <div className="flex items-center justify-between text-xs font-bold text-text-muted">
+                  <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs font-bold text-text-muted">
                     <span className="flex items-center gap-1 text-[11px]">
                       <MessageSquare className="w-3.5 h-3.5 text-primary" />
                       <span>{_t('نص رسالة الواتساب:', 'Message to Send:', 'Nachricht:')}</span>
@@ -2222,7 +2382,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                         }
                         setIsEditingActiveMessage(!isEditingActiveMessage);
                       }}
-                      className="text-primary hover:underline cursor-pointer inline-flex items-center gap-1 text-[11px]"
+                      className="text-primary hover:underline cursor-pointer inline-flex items-center gap-1 text-[11px] min-h-[44px] px-2"
                     >
                       <Edit3 className="w-3 h-3" />
                       <span>{isEditingActiveMessage ? _t('إلغاء التعديل', 'Cancel', 'Abbrechen') : _t('تعديل النص', 'Edit', 'Bearbeiten')}</span>
@@ -2276,8 +2436,8 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                   <button
                     type="button"
                     onClick={handleSendAndAdvance}
-                    disabled={!activeContact.hasContact || morningZoomBlocked || reminderZoomBlocked || isSending || Boolean(pendingSendConfirm) || Boolean(pendingGroupSendConfirm)}
-                    className={`w-full py-2.5 px-3 rounded-xl text-xs sm:text-sm font-black transition-all flex items-center justify-center gap-2 cursor-pointer shadow-md active:scale-98 ${
+                    disabled={!activeContact.hasContact || morningZoomBlocked || reminderZoomBlocked || isSending || isSendingPaymentReminder || Boolean(pendingSendConfirm) || Boolean(pendingGroupSendConfirm) || Boolean(pendingPaymentConfirm)}
+                    className={`w-full py-2.5 px-3 min-h-[52px] rounded-xl text-xs sm:text-sm font-black transition-all flex items-center justify-center gap-2 cursor-pointer shadow-md active:scale-98 ${
                       activeContact.hasContact && !morningZoomBlocked && !reminderZoomBlocked && !isSending && !pendingSendConfirm && !pendingGroupSendConfirm
                         ? sentMap[activeStudent.id]
                           ? 'bg-primary hover:bg-primary-hover text-white'
@@ -2311,11 +2471,11 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                   {pendingSendConfirm && !pendingSendConfirm.pendingDispatchId && (
                     <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-400/60 rounded-xl p-2.5 space-y-2">
                       <p className="text-xs font-bold text-amber-800 dark:text-amber-200">
-                        {morningMode && morningGroupEntries.length > 1
+                        {morningMode && (pendingSendConfirm.morningStudentIds?.length || 0) > 1
                           ? _t(
-                              `هل أرسلت الرسالة المجمّعة لـ ${sendTargetDisplayName} على واتساب فعلاً؟`,
-                              `Did you actually send the merged message to ${sendTargetDisplayName} on WhatsApp?`,
-                              `Hast du die zusammengefasste Nachricht an ${sendTargetDisplayName} wirklich über WhatsApp gesendet?`
+                              `هل أرسلت الرسالة المجمّعة لـ ${pendingSendConfirm.morningDisplayName || sendTargetDisplayName} على واتساب فعلاً؟`,
+                              `Did you actually send the merged message to ${pendingSendConfirm.morningDisplayName || sendTargetDisplayName} on WhatsApp?`,
+                              `Hast du die zusammengefasste Nachricht an ${pendingSendConfirm.morningDisplayName || sendTargetDisplayName} wirklich über WhatsApp gesendet?`
                             )
                           : _t(
                               `هل أرسلت الرسالة لـ ${pendingSendConfirm.studentName} على واتساب فعلاً؟`,
@@ -2327,14 +2487,14 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                         <button
                           type="button"
                           onClick={handleConfirmSent}
-                          className="flex-1 py-1.5 px-2 bg-primary hover:bg-primary-hover text-white rounded-xl text-xs font-black cursor-pointer"
+                          className="flex-1 py-1.5 px-2 min-h-[48px] bg-primary hover:bg-primary-hover text-white rounded-xl text-xs font-black cursor-pointer"
                         >
                           {_t('✅ نعم، تم الإرسال', '✅ Yes, sent', '✅ Ja, gesendet')}
                         </button>
                         <button
                           type="button"
                           onClick={() => setPendingSendConfirm(null)}
-                          className="flex-1 py-1.5 px-2 bg-surface hover:bg-surface-hover border border-surface-border text-text-main rounded-xl text-xs font-bold cursor-pointer"
+                          className="flex-1 py-1.5 px-2 min-h-[48px] bg-surface hover:bg-surface-hover border border-surface-border text-text-main rounded-xl text-xs font-bold cursor-pointer"
                         >
                           {_t('❌ لا، لم أرسل بعد', '❌ No, not yet', '❌ Nein, noch nicht')}
                         </button>
@@ -2354,8 +2514,8 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                     <button
                       type="button"
                       onClick={handleSendGroup}
-                      disabled={groupSendZoomBlocked || isSending || Boolean(pendingSendConfirm) || Boolean(pendingGroupSendConfirm)}
-                      className={`w-full py-2.5 px-2 rounded-xl text-xs sm:text-sm font-black transition-all flex items-center justify-center gap-2 cursor-pointer shadow-md active:scale-98 ${
+                      disabled={groupSendZoomBlocked || isSending || isSendingPaymentReminder || Boolean(pendingSendConfirm) || Boolean(pendingGroupSendConfirm) || Boolean(pendingPaymentConfirm)}
+                      className={`w-full py-2.5 px-2 min-h-[52px] rounded-xl text-xs sm:text-sm font-black transition-all flex items-center justify-center gap-2 cursor-pointer shadow-md active:scale-98 ${
                         !groupSendZoomBlocked && !isSending && !pendingSendConfirm && !pendingGroupSendConfirm
                           ? 'bg-primary/10 dark:bg-primary/20 text-primary border-2 border-primary/40 hover:bg-primary/20'
                           : 'bg-slate-300 dark:bg-slate-700 text-slate-500 cursor-not-allowed'
@@ -2411,14 +2571,14 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                         <button
                           type="button"
                           onClick={handleConfirmGroupSent}
-                          className="flex-1 py-1.5 px-2 bg-primary hover:bg-primary-hover text-white rounded-xl text-xs font-black cursor-pointer"
+                          className="flex-1 py-1.5 px-2 min-h-[48px] bg-primary hover:bg-primary-hover text-white rounded-xl text-xs font-black cursor-pointer"
                         >
                           {_t('✅ نعم، تم الإرسال', '✅ Yes, sent', '✅ Ja, gesendet')}
                         </button>
                         <button
                           type="button"
                           onClick={() => setPendingGroupSendConfirm(null)}
-                          className="flex-1 py-1.5 px-2 bg-surface hover:bg-surface-hover border border-surface-border text-text-main rounded-xl text-xs font-bold cursor-pointer"
+                          className="flex-1 py-1.5 px-2 min-h-[48px] bg-surface hover:bg-surface-hover border border-surface-border text-text-main rounded-xl text-xs font-bold cursor-pointer"
                         >
                           {_t('❌ لا، لم أرسل بعد', '❌ No, not yet', '❌ Nein, noch nicht')}
                         </button>
@@ -2433,18 +2593,19 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                       <button
                         type="button"
                         onClick={() => setSaveError(null)}
-                        className="text-rose-500 text-xs font-black cursor-pointer shrink-0"
+                        aria-label={_t('إغلاق', 'Dismiss', 'Schließen')}
+                        className="text-rose-500 text-xs font-black cursor-pointer shrink-0 w-11 h-11 min-h-[44px] flex items-center justify-center"
                       >
                         ✕
                       </button>
                     </div>
                   )}
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
                       onClick={handleSkipCurrent}
-                      className="flex-1 py-1.5 px-2 bg-surface hover:bg-surface-hover text-text-muted hover:text-text-main rounded-xl text-xs font-bold border border-surface-border transition-all cursor-pointer flex items-center justify-center gap-1"
+                      className="flex-1 py-1.5 px-2 min-h-[44px] bg-surface hover:bg-surface-hover text-text-muted hover:text-text-main rounded-xl text-xs font-bold border border-surface-border transition-all cursor-pointer flex items-center justify-center gap-1"
                     >
                       <FastForward className="w-3.5 h-3.5 text-amber-500" />
                       <span>{_t('تخطي ⏭️', 'Skip ⏭️', 'Überspringen ⏭️')}</span>
@@ -2453,12 +2614,13 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                     <button
                       type="button"
                       onClick={async () => {
+                        if (anySendBusy()) return;
                         const txt = isEditingActiveMessage && editedPreviewText.trim() ? editedPreviewText.trim() : activeMessageText;
                         await navigator.clipboard.writeText(txt);
                         setCopiedNotice(true);
                         setTimeout(() => setCopiedNotice(false), 2000);
                       }}
-                      className="py-1.5 px-3 bg-surface hover:bg-surface-hover text-text-muted hover:text-text-main rounded-xl text-xs font-bold border border-surface-border transition-all cursor-pointer flex items-center justify-center gap-1"
+                      className="py-1.5 px-3 min-h-[44px] bg-surface hover:bg-surface-hover text-text-muted hover:text-text-main rounded-xl text-xs font-bold border border-surface-border transition-all cursor-pointer flex items-center justify-center gap-1"
                       title={_t('نسخ الرسالة فقط للحافظة', 'Copy message only', 'Nur kopieren')}
                     >
                       {copiedNotice ? <Check className="w-3.5 h-3.5 text-primary" /> : <Copy className="w-3.5 h-3.5 text-primary" />}
@@ -2469,7 +2631,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                     <button
                       type="button"
                       onClick={() => setShowStudentsListDrawer(!showStudentsListDrawer)}
-                      className="lg:hidden py-1.5 px-2.5 bg-surface hover:bg-surface-hover text-primary rounded-xl text-xs font-bold border border-surface-border transition-all cursor-pointer flex items-center gap-1"
+                      className="lg:hidden py-1.5 px-2.5 min-h-[44px] bg-surface hover:bg-surface-hover text-primary rounded-xl text-xs font-bold border border-surface-border transition-all cursor-pointer flex items-center gap-1"
                     >
                       <Users className="w-3.5 h-3.5" />
                       <span>{showStudentsListDrawer ? 'إخفاء القائمة' : `الطلاب (${queueStudents.length})`}</span>
@@ -2529,8 +2691,8 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                         <button
                           type="button"
                           onClick={() => void handleSendPendingDispatch(entry)}
-                          disabled={!contact.hasContact || isSending || Boolean(pendingSendConfirm)}
-                          className={`flex-1 py-1.5 px-2 rounded-xl text-xs font-black transition-all flex items-center justify-center gap-1 cursor-pointer shadow-xs ${
+                          disabled={!contact.hasContact || isSending || isSendingPaymentReminder || Boolean(pendingSendConfirm) || Boolean(pendingGroupSendConfirm) || Boolean(pendingPaymentConfirm)}
+                          className={`flex-1 py-1.5 px-2 min-h-[48px] rounded-xl text-xs font-black transition-all flex items-center justify-center gap-1 cursor-pointer shadow-xs ${
                             contact.hasContact && !isSending && !pendingSendConfirm
                               ? 'bg-primary hover:bg-primary-hover text-white active:scale-98'
                               : 'bg-slate-300 dark:bg-slate-700 text-slate-500 cursor-not-allowed'
@@ -2543,7 +2705,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                           type="button"
                           onClick={() => handleSkipPendingDispatch(entry)}
                           disabled={Boolean(pendingSendConfirm)}
-                          className="py-1.5 px-3 bg-surface hover:bg-surface-hover text-text-muted hover:text-text-main rounded-xl text-xs font-bold border border-surface-border transition-all cursor-pointer flex items-center justify-center gap-1"
+                          className="py-1.5 px-3 min-h-[44px] bg-surface hover:bg-surface-hover text-text-muted hover:text-text-main rounded-xl text-xs font-bold border border-surface-border transition-all cursor-pointer flex items-center justify-center gap-1"
                         >
                           <FastForward className="w-3.5 h-3.5 text-amber-500" />
                           <span>{_t('تخطي ⏭️', 'Skip ⏭️', 'Überspringen ⏭️')}</span>
@@ -2568,14 +2730,14 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                       <button
                         type="button"
                         onClick={handleConfirmSent}
-                        className="flex-1 py-1.5 px-2 bg-primary hover:bg-primary-hover text-white rounded-xl text-xs font-black cursor-pointer"
+                        className="flex-1 py-1.5 px-2 min-h-[48px] bg-primary hover:bg-primary-hover text-white rounded-xl text-xs font-black cursor-pointer"
                       >
                         {_t('✅ نعم، تم الإرسال', '✅ Yes, sent', '✅ Ja, gesendet')}
                       </button>
                       <button
                         type="button"
                         onClick={() => setPendingSendConfirm(null)}
-                        className="flex-1 py-1.5 px-2 bg-surface hover:bg-surface-hover border border-surface-border text-text-main rounded-xl text-xs font-bold cursor-pointer"
+                        className="flex-1 py-1.5 px-2 min-h-[48px] bg-surface hover:bg-surface-hover border border-surface-border text-text-main rounded-xl text-xs font-bold cursor-pointer"
                       >
                         {_t('❌ لا، لم أرسل بعد', '❌ No, not yet', '❌ Nein, noch nicht')}
                       </button>
@@ -2635,8 +2797,8 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                       <button
                         type="button"
                         onClick={() => handleSendPaymentReminder(cycle)}
-                        disabled={!cycleContact.hasContact || isPending || isSendingPaymentReminder || Boolean(pendingPaymentConfirm)}
-                        className={`px-2.5 py-1.5 rounded-xl text-[11px] font-black transition-all flex items-center justify-center gap-1 cursor-pointer shadow-xs shrink-0 ${
+                        disabled={!cycleContact.hasContact || isPending || isSending || isSendingPaymentReminder || Boolean(pendingPaymentConfirm) || Boolean(pendingSendConfirm) || Boolean(pendingGroupSendConfirm)}
+                        className={`px-3 py-1.5 min-h-[44px] rounded-xl text-[11px] font-black transition-all flex items-center justify-center gap-1 cursor-pointer shadow-xs shrink-0 ${
                           cycleContact.hasContact && !isPending && !isSendingPaymentReminder && !pendingPaymentConfirm
                             ? 'bg-amber-600 hover:bg-amber-700 text-white active:scale-98'
                             : 'bg-slate-300 dark:bg-slate-700 text-slate-500 cursor-not-allowed'
@@ -2664,14 +2826,14 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                       <button
                         type="button"
                         onClick={handleConfirmPaymentReminderSent}
-                        className="flex-1 py-1.5 px-2 bg-primary hover:bg-primary-hover text-white rounded-xl text-xs font-black cursor-pointer"
+                        className="flex-1 py-1.5 px-2 min-h-[48px] bg-primary hover:bg-primary-hover text-white rounded-xl text-xs font-black cursor-pointer"
                       >
                         {_t('✅ نعم، تم الإرسال', '✅ Yes, sent', '✅ Ja, gesendet')}
                       </button>
                       <button
                         type="button"
                         onClick={() => setPendingPaymentConfirm(null)}
-                        className="flex-1 py-1.5 px-2 bg-surface hover:bg-surface-hover border border-surface-border text-text-main rounded-xl text-xs font-bold cursor-pointer"
+                        className="flex-1 py-1.5 px-2 min-h-[48px] bg-surface hover:bg-surface-hover border border-surface-border text-text-main rounded-xl text-xs font-bold cursor-pointer"
                       >
                         {_t('❌ لا، لم أرسل بعد', '❌ No, not yet', '❌ Nein, noch nicht')}
                       </button>
@@ -2710,18 +2872,18 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
 
           {/* RIGHT / QUEUE LIST PANE (Visible on desktop or when toggled on mobile) */}
           <div className={`${showStudentsListDrawer ? 'block' : 'hidden lg:flex'} lg:col-span-5 flex flex-col space-y-2`}>
-            <div className="flex items-center justify-between gap-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
               <span className="text-xs font-black text-text-main flex items-center gap-1">
                 <Users className="w-3.5 h-3.5 text-primary" />
                 <span>{_t('قائمة الطلاب', 'Student List', 'Schülerliste')} ({queueStudents.length})</span>
               </span>
 
               {/* Filter Tabs */}
-              <div className="flex items-center gap-1 text-[11px] font-bold">
+              <div className="flex flex-wrap items-center gap-1 text-[11px] font-bold">
                 <button
                   type="button"
                   onClick={() => setActiveFilter('all')}
-                  className={`px-1.5 py-0.5 rounded-md cursor-pointer transition-all ${
+                  className={`px-2 py-0.5 min-h-[44px] rounded-md cursor-pointer transition-all ${
                     activeFilter === 'all'
                       ? 'bg-primary text-white'
                       : 'text-text-muted hover:text-text-main'
@@ -2732,7 +2894,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                 <button
                   type="button"
                   onClick={() => setActiveFilter('pending')}
-                  className={`px-1.5 py-0.5 rounded-md cursor-pointer transition-all ${
+                  className={`px-2 py-0.5 min-h-[44px] rounded-md cursor-pointer transition-all ${
                     activeFilter === 'pending'
                       ? 'bg-primary text-white'
                       : 'text-text-muted hover:text-text-main'
@@ -2743,7 +2905,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                 <button
                   type="button"
                   onClick={() => setActiveFilter('sent')}
-                  className={`px-1.5 py-0.5 rounded-md cursor-pointer transition-all ${
+                  className={`px-2 py-0.5 min-h-[44px] rounded-md cursor-pointer transition-all ${
                     activeFilter === 'sent'
                       ? 'bg-primary text-white'
                       : 'text-text-muted hover:text-text-main'
@@ -2756,7 +2918,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                 <button
                   type="button"
                   onClick={() => setActiveFilter('noNumber')}
-                  className={`px-1.5 py-0.5 rounded-md cursor-pointer transition-all ${
+                  className={`px-2 py-0.5 min-h-[44px] rounded-md cursor-pointer transition-all ${
                     activeFilter === 'noNumber'
                       ? 'bg-primary text-white'
                       : 'text-text-muted hover:text-text-main'
@@ -2786,7 +2948,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                 if (activeFilter === 'skipped' && !isSkipped) return null;
                 if (activeFilter === 'noNumber' && contactInfo.hasContact) return null;
 
-                const stLesson = studentLessonMap[st.id] || fallbackSyntheticLesson;
+                const stLesson = morningMode ? (studentLessonMap[st.id] || fallbackSyntheticLesson) : firstUnsentLesson(st);
                 const attStatus = resolveStudentReportAttendance(
                   st.id,
                   stLesson,
@@ -2819,7 +2981,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                       }}
                       aria-label={st.name}
                       aria-current={isCurrent ? 'true' : undefined}
-                      className="flex items-center gap-2 min-w-0 flex-1 text-start cursor-pointer rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
+                      className="flex items-center gap-2 min-w-0 flex-1 min-h-[44px] text-start cursor-pointer rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
                     >
                       <div className={`w-5 h-5 rounded-md flex items-center justify-center font-black text-[10px] shrink-0 ${
                         isCurrent
@@ -2864,7 +3026,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
                           e.stopPropagation();
                           void handleCopyRowMessage(st);
                         }}
-                        className="p-1 rounded-md text-text-muted hover:text-text-main hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                        className="w-11 h-11 min-h-[44px] flex items-center justify-center rounded-md text-text-muted hover:text-text-main hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
                         title={_t('نسخ رسالة هذا الطالب فقط (بدون فتح واتساب)', 'Copy only this student’s message (without opening WhatsApp)', 'Nur die Nachricht dieses Schülers kopieren (ohne WhatsApp zu öffnen)')}
                         aria-label={_t('نسخ رسالة الطالب', 'Copy student message', 'Nachricht kopieren')}
                       >
@@ -2895,11 +3057,11 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
             </div>
 
             {/* Bottom Actions inside list pane */}
-            <div className="pt-1.5 border-t border-surface-border flex items-center justify-between gap-2">
+            <div className="pt-1.5 border-t border-surface-border flex flex-wrap items-center justify-between gap-2">
               <button
                 type="button"
                 onClick={handleMarkAllSent}
-                className="text-[11px] font-bold text-primary hover:underline cursor-pointer flex items-center gap-1"
+                className="text-[11px] font-bold text-primary hover:underline cursor-pointer flex items-center gap-1 min-h-[44px] px-2"
                 title={_t('وسم جميع الطلاب كمرسل', 'Mark all sent', 'Alle als gesendet')}
               >
                 <CheckSquare className="w-3 h-3" />
@@ -2909,7 +3071,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
               <button
                 type="button"
                 onClick={handleResetQueue}
-                className="text-[11px] font-bold text-red-500 hover:underline cursor-pointer flex items-center gap-1"
+                className="text-[11px] font-bold text-red-500 hover:underline cursor-pointer flex items-center gap-1 min-h-[44px] px-2"
                 title={_t('مسح السجل والبدء من الصفر', 'Reset queue', 'Zurücksetzen')}
               >
                 <RefreshCw className="w-3 h-3" />

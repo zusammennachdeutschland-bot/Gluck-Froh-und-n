@@ -102,12 +102,12 @@ export const QuickTodoWidget: React.FC = () => {
               value={newTaskText}
               onChange={(e) => setNewTaskText(e.target.value)}
               placeholder={t('todo_add_placeholder') || 'Neue Aufgabe...'}
-              className="flex-1 px-2.5 py-1.5 bg-surface-hover/80 border border-surface-border dark:border-surface-border-soft rounded-lg text-xs font-medium text-slate-800 dark:text-slate-200 placeholder-slate-400 focus:outline-none focus:ring-1 focus:ring-primary/30"
+              className="flex-1 min-w-0 px-2.5 py-1.5 bg-surface-hover/80 border border-surface-border dark:border-surface-border-soft rounded-lg text-xs font-medium text-slate-800 dark:text-slate-200 placeholder-slate-400 focus:outline-none focus:ring-1 focus:ring-primary/30"
             />
             <button
               type="submit"
               disabled={!newTaskText.trim()}
-              className="px-2.5 py-1.5 bg-primary hover:bg-primary-hover disabled:opacity-50 text-white rounded-lg text-xs font-bold transition-colors flex items-center gap-1 shrink-0 cursor-pointer"
+              className="px-2.5 py-1.5 bg-primary hover:bg-primary-hover disabled:opacity-50 text-primary-fg rounded-lg text-xs font-bold transition-colors flex items-center gap-1 shrink-0 cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>{t('todo_add_btn') || 'Hinzufügen'}</span>

@@ -22,6 +22,7 @@ import {
   formatAbsenceReplacementMessage,
   autoSuggestReplacements,
   absentTeachersOnDate,
+  findStaffAttendanceConflict,
   isTeacherBusyInPeriod,
   ReplacementAssignment,
   SYSTEM_STAGES 
@@ -92,8 +93,19 @@ export const TeacherAttendanceModal: React.FC<TeacherAttendanceModalProps> = ({
   });
 
   const selectedTeacher = useMemo(() => {
-    return teachers.find(t => t.id === selectedTeacherId) || initialTeacher || teachers?.[0] || null;
-  }, [teachers, selectedTeacherId, initialTeacher]);
+    const found = teachers.find(t => t.id === selectedTeacherId);
+    if (found) return found;
+    // FIX165-D (28 P2): a requested/editing teacher missing from the
+    // roster (deleted teacher's history) must NEVER silently become
+    // teachers[0]. Preserve the historical identity instead.
+    if (initialTeacher?.id && initialTeacher.id === selectedTeacherId) return initialTeacher;
+    if (editingRecord?.teacherId && editingRecord.teacherId === selectedTeacherId) {
+      return { id: editingRecord.teacherId, name: editingRecord.teacherName || editingRecord.teacherId, isActive: false } as Teacher;
+    }
+    const requestedId = editingRecord?.teacherId || initialTeacher?.id || preselectedTeacherId;
+    if (requestedId) return null;
+    return teachers?.[0] || null;
+  }, [teachers, selectedTeacherId, initialTeacher, editingRecord, preselectedTeacherId]);
 
   // Tab: absence | late_arrival | early_leave
   const [attendanceType, setAttendanceType] = useState<StaffAttendanceType>(
@@ -122,8 +134,18 @@ export const TeacherAttendanceModal: React.FC<TeacherAttendanceModalProps> = ({
     editingRecord?.replacementTeacherId || ''
   );
 
-  // Default times from school presence settings
-  const defaultPresence = schoolSettings?.presence ? (Object.values(schoolSettings.presence) as any[]).find((p: any) => p?.active) : null;
+  // Default times from school presence settings. FIX165-D (28 P3):
+  // the SELECTED DATE's weekday entry wins (per-day exceptions, e.g.
+  // early Thursday departure), not the first active day in the map.
+  const initialDayKey = (() => {
+    const ds = editingRecord?.date || formatLocalDate();
+    const parts = String(ds).split('-').map(Number);
+    return parts.length === 3 && parts.every(n => !isNaN(n))
+      ? new Date(parts[0], parts[1] - 1, parts[2]).getDay().toString()
+      : new Date().getDay().toString();
+  })();
+  const defaultPresence = schoolSettings?.presence?.[initialDayKey]
+    || (schoolSettings?.presence ? (Object.values(schoolSettings.presence) as any[]).find((p: any) => p?.active) : null);
   const defaultScheduledArrival = defaultPresence?.arrivalTime || '07:30';
   const defaultScheduledLeave = defaultPresence?.departureTime || '14:30';
 
@@ -171,6 +193,23 @@ export const TeacherAttendanceModal: React.FC<TeacherAttendanceModalProps> = ({
     return WEEKDAY_NAMES_MAP[targetDayKey] || '';
   }, [targetDayKey]);
 
+  // FIX165-D (28 P3): changing the date refreshes scheduled times from
+  // that weekday's presence entry, unless the user edited them by hand.
+  // Editing an existing record keeps its saved times.
+  const scheduledArrivalManualRef = useRef(false);
+  const scheduledLeaveManualRef = useRef(false);
+  useEffect(() => {
+    if (editingRecord) return;
+    const presence = schoolSettings?.presence?.[targetDayKey];
+    if (!presence) return;
+    if (presence.arrivalTime && !scheduledArrivalManualRef.current) {
+      setScheduledArrivalTime(presence.arrivalTime);
+    }
+    if (presence.departureTime && !scheduledLeaveManualRef.current) {
+      setScheduledLeaveTime(presence.departureTime);
+    }
+  }, [targetDayKey, editingRecord, schoolSettings]);
+
   // Lessons scheduled for absent teacher on this day
   const teacherScheduledLessonsToday = useMemo(() => {
     if (!selectedTeacherId) return [];
@@ -199,64 +238,67 @@ export const TeacherAttendanceModal: React.FC<TeacherAttendanceModalProps> = ({
 
   // Automatically suggest replacements when teacher, date, or schedule changes
   useEffect(() => {
-    if (editingRecord?.replacementAssignments && editingRecord.replacementAssignments.length > 0) {
-      setReplacementAssignments(editingRecord.replacementAssignments);
-      return;
-    }
-
     if (attendanceType !== 'absence') {
       return;
     }
-
-    if (teacherScheduledLessonsToday.length > 0) {
-      const periods = teacherScheduledLessonsToday.map((l: any) => ({
-        periodNumber: Number(l.periodNumber),
-        className: l.className || l.subjectName || `حصة ${l.periodNumber}`
-      }));
-      const suggested = autoSuggestReplacements(
-        selectedTeacherId,
-        targetDayKey,
-        periods,
-        teachers,
-        schoolSettings,
-        {
-          date,
-          excludeRecordId: editingRecord?.id,
-          preserveManual: manualContextRef.current === `${selectedTeacherId}|${date}`
-            ? replacementAssignmentsRef.current
-            : []
-        }
-      );
-      setReplacementAssignments(suggested);
-    } else if (absenceScope === 'lesson_based' && periodNumber) {
-      const suggested = autoSuggestReplacements(
-        selectedTeacherId,
-        targetDayKey,
-        [{ periodNumber: periodNumber, className: lessonClass || `حصة ${periodNumber}` }],
-        teachers,
-        schoolSettings,
-        {
-          date,
-          excludeRecordId: editingRecord?.id,
-          preserveManual: manualContextRef.current === `${selectedTeacherId}|${date}`
-            ? replacementAssignmentsRef.current
-            : []
-        }
-      );
-      setReplacementAssignments(suggested);
-    } else {
-      setReplacementAssignments([]);
+    // Review20 fix2 (army25 #7): branch on scope FIRST. A lesson-based
+    // absence used to fall into the full-day branch whenever the
+    // teacher had any lessons that day, generating (and WhatsApping)
+    // substitutes for every period. Editing keeps the saved
+    // assignments ONLY while teacher/date/scope still match the
+    // record; changing any of them regenerates (old code restored the
+    // old teacher's periods — possibly naming the newly-absent
+    // teacher as their own substitute).
+    const editContextMatches = !!editingRecord &&
+      selectedTeacherId === editingRecord.teacherId &&
+      date === editingRecord.date &&
+      absenceScope === (editingRecord.absenceScope || 'full_day') &&
+      (absenceScope !== 'lesson_based' || periodNumber === (editingRecord.periodNumber || 1));
+    if (editContextMatches && editingRecord?.replacementAssignments?.length) {
+      setReplacementAssignments(editingRecord.replacementAssignments);
+      return;
     }
-  }, [selectedTeacherId, targetDayKey, teacherScheduledLessonsToday, attendanceType, absenceScope, editingRecord, date, periodNumber, lessonClass, teachers, schoolSettings]);
-
-  // Handler to re-run auto suggestion balancing
-  const handleReAutoSuggest = () => {
-    const periods = replacementAssignments.length > 0
-      ? replacementAssignments.map(r => ({ periodNumber: r.periodNumber, className: r.className }))
+    const periods = absenceScope === 'lesson_based'
+      ? [{
+          periodNumber,
+          className: lessonClass ||
+            teacherScheduledLessonsToday.find((l: any) => Number(l.periodNumber) === periodNumber)?.className ||
+            `حصة ${periodNumber}`
+        }]
       : teacherScheduledLessonsToday.map((l: any) => ({
           periodNumber: Number(l.periodNumber),
           className: l.className || l.subjectName || `حصة ${l.periodNumber}`
         }));
+    if (periods.length === 0) {
+      setReplacementAssignments([]);
+      return;
+    }
+    setReplacementAssignments(autoSuggestReplacements(
+      selectedTeacherId,
+      targetDayKey,
+      periods,
+      teachers,
+      schoolSettings,
+      {
+        date,
+        excludeRecordId: editingRecord?.id,
+        preserveManual: manualContextRef.current === `${selectedTeacherId}|${date}`
+          ? replacementAssignmentsRef.current
+          : []
+      }
+    ));
+  }, [selectedTeacherId, targetDayKey, teacherScheduledLessonsToday, attendanceType, absenceScope, editingRecord, date, periodNumber, lessonClass, teachers, schoolSettings]);
+
+  // Handler to re-run auto suggestion balancing
+  const handleReAutoSuggest = () => {
+    const periods = absenceScope === 'lesson_based'
+      ? [{ periodNumber, className: lessonClass || `حصة ${periodNumber}` }]
+      : replacementAssignments.length > 0
+        ? replacementAssignments.map(r => ({ periodNumber: r.periodNumber, className: r.className }))
+        : teacherScheduledLessonsToday.map((l: any) => ({
+            periodNumber: Number(l.periodNumber),
+            className: l.className || l.subjectName || `حصة ${l.periodNumber}`
+          }));
 
     const suggested = autoSuggestReplacements(
       selectedTeacherId,
@@ -296,6 +338,15 @@ export const TeacherAttendanceModal: React.FC<TeacherAttendanceModalProps> = ({
         updated[index] = { ...updated[index], className: value };
       } else if (field === 'periodNumber') {
         updated[index] = { ...updated[index], periodNumber: Number(value) };
+      }
+      // FIX165-D (28 P2): lesson-based absence — the row IS the period/
+      // class selector. Sync the saved fields and mark the row manual
+      // so regeneration keeps the hand-picked substitute (or blank).
+      if (absenceScope === 'lesson_based' && (field === 'periodNumber' || field === 'className')) {
+        manualContextRef.current = `${selectedTeacherId}|${date}`;
+        updated[index] = { ...updated[index], manual: true };
+        if (field === 'periodNumber') setPeriodNumber(Number(value));
+        else setLessonClass(value);
       }
       return updated;
     });
@@ -393,16 +444,13 @@ export const TeacherAttendanceModal: React.FC<TeacherAttendanceModalProps> = ({
     }
   };
 
-  // Replacement teacher options (excluding the absent teacher and anyone
-  // absent that same day; a current manual pick stays visible).
-  const replacementOptions = useMemo(() => {
-    const absentThatDay = absentTeachersOnDate(schoolSettings, date, editingRecord?.id);
-    const currentlyAssigned = new Set(replacementAssignments.map(a => a.replacementTeacherId).filter(Boolean));
-    return teachers.filter(t =>
-      t.id !== selectedTeacherId && t.isActive &&
-      (absentThatDay.get(t.id) !== null || currentlyAssigned.has(t.id))
-    );
-  }, [teachers, selectedTeacherId, schoolSettings, date, editingRecord, replacementAssignments]);
+  // FIX165-D (28 P2): teachers absent on the selected date (null =
+  // whole day, Set = lesson periods). The rendered dropdown partitions
+  // with this; absent teachers are shown disabled, never "available".
+  const absentThatDay = useMemo(
+    () => absentTeachersOnDate(schoolSettings, date, editingRecord?.id),
+    [schoolSettings, date, editingRecord]
+  );
 
   // Suggested reasons
   const suggestedReasons: Record<StaffAttendanceType, string[]> = {
@@ -431,7 +479,10 @@ export const TeacherAttendanceModal: React.FC<TeacherAttendanceModalProps> = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedTeacher) return;
+    if (!selectedTeacher) {
+      inAppToast(_t('المعلم المطلوب غير موجود في القائمة الحالية — لم يتم الحفظ', 'The requested teacher is not in the current roster — nothing saved', 'Lehrer nicht in der Liste — nicht gespeichert'));
+      return;
+    }
 
     // Review20 #11: zero minutes is not a violation — actual arrival at
     // or before the scheduled time (or leaving at/after it) must not be
@@ -442,6 +493,47 @@ export const TeacherAttendanceModal: React.FC<TeacherAttendanceModalProps> = ({
     }
     if (attendanceType === 'early_leave' && calculatedLost <= 0) {
       inAppToast(_t('وقت الانصراف الفعلي ليس قبل الموعد المقرر — لا يوجد انصراف مبكر لتسجيله', 'Actual leave is not before the scheduled time — no early leave to log', 'Kein früher Feierabend zu erfassen'));
+      return;
+    }
+
+    // FIX165-D (28 P2): lesson-based period/class come from the row.
+    const lessonRow = absenceScope === 'lesson_based' ? replacementAssignments[0] : undefined;
+    const effectivePeriodNumber = lessonRow ? Number(lessonRow.periodNumber) : periodNumber;
+    const effectiveLessonClass = lessonRow ? (lessonRow.className || '') : lessonClass;
+
+    // FIX165-D (28 P2): a substitute who is absent that day/period can
+    // never be saved (manual pick, stale auto-suggest, date change...).
+    if (attendanceType === 'absence') {
+      const badAssignment = replacementAssignments.find(a => {
+        if (!a.replacementTeacherId) return false;
+        if (absenceScope === 'lesson_based' && Number(a.periodNumber) !== effectivePeriodNumber) return false;
+        const blocked = absentThatDay.get(a.replacementTeacherId);
+        return blocked === null || (!!blocked && blocked.has(Number(a.periodNumber)));
+      });
+      if (badAssignment) {
+        inAppToast(_t(
+          `المعلم البديل (${badAssignment.replacementTeacherName || ''}) مسجل غائباً في هذا اليوم/الحصة — اختر بديلاً آخر`,
+          `Substitute (${badAssignment.replacementTeacherName || ''}) is recorded absent that day/period — pick another`,
+          'Vertretung ist an diesem Tag abwesend — bitte andere wählen'));
+        return;
+      }
+    }
+
+    // FIX165-D (28 P3): no duplicate/contradictory same-day records.
+    const conflict = findStaffAttendanceConflict(schoolSettings?.staffAttendanceRecords, {
+      id: editingRecord?.id,
+      teacherId: selectedTeacher.id,
+      date,
+      type: attendanceType,
+      absenceScope: attendanceType === 'absence' ? absenceScope : undefined,
+      periodNumber: attendanceType === 'absence' && absenceScope === 'lesson_based'
+        ? effectivePeriodNumber : undefined
+    });
+    if (conflict) {
+      inAppToast(_t(
+        'يوجد سجل آخر لنفس المعلم في نفس التاريخ يتعارض مع هذا التسجيل — عدّل السجل الموجود بدلاً من إنشاء مكرر',
+        'Another record for this teacher on this date conflicts — edit the existing record instead of duplicating it',
+        'Konflikt mit vorhandenem Eintrag für diesen Tag'));
       return;
     }
 
@@ -458,8 +550,16 @@ export const TeacherAttendanceModal: React.FC<TeacherAttendanceModalProps> = ({
       stageName: currentStageName,
       stageManagerId: linkedSecretary?.stageManagerId,
       stageSecretaryName: linkedSecretary?.name,
-      notifiedSecretary: true,
-      notifiedAt: new Date().toISOString(),
+      // Review20 fix2 (army25 #7): only claim notified when a secretary
+      // with a phone exists and this is a fresh save that actually
+      // opens WhatsApp below; edits keep the original flag/time.
+      notifiedSecretary: editingRecord
+        ? !!editingRecord.notifiedSecretary
+        : !!secretaryPhone,
+      // FIX165-D (28 P2): an edit never fabricates a notification time.
+      notifiedAt: editingRecord
+        ? editingRecord.notifiedAt
+        : (secretaryPhone ? new Date().toISOString() : undefined),
       updatedAt: now,
       originRevision: 1,
       deleted: false
@@ -470,15 +570,17 @@ export const TeacherAttendanceModal: React.FC<TeacherAttendanceModalProps> = ({
     if (attendanceType === 'absence') {
       record.absenceScope = absenceScope;
       record.absenceStatus = absenceStatus;
-      record.replacementAssignments = replacementAssignments;
-      if (replacementAssignments.length > 0) {
-        record.replacementTeacherId = replacementAssignments[0].replacementTeacherId;
-        record.replacementTeacherName = replacementAssignments[0].replacementTeacherName;
-        record.periodNumber = replacementAssignments[0].periodNumber;
-        record.lessonClass = replacementAssignments[0].className;
+      record.replacementAssignments = replacementAssignments.filter(a =>
+        a.replacementTeacherId !== selectedTeacher.id &&
+        (absenceScope !== 'lesson_based' || Number(a.periodNumber) === effectivePeriodNumber));
+      if (record.replacementAssignments.length > 0) {
+        record.replacementTeacherId = record.replacementAssignments[0].replacementTeacherId;
+        record.replacementTeacherName = record.replacementAssignments[0].replacementTeacherName;
+        record.periodNumber = absenceScope === 'lesson_based' ? effectivePeriodNumber : record.replacementAssignments[0].periodNumber;
+        record.lessonClass = record.replacementAssignments[0].className;
       } else if (absenceScope === 'lesson_based') {
-        record.periodNumber = periodNumber;
-        record.lessonClass = lessonClass.trim() || undefined;
+        record.periodNumber = effectivePeriodNumber;
+        record.lessonClass = effectiveLessonClass.trim() || undefined;
         if (replacementTeacherId) {
           record.replacementTeacherId = replacementTeacherId;
           record.replacementTeacherName = teachers.find(t => t.id === replacementTeacherId)?.name;
@@ -499,11 +601,15 @@ export const TeacherAttendanceModal: React.FC<TeacherAttendanceModalProps> = ({
 
     onSave(record, finalNotificationMessage);
 
-    // Auto open WhatsApp link
-    try {
-      openWhatsAppUrl(whatsAppShareUrl);
-    } catch (err) {
-      console.warn('WhatsApp window open warning:', err);
+    // Review20 fix2 (army25 #7): auto-open WhatsApp only for a NEW
+    // record with a secretary phone — edits re-sent the message, and
+    // no-phone saves opened a bare share picker.
+    if (!editingRecord && secretaryPhone) {
+      try {
+        openWhatsAppUrl(whatsAppShareUrl);
+      } catch (err) {
+        console.warn('WhatsApp window open warning:', err);
+      }
     }
 
     if (attendanceType === 'absence') {
@@ -565,6 +671,11 @@ export const TeacherAttendanceModal: React.FC<TeacherAttendanceModalProps> = ({
                 disabled={!!editingRecord}
                 className="sm:col-span-2 px-3 py-2.5 bg-surface-hover border border-surface-border rounded-xl font-bold text-text-main focus:outline-none focus:ring-2 focus:ring-primary"
               >
+                {selectedTeacher && !teachers.some(t => t.id === selectedTeacher.id) && (
+                  <option key={selectedTeacher.id} value={selectedTeacher.id}>
+                    {selectedTeacher.name} ({_t('سجل تاريخي', 'historical record', 'historisch')})
+                  </option>
+                )}
                 {teachers.map(t => (
                   <option key={t.id} value={t.id}>
                     {t.name} {t.isHod ? `(${_t('رئيس القسم', 'HOD', 'Fachleiter')})` : ''}
@@ -792,8 +903,16 @@ export const TeacherAttendanceModal: React.FC<TeacherAttendanceModalProps> = ({
                       const candidateTeachers = teachers.filter(t => t.id !== selectedTeacherId && t.isActive !== false);
                       const availableList: Teacher[] = [];
                       const busyList: Array<{ teacher: Teacher; busyClassName: string }> = [];
+                      const absentList: Teacher[] = [];
 
                       candidateTeachers.forEach(t => {
+                        // FIX165-D (28 P2): absent that day/period is
+                        // never "available" — disabled group below.
+                        const blocked = absentThatDay.get(t.id);
+                        if (blocked === null || (blocked && blocked.has(Number(ra.periodNumber)))) {
+                          absentList.push(t);
+                          return;
+                        }
                         const status = isTeacherBusyInPeriod(t.id, targetDayKey, ra.periodNumber, schoolSettings);
                         if (status.isBusy) {
                           busyList.push({ teacher: t, busyClassName: status.busyClassName || 'حصة مجدولة' });
@@ -853,6 +972,16 @@ export const TeacherAttendanceModal: React.FC<TeacherAttendanceModalProps> = ({
                                 </optgroup>
                               )}
 
+                              {absentList.length > 0 && (
+                                <optgroup label={_t('⛔ غائبون في هذا اليوم/الحصة (لا يمكن اختيارهم)', '⛔ Absent that day/period (cannot pick)', '⛔ Abwesend (nicht wählbar)')}>
+                                  {absentList.map(t => (
+                                    <option key={t.id} value={t.id} disabled>
+                                      ⛔ {t.name}
+                                    </option>
+                                  ))}
+                                </optgroup>
+                              )}
+
                               {busyList.length > 0 && (
                                 <optgroup label={_t('🔴 مشغولون (لديهم حصة أخرى في نفس الوقت)', '🔴 Busy (Has Class in This Period)', '🔴 Beschäftigt')}>
                                   {busyList.map(b => (
@@ -888,22 +1017,22 @@ export const TeacherAttendanceModal: React.FC<TeacherAttendanceModalProps> = ({
             <div className="p-3.5 bg-amber-500/5 border border-amber-500/20 rounded-2xl space-y-3">
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="text-[10.5px] font-black text-text-muted uppercase tracking-wider block mb-1">
+                  <label htmlFor="fld-teacherattendancemodal-1" className="text-[10.5px] font-black text-text-muted uppercase tracking-wider block mb-1">
                     {_t('موعد الحضور المقرر', 'Scheduled Time', 'Soll-Zeit')}
                   </label>
-                  <input
+                  <input id="fld-teacherattendancemodal-1"
                     type="time"
                     value={scheduledArrivalTime}
-                    onChange={e => setScheduledArrivalTime(e.target.value)}
+                    onChange={e => { scheduledArrivalManualRef.current = true; setScheduledArrivalTime(e.target.value); }}
                     className="w-full px-3 py-2 bg-surface border border-surface-border rounded-xl font-bold text-text-main"
                     required
                   />
                 </div>
                 <div>
-                  <label className="text-[10.5px] font-black text-text-muted uppercase tracking-wider block mb-1">
+                  <label htmlFor="fld-teacherattendancemodal-2" className="text-[10.5px] font-black text-text-muted uppercase tracking-wider block mb-1">
                     {_t('موعد الحضور الفعلي', 'Actual Arrival Time', 'Ist-Zeit')}
                   </label>
-                  <input
+                  <input id="fld-teacherattendancemodal-2"
                     type="time"
                     value={actualArrivalTime}
                     onChange={e => setActualArrivalTime(e.target.value)}
@@ -933,22 +1062,22 @@ export const TeacherAttendanceModal: React.FC<TeacherAttendanceModalProps> = ({
             <div className="p-3.5 bg-orange-500/5 border border-orange-500/20 rounded-2xl space-y-3">
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="text-[10.5px] font-black text-text-muted uppercase tracking-wider block mb-1">
+                  <label htmlFor="fld-teacherattendancemodal-3" className="text-[10.5px] font-black text-text-muted uppercase tracking-wider block mb-1">
                     {_t('موعد الانصراف المقرر', 'Scheduled Leave Time', 'Soll-Feierabend')}
                   </label>
-                  <input
+                  <input id="fld-teacherattendancemodal-3"
                     type="time"
                     value={scheduledLeaveTime}
-                    onChange={e => setScheduledLeaveTime(e.target.value)}
+                    onChange={e => { scheduledLeaveManualRef.current = true; setScheduledLeaveTime(e.target.value); }}
                     className="w-full px-3 py-2 bg-surface border border-surface-border rounded-xl font-bold text-text-main"
                     required
                   />
                 </div>
                 <div>
-                  <label className="text-[10.5px] font-black text-text-muted uppercase tracking-wider block mb-1">
+                  <label htmlFor="fld-teacherattendancemodal-4" className="text-[10.5px] font-black text-text-muted uppercase tracking-wider block mb-1">
                     {_t('موعد الانصراف الفعلي', 'Actual Leave Time', 'Ist-Feierabend')}
                   </label>
-                  <input
+                  <input id="fld-teacherattendancemodal-4"
                     type="time"
                     value={actualLeaveTime}
                     onChange={e => setActualLeaveTime(e.target.value)}
@@ -975,10 +1104,10 @@ export const TeacherAttendanceModal: React.FC<TeacherAttendanceModalProps> = ({
 
           {/* Reason Input with Preset Suggestions */}
           <div className="space-y-2">
-            <label className="text-[11px] font-black text-text-muted uppercase tracking-wider block">
+            <label htmlFor="fld-teacherattendancemodal-5" className="text-[11px] font-black text-text-muted uppercase tracking-wider block">
               {_t('سبب المخالفة / الملاحظة', 'Reason', 'Grund')} *
             </label>
-            <input
+            <input id="fld-teacherattendancemodal-5"
               type="text"
               placeholder={_t('اكتب السبب هنا أو اختر من المقترحات أدناه...', 'Enter reason or choose below...', 'Grund angeben...')}
               value={reason}
@@ -1002,10 +1131,10 @@ export const TeacherAttendanceModal: React.FC<TeacherAttendanceModalProps> = ({
 
           {/* Notes (Optional) */}
           <div className="space-y-1.5">
-            <label className="text-[11px] font-black text-text-muted uppercase tracking-wider block">
+            <label htmlFor="fld-teacherattendancemodal-6" className="text-[11px] font-black text-text-muted uppercase tracking-wider block">
               {_t('ملاحظات إضافية / إجراءات رئيس القسم', 'Notes / Measures', 'Notizen')}
             </label>
-            <textarea
+            <textarea id="fld-teacherattendancemodal-6"
               rows={2}
               placeholder={_t('أي توجيهات أو ملاحظات إدارية...', 'Administrative notes or directives...', 'Weitere Hinweise...')}
               value={notes}
@@ -1110,7 +1239,7 @@ export const TeacherAttendanceModal: React.FC<TeacherAttendanceModalProps> = ({
         {/* SUCCESS & WHATSAPP SHARE DIALOG (Guaranteed access & copy) */}
         {showSuccessDialog && (
           <div className="fixed inset-0 z-[120] bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 animate-fade-in" onClick={e => e.stopPropagation()}>
-            <div className="bg-surface border border-surface-border rounded-2xl w-full max-w-lg shadow-2xl p-3.5 sm:p-5 space-y-3 sm:space-y-4 animate-scale-up" onClick={e => e.stopPropagation()}>
+            <div className="bg-surface border border-surface-border rounded-2xl w-full max-w-lg shadow-2xl p-3.5 sm:p-5 space-y-3 sm:space-y-4 animate-scale-up max-h-[92dvh] overflow-y-auto overscroll-contain" onClick={e => e.stopPropagation()}>
               <div className="flex items-center gap-2.5 sm:gap-3">
                 <CheckCircle2 className="w-6 h-6 sm:w-7 sm:h-7 text-primary shrink-0" />
                 <div className="min-w-0">

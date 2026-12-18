@@ -1,8 +1,8 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useApp } from '../context/AppContext';
 import { useLocalToast } from '../shared/useLocalToast';
 import { Users, Calendar, BookOpen, FileText, CheckCircle2, AlertTriangle, Clock, Plus, Trash2, Edit3, Send, Sparkles, Printer, Check, X, Shield, FileCheck, Layers, ChevronRight, RefreshCw, RotateCcw, Upload, Phone, MessageCircle, Copy, MapPin, Eye, Target, ClipboardList, Award, BarChart3, Download, Loader2, GraduationCap, Tag, CheckSquare, Square, Pin, Search, MessageSquare, AlertCircle, Bookmark, Coffee, Save } from 'lucide-react';
-import { calculatePeriodsTimings, parseTimeToMinutes, getCustomSessionsForPeriod, getUnmatchedCustomSessions, getMergedDayScheduleItems, customSessionBelongsToTeacher, getActiveSchoolDayKeys } from '../utils/schoolUtils';
+import { calculatePeriodsTimings, parseTimeToMinutes, getCustomSessionsForPeriod, getUnmatchedCustomSessions, getMergedDayScheduleItems, customSessionBelongsToTeacher, getActiveSchoolDayKeys, syncCustomSessionMirrors, sanitizeImportedTeacherSchedules } from '../utils/schoolUtils';
 import { 
   printObservationReport, 
   downloadObservationReportPdf, 
@@ -34,7 +34,7 @@ import { StageCommunicationView } from './StageCommunicationView';
 import { TeacherAttendanceModal } from './TeacherAttendanceModal';
 import { DetailedStaffAttendanceModal } from './DetailedStaffAttendanceModal';
 import { TermVisitPlannerView } from './TermVisitPlannerView';
-import { calculateStaffAttendanceMetrics } from '../utils/staffAttendanceUtils';
+import { calculateStaffAttendanceMetrics, calculateTeacherDisciplineScore, findStaffAttendanceConflict } from '../utils/staffAttendanceUtils';
 import { normalizeClassCode, generateUnifiedScheduleImportPrompt } from '../utils/classNormalizer';
 import { formatLocalDate } from '../utils/timeUtils';
 import { buildWhatsAppUrl, whatsAppLinkTarget, openWhatsAppUrl, cleanPhoneNumberForTel } from '../utils/phoneUtils';
@@ -155,7 +155,13 @@ export const HodHubView: React.FC = () => {
   const [liveTimetable, setLiveTimetable] = useState<any>(null);
   const [liveStudentData, setLiveStudentData] = useState<any>(null);
 
+  // Review20 fix2 (army25 #14): the 5-min/focus refresh was bound once
+  // with empty deps and read first-render settings forever. Read the
+  // latest values through a ref updated every render.
+  const dashboardLatestRef = useRef<any>({});
+  dashboardLatestRef.current = { schoolSettings, hodVisits, visitRecords: schoolSettings.visitRecords || [], hodActionPlans, parentComplaints: schoolSettings.parentComplaints || [] };
   const fetchDashboardData = async () => {
+    const { schoolSettings, hodVisits, visitRecords, hodActionPlans, parentComplaints } = dashboardLatestRef.current;
     setIsLiveSyncing(true);
     try {
       // For an AI Studio standalone app without a real backend database,
@@ -190,8 +196,9 @@ export const HodHubView: React.FC = () => {
       realStudents.forEach(s => {
         // Handle both HodGermanStudent (gradeClass: "5A") and Student (grade: "Grade 5")
         const gradeStr = s.gradeClass || s.grade || '';
+        // Review20 fix2: KG1/KG2 are kindergarten, not Primary G1/G2.
         const gradeMatch = gradeStr.match(/\d+/);
-        const grade = gradeMatch ? 'G' + gradeMatch[0] : 'Unknown';
+        const grade = /kg/i.test(gradeStr) ? 'KG' : gradeMatch ? 'G' + gradeMatch[0] : 'Unknown';
         gradeCounts[grade] = (gradeCounts[grade] || 0) + 1;
       });
 
@@ -206,6 +213,7 @@ export const HodHubView: React.FC = () => {
       };
 
       const stages = [
+        ...(gradeCounts['KG'] ? [buildStage('kg', 'رياض أطفال (Kindergarten)', ['KG'], ['رياض أطفال'])] : []),
         buildStage('primary', 'المرحلة الابتدائية (Primarstufe)', 
           ['G1', 'G2', 'G3', 'G4', 'G5', 'G6'], 
           ['الصف الأول', 'الصف الثاني', 'الصف الثالث', 'الصف الرابع', 'الصف الخامس', 'الصف السادس']),
@@ -393,6 +401,11 @@ export const HodHubView: React.FC = () => {
 
   const handleSaveAttendanceRecord = (recordData: Partial<StaffAttendanceRecord>) => {
     const existingRecords: StaffAttendanceRecord[] = schoolSettings.staffAttendanceRecords || [];
+    // FIX165-D (28 P3): defence-in-depth duplicate guard at save layer.
+    if (findStaffAttendanceConflict(existingRecords, recordData)) {
+      triggerToast(_t('يوجد سجل متعارض لنفس المعلم في نفس التاريخ — لم يتم الحفظ', 'Conflicting record for this teacher on this date — not saved', 'Konflikt — nicht gespeichert'));
+      return;
+    }
     let updatedRecords: StaffAttendanceRecord[];
     const nowTime = Date.now();
 
@@ -417,6 +430,10 @@ export const HodHubView: React.FC = () => {
         stageManagerId: recordData.stageManagerId,
         stageName: recordData.stageName,
         stageSecretaryName: recordData.stageSecretaryName,
+        // FIX165-D (28 P2): persist secretary-notification audit fields
+        // on NEW records too (were dropped by this explicit field list).
+        notifiedSecretary: recordData.notifiedSecretary,
+        notifiedAt: recordData.notifiedAt,
         type: recordData.type || 'absence',
         date: recordData.date || formatLocalDate(),
         absenceScope: recordData.absenceScope,
@@ -770,55 +787,17 @@ export const HodHubView: React.FC = () => {
       updatedList = [newSession, ...existingList];
     }
 
-    // 2. Also mirror into teacherSchedules and schedule
-    const currentTeacherSchedules = { ...(schoolSettings.teacherSchedules || {}) };
-    const currentTeacherSchedule = { ...(currentTeacherSchedules[customTeacherId] || (customTeacherId === 'hod' ? (schoolSettings.schedule || {}) : {})) };
-    const daySchedule = [...(currentTeacherSchedule[customDayKey] || [])];
-    
-    const mirrorIdx = daySchedule.findIndex((p: any) => p.id === sessionId);
-    const periodRecord: SchoolPeriodRecord = {
-      id: sessionId,
-      periodNumber: 0,
-      isCustomTime: true,
-      startTime: customStartTime,
-      endTime: customEndTime,
-      subjectName: customSubjectName.trim(),
-      className: customClassName.trim(),
-      notes: customNotes.trim(),
-      room: customRoom.trim(),
-      sessionType: customSessionType,
-      teacherId: customTeacherId,
-      teacherName,
-      dayKey: customDayKey,
-      source: 'custom_timed_session'
-    };
-
-    if (mirrorIdx >= 0) {
-      daySchedule[mirrorIdx] = periodRecord;
-    } else {
-      daySchedule.push(periodRecord);
-    }
-
-    currentTeacherSchedule[customDayKey] = daySchedule;
-    currentTeacherSchedules[customTeacherId] = currentTeacherSchedule;
-
+    // 2. Mirror into teacherSchedules/schedule via the shared sync —
+    // Review20 fix2 (army25 #6): strip the old mirror from EVERY
+    // location first, so editing to another teacher/day cannot leave
+    // a phantom lesson behind.
+    const mirrors = syncCustomSessionMirrors(
+      schoolSettings.schedule, schoolSettings.teacherSchedules, newSession, sessionId);
     const updates: any = {
       customTimedSessions: updatedList,
-      teacherSchedules: currentTeacherSchedules
+      teacherSchedules: mirrors.teacherSchedules,
+      schedule: mirrors.schedule
     };
-
-    if (customTeacherId === 'hod') {
-      const mainSchedule = { ...(schoolSettings.schedule || {}) };
-      const mainDaySchedule = [...(mainSchedule[customDayKey] || [])];
-      const mainIdx = mainDaySchedule.findIndex((p: any) => p.id === sessionId);
-      if (mainIdx >= 0) {
-        mainDaySchedule[mainIdx] = periodRecord;
-      } else {
-        mainDaySchedule.push(periodRecord);
-      }
-      mainSchedule[customDayKey] = mainDaySchedule;
-      updates.schedule = mainSchedule;
-    }
 
     persistHodData(updates);
     setIsCustomSessionModalOpen(false);
@@ -828,32 +807,16 @@ export const HodHubView: React.FC = () => {
 
   const handleDeleteCustomSession = (sessionId: string) => {
     const existingList = (schoolSettings.customTimedSessions || []) as CustomTimedSession[];
-    const targetSession = existingList.find(s => s.id === sessionId);
     const updatedList = existingList.filter(s => s.id !== sessionId);
-
+    // Review20 fix2 (army25 #6): remove mirrors from every location,
+    // not only the session's last teacher/day.
+    const mirrors = syncCustomSessionMirrors(
+      schoolSettings.schedule, schoolSettings.teacherSchedules, null, sessionId);
     const updates: any = {
-      customTimedSessions: updatedList
+      customTimedSessions: updatedList,
+      teacherSchedules: mirrors.teacherSchedules,
+      schedule: mirrors.schedule
     };
-
-    if (targetSession) {
-      const currentTeacherSchedules = { ...(schoolSettings.teacherSchedules || {}) };
-      if (currentTeacherSchedules[targetSession.teacherId]) {
-        const ts = { ...currentTeacherSchedules[targetSession.teacherId] };
-        if (ts[targetSession.dayKey]) {
-          ts[targetSession.dayKey] = ts[targetSession.dayKey].filter((p: any) => p.id !== sessionId);
-        }
-        currentTeacherSchedules[targetSession.teacherId] = ts;
-        updates.teacherSchedules = currentTeacherSchedules;
-      }
-
-      if (targetSession.teacherId === 'hod') {
-        const mainSchedule = { ...(schoolSettings.schedule || {}) };
-        if (mainSchedule[targetSession.dayKey]) {
-          mainSchedule[targetSession.dayKey] = mainSchedule[targetSession.dayKey].filter((p: any) => p.id !== sessionId);
-        }
-        updates.schedule = mainSchedule;
-      }
-    }
 
     persistHodData(updates);
     if (editingCustomSession?.id === sessionId) {
@@ -1023,7 +986,10 @@ export const HodHubView: React.FC = () => {
     const stageManagers = schoolSettings.stageManagers || [];
     if (stageManagers.length > 0) {
       const teacherBands = Array.from(bands);
-      matchedManager = stageManagers.find((m: any) => teacherBands.includes(m.gradeBand)) || stageManagers[0];
+      // Review20 fix2 (army25 #12): no first-manager fallback (wrong
+      // manager/secretary); dash variants in stored bands match too.
+      const normBand = (s: any) => String(s || '').replace(/[–—]/g, '-');
+      matchedManager = stageManagers.find((m: any) => teacherBands.map(normBand).includes(normBand(m.gradeBand))) || null;
     }
 
     return {
@@ -1140,7 +1106,9 @@ export const HodHubView: React.FC = () => {
   };
 
   const handleClearAllTimetables = () => {
-    persistHodData({ teacherSchedules: {}, schedule: {} });
+    // Review20 fix2 (army25 #5): clear-all left every custom session
+    // behind (matrix/workload/planner/master export kept them).
+    persistHodData({ teacherSchedules: {}, schedule: {}, customTimedSessions: [] });
     setShowClearScheduleConfirm(false);
     setShowClearTeacherScheduleConfirm(false);
     setIsImportModalOpen(false);
@@ -1159,7 +1127,10 @@ export const HodHubView: React.FC = () => {
     delete currentTeacherSchedules[teacherId];
 
     const existingCustoms = (schoolSettings.customTimedSessions || []) as CustomTimedSession[];
-    const updatedCustoms = existingCustoms.filter(cs => cs.teacherId !== teacherId);
+    // Review20 fix2 (army25 #5): legacy/no-teacher HOD rows belong to
+    // 'hod' by positive identity, not by raw teacherId equality.
+    const updatedCustoms = existingCustoms.filter(cs =>
+      !customSessionBelongsToTeacher(cs, teacherId, (teachers || []).map((x: any) => x.id), hodIdentity));
 
     const updates: any = {
       teacherSchedules: currentTeacherSchedules,
@@ -1261,32 +1232,27 @@ export const HodHubView: React.FC = () => {
       return;
     }
 
-    // Strictly normalize and unify all class names across all imported periods (e.g. "10A", "11B", "7A")
+    // Review20 fix2 (army25 #13): validate period numbers/day keys/
+    // duplicates before confirm; then normalize class names.
+    const periodsCap = schoolSettings.periodSettings?.periodsCount || 7;
+    const { schedules: cleanSchedules, dropped } = sanitizeImportedTeacherSchedules(finalTeacherSchedules, periodsCap);
+    if (dropped > 0) {
+      warnings.push(_t(`تم تخطي ${dropped} صف غير صالح (فترة/يوم مكرر أو خارج النطاق)`, `${dropped} invalid row(s) skipped (duplicate/out-of-range period or day)`, `${dropped} ungültige Zeilen übersprungen`));
+    }
+    if (Object.keys(cleanSchedules).length === 0) {
+      setValidationResult({ isValid: false, errors: [_t('لا توجد صفوف صالحة للاستيراد', 'No valid rows to import', 'Keine gültigen Zeilen')], warnings, parsedData: null });
+      return;
+    }
     const sanitizedSchedules: any = {};
-    let totalNormalizedPeriods = 0;
-
-    Object.keys(finalTeacherSchedules).forEach(tId => {
-      const rawSched = finalTeacherSchedules[tId];
-      if (rawSched && typeof rawSched === 'object') {
-        const normDaySched: any = {};
-        Object.keys(rawSched).forEach(dayKey => {
-          const periods = rawSched[dayKey];
-          if (Array.isArray(periods)) {
-            normDaySched[dayKey] = periods.map(p => {
-              totalNormalizedPeriods++;
-              return {
-                ...p,
-                className: p?.className ? normalizeClassCode(p.className) : ''
-              };
-            });
-          } else {
-            normDaySched[dayKey] = periods;
-          }
-        });
-        sanitizedSchedules[tId] = normDaySched;
-      } else {
-        sanitizedSchedules[tId] = rawSched;
-      }
+    Object.keys(cleanSchedules).forEach(tId => {
+      const normDaySched: any = {};
+      Object.keys(cleanSchedules[tId]).forEach(dayKey => {
+        normDaySched[dayKey] = cleanSchedules[tId][dayKey].map((row: any) => ({
+          ...row,
+          className: row?.className ? normalizeClassCode(row.className) : ''
+        }));
+      });
+      sanitizedSchedules[tId] = normDaySched;
     });
 
     setValidationResult({ 
@@ -1304,8 +1270,10 @@ export const HodHubView: React.FC = () => {
     let newSchedules = { ...currentSchedules };
     let newMainSchedule = schoolSettings.schedule;
 
-    Object.keys(validationResult.parsedData).forEach(tId => {
-      const rawSched = validationResult.parsedData[tId];
+    const { schedules: confirmedSchedules } = sanitizeImportedTeacherSchedules(
+      validationResult.parsedData, schoolSettings.periodSettings?.periodsCount || 7);
+    Object.keys(confirmedSchedules).forEach(tId => {
+      const rawSched = confirmedSchedules[tId];
       const normDaySched: any = {};
       if (rawSched && typeof rawSched === 'object') {
         Object.keys(rawSched).forEach(dayKey => {
@@ -1361,12 +1329,36 @@ export const HodHubView: React.FC = () => {
     let updated;
     if (editingTeacher) {
       updated = teachers.map(t => t.id === editingTeacher.id ? { ...t, name: teacherName, phone: teacherPhone } : t);
+      setTeachers(updated);
+      // Review20 fix2 (army25 #14): rename must reach denormalized
+      // teacherName copies (custom sessions, mirrors, attendance, visits).
+      const renameRows = (rows: any[] | undefined) => (rows || []).map((r: any) =>
+        r?.teacherId === editingTeacher.id ? { ...r, teacherName } : r);
+      const renamedTeacherSchedules: any = {};
+      Object.entries(schoolSettings.teacherSchedules || {}).forEach(([tid, days]: [string, any]) => {
+        renamedTeacherSchedules[tid] = {};
+        Object.entries(days || {}).forEach(([dayKey, rows]: [string, any]) => {
+          renamedTeacherSchedules[tid][dayKey] = renameRows(rows);
+        });
+      });
+      const renamedSchedule: any = {};
+      Object.entries(schoolSettings.schedule || {}).forEach(([dayKey, rows]: [string, any]) => {
+        renamedSchedule[dayKey] = renameRows(rows);
+      });
+      persistHodData({
+        teachers: updated,
+        customTimedSessions: renameRows(schoolSettings.customTimedSessions),
+        teacherSchedules: renamedTeacherSchedules,
+        schedule: renamedSchedule,
+        staffAttendanceRecords: renameRows(schoolSettings.staffAttendanceRecords),
+        visitRecords: renameRows(schoolSettings.visitRecords),
+      });
     } else {
       const newTeacher = { id: Date.now().toString(), name: teacherName, phone: teacherPhone, isActive: true };
       updated = [...teachers, newTeacher];
+      setTeachers(updated);
+      persistHodData({ teachers: updated });
     }
-    setTeachers(updated);
-    persistHodData({ teachers: updated });
     setIsTeacherModalOpen(false);
     triggerToast(editingTeacher ? _t('تم تحديث بيانات المعلم', 'Teacher updated', 'Lehrer aktualisiert') : _t('تمت إضافة المعلم بنجاح', 'Teacher added successfully', 'Lehrer erfolgreich hinzugefügt'));
   };
@@ -1378,10 +1370,19 @@ export const HodHubView: React.FC = () => {
   };
 
   const handleDeleteTeacher = async (id: string) => {
-    if (await inAppConfirm(_t('هل أنت متأكد من حذف هذا المعلم؟', 'Are you sure you want to delete this teacher?', 'Möchten Sie diesen Lehrer wirklich löschen?'))) {
+    // Review20 fix2 (army25 #14): warn what goes and what stays;
+    // cascade schedule/customs instead of orphaning them.
+    if (await inAppConfirm(_t('حذف المعلم سيحذف جدوله وحصصه المخصصة أيضاً. سجلات الحضور والزيارات ستبقى كسجل تاريخي. متأكد؟', 'Deleting this teacher also deletes their timetable and custom sessions. Attendance/visit records stay as history. Sure?', 'Stundenplan und Sonderstunden werden mit gelöscht. Anwesenheit/Besuche bleiben als Historie. Sicher?'))) {
       const updated = teachers.filter(t => t.id !== id);
       setTeachers(updated);
-      persistHodData({ teachers: updated });
+      const nextTeacherSchedules = { ...(schoolSettings.teacherSchedules || {}) };
+      delete nextTeacherSchedules[id];
+      persistHodData({
+        teachers: updated,
+        teacherSchedules: nextTeacherSchedules,
+        customTimedSessions: ((schoolSettings.customTimedSessions || []) as CustomTimedSession[])
+          .filter(cs => !customSessionBelongsToTeacher(cs, id, (teachers || []).map((x: any) => x.id), hodIdentity)),
+      });
       triggerToast(_t('تم حذف المعلم', 'Teacher deleted', 'Lehrer gelöscht'));
     }
   };
@@ -2465,13 +2466,16 @@ export const HodHubView: React.FC = () => {
             return (
               <button
                 key={tab.id}
+                ref={isActive ? (el: HTMLButtonElement | null) => { el?.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } : undefined}
                 onClick={() => setActiveTab(tab.id as any)}
-                className={`h-8 sm:h-9 flex items-center justify-center rounded-lg transition-all duration-200 cursor-pointer select-none ${
+                className={`min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg transition-all duration-200 cursor-pointer select-none ${
                   isActive 
                     ? `${tab.activeClass} px-2 sm:px-3 gap-1 sm:gap-1.5 shadow-xs font-black shrink-0` 
-                    : 'w-7 sm:w-9 text-text-muted hover:bg-surface-hover hover:text-text-main shrink-0'
+                    : 'text-text-muted hover:bg-surface-hover hover:text-text-main shrink-0'
                 }`}
                 title={tab.title}
+                aria-label={tab.title}
+                aria-pressed={isActive}
               >
                 <Icon className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
                 {isActive && <span className="text-[10px] sm:text-[11px] font-bold whitespace-nowrap overflow-hidden">{tab.title}</span>}
@@ -2684,9 +2688,9 @@ export const HodHubView: React.FC = () => {
               <table className="w-full text-[11px] border-collapse">
                 <thead>
                   <tr className="bg-surface-hover text-text-muted font-bold">
-                    <th className="p-2 border border-surface-border text-right">{_t('المعلم', 'Teacher', 'Lehrer')}</th>
+                    <th scope="col" className="p-2 border border-surface-border text-right">{_t('المعلم', 'Teacher', 'Lehrer')}</th>
                     {timings.map(p => (
-                      <th key={p.periodNumber} className="p-1.5 border border-surface-border text-center min-w-[65px]">
+                      <th scope="col" key={p.periodNumber} className="p-1.5 border border-surface-border text-center min-w-[65px]">
                         <div className="flex flex-col items-center justify-center">
                           <span className="font-black text-text-main text-[11px]">P{p.periodNumber}</span>
                           <span className="text-[8px] font-mono font-bold text-text-muted tracking-tighter whitespace-nowrap">{p.startTime}-{p.endTime}</span>
@@ -3174,9 +3178,9 @@ export const HodHubView: React.FC = () => {
               </div>
             </div>
 
-            <div className={`overflow-y-auto max-h-[60vh] scrollbar-thin ${matrixViewMode === 'grid' ? 'w-full overflow-hidden' : ''}`}>
+            <div className={`overflow-auto max-h-[60dvh] scrollbar-thin ${matrixViewMode === 'grid' ? 'w-full' : ''}`}>
               {matrixViewMode === 'grid' ? (
-                <table className="w-full text-left border-collapse table-fixed text-[11px]">
+                <table className="w-full text-left border-collapse table-fixed text-[11px]" style={{ minWidth: `${56 + teachers.length * 72}px` }}>
                   <thead className="sticky top-0 z-20 bg-surface-hover shadow-sm">
                     <tr>
                       <th className="py-1 px-0.5 border-b border-surface-border font-bold text-text-muted w-10 sm:w-14 text-center align-middle">
@@ -3937,9 +3941,9 @@ export const HodHubView: React.FC = () => {
                         <span>{_t('السكرتيرة المسؤولة:', 'Secretary:', 'Sekretärin:')} {plan.secretaryName ? `Frau ${cleanSecretaryName(plan.secretaryName)}` : _t('غير محدد', 'Unassigned', 'Nicht zugewiesen')}</span>
                       </h4>
                       {plan.secretaryPhone && (
-                        <p className="text-[11px] text-text-muted flex items-center gap-1 mt-0.5 dir-ltr text-right">
+                        <p className="text-[11px] text-text-muted flex items-center gap-1 mt-0.5">
                           <Phone className="w-3 h-3 text-emerald-500" />
-                          <span>{plan.secretaryPhone}</span>
+                          <span dir="ltr">{plan.secretaryPhone}</span>
                         </p>
                       )}
                     </div>
@@ -4326,7 +4330,7 @@ export const HodHubView: React.FC = () => {
         return (
           <div className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center p-0 sm:p-2.5 bg-black/50 backdrop-blur-sm animate-fade-in" onClick={() => setSelectedTeacherDetails(null)}>
             <div 
-              className="bg-surface w-full sm:max-w-xl rounded-t-3xl sm:rounded-xl shadow-xl overflow-hidden border border-surface-border max-h-[90vh] flex flex-col"
+              className="bg-surface w-full sm:max-w-xl rounded-t-3xl sm:rounded-xl shadow-xl overflow-hidden border border-surface-border max-h-[90dvh] flex flex-col"
               onClick={e => e.stopPropagation()}
             >
               {/* Header */}
@@ -4453,8 +4457,15 @@ export const HodHubView: React.FC = () => {
 
                 {/* Teacher Attendance Summary Card (Requirement 2) */}
                 {(() => {
+                  // FIX165-D (28 P3): match by teacher ID; legacy
+                  // name-only records count only when the name is
+                  // unique in the roster. Future records excluded,
+                  // same as the detailed report.
+                  const nameIsUnique = teachers.filter((x: any) => x.name === t.name).length === 1;
+                  const todayIso = formatLocalDate();
                   const teacherRecords = (schoolSettings.staffAttendanceRecords || []).filter(
-                    (r: any) => !r.deleted && (r.teacherId === t.id || r.teacherName === t.name)
+                    (r: any) => !r.deleted && (!r.date || r.date <= todayIso) &&
+                      (r.teacherId === t.id || (!r.teacherId && nameIsUnique && r.teacherName === t.name))
                   );
                   const absences = teacherRecords.filter((r: any) => r.type === 'absence' || r.type === 'ABSENCE').length;
                   const lateArrivals = teacherRecords.filter((r: any) => r.type === 'late_arrival' || r.type === 'LATE_ARRIVAL').length;
@@ -4463,29 +4474,15 @@ export const HodHubView: React.FC = () => {
                     .filter((r: any) => r.type === 'late_arrival' || r.type === 'LATE_ARRIVAL')
                     .reduce((sum: number, r: any) => sum + (r.delayMinutes || 0), 0);
 
-                  let score = 100;
-                  teacherRecords.forEach((r: any) => {
-                    const isAbsence = r.type === 'absence' || r.type === 'ABSENCE';
-                    const isLate = r.type === 'late_arrival' || r.type === 'LATE_ARRIVAL';
-                    const isEarly = r.type === 'early_leave' || r.type === 'EARLY_LEAVE';
-                    const isUnexcused = r.absenceStatus === 'unexcused' || r.absenceReasonType === 'UNEXCUSED';
-                    const isLesson = r.absenceScope === 'lesson_based' || r.absenceScope === 'LESSON_BASED';
-
-                    if (isAbsence) {
-                      if (isUnexcused) score -= (isLesson ? 10 : 20);
-                      else score -= (isLesson ? 3 : 7);
-                    } else if (isLate) {
-                      const mins = r.delayMinutes || 0;
-                      if (mins > 30) score -= 10;
-                      else if (mins > 15) score -= 5;
-                      else if (mins > 0) score -= 2;
-                    } else if (isEarly) {
-                      const lost = r.lostMinutes || 0;
-                      if (lost > 30) score -= 10;
-                      else if (lost > 0) score -= 5;
-                    }
-                  });
-                  score = Math.max(0, Math.min(100, Math.round(score)));
+                  // FIX165-D (28 P3): canonical discipline formula,
+                  // identical to the detailed report (legacy upper-case
+                  // type/scope values normalized first).
+                  const score = calculateTeacherDisciplineScore(teacherRecords.map((r: any) => ({
+                    ...r,
+                    type: String(r.type || '').toLowerCase(),
+                    absenceScope: r.absenceScope ? String(r.absenceScope).toLowerCase() : r.absenceScope,
+                    absenceStatus: r.absenceStatus || (r.absenceReasonType === 'UNEXCUSED' ? 'unexcused' : r.absenceStatus)
+                  })));
 
                   return (
                     <div className="p-3 rounded-xl bg-surface-hover/80 border border-surface-border space-y-2.5">
@@ -5717,7 +5714,7 @@ export const HodHubView: React.FC = () => {
       />
       {isImportModalOpen && (
         <div className="fixed inset-0 z-[100] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-2.5">
-          <div className="bg-surface rounded-xl border border-surface-border w-full max-w-2xl p-3 space-y-2 shadow-2xl max-h-[90vh] overflow-y-auto animate-fade-in">
+          <div className="bg-surface rounded-xl border border-surface-border w-full max-w-2xl p-3 space-y-2 shadow-2xl max-h-[90dvh] overflow-y-auto animate-fade-in">
             <div className="flex items-center justify-between pb-3 border-b border-surface-border">
               <h3 className="text-base font-black text-text-main flex items-center gap-2">
                 <Sparkles className="w-3.5 h-3.5 text-primary" />
@@ -6078,7 +6075,7 @@ export const HodHubView: React.FC = () => {
       {selectedCellDetails && (
         <div className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center p-0 sm:p-2.5 bg-slate-900/40 backdrop-blur-sm animate-fade-in" onClick={() => setSelectedCellDetails(null)}>
           <div 
-            className="bg-surface w-full sm:max-w-sm rounded-t-3xl sm:rounded-xl shadow-xl overflow-hidden border border-surface-border animate-slide-up sm:animate-scale-up"
+            className="bg-surface w-full sm:max-w-sm rounded-t-3xl sm:rounded-xl shadow-xl overflow-y-auto max-h-[90dvh] border border-surface-border animate-slide-up sm:animate-scale-up"
             onClick={e => e.stopPropagation()}
           >
             <div data-sheet-handle className="w-12 h-1.5 bg-surface-border rounded-full mx-auto mt-3 sm:hidden" />
@@ -6089,7 +6086,7 @@ export const HodHubView: React.FC = () => {
               </h3>
               <button 
                 onClick={() => setSelectedCellDetails(null)}
-                className="p-2 bg-surface-hover hover:bg-surface-border text-text-muted rounded-full transition-all"
+                className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center bg-surface-hover hover:bg-surface-border text-text-muted rounded-full transition-all"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -6161,7 +6158,7 @@ export const HodHubView: React.FC = () => {
                     setSelectedCellDetails(null);
                     startEditPeriod(cell.teacherId!, cell.dayKey, cell.periodNumber);
                   }}
-                  className="w-full flex items-center justify-center gap-1.5 py-2.5 px-3 bg-primary hover:bg-primary-hover text-white rounded-xl text-xs font-bold transition-all cursor-pointer shadow-xs active:scale-95"
+                  className="w-full min-h-[44px] flex items-center justify-center gap-1.5 py-2.5 px-3 bg-primary hover:bg-primary-hover text-white rounded-xl text-xs font-bold transition-all cursor-pointer shadow-xs active:scale-95"
                 >
                   <Edit3 className="w-3.5 h-3.5" />
                   <span>{_t('تعديل بيانات الحصة', 'Edit Period Details', 'Stundendetails bearbeiten')}</span>
@@ -6179,11 +6176,11 @@ export const HodHubView: React.FC = () => {
 
         return (
           <div 
-            className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 z-[110] animate-fade-in" 
+            className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 z-[110] animate-fade-in overflow-y-auto" 
             onClick={() => setEditingPeriod(null)}
           >
             <div 
-              className="bg-surface rounded-3xl border border-surface-border w-full max-w-md p-5 space-y-4 animate-scale-up shadow-2xl"
+              className="bg-surface rounded-3xl border border-surface-border w-full max-w-md p-5 space-y-4 animate-scale-up shadow-2xl max-h-[90dvh] overflow-y-auto my-auto"
               onClick={(e) => e.stopPropagation()}
             >
               <div className="flex items-center justify-between pb-3 border-b border-surface-border">
@@ -6237,8 +6234,7 @@ export const HodHubView: React.FC = () => {
                     placeholder={_t('مثال: 1/أ، مجموعة التقوية...', 'e.g. Class 10A, Group B...', 'z.B. Klasse 10A, Gruppe B...')}
                     value={periodClassName}
                     onChange={(e) => setPeriodClassName(e.target.value)}
-                    className="w-full px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-primary text-text-main font-bold"
-                    autoFocus
+                    className="w-full min-h-[44px] px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-primary text-text-main font-bold"
                   />
                 </div>
 
@@ -6314,7 +6310,7 @@ export const HodHubView: React.FC = () => {
       {/* Teacher Add/Edit Modal */}
       {isTeacherModalOpen && (
         <div className="fixed inset-0 z-[100] flex items-center justify-center p-2.5 bg-black/50 backdrop-blur-sm animate-fade-in">
-          <div className="bg-surface w-full max-w-sm rounded-xl shadow-xl overflow-hidden border border-surface-border">
+          <div className="bg-surface w-full max-w-sm rounded-xl shadow-xl overflow-y-auto max-h-[90dvh] border border-surface-border">
             <div className="px-4 py-3 border-b border-surface-border flex items-center justify-between">
               <h3 className="text-[11px] font-black text-text-main">
                 {editingTeacher ? _t('تعديل بيانات المعلم', 'Edit Teacher', 'Lehrer bearbeiten') : _t('إضافة معلم جديد', 'Add New Teacher', 'Neuen Lehrer hinzufügen')}
@@ -6386,7 +6382,7 @@ export const HodHubView: React.FC = () => {
       {/* Preview Visit Modal */}
       {previewVisitRecord && (
         <div className="fixed inset-0 z-[120] flex items-center justify-center p-2.5 bg-black/50 backdrop-blur-sm animate-fade-in" onClick={() => setPreviewVisitRecord(null)}>
-          <div className="bg-surface rounded-xl shadow-xl w-full max-w-2xl max-h-[90vh] overflow-hidden flex flex-col border border-surface-border" onClick={e => e.stopPropagation()}>
+          <div className="bg-surface rounded-xl shadow-xl w-full max-w-2xl max-h-[90dvh] overflow-hidden flex flex-col border border-surface-border" onClick={e => e.stopPropagation()}>
             <div className="p-2.5 border-b border-surface-border flex items-center justify-between bg-surface-hover/30">
               <h2 className="text-lg font-black text-text-main flex items-center gap-2">
                 <Eye className="w-3.5 h-3.5 text-primary" />
@@ -6616,7 +6612,7 @@ export const HodHubView: React.FC = () => {
       {/* Follow-up Modal */}
       {isFollowUpModalOpen && selectedStageManager && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-2.5 bg-black/50 backdrop-blur-xs animate-fade-in">
-          <div className="bg-surface border border-surface-border rounded-xl max-w-4xl w-full max-h-[90vh] flex flex-col shadow-xl overflow-hidden">
+          <div className="bg-surface border border-surface-border rounded-xl max-w-4xl w-full max-h-[90dvh] flex flex-col shadow-xl overflow-hidden">
             {/* Modal Header */}
             <div className="p-2.5 border-b border-surface-border flex items-center justify-between bg-surface-hover/40">
               <div className="flex items-center gap-1.5">
@@ -6898,7 +6894,7 @@ export const HodHubView: React.FC = () => {
       {/* EDIT PLAN MODAL */}
       {editingPlanRecord && (
         <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-2.5 z-50 animate-fade-in overflow-y-auto">
-          <div className="bg-surface border border-surface-border rounded-xl w-full max-w-3xl max-h-[90vh] flex flex-col shadow-2xl overflow-hidden my-auto">
+          <div className="bg-surface border border-surface-border rounded-xl w-full max-w-3xl max-h-[90dvh] flex flex-col shadow-2xl overflow-hidden my-auto">
             {/* Header */}
             <div className="p-2.5 border-b border-surface-border flex items-center justify-between bg-surface-hover/50">
               <div>
@@ -7019,12 +7015,12 @@ export const HodHubView: React.FC = () => {
                     <label className="text-[11px] font-bold text-text-main block mb-1">
                       {_t('رقم الواتساب (للتواصل المباشر):', 'WhatsApp Phone Number:', 'WhatsApp-Nummer:')}
                     </label>
-                    <input
+                    <input inputMode="tel" autoComplete="tel"
                       type="text"
                       value={editingPlanRecord.secretaryPhone || ''}
                       onChange={e => setEditingPlanRecord({ ...editingPlanRecord, secretaryPhone: e.target.value })}
                       placeholder="010XXXXXXXX"
-                      className="w-full px-2 py-1 bg-surface border border-surface-border rounded-xl text-[11px] text-text-main font-bold focus:outline-none focus:ring-1 focus:ring-primary dir-ltr text-right"
+                      dir="ltr" className="w-full px-2 py-1 bg-surface border border-surface-border rounded-xl text-[11px] text-text-main font-bold focus:outline-none focus:ring-1 focus:ring-primary text-right"
                     />
                   </div>
                 </div>
@@ -7343,7 +7339,12 @@ export const HodHubView: React.FC = () => {
           schoolSettings={schoolSettings}
           onOpenNewRecordModal={(teacherId) => {
             const t = teachers.find(item => item.id === teacherId);
-            setSelectedTeacherForAttendance(t || null);
+            // FIX165-D (28 P2): historical (deleted) teacher keeps its
+            // own identity — never default to the first roster teacher.
+            const historical = !t && teacherId
+              ? { id: teacherId, name: staffAttendanceRecords.find(r => r.teacherId === teacherId)?.teacherName || teacherId, isActive: false }
+              : null;
+            setSelectedTeacherForAttendance(t || historical);
             setEditingAttendanceRecord(null);
             setIsAttendanceModalOpen(true);
           }}
@@ -7368,7 +7369,7 @@ export const HodHubView: React.FC = () => {
       {/* CUSTOM TIMED SESSION MODAL */}
       {isCustomSessionModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-black/60 backdrop-blur-xs animate-fade-in">
-          <div className="bg-surface border border-surface-border rounded-2xl max-w-lg w-full max-h-[92vh] flex flex-col shadow-2xl overflow-hidden animate-scale-up">
+          <div className="bg-surface border border-surface-border rounded-2xl max-w-lg w-full max-h-[92dvh] flex flex-col shadow-2xl overflow-hidden animate-scale-up">
             {/* Modal Header */}
             <div className="p-3.5 border-b border-surface-border flex items-center justify-between bg-surface-hover/50">
               <div className="flex items-center gap-2.5">

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { useLocalToast } from '../shared/useLocalToast';
 import { SchoolSettings, SchoolDayPresence, SchoolPeriodSettings, StageManager, StageSecretary } from '../types';
@@ -12,6 +12,7 @@ import {
   calculatePeriodsTimings 
 } from '../utils/schoolUtils';
 import {
+  validateSchoolLogoDimensions,
   validateSchoolLogoFile,
   downscaleSchoolLogoDataUrl,
   schoolLogoDimensionsTooLargeMessage,
@@ -83,6 +84,20 @@ export const SchoolSettingsSection: React.FC<Props> = ({ onBack }) => {
   );
   const [periodViewMode, setPeriodViewMode] = useState<'cards' | 'table'>('cards');
 
+  // Review20 fix2 (army25 #11): mount-time snapshot so save can tell
+  // what the user actually changed. Untouched fields take the LATEST
+  // settings (a sync arriving while open is no longer overwritten),
+  // and per-day presence times survive unless the general time moved.
+  const initialRef = useRef({
+    schoolName, departmentName, academicYear, currentTerm, hodName, schoolLogoUrl,
+    stageManagers: JSON.stringify(stageManagers),
+    stageSecretaries: JSON.stringify(stageSecretaries),
+    generalArrival, generalDeparture,
+    activeDays: { ...activeDays },
+    periodsCount, firstPeriodStart, defaultDuration,
+    customDurations: JSON.stringify(customDurations),
+  });
+
   const handlePeriodDurationChange = (periodNumber: number, durationMinutes: number) => {
     const safeDuration = Math.max(10, Math.min(240, Math.round(durationMinutes)));
     setCustomDurations(prev => {
@@ -138,7 +153,12 @@ export const SchoolSettingsSection: React.FC<Props> = ({ onBack }) => {
   // N9-C6: reject non-images and files over 1MB (a multi-MB photo used
   // to bloat the settings blob + sync chunks with no feedback), and
   // downscale large-but-accepted logos before storing.
-  const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  // Broad-build #6: rapid uploads — only the latest pick may win;
+  // a slower earlier read/downscale must not overwrite a newer logo
+  // (or surface its error over the newer pick's success).
+  const logoUploadGenRef = useRef(0);
+  const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const uploadGen = ++logoUploadGenRef.current;
     const file = e.target.files?.[0];
     if (!file) return;
     const check = validateSchoolLogoFile(file);
@@ -158,15 +178,40 @@ export const SchoolSettingsSection: React.FC<Props> = ({ onBack }) => {
     }
     setLogoError('');
     const input = e.target;
+    // Broad-build #6: header dimension pre-check BEFORE reading the
+    // whole file as a data URL (validateSchoolLogoDimensions was
+    // previously only called from tests).
+    const dimCheck: Awaited<ReturnType<typeof validateSchoolLogoDimensions>> =
+      await validateSchoolLogoDimensions(file).catch(() => ({ ok: true }));
+    if (uploadGen !== logoUploadGenRef.current) return;
+    if (!dimCheck.ok) {
+      setLogoError(schoolLogoDimensionsTooLargeMessage({
+        width: dimCheck.width || 0,
+        height: dimCheck.height || 0
+      }));
+      input.value = '';
+      return;
+    }
     const reader = new FileReader();
+    // Broad-build #6: FileReader failure was silent.
+    reader.onerror = () => {
+      if (uploadGen !== logoUploadGenRef.current) return;
+      setLogoError(_t('تعذّرت قراءة صورة الشعار', 'Could not read the logo image', 'Logo-Bild konnte nicht gelesen werden'));
+      input.value = '';
+    };
+    reader.onabort = reader.onerror;
     reader.onload = async (event) => {
+      if (uploadGen !== logoUploadGenRef.current) return;
       if (event.target?.result) {
         const base64Data = event.target.result as string;
         try {
           // Only replace the logo on success — an over-cap-dimension
           // refusal (pass9 #5) preserves the previous logo untouched.
-          setSchoolLogoUrl(await downscaleSchoolLogoDataUrl(base64Data, file.type));
+          const downscaled = await downscaleSchoolLogoDataUrl(base64Data, file.type);
+          if (uploadGen !== logoUploadGenRef.current) return;
+          setSchoolLogoUrl(downscaled);
         } catch (err) {
+          if (uploadGen !== logoUploadGenRef.current) return;
           if (isImageDimensionsTooLargeError(err)) {
             const dims = err as { width?: unknown; height?: unknown };
             setLogoError(
@@ -237,37 +282,79 @@ export const SchoolSettingsSection: React.FC<Props> = ({ onBack }) => {
 
   // Handle saving to profile & persistent storage
   const handleSaveSettings = () => {
+    const init = initialRef.current;
+    const latest = currentSettings;
+    const pick = <T,>(value: T, initial: T, latestValue: T): T =>
+      JSON.stringify(value) === JSON.stringify(initial) ? latestValue : value;
+
+    // Per-day times: apply a changed general time only to days that
+    // followed the old general time; per-day exceptions (e.g. early
+    // Thursday departure) are preserved. Untouched general = no change.
     const updatedPresence: Record<string, SchoolDayPresence> = {};
     daysList.forEach(day => {
+      const existing = latest.presence?.[day.key];
+      const arrivalChanged = generalArrival !== init.generalArrival;
+      const departureChanged = generalDeparture !== init.generalDeparture;
       updatedPresence[day.key] = {
-        active: !!activeDays[day.key],
-        arrivalTime: generalArrival,
-        departureTime: generalDeparture
+        active: activeDays[day.key] === init.activeDays[day.key]
+          ? (existing ? !!existing.active : !!activeDays[day.key])
+          : !!activeDays[day.key],
+        arrivalTime: arrivalChanged && (!existing || existing.arrivalTime === init.generalArrival)
+          ? generalArrival
+          : (existing?.arrivalTime || generalArrival),
+        departureTime: departureChanged && (!existing || existing.departureTime === init.generalDeparture)
+          ? generalDeparture
+          : (existing?.departureTime || generalDeparture)
       };
     });
 
     const updatedSchoolSettings: SchoolSettings = {
-      ...currentSettings,
+      ...latest,
       presence: updatedPresence,
       periodSettings: {
-        periodsCount,
-        firstPeriodStart,
-        defaultDuration,
-        customDurations
+        ...latest.periodSettings,
+        periodsCount: pick(periodsCount, init.periodsCount, latest.periodSettings.periodsCount),
+        firstPeriodStart: pick(firstPeriodStart, init.firstPeriodStart, latest.periodSettings.firstPeriodStart),
+        defaultDuration: pick(defaultDuration, init.defaultDuration, latest.periodSettings.defaultDuration),
+        customDurations: JSON.stringify(customDurations) === init.customDurations
+          ? (latest.periodSettings.customDurations || {})
+          : customDurations
       },
-      schoolName,
-      departmentName,
-      academicYear,
-      currentTerm,
-      hodName,
-      schoolLogoUrl,
-      stageManagers,
-      stageSecretaries
+      schoolName: pick(schoolName, init.schoolName, latest.schoolName || ''),
+      departmentName: pick(departmentName, init.departmentName, latest.departmentName || ''),
+      academicYear: pick(academicYear, init.academicYear, latest.academicYear || ''),
+      currentTerm: pick(currentTerm, init.currentTerm, latest.currentTerm || 'Term 1'),
+      hodName: pick(hodName, init.hodName, latest.hodName || ''),
+      schoolLogoUrl: pick(schoolLogoUrl, init.schoolLogoUrl, latest.schoolLogoUrl || ''),
+      stageManagers: JSON.stringify(stageManagers) === init.stageManagers
+        ? (latest.stageManagers || [])
+        : stageManagers,
+      stageSecretaries: JSON.stringify(stageSecretaries) === init.stageSecretaries
+        ? (latest.stageSecretaries || [])
+        : stageSecretaries
     };
 
     updateProfile({
       schoolSettings: updatedSchoolSettings
     });
+    // Re-baseline so a second save doesn't treat saved values as edits
+    // against the stale mount snapshot.
+    initialRef.current = {
+      schoolName: updatedSchoolSettings.schoolName || '',
+      departmentName: updatedSchoolSettings.departmentName || '',
+      academicYear: updatedSchoolSettings.academicYear || '',
+      currentTerm: updatedSchoolSettings.currentTerm || 'Term 1',
+      hodName: updatedSchoolSettings.hodName || '',
+      schoolLogoUrl: updatedSchoolSettings.schoolLogoUrl || '',
+      stageManagers: JSON.stringify(updatedSchoolSettings.stageManagers || []),
+      stageSecretaries: JSON.stringify(updatedSchoolSettings.stageSecretaries || []),
+      generalArrival, generalDeparture,
+      activeDays: { ...activeDays },
+      periodsCount: updatedSchoolSettings.periodSettings.periodsCount,
+      firstPeriodStart: updatedSchoolSettings.periodSettings.firstPeriodStart,
+      defaultDuration: updatedSchoolSettings.periodSettings.defaultDuration,
+      customDurations: JSON.stringify(updatedSchoolSettings.periodSettings.customDurations || {}),
+    };
 
     showToast(_t('تم حفظ إعدادات المدرسة بنجاح!', 'School settings saved successfully!', 'Schuleinstellungen erfolgreich gespeichert!'));
   };
@@ -292,7 +379,7 @@ export const SchoolSettingsSection: React.FC<Props> = ({ onBack }) => {
               <button
                 type="button"
                 onClick={onBack}
-                className="lg:hidden p-1.5 rounded-lg bg-surface-hover hover:bg-slate-200 dark:hover:bg-slate-700 text-text-main hover:text-primary transition-all cursor-pointer flex items-center justify-center shrink-0 shadow-2xs border border-surface-border/60 active:scale-95"
+                className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center lg:hidden p-1.5 rounded-lg bg-surface-hover hover:bg-slate-200 dark:hover:bg-slate-700 text-text-main hover:text-primary transition-all cursor-pointer flex items-center justify-center shrink-0 shadow-2xs border border-surface-border/60 active:scale-95"
                 title={t('auto_back_to_settings')}
               >
                 <BackIcon className="w-3.5 h-3.5" />
@@ -332,8 +419,8 @@ export const SchoolSettingsSection: React.FC<Props> = ({ onBack }) => {
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
           <div className="space-y-1">
-            <label className="text-xs font-bold text-text-main">{_t('اسم المدرسة', 'School Name', 'Schulname')}</label>
-            <input
+            <label htmlFor="fld-schoolsettingssection-1" className="text-xs font-bold text-text-main">{_t('اسم المدرسة', 'School Name', 'Schulname')}</label>
+            <input id="fld-schoolsettingssection-1"
               type="text"
               value={schoolName}
               onChange={e => setSchoolName(e.target.value)}
@@ -342,8 +429,8 @@ export const SchoolSettingsSection: React.FC<Props> = ({ onBack }) => {
           </div>
 
           <div className="space-y-1">
-            <label className="text-xs font-bold text-text-main">{_t('اسم القسم', 'Department Name', 'Fachbereich')}</label>
-            <input
+            <label htmlFor="fld-schoolsettingssection-2" className="text-xs font-bold text-text-main">{_t('اسم القسم', 'Department Name', 'Fachbereich')}</label>
+            <input id="fld-schoolsettingssection-2"
               type="text"
               value={departmentName}
               onChange={e => setDepartmentName(e.target.value)}
@@ -352,8 +439,8 @@ export const SchoolSettingsSection: React.FC<Props> = ({ onBack }) => {
           </div>
 
           <div className="space-y-1">
-            <label className="text-xs font-bold text-text-main">{_t('العام الدراسي', 'Academic Year', 'Schuljahr')}</label>
-            <input
+            <label htmlFor="fld-schoolsettingssection-3" className="text-xs font-bold text-text-main">{_t('العام الدراسي', 'Academic Year', 'Schuljahr')}</label>
+            <input id="fld-schoolsettingssection-3"
               type="text"
               value={academicYear}
               onChange={e => setAcademicYear(e.target.value)}
@@ -363,8 +450,8 @@ export const SchoolSettingsSection: React.FC<Props> = ({ onBack }) => {
 
           {/* Strict Term Selector */}
           <div className="space-y-1">
-            <label className="text-xs font-bold text-text-main">{_t('الفصل الدراسي الحالي', 'Current Term', 'Aktuelles Halbjahr')}</label>
-            <select
+            <label htmlFor="fld-schoolsettingssection-4" className="text-xs font-bold text-text-main">{_t('الفصل الدراسي الحالي', 'Current Term', 'Aktuelles Halbjahr')}</label>
+            <select id="fld-schoolsettingssection-4"
               value={currentTerm}
               onChange={e => setCurrentTerm(e.target.value)}
               className="w-full px-3 py-2.5 sm:py-2 bg-surface-hover border border-surface-border rounded-xl text-xs font-bold text-text-main focus:outline-none focus:ring-1 focus:ring-primary cursor-pointer"
@@ -375,8 +462,8 @@ export const SchoolSettingsSection: React.FC<Props> = ({ onBack }) => {
           </div>
 
           <div className="space-y-1">
-            <label className="text-xs font-bold text-text-main">{_t('رئيس القسم (HOD Name)', 'Head of Department (HOD)', 'Fachleiter')}</label>
-            <input
+            <label htmlFor="fld-schoolsettingssection-5" className="text-xs font-bold text-text-main">{_t('رئيس القسم (HOD Name)', 'Head of Department (HOD)', 'Fachleiter')}</label>
+            <input id="fld-schoolsettingssection-5"
               type="text"
               value={hodName}
               onChange={e => setHodName(e.target.value)}
@@ -386,16 +473,16 @@ export const SchoolSettingsSection: React.FC<Props> = ({ onBack }) => {
 
           {/* School Logo Upload & Persistent Preview */}
           <div className="space-y-1 sm:col-span-2 lg:col-span-1">
-            <label className="text-xs font-bold text-text-main">{_t('شعار المدرسة (للتقارير والطباعة)', 'School Logo (PDF Printable)', 'Schullogo (Druck)')}</label>
+            <label htmlFor="fld-school-logo" className="text-xs font-bold text-text-main">{_t('شعار المدرسة (للتقارير والطباعة)', 'School Logo (PDF Printable)', 'Schullogo (Druck)')}</label>
             <div className="flex items-center gap-2">
               {schoolLogoUrl ? (
                 <div className="flex items-center gap-3 bg-surface-hover p-2 rounded-xl border border-surface-border w-full">
-                  <img src={schoolLogoUrl} alt="Logo" className="w-10 h-10 rounded object-contain bg-white shrink-0" />
+                  <img src={schoolLogoUrl} alt={_t('الشعار', 'Logo', 'Logo')} className="w-10 h-10 rounded object-contain bg-white shrink-0" />
                   <span className="text-[11px] font-bold text-text-main flex-1">{_t('تم حفظ الشعار في التخزين المحلي', 'Logo stored locally', 'Logo lokal gespeichert')}</span>
                   <button
                     type="button"
                     onClick={() => setSchoolLogoUrl('')}
-                    className="p-1.5 text-rose-500 hover:bg-rose-500/10 rounded-lg cursor-pointer"
+                    className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center p-1.5 text-rose-500 hover:bg-rose-500/10 rounded-lg cursor-pointer"
                     title={_t('حذف الشعار', 'Delete Logo', 'Logo löschen')}
                   >
                     <Trash2 className="w-4 h-4" />
@@ -405,7 +492,7 @@ export const SchoolSettingsSection: React.FC<Props> = ({ onBack }) => {
                 <label className="flex-1 flex items-center justify-center gap-2 px-3 py-3 sm:py-2 bg-surface-hover hover:bg-surface-border/50 border border-dashed border-surface-border rounded-xl text-xs font-bold text-text-muted cursor-pointer transition-colors">
                   <Upload className="w-4 h-4 text-primary" />
                   <span>{_t('اختر صورة الشعار...', 'Upload Logo...', 'Logo hochladen...')}</span>
-                  <input type="file" accept="image/*" onChange={handleLogoUpload} className="hidden" />
+                  <input id="fld-school-logo" type="file" accept="image/*" onChange={handleLogoUpload} className="hidden" />
                 </label>
               )}
             </div>
@@ -432,7 +519,7 @@ export const SchoolSettingsSection: React.FC<Props> = ({ onBack }) => {
             required
             className="px-3 py-2.5 sm:py-2 bg-surface-hover border border-surface-border rounded-xl text-xs font-bold text-text-main"
           />
-          <input
+          <input inputMode="tel" autoComplete="tel"
             type="text"
             placeholder={_t('رقم الهاتف (اختياري)', 'Phone Number (optional)', 'Telefon')}
             value={newManagerPhone}
@@ -482,7 +569,7 @@ export const SchoolSettingsSection: React.FC<Props> = ({ onBack }) => {
                 <button
                   type="button"
                   onClick={() => handleDeleteManager(m.id)}
-                  className="p-1.5 text-rose-500 hover:bg-rose-500/10 rounded-lg transition-all cursor-pointer"
+                  className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center p-1.5 text-rose-500 hover:bg-rose-500/10 rounded-lg transition-all cursor-pointer"
                   title={_t('حذف', 'Delete', 'Löschen')}
                 >
                   <Trash2 className="w-4 h-4" />
@@ -509,7 +596,7 @@ export const SchoolSettingsSection: React.FC<Props> = ({ onBack }) => {
             required
             className="px-3 py-2.5 sm:py-2 bg-surface-hover border border-surface-border rounded-xl text-xs font-bold text-text-main"
           />
-          <input
+          <input inputMode="tel" autoComplete="tel"
             type="text"
             placeholder={_t('رقم الهاتف (اختياري)', 'Phone Number (optional)', 'Telefon')}
             value={newSecPhone}
@@ -573,7 +660,7 @@ export const SchoolSettingsSection: React.FC<Props> = ({ onBack }) => {
                   <button
                     type="button"
                     onClick={() => handleDeleteSecretary(s.id)}
-                    className="p-1.5 text-rose-500 hover:bg-rose-500/10 rounded-lg transition-all cursor-pointer"
+                    className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center p-1.5 text-rose-500 hover:bg-rose-500/10 rounded-lg transition-all cursor-pointer"
                     title={_t('حذف', 'Delete', 'Löschen')}
                   >
                     <Trash2 className="w-4 h-4" />
@@ -594,10 +681,10 @@ export const SchoolSettingsSection: React.FC<Props> = ({ onBack }) => {
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div className="space-y-1">
-            <label className="text-xs font-bold text-text-main">
+            <label htmlFor="fld-schoolsettingssection-6" className="text-xs font-bold text-text-main">
               {_t('وقت الحضور العام', 'School Attendance Time (Arrival)', 'Ankunftszeit')}
             </label>
-            <input
+            <input id="fld-schoolsettingssection-6"
               type="time"
               value={generalArrival}
               onChange={(e) => setGeneralArrival(e.target.value)}
@@ -606,10 +693,10 @@ export const SchoolSettingsSection: React.FC<Props> = ({ onBack }) => {
           </div>
 
           <div className="space-y-1">
-            <label className="text-xs font-bold text-text-main">
+            <label htmlFor="fld-schoolsettingssection-7" className="text-xs font-bold text-text-main">
               {_t('وقت الانصراف العام', 'School Departure Time (Departure)', 'Abfahrtszeit')}
             </label>
-            <input
+            <input id="fld-schoolsettingssection-7"
               type="time"
               value={generalDeparture}
               onChange={(e) => setGeneralDeparture(e.target.value)}
@@ -622,20 +709,21 @@ export const SchoolSettingsSection: React.FC<Props> = ({ onBack }) => {
           <label className="text-xs font-bold text-text-main block">
             {_t('أيام المدرسة المفعلة', 'Active School Days', 'Aktive Schultage')}
           </label>
-          <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-7 gap-1.5">
+          <div role="group" aria-label={_t('أيام المدرسة المفعلة', 'Active School Days', 'Aktive Schultage')} className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-7 gap-1.5">
             {daysList.map((day) => {
               const isActive = activeDays[day.key];
               return (
                 <button
                   key={day.key}
                   type="button"
+                  aria-pressed={isActive}
                   onClick={() => {
                     setActiveDays(prev => ({
                       ...prev,
                       [day.key]: !prev[day.key]
                     }));
                   }}
-                  className={`p-2 rounded-xl border text-xs font-bold transition-all cursor-pointer text-center ${
+                  className={`min-h-[44px] p-2 rounded-xl border text-xs font-bold transition-all cursor-pointer text-center ${
                     isActive
                       ? 'bg-primary-soft border-primary-border text-primary'
                       : 'bg-surface-hover border-surface-border text-slate-500'
@@ -688,7 +776,7 @@ export const SchoolSettingsSection: React.FC<Props> = ({ onBack }) => {
             {/* Field 1: Periods Count */}
             <div className="bg-surface-hover/60 border border-surface-border rounded-xl p-3 space-y-1.5 flex flex-col justify-between">
               <div className="flex items-center justify-between">
-                <label className="text-xs font-bold text-text-main flex items-center gap-1.5">
+                <label htmlFor="fld-school-periods-count" className="text-xs font-bold text-text-main flex items-center gap-1.5">
                   <span className="w-2 h-2 rounded-full bg-primary inline-block"></span>
                   <span>{_t('عدد الحصص اليومية', 'Daily Periods Count', 'Tägliche Stundenanzahl')}</span>
                 </label>
@@ -696,7 +784,7 @@ export const SchoolSettingsSection: React.FC<Props> = ({ onBack }) => {
                   1 - 12 {_t('حصة', 'periods', 'Std.')}
                 </span>
               </div>
-              <input
+              <input id="fld-school-periods-count"
                 type="number"
                 min="1"
                 max="12"
@@ -709,7 +797,7 @@ export const SchoolSettingsSection: React.FC<Props> = ({ onBack }) => {
             {/* Field 2: First Period Start */}
             <div className="bg-surface-hover/60 border border-surface-border rounded-xl p-3 space-y-1.5 flex flex-col justify-between">
               <div className="flex items-center justify-between">
-                <label className="text-xs font-bold text-text-main flex items-center gap-1.5">
+                <label htmlFor="fld-school-first-start" className="text-xs font-bold text-text-main flex items-center gap-1.5">
                   <Clock className="w-3.5 h-3.5 text-primary" />
                   <span>{_t('بداية الحصة الأولى', 'First Period Start', 'Beginn 1. Stunde')}</span>
                 </label>
@@ -717,7 +805,7 @@ export const SchoolSettingsSection: React.FC<Props> = ({ onBack }) => {
                   {_t('توقيت البداية', 'Start Time', 'Start')}
                 </span>
               </div>
-              <input
+              <input id="fld-school-first-start"
                 type="time"
                 value={firstPeriodStart}
                 onChange={(e) => setFirstPeriodStart(e.target.value || '08:00')}
@@ -728,7 +816,7 @@ export const SchoolSettingsSection: React.FC<Props> = ({ onBack }) => {
             {/* Field 3: Default Duration */}
             <div className="bg-surface-hover/60 border border-surface-border rounded-xl p-3 space-y-1.5 flex flex-col justify-between">
               <div className="flex items-center justify-between">
-                <label className="text-xs font-bold text-text-main flex items-center gap-1.5">
+                <label htmlFor="fld-school-default-duration" className="text-xs font-bold text-text-main flex items-center gap-1.5">
                   <Sliders className="w-3.5 h-3.5 text-primary" />
                   <span>{_t('مدة الحصة الافتراضية', 'Default Duration', 'Standard-Dauer')}</span>
                 </label>
@@ -737,7 +825,7 @@ export const SchoolSettingsSection: React.FC<Props> = ({ onBack }) => {
                 </span>
               </div>
               <div className="flex items-center gap-1.5">
-                <input
+                <input id="fld-school-default-duration"
                   type="number"
                   min="15"
                   max="120"
@@ -816,7 +904,7 @@ export const SchoolSettingsSection: React.FC<Props> = ({ onBack }) => {
               <button
                 type="button"
                 onClick={() => setPeriodViewMode('cards')}
-                className={`px-2.5 py-1 text-[10px] font-bold rounded-md transition-all cursor-pointer ${
+                className={`min-h-[44px] px-2.5 py-1 text-[10px] font-bold rounded-md transition-all cursor-pointer ${
                   periodViewMode === 'cards' 
                     ? 'bg-surface text-primary shadow-2xs font-black' 
                     : 'text-text-muted hover:text-text-main'
@@ -827,7 +915,7 @@ export const SchoolSettingsSection: React.FC<Props> = ({ onBack }) => {
               <button
                 type="button"
                 onClick={() => setPeriodViewMode('table')}
-                className={`px-2.5 py-1 text-[10px] font-bold rounded-md transition-all cursor-pointer ${
+                className={`min-h-[44px] px-2.5 py-1 text-[10px] font-bold rounded-md transition-all cursor-pointer ${
                   periodViewMode === 'table' 
                     ? 'bg-surface text-primary shadow-2xs font-black' 
                     : 'text-text-muted hover:text-text-main'
@@ -873,7 +961,7 @@ export const SchoolSettingsSection: React.FC<Props> = ({ onBack }) => {
                           <button
                             type="button"
                             onClick={() => handleResetPeriodDuration(p.periodNumber)}
-                            className="p-1 text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 transition-colors cursor-pointer"
+                            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center p-1 text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 transition-colors cursor-pointer"
                             title={_t(`استعادة المدة الافتراضية (${defaultDuration} دقيقة)`, `Reset to default (${defaultDuration}m)`, `Zurücksetzen (${defaultDuration}m)`)}
                           >
                             <RotateCcw className="w-3 h-3" />
@@ -891,7 +979,7 @@ export const SchoolSettingsSection: React.FC<Props> = ({ onBack }) => {
                       <span className="text-[10px] text-text-muted font-medium">
                         {_t('التوقيت:', 'Timing:', 'Zeit:')}
                       </span>
-                      <span className="text-xs font-mono font-black text-primary dir-ltr">
+                      <span dir="ltr" className="text-xs font-mono font-black text-primary">
                         {p.startTime} - {p.endTime}
                       </span>
                     </div>
@@ -911,8 +999,8 @@ export const SchoolSettingsSection: React.FC<Props> = ({ onBack }) => {
                         <button
                           type="button"
                           onClick={() => handlePeriodDurationChange(p.periodNumber, p.duration - 5)}
-                          className="w-7 h-7 rounded-lg bg-surface hover:bg-slate-200 dark:hover:bg-slate-700 text-text-main font-black text-xs border border-surface-border flex items-center justify-center cursor-pointer active:scale-95 transition-all shadow-2xs"
-                          title="-5 mins"
+                          className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-lg bg-surface hover:bg-slate-200 dark:hover:bg-slate-700 text-text-main font-black text-xs border border-surface-border flex items-center justify-center cursor-pointer active:scale-95 transition-all shadow-2xs"
+                          title={_t('-5 دقائق', '-5 mins', '-5 Min.')}
                         >
                           -5
                         </button>
@@ -929,14 +1017,14 @@ export const SchoolSettingsSection: React.FC<Props> = ({ onBack }) => {
                               handlePeriodDurationChange(p.periodNumber, val);
                             }
                           }}
-                          className="flex-1 text-center font-mono font-black text-xs py-1 px-1 bg-surface border border-surface-border rounded-lg text-text-main shadow-2xs focus:ring-1 focus:ring-primary"
+                          className="flex-1 text-center font-mono font-black text-xs py-1 px-1 min-h-[44px] bg-surface border border-surface-border rounded-lg text-text-main shadow-2xs focus:ring-1 focus:ring-primary"
                         />
 
                         <button
                           type="button"
                           onClick={() => handlePeriodDurationChange(p.periodNumber, p.duration + 5)}
-                          className="w-7 h-7 rounded-lg bg-surface hover:bg-slate-200 dark:hover:bg-slate-700 text-text-main font-black text-xs border border-surface-border flex items-center justify-center cursor-pointer active:scale-95 transition-all shadow-2xs"
-                          title="+5 mins"
+                          className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-lg bg-surface hover:bg-slate-200 dark:hover:bg-slate-700 text-text-main font-black text-xs border border-surface-border flex items-center justify-center cursor-pointer active:scale-95 transition-all shadow-2xs"
+                          title={_t('+5 دقائق', '+5 mins', '+5 Min.')}
                         >
                           +5
                         </button>
@@ -990,7 +1078,7 @@ export const SchoolSettingsSection: React.FC<Props> = ({ onBack }) => {
                             <button
                               type="button"
                               onClick={() => handlePeriodDurationChange(p.periodNumber, p.duration - 5)}
-                              className="w-6 h-6 rounded bg-surface hover:bg-slate-200 dark:hover:bg-slate-700 border border-surface-border flex items-center justify-center text-[11px] font-bold cursor-pointer"
+                              className="w-11 h-11 min-w-[44px] min-h-[44px] rounded bg-surface hover:bg-slate-200 dark:hover:bg-slate-700 border border-surface-border flex items-center justify-center text-[11px] font-bold cursor-pointer"
                             >
                               -
                             </button>
@@ -1003,12 +1091,12 @@ export const SchoolSettingsSection: React.FC<Props> = ({ onBack }) => {
                                 const val = parseInt(e.target.value);
                                 if (!isNaN(val)) handlePeriodDurationChange(p.periodNumber, val);
                               }}
-                              className="w-14 text-center py-1 font-mono font-black text-xs bg-surface border border-surface-border rounded shadow-2xs"
+                              className="w-14 text-center py-1 min-h-[44px] font-mono font-black text-xs bg-surface border border-surface-border rounded shadow-2xs"
                             />
                             <button
                               type="button"
                               onClick={() => handlePeriodDurationChange(p.periodNumber, p.duration + 5)}
-                              className="w-6 h-6 rounded bg-surface hover:bg-slate-200 dark:hover:bg-slate-700 border border-surface-border flex items-center justify-center text-[11px] font-bold cursor-pointer"
+                              className="w-11 h-11 min-w-[44px] min-h-[44px] rounded bg-surface hover:bg-slate-200 dark:hover:bg-slate-700 border border-surface-border flex items-center justify-center text-[11px] font-bold cursor-pointer"
                             >
                               +
                             </button>
@@ -1030,7 +1118,7 @@ export const SchoolSettingsSection: React.FC<Props> = ({ onBack }) => {
                             <button
                               type="button"
                               onClick={() => handleResetPeriodDuration(p.periodNumber)}
-                              className="px-2 py-1 text-[10px] font-bold text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded transition-colors inline-flex items-center gap-1 cursor-pointer"
+                              className="min-h-[44px] px-2 py-1 text-[10px] font-bold text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded transition-colors inline-flex items-center gap-1 cursor-pointer"
                               title={_t('استعادة المدة الافتراضية', 'Reset to default duration', 'Auf Standard zurücksetzen')}
                             >
                               <RotateCcw className="w-3 h-3" />

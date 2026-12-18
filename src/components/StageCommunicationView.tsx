@@ -308,12 +308,15 @@ export const StageCommunicationView: React.FC = () => {
   const buildCurrentDraftRecord = (): StageFollowUpRecord | null => {
     if (!selectedManager) return null;
 
+    // FIX165-D (28 P2): scope totals/rankings to THIS manager's
+    // supervised teachers — other stages must not leak into the report.
     const attendanceMetrics = calculateStaffAttendanceMetrics(
       schoolSettings.staffAttendanceRecords || [],
       supervisedTeachers,
       schoolSettings,
       reportPeriodType === 'monthly' ? 'this_month' : 'this_week',
-      'all'
+      'all',
+      { teacherIds: supervisedTeachers.map(t => t.id) }
     );
 
     const resolvedTeachersData = supervisedTeachers.map(teacher => {
@@ -1037,10 +1040,10 @@ export const StageCommunicationView: React.FC = () => {
       {/* ========================================================================= */}
       {isPreviewModalOpen && selectedManager && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-2.5 bg-black/60 backdrop-blur-xs animate-fade-in overflow-y-auto">
-          <div className="bg-white text-slate-900 rounded-3xl max-w-4xl w-full max-h-[92vh] flex flex-col shadow-2xl overflow-hidden dir-rtl text-right">
+          <div className="bg-white text-slate-900 rounded-3xl max-w-4xl w-full max-h-[92dvh] flex flex-col shadow-2xl overflow-hidden dir-rtl text-right">
             
             {/* Modal Header Actions */}
-            <div className="p-2.5 bg-slate-900 text-white flex items-center justify-between shrink-0 no-print">
+            <div className="p-2.5 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-2 shrink-0 no-print">
               <div className="flex items-center gap-2">
                 <Shield className="w-3.5 h-3.5 text-primary" />
                 <h3 className="text-[11px] font-black">
@@ -1048,10 +1051,10 @@ export const StageCommunicationView: React.FC = () => {
                 </h3>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   onClick={handlePrintDraftReport}
-                  className="px-2.5 py-1 bg-surface-hover hover:bg-slate-200 dark:hover:bg-slate-800 text-text-main text-[11px] font-bold rounded-xl border border-surface-border transition-all flex items-center gap-1.5 cursor-pointer"
+                  className="min-h-[44px] px-2.5 py-1 bg-surface-hover hover:bg-slate-200 dark:hover:bg-slate-800 text-text-main text-[11px] font-bold rounded-xl border border-surface-border transition-all flex items-center gap-1.5 cursor-pointer"
                   title="طباعة A4 شاملة الزيارات المحددة"
                 >
                   <Printer className="w-4 h-4 text-primary" />
@@ -1061,7 +1064,7 @@ export const StageCommunicationView: React.FC = () => {
                 <button
                   onClick={handleDownloadDraftPdf}
                   disabled={activeLoadingAction?.type === 'download'}
-                  className="px-2.5 py-1 bg-surface-hover hover:bg-slate-200 dark:hover:bg-slate-800 text-text-main text-[11px] font-bold rounded-xl border border-surface-border transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  className="min-h-[44px] px-2.5 py-1 bg-surface-hover hover:bg-slate-200 dark:hover:bg-slate-800 text-text-main text-[11px] font-bold rounded-xl border border-surface-border transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                   title="تحميل ملف PDF متعدد الصفحات"
                 >
                   {activeLoadingAction?.type === 'download' ? (
@@ -1075,7 +1078,7 @@ export const StageCommunicationView: React.FC = () => {
                 <button
                   onClick={handleDispatchReport}
                   disabled={activeLoadingAction?.type === 'dispatch'}
-                  className="px-2.5 py-1 bg-primary hover:bg-primary-hover text-white text-[11px] font-bold rounded-xl transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  className="min-h-[44px] px-2.5 py-1 bg-primary hover:bg-primary-hover text-white text-[11px] font-bold rounded-xl transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                 >
                   {activeLoadingAction?.type === 'dispatch' ? (
                     <Loader2 className="w-4 h-4 animate-spin" />
@@ -1087,7 +1090,7 @@ export const StageCommunicationView: React.FC = () => {
 
                 <button
                   onClick={() => setIsPreviewModalOpen(false)}
-                  className="px-2 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] font-bold rounded-xl transition-all cursor-pointer"
+                  className="min-h-[44px] px-2 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] font-bold rounded-xl transition-all cursor-pointer"
                 >
                   إغلاق
                 </button>
@@ -1095,7 +1098,7 @@ export const StageCommunicationView: React.FC = () => {
             </div>
 
             {/* Printable A4 Body Container */}
-            <div className="p-8 overflow-y-auto flex-1 bg-white" id="printable-stage-communication-report">
+            <div className="p-3 sm:p-8 overflow-y-auto flex-1 bg-white" id="printable-stage-communication-report">
               
               {/* PRINT CSS STYLES FOR EXACT MULTI-PAGE LAYOUT */}
               <style>{`
@@ -1222,11 +1225,11 @@ export const StageCommunicationView: React.FC = () => {
               <table className="w-full border-collapse border border-slate-400 text-[11px] mb-5">
                 <thead>
                   <tr className="bg-slate-200 text-slate-900 font-black">
-                    <th className="border border-slate-400 p-1.5 text-center w-8">#</th>
-                    <th className="border border-slate-400 p-1.5 text-right w-36">اسم المعلم</th>
-                    <th className="border border-slate-400 p-1.5 text-center w-28">الفصول والحصص</th>
-                    <th className="border border-slate-400 p-1.5 text-center w-36">الزيارات والشكاوى</th>
-                    <th className="border border-slate-400 p-1.5 text-right">التقييمات والملاحظات</th>
+                    <th scope="col" className="border border-slate-400 p-1.5 text-center w-8">#</th>
+                    <th scope="col" className="border border-slate-400 p-1.5 text-right w-36">اسم المعلم</th>
+                    <th scope="col" className="border border-slate-400 p-1.5 text-center w-28">الفصول والحصص</th>
+                    <th scope="col" className="border border-slate-400 p-1.5 text-center w-36">الزيارات والشكاوى</th>
+                    <th scope="col" className="border border-slate-400 p-1.5 text-right">التقييمات والملاحظات</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1292,12 +1295,12 @@ export const StageCommunicationView: React.FC = () => {
                     <table className="w-full border-collapse border border-slate-400 text-[11px]">
                       <thead>
                         <tr className="bg-slate-200 text-slate-900 font-black">
-                          <th className="border border-slate-400 p-1.5 text-center w-8">#</th>
-                          <th className="border border-slate-400 p-1.5 text-right w-36">المعلم</th>
-                          <th className="border border-slate-400 p-1.5 text-center w-24">الصف / الفصل</th>
-                          <th className="border border-slate-400 p-1.5 text-center w-24">التاريخ</th>
-                          <th className="border border-slate-400 p-1.5 text-center w-20">الدرجة</th>
-                          <th className="border border-slate-400 p-1.5 text-right">أهم نقاط التوجيه والملاحظات</th>
+                          <th scope="col" className="border border-slate-400 p-1.5 text-center w-8">#</th>
+                          <th scope="col" className="border border-slate-400 p-1.5 text-right w-36">المعلم</th>
+                          <th scope="col" className="border border-slate-400 p-1.5 text-center w-24">الصف / الفصل</th>
+                          <th scope="col" className="border border-slate-400 p-1.5 text-center w-24">التاريخ</th>
+                          <th scope="col" className="border border-slate-400 p-1.5 text-center w-20">الدرجة</th>
+                          <th scope="col" className="border border-slate-400 p-1.5 text-right">أهم نقاط التوجيه والملاحظات</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -1342,10 +1345,10 @@ export const StageCommunicationView: React.FC = () => {
                     <table className="w-full border-collapse border border-slate-400 text-[11px]">
                       <thead>
                         <tr className="bg-slate-200 text-slate-900 font-black">
-                          <th className="border border-slate-400 p-1.5 text-center w-8">#</th>
-                          <th className="border border-slate-400 p-1.5 text-right">اسم الطالب / الصف</th>
-                          <th className="border border-slate-400 p-1.5 text-right">سبب الشكوى</th>
-                          <th className="border border-slate-400 p-1.5 text-center w-28">الحالة الحالية</th>
+                          <th scope="col" className="border border-slate-400 p-1.5 text-center w-8">#</th>
+                          <th scope="col" className="border border-slate-400 p-1.5 text-right">اسم الطالب / الصف</th>
+                          <th scope="col" className="border border-slate-400 p-1.5 text-right">سبب الشكوى</th>
+                          <th scope="col" className="border border-slate-400 p-1.5 text-center w-28">الحالة الحالية</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -1380,10 +1383,10 @@ export const StageCommunicationView: React.FC = () => {
                     <table className="w-full border-collapse border border-slate-400 text-[11px]">
                       <thead>
                         <tr className="bg-slate-200 text-slate-900 font-black">
-                          <th className="border border-slate-400 p-1.5 text-center w-8">#</th>
-                          <th className="border border-slate-400 p-1.5 text-right">اسم الطالب والصف</th>
-                          <th className="border border-slate-400 p-1.5 text-right">المعلم والضعف المرصود</th>
-                          <th className="border border-slate-400 p-1.5 text-center w-28">حالة الخطة</th>
+                          <th scope="col" className="border border-slate-400 p-1.5 text-center w-8">#</th>
+                          <th scope="col" className="border border-slate-400 p-1.5 text-right">اسم الطالب والصف</th>
+                          <th scope="col" className="border border-slate-400 p-1.5 text-right">المعلم والضعف المرصود</th>
+                          <th scope="col" className="border border-slate-400 p-1.5 text-center w-28">حالة الخطة</th>
                         </tr>
                       </thead>
                       <tbody>

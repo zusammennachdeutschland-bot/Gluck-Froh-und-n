@@ -10,7 +10,7 @@ import {
 import { TrendingUp, CheckCircle2, XCircle, Clock, Wallet, Target } from 'lucide-react';
 
 export const MonthlyOverviewWidget: React.FC = () => {
-  const { lessons, getFullLessonsSnapshot, groups, groupWeeklySessions, payments, profile, language, t, _t } = useApp();
+  const { lessons, getFullLessonsSnapshot, groups, groupWeeklySessions, payments, profile, language, t, _t, students } = useApp();
   const todayStr = useLocalDateKey();
 
   const monthStats = useMemo(() => {
@@ -24,6 +24,7 @@ export const MonthlyOverviewWidget: React.FC = () => {
       lessons: getFullLessonsSnapshot(),
       groups,
       groupWeeklySessions,
+      students,
     });
 
     const { completed, cancelled, remaining } = computeDashboardPeriodStats(monthLessons);
@@ -53,7 +54,7 @@ export const MonthlyOverviewWidget: React.FC = () => {
       totalExpected,
       monthName: startDate.toLocaleDateString(language === 'ar' ? 'ar-EG' : language === 'de' ? 'de-DE' : 'en-US', { month: 'long', year: 'numeric' })
     };
-  }, [todayStr, lessons, getFullLessonsSnapshot, groups, groupWeeklySessions, payments, language]);
+  }, [todayStr, lessons, getFullLessonsSnapshot, groups, groupWeeklySessions, payments, language, students]);
 
   const targetGoal = profile.monthlyIncomeGoal || 0;
   const goalPercent = targetGoal > 0 ? Math.min(100, Math.round((monthStats.collected / targetGoal) * 100)) : 0;

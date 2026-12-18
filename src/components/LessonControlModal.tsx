@@ -30,7 +30,7 @@ import { getTeacherArabicName, getTeacherEnglishName } from '../utils/teacherUti
 import { calculateSequentialSessionNumber, getLessonSessionNumber, computeStartingSessionNumberForTargetLesson, isGroupPerLesson, shouldShowLessonPaymentCollection, resolveEffectiveLessonPaid, isEffectivelyOnlineLesson, isEffectivelyOfflineLesson } from '../utils/lessonUtils';
 import { getMissingGradesGaps } from '../utils/gradesNudge';
 import { getStudentCyclePricing } from '../utils/paymentUtils';
-import { resolveFinanceAccountId } from '../services/financeService';
+import { resolveFinanceAccountId, resolveGroupDefaultFinanceAccountId } from '../services/financeService';
 import { formatLocalDate, normalizeDateToISO } from '../utils/timeUtils';
 import { countStudentAttendanceForCertificate } from '../utils/certificateUtils';
 import { isStudentMatchingLessonWeek } from '../utils/scheduleUtils';
@@ -1124,11 +1124,9 @@ export const LessonControlModal: React.FC = () => {
       // price for one lesson.
       const defaultAmt = selectedLesson.amountPaid || selectedLesson.amountDue || pricing?.pricePerSession || 0;
       setPaymentAmountInput(defaultAmt);
-      if (targetGroup?.defaultFinanceAccountId && financeAccounts.some(a => a.id === targetGroup.defaultFinanceAccountId && !a.deleted)) {
-        setSelectedReceivingAccountId(targetGroup.defaultFinanceAccountId);
-      } else {
-        setSelectedReceivingAccountId(resolveFinanceAccountId(undefined, financeAccounts));
-      }
+      // Review20 money F1: a suspended group default resolves to the
+      // default cash account visibly, never books elsewhere silently.
+      setSelectedReceivingAccountId(resolveGroupDefaultFinanceAccountId(targetGroup?.defaultFinanceAccountId, financeAccounts));
     }
   }, [selectedLesson?.id]);
 
@@ -1764,6 +1762,15 @@ export const LessonControlModal: React.FC = () => {
     sendWhatsAppWithGroupCheck(text);
   };
 
+  // Device fix 2026-12-18 (Stundenbericht bar): the action bar is a pinned
+  // footer BELOW the scroll area (see below), so its visibility/validity
+  // must be derivable outside the form IIFE that renders the fields.
+  const showReportSection = showReportForm || timerSeconds > 0
+    || selectedLesson.status === 'in_progress' || selectedLesson.status === 'completed';
+  const isReportFormValid = isQuick
+    || (Boolean(lessonWhatWasTaught.trim())
+      && Boolean(lessonNextHomework.trim() || onlineHomeworkAssignmentId.trim()));
+
   const handleOpenMaps = () => {
     const address = selectedLesson.locationAddress || targetGroup?.address || 'Cairo, Egypt';
     const encoded = encodeURIComponent(address);
@@ -1777,6 +1784,7 @@ export const LessonControlModal: React.FC = () => {
       onBack={closeLessonControl}
       backLabel={_t('رجوع', 'Back', 'Zurück')}
       width="narrow"
+      flushBottom
     >
       <div 
         onClick={(e) => e.stopPropagation()} 
@@ -1838,7 +1846,7 @@ export const LessonControlModal: React.FC = () => {
         </div>
 
         {/* Modal Body */}
-        <div className="p-2.5 sm:p-3.5 space-y-2 sm:space-y-2.5 flex-1 min-h-0 overflow-y-auto overscroll-contain scroll-pb-[160px] font-sans pb-[max(16px,env(safe-area-inset-bottom,16px))]">
+        <div className={`p-2.5 sm:p-3.5 space-y-2 sm:space-y-2.5 flex-1 min-h-0 overflow-y-auto overscroll-contain scroll-pb-4 font-sans ${showReportSection ? 'pb-4' : 'pb-[max(16px,env(safe-area-inset-bottom,16px))]'}`}>
           {/* Homework Follow-Up Pending Banner */}
           {groupPendingFollowUp && !dismissFollowUpBanner && (
             <div className="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 p-2.5 rounded-lg flex items-center justify-between gap-2.5 mb-1.5">
@@ -1923,26 +1931,19 @@ export const LessonControlModal: React.FC = () => {
                     <AlertCircle className="w-3.5 h-3.5 shrink-0" />
                     <span>
                       {canonicalZoomStatus?.status === 'needs_update'
-                        ? _t('اجتماع Zoom لهذه الحصة يحتاج تحديث أولاً من إدارة Zoom أو صفحة المجموعة', 'This slot’s Zoom meeting needs an update in Zoom Manager or Group profile first')
+                        ? _t('اجتماع Zoom لهذه الحصة يحتاج تحديث أولاً من إدارة Zoom أو صفحة المجموعة', 'This slot’s Zoom meeting needs an update in Zoom Manager or Group profile first', 'Das Zoom-Meeting für diesen Termin muss zuerst im Zoom-Manager oder Gruppenprofil aktualisiert werden')
                         : canonicalZoomStatus?.status === 'error'
-                        ? _t('فشلت مزامنة Zoom لهذه الحصة — أعد المزامنة لاعتماد الرابط', 'Zoom sync failed for this slot — resync to approve its link')
+                        ? _t('فشلت مزامنة Zoom لهذه الحصة — أعد المزامنة لاعتماد الرابط', 'Zoom sync failed for this slot — resync to approve its link', 'Zoom-Synchronisierung für diesen Termin fehlgeschlagen – erneut synchronisieren, um den Link zu bestätigen')
                         : canonicalZoomStatus?.status === 'pending'
-                        ? _t('رابط Zoom لهذه الحصة بانتظار التحقق والمزامنة أولاً', 'This slot’s Zoom link is pending verification and sync')
-                        : _t('لا يوجد رابط Zoom معتمد لهذا الموعد — زامن الجلسة من إدارة Zoom أولاً', 'No approved Zoom link for this slot — sync the session in Zoom Manager first')}
+                        ? _t('رابط Zoom لهذه الحصة بانتظار التحقق والمزامنة أولاً', 'This slot’s Zoom link is pending verification and sync', 'Der Zoom-Link für diesen Termin wartet auf Prüfung und Synchronisierung')
+                        : _t('لا يوجد رابط Zoom معتمد لهذا الموعد — زامن الجلسة من إدارة Zoom أولاً', 'No approved Zoom link for this slot — sync the session in Zoom Manager first', 'Kein bestätigter Zoom-Link für diesen Termin – Sitzung zuerst im Zoom-Manager synchronisieren')}
                     </span>
                   </div>
                 ) : null}
               </div>
 
               {/* SECTION 3 – MANDATORY SESSION REPORT */}
-              {(showReportForm || timerSeconds > 0 || selectedLesson.status === 'in_progress' || selectedLesson.status === 'completed') && (() => {
-                const isReportFormValid = (() => {
-                  if (isQuick) return true; // Quick lesson can always be completed with instant defaults
-                  if (!lessonWhatWasTaught.trim()) return false;
-                  if (!lessonNextHomework.trim() && !onlineHomeworkAssignmentId.trim()) return false;
-                  return true;
-                })();
-
+              {showReportSection && (() => {
                 return (
                   <form onSubmit={(e) => { e.preventDefault(); if (isReportFormValid) handleSaveReport(); }} className="space-y-3 pt-2.5 border-t border-surface-border">
                     {gradesNudge ? (
@@ -1996,7 +1997,7 @@ export const LessonControlModal: React.FC = () => {
                             type="button"
                             onClick={() => setIsEditingSessionNumber(prev => !prev)}
                             aria-label={_t('تعديل رقم الحصة', 'Edit session number', 'Sitzungsnummer bearbeiten')}
-                            className="ml-auto p-1.5 bg-primary-soft hover:bg-primary/20 border border-primary-border text-primary rounded-lg transition-all cursor-pointer shrink-0"
+                            className="ml-auto min-h-[44px] min-w-[44px] inline-flex items-center justify-center p-1.5 bg-primary-soft hover:bg-primary/20 border border-primary-border text-primary rounded-lg transition-all cursor-pointer shrink-0"
                           >
                             <Edit2 className="w-3.5 h-3.5" />
                           </button>
@@ -2010,7 +2011,7 @@ export const LessonControlModal: React.FC = () => {
                                   key={num}
                                   type="button"
                                   onClick={() => handleUpdateSessionNumber(num)}
-                                  className={`w-[30px] h-[30px] text-xs font-black rounded-lg transition-all cursor-pointer flex items-center justify-center ${
+                                  className={`min-w-[44px] min-h-[44px] text-xs font-black rounded-lg transition-all cursor-pointer flex items-center justify-center ${
                                     currentSessionNumber === num
                                       ? 'bg-primary text-white shadow-2xs scale-105 ring-2 ring-primary/30'
                                       : 'bg-surface-hover hover:bg-slate-200 dark:hover:bg-slate-800 text-text-main border border-surface-border'
@@ -2089,11 +2090,11 @@ export const LessonControlModal: React.FC = () => {
                         fill is the AI lecture-summary card below (one tap
                         after review). No preset chips, no auto-fill. */}
                     <div className="space-y-1">
-                      <label className="text-xs font-black text-text-main flex items-center gap-1">
+                      <label htmlFor="fld-lessoncontrolmodal-1" className="text-xs font-black text-text-main flex items-center gap-1">
                         <span className="text-primary">*</span>
                         <span>{t('auto_subject_taught_content_less')}</span>
                       </label>
-                      <textarea
+                      <textarea id="fld-lessoncontrolmodal-1"
                         rows={3}
                         dir="auto"
                         value={lessonWhatWasTaught}
@@ -2129,6 +2130,8 @@ export const LessonControlModal: React.FC = () => {
                           }}
                           currentRecordingLink={lessonRecordingLink}
                           currentRecordingLink2={lessonRecordingLink2}
+                          currentLectureTitleText={lessonWhatWasTaught}
+                          currentLectureHomeworkText={lessonNextHomework}
                           _t={_t}
                           triggerToast={triggerToast}
                         />
@@ -2178,11 +2181,11 @@ export const LessonControlModal: React.FC = () => {
                         lecture actually assigned; no options at all when
                         the lecture assigned none — never invented). */}
                     <div className="space-y-1">
-                      <label className="text-xs font-black text-text-main flex items-center gap-1">
+                      <label htmlFor="fld-lessoncontrolmodal-2" className="text-xs font-black text-text-main flex items-center gap-1">
                         <span className="text-primary">*</span>
                         <span>{t('auto_next_homework_assigned_to_stud')}</span>
                       </label>
-                      <textarea
+                      <textarea id="fld-lessoncontrolmodal-2"
                         rows={3}
                         dir="auto"
                         value={lessonNextHomework}
@@ -3053,11 +3056,11 @@ export const LessonControlModal: React.FC = () => {
                       {isLessonPaid && (
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1.5 border-t border-surface-border/60 animate-in fade-in duration-200">
                           <div className="space-y-1">
-                            <label className="text-[10.5px] font-bold text-text-main flex items-center gap-1">
+                            <label htmlFor="fld-lessoncontrolmodal-3" className="text-[10.5px] font-bold text-text-main flex items-center gap-1">
                               <Landmark className="w-3 h-3 text-primary" />
                               <span>{_t('حساب الإيداع في المالية:', 'Receiving Account:', 'Konto für Einzahlung:')}</span>
                             </label>
-                            <select
+                            <select id="fld-lessoncontrolmodal-3"
                               value={selectedReceivingAccountId}
                               onChange={(e) => {
                                 setSelectedReceivingAccountId(e.target.value);
@@ -3145,110 +3148,6 @@ export const LessonControlModal: React.FC = () => {
                       </div>
                     )}
 
-                    {/* Sticky Save bar (large + sticky, 2026-12-01): the
-                        primary action stays in the thumb zone while the
-                        long report form scrolls — no scrolling back up to
-                        save. Sticky inside the modal's scroll container
-                        (no overflow ancestor between it and the scrollport);
-                        full-bleed via the negative margins, with a top
-                        border + shadow so scrolling content never shows
-                        through. The quiet red cancel line stays under Save
-                        inside the bar, and the cancel prompt opens there. */}
-                    <div className="sticky bottom-0 -mx-2.5 sm:-mx-3.5 -mb-[max(16px,env(safe-area-inset-bottom,16px))] mt-6 px-2.5 sm:px-3.5 pt-2.5 pb-[max(10px,env(safe-area-inset-bottom,10px))] bg-surface border-t border-surface-border shadow-[0_-4px_16px_rgba(0,0,0,0.08)] z-10">
-                      <div aria-hidden="true" className="pointer-events-none absolute -top-7 inset-x-0 h-7 bg-gradient-to-t from-surface to-transparent" />
-                      <div className="flex items-center gap-2">
-                      {isEditingReport && (
-                        <button
-                          type="button"
-                          onClick={() => setIsEditingReport(false)}
-                          className="px-3 min-h-[56px] py-3.5 bg-surface-hover hover:bg-slate-200 dark:hover:bg-slate-800 text-text-main font-bold text-xs rounded-xl border border-surface-border transition-all cursor-pointer"
-                        >
-                          {_t('إلغاء التعديل', 'Cancel', 'Abbrechen')}
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => handleSaveReport()}
-                        className="flex-1 font-black text-sm min-h-[56px] py-3.5 rounded-xl shadow-2xs transition-all flex items-center justify-center gap-2 cursor-pointer bg-primary hover:bg-primary-hover active:scale-95 text-white"
-                      >
-                        <Check className="w-5 h-5 stroke-[3]" />
-                        <span>
-                          {isEditingReport
-                            ? _t('حفظ التعديلات في التقرير (زر الصح)', 'Save Edits (Checkmark)', 'Änderungen speichern')
-                            : (isReportFormValid
-                              ? t('auto_end_session_save_report')
-                              : _t('حفظ البيانات الحالية وإنهاء (زر الصح)', 'Save Current Data & Finish (Checkmark)', 'Daten speichern'))
-                          }
-                        </span>
-                      </button>
-                      </div>
-                    {/* v2: cancel stays only as a small quiet red text line under Save. */}
-                    {selectedLesson.status !== 'completed' && selectedLesson.status !== 'cancelled' && (
-                      <button
-                        type="button"
-                        onClick={() => setShowCancelPrompt(true)}
-                        className="w-full text-center text-[11px] font-bold text-red-600 dark:text-red-400 hover:text-red-700 dark:hover:text-red-300 py-1.5 cursor-pointer flex items-center justify-center gap-1 transition-colors"
-                      >
-                        <Ban className="w-3 h-3" />
-                        <span>{t('auto_cancel_session')}</span>
-                      </button>
-                    )}
-
-              {/* CANCELLATION PROMPT BOX */}
-                {showCancelPrompt && (
-                  <div className="mt-2.5 p-3 bg-red-50 dark:bg-red-950/20 border border-red-200 dark:border-red-900/50 rounded-xl space-y-2 animate-fade-in">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-black uppercase text-red-600 dark:text-red-400 flex items-center gap-1">
-                        <AlertCircle className="w-3.5 h-3.5" />
-                        <span>{t('auto_confirm_lesson_cancellation')}</span>
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setShowCancelPrompt(false)}
-                        className="text-red-600/70 hover:text-red-600 dark:text-red-400/70 dark:hover:text-red-400 p-1 cursor-pointer"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-
-                    <p className="text-[11px] text-red-800 dark:text-red-300">
-                      {t('auto_are_you_sure_you_want_to_cance')}
-                    </p>
-
-                    <textarea
-                      rows={2}
-                      value={cancelReasonNote}
-                      onChange={(e) => setCancelReasonNote(e.target.value)}
-                      placeholder={t('auto_enter_cancellation_reason_opt')}
-                      className="w-full p-2 bg-white dark:bg-slate-900 border border-red-200 dark:border-red-900/50 rounded-lg text-xs text-text-main placeholder:text-text-muted focus:outline-none focus:ring-2 focus:ring-red-500/20"
-                    />
-
-                    <div className="flex items-center justify-end gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => setShowCancelPrompt(false)}
-                        className="px-3 py-1.5 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 font-bold text-xs rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer"
-                      >
-                        {t('auto_back')}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setIsTimerRunning(false);
-                          endActiveLessonTimer();
-                          storage.removeItem(`dl_draft_report_${selectedLesson.id}`);
-                          cancelLesson(selectedLesson.id, cancelReasonNote);
-                          setShowCancelPrompt(false);
-                        }}
-                        className="px-3 py-1.5 bg-red-600 hover:bg-red-700 active:scale-95 text-white font-black text-xs rounded-lg shadow-2xs cursor-pointer flex items-center gap-1 transition-all"
-                      >
-                        <XCircle className="w-3.5 h-3.5" />
-                        <span>{t('auto_yes_cancel_lesson')}</span>
-                      </button>
-                    </div>
-                  </div>
-                )}
-                    </div>
                   </form>
                 );
               })()}
@@ -3256,6 +3155,116 @@ export const LessonControlModal: React.FC = () => {
 
 
         </div>
+        {/* Pinned action footer (device fix 2026-12-18): OUTSIDE and below
+            the scroll area, in normal flow (shrink-0), opaque theme surface,
+            flush with the page bottom — its own bottom padding carries the
+            safe-area inset (shell flushBottom, so no double inset). The old
+            sticky bar sat inside a scroll container with safe-area bottom
+            padding: it stuck raised by that padding, scrolling content
+            peeked out in the transparent gap below it, and a gradient strip
+            faded content through above it. In-flow, the scroll viewport
+            simply ends at the footer's top border: nothing can show under
+            or through the bar. Same pattern as the parent-report send
+            footer. Buttons are type="button" with their own handlers, so
+            living outside the <form> changes nothing; Enter in a field
+            still submits the form. */}
+        {showReportSection && (
+          <div data-lesson-report-action-bar className="shrink-0 relative z-10 px-2.5 sm:px-3.5 pt-2.5 pb-[max(10px,env(safe-area-inset-bottom,10px))] bg-surface border-t border-surface-border shadow-[0_-4px_16px_rgba(0,0,0,0.08)]">
+            <div className="flex items-center gap-2">
+            {isEditingReport && (
+              <button
+                type="button"
+                onClick={() => setIsEditingReport(false)}
+                className="px-3 min-h-[56px] py-3.5 bg-surface-hover hover:bg-slate-200 dark:hover:bg-slate-800 text-text-main font-bold text-xs rounded-xl border border-surface-border transition-all cursor-pointer"
+              >
+                {_t('إلغاء التعديل', 'Cancel', 'Abbrechen')}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => handleSaveReport()}
+              className="flex-1 font-black text-sm min-h-[56px] py-3.5 rounded-xl shadow-2xs transition-all flex items-center justify-center gap-2 cursor-pointer bg-primary hover:bg-primary-hover active:scale-95 text-white"
+            >
+              <Check className="w-5 h-5 stroke-[3]" />
+              <span>
+                {isEditingReport
+                  ? _t('حفظ التعديلات في التقرير (زر الصح)', 'Save Edits (Checkmark)', 'Änderungen speichern')
+                  : (isReportFormValid
+                    ? t('auto_end_session_save_report')
+                    : _t('حفظ البيانات الحالية وإنهاء (زر الصح)', 'Save Current Data & Finish (Checkmark)', 'Daten speichern'))
+                }
+              </span>
+            </button>
+            </div>
+          {/* v2: cancel stays only as a small quiet red text line under Save. */}
+          {selectedLesson.status !== 'completed' && selectedLesson.status !== 'cancelled' && (
+            <button
+              type="button"
+              onClick={() => setShowCancelPrompt(true)}
+              className="w-full text-center text-[11px] font-bold text-red-600 dark:text-red-400 hover:text-red-700 dark:hover:text-red-300 min-h-[44px] py-1.5 cursor-pointer flex items-center justify-center gap-1 transition-colors"
+            >
+              <Ban className="w-3 h-3" />
+              <span>{t('auto_cancel_session')}</span>
+            </button>
+          )}
+
+    {/* CANCELLATION PROMPT BOX */}
+      {showCancelPrompt && (
+        <div className="mt-2.5 p-3 bg-red-50 dark:bg-red-950/20 border border-red-200 dark:border-red-900/50 rounded-xl space-y-2 animate-fade-in">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-black uppercase text-red-600 dark:text-red-400 flex items-center gap-1">
+              <AlertCircle className="w-3.5 h-3.5" />
+              <span>{t('auto_confirm_lesson_cancellation')}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowCancelPrompt(false)}
+              aria-label={_t('إغلاق', 'Close', 'Schließen')}
+              className="text-red-600/70 hover:text-red-600 dark:text-red-400/70 dark:hover:text-red-400 min-w-[44px] min-h-[44px] -my-2 flex items-center justify-center cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <p className="text-[11px] text-red-800 dark:text-red-300">
+            {t('auto_are_you_sure_you_want_to_cance')}
+          </p>
+
+          <textarea
+            rows={2}
+            value={cancelReasonNote}
+            onChange={(e) => setCancelReasonNote(e.target.value)}
+            placeholder={t('auto_enter_cancellation_reason_opt')}
+            className="w-full p-2 bg-white dark:bg-slate-900 border border-red-200 dark:border-red-900/50 rounded-lg text-xs text-text-main placeholder:text-text-muted focus:outline-none focus:ring-2 focus:ring-red-500/20"
+          />
+
+          <div className="flex items-center justify-end gap-1.5">
+            <button
+              type="button"
+              onClick={() => setShowCancelPrompt(false)}
+              className="px-4 min-h-[44px] bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 font-bold text-xs rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer"
+            >
+              {t('auto_back')}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setIsTimerRunning(false);
+                endActiveLessonTimer();
+                storage.removeItem(`dl_draft_report_${selectedLesson.id}`);
+                cancelLesson(selectedLesson.id, cancelReasonNote);
+                setShowCancelPrompt(false);
+              }}
+              className="px-4 min-h-[44px] bg-red-600 hover:bg-red-700 active:scale-95 text-white font-black text-xs rounded-lg shadow-2xs cursor-pointer flex items-center gap-1 transition-all"
+            >
+              <XCircle className="w-3.5 h-3.5" />
+              <span>{t('auto_yes_cancel_lesson')}</span>
+            </button>
+          </div>
+        </div>
+      )}
+          </div>
+        )}
       </div>
 
       {/* Unified Parent Report Modal overlay */}
@@ -3450,7 +3459,7 @@ export const LessonControlModal: React.FC = () => {
                 </div>
 
                 <div className="flex items-center gap-1.5">
-                  <input
+                  <input inputMode="tel" autoComplete="tel"
                     type="text"
                     value={groupWhatsAppLinkInput}
                     onChange={(e) => setGroupWhatsAppLinkInput(e.target.value)}
@@ -3522,7 +3531,7 @@ export const LessonControlModal: React.FC = () => {
                             {parentPhone && (
                               <a
                                 href={`tel:${parentPhone.replace(/[^0-9+]/g, '')}`}
-                                className="p-1.5 rounded-lg bg-primary/10 text-primary hover:bg-primary/20 transition-colors cursor-pointer"
+                                className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center p-1.5 rounded-lg bg-primary/10 text-primary hover:bg-primary/20 transition-colors cursor-pointer"
                                 title={_t('اتصال بولي الأمر', 'Call Parent', 'Anruf Eltern')}
                               >
                                 <Phone className="w-4 h-4" />
@@ -3544,7 +3553,7 @@ export const LessonControlModal: React.FC = () => {
           Shown after saving the last lesson of a cycle, above the send
           screen (z-70); one button per student of the lesson. */}
       {certificateSuggestion && certificateSuggestion.length > 0 && !certificateStudent && (
-        <div className="fixed bottom-4 inset-x-4 sm:inset-x-auto sm:right-4 z-[70] bg-white dark:bg-slate-900 border-2 border-primary rounded-2xl shadow-2xl p-3 space-y-2 sm:max-w-md">
+        <div className="fixed bottom-[max(1rem,env(safe-area-inset-bottom,0px))] inset-x-4 sm:inset-x-auto sm:right-4 z-[70] bg-white dark:bg-slate-900 border-2 border-primary rounded-2xl shadow-2xl p-3 space-y-2 sm:max-w-md">
           <div className="flex items-start gap-2">
             <Award className="w-5 h-5 text-primary shrink-0 mt-2" />
             <p className="text-xs font-black text-text-main flex-1 pt-2">

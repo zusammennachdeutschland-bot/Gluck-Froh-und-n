@@ -7,6 +7,8 @@ import {
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { BOTTOM_NAV_TAB_COUNT_OPTIONS } from '../utils/bottomNavTabs';
+import { overlayInHiddenBranch } from '../shared/backNavigation';
+import { useDialogFocus } from '../shared/useDialogFocus';
 
 interface ReorderBottomNavModalProps {
   isOpen: boolean;
@@ -132,11 +134,31 @@ export const ReorderBottomNavModal: React.FC<ReorderBottomNavModalProps> = ({ is
     setBottomNavOrder(updated);
   };
 
-  if (!isOpen) return null;
+  // Army30 #9: Escape closes (hidden-branch guarded like the drawer);
+  // the sheet stays mounted through AnimatePresence so the exit slide
+  // actually plays instead of vanishing.
+  const rootRef = React.useRef<HTMLDivElement | null>(null);
+  useDialogFocus(rootRef, isOpen, true); // Fix165-L focus/trap/isolate/restore
+  React.useEffect(() => {
+    if (!isOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (rootRef.current && overlayInHiddenBranch(rootRef.current)) return;
+      onClose();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [isOpen, onClose]);
 
   return (
     <AnimatePresence>
-      <div 
+      {isOpen && (
+      <div
+        ref={rootRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label={_t('ترتيب صفحات القائمة السفلية', 'Reorder Bottom Navigation', 'Untere Leiste anpassen')}
+        data-dismissable
         className="fixed inset-0 z-[150] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/70 backdrop-blur-sm"
         dir={isRtl ? 'rtl' : 'ltr'}
       >
@@ -158,7 +180,7 @@ export const ReorderBottomNavModal: React.FC<ReorderBottomNavModalProps> = ({ is
           className="relative z-10 w-full max-w-lg bg-surface border-t sm:border border-surface-border rounded-t-[28px] sm:rounded-3xl shadow-2xl overflow-hidden max-h-[90dvh] flex flex-col"
         >
           {/* Header */}
-          <div className="p-4 sm:p-5 border-b border-surface-border flex items-center justify-between shrink-0 bg-surface/90 backdrop-blur-md">
+          <div className="p-4 sm:p-5 border-b border-surface-border flex items-center justify-between shrink-0 bg-surface">
             <div className="flex items-center gap-3">
               <div className="w-10 h-10 rounded-2xl bg-primary/10 text-primary flex items-center justify-center shadow-xs">
                 <SlidersHorizontal className="w-5 h-5" />
@@ -179,8 +201,8 @@ export const ReorderBottomNavModal: React.FC<ReorderBottomNavModalProps> = ({ is
 
             <button
               onClick={onClose}
-              className="p-2 rounded-xl text-text-muted hover:text-text-main hover:bg-surface-hover transition-colors cursor-pointer"
-              aria-label="Close"
+              className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center p-2 rounded-xl text-text-muted hover:text-text-main hover:bg-surface-hover transition-colors cursor-pointer shrink-0"
+              aria-label={_t('إغلاق', 'Close', 'Schließen')}
             >
               <X className="w-5 h-5" />
             </button>
@@ -225,9 +247,6 @@ export const ReorderBottomNavModal: React.FC<ReorderBottomNavModalProps> = ({ is
               if (!def) return null;
               const Icon = def.icon;
               const isInBottomBar = index < bottomNavTabCount;
-              const half = Math.ceil(bottomNavTabCount / 2);
-              const isFirstSection = index < half;
-              const isSecondSection = index >= half && index < bottomNavTabCount;
 
               return (
                 <React.Fragment key={id}>
@@ -276,10 +295,8 @@ export const ReorderBottomNavModal: React.FC<ReorderBottomNavModalProps> = ({ is
                           </span>
                         </div>
                         <span className="block text-[10px] text-text-muted truncate">
-                          {isFirstSection
-                            ? _t('الجانب الأول من الشريط', 'Left side of bottom bar', 'Linke Seite der Leiste')
-                            : isSecondSection
-                            ? _t('الجانب الثاني من الشريط', 'Right side of bottom bar', 'Rechte Seite der Leiste')
+                          {isInBottomBar
+                            ? _t(`في الشريط — مكان ${index + 1}`, `In the bar — position ${index + 1}`, `In der Leiste — Position ${index + 1}`)
                             : _t('في القائمة الجانبية', 'In Android drawer menu', 'Im Hauptmenü')}
                         </span>
                       </div>
@@ -290,7 +307,7 @@ export const ReorderBottomNavModal: React.FC<ReorderBottomNavModalProps> = ({ is
                       {!isInBottomBar ? (
                         <button
                           onClick={() => moveToBar(index)}
-                          className="p-1.5 px-2 rounded-xl bg-primary/10 text-primary hover:bg-primary hover:text-white text-[11px] font-bold flex items-center gap-1 transition-colors cursor-pointer mr-1 rtl:ml-1"
+                          className="min-h-[44px] px-2.5 rounded-xl bg-primary/10 text-primary hover:bg-primary hover:text-white text-[11px] font-bold flex items-center gap-1 transition-colors cursor-pointer mr-1 rtl:ml-1"
                           title={_t('إضافة للشريط السفلي', 'Add to Bottom Bar', 'Zur Leiste hinzufügen')}
                         >
                           <ArrowUpToLine className="w-3.5 h-3.5" />
@@ -299,7 +316,7 @@ export const ReorderBottomNavModal: React.FC<ReorderBottomNavModalProps> = ({ is
                       ) : index !== 0 ? (
                         <button
                           onClick={() => removeFromBar(index)}
-                          className="p-1.5 px-2 rounded-xl bg-rose-500/10 text-rose-500 hover:bg-rose-500 hover:text-white text-[11px] font-bold flex items-center gap-1 transition-colors cursor-pointer mr-1 rtl:ml-1"
+                          className="min-h-[44px] px-2.5 rounded-xl bg-rose-500/10 text-rose-500 hover:bg-rose-500 hover:text-white text-[11px] font-bold flex items-center gap-1 transition-colors cursor-pointer mr-1 rtl:ml-1"
                           title={_t('إزالة من الشريط السفلي', 'Remove from Bar', 'Aus Leiste entfernen')}
                         >
                           <ArrowDownToLine className="w-3.5 h-3.5" />
@@ -309,9 +326,9 @@ export const ReorderBottomNavModal: React.FC<ReorderBottomNavModalProps> = ({ is
 
                       <button
                         onClick={() => moveItem(index, 'up')}
-                        disabled={index === 0}
-                        className="p-2 rounded-xl bg-surface hover:bg-surface-hover border border-surface-border text-text-muted hover:text-text-main disabled:opacity-20 disabled:cursor-not-allowed transition-all cursor-pointer shadow-xs active:scale-95"
-                        aria-label="Move Up"
+                        aria-disabled={index === 0}
+                        className={`min-w-[44px] min-h-[44px] inline-flex items-center justify-center p-2 rounded-xl bg-surface hover:bg-surface-hover border border-surface-border text-text-muted hover:text-text-main transition-all shadow-xs ${index === 0 ? 'opacity-20 cursor-not-allowed' : 'cursor-pointer active:scale-95'}`}
+                        aria-label={_t('تحريك لأعلى', 'Move Up', 'Nach oben')}
                         title={_t('تحريك لأعلى', 'Move Up', 'Nach oben')}
                       >
                         <ArrowUp className="w-3.5 h-3.5" />
@@ -319,9 +336,9 @@ export const ReorderBottomNavModal: React.FC<ReorderBottomNavModalProps> = ({ is
 
                       <button
                         onClick={() => moveItem(index, 'down')}
-                        disabled={index === bottomNavOrder.length - 1}
-                        className="p-2 rounded-xl bg-surface hover:bg-surface-hover border border-surface-border text-text-muted hover:text-text-main disabled:opacity-20 disabled:cursor-not-allowed transition-all cursor-pointer shadow-xs active:scale-95"
-                        aria-label="Move Down"
+                        aria-disabled={index === bottomNavOrder.length - 1}
+                        className={`min-w-[44px] min-h-[44px] inline-flex items-center justify-center p-2 rounded-xl bg-surface hover:bg-surface-hover border border-surface-border text-text-muted hover:text-text-main transition-all shadow-xs ${index === bottomNavOrder.length - 1 ? 'opacity-20 cursor-not-allowed' : 'cursor-pointer active:scale-95'}`}
+                        aria-label={_t('تحريك لأسفل', 'Move Down', 'Nach unten')}
                         title={_t('تحريك لأسفل', 'Move Down', 'Nach unten')}
                       >
                         <ArrowDown className="w-3.5 h-3.5" />
@@ -334,18 +351,18 @@ export const ReorderBottomNavModal: React.FC<ReorderBottomNavModalProps> = ({ is
           </div>
 
           {/* Footer Controls */}
-          <div className="p-3 sm:p-4 border-t border-surface-border flex items-center justify-between gap-2 bg-surface/90 backdrop-blur-md shrink-0">
+          <div className="p-3 sm:p-4 pb-[max(12px,env(safe-area-inset-bottom,12px))] sm:pb-4 border-t border-surface-border flex items-center justify-between gap-2 bg-surface shrink-0">
             <button
               onClick={resetBottomNavOrder}
-              className="flex items-center gap-1.5 px-3 py-2.5 rounded-xl text-xs font-bold text-text-muted hover:text-text-main hover:bg-surface-hover transition-all cursor-pointer active:scale-95"
+              className="min-h-[44px] min-w-0 flex items-center gap-1.5 px-3 py-2.5 rounded-xl text-xs font-bold leading-tight text-start text-text-muted hover:text-text-main hover:bg-surface-hover transition-all cursor-pointer active:scale-95"
             >
-              <RotateCcw className="w-3.5 h-3.5" />
-              <span>{_t('استعادة الترتيب الافتراضي', 'Reset Default', 'Standard')}</span>
+              <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+              <span>{_t('استعادة الترتيب والعدد الافتراضي', 'Reset order & count', 'Reihenfolge & Anzahl zurücksetzen')}</span>
             </button>
 
             <button
               onClick={onClose}
-              className="flex items-center gap-1.5 px-5 py-2.5 rounded-xl text-xs font-black bg-primary text-white shadow-md shadow-primary/20 hover:bg-primary-hover active:scale-95 transition-all cursor-pointer"
+              className="min-h-[44px] shrink-0 flex items-center gap-1.5 px-5 py-2.5 rounded-xl text-xs font-black bg-primary text-white shadow-md shadow-primary/20 hover:bg-primary-hover active:scale-95 transition-all cursor-pointer"
             >
               <Check className="w-4 h-4" />
               <span>{_t('حفظ وتم', 'Save & Done', 'Fertig')}</span>
@@ -353,6 +370,7 @@ export const ReorderBottomNavModal: React.FC<ReorderBottomNavModalProps> = ({ is
           </div>
         </motion.div>
       </div>
+      )}
     </AnimatePresence>
   );
 };

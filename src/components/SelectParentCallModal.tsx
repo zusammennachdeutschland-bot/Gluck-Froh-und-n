@@ -42,7 +42,7 @@ export const SelectParentCallModal: React.FC<SelectParentCallModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs animate-in fade-in duration-200">
-      <div 
+      <div role="dialog" aria-modal="true" aria-label={title} 
         className="bg-surface border border-surface-border rounded-2xl shadow-xl w-full max-w-md overflow-hidden flex flex-col max-h-[85vh] animate-in zoom-in-95 duration-200"
         onClick={(e) => e.stopPropagation()}
       >
@@ -57,7 +57,7 @@ export const SelectParentCallModal: React.FC<SelectParentCallModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-1 rounded-lg text-text-muted hover:text-text-main hover:bg-surface-hover transition-colors cursor-pointer"
+            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center p-1 rounded-lg text-text-muted hover:text-text-main hover:bg-surface-hover transition-colors cursor-pointer"
             aria-label="Close modal"
           >
             <X className="w-4 h-4" />
@@ -75,7 +75,7 @@ export const SelectParentCallModal: React.FC<SelectParentCallModalProps> = ({
                 onClose();
                 onStartWhatsAppQueue();
               }}
-              className="px-3 py-1 bg-primary hover:bg-primary-hover text-white rounded-lg text-xs font-black shadow-2xs flex items-center gap-1.5 transition-all cursor-pointer active:scale-95"
+              className="min-h-[44px] px-3 py-1 bg-primary hover:bg-primary-hover text-white rounded-lg text-xs font-black shadow-2xs flex items-center gap-1.5 transition-all cursor-pointer active:scale-95"
             >
               <Flame className="w-3.5 h-3.5 text-amber-300" />
               <span>{_t('طابور الإرسال ⚡', 'WhatsApp Queue ⚡', 'Warteschlange ⚡')}</span>

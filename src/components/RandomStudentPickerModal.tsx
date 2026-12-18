@@ -5,6 +5,7 @@ import {
   Layers, UserPlus, Plus, Trash2, Check, ChevronDown, ChevronUp
 } from 'lucide-react';
 import { Student, Group } from '../types';
+import { useApp } from '../context/AppContext';
 import { AvatarImage } from './AvatarImage';
 import { DEFAULT_OFFLINE_AVATAR } from '../data/avatarPresets';
 import { Toast } from '@capacitor/toast';
@@ -27,6 +28,7 @@ export const RandomStudentPickerModal: React.FC<RandomStudentPickerModalProps> =
   initialGroupId = 'all',
   onAwardPoints
 }) => {
+  const { _t } = useApp();
   // Group selection modes: single group vs merged multi-groups
   const [isMergeMode, setIsMergeMode] = useState<boolean>(false);
   const [selectedGroupId, setSelectedGroupId] = useState<string>(initialGroupId);
@@ -229,7 +231,7 @@ export const RandomStudentPickerModal: React.FC<RandomStudentPickerModalProps> =
         window.dispatchEvent(new CustomEvent('gluck-local-data-mutated', { detail: { source: 'pickerNames' } }));
       } catch (err) {
         console.error('Failed to dispatch custom picker names mutation:', err);
-        Toast.show({ text: '⚠️ تعذر حفظ الأسماء في ذاكرة الجهاز (الذاكرة ممتلئة)', duration: 'short' }).catch(() => {});
+        Toast.show({ text: _t('⚠️ تعذر حفظ الأسماء في ذاكرة الجهاز (الذاكرة ممتلئة)', '⚠️ Could not save names on device (storage full)', '⚠️ Namen konnten nicht gespeichert werden (Speicher voll)'), duration: 'short' }).catch(() => {});
       }
       return updated;
     });
@@ -245,7 +247,7 @@ export const RandomStudentPickerModal: React.FC<RandomStudentPickerModalProps> =
         window.dispatchEvent(new CustomEvent('gluck-local-data-mutated', { detail: { source: 'pickerNames' } }));
       } catch (err) {
         console.error('Failed to update custom picker names:', err);
-        Toast.show({ text: '⚠️ تعذر تحديث الأسماء في ذاكرة الجهاز', duration: 'short' }).catch(() => {});
+        Toast.show({ text: _t('⚠️ تعذر تحديث الأسماء في ذاكرة الجهاز', '⚠️ Could not update names on device', '⚠️ Namen konnten nicht aktualisiert werden'), duration: 'short' }).catch(() => {});
       }
       return updated;
     });
@@ -259,7 +261,7 @@ export const RandomStudentPickerModal: React.FC<RandomStudentPickerModalProps> =
       window.dispatchEvent(new CustomEvent('gluck-local-data-mutated', { detail: { source: 'pickerNames' } }));
     } catch (err) {
       console.error('Failed to clear custom picker names:', err);
-      Toast.show({ text: '⚠️ تعذر مسح الأسماء من ذاكرة الجهاز', duration: 'short' }).catch(() => {});
+      Toast.show({ text: _t('⚠️ تعذر مسح الأسماء من ذاكرة الجهاز', '⚠️ Could not clear names from device', '⚠️ Namen konnten nicht gelöscht werden'), duration: 'short' }).catch(() => {});
     }
     handleResetRound();
   };
@@ -360,11 +362,11 @@ export const RandomStudentPickerModal: React.FC<RandomStudentPickerModalProps> =
             </div>
             <div>
               <h3 className="text-base sm:text-lg font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5 sm:gap-2">
-                عجلة الاختيار العشوائي
+                {_t('عجلة الاختيار العشوائي', 'Random Student Picker', 'Zufallsauswahl-Rad')}
                 <Sparkles className="w-4 h-4 text-amber-500" />
               </h3>
               <p className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 hidden xs:block sm:block">
-                اختيار عشوائي عادل وممتع للطلاب أثناء الحصة
+                {_t('اختيار عشوائي عادل وممتع للطلاب أثناء الحصة', 'Fair, fun random picking during the lesson', 'Faire, lustige Zufallsauswahl im Unterricht')}
               </p>
             </div>
           </div>
@@ -372,14 +374,16 @@ export const RandomStudentPickerModal: React.FC<RandomStudentPickerModalProps> =
           <div className="flex items-center gap-1 sm:gap-2">
             <button
               onClick={() => setSoundEnabled(!soundEnabled)}
-              className="p-1.5 sm:p-2 rounded-lg text-slate-500 hover:bg-slate-200 dark:hover:bg-slate-700 transition"
-              title={soundEnabled ? 'كتم الصوت' : 'تفعيل الصوت'}
+              className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center p-1.5 sm:p-2 rounded-lg text-slate-500 hover:bg-slate-200 dark:hover:bg-slate-700 transition"
+              title={soundEnabled ? _t('كتم الصوت', 'Mute', 'Stumm') : _t('تفعيل الصوت', 'Unmute', 'Ton an')}
+              aria-label={soundEnabled ? _t('كتم الصوت', 'Mute', 'Stumm') : _t('تفعيل الصوت', 'Unmute', 'Ton an')}
             >
               {soundEnabled ? <Volume2 className="w-4 h-4 sm:w-5 sm:h-5 text-indigo-600 dark:text-indigo-400" /> : <VolumeX className="w-4 h-4 sm:w-5 sm:h-5 text-slate-400" />}
             </button>
             <button
               onClick={onClose}
-              className="p-1.5 sm:p-2 rounded-lg text-slate-500 hover:bg-slate-200 dark:hover:bg-slate-700 transition"
+              aria-label={_t('إغلاق', 'Close', 'Schließen')}
+              className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center p-1.5 sm:p-2 rounded-lg text-slate-500 hover:bg-slate-200 dark:hover:bg-slate-700 transition"
             >
               <X className="w-4 h-4 sm:w-5 sm:h-5" />
             </button>
@@ -396,13 +400,13 @@ export const RandomStudentPickerModal: React.FC<RandomStudentPickerModalProps> =
                 handleResetRound();
               }}
               disabled={isSpinning}
-              className={`px-2.5 py-1 rounded-md font-bold text-[11px] sm:text-xs transition-all ${
+              className={`min-h-[44px] px-2.5 py-1 rounded-md font-bold text-[11px] sm:text-xs transition-all ${
                 !isMergeMode
                   ? 'bg-primary text-white shadow-xs'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
               }`}
             >
-              مجموعة فردية
+              {_t('مجموعة فردية', 'Single group', 'Einzelne Gruppe')}
             </button>
             <button
               type="button"
@@ -415,28 +419,28 @@ export const RandomStudentPickerModal: React.FC<RandomStudentPickerModalProps> =
                 handleResetRound();
               }}
               disabled={isSpinning}
-              className={`px-2.5 py-1 rounded-md font-bold text-[11px] sm:text-xs transition-all flex items-center gap-1 ${
+              className={`min-h-[44px] px-2.5 py-1 rounded-md font-bold text-[11px] sm:text-xs transition-all flex items-center gap-1 ${
                 isMergeMode
                   ? 'bg-primary text-white shadow-xs'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
               }`}
             >
               <Layers className="w-3 h-3" />
-              ضم مجموعات ({selectedGroupIds.length})
+              {_t('ضم مجموعات', 'Merge groups', 'Gruppen zusammenführen')} ({selectedGroupIds.length})
             </button>
           </div>
 
           <button
             type="button"
             onClick={() => setShowCustomNamesPanel(!showCustomNamesPanel)}
-            className={`px-2.5 py-1 rounded-lg text-[11px] sm:text-xs font-bold transition flex items-center gap-1 border ${
+            className={`min-h-[44px] px-2.5 py-1 rounded-lg text-[11px] sm:text-xs font-bold transition flex items-center gap-1 border ${
               customNames.length > 0 || showCustomNamesPanel
                 ? 'bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-300 dark:border-amber-700'
                 : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:bg-slate-100'
             }`}
           >
             <UserPlus className="w-3.5 h-3.5" />
-            <span>أسماء يدوية</span>
+            <span>{_t('أسماء يدوية', 'Manual names', 'Manuelle Namen')}</span>
             {customNames.length > 0 && (
               <span className="px-1.5 py-0.2 bg-amber-500 text-white text-[10px] rounded-full font-bold">
                 {customNames.length}
@@ -452,23 +456,23 @@ export const RandomStudentPickerModal: React.FC<RandomStudentPickerModalProps> =
             <div className="flex items-center justify-between text-amber-900 dark:text-amber-200 font-bold text-[11px] sm:text-xs">
               <span className="flex items-center gap-1.5">
                 <UserPlus className="w-3.5 h-3.5 text-amber-600" />
-                إضافة أسماء يدوية للمشاركة في السحب (مفصولة بفواصل أو سطور)
+                {_t('إضافة أسماء يدوية للمشاركة في السحب (مفصولة بفواصل أو سطور)', 'Add manual names to the draw (separated by commas or lines)', 'Manuelle Namen zur Ziehung hinzufügen (durch Kommas oder Zeilen getrennt)')}
               </span>
               {customNames.length > 0 && (
                 <button
                   type="button"
                   onClick={handleClearCustomNames}
-                  className="text-rose-600 hover:underline flex items-center gap-0.5 text-[10px]"
+                  className="min-h-[44px] text-rose-600 hover:underline flex items-center gap-0.5 text-[10px]"
                 >
                   <Trash2 className="w-3 h-3" />
-                  مسح الكل
+                  {_t('مسح الكل', 'Clear all', 'Alle löschen')}
                 </button>
               )}
             </div>
 
-            <label className="flex items-center gap-1.5 font-bold cursor-pointer">
-              <input type="checkbox" checked={includeCustomNames} onChange={(e) => { setIncludeCustomNames(e.target.checked); handleResetRound(); }} />
-              <span>إشراك الأسماء اليدوية في السحب</span>
+            <label className="min-h-[44px] flex items-center gap-1.5 font-bold cursor-pointer">
+              <input type="checkbox" className="w-5 h-5 shrink-0" checked={includeCustomNames} onChange={(e) => { setIncludeCustomNames(e.target.checked); handleResetRound(); }} />
+              <span>{_t('إشراك الأسماء اليدوية في السحب', 'Include manual names in the draw', 'Manuelle Namen in die Ziehung einbeziehen')}</span>
             </label>
             <div className="flex items-center gap-1.5">
               <input
@@ -482,17 +486,17 @@ export const RandomStudentPickerModal: React.FC<RandomStudentPickerModalProps> =
                   }
                 }}
                 disabled={isSpinning}
-                placeholder="اكتب اسم الطالب واضغط إضافة (مثال: أحمد، سارة، عمر)..."
-                className="flex-1 px-3 py-1.5 rounded-lg border border-amber-300 dark:border-amber-800 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 placeholder-slate-400 outline-none focus:ring-2 focus:ring-amber-500 text-xs"
+                placeholder={_t('اكتب اسم الطالب واضغط إضافة (مثال: أحمد، سارة، عمر)...', 'Type a student name and press Add (e.g. Ahmed, Sara, Omar)...', 'Schülername eingeben und Hinzufügen drücken (z. B. Ahmed, Sara, Omar)...')}
+                className="min-h-[44px] flex-1 px-3 py-1.5 rounded-lg border border-amber-300 dark:border-amber-800 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 placeholder-slate-400 outline-none focus:ring-2 focus:ring-amber-500 text-xs"
               />
               <button
                 type="button"
                 onClick={handleAddCustomNames}
                 disabled={isSpinning || !customNameInput.trim()}
-                className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white rounded-lg font-bold flex items-center gap-1 transition shadow-xs text-xs shrink-0"
+                className="min-h-[44px] px-3 py-1.5 bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white rounded-lg font-bold flex items-center gap-1 transition shadow-xs text-xs shrink-0"
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span>إضافة</span>
+                <span>{_t('إضافة', 'Add', 'Hinzufügen')}</span>
               </button>
             </div>
 
@@ -507,8 +511,8 @@ export const RandomStudentPickerModal: React.FC<RandomStudentPickerModalProps> =
                     <button
                       type="button"
                       onClick={() => handleRemoveCustomName(name)}
-                      className="p-0.5 hover:text-rose-600 transition"
-                      title="حذف الاسم"
+                      className="min-h-[44px] p-0.5 hover:text-rose-600 transition"
+                      title={_t('حذف الاسم', 'Delete name', 'Name löschen')} aria-label={_t('حذف الاسم', 'Delete name', 'Name löschen')}
                     >
                       <X className="w-3 h-3" />
                     </button>
@@ -525,7 +529,7 @@ export const RandomStudentPickerModal: React.FC<RandomStudentPickerModalProps> =
             <div className="flex items-center justify-between text-[11px] text-indigo-950 dark:text-indigo-200 font-bold">
               <span className="flex items-center gap-1">
                 <Layers className="w-3.5 h-3.5 text-indigo-600" />
-                اختر مجموعتين أو أكثر لدمجهم معاً في السحب:
+                {_t('اختر مجموعتين أو أكثر لدمجهم معاً في السحب:', 'Choose two or more groups to merge in the draw:', 'Zwei oder mehr Gruppen für die Ziehung zusammenführen:')}
               </span>
               <div className="flex items-center gap-2 text-[10px]">
                 <button
@@ -534,7 +538,7 @@ export const RandomStudentPickerModal: React.FC<RandomStudentPickerModalProps> =
                   disabled={isSpinning}
                   className="text-indigo-600 dark:text-indigo-400 hover:underline"
                 >
-                  تحديد الكل
+                  {_t('تحديد الكل', 'Select all', 'Alle auswählen')}
                 </button>
                 <span>|</span>
                 <button
@@ -543,7 +547,7 @@ export const RandomStudentPickerModal: React.FC<RandomStudentPickerModalProps> =
                   disabled={isSpinning}
                   className="text-slate-500 hover:underline"
                 >
-                  إلغاء التحديد
+                  {_t('إلغاء التحديد', 'Clear selection', 'Auswahl aufheben')}
                 </button>
               </div>
             </div>
@@ -558,7 +562,7 @@ export const RandomStudentPickerModal: React.FC<RandomStudentPickerModalProps> =
                     type="button"
                     onClick={() => handleToggleGroup(g.id)}
                     disabled={isSpinning}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold transition border ${
+                    className={`min-h-[44px] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold transition border ${
                       isSelected
                         ? 'bg-primary text-white border-primary shadow-xs'
                         : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:border-indigo-300'
@@ -592,16 +596,16 @@ export const RandomStudentPickerModal: React.FC<RandomStudentPickerModalProps> =
                   handleResetRound();
                 }}
                 disabled={isSpinning}
-                className="w-full px-2.5 py-1 sm:px-3 sm:py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200 focus:ring-2 focus:ring-indigo-500 outline-none text-xs"
+                className="min-h-[44px] w-full px-2.5 py-1 sm:px-3 sm:py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200 focus:ring-2 focus:ring-indigo-500 outline-none text-xs"
               >
                 <option value="all">
-                  كل المجموعات {excludeSingleStudentGroups ? '(أكثر من طالب)' : ''} ({baseActiveStudents.length} طالب)
+                  {_t('كل المجموعات', 'All groups', 'Alle Gruppen')} {excludeSingleStudentGroups ? _t('(أكثر من طالب)', '(more than one student)', '(mehr als ein Schüler)') : ''} ({baseActiveStudents.length} {_t('طالب', 'students', 'Schüler')})
                 </option>
                 {availableGroups.map(g => {
                   const count = groupCounts[g.id] || 0;
                   return (
                     <option key={g.id} value={g.id}>
-                      {g.name} ({count} طالب)
+                      {g.name} ({count} {_t('طالب', 'students', 'Schüler')})
                     </option>
                   );
                 })}
@@ -611,14 +615,14 @@ export const RandomStudentPickerModal: React.FC<RandomStudentPickerModalProps> =
             <div className="flex items-center gap-1.5 text-indigo-700 dark:text-indigo-300 font-bold text-xs flex-1">
               <Layers className="w-3.5 h-3.5" />
               <span>
-                المجموعات المدمجة: {selectedGroupIds.length} مجموعات ({groupStudents.length} طالب)
+                {_t('المجموعات المدمجة:', 'Merged groups:', 'Zusammengeführte Gruppen:')} {selectedGroupIds.length} {_t('مجموعات', 'groups', 'Gruppen')} ({groupStudents.length} {_t('طالب', 'students', 'Schüler')})
               </span>
             </div>
           )}
 
           {/* Toggles */}
           <div className="flex items-center gap-2 sm:gap-3 flex-wrap">
-            <label className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300 cursor-pointer select-none text-[11px] sm:text-xs">
+            <label className="min-h-[44px] flex items-center gap-1.5 text-slate-600 dark:text-slate-300 cursor-pointer select-none text-[11px] sm:text-xs">
               <input
                 type="checkbox"
                 checked={excludeSingleStudentGroups}
@@ -627,20 +631,20 @@ export const RandomStudentPickerModal: React.FC<RandomStudentPickerModalProps> =
                   handleResetRound();
                 }}
                 disabled={isSpinning}
-                className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                className="w-5 h-5 shrink-0 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
               />
-              <span>استثناء مجموعات الطالب الواحد</span>
+              <span>{_t('استثناء مجموعات الطالب الواحد', 'Exclude single-student groups', 'Einzel-Schüler-Gruppen ausschließen')}</span>
             </label>
 
-            <label className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300 cursor-pointer select-none text-[11px] sm:text-xs">
+            <label className="min-h-[44px] flex items-center gap-1.5 text-slate-600 dark:text-slate-300 cursor-pointer select-none text-[11px] sm:text-xs">
               <input
                 type="checkbox"
                 checked={preventRepeatInRound}
                 onChange={(e) => setPreventRepeatInRound(e.target.checked)}
                 disabled={isSpinning}
-                className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                className="w-5 h-5 shrink-0 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
               />
-              <span>عدم تكرار الطالب بالجولة</span>
+              <span>{_t('عدم تكرار الطالب بالجولة', 'No repeats this round', 'Keine Wiederholung in dieser Runde')}</span>
             </label>
           </div>
         </div>
@@ -652,21 +656,21 @@ export const RandomStudentPickerModal: React.FC<RandomStudentPickerModalProps> =
           <div className="flex items-center gap-2 sm:gap-4 text-[11px] sm:text-xs font-medium text-slate-500 dark:text-slate-400 flex-wrap justify-center">
             <span className="flex items-center gap-1">
               <Users className="w-3.5 h-3.5 text-indigo-500" />
-              المتبقين بالجولة: <strong className="text-slate-800 dark:text-slate-200 font-bold">{eligibleStudents.length}</strong> من {totalPoolCount}
+              {_t('المتبقين بالجولة:', 'Remaining this round:', 'In dieser Runde übrig:')} <strong className="text-slate-800 dark:text-slate-200 font-bold">{eligibleStudents.length}</strong> {_t('من', 'of', 'von')} {totalPoolCount}
             </span>
             {(isMergeMode || customStudents.length > 0) && (
               <span className="text-[10px] sm:text-[11px] text-slate-400 px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800">
-                (مجموعات: {groupStudents.length} {customStudents.length > 0 ? `+ يدوي: ${customStudents.length}` : ''})
+                ({_t('مجموعات:', 'Groups:', 'Gruppen:')} {groupStudents.length} {customStudents.length > 0 ? `+ ${_t('يدوي:', 'Manual:', 'Manuell:')} ${customStudents.length}` : ''})
               </span>
             )}
             {excludedStudentIds.length > 0 && (
               <button
                 onClick={handleResetRound}
                 disabled={isSpinning}
-                className="text-indigo-600 dark:text-indigo-400 hover:underline flex items-center gap-1 font-semibold"
+                className="min-h-[44px] text-indigo-600 dark:text-indigo-400 hover:underline flex items-center gap-1 font-semibold"
               >
                 <RotateCcw className="w-3 h-3" />
-                إعادة ضبط الجولة
+                {_t('إعادة ضبط الجولة', 'Reset round', 'Runde zurücksetzen')}
               </button>
             )}
           </div>
@@ -684,7 +688,7 @@ export const RandomStudentPickerModal: React.FC<RandomStudentPickerModalProps> =
               {winnerStudent && (
                 <div className="absolute -top-3 bg-amber-500 text-white text-[10px] sm:text-[11px] font-extrabold px-2.5 py-0.5 rounded-full shadow-md flex items-center gap-1 animate-bounce">
                   <Sparkles className="w-3 h-3" />
-                  الفائز بالسحب!
+                  {_t('الفائز بالسحب!', 'Draw winner!', 'Gewinner der Ziehung!')}
                 </div>
               )}
 
@@ -712,9 +716,9 @@ export const RandomStudentPickerModal: React.FC<RandomStudentPickerModalProps> =
                     <p className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 mt-0.5 sm:mt-1 flex items-center justify-center gap-1">
                       <GraduationCap className={`w-3.5 h-3.5 ${(winnerStudent || displayStudent)?.groupId === 'manual_custom' ? 'text-amber-500' : 'text-indigo-500'}`} />
                       {(winnerStudent || displayStudent)?.groupId === 'manual_custom' ? (
-                        <span className="text-amber-600 dark:text-amber-400 font-bold">طالب مضاف يدوياً ✍️</span>
+                        <span className="text-amber-600 dark:text-amber-400 font-bold">{_t('طالب مضاف يدوياً ✍️', 'Manually added student ✍️', 'Manuell hinzugefügter Schüler ✍️')}</span>
                       ) : (
-                        groups.find(g => g.id === (winnerStudent || displayStudent)?.groupId)?.name || 'غير محدد'
+                        groups.find(g => g.id === (winnerStudent || displayStudent)?.groupId)?.name || _t('غير محدد', 'Unspecified', 'Nicht angegeben')
                       )}
                     </p>
                   </div>
@@ -723,10 +727,10 @@ export const RandomStudentPickerModal: React.FC<RandomStudentPickerModalProps> =
                     <div className="flex items-center gap-2 pt-1 sm:pt-2">
                       <button
                         onClick={() => handleAwardStar(winnerStudent.id)}
-                        className="px-2.5 py-1 sm:px-3 sm:py-1.5 bg-amber-500 hover:bg-amber-600 text-white text-[11px] sm:text-xs font-bold rounded-xl shadow transition flex items-center gap-1"
+                        className="min-h-[44px] px-2.5 py-1 sm:px-3 sm:py-1.5 bg-amber-500 hover:bg-amber-600 text-white text-[11px] sm:text-xs font-bold rounded-xl shadow transition flex items-center gap-1"
                       >
                         <Award className="w-3.5 h-3.5" />
-                        إضافة نجمة تميز {awardedStudents[winnerStudent.id] ? `(${awardedStudents[winnerStudent.id]})` : ''}
+                        {_t('إضافة نجمة تميز', 'Add a star', 'Stern vergeben')} {awardedStudents[winnerStudent.id] ? `(${awardedStudents[winnerStudent.id]})` : ''}
                       </button>
                     </div>
                   )}
@@ -734,7 +738,7 @@ export const RandomStudentPickerModal: React.FC<RandomStudentPickerModalProps> =
               ) : (
                 <div className="flex flex-col items-center justify-center text-slate-400 dark:text-slate-500 py-2 sm:py-4">
                   <Dices className="w-10 h-10 sm:w-12 sm:h-12 mb-1.5 sm:mb-2 text-indigo-400/50" />
-                  <p className="text-xs sm:text-sm font-medium">اضغط على الزر أدناه لبدء السحب</p>
+                  <p className="text-xs sm:text-sm font-medium">{_t('اضغط على الزر أدناه لبدء السحب', 'Press the button below to start the draw', 'Zum Starten der Ziehung unten drücken')}</p>
                 </div>
               )}
             </div>
@@ -745,7 +749,7 @@ export const RandomStudentPickerModal: React.FC<RandomStudentPickerModalProps> =
             <button
               onClick={handleSpin}
               disabled={isSpinning || eligibleStudents.length === 0}
-              className={`w-full py-2.5 sm:py-3.5 px-4 sm:px-6 rounded-xl font-bold text-sm sm:text-base shadow-lg transition-all flex items-center justify-center gap-2 ${
+              className={`min-h-[44px] w-full py-2.5 sm:py-3.5 px-4 sm:px-6 rounded-xl font-bold text-sm sm:text-base shadow-lg transition-all flex items-center justify-center gap-2 ${
                 isSpinning || eligibleStudents.length === 0
                   ? 'bg-slate-300 dark:bg-slate-800 text-slate-500 cursor-not-allowed'
                   : 'bg-primary hover:bg-primary-hover text-white active:scale-95 hover:shadow-primary/25'
@@ -754,12 +758,12 @@ export const RandomStudentPickerModal: React.FC<RandomStudentPickerModalProps> =
               {isSpinning ? (
                 <>
                   <RefreshCw className="w-4 h-4 sm:w-5 sm:h-5 animate-spin" />
-                  جاري الاختيار العشوائي...
+                  {_t('جاري الاختيار العشوائي...', 'Picking randomly...', 'Zufallsauswahl läuft...')}
                 </>
               ) : (
                 <>
                   <Dices className="w-4 h-4 sm:w-5 sm:h-5" />
-                  {eligibleStudents.length === 0 ? 'انتهى جميع الطلاب بالجولة' : winnerStudent ? 'سحب طالب آخر 🎲' : 'تدوير العجلة الآن 🎲'}
+                  {eligibleStudents.length === 0 ? _t('انتهى جميع الطلاب بالجولة', 'All students done this round', 'Alle Schüler dieser Runde fertig') : winnerStudent ? _t('سحب طالب آخر 🎲', 'Draw another student 🎲', 'Weiteren Schüler ziehen 🎲') : _t('تدوير العجلة الآن 🎲', 'Spin the wheel now 🎲', 'Rad jetzt drehen 🎲')}
                 </>
               )}
             </button>
@@ -768,8 +772,8 @@ export const RandomStudentPickerModal: React.FC<RandomStudentPickerModalProps> =
               <p className="text-[11px] sm:text-xs text-amber-600 dark:text-amber-400 font-medium flex items-center justify-center gap-1 pt-1">
                 <ShieldAlert className="w-3.5 h-3.5" />
                 {totalPoolCount === 0
-                  ? 'لا يوجد طلاب مؤهلين بالسحب. اختر مجموعة أو أضف أسماء يدوية.'
-                  : 'تم سحب كافة الطلاب من هذه القائمة. اضغط إعادة الضبط للبدء من جديد.'}
+                  ? _t('لا يوجد طلاب مؤهلين بالسحب. اختر مجموعة أو أضف أسماء يدوية.', 'No eligible students. Choose a group or add manual names.', 'Keine berechtigten Schüler. Gruppe wählen oder Namen hinzufügen.')
+                  : _t('تم سحب كافة الطلاب من هذه القائمة. اضغط إعادة الضبط للبدء من جديد.', 'All students from this list were drawn. Press reset to start again.', 'Alle Schüler dieser Liste wurden gezogen. Zum Neustart zurücksetzen.')}
               </p>
             )}
           </div>
@@ -778,7 +782,7 @@ export const RandomStudentPickerModal: React.FC<RandomStudentPickerModalProps> =
           {selectedHistory.length > 0 && (
             <div className="w-full text-right border-t border-slate-200 dark:border-slate-800 pt-2 sm:pt-3">
               <span className="text-[10px] sm:text-[11px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider mb-1.5 block">
-                الذين تم اختيارهم في هذه الجلسة:
+                {_t('الذين تم اختيارهم في هذه الجلسة:', 'Picked in this session:', 'In dieser Sitzung gezogen:')}
               </span>
               <div className="flex flex-wrap gap-1 justify-end">
                 {selectedHistory.map((s, i) => (

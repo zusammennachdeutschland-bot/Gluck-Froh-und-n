@@ -10,7 +10,7 @@ import {
 import { CheckCircle2, XCircle, Clock, Wallet, CalendarDays, Target } from 'lucide-react';
 
 export const WeeklyOverviewWidget: React.FC = () => {
-  const { getFullLessonsSnapshot, groups, groupWeeklySessions, payments, profile, language, t, _t } = useApp();
+  const { getFullLessonsSnapshot, groups, groupWeeklySessions, payments, profile, language, t, _t, students } = useApp();
   const todayStr = useLocalDateKey(0);
 
   // Week calculation: Friday to Thursday — single source of truth shared
@@ -31,6 +31,7 @@ export const WeeklyOverviewWidget: React.FC = () => {
       lessons: getFullLessonsSnapshot(),
       groups,
       groupWeeklySessions,
+      students,
     });
 
     const { completed, cancelled, remaining } = computeDashboardPeriodStats(weekLessons);

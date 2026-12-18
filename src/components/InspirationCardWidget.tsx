@@ -37,7 +37,7 @@ export const InspirationCardWidget: React.FC = () => {
   const isFavorite = activeInspirationCard.isFavorite;
 
   return (
-    <div className="bg-primary-soft dark:bg-primary-soft border border-primary-border dark:border-primary-border rounded-xl p-2 sm:p-2.5 shadow-2xs relative overflow-hidden transition-all animate-fade-in font-sans">
+    <div className="bg-primary-soft dark:bg-primary-soft border border-primary-border dark:border-primary-border rounded-xl p-2.5 shadow-2xs relative overflow-hidden transition-all animate-fade-in font-sans">
       {/* Decorative subtle background icon */}
       <div className="absolute -bottom-2 -left-2 text-primary/5 pointer-events-none">
         <Quote className="w-14 h-14 rotate-180" />
@@ -47,7 +47,7 @@ export const InspirationCardWidget: React.FC = () => {
         {/* Header row */}
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-1.5">
-            <div className="p-1 bg-primary text-white rounded-lg shrink-0 flex items-center justify-center">
+            <div className="p-1 bg-primary text-primary-fg rounded-lg shrink-0 flex items-center justify-center">
               <Sparkles className="w-3 h-3" />
             </div>
             <h3 className="text-[11px] font-black text-primary dark:text-primary uppercase tracking-wider">
@@ -73,16 +73,16 @@ export const InspirationCardWidget: React.FC = () => {
               type="button"
               onClick={() => checkAndTriggerInspirationReminder('manual')}
               className="p-1 text-text-muted/70 hover:text-primary dark:hover:text-primary hover:bg-primary/10 rounded-md transition-all cursor-pointer"
-              title={_t('رسالة أخرى', 'Another Message')}
+              title={_t('رسالة أخرى', 'Another Message', 'Andere Nachricht')}
             >
               <RefreshCw className="w-3 h-3" />
             </button>
 
-            <button
+            <button aria-label={_t('إغلاق', 'Close', 'Schließen')}
               type="button"
               onClick={dismissInspirationCard}
-              className="p-1 text-text-muted/70 hover:text-primary dark:hover:text-primary hover:bg-primary/10 rounded-md transition-all cursor-pointer"
-              title={_t('إغلاق', 'Dismiss')}
+              className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center p-1 text-text-muted/70 hover:text-primary dark:hover:text-primary hover:bg-primary/10 rounded-md transition-all cursor-pointer"
+              title={_t('إغلاق', 'Dismiss', 'Schließen')}
             >
               <X className="w-3 h-3" />
             </button>

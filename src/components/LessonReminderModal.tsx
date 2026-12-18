@@ -14,6 +14,7 @@ import { getTimeBasedGreeting } from '../utils/greetingUtils';
 import { resolveCanonicalZoomLinkStatus } from '../services/zoomSessionStandardizer';
 import { diagnoseZoomReminderResolution, logZoomReminderPipeline, resolveReminderGroupIdentity, shouldShowZoomSyncWarning } from '../utils/zoomReminderDiagnostics';
 import { inAppToast } from '../shared/inAppDialog';
+import { inAppConfirm } from '../shared/inAppDialog';
 import { resolveGroupInviteLink } from '../utils/reportCardShare';
 
 interface LessonReminderModalProps {
@@ -30,10 +31,16 @@ interface LessonReminderModalProps {
 export const formatTimeTo12Hour = (timeStr?: string, lang: 'ar' | 'en' = 'en'): string => {
   if (!timeStr) return '';
   const clean = timeStr.trim();
-  const [hStr, mStr] = clean.split(':');
-  if (!hStr || mStr === undefined) return clean;
-  let h = parseInt(hStr, 10);
-  if (isNaN(h)) return clean;
+  // Army09 #5: normalize first — stored 12-hour forms ('5:00 PM',
+  // '٥:٠٠ م') and ranges ('17:00 - 18:00') must not flip to AM or
+  // leak the range tail into the minutes.
+  const startToken = clean.split(/\s*[-–—]\s*/)[0] || clean;
+  const normalized = normalizeTime(startToken);
+  const match = normalized.match(/^(\d{1,2}):(\d{2})$/);
+  if (!match) return clean;
+  let h = parseInt(match[1], 10);
+  const mStr = match[2];
+  if (isNaN(h) || h > 23) return clean;
   const isPm = h >= 12;
   h = h % 12;
   if (h === 0) h = 12;
@@ -557,10 +564,18 @@ export const LessonReminderModal: React.FC<LessonReminderModalProps> = ({
   ]);
 
   const activeMessage = customMessage !== null ? customMessage : generatedMessage;
+  // Fix165-L: hand-edited message/fields must not vanish on backdrop/X/drag.
+  const requestClose = async () => {
+    const dirty = (customMessage !== null && customMessage !== generatedMessage)
+      || phone !== initialPhone
+      || whatsAppGroupLinkInput !== groupWhatsAppLink
+      || previousHomework !== detectedPreviousHomework;
+    if (!dirty || await inAppConfirm(_t('لديك تعديلات غير محفوظة على نص الرسالة. هل تريد الإغلاق وفقدانها؟', 'You have unsaved edits to the message. Close and discard them?', 'Ungespeicherte Änderungen an der Nachricht. Schließen und verwerfen?'))) onClose();
+  };
 
   // Save WhatsApp group link
   const handleSaveWhatsAppGroupLink = () => {
-    if (!targetGroup || !whatsAppGroupLinkInput.trim()) return;
+    if (isSavingWhatsAppLink || !targetGroup || !whatsAppGroupLinkInput.trim()) return;
     // Review 13 #64: a wrong link must not save as success — validate
     // (and normalize) exactly like the send path does.
     const validLink = resolveGroupInviteLink(whatsAppGroupLinkInput.trim());
@@ -706,14 +721,14 @@ export const LessonReminderModal: React.FC<LessonReminderModalProps> = ({
     <div 
       onClick={(e) => {
         if (e.target === e.currentTarget) {
-          onClose();
+          void requestClose();
         }
       }}
       className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 pb-0 overflow-y-auto font-sans"
     >
-      <div 
+      <div role="dialog" aria-modal="true" aria-label={_t('تأكيد موعد الحصة', 'Confirm Lesson Schedule', 'Terminbestätigung')} 
         onClick={(e) => e.stopPropagation()}
-        className="bg-surface border border-surface-border rounded-t-[26px] sm:rounded-2xl pb-safe-bottom sm:pb-0 mb-0 w-full max-w-lg shadow-2xl overflow-hidden animate-scale-up text-text-main flex flex-col max-h-[92dvh] sm:max-h-[85vh]"
+        className="bg-surface border border-surface-border rounded-t-[26px] sm:rounded-2xl mb-0 w-full max-w-lg shadow-2xl overflow-hidden animate-scale-up text-text-main flex flex-col max-h-[92dvh] sm:max-h-[85vh]"
       >
         <div data-sheet-handle className="w-12 h-1 bg-slate-200 dark:bg-slate-700 rounded-full mx-auto mt-2 sm:hidden shrink-0" />
 
@@ -743,10 +758,10 @@ export const LessonReminderModal: React.FC<LessonReminderModalProps> = ({
               showLabel={false}
               onLanguageChange={() => setCustomMessage(null)}
             />
-            <button
+            <button aria-label={_t('إغلاق', 'Close', 'Schließen')}
               type="button"
-              onClick={onClose}
-              className="p-1.5 bg-surface-hover hover:bg-slate-200 dark:hover:bg-slate-800 text-text-muted hover:text-text-main rounded-full transition-colors cursor-pointer shrink-0"
+              onClick={requestClose}
+              className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center p-1.5 bg-surface-hover hover:bg-slate-200 dark:hover:bg-slate-800 text-text-muted hover:text-text-main rounded-full transition-colors cursor-pointer shrink-0"
               title={_t('إغلاق', 'Close', 'Schließen')}
             >
               <X className="w-4 h-4" />
@@ -851,14 +866,15 @@ export const LessonReminderModal: React.FC<LessonReminderModalProps> = ({
                 <button
                   type="button"
                   onClick={handleSaveWhatsAppGroupLink}
-                  disabled={isSavingWhatsAppLink || !whatsAppGroupLinkInput.trim()}
-                  className="bg-primary hover:bg-primary-hover text-white px-3 py-1.5 rounded-xl font-bold text-xs shrink-0 cursor-pointer disabled:opacity-50"
+                  disabled={!whatsAppGroupLinkInput.trim()}
+                  aria-disabled={isSavingWhatsAppLink}
+                  className="bg-primary hover:bg-primary-hover text-white px-3 py-1.5 rounded-xl font-bold text-xs shrink-0 cursor-pointer aria-disabled:opacity-50 disabled:opacity-50"
                 >
                   {whatsAppSaveSuccess ? _t('تم الحفظ', 'Saved', 'Gespeichert') : _t('حفظ', 'Save', 'Speichern')}
                 </button>
               </div>
             ) : (
-              <input
+              <input inputMode="tel" autoComplete="tel"
                 type="text"
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
@@ -1050,11 +1066,11 @@ export const LessonReminderModal: React.FC<LessonReminderModalProps> = ({
                 <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                 <span className="truncate">
                   {canonicalZoomStatus.status === 'needs_update'
-                    ? _t('اجتماع Zoom يحتاج تحديث لهذا الموعد', 'Zoom meeting needs update for this slot')
+                    ? _t('اجتماع Zoom يحتاج تحديث لهذا الموعد', 'Zoom meeting needs update for this slot', 'Zoom-Meeting für diesen Termin muss aktualisiert werden')
                     : canonicalZoomStatus.status === 'error'
-                    ? _t('خطأ في مزامنة Zoom لهذا الموعد', 'Zoom sync error for this slot')
+                    ? _t('خطأ في مزامنة Zoom لهذا الموعد', 'Zoom sync error for this slot', 'Zoom-Synchronisierungsfehler für diesen Termin')
                     : canonicalZoomStatus.status === 'pending'
-                    ? _t('جلسة Zoom بانتظار التحقق والربط', 'Zoom session pending verification')
+                    ? _t('جلسة Zoom بانتظار التحقق والربط', 'Zoom session pending verification', 'Zoom-Sitzung wartet auf Prüfung und Verknüpfung')
                     : _t('رابط الزووم غير مسجل', 'Zoom Link Not Set', 'Zoom-Link fehlt')}
                 </span>
               </div>

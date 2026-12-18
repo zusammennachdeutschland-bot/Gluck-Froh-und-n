@@ -19,6 +19,7 @@ import {
   getUnmatchedCustomSessions,
   getMergedDayScheduleItems,
   customSessionBelongsToTeacher,
+  syncCustomSessionMirrors,
   UnifiedDayTimelineItem
 } from '../utils/schoolUtils';
 import { SchoolScheduleExportModal } from './SchoolScheduleExportModal';
@@ -28,6 +29,7 @@ import {
   CLASS_UNIFICATION_RULES_EN 
 } from '../utils/classNormalizer';
 import { inAppToast } from '../shared/inAppDialog';
+import { copyText } from '../shared/clipboard';
 
 export const SchoolScheduleView: React.FC = () => {
   const { 
@@ -278,9 +280,18 @@ export const SchoolScheduleView: React.FC = () => {
       updatedCustoms = [...existingCustoms, newSession];
     }
 
+    // Review20 fix2 (army25 #6): keep mirrors in sync from this screen
+    // too — editing here left the old time/class in schedule.
+    const savedSession = updatedCustoms.find(s =>
+      editingCustomSession ? s.id === editingCustomSession.id : !existingCustoms.some(e => e.id === s.id));
+    const mirrors = savedSession
+      ? syncCustomSessionMirrors(currentSettings.schedule, (currentSettings as any).teacherSchedules,
+          { ...savedSession, teacherId: isOwnCustomSession(savedSession) ? 'hod' : savedSession.teacherId }, savedSession.id)
+      : null;
     const updatedSettings: SchoolSettings = {
       ...currentSettings,
-      customTimedSessions: updatedCustoms
+      customTimedSessions: updatedCustoms,
+      ...(mirrors ? { schedule: mirrors.schedule, teacherSchedules: mirrors.teacherSchedules } : {})
     };
 
     updateProfile({ schoolSettings: updatedSettings });
@@ -292,9 +303,13 @@ export const SchoolScheduleView: React.FC = () => {
     const existingCustoms: CustomTimedSession[] = currentSettings.customTimedSessions || [];
     const updatedCustoms = existingCustoms.filter(s => s.id !== sessionId);
 
+    const mirrors = syncCustomSessionMirrors(
+      currentSettings.schedule, (currentSettings as any).teacherSchedules, null, sessionId);
     const updatedSettings: SchoolSettings = {
       ...currentSettings,
-      customTimedSessions: updatedCustoms
+      customTimedSessions: updatedCustoms,
+      schedule: mirrors.schedule,
+      teacherSchedules: mirrors.teacherSchedules
     };
 
     updateProfile({ schoolSettings: updatedSettings });
@@ -613,8 +628,8 @@ export const SchoolScheduleView: React.FC = () => {
 9. أخرج فقط كود JSON النظيف داخل وسم \`\`\`json و \`\`\` بدون أي نصوص تمهيدية أو شروحات.`;
   };
 
-  const copyPromptToClipboard = () => {
-    navigator.clipboard.writeText(generateAIPrompt());
+  const copyPromptToClipboard = async () => {
+    if (!(await copyText(generateAIPrompt()))) { inAppToast(_t('تعذّر النسخ — انسخ النص يدوياً', 'Copy failed — copy the text manually', 'Kopieren fehlgeschlagen – Text manuell kopieren')); return; }
     setCopiedPrompt(true);
     setTimeout(() => setCopiedPrompt(false), 2500);
   };
@@ -1132,7 +1147,7 @@ export const SchoolScheduleView: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => handleOpenAddCustomSession(selectedDay)}
-                  className="text-[10.5px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline flex items-center gap-1 cursor-pointer px-1 py-0.5"
+                  className="min-h-[44px] text-[10.5px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline flex items-center gap-1 cursor-pointer px-2 py-0.5"
                 >
                   <Clock className="w-3 h-3" />
                   <span>{_t('+ حصة مخصصة', '+ Custom Session', '+ Spez. Stunde')}</span>
@@ -1152,7 +1167,7 @@ export const SchoolScheduleView: React.FC = () => {
 
                       return (
                         <>
-                          <th 
+                          <th scope="col" 
                             style={{ width: `${timePct}%` }}
                             className={`p-1.5 text-center text-[8px] sm:text-[10px] font-black text-slate-400 dark:text-slate-500 uppercase tracking-wider border-r border-slate-100 dark:border-gray-850`}
                           >
@@ -1162,11 +1177,11 @@ export const SchoolScheduleView: React.FC = () => {
                             const dayObj = daysList.find(d => d.key === dayKey)!;
                             const isDaySelected = selectedDay === dayKey;
                             return (
-                              <th 
+                              <th scope="col" 
                                 key={dayKey}
                                 onClick={() => setSelectedDay(dayKey)}
                                 style={{ width: `${dayPct}%` }}
-                                className={`p-1.5 sm:p-2.5 text-center text-[10px] sm:text-xs font-black cursor-pointer transition-colors border-r border-slate-100 dark:border-gray-850 last:border-r-0 ${
+                                className={`min-h-[44px] h-11 p-1.5 sm:p-2.5 text-center text-[10px] sm:text-xs font-black cursor-pointer transition-colors border-r border-slate-100 dark:border-gray-850 last:border-r-0 ${
                                   isDaySelected 
                                     ? 'bg-primary-soft text-primary font-black'
                                     : 'text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/50'
@@ -1214,7 +1229,7 @@ export const SchoolScheduleView: React.FC = () => {
                             )}
                           </div>
                           <div 
-                            className="mt-0.5 px-1 py-0.5 rounded bg-primary/10 dark:bg-primary/20 text-primary dark:text-primary-light font-mono font-black text-[7.5px] sm:text-[8.5px] whitespace-nowrap flex items-center justify-center gap-0.5 border border-primary/20 shadow-2xs"
+                            className="mt-0.5 px-1 py-0.5 rounded bg-primary/10 dark:bg-primary/20 text-primary dark:text-primary-light font-mono font-black text-[7.5px] sm:text-[8.5px] whitespace-nowrap flex flex-col sm:flex-row items-center justify-center gap-0 sm:gap-0.5 border border-primary/20 shadow-2xs overflow-hidden"
                             title={`${_t('ينتهي في', 'Ends at', 'Endet um')} ${period.endTime}`}
                           >
                             <span className="text-[6.5px] sm:text-[7px] font-sans font-bold opacity-80">{_t('ينتهي', 'Ends', 'Bis')}</span>
@@ -1299,7 +1314,7 @@ export const SchoolScheduleView: React.FC = () => {
                                         setSelectedDay(dayKey);
                                         handleOpenEditCustomSession(cs);
                                       }}
-                                      className={`p-0.5 sm:p-1.5 rounded-lg text-center flex flex-col justify-center items-center min-h-[36px] sm:min-h-[44px] transition-all group/card overflow-hidden shadow-2xs ${
+                                      className={`p-0.5 sm:p-1.5 rounded-lg text-center flex flex-col justify-center items-center min-h-[44px] transition-all group/card overflow-hidden shadow-2xs ${
                                         isClassMatch 
                                           ? 'bg-amber-100 dark:bg-amber-950/80 border-2 border-amber-500 shadow-md ring-2 ring-amber-400/50 scale-[1.03]'
                                           : isDimmed 
@@ -1330,7 +1345,7 @@ export const SchoolScheduleView: React.FC = () => {
                                       setSelectedDay(dayKey);
                                       startEditPeriod(dayKey, period.periodNumber);
                                     }}
-                                    className="py-2.5 sm:py-3.5 text-slate-300 dark:text-slate-700 text-xs font-semibold flex items-center justify-center border border-dashed border-transparent hover:border-slate-200 dark:hover:border-slate-800 rounded-lg transition-all min-h-[38px] sm:min-h-[44px]"
+                                    className="py-2.5 sm:py-3.5 text-slate-300 dark:text-slate-700 text-xs font-semibold flex items-center justify-center border border-dashed border-transparent hover:border-slate-200 dark:hover:border-slate-800 rounded-lg transition-all min-h-[44px]"
                                   >
                                     <span className="hidden group-hover:inline-block text-[9px] font-black text-primary">
                                       +
@@ -1387,7 +1402,7 @@ export const SchoolScheduleView: React.FC = () => {
                                       setSelectedDay(dayKey);
                                       handleOpenEditCustomSession(cs);
                                     }}
-                                    className="p-1 rounded-lg bg-indigo-100/90 dark:bg-indigo-900/70 border border-indigo-300 dark:border-indigo-700 text-center flex flex-col justify-center items-center cursor-pointer hover:bg-indigo-200/90 dark:hover:bg-indigo-900 transition-all shadow-2xs"
+                                    className="min-h-[44px] p-1 rounded-lg bg-indigo-100/90 dark:bg-indigo-900/70 border border-indigo-300 dark:border-indigo-700 text-center flex flex-col justify-center items-center cursor-pointer hover:bg-indigo-200/90 dark:hover:bg-indigo-900 transition-all shadow-2xs"
                                     title={`${cs.className} (⏱️ ${cs.startTime} - ${cs.endTime})`}
                                   >
                                     <div className="text-[10px] sm:text-[11px] font-black text-indigo-950 dark:text-indigo-100 truncate w-full">
@@ -1429,7 +1444,7 @@ export const SchoolScheduleView: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => handleOpenAddCustomSession(selectedDay)}
-                  className="flex items-center gap-1 px-2 py-1 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/40 dark:hover:bg-indigo-950/70 text-indigo-600 dark:text-indigo-400 rounded-lg text-[10.5px] font-bold transition-all border border-indigo-200 dark:border-indigo-800 cursor-pointer shadow-2xs"
+                  className="min-h-[44px] flex items-center gap-1 px-2 py-1 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/40 dark:hover:bg-indigo-950/70 text-indigo-600 dark:text-indigo-400 rounded-lg text-[10.5px] font-bold transition-all border border-indigo-200 dark:border-indigo-800 cursor-pointer shadow-2xs"
                 >
                   <Clock className="w-3 h-3" />
                   <span>{_t('+ حصة مخصصة', '+ Custom Session', '+ Spez. Stunde')}</span>
@@ -1621,7 +1636,7 @@ export const SchoolScheduleView: React.FC = () => {
       {/* MODAL 1: Edit Period Dialog */}
       {editingPeriod && (
         <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 z-50">
-          <div className="bg-white dark:bg-gray-900 rounded-3xl border border-slate-100 dark:border-gray-800 w-full max-w-md p-5 space-y-4 animate-scale-up shadow-xl">
+          <div className="bg-white dark:bg-gray-900 rounded-3xl border border-slate-100 dark:border-gray-800 w-full max-w-md p-5 space-y-4 animate-scale-up shadow-xl max-h-[90dvh] overflow-y-auto">
             <div className="flex items-center justify-between">
               <h3 className="text-base font-black text-slate-800 dark:text-white flex items-center gap-2">
                 <Edit3 className="w-4 h-4 text-primary" />
@@ -1699,7 +1714,7 @@ export const SchoolScheduleView: React.FC = () => {
       {/* MODAL 2: Add / Edit Custom Timed Session Modal */}
       {isCustomSessionModalOpen && (
         <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-fade-in">
-          <div className="bg-surface border border-surface-border rounded-2xl w-full max-w-lg p-5 space-y-4 animate-scale-up shadow-2xl max-h-[90vh] overflow-y-auto">
+          <div className="bg-surface border border-surface-border rounded-2xl w-full max-w-lg p-5 space-y-4 animate-scale-up shadow-2xl max-h-[90dvh] overflow-y-auto">
             <div className="flex items-center justify-between pb-2 border-b border-surface-border">
               <div className="flex items-center gap-2">
                 <div className="w-8 h-8 rounded-xl bg-indigo-100 dark:bg-indigo-900/60 text-indigo-600 dark:text-indigo-400 flex items-center justify-center">
@@ -1894,7 +1909,7 @@ export const SchoolScheduleView: React.FC = () => {
       {/* MODAL 3: AI IMPORT WIZARD */}
       {isImportModalOpen && (
         <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 z-50">
-          <div className="bg-white dark:bg-gray-900 rounded-3xl border border-slate-100 dark:border-gray-800 w-full max-w-2xl p-5 space-y-4 animate-scale-up shadow-2xl max-h-[90vh] overflow-y-auto">
+          <div className="bg-white dark:bg-gray-900 rounded-3xl border border-slate-100 dark:border-gray-800 w-full max-w-2xl p-5 space-y-4 animate-scale-up shadow-2xl max-h-[90dvh] overflow-y-auto">
             <div className="flex items-center justify-between pb-3 border-b border-slate-50 dark:border-gray-850">
               <h3 className="text-base font-black text-slate-800 dark:text-white flex items-center gap-2">
                 <Sparkles className="w-5 h-5 text-primary" />
@@ -2294,7 +2309,7 @@ export const SchoolScheduleView: React.FC = () => {
       {/* MODAL 3: CONFIRM RESET */}
       {isConfirmResetOpen && (
         <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 z-[60]">
-          <div className="bg-white dark:bg-gray-900 rounded-3xl border border-slate-100 dark:border-gray-800 w-full max-w-md p-5 space-y-4 animate-scale-up shadow-2xl">
+          <div className="bg-white dark:bg-gray-900 rounded-3xl border border-slate-100 dark:border-gray-800 w-full max-w-md p-5 space-y-4 animate-scale-up shadow-2xl max-h-[90dvh] overflow-y-auto">
             <div className="flex items-center gap-2 pb-2 text-rose-600 border-b border-slate-50 dark:border-gray-850">
               <AlertTriangle className="w-5 h-5 animate-pulse shrink-0" />
               <h3 className="text-base font-black">
@@ -2386,7 +2401,7 @@ export const SchoolScheduleView: React.FC = () => {
       {/* MODAL 4: WORKLOAD & ANALYTICS MODAL */}
       {isAnalyticsModalOpen && (
         <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-fade-in">
-          <div className="bg-white dark:bg-gray-900 rounded-3xl border border-slate-100 dark:border-gray-800 w-full max-w-2xl p-5 space-y-4 animate-scale-up shadow-2xl max-h-[90vh] overflow-y-auto">
+          <div className="bg-white dark:bg-gray-900 rounded-3xl border border-slate-100 dark:border-gray-800 w-full max-w-2xl p-5 space-y-4 animate-scale-up shadow-2xl max-h-[90dvh] overflow-y-auto">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-gray-800">
               <div className="flex items-center gap-2.5">
                 <div className="w-9 h-9 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 flex items-center justify-center border border-indigo-200/60 dark:border-indigo-800">
@@ -2497,7 +2512,7 @@ export const SchoolScheduleView: React.FC = () => {
       {/* MODAL 5: SCHOOL CLASS STUDENTS & HOD INTEGRATION MODAL */}
       {isHodStudentsModalOpen && (
         <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-fade-in">
-          <div className="bg-white dark:bg-gray-900 rounded-3xl border border-slate-100 dark:border-gray-800 w-full max-w-2xl p-5 space-y-4 animate-scale-up shadow-2xl max-h-[90vh] overflow-y-auto">
+          <div className="bg-white dark:bg-gray-900 rounded-3xl border border-slate-100 dark:border-gray-800 w-full max-w-2xl p-5 space-y-4 animate-scale-up shadow-2xl max-h-[90dvh] overflow-y-auto">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-gray-800">
               <div className="flex items-center gap-2.5">
                 <div className="w-9 h-9 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center border border-emerald-200/60 dark:border-emerald-800">
@@ -2639,7 +2654,7 @@ export const SchoolScheduleView: React.FC = () => {
       {/* MODAL 6: TUTORING CONFLICTS SCANNER MODAL */}
       {isConflictCheckerModalOpen && (
         <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-fade-in">
-          <div className="bg-white dark:bg-gray-900 rounded-3xl border border-slate-100 dark:border-gray-800 w-full max-w-xl p-5 space-y-4 animate-scale-up shadow-2xl max-h-[90vh] overflow-y-auto">
+          <div className="bg-white dark:bg-gray-900 rounded-3xl border border-slate-100 dark:border-gray-800 w-full max-w-xl p-5 space-y-4 animate-scale-up shadow-2xl max-h-[90dvh] overflow-y-auto">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-gray-800">
               <div className="flex items-center gap-2.5">
                 <div className={`w-9 h-9 rounded-xl flex items-center justify-center border ${
@@ -2720,7 +2735,7 @@ export const SchoolScheduleView: React.FC = () => {
       {/* MODAL 7: SCHOOL NOTES & LESSON PREP MODAL */}
       {isSchoolNotesModalOpen && (
         <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-fade-in">
-          <div className="bg-white dark:bg-gray-900 rounded-3xl border border-slate-100 dark:border-gray-800 w-full max-w-xl p-5 space-y-4 animate-scale-up shadow-2xl max-h-[90vh] overflow-y-auto">
+          <div className="bg-white dark:bg-gray-900 rounded-3xl border border-slate-100 dark:border-gray-800 w-full max-w-xl p-5 space-y-4 animate-scale-up shadow-2xl max-h-[90dvh] overflow-y-auto">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-gray-800">
               <div className="flex items-center gap-2.5">
                 <div className="w-9 h-9 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center border border-blue-200/60 dark:border-blue-800">
@@ -2848,7 +2863,7 @@ export const SchoolScheduleView: React.FC = () => {
       {/* MODAL 8: COPY DAY SCHEDULE MODAL */}
       {isCopyDayModalOpen && (
         <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-fade-in">
-          <div className="bg-white dark:bg-gray-900 rounded-3xl border border-slate-100 dark:border-gray-800 w-full max-w-md p-5 space-y-4 animate-scale-up shadow-2xl">
+          <div className="bg-white dark:bg-gray-900 rounded-3xl border border-slate-100 dark:border-gray-800 w-full max-w-md p-5 space-y-4 animate-scale-up shadow-2xl max-h-[90dvh] overflow-y-auto">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-gray-850">
               <div className="flex items-center gap-2.5">
                 <div className="w-9 h-9 rounded-xl bg-purple-50 dark:bg-purple-950/60 text-purple-600 dark:text-purple-400 flex items-center justify-center border border-purple-200/60 dark:border-purple-800">
@@ -3034,7 +3049,7 @@ export const SchoolScheduleView: React.FC = () => {
                           <span className="text-[10px] text-text-muted font-medium">
                             {_t('التوقيت:', 'Timing:', 'Zeit:')}
                           </span>
-                          <span className="text-xs font-mono font-black text-primary dir-ltr">
+                          <span dir="ltr" className="text-xs font-mono font-black text-primary">
                             {p.startTime} - {p.endTime}
                           </span>
                         </div>

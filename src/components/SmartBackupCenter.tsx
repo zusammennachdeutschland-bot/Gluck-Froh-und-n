@@ -5,7 +5,7 @@ import {
   FinanceAccount, FinanceCategory, FinanceTransaction, FinanceRecurring, FinanceInstallment,
   SchoolNote
 } from '../types';
-import { formatLocalDate, formatLocalTimeCompact } from '../utils/timeUtils';
+import { formatLocalDate, formatLocalTimeCompact, fmtDate, fmtDateTime } from '../utils/timeUtils';
 import { storage } from '../services/storageService';
 import { Capacitor } from '@capacitor/core';
 import { Filesystem, Directory, Encoding } from '@capacitor/filesystem';
@@ -47,6 +47,7 @@ import {
 // state afterwards so restored records are actually re-sent to peers.
 import { mergeEntities, mergeRecentlyDeleted, mergeDismissedDashboardLessons } from '../services/sync/mergeEngine';
 import { applyRestoreSyncSafeguards } from '../services/sync/backupSafetyService';
+import { recalculateAllAccountBalances } from '../services/financeService';
 // R13-20: restores/undo run inside the sync merge lock — an inbound
 // sync merging mid-restore mixed the two states and advanced its
 // watermarks as if the mixed result were clean.
@@ -1659,6 +1660,15 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
             }
           }
 
+          // FIX165 (team04 P2): accounts and transactions merge
+          // independently — a mixed-age merge (newer tx, older
+          // account record winning) left currentBalance disagreeing
+          // with the ledger until an unrelated mutation recalculated.
+          // Recalculate once, after both sections are final.
+          if (data.financeAccounts || data.financeTransactions) {
+            finalFinanceAccounts = recalculateAllAccountBalances(finalFinanceAccounts, finalFinanceTransactions);
+          }
+
           // F7: finance notifications.
           if (data.financeNotifications) {
             if (restoreMode === 'replace') finalFinanceNotifications = sweepPurgedIdsFromReplace(data.financeNotifications, activeRestorePurged);
@@ -1721,10 +1731,12 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
           // R20-sync10: picker names + dispatched markers are settings
           // sections — advanced restore never applied them at all.
           if (hasBackupSection(parsed, 'pickerNames') && Array.isArray((data as any).pickerNames)) {
-            const localPicker = readMergedPickerNames().names || [];
-            finalPickerNames = restoreMode === 'replace'
-              ? [...(data as any).pickerNames]
-              : Array.from(new Set([...localPicker, ...(data as any).pickerNames]));
+            // R20-fix3 (army16 P3-4): winner-takes-all in EVERY mode,
+            // matching importBackupFile/peer sync (R20P2-5) — the
+            // smart/merge union resurrected picker names the teacher
+            // had deliberately deleted, depending on which restore
+            // button was used for the same backup.
+            finalPickerNames = [...(data as any).pickerNames];
           }
           if (hasBackupSection(parsed, 'dispatchedSentState') && (data as any).dispatchedSentState) {
             finalDispatchedSentState = (data as any).dispatchedSentState;
@@ -1743,6 +1755,25 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
             const incomingSchool = data.schoolSettings || data.profile?.schoolSettings;
             finalProfile = { ...(finalProfile || profile), schoolSettings: incomingSchool };
           }
+        }
+        // FIX165-E (07-2): Availability / Templates / Meeting-links
+        // partial backups carry these TOP-LEVEL only — fold into the
+        // profile when their category is selected, or they restored
+        // nothing behind a success message.
+        if (selectedRestoreCategories.includes('availability') && (data as any).workingHours) {
+          finalProfile = { ...(finalProfile || profile), workingHours: (data as any).workingHours };
+        }
+        if (selectedRestoreCategories.includes('templates') && (data as any).parentMessageTemplates) {
+          finalProfile = { ...(finalProfile || profile), parentMessageTemplates: (data as any).parentMessageTemplates };
+        }
+        if (selectedRestoreCategories.includes('meeting_links') && (data as any).meetingLinks) {
+          finalProfile = {
+            ...(finalProfile || profile),
+            ...(typeof (data as any).meetingLinks.defaultZoomLink === 'string'
+              ? { defaultZoomLink: (data as any).meetingLinks.defaultZoomLink } : {}),
+            ...(typeof (data as any).meetingLinks.defaultMeetLink === 'string'
+              ? { defaultMeetLink: (data as any).meetingLinks.defaultMeetLink } : {}),
+          };
         }
         if (selectedRestoreCategories.includes('school_hod')) {
           if (data.hodStudents) {
@@ -1861,7 +1892,14 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
             await updateFullLessonsStorage(allLessons => {
               const activeMap = new Map<string, Lesson>(finalLessons.map(l => [l.id, l]));
               const fullIds = new Set(allLessons.map(l => l.id));
-              const merged = allLessons.map(l => activeMap.get(l.id) || l);
+              // FIX165-E (07-1): authoritative for merge-base ids — a
+              // base lesson absent from finalLessons was swept by a
+              // purge tombstone/cascade and must NOT be re-added
+              // verbatim; only post-base arrivals are preserved.
+              const baseIds = new Set(fullLocalLessons.map(l => l.id));
+              const merged = allLessons
+                .filter(l => activeMap.has(l.id) || !baseIds.has(l.id))
+                .map(l => activeMap.get(l.id) || l);
               finalLessons.forEach(l => {
                 if (!fullIds.has(l.id)) merged.push(l);
               });
@@ -1877,7 +1915,12 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
               await updateFullPaymentsStorage(allPayments => {
                 const activeMap = new Map<string, PaymentRecord>(finalPayments.map(p => [p.id, p]));
                 const fullIds = new Set(allPayments.map(p => p.id));
-                const merged = allPayments.map(p => activeMap.get(p.id) || p);
+                // FIX165-E (07-1): same base-authoritative rule as
+                // lessons — a purged payment must stay purged.
+                const baseIds = new Set(fullLocalPayments.map(p => p.id));
+                const merged = allPayments
+                  .filter(p => activeMap.has(p.id) || !baseIds.has(p.id))
+                  .map(p => activeMap.get(p.id) || p);
                 finalPayments.forEach(p => {
                   if (!fullIds.has(p.id)) merged.push(p);
                 });
@@ -1885,7 +1928,9 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
               });
             }
           }
-          if (data.financeAccounts) {
+          // FIX165: also write accounts when only transactions were
+          // restored — their recalculated balances changed.
+          if (data.financeAccounts || data.financeTransactions) {
             setFinanceAccounts(finalFinanceAccounts);
             await storage.setItem('dl_finance_accounts', finalFinanceAccounts);
           }
@@ -1988,7 +2033,10 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
             await storage.setItem('hod_visit_records', finalHodVisits);
           }
         }
-        if ((selectedRestoreCategories.includes('settings') || selectedRestoreCategories.includes('school_hod')) && finalProfile) {
+        if (((selectedRestoreCategories.includes('settings') || selectedRestoreCategories.includes('school_hod'))
+          || (selectedRestoreCategories.includes('availability') && (data as any).workingHours)
+          || (selectedRestoreCategories.includes('templates') && (data as any).parentMessageTemplates)
+          || (selectedRestoreCategories.includes('meeting_links') && (data as any).meetingLinks)) && finalProfile) {
           setProfile(finalProfile);
           await storage.setItem('dl_profile', finalProfile);
         }
@@ -2069,17 +2117,24 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
         bumpExternalDataVersion();
         console.log('restore finished');
 
-        // Adopt the merged purge tombstones into local state (smart/merge
-        // only): the sweep above already used them, but without adopting them
-        // a record purged during this restore could be re-introduced by a
-        // later P2P sync from the peer. A failure here must not fail the
-        // restore itself.
-        if (restoreMode === 'smart' || restoreMode === 'merge') {
-          try {
-            setRecentlyDeleted(mergedRestoreRecentlyDeleted);
-          } catch (adoptErr) {
-            console.warn('[SmartBackupCenter] Failed to adopt merged restore tombstones (restore itself succeeded):', adoptErr);
-          }
+        // Adopt the merged purge tombstones into local state: the sweep
+        // above already used them, but without adopting them a record
+        // purged during this restore could be re-introduced by a later
+        // P2P sync from the peer. A failure here must not fail the
+        // restore itself. FIX165-E (07-4): replace mode adopts the
+        // tombstone union too (trash buckets keep local/replace
+        // semantics, swept of anything the union purged).
+        try {
+          setRecentlyDeleted(
+            restoreMode === 'replace'
+              ? mergeRecentlyDeleted(
+                  recentlyDeleted || { students: [], groups: [], lessons: [], purgedRecords: [] },
+                  { students: [], groups: [], lessons: [], purgedRecords: mergedRestoreRecentlyDeleted.purgedRecords || [] }
+                )
+              : mergedRestoreRecentlyDeleted
+          );
+        } catch (adoptErr) {
+          console.warn('[SmartBackupCenter] Failed to adopt merged restore tombstones (restore itself succeeded):', adoptErr);
         }
 
         // P0-2: re-stamp sync state like importBackupFile does
@@ -2102,14 +2157,26 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
 
         setRestoreProgress(100);
         const restoredMsg = t('auto_selected_categories_restored');
+        // R20-fix3 (army16 P3-6): dropped oversized student photos
+        // are surfaced, never silent.
+        const droppedAvatars = selectedRestoreCategories.includes('students')
+          ? (validation.droppedAvatarCount || 0)
+          : 0;
+        const avatarWarning = droppedAvatars > 0
+          ? _t(
+              `\n⚠️ ${droppedAvatars} صورة طالب كانت كبيرة جداً ولم تتم استعادتها.`,
+              `\n⚠️ ${droppedAvatars} student photo(s) were too large to restore and were dropped.`,
+              `\n⚠️ ${droppedAvatars} Schülerfoto(s) waren zu groß und wurden nicht wiederhergestellt.`
+            )
+          : '';
         setRestoreSuccessMsg(
-          skippedRestoreSections.length > 0
+          (skippedRestoreSections.length > 0
             ? _t(
                 `${restoredMsg}\n⚠️ لم تتم استعادة الأقسام التالية لأن فئتها غير محددة: ${skippedRestoreSections.join('، ')}.`,
                 `${restoredMsg}\n⚠️ The following sections were not restored because their category was not selected: ${skippedRestoreSections.join(', ')}.`,
                 `${restoredMsg}\n⚠️ Folgende Abschnitte wurden nicht wiederhergestellt, weil ihre Kategorie nicht ausgewählt war: ${skippedRestoreSections.join(', ')}.`
               )
-            : restoredMsg
+            : restoredMsg) + avatarWarning
         );
 
         // Log into history
@@ -2150,7 +2217,7 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
             if (currentSnapshot.hodComplaints) { setHodComplaints(currentSnapshot.hodComplaints); await tracker.attempt('hodComplaints', () => storage.setItem('hod_complaints', currentSnapshot.hodComplaints)); }
             if (currentSnapshot.hodActionPlans) { setHodActionPlans(currentSnapshot.hodActionPlans); await tracker.attempt('hodActionPlans', () => storage.setItem('hod_student_action_plans', currentSnapshot.hodActionPlans)); }
             if (currentSnapshot.hodVisits) { setHodVisits(currentSnapshot.hodVisits); await tracker.attempt('hodVisits', () => storage.setItem('hod_visit_records', currentSnapshot.hodVisits)); }
-            if (currentSnapshot.financeAccounts) { setFinanceAccounts(currentSnapshot.financeAccounts); await tracker.attempt('financeAccounts', () => storage.setItem('dl_finance_accounts', currentSnapshot.financeAccounts)); }
+            if (currentSnapshot.financeAccounts) { const rbAcc = recalculateAllAccountBalances(currentSnapshot.financeAccounts, currentSnapshot.financeTransactions || financeTransactions); setFinanceAccounts(rbAcc); await tracker.attempt('financeAccounts', () => storage.setItem('dl_finance_accounts', rbAcc)); }
             if (currentSnapshot.financeCategories) { setFinanceCategories(currentSnapshot.financeCategories); await tracker.attempt('financeCategories', () => storage.setItem('dl_finance_categories', currentSnapshot.financeCategories)); }
             if (currentSnapshot.financeTransactions) { setFinanceTransactions(currentSnapshot.financeTransactions); await tracker.attempt('financeTransactions', () => storage.setItem('dl_finance_transactions', currentSnapshot.financeTransactions)); }
             if (currentSnapshot.financeRecurring) { setFinanceRecurring(currentSnapshot.financeRecurring); await tracker.attempt('financeRecurring', () => storage.setItem('dl_finance_recurring', currentSnapshot.financeRecurring)); }
@@ -2326,8 +2393,9 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
           await tracker.attempt('hodVisits', () => storage.setItem('hod_visit_records', rp.hodVisits));
         }
         if (rp.financeAccounts) {
-          setFinanceAccounts(rp.financeAccounts);
-          await tracker.attempt('financeAccounts', () => storage.setItem('dl_finance_accounts', rp.financeAccounts));
+          const rpAcc = recalculateAllAccountBalances(rp.financeAccounts, rp.financeTransactions || financeTransactions);
+          setFinanceAccounts(rpAcc);
+          await tracker.attempt('financeAccounts', () => storage.setItem('dl_finance_accounts', rpAcc));
         }
         if (rp.financeCategories) {
           setFinanceCategories(rp.financeCategories);
@@ -2567,7 +2635,7 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
             type="button"
             onClick={handleUndoLastRestore}
             aria-disabled={isRollingBack}
-            className={`px-3 py-1.5 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 text-amber-600 dark:text-amber-400 border border-amber-500/30 text-xs font-bold transition-all flex items-center justify-center gap-1.5 shadow-2xs shrink-0 active:scale-95 ${isRollingBack ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
+            className={`min-h-[44px] px-3 py-1.5 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 text-amber-600 dark:text-amber-400 border border-amber-500/30 text-xs font-bold transition-all flex items-center justify-center gap-1.5 shadow-2xs shrink-0 active:scale-95 ${isRollingBack ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
             title={t('auto_undo_last_restore')}
           >
             <RotateCcw className={`w-3.5 h-3.5 ${isRollingBack ? 'animate-spin' : ''}`} />
@@ -2759,10 +2827,10 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
                       setIsPageBundleBusy(false);
                     }
                   }}
-                  className={`px-3 py-1.5 rounded-lg bg-surface border border-surface-border text-text-main hover:border-primary/40 text-[11px] font-bold inline-flex items-center gap-1 ${isPageBundleBusy ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
+                  className={`min-h-[44px] px-3 py-1.5 rounded-lg bg-surface border border-surface-border text-text-main hover:border-primary/40 text-[11px] font-bold inline-flex items-center gap-1 ${isPageBundleBusy ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
                 >
                   <Download className="w-3.5 h-3.5 text-primary" />
-                  <span>{_t('تصدير صور الصفحات', 'Export Pages')}</span>
+                  <span>{_t('تصدير صور الصفحات', 'Export Pages', 'Seiten exportieren')}</span>
                 </button>
 
                 <input
@@ -2799,11 +2867,11 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
                           _t(
                             `تم استيراد ${res.importedCount} صورة (تم تخطي ${res.skippedDuplicates} مكررة)`,
                             `Imported ${res.importedCount} page image(s) (${res.skippedDuplicates} duplicates skipped)`
-                          )
+                          , `${res.importedCount} Seitenbild(er) importiert (${res.skippedDuplicates} Duplikate übersprungen)`)
                         );
                       } catch (err: any) {
                         setSimpleErrorMsg(
-                          err?.message || _t('ملف حزمة الصور غير صالح.', 'Invalid page images bundle file.')
+                          err?.message || _t('ملف حزمة الصور غير صالح.', 'Invalid page images bundle file.', 'Ungültige Seitenbilder-Datei.')
                         );
                       } finally {
                         pageBundleBusyRef.current = false;
@@ -2828,10 +2896,10 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
                   type="button"
                   aria-disabled={isPageBundleBusy}
                   onClick={() => { if (!pageBundleBusyRef.current) pageImagesInputRef.current?.click(); }}
-                  className={`px-3 py-1.5 rounded-lg bg-primary/10 text-primary hover:bg-primary/20 text-[11px] font-bold inline-flex items-center gap-1 ${isPageBundleBusy ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
+                  className={`min-h-[44px] px-3 py-1.5 rounded-lg bg-primary/10 text-primary hover:bg-primary/20 text-[11px] font-bold inline-flex items-center gap-1 ${isPageBundleBusy ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
                 >
                   <Upload className="w-3.5 h-3.5" />
-                  <span>{_t('استيراد صور الصفحات', 'Import Pages')}</span>
+                  <span>{_t('استيراد صور الصفحات', 'Import Pages', 'Seiten importieren')}</span>
                 </button>
               </div>
             </div>
@@ -2851,7 +2919,7 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
               <button
                 type="button"
                 onClick={handleSelectAll}
-                className="px-2.5 py-1 rounded-lg bg-primary-soft hover:bg-primary/20 text-primary dark:text-primary text-xs font-bold transition-all flex items-center gap-1 cursor-pointer border border-primary-border/60"
+                className="min-h-[44px] px-2.5 py-1 rounded-lg bg-primary-soft hover:bg-primary/20 text-primary dark:text-primary text-xs font-bold transition-all flex items-center gap-1 cursor-pointer border border-primary-border/60"
               >
                 <CheckSquare className="w-3 h-3" />
                 <span>{t('auto_select_all')}</span>
@@ -2860,7 +2928,7 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
               <button
                 type="button"
                 onClick={handleDeselectAll}
-                className="px-2.5 py-1 rounded-lg bg-surface-hover hover:bg-slate-200 dark:hover:bg-slate-700 text-text-muted text-xs font-bold transition-all flex items-center gap-1 cursor-pointer border border-surface-border/60"
+                className="min-h-[44px] px-2.5 py-1 rounded-lg bg-surface-hover hover:bg-slate-200 dark:hover:bg-slate-700 text-text-muted text-xs font-bold transition-all flex items-center gap-1 cursor-pointer border border-surface-border/60"
               >
                 <Square className="w-3 h-3" />
                 <span>{t('auto_deselect_all')}</span>
@@ -2878,7 +2946,7 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
                 <span className="px-2 py-0.5 rounded-md bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border border-indigo-500/30 text-[11px] font-bold flex items-center gap-1">
                   <Sliders className="w-3 h-3" />
                   <span>
-                    {t('auto_partial_selection_selectedc')}
+                    {t('auto_partial_selection_selectedc', { selected: selectedCategories.length, total: ALL_BACKUP_CATEGORIES.length })}
                   </span>
                 </span>
               )}
@@ -2892,6 +2960,11 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
               return (
                 <div
                   key={category.id}
+                  role="checkbox"
+                  aria-checked={isChecked}
+                  aria-label={_t(category.labelAr, category.labelEn, category.labelDe)}
+                  tabIndex={0}
+                  onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleCategory(category.id); } }}
                   onClick={() => toggleCategory(category.id)}
                   className={`p-2.5 rounded-xl border transition-all cursor-pointer select-none flex items-start gap-2.5 ${
                     isChecked
@@ -2899,7 +2972,7 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
                       : 'bg-surface hover:bg-surface-hover border-surface-border opacity-70 hover:opacity-100'
                   }`}
                 >
-                  <div className={`mt-0.5 p-1.5 rounded-lg border shrink-0 transition-colors ${
+                  <div className={`min-h-[44px] mt-0.5 p-1.5 rounded-lg border shrink-0 transition-colors ${
                     isChecked
                       ? 'bg-primary text-white border-primary'
                       : 'bg-surface-hover text-text-muted border-surface-border'
@@ -2910,13 +2983,14 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center justify-between gap-1">
                       <h4 className="text-xs font-bold text-text-main truncate">
-                        {_t(category.labelAr, category.labelEn)}
+                        {_t(category.labelAr, category.labelEn, category.labelDe)}
                       </h4>
                       <input
                         type="checkbox"
                         checked={isChecked}
                         onChange={() => {}}
-                        className="w-3.5 h-3.5 rounded text-primary focus:ring-primary cursor-pointer shrink-0"
+                        aria-label={_t(category.labelAr, category.labelEn, category.labelDe)}
+                        className="w-5 h-5 rounded text-primary focus:ring-primary cursor-pointer shrink-0"
                       />
                     </div>
                   </div>
@@ -2929,7 +3003,7 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
           <div className="bg-surface border border-surface-border/90 dark:border-surface-border p-3.5 rounded-xl shadow-2xs space-y-3">
             <div className="flex items-center justify-between border-b border-surface-border/80 pb-2">
               <div className="flex items-center gap-2">
-                <div className={`p-1.5 rounded-lg ${isFullBackup ? 'bg-emerald-500 text-white' : 'bg-primary text-white'}`}>
+                <div className={`min-h-[44px] p-1.5 rounded-lg ${isFullBackup ? 'bg-emerald-500 text-white' : 'bg-primary text-white'}`}>
                   <Database className="w-3.5 h-3.5" />
                 </div>
                 <div>
@@ -3006,14 +3080,16 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                       placeholder={t('auto_enter_encryption_password')}
-                      className="w-full bg-surface border border-surface-border rounded-lg px-3 py-1.5 text-xs text-text-main placeholder-text-muted/60 focus:outline-none focus:ring-1 focus:ring-primary font-mono"
+                      className="w-full bg-surface border border-surface-border rounded-lg px-3 py-1.5 min-h-[44px] text-xs text-text-main placeholder-text-muted/60 focus:outline-none focus:ring-1 focus:ring-primary font-mono"
                     />
                     <button
                       type="button"
                       onClick={() => setShowPassword(!showPassword)}
-                      className="absolute left-2.5 top-1.5 text-text-muted hover:text-text-main text-xs cursor-pointer"
+                      aria-label={showPassword ? _t('إخفاء كلمة المرور', 'Hide password', 'Passwort verbergen') : _t('إظهار كلمة المرور', 'Show password', 'Passwort anzeigen')}
+                      aria-pressed={showPassword}
+                      className="absolute left-0 top-1/2 -translate-y-1/2 min-w-[44px] min-h-[44px] inline-flex items-center justify-center text-text-muted hover:text-text-main text-xs cursor-pointer"
                     >
-                      {showPassword ? '🙈' : '👁️'}
+                      <span aria-hidden="true">{showPassword ? '🙈' : '👁️'}</span>
                     </button>
                   </div>
                   <span className="text-[10px] text-text-muted shrink-0 leading-tight">
@@ -3050,7 +3126,7 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
               <span>
                 {isFullBackup 
                   ? t('auto_download_full_backup_json')
-                  : t('auto_download_partial_backup_sel')}
+                  : t('auto_download_partial_backup_sel', { selected: selectedCategories.length })}
               </span>
             </button>
           </div>
@@ -3114,12 +3190,12 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
                       value={decryptPasswordInput}
                       onChange={(e) => setDecryptPasswordInput(e.target.value)}
                       placeholder={t('auto_enter_password_to_unlock')}
-                      className="w-full bg-surface border border-surface-border rounded-lg px-2.5 py-1.5 text-xs text-text-main font-mono"
+                      className="w-full bg-surface border border-surface-border rounded-lg px-2.5 py-1.5 min-h-[44px] text-xs text-text-main font-mono"
                     />
                     <button
                       type="button"
                       onClick={() => tryParseAndAnalyze(restoreFileContent!, decryptPasswordInput)}
-                      className="px-3 py-1.5 bg-primary text-white font-bold text-xs rounded-lg shrink-0 cursor-pointer"
+                      className="min-h-[44px] px-3 py-1.5 bg-primary text-white font-bold text-xs rounded-lg shrink-0 cursor-pointer"
                     >
                       {t('auto_unlock')}
                     </button>
@@ -3135,11 +3211,11 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
                       v{analysis.version}
                     </span>
                     <span className="text-xs font-bold text-text-main">
-                      {new Date(analysis.timestamp).toLocaleString()}
+                      {fmtDateTime(analysis.timestamp)}
                     </span>
                   </div>
                   <p className="text-[10px] text-text-muted mt-0.5">
-                    {t('auto_backup_type_analysis_backup')}
+                    {t('auto_backup_type_analysis_backup', { type: analysis.backupType })}
                   </p>
                 </div>
 
@@ -3158,7 +3234,9 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   {/* Smart Restore Mode */}
-                  <div
+                  <button
+                    type="button"
+                    aria-pressed={restoreMode === 'smart'}
                     onClick={() => setRestoreMode('smart')}
                     className={`p-2.5 rounded-lg border transition-all cursor-pointer select-none flex items-center justify-between ${
                       restoreMode === 'smart'
@@ -3171,10 +3249,12 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
                       {t('auto_smart_restore_default')}
                     </span>
                     {restoreMode === 'smart' && <Check className="w-3.5 h-3.5 text-primary" />}
-                  </div>
+                  </button>
 
                   {/* Merge Mode */}
-                  <div
+                  <button
+                    type="button"
+                    aria-pressed={restoreMode === 'merge'}
                     onClick={() => setRestoreMode('merge')}
                     className={`p-2.5 rounded-lg border transition-all cursor-pointer select-none flex items-center justify-between ${
                       restoreMode === 'merge'
@@ -3187,10 +3267,12 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
                       {t('auto_merge_mode')}
                     </span>
                     {restoreMode === 'merge' && <Check className="w-3.5 h-3.5 text-primary" />}
-                  </div>
+                  </button>
 
                   {/* Replace Mode */}
-                  <div
+                  <button
+                    type="button"
+                    aria-pressed={restoreMode === 'replace'}
                     onClick={() => setRestoreMode('replace')}
                     className={`p-2.5 rounded-lg border transition-all cursor-pointer select-none flex items-center justify-between ${
                       restoreMode === 'replace'
@@ -3203,7 +3285,7 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
                       {t('auto_replace_mode')}
                     </span>
                     {restoreMode === 'replace' && <Check className="w-3.5 h-3.5 text-rose-500" />}
-                  </div>
+                  </button>
                 </div>
               </div>
 
@@ -3240,7 +3322,7 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
                             : 'bg-surface text-text-muted border-surface-border'
                         }`}
                       >
-                        <span className="truncate">{catObj ? _t(catObj.labelAr, catObj.labelEn) : catId}</span>
+                        <span className="truncate">{catObj ? _t(catObj.labelAr, catObj.labelEn, catObj.labelDe) : catId}</span>
                         {isSel ? <CheckSquare className="w-3.5 h-3.5 shrink-0" /> : <Square className="w-3.5 h-3.5 shrink-0" />}
                       </button>
                     );
@@ -3312,14 +3394,14 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
                       type="button"
                       onClick={triggerExecuteRestore}
                       aria-disabled={isRestoring}
-                      className={`px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs rounded-lg ${isRestoring ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
+                      className={`min-h-[44px] px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs rounded-lg ${isRestoring ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
                     >
                       {t('auto_confirm_replace_restore')}
                     </button>
                     <button
                       type="button"
                       onClick={() => setShowReplaceWarning(false)}
-                      className="px-3 py-1.5 bg-surface border border-surface-border text-text-main font-bold text-xs rounded-lg cursor-pointer"
+                      className="min-h-[44px] px-3 py-1.5 bg-surface border border-surface-border text-text-main font-bold text-xs rounded-lg cursor-pointer"
                     >
                       {t('auto_cancel')}
                     </button>
@@ -3339,7 +3421,7 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
                   <span>
                     {selectedRestoreCategories.length === ALL_BACKUP_CATEGORIES.length
                       ? t('auto_restore_everything')
-                      : t('auto_restore_selected_categories')}
+                      : t('auto_restore_selected_categories', { selected: selectedRestoreCategories.length })}
                   </span>
                 </button>
               )}
@@ -3391,7 +3473,7 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
                 type="button"
                 aria-disabled={isExporting}
                 onClick={() => void handleCreateAndDownloadBackup()}
-                className={`px-3 py-1.5 bg-amber-500 text-white rounded-lg text-xs font-bold hover:bg-amber-600 transition-colors shrink-0 ${isExporting ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
+                className={`min-h-[44px] px-3 py-1.5 bg-amber-500 text-white rounded-lg text-xs font-bold hover:bg-amber-600 transition-colors shrink-0 ${isExporting ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
               >
                 {_t('تصدير', 'Export', 'Exportieren')}
               </button>
@@ -3444,13 +3526,13 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
                   key={cnt}
                   type="button"
                   onClick={() => saveAutoBackupConfig(autoDaily, autoWeekly, autoMonthly, cnt)}
-                  className={`py-1.5 px-2.5 rounded-lg border text-xs font-bold transition-all cursor-pointer ${
+                  className={`min-h-[44px] py-1.5 px-2.5 rounded-lg border text-xs font-bold transition-all cursor-pointer ${
                     retentionCount === cnt
                       ? 'bg-primary text-white border-primary shadow-2xs'
                       : 'bg-surface hover:bg-surface-hover border-surface-border text-text-muted'
                   }`}
                 >
-                  {t('auto_keep_last_cnt')}
+                  {t('auto_keep_last_cnt', { count: cnt })}
                 </button>
               ))}
             </div>
@@ -3496,7 +3578,7 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
                     <div className="min-w-0">
                       <p className="text-xs font-bold text-text-main" dir="ltr">{snap.date}</p>
                       <p className="text-[10px] text-text-muted">
-                        {snap.timestamp ? new Date(snap.timestamp).toLocaleString() : ''}
+                        {snap.timestamp ? fmtDateTime(snap.timestamp) : ''}
                         {snap.byteSize > 0
                           ? ` • ${snap.byteSize >= 1024 * 1024 ? `${(snap.byteSize / (1024 * 1024)).toFixed(1)} MB` : `${Math.max(1, Math.round(snap.byteSize / 1024))} KB`}`
                           : ''}
@@ -3507,7 +3589,7 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
                         type="button"
                         aria-disabled={restoringAutoSnapshot !== null || deletingAutoSnapshot !== null}
                         onClick={() => void handleRestoreAutoSnapshot(snap.date)}
-                        className={`px-2.5 py-1.5 rounded-lg bg-primary text-white text-[11px] font-bold hover:bg-primary-hover inline-flex items-center gap-1 ${restoringAutoSnapshot !== null || deletingAutoSnapshot !== null ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
+                        className={`min-h-[44px] px-2.5 py-1.5 rounded-lg bg-primary text-white text-[11px] font-bold hover:bg-primary-hover inline-flex items-center gap-1 ${restoringAutoSnapshot !== null || deletingAutoSnapshot !== null ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
                       >
                         <RotateCcw className="w-3.5 h-3.5" />
                         <span>{restoringAutoSnapshot === snap.date ? _t('جارٍ الاستعادة…', 'Restoring…', 'Wird wiederhergestellt…') : _t('استعادة', 'Restore', 'Wiederherstellen')}</span>
@@ -3544,7 +3626,7 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
                       type="button"
                       aria-disabled={restoringEmergency !== null}
                       onClick={() => void handleRestoreEmergencyBackup(backup.timestamp)}
-                      className={`px-2.5 py-1.5 rounded-lg bg-amber-500 text-white text-[11px] font-bold hover:bg-amber-600 inline-flex items-center gap-1 shrink-0 ${restoringEmergency !== null ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
+                      className={`min-h-[44px] px-2.5 py-1.5 rounded-lg bg-amber-500 text-white text-[11px] font-bold hover:bg-amber-600 inline-flex items-center gap-1 shrink-0 ${restoringEmergency !== null ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
                     >
                       <RotateCcw className="w-3.5 h-3.5" />
                       <span>{restoringEmergency === backup.timestamp ? _t('جارٍ الاستعادة…', 'Restoring…', 'Wird wiederhergestellt…') : _t('استعادة', 'Restore', 'Wiederherstellen')}</span>
@@ -3591,7 +3673,7 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
                       <span className="font-bold text-text-main">{log.backupName}</span>
                     </div>
                     <p className="text-[10px] text-text-muted mt-0.5">
-                      {new Date(log.timestamp).toLocaleString()} • Mode: <span className="font-mono font-bold">{log.mode}</span>
+                      {fmtDateTime(log.timestamp)} • Mode: <span className="font-mono font-bold">{log.mode}</span>
                     </p>
                   </div>
 

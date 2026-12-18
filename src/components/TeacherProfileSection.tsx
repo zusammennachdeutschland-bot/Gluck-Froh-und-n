@@ -102,26 +102,27 @@ export const TeacherProfileSection: React.FC<Props> = ({ onBack }) => {
   return (
     <div className="space-y-4 max-w-3xl mx-auto pb-10 text-xs select-none">
       {/* Header */}
-      <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-surface-border">
-        <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-surface-border">
+        <div className="flex items-center gap-2 min-w-0 flex-1">
           {onBack && (
             <button
               type="button"
               onClick={onBack}
-              className="lg:hidden p-1.5 rounded-lg bg-surface-hover hover:bg-slate-200 dark:hover:bg-slate-800 text-text-main border border-surface-border cursor-pointer transition-colors"
+              aria-label={_t('العودة للإعدادات', 'Back to Settings', 'Zurück zu den Einstellungen')}
+              className="lg:hidden min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl bg-surface-hover hover:bg-slate-200 dark:hover:bg-slate-800 text-text-main border border-surface-border cursor-pointer transition-colors shrink-0"
             >
               <BackIcon className="w-4 h-4" />
             </button>
           )}
-          <div className="flex items-center gap-2">
-            <div className="w-7 h-7 rounded-lg bg-primary/10 flex items-center justify-center text-primary">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-7 h-7 shrink-0 rounded-lg bg-primary/10 flex items-center justify-center text-primary">
               <User className="w-4 h-4" />
             </div>
             <div>
               <h2 className="font-black text-sm text-text-main leading-tight">
                 {_t('الملف التعريفي للمعلم', 'Teacher Profile', 'Lehrerprofil')}
               </h2>
-              <p className="text-[10px] text-text-muted">
+              <p className="text-[11px] text-text-muted truncate">
                 {_t('البيانات الشخصية وإعدادات الهوية والعمل', 'Personal details, identity & work schedule', 'Persönliche Daten & Arbeitszeiten')}
               </p>
             </div>
@@ -131,7 +132,7 @@ export const TeacherProfileSection: React.FC<Props> = ({ onBack }) => {
         <button
           type="button"
           onClick={() => handleSaveAll()}
-          className="px-4 py-2 rounded-xl bg-primary hover:bg-primary-hover text-white font-black text-xs flex items-center gap-1.5 cursor-pointer shadow-sm transition-all active:scale-95"
+          className="w-full sm:w-auto min-h-[44px] px-4 py-2 rounded-xl bg-primary hover:bg-primary-hover text-white font-black text-xs flex items-center justify-center gap-1.5 cursor-pointer shadow-sm transition-all active:scale-95"
         >
           <Save className="w-3.5 h-3.5" />
           <span>{_t('حفظ التغييرات', 'Save Changes', 'Speichern')}</span>
@@ -191,14 +192,14 @@ export const TeacherProfileSection: React.FC<Props> = ({ onBack }) => {
           {/* English / German Name */}
           <div className="space-y-1">
             <div className="flex items-center justify-between">
-              <label className="text-[11px] font-bold text-text-main">
+              <label htmlFor="fld-teacher-name-en" className="text-[11px] font-bold text-text-main">
                 {_t('الاسم بالإنجليزية / الألمانية', 'English / German Name', 'Name (Englisch / Deutsch)')}
               </label>
-              <span className="text-[9px] font-bold text-primary bg-primary-soft px-1.5 py-0.2 rounded border border-primary-border">
+              <span className="text-[10px] font-bold text-primary bg-primary-soft px-1.5 py-0.2 rounded border border-primary-border">
                 {_t('للشهادات', 'Certificates', 'Zertifikate')}
               </span>
             </div>
-            <input
+            <input id="fld-teacher-name-en"
               type="text"
               value={displayNameEn}
               onChange={e => {
@@ -206,22 +207,22 @@ export const TeacherProfileSection: React.FC<Props> = ({ onBack }) => {
                 setDisplayNameEn(val);
                 if (language !== 'ar') setDisplayName(val);
               }}
-              placeholder="e.g. Herr Omar Hassan"
-              className="w-full px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-xs font-bold focus:ring-1 focus:ring-primary outline-none transition-all"
+              placeholder={_t('مثال: Herr Omar Hassan', 'e.g. Herr Omar Hassan', 'z. B. Herr Omar Hassan')}
+              className="w-full min-h-[44px] px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-sm sm:text-xs font-bold focus:ring-1 focus:ring-primary outline-none transition-all"
             />
           </div>
 
           {/* Arabic Name */}
           <div className="space-y-1">
             <div className="flex items-center justify-between">
-              <label className="text-[11px] font-bold text-text-main">
+              <label htmlFor="fld-teacher-name-ar" className="text-[11px] font-bold text-text-main">
                 {_t('الاسم بالعربية', 'Arabic Name', 'Arabischer Name')}
               </label>
-              <span className="text-[9px] font-bold text-primary bg-primary-soft px-1.5 py-0.2 rounded border border-primary-border">
+              <span className="text-[10px] font-bold text-primary bg-primary-soft px-1.5 py-0.2 rounded border border-primary-border">
                 {_t('للتقارير والرسائل', 'Reports & Messages', 'Berichte')}
               </span>
             </div>
-            <input
+            <input id="fld-teacher-name-ar"
               type="text"
               value={displayNameAr}
               onChange={e => {
@@ -229,45 +230,45 @@ export const TeacherProfileSection: React.FC<Props> = ({ onBack }) => {
                 setDisplayNameAr(val);
                 if (language === 'ar') setDisplayName(val);
               }}
-              placeholder="مثال: أ. عمر حسن"
+              placeholder={_t('مثال: أ. عمر حسن', 'e.g. Mr. Omar Hassan', 'z. B. Herr Omar Hassan')}
               dir="rtl"
-              className="w-full px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-xs font-bold focus:ring-1 focus:ring-primary outline-none transition-all"
+              className="w-full min-h-[44px] px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-sm sm:text-xs font-bold focus:ring-1 focus:ring-primary outline-none transition-all"
             />
           </div>
 
           {/* Email Address */}
           <div className="space-y-1">
-            <label className="text-[11px] font-bold text-text-main flex items-center gap-1.5">
+            <label htmlFor="fld-teacherprofilesection-1" className="text-[11px] font-bold text-text-main flex items-center gap-1.5">
               <Mail className="w-3.5 h-3.5 text-text-muted" />
               <span>{_t('البريد الإلكتروني', 'Email Address', 'E-Mail-Adresse')}</span>
             </label>
-            <input
+            <input id="fld-teacherprofilesection-1"
               type="email"
               value={email}
               onChange={e => setEmail(e.target.value)}
               placeholder="teacher@example.com"
-              className="w-full px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-xs font-bold focus:ring-1 focus:ring-primary outline-none transition-all font-mono"
+              className="w-full min-h-[44px] px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-sm sm:text-xs font-bold focus:ring-1 focus:ring-primary outline-none transition-all font-mono"
             />
           </div>
 
           {/* Currency */}
           <div className="space-y-1">
-            <label className="text-[11px] font-bold text-text-main flex items-center gap-1.5">
+            <label htmlFor="fld-teacherprofilesection-2" className="text-[11px] font-bold text-text-main flex items-center gap-1.5">
               <DollarSign className="w-3.5 h-3.5 text-text-muted" />
               <span>{_t('عملة الحساب الافتراضية', 'Default Currency', 'Standardwährung')}</span>
             </label>
-            <select
+            <select id="fld-teacherprofilesection-2"
               value={currency}
               onChange={e => setCurrency(e.target.value)}
-              className="w-full px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-xs font-bold text-text-main focus:ring-1 focus:ring-primary outline-none cursor-pointer transition-all"
+              className="w-full min-h-[44px] px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-sm sm:text-xs font-bold text-text-main focus:ring-1 focus:ring-primary outline-none cursor-pointer transition-all"
             >
-              <option value="EGP">EGP (ج.م) - الجنيه المصري</option>
-              <option value="€">EUR (€) - Euro</option>
-              <option value="$">USD ($) - US Dollar</option>
-              <option value="SAR">SAR (ر.س) - الريال السعودي</option>
-              <option value="AED">AED (د.إ) - الدرهم الإماراتي</option>
-              <option value="KWD">KWD (د.ك) - الدينار الكويتي</option>
-              <option value="QAR">QAR (ر.ق) - الريال القطري</option>
+              <option value="EGP">{_t('EGP (ج.م) - الجنيه المصري', 'EGP - Egyptian Pound', 'EGP - Ägyptisches Pfund')}</option>
+              <option value="€">{_t('EUR (€) - يورو', 'EUR (€) - Euro', 'EUR (€) - Euro')}</option>
+              <option value="$">{_t('USD ($) - دولار أمريكي', 'USD ($) - US Dollar', 'USD ($) - US-Dollar')}</option>
+              <option value="SAR">{_t('SAR (ر.س) - الريال السعودي', 'SAR - Saudi Riyal', 'SAR - Saudi-Riyal')}</option>
+              <option value="AED">{_t('AED (د.إ) - الدرهم الإماراتي', 'AED - UAE Dirham', 'AED - VAE-Dirham')}</option>
+              <option value="KWD">{_t('KWD (د.ك) - الدينار الكويتي', 'KWD - Kuwaiti Dinar', 'KWD - Kuwait-Dinar')}</option>
+              <option value="QAR">{_t('QAR (ر.ق) - الريال القطري', 'QAR - Qatari Riyal', 'QAR - Katar-Riyal')}</option>
             </select>
           </div>
         </div>
@@ -284,32 +285,32 @@ export const TeacherProfileSection: React.FC<Props> = ({ onBack }) => {
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div className="space-y-1">
-            <label className="text-[11px] font-semibold text-text-muted flex items-center justify-between">
+            <label htmlFor="fld-teacherprofilesection-3" className="text-[11px] font-semibold text-text-muted flex items-center justify-between">
               <span>{_t('الهدف الأسبوعي', 'Weekly Target', 'Wöchentliches Ziel')}</span>
               <span className="font-mono text-[10px]">{currency}</span>
             </label>
-            <input
+            <input id="fld-teacherprofilesection-3"
               type="number"
               min="0"
               value={weeklyGoal}
               onChange={e => setWeeklyGoal(e.target.value)}
-              placeholder="e.g. 5000"
-              className="w-full px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-xs font-bold font-mono focus:ring-1 focus:ring-primary outline-none"
+              placeholder={_t('مثال: 5000', 'e.g. 5000', 'z. B. 5000')}
+              className="w-full min-h-[44px] px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-sm sm:text-xs font-bold font-mono focus:ring-1 focus:ring-primary outline-none"
             />
           </div>
 
           <div className="space-y-1">
-            <label className="text-[11px] font-semibold text-text-muted flex items-center justify-between">
+            <label htmlFor="fld-teacherprofilesection-4" className="text-[11px] font-semibold text-text-muted flex items-center justify-between">
               <span>{_t('الهدف الشهري', 'Monthly Target', 'Monatliches Ziel')}</span>
               <span className="font-mono text-[10px]">{currency}</span>
             </label>
-            <input
+            <input id="fld-teacherprofilesection-4"
               type="number"
               min="0"
               value={monthlyGoal}
               onChange={e => setMonthlyGoal(e.target.value)}
-              placeholder="e.g. 20000"
-              className="w-full px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-xs font-bold font-mono focus:ring-1 focus:ring-primary outline-none"
+              placeholder={_t('مثال: 20000', 'e.g. 20000', 'z. B. 20000')}
+              className="w-full min-h-[44px] px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-sm sm:text-xs font-bold font-mono focus:ring-1 focus:ring-primary outline-none"
             />
           </div>
         </div>
@@ -337,25 +338,28 @@ export const TeacherProfileSection: React.FC<Props> = ({ onBack }) => {
             return (
               <div
                 key={dNum}
-                className="flex items-center justify-between p-2 rounded-xl bg-surface-hover/70 border border-surface-border/60 hover:bg-surface-hover transition-colors"
+                className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 min-h-[44px] p-2 rounded-xl bg-surface-hover/70 border border-surface-border/60 hover:bg-surface-hover transition-colors"
               >
-                <div className="flex items-center gap-2.5">
+                <div className="flex items-center gap-1 min-w-0">
+                  <label className="min-h-[44px] min-w-[44px] -ms-2 flex items-center justify-center cursor-pointer shrink-0">
                   <input
                     type="checkbox"
                     checked={!hours.isOff}
+                    aria-label={day.label}
                     onChange={e => setWeeklyHours(prev => ({
                       ...prev,
                       [dNum]: { ...prev[dNum], isOff: !e.target.checked }
                     }))}
-                    className="w-4 h-4 rounded text-primary focus:ring-primary cursor-pointer"
+                    className="w-5 h-5 rounded text-primary focus:ring-primary cursor-pointer"
                   />
-                  <span className={`text-xs font-bold ${hours.isOff ? 'text-text-muted line-through' : 'text-text-main'}`}>
+                  </label>
+                  <span className={`text-xs font-bold min-w-0 ${hours.isOff ? 'text-text-muted line-through' : 'text-text-main'}`}>
                     {day.label}
                   </span>
                 </div>
 
                 {!hours.isOff ? (
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-1.5 flex-1 justify-end min-w-0">
                     <input
                       type="time"
                       value={hours.startTime || '09:00'}
@@ -363,7 +367,7 @@ export const TeacherProfileSection: React.FC<Props> = ({ onBack }) => {
                         ...prev,
                         [dNum]: { ...prev[dNum], startTime: e.target.value }
                       }))}
-                      className="px-2 py-1 rounded-lg bg-surface border border-surface-border text-xs font-mono font-bold"
+                      className="min-h-[44px] min-w-0 px-2 py-1 rounded-lg bg-surface border border-surface-border text-sm sm:text-xs font-mono font-bold"
                     />
                     <span className="text-text-muted text-[10px]">→</span>
                     <input
@@ -373,7 +377,7 @@ export const TeacherProfileSection: React.FC<Props> = ({ onBack }) => {
                         ...prev,
                         [dNum]: { ...prev[dNum], endTime: e.target.value }
                       }))}
-                      className="px-2 py-1 rounded-lg bg-surface border border-surface-border text-xs font-mono font-bold"
+                      className="min-h-[44px] min-w-0 px-2 py-1 rounded-lg bg-surface border border-surface-border text-sm sm:text-xs font-mono font-bold"
                     />
                   </div>
                 ) : (

@@ -265,6 +265,8 @@ export const StartLessonNowModal: React.FC<StartLessonNowModalProps> = ({ onClos
     const existingLesson = findExistingLessonForStart({
       lessonsForDate: getLessonsForDate(lessonDate, getFullLessonsSnapshot(), groups, groupWeeklySessions, {
         defaultZoomLink: profile.defaultZoomLink,
+        // CROSS165-X1: a phantom lesson is not a startable duplicate.
+        students,
       }),
       candidate: candidateProbe,
       students,
@@ -441,11 +443,11 @@ export const StartLessonNowModal: React.FC<StartLessonNowModalProps> = ({ onClos
   return (
     <div 
       onClick={onClose} 
-      className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center sm: pt-[max(24px,env(safe-area-inset-top,24px))] overflow-y-auto p-0 sm:p-4 pb-0"
+      className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center pt-[max(24px,env(safe-area-inset-top,24px))] overflow-y-auto p-0 sm:p-4 pb-0"
     >
-      <div 
+      <div role="dialog" aria-modal="true" aria-label={t('sofort_title')} 
         onClick={(e) => e.stopPropagation()} 
-        className="bg-surface border border-surface-border rounded-t-[28px] sm:rounded-2xl pb-safe-bottom sm:pb-0 mb-0 w-full max-w-xl shadow-2xl overflow-hidden animate-scale-up space-y-0"
+        className="bg-surface border border-surface-border rounded-t-[28px] sm:rounded-2xl pb-safe-bottom sm:pb-0 mb-0 max-h-[calc(100dvh-max(24px,env(safe-area-inset-top,24px)))] overflow-y-auto overscroll-contain w-full max-w-xl shadow-2xl overflow-x-hidden animate-scale-up space-y-0"
       >
         <div data-sheet-handle className="w-10 h-1 bg-surface-border rounded-full mx-auto mt-2.5 mb-1 sm:hidden shrink-0" />
         
@@ -463,10 +465,10 @@ export const StartLessonNowModal: React.FC<StartLessonNowModalProps> = ({ onClos
             </div>
           </div>
 
-          <button
+          <button aria-label={_t('إغلاق', 'Close', 'Schließen')}
             type="button"
             onClick={onClose}
-            className="min-h-[36px] min-w-[36px] flex items-center justify-center text-text-muted hover:text-text-main hover:bg-surface-hover rounded-xl transition-colors cursor-pointer"
+            className="min-h-[44px] min-w-[44px] flex items-center justify-center text-text-muted hover:text-text-main hover:bg-surface-hover rounded-xl transition-colors cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -482,7 +484,7 @@ export const StartLessonNowModal: React.FC<StartLessonNowModalProps> = ({ onClos
                 if (filteredGroups[0]) handleSelectGroup(filteredGroups[0].id);
                 else if (activeGroups[0]) handleSelectGroup(activeGroups[0].id);
               }}
-              className={`min-h-[38px] py-1.5 rounded-lg transition-all flex items-center justify-center gap-1.5 cursor-pointer border ${
+              className={`min-h-[44px] py-1.5 rounded-lg transition-all flex items-center justify-center gap-1.5 cursor-pointer border ${
                 targetType === 'group' 
                   ? 'bg-surface border-surface-border text-primary shadow-2xs' 
                   : 'border-transparent text-text-muted hover:text-text-main hover:bg-surface/50'
@@ -498,7 +500,7 @@ export const StartLessonNowModal: React.FC<StartLessonNowModalProps> = ({ onClos
                 setTargetType('student');
                 if (activeStudents[0]) handleSelectStudent(activeStudents[0].id);
               }}
-              className={`min-h-[38px] py-1.5 rounded-lg transition-all flex items-center justify-center gap-1.5 cursor-pointer border ${
+              className={`min-h-[44px] py-1.5 rounded-lg transition-all flex items-center justify-center gap-1.5 cursor-pointer border ${
                 targetType === 'student' 
                   ? 'bg-surface border-surface-border text-primary shadow-2xs' 
                   : 'border-transparent text-text-muted hover:text-text-main hover:bg-surface/50'
@@ -526,7 +528,7 @@ export const StartLessonNowModal: React.FC<StartLessonNowModalProps> = ({ onClos
                 <button
                   type="button"
                   onClick={() => setSelectedDayFilter('all')}
-                  className={`min-h-[32px] px-2.5 py-1 rounded-lg text-[11px] transition-all cursor-pointer shrink-0 border ${
+                  className={`min-h-[44px] px-2.5 py-1 rounded-lg text-[11px] transition-all cursor-pointer shrink-0 border ${
                     selectedDayFilter === 'all'
                       ? 'bg-surface border-surface-border text-primary shadow-2xs'
                       : 'border-transparent text-text-muted hover:text-text-main hover:bg-surface/50'
@@ -537,7 +539,7 @@ export const StartLessonNowModal: React.FC<StartLessonNowModalProps> = ({ onClos
                 <button
                   type="button"
                   onClick={() => setSelectedDayFilter('today')}
-                  className={`min-h-[32px] px-2.5 py-1 rounded-lg text-[11px] transition-all cursor-pointer shrink-0 flex items-center gap-1 border ${
+                  className={`min-h-[44px] px-2.5 py-1 rounded-lg text-[11px] transition-all cursor-pointer shrink-0 flex items-center gap-1 border ${
                     selectedDayFilter === 'today'
                       ? 'bg-surface border-surface-border text-primary shadow-2xs'
                       : 'border-transparent text-primary/90 hover:bg-surface/50'
@@ -551,7 +553,7 @@ export const StartLessonNowModal: React.FC<StartLessonNowModalProps> = ({ onClos
                     key={w.short}
                     type="button"
                     onClick={() => setSelectedDayFilter(w.short)}
-                    className={`min-h-[32px] px-2.5 py-1 rounded-lg text-[11px] transition-all cursor-pointer shrink-0 border ${
+                    className={`min-h-[44px] px-2.5 py-1 rounded-lg text-[11px] transition-all cursor-pointer shrink-0 border ${
                       selectedDayFilter === w.short || selectedDayFilter === w.full
                         ? 'bg-surface border-surface-border text-primary shadow-2xs'
                         : 'border-transparent text-text-muted hover:text-text-main hover:bg-surface/50'
@@ -651,31 +653,31 @@ export const StartLessonNowModal: React.FC<StartLessonNowModalProps> = ({ onClos
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
               <div>
-                <label className="block text-[11px] font-semibold text-text-muted mb-1">Datum</label>
-                <input
+                <label htmlFor="fld-startlessonnowmodal-1" className="block text-[11px] font-semibold text-text-muted mb-1">Datum</label>
+                <input id="fld-startlessonnowmodal-1"
                   type="date"
                   value={lessonDate}
                   onChange={(e) => setLessonDate(e.target.value)}
-                  className="w-full min-h-[38px] p-2 bg-surface border border-surface-border rounded-xl font-semibold text-text-main"
+                  className="w-full min-h-[44px] p-2 bg-surface border border-surface-border rounded-xl font-semibold text-text-main"
                 />
               </div>
 
               <div>
-                <label className="block text-[11px] font-semibold text-text-muted mb-1">Startzeit</label>
-                <input
+                <label htmlFor="fld-startlessonnowmodal-2" className="block text-[11px] font-semibold text-text-muted mb-1">Startzeit</label>
+                <input id="fld-startlessonnowmodal-2"
                   type="time"
                   value={startTime}
                   onChange={(e) => setStartTime(e.target.value)}
-                  className="w-full min-h-[38px] p-2 bg-surface border border-surface-border rounded-xl font-semibold text-text-main"
+                  className="w-full min-h-[44px] p-2 bg-surface border border-surface-border rounded-xl font-semibold text-text-main"
                 />
               </div>
 
               <div>
-                <label className="block text-[11px] font-semibold text-text-muted mb-1">Dauer (Min)</label>
-                <select
+                <label htmlFor="fld-startlessonnowmodal-3" className="block text-[11px] font-semibold text-text-muted mb-1">Dauer (Min)</label>
+                <select id="fld-startlessonnowmodal-3"
                   value={durationMinutes}
                   onChange={(e) => setDurationMinutes(Number(e.target.value))}
-                  className="w-full min-h-[38px] p-2 bg-surface border border-surface-border rounded-xl font-semibold text-text-main"
+                  className="w-full min-h-[44px] p-2 bg-surface border border-surface-border rounded-xl font-semibold text-text-main"
                 >
                   <option value={30}>30 Min</option>
                   <option value={45}>45 Min</option>
@@ -686,11 +688,11 @@ export const StartLessonNowModal: React.FC<StartLessonNowModalProps> = ({ onClos
               </div>
 
               <div>
-                <label className="block text-[11px] font-semibold text-text-muted mb-1">Typ</label>
-                <select
+                <label htmlFor="fld-startlessonnowmodal-4" className="block text-[11px] font-semibold text-text-muted mb-1">Typ</label>
+                <select id="fld-startlessonnowmodal-4"
                   value={lessonType}
                   onChange={(e) => setLessonType(e.target.value as LessonType)}
-                  className="w-full min-h-[38px] p-2 bg-surface border border-surface-border rounded-xl font-semibold text-text-main"
+                  className="w-full min-h-[44px] p-2 bg-surface border border-surface-border rounded-xl font-semibold text-text-main"
                 >
                   <option value="online">Online (Zoom/Meet)</option>
                   <option value="offline">Präsenz (Offline)</option>
@@ -763,7 +765,7 @@ export const StartLessonNowModal: React.FC<StartLessonNowModalProps> = ({ onClos
                         <button
                           type="button"
                           onClick={() => setStudentAttendance(prev => ({ ...prev, [st.id]: 'present' }))}
-                          className={`min-h-[28px] px-2.5 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
+                          className={`min-h-[44px] px-2.5 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
                             currentAtt === 'present' 
                               ? 'bg-surface text-primary shadow-2xs' 
                               : 'text-text-muted hover:text-text-main'
@@ -775,7 +777,7 @@ export const StartLessonNowModal: React.FC<StartLessonNowModalProps> = ({ onClos
                         <button
                           type="button"
                           onClick={() => setStudentAttendance(prev => ({ ...prev, [st.id]: 'absent' }))}
-                          className={`min-h-[28px] px-2.5 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
+                          className={`min-h-[44px] px-2.5 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
                             currentAtt === 'absent' 
                               ? 'bg-surface text-rose-600 dark:text-rose-400 shadow-2xs' 
                               : 'text-text-muted hover:text-text-main'

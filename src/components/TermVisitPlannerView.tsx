@@ -219,21 +219,29 @@ export const TermVisitPlannerView: React.FC = () => {
   const handleToggleManualVisit = (slot: { teacherId: string; teacherName: string; gradeClass: string; periodNumber: number }) => {
     // S8-161: match the class too — same teacher/period/date for another
     // class is a different visit and must not be cancelled.
-    const isAlready = planResult.plannedVisits.some(v =>
+    const matchesSlot = (v: PlannedVisitRecord) =>
       v.date === manualTargetDayDateStr &&
       Number(v.periodNumber) === slot.periodNumber &&
       v.teacherId === slot.teacherId &&
-      v.gradeClass === slot.gradeClass
-    );
+      v.gradeClass === slot.gradeClass;
+    // FIX165-D (06 P3): a completed visit already occupies this slot —
+    // clicking must not add a duplicate planned visit beside it.
+    if (planResult.plannedVisits.some(v => matchesSlot(v) && v.status === 'completed')) {
+      triggerToast(_t('هذه الزيارة مكتملة بالفعل في هذا الموعد', 'This visit is already completed in this slot', 'Besuch bereits abgeschlossen'));
+      return;
+    }
+    // Completed/cancelled rows are not toggleable selections.
+    const existing = planResult.plannedVisits.find(v => matchesSlot(v) && v.status !== 'completed' && v.status !== 'cancelled');
 
     let updatedVisits: PlannedVisitRecord[] = [];
-    if (isAlready) {
-      updatedVisits = planResult.plannedVisits.filter(v => !(
-        v.date === manualTargetDayDateStr &&
-        Number(v.periodNumber) === slot.periodNumber &&
-        v.teacherId === slot.teacherId &&
-        v.gradeClass === slot.gradeClass
-      ));
+    if (existing) {
+      // Removing an AUTO visit must leave a cancelled tombstone, or
+      // regeneration recreates it and the deselection never sticks.
+      updatedVisits = existing.isManualOverride
+        ? planResult.plannedVisits.filter(v => v.id !== existing.id)
+        : planResult.plannedVisits.map(v => v.id === existing.id
+            ? { ...v, status: 'cancelled' as VisitPlannerStatus, isManualOverride: true }
+            : v);
       triggerToast(_t('تم إلغاء تحديد هذه الزيارة بنجاح', 'Visit deselected', 'Besuch entfernt'));
     } else {
       const pTiming = periodTimings.find(p => p.periodNumber === slot.periodNumber);
@@ -259,7 +267,16 @@ export const TermVisitPlannerView: React.FC = () => {
         notes: `زيارة صفية مخصصة يدوياً - ${slot.gradeClass}`
       };
 
-      updatedVisits = [...planResult.plannedVisits.filter(v => v.id !== newVisit.id), newVisit];
+      // One HOD, one visit per date+period; re-adding replaces a
+      // cancelled tombstone for the same slot.
+      const clash = planResult.plannedVisits.some(v =>
+        v.date === manualTargetDayDateStr && Number(v.periodNumber) === slot.periodNumber
+        && v.status !== 'cancelled' && !matchesSlot(v));
+      if (clash) {
+        triggerToast(_t('يوجد زيارة أخرى في نفس التاريخ والحصة', 'Another visit already occupies this date and period', 'Termin bereits belegt'));
+        return;
+      }
+      updatedVisits = [...planResult.plannedVisits.filter(v => v.id !== newVisit.id && !matchesSlot(v)), newVisit];
       triggerToast(_t(`تم تخصيص زيارة للمعلم (${slot.teacherName}) - صف (${slot.gradeClass}) 📅`, `Visit scheduled for ${slot.teacherName} (${slot.gradeClass}) 📅`, `Besuch eingeplant 📅`));
     }
 
@@ -404,18 +421,36 @@ export const TermVisitPlannerView: React.FC = () => {
   // Manual Reschedule Save
   const handleSaveReschedule = () => {
     if (!editingVisit || !newDate) return;
+    const clash = planResult.plannedVisits.some(v =>
+      v.id !== editingVisit.id && v.date === newDate
+      && Number(v.periodNumber) === newPeriod && v.status !== 'cancelled');
+    if (clash) {
+      triggerToast(_t('يوجد زيارة أخرى في نفس التاريخ والحصة', 'Another visit already occupies this date and period', 'Termin bereits belegt'));
+      return;
+    }
+    const newDayObj = parseLocalDate(newDate);
+    const newDayKey = isNaN(newDayObj.getTime()) ? editingVisit.dayKey : newDayObj.getDay().toString();
+    const WEEKDAY_NAMES_AR: Record<string, string> = { '0': 'الأحد', '1': 'الإثنين', '2': 'الثلاثاء', '3': 'الأربعاء', '4': 'الخميس', '5': 'الجمعة', '6': 'السبت' };
+    const WEEKDAY_NAMES_EN: Record<string, string> = { '0': 'Sunday', '1': 'Monday', '2': 'Tuesday', '3': 'Wednesday', '4': 'Thursday', '5': 'Friday', '6': 'Saturday' };
+    const pTiming = periodTimings.find(pt => pt.periodNumber === newPeriod);
 
-    // Update in plannedVisits
+    // Update in plannedVisits (weekday/times must follow the new slot;
+    // they used to keep describing the old date/period)
     const updatedVisits = planResult.plannedVisits.map(v => {
       if (v.id === editingVisit.id) {
         return {
           ...v,
           date: newDate,
           periodNumber: newPeriod,
+          dayKey: newDayKey,
+          weekdayNameAr: WEEKDAY_NAMES_AR[newDayKey],
+          weekdayNameEn: WEEKDAY_NAMES_EN[newDayKey],
+          startTime: pTiming?.startTime,
+          endTime: pTiming?.endTime,
           status: 'rescheduled' as VisitPlannerStatus,
           isManualOverride: true,
-          rescheduledFromDate: v.date,
-          rescheduledFromPeriod: v.periodNumber,
+          rescheduledFromDate: v.rescheduledFromDate || v.date,
+          rescheduledFromPeriod: v.rescheduledFromPeriod || v.periodNumber,
           notes: rescheduleNotes ? `${v.notes || ''} | ${rescheduleNotes}` : v.notes
         };
       }
@@ -633,11 +668,16 @@ export const TermVisitPlannerView: React.FC = () => {
               type="button"
               onClick={() => {
                 savePlanConfig({
+                  ...planResult.settings,
                   term: selectedTerm,
                   startDate,
                   endDate,
                   workingDays,
                   visitsPerTeacherPerClass: visitsPerClass,
+                  // Config save used to drop plannedVisits, erasing
+                  // every manual/rescheduled/cancelled decision.
+                  plannedVisits: planResult.plannedVisits,
+                  requirements: planResult.requirements,
                   lastGeneratedAt: new Date().toISOString()
                 });
                 triggerToast(_t('تم حفظ التعديلات وإعادة حساب وتوليد الخطة بنجاح 💾', 'Settings saved & visit plan recalculated successfully 💾', 'Einstellungen gespeichert 💾'));
@@ -725,7 +765,7 @@ export const TermVisitPlannerView: React.FC = () => {
           <select
             value={selectedTeacherFilter}
             onChange={(e) => setSelectedTeacherFilter(e.target.value)}
-            className="px-2 py-1 rounded-lg bg-surface-hover border border-surface-border text-xs font-bold text-text-main cursor-pointer"
+            className="min-h-[44px] max-w-full min-w-0 px-2 py-1 rounded-lg bg-surface-hover border border-surface-border text-xs font-bold text-text-main cursor-pointer"
           >
             <option value="all">{_t('جميع المعلمين', 'All Teachers', 'Alle Lehrer')}</option>
             {teachersList.map(t => (
@@ -736,7 +776,7 @@ export const TermVisitPlannerView: React.FC = () => {
           <select
             value={selectedStatusFilter}
             onChange={(e) => setSelectedStatusFilter(e.target.value)}
-            className="px-2 py-1 rounded-lg bg-surface-hover border border-surface-border text-xs font-bold text-text-main cursor-pointer"
+            className="min-h-[44px] max-w-full min-w-0 px-2 py-1 rounded-lg bg-surface-hover border border-surface-border text-xs font-bold text-text-main cursor-pointer"
           >
             <option value="all">{_t('جميع الحالات', 'All Statuses', 'Alle Status')}</option>
             <option value="completed">{_t('مكتملة', 'Completed', 'Abgeschlossen')}</option>
@@ -747,7 +787,7 @@ export const TermVisitPlannerView: React.FC = () => {
           <select
             value={selectedClassFilter}
             onChange={(e) => setSelectedClassFilter(e.target.value)}
-            className="px-2 py-1 rounded-lg bg-surface-hover border border-surface-border text-xs font-bold text-text-main cursor-pointer"
+            className="min-h-[44px] max-w-full min-w-0 px-2 py-1 rounded-lg bg-surface-hover border border-surface-border text-xs font-bold text-text-main cursor-pointer"
           >
             <option value="all">{_t('جميع الفصول', 'All Classes', 'Alle Klassen')}</option>
             {uniqueClasses.map(c => (
@@ -766,16 +806,16 @@ export const TermVisitPlannerView: React.FC = () => {
           </h3>
 
           <div className="overflow-x-auto">
-            <table className="w-full text-start border-collapse text-xs">
+            <table className="w-full min-w-[720px] text-start border-collapse text-xs">
               <thead>
                 <tr className="border-b border-surface-border text-text-muted font-extrabold text-[11px] text-start">
-                  <th className="p-2 text-start">#</th>
-                  <th className="p-2 text-start">{_t('التاريخ واليوم', 'Date & Day', 'Datum & Tag')}</th>
-                  <th className="p-2 text-start">{_t('الحصة والوقت', 'Period & Time', 'Stunde & Zeit')}</th>
-                  <th className="p-2 text-start">{_t('اسم المعلم', 'Teacher', 'Lehrer')}</th>
-                  <th className="p-2 text-start">{_t('الصف / الفصل', 'Grade / Class', 'Klasse')}</th>
-                  <th className="p-2 text-start">{_t('الحالة', 'Status', 'Status')}</th>
-                  <th className="p-2 text-center">{_t('إجراءات', 'Actions', 'Aktionen')}</th>
+                  <th scope="col" className="p-2 text-start">#</th>
+                  <th scope="col" className="p-2 text-start">{_t('التاريخ واليوم', 'Date & Day', 'Datum & Tag')}</th>
+                  <th scope="col" className="p-2 text-start">{_t('الحصة والوقت', 'Period & Time', 'Stunde & Zeit')}</th>
+                  <th scope="col" className="p-2 text-start">{_t('اسم المعلم', 'Teacher', 'Lehrer')}</th>
+                  <th scope="col" className="p-2 text-start">{_t('الصف / الفصل', 'Grade / Class', 'Klasse')}</th>
+                  <th scope="col" className="p-2 text-start">{_t('الحالة', 'Status', 'Status')}</th>
+                  <th scope="col" className="p-2 text-center">{_t('إجراءات', 'Actions', 'Aktionen')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-surface-border">
@@ -1103,15 +1143,20 @@ export const TermVisitPlannerView: React.FC = () => {
                       </div>
                     ) : (
                       periodTeacherSlots.map(slot => {
-                        const isSelected = planResult.plannedVisits.some(v => 
-                          v.date === manualTargetDayDateStr && 
-                          Number(v.periodNumber) === pNum && 
-                          v.teacherId === slot.teacherId
+                        // FIX165-D (06 P3): selected = same class and
+                        // a live (not cancelled/completed) visit, the
+                        // same predicate the toggle uses.
+                        const isSelected = planResult.plannedVisits.some(v =>
+                          v.date === manualTargetDayDateStr &&
+                          Number(v.periodNumber) === pNum &&
+                          v.teacherId === slot.teacherId &&
+                          v.gradeClass === slot.gradeClass &&
+                          v.status !== 'cancelled' && v.status !== 'completed'
                         );
 
                         return (
                           <div 
-                            key={`${slot.teacherId}_${pNum}`}
+                            key={`${slot.teacherId}_${pNum}_${slot.gradeClass}`}
                             onClick={() => handleToggleManualVisit({ ...slot, periodNumber: pNum })}
                             className={`p-2.5 rounded-xl border cursor-pointer transition-all flex items-center justify-between gap-2 select-none ${
                               isSelected
@@ -1205,16 +1250,16 @@ export const TermVisitPlannerView: React.FC = () => {
           </h3>
 
           <div className="overflow-x-auto">
-            <table className="w-full text-start border-collapse text-xs">
+            <table className="w-full min-w-[720px] text-start border-collapse text-xs">
               <thead>
                 <tr className="border-b border-surface-border text-text-muted font-extrabold text-[11px] text-start">
-                  <th className="p-2 text-start">#</th>
-                  <th className="p-2 text-start">{_t('المعلم', 'Teacher', 'Lehrer')}</th>
-                  <th className="p-2 text-start">{_t('الصف / الفصل', 'Grade / Class', 'Klasse')}</th>
-                  <th className="p-2 text-center">{_t('المطلوب', 'Required', 'Erforderlich')}</th>
-                  <th className="p-2 text-center">{_t('المنفذ', 'Completed', 'Erledigt')}</th>
-                  <th className="p-2 text-center">{_t('المجدول', 'Planned', 'Geplant')}</th>
-                  <th className="p-2 text-center">{_t('حالة التغطية', 'Coverage Status', 'Status')}</th>
+                  <th scope="col" className="p-2 text-start">#</th>
+                  <th scope="col" className="p-2 text-start">{_t('المعلم', 'Teacher', 'Lehrer')}</th>
+                  <th scope="col" className="p-2 text-start">{_t('الصف / الفصل', 'Grade / Class', 'Klasse')}</th>
+                  <th scope="col" className="p-2 text-center">{_t('المطلوب', 'Required', 'Erforderlich')}</th>
+                  <th scope="col" className="p-2 text-center">{_t('المنفذ', 'Completed', 'Erledigt')}</th>
+                  <th scope="col" className="p-2 text-center">{_t('المجدول', 'Planned', 'Geplant')}</th>
+                  <th scope="col" className="p-2 text-center">{_t('حالة التغطية', 'Coverage Status', 'Status')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-surface-border">
@@ -1252,7 +1297,7 @@ export const TermVisitPlannerView: React.FC = () => {
       {/* Manual Reschedule Modal */}
       {editingVisit && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-surface border border-surface-border rounded-2xl p-4 max-w-md w-full shadow-2xl space-y-3 animate-scale-up">
+          <div className="bg-surface border border-surface-border rounded-2xl p-4 max-w-md w-full shadow-2xl space-y-3 animate-scale-up max-h-[90dvh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-surface-border pb-2">
               <h3 className="font-extrabold text-xs text-text-main flex items-center gap-1.5">
                 <Edit3 className="w-4 h-4 text-primary" />
@@ -1328,7 +1373,7 @@ export const TermVisitPlannerView: React.FC = () => {
       {/* Recalculate Confirmation Modal */}
       {showRegenConfirm && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-surface border border-surface-border rounded-2xl p-4 max-w-md w-full shadow-2xl space-y-3 animate-scale-up">
+          <div className="bg-surface border border-surface-border rounded-2xl p-4 max-w-md w-full shadow-2xl space-y-3 animate-scale-up max-h-[90dvh] overflow-y-auto">
             <div className="flex items-center gap-2 text-primary border-b border-surface-border pb-2">
               <RefreshCw className="w-5 h-5" />
               <h3 className="font-extrabold text-xs text-text-main">{_t('إعادة جدول الخطة وحساب المواعيد', 'Recalculate Plan Schedule', 'Neu berechnen')}</h3>

@@ -50,8 +50,8 @@ export const RecentlyDeletedModal: React.FC = () => {
 
   return (
     <div ref={rootRef} className="fixed inset-0 z-50 flex items-end sm:items-center justify-center pt-[max(24px,env(safe-area-inset-top,24px))] bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-200 p-0 sm:p-4 pb-0">
-      <div 
-        className="w-full max-w-2xl bg-surface dark:bg-slate-800 rounded-lg shadow-2xl border border-surface-border dark:border-surface-border-soft overflow-hidden flex flex-col max-h-[85vh]"
+      <div role="dialog" aria-modal="true" aria-label={_t('سلة المحذوفات', 'Recently Deleted', 'Zuletzt gelöscht')} 
+        className="w-full max-w-2xl bg-surface dark:bg-slate-800 rounded-t-[28px] sm:rounded-2xl shadow-2xl border border-surface-border dark:border-surface-border-soft overflow-hidden flex flex-col max-h-[85dvh] pb-safe-bottom sm:pb-0"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -77,14 +77,14 @@ export const RecentlyDeletedModal: React.FC = () => {
                     clearRecentlyDeleted();
                   }
                 }}
-                className="px-2 py-1 sm:px-3 sm:py-1.5 text-[10px] sm:text-xs font-semibold text-primary hover:text-primary dark:text-primary hover:bg-primary-soft dark:hover:bg-primary-soft rounded-md sm:rounded-lg transition shrink-0"
+                className="min-h-[44px] inline-flex items-center px-2 py-1 sm:px-3 sm:py-1.5 text-[10px] sm:text-xs font-semibold text-primary hover:text-primary dark:text-primary hover:bg-primary-soft dark:hover:bg-primary-soft rounded-md sm:rounded-lg transition shrink-0"
               >
                 {_t('إفراغ السلة', 'Empty Trash', 'Papierkorb leeren')}
               </button>
             )}
             <button
               onClick={() => setIsRecentlyDeletedModalOpen(false)}
-              className="p-1 sm:p-1.5 rounded-lg text-text-muted/70 hover:text-slate-600 dark:hover:text-primary hover:bg-slate-200 dark:hover:bg-slate-700 transition shrink-0"
+              className="min-w-[44px] min-h-[44px] -my-1.5 inline-flex items-center justify-center rounded-lg text-text-muted/70 hover:text-slate-600 dark:hover:text-primary hover:bg-slate-200 dark:hover:bg-slate-700 transition shrink-0"
             >
               <X className="w-4 h-4 sm:w-5 sm:h-5" />
             </button>
@@ -95,7 +95,7 @@ export const RecentlyDeletedModal: React.FC = () => {
         <div className="flex items-center gap-1.5 sm:gap-2 px-3.5 py-2 sm:px-6 sm:py-3 border-b border-surface-border dark:border-surface-border-soft bg-background/50 dark:bg-surface/30 text-xs font-medium overflow-x-auto no-scrollbar shrink-0">
           <button
             onClick={() => setActiveType('all')}
-            className={`px-3 py-1.5 rounded-lg transition ${
+            className={`min-h-[44px] inline-flex items-center px-3 py-1.5 rounded-lg transition ${
               activeType === 'all'
                 ? 'bg-primary text-white font-semibold shadow-sm'
                 : 'text-text-muted hover:bg-slate-200 dark:hover:bg-slate-700'
@@ -105,7 +105,7 @@ export const RecentlyDeletedModal: React.FC = () => {
           </button>
           <button
             onClick={() => setActiveType('students')}
-            className={`px-3 py-1.5 rounded-lg transition ${
+            className={`min-h-[44px] inline-flex items-center px-3 py-1.5 rounded-lg transition ${
               activeType === 'students'
                 ? 'bg-primary text-white font-semibold shadow-sm'
                 : 'text-text-muted hover:bg-slate-200 dark:hover:bg-slate-700'
@@ -115,7 +115,7 @@ export const RecentlyDeletedModal: React.FC = () => {
           </button>
           <button
             onClick={() => setActiveType('groups')}
-            className={`px-3 py-1.5 rounded-lg transition ${
+            className={`min-h-[44px] inline-flex items-center px-3 py-1.5 rounded-lg transition ${
               activeType === 'groups'
                 ? 'bg-primary text-white font-semibold shadow-sm'
                 : 'text-text-muted hover:bg-slate-200 dark:hover:bg-slate-700'
@@ -125,7 +125,7 @@ export const RecentlyDeletedModal: React.FC = () => {
           </button>
           <button
             onClick={() => setActiveType('lessons')}
-            className={`px-3 py-1.5 rounded-lg transition ${
+            className={`min-h-[44px] inline-flex items-center px-3 py-1.5 rounded-lg transition ${
               activeType === 'lessons'
                 ? 'bg-primary text-white font-semibold shadow-sm'
                 : 'text-text-muted hover:bg-slate-200 dark:hover:bg-slate-700'
@@ -135,7 +135,7 @@ export const RecentlyDeletedModal: React.FC = () => {
           </button>
           <button
             onClick={() => setActiveType('payments')}
-            className={`px-3 py-1.5 rounded-lg transition ${
+            className={`min-h-[44px] inline-flex items-center px-3 py-1.5 rounded-lg transition ${
               activeType === 'payments'
                 ? 'bg-primary text-white font-semibold shadow-sm'
                 : 'text-text-muted hover:bg-slate-200 dark:hover:bg-slate-700'
@@ -146,7 +146,7 @@ export const RecentlyDeletedModal: React.FC = () => {
           {/* M42 (2026-12-06): trashed learning sets */}
           <button
             onClick={() => setActiveType('sets')}
-            className={`px-3 py-1.5 rounded-lg transition ${
+            className={`min-h-[44px] inline-flex items-center px-3 py-1.5 rounded-lg transition ${
               activeType === 'sets'
                 ? 'bg-primary text-white font-semibold shadow-sm'
                 : 'text-text-muted hover:bg-slate-200 dark:hover:bg-slate-700'
@@ -188,14 +188,14 @@ export const RecentlyDeletedModal: React.FC = () => {
                   <div className="flex items-center gap-2 shrink-0">
                     <button
                       onClick={() => restoreItem('student', item.id)}
-                      className="px-3 py-1.5 bg-primary-soft dark:bg-primary-soft text-primary dark:text-primary hover:bg-primary-soft dark:hover:bg-primary-soft text-xs font-semibold rounded-lg flex items-center gap-1.5 transition"
+                      className="min-h-[44px] px-3 py-1.5 bg-primary-soft dark:bg-primary-soft text-primary dark:text-primary hover:bg-primary-soft dark:hover:bg-primary-soft text-xs font-semibold rounded-lg flex items-center gap-1.5 transition"
                     >
                       <RefreshCw className="w-3.5 h-3.5" />
                       {_t('استعادة', 'Restore', 'Wiederherstellen')}
                     </button>
                     <button
                       onClick={() => confirmPermanentDelete('student', item.id, item.name)}
-                      className="p-1.5 text-text-muted/70 hover:text-primary dark:hover:text-primary rounded-lg transition"
+                      className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center p-1.5 text-text-muted/70 hover:text-primary dark:hover:text-primary rounded-lg transition"
                       title={_t('حذف نهائي', 'Delete permanently', 'Endgültig löschen')}
                     >
                       <X className="w-4 h-4" />
@@ -226,14 +226,14 @@ export const RecentlyDeletedModal: React.FC = () => {
                   <div className="flex items-center gap-2 shrink-0">
                     <button
                       onClick={() => restoreItem('group', item.id)}
-                      className="px-3 py-1.5 bg-primary-soft dark:bg-primary-soft text-primary dark:text-primary hover:bg-primary-soft dark:hover:bg-primary-soft text-xs font-semibold rounded-lg flex items-center gap-1.5 transition"
+                      className="min-h-[44px] px-3 py-1.5 bg-primary-soft dark:bg-primary-soft text-primary dark:text-primary hover:bg-primary-soft dark:hover:bg-primary-soft text-xs font-semibold rounded-lg flex items-center gap-1.5 transition"
                     >
                       <RefreshCw className="w-3.5 h-3.5" />
                       {_t('استعادة', 'Restore', 'Wiederherstellen')}
                     </button>
                     <button
                       onClick={() => confirmPermanentDelete('group', item.id, item.name)}
-                      className="p-1.5 text-text-muted/70 hover:text-primary dark:hover:text-primary rounded-lg transition"
+                      className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center p-1.5 text-text-muted/70 hover:text-primary dark:hover:text-primary rounded-lg transition"
                       title={_t('حذف نهائي', 'Delete permanently', 'Endgültig löschen')}
                     >
                       <X className="w-4 h-4" />
@@ -264,14 +264,14 @@ export const RecentlyDeletedModal: React.FC = () => {
                   <div className="flex items-center gap-2 shrink-0">
                     <button
                       onClick={() => restoreItem('lesson', item.id)}
-                      className="px-3 py-1.5 bg-primary-soft dark:bg-primary-soft text-primary dark:text-primary hover:bg-primary-soft dark:hover:bg-primary-soft text-xs font-semibold rounded-lg flex items-center gap-1.5 transition"
+                      className="min-h-[44px] px-3 py-1.5 bg-primary-soft dark:bg-primary-soft text-primary dark:text-primary hover:bg-primary-soft dark:hover:bg-primary-soft text-xs font-semibold rounded-lg flex items-center gap-1.5 transition"
                     >
                       <RefreshCw className="w-3.5 h-3.5" />
                       {_t('استعادة', 'Restore', 'Wiederherstellen')}
                     </button>
                     <button
                       onClick={() => confirmPermanentDelete('lesson', item.id, item.title)}
-                      className="p-1.5 text-text-muted/70 hover:text-primary dark:hover:text-primary rounded-lg transition"
+                      className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center p-1.5 text-text-muted/70 hover:text-primary dark:hover:text-primary rounded-lg transition"
                       title={_t('حذف نهائي', 'Delete permanently', 'Endgültig löschen')}
                     >
                       <X className="w-4 h-4" />
@@ -303,14 +303,14 @@ export const RecentlyDeletedModal: React.FC = () => {
                   <div className="flex items-center gap-2 shrink-0">
                     <button
                       onClick={() => restoreItem('payment', item.id)}
-                      className="px-3 py-1.5 bg-primary-soft dark:bg-primary-soft text-primary dark:text-primary hover:bg-primary-soft dark:hover:bg-primary-soft text-xs font-semibold rounded-lg flex items-center gap-1.5 transition"
+                      className="min-h-[44px] px-3 py-1.5 bg-primary-soft dark:bg-primary-soft text-primary dark:text-primary hover:bg-primary-soft dark:hover:bg-primary-soft text-xs font-semibold rounded-lg flex items-center gap-1.5 transition"
                     >
                       <RefreshCw className="w-3.5 h-3.5" />
                       {_t('استعادة', 'Restore', 'Wiederherstellen')}
                     </button>
                     <button
                       onClick={() => confirmPermanentDelete('payment', item.id, item.studentName)}
-                      className="p-1.5 text-text-muted/70 hover:text-primary dark:hover:text-primary rounded-lg transition"
+                      className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center p-1.5 text-text-muted/70 hover:text-primary dark:hover:text-primary rounded-lg transition"
                       title={_t('حذف نهائي', 'Delete permanently', 'Endgültig löschen')}
                     >
                       <X className="w-4 h-4" />
@@ -341,14 +341,14 @@ export const RecentlyDeletedModal: React.FC = () => {
                   <div className="flex items-center gap-2 shrink-0">
                     <button
                       onClick={() => restoreItem('set', item.id)}
-                      className="px-3 py-1.5 bg-primary-soft dark:bg-primary-soft text-primary dark:text-primary hover:bg-primary-soft dark:hover:bg-primary-soft text-xs font-semibold rounded-lg flex items-center gap-1.5 transition"
+                      className="min-h-[44px] px-3 py-1.5 bg-primary-soft dark:bg-primary-soft text-primary dark:text-primary hover:bg-primary-soft dark:hover:bg-primary-soft text-xs font-semibold rounded-lg flex items-center gap-1.5 transition"
                     >
                       <RefreshCw className="w-3.5 h-3.5" />
                       {_t('استعادة', 'Restore', 'Wiederherstellen')}
                     </button>
                     <button
                       onClick={() => confirmPermanentDelete('set', item.id, item.title)}
-                      className="p-1.5 text-text-muted/70 hover:text-primary dark:hover:text-primary rounded-lg transition"
+                      className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center p-1.5 text-text-muted/70 hover:text-primary dark:hover:text-primary rounded-lg transition"
                       title={_t('حذف نهائي', 'Delete permanently', 'Endgültig löschen')}
                     >
                       <X className="w-4 h-4" />

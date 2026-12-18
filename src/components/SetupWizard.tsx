@@ -32,6 +32,7 @@ import {
   removeDurablePendingRemoteItem
 } from '../hooks/useGoogleCloudWorkspaceSync';
 import { inAppToast } from '../shared/inAppDialog';
+import { copyText } from '../shared/clipboard';
 
 const PRESET_AVATARS = [
   { id: 'av_man_teacher', label: 'Herr (Teacher)', icon: '👨‍🏫' },
@@ -451,7 +452,9 @@ export const SetupWizard: React.FC = () => {
       const text = await file.text();
       const success = await importBackupFile(text);
       if (success) {
-        localStorage.setItem('dl_setup_completed', 'true');
+        // FIX165-E (24-7): a quota throw on this small flag must not
+        // misreport a successful restore as a failed read.
+        try { localStorage.setItem('dl_setup_completed', 'true'); } catch {}
         setIsOpen(false);
         inAppToast('أهلاً بك! تم استعادة بياناتك وجميع طلابك من ملف النسخ الاحتياطي بنجاح 🌟');
       } else {
@@ -622,8 +625,9 @@ export const SetupWizard: React.FC = () => {
       }
     }
 
-    // 7. Mark setup as completed
-    localStorage.setItem('dl_setup_completed', 'true');
+    // 7. Mark setup as completed (FIX165-E 24-7: quota-full
+    // localStorage must not trap finish after data was created).
+    try { localStorage.setItem('dl_setup_completed', 'true'); } catch {}
     
     // Celebration
     /* confetti removed */
@@ -1052,9 +1056,9 @@ export const SetupWizard: React.FC = () => {
                           <div className="flex items-center gap-1.5">
                             <button
                               type="button"
-                              onClick={() => {
+                              onClick={async () => {
                                 if (androidSigningInfo.apkSha1) {
-                                  navigator.clipboard?.writeText(androidSigningInfo.apkSha1);
+                                  if (!(await copyText(androidSigningInfo.apkSha1))) { if (triggerToast) triggerToast(_t('تعذّر النسخ — انسخ النص يدوياً', 'Copy failed — copy the text manually', 'Kopieren fehlgeschlagen – Text manuell kopieren')); return; }
                                   setShaCopiedField('sha1');
                                   setTimeout(() => setShaCopiedField(null), 2000);
                                 }
@@ -1141,9 +1145,9 @@ export const SetupWizard: React.FC = () => {
                         <div className="flex items-center gap-2">
                           <button
                             type="button"
-                            onClick={() => {
+                            onClick={async () => {
                               if (typeof window !== 'undefined') {
-                                navigator.clipboard?.writeText(window.location.hostname);
+                                if (!(await copyText(window.location.hostname))) { if (triggerToast) triggerToast(_t('تعذّر النسخ — انسخ النص يدوياً', 'Copy failed — copy the text manually', 'Kopieren fehlgeschlagen – Text manuell kopieren')); return; }
                                 setDomainCopied(true);
                                 setTimeout(() => setDomainCopied(false), 2000);
                               }

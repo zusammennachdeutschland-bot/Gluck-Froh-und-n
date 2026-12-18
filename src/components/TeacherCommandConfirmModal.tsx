@@ -824,13 +824,45 @@ export function buildTeacherCommandDetailLines(
         { label: 'ملاحظة', value: 'تحديث بيانات البورتال من بيانات الجهاز الآن' },
       ];
     case 'add_lesson': {
+      // army22 #8: resolve the SAME defaults the executor uses
+      // (execAddLesson: type = payload ?? group.type ?? 'online',
+      // duration = payload ?? group.lessonDurationMinutes ?? 60,
+      // amountDue from the group's pricing) and label defaulted
+      // values — the old card said أونلاين for an offline group and
+      // hid duration/price entirely.
+      const group = typeof p.groupId === 'string' ? ctx?.groups?.find((g) => g.id === p.groupId) : undefined;
+      const resolvedType = p.type === 'offline' || p.type === 'online' ? p.type : group?.type ?? 'online';
+      const typeDefaulted = p.type !== 'offline' && p.type !== 'online';
+      const resolvedDuration = typeof p.durationMinutes === 'number'
+        ? p.durationMinutes
+        : group?.lessonDurationMinutes ?? 60;
+      const perLesson = group
+        ? group.paymentCycle === 'per_lesson' || group.paymentModel === 'per_session' || (group.sessionCount ?? 4) <= 1
+        : false;
+      const amountDue = group
+        ? perLesson
+          ? group.pricePerSession || 0
+          : Math.round((group.monthlyPackagePrice || 0) / (group.sessionCount || 4))
+        : null;
       const lines: CommandDetailLine[] = [
         { label: 'المجموعة', value: groupName(ctx, p.groupId) },
         { label: 'التاريخ', value: str(p.date) },
         { label: 'الوقت', value: str(p.time) },
-        { label: 'النوع', value: p.type === 'offline' ? 'حضوري' : 'أونلاين' },
+        {
+          label: 'النوع',
+          value: `${resolvedType === 'offline' ? 'حضوري' : 'أونلاين'}${typeDefaulted ? ' (من إعدادات المجموعة)' : ''}`,
+        },
+        {
+          label: 'المدة',
+          value: `${resolvedDuration} دقيقة${typeof p.durationMinutes !== 'number' ? ' (من إعدادات المجموعة)' : ''}`,
+        },
       ];
-      if (typeof p.durationMinutes === 'number') lines.push({ label: 'المدة', value: `${p.durationMinutes} دقيقة` });
+      if (amountDue !== null) {
+        lines.push({
+          label: 'المبلغ المستحق',
+          value: amountDue > 0 ? `${amountDue} جنيه` : '0 جنيه (لا سعر محدد للمجموعة)',
+        });
+      }
       if (typeof p.studentId === 'string') lines.push({ label: 'الطالب', value: studentName(ctx, p.studentId) });
       if (typeof p.title === 'string' && p.title.trim()) lines.push({ label: 'العنوان', value: str(p.title) });
       return lines;

@@ -491,7 +491,7 @@ export const TodaysProgressTimeline: React.FC = () => {
         }
         return true;
       })
-      .sort((a, b) => normalizeDateToISO(b.date).localeCompare(normalizeDateToISO(a.date)) || a.time.localeCompare(b.time));
+      .sort((a, b) => normalizeDateToISO(b.date).localeCompare(normalizeDateToISO(a.date)) || (normalizeTime(a.time) || a.time).localeCompare(normalizeTime(b.time) || b.time));
   }, [lessons, todayStr, dismissedDashboardLessonIds]);
 
   // 2. TODAY'S LESSONS: Resilient shared helper getLessonsForDate (projects recurring groups + normalizes dates/times)
@@ -613,7 +613,7 @@ export const TodaysProgressTimeline: React.FC = () => {
   };
 
   return (
-    <div className="space-y-1.5">
+    <div className="space-y-2.5">
       {/* SECTION 2: PAST PENDING LESSONS (Collapsible by default) */}
       {pendingPastLessons.length > 0 && (
         <div className="bg-primary-soft dark:bg-primary-soft border border-primary-border dark:border-primary-border rounded-xl shadow-2xs overflow-hidden transition-all">
@@ -621,7 +621,7 @@ export const TodaysProgressTimeline: React.FC = () => {
             type="button"
             onClick={() => setIsPastPendingExpanded(prev => !prev)}
             aria-expanded={isPastPendingExpanded}
-            className="w-full p-2 sm:p-2.5 flex items-center justify-between gap-1.5 text-left cursor-pointer hover:bg-primary/5 dark:hover:bg-primary/10 transition-colors"
+            className="w-full px-2.5 py-2 flex items-center justify-between gap-1.5 text-left cursor-pointer hover:bg-primary/5 dark:hover:bg-primary/10 transition-colors"
           >
             <div className="flex items-center gap-1.5 min-w-0">
               <span className="text-[11px] font-black uppercase text-primary dark:text-primary tracking-wider flex items-center gap-1.5 truncate">
@@ -810,7 +810,7 @@ export const TodaysProgressTimeline: React.FC = () => {
 
       {/* SECTION 1: TODAY'S LESSONS */}
       {totalCount === 0 ? (
-        <div className="bg-surface border border-surface-border rounded-xl p-2 sm:p-2.5 shadow-2xs space-y-1">
+        <div className="bg-surface border border-surface-border rounded-xl p-2.5 shadow-2xs space-y-1">
           <div className="flex items-center justify-between text-xs">
             <span className="font-bold text-text-main flex items-center gap-1.5">
               <Clock className="w-3.5 h-3.5 text-primary" />
@@ -825,12 +825,12 @@ export const TodaysProgressTimeline: React.FC = () => {
           </p>
         </div>
       ) : (
-        <div className="bg-surface border border-surface-border rounded-xl p-1.5 sm:p-2 shadow-2xs space-y-1.5">
+        <div className="bg-surface border border-surface-border rounded-xl p-2.5 shadow-2xs space-y-1.5">
           {/* Timeline Header */}
-          <div className="flex items-center justify-between gap-1.5 sm:gap-2 whitespace-nowrap px-0.5">
+          <div className="flex items-center justify-between gap-1.5 sm:gap-2">
             <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
               <Clock className="w-3.5 h-3.5 text-primary dark:text-primary shrink-0" />
-              <h3 className="text-xs font-black uppercase tracking-wider text-slate-800 dark:text-slate-200 whitespace-nowrap">
+              <h3 className="text-xs font-black uppercase tracking-wider text-slate-800 dark:text-slate-200 truncate">
                 {t('todays_lessons_title')}
               </h3>
               <span 
@@ -1114,10 +1114,10 @@ export const TodaysProgressTimeline: React.FC = () => {
                         if (isOnlineLesson && zoomStatus?.shouldWarn) {
                           const warnText =
                             zoomStatus.status === 'needs_update'
-                              ? _t('رابط Zoom لهذا الموعد يحتاج تحديث من إدارة Zoom', 'This slot’s Zoom link needs an update in Zoom Manager')
+                              ? _t('رابط Zoom لهذا الموعد يحتاج تحديث من إدارة Zoom', 'This slot’s Zoom link needs an update in Zoom Manager', 'Der Zoom-Link für diesen Termin muss im Zoom-Manager aktualisiert werden')
                               : zoomStatus.status === 'error'
-                              ? _t('فشلت مزامنة Zoom لهذا الموعد — أعد المزامنة أولاً', 'Zoom sync failed for this slot — resync first')
-                              : _t('رابط Zoom غير متزامن لهذا الموعد — زامن من إدارة Zoom', 'Zoom link not synced for this slot — sync in Zoom Manager');
+                              ? _t('فشلت مزامنة Zoom لهذا الموعد — أعد المزامنة أولاً', 'Zoom sync failed for this slot — resync first', 'Zoom-Synchronisierung für diesen Termin fehlgeschlagen – zuerst erneut synchronisieren')
+                              : _t('رابط Zoom غير متزامن لهذا الموعد — زامن من إدارة Zoom', 'Zoom link not synced for this slot — sync in Zoom Manager', 'Zoom-Link für diesen Termin nicht synchronisiert – im Zoom-Manager synchronisieren');
                           return (
                             <button
                               type="button"

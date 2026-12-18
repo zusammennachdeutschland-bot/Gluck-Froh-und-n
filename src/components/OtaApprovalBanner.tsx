@@ -61,7 +61,7 @@ export const OtaApprovalBanner: React.FC = () => {
       // inset to the content column; bottom drops to 1.5rem there
       // (no dock to clear). Minimized sidebar (w-20) just leaves a
       // gap — never an overlap.
-      className="fixed inset-x-2.5 md:rtl:right-[calc(16rem+0.625rem)] xl:rtl:right-[calc(18rem+0.625rem)] md:ltr:left-[calc(16rem+0.625rem)] xl:ltr:left-[calc(18rem+0.625rem)] bottom-[calc(5.75rem+env(safe-area-inset-bottom,0px))] md:bottom-6 z-50 shadow-lg flex items-center gap-2 rounded-xl border border-primary-border bg-surface px-3 py-2"
+      className="fixed inset-x-2.5 md:rtl:right-[calc(16rem+0.625rem)] xl:rtl:right-[calc(18rem+0.625rem)] md:ltr:left-[calc(16rem+0.625rem)] xl:ltr:left-[calc(18rem+0.625rem)] bottom-[calc(5.75rem+env(safe-area-inset-bottom,0px))] md:bottom-6 z-[35] shadow-lg flex items-center gap-2 rounded-xl border border-primary-border bg-surface px-3 py-2"
       style={{
         backgroundImage:
           'linear-gradient(var(--primary-soft), var(--primary-soft))',
