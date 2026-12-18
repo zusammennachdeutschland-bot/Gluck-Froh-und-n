@@ -908,7 +908,7 @@ async function callNativeOrElectronZoomBridge(
   }
 }
 
-async function callZoomProxyJson(
+async function callZoomProxyJsonOnce(
   path: string,
   init: RequestInit = {}
 ): Promise<{
@@ -985,6 +985,26 @@ async function callZoomProxyJson(
       error: redactZoomSecrets(err?.message || 'Unable to reach Zoom backend proxy.')
     };
   }
+}
+
+/**
+ * Judy 2026-12-18: free Zoom host has no cloud recording; asking
+ * for autoRecording:'cloud' made the WHOLE create/PATCH (resync)
+ * fail with "Cloud recording is not available for host". Retry
+ * once without cloud recording so schedule/topic resync succeeds;
+ * Grain still records via its own bot.
+ */
+async function callZoomProxyJson(path: string, init: RequestInit = {}) {
+  const first = await callZoomProxyJsonOnce(path, init);
+  const bodyText = typeof init.body === 'string' ? init.body : '';
+  if (first.ok || !/cloud recording is not available/i.test(first.error || '')
+      || !bodyText.includes('"cloud"')) return first;
+  try {
+    const body = JSON.parse(bodyText);
+    if (body.autoRecording !== 'cloud') return first;
+    delete body.autoRecording;
+    return await callZoomProxyJsonOnce(path, { ...init, body: JSON.stringify(body) });
+  } catch { return first; }
 }
 
 export async function getZoomConnectionStatus(): Promise<ZoomUiMetaState> {

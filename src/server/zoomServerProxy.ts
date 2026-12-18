@@ -1300,7 +1300,7 @@ export function registerZoomServerRoutes(
       }
     };
 
-    const apiRes = await performZoomFetchWithTokenRefresh(
+    let apiRes = await performZoomFetchWithTokenRefresh(
       authResult.uid, creds, tokenRes.accessToken,
       `${ZOOM_API_BASE_URL}/users/me/meetings`,
       {
@@ -1309,6 +1309,17 @@ export function registerZoomServerRoutes(
         body: JSON.stringify(meetingBody)
       }
     );
+    // Free host: no cloud recording — retry without it instead of failing create.
+    if ((apiRes.status < 200 || apiRes.status >= 300)
+        && /cloud recording is not available/i.test(apiRes.bodyText || '')
+        && meetingBody.settings.auto_recording === 'cloud') {
+      const retryBody = { ...meetingBody, settings: { ...meetingBody.settings, auto_recording: 'none' } };
+      apiRes = await performZoomFetchWithTokenRefresh(
+        authResult.uid, creds, tokenRes.accessToken,
+        `${ZOOM_API_BASE_URL}/users/me/meetings`,
+        { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify(retryBody) });
+    }
 
     if (apiRes.status < 200 || apiRes.status >= 300) {
       let msg = `Zoom API error (HTTP ${apiRes.status})`;
@@ -1557,7 +1568,7 @@ export function registerZoomServerRoutes(
     }
     if (Object.keys(patchBody.settings).length === 0) delete patchBody.settings;
 
-    const apiRes = await performZoomFetchWithTokenRefresh(
+    let apiRes = await performZoomFetchWithTokenRefresh(
       authResult.uid, creds, tokenRes.accessToken,
       `${ZOOM_API_BASE_URL}/meetings/${encodeURIComponent(meetingId)}${occurrenceQs}`,
       {
@@ -1566,6 +1577,19 @@ export function registerZoomServerRoutes(
         body: JSON.stringify(patchBody)
       }
     );
+    // Free host: cloud recording unavailable must not block resync.
+    if ((apiRes.status < 200 || apiRes.status >= 300)
+        && /cloud recording is not available/i.test(apiRes.bodyText || '')
+        && patchBody.settings?.auto_recording === 'cloud') {
+      const retryBody = { ...patchBody, settings: { ...patchBody.settings } };
+      delete retryBody.settings.auto_recording;
+      if (Object.keys(retryBody.settings).length === 0) delete retryBody.settings;
+      apiRes = await performZoomFetchWithTokenRefresh(
+        authResult.uid, creds, tokenRes.accessToken,
+        `${ZOOM_API_BASE_URL}/meetings/${encodeURIComponent(meetingId)}${occurrenceQs}`,
+        { method: 'PATCH', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify(retryBody) });
+    }
 
     if (apiRes.status < 200 || apiRes.status >= 300) {
       let msg = `Zoom PATCH error (HTTP ${apiRes.status})`;
