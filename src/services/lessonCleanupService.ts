@@ -98,9 +98,34 @@ function readPrunedIdsFromLocalStorageKey(key: string): Set<string> {
  * so this unions both localStorage copies: the storage-service key
  * (which storage.setItem mirrors to localStorage) and the legacy key.
  */
+// R20-sync15: in-memory copy of the tombstone set. When localStorage is
+// full both LS mirrors silently fail and only the IndexedDB write lands,
+// but sync readers only read LS — new ids were invisible and a caller
+// re-reading + re-persisting wrote the OLD set over the queued IDB copy.
+// Writers update memory first; readers union it; a one-shot async
+// hydration merges the IndexedDB copy into memory after boot.
+let memoryPrunedIds: Set<string> | null = null;
+let prunedHydrationStarted = false;
+export function hydratePrunedLessonIds(): Promise<Set<string>> {
+  if (!prunedHydrationStarted) {
+    prunedHydrationStarted = true;
+    return storage.getItem(PRUNED_LESSON_IDS_STORAGE_KEY)
+      .then((v: any) => {
+        const arr = typeof v === 'string' ? (() => { try { return JSON.parse(v); } catch { return []; } })() : v;
+        if (Array.isArray(arr)) {
+          if (!memoryPrunedIds) memoryPrunedIds = new Set();
+          for (const id of arr) if (typeof id === 'string') memoryPrunedIds.add(id);
+        }
+        return getPrunedLessonIds();
+      })
+      .catch(() => getPrunedLessonIds());
+  }
+  return Promise.resolve(getPrunedLessonIds());
+}
 export function getPrunedLessonIds(): Set<string> {
-  if (typeof window === 'undefined') return new Set();
-  const merged = new Set<string>();
+  if (typeof window === 'undefined') return new Set(memoryPrunedIds ?? []);
+  if (!prunedHydrationStarted) void hydratePrunedLessonIds();
+  const merged = new Set<string>(memoryPrunedIds ?? []);
   for (const id of readPrunedIdsFromLocalStorageKey(PRUNED_LESSON_IDS_STORAGE_KEY)) merged.add(id);
   for (const id of readPrunedIdsFromLocalStorageKey(PRUNED_LESSON_IDS_KEY)) merged.add(id);
   return merged;
@@ -115,6 +140,9 @@ export function getPrunedLessonIds(): Set<string> {
  * localStorage mirrors are already durable for this tick.
  */
 function writePrunedLessonIds(next: Set<string>): void {
+  // R20-sync15: memory first — sync readers see the new set even when
+  // every localStorage mirror throws quota.
+  memoryPrunedIds = new Set(next);
   const arr = Array.from(next);
   try {
     localStorage.setItem(PRUNED_LESSON_IDS_STORAGE_KEY, JSON.stringify(arr));

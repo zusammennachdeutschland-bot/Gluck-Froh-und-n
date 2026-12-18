@@ -365,6 +365,17 @@ export function formatCountdown(ms: number, short = false): string {
   return `${String(h).padStart(2, '0')}:${mm}:${ss}`;
 }
 
+/** "02:14" hours:minutes, rounded UP to the minute (pass4 P3-7:
+ * the prayer card's aria-label used the per-second countdown, so
+ * its accessible name changed — and could re-announce — every
+ * second while focused; minute granularity keeps the meaning). */
+export function formatCountdownMinutes(ms: number): string {
+  const totalMinutes = Math.max(1, Math.ceil(Math.max(0, ms) / 60000));
+  const h = Math.floor(totalMinutes / 60);
+  const m = totalMinutes % 60;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+}
+
 /** Cairo wall-clock "05:09" (24h, Latin digits). */
 export function formatPrayerTime24(time: Date): string {
   const minutes = cairoMinutesOfDay(time);

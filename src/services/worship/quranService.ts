@@ -431,14 +431,42 @@ function defaultCache(): QuranCacheAdapter {
   return sharedCache;
 }
 
+export const QURAN_FETCH_TIMEOUT_MS = 15000;
+/** Pass3 P3-3: a hung/blocked IndexedDB read must not freeze the
+ * load before the (already timed-out) network fetch even starts. */
+export const QURAN_CACHE_TIMEOUT_MS = 3000;
+
 export interface FetchSurahOptions {
   edition?: string;
+  /** Abort the network fetch after this long (review20 P3-11). */
+  timeoutMs?: number;
   /** Injectable for tests; defaults to global fetch. */
   fetchFn?: typeof fetch;
   /** Injectable for tests; defaults to the IndexedDB cache. Pass null to disable caching. */
   cache?: QuranCacheAdapter | null;
   /** Skip the cache read (still writes the fresh copy). */
   forceRefresh?: boolean;
+  /** Give up on the cache read after this long (pass3 P3-3). */
+  cacheTimeoutMs?: number;
+}
+
+// Pass4 P3-8: in-flight dedupe. The Quran section fetches the browsed
+// surah and the current ayah concurrently; when they are the same
+// surah (the normal entry case) both missed cache together = two
+// identical network fetches + two IndexedDB writes. Concurrent calls
+// for the same cache key now share one promise. Fetch/cache identity
+// is part of the key so injected test doubles never cross-contaminate.
+const inFlightSurahs = new Map<string, Promise<SurahText>>();
+const identityIds = new WeakMap<object, number>();
+let nextIdentityId = 1;
+function identityId(obj: object | null | undefined): string {
+  if (!obj) return 'none';
+  let id = identityIds.get(obj);
+  if (id === undefined) {
+    id = nextIdentityId++;
+    identityIds.set(obj, id);
+  }
+  return String(id);
 }
 
 /**
@@ -449,13 +477,44 @@ export async function fetchSurahAyahs(
   surah: number,
   options: FetchSurahOptions = {},
 ): Promise<SurahText> {
+  assertSurah(surah);
+  const edition = options.edition ?? QURAN_TEXT_EDITION;
+  const cache = options.cache === undefined ? defaultCache() : options.cache;
+  const dedupeKey = [
+    cacheKey(surah, edition),
+    options.forceRefresh ? 'refresh' : 'normal',
+    identityId(cache),
+    identityId(options.fetchFn),
+  ].join('|');
+  const existing = inFlightSurahs.get(dedupeKey);
+  if (existing) return existing;
+  const promise = fetchSurahAyahsInternal(surah, options)
+    .finally(() => {
+      if (inFlightSurahs.get(dedupeKey) === promise) {
+        inFlightSurahs.delete(dedupeKey);
+      }
+    });
+  inFlightSurahs.set(dedupeKey, promise);
+  return promise;
+}
+
+async function fetchSurahAyahsInternal(
+  surah: number,
+  options: FetchSurahOptions = {},
+): Promise<SurahText> {
   const meta = assertSurah(surah);
   const edition = options.edition ?? QURAN_TEXT_EDITION;
   const cache = options.cache === undefined ? defaultCache() : options.cache;
   const key = cacheKey(surah, edition);
 
   if (cache && !options.forceRefresh) {
-    const cached = await cache.get(key).catch(() => null);
+    const cached = await Promise.race([
+      cache.get(key).catch(() => null),
+      new Promise<null>((resolve) => {
+        setTimeout(() => resolve(null),
+          options.cacheTimeoutMs ?? QURAN_CACHE_TIMEOUT_MS);
+      }),
+    ]);
     if (cached) {
       try {
         return { surah: meta, ayahs: parseAlQuranCloudSurahResponse(cached, surah), source: 'cache' };
@@ -468,15 +527,34 @@ export async function fetchSurahAyahs(
   const fetchFn = options.fetchFn ?? (typeof fetch !== 'undefined' ? fetch : null);
   if (!fetchFn) throw new QuranOfflineError();
   let json: unknown;
+  // Review20 P3-11: a hung network used to leave "بيحمّل…" forever.
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller
+    ? setTimeout(() => controller.abort(), options.timeoutMs ?? QURAN_FETCH_TIMEOUT_MS)
+    : null;
   try {
-    const res = await fetchFn(alQuranCloudSurahUrl(surah, edition));
+    const res = await fetchFn(
+      alQuranCloudSurahUrl(surah, edition),
+      controller ? { signal: controller.signal } : undefined,
+    );
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     json = await res.json();
   } catch {
     throw new QuranOfflineError();
+  } finally {
+    if (timer) clearTimeout(timer);
   }
-  const ayahs = parseAlQuranCloudSurahResponse(json, surah);
-  if (cache) await cache.set(key, json).catch(() => undefined);
+  let ayahs: QuranAyah[];
+  try {
+    ayahs = parseAlQuranCloudSurahResponse(json, surah);
+  } catch {
+    // Parse/validation failures surface in Arabic, never raw English.
+    throw new QuranOfflineError(
+      'وصلت بيانات غير سليمة من مصدر القرآن. جرّب تاني بعد شوية.',
+    );
+  }
+  // Cache write must not delay already-fetched text (hung IndexedDB).
+  if (cache) void cache.set(key, json).catch(() => undefined);
   return { surah: meta, ayahs, source: 'network' };
 }
 
@@ -505,7 +583,7 @@ export interface QuranReadingState {
   /** Completed khatmas (full readings). */
   khatmas: number;
   daily: {
-    /** Local `YYYY-MM-DD` the count belongs to. */
+    /** Cairo `YYYY-MM-DD` the count belongs to. */
     date: string;
     /** Ayahs marked read that day. */
     count: number;
@@ -536,10 +614,17 @@ export interface QuranStorageLike {
   setItem(key: string, value: string): void;
 }
 
+/** Cairo day (review20 P3-12): daily wird count shares the race day. */
 function localDateKey(now: Date): string {
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
-  return `${now.getFullYear()}-${m}-${d}`;
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit',
+    }).format(now);
+  } catch {
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    const d = String(now.getDate()).padStart(2, '0');
+    return `${now.getFullYear()}-${m}-${d}`;
+  }
 }
 
 export function emptyQuranReadingState(now: Date = new Date()): QuranReadingState {

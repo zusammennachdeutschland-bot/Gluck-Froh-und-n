@@ -45,6 +45,7 @@ import { runBulkPublish } from '../shared/bulkPublish';
 import {
   buildNoticePaymentInput,
   shouldSkipNoticeAsAlreadyRecorded,
+  isParentPortalPartialError,
   listParentPaymentNotices,
   markParentPaymentNoticeHandled,
   syncLocalParentPortalTokens,
@@ -365,7 +366,15 @@ export const ParentPortalManagementPage: React.FC = () => {
           : _t('تم إنشاء الرابط — سيتم نشر البيانات تلقائياً', 'Link created — data will publish automatically', 'Link erstellt — Daten werden automatisch veröffentlicht')
       );
     } catch (err: any) {
-      toast(err?.message || _t('تعذر إنشاء الرابط', 'Could not create link', 'Link konnte nicht erstellt werden'));
+      if (isParentPortalPartialError(err)) {
+        // Review20 pass2 #15: the link IS live — publish it and warn
+        // about the old duplicate instead of claiming creation failed.
+        const { ok } = await publishNow(studentId, err.token);
+        if (!ok) requestPortalRepublish();
+        toast(err.message);
+      } else {
+        toast(err?.message || _t('تعذر إنشاء الرابط', 'Could not create link', 'Link konnte nicht erstellt werden'));
+      }
     } finally {
       setBusyId(null);
       void refresh();
@@ -484,7 +493,15 @@ export const ParentPortalManagementPage: React.FC = () => {
         const { ok } = await publishNow(s.id, token);
         if (!ok) publishFailed = true;
       } catch (err) {
-        console.warn('Parent portal: create-all failed for', s.id, err);
+        if (isParentPortalPartialError(err)) {
+          // Link live, old duplicate still live too — count + publish.
+          done += 1;
+          const { ok } = await publishNow(s.id, err.token);
+          if (!ok) publishFailed = true;
+          console.warn('Parent portal: create-all partial for', s.id, err.message);
+        } else {
+          console.warn('Parent portal: create-all failed for', s.id, err);
+        }
       }
     }
     if (publishFailed) requestPortalRepublish();
@@ -564,21 +581,62 @@ export const ParentPortalManagementPage: React.FC = () => {
     students: { id: string; name: string }[];
   }) => {
     const ids = group.students.map((s) => s.id);
+    // Review20 P3-3(a): a family link covers at most 8 students
+    // (firestore.rules). Say so BEFORE creating tokens for everyone —
+    // the old flow created all tokens, then died permission-denied
+    // and misdiagnosed it as unpublished rules.
+    if (ids.length > 8) {
+      toast(
+        _t(
+          `رابط العائلة الواحد بيغطي 8 طلاب بالكتير، ودول ${ids.length} طالب على نفس رقم ولي الأمر — لو الرقم غلط عند حد فيهم عدّله الأول، أو قسّمهم على رابطين.`,
+          `One family link covers at most 8 students, and ${ids.length} share this parent phone — fix a wrong number first, or split them across two links.`,
+          `Ein Familienlink deckt höchstens 8 Schüler ab, hier sind es ${ids.length} mit derselben Elternnummer.`
+        )
+      );
+      return;
+    }
     setBusyId(ids[0]);
     setConfirmSiblingKey(null);
+    // Review20 pass2 #15: one sibling's failure (incl. a partial merge
+    // whose family link landed but old link would not revoke) must not
+    // stop merging the rest or skip snapshot publishing. Collect every
+    // failure, finish the loop, publish, then toast honestly.
+    const mergeWarnings: string[] = [];
     try {
       // Every child needs a token first; the first child's token is kept.
       const tokensById = new Map<string, string>();
       for (const id of ids) {
         const existing = tokensByStudent.get(id);
-        tokensById.set(id, existing && !existing.revoked ? existing.token : await createFor(id));
+        if (existing && !existing.revoked) {
+          tokensById.set(id, existing.token);
+          continue;
+        }
+        try {
+          tokensById.set(id, await createFor(id));
+        } catch (err: any) {
+          if (isParentPortalPartialError(err)) {
+            tokensById.set(id, err.token);
+            mergeWarnings.push(err.message);
+          } else {
+            mergeWarnings.push(err?.message || 'تعذر إنشاء رابط لأحد الإخوات.');
+          }
+        }
       }
-      const keepToken = tokensById.get(ids[0])!;
+      const keepToken = tokensById.get(ids[0]);
+      if (!keepToken) {
+        throw new Error(mergeWarnings[0] || 'تعذر إنشاء الرابط العائلي — حاول مرة أخرى.');
+      }
       // Merge every other child's token into the kept one.
       for (let i = 1; i < ids.length; i += 1) {
-        const mergeToken = tokensById.get(ids[i])!;
-        if (mergeToken !== keepToken) {
+        const mergeToken = tokensById.get(ids[i]);
+        if (!mergeToken || mergeToken === keepToken) continue;
+        try {
           await mergeFamily(keepToken, mergeToken, ids);
+        } catch (err: any) {
+          // Partial = this sibling IS on the family link, old link
+          // still live. Non-partial = this sibling did not merge.
+          // Either way: keep going with the remaining siblings.
+          mergeWarnings.push(err?.message || 'تعذر دمج أحد الإخوات.');
         }
       }
       // Publish snapshots for every child now, so the parent picker shows
@@ -609,11 +667,17 @@ export const ParentPortalManagementPage: React.FC = () => {
       }
       await refresh();
       toast(
-        _t(
-          `تم — ${group.students.map((s) => s.name).join(' و ')} بقوا على رابط واحد`,
-          'Done — the siblings now share one link',
-          'Fertig — die Geschwister teilen jetzt einen Link'
-        )
+        mergeWarnings.length > 0
+          ? _t(
+              `الدمج تم جزئياً — ${mergeWarnings.join(' ')}`,
+              `Merge partially done — ${mergeWarnings.join(' ')}`,
+              `Zusammenführung teilweise fertig — ${mergeWarnings.join(' ')}`
+            )
+          : _t(
+              `تم — ${group.students.map((s) => s.name).join(' و ')} بقوا على رابط واحد`,
+              'Done — the siblings now share one link',
+              'Fertig — die Geschwister teilen jetzt einen Link'
+            )
       );
     } catch (err: any) {
       const code = String(err?.code || '');
@@ -859,7 +923,7 @@ export const ParentPortalManagementPage: React.FC = () => {
       {/* S13 (sixth pass): token/snapshot state on this page comes from
           Firestore, not from P2P — show its staleness when offline or
           when the last successful read is over an hour old. */}
-      <MirrorPortalStalenessNote />
+      <MirrorPortalStalenessNote scope="portal" />
       <div className="p-3 bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl space-y-1.5">
         <div className="flex items-center gap-2">
           <ShieldCheck className="w-5 h-5 text-primary" />
@@ -1002,7 +1066,6 @@ export const ParentPortalManagementPage: React.FC = () => {
               title={_t('تحديث', 'Refresh', 'Aktualisieren')} aria-label={_t('تحديث', 'Refresh', 'Aktualisieren')} className={btnIcon}
             >
               <RefreshCw className="w-3.5 h-3.5" />
-              {_t('تحديث', 'Refresh', 'Aktualisieren')}
             </button>
           </div>
           <p className="text-[11px] font-bold text-amber-700 dark:text-amber-400 leading-relaxed">
@@ -1132,7 +1195,7 @@ export const ParentPortalManagementPage: React.FC = () => {
           {_t('لا يوجد طلاب مطابقون للفلتر.', 'No students match this filter.', 'Keine Schüler für diesen Filter.')}
         </p>
       ) : (
-        <div className="space-y-2.5">{visibleStudents.map(renderStudentRow)}</div>
+        <div className="grid grid-cols-1 lg:grid-cols-2 2xl:grid-cols-3 gap-2.5 items-start">{visibleStudents.map(renderStudentRow)}</div>
       )}
 
       {archivedStudents.length > 0 ? (
@@ -1140,7 +1203,7 @@ export const ParentPortalManagementPage: React.FC = () => {
           <h3 className="text-[11px] font-black uppercase tracking-wider text-slate-400 mb-2">
             {_t('طلاب مؤرشفون', 'Archived students', 'Archivierte Schüler')} ({archivedStudents.length})
           </h3>
-          <div className="space-y-2.5 opacity-70">
+          <div className="grid grid-cols-1 lg:grid-cols-2 2xl:grid-cols-3 gap-2.5 items-start opacity-70">
             {archivedStudents.map((s) => {
               const doc = tokensByStudent.get(s.id);
               return (

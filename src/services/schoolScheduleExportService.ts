@@ -11,12 +11,14 @@ import {
   TeacherProfile,
   AppLanguage 
 } from '../types';
-import { 
-  getSchoolSettings, 
-  calculatePeriodsTimings, 
+import {
+  getSchoolSettings,
+  calculatePeriodsTimings,
   CalculatedPeriod,
   getCustomSessionsForPeriod,
-  getUnmatchedCustomSessions
+  getUnmatchedCustomSessions,
+  customSessionBelongsToTeacher,
+  pdfImageSliceOffsets
 } from '../utils/schoolUtils';
 import { 
   sanitizeModernCssColors, 
@@ -25,6 +27,7 @@ import {
 import { generateRecurringSchoolScheduleIcs } from '../utils/schoolScheduleIcsUtils';
 import { escapeHtml } from '../utils/securityUtils';
 import { saveToPhoneSubfolderAndRegister, shareFileNative } from './downloadedFilesService';
+import { wirePrintWindow } from '../utils/printWindow';
 
 export type SchoolScheduleExportFormat = 'png' | 'jpeg' | 'pdf' | 'ics';
 export type SchoolScheduleExportTheme = 'clean_light' | 'brand_accent';
@@ -147,12 +150,21 @@ export function buildSchoolScheduleExportModel(
   // 2. Calculated Periods
   const calculatedPeriods = calculatePeriodsTimings(currentSettings.periodSettings);
 
+  // Review20 #7: this is the HOD's personal schedule — other teachers'
+  // custom sessions must not leak into it (legacy profile.id rows count
+  // as the HOD's own).
+  const knownTeacherIds = (currentSettings.teachers || []).map(t => t.id);
+  const hodIdentity = { legacyIds: [(profile as any)?.id], names: [(currentSettings as any)?.hodName, profile?.displayName, (profile as any)?.name] };
+  const ownCustomSessions = (currentSettings.customTimedSessions || []).filter(cs =>
+    customSessionBelongsToTeacher(cs, 'hod', knownTeacherIds, hodIdentity)
+  );
+
   // Also collect any unmatched custom sessions across active days to ensure complete schedule coverage in export
   const unmatchedList: CalculatedPeriod[] = [];
   const unmatchedTimingsSet = new Set<string>();
 
   activeDaysList.forEach(day => {
-    const dayUnmatched = getUnmatchedCustomSessions(currentSettings.customTimedSessions, day.key, calculatedPeriods);
+    const dayUnmatched = getUnmatchedCustomSessions(ownCustomSessions, day.key, calculatedPeriods);
     dayUnmatched.forEach(cs => {
       const timingKey = `${cs.startTime}-${cs.endTime}`;
       if (!unmatchedTimingsSet.has(timingKey)) {
@@ -188,11 +200,13 @@ export function buildSchoolScheduleExportModel(
       
       let matchingCustoms: any[] = [];
       if (isStandardPeriod) {
-        matchingCustoms = getCustomSessionsForPeriod(currentSettings.customTimedSessions, day.key, period.periodNumber, calculatedPeriods);
+        matchingCustoms = getCustomSessionsForPeriod(ownCustomSessions, day.key, period.periodNumber, calculatedPeriods);
       } else {
         // Unmatched slot: check for custom sessions matching this time slot
-        const dayUnmatched = getUnmatchedCustomSessions(currentSettings.customTimedSessions, day.key, calculatedPeriods);
-        matchingCustoms = dayUnmatched.filter(cs => cs.startTime === period.startTime);
+        const dayUnmatched = getUnmatchedCustomSessions(ownCustomSessions, day.key, calculatedPeriods);
+        // Review20 #12: match the full slot — same start, different end
+        // used to duplicate both sessions in every row and double-count.
+        matchingCustoms = dayUnmatched.filter(cs => cs.startTime === period.startTime && (cs.endTime || cs.startTime) === period.endTime);
       }
 
       let className = record?.className?.trim() || '';
@@ -638,8 +652,13 @@ export async function exportSchoolScheduleAsPdf(
     const pageWidth = pdf.internal.pageSize.getWidth();
     const pageHeight = pdf.internal.pageSize.getHeight();
 
-    // Fill page neatly
-    pdf.addImage(imgData, 'JPEG', 0, 0, pageWidth, pageHeight, undefined, 'FAST');
+    // Review20 #5: paginate tall canvases instead of squashing them
+    // into one landscape page.
+    const imgHeight = (canvas.height * pageWidth) / canvas.width;
+    pdfImageSliceOffsets(imgHeight, pageHeight).forEach((yOffset, sliceIdx) => {
+      if (sliceIdx > 0) pdf.addPage('a4', 'landscape');
+      pdf.addImage(imgData, 'JPEG', 0, yOffset, pageWidth, imgHeight, undefined, 'FAST');
+    });
 
     // Add PDF document metadata
     pdf.setProperties({
@@ -913,18 +932,11 @@ export function printSchoolScheduleNative(
         <div id="print-wrapper">
           ${element.outerHTML}
         </div>
-        <script>
-          window.onload = function() {
-            setTimeout(function() {
-              window.focus();
-              window.print();
-            }, 250);
-          };
-        </script>
       </body>
       </html>
     `);
     printWindow.document.close();
+    wirePrintWindow(printWindow, { delayMs: 250 });
     return { success: true };
   } catch (err: any) {
     console.error('Direct print failed:', err);

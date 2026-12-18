@@ -4,7 +4,9 @@
  * Storage is deliberately TINY (the app's localStorage is essentially full):
  * one key holding `{ date, morning: {id: count}, evening: {id: count} }`,
  * only ids actually tapped, counts clamped to each zikr's repeat target.
- * A new local calendar day resets everything — no history is kept.
+ * A new Cairo calendar day resets everything — no history is kept.
+ * Cairo (not device-local) so azkar/Quran/race/tasbih all share one
+ * day boundary on PC/travel (review20 P3-12).
  *
  * All state transitions are pure functions (testable without a browser);
  * the load/save wrappers take an injectable storage and never throw
@@ -15,7 +17,7 @@ import { AZKAR_BY_PERIOD, getZikr, type AzkarPeriod } from './azkarData';
 export const AZKAR_PROGRESS_STORAGE_KEY = 'gluck.worship.azkarProgress.v1';
 
 export interface AzkarProgress {
-  /** Local calendar day this record belongs to, `YYYY-MM-DD`. */
+  /** Cairo calendar day this record belongs to, `YYYY-MM-DD`. */
   date: string;
   morning: Record<string, number>;
   evening: Record<string, number>;
@@ -41,12 +43,20 @@ export interface AzkarStorageLike {
   setItem(key: string, value: string): void;
 }
 
-/** Local (not UTC) `YYYY-MM-DD` — azkar reset at the user's midnight. */
+/** Cairo `YYYY-MM-DD` — azkar reset at Cairo midnight, same day
+ * boundary as the race tracker they feed (review20 P3-12). Name kept
+ * for existing callers/tests. */
 export function localDateKey(now: Date = new Date()): string {
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit',
+    }).format(now);
+  } catch {
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    const d = String(now.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
 }
 
 export function emptyAzkarProgress(date: string = localDateKey()): AzkarProgress {

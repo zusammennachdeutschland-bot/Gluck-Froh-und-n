@@ -67,7 +67,8 @@ export const WIDGET_PREFERENCE_KEYS = [
   'widget_upcoming_lessons',
   'widget_contact_reminders',
   'widget_all_schedule_lessons',
-  'widget_finance_details'
+  'widget_finance_details',
+  'worship_widget_data'
 ] as const;
 
 /**

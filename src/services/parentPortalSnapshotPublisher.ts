@@ -1623,6 +1623,14 @@ export async function publishParentPortalSnapshotForStudentNow(
   // A2: earned certificates — passed through to the builder.
   certificates?: CertificateRecord[]
 ): Promise<boolean> {
+  // Review20 P2-2: archived = link revoked + snapshot deleted. A
+  // force-publish for an archived student (profile "update now", MCP,
+  // merge follow-up) must never resurrect a live snapshot behind a
+  // token the sweep has not re-revoked yet.
+  if ((student as { status?: string })?.status === 'archived') {
+    onError?.(new Error('لا يمكن نشر بيانات طالب مؤرشف في البوابة.'));
+    return false;
+  }
   const snapshot = await buildParentPortalSnapshotForStudentWithMirrors(
     student,
     group,

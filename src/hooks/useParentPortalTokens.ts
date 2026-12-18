@@ -26,8 +26,8 @@ export interface UseParentPortalTokensResult {
   loading: boolean;
   error: string | null;
   refresh: () => Promise<void>;
-  createFor: (studentId: string) => Promise<string>;
-  regenerateFor: (studentId: string) => Promise<string>;
+  createFor: (studentId: string, studentStatus?: string | null) => Promise<string>;
+  regenerateFor: (studentId: string, studentStatus?: string | null) => Promise<string>;
   revokeFor: (studentId: string) => Promise<boolean>;
   mergeFamily: (keepToken: string, mergeToken: string, studentIds: string[]) => Promise<string>;
   tokenFor: (studentId: string) => string | null;
@@ -81,19 +81,31 @@ export function useParentPortalTokens(enabled = true): UseParentPortalTokensResu
   }, [refresh, enabled]);
 
   const createFor = useCallback(
-    async (studentId: string) => {
-      const token = await createParentPortalToken(studentId);
-      await refresh();
-      return token;
+    async (studentId: string, studentStatus?: string | null) => {
+      try {
+        const token = await createParentPortalToken(studentId, { studentStatus });
+        await refresh();
+        return token;
+      } catch (err) {
+        // Review20 pass2 #15: a partial error means a live link exists —
+        // refresh so the list shows it, then rethrow for the warning.
+        await refresh().catch(() => {});
+        throw err;
+      }
     },
     [refresh]
   );
 
   const regenerateFor = useCallback(
-    async (studentId: string) => {
-      const token = await regenerateParentPortalToken(studentId);
-      await refresh();
-      return token;
+    async (studentId: string, studentStatus?: string | null) => {
+      try {
+        const token = await regenerateParentPortalToken(studentId, { studentStatus });
+        await refresh();
+        return token;
+      } catch (err) {
+        await refresh().catch(() => {});
+        throw err;
+      }
     },
     [refresh]
   );
@@ -112,9 +124,16 @@ export function useParentPortalTokens(enabled = true): UseParentPortalTokensResu
 
   const mergeFamily = useCallback(
     async (keepToken: string, mergeToken: string, studentIds: string[]) => {
-      const token = await mergeParentPortalTokensIntoFamily(keepToken, mergeToken, studentIds);
-      await refresh();
-      return token;
+      try {
+        const token = await mergeParentPortalTokensIntoFamily(keepToken, mergeToken, studentIds);
+        await refresh();
+        return token;
+      } catch (err) {
+        // Partial merge (family link live, old link not revoked) still
+        // changed server state — refresh before the caller continues.
+        await refresh().catch(() => {});
+        throw err;
+      }
     },
     [refresh]
   );

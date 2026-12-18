@@ -1,7 +1,11 @@
 import { FinanceCategory } from '../types';
 
-const nowStr = new Date().toISOString();
-const nowTs = Date.now();
+// R20-data10: fixed epoch seed stamp, NOT module-load time. A fresh
+// seed must never outrank a real user edit in merge LWW — stamping
+// Date.now() at import made untouched defaults look newer than the
+// teacher's renamed/reordered categories on the other device.
+const nowStr = '1970-01-01T00:00:00.001Z';
+const nowTs = 1;
 
 export const DEFAULT_FINANCE_CATEGORIES: FinanceCategory[] = [
   // ================= EXPENSES =================

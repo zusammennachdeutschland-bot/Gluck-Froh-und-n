@@ -70,9 +70,9 @@ import type { AttendanceStatus, FinanceAccount, FinanceTransaction, GradeLevel, 
 // N37: the app's own finance-account resolver (M22 chain: requested live
 // account, else the default cash account, else the first live account) —
 // the executor must not keep its own first-account fallback.
-import { resolveFinanceAccountId } from './financeService';
+import { resolveFinanceAccountId, appendPaymentHistory } from './financeService';
 import type { BulkPublishResult } from '../shared/bulkPublish';
-import { getDayNumber, NUM_TO_SHORT_DAY } from '../utils/scheduleUtils';
+import { getDayNumber, NUM_TO_SHORT_DAY, weekdayMoveDeltaDays, isDateMatchingGroupRecurrence, projectStandingGroupSlotsForDate, alignStudentRecurrenceForGroup, getGroupScheduleSlots } from '../utils/scheduleUtils';
 import { resolveActiveWeeklySessionForLesson } from '../services/zoomSessionStandardizer';
 import { isMeetGroup } from '../utils/groupPlatformUtils';
 import type { LessonCycleOptions, LessonCycleResolution } from '../utils/lessonUtils';
@@ -138,6 +138,7 @@ export interface TeacherCommandServiceOverrides {
    * import pattern as the other queue services (whatsappQueueUtils).
    */
   getPendingDispatchMessages?: () => Array<{
+    id?: string;
     kind: string;
     studentId: string;
     lessonId?: string;
@@ -145,6 +146,21 @@ export interface TeacherCommandServiceOverrides {
     message: string;
     status: string;
   }>;
+  /**
+   * Review20 calendar #8: the sent-report record (isStudentReportDispatched)
+   * — prepare_parent_reports must not re-queue a report already sent
+   * and confirmed (its pending entry is gone by then).
+   */
+  isStudentReportDispatched?: (
+    studentId: string,
+    context?: { lessonId?: string; dateStr?: string; target?: 'parent' | 'student' | 'group' },
+  ) => { isSent: boolean; target?: string };
+  /**
+   * Review20 calendar #16 (executor side): drop a stale pending entry
+   * (clearPendingDispatchMessage) when a re-prepared payment reminder
+   * supersedes it, so the old-amount text is no longer sendable.
+   */
+  clearPendingDispatchMessage?: (id: string) => void;
   isPaymentReminderSent?: (
     cycleId: string,
     dateStr?: string,
@@ -225,10 +241,14 @@ export interface TeacherCommandServiceOverrides {
     options?: { pauseMs?: number; maxConsecutiveFailures?: number; sleep?: (ms: number) => Promise<void> },
   ) => Promise<BulkPublishResult>;
   /**
-   * Coverage expansion 3 (add_lesson): the app's own overlap check
-   * (checkOverlap — same group / completed / cancelled lessons never
-   * conflict). Tests inject the real function here; production falls
-   * back to the lazy import of ../utils/lessonUtils.
+   * Coverage expansion 3 (add_lesson): the app's own overlap check.
+   * Pass9 #2: the including-same-group variant — a manual
+   * add/reschedule overlapping the SAME group's lesson at a
+   * different time is a real double-booking (only the exact same
+   * slot, handled as a duplicate by the callers, and
+   * completed/cancelled/deleted lessons never conflict). Tests
+   * inject the real function here; production falls back to the
+   * lazy import of ../utils/lessonUtils.
    */
   checkLessonOverlap?: (a: unknown, b: unknown) => boolean;
   /**
@@ -301,13 +321,22 @@ export interface TeacherCommandServiceOverrides {
   getGroupWeeklySessions?: () => GroupWeeklySession[];
   /** Push 16: persist an updated session list (local record + storage). */
   applyZoomWorkspaceSnapshot?: (snapshot: { sessions?: GroupWeeklySession[] }) => Promise<{ ok: boolean; verified?: boolean }>;
-  /** Push 16: PATCH one rescheduled lesson's Zoom meeting (same meeting/link). */
+  /**
+   * Push 16: PATCH a Zoom meeting (same meeting/link). `scope` makes
+   * the intent explicit (pass4 learning #1): 'occurrence' (default)
+   * moves ONE lesson's occurrence, identified by originalDate/Time,
+   * fail-closed; 'series' deliberately moves the whole weekly series
+   * (change_group_time) and must not carry an originalDate.
+   */
   patchZoomMeetingForReschedule?: (params: {
     session: GroupWeeklySession;
     newDate: string;
     newTime: string;
     durationMinutes: number;
     timezone?: string;
+    scope?: 'occurrence' | 'series';
+    originalDate?: string;
+    originalTime?: string;
   }) => Promise<{ ok: boolean; zoomMeetingId: string; joinUrl: string; skipped?: string; error?: string }>;
   /** Push 16: UPDATE one session's existing Google Calendar event (never create a duplicate). */
   syncSessionToGoogleCalendar?: (params: {
@@ -384,7 +413,25 @@ export interface GroupTimeChangeSlots {
   scheduleTime?: string;
 }
 
-export function buildGroupTimeChangeSlots(group: Group, weekday: number, time: string): GroupTimeChangeSlots {
+export function groupScheduleWeekdays(group: Group): number[] {
+  const days = new Set<number>();
+  for (const s of Array.isArray(group.schedules) ? group.schedules : []) {
+    const n = getDayNumber(s.day);
+    if (n >= 0) days.add(n);
+  }
+  for (const d of Array.isArray(group.scheduleDays) ? group.scheduleDays : []) {
+    const n = getDayNumber(d);
+    if (n >= 0) days.add(n);
+  }
+  return [...days].sort((a, b) => a - b);
+}
+
+export function buildGroupTimeChangeSlots(
+  group: Group,
+  weekday: number,
+  time: string,
+  moveFromWeekday?: number | null,
+): GroupTimeChangeSlots {
   const spellingByWeekday = new Map<number, string>();
   const timeByWeekday = new Map<number, string>();
   for (const s of Array.isArray(group.schedules) ? group.schedules : []) {
@@ -403,6 +450,14 @@ export function buildGroupTimeChangeSlots(group: Group, weekday: number, time: s
       const found = dayTimes[d] ?? dayTimes[shortKey] ?? dayTimes[EN_DAY_NAMES[n]] ?? group.scheduleTime;
       if (found) timeByWeekday.set(n, found);
     }
+  }
+  // Review20 pass5 core #1: a weekday CHANGE is a MOVE, not an addition.
+  // When the payload weekday is new and the group has exactly one slot,
+  // that old weekday is removed here so the group never ends up holding
+  // both days (double weekly lessons + inflated cycle/billing counts).
+  if (typeof moveFromWeekday === 'number' && moveFromWeekday !== weekday) {
+    spellingByWeekday.delete(moveFromWeekday);
+    timeByWeekday.delete(moveFromWeekday);
   }
   // The changed weekday: new time, existing spelling (or English when new).
   spellingByWeekday.set(weekday, spellingByWeekday.get(weekday) ?? EN_DAY_NAMES[weekday]);
@@ -443,6 +498,12 @@ function nextWeekdayDate(weekday: number, fromDateStr: string): string {
     if (cand.getDay() === weekday) return todayLocalDateStr(cand);
   }
   return fromDateStr;
+}
+
+function addDaysToDateStr(dateStr: string, days: number): string {
+  const d = new Date(`${dateStr}T00:00:00`);
+  d.setDate(d.getDate() + days);
+  return todayLocalDateStr(d);
 }
 
 /**
@@ -651,14 +712,32 @@ async function execChangeGroupTime(
   }
   const group = findGroup(ctx, groupId);
   if (!group) return fail('المجموعة غير موجودة.');
+  // Review20 pass3 core #3: archived group — same refusal as add_lesson/edit_group.
+  if (group.status === 'archived') return fail('لا يمكن تغيير موعد مجموعة مؤرشفة.');
   const todayStr = todayLocalDateStr();
+
+  // Review20 pass5 core #1 — MOVE semantics. The tool promises changing
+  // the group's weekday ("اليوم الجديد" on the card), so a payload
+  // weekday the group does not have must REPLACE the old day, never add
+  // a second weekly slot. With exactly one existing weekday that day
+  // moves; with several, the payload names no source day, so guessing
+  // which one moves would hijack the wrong lessons/Zoom series — refuse
+  // honestly and change nothing. (No existing weekday = first slot.)
+  const existingWeekdays = groupScheduleWeekdays(group);
+  const isNewWeekday = !existingWeekdays.includes(weekday);
+  if (isNewWeekday && existingWeekdays.length > 1) {
+    return fail(
+      `لا يمكن نقل مجموعة ${group.name} إلى يوم ${AR_DAY_NAMES[weekday]}: المجموعة لها حصص في أكثر من يوم (${existingWeekdays.map((d) => AR_DAY_NAMES[d]).join('، ')}) والأمر لا يحدد أي يوم يُنقَل. غيّر وقت يوم موجود، أو عدّل أيام المجموعة من داخل البرنامج. لم يتم تغيير أي شيء.`,
+    );
+  }
+  const moveFromWeekday = isNewWeekday && existingWeekdays.length === 1 ? existingWeekdays[0] : null;
 
   // 1. Fixed slots: EXACTLY ONE slot per weekday (Arabic-aware match).
   //    The old code appended a second Friday slot for 'Fr'/'الجمعة'
   //    groups, which made every regeneration recreate the old-time
   //    lessons forever. This also repairs already-broken groups: their
   //    stale slot is dropped here, so nothing can regenerate it again.
-  const slots = buildGroupTimeChangeSlots(group, weekday, time);
+  const slots = buildGroupTimeChangeSlots(group, weekday, time, moveFromWeekday);
   const { schedules, scheduleDays, scheduleDayTimes } = slots;
   const updates: Partial<Group> = { schedules, scheduleDays, scheduleDayTimes };
   if (slots.scheduleTime) updates.scheduleTime = slots.scheduleTime;
@@ -685,10 +764,39 @@ async function execChangeGroupTime(
   //    lessons are history and must never be moved or counted as leftovers.
   //    Planned up front from the authoritative snapshot, then applied in
   //    date order so every storage write is awaited before the next step.
-  const before = (ctx.getFullLessonsSnapshot?.() ?? ctx.lessons ?? []).filter((l) => l && !l.deleted);
+  const beforeWithTombstones = ctx.getFullLessonsSnapshot?.() ?? ctx.lessons ?? [];
+  const before = beforeWithTombstones.filter((l) => l && !l.deleted);
   const futureGroupLessons = before.filter(
     (l) => l.groupId === group.id && l.status === 'scheduled' && l.date >= todayStr,
   );
+  // Weekday move: every future lesson on the old weekday shifts by the
+  // same delta to the new weekday (order/numbering/spacing preserved,
+  // paid/report lessons move with the series, never stranded).
+  // Same-week delta first; if that would land any lesson in the past,
+  // the WHOLE series shifts later instead (uniform delta, so no two
+  // moved lessons can collide with each other).
+  // Review20 pass6 core #1: for a biweekly (أسبوع/أسبوع) group the
+  // delta must preserve Monday-anchored A/B parity — the plain
+  // weekday difference crosses a Monday boundary for pairs like
+  // Sun->Sat (+6) or Mon->Sun (-1), flipping parity so the
+  // updateGroup/generator recurrence sweeps soft-delete the moved
+  // lessons and regenerate them on the opposite weeks (paid/report
+  // lessons survive on the wrong parity, Zoom anchors wrong). The
+  // parity delta lands on the new weekday of the SAME Monday-week
+  // (weekdayMoveDeltaDays), and the past-avoidance step is +14, not
+  // +7 (which would flip parity again). The recurrence label itself
+  // never flips, so group/student/lesson recurrence stay consistent.
+  const isBiweekly = group.scheduleRecurrence === 'biweekly_a' || group.scheduleRecurrence === 'biweekly_b';
+  let moveDeltaDays = 0;
+  if (moveFromWeekday !== null) {
+    moveDeltaDays = weekdayMoveDeltaDays(moveFromWeekday, weekday, group.scheduleRecurrence);
+    const oldDayLessons = futureGroupLessons.filter(
+      (l) => new Date(`${l.date}T00:00:00`).getDay() === moveFromWeekday,
+    );
+    if (oldDayLessons.some((l) => addDaysToDateStr(l.date, moveDeltaDays) < todayStr)) {
+      moveDeltaDays += isBiweekly ? 14 : 7;
+    }
+  }
   const plannedOccupancy = new Map<string, string>();
   for (const l of futureGroupLessons) {
     if (slotMatches(l)) plannedOccupancy.set(`${l.date}_${normalizeHm(l.time)}`, l.id);
@@ -700,28 +808,167 @@ async function execChangeGroupTime(
   const toMove = futureGroupLessons
     .filter((l) => !slotMatches(l))
     .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : (a.time < b.time ? -1 : 1)));
+  // Plan every target BEFORE mutating anything. A target occupied by a
+  // lesson with data (not a fresh regenerated duplicate) is a hard
+  // conflict: refuse the whole change with nothing moved — a weekday
+  // move must never half-apply (slot changed, some lessons stranded on
+  // the old day, Zoom series already moved).
+  interface PlannedMove { lesson: Lesson; targetDate: string; newTime: string; freshDupId?: string }
+  const plan: PlannedMove[] = [];
+  const simOccupancy = new Map(plannedOccupancy);
   for (const lesson of toMove) {
-    const newTime = newTimeForWeekday(lesson.date);
-    if (newTime === null) continue; // Weekday left the schedule: deleteFuture below handles it.
-    const targetKey = `${lesson.date}_${newTime}`;
-    const occupantId = plannedOccupancy.get(targetKey);
+    const lessonWeekday = new Date(`${lesson.date}T00:00:00`).getDay();
+    const isWeekdayMove = moveFromWeekday !== null && lessonWeekday === moveFromWeekday;
+    const newTime = isWeekdayMove ? time : newTimeForWeekday(lesson.date);
+    if (newTime === null) continue; // Weekday left the schedule: sweep/leftover handling below.
+    const targetDate = isWeekdayMove ? addDaysToDateStr(lesson.date, moveDeltaDays) : lesson.date;
+    const targetKey = `${targetDate}_${newTime}`;
+    const occupantId = simOccupancy.get(targetKey);
+    let freshDupId: string | undefined;
     if (occupantId && occupantId !== lesson.id) {
       const occupant = before.find((l) => l.id === occupantId);
       if (occupant && isFreshLesson(occupant) && ctx.deleteLesson) {
-        // Already-broken group: a fresh regenerated duplicate sits on the
-        // new slot. Remove it so the ORIGINAL record can move in.
-        await ctx.deleteLesson(occupant.id);
-        deletedDupCount++;
-        plannedOccupancy.delete(targetKey);
+        freshDupId = occupant.id;
       } else {
-        conflicts.push(`${lesson.date} ${lesson.time}`);
+        conflicts.push(`${lesson.date} ${lesson.time} ← ${targetDate} ${newTime}`);
         continue;
       }
     }
-    await ctx.updateLesson(lesson.id, { time: newTime });
+    plan.push({ lesson, targetDate, newTime, freshDupId });
+    simOccupancy.set(targetKey, lesson.id);
+  }
+  // Review20 pass6 core #2: cross-group conflict preflight. The plan
+  // above only consulted THIS group's lessons, so a move/time-change
+  // onto another group's slot double-booked the teacher with a success
+  // message (updateLesson has no overlap guard; only the 8-week
+  // generation refused other-group conflicts). Run the app's own
+  // checkOverlap (same seam as add_lesson/reschedule_lesson) for every
+  // planned target against all other groups' live lessons BEFORE
+  // mutating anything, and refuse the whole change atomically naming
+  // the occupying group. Completed/cancelled/deleted lessons never
+  // conflict (checkOverlap's own rule, filtered here too).
+  const checkOverlap = await resolveCheckOverlap(ctx);
+  const crossConflicts: Array<{ targetDate: string; newTime: string; occupantName: string; occupantDate: string; occupantTime: string }> = [];
+  // Review20 pass7 core #3: materialized lessons only cover the
+  // 14-day rolling window (+4-8 weeks at create/edit), so another
+  // group's standing weekly/biweekly slot beyond that horizon was
+  // invisible here and the move double-booked it weeks later. Probe
+  // the projected standing slots for every target date too, like the
+  // UI conflict checks (AddLessonModal/ScheduleView).
+  const projectedCache = new Map<string, Lesson[]>();
+  const projectedFor = (dateStr: string): Lesson[] => {
+    let rows = projectedCache.get(dateStr);
+    if (!rows) {
+      rows = projectStandingGroupSlotsForDate(ctx.groups || [], dateStr, {
+        excludeGroupId: group.id,
+        // Pass8 #2: tombstones suppress projection of a deleted
+        // standing slot; `before` has them filtered out.
+        explicitLessons: beforeWithTombstones,
+      });
+      projectedCache.set(dateStr, rows);
+    }
+    return rows;
+  };
+  const probeOccupant = (probe: { id: string; date: string; time: string; durationMinutes: number; groupId: string; status: string }, includeMaterialized: boolean) =>
+    (includeMaterialized
+      ? before.find(
+          (l) =>
+            l.groupId !== group.id &&
+            l.status !== 'cancelled' &&
+            l.status !== 'completed' &&
+            checkOverlap(probe, l),
+        )
+      : undefined) ||
+    projectedFor(probe.date).find((l) => checkOverlap(probe, l));
+  for (const { lesson, targetDate, newTime } of plan) {
+    const probe = {
+      id: lesson.id,
+      date: targetDate,
+      time: newTime,
+      durationMinutes: lesson.durationMinutes || group.lessonDurationMinutes || 60,
+      groupId: group.id,
+      status: 'scheduled',
+    };
+    const occupant = probeOccupant(probe, true);
+    if (occupant) {
+      const occupantGroup = occupant.groupId ? findGroup(ctx, occupant.groupId) : undefined;
+      crossConflicts.push({
+        targetDate,
+        newTime,
+        occupantName: occupantGroup?.name || occupant.groupName || occupant.title || 'حصة أخرى',
+        occupantDate: occupant.date,
+        occupantTime: occupant.time,
+      });
+    }
+  }
+  // Standing-vs-standing: the moved series continues past the last
+  // materialized lesson, so probe the new slots themselves over the
+  // next 8 weeks against other groups' projected slots (a one-off
+  // materialized lesson far out only skips that week's generation —
+  // the generator guard handles it — but a standing collision would
+  // recur forever). Biweekly A vs B at the same time never shares a
+  // date in the window and stays allowed.
+  if (crossConflicts.length === 0) {
+    for (let offset = 0; offset < 56 && crossConflicts.length === 0; offset++) {
+      const dateStr = addDaysToDateStr(todayStr, offset);
+      // Only the CHANGED weekday's slot is new standing territory —
+      // a pre-existing collision on an unchanged weekday must not
+      // block an unrelated time fix.
+      if (new Date(`${dateStr}T00:00:00`).getDay() !== weekday) continue;
+      if (!isDateMatchingGroupRecurrence(group.scheduleRecurrence, dateStr)) continue;
+      const slotTime = newTimeForWeekday(dateStr);
+      if (!slotTime) continue;
+      const probe = {
+        id: 'mcp_standing_probe',
+        date: dateStr,
+        time: slotTime,
+        durationMinutes: group.lessonDurationMinutes || 60,
+        groupId: group.id,
+        status: 'scheduled',
+      };
+      const occupant = probeOccupant(probe, false);
+      if (occupant) {
+        const occupantGroup = occupant.groupId ? findGroup(ctx, occupant.groupId) : undefined;
+        crossConflicts.push({
+          targetDate: dateStr,
+          newTime: slotTime,
+          occupantName: occupantGroup?.name || occupant.groupName || occupant.title || 'حصة أخرى',
+          occupantDate: occupant.date,
+          occupantTime: occupant.time,
+        });
+      }
+    }
+  }
+  if (crossConflicts.length > 0) {
+    const named = crossConflicts
+      .map((c) => `${c.targetDate} ${c.newTime} (${c.occupantName} ${c.occupantDate} ${c.occupantTime})`)
+      .join('، ');
+    const first = crossConflicts[0];
+    return fail(
+      `لا يمكن تغيير ميعاد مجموعة ${group.name} إلى يوم ${AR_DAY_NAMES[weekday]} الساعة ${time}: الميعاد الجديد يتعارض مع حصة مجموعة ${first.occupantName} (${named}) — سيحدث تعارض مزدوج في نفس الوقت. لم يتم تغيير أي شيء. ` +
+        `Refused: moving ${group.name} to ${EN_DAY_NAMES[weekday]} ${time} would double-book against ${first.occupantName} (${named}); nothing was changed. ` +
+        `Abgelehnt: ${group.name} auf ${EN_DAY_NAMES[weekday]} ${time} zu verlegen würde sich mit ${first.occupantName} überschneiden (${named}); es wurde nichts geändert.` +
+        (conflicts.length > 0 ? ` كما أن الميعاد محجوز بحصص لها بيانات (${conflicts.join('، ')}).` : ''),
+    );
+  }
+  if (conflicts.length > 0) {
+    return fail(
+      `لا يمكن تغيير ميعاد مجموعة ${group.name} إلى يوم ${AR_DAY_NAMES[weekday]} الساعة ${time}: الميعاد الجديد محجوز بحصص لها بيانات (${conflicts.join('، ')}). لم يتم تغيير أي شيء — راجع هذه الحصص أولاً.`,
+    );
+  }
+  for (const { lesson, targetDate, newTime, freshDupId } of plan) {
+    if (freshDupId && ctx.deleteLesson) {
+      // Already-broken group: a fresh regenerated duplicate sits on the
+      // new slot. Remove it so the ORIGINAL record can move in.
+      await ctx.deleteLesson(freshDupId);
+      deletedDupCount++;
+    }
+    await ctx.updateLesson(lesson.id, {
+      ...(targetDate !== lesson.date ? { date: targetDate } : {}),
+      time: newTime,
+    });
     movedCount++;
-    movedLessons.push({ ...lesson, time: newTime });
-    plannedOccupancy.set(targetKey, lesson.id);
+    movedLessons.push({ ...lesson, date: targetDate, time: newTime });
   }
 
   // 3. Persist the fixed schedule, then fill ONLY weeks that have no lesson
@@ -747,6 +994,20 @@ async function execChangeGroupTime(
   const leftovers = after.filter(
     (l) => l.groupId === group.id && l.status === 'scheduled' && l.date >= todayStr && !slotMatches(l),
   );
+  // Pass6 core #1: weekday/time matching alone is blind to parity —
+  // a future lesson sitting on the slot weekday/time but the WRONG
+  // A/B week (e.g. a locked paid/report lesson the sweep kept) means
+  // both parities coexist; name it instead of reporting a clean move.
+  const parityLeftovers = isBiweekly
+    ? after.filter(
+        (l) =>
+          l.groupId === group.id &&
+          l.status === 'scheduled' &&
+          l.date >= todayStr &&
+          slotMatches(l) &&
+          !isDateMatchingGroupRecurrence(group.scheduleRecurrence, l.date),
+      )
+    : [];
   const seenSlots = new Set<string>();
   let duplicateSlots = 0;
   for (const l of after) {
@@ -764,22 +1025,56 @@ async function execChangeGroupTime(
   const isOnline = group.type === 'online' && !isMeetGroup(group);
   if (isOnline) {
     const sessions = getGroupWeeklySessions(ctx);
+    // Review20 pass5 core #1 (strict half): the series that moves is the
+    // SOURCE weekday's session — the old day on a weekday move, the same
+    // day on a time change. Resolution is strictly same-weekday:
+    // resolveActiveWeeklySessionForLesson falls back to the group's
+    // newest approved session on ANY weekday, which used to hijack
+    // another day's Zoom/Calendar series onto this slot. Only call it
+    // when a same-weekday session exists (its same-weekday branch then
+    // returns that day's approved session or null, never another day's),
+    // and re-check the weekday of whatever it returns.
+    const sourceWeekday = moveFromWeekday ?? weekday;
+    const hasSourceSession = sessions.some(
+      (s) => s && !s.deleted && s.groupId === group.id && s.weekday === sourceWeekday,
+    );
     const originalLesson =
       futureGroupLessons
-        .filter((l) => new Date(`${l.date}T00:00:00`).getDay() === weekday)
+        .filter((l) => new Date(`${l.date}T00:00:00`).getDay() === sourceWeekday)
         .sort((a, b) => (a.date < b.date ? -1 : 1))[0] ?? null;
-    const session =
-      (originalLesson
-        ? resolveActiveWeeklySessionForLesson({ group, lesson: originalLesson, groupWeeklySessions: sessions })
-        : null) ??
-      resolveActiveWeeklySessionForLesson({ group, groupWeeklySessions: sessions, targetDay: weekday, targetTime: group.scheduleTime });
+    const resolvedSession = !hasSourceSession
+      ? null
+      : (originalLesson
+          ? resolveActiveWeeklySessionForLesson({ group, lesson: originalLesson, groupWeeklySessions: sessions })
+          : null) ??
+        resolveActiveWeeklySessionForLesson({ group, groupWeeklySessions: sessions, targetDay: sourceWeekday, targetTime: originalLesson?.time || group.scheduleTime });
+    const session = resolvedSession && resolvedSession.weekday === sourceWeekday ? resolvedSession : null;
     if (session) {
-      const nearestDate =
-        movedLessons
-          .filter((l) => new Date(`${l.date}T00:00:00`).getDay() === weekday)
-          .sort((a, b) => (a.date < b.date ? -1 : 1))[0]?.date ?? nextWeekdayDate(weekday, todayStr);
+      // Series anchor date: a real lesson date on this weekday keeps
+      // a biweekly series on its phase (pass6 core #1: moved lessons
+      // now preserve parity, and the anchor must too — a wrong-parity
+      // stray or the generic next-weekday would put the Zoom series
+      // on the opposite weeks from the lessons). Only parity-matching
+      // lesson dates qualify; the no-lessons fallback walks to the
+      // next weekday date that matches the recurrence.
+      const anchorCandidates = [...movedLessons, ...futureGroupLessons]
+        .filter(
+          (l) =>
+            new Date(`${l.date}T00:00:00`).getDay() === weekday &&
+            l.date >= todayStr &&
+            isDateMatchingGroupRecurrence(group.scheduleRecurrence, l.date),
+        )
+        .sort((a, b) => (a.date < b.date ? -1 : 1));
+      let nearestDate = anchorCandidates[0]?.date;
+      if (!nearestDate) {
+        nearestDate = nextWeekdayDate(weekday, todayStr);
+        for (let i = 0; i < 14 && !isDateMatchingGroupRecurrence(group.scheduleRecurrence, nearestDate); i++) {
+          nearestDate = addDaysToDateStr(nearestDate, 7);
+        }
+      }
       const updatedSession: GroupWeeklySession = {
         ...session,
+        weekday,
         startTime: time,
         weekdayName: EN_DAY_NAMES[weekday],
         standardizedTitle: `${EN_DAY_NAMES[weekday]} - ${time} - ${group.name}`,
@@ -792,12 +1087,19 @@ async function execChangeGroupTime(
       };
       const sessionsAfterUpdate = sessions.map((s) => (s.id === session.id ? updatedSession : s));
       await applyZoomWorkspaceSnapshot(ctx, { sessions: sessionsAfterUpdate });
+      // Pass4 learning #1: this is a WHOLE-SERIES slot change, not a
+      // one-lesson reschedule — say so explicitly. Omitting
+      // originalDate used to mean "series" before the fail-closed
+      // occurrence fix, and after it meant "refuse", so the Zoom
+      // series never moved. scope:'series' restores the series move
+      // without weakening the one-lesson fail-closed path.
       const zoomRes = await patchZoomForReschedule(ctx, {
         session: updatedSession,
         newDate: nearestDate,
         newTime: time,
         durationMinutes: group.lessonDurationMinutes || session.durationMinutes || 60,
         timezone: session.timezone,
+        scope: 'series',
       });
       if (zoomRes.ok) {
         zoomNote = ` تم نقل اجتماع Zoom إلى الساعة ${time} بنفس الرابط.`;
@@ -819,15 +1121,27 @@ async function execChangeGroupTime(
           calendarNote = ' تحذير: تعذّر تحديث Google Calendar — حدّث الحدث يدويًا.';
         }
       }
-    } else if (sessions.some((s) => s && !s.deleted && s.groupId === group.id && s.weekday === weekday && s.meetingSource === 'zoom_api')) {
-      zoomNote = ' ملاحظة: لم يتم العثور على اجتماع Zoom مرتبط بهذا الميعاد — راجع إعدادات Zoom للمجموعة.';
+    } else if (sessions.some((s) => s && !s.deleted && s.groupId === group.id && s.meetingSource === 'zoom_api')) {
+      // No approved session for the source weekday: say so and leave
+      // every other weekday's session exactly where it is.
+      zoomNote = ` ملاحظة: لا يوجد اجتماع Zoom مرتبط بيوم ${AR_DAY_NAMES[sourceWeekday]} لهذه المجموعة — لم يتم نقل أي اجتماع آخر، راجع إعدادات Zoom للمجموعة.`;
     }
   }
 
   const parts = [
-    `تم تغيير ميعاد مجموعة ${group.name} إلى يوم ${AR_DAY_NAMES[weekday]} الساعة ${time}، وتم تجديد الحصص القادمة لمدة 8 أسابيع.`,
+    moveFromWeekday !== null
+      ? `تم نقل مجموعة ${group.name} من يوم ${AR_DAY_NAMES[moveFromWeekday]} إلى يوم ${AR_DAY_NAMES[weekday]} الساعة ${time} (أُزيل يوم ${AR_DAY_NAMES[moveFromWeekday]} من جدولها)، وتم تجديد الحصص القادمة لمدة 8 أسابيع.`
+      : `تم تغيير ميعاد مجموعة ${group.name} إلى يوم ${AR_DAY_NAMES[weekday]} الساعة ${time}، وتم تجديد الحصص القادمة لمدة 8 أسابيع.`,
   ];
   if (movedCount > 0) parts.push(`تم نقل ${movedCount} ${movedCount === 1 ? 'حصة' : 'حصص'} إلى الميعاد الجديد دون تغيير أرقام الحصص.`);
+  if (isBiweekly && moveFromWeekday !== null) {
+    const firstMoved = movedLessons
+      .filter((l) => new Date(`${l.date}T00:00:00`).getDay() === weekday)
+      .sort((a, b) => (a.date < b.date ? -1 : 1))[0];
+    parts.push(
+      `المجموعة أسبوع/أسبوع (${group.scheduleRecurrence === 'biweekly_a' ? 'أسبوع أ' : 'أسبوع ب'}) وتم الحفاظ على نفس دورة الأسابيع بعد النقل${firstMoved ? ` — أول حصة بعد النقل ${firstMoved.date}` : ''}.`,
+    );
+  }
   if (deletedDupCount > 0) parts.push(`تم حذف ${deletedDupCount} ${deletedDupCount === 1 ? 'حصة' : 'حصص'} مكررة من الميعاد الجديد.`);
   if (zoomNote) parts.push(zoomNote.trim());
   if (calendarNote) parts.push(calendarNote.trim());
@@ -851,7 +1165,12 @@ async function execChangeGroupTime(
       `بقيت ${leftovers.length} ${leftovers.length === 1 ? 'حصة' : 'حصص'} على الميعاد القديم (${leftovers.map((l) => `${l.date} ${l.time}`).join('، ')}) — راجعها يدويًا.`,
     );
   }
-  const ok = leftovers.length === 0 && remainingConflicts.length === 0 && duplicateSlots === 0;
+  if (parityLeftovers.length > 0) {
+    parts.push(
+      `تحذير: بقيت ${parityLeftovers.length} ${parityLeftovers.length === 1 ? 'حصة' : 'حصص'} على نفس اليوم والوقت لكن في الأسبوع المعاكس لدورة المجموعة (${parityLeftovers.map((l) => `${l.date} ${l.time}`).join('، ')}) — راجعها يدويًا.`,
+    );
+  }
+  const ok = leftovers.length === 0 && remainingConflicts.length === 0 && duplicateSlots === 0 && parityLeftovers.length === 0;
   return { ok, message: parts.join(' ') };
 }
 
@@ -884,7 +1203,7 @@ async function applyZoomWorkspaceSnapshot(
 
 async function patchZoomForReschedule(
   ctx: TeacherCommandContext,
-  params: { session: GroupWeeklySession; newDate: string; newTime: string; durationMinutes: number; timezone?: string },
+  params: { session: GroupWeeklySession; newDate: string; newTime: string; durationMinutes: number; timezone?: string; scope?: 'occurrence' | 'series'; originalDate?: string; originalTime?: string },
 ): Promise<{ ok: boolean; zoomMeetingId: string; joinUrl: string; skipped?: string; error?: string }> {
   const overrides = getOverrides(ctx);
   if (overrides.patchZoomMeetingForReschedule) return overrides.patchZoomMeetingForReschedule(params);
@@ -1355,15 +1674,30 @@ async function execRescheduleLesson(
   // MCP8 (G6): the app blocks saving on a conflicting time
   // (ScheduleView checkTimeConflict/findConflictingLesson) — refuse
   // honestly instead of double-booking. Same check as execAddLesson:
-  // the app's own overlap rule (other groups/times) PLUS an exact
-  // duplicate of this group at the same date+time, which checkOverlap
-  // deliberately ignores for same-group pairs. Completed/cancelled
-  // lessons never conflict; the lesson itself is excluded.
+  // pass9 #2 including-same-group overlap (a non-exact overlap with
+  // the SAME group's lesson refuses too) PLUS an exact duplicate of
+  // this group at the same date+time, which the including variant
+  // exempts as a duplicate record. Completed/cancelled lessons
+  // never conflict; the lesson itself is excluded.
   const checkOverlap = await resolveCheckOverlap(ctx);
   const probe = { id: 'mcp_reschedule_probe', date: payload.newDate, time: newTime, durationMinutes, groupId: lesson.groupId };
-  const conflict = ctx.lessons.find((l) => {
+  // Review20 pass7 core #3: include projected standing slots for the
+  // target date (however far out), like ScheduleView's reschedule
+  // check — materialized lessons alone miss another group's weekly
+  // slot beyond the rolling window. The lesson's own slot is
+  // suppressed by its materialized row, so a no-op reschedule of a
+  // standing lesson never conflicts with itself.
+  // Pass8 #2: full snapshot incl. deleted tombstones — ctx.lessons
+  // is the RAM window with deleted rows filtered out, so a standing
+  // slot soft-deleted for that week (genuinely free) still projected
+  // and false-refused the reschedule onto it.
+  const allLessons = ctx.getFullLessonsSnapshot?.() ?? ctx.lessons;
+  const projected = projectStandingGroupSlotsForDate(ctx.groups || [], payload.newDate, {
+    explicitLessons: allLessons,
+  });
+  const conflict = [...allLessons, ...projected].find((l) => {
     if (l.deleted || l.id === lesson.id || l.status === 'cancelled' || l.status === 'completed') return false;
-    if (l.groupId === lesson.groupId && l.date === payload.newDate && l.time === newTime) return true;
+    if (l.groupId === lesson.groupId && l.date === payload.newDate && normalizeHm(l.time) === normalizeHm(newTime)) return true;
     return checkOverlap(probe, l);
   });
   if (conflict) {
@@ -1406,6 +1740,9 @@ async function execRescheduleLesson(
           newTime,
           durationMinutes: lesson.durationMinutes || group?.lessonDurationMinutes || 60,
           timezone: session.timezone,
+          scope: 'occurrence',
+          originalDate: lesson.date,
+          originalTime: lesson.time,
         });
         if (!zoomRes.ok && !zoomRes.skipped) {
           return fail(
@@ -1470,6 +1807,9 @@ async function execAddStudent(
   if (!groupId) return fail('المجموعة مطلوبة لإضافة الطالب — اختر مجموعة أولاً.');
   const group = findGroup(ctx, groupId);
   if (!group) return fail('المجموعة غير موجودة.');
+  // Review20 pass3 core #3: an active student in an archived group vanishes
+  // from every active list — refuse like add_lesson/edit_group do.
+  if (group.status === 'archived') return fail('لا يمكن إضافة طالب لمجموعة مؤرشفة.');
   // A2: the app blocks saving without the certificate (English) name —
   // without it German certificates fall back to Arabic silently.
   const certificateName = asNonEmptyString(payload.certificateName);
@@ -1503,6 +1843,15 @@ async function execAddStudent(
     studentPhone = normalizeContactForStudent(rawStudentPhone);
     if (!studentPhone) return fail('رقم هاتف الطالب غير صحيح.');
   }
+  // Pass8 #3: inherit/align recurrence to the group — an explicit
+  // opposite biweekly label strands the student invisible in every
+  // lesson, an omitted label left a weekly student in a biweekly
+  // group. Core addStudent aligns too; doing it here lets the
+  // result message name the alignment honestly.
+  const recurrenceAlignment = alignStudentRecurrenceForGroup(
+    payload.scheduleRecurrence,
+    group.scheduleRecurrence
+  );
   const created = ctx.addStudent({
     name,
     certificateName,
@@ -1516,10 +1865,13 @@ async function execAddStudent(
     studentPhone,
     ...(studentPhone ? { phone: studentPhone } : {}),
     ...(payload.gender ? { gender: payload.gender } : {}),
-    ...(payload.scheduleRecurrence ? { scheduleRecurrence: payload.scheduleRecurrence } : {}),
+    scheduleRecurrence: recurrenceAlignment.recurrence,
     ...(payload.notes ? { notes: payload.notes.trim() } : {}),
   });
-  return { ok: true, message: `تمت إضافة الطالب ${name} إلى مجموعة ${group.name} (معرّف ${created.id}).` };
+  const alignNote = recurrenceAlignment.aligned
+    ? ` تم ضبط نظام حضوره ليتوافق مع نظام مجموعة ${group.name} حتى يظهر في حصصها وتقاريرها. Attendance rhythm aligned to ${group.name}. Teilnahme-Rhythmus an ${group.name} angepasst.`
+    : '';
+  return { ok: true, message: `تمت إضافة الطالب ${name} إلى مجموعة ${group.name} (معرّف ${created.id}).${alignNote}` };
 }
 
 /* ------------------------------------------------------------------ */
@@ -1532,18 +1884,10 @@ async function resolveQueueServices(ctx: TeacherCommandContext): Promise<{
   enqueuePendingDispatchMessage: NonNullable<TeacherCommandServiceOverrides['enqueuePendingDispatchMessage']>;
   getPendingDispatchMessages: NonNullable<TeacherCommandServiceOverrides['getPendingDispatchMessages']>;
   isPaymentReminderSent: NonNullable<TeacherCommandServiceOverrides['isPaymentReminderSent']>;
+  isStudentReportDispatched: NonNullable<TeacherCommandServiceOverrides['isStudentReportDispatched']>;
+  clearPendingDispatchMessage: NonNullable<TeacherCommandServiceOverrides['clearPendingDispatchMessage']>;
 }> {
   const overrides = getOverrides(ctx);
-  if (overrides.buildQueueMessageForStudent && overrides.buildPaymentReminderMessage && overrides.enqueuePendingDispatchMessage) {
-    const mod = await import('../utils/whatsappQueueUtils');
-    return {
-      buildQueueMessageForStudent: overrides.buildQueueMessageForStudent,
-      buildPaymentReminderMessage: overrides.buildPaymentReminderMessage,
-      enqueuePendingDispatchMessage: overrides.enqueuePendingDispatchMessage,
-      getPendingDispatchMessages: overrides.getPendingDispatchMessages ?? mod.getPendingDispatchMessages,
-      isPaymentReminderSent: overrides.isPaymentReminderSent ?? mod.isPaymentReminderSent,
-    };
-  }
   const mod = await import('../utils/whatsappQueueUtils');
   return {
     buildQueueMessageForStudent: overrides.buildQueueMessageForStudent ?? (mod.buildQueueMessageForStudent as never),
@@ -1552,6 +1896,8 @@ async function resolveQueueServices(ctx: TeacherCommandContext): Promise<{
       overrides.enqueuePendingDispatchMessage ?? mod.enqueuePendingDispatchMessage,
     getPendingDispatchMessages: overrides.getPendingDispatchMessages ?? mod.getPendingDispatchMessages,
     isPaymentReminderSent: overrides.isPaymentReminderSent ?? mod.isPaymentReminderSent,
+    isStudentReportDispatched: overrides.isStudentReportDispatched ?? mod.isStudentReportDispatched,
+    clearPendingDispatchMessage: overrides.clearPendingDispatchMessage ?? mod.clearPendingDispatchMessage,
   };
 }
 
@@ -1573,8 +1919,12 @@ async function execPrepareParentReports(
       (!payload.groupId || l.groupId === payload.groupId),
   );
   if (lessons.length === 0) return fail(`لا توجد حصص في ${dateStr} لتجهيز تقاريرها.`);
-  const { buildQueueMessageForStudent, enqueuePendingDispatchMessage, getPendingDispatchMessages } =
-    await resolveQueueServices(ctx);
+  const {
+    buildQueueMessageForStudent,
+    enqueuePendingDispatchMessage,
+    getPendingDispatchMessages,
+    isStudentReportDispatched,
+  } = await resolveQueueServices(ctx);
   const profile = getTeacherProfile(ctx);
   // G1-B — the same resolution chain as WhatsAppDispatchQueueModal: the
   // lesson's own linked online homework (title + share link) and the
@@ -1599,12 +1949,47 @@ async function execPrepareParentReports(
         e.dateStr === dateStr &&
         e.status === 'pending',
     );
+  // Review20 calendar #8: pending-only dedup re-queued a report after
+  // it was SENT and confirmed (confirming clears the pending entry).
+  // The dispatched record is the sent truth: a parent-target (or
+  // legacy untargeted) dispatched record for this lesson means the
+  // parent already got it. A student-target send does not count —
+  // the parent report is still owed.
+  const alreadySent = (studentId: string, lesson: Lesson) => {
+    try {
+      const rec = isStudentReportDispatched(studentId, { lessonId: lesson.id, dateStr });
+      if (rec.isSent) {
+        if (!rec.target || rec.target === 'parent' || rec.target === 'group') return true;
+        // Review20 pass2 #6: the latest record is a STUDENT-target
+        // send. The lesson's whatsAppDispatchedStudents map carries no
+        // target and is written for student sends too, so it must not
+        // block the parent report. Only an actual parent/group-scoped
+        // record (e.g. queue progress from an earlier parent send
+        // that the student send overwrote in the shared stores) counts.
+        for (const target of ['parent', 'group'] as const) {
+          const scoped = isStudentReportDispatched(studentId, {
+            lessonId: lesson.id,
+            dateStr,
+            target,
+          });
+          if (scoped.isSent && (!scoped.target || scoped.target === target)) return true;
+        }
+        return false;
+      }
+    } catch {
+      return false;
+    }
+    // No dispatch record at all: the lesson map is the legacy truth
+    // (parent/group sends from before target records existed).
+    return Boolean(lesson.whatsAppDispatchedStudents?.[studentId]);
+  };
   // M3 (2026-12-06): NO seenStudents gate — a student with two lessons
   // on the same day gets a report for EACH lesson. The per-(student,
   // lesson) alreadyQueued dedup above is the only dedup, so re-running
   // the command still never re-queues the same report.
   let queued = 0;
   let skippedDuplicates = 0;
+  let skippedSent = 0;
   // G1-C — completed lessons with no report (or an empty one: no
   // explanation, no homework, no scores, no linked online homework)
   // would queue an EMPTY parent report. Skip them and say so.
@@ -1642,11 +2027,25 @@ async function execPrepareParentReports(
       continue;
     }
     const group = findGroup(ctx, lesson.groupId);
-    const students = ctx.students.filter((s) => !s.deleted && s.groupId === lesson.groupId);
+    // Review20 calendar #8: archived students never get a prepared
+    // report (archived = does not exist), and a 1:1 lesson carries
+    // studentId with no groupId — its student is that one student,
+    // not "everyone whose groupId is empty".
+    const students = lesson.studentId
+      ? ctx.students.filter(
+          (s) => !s.deleted && s.status !== 'archived' && s.id === lesson.studentId,
+        )
+      : ctx.students.filter(
+          (s) => !s.deleted && s.status !== 'archived' && !!lesson.groupId && s.groupId === lesson.groupId,
+        );
     for (const student of students) {
       if (!(student.parentPhone || '').trim()) noPhoneNames.add(student.name);
       if (alreadyQueued(student.id, lesson.id)) {
         skippedDuplicates++;
+        continue;
+      }
+      if (alreadySent(student.id, lesson)) {
+        skippedSent++;
         continue;
       }
       const currentHw = linkUtils.resolveLinkedOnlineHomeworkForLesson(lesson, assignments);
@@ -1678,7 +2077,7 @@ async function execPrepareParentReports(
         onlineHomeworkShareUrl: currentHw?.isValid ? currentHw.shareUrl : null,
         previousOnlineResultLines,
       });
-      enqueuePendingDispatchMessage({
+      const enqueued = enqueuePendingDispatchMessage({
         kind: 'parent_report',
         studentId: student.id,
         studentName: student.name,
@@ -1688,7 +2087,10 @@ async function execPrepareParentReports(
         dateStr,
         message,
       });
-      queued++;
+      // Review20 pass2 #5: count only what actually queued — a
+      // dismissed (already-sent) entry must not inflate the report.
+      if (enqueued?.status === 'pending') queued++;
+      else skippedSent++;
     }
   }
   const skippedEmptyNote =
@@ -1699,8 +2101,10 @@ async function execPrepareParentReports(
     noPhoneNames.size > 0
       ? ` تنبيه: ${noPhoneNames.size} ${noPhoneNames.size === 1 ? 'طالب' : 'طلاب'} بلا رقم ولي أمر (${[...noPhoneNames].join('، ')}) — لن يصلهم التقرير.`
       : '';
-  if (queued === 0 && skippedDuplicates === 0 && skippedEmpty === 0) return fail(`لا يوجد طلبة في حصص ${dateStr} لتجهيز تقاريرهم.`);
-  if (queued === 0 && skippedDuplicates === 0) {
+  const skippedSentNote =
+    skippedSent > 0 ? ` تم تخطي ${skippedSent} تقريراً أُرسل لولي الأمر بالفعل.` : '';
+  if (queued === 0 && skippedDuplicates === 0 && skippedEmpty === 0 && skippedSent === 0) return fail(`لا يوجد طلبة في حصص ${dateStr} لتجهيز تقاريرهم.`);
+  if (queued === 0 && skippedDuplicates === 0 && skippedSent === 0) {
     return {
       ok: true,
       message: `كل حصص ${dateStr} المكتملة بلا تقرير (${skippedEmpty} ${skippedEmpty === 1 ? 'حصة' : 'حصص'}) — لم يُجهَّز شيء، ولن تُرسل تقارير فارغة.${noPhoneNote}`,
@@ -1709,12 +2113,12 @@ async function execPrepareParentReports(
   if (queued === 0) {
     return {
       ok: true,
-      message: `كل تقارير ${dateStr} موجودة في طابور الإرسال بالفعل (${skippedDuplicates} تقريراً) — لم يُضف شيء جديد ولم يُرسل شيء.${skippedEmptyNote}${noPhoneNote}`,
+      message: `كل تقارير ${dateStr} ${skippedDuplicates > 0 ? `موجودة في طابور الإرسال بالفعل (${skippedDuplicates} تقريراً)` : 'أُرسلت لأولياء الأمور بالفعل'} — لم يُضف شيء جديد ولم يُرسل شيء.${skippedSentNote}${skippedEmptyNote}${noPhoneNote}`,
     };
   }
   return {
     ok: true,
-    message: `تم تجهيز ${queued} تقريراً لأولياء الأمور في طابور الإرسال لتاريخ ${dateStr} — لم يُرسل شيء.${skippedDuplicates > 0 ? ` تم تخطي ${skippedDuplicates} تقريراً كانت في الطابور بالفعل.` : ''}${skippedEmptyNote}${noPhoneNote}`,
+    message: `تم تجهيز ${queued} تقريراً لأولياء الأمور في طابور الإرسال لتاريخ ${dateStr} — لم يُرسل شيء.${skippedDuplicates > 0 ? ` تم تخطي ${skippedDuplicates} تقريراً كانت في الطابور بالفعل.` : ''}${skippedSentNote}${skippedEmptyNote}${noPhoneNote}`,
   };
 }
 
@@ -1909,9 +2313,19 @@ async function execMoveStudentToGroup(
   if (student.status === 'archived') return fail(`الطالب ${student.name} مؤرشف — لا يمكن نقله لمجموعة أخرى.`);
   const group = findGroup(ctx, payload.toGroupId);
   if (!group) return fail('المجموعة المستهدفة غير موجودة.');
+  // Review20 pass3 core #3: archived target group (student guard above is not enough).
+  if (group.status === 'archived') return fail('لا يمكن نقل الطالب لمجموعة مؤرشفة.');
   if (student.groupId === group.id) return fail(`الطالب ${student.name} في مجموعة ${group.name} بالفعل.`);
+  // Review20 pass7 core #2: buildMovedStudentRecord aligns an
+  // opposite-parity/weekly label to the target biweekly group so the
+  // student stays visible in its rosters/reports — name the change
+  // instead of silently rewriting the attendance rhythm.
+  const { aligned, recurrence } = alignStudentRecurrenceForGroup(student.scheduleRecurrence, group.scheduleRecurrence);
   ctx.moveStudent(student.id, group.id);
-  return { ok: true, message: `تم نقل الطالب ${student.name} إلى مجموعة ${group.name}.` };
+  const alignNote = aligned
+    ? ` تم ضبط نظام حضوره إلى ${recurrence === 'biweekly_a' ? 'أسبوع وأسبوع (أ)' : 'أسبوع وأسبوع (ب)'} ليتوافق مع المجموعة الجديدة حتى يظهر في حصصها وتقاريرها.`
+    : '';
+  return { ok: true, message: `تم نقل الطالب ${student.name} إلى مجموعة ${group.name}.${alignNote}` };
 }
 
 /* ------------------------------------------------------------------ */
@@ -2059,6 +2473,12 @@ async function execRegeneratePortalLink(
 ): Promise<TeacherCommandResult> {
   const student = findStudent(ctx, payload.studentId);
   if (!student) return fail('الطالب غير موجود.');
+  // Review20 P2-2: archived = link revoked + snapshot deleted. Never
+  // mint a fresh live token for an archived student (the republish
+  // sweep re-revoking it later is racy and may never run).
+  if (student.status === 'archived') {
+    return fail(`الطالب ${student.name} مؤرشف — رابط البوابة ملغى ولا يمكن تجديده. فك أرشفته الأول لو رجع.`);
+  }
   // G3-A — family-shared token: regenerating here would revoke the ONE
   // token the siblings share and strand them on a dead link. Refuse
   // honestly; the in-app family flow regenerates it correctly.
@@ -2125,39 +2545,87 @@ async function execSendPaymentReminder(
     (c) => c.studentId === student.id && c.amountDue > 0,
   );
   if (cycles.length === 0) return fail(`لا يوجد مبلغ مستحق على الطالب ${student.name} حالياً.`);
-  const { buildPaymentReminderMessage, enqueuePendingDispatchMessage, getPendingDispatchMessages, isPaymentReminderSent } =
-    await resolveQueueServices(ctx);
+  const {
+    buildPaymentReminderMessage,
+    enqueuePendingDispatchMessage,
+    getPendingDispatchMessages,
+    isPaymentReminderSent,
+    clearPendingDispatchMessage,
+  } = await resolveQueueServices(ctx);
   const profile = getTeacherProfile(ctx);
   const pending = getPendingDispatchMessages();
-  let queued = 0;
   let skippedSent = 0;
-  let skippedPending = 0;
-  const queuedParts: string[] = [];
+  // S1 — the FULL cycle + the teacher profile for every unsent cycle.
+  const desired: Array<{ cycle: (typeof cycles)[number]; message: string }> = [];
   for (const cycle of cycles) {
-    // S1 — the FULL cycle + the teacher profile: the old call passed a
-    // partial object with no profile, which produced a degraded message
-    // (no portal link, no greeting name).
-    const message = buildPaymentReminderMessage(cycle, profile);
     // Already SENT today for this cycle → skip (per-cycle per-day record).
     if (isPaymentReminderSent(cycle.id, today).isSent) {
       skippedSent++;
       continue;
     }
-    // Already PENDING in the outbox with the identical message → skip.
-    if (
-      pending.some(
-        (e) =>
-          e.kind === 'payment_reminder' &&
-          e.studentId === student.id &&
-          e.dateStr === today &&
-          e.status === 'pending' &&
-          e.message === message,
-      )
-    ) {
-      skippedPending++;
-      continue;
+    desired.push({ cycle, message: buildPaymentReminderMessage(cycle, profile) });
+  }
+  const stalePending = pending.filter(
+    (e) =>
+      e.kind === 'payment_reminder' &&
+      e.studentId === student.id &&
+      e.dateStr === today &&
+      e.status === 'pending',
+  );
+  // Identical pending set → skip, not re-queue (S2). Review20 pass2
+  // #14: compare as a MULTISET — two cycles with identical message
+  // text vs pending [A, B] used to read as "same", leaving stale B
+  // sendable and never queueing the second cycle.
+  const pendingMessageCounts = new Map<string, number>();
+  for (const e of stalePending) {
+    pendingMessageCounts.set(e.message, (pendingMessageCounts.get(e.message) || 0) + 1);
+  }
+  const sameMessages =
+    stalePending.length === desired.length &&
+    desired.every((d) => {
+      const left = pendingMessageCounts.get(d.message) || 0;
+      if (left <= 0) return false;
+      pendingMessageCounts.set(d.message, left - 1);
+      return true;
+    });
+  if (desired.length === 0) {
+    // Everything due was already sent today — but a stale pending
+    // reminder (old amount) must stop being sendable instead of
+    // surviving behind the early return (pass2 #14).
+    let clearedStale = 0;
+    for (const entry of stalePending) {
+      if (entry.id) {
+        clearPendingDispatchMessage(entry.id);
+        clearedStale++;
+      }
     }
-    enqueuePendingDispatchMessage({
+    return fail(
+      `تذكير الدفع للطالب ${student.name} موجود بالفعل اليوم${
+        skippedSent > 0 ? ' (تم إرساله)' : ' (في طابور الإرسال)'
+      } — لم يُضف شيء جديد.${
+        clearedStale > 0 ? ` تم إلغاء ${clearedStale} تذكيراً قديماً من الطابور عشان ما يتبعتش بالمبلغ القديم.` : ''
+      }`,
+    );
+  }
+  if (sameMessages) {
+    return fail(
+      `تذكير الدفع للطالب ${student.name} موجود بالفعل اليوم (في طابور الإرسال) — لم يُضف شيء جديد.`,
+    );
+  }
+  // Review20 calendar #16 (executor side): the amount changed since
+  // the pending reminder was prepared. The old text must stop being
+  // sendable — clear today's pending reminders for this student and
+  // queue the fresh set, instead of leaving old + new side by side.
+  let replacedStale = 0;
+  for (const entry of stalePending) {
+    if (entry.id) {
+      clearPendingDispatchMessage(entry.id);
+      replacedStale++;
+    }
+  }
+  const queuedParts: string[] = [];
+  for (const { cycle, message } of desired) {
+    const enqueued = enqueuePendingDispatchMessage({
       kind: 'payment_reminder',
       studentId: student.id,
       studentName: student.name,
@@ -2166,21 +2634,19 @@ async function execSendPaymentReminder(
       dateStr: today,
       message,
     });
-    queued++;
-    queuedParts.push(`${cycle.amountDue} جنيه`);
+    if (enqueued?.status === 'pending') queuedParts.push(`${cycle.amountDue} جنيه`);
   }
-  if (queued === 0) {
-    return fail(
-      `تذكير الدفع للطالب ${student.name} موجود بالفعل اليوم${
-        skippedSent > 0 ? ' (تم إرساله)' : ' (في طابور الإرسال)'
-      } — لم يُضف شيء جديد.`,
-    );
+  if (queuedParts.length === 0) {
+    return fail(`تعذّر تجهيز تذكير الدفع للطالب ${student.name} — لم يُضف شيء إلى طابور الإرسال.`);
   }
-  const skippedNote =
-    skippedSent + skippedPending > 0 ? ` تم تخطي ${skippedSent + skippedPending} تذكيراً مكرراً.` : '';
+  const skippedNote = skippedSent > 0 ? ` تم تخطي ${skippedSent} تذكيراً مكرراً.` : '';
+  const replacedNote =
+    replacedStale > 0
+      ? ` تم استبدال ${replacedStale} تذكيراً قديماً في الطابور (المبلغ اتغيّر) فمش هيتبعت بالمبلغ القديم.`
+      : '';
   return {
     ok: true,
-    message: `تم تجهيز تذكير بالدفع للطالب ${student.name} (${queuedParts.join(' + ')}) في طابور الإرسال — لم يُرسل شيء.${skippedNote}`,
+    message: `تم تجهيز تذكير بالدفع للطالب ${student.name} (${queuedParts.join(' + ')}) في طابور الإرسال — لم يُرسل شيء.${replacedNote}${skippedNote}`,
   };
 }
 
@@ -3234,6 +3700,13 @@ async function execUpdatePaymentRecord(
   // record — check the Finance seams BEFORE any write, so a record is
   // never changed while Finance stays inflated.
   const amountChanges = newAmount !== oldAmount;
+  // Review20 pass3 core #5: a date edit must move the paymentHistory entry
+  // (gains bucket by it) and the linked income transaction's date, or the
+  // Finance gains / today's-income keep the old day while portal shows new.
+  const dateChanges = payload.paidDate !== undefined && payload.paidDate !== record.paidDate;
+  if (dateChanges && newAmount > 0 && linkedRecordIncomeTransactions(ctx, record).length > 0 && !getFinanceSeams(ctx)) {
+    return fail('تعذر تعديل سجل الدفع — مسار تعديل المالية غير متاح في هذا الإصدار من التطبيق.');
+  }
   if (amountChanges && !getFinanceSeams(ctx)) {
     return fail('تعذر تعديل سجل الدفع — مسار تعديل المالية غير متاح في هذا الإصدار من التطبيق.');
   }
@@ -3271,6 +3744,47 @@ async function execUpdatePaymentRecord(
   if (typeof record.amount === 'number') next.amount = newAmount;
   if (newPaidDate) next.paidDate = newPaidDate;
   else delete next.paidDate;
+  // Pass3 core #5 + pass4 core #3: keep paymentHistory (what the gains
+  // bucket by) in step with BOTH axes of the edit.
+  // - Date edit: redate the newest history entry (earlier instalments
+  //   keep their real dates).
+  // - Amount edit: append/trim the delta on the correction day
+  //   (today, or the new paidDate when the date is edited too) via
+  //   appendPaymentHistory — an increase must not seed its shortfall
+  //   on the old paidDate, and a decrease trims the newest entries
+  //   (a refund reverses the latest collection). Zeroing empties the
+  //   history, matching the pending/never-paid-on-0 rule.
+  // Order: date first (so an increase's delta and the redated newest
+  // entry both land on the new date), then the amount delta; a
+  // decrease that fully trims the redated entry re-dates the newest
+  // remaining entry so gains still agree with the edited paidDate.
+  {
+    const redateNewest = (history: Array<{ date: string; amount: number }>) => {
+      if (!newPaidDate || history.length === 0) return history;
+      let newestIdx = 0;
+      history.forEach((h, i) => {
+        if (String(h?.date || '') >= String(history[newestIdx]?.date || '')) newestIdx = i;
+      });
+      return history.map((h, i) => (i === newestIdx ? { ...h, date: newPaidDate } : h));
+    };
+    let history = Array.isArray((record as any).paymentHistory)
+      ? ((record as any).paymentHistory as Array<{ date: string; amount: number }>)
+      : undefined;
+    if (dateChanges && newPaidDate && history && history.length > 0) {
+      history = redateNewest(history);
+    }
+    if (amountChanges) {
+      const delta = Math.round((newAmount - oldAmount) * 100) / 100;
+      history = appendPaymentHistory(
+        { ...record, paymentHistory: history } as PaymentRecord,
+        oldAmount,
+        delta,
+        dateChanges && newPaidDate ? newPaidDate : todayLocalDateStr(),
+      );
+      if (dateChanges && newPaidDate && delta < 0) history = redateNewest(history);
+    }
+    if (history !== undefined) (next as any).paymentHistory = history;
+  }
   let saved: PaymentRecord[];
   try {
     saved = await seam((all) => all.map((p) => (p.id === record.id ? next : p)));
@@ -3286,9 +3800,26 @@ async function execUpdatePaymentRecord(
   // Fix #2: adjust the linked Finance income by the same amount, after
   // the record itself is saved.
   let financeNote = '';
+  // Pass3 core #5: move the linked income date with the record — the
+  // transaction(s) dated on the old paidDate, else the newest linked one.
+  if (dateChanges && newPaidDate) {
+    const seams = getFinanceSeams(ctx);
+    const linked = linkedRecordIncomeTransactions(ctx, record);
+    if (seams && linked.length > 0) {
+      const onOldDate = linked.filter((tx) => String(tx.date || '').substring(0, 10) === record.paidDate);
+      const toMove = onOldDate.length > 0 ? onOldDate : [linked[0]];
+      try {
+        for (const tx of toMove) seams.updateFinanceTransaction(tx.id, { date: newPaidDate });
+        financeNote = 'وتم نقل تاريخ معاملة الإيراد المرتبطة في المالية لنفس التاريخ.';
+      } catch {
+        return fail('تم حفظ تعديل السجل، لكن تعذّر نقل تاريخ معاملة الإيراد المرتبطة — راجع المالية يدويًا.');
+      }
+    }
+  }
   if (amountChanges) {
     try {
-      financeNote = await adjustFinanceForRecordAmount(ctx, record, oldAmount, newAmount);
+      const amountNote = await adjustFinanceForRecordAmount(ctx, record, oldAmount, newAmount);
+      financeNote = [financeNote, amountNote].filter(Boolean).join(' ');
     } catch {
       return fail('تم حفظ تعديل السجل، لكن تعذّر تعديل معاملة الإيراد المرتبطة — راجع المالية يدويًا.');
     }
@@ -3601,6 +4132,12 @@ async function execCompleteLesson(
   const lesson = findLesson(ctx, payload.lessonId);
   if (!lesson) return fail('الحصة غير موجودة.');
   if (lesson.status === 'cancelled') return fail('لا يمكن إكمال حصة ملغاة — ألغِ الإلغاء من التطبيق أولاً إن كانت بالخطأ.');
+  // Review20 pass3 core #2: a future lesson has not been taught — completing
+  // it stamps offline students paid and books Finance income early.
+  const lessonDateStr = String(lesson.date || '').substring(0, 10);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(lessonDateStr) && lessonDateStr > todayLocalDateStr()) {
+    return fail(`لا يمكن إكمال حصة مستقبلية (${lessonDateStr}) قبل يومها.`);
+  }
   const wasCompleted = lesson.status === 'completed';
   const roster = lessonRoster(ctx, lesson);
   if (roster.length === 0) return fail('لا يوجد طلبة في هذه الحصة — لا يمكن حفظ تقريرها.');
@@ -3613,13 +4150,21 @@ async function execCompleteLesson(
       if (!rosterIds.has(id)) return fail(`الطالب ${id} ليس من طلبة هذه الحصة — صحّح التقييم.`);
     }
   }
-  // Unlisted roster students default to present (the app's own behaviour).
+  // Review20 pass3 core #1: re-completing MERGES into the existing report —
+  // the old build-from-payload-only report wiped grades, skill scores,
+  // studentHomeworkDone, feedback, notes, the online-homework link,
+  // grainMeta, recordingLink2 and report studentPayments on every re-run.
+  const existingReport: LessonReport = lesson.report || {};
+  // Unlisted roster students keep their existing mark, else default present
+  // (the app's own behaviour for a first completion).
   const fullMap: Record<string, AttendanceStatus> = {};
-  for (const s of roster) fullMap[s.id] = payload.attendance[s.id] ?? 'present';
-  const performanceMap: Record<string, { level?: PerformanceLevel }> = {};
+  for (const s of roster) {
+    fullMap[s.id] = payload.attendance[s.id] ?? existingReport.studentAttendance?.[s.id] ?? 'present';
+  }
+  const performanceMap: Record<string, any> = { ...(existingReport.studentPerformance || {}) };
   if (payload.performance) {
     for (const [id, perf] of Object.entries(payload.performance)) {
-      if (perf.level) performanceMap[id] = { level: perf.level };
+      if (perf.level) performanceMap[id] = { ...(performanceMap[id] || {}), level: perf.level };
     }
   }
   if (payload.recordingLink !== undefined && !isValidMeetingLink(payload.recordingLink, 'https')) {
@@ -3628,6 +4173,7 @@ async function execCompleteLesson(
   const taught = typeof payload.taught === 'string' ? payload.taught.trim() : '';
   const homework = typeof payload.homework === 'string' ? payload.homework.trim() : '';
   const report: LessonReport = {
+    ...existingReport,
     attendanceStatus: overallAttendanceStatus(fullMap),
     studentAttendance: fullMap,
     ...(Object.keys(performanceMap).length > 0 ? { studentPerformance: performanceMap } : {}),
@@ -3638,8 +4184,8 @@ async function execCompleteLesson(
   };
   // Route through the app's own save — it completes the lesson, strips
   // absent students' grades, converts paid-on-0, and publishes the
-  // snapshot. It NEVER touches payment from this report (no
-  // studentPayments / paymentStatus fields are set above).
+  // snapshot. Payment fields only ride along when an existing report
+  // already carried them (preserved by the merge, never invented here).
   const saveLessonReport = getAppField<(
     lessonId: string,
     report: LessonReport,
@@ -3780,7 +4326,7 @@ async function resolveCheckOverlap(
 ): Promise<NonNullable<TeacherCommandServiceOverrides['checkLessonOverlap']>> {
   const overrides = getOverrides(ctx);
   if (overrides.checkLessonOverlap) return overrides.checkLessonOverlap;
-  return (await import('../utils/lessonUtils')).checkOverlap;
+  return (await import('../utils/lessonUtils')).checkOverlapIncludingSameGroup;
 }
 
 /** MCP8 (G2-C): the app's own cycle-number resolver, same seam pattern. */
@@ -3817,12 +4363,23 @@ async function execAddLesson(
     durationMinutes,
     groupId: group.id,
   };
-  // (a) The app's own overlap rule (other groups / other times) and
-  // (b) an exact duplicate of this group at the same date+time — the
-  // app's checkOverlap deliberately ignores same-group pairs.
-  const conflict = ctx.lessons.find((l) => {
+  // (a) Pass9 #2 including-same-group overlap (other groups AND a
+  // non-exact overlap with this group's own lesson) and (b) an
+  // exact duplicate of this group at the same date+time, which the
+  // including variant exempts as a duplicate record.
+  // Review20 pass7 core #3: projected standing slots for the target
+  // date are included, like AddLessonModal — a far-future weekly
+  // slot that exists only as a projection still conflicts, and this
+  // group's own projected slot is an exact duplicate.
+  // Pass8 #2: full snapshot incl. deleted tombstones (see
+  // reschedule) — a deleted standing slot is free to re-book.
+  const allLessons = ctx.getFullLessonsSnapshot?.() ?? ctx.lessons;
+  const projected = projectStandingGroupSlotsForDate(ctx.groups || [], payload.date, {
+    explicitLessons: allLessons,
+  });
+  const conflict = [...allLessons, ...projected].find((l) => {
     if (l.deleted || l.status === 'cancelled' || l.status === 'completed') return false;
-    if (l.groupId === group.id && l.date === payload.date && l.time === payload.time) return true;
+    if (l.groupId === group.id && l.date === payload.date && normalizeHm(l.time) === normalizeHm(payload.time)) return true;
     return checkOverlap(dummy, l);
   });
   if (conflict) {
@@ -3911,6 +4468,91 @@ async function execEditGroup(
   const oldLessonDurationMinutes = group.lessonDurationMinutes ?? 60;
   const wasPerLesson = (group.paymentCycle === 'per_lesson' || group.paymentModel === 'per_session' || oldSessionCount <= 1);
   const becomesPerLesson = (updates.sessionCount ?? oldSessionCount) <= 1;
+  // Review20 pass7 core #4: lengthening lessons is an overlap path —
+  // updateGroup propagates the new duration to every upcoming lesson
+  // with no conflict check, so 60->120min at 17:00 silently overlaps
+  // the 18:00 group every week. Preflight an INCREASE before mutating
+  // anything: upcoming materialized lessons at the new duration
+  // against other groups' materialized + projected slots, plus the
+  // standing slots over the next 8 weeks against projected slots
+  // (the tail collision recurs past the materialized horizon).
+  // Refuse atomically, naming the first collision ar/en/de.
+  if (updates.lessonDurationMinutes !== undefined && updates.lessonDurationMinutes > oldLessonDurationMinutes) {
+    const newDuration = updates.lessonDurationMinutes;
+    // Pass8 #1: same-group makeup/locked occupants count (exact
+    // same slot exempt) — checkOverlap alone ignores same-group.
+    const { checkOverlapIncludingSameGroup } = await import('../utils/lessonUtils');
+    const todayStr = todayLocalDateStr();
+    // Pass8 #2: keep tombstones for projection suppression.
+    const allLessonsWithTombstones = ctx.getFullLessonsSnapshot?.() ?? ctx.lessons ?? [];
+    const allLessons = allLessonsWithTombstones.filter((l) => l && !l.deleted);
+    const projectedCache = new Map<string, Lesson[]>();
+    const projectedFor = (dateStr: string): Lesson[] => {
+      let rows = projectedCache.get(dateStr);
+      if (!rows) {
+        rows = projectStandingGroupSlotsForDate(ctx.groups || [], dateStr, {
+          // No excludeGroupId (pass8 #1): the group's OTHER standing
+          // slot that day is an occupant at the new duration; the
+          // exact slot is exempt in the including-same-group helper.
+          explicitLessons: allLessonsWithTombstones,
+        });
+        projectedCache.set(dateStr, rows);
+      }
+      return rows;
+    };
+    let collision: { date: string; time: string; occupantName: string; occupantTime: string } | null = null;
+    // Pass8 #4: updateGroup's sync map lengthens every upcoming
+    // lesson except completed/cancelled/past — in-progress and
+    // quiz/attendance-only locked lessons included. Probe that set.
+    const willBeLengthened = (l: Lesson) =>
+      l.groupId === group.id && !l.deleted && l.status !== 'completed' && l.status !== 'cancelled' && l.date >= todayStr;
+    const findOccupant = (probe: { id: string; date: string; time: string; durationMinutes: number; groupId: string; status: string }) => {
+      const adjust = (l: Lesson): Lesson =>
+        willBeLengthened(l) ? { ...l, durationMinutes: newDuration } : l;
+      return (
+        allLessons.find((l) => l.id !== probe.id && l.status !== 'cancelled' && l.status !== 'completed'
+          && checkOverlapIncludingSameGroup(probe, adjust(l))) ||
+        projectedFor(probe.date).find((l) => checkOverlapIncludingSameGroup(probe, adjust(l)))
+      );
+    };
+    const upcoming = allLessons
+      .filter(willBeLengthened)
+      .sort((a, b) => `${a.date}T${a.time}`.localeCompare(`${b.date}T${b.time}`));
+    for (const lesson of upcoming) {
+      const probe = { id: lesson.id, date: lesson.date, time: lesson.time, durationMinutes: newDuration, groupId: group.id, status: 'scheduled' };
+      const occupant = findOccupant(probe);
+      if (occupant) {
+        const occupantGroup = occupant.groupId ? findGroup(ctx, occupant.groupId) : undefined;
+        collision = { date: lesson.date, time: lesson.time, occupantName: occupantGroup?.name || occupant.groupName || occupant.title || 'حصة أخرى', occupantTime: occupant.time };
+        break;
+      }
+    }
+    if (!collision) {
+      const ownSlots = getGroupScheduleSlots(group);
+      for (let offset = 0; offset < 56 && !collision; offset++) {
+        const dateStr = addDaysToDateStr(todayStr, offset);
+        if (!isDateMatchingGroupRecurrence(group.scheduleRecurrence, dateStr)) continue;
+        const weekday = new Date(`${dateStr}T00:00:00`).getDay();
+        for (const slot of ownSlots) {
+          if (getDayNumber(slot.day) !== weekday) continue;
+          const probe = { id: 'mcp_duration_probe', date: dateStr, time: slot.time, durationMinutes: newDuration, groupId: group.id, status: 'scheduled' };
+          const occupant = findOccupant(probe);
+          if (occupant) {
+            const occupantGroup = occupant.groupId ? findGroup(ctx, occupant.groupId) : undefined;
+            collision = { date: dateStr, time: slot.time, occupantName: occupantGroup?.name || occupant.groupName || occupant.title || 'حصة أخرى', occupantTime: occupant.time };
+            break;
+          }
+        }
+      }
+    }
+    if (collision) {
+      return fail(
+        `لا يمكن إطالة مدة حصة مجموعة ${group.name} من ${oldLessonDurationMinutes} إلى ${newDuration} دقيقة: حصة ${collision.date} الساعة ${collision.time} ستتعارض مع مجموعة ${collision.occupantName} الساعة ${collision.occupantTime}. لم يتم تغيير أي شيء. ` +
+          `Refused: lengthening ${group.name} lessons from ${oldLessonDurationMinutes} to ${newDuration} minutes would overlap ${collision.occupantName} on ${collision.date} (${collision.time} vs ${collision.occupantTime}); nothing was changed. ` +
+          `Abgelehnt: ${group.name} von ${oldLessonDurationMinutes} auf ${newDuration} Minuten zu verlängern würde sich am ${collision.date} mit ${collision.occupantName} überschneiden (${collision.time} vs. ${collision.occupantTime}); es wurde nichts geändert.`,
+      );
+    }
+  }
   await ctx.updateGroup(group.id, updates);
   const changes: string[] = [];
   const fmt = (label: string, oldV: unknown, newV: unknown) => {

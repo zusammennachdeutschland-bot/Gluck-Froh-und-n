@@ -26,6 +26,7 @@ import {
   DEFAULT_ZOOM_TIMEZONE,
   buildZoomMeetingRecordFromSession,
   computeNextSessionStartWallTime,
+  getAlternatingWeekFromYmdUtc,
   extractNumericZoomMeetingId,
   normalize24HourTime,
   normalizeCanonicalZoomJoinUrl,
@@ -34,6 +35,7 @@ import {
   toZoomWeeklyDayNumber
 } from './zoomSessionStandardizer';
 import { isMeetGroup } from '../utils/groupPlatformUtils';
+import { findStandingConflictedSlots } from '../utils/scheduleUtils';
 import { storage } from './storageService';
 
 export type ZoomRuntimeType = 'android' | 'electron' | 'web';
@@ -774,7 +776,10 @@ async function callNativeOrElectronZoomBridge(
           // OLD-ZOOM-REC: forward the cloud auto-recording request to the
           // native bridge, like the create path does — otherwise a
           // pre-existing meeting updated via PATCH never gets recorded.
-          autoRecording: bodyObj.autoRecording === 'cloud' ? 'cloud' : undefined
+          autoRecording: bodyObj.autoRecording === 'cloud' ? 'cloud' : undefined,
+          // R20-calendar1: single-occurrence move must reach the native
+          // bridge, which forwards it as Zoom ?occurrence_id=.
+          occurrenceId: bodyObj.occurrenceId ? String(bodyObj.occurrenceId) : undefined
         };
         const res =
           runtime === 'android' ? await invokeAndroidZoomUpdateMeeting(payload) : await electronZoom.updateMeeting(payload);
@@ -1186,7 +1191,9 @@ export async function createOrReplaceZoomMeetingForSession(params: {
   archivedPrevious: boolean;
   planWarning40Min: boolean;
 }> {
-  const tz = params.timezone || params.session.timezone || loadZoomUiMeta().defaultTimezone || DEFAULT_ZOOM_TIMEZONE;
+  // Review20 #28: the session's own timezone wins — an update must
+  // not silently move the meeting to the current default zone.
+  const tz = params.session.timezone || params.timezone || loadZoomUiMeta().defaultTimezone || DEFAULT_ZOOM_TIMEZONE;
   const { startTimeIsoLocal } = computeNextSessionStartWallTime(
     params.session.weekday,
     params.session.startTime,
@@ -1424,7 +1431,7 @@ const EN_SHORT_WEEKDAY_TO_INDEX: Record<string, number> = {
 function extractZonedWeekdayAndTime(
   rawStartTime: string | undefined,
   timeZone: string
-): { weekday: number; timeHm: string } | null {
+): { weekday: number; timeHm: string; dateYmd: string } | null {
   const raw = String(rawStartTime || '').trim();
   if (!raw) return null;
 
@@ -1438,7 +1445,8 @@ function extractZonedWeekdayAndTime(
     if (!Number.isNaN(dt.getTime())) {
       return {
         weekday: dt.getUTCDay(),
-        timeHm: `${wallMatch[4]}:${wallMatch[5]}`
+        timeHm: `${wallMatch[4]}:${wallMatch[5]}`,
+        dateYmd: `${wallMatch[1]}-${wallMatch[2]}-${wallMatch[3]}`
       };
     }
   }
@@ -1450,6 +1458,9 @@ function extractZonedWeekdayAndTime(
     const formatter = new Intl.DateTimeFormat('en-US', {
       timeZone: timeZone || DEFAULT_ZOOM_TIMEZONE,
       weekday: 'short',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
       hour: '2-digit',
       minute: '2-digit',
       hourCycle: 'h23'
@@ -1461,7 +1472,10 @@ function extractZonedWeekdayAndTime(
     const weekday = EN_SHORT_WEEKDAY_TO_INDEX[wk];
     if (typeof weekday !== 'number' || !hr || !mi) return null;
     const normHr = hr === '24' ? '00' : hr.padStart(2, '0');
-    return { weekday, timeHm: `${normHr}:${mi.padStart(2, '0')}` };
+    const yy = parts.find((p) => p.type === 'year')?.value || '';
+    const mo = parts.find((p) => p.type === 'month')?.value || '';
+    const da = parts.find((p) => p.type === 'day')?.value || '';
+    return { weekday, timeHm: `${normHr}:${mi.padStart(2, '0')}`, dateYmd: `${yy}-${mo}-${da}` };
   } catch {
     return null;
   }
@@ -1516,9 +1530,13 @@ export function evaluateRemoteZoomMeetingMatch(
   let scheduleMismatch = false;
 
   if (weeklyDays.length > 0) {
-    if (weeklyDays.includes(expectedZoomDay)) {
+    if (weeklyDays.includes(expectedZoomDay) && weeklyDays.length === 1) {
       weekdayConfirmed = true;
       reasons.push(`Recurrence weekday matches (${session.weekdayName})`);
+    } else if (weeklyDays.includes(expectedZoomDay)) {
+      // Review20 #18: extra weekly days = a different schedule.
+      scheduleMismatch = true;
+      reasons.push(`Recurrence has extra weekdays (remote weekly_days=${weeklyDays.join(',')})`);
     } else {
       scheduleMismatch = true;
       reasons.push(`Recurrence weekday mismatch (remote weekly_days=${weeklyDays.join(',')})`);
@@ -1561,6 +1579,16 @@ export function evaluateRemoteZoomMeetingMatch(
     reasons.push(
       `Repeat interval mismatch (remote ${remote.recurrence.repeatInterval}, expected ${expectedRepeatInterval})`
     );
+  }
+
+  // Review20 #18: biweekly phase — repeat_interval=2 in the wrong
+  // A/B week is a different schedule.
+  if ((session.recurrence === 'biweekly_a' || session.recurrence === 'biweekly_b') && zonedStart?.dateYmd) {
+    const expectedWeek = session.recurrence === 'biweekly_a' ? 'A' : 'B';
+    if (getAlternatingWeekFromYmdUtc(zonedStart.dateYmd) !== expectedWeek) {
+      scheduleMismatch = true;
+      reasons.push(`Biweekly phase mismatch (remote starts in week ${getAlternatingWeekFromYmdUtc(zonedStart.dateYmd)}, expected ${expectedWeek})`);
+    }
   }
 
   const sessionBoundId = extractNumericZoomMeetingId(session.zoomMeetingId || session.zoomJoinUrl);
@@ -2146,7 +2174,9 @@ export async function updateZoomMeetingForSession(params: {
     };
   }
 
-  const tz = params.timezone || params.session.timezone || loadZoomUiMeta().defaultTimezone || DEFAULT_ZOOM_TIMEZONE;
+  // Review20 #28: the session's own timezone wins — an update must
+  // not silently move the meeting to the current default zone.
+  const tz = params.session.timezone || params.timezone || loadZoomUiMeta().defaultTimezone || DEFAULT_ZOOM_TIMEZONE;
   const { startTimeIsoLocal } = computeNextSessionStartWallTime(
     params.session.weekday,
     params.session.startTime,
@@ -2221,7 +2251,10 @@ export async function updateZoomMeetingForSession(params: {
       ? { calendarSyncStatus: 'needs_update' as const }
       : {}),
     lastError: undefined,
-    planWarning40Min: Boolean(res.data?.planWarning40Min),
+    planWarning40Min: Boolean(
+      res.data?.planWarning40Min || params.session.planWarning40Min ||
+      (loadZoomUiMeta().isBasicPlan && params.session.durationMinutes >= 41)
+    ),
     updatedAt: nowMs,
     version: (params.session.version || 1) + 1,
     originRevision: (params.session.originRevision || 1) + 1
@@ -2258,6 +2291,51 @@ export async function updateZoomMeetingForSession(params: {
 }
 
 /**
+ * Review20 pass2 #1 — fail-closed occurrence selection for a one-lesson
+ * Zoom reschedule. Pure. A recurring meeting (type 3/8, a recurrence
+ * block, or occurrences) may ONLY be moved via the occurrence whose
+ * zoned date+time exactly equal the lesson's ORIGINAL date+time.
+ * "Nearest within 14 days" moved the wrong week when the lesson was
+ * weeks away / in the past, and an inspect response with no
+ * type/recurrence/occurrences (old Electron bridge) silently PATCHed
+ * the whole series. Unknown shape = error, never a series PATCH.
+ * A proven single meeting (type 2, no recurrence/occurrences) needs
+ * no occurrenceId.
+ */
+export function selectZoomOccurrenceForReschedule(params: {
+  detail?: RemoteInspectedZoomMeeting | null;
+  sessionWeekday: number;
+  sessionStartTime: string;
+  originalDate?: string;
+  originalTime?: string;
+  timezone: string;
+}): { ok: true; occurrenceId?: string } | { ok: false; error: string } {
+  const detail = params.detail;
+  const fail = (error: string) => ({ ok: false as const, error });
+  if (!detail) return fail('Could not inspect the Zoom meeting; the series was NOT moved. Move this occurrence manually in Zoom.');
+  const occurrences = Array.isArray(detail.occurrences) ? detail.occurrences : [];
+  const isRecurring = detail.type === 3 || detail.type === 8 || !!detail.recurrence || occurrences.length > 0;
+  if (!isRecurring) {
+    if (detail.type === 2) return { ok: true };
+    return fail('Could not tell whether this Zoom meeting is recurring; the series was NOT moved. Move this occurrence manually in Zoom.');
+  }
+  const originalDate = String(params.originalDate || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(originalDate)) {
+    return fail('The original lesson date is unknown, so the exact Zoom occurrence cannot be identified; the series was NOT moved. Move this occurrence manually in Zoom.');
+  }
+  const originalTime = normalize24HourTime(params.originalTime || params.sessionStartTime, params.sessionStartTime);
+  const matches = occurrences.filter((o) => {
+    if (!o.occurrenceId || !o.startTime || o.status === 'deleted') return false;
+    const zoned = extractZonedWeekdayAndTime(o.startTime, params.timezone);
+    return !!zoned && zoned.dateYmd === originalDate && zoned.timeHm === originalTime;
+  });
+  if (matches.length !== 1) {
+    return fail(`Could not identify exactly one Zoom occurrence for ${originalDate} ${originalTime} (found ${matches.length}); the series was NOT moved. Move this occurrence manually in Zoom.`);
+  }
+  return { ok: true, occurrenceId: matches[0].occurrenceId };
+}
+
+/**
  * X-P2-6 — Moves ONE rescheduled online lesson inside Zoom itself.
  * PATCHes the existing API-managed meeting with the lesson's new start time
  * and real duration, through the same `callZoomProxyJson` channel the create
@@ -2270,6 +2348,17 @@ export async function updateZoomMeetingForSession(params: {
  * Returns `skipped: 'not_api_managed'` when the lesson's session has no
  * API-managed Zoom meeting (manual link / Meet group / offline lesson):
  * no PATCH is attempted and nothing is faked.
+ *
+ * Pass4 learning #1 — intent is explicit via `scope`:
+ * - 'occurrence' (default): ONE lesson moves. The exact occurrence is
+ *   identified by originalDate/originalTime and selection fails
+ *   closed (pass2 #1) — omitting originalDate never moves the series.
+ * - 'series': the caller deliberately moves the WHOLE weekly series
+ *   (MCP change_group_time permanent slot change). No occurrence is
+ *   selected; the PATCH carries the session's weeklyDay/repeatInterval
+ *   recurrence (like updateZoomMeetingForSession) and no occurrenceId.
+ *   Carrying an originalDate with scope 'series' is contradictory
+ *   intent and is refused without any PATCH.
  */
 export async function patchZoomMeetingForLessonReschedule(params: {
   session: GroupWeeklySession;
@@ -2277,6 +2366,10 @@ export async function patchZoomMeetingForLessonReschedule(params: {
   newTime: string; // HH:mm
   durationMinutes: number;
   timezone?: string;
+  scope?: 'occurrence' | 'series';
+  /** Lesson's ORIGINAL date/time — identifies the exact occurrence. */
+  originalDate?: string;
+  originalTime?: string;
 }): Promise<{
   ok: boolean;
   zoomMeetingId: string;
@@ -2297,16 +2390,53 @@ export async function patchZoomMeetingForLessonReschedule(params: {
     };
   }
 
-  const tz = params.timezone || params.session.timezone || loadZoomUiMeta().defaultTimezone || DEFAULT_ZOOM_TIMEZONE;
+  const tz = params.session.timezone || params.timezone || loadZoomUiMeta().defaultTimezone || DEFAULT_ZOOM_TIMEZONE;
   const cleanTime = normalize24HourTime(params.newTime, params.session.startTime);
-  const newWeekday = parseIsoDateWeekday(params.newDate);
-  const weeklyDay = toZoomWeeklyDayNumber(newWeekday >= 0 ? newWeekday : params.session.weekday);
-  const repeatInterval: 1 | 2 =
-    params.session.recurrence === 'biweekly_a' || params.session.recurrence === 'biweekly_b' ? 2 : 1;
   const duration =
     Number.isFinite(params.durationMinutes) && params.durationMinutes > 0
       ? params.durationMinutes
       : params.session.durationMinutes;
+
+  const moveSeries = params.scope === 'series';
+  if (moveSeries && (params.originalDate || params.originalTime)) {
+    return {
+      ok: false,
+      zoomMeetingId: meetingId,
+      joinUrl,
+      error: 'Contradictory Zoom move intent (series scope with an original lesson date); nothing was moved.'
+    };
+  }
+
+  // Review20 pass2 #1: an occurrence move touches ONE occurrence,
+  // never the series, and never a guessed occurrence. Fail closed on
+  // any uncertainty. A deliberate series move skips occurrence
+  // selection entirely — that is its stated intent, not an omission.
+  let occurrenceId: string | undefined;
+  const inspected = moveSeries ? null : await inspectZoomMeetingDetails(meetingId);
+  if (inspected?.ok) {
+    const selected = selectZoomOccurrenceForReschedule({
+      detail: inspected.detail,
+      sessionWeekday: params.session.weekday,
+      sessionStartTime: params.session.startTime,
+      originalDate: params.originalDate,
+      originalTime: params.originalTime,
+      timezone: tz
+    });
+    if (!selected.ok) {
+      return { ok: false, zoomMeetingId: meetingId, joinUrl, error: 'error' in selected ? selected.error : 'Could not identify the Zoom occurrence; the series was NOT moved.' };
+    }
+    occurrenceId = selected.occurrenceId;
+  } else if (inspected && inspected.status !== 404) {
+    return {
+      ok: false,
+      zoomMeetingId: meetingId,
+      joinUrl,
+      rateLimited: inspected.rateLimited,
+      error: inspected.error || 'Could not inspect the Zoom meeting; the series was NOT moved.'
+    };
+  }
+  // 404 on inspect: fall through to PATCH, which reports the same
+  // 404 — a deleted meeting cannot have its series moved either.
 
   const res = await callZoomProxyJson(`/api/zoom/meetings/${encodeURIComponent(meetingId)}`, {
     method: 'PATCH',
@@ -2315,12 +2445,19 @@ export async function patchZoomMeetingForLessonReschedule(params: {
       startTime: `${params.newDate}T${cleanTime}:00`,
       duration,
       timezone: tz,
-      weeklyDay,
-      repeatInterval,
+      ...(occurrenceId ? { occurrenceId } : {}),
+      // Series move only: restate the weekly recurrence at the new
+      // time (same fields updateZoomMeetingForSession sends), keeping
+      // a biweekly phase. An occurrence move must NEVER carry these —
+      // they rewrite the whole series.
+      ...(moveSeries
+        ? {
+            weeklyDay: toZoomWeeklyDayNumber(params.session.weekday),
+            repeatInterval:
+              params.session.recurrence === 'biweekly_a' || params.session.recurrence === 'biweekly_b' ? 2 : 1
+          }
+        : {}),
       waitingRoom: false,
-      // OLD-ZOOM-REC: a rescheduled pre-existing meeting must get cloud
-      // auto-recording like a newly created one, or its recording never
-      // arrives via Grain. The meeting ID and join URL are untouched.
       autoRecording: 'cloud'
     })
   });
@@ -2335,8 +2472,6 @@ export async function patchZoomMeetingForLessonReschedule(params: {
     };
   }
 
-  // The proxy PATCH response carries no new join URL: the meeting keeps its
-  // existing join URL, which is exactly the X-P2-6 guarantee.
   return { ok: true, zoomMeetingId: meetingId, joinUrl };
 }
 
@@ -2349,6 +2484,18 @@ export function buildZoomMigrationPreview(params: {
   existingSessions: GroupWeeklySession[];
   targetTimezone?: string;
   includePausedOrArchived?: boolean;
+  /**
+   * Review20 pass9 core #6 (automatic paths only): when provided,
+   * a slot standing-conflicted against any of these groups is
+   * deferred per-slot in the reconcile below, so background
+   * auto-sync never creates/moves the conflicted series the
+   * create/edit paths deferred. The manual sessions-panel preview
+   * omits it — an explicit teacher sync stays possible.
+   */
+  conflictCheckGroups?: Group[];
+  /** Extra per-group deferred slots (materialized-lesson collisions
+   * the slot-vs-slot check cannot see), keyed by group id. */
+  deferredSlotsByGroupId?: Record<string, Array<{ weekday: number; startTime: string }>>;
 }): ZoomMigrationPreviewSummary {
   const tz = params.targetTimezone || loadZoomUiMeta().defaultTimezone || DEFAULT_ZOOM_TIMEZONE;
   const uiMeta = loadZoomUiMeta();
@@ -2366,11 +2513,28 @@ export function buildZoomMigrationPreview(params: {
     return true;
   });
 
+  // Pass9 #6: sessions sitting exactly on a deferred slot are also
+  // excluded from the actionable items below — a pending session at
+  // the conflicted time must not be created by auto-sync either.
+  const deferredExactSessionKeys = new Set<string>();
   for (const grp of candidateGroups) {
+    const deferredSlots = params.conflictCheckGroups
+      ? [
+          ...findStandingConflictedSlots(grp, params.conflictCheckGroups).map((s) => ({
+            weekday: s.weekday,
+            startTime: s.time,
+          })),
+          ...(params.deferredSlotsByGroupId?.[grp.id] || []),
+        ]
+      : undefined;
+    for (const s of deferredSlots || []) {
+      deferredExactSessionKeys.add(`${grp.id}_${s.weekday}_${normalize24HourTime(s.startTime, '')}`);
+    }
     const rec = reconcileGroupWeeklySessions({
       group: grp,
       existingSessions: workingSessions,
-      timezone: tz
+      timezone: tz,
+      deferredSlots
     });
     workingSessions = rec.sessions;
     if (rec.historyEntries.length > 0) {
@@ -2385,6 +2549,7 @@ export function buildZoomMigrationPreview(params: {
   const groupById = new Map((params.groups || []).filter(Boolean).map((g) => [g.id, g]));
   const activeSessionsForOnline = workingSessions.filter(
     (s) => s && !s.deleted && candidateGroupIds.has(s.groupId)
+      && !deferredExactSessionKeys.has(`${s.groupId}_${s.weekday}_${normalize24HourTime(s.startTime, '')}`)
   );
 
   const items: ZoomMigrationPreviewItem[] = activeSessionsForOnline.map((s) => {
@@ -2706,6 +2871,10 @@ export async function autoSyncPendingZoomSessions(params: {
   history: ZoomMeetingHistory[];
   timezone?: string;
   shouldAbort?: () => boolean;
+  /** Pass9 #6: all groups for standing-conflict deferral (defaults
+   * to params.groups when the caller syncs everything anyway). */
+  conflictCheckGroups?: Group[];
+  deferredSlotsByGroupId?: Record<string, Array<{ weekday: number; startTime: string }>>;
 }): Promise<{
   attempted: boolean;
   rateLimited: boolean;
@@ -2748,7 +2917,11 @@ export async function autoSyncPendingZoomSessions(params: {
   const preview = buildZoomMigrationPreview({
     groups: zoomGroups,
     existingSessions: params.sessions,
-    targetTimezone: params.timezone
+    targetTimezone: params.timezone,
+    // Pass9 #6: automatic sync defers standing-conflicted slots
+    // per-slot instead of recreating the series create/edit deferred.
+    conflictCheckGroups: params.conflictCheckGroups || params.groups,
+    deferredSlotsByGroupId: params.deferredSlotsByGroupId
   });
   const actionable = preview.items.filter((i) => i.action !== 'already_standardized');
   if (actionable.length === 0) return unchanged;
@@ -2903,6 +3076,8 @@ export interface ZoomListMeetingsPageResult {
 
 export interface ZoomInventoryFetchResult {
   ok: boolean;
+  /** Review20 #19: page cap hit with more pages remaining. */
+  truncated?: boolean;
   status: number;
   meetings: ZoomScheduledMeetingItem[];
   liveMeetingIds: string[];
@@ -3097,6 +3272,7 @@ export async function listAllZoomScheduledMeetings(options: {
     }
 
     const token = (page.nextPageToken || '').trim();
+    nextPageToken = token;
     if (!token) break;
     if (seenTokens.has(token)) {
       return {
@@ -3111,7 +3287,20 @@ export async function listAllZoomScheduledMeetings(options: {
       };
     }
     seenTokens.add(token);
-    nextPageToken = token;
+  }
+
+  if (nextPageToken) {
+    return {
+      ok: false,
+      truncated: true,
+      status: 502,
+      meetings: Array.from(byId.values()),
+      liveMeetingIds: [],
+      pagesFetched,
+      hostEmail,
+      hostScope: 'single_connected_host',
+      error: `Zoom meeting inventory truncated at ${maxPages} pages; refusing to treat a partial list as complete.`
+    };
   }
 
   // Live meeting detection so active meetings are never deleted unsafely
@@ -3129,22 +3318,22 @@ export async function listAllZoomScheduledMeetings(options: {
         retryDelayMs: options.retryDelayMs
       });
       if (!livePage.ok) {
-        // Do not silently ignore auth/permission errors during live inspection
-        if (livePage.authError || livePage.permissionError) {
-          return {
-            ok: false,
-            status: livePage.status,
-            meetings: Array.from(byId.values()),
-            liveMeetingIds: Array.from(liveIds),
-            pagesFetched,
-            hostEmail,
-            hostScope: 'single_connected_host',
-            authError: livePage.authError,
-            permissionError: livePage.permissionError,
-            error: livePage.error
-          };
-        }
-        break;
+        // Review20 #4: ANY live-check failure (429/500 too) means
+        // live status is unknown — never report ok with a partial
+        // live list that cleanup could delete from.
+        return {
+          ok: false,
+          status: livePage.status,
+          meetings: Array.from(byId.values()),
+          liveMeetingIds: Array.from(liveIds),
+          pagesFetched,
+          hostEmail,
+          hostScope: 'single_connected_host',
+          authError: livePage.authError,
+          permissionError: livePage.permissionError,
+          rateLimited: livePage.rateLimited,
+          error: livePage.error || 'Live meeting check failed; live status unknown.'
+        };
       }
       livePages++;
       for (const lm of livePage.meetings) {
@@ -3157,7 +3346,20 @@ export async function listAllZoomScheduledMeetings(options: {
         }
       }
       const nextTok = (livePage.nextPageToken || '').trim();
-      if (!nextTok || seenLiveTokens.has(nextTok)) break;
+      if (!nextTok) break;
+      if (seenLiveTokens.has(nextTok) || livePages >= 20) {
+        return {
+          ok: false,
+          truncated: true,
+          status: 502,
+          meetings: Array.from(byId.values()),
+          liveMeetingIds: Array.from(liveIds),
+          pagesFetched,
+          hostEmail,
+          hostScope: 'single_connected_host',
+          error: 'Live meeting inventory truncated; live status unknown.'
+        };
+      }
       seenLiveTokens.add(nextTok);
       liveToken = nextTok;
     }

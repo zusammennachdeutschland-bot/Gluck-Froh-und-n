@@ -21,11 +21,14 @@ import { GroupWeeklySession } from '../types';
 import {
   DEFAULT_ZOOM_TIMEZONE,
   computeNextSessionStartWallTime,
+  computeSessionSeriesStartWallTime,
+  computeFutureSeriesStartWallTime,
   deriveDeterministicGoogleEventId,
   generateStableCalendarUid,
   toRRuleByDay
 } from './zoomSessionStandardizer';
 import { escapeIcsText, foldIcsLine } from '../utils/exportUtils';
+import { AFRICA_CAIRO_VTIMEZONE_LINES } from '../utils/schoolScheduleIcsUtils';
 
 export interface CalendarSyncPreviewItem {
   sessionId: string;
@@ -498,7 +501,13 @@ export function __simulateFirebaseAccountChangeForTesting(email: string | null):
   handleFirebaseAccountIdentityChange(email);
 }
 
-export function clearInMemoryGoogleCalendarToken(markExpired = false, staleToken?: string): void {
+export function clearInMemoryGoogleCalendarToken(markExpired = false, staleToken?: string): boolean {
+  // Review20 #17: a stale token's 401 must not clear a newer valid
+  // token stored since. Only the matching token is cleared.
+  if (staleToken && inMemoryGoogleCalendarAccessToken && staleToken !== inMemoryGoogleCalendarAccessToken) {
+    lastInvalidatedAccessToken = staleToken;
+    return false;
+  }
   const invalidated = staleToken || inMemoryGoogleCalendarAccessToken;
   if (invalidated) {
     lastInvalidatedAccessToken = invalidated;
@@ -518,6 +527,7 @@ export function clearInMemoryGoogleCalendarToken(markExpired = false, staleToken
       lastMessage: 'Google Calendar authorization expired or is invalid. Please reconnect.'
     });
   }
+  return true;
 }
 
 export function getInMemoryGoogleCalendarToken(): string | null {
@@ -873,7 +883,7 @@ export async function verifyGoogleCalendarAuthorization(
 
     if (res.status === 401) {
       lastInvalidatedAccessToken = accessToken;
-      clearInMemoryGoogleCalendarToken();
+      clearInMemoryGoogleCalendarToken(false, accessToken);
       recordCalendarOAuthStage('calendar_oauth_verify_calendar_failed', {
         ok: false,
         code: 'HTTP_401',
@@ -902,7 +912,7 @@ export async function verifyGoogleCalendarAuthorization(
       if (classified.retryAfterClearToken) {
         lastInvalidatedAccessToken = accessToken;
       }
-      clearInMemoryGoogleCalendarToken();
+      clearInMemoryGoogleCalendarToken(false, accessToken);
       recordCalendarOAuthStage('calendar_oauth_verify_calendar_failed', {
         ok: false,
         code: classified.code,
@@ -956,7 +966,7 @@ export async function verifyGoogleCalendarAuthorization(
       calendarAccessRole !== 'owner' &&
       calendarAccessRole !== 'writer'
     ) {
-      clearInMemoryGoogleCalendarToken();
+      clearInMemoryGoogleCalendarToken(false, accessToken);
       recordCalendarOAuthStage('calendar_oauth_verify_calendar_failed', {
         ok: false,
         code: 'WRITE_ACCESS_DENIED',
@@ -1001,7 +1011,8 @@ export async function verifyGoogleCalendarAuthorization(
       };
     }
     if (timedOut || err?.timedOut || err?.code === 'VERIFY_TIMEOUT') {
-      clearInMemoryGoogleCalendarToken();
+      // Review20 #17: a timeout proves nothing about the token —
+      // never clear a working connection for it.
       recordCalendarOAuthStage('calendar_oauth_timeout', {
         ok: false,
         code: 'VERIFY_TIMEOUT',
@@ -1233,9 +1244,8 @@ async function executeAndroidNativeCalendarOAuth(
       (prevErrorCode === 'INSUFFICIENT_SCOPE' ||
         prevErrorCode === 'HTTP_403' ||
         prevErrorCode === 'SCOPE_NOT_GRANTED');
-    if (forcePrompt) {
-      clearInMemoryGoogleCalendarToken();
-    }
+    // Review20 #17: do not clear the working token before re-auth;
+    // a failed re-link must not disconnect a working connection.
 
     if (shouldRevokeBeforeInteractiveReconnect) {
       const revokeEmail = activeFirebaseEmail || currentConnectionMeta.accountEmail || undefined;
@@ -1500,9 +1510,7 @@ async function executeWebCalendarOAuth(
     detail: `forcePrompt=${forcePrompt}`
   });
 
-  if (forcePrompt) {
-    clearInMemoryGoogleCalendarToken();
-  }
+  // Review20 #17: keep the working token until a new one verifies.
 
   persistAndEmitConnectionMeta({
     ...currentConnectionMeta,
@@ -2188,13 +2196,17 @@ export function generateSessionsIcsContent(
     'PRODID:-//Glueck//Zoom Session Manager v2//EN',
     'CALSCALE:GREGORIAN',
     'METHOD:PUBLISH',
-    foldIcsLine(`X-WR-CALNAME:${calName}`)
+    foldIcsLine(`X-WR-CALNAME:${calName}`),
+    ...(activeSessions.some((s) => (s.timezone || DEFAULT_ZOOM_TIMEZONE) === 'Africa/Cairo')
+      ? AFRICA_CAIRO_VTIMEZONE_LINES : [])
   ];
 
   for (const s of activeSessions) {
     const uid = s.calendarEventUid || generateStableCalendarUid(s.id);
     const tz = s.timezone || DEFAULT_ZOOM_TIMEZONE;
-    const { dateYmd } = computeNextSessionStartWallTime(s.weekday, s.startTime, tz, refDate, s.recurrence);
+    const { dateYmd } = computeSessionSeriesStartWallTime({
+      weekday: s.weekday, startTime: s.startTime, timezone: tz, recurrence: s.recurrence, createdAt: (s as any).createdAt
+    });
     const duration = Math.max(15, Number(s.durationMinutes) || 60);
     const dtStart = formatIcsLocalDateTime(dateYmd, s.startTime, 0);
     const dtEnd = formatIcsLocalDateTime(dateYmd, s.startTime, duration);
@@ -2237,7 +2249,7 @@ export function generateSessionsIcsContent(
       lines.push(foldIcsLine(`URL:${joinUrl}`));
     }
     lines.push(foldIcsLine(`DESCRIPTION:${escapeIcsText(descriptionLines.join('\n'))}`));
-    lines.push(`SEQUENCE:${Math.max(0, Number(s.version || 1) - 1)}`);
+    lines.push(`SEQUENCE:${Math.max(Math.floor(Number((s as any).updatedAt || 0) / 1000), Number(s.version || 1) - 1)}`);
     lines.push('STATUS:CONFIRMED');
     lines.push('BEGIN:VALARM');
     lines.push('ACTION:DISPLAY');
@@ -2442,6 +2454,8 @@ async function resolveExistingGoogleEventId(params: {
 }): Promise<{
   eventId?: string;
   iCalUID?: string;
+  /** Review20 #12: other events carrying the same gluckSessionId. */
+  duplicateEventIds?: string[];
   authExpired?: boolean;
   classified403?: ReturnType<typeof classifyGoogleCalendar403Error>;
 }> {
@@ -2464,48 +2478,67 @@ async function resolveExistingGoogleEventId(params: {
   if (directRes.status === 403 && direct403) {
     return { classified403: direct403 };
   }
+  let cancelledDeterministic: { eventId: string; iCalUID?: string } | undefined;
   if (directRes.ok) {
     const evt = await directRes.json();
     const ownerSessionId = evt?.extendedProperties?.private?.gluckSessionId;
     if (evt?.id && (!ownerSessionId || ownerSessionId === params.sessionId)) {
-      return {
-        eventId: String(evt.id),
-        iCalUID: typeof evt.iCalUID === 'string' ? evt.iCalUID : undefined
-      };
+      if (evt.status === 'cancelled') {
+        // Review20 #12: a cancelled deterministic event must not
+        // shadow an active duplicate; keep it as last resort.
+        cancelledDeterministic = {
+          eventId: String(evt.id),
+          iCalUID: typeof evt.iCalUID === 'string' ? evt.iCalUID : undefined
+        };
+      } else {
+        return {
+          eventId: String(evt.id),
+          iCalUID: typeof evt.iCalUID === 'string' ? evt.iCalUID : undefined
+        };
+      }
     }
   }
 
-  // 2. Fallback lookup via supported privateExtendedProperty query parameter
+  // 2. Fallback lookup via privateExtendedProperty, paginated
+  // (Review20 #12: first-of-10 could be cancelled/duplicate and the
+  // rest were never cleaned).
   const propFilter = encodeURIComponent(`gluckSessionId=${params.sessionId}`);
-  const propUrl = `https://www.googleapis.com/calendar/v3/calendars/${params.calendarId}/events?privateExtendedProperty=${propFilter}&showDeleted=true&maxResults=10`;
-  const { res: propRes, classified403: prop403 } = await fetchCalendarWithRetry({
-    fetchFn: params.fetchFn,
-    url: propUrl,
-    init: { method: 'GET', headers },
-    baseDelayMs: params.retryDelayMs
-  });
-  if (propRes.status === 401) {
-    return { authExpired: true };
-  }
-  if (propRes.status === 403 && prop403) {
-    return { classified403: prop403 };
-  }
-  if (propRes.ok) {
+  const matches: any[] = [];
+  let pageToken = '';
+  for (let page = 0; page < 20; page++) {
+    const propUrl = `https://www.googleapis.com/calendar/v3/calendars/${params.calendarId}/events?privateExtendedProperty=${propFilter}&showDeleted=true&maxResults=250${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`;
+    const { res: propRes, classified403: prop403 } = await fetchCalendarWithRetry({
+      fetchFn: params.fetchFn,
+      url: propUrl,
+      init: { method: 'GET', headers },
+      baseDelayMs: params.retryDelayMs
+    });
+    if (propRes.status === 401) return { authExpired: true };
+    if (propRes.status === 403 && prop403) return { classified403: prop403 };
+    if (!propRes.ok) break;
     const json = await propRes.json();
     const items = Array.isArray(json?.items) ? json.items : [];
-    const exactMatch = items.find(
-      (item: any) =>
-        item &&
-        item.id &&
-        item.extendedProperties?.private?.gluckSessionId === params.sessionId
-    );
-    if (exactMatch) {
-      return {
-        eventId: String(exactMatch.id),
-        iCalUID: typeof exactMatch.iCalUID === 'string' ? exactMatch.iCalUID : undefined
-      };
+    for (const item of items) {
+      if (item?.id && item.extendedProperties?.private?.gluckSessionId === params.sessionId) {
+        matches.push(item);
+      }
     }
+    pageToken = typeof json?.nextPageToken === 'string' ? json.nextPageToken.trim() : '';
+    if (!pageToken) break;
   }
+  if (matches.length > 0) {
+    const active = matches.filter((m) => m.status !== 'cancelled');
+    const pool = active.length > 0 ? active : matches;
+    const chosen = pool.find((m) => String(m.id) === params.deterministicEventId) || pool[0];
+    return {
+      eventId: String(chosen.id),
+      iCalUID: typeof chosen.iCalUID === 'string' ? chosen.iCalUID : undefined,
+      duplicateEventIds: matches
+        .map((m) => String(m.id))
+        .filter((id) => id !== String(chosen.id))
+    };
+  }
+  if (cancelledDeterministic) return cancelledDeterministic;
 
   return {};
 }
@@ -2560,7 +2593,14 @@ export async function syncSessionsToGoogleCalendar(params: {
   let createdCount = 0;
   let updatedCount = 0;
   let deletedCount = 0;
-  const skippedCount = workingSessions.filter((s) => !s.deleted).length - targets.length;
+  // Review20 #29: skipped = in-scope sessions skipped as already
+  // synced only; out-of-scope sessions are not "skipped" work.
+  const alreadySyncedCount = workingSessions.filter((s) =>
+    s && !s.deleted &&
+    (!params.targetSessionIds || params.targetSessionIds.has(s.id)) &&
+    !params.forceUpdateSynced && s.googleCalendarEventId && s.calendarSyncStatus === 'synced'
+  ).length;
+  let skippedCount = alreadySyncedCount;
   let failedCount = 0;
   let authExpired = false;
   let scopeInsufficient = false;
@@ -2587,13 +2627,16 @@ export async function syncSessionsToGoogleCalendar(params: {
     const uid = session.calendarEventUid || generateStableCalendarUid(session.id);
     const deterministicEventId = deriveDeterministicGoogleEventId(session.id);
     const tz = session.timezone || DEFAULT_ZOOM_TIMEZONE;
-    const { startTimeIsoLocal } = computeNextSessionStartWallTime(
-      session.weekday,
-      session.startTime,
-      tz,
-      params.referenceDate,
-      session.recurrence
-    );
+    // Pass2 #6: new/changed series anchor at the next FUTURE
+    // occurrence; an existing unchanged series keeps its remote
+    // DTSTART (see runPatch) so past occurrences are never rewritten
+    // or resurrected.
+    const { startTimeIsoLocal } = computeFutureSeriesStartWallTime({
+      weekday: session.weekday,
+      startTime: session.startTime,
+      timezone: tz,
+      recurrence: session.recurrence
+    }, params.referenceDate || new Date());
     const endTimeIsoLocal = addMinutesToIsoWallClock(startTimeIsoLocal, Math.max(15, Number(session.durationMinutes) || 60));
     const byDay = toRRuleByDay(session.weekday);
     const interval = session.recurrence === 'biweekly_a' || session.recurrence === 'biweekly_b' ? 2 : 1;
@@ -2674,6 +2717,51 @@ export async function syncSessionsToGoogleCalendar(params: {
 
     const runPatch = async (targetEventId: string) => {
       const patchUrl = `https://www.googleapis.com/calendar/v3/calendars/${calendarId}/events/${encodeURIComponent(targetEventId)}`;
+      // Pass2 #6: read the existing event first. If its weekday/time/
+      // recurrence already match the session, omit start/end/recurrence
+      // from the PATCH so Google keeps the original DTSTART and every
+      // past exception (deleted/moved occurrence) stays as the teacher
+      // left it. Only a real schedule change re-anchors (future).
+      let patchBody: Record<string, unknown> = { ...mutableEventBody, status: 'confirmed' };
+      try {
+        const getRes = await fetchCalendarWithRetry({
+          fetchFn,
+          url: patchUrl,
+          init: { method: 'GET', headers: { Authorization: `Bearer ${params.accessToken}`, Accept: 'application/json' } },
+          baseDelayMs: params.retryDelayMs
+        });
+        if (getRes.res.ok) {
+          const existing = await getRes.res.json().catch(() => null);
+          const rawStart = String(existing?.start?.dateTime || '');
+          const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(rawStart);
+          const recLines: string[] = Array.isArray(existing?.recurrence) ? existing.recurrence : [];
+          const recMatch = recLines.some((r) =>
+            new RegExp(`INTERVAL=${interval}(;|$)`).test(r) && r.includes(`BYDAY=${byDay}`));
+          if (m && recMatch) {
+            const weekday = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12)).getUTCDay();
+            const timeHm = `${m[4]}:${m[5]}`;
+            const sessionTime = String(session.startTime || '').padStart(5, '0');
+            if (weekday === session.weekday && timeHm === sessionTime) {
+              const { start, end, recurrence, ...rest } = mutableEventBody as any;
+              void start; void recurrence;
+              // Omit start/recurrence entirely: Google keeps the
+              // original DTSTART and past exceptions. Send end only
+              // when the duration actually changed.
+              const origStartIso = `${m[1]}-${m[2]}-${m[3]}T${timeHm}:00`;
+              const desiredEnd = addMinutesToIsoWallClock(origStartIso, Math.max(15, Number(session.durationMinutes) || 60));
+              const existingEnd = String(existing?.end?.dateTime || '').slice(0, 19);
+              patchBody = {
+                ...rest,
+                ...(existingEnd && existingEnd !== desiredEnd
+                  ? { end: { dateTime: desiredEnd, timeZone: tz } }
+                  : {}),
+                status: 'confirmed'
+              };
+              void end;
+            }
+          }
+        }
+      } catch { /* GET failed: fall through to the future-anchored PATCH */ }
       return fetchCalendarWithRetry({
         fetchFn,
         url: patchUrl,
@@ -2684,13 +2772,23 @@ export async function syncSessionsToGoogleCalendar(params: {
             'Content-Type': 'application/json',
             Accept: 'application/json'
           },
-          body: JSON.stringify({
-            ...mutableEventBody,
-            status: 'confirmed'
-          })
+          body: JSON.stringify(patchBody)
         },
         baseDelayMs: params.retryDelayMs
       });
+    };
+
+    let pendingDuplicateIds: string[] = [];
+    const deletePendingDuplicates = async () => {
+      for (const dupId of pendingDuplicateIds) {
+        await deleteGoogleCalendarEventForCleanup({
+          eventId: dupId,
+          accessToken: params.accessToken,
+          calendarId: params.calendarId,
+          retryDelayMs: params.retryDelayMs ?? (customCalendarFetchForTesting ? 0 : 450)
+        }).catch(() => null);
+      }
+      pendingDuplicateIds = [];
     };
 
     try {
@@ -2716,6 +2814,10 @@ export async function syncSessionsToGoogleCalendar(params: {
           throwClassified403(lookup.classified403);
         }
         existingEventId = lookup.eventId;
+        // Pass2 #11: duplicates are deleted only AFTER the write
+        // succeeds (deletePendingDuplicates below) — deleting first
+        // left a stale chosen event with no fallback on PATCH failure.
+        pendingDuplicateIds = (lookup.duplicateEventIds || []).filter(id => id && id !== existingEventId);
       }
 
       const nowMs = Date.now();
@@ -2755,6 +2857,7 @@ export async function syncSessionsToGoogleCalendar(params: {
               detail: 'Confirmed event write permission via events.patch'
             });
           }
+          await deletePendingDuplicates();
           updatedCount++;
           completedWorkItems++;
           continue;
@@ -2787,6 +2890,7 @@ export async function syncSessionsToGoogleCalendar(params: {
             if (retryPatch.ok) {
               const updatedEvent = await retryPatch.json();
               persistSyncedSession(updatedEvent, fallbackLookup.eventId, nowMs);
+              await deletePendingDuplicates();
               updatedCount++;
               completedWorkItems++;
               continue;
@@ -2898,6 +3002,7 @@ export async function syncSessionsToGoogleCalendar(params: {
             lastVerifiedAtIso: new Date().toISOString()
           });
         }
+        await deletePendingDuplicates();
         updatedCount++;
         completedWorkItems++;
         continue;
@@ -2927,6 +3032,7 @@ export async function syncSessionsToGoogleCalendar(params: {
           detail: 'Confirmed event write permission via events.insert'
         });
       }
+      await deletePendingDuplicates();
       createdCount++;
       completedWorkItems++;
     } catch (err: any) {
@@ -2954,8 +3060,8 @@ export async function syncSessionsToGoogleCalendar(params: {
       }
       if (err?.status === 401) {
         lastInvalidatedAccessToken = params.accessToken;
-        clearInMemoryGoogleCalendarToken();
-        persistAndEmitConnectionMeta({
+        const cleared401 = clearInMemoryGoogleCalendarToken(false, params.accessToken);
+        if (cleared401) persistAndEmitConnectionMeta({
           ...currentConnectionMeta,
           status: 'expired',
           scopeVerified: false,
@@ -2971,8 +3077,8 @@ export async function syncSessionsToGoogleCalendar(params: {
       if (err?.status === 403) {
         if (!classified403 || classified403.permissionDenied) {
           lastInvalidatedAccessToken = params.accessToken;
-          clearInMemoryGoogleCalendarToken();
-          persistAndEmitConnectionMeta({
+          const cleared403 = clearInMemoryGoogleCalendarToken(false, params.accessToken);
+          if (cleared403) persistAndEmitConnectionMeta({
             ...currentConnectionMeta,
             status: 'reconnect_required',
             scopeVerified: false,
@@ -3081,6 +3187,14 @@ export async function syncSessionsToGoogleCalendar(params: {
     }
   }
 
+  // Review20 #29: targets never attempted after a fatal error are
+  // counted (as skipped) so the report sums to the total work.
+  const accounted = createdCount + updatedCount + deletedCount + failedCount + skippedCount;
+  // Capture before the loop (alreadySyncedCount): recomputing here
+  // double-counts sessions this run just synced (integrator fix).
+  const totalConsidered = targets.length + deletedTargets.length + alreadySyncedCount;
+  if (accounted < totalConsidered) skippedCount += totalConsidered - accounted;
+
   params.onProgress?.(totalWorkItems, totalWorkItems, '');
 
   return {
@@ -3172,6 +3286,7 @@ export interface CalendarCleanupMatchSummary {
 
 export interface CalendarListCleanupEventsResult {
   ok: boolean;
+  truncated?: boolean;
   status: number;
   events: GoogleCalendarCleanupEvent[];
   pagesFetched: number;
@@ -3437,7 +3552,7 @@ export async function listPrimaryGoogleCalendarEventsForCleanup(params: {
     }
 
     const nextTok = typeof json?.nextPageToken === 'string' ? json.nextPageToken.trim() : '';
-    if (!nextTok) break;
+    if (!nextTok) { pageToken = ''; break; }
     if (seenTokens.has(nextTok)) {
       return {
         ok: false,
@@ -3449,6 +3564,18 @@ export async function listPrimaryGoogleCalendarEventsForCleanup(params: {
     }
     seenTokens.add(nextTok);
     pageToken = nextTok;
+  }
+
+  if (pageToken) {
+    // Review20 #19: page cap hit — a partial inventory is not ok.
+    return {
+      ok: false,
+      truncated: true,
+      status: 502,
+      events: Array.from(byId.values()),
+      pagesFetched,
+      error: `Google Calendar event inventory truncated at ${maxPages} pages; refusing to treat a partial list as complete.`
+    };
   }
 
   return {

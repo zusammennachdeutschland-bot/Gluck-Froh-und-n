@@ -1931,9 +1931,15 @@ export function mergeTeacherSettings(
     } : undefined
   };
 
-  const mergedPickerNames = Array.isArray(baseRecord?.pickerNames) || Array.isArray(fallbackRecord?.pickerNames)
-    ? Array.from(new Set([...(baseRecord?.pickerNames || []), ...(fallbackRecord?.pickerNames || [])].filter(Boolean)))
-    : undefined;
+  // R20-sync11: winner-takes-all (like grainGroupLearningRecords) —
+  // union merge resurrected every deleted/cleared picker name from
+  // the peer's older copy. An explicit [] (clear-all) on the newer
+  // record wins; only a missing field falls back.
+  const mergedPickerNames = Array.isArray(baseRecord?.pickerNames)
+    ? Array.from(new Set(baseRecord.pickerNames.filter(Boolean)))
+    : Array.isArray(fallbackRecord?.pickerNames)
+      ? Array.from(new Set(fallbackRecord.pickerNames.filter(Boolean)))
+      : undefined;
 
   const mergedPrunedLessonIds = Array.isArray(baseRecord?.prunedLessonIds) || Array.isArray(fallbackRecord?.prunedLessonIds)
     ? Array.from(new Set([...(baseRecord?.prunedLessonIds || []), ...(fallbackRecord?.prunedLessonIds || [])].filter(Boolean)))

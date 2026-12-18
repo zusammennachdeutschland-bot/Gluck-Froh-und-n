@@ -1,5 +1,12 @@
 import jsQR from 'jsqr';
 import { PAIRING_PIN_TTL_MS } from '../../types';
+import {
+  QR_IMAGE_MAX_DIMENSION_PX,
+  isImageDimensionWithinDecodeCap,
+  isQrImageFileSizeValid,
+  probeBlobImageDimensions,
+  scaledDimensions,
+} from '../../utils/fileImportGuards';
 
 /**
  * ISO/IEC 18004 QR Code SVG generator and decoder service for P2P Device Pairing.
@@ -436,6 +443,61 @@ function isImageDataLike(source: any): source is { data: Uint8ClampedArray; widt
   );
 }
 
+function isBlobLike(source: unknown): source is Blob {
+  return (typeof Blob !== 'undefined' && source instanceof Blob) ||
+    (typeof File !== 'undefined' && source instanceof File);
+}
+
+/**
+ * Review20 pass7 core #5: draw a decode source onto a canvas bounded
+ * to QR_IMAGE_MAX_DIMENSION_PX on the longest edge, so a full-res
+ * photo never becomes a full-size canvas/ImageData for jsQR.
+ */
+function drawBoundedCanvas(
+  source: CanvasImageSource,
+  sourceWidth: number,
+  sourceHeight: number
+): HTMLCanvasElement | null {
+  if (!sourceWidth || !sourceHeight || typeof document === 'undefined') return null;
+  const target = scaledDimensions(sourceWidth, sourceHeight, QR_IMAGE_MAX_DIMENSION_PX);
+  const canvas = document.createElement('canvas');
+  canvas.width = target.width;
+  canvas.height = target.height;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return null;
+  ctx.drawImage(source, 0, 0, target.width, target.height);
+  return canvas;
+}
+
+/**
+ * Review20 pass8 core #5: decode a QR image blob bounded — header
+ * dimension probe + cap refusal first (a small panorama used to
+ * full-decode before the bounded canvas), then createImageBitmap
+ * with resize options to the decode edge where the dimensions are
+ * known. Returns null on refusal/unavailability (caller falls back
+ * or reports no QR found, same as the byte-size gate).
+ */
+async function decodeBoundedQrBitmap(source: Blob): Promise<ImageBitmap | null> {
+  if (typeof createImageBitmap !== 'function') return null;
+  const dims = await probeBlobImageDimensions(source);
+  // Unprobeable header (exotic/corrupt format): refuse rather than
+  // full-decode unbounded — QR photos are PNG/JPEG/WebP/GIF/BMP.
+  if (!dims || !isImageDimensionWithinDecodeCap(dims)) return null;
+  try {
+    if (Math.max(dims.width, dims.height) > QR_IMAGE_MAX_DIMENSION_PX) {
+      const target = scaledDimensions(dims.width, dims.height, QR_IMAGE_MAX_DIMENSION_PX);
+      return await createImageBitmap(source, {
+        resizeWidth: target.width,
+        resizeHeight: target.height,
+        resizeQuality: 'high',
+      });
+    }
+    return await createImageBitmap(source);
+  } catch {
+    return null;
+  }
+}
+
 async function extractImageDataForJsQr(
   source: HTMLVideoElement | HTMLCanvasElement | ImageBitmap | ImageData | Blob | File
 ): Promise<{ data: Uint8ClampedArray; width: number; height: number } | null> {
@@ -447,69 +509,64 @@ async function extractImageDataForJsQr(
     return null;
   }
 
-  const canvas = document.createElement('canvas');
-  const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  if (!ctx) return null;
+  // Size gate BEFORE createImageBitmap decodes the whole file
+  // (PairingWizard surfaces the honest ar/en/de refusal; this is
+  // the backstop for any other caller).
+  if (isBlobLike(source) && !isQrImageFileSizeValid(source.size)) {
+    return null;
+  }
 
+  let canvas: HTMLCanvasElement | null = null;
   if (typeof HTMLCanvasElement !== 'undefined' && source instanceof HTMLCanvasElement) {
-    if (!source.width || !source.height) return null;
-    const srcCtx = source.getContext('2d', { willReadFrequently: true });
-    if (srcCtx) {
-      return srcCtx.getImageData(0, 0, source.width, source.height);
-    }
-    canvas.width = source.width;
-    canvas.height = source.height;
-    ctx.drawImage(source, 0, 0);
-    return ctx.getImageData(0, 0, canvas.width, canvas.height);
-  }
-
-  if (typeof HTMLVideoElement !== 'undefined' && source instanceof HTMLVideoElement) {
-    const w = source.videoWidth;
-    const h = source.videoHeight;
-    if (!w || !h) return null;
-    canvas.width = w;
-    canvas.height = h;
-    ctx.drawImage(source, 0, 0, w, h);
-    return ctx.getImageData(0, 0, w, h);
-  }
-
-  if ((typeof Blob !== 'undefined' && source instanceof Blob) || (typeof File !== 'undefined' && source instanceof File)) {
-    if (typeof createImageBitmap === 'function') {
-      const bmp = await createImageBitmap(source);
+    canvas = drawBoundedCanvas(source, source.width, source.height);
+  } else if (typeof HTMLVideoElement !== 'undefined' && source instanceof HTMLVideoElement) {
+    canvas = drawBoundedCanvas(source, source.videoWidth, source.videoHeight);
+  } else if (isBlobLike(source)) {
+    const bmp = await decodeBoundedQrBitmap(source);
+    if (bmp) {
       try {
-        canvas.width = bmp.width;
-        canvas.height = bmp.height;
-        ctx.drawImage(bmp, 0, 0);
-        return ctx.getImageData(0, 0, canvas.width, canvas.height);
+        canvas = drawBoundedCanvas(bmp, bmp.width, bmp.height);
       } finally {
         bmp.close?.();
       }
     }
+  } else if (typeof ImageBitmap !== 'undefined' && source instanceof ImageBitmap) {
+    canvas = drawBoundedCanvas(source, source.width, source.height);
   }
 
-  if (typeof ImageBitmap !== 'undefined' && source instanceof ImageBitmap) {
-    canvas.width = source.width;
-    canvas.height = source.height;
-    ctx.drawImage(source, 0, 0);
-    return ctx.getImageData(0, 0, canvas.width, canvas.height);
-  }
-
-  return null;
+  if (!canvas) return null;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return null;
+  return ctx.getImageData(0, 0, canvas.width, canvas.height);
 }
 
 export async function scanQrFromSource(
   source: HTMLVideoElement | HTMLCanvasElement | ImageBitmap | ImageData | Blob | File
 ): Promise<string | null> {
+  // Review20 pass7 core #5: refuse an oversized upload before any
+  // decode (the wizard shows the localized size refusal).
+  if (isBlobLike(source) && !isQrImageFileSizeValid(source.size)) {
+    return null;
+  }
   if (hasNativeBarcodeDetector()) {
     try {
       const barcodeDetector = new (window as any).BarcodeDetector({ formats: ['qr_code'] });
       let inputSource: any = source;
-      if ((typeof Blob !== 'undefined' && source instanceof Blob) || (typeof File !== 'undefined' && source instanceof File)) {
-        inputSource = await createImageBitmap(source);
+      let bitmapToClose: ImageBitmap | null = null;
+      if (isBlobLike(source)) {
+        const bmp = await decodeBoundedQrBitmap(source);
+        if (!bmp) return null;
+        bitmapToClose = bmp;
+        // Detect on the bounded canvas, not the full-res bitmap.
+        inputSource = drawBoundedCanvas(bmp, bmp.width, bmp.height) || bmp;
       }
-      const barcodes = await barcodeDetector.detect(inputSource);
-      if (barcodes && barcodes.length > 0) {
-        return barcodes[0].rawValue || barcodes[0].displayValue || null;
+      try {
+        const barcodes = await barcodeDetector.detect(inputSource);
+        if (barcodes && barcodes.length > 0) {
+          return barcodes[0].rawValue || barcodes[0].displayValue || null;
+        }
+      } finally {
+        bitmapToClose?.close?.();
       }
     } catch (e) {
       console.warn('[QrScanner] BarcodeDetector notice, falling back to jsQR:', e);

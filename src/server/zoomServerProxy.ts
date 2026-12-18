@@ -1436,6 +1436,21 @@ export function registerZoomServerRoutes(
       return res.status(400).json({ error: 'Valid numeric Zoom meetingId is required.' });
     }
 
+    // R20-calendar1: single-occurrence reschedule — forward occurrenceId
+    // as Zoom's ?occurrence_id= so only that occurrence moves, never the
+    // series. Fail-closed (pass2): a present-but-malformed id rejects
+    // the request instead of silently PATCHing the whole series.
+    const occurrenceId = String(req.body?.occurrenceId || '').trim();
+    if (occurrenceId && !/^[A-Za-z0-9_-]{1,64}$/.test(occurrenceId)) {
+      return res.status(400).json({
+        error: 'Invalid occurrenceId; the meeting series was NOT moved.',
+        code: 'INVALID_OCCURRENCE_ID'
+      });
+    }
+    const occurrenceQs = occurrenceId
+      ? `?occurrence_id=${encodeURIComponent(occurrenceId)}`
+      : '';
+
     if (!isZoomVaultEncryptionAvailable()) {
       const missingEnvKey = isZoomVercelMissingEnvKey();
       return res.status(503).json({
@@ -1498,7 +1513,7 @@ export function registerZoomServerRoutes(
     }
     if (Object.keys(patchBody.settings).length === 0) delete patchBody.settings;
 
-    const apiRes = await performZoomFetch(`${ZOOM_API_BASE_URL}/meetings/${encodeURIComponent(meetingId)}`, {
+    const apiRes = await performZoomFetch(`${ZOOM_API_BASE_URL}/meetings/${encodeURIComponent(meetingId)}${occurrenceQs}`, {
       method: 'PATCH',
       headers: {
         Authorization: `Bearer ${tokenRes.accessToken}`,
@@ -1609,7 +1624,7 @@ export function registerZoomServerRoutes(
           }
         : undefined;
       const occurrences = Array.isArray(m.occurrences)
-        ? m.occurrences.slice(0, 3).map((occ: any) => ({
+        ? m.occurrences.slice(0, 200).map((occ: any) => ({
             occurrenceId: occ?.occurrence_id !== undefined ? String(occ.occurrence_id) : undefined,
             startTime: typeof occ?.start_time === 'string' ? occ.start_time : undefined,
             duration: typeof occ?.duration === 'number' ? occ.duration : undefined,

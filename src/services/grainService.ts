@@ -2726,15 +2726,12 @@ export function recordConfirmedGrainGroupLearning(options: {
       return newRecord;
     }
     if (item.groupId === groupId && !item.obsoleteGroup && item.ruleEnabled !== false) {
-      return {
-        ...item,
-        lessonWeekday,
-        recordingDayOfWeek: recDayOfWeek,
-        lessonScheduledStartTime,
-        recordingStartTime: recTime.valid ? recTime.timeHm : lessonScheduledStartTime,
-        studentIds: studentIds.length > 0 ? studentIds : item.studentIds,
-        updatedAt: nowIso
-      };
+      // Review20 #1: a group may meet at several weekly slots. Confirming
+      // one slot must never rewrite another slot's weekday/time (that made
+      // multi-slot groups flip-flop), and must not refresh updatedAt —
+      // that erased a prior correction-away at the other slot. Only the
+      // roster snapshot is shared across the group's slots.
+      return studentIds.length > 0 ? { ...item, studentIds } : item;
     }
     if (prevSuggestedGroupId && item.groupId === prevSuggestedGroupId) {
       const itemHistory = item.correctionHistory || [];
@@ -2748,8 +2745,9 @@ export function recordConfirmedGrainGroupLearning(options: {
             chosenGroupId: groupId,
             chosenLessonId: lesson.id
           }
-        ].slice(-15),
-        updatedAt: nowIso
+        ].slice(-15)
+        // Review20 #1: no updatedAt bump — appending a correction is not a
+        // re-confirmation of the previous group at this slot.
       };
     }
     return item;
@@ -2851,10 +2849,26 @@ export function evaluateGroupLearningBoostForCandidate(options: {
     (r) => r.teacherConfirmed && !r.obsoleteGroup && r.ruleEnabled !== false && r.groupId === groupId
   );
 
-  const latestConfirmationMs = confirmedForGroup.reduce((max, r) => {
-    const t = Date.parse(r.updatedAt || r.confirmedAt || '');
-    return Number.isFinite(t) && t > max ? t : max;
-  }, 0);
+  // Review20 #1: only a re-confirmation AT THIS slot can outweigh a
+  // correction-away at this slot; confirming another weekly slot of the
+  // same group must not revive the corrected slot.
+  const latestConfirmationMs = confirmedForGroup
+    .filter((r) => {
+      const rDay = r.lessonWeekday ?? r.recordingDayOfWeek;
+      if (rDay !== recordingDayOfWeek && rDay !== lessonWeekday) return false;
+      const learnedMin =
+        parseTimeHmToMinutes(r.lessonScheduledStartTime) ??
+        parseTimeHmToMinutes(r.recordingStartTime);
+      return (
+        learnedMin !== null &&
+        (Math.abs(learnedMin - recordingMinutesOfDay) <= 55 ||
+          Math.abs(learnedMin - lessonMinutesOfDay) <= 55)
+      );
+    })
+    .reduce((max, r) => {
+      const t = Date.parse(r.confirmedAt || r.updatedAt || '');
+      return Number.isFinite(t) && t > max ? t : max;
+    }, 0);
 
   const latestCorrectionAwayMs = correctedAwayRecords.reduce((max, r) => {
     for (const c of r.correctionHistory || []) {
@@ -3408,6 +3422,10 @@ export function evaluateRecordingMatchAgainstLessons(
       shareAccessClassification: 'link_unavailable',
       matchStatus: 'inaccessible',
       cancelledLessonId: undefined,
+      // Review20 pass2 #3: re-evaluation must never carry a stale
+      // confirmed/suggested lesson into ANY exit (inaccessible too).
+      confirmedLessonId: undefined,
+      suggestedLessonId: undefined,
       confidenceScore: 0,
       confidenceLevel: 'low',
       matchReasons: ['Recording URL is missing or inaccessible in Grain.'],
@@ -3417,7 +3435,8 @@ export function evaluateRecordingMatchAgainstLessons(
     };
   }
 
-  const activeGroups = (groups || []).filter((g) => g && !g.deleted);
+  // Review20 #3: archived groups never accept new automatic matches.
+  const activeGroups = (groups || []).filter((g) => g && !g.deleted && g.status !== 'archived');
   const learningRecords = explicitLearningRecords || loadGrainGroupLearningRecords(activeGroups);
   const weeklySessions = (explicitWeeklySessions || []).filter((s) => s && !s.deleted);
   const zoomHistory = (explicitZoomHistory || []).filter((h) => h && !h.deleted);
@@ -3436,6 +3455,44 @@ export function evaluateRecordingMatchAgainstLessons(
       (gId2 && gId2 === recording.id)
     );
   });
+
+  // Review20 #2: a recording already linked to a lesson that was later
+  // cancelled (or deleted) stays blocked — it must never be re-matched to
+  // another active lesson. An active link (teacher re-assigned it) wins.
+  if (!alreadyLinkedLesson) {
+    const cancelledLinkedLesson = (lessons || []).find((l) => {
+      if (!l || (!l.deleted && l.status !== 'cancelled')) return false;
+      const r1 = (l.recordingLink || l.report?.recordingLink || '').trim();
+      const r2 = (l.recordingLink2 || l.report?.recordingLink2 || '').trim();
+      return (
+        (r1 && r1 === cleanRecUrl) ||
+        (r2 && r2 === cleanRecUrl) ||
+        l.grainMeta?.recordingId === recording.id ||
+        l.grainMeta?.recordingIdPart2 === recording.id
+      );
+    });
+    if (cancelledLinkedLesson) {
+      return {
+        ...recording,
+        durationMinutes,
+        shareAccessClassification: effectiveShareClassification,
+        matchStatus: 'unmatched',
+        cancelledLessonId: cancelledLinkedLesson.id,
+        suggestedLessonId: undefined,
+        confirmedLessonId: undefined,
+        matchedGroupId: undefined,
+        matchedGroupName: undefined,
+        confidenceScore: 0,
+        confidenceLevel: 'low',
+        matchReasons: [
+          `Recording was linked to lesson "${cancelledLinkedLesson.title || cancelledLinkedLesson.groupName || ''}" (${cancelledLinkedLesson.date}) which is now cancelled — it will not be re-matched to another lesson.`
+        ],
+        candidates: [],
+        workflowStatuses: ['needs_teacher_confirmation'],
+        lastSyncedAt: new Date().toISOString()
+      };
+    }
+  }
 
   const recTime = formatLocalYmdAndTimeFromIso(recording.startDatetime);
   const normalizedGrainZoom = normalizeZoomMeetingUrl(recording.zoomMeetingUrl);
@@ -3517,6 +3574,8 @@ export function evaluateRecordingMatchAgainstLessons(
     // Offline (in-person) lessons have no recording: never match a Grain
     // recording to them — date/time coincidence alone is never a link.
     if (lesson.type === 'offline') continue;
+    // Review20 #3: lessons of an archived group are not match candidates.
+    if ((groups || []).some((g) => g && g.id === lesson.groupId && g.status === 'archived')) continue;
     const lessonTime = parseLessonDateTimeMinutes(lesson.date, lesson.time);
     if (!lessonTime.valid || !recTime.valid) continue;
 
@@ -4178,6 +4237,12 @@ export function evaluateRecordingMatchAgainstLessons(
             shareAccessClassification: effectiveShareClassification,
             matchStatus: 'automatically_matched',
             cancelledLessonId: undefined,
+            // Review20 pass2 #3: standardized-session match has no
+            // lesson row — a stale confirmedLessonId from a previous
+            // evaluation would make the report picker trust this
+            // recording for the WRONG lesson.
+            confirmedLessonId: undefined,
+            suggestedLessonId: undefined,
             matchedGroupId: grp.id,
             matchedGroupName: grp.name,
             matchedSessionId: sess.id,
@@ -4229,6 +4294,10 @@ export function evaluateRecordingMatchAgainstLessons(
       shareAccessClassification: effectiveShareClassification,
       matchStatus: 'unmatched',
       cancelledLessonId: cancelledLesson?.id,
+      // Review20 pass2 #3: unmatched re-evaluation clears any stale
+      // confirmed/suggested lesson from a previous evaluation.
+      confirmedLessonId: undefined,
+      suggestedLessonId: undefined,
       confidenceScore: 0,
       confidenceLevel: 'low',
       matchReasons: cancelledLesson
@@ -4269,6 +4338,7 @@ export function evaluateRecordingMatchAgainstLessons(
       matchStatus: 'multiple_possible_lessons',
       cancelledLessonId: undefined,
       suggestedLessonId: candidates[0].lessonId,
+      confirmedLessonId: undefined, // Review20 #2: never carry a stale confirmed link through re-evaluation
       matchedGroupId: candidates[0].groupId,
       matchedGroupName: candidates[0].groupName,
       matchedStudentIds: candidates[0].evidence.matchedStudentIds,
@@ -4299,6 +4369,7 @@ export function evaluateRecordingMatchAgainstLessons(
       matchStatus: 'needs_confirmation',
       cancelledLessonId: undefined,
       suggestedLessonId: best.lessonId,
+      confirmedLessonId: undefined, // Review20 #2: never carry a stale confirmed link through re-evaluation
       matchedGroupId: best.groupId,
       matchedGroupName: best.groupName,
       matchedStudentIds: best.evidence.matchedStudentIds,
@@ -4334,6 +4405,7 @@ export function evaluateRecordingMatchAgainstLessons(
       matchStatus: 'automatically_matched',
       cancelledLessonId: undefined,
       suggestedLessonId: best.lessonId,
+      confirmedLessonId: undefined, // Review20 #2: never carry a stale confirmed link through re-evaluation
       matchedGroupId: best.groupId,
       matchedGroupName: best.groupName,
       matchedStudentIds: best.evidence.matchedStudentIds,
@@ -4369,6 +4441,7 @@ export function evaluateRecordingMatchAgainstLessons(
     matchStatus: status,
     cancelledLessonId: undefined,
     suggestedLessonId: best.lessonId,
+    confirmedLessonId: undefined, // Review20 #2: never carry a stale confirmed link through re-evaluation
     matchedGroupId: best.groupId,
     matchedGroupName: best.groupName,
     matchedStudentIds: best.evidence.matchedStudentIds,

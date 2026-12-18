@@ -116,12 +116,16 @@ export function shouldRunAutomatedBackup(params: {
 
 export const useAutomatedDailyBackup = () => {
   const { performBackup, profile } = useApp();
+  // R20-sync13: depend on profile EXISTENCE, not identity — a profile
+  // change/sync mid-run used to cancel the run after performBackup()
+  // and the re-run was skipped (in-flight), losing that day's snapshot.
+  const hasProfile = Boolean(profile);
   const performBackupRef = useRef(performBackup);
   performBackupRef.current = performBackup;
   const backupInFlightRef = useRef(false);
 
   useEffect(() => {
-    if (!profile) return;
+    if (!hasProfile) return;
     let cancelled = false;
 
     const runAutomatedBackupCheck = async () => {
@@ -150,7 +154,8 @@ export const useAutomatedDailyBackup = () => {
           
           // 1. Perform latest state snapshot and await JSON string
           const snapshotJson = await performBackupRef.current();
-          if (cancelled) return;
+          // R20-sync13: even if the effect cleaned up meanwhile, the
+          // snapshot is taken — save it; discarding loses the day.
 
           if (snapshotJson) {
             const retentionCount = Number(localStorage.getItem('dl_backup_retention')) || 10;
@@ -264,5 +269,5 @@ export const useAutomatedDailyBackup = () => {
       clearTimeout(initialTimer);
       clearInterval(interval);
     };
-  }, [profile]);
+  }, [hasProfile]);
 };

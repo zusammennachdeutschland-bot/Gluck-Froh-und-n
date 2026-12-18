@@ -836,10 +836,35 @@ export function applyCleanupMeetingExclusions(
         !m.isLive && m.associationSource !== 'unreferenced_external_or_manual' && !excludedByUser
     };
   });
+  // Review20 #3: excluding a meeting also excludes its calendar
+  // event and its session's rebuild — otherwise execution orphaned
+  // the kept meeting by deleting its event and replacing its link.
+  const excludedSessionIds = new Set<string>();
+  for (const m of zoomMeetings) {
+    if (m.excludedByUser && m.associatedSessionId) excludedSessionIds.add(m.associatedSessionId);
+  }
+  for (const item of preview.activeSessionsToRebuild) {
+    if (item.previousZoomMeetingId && excludedMeetingIds.has(item.previousZoomMeetingId)) {
+      excludedSessionIds.add(item.sessionId);
+    }
+  }
+  const activeSessionsToRebuild = preview.activeSessionsToRebuild.filter(
+    (item) => !excludedSessionIds.has(item.sessionId)
+  );
+  const calendarEventsToDelete = preview.calendarEventsToDelete.filter((e) =>
+    !(e.matchedZoomMeetingIds || []).some((id) => excludedMeetingIds.has(id)) &&
+    !(e.matchedSessionId && excludedSessionIds.has(e.matchedSessionId))
+  );
+  const removedCalendarCount = preview.calendarEventsToDelete.length - calendarEventsToDelete.length;
   return {
     ...preview,
     zoomMeetings,
-    zoomMeetingsToDeleteCount: zoomMeetings.filter((m) => m.willDelete).length
+    zoomMeetingsToDeleteCount: zoomMeetings.filter((m) => m.willDelete).length,
+    activeSessionsToRebuild,
+    activeGluckOnlineSessionsCount: activeSessionsToRebuild.length,
+    calendarEventsToDelete,
+    calendarEventsToDeleteCount: calendarEventsToDelete.length,
+    calendarEventsUntouchedCount: preview.calendarEventsUntouchedCount + removedCalendarCount
   };
 }
 
@@ -1287,11 +1312,28 @@ export async function executeZoomCalendarCleanupRebuild(
       let liveIdsNow = new Set<string>(
         operation.zoomDeletions.filter((z) => z.isLive && z.status === 'skipped_live').map((z) => z.meetingId)
       );
-      if (params.mode === 'retry_failed' && operation.zoomDeletions.some((z) => z.isLive)) {
+      // Review20 #4: re-check live status at execution start (not
+      // only on retry) — a meeting may have gone live since preview.
+      if (operation.zoomDeletions.some((z) => z.status === 'pending')) {
         const liveCheck = await listAllZoomScheduledMeetings({
           includeLiveCheck: true,
           retryDelayMs
         });
+        if (!liveCheck.ok) {
+          operation.state = 'failed';
+          operation.lastError = liveCheck.error || 'Live meeting check failed; no meetings were deleted.';
+          operation.report = buildReportFromOperation(operation);
+          operation = await saveCleanupRebuildOperation(operation);
+          await emitProgress('Live check failed — nothing deleted');
+          return {
+            ok: false,
+            operation,
+            snapshot: createdSnapshot,
+            sessions: workingSessions,
+            records: workingRecords,
+            history: workingHistory
+          };
+        }
         if (liveCheck.ok) {
           liveIdsNow = new Set(liveCheck.liveMeetingIds);
           operation.zoomDeletions = operation.zoomDeletions.map((z) => {
@@ -1310,9 +1352,26 @@ export async function executeZoomCalendarCleanupRebuild(
         operation.state = 'zoom_deletion_in_progress';
         await emitProgress('Starting Zoom cleanup');
 
+        let deletesSinceLiveCheck = 0;
+        let lastLiveCheckAt = Date.now();
         for (let i = 0; i < operation.zoomDeletions.length; i++) {
           const item = operation.zoomDeletions[i];
           if (item.status !== 'pending') continue;
+
+          // Pass2 #11: a long delete loop must re-check liveness — a
+          // meeting that starts mid-loop must not be deleted. Refresh
+          // every 10 deletes or 60s; if the check fails, stop deleting.
+          if (deletesSinceLiveCheck >= 10 || Date.now() - lastLiveCheckAt > 60_000) {
+            const recheck = await listAllZoomScheduledMeetings({ includeLiveCheck: true, retryDelayMs });
+            if (!recheck.ok) {
+              operation.lastError = recheck.error || 'Live meeting re-check failed; deletion stopped.';
+              await emitProgress('Live re-check failed — deletion stopped');
+              break;
+            }
+            liveIdsNow = new Set(recheck.liveMeetingIds);
+            deletesSinceLiveCheck = 0;
+            lastLiveCheckAt = Date.now();
+          }
 
           if (params.shouldPause?.()) {
             return await pauseAndReturn();
@@ -1329,6 +1388,7 @@ export async function executeZoomCalendarCleanupRebuild(
           item.attempts += 1;
           await emitProgress(`Deleting Zoom meeting: ${item.topic} (${item.meetingId})`);
 
+          deletesSinceLiveCheck += 1;
           const delRes = await deleteZoomMeetingSeriesRemote(item.meetingId, {
             maxRetries: 3,
             retryDelayMs

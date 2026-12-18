@@ -11,6 +11,11 @@ import { getSchoolSettings, calculatePeriodsTimings } from '../utils/schoolUtils
 import { safeLocalStorageSetItem } from './storageService';
 import { getProjectedLessonsForRange } from '../utils/scheduleUtils';
 import { alarmAudioService } from './alarmAudioService';
+// Review20 P2-7 (worship parts): master-off / cancel-all / wipe must
+// also stop worship alerts, and a master-on rebuild must resync them.
+import { cancelWorshipNotifications } from './worship/worshipNotifications';
+import { cancelFullAdhanAlarms, clearPrayerWidgetData } from './worship/adhanNative';
+import { syncWorshipSchedules } from './worship/worshipSync';
 
 // Helper to construct Date object for Africa/Cairo wall clock times
 export function getCairoDateWithTime(dateStr: string, timeStr: string): Date {
@@ -1009,7 +1014,25 @@ export const scheduleSnoozedLessonAlarm = async (params: {
 const WEB_SCHEDULED_NOTIFS_KEY = 'dl_web_scheduled_notifications';
 
 /**
- * Get all pending scheduled local notifications
+ * Pass3 P3-5: the settings queue lists lesson/general alerts only.
+ * Worship owns up to ~330 pending (azkar every few minutes) and
+ * buried the lesson alerts + inflated the counter; deleting one
+ * there also resurrected on the next worship sync. Worship is
+ * managed from worship settings; reserved update/timer alerts are
+ * not user-deletable either.
+ */
+export const isDisplayableScheduledNotification = (
+  n: { id: number; extra?: any },
+): boolean => {
+  if (n.id === 9999 || n.id === 777001 || n.id === 987001) return false;
+  if (n.id >= 20000000 && n.id <= 20999999) return false;
+  if (n.extra?.worship) return false;
+  return true;
+};
+
+/**
+ * Get all pending scheduled local notifications (display scope:
+ * lesson/general — see isDisplayableScheduledNotification)
  */
 export const getPendingScheduledNotifications = async (): Promise<ScheduledNotificationItem[]> => {
   if (Capacitor.isNativePlatform()) {
@@ -1018,7 +1041,7 @@ export const getPendingScheduledNotifications = async (): Promise<ScheduledNotif
       const seenIds = new Set<number>();
       const result: ScheduledNotificationItem[] = [];
       for (const n of pending.notifications) {
-        if (n.id !== 9999 && !seenIds.has(n.id)) {
+        if (isDisplayableScheduledNotification(n as any) && !seenIds.has(n.id)) {
           seenIds.add(n.id);
           result.push({
             id: n.id,
@@ -1046,7 +1069,8 @@ export const getPendingScheduledNotifications = async (): Promise<ScheduledNotif
     const result: ScheduledNotificationItem[] = [];
     // Filter out past items and deduplicate by ID
     for (const item of items) {
-      if (new Date(item.extra?.atEpoch || 0).getTime() > now && !seenIds.has(item.id)) {
+      if (isDisplayableScheduledNotification(item)
+        && new Date(item.extra?.atEpoch || 0).getTime() > now && !seenIds.has(item.id)) {
         seenIds.add(item.id);
         result.push(item);
       }
@@ -1137,6 +1161,15 @@ export const cancelAllScheduledNotifications = async (
       console.warn('Failed to cancel all native notifications:', err);
       nativeOk = false;
     }
+  }
+
+  // Review20 P2-7: explicit cancel-all/wipe (includeReserved) also
+  // cancels the native full-adhan alarms (not Capacitor notifications,
+  // so the pending-cancel above never touched them) and clears the
+  // prayer widget data. Ordinary rebuilds must NOT do this.
+  if (options?.includeReserved === true && Capacitor.isNativePlatform()) {
+    await cancelFullAdhanAlarms();
+    await clearPrayerWidgetData();
   }
 
   let webOk = true;
@@ -1250,6 +1283,13 @@ const rebuildAllNotificationSchedulesInternal = async (
     // this rebuild (cancel-all excluded snoozed by default) and ring
     // anyway minutes later.
     const cancelled = await cancelAllScheduledNotifications({ includeSnoozed: true });
+    // Review20 P2-7: master OFF also stops worship (adhan/before/
+    // azkar/sahoor + native full-adhan alarms), which the lesson
+    // cancel above deliberately exempts.
+    if (Capacitor.isNativePlatform()) {
+      await cancelWorshipNotifications();
+      await cancelFullAdhanAlarms();
+    }
     // R19-22: master OFF with a failed cancel means old reminders
     // may still ring — report it, never a clean "off".
     return cancelled
@@ -1668,6 +1708,12 @@ const rebuildAllNotificationSchedulesInternal = async (
         minute: '2-digit'
       })
     : null;
+
+  // Review20 P2-7: master back ON (or any rebuild) resyncs worship
+  // schedules too — turning master on used to leave worship dead
+  // until the next app start/settings change. Fire-and-forget: the
+  // lesson result must not wait on the worship scheduler.
+  void syncWorshipSchedules().catch(() => undefined);
 
   return {
     count: scheduledCount,

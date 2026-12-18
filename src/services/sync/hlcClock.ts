@@ -145,14 +145,22 @@ export class HybridLogicalClock {
   }
 
   setState(saved: Partial<HlcState>) {
+    // R20-sync14: the counter only belongs to its own pt. Maxing c
+    // regardless of pt imported a maxed counter from an older pt and
+    // the next increment overflowed past HLC_MAX_COUNTER (invalid stamp).
+    const prevPt = this.state.pt;
     if (saved && isValidHlcPt(saved.pt)) {
       this.state.pt = Math.max(this.state.pt, saved.pt);
     }
-    if (saved && isValidHlcCounter(saved.c)) {
-      // M5: restoring saved state must never rewind the counter — a
-      // stale snapshot would let a later local edit reuse a counter value
-      // an earlier edit already spent, breaking the causal order.
-      this.state.c = Math.max(this.state.c, Math.max(0, saved.c));
+    if (saved && isValidHlcCounter(saved.c) && isValidHlcPt(saved.pt)) {
+      if (saved.pt > prevPt) {
+        this.state.c = Math.max(0, saved.c);
+      } else {
+        // M5: never rewind the counter. R20-sync14: cap an adopted
+        // older-pt counter below MAX so the next increment cannot
+        // overflow into an invalid stamp.
+        this.state.c = Math.max(this.state.c, Math.min(Math.max(0, saved.c), HLC_MAX_COUNTER - 1));
+      }
     }
     if (saved && typeof saved.nodeId === 'string' && saved.nodeId.trim()) {
       this.state.nodeId = saved.nodeId.trim();
@@ -177,6 +185,11 @@ export class HybridLogicalClock {
 
     if (wallTime > ptOld) {
       this.state.pt = wallTime;
+      this.state.c = 0;
+    } else if (cOld >= HLC_MAX_COUNTER) {
+      // R20-sync14: never mint c > MAX (invalid, unpersistable) — step
+      // pt forward 1ms and restart the counter instead.
+      this.state.pt = ptOld + 1;
       this.state.c = 0;
     } else {
       this.state.c = cOld + 1;
@@ -226,6 +239,11 @@ export class HybridLogicalClock {
     }
 
     this.state.pt = maxPt;
+    // R20-sync14: remote c == MAX used to increment past the cap.
+    if (this.state.c > HLC_MAX_COUNTER) {
+      this.state.pt = maxPt + 1;
+      this.state.c = 0;
+    }
     persistHlc(this.state);
     return { ...this.state };
   }

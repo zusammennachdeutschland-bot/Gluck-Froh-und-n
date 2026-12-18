@@ -24,7 +24,10 @@ const MIGRATION_KEYS = [
   'dl_finance_categories',
   'dl_finance_transactions',
   'dl_finance_recurring',
-  'dl_finance_installments'
+  'dl_finance_installments',
+  // R20-data15: these were never stamped with sync metadata.
+  'dl_lernstudio_sets',
+  'dl_finance_notifications'
 ];
 
 function isNumericIpv4(value?: string): boolean {
@@ -118,7 +121,13 @@ function extractTimestamp(item: any): number {
   let timeValue: string | number | undefined;
 
   if (item.updatedAt) {
-    return typeof item.updatedAt === 'number' ? item.updatedAt : new Date(item.updatedAt).getTime() || 0;
+    // R20-data15: numeric-string epoch ('1735689600000') through
+    // new Date() gave year 123 (negative, truthy) — parse as epoch.
+    if (typeof item.updatedAt === 'number') return item.updatedAt;
+    const t = String(item.updatedAt).trim();
+    if (/^\d+(\.\d+)?$/.test(t)) return Number(t);
+    const parsed = new Date(t).getTime();
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
   } else if (item.createdAt) {
     timeValue = item.createdAt;
   } else if (item.joinedDate) {
@@ -338,14 +347,16 @@ export async function runSyncMigration(): Promise<void> {
       const items = parsedSnapshot[key] || [];
       const seenIds = new Set<string>();
 
-      migratedData[key] = items.map((item, idx) => {
-        let itemId = item?.id || `rec_${Date.now()}_${idx}`;
-        if (seenIds.has(itemId)) {
-          itemId = `${itemId}_migrated_${idx}`;
-        }
+      // R20-data15: null/primitive entries became ghost records and
+      // duplicate ids were renamed with references left behind. Skip
+      // non-objects; drop later duplicates (first wins, references
+      // keep pointing at the surviving record).
+      migratedData[key] = items.flatMap((item, idx) => {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) return [];
+        const itemId = item.id ? String(item.id) : `rec_${Date.now()}_${idx}`;
+        if (seenIds.has(itemId)) return [];
         seenIds.add(itemId);
-
-        return {
+        return [{
           ...item,
           id: itemId,
           updatedAt: extractTimestamp(item) || Date.now(),
@@ -354,7 +365,7 @@ export async function runSyncMigration(): Promise<void> {
           originRevision: 1,
           deleted: !!item?.deleted,
           version: 1
-        };
+        }];
       });
     }
 

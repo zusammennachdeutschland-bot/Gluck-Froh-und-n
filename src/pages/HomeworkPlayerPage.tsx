@@ -216,6 +216,20 @@ function resolveHomeworkExpectedField(questionType: string | undefined): string 
  * item ids, so the pattern is stable across reloads/resume of the same
  * assignment while differing between assignments.
  */
+
+/**
+ * Review20 #24: a date-only deadline ('YYYY-MM-DD') is a calendar day,
+ * not an instant. `new Date('2026-12-20')` parses as UTC midnight, so
+ * devices west of UTC showed the previous day. Parse as a LOCAL date.
+ */
+export function formatHomeworkDeadlineAr(deadline: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(deadline || '').trim());
+  const d = m
+    ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]))
+    : new Date(deadline);
+  return d.toLocaleDateString('ar-EG', { day: 'numeric', month: 'long' });
+}
+
 export function buildTrueFalsePattern(count: number, seedKey: string): boolean[] {
   const n = Math.max(0, Math.floor(count) || 0);
   if (n === 0) return [];
@@ -902,13 +916,17 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
         const ordered = assignment.selectedVerbIds
           .map((vid) => snapById.get(vid))
           .filter((v): v is VerbEntry => Boolean(v));
-        if (ordered.length > 0) return ordered;
+        // Review20 #8: stale selected verb ids yield none, never all.
+        return ordered;
       }
       return assignment.verbSnapshot;
     }
     if (Array.isArray(assignment?.selectedVerbIds) && assignment.selectedVerbIds.length > 0) {
-      const fromIds = resolveVerbsFromSelection({ verbIds: assignment.selectedVerbIds });
-      if (fromIds.length > 0) return fromIds;
+      // Review20 pass2 #7: an explicit verb selection with no snapshot
+      // that resolves to nothing (stale ids) yields NO verbs — falling
+      // through to every verb item in the snapshot resurrects verbs
+      // the teacher never chose.
+      return resolveVerbsFromSelection({ verbIds: assignment.selectedVerbIds });
     }
     const items: any[] = assignment?.setSnapshot?.items || [];
     const seen = new Set<string>();
@@ -932,6 +950,16 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
         ? rawItems.filter((it) => assignment.selectedItemIds!.includes(it.id))
         : rawItems;
     if (filtered.length > 0) return filtered;
+    // Review20 #8: a non-empty selection matching nothing in a non-empty
+    // snapshot is stale — do not resurrect verb items in its place. The
+    // verb fallback below is only for legacy snapshots with no items.
+    if (
+      rawItems.length > 0 &&
+      Array.isArray(assignment?.selectedItemIds) &&
+      assignment.selectedItemIds.length > 0
+    ) {
+      return [];
+    }
     if (assignmentVerbs.length > 0) {
       return assignmentVerbs.map((v) => verbEntryToLernstudioItem(v));
     }
@@ -961,10 +989,34 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
     ) {
       const allow = new Set(assignment.selectedGrammarExerciseIds);
       const filtered = allEx.filter((ex) => allow.has(ex.id));
-      if (filtered.length > 0) return filtered;
+      // Review20 #8: stale selected ids yield NO exercises, never all.
+      return filtered;
     }
     return allEx;
   }, [assignment?.setSnapshot, assignment?.selectedGrammarExerciseIds]);
+
+  // Review20 pass2 #7: partially stale selections (some chosen ids
+  // missing from the snapshot) serve the surviving subset — but not
+  // silently: the study screen names how many chosen items are gone.
+  const staleSelectionCount = useMemo(() => {
+    const countMissing = (selected: unknown, available: Iterable<string>): number => {
+      if (!Array.isArray(selected) || selected.length === 0) return 0;
+      const avail = new Set(available);
+      return [...new Set(selected as string[])].filter((id) => !avail.has(id)).length;
+    };
+    const itemIds = (assignment?.setSnapshot?.items || []).map((it: any) => it.id);
+    const grammarIds = getGrammarLessonExercises(assignment?.setSnapshot, {
+      allowAnswerless: true
+    }).map((ex) => ex.id);
+    const verbIds = (assignment?.verbSnapshot || []).map((v: any) => v.id);
+    return (
+      countMissing(assignment?.selectedItemIds, itemIds) +
+      countMissing(assignment?.selectedGrammarExerciseIds, grammarIds) +
+      // Verb ids are only checkable against a verb snapshot; without
+      // one they resolve from the shared library, not the snapshot.
+      (verbIds.length > 0 ? countMissing(assignment?.selectedVerbIds, verbIds) : 0)
+    );
+  }, [assignment]);
 
   const grammarStudyCards = useMemo<
     Array<
@@ -3358,7 +3410,7 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
                 {assignment?.deadline && (
                   <>
                     <span aria-hidden="true">·</span>
-                    <span>⏰ آخر موعد: {new Date(assignment.deadline).toLocaleDateString('ar-EG', { day: 'numeric', month: 'long' })}</span>
+                    <span>⏰ آخر موعد: {formatHomeworkDeadlineAr(assignment.deadline)}</span>
                   </>
                 )}
               </div>
@@ -3880,6 +3932,12 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
 
         {/* Always-Visible Compact HUD */}
         {renderCompactGamificationHud(true)}
+
+        {staleSelectionCount > 0 && (
+          <div className="max-w-2xl w-full mx-auto mb-3 p-3 rounded-xl bg-amber-500/10 border border-amber-500/40 text-amber-700 dark:text-amber-300 text-xs font-bold text-center">
+            ⚠️ فيه {staleSelectionCount} عنصر مختار لم يعد موجوداً في نسخة الواجب — الواجب هيكمل بالعناصر الموجودة. لو ده مش مقصود، بلّغ المعلم.
+          </div>
+        )}
 
         {/* Icon-Only Stage Bar (Zero Side-Scrolling) */}
         <div className="max-w-2xl w-full mx-auto bg-surface border border-surface-border rounded-2xl p-1.5 mb-3 shadow-2xs">

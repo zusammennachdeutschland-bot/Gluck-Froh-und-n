@@ -281,7 +281,7 @@ export function deriveDeterministicGoogleEventId(sessionId: string): string {
   return `${hex.slice(0, 64)}${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`;
 }
 
-function getAlternatingWeekFromYmdUtc(dateYmd: string): 'A' | 'B' {
+export function getAlternatingWeekFromYmdUtc(dateYmd: string): 'A' | 'B' {
   const [y, m, d] = dateYmd.split('-').map(Number);
   const dt = new Date(Date.UTC(y, m - 1, d));
   const day = dt.getUTCDay();
@@ -361,6 +361,67 @@ export function computeNextSessionStartWallTime(
     dateYmd,
     startTimeIsoLocal: `${dateYmd}T${cleanTime}:00`
   };
+}
+
+/** Review20 #11: stable series anchor for Google Calendar / ICS.
+ * DTSTART must not jump to the next occurrence on every sync (that
+ * erased past occurrences). Anchored to the session's creation date
+ * (first matching weekday on/after it, biweekly parity honoured);
+ * sessions without a creation date anchor to the parity reference
+ * week (Mon 2026-01-05). Same session -> same DTSTART forever. */
+export function computeSessionSeriesStartWallTime(session: {
+  weekday: number;
+  startTime: string;
+  timezone?: string;
+  recurrence?: ScheduleRecurrence;
+  createdAt?: number;
+}): { dateYmd: string; startTimeIsoLocal: string } {
+  const cleanTime = normalize24HourTime(session.startTime);
+  const safeIdx = session.weekday >= 0 && session.weekday <= 6 ? session.weekday : 1;
+  let baseYmd = '2026-01-05';
+  if (session.createdAt && session.createdAt > Date.UTC(2020, 0, 1)) {
+    try {
+      const parts = new Intl.DateTimeFormat('en-CA', {
+        timeZone: session.timezone || DEFAULT_ZOOM_TIMEZONE,
+        year: 'numeric', month: '2-digit', day: '2-digit'
+      }).formatToParts(new Date(session.createdAt));
+      const map: Record<string, string> = {};
+      for (const part of parts) map[part.type] = part.value;
+      if (map.year && map.month && map.day) baseYmd = `${map.year}-${map.month}-${map.day}`;
+    } catch { /* keep reference anchor */ }
+  }
+  const [y, m, d] = baseYmd.split('-').map(Number);
+  const base = new Date(Date.UTC(y, m - 1, d));
+  let diff = safeIdx - base.getUTCDay();
+  if (diff < 0) diff += 7;
+  let target = new Date(Date.UTC(y, m - 1, d + diff));
+  const toYmd = (dt: Date) => `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+  if (session.recurrence === 'biweekly_a' || session.recurrence === 'biweekly_b') {
+    const expected = session.recurrence === 'biweekly_a' ? 'A' : 'B';
+    if (getAlternatingWeekFromYmdUtc(toYmd(target)) !== expected) {
+      target = new Date(target.getTime() + 7 * 24 * 60 * 60 * 1000);
+    }
+  }
+  const dateYmd = toYmd(target);
+  return { dateYmd, startTimeIsoLocal: `${dateYmd}T${cleanTime}:00` };
+}
+
+/** Review20 pass2 #6: anchor for a NEW or schedule-changed Google
+ * Calendar series — the next future occurrence, never a past DTSTART.
+ * Patching an existing series with a past anchor resurrects manually
+ * deleted/moved past occurrences and regenerates history at the new
+ * time. Existing unchanged series keep their remote DTSTART (the
+ * calendar sync omits start/end/recurrence from the PATCH). */
+export function computeFutureSeriesStartWallTime(session: {
+  weekday: number;
+  startTime: string;
+  timezone?: string;
+  recurrence?: ScheduleRecurrence;
+}, referenceDate: Date = new Date()): { dateYmd: string; startTimeIsoLocal: string } {
+  return computeNextSessionStartWallTime(
+    session.weekday, session.startTime, session.timezone || DEFAULT_ZOOM_TIMEZONE,
+    referenceDate, session.recurrence
+  );
 }
 
 /**
@@ -456,6 +517,14 @@ export function reconcileGroupWeeklySessions(options: {
   nowMs?: number;
   deviceId?: string;
   includeOffline?: boolean;
+  /**
+   * Review20 pass9 core #6: slots whose external series is deferred
+   * (standing collision with another group). A deferred slot never
+   * creates a session and never moves/updates its existing one —
+   * the existing session is preserved exactly as-is (not archived)
+   * while the group's other slots reconcile normally.
+   */
+  deferredSlots?: Array<{ weekday: number; startTime: string }>;
 }): ReconcileGroupSessionsResult {
   const {
     group,
@@ -562,7 +631,59 @@ export function reconcileGroupWeeklySessions(options: {
   // Helper to claim best existing session for each normalized slot
   const pool = [...groupSessions];
 
+  // Pass9 #6: pre-claim deferred slots' existing sessions BEFORE the
+  // main loop, so a free same-weekday slot cannot claim (and move)
+  // the deferred slot's session via the same-weekday fallback, and
+  // the archive sweep below cannot soft-delete it. Preserved
+  // byte-for-byte: no move, no syncState change, no new session.
+  const deferredSlotKeys = new Set(
+    (options.deferredSlots || []).map(
+      (s) => `${s.weekday}_${normalize24HourTime(s.startTime || '', '')}`
+    )
+  );
+  const deferredSlotsList = dedupedSlots.filter(
+    (slot) => deferredSlotKeys.has(`${slot.weekday}_${slot.startTime}`)
+  );
+  // Phase 1: exact-time claims for every deferred slot first, so one
+  // deferred slot's fallback can never steal another's exact session.
+  for (const slot of deferredSlotsList) {
+    const idx = pool.findIndex(
+      (s) => !matchedExistingIds.has(s.id) && s.weekday === slot.weekday && s.startTime === slot.startTime
+    );
+    if (idx >= 0) {
+      matchedExistingIds.add(pool[idx].id);
+      nextGroupSessions.push(pool[idx]);
+    }
+  }
+  // Phase 2: same-weekday fallback (the moved-slot case: the deferred
+  // slot's session still sits at its old time). Pass10 #5: never claim
+  // a session that exactly matches a FREE slot that weekday — that is
+  // the free slot's own synced series, and claiming it made the main
+  // loop create a duplicate pending series for the free slot. A
+  // session at a non-free-slot time that weekday can only be the
+  // deferred slot's old series, so preserving it is safe (and keeps
+  // the archive sweep from soft-deleting it).
+  const freeSlotKeys = new Set(
+    dedupedSlots
+      .filter((slot) => !deferredSlotKeys.has(`${slot.weekday}_${slot.startTime}`))
+      .map((slot) => `${slot.weekday}_${slot.startTime}`)
+  );
+  for (const slot of deferredSlotsList) {
+    if (nextGroupSessions.some((s) => s.weekday === slot.weekday && s.startTime === slot.startTime)) continue;
+    const idx = pool.findIndex(
+      (s) => !matchedExistingIds.has(s.id) && s.weekday === slot.weekday
+        && !freeSlotKeys.has(`${s.weekday}_${normalize24HourTime(s.startTime, '')}`)
+    );
+    if (idx >= 0) {
+      matchedExistingIds.add(pool[idx].id);
+      nextGroupSessions.push(pool[idx]);
+    }
+  }
+
   for (const slot of dedupedSlots) {
+    // Pass9 #6: deferred slot — already preserved above (or no
+    // session exists yet and none is created while conflicted).
+    if (deferredSlotKeys.has(`${slot.weekday}_${slot.startTime}`)) continue;
     // 1. Exact weekday + startTime match
     let matchedIdx = pool.findIndex(
       (s) => !matchedExistingIds.has(s.id) && s.weekday === slot.weekday && s.startTime === slot.startTime
@@ -968,6 +1089,10 @@ export function resolveCanonicalZoomLinkStatus(params: {
   // so no Zoom "missing/needs_update" warning may ever fire for them.
   if (isMeetGroup(params.group)) {
     const meetUrl = getGroupMeetingLink(params.group);
+    // Review20 #13: a Meet group with no link is NOT approved.
+    if (!meetUrl) {
+      return { url: '', session: null, slotSession: null, status: 'missing', shouldWarn: true, warningKey: 'missing' };
+    }
     return {
       url: meetUrl,
       session: null,
@@ -1056,6 +1181,19 @@ export function resolveCanonicalZoomLinkStatus(params: {
   }
 
   if (slotSession.meetingSource !== 'zoom_api') {
+    // Review20 #25: a teacher-saved manual link IS the link — use it
+    // in reminders instead of blocking as if none existed.
+    const manual = normalizeCanonicalZoomJoinUrl(slotSession.zoomJoinUrl || '');
+    if (manual.valid && manual.canonicalUrl) {
+      return {
+        url: manual.canonicalUrl,
+        session: slotSession,
+        slotSession,
+        status: 'manual_unverified',
+        shouldWarn: false,
+        warningKey: 'none'
+      };
+    }
     return {
       url: '',
       session: null,
@@ -1091,7 +1229,10 @@ export function resolveActiveZoomLinkForLesson(params: {
   targetTime?: string | null;
   defaultZoomLink?: string | null;
 }): string {
-  return (resolveActiveWeeklySessionForLesson(params)?.zoomJoinUrl || '').trim();
+  const approved = (resolveActiveWeeklySessionForLesson(params)?.zoomJoinUrl || '').trim();
+  if (approved) return approved;
+  if (isMeetGroup(params.group)) return '';
+  return resolveCanonicalZoomLinkStatus(params).url;
 }
 
 /**

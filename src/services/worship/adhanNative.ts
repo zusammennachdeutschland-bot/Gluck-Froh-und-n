@@ -1,5 +1,4 @@
 import { registerPlugin, Capacitor } from '@capacitor/core';
-import LiveTimer from '../liveTimerPlugin';
 
 /**
  * Native worship bridge (er4 ideas 5+6): exact alarms for the full
@@ -10,18 +9,28 @@ import LiveTimer from '../liveTimerPlugin';
 export interface WorshipNativePlugin {
   scheduleAdhanAlarms(options: {
     alarms: Array<{ at: number; prayerName: string }>;
-  }): Promise<{ scheduled: number }>;
+  }): Promise<{ scheduled: number; exactAllowed?: boolean }>;
   cancelAdhanAlarms(): Promise<void>;
   stopAdhan(): Promise<void>;
   updatePrayerWidget(options: { json: string }): Promise<void>;
+  clearPrayerWidget(): Promise<void>;
+  canScheduleExactAlarms(): Promise<{ granted: boolean }>;
+  openExactAlarmSettings(): Promise<void>;
+  canUseFullScreenIntent(): Promise<{ granted: boolean }>;
+  openFullScreenIntentSettings(): Promise<void>;
 }
 
 const WorshipNative = registerPlugin<WorshipNativePlugin>('Worship', {
   web: {
-    scheduleAdhanAlarms: async () => ({ scheduled: 0 }),
+    scheduleAdhanAlarms: async () => ({ scheduled: 0, exactAllowed: false }),
     cancelAdhanAlarms: async () => {},
     stopAdhan: async () => {},
     updatePrayerWidget: async () => {},
+    clearPrayerWidget: async () => {},
+    canScheduleExactAlarms: async () => ({ granted: true }),
+    openExactAlarmSettings: async () => {},
+    canUseFullScreenIntent: async () => ({ granted: true }),
+    openFullScreenIntentSettings: async () => {},
   },
 });
 
@@ -29,19 +38,134 @@ export function isWorshipNativeAvailable(): boolean {
   return Capacitor.isNativePlatform();
 }
 
+export interface FullAdhanScheduleResult {
+  scheduled: number;
+  /** False when Android denied exact alarms: native alarms were NOT
+   * scheduled (an inexact alarm cannot start the adhan FGS on
+   * Android 12+ and crashes the receiver — review20 P1-1), so the
+   * Capacitor adhan notification must stay as the alert. */
+  exactAllowed: boolean;
+}
+
+// --- native-alarm fingerprint (pass3 P2-6 skip, pass4 P1-1 fix) -----------
+// The fingerprint of the alarm list last scheduled EXACT lives HERE, next
+// to cancelFullAdhanAlarms, so EVERY cancel path invalidates it — master
+// off in worshipSync, cancel-all/wipe and master-off rebuild in
+// notificationService, full-adhan off. When it lived in worshipSync, the
+// external cancels left it set: master off→on within one inter-prayer
+// window skipped native scheduling (alarms were cancelled) yet still
+// suppressed the Capacitor adhan = total adhan silence.
+let nativeAlarmFingerprint = '';
+let nativeAlarmScheduledCount = 0;
+// Bumped on every invalidation so a schedule/check that was in flight
+// while a cancel landed cannot resurrect the fingerprint afterwards.
+let nativeAlarmGeneration = 0;
+
+export function rememberNativeAlarmSchedule(
+  fingerprint: string, scheduled: number,
+): void {
+  nativeAlarmFingerprint = fingerprint;
+  nativeAlarmScheduledCount = scheduled;
+}
+
+/** True only when this exact alarm list is still natively scheduled. */
+export function nativeAlarmScheduleCovers(
+  fingerprint: string, wanted: number,
+): boolean {
+  return fingerprint !== ''
+    && fingerprint === nativeAlarmFingerprint
+    && nativeAlarmScheduledCount >= wanted;
+}
+
+export function nativeAlarmScheduleGeneration(): number {
+  return nativeAlarmGeneration;
+}
+
+export function invalidateNativeAlarmSchedule(): void {
+  nativeAlarmFingerprint = '';
+  nativeAlarmScheduledCount = 0;
+  nativeAlarmGeneration += 1;
+}
+
 export async function scheduleFullAdhanAlarms(
   alarms: Array<{ at: number; prayerName: string }>,
-): Promise<number> {
-  if (!Capacitor.isNativePlatform()) return 0;
+  fingerprint = '',
+): Promise<FullAdhanScheduleResult> {
+  if (!Capacitor.isNativePlatform()) return { scheduled: 0, exactAllowed: false };
+  const generation = nativeAlarmGeneration;
   try {
     const res = await WorshipNative.scheduleAdhanAlarms({ alarms });
-    return res?.scheduled ?? 0;
+    const scheduled = res?.scheduled ?? 0;
+    // Old APKs (pre-exactAllowed) scheduled inexact fallbacks; treat
+    // a missing flag as not-exact so the Capacitor adhan is kept.
+    const exactAllowed = res?.exactAllowed === true;
+    if (generation !== nativeAlarmGeneration) {
+      // A cancel landed while scheduling: the cancel is the latest
+      // intent. Undo whatever just landed and report nothing
+      // scheduled, so the Capacitor adhan is NOT suppressed.
+      await cancelFullAdhanAlarms();
+      return { scheduled: 0, exactAllowed: false };
+    }
+    if (exactAllowed && scheduled >= alarms.length && fingerprint) {
+      rememberNativeAlarmSchedule(fingerprint, scheduled);
+    } else {
+      invalidateNativeAlarmSchedule();
+    }
+    return { scheduled, exactAllowed };
   } catch {
-    return 0;
+    if (generation === nativeAlarmGeneration) invalidateNativeAlarmSchedule();
+    return { scheduled: 0, exactAllowed: false };
   }
 }
 
+/** Exact-alarm grant state; null = unknown (old APK without the method). */
+export async function checkExactAdhanPermission(): Promise<boolean | null> {
+  if (!Capacitor.isNativePlatform()) return true;
+  try {
+    const res = await WorshipNative.canScheduleExactAlarms();
+    return typeof res?.granted === 'boolean' ? res.granted : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function openExactAdhanSettings(): Promise<void> {
+  if (!Capacitor.isNativePlatform()) return;
+  try {
+    await WorshipNative.openExactAlarmSettings();
+  } catch { /* best effort */ }
+}
+
+/**
+ * Full-screen-intent grant (review20 pass3 P2-1): Android 14+ does
+ * NOT auto-grant USE_FULL_SCREEN_INTENT to non-call/alarm apps, and
+ * the overlay grant is not a substitute — without it the adhan
+ * screen never opens over the lock screen, only a heads-up shows.
+ * null = unknown (old APK without the method): show no row rather
+ * than a false warning.
+ */
+export async function checkFullScreenAdhanPermission(): Promise<boolean | null> {
+  if (!Capacitor.isNativePlatform()) return true;
+  try {
+    const res = await WorshipNative.canUseFullScreenIntent();
+    return typeof res?.granted === 'boolean' ? res.granted : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function openFullScreenAdhanSettings(): Promise<void> {
+  if (!Capacitor.isNativePlatform()) return;
+  try {
+    await WorshipNative.openFullScreenIntentSettings();
+  } catch { /* best effort */ }
+}
+
 export async function cancelFullAdhanAlarms(): Promise<void> {
+  // Pass4 P1-1: invalidation point for every cancel caller, first —
+  // even if the native call below fails or this is web, the next sync
+  // must reschedule instead of trusting a stale fingerprint.
+  invalidateNativeAlarmSchedule();
   if (!Capacitor.isNativePlatform()) return;
   try {
     await WorshipNative.cancelAdhanAlarms();
@@ -50,13 +174,20 @@ export async function cancelFullAdhanAlarms(): Promise<void> {
   }
 }
 
-export async function pushPrayerWidgetData(data: {
+export interface PrayerWidgetData {
   nextName: string;
   nextTime: string;
   countdown: string;
   city: string;
   hijri: string;
-}): Promise<void> {
+  /** Epoch ms of the next prayer; widget recomputes/skips stale. */
+  nextAt?: number;
+  /** Next prayers (today+tomorrow) so the widget rolls over by
+   * itself without the app being opened (review20 P2-4). */
+  upcoming?: Array<{ name: string; time: string; at: number }>;
+}
+
+export async function pushPrayerWidgetData(data: PrayerWidgetData): Promise<void> {
   if (!Capacitor.isNativePlatform()) return;
   try {
     await WorshipNative.updatePrayerWidget({
@@ -67,29 +198,11 @@ export async function pushPrayerWidgetData(data: {
   }
 }
 
-/**
- * "Draw over other apps" (SYSTEM_ALERT_WINDOW) for the adhan screen.
- * Reuses the existing LiveTimer native bridge (checkOverlayPermission /
- * openOverlaySettings -> Settings.ACTION_MANAGE_OVERLAY_PERMISSION).
- * The permission must be declared in AndroidManifest (it is), so this
- * only takes effect in an APK built with that declaration; on web it
- * is a no-op reporting granted so no row is shown there.
- */
-export async function checkAdhanOverlayPermission(): Promise<boolean> {
-  if (!Capacitor.isNativePlatform()) return true;
-  try {
-    const res = await LiveTimer.checkOverlayPermission();
-    return !!res?.granted;
-  } catch {
-    return false;
-  }
-}
-
-export async function openAdhanOverlaySettings(): Promise<void> {
+/** Wipe/cancel-all: drop widget data so no stale prayer stays shown. */
+export async function clearPrayerWidgetData(): Promise<void> {
   if (!Capacitor.isNativePlatform()) return;
   try {
-    await LiveTimer.openOverlaySettings();
-  } catch {
-    /* best effort */
-  }
+    await WorshipNative.clearPrayerWidget();
+  } catch { /* old APK: best effort */ }
 }
+

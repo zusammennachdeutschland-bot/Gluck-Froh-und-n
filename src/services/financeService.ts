@@ -594,9 +594,9 @@ export const calculateAccountPerformance = (
   const todayPrefix = `${cairoNow.getFullYear()}-${String(cairoNow.getMonth() + 1).padStart(2, '0')}-${String(cairoNow.getDate()).padStart(2, '0')}`;
   const monthPrefix = `${cairoNow.getFullYear()}-${String(cairoNow.getMonth() + 1).padStart(2, '0')}`;
 
-  const accountTxs = transactions.filter(
+  const accountTxs = dedupeInvestmentPeriodTransactions(transactions).filter(
     tx => !tx.deleted && (tx.accountId === accountId || tx.toAccountId === accountId)
-  );
+  ); // R20-finance3
 
   let todayChange = 0;
   let monthChange = 0;
@@ -625,13 +625,100 @@ export const calculateAccountPerformance = (
   return { todayChange, monthChange };
 };
 
+/** R20-finance3: one investmentPeriodKey = ONE generated return.
+ * Two devices minting the same period before sync both survive sync;
+ * balance deduped but income sums counted it twice. Every income
+ * surface should run transactions through this first (exported for
+ * FinanceDashboard/FinanceAccounts). Deleted rows pass through so
+ * callers' own deleted checks keep working; first live row wins. */
+export const dedupeInvestmentPeriodTransactions = (transactions: FinanceTransaction[]): FinanceTransaction[] => {
+  const seen = new Set<string>();
+  return (transactions || []).filter(tx => {
+    if (!tx || tx.deleted || !tx.investmentPeriodKey) return true;
+    if (seen.has(tx.investmentPeriodKey)) return false;
+    seen.add(tx.investmentPeriodKey);
+    return true;
+  });
+};
+
+/** R20-finance2: per-collection history for a payment record. A
+ * partial then top-up used to bucket the WHOLE amountPaid on the
+ * first paidDate. History entries {date, amount} record each actual
+ * collection; legacy records seed from their prior paid amount/date. */
+export interface PaymentHistoryEntry { date: string; amount: number }
+const roundMoney2 = (v: number): number => Math.round((Number(v) || 0) * 100) / 100;
+/** R20P2-2: reconcile a collection history to the record's actual
+ * collected total. History drifted from amountPaid after refunds /
+ * reductions / legacy partials with no paidDate, so gains counted
+ * more (or less) than was collected. Excess is trimmed from the
+ * NEWEST entries first (a refund reverses the latest collection);
+ * a shortfall is seeded on the fallback date (paid/due/created) so
+ * the total always equals amountPaid. Pure. */
+export const reconcilePaymentHistoryEntries = (
+  entries: Array<{ date?: unknown; amount?: unknown }> | null | undefined,
+  totalCollected: number,
+  fallbackDate?: string | null
+): PaymentHistoryEntry[] => {
+  const total = Math.max(0, roundMoney2(totalCollected));
+  if (total <= 0) return [];
+  const clean: PaymentHistoryEntry[] = (Array.isArray(entries) ? entries : [])
+    .filter((h: any) => h && typeof h.date === 'string' && h.date && Number(h.amount) > 0)
+    .map((h: any) => ({ date: String(h.date).substring(0, 10), amount: roundMoney2(Number(h.amount)) }))
+    .filter(h => h.amount > 0);
+  let sum = roundMoney2(clean.reduce((acc, e) => acc + e.amount, 0));
+  if (sum > total) {
+    let excess = roundMoney2(sum - total);
+    for (let i = clean.length - 1; i >= 0 && excess > 0; i--) {
+      const cut = Math.min(clean[i].amount, excess);
+      clean[i] = { ...clean[i], amount: roundMoney2(clean[i].amount - cut) };
+      excess = roundMoney2(excess - cut);
+    }
+    const trimmed = clean.filter(e => e.amount > 0);
+    clean.length = 0; clean.push(...trimmed);
+    sum = roundMoney2(clean.reduce((acc, e) => acc + e.amount, 0));
+  }
+  if (sum < total) {
+    const shortfall = roundMoney2(total - sum);
+    const seedDate = (fallbackDate && String(fallbackDate).substring(0, 10)) || clean[0]?.date || '';
+    if (seedDate) {
+      const idx = clean.findIndex(e => e.date === seedDate);
+      if (idx >= 0) clean[idx] = { ...clean[idx], amount: roundMoney2(clean[idx].amount + shortfall) };
+      else clean.unshift({ date: seedDate, amount: shortfall });
+    } else if (clean.length > 0) {
+      clean[0] = { ...clean[0], amount: roundMoney2(clean[0].amount + shortfall) };
+    }
+  }
+  return clean;
+};
+export const appendPaymentHistory = (
+  record: PaymentRecord,
+  prevPaid: number,
+  delta: number,
+  date: string
+): PaymentHistoryEntry[] => {
+  const fallback = String((record as any)?.paidDate || (record as any)?.dueDate || (record as any)?.createdAt || date || '').substring(0, 10);
+  // Reconcile what was collected BEFORE this delta to prevPaid first:
+  // a legacy partial without paidDate seeds on due/created date, and
+  // a stale over-long history (unrecorded refund) is trimmed — the
+  // delta then lands on a history that sums to prevPaid + delta.
+  const history = reconcilePaymentHistoryEntries((record as any)?.paymentHistory, prevPaid, fallback);
+  if (delta > 0 && date) history.push({ date: date.substring(0, 10), amount: roundMoney2(delta) });
+  if (delta < 0) return reconcilePaymentHistoryEntries(history, Math.max(0, roundMoney2(prevPaid + delta)), fallback);
+  return history;
+};
+
 export const calculateTodaysIncome = (transactions: FinanceTransaction[], accounts?: FinanceAccount[]) => {
   const now = new Date();
   const cairoNow = new Date(now.toLocaleString('en-US', { timeZone: 'Africa/Cairo' }));
   const todayPrefix = `${cairoNow.getFullYear()}-${String(cairoNow.getMonth() + 1).padStart(2, '0')}-${String(cairoNow.getDate()).padStart(2, '0')}`;
 
   let todayIncome = 0;
-  for (const tx of transactions) {
+  for (const tx of dedupeInvestmentPeriodTransactions(transactions)) { // R20-finance3
+    // R20P2-9: an orphan transaction (no account, or an account that
+    // no longer exists) is ghost income — it appears in no balance,
+    // so it must not inflate the headline either.
+    if (!tx.accountId) continue;
+    if (accounts && accounts.length > 0 && !accounts.some(a => a && a.id === tx.accountId)) continue;
     // #4: with accounts known, only EGP income counts toward the EGP
     // headline — a USD account's income is not pounds.
     if (accounts && transactionCurrency(tx, accounts) !== 'EGP') continue;
@@ -973,21 +1060,36 @@ export const computeStudentPaymentGains = (
   );
   const dateOf = (p: PaymentRecord): string =>
     normalizeDateToISO(String(p.paidDate || p.dueDate || '').substring(0, 10)) || '';
-  const daily = collected.filter(p => dateOf(p) === todayStr);
-  const weekly = collected.filter(p => {
-    const diff = calendarDayDiff(dateOf(p), todayStr);
-    return diff !== null && diff <= 0 && diff >= -6; // last 7 calendar days incl. today
+  // R20-finance2: bucket each collection on ITS day when history
+  // exists; legacy records keep the single-paidDate behaviour.
+  const entriesOf = (p: PaymentRecord): PaymentHistoryEntry[] => {
+    // R20P2-2: never trust the raw history sum — reconcile to
+    // amountPaid so a drifted history cannot inflate/deflate gains.
+    const h = (p as any).paymentHistory;
+    const normalized = (Array.isArray(h) ? h : [])
+      .filter((e: any) => e && Number(e.amount) > 0 && normalizeDateToISO(String(e.date || '').substring(0, 10)))
+      .map((e: any) => ({ date: normalizeDateToISO(String(e.date).substring(0, 10)), amount: Number(e.amount) }));
+    const reconciled = reconcilePaymentHistoryEntries(normalized, Number(p.amountPaid) || 0, dateOf(p));
+    return reconciled.length > 0 ? reconciled : [{ date: dateOf(p), amount: Number(p.amountPaid) || 0 }];
+  };
+  const inDaily = (p: PaymentRecord) => entriesOf(p).some(e => e.date === todayStr);
+  const inWeekly = (p: PaymentRecord) => entriesOf(p).some(e => {
+    const diff = calendarDayDiff(e.date, todayStr);
+    return diff !== null && diff <= 0 && diff >= -6;
   });
-  const monthly = collected.filter(p => dateOf(p).startsWith(todayStr.substring(0, 7)));
-  const sumList = (list: PaymentRecord[]): number =>
-    Math.round(list.reduce((sum, p) => sum + (Number(p.amountPaid) || 0), 0) * 100) / 100;
+  const inMonthly = (p: PaymentRecord) => entriesOf(p).some(e => e.date.startsWith(todayStr.substring(0, 7)));
+  const daily = collected.filter(inDaily);
+  const weekly = collected.filter(inWeekly);
+  const monthly = collected.filter(inMonthly);
+  const sumWindow = (pred: (e: PaymentHistoryEntry) => boolean): number =>
+    Math.round(collected.reduce((sum, p) => sum + entriesOf(p).filter(pred).reduce((s, e) => s + e.amount, 0), 0) * 100) / 100;
   return {
     dailyPayments: daily,
     weeklyPayments: weekly,
     monthlyPayments: monthly,
-    dailyTotal: sumList(daily),
-    weeklyTotal: sumList(weekly),
-    monthlyTotal: sumList(monthly),
+    dailyTotal: sumWindow(e => e.date === todayStr),
+    weeklyTotal: sumWindow(e => { const d = calendarDayDiff(e.date, todayStr); return d !== null && d <= 0 && d >= -6; }),
+    monthlyTotal: sumWindow(e => e.date.startsWith(todayStr.substring(0, 7))),
   };
 };
 

@@ -435,7 +435,8 @@ async function callTextModelOnce(
   prompt: string,
   timeoutMs: number = AI_TEXT_TIMEOUT_MS
 ): Promise<string> {
-  recordAiExtractionRequest();
+  // Review20 #25: general text calls (Grain titles, AI import) are NOT
+  // photo extractions — only callModelOnce records the counter.
   const result = await withTimeout(model.generateContent([{ text: prompt }]), timeoutMs);
   return result.response.text();
 }
@@ -678,6 +679,83 @@ function kindInstruction(setKind?: LernstudioSetKind): string {
   }
 }
 
+
+/** Review20 #16: only model-supported raster types, bounded payload. */
+export const SUPPORTED_EXTRACTION_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp'] as const;
+export const MAX_EXTRACTION_IMAGE_BASE64_CHARS = 2_500_000;
+export function isSupportedExtractionImageType(mimeType: unknown): boolean {
+  const clean = String(mimeType || '').trim().toLowerCase();
+  // Review20 pass2 #10: some Android galleries report JPEGs as
+  // image/jpg — same bytes, must not be rejected.
+  if (clean === 'image/jpg') return true;
+  return (SUPPORTED_EXTRACTION_IMAGE_TYPES as readonly string[]).includes(clean);
+}
+
+export function normalizeExtractionImageMimeType(mimeType: unknown): string {
+  const clean = String(mimeType || '').trim().toLowerCase();
+  return clean === 'image/jpg' || !clean ? 'image/jpeg' : clean;
+}
+
+/**
+ * Review20 #17: the teacher's explicit kind is a content contract. When
+ * the model returns the other side only, relabel to what actually came
+ * back (with a warning) instead of saving an empty/mislabelled draft.
+ */
+export function resolveExtractionKind(
+  requested: LernstudioSetKind | undefined,
+  hasItems: boolean,
+  hasGrammar: boolean,
+  verbStats?: { verbCount: number; itemCount: number }
+): { kind: LernstudioSetKind; warning?: string } {
+  const actual: LernstudioSetKind =
+    hasItems && hasGrammar ? 'mixed' : hasGrammar ? 'grammar' : 'vocab';
+  if (!requested) return { kind: actual };
+  if (requested === 'mixed') {
+    return hasItems && hasGrammar
+      ? { kind: 'mixed' }
+      : { kind: actual, warning: `طلبت مجموعة مختلطة لكن الصور أعطت ${actual === 'grammar' ? 'قواعد فقط' : 'كلمات فقط'} — تم تصنيفها حسب المحتوى الفعلي.` };
+  }
+  // Review20 pass2 #9: BOTH sides came back but only one was asked
+  // for — upgrade to mixed WITH a warning instead of silently
+  // deleting the grammar explanation (vocab/verb request) or the
+  // words (grammar request) downstream.
+  if (hasItems && hasGrammar) {
+    return {
+      kind: 'mixed',
+      warning:
+        requested === 'grammar'
+          ? 'طلبت درس قواعد لكن الصور فيها كلمات وشرح قواعد معاً — تم تصنيفها كمجموعة مختلطة عشان الكلمات ما تضيعش.'
+          : 'طلبت كلمات/أفعال لكن الصور فيها شرح قواعد كمان — تم تصنيفها كمجموعة مختلطة عشان الشرح ما يضيعش.'
+    };
+  }
+  if (requested === 'grammar') {
+    return hasGrammar
+      ? { kind: 'grammar' }
+      : { kind: actual, warning: 'طلبت درس قواعد لكن الصور أعطت كلمات فقط — تم تصنيفها كمفردات حسب المحتوى الفعلي.' };
+  }
+  // vocab / verb_group need items
+  if (!hasItems) {
+    return { kind: 'grammar', warning: 'طلبت كلمات/أفعال لكن الصور أعطت قواعد فقط — تم تصنيفها كدرس قواعد حسب المحتوى الفعلي.' };
+  }
+  // Review20 pass2 #9: a verb_group whose items are all nouns is not
+  // a verb group — conjugation games/homework would break unexplained.
+  if (requested === 'verb_group' && verbStats && verbStats.itemCount > 0) {
+    if (verbStats.verbCount === 0) {
+      return {
+        kind: 'vocab',
+        warning: 'طلبت مجموعة أفعال لكن العناصر المستخرجة مش أفعال (مفيش تصريف) — تم تصنيفها كمفردات حسب المحتوى الفعلي.'
+      };
+    }
+    if (verbStats.verbCount < verbStats.itemCount) {
+      return {
+        kind: 'verb_group',
+        warning: `فيه ${verbStats.itemCount - verbStats.verbCount} عنصر مش فعل وسط الأفعال — راجعهم في المسودة، هيتحذفوا لو حفظت كمجموعة أفعال.`
+      };
+    }
+  }
+  return { kind: requested };
+}
+
 export async function extractLernstudioSetFromImages(
   pages: AiExtractionPageInput[],
   promptText: string,
@@ -686,6 +764,17 @@ export async function extractLernstudioSetFromImages(
 ): Promise<AiExtractionResult> {
   const cleanPages = (pages || []).slice(0, 6).filter((p) => p && p.base64Data && p.base64Data.trim());
   if (cleanPages.length === 0) {
+    throw new AiLogicParseError();
+  }
+  // Review20 #16: reject unsupported formats / oversized payloads before
+  // the model call instead of failing generically inside it.
+  if (
+    cleanPages.some(
+      (p) =>
+        !isSupportedExtractionImageType(p.mimeType) ||
+        p.base64Data.length > MAX_EXTRACTION_IMAGE_BASE64_CHARS
+    )
+  ) {
     throw new AiLogicParseError();
   }
   if (!promptText || !promptText.trim()) {
@@ -712,7 +801,7 @@ export async function extractLernstudioSetFromImages(
 
   const parts: Array<{ inlineData: { mimeType: string; data: string } } | { text: string }> = [
     ...cleanPages.map((p) => ({
-      inlineData: { mimeType: p.mimeType || 'image/jpeg', data: p.base64Data }
+      inlineData: { mimeType: normalizeExtractionImageMimeType(p.mimeType), data: p.base64Data }
     })),
     { text: fullPrompt }
   ];
@@ -753,8 +842,24 @@ export async function extractLernstudioSetFromImages(
     throw new AiLogicParseError();
   }
 
-  const warnings: string[] = [];
+  const warnings: string[] = [...(parsed.warnings || [])];
   if (!parsed.data.title && context.title) warnings.push('used-teacher-title');
+  const hasItems = Boolean(parsed.data.items?.length);
+  const hasGrammar = Boolean(
+    parsed.data.grammarContent &&
+      ((parsed.data.grammarContent.exercises?.length || 0) > 0 ||
+        (parsed.data.grammarContent.rules?.length || 0) > 0 ||
+        (parsed.data.grammarContent.examples?.length || 0) > 0 ||
+        parsed.data.grammarContent.explanationAr)
+  );
+  const extractedItems = parsed.data.items || [];
+  const resolvedKind = resolveExtractionKind(context.setKind, hasItems, hasGrammar, {
+    verbCount: extractedItems.filter(
+      (i) => i.wordType === 'verb' || Boolean(i.verbId) || Boolean(i.conjugation?.ich)
+    ).length,
+    itemCount: extractedItems.length
+  });
+  if (resolvedKind.warning) warnings.push(resolvedKind.warning);
   if (!parsed.data.grammarContent && !parsed.data.items?.length) {
     // validateAndParseLernstudioJson already guarantees one of these exists.
     throw new AiLogicParseError();
@@ -768,14 +873,16 @@ export async function extractLernstudioSetFromImages(
       // Max level A2 (kids' program): the model may still answer B1+ —
       // clamp it down here, exactly like the pasted-JSON validator does.
       // The response schema already asks for A1/A2 only; this is the guard.
-      level: clampLernstudioLevel(parsed.data.level || context.level || 'A1'),
+      // Review20 #19: the teacher's selected level wins; the model
+      // level is only a fallback (still clamped to max A2).
+      level: clampLernstudioLevel(context.level || parsed.data.level || 'A1'),
       // Book/stage inferred by the model (or the validator default 'general').
       series: parsed.data.series || 'general',
       edition: parsed.data.edition,
       difficulty: parsed.data.difficulty || context.difficulty || 'medium',
       // An explicit teacher choice wins; auto-detect falls back to what
       // the model/validator resolved from the photos.
-      setKind: context.setKind || parsed.data.setKind || 'grammar',
+      setKind: context.setKind ? resolvedKind.kind : parsed.data.setKind || resolvedKind.kind,
       contentOrigin: 'teacher_created',
       hasArticles: parsed.data.hasArticles,
       sentenceBuilderSupported: parsed.data.sentenceBuilderSupported,
@@ -785,7 +892,7 @@ export async function extractLernstudioSetFromImages(
       customExercises: parsed.data.customExercises,
       // Vocab / verb sets carry items only — never a grammarContent.
       grammarContent:
-        context.setKind === 'vocab' || context.setKind === 'verb_group'
+        resolvedKind.kind === 'vocab' || resolvedKind.kind === 'verb_group'
           ? undefined
           : parsed.data.grammarContent,
       createdAt: new Date().toISOString(),

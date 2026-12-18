@@ -217,6 +217,45 @@ html {
     display: none;
   }
 
+  /* Review 20 visual #7/#15: horizontally/vertically scrolling rows
+     clipped at the edge with no affordance looked broken. Edge fade =
+     "more this way" cue (mask, theme-independent). Apply to the scroll
+     container itself: .scroll-fade-x for chip/tool rows,
+     .scroll-fade-b for lists with items below the fold. */
+  .scroll-fade-x {
+    -webkit-mask-image: linear-gradient(to right, transparent 0, black 24px, black calc(100% - 24px), transparent 100%);
+    mask-image: linear-gradient(to right, transparent 0, black 24px, black calc(100% - 24px), transparent 100%);
+  }
+  .scroll-fade-b {
+    -webkit-mask-image: linear-gradient(to bottom, black calc(100% - 28px), transparent 100%);
+    mask-image: linear-gradient(to bottom, black calc(100% - 28px), transparent 100%);
+  }
+
+  /* Review20 pass2 #3: global toast (AppContext, z-[9999] pill) covered
+     set-card buttons on PC and a multiline toast ovals. It is purely
+     informational: never intercept taps, card radius not pill, and on
+     wide screens park it in the bottom inline-end corner. */
+  .fixed.bottom-16.z-\[9999\].rounded-full {
+    pointer-events: none;
+    border-radius: 16px;
+    max-width: min(90vw, 420px);
+    line-height: 1.6;
+    white-space: pre-line;
+  }
+  @media (min-width: 1024px) {
+    .fixed.bottom-16.z-\[9999\].rounded-full {
+      left: auto;
+      inset-inline-end: 24px;
+      bottom: 24px;
+      transform: none;
+      /* Pass3 visual #1: Tailwind v4 -translate-x-1/2 sets the
+         `translate` property, not `transform` — transform:none left
+         the -50% shift in place and parked half the toast
+         off-screen on PC. Clear both. */
+      translate: none;
+    }
+  }
+
   /* S7-76: sheet drag handles — no scroll fight while dragging, and a
      taller invisible hit area around the thin visual handle. */
   [data-sheet-handle] {

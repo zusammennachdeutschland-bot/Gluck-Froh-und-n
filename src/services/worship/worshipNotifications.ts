@@ -65,13 +65,16 @@ export type WorshipNotificationKind = 'adhan' | 'beforePrayer' | 'sahoor' | 'azk
  * settings shows only the live channels.
  */
 export const WORSHIP_CHANNELS: Record<WorshipNotificationKind, string> = {
-  adhan: 'worship_adhan_v2',
+  adhan: 'worship_adhan_v3',
   beforePrayer: 'worship_reminder_v2',
   sahoor: 'worship_sahoor_v2',
   azkar: 'worship_azkar_v2',
 };
 
 export const LEGACY_WORSHIP_CHANNEL_IDS: readonly string[] = [
+  // v2 adhan may have been created soundless by the native fallback
+  // before the app ever opened (pass2 P2-1) — frozen silent, delete it.
+  'worship_adhan_v2',
   'worship_adhan_v1',
   'worship_reminder_v1',
   'worship_sahoor_v1',
@@ -128,7 +131,9 @@ export const WORSHIP_ACTION_TYPE_ID = 'WORSHIP_ACTIONS';
 export const WORSHIP_HORIZON_DAYS = 3;
 /** Azkar horizon: the next 24 hours, hard-capped. */
 export const AZKAR_HORIZON_HOURS = 24;
-export const MAX_AZKAR_NOTIFICATIONS = 120;
+// Pass2 P3: 120 capped 5-minute azkar at 10h of the 24h horizon.
+// 288 = a full day at the fastest interval (id stride is 288/day).
+export const MAX_AZKAR_NOTIFICATIONS = 288;
 
 export interface PlannedWorshipNotification {
   id: number;
@@ -277,8 +282,11 @@ export function planWorshipNotifications(
     let dateStr = todayStr;
     let minute = Math.floor(cairoMinutesOfDay(now) / interval) * interval + interval;
     let azkarCount = 0;
+    // Review20 P3-13: DST-start day 00:xx wall minutes don't exist and
+    // cairoInstant maps them onto 01:xx, duplicating those instants.
+    const seenInstants = new Set<number>();
     // At most ~2 days of slots are examined; the cap bounds the rest.
-    for (let guard = 0; guard < 600 && azkarCount < MAX_AZKAR_NOTIFICATIONS; guard += 1) {
+    for (let guard = 0; guard < 900 && azkarCount < MAX_AZKAR_NOTIFICATIONS; guard += 1) {
       if (minute >= 1440) {
         minute -= 1440;
         dateStr = addDaysToDateStr(dateStr, 1);
@@ -288,8 +296,10 @@ export function planWorshipNotifications(
       const hour = Math.floor(minute / 60);
       const quiet = settings.quietUntil > at.getTime();
       if (at.getTime() > now.getTime()
+        && !seenInstants.has(at.getTime())
         && isAzkarHour(hour, settings.azkarStartHour, settings.azkarEndHour)
         && !quiet) {
+        seenInstants.add(at.getTime());
         const slotNumber = Math.floor(at.getTime() / (interval * 60000));
         const text = AZKAR_TEXTS[((slotNumber % AZKAR_TEXTS.length) + AZKAR_TEXTS.length) % AZKAR_TEXTS.length];
         planned.push({
@@ -389,7 +399,29 @@ export interface WorshipScheduleResult {
 }
 
 /**
- * Cancel-then-schedule the full plan. Idempotent; safe to call on
+ * Pass3 P2-6: does the OS pending set already equal the plan
+ * (same ids at the same instants)? Then a foreground resync must
+ * not cancel+reschedule hundreds of notifications — the cancel
+ * window could swallow an alert due that very minute.
+ */
+export function worshipPlanMatchesPending(
+  plan: ReadonlyArray<{ id: number; at: Date }>,
+  pending: ReadonlyArray<{ id: number; schedule?: { at?: string | Date } }>,
+): boolean {
+  if (plan.length !== pending.length) return false;
+  const pendingAt = new Map<number, number>();
+  for (const n of pending) {
+    const at = n.schedule?.at ? new Date(n.schedule.at).getTime() : NaN;
+    if (!Number.isFinite(at) || pendingAt.has(n.id)) return false;
+    pendingAt.set(n.id, at);
+  }
+  return plan.every((item) => pendingAt.get(item.id) === item.at.getTime());
+}
+
+/**
+ * Schedule-then-cancel-stale the full plan (pass3 P2-6: the old
+ * cancel-first order left a window where a due alert was already
+ * cancelled and not yet rescheduled). Idempotent; safe to call on
  * app open/foreground and after every settings change. Web: no-op.
  */
 export async function rescheduleWorshipNotifications(
@@ -400,10 +432,30 @@ export async function rescheduleWorshipNotifications(
   if (!Capacitor.isNativePlatform()) {
     return { scheduled: 0, planned: plan.length, native: false };
   }
+  // Review20 P3-19: snapshot the pending worship set BEFORE cancelling
+  // so a mid-schedule failure can restore it instead of leaving zero.
+  let previousPending: LocalNotificationSchema[] = [];
+  try {
+    const pending = await LocalNotifications.getPending();
+    previousPending = (pending.notifications || [])
+      .filter((n) => isWorshipNotificationId(n.id)
+        || (n as { extra?: { worship?: boolean } }).extra?.worship === true)
+      .filter((n) => {
+        const at = (n as { schedule?: { at?: string | Date } }).schedule?.at;
+        return !at || new Date(at).getTime() > Date.now();
+      }) as LocalNotificationSchema[];
+  } catch { /* snapshot is best-effort */ }
+  // Identical plan already pending: touch nothing.
+  if (plan.length > 0 && worshipPlanMatchesPending(plan, previousPending)) {
+    return { scheduled: plan.length, planned: plan.length, native: true };
+  }
+  const scheduledIds = new Set<number>();
   try {
     await initWorshipNotificationChannels();
-    await cancelWorshipNotifications();
-    if (plan.length === 0) return { scheduled: 0, planned: 0, native: true };
+    if (plan.length === 0) {
+      await cancelWorshipNotifications();
+      return { scheduled: 0, planned: 0, native: true };
+    }
     const notifications: LocalNotificationSchema[] = plan.map((item) => ({
       id: item.id,
       title: item.title,
@@ -420,17 +472,84 @@ export async function rescheduleWorshipNotifications(
       ongoing: false,
     }));
     // Chunked so one oversized batch cannot fail the whole schedule.
+    // Same-id schedule replaces the pending entry in place, so due
+    // alerts stay armed throughout; stale ids cancel only after.
     for (let i = 0; i < notifications.length; i += 64) {
-      await LocalNotifications.schedule({ notifications: notifications.slice(i, i + 64) });
+      const chunk = notifications.slice(i, i + 64);
+      await LocalNotifications.schedule({ notifications: chunk });
+      chunk.forEach((n) => scheduledIds.add(n.id));
+    }
+    const staleIds = previousPending
+      .filter((n) => !scheduledIds.has(n.id))
+      .map((n) => ({ id: n.id }));
+    if (staleIds.length > 0) {
+      await LocalNotifications.cancel({ notifications: staleIds })
+        .catch(() => undefined);
     }
     return { scheduled: notifications.length, planned: plan.length, native: true };
   } catch (err) {
     console.warn('rescheduleWorshipNotifications failed:', err);
+    // Restore the previous pending set (future items only) so a failed
+    // chunk does not silently leave no worship notifications at all.
+    let restored = 0;
+    // Pass2 P2-7: restore only still-enabled kinds that did not
+    // already land in a successful chunk.
+    const restorable = filterRestorableWorshipPending(
+      previousPending, settings, scheduledIds,
+    );
+    if (restorable.length > 0) {
+      try {
+        for (let i = 0; i < restorable.length; i += 64) {
+          await LocalNotifications.schedule({
+            notifications: restorable.slice(i, i + 64),
+          });
+        }
+        restored = restorable.length;
+      } catch { /* restore is best-effort; error still reported */ }
+    }
     return {
-      scheduled: 0, planned: plan.length, native: true,
+      scheduled: scheduledIds.size + restored, planned: plan.length, native: true,
       error: String((err as Error)?.message || err),
     };
   }
+}
+
+/**
+ * Pass2 P2-7: which previous pending items may be restored after a
+ * mid-schedule failure. Never resurrect a kind the user just turned
+ * OFF in the change that failed, and never overwrite an item from a
+ * chunk that already landed. Kind comes from extra.kind, falling
+ * back to the id band offset.
+ */
+export function filterRestorableWorshipPending<T extends { id: number; extra?: unknown }>(
+  previous: readonly T[],
+  settingsInput: Partial<WorshipSettings> | WorshipSettings,
+  alreadyScheduledIds: ReadonlySet<number> = new Set(),
+): T[] {
+  const settings = normalizeWorshipSettings(settingsInput);
+  const enabled: Record<WorshipNotificationKind, boolean> = {
+    adhan: settings.adhanEnabled,
+    beforePrayer: settings.beforePrayerEnabled,
+    sahoor: settings.sahoorEnabled,
+    azkar: settings.azkarEnabled,
+  };
+  const kindOf = (n: T): WorshipNotificationKind | null => {
+    const kind = (n.extra as { kind?: string } | undefined)?.kind;
+    if (kind === 'adhan' || kind === 'beforePrayer' || kind === 'sahoor' || kind === 'azkar') {
+      return kind;
+    }
+    const offset = n.id - WORSHIP_NOTIFICATION_ID_BASE;
+    if (offset < 0) return null;
+    if (offset >= KIND_ID_OFFSET.azkar) return 'azkar';
+    if (offset >= KIND_ID_OFFSET.sahoor) return 'sahoor';
+    if (offset >= KIND_ID_OFFSET.beforePrayer) return 'beforePrayer';
+    return 'adhan';
+  };
+  return previous.filter((n) => {
+    if (alreadyScheduledIds.has(n.id)) return false;
+    const kind = kindOf(n);
+    return kind !== null && enabled[kind];
+  });
 }
 
 /** Convenience: reschedule from the stored settings. */

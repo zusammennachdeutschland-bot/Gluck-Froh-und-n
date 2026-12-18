@@ -236,6 +236,10 @@ export function buildAllMeetingsExportForAi(params: BuildAiMeetingsExportParams)
     const isoDate = normalizeDateToISO(lesson.date) || (lesson.date || '').trim();
     if (!isoDate) return false;
     if (isoDate < rangeStartDate) return false;
+    // Review20 #7: explicit lessons beyond the horizon must not leak
+    // into the export — getProjectedLessonsForRange returns every
+    // explicit lesson unfiltered, so the range end is enforced here.
+    if (isoDate > rangeEndDate) return false;
     if (lesson.groupId && lesson.groupId !== 'quick_group' && !groupsById.has(lesson.groupId)) {
       return false;
     }

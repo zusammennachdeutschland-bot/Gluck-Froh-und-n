@@ -1,5 +1,30 @@
 import { useEffect } from 'react';
 import { useApp } from '../context/AppContext';
+import {
+  dismissTopVisibleOverlayOverPage,
+  getDismissableOverlays,
+  requestBackStep,
+} from '../shared/backNavigation';
+import {
+  deferIfRootHidden,
+  goToTabWhenPagesClosed,
+} from '../shared/deferredTabSwitch';
+
+export type AddModalKind = 'lesson' | 'quick-lesson' | 'student' | 'group';
+
+/**
+ * Pass10 P3-1: the visually topmost open add-modal. App.tsx renders
+ * them Lesson → Quick → (Start) → Student → Group, all z-50, so DOM
+ * order is paint order and the LAST open one in that list is on top
+ * (two deferred opens flushed together stack exactly this way).
+ */
+export function topmostOpenAddModal(open: Record<AddModalKind, boolean>): AddModalKind | null {
+  if (open.group) return 'group';
+  if (open.student) return 'student';
+  if (open['quick-lesson']) return 'quick-lesson';
+  if (open.lesson) return 'lesson';
+  return null;
+}
 
 export function useDesktopShortcuts() {
   const {
@@ -11,7 +36,6 @@ export function useDesktopShortcuts() {
     setIsAddGroupModalOpen,
     setIsStartLessonNowModalOpen,
     isControlModalOpen,
-    closeLessonControl,
     isAddLessonModalOpen,
     isAddQuickLessonModalOpen,
     isAddStudentModalOpen,
@@ -26,89 +50,168 @@ export function useDesktopShortcuts() {
 
         // Don't trigger if user is typing in an input, textarea, or contentEditable
         const target = e.target as HTMLElement;
-        const isInput = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
+        const isInput = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable);
+        // Any open overlay (modal/drawer/confirm) owns the keyboard:
+        // Alt shortcuts must not switch tabs or stack add-modals behind it.
+        // Review20 pass2 P2-2: a drill-in PAGE is not a modal — it must
+        // not block Alt/Ctrl+K. Pass4 P2-2: Alt+1..8 tab switches go
+        // through goToTabWhenPagesClosed so they never land under an
+        // open page (add-modals stack visibly over it, so they stay). An overlay counts only if it is not a
+        // page and does not merely contain one (ancestor STAY modal);
+        // a modal opened INSIDE a page still counts and owns keys.
+        const overlayOpen = typeof document !== 'undefined' &&
+          Array.from(document.querySelectorAll(
+            '.fixed.inset-0:not([data-loading-screen]):not([data-drill-in-page])',
+          )).some((el) => !el.querySelector('[data-drill-in-page]'));
 
         const keyLower = typeof e.key === 'string' ? e.key.toLowerCase() : '';
 
         // Global Search: Ctrl+K / Cmd+K
         if ((e.ctrlKey || e.metaKey) && keyLower === 'k') {
+          // Don't stack search over another modal; closing stays allowed.
+          if (!isGlobalSearchOpen && overlayOpen) return;
           e.preventDefault();
-          setIsGlobalSearchOpen(!isGlobalSearchOpen);
+          if (isGlobalSearchOpen) {
+            setIsGlobalSearchOpen(false);
+          } else {
+            // Pass8 P2-1: search mounts in #root — invisible under
+            // a body-portal page; defer only in that case.
+            deferIfRootHidden(() => setIsGlobalSearchOpen(true), { kind: 'global-search' });
+          }
           return;
         }
 
-        // Escape key to close modals
+        // Escape: lesson control and global search own their Escape
+        // handlers (nested-modal guard / unsaved-report confirm / query
+        // clear). Closing them here bypassed those guards and discarded
+        // report drafts, so this hook must never close them. Add-modals
+        // have no own handler: Escape closes the topmost open one
+        // (pass10 P3-1 — two deferred opens flushed stacked used to
+        // dead-end), unless a non-add overlay is also present, which
+        // owns the press instead (nested confirm / Start / Backup…).
         if (e.key === 'Escape') {
           if (isGlobalSearchOpen) {
-            setIsGlobalSearchOpen(false);
-          } else if (isControlModalOpen) {
-            closeLessonControl();
-          } else if (isAddLessonModalOpen) {
-            setIsAddLessonModalOpen(false);
-          } else if (isAddQuickLessonModalOpen) {
-            setIsAddQuickLessonModalOpen(false);
-          } else if (isAddStudentModalOpen) {
-            setIsAddStudentModalOpen(false);
-          } else if (isAddGroupModalOpen) {
-            setIsAddGroupModalOpen(false);
+            return;
+          }
+          if (isControlModalOpen) {
+            // Never close the lesson page here (unsaved-report
+            // guard), but a visible modal inside/over it still
+            // dismisses first, exactly like Android Back.
+            if (typeof document !== 'undefined') {
+              dismissTopVisibleOverlayOverPage(document);
+            }
+            return;
+          }
+          // Pass3 P2-7: a drill-in PAGE inside an add-modal (AI
+          // import inside Add Group) owns Escape — step back from
+          // the page instead of closing the whole modal and losing
+          // the draft. Mirrors the Android-back order in App.tsx.
+          if (typeof document !== 'undefined'
+            && document.querySelector('[data-drill-in-page]')) {
+            // Pass8 P3-1: a VISIBLE modal inside/over the page (e.g.
+            // delete-confirm in the student page, which has no own
+            // Escape handler) dismisses first — same order as
+            // Android Back. Only when no such modal exists (or the
+            // sole overlay is the ancestor modal containing the
+            // page) does Escape step the page back.
+            if (dismissTopVisibleOverlayOverPage(document)) return;
+            // Pass10 P3-1: no visible modal over the page dismissed
+            // above, so the top overlay (if any) is the ancestor modal
+            // containing the page — step the page back into it even
+            // when a sibling add-modal sits beneath that ancestor.
+            // The old ">1 overlays" dead return stranded this press.
+            requestBackStep();
+            return;
+          }
+          const openAddModals: Record<AddModalKind, boolean> = {
+            lesson: isAddLessonModalOpen,
+            'quick-lesson': isAddQuickLessonModalOpen,
+            student: isAddStudentModalOpen,
+            group: isAddGroupModalOpen,
+          };
+          const openAddModalCount = Object.values(openAddModals).filter(Boolean).length;
+          // More dismissable overlays than open add-modals means a
+          // non-add overlay (nested confirm, Start, Backup, …) is in
+          // the stack and owns Escape — never close an add-modal from
+          // underneath it. When every overlay is an add-modal, the
+          // press closes the topmost one and reveals the next.
+          if (typeof document !== 'undefined' && getDismissableOverlays(document).length > 1
+            && getDismissableOverlays(document).length > openAddModalCount) {
+            return;
+          }
+          switch (topmostOpenAddModal(openAddModals)) {
+            case 'group':
+              setIsAddGroupModalOpen(false);
+              break;
+            case 'student':
+              setIsAddStudentModalOpen(false);
+              break;
+            case 'quick-lesson':
+              setIsAddQuickLessonModalOpen(false);
+              break;
+            case 'lesson':
+              setIsAddLessonModalOpen(false);
+              break;
+            default:
+              break;
           }
           return;
         }
 
         // Alt Shortcuts (works even without typing focus)
-        if (e.altKey && !isInput && keyLower) {
+        if (e.altKey && !isInput && !overlayOpen && keyLower) {
           switch (keyLower) {
             case '1':
               e.preventDefault();
-              setActiveTab('home');
+              goToTabWhenPagesClosed('home', setActiveTab as (t: string) => void);
               break;
             case '2':
               e.preventDefault();
-              setActiveTab('schedule');
+              goToTabWhenPagesClosed('schedule', setActiveTab as (t: string) => void);
               break;
             case '3':
               e.preventDefault();
-              setActiveTab('students');
+              goToTabWhenPagesClosed('students', setActiveTab as (t: string) => void);
               break;
             case '4':
               e.preventDefault();
-              setActiveTab('payments');
+              goToTabWhenPagesClosed('payments', setActiveTab as (t: string) => void);
               break;
             case '5':
               e.preventDefault();
-              setActiveTab('history');
+              goToTabWhenPagesClosed('history', setActiveTab as (t: string) => void);
               break;
             case '6':
               e.preventDefault();
-              setActiveTab('reports');
+              goToTabWhenPagesClosed('reports', setActiveTab as (t: string) => void);
               break;
             case '7':
               e.preventDefault();
-              setActiveTab('certificates');
+              goToTabWhenPagesClosed('certificates', setActiveTab as (t: string) => void);
               break;
             case '8':
               e.preventDefault();
-              setActiveTab('settings');
+              goToTabWhenPagesClosed('settings', setActiveTab as (t: string) => void);
               break;
             case 'l':
               e.preventDefault();
-              setIsAddLessonModalOpen(true);
+              deferIfRootHidden(() => setIsAddLessonModalOpen(true), { kind: 'add-lesson' });
               break;
             case 's':
               e.preventDefault();
-              setIsAddStudentModalOpen(true);
+              deferIfRootHidden(() => setIsAddStudentModalOpen(true), { kind: 'add-student' });
               break;
             case 'g':
               e.preventDefault();
-              setIsAddGroupModalOpen(true);
+              deferIfRootHidden(() => setIsAddGroupModalOpen(true), { kind: 'add-group' });
               break;
             case 'q':
               e.preventDefault();
-              setIsAddQuickLessonModalOpen(true);
+              deferIfRootHidden(() => setIsAddQuickLessonModalOpen(true), { kind: 'add-quick-lesson' });
               break;
             case 'z':
               e.preventDefault();
-              setIsStartLessonNowModalOpen(true);
+              deferIfRootHidden(() => setIsStartLessonNowModalOpen(true), { kind: 'start-lesson' });
               break;
           }
         }
@@ -128,7 +231,6 @@ export function useDesktopShortcuts() {
     setIsAddGroupModalOpen,
     setIsStartLessonNowModalOpen,
     isControlModalOpen,
-    closeLessonControl,
     isAddLessonModalOpen,
     isAddQuickLessonModalOpen,
     isAddStudentModalOpen,

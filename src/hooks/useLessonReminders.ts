@@ -14,6 +14,10 @@ export const useLessonReminders = () => {
   } = useApp();
 
   const lastTriggeredLessonIdRef = useRef<string | null>(null);
+  // Review20 #30: serialize checks — overlapping 30s ticks / effect
+  // restarts used to both pass the sessionStorage check before either
+  // wrote it, sending the same reminder twice.
+  const checkInFlightRef = useRef(false);
 
   useEffect(() => {
     try {
@@ -25,6 +29,9 @@ export const useLessonReminders = () => {
         notificationSettings.lessonReminder?.enabled !== false;
 
       const checkReminders = async () => {
+        if (checkInFlightRef.current) return;
+        checkInFlightRef.current = true;
+        try {
         if (typeof document !== 'undefined' && document.hidden) return;
         try {
           // R18-34: lesson wall times are Africa/Cairo, not the
@@ -53,11 +60,18 @@ export const useLessonReminders = () => {
           });
 
           for (const upcoming of lessonReminderEnabled ? upcomingLessons : []) {
-            const notifKey = `rem_upcoming_${upcoming.id}_${todayStr}`;
+            const notifKey = `rem_upcoming_${upcoming.id}_${todayStr}_${upcoming.time}`;
             const isNotified = sessionStorage.getItem(notifKey);
 
             // Send system/browser notification to pop up on device (Heads-up / Lockscreen / System Shade)
             if (!isNotified) {
+              // Claim BEFORE any await. Pass4 learning #2: the claim is
+              // released in `finally` unless the reminder was actually
+              // sent — a throw from the permission/send calls used to
+              // leak the claim and suppress this reminder all session.
+              let sentOk = false;
+              try { sessionStorage.setItem(notifKey, 'claim'); } catch {}
+              try {
               let perm = await getNotificationPermission();
               if (perm !== 'granted' && perm !== 'denied') {
                 const granted = await requestNotificationPermission();
@@ -86,7 +100,19 @@ export const useLessonReminders = () => {
                   'LESSON_ALARM_ACTIONS'
                 );
                 if (sent) {
+                  // Mark before the flag write: if that write throws,
+                  // the claim stays and no duplicate reminder fires.
+                  sentOk = true;
                   sessionStorage.setItem(notifKey, '1');
+                }
+              }
+              } catch (err) {
+                // One lesson's failure must not starve the others (or
+                // the past-pending alert) on every later tick.
+                console.warn('Lesson reminder failed:', err);
+              } finally {
+                if (!sentOk) {
+                  try { sessionStorage.removeItem(notifKey); } catch {}
                 }
               }
             }
@@ -102,6 +128,11 @@ export const useLessonReminders = () => {
           if (pastPending.length > 0) {
             const notifKey = `rem_past_pending_${todayStr}`;
             if (!sessionStorage.getItem(notifKey)) {
+              // Same claim discipline as the lesson reminder above
+              // (pass4 learning #2): release on throw / not sent.
+              let sentOk = false;
+              try { sessionStorage.setItem(notifKey, 'claim'); } catch {}
+              try {
               const perm = await getNotificationPermission();
               if (perm === 'granted') {
                 const sent = await sendSystemNotification(
@@ -118,13 +149,24 @@ export const useLessonReminders = () => {
                   'past-pending'
                 );
                 if (sent) {
+                  sentOk = true;
                   sessionStorage.setItem(notifKey, '1');
+                }
+              }
+              } catch (err) {
+                console.warn('Past-pending reminder failed:', err);
+              } finally {
+                if (!sentOk) {
+                  try { sessionStorage.removeItem(notifKey); } catch {}
                 }
               }
             }
           }
         } catch (err) {
           console.warn('Error checking reminders:', err);
+        }
+        } finally {
+          checkInFlightRef.current = false;
         }
       };
 

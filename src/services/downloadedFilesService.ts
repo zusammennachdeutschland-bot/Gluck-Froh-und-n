@@ -4,6 +4,7 @@ import { Share } from '@capacitor/share';
 import { Toast } from '@capacitor/toast';
 import { buildWhatsAppUrl, openWhatsAppUrl } from '../utils/phoneUtils';
 import { escapeHtml } from '../utils/securityUtils';
+import { wirePrintWindow } from '../utils/printWindow';
 import { storage } from './storageService';
 
 export const APP_ROOT_FOLDER = 'Gluck_Lernstudio';
@@ -997,11 +998,12 @@ export function reprintRegisteredFile(record: DownloadedFileRecord): boolean {
         <html>
           <head><title>${escapeHtml(record.title)}</title></head>
           <body style="margin:0;display:flex;justify-content:center;align-items:center;">
-            <img src="${escapeHtml(record.previewDataUrl)}" style="max-width:100%;max-height:100vh;" onload="window.print();" />
+            <img src="${escapeHtml(record.previewDataUrl)}" style="max-width:100%;max-height:100vh;" />
           </body>
         </html>
       `);
       printWin.document.close();
+      wirePrintWindow(printWin, { delayMs: 250 });
       return true;
     }
   }
@@ -1026,7 +1028,7 @@ export function reprintRegisteredFile(record: DownloadedFileRecord): boolean {
                 pre { white-space: pre-wrap; font-family: inherit; font-size: 14px; }
               </style>
             </head>
-            <body onload="window.print();">
+            <body>
               <div class="box">
                 <h2>${escapeHtml(record.title)}</h2>
                 <pre>${escapeHtml(record.textContent)}</pre>
@@ -1036,6 +1038,10 @@ export function reprintRegisteredFile(record: DownloadedFileRecord): boolean {
         `);
       }
       printWin.document.close();
+      // Saved print HTML no longer carries inline handlers (CSP);
+      // wire auto-print + buttons from the opener. Legacy saved
+      // documents with inline handlers simply get wired the same way.
+      wirePrintWindow(printWin, { delayMs: 350 });
       return true;
     }
   }

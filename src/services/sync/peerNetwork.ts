@@ -429,6 +429,16 @@ class PeerNetwork {
       candidatePeer.on('open', (id: string) => {
         if (suppressLifecycleEvents || this.peer !== candidatePeer) return;
         this.myId = id || peerId;
+        if (isSettled) {
+          // R20-sync9: 'open' after a disconnect/reconnect — finish()
+          // early-returns once settled, so brokerConnected stayed
+          // false forever and pairing stayed refused. Restore status.
+          this.brokerConnected = true;
+          this.lastHostErrorCode = null;
+          this.lastHostErrorMessage = null;
+          connectivityEngine.setBrokerStatus(true, null, null);
+          return;
+        }
         finish({ peerId: this.myId, brokerConnected: true }, false);
       });
 

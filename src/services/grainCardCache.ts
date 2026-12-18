@@ -104,12 +104,17 @@ function sanitizeEntry(raw: any, nowMs: number): GrainCardCacheEntry | null {
   const primaryRecordingId = recordingIds.includes(raw.primaryRecordingId)
     ? String(raw.primaryRecordingId)
     : recordingIds[0];
+  const titlesDe = capOptions(raw.titlesDe, MAX_TITLE_OPTIONS);
   return {
     key: buildGrainCardCacheKey(lessonId, recordingIds),
     lessonId,
     recordingIds,
     primaryRecordingId,
-    complete: raw.complete === true,
+    // Review20 #5: a card with zero German title options is never
+    // complete — the AI may succeed on retry, so a reopen must re-check
+    // instead of serving the empty card for the whole TTL. (Empty
+    // homework options can be genuine and do not block completeness.)
+    complete: raw.complete === true && titlesDe.length > 0,
     cachedAtMs,
     source:
       raw.source === 'transcript_analysis' || raw.source === 'recording_metadata'
@@ -117,7 +122,7 @@ function sanitizeEntry(raw: any, nowMs: number): GrainCardCacheEntry | null {
         : 'grain_ai_summary',
     title,
     explainedAr,
-    titlesDe: capOptions(raw.titlesDe, MAX_TITLE_OPTIONS),
+    titlesDe,
     homeworkOptionsAr: capOptions(raw.homeworkOptionsAr, MAX_HOMEWORK_OPTIONS)
   };
 }

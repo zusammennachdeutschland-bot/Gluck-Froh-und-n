@@ -117,11 +117,32 @@ class SyncEventQueue {
     return this.events.length !== before;
   }
 
-  public async enqueue(type: string, payload: any, deviceId: string = 'local'): Promise<SyncOutgoingEvent> {
+  public async enqueue(type: string, payload: any, deviceId: string = 'local'): Promise<SyncOutgoingEvent & { durable: boolean }> {
     return this.runExclusive(() => this.enqueueLocked(type, payload, deviceId));
   }
 
-  private async enqueueLocked(type: string, payload: any, deviceId: string = 'local'): Promise<SyncOutgoingEvent> {
+  // R20-sync16: a failed save used to be swallowed and enqueue returned
+  // as if durable — a restart lost the event silently. Track it, retry
+  // on the next queue touch, and report durability on the event itself.
+  private lastSaveFailed = false;
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  public hasUnsavedEvents(): boolean { return this.lastSaveFailed; }
+  // R20P2-6: retry a failed save on a timer too, not only when the
+  // queue happens to be touched again — and callers now read
+  // `durable` and warn the teacher when it is false.
+  private scheduleSaveRetry(): void {
+    if (this.retryTimer) return;
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      void this.runExclusive(async () => {
+        const loaded = await this.ensureLoaded();
+        if (loaded && this.lastSaveFailed) await this.save();
+      }).catch(() => {});
+    }, 30000);
+    (this.retryTimer as any)?.unref?.();
+  }
+
+  private async enqueueLocked(type: string, payload: any, deviceId: string = 'local'): Promise<SyncOutgoingEvent & { durable: boolean }> {
     const loaded = await this.ensureLoaded();
     // N39: dedup — cancelling the same lesson twice must not enqueue two
     // `session_cancelled` events; the fresh one replaces the pending one.
@@ -141,13 +162,18 @@ class SyncEventQueue {
     this.prune();
     // R19-19: unloaded = retained in memory only; saving now would
     // overwrite the unread stored queue.
-    if (loaded) await this.save();
-    return event;
+    const durable = loaded ? await this.save() : false;
+    if (!durable) { this.lastSaveFailed = true; this.scheduleSaveRetry(); }
+    if (!durable) console.warn('[SyncEventQueue] Event retained in memory only (not durable):', event.id, event.type);
+    return { ...event, durable };
   }
 
   public async getPendingEvents(): Promise<SyncOutgoingEvent[]> {
     return this.runExclusive(async () => {
-      await this.ensureLoaded();
+      const loaded = await this.ensureLoaded();
+      // R20-sync16: retry a previously failed save whenever the queue
+      // is touched, so one transient quota failure self-heals.
+      if (loaded && this.lastSaveFailed) await this.save();
       return [...this.events];
     });
   }
@@ -167,12 +193,17 @@ class SyncEventQueue {
     });
   }
 
-  private async save() {
-    if (!this.loaded) return; // R19-19: never overwrite an unread queue
+  private async save(): Promise<boolean> {
+    if (!this.loaded) return false; // R19-19: never overwrite an unread queue
     try {
       await storage.setItem(OUTGOING_EVENTS_KEY, this.events);
+      this.lastSaveFailed = false;
+      return true;
     } catch (err) {
-      console.warn('[SyncEventQueue] Failed to save outgoing events:', err);
+      this.lastSaveFailed = true;
+      this.scheduleSaveRetry();
+      console.warn('[SyncEventQueue] Failed to save outgoing events (retained in memory, will retry):', err);
+      return false;
     }
   }
 }
@@ -185,5 +216,6 @@ export function __resetSyncEventQueueForTests(): void {
   q.events = [];
   q.loaded = false;
   q.pendingClearIds = new Set<string>();
+  q.lastSaveFailed = false;
   q.chain = Promise.resolve();
 }

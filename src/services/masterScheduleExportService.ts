@@ -1,6 +1,6 @@
 
 import { SchoolSettings, TeacherProfile, AppLanguage, CustomTimedSession } from '../types';
-import { calculatePeriodsTimings, getCustomSessionsForPeriod, getUnmatchedCustomSessions } from '../utils/schoolUtils';
+import { calculatePeriodsTimings, getCustomSessionsForPeriod, getUnmatchedCustomSessions, customSessionBelongsToTeacher, pdfImageSliceOffsets, getActiveSchoolDayKeys } from '../utils/schoolUtils';
 import html2canvas from 'html2canvas';
 import { jsPDF } from 'jspdf';
 import { Capacitor } from '@capacitor/core';
@@ -18,7 +18,7 @@ export async function exportMasterSchedule(
 ): Promise<{ success: boolean; filename?: string; error?: string }> {
   try {
     const isRtl = options.language === 'ar' || profile.language === 'ar';
-    const tempContainer = createMasterExportDomElement(settings, options, isRtl);
+    const tempContainer = createMasterExportDomElement(settings, options, isRtl, profile);
     document.body.appendChild(tempContainer);
     
     if (document.fonts && document.fonts.ready) {
@@ -55,7 +55,13 @@ export async function exportMasterSchedule(
       const pdf = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
       const pageWidth = pdf.internal.pageSize.getWidth();
       const pageHeight = pdf.internal.pageSize.getHeight();
-      pdf.addImage(imgData, 'JPEG', 0, 0, pageWidth, pageHeight, undefined, 'FAST');
+      // Review20 #5: keep the canvas aspect and paginate — force-fitting
+      // 5 days x all periods into one landscape page squashed the text.
+      const imgHeight = (canvas.height * pageWidth) / canvas.width;
+      pdfImageSliceOffsets(imgHeight, pageHeight).forEach((yOffset, sliceIdx) => {
+        if (sliceIdx > 0) pdf.addPage('a4', 'landscape');
+        pdf.addImage(imgData, 'JPEG', 0, yOffset, pageWidth, imgHeight, undefined, 'FAST');
+      });
       const filename = `${filenameBase}.pdf`;
       const pdfDataUri = pdf.output('datauristring');
 
@@ -114,10 +120,22 @@ export async function exportMasterSchedule(
   }
 }
 
+/** Review20 #6: master schedule days follow presence settings (Fri/Sat included when active). */
+export function getMasterScheduleDays(
+  settings: SchoolSettings,
+  isRtl: boolean
+): { key: string; label: string }[] {
+  const namesAr = ['الأحد', 'الإثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
+  const namesEn = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  return getActiveSchoolDayKeys(settings)
+    .map(key => ({ key, label: isRtl ? namesAr[Number(key)] : namesEn[Number(key)] }));
+}
+
 function createMasterExportDomElement(
   settings: SchoolSettings,
   options: SchoolScheduleExportOptions,
-  isRtl: boolean
+  isRtl: boolean,
+  profile?: TeacherProfile
 ): HTMLElement {
   const container = document.createElement('div');
   container.id = `master-export-${Date.now()}`;
@@ -180,16 +198,17 @@ function createMasterExportDomElement(
   table.appendChild(thead);
 
   const tbody = document.createElement('tbody');
-  const days = ['0','1','2','3','4'];
-  const dayNames = isRtl ? ['الأحد','الإثنين','الثلاثاء','الأربعاء','الخميس'] : ['Sun','Mon','Tue','Wed','Thu'];
-  
+  const masterDays = getMasterScheduleDays(settings, isRtl);
+  const knownTeacherIds = teachers.map(t => t.id);
+  const hodIdentity = { legacyIds: [(profile as any)?.id], names: [(settings as any)?.hodName, profile?.displayName, (profile as any)?.name] };
+
   const periods = calculatePeriodsTimings(settings.periodSettings);
 
-  days.forEach((day, dIdx) => {
+  masterDays.forEach(({ key: day, label: dayLabel }) => {
     const dayTr = document.createElement('tr');
     const dayTd = document.createElement('td');
     dayTd.colSpan = teachers.length + 1;
-    dayTd.innerText = dayNames[dIdx];
+    dayTd.innerText = dayLabel;
     dayTd.style.backgroundColor = '#0f172a';
     dayTd.style.color = '#ffffff';
     dayTd.style.fontWeight = '900';
@@ -227,7 +246,7 @@ function createMasterExportDomElement(
         else lessons = settings.teacherSchedules?.[t.id]?.[day] || [];
         
         const lesson = lessons.find((l: any) => l.periodNumber === p.periodNumber && (l.className || l.subjectName));
-        const matchingCustoms = getCustomSessionsForPeriod(settings.customTimedSessions, day, p.periodNumber, periods, t.id);
+        const matchingCustoms = getCustomSessionsForPeriod(settings.customTimedSessions, day, p.periodNumber, periods, t.id, knownTeacherIds, hodIdentity);
 
         let cellContentHtml = '';
 
@@ -277,7 +296,7 @@ function createMasterExportDomElement(
         customTd.style.verticalAlign = 'middle';
         customTd.style.backgroundColor = '#f5f3ff';
 
-        const teacherUnmatched = dayUnmatched.filter(s => s.teacherId === t.id);
+        const teacherUnmatched = dayUnmatched.filter(s => customSessionBelongsToTeacher(s, t.id, knownTeacherIds, hodIdentity));
         let customCellHtml = '';
 
         teacherUnmatched.forEach((cs: CustomTimedSession) => {

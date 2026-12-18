@@ -22,7 +22,7 @@ import {
   INITIAL_INSPIRATION_MESSAGES
 } from '../data/initialData';
 import { isDateMatchingGroupRecurrence, getAlternatingWeek } from '../utils/scheduleUtils';
-import { formatLocalDate, normalizeDateToISO } from '../utils/timeUtils';
+import { formatLocalDate, normalizeDateToISO, parseHumanNumber } from '../utils/timeUtils';
 
 export const ZOOM_STORAGE_KEYS = [
   'glueck_group_weekly_sessions_v1',
@@ -110,7 +110,18 @@ export function sanitizeInitialData(rawData: Record<string, any>): Record<string
       const keysToRemove: string[] = [];
       for (let i = 0; i < window.localStorage.length; i++) {
         const k = window.localStorage.key(i);
-        if (k && (
+        // R20-data2: substring 'portal' also matched LIVE parent-portal
+        // keys (tokens map, published hashes, accent/design) and wiped
+        // them every boot — republishing every snapshot (Firestore quota)
+        // and erasing archived-student revocation evidence. Whitelist the
+        // live keys; only legacy student-code / other portal keys go.
+        const LIVE_PORTAL_KEYS = new Set([
+          'dl_parent_portal_tokens',
+          'dl_parent_portal_published_hashes',
+          'parent-portal-accent',
+          'parent-portal-design',
+        ]);
+        if (k && !LIVE_PORTAL_KEYS.has(k) && (
           k.toLowerCase().includes('portal') ||
           k.toLowerCase().includes('elternportal') ||
           k.toLowerCase().includes('studentcode') ||
@@ -171,6 +182,9 @@ export function sanitizeInitialData(rawData: Record<string, any>): Record<string
         : (l.scheduleRecurrence || 'weekly');
       return {
         ...l,
+        // R20-data12: group ids are stringified above; a numeric
+        // lesson.groupId must follow or the lesson is orphaned.
+        groupId: l.groupId === null || l.groupId === undefined ? l.groupId : String(l.groupId),
         id: String(l.id || `lsn_${Date.now()}_${idx}`),
         date: normalizeDateToISO(typeof l.date === 'string' ? l.date : ''),
         time: typeof l.time === 'string' ? l.time : '',
@@ -186,8 +200,14 @@ export function sanitizeInitialData(rawData: Record<string, any>): Record<string
     .map((p, idx) => ({
       ...p,
       id: String(p.id || `pay_${Date.now()}_${idx}`),
-      lessonIds: Array.isArray(p.lessonIds) ? p.lessonIds : [],
-      lessonDates: Array.isArray(p.lessonDates) ? p.lessonDates : []
+      // R20-data12: a lone string lessonId is one lesson, not none;
+      // string amounts must become numbers before money math sees them.
+      lessonIds: Array.isArray(p.lessonIds) ? p.lessonIds.map(String) : (p.lessonIds ? [String(p.lessonIds)] : []),
+      lessonDates: Array.isArray(p.lessonDates) ? p.lessonDates : [],
+      // R20P2-4: human numbers — Arabic digits / thousands separators
+      // must not zero or collapse at boot ('١٥٠٠' -> 1500, '1.500' -> 1500).
+      ...(p.amountDue !== undefined ? { amountDue: (() => { const v = parseHumanNumber(p.amountDue as any); return Number.isFinite(v) ? v : 0; })() } : {}),
+      ...(p.amountPaid !== undefined ? { amountPaid: (() => { const v = parseHumanNumber(p.amountPaid as any); return Number.isFinite(v) ? v : 0; })() } : {}),
     }));
 
   // 5. Notifications
@@ -223,7 +243,12 @@ export function sanitizeInitialData(rawData: Record<string, any>): Record<string
     // permanently deleted item come back from the peer after a restart.
     purgedRecords: Array.isArray(rawRecentlyDeleted.purgedRecords)
       ? rawRecentlyDeleted.purgedRecords.filter((p: any) => p && typeof p === 'object' && typeof p.id === 'string')
-      : []
+      : [],
+    // R20-data1: payments/sets buckets were dropped here (and the boot
+    // persist then made the loss permanent) — cascade-deleted payments
+    // and trashed learning sets vanished on every restart.
+    payments: Array.isArray((rawRecentlyDeleted as any).payments) ? (rawRecentlyDeleted as any).payments : [],
+    sets: Array.isArray((rawRecentlyDeleted as any).sets) ? (rawRecentlyDeleted as any).sets : []
   };
 
   // 8b. Lernstudio Sets
@@ -247,9 +272,10 @@ export function sanitizeInitialData(rawData: Record<string, any>): Record<string
     ...INITIAL_TEACHER_PROFILE,
     ...rawProfile,
     workingHours: {
-      workingDays: Array.isArray(rawProfile.workingHours?.workingDays) ? rawProfile.workingHours.workingDays : [1, 2, 3, 4, 5],
-      startTime: rawProfile.workingHours?.startTime || '08:00',
-      endTime: rawProfile.workingHours?.endTime || '16:00'
+      // R20-data12: fall back to the seed hours, not Mon-Fri 08-16.
+      workingDays: Array.isArray(rawProfile.workingHours?.workingDays) ? rawProfile.workingHours.workingDays : INITIAL_TEACHER_PROFILE.workingHours.workingDays,
+      startTime: rawProfile.workingHours?.startTime || INITIAL_TEACHER_PROFILE.workingHours.startTime,
+      endTime: rawProfile.workingHours?.endTime || INITIAL_TEACHER_PROFILE.workingHours.endTime
     },
     weeklyWorkingHours: (rawProfile.weeklyWorkingHours && typeof rawProfile.weeklyWorkingHours === 'object') 
       ? rawProfile.weeklyWorkingHours 
@@ -258,9 +284,16 @@ export function sanitizeInitialData(rawData: Record<string, any>): Record<string
 
   // 10. Notification Settings
   const rawNotifSettings = ensureObject<NotificationSettings>('dl_notification_settings', DEFAULT_NOTIFICATION_SETTINGS);
+  // R20-data12: shallow merge dropped sound/priority of a partially
+  // stored category ({lessonReminder:{enabled:false}}). Deep-merge the
+  // per-category objects over their defaults.
   sanitized['dl_notification_settings'] = {
     ...DEFAULT_NOTIFICATION_SETTINGS,
-    ...rawNotifSettings
+    ...rawNotifSettings,
+    ...Object.fromEntries(
+      (['lessonReminder','lessonStart','paymentDue','dailySummary','attendanceReminder','schoolLessonReminder'] as const)
+        .map((k) => [k, { ...(DEFAULT_NOTIFICATION_SETTINGS as any)[k], ...((rawNotifSettings as any)?.[k] || {}) }])
+    )
   };
 
   // 11. Inspiration Settings & Messages
@@ -539,7 +572,11 @@ export async function saveEmergencyBackup(): Promise<{
       console.warn('Failed to record emergency backup in index:', err);
     }
   }
-  const saved = savedKeys.length > 0 && indexSaved;
+  // R20-sync2: a PARTIAL snapshot is not "saved" — callers gate
+  // repair/wipe on `saved`, and proceeding on a snapshot missing a
+  // collection makes that collection unrecoverable. Any failed key
+  // (or a failed index) means not saved; failedKeys names them.
+  const saved = savedKeys.length > 0 && failedKeys.length === 0 && indexSaved;
   return { saved, timestamp: saved ? timestamp : null, savedKeys, failedKeys, indexSaved };
 }
 
