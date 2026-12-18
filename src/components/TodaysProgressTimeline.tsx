@@ -1000,12 +1000,7 @@ export const TodaysProgressTimeline: React.FC = () => {
                           )}
                         </span>
 
-                        {isLiveActive ? (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] sm:text-[10.5px] font-black tracking-wide uppercase bg-primary/10 text-primary border border-primary/25 shadow-2xs shrink-0">
-                            <span className="w-1.5 h-1.5 rounded-full bg-primary animate-pulse shrink-0"></span>
-                            <span>{_t('live', 'live', 'live')}</span>
-                          </span>
-                        ) : isCompletedState ? (
+                        {isCompletedState ? (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10.5px] font-bold bg-primary/10 text-primary border border-primary/30 shrink-0">
                             <CheckCircle2 className="w-3.5 h-3.5 text-primary stroke-[2.5]" />
                             <span>{_t('تمت الحصة ✓', 'Completed ✓', 'Abgeschlossen ✓')}</span>
@@ -1306,11 +1301,12 @@ export const TodaysProgressTimeline: React.FC = () => {
                           </h4>
                           {isOnlineLesson && (
                             <span
-                              className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded text-[9px] font-bold bg-primary-soft text-primary border border-primary-border shrink-0"
+                              className="inline-flex items-center p-0.5 rounded text-primary shrink-0"
                               data-lesson-mode="online"
+                              title={t('next_action_online')}
+                              aria-label={t('next_action_online')}
                             >
-                              <Video className="w-2.5 h-2.5 shrink-0" />
-                              <span>{t('next_action_online')}</span>
+                              <Video className="w-3.5 h-3.5 shrink-0" />
                             </span>
                           )}
                         </div>
@@ -1374,12 +1370,6 @@ export const TodaysProgressTimeline: React.FC = () => {
                           >
                             <User className="w-3 h-3 stroke-[2]" />
                           </button>
-                        )}
-
-                        {state === 'active' && !isCompletedState && !isCancelledState && (
-                          <span className="inline-flex items-center text-[9px] sm:text-[9.5px] font-bold text-primary dark:text-primary-hover bg-primary/10 dark:bg-primary/20 px-2 py-0.5 rounded-full shrink-0">
-                            <span>{t('timeline_live_now')}</span>
-                          </span>
                         )}
 
                         {isCompletedState && (

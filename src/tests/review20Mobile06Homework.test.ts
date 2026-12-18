@@ -30,7 +30,7 @@ assert.equal(count(follow, /min-h-\[44px\] px-3 text-xs font-black rounded-md/g)
   'follow-up list tabs must be 44px');
 
 const widget = read('src/components/HomeworkFollowUpWidget.tsx');
-assert.ok(widget.includes('min-h-[44px] min-w-[44px]'), 'widget عرض button must be 44px');
+assert.ok(!widget.includes('[44px]'), 'homework home card compact (device revert)');
 
 const portal = read('src/pages/ParentPortalPage.tsx');
 assert.ok(portal.includes('.pp-lswitch button { min-width:44px; min-height:44px;'),

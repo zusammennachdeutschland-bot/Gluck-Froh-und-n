@@ -980,14 +980,22 @@ function MainApp() {
           {isDesktopLayout ? <DesktopTopBar /> : null}
 
           <PullToRefresh
-            disabled={isDesktopLayout || activeTab !== 'home' || isControlModalOpen || isAddLessonModalOpen || isAddQuickLessonModalOpen || isStartLessonNowModalOpen || isAddStudentModalOpen || isAddGroupModalOpen || isBackupModalOpen || !!quickTransactionType}
+            disabled={isDesktopLayout || isControlModalOpen || isAddLessonModalOpen || isAddQuickLessonModalOpen || isStartLessonNowModalOpen || isAddStudentModalOpen || isAddGroupModalOpen || isBackupModalOpen || !!quickTransactionType}
             onRefresh={async () => {
+              // Refresh EVERYTHING: lessons/dashboard, P2P sync+discovery,
+              // homework cloud, OTA check; broadcast for portal snapshots,
+              // recordings/Grain, finance and worship times to re-read.
               refreshCalendarAndDashboard();
-              try {
-                await syncAllPeers();
-              } catch (err) {
-                console.warn('[PullToRefresh] Sync error:', err);
-              }
+              window.dispatchEvent(new CustomEvent('glueck-refresh-all'));
+              window.dispatchEvent(new CustomEvent('glueck-homework-sync-updated'));
+              const results = await Promise.allSettled([
+                syncAllPeers(),
+                import('./shared/homeworkStorageSync').then((m) => m.flushPendingHomeworkCloudWrites()),
+                import('./shared/otaUpdate').then((m) => m.initOtaUpdates(true)),
+              ]);
+              refreshCalendarAndDashboard();
+              window.dispatchEvent(new CustomEvent('glueck-refresh-all'));
+              if (results.every((r) => r.status === 'rejected')) throw new Error('refresh failed');
             }}
             pullText={language === 'ar' ? 'اسحب للأسفل للتحديث والمزامنة...' : language === 'de' ? 'Zum Aktualisieren & Synchronisieren nach unten ziehen...' : 'Pull down to refresh & sync...'}
             releaseText={language === 'ar' ? 'اترك للتحديث والمزامنة الشاملة الآن' : language === 'de' ? 'Loslassen zum Aktualisieren & Synchronisieren' : 'Release to refresh & sync all'}

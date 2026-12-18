@@ -27,7 +27,7 @@ assert.doesNotMatch(groupForm, /text-primary w-6/);
 // M03 kebab menus capped
 assert.equal((students.match(/max-h-\[60dvh\] overflow-y-auto overscroll-contain/g) || []).length, 2);
 // M03 recordings chip is a 44px button
-assert.match(students, /min-h-\[44px\] min-w-\[44px\] justify-center font-bold text-primary bg-primary-soft/);
+assert.match(students, /justify-center font-bold text-primary bg-primary-soft/);
 // M03 badge shrink-0
 assert.match(groupProfile, /w-8 h-8 shrink-0 rounded-xl bg-primary/);
 // M03 icons centered + search clear padding

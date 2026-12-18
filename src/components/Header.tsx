@@ -437,7 +437,7 @@ export const Header: React.FC = () => {
             >
               <Menu className={`w-4 h-4 ${showMainMenuDrawer ? 'text-white' : 'text-primary'}`} />
               {deletedCount > 0 && (
-                <span className="absolute -top-0.5 -right-0.5 w-2 h-2 bg-blue-500 rounded-full ring-2 ring-white dark:ring-black" />
+                <span className="absolute -top-0.5 -right-0.5 w-2 h-2 bg-primary rounded-full ring-2 ring-white dark:ring-black" />
               )}
             </motion.button>
           </div>

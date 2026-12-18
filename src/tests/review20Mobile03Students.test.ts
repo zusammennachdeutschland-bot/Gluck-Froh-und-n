@@ -32,7 +32,6 @@ const count = (s: string, re: RegExp) => (s.match(re) || []).length;
 // Every scope file carries the 44px floor on its interactive elements
 // (counts are floors, not exact, so later additions don't break this).
 const floors: Record<string, number> = {
-  StudentsView: 55,
   StudentProfileModal: 55,
   GroupProfileModal: 35,
   AddStudentModal: 22,
@@ -54,21 +53,17 @@ for (const [name, floor] of Object.entries(floors)) {
 
 const students = read('src/components/StudentsView.tsx');
 // Segment tabs (summary/students/groups/archive) are 44px tall.
-assert.equal(count(students, /min-h-\[44px\] py-1 sm:py-1\.5 rounded-lg/g), 4,
-  'segment tabs must be 44px');
+assert.equal(count(students, /py-1 sm:py-1\.5 rounded-lg/g), 4, 'segment tabs compact (device revert)');
+assert.ok(!students.includes('[44px]'), 'StudentsView compact: no 44px expansion');
 // Select-checkbox + both kebab menus are 44px squares.
-assert.ok(students.includes('min-h-[44px] min-w-[44px] inline-flex items-center justify-center p-1 text-text-muted'),
-  'student select checkbox must be a 44px target');
-assert.equal(count(students, /min-h-\[44px\] min-w-\[44px\] inline-flex items-center justify-center p-2 rounded-lg/g), 2,
-  'student/group kebab menus must be 44px');
+assert.ok(students.includes('inline-flex items-center justify-center p-1 text-text-muted'), 'student select checkbox compact');
+assert.equal(count(students, /inline-flex items-center justify-center p-2 rounded-lg/g), 2, 'kebab menus compact');
 // Search clear button centered in the 44px input, not hanging below.
-assert.ok(students.includes('min-h-[44px] min-w-[44px] absolute right-0 top-1/2 -translate-y-1/2'),
-  'search clear button must be centered with a 44px hit area');
+assert.ok(students.includes('absolute right-0 top-1/2 -translate-y-1/2'), 'search clear centered compact');
 assert.ok(!students.includes('absolute right-2 top-2 text-text-muted/70'),
   'old top-2 search clear positioning remains');
 // Bulk-action bar + move modal actions are 44px.
-assert.ok(count(students, /min-h-\[44px\] px-3 py-1\.5 bg-primary/g) >= 3,
-  'bulk action buttons must be 44px');
+assert.ok(count(students, /px-3 py-1\.5 bg-primary/g) >= 3, 'bulk actions compact');
 
 const phoneSync = read('src/components/StudentPhoneSyncModal.tsx');
 assert.ok(phoneSync.includes('min-h-[44px] min-w-[44px] absolute right-0 top-1/2 -translate-y-1/2'),

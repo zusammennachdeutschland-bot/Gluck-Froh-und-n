@@ -43,7 +43,7 @@ export const HomeworkFollowUpWidget: React.FC = () => {
 
   return (
     <>
-      <div className="bg-surface border border-surface-border rounded-xl px-2.5 py-1.5 shadow-2xs font-sans flex items-center justify-between gap-2">
+      <div className="bg-surface border border-surface-border rounded-xl px-2 py-1 shadow-2xs font-sans flex items-center justify-between gap-2">
         {/* Left: Icon, Title & Badge */}
         <div
           onClick={() => setIsModalOpen(true)}
@@ -66,7 +66,7 @@ export const HomeworkFollowUpWidget: React.FC = () => {
         <button
           type="button"
           onClick={() => setIsModalOpen(true)}
-          className="flex min-h-[44px] min-w-[44px] items-center justify-center gap-0.5 text-[11px] font-bold text-primary hover:underline shrink-0 px-2"
+          className="flex items-center justify-center gap-0.5 text-[11px] font-bold text-primary hover:underline shrink-0 px-2"
         >
           <span>{_t('عرض', 'View', 'Öffnen')}</span>
           <ChevronRight className={`w-3.5 h-3.5 ${isRtl ? 'rotate-180' : ''}`} />

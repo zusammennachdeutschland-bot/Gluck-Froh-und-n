@@ -1902,7 +1902,7 @@ export const LernstudioView: React.FC<Props> = ({
     }
 
     return (
-      <div className="space-y-3 sm:space-y-4 pb-2" dir={language === 'ar' ? 'rtl' : 'ltr'}>
+      <div className="space-y-2 pb-2" dir={language === 'ar' ? 'rtl' : 'ltr'}>
         {/* Top Header & Compact Action Row (Glück Standard) */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-3">
           <h2 className="text-sm sm:text-base font-black text-text-main flex items-center gap-1.5 sm:gap-2">
@@ -1919,7 +1919,7 @@ export const LernstudioView: React.FC<Props> = ({
                 setSetToEdit(null);
                 setIsSetEditorOpen(true);
               }}
-              className="p-2.5 min-w-[44px] min-h-[44px] bg-primary hover:bg-primary-hover active:scale-95 text-white rounded-xl transition-colors flex items-center justify-center cursor-pointer shadow-xs shrink-0"
+              className="p-1.5 bg-primary hover:bg-primary-hover active:scale-95 text-white rounded-xl transition-colors flex items-center justify-center cursor-pointer shadow-xs shrink-0"
               title={t.createSet}
               aria-label={t.createSet}
             >
@@ -1930,7 +1930,7 @@ export const LernstudioView: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => window.open(COURSE_PORTAL_URL, '_blank')}
-              className="p-2.5 min-w-[44px] min-h-[44px] bg-surface-hover hover:bg-surface border border-surface-border active:scale-95 text-text-main rounded-xl transition-colors flex items-center justify-center cursor-pointer shrink-0"
+              className="p-1.5 bg-surface-hover hover:bg-surface border border-surface-border active:scale-95 text-text-main rounded-xl transition-colors flex items-center justify-center cursor-pointer shrink-0"
               title={language === 'ar' ? 'افتح كورس Herr Abdul-rahman في المتصفح' : language === 'de' ? 'Herr-Abdul-rahman-Kurs im Browser öffnen' : 'Open the Herr Abdul-rahman course in the browser'}
               aria-label={language === 'ar' ? 'افتح كورس Herr Abdul-rahman في المتصفح' : 'Open the Herr Abdul-rahman course in the browser'}
             >
@@ -1941,7 +1941,7 @@ export const LernstudioView: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => setIsRandomPickerOpen(true)}
-              className="p-2.5 min-w-[44px] min-h-[44px] bg-surface-hover hover:bg-surface border border-surface-border active:scale-95 text-text-main rounded-xl transition-colors flex items-center justify-center cursor-pointer shrink-0"
+              className="p-1.5 bg-surface-hover hover:bg-surface border border-surface-border active:scale-95 text-text-main rounded-xl transition-colors flex items-center justify-center cursor-pointer shrink-0"
               title={language === 'ar' ? 'عجلة اختيار طالب عشوائي للحصة' : language === 'de' ? 'Zufallsauswahl für die Stunde' : 'Pick random student for lesson'}
               aria-label={language === 'ar' ? 'عجلة اختيار طالب عشوائي للحصة' : 'Random Student Picker'}
             >
@@ -1955,7 +1955,7 @@ export const LernstudioView: React.FC<Props> = ({
                 setAiModalInitialTab('generate');
                 setIsAiModalOpen(true);
               }}
-              className="p-2.5 min-w-[44px] min-h-[44px] bg-surface-hover hover:bg-surface border border-surface-border active:scale-95 text-text-main rounded-xl transition-colors flex items-center justify-center cursor-pointer shrink-0"
+              className="p-1.5 bg-surface-hover hover:bg-surface border border-surface-border active:scale-95 text-text-main rounded-xl transition-colors flex items-center justify-center cursor-pointer shrink-0"
               title={t.aiImport}
               aria-label={t.aiImport}
             >
@@ -1969,7 +1969,7 @@ export const LernstudioView: React.FC<Props> = ({
                 setAiModalInitialTab('from_images');
                 setIsAiModalOpen(true);
               }}
-              className="p-2.5 min-w-[44px] min-h-[44px] bg-surface-hover hover:bg-surface border border-surface-border active:scale-95 text-text-main rounded-xl transition-colors flex items-center justify-center cursor-pointer shrink-0"
+              className="p-1.5 bg-surface-hover hover:bg-surface border border-surface-border active:scale-95 text-text-main rounded-xl transition-colors flex items-center justify-center cursor-pointer shrink-0"
               title={t.createFromBookImage}
               aria-label={t.createFromBookImage}
             >
@@ -1984,7 +1984,7 @@ export const LernstudioView: React.FC<Props> = ({
                 setHomeworkModalInitialTab('create');
                 setIsHomeworkModalOpen(true);
               }}
-              className="p-2.5 min-w-[44px] min-h-[44px] bg-surface-hover hover:bg-surface border border-surface-border active:scale-95 text-text-main rounded-xl transition-colors flex items-center justify-center cursor-pointer shrink-0"
+              className="p-1.5 bg-surface-hover hover:bg-surface border border-surface-border active:scale-95 text-text-main rounded-xl transition-colors flex items-center justify-center cursor-pointer shrink-0"
               title={language === 'ar' ? 'إنشاء واجب جديد للطلاب' : 'Hausaufgabe erstellen'}
               aria-label={language === 'ar' ? 'إنشاء واجب جديد للطلاب' : 'Hausaufgabe erstellen'}
             >
@@ -1999,7 +1999,7 @@ export const LernstudioView: React.FC<Props> = ({
                 setHomeworkModalInitialTab('results');
                 setIsHomeworkModalOpen(true);
               }}
-              className="px-2.5 py-2 min-w-[44px] min-h-[44px] justify-center bg-surface-hover hover:bg-surface border border-surface-border active:scale-95 text-text-main rounded-xl transition-colors flex items-center gap-1.5 cursor-pointer shrink-0 relative"
+              className="px-2 py-1.5 justify-center bg-surface-hover hover:bg-surface border border-surface-border active:scale-95 text-text-main rounded-xl transition-colors flex items-center gap-1.5 cursor-pointer shrink-0 relative"
               title={language === 'ar' ? 'متابعة الواجبات ونتائج الطلاب لحظياً' : 'Hausaufgaben-Monitoring'}
               aria-label={language === 'ar' ? 'متابعة الواجبات ونتائج الطلاب لحظياً' : 'Hausaufgaben-Monitoring'}
             >
@@ -2044,7 +2044,7 @@ export const LernstudioView: React.FC<Props> = ({
                     setSelectedSetForWordsModal(set);
                     setIsWordsModalOpen(true);
                   }}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-surface border border-surface-border text-[11px] font-bold text-text-main cursor-pointer hover:border-primary/60 hover:text-primary transition-colors shrink-0 max-w-[180px] min-h-[44px]"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-surface border border-surface-border text-[11px] font-bold text-text-main cursor-pointer hover:border-primary/60 hover:text-primary transition-colors shrink-0 max-w-[180px]"
                   title={getLocalizedSetTitle(set, language)}
                   aria-label={getLocalizedSetTitle(set, language)}
                 >
@@ -2056,7 +2056,7 @@ export const LernstudioView: React.FC<Props> = ({
             <button
               type="button"
               onClick={clearRecentSets}
-              className="p-1.5 inline-flex items-center justify-center text-text-muted hover:text-primary hover:bg-surface-hover rounded-lg transition-colors cursor-pointer shrink-0 min-h-[44px] min-w-[44px]"
+              className="p-1.5 inline-flex items-center justify-center text-text-muted hover:text-primary hover:bg-surface-hover rounded-lg transition-colors cursor-pointer shrink-0"
               title={language === 'ar' ? 'مسح آخر السيتات' : language === 'de' ? 'Verlauf löschen' : 'Clear recent sets'}
               aria-label={language === 'ar' ? 'مسح آخر السيتات' : language === 'de' ? 'Verlauf löschen' : 'Clear recent sets'}
             >
@@ -2070,49 +2070,49 @@ export const LernstudioView: React.FC<Props> = ({
           <button
             type="button"
             onClick={() => setHubSection('vocab')}
-            className={`py-2 px-2 min-h-[44px] rounded-lg transition-colors flex items-center justify-center gap-1.5 cursor-pointer min-w-0 px-1 ${
+            className={`py-1 px-1 rounded-lg transition-colors flex items-center justify-center gap-1.5 cursor-pointer min-w-0 px-1 ${
               hubSection === 'vocab'
                 ? 'bg-surface text-primary shadow-xs border border-surface-border'
                 : 'text-text-muted hover:text-text-main'
             }`}
           >
             <BookOpen className="w-3.5 h-3.5 shrink-0" />
-            <span className="leading-tight text-center break-words min-w-0">
+            <span className="leading-tight text-center whitespace-nowrap min-w-0">
               {language === 'ar' ? 'مجموعات المفردات' : language === 'de' ? 'Wortschatz-Sets' : 'Vocabulary Sets'}
             </span>
-            <span className="opacity-75 tabular-nums shrink-0">({dedupedVocabSets.length})</span>
+            <span className="opacity-75 tabular-nums shrink-0 hidden sm:inline">({dedupedVocabSets.length})</span>
           </button>
 
           <button
             type="button"
             onClick={() => setHubSection('verb_library')}
-            className={`py-2 px-2 min-h-[44px] rounded-lg transition-colors flex items-center justify-center gap-1.5 cursor-pointer min-w-0 px-1 ${
+            className={`py-1 px-1 rounded-lg transition-colors flex items-center justify-center gap-1.5 cursor-pointer min-w-0 px-1 ${
               hubSection === 'verb_library'
                 ? 'bg-surface text-primary shadow-xs border border-surface-border'
                 : 'text-text-muted hover:text-text-main'
             }`}
           >
             <Sparkles className="w-3.5 h-3.5 shrink-0" />
-            <span className="leading-tight text-center break-words min-w-0">
+            <span className="leading-tight text-center whitespace-nowrap min-w-0">
               {language === 'ar' ? 'مكتبة الأفعال' : language === 'de' ? 'Verbenbibliothek' : 'Verb Library'}
             </span>
-            <span className="opacity-75 tabular-nums">({verbLibraryCounts.total})</span>
+            <span className="opacity-75 tabular-nums hidden sm:inline">({verbLibraryCounts.total})</span>
           </button>
 
           <button
             type="button"
             onClick={() => setHubSection('verb_groups')}
-            className={`py-2 px-2 min-h-[44px] rounded-lg transition-colors flex items-center justify-center gap-1.5 cursor-pointer min-w-0 px-1 ${
+            className={`py-1 px-1 rounded-lg transition-colors flex items-center justify-center gap-1.5 cursor-pointer min-w-0 px-1 ${
               hubSection === 'verb_groups'
                 ? 'bg-surface text-primary shadow-xs border border-surface-border'
                 : 'text-text-muted hover:text-text-main'
             }`}
           >
             <Layers className="w-3.5 h-3.5 shrink-0" />
-            <span className="leading-tight text-center break-words min-w-0">
+            <span className="leading-tight text-center whitespace-nowrap min-w-0">
               {language === 'ar' ? 'مجموعات الأفعال' : language === 'de' ? 'Verbgruppen' : 'Verb Groups'}
             </span>
-            <span className="opacity-75 tabular-nums">({BUILTIN_VERB_GROUPS.length + customVerbGroups.length})</span>
+            <span className="opacity-75 tabular-nums hidden sm:inline">({BUILTIN_VERB_GROUPS.length + customVerbGroups.length})</span>
           </button>
         </div>
 
@@ -2130,7 +2130,7 @@ export const LernstudioView: React.FC<Props> = ({
                   setSelectedGradeFolder(null);
                   setSelectedGradeBookFolder(null);
                 }}
-                className={`py-1.5 min-h-[44px] rounded-lg transition-colors flex items-center justify-center gap-1.5 cursor-pointer truncate ${
+                className={`py-1 rounded-lg transition-colors flex items-center justify-center gap-1 cursor-pointer truncate ${
                   folderViewMode === 'book'
                     ? 'bg-surface text-primary shadow-xs border border-surface-border'
                     : 'text-text-muted hover:text-text-main hover:bg-surface/50'
@@ -2148,7 +2148,7 @@ export const LernstudioView: React.FC<Props> = ({
                   setSelectedGradeFolder(null);
                   setSelectedGradeBookFolder(null);
                 }}
-                className={`py-1.5 min-h-[44px] rounded-lg transition-colors flex items-center justify-center gap-1.5 cursor-pointer truncate ${
+                className={`py-1 rounded-lg transition-colors flex items-center justify-center gap-1 cursor-pointer truncate ${
                   folderViewMode === 'grade'
                     ? 'bg-surface text-primary shadow-xs border border-surface-border'
                     : 'text-text-muted hover:text-text-main hover:bg-surface/50'
@@ -2177,7 +2177,7 @@ export const LernstudioView: React.FC<Props> = ({
                           setSelectedSeriesFolder(meta.id);
                           setSelectedStageFolder(null);
                         }}
-                        className="p-2.5 bg-surface border border-surface-border rounded-xl text-start cursor-pointer hover:border-primary/60 transition-colors space-y-1 min-w-0 max-w-full min-h-[44px]"
+                        className="p-2 bg-surface border border-surface-border rounded-xl text-start cursor-pointer hover:border-primary/60 transition-colors space-y-1 min-w-0 max-w-full"
                       >
                         <span className="flex items-center gap-1.5">
                           <Folder className="w-4 h-4 shrink-0" style={{ color: meta.color }} />
@@ -2210,7 +2210,7 @@ export const LernstudioView: React.FC<Props> = ({
                       setSelectedSeriesFolder(MINE_FOLDER_ID);
                       setSelectedStageFolder(null);
                     }}
-                    className="p-2.5 bg-surface border border-surface-border rounded-xl text-start cursor-pointer hover:border-primary/60 transition-colors space-y-1 min-w-0 max-w-full min-h-[44px]"
+                    className="p-2 bg-surface border border-surface-border rounded-xl text-start cursor-pointer hover:border-primary/60 transition-colors space-y-1 min-w-0 max-w-full"
                   >
                     <span className="flex items-center gap-1.5">
                       <Folder className="w-4 h-4 shrink-0 text-primary" />
@@ -2240,7 +2240,7 @@ export const LernstudioView: React.FC<Props> = ({
                         setSelectedSeriesFolder(null);
                         setSelectedStageFolder(null);
                       }}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-surface border border-surface-border text-[11px] font-bold text-text-main cursor-pointer hover:bg-surface-hover min-h-[44px]"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-surface border border-surface-border text-[11px] font-bold text-text-main cursor-pointer hover:bg-surface-hover"
                     >
                       <ChevronLeft className="w-3.5 h-3.5" />
                       <span>{language === 'ar' ? 'كل المجلدات' : language === 'de' ? 'Alle Ordner' : 'All folders'}</span>
@@ -2261,7 +2261,7 @@ export const LernstudioView: React.FC<Props> = ({
                           !selectedStageFolder
                             ? 'bg-primary text-white border-primary shadow-2xs'
                             : 'bg-surface hover:bg-surface-hover text-text-main border-surface-border'
-                        } min-h-[44px]`}
+                        }`}
                       >
                         {language === 'ar' ? 'كل المراحل' : language === 'de' ? 'Alle Stufen' : 'All stages'}
                       </button>
@@ -2277,10 +2277,10 @@ export const LernstudioView: React.FC<Props> = ({
                               active
                                 ? 'bg-primary text-white border-primary shadow-2xs'
                                 : 'bg-surface hover:bg-surface-hover text-text-main border-surface-border'
-                            } min-h-[44px]`}
+                            }`}
                           >
                             <span>{language === 'ar' ? stage.labelAr : stage.labelDe}</span>
-                            <span className="opacity-75 tabular-nums">({count})</span>
+                            <span className="opacity-75 tabular-nums hidden sm:inline">({count})</span>
                           </button>
                         );
                       })}
@@ -2302,7 +2302,7 @@ export const LernstudioView: React.FC<Props> = ({
                         setSelectedGradeBookFolder(null);
                         setSelectedStageFolder(null);
                       }}
-                      className="p-2.5 bg-surface border border-surface-border rounded-xl text-start cursor-pointer hover:border-primary/60 transition-colors space-y-1 min-w-0 max-w-full min-h-[44px]"
+                      className="p-2 bg-surface border border-surface-border rounded-xl text-start cursor-pointer hover:border-primary/60 transition-colors space-y-1 min-w-0 max-w-full"
                     >
                       <span className="flex items-center gap-1.5">
                         <GraduationCap className="w-4 h-4 shrink-0 text-primary" />
@@ -2332,7 +2332,7 @@ export const LernstudioView: React.FC<Props> = ({
                       setSelectedGradeBookFolder(null);
                       setSelectedStageFolder(null);
                     }}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-surface border border-surface-border text-[11px] font-bold text-text-main cursor-pointer hover:bg-surface-hover min-h-[44px]"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-surface border border-surface-border text-[11px] font-bold text-text-main cursor-pointer hover:bg-surface-hover"
                   >
                     <ChevronLeft className="w-3.5 h-3.5" />
                     <span>{language === 'ar' ? 'كل الجريدات' : language === 'de' ? 'Alle Klassen' : 'All grades'}</span>
@@ -2359,7 +2359,7 @@ export const LernstudioView: React.FC<Props> = ({
                             setSelectedGradeBookFolder(seriesId);
                             setSelectedStageFolder(null);
                           }}
-                          className="p-2.5 bg-surface border border-surface-border rounded-xl text-start cursor-pointer hover:border-primary/60 transition-colors space-y-1 min-w-0 max-w-full min-h-[44px]"
+                          className="p-2 bg-surface border border-surface-border rounded-xl text-start cursor-pointer hover:border-primary/60 transition-colors space-y-1 min-w-0 max-w-full"
                         >
                           <span className="flex items-center gap-1.5">
                             <Folder className="w-4 h-4 shrink-0" style={{ color: meta.color }} />
@@ -2387,7 +2387,7 @@ export const LernstudioView: React.FC<Props> = ({
                         setSelectedGradeBookFolder(null);
                         setSelectedStageFolder(null);
                       }}
-                      className="px-2.5 py-1 rounded-lg text-[11px] font-bold shrink-0 cursor-pointer transition-colors border bg-surface hover:bg-surface-hover text-text-main border-surface-border inline-flex items-center gap-1 min-h-[44px]"
+                      className="px-2.5 py-1 rounded-lg text-[11px] font-bold shrink-0 cursor-pointer transition-colors border bg-surface hover:bg-surface-hover text-text-main border-surface-border inline-flex items-center gap-1"
                     >
                       <ChevronLeft className="w-3.5 h-3.5" />
                       <span>
@@ -2403,7 +2403,7 @@ export const LernstudioView: React.FC<Props> = ({
                         !selectedStageFolder
                           ? 'bg-primary text-white border-primary shadow-2xs'
                           : 'bg-surface hover:bg-surface-hover text-text-main border-surface-border'
-                      } min-h-[44px]`}
+                      }`}
                     >
                       {language === 'ar' ? 'كل المراحل' : language === 'de' ? 'Alle Stufen' : 'All stages'}
                     </button>
@@ -2419,10 +2419,10 @@ export const LernstudioView: React.FC<Props> = ({
                             active
                               ? 'bg-primary text-white border-primary shadow-2xs'
                               : 'bg-surface hover:bg-surface-hover text-text-main border-surface-border'
-                          } min-h-[44px]`}
+                          }`}
                         >
                           <span>{language === 'ar' ? stage.labelAr : stage.labelDe}</span>
-                          <span className="opacity-75 tabular-nums">({count})</span>
+                          <span className="opacity-75 tabular-nums hidden sm:inline">({count})</span>
                         </button>
                       );
                     })}
@@ -2441,7 +2441,7 @@ export const LernstudioView: React.FC<Props> = ({
                   onChange={(e) => setSearchTerm(e.target.value)}
                   placeholder={t.searchPlaceholder}
                   aria-label={t.searchPlaceholder}
-                  className={`w-full py-2 min-h-[44px] bg-surface-hover/70 border border-surface-border rounded-lg text-xs font-medium text-text-main focus:outline-none focus:ring-1 focus:ring-primary truncate ${
+                  className={`w-full py-2 bg-surface-hover/70 border border-surface-border rounded-lg text-xs font-medium text-text-main focus:outline-none focus:ring-1 focus:ring-primary truncate ${
                     language === 'ar' ? 'pr-9 pl-3' : 'pl-9 pr-3'
                   }`}
                 />
@@ -2452,7 +2452,7 @@ export const LernstudioView: React.FC<Props> = ({
                   value={selectedSetKindFilter}
                   aria-label={language === 'ar' ? 'نوع المجموعة' : 'Set kind'}
                   onChange={(e) => setSelectedSetKindFilter(e.target.value as 'all' | LernstudioSetKind)}
-                  className="w-full max-w-full px-2.5 py-2.5 min-h-[44px] bg-surface-hover/70 border border-surface-border rounded-lg text-xs font-medium text-text-main focus:outline-none focus:ring-1 focus:ring-primary min-w-0 cursor-pointer"
+                  className="w-full max-w-full px-2.5 py-2.5 bg-surface-hover/70 border border-surface-border rounded-lg text-xs font-medium text-text-main focus:outline-none focus:ring-1 focus:ring-primary min-w-0 cursor-pointer"
                 >
                   <option value="all">📚 {t.setKindAll}</option>
                   <option value="vocab">🔤 {t.setKindVocab}</option>
@@ -2465,7 +2465,7 @@ export const LernstudioView: React.FC<Props> = ({
                   value={selectedTeacherFilter}
                   aria-label={language === 'ar' ? 'المعلم' : 'Teacher'}
                   onChange={(e) => setSelectedTeacherFilter(e.target.value)}
-                  className="w-full max-w-full px-2.5 py-2.5 min-h-[44px] bg-surface-hover/70 border border-surface-border rounded-lg text-xs font-medium text-text-main focus:outline-none focus:ring-1 focus:ring-primary min-w-0 cursor-pointer"
+                  className="w-full max-w-full px-2.5 py-2.5 bg-surface-hover/70 border border-surface-border rounded-lg text-xs font-medium text-text-main focus:outline-none focus:ring-1 focus:ring-primary min-w-0 cursor-pointer"
                 >
                   <option value="all">
                     👨‍🏫 {language === 'ar' ? 'المعلم: الكل' : language === 'de' ? 'Lehrer: Alle' : 'Teacher: All'}
@@ -2482,7 +2482,7 @@ export const LernstudioView: React.FC<Props> = ({
                   value={selectedGradeFilter}
                   aria-label={language === 'ar' ? 'المرحلة' : 'Grade'}
                   onChange={(e) => setSelectedGradeFilter(e.target.value)}
-                  className="w-full max-w-full px-2.5 py-2.5 min-h-[44px] bg-surface-hover/70 border border-surface-border rounded-lg text-xs font-medium text-text-main focus:outline-none focus:ring-1 focus:ring-primary min-w-0 cursor-pointer"
+                  className="w-full max-w-full px-2.5 py-2.5 bg-surface-hover/70 border border-surface-border rounded-lg text-xs font-medium text-text-main focus:outline-none focus:ring-1 focus:ring-primary min-w-0 cursor-pointer"
                 >
                   <option value="all">🎓 {t.allEducationalLevels} ({dedupedVocabSets.length})</option>
                   {PROGRAM_GRADES.map((g) => (
@@ -2496,7 +2496,7 @@ export const LernstudioView: React.FC<Props> = ({
                   value={selectedCategoryFilter}
                   aria-label={language === 'ar' ? 'الموضوع' : 'Topic'}
                   onChange={(e) => setSelectedCategoryFilter(e.target.value)}
-                  className="w-full max-w-full px-2.5 py-2.5 min-h-[44px] bg-surface-hover/70 border border-surface-border rounded-lg text-xs font-medium text-text-main focus:outline-none focus:ring-1 focus:ring-primary min-w-0 cursor-pointer"
+                  className="w-full max-w-full px-2.5 py-2.5 bg-surface-hover/70 border border-surface-border rounded-lg text-xs font-medium text-text-main focus:outline-none focus:ring-1 focus:ring-primary min-w-0 cursor-pointer"
                 >
                   <option value="all">📁 {t.allTopicsAndCategories} ({availableCategories.length})</option>
                   {availableCategories.map((item) => (
@@ -2510,7 +2510,7 @@ export const LernstudioView: React.FC<Props> = ({
                   value={selectedGroupFilter}
                   aria-label={language === 'ar' ? 'المجموعة' : 'Group'}
                   onChange={(e) => setSelectedGroupFilter(e.target.value)}
-                  className="col-span-2 lg:col-span-1 w-full max-w-full px-2.5 py-2.5 min-h-[44px] bg-surface-hover/70 border border-surface-border rounded-lg text-xs font-medium text-text-main focus:outline-none focus:ring-1 focus:ring-primary min-w-0 cursor-pointer"
+                  className="col-span-2 lg:col-span-1 w-full max-w-full px-2.5 py-2.5 bg-surface-hover/70 border border-surface-border rounded-lg text-xs font-medium text-text-main focus:outline-none focus:ring-1 focus:ring-primary min-w-0 cursor-pointer"
                 >
                   <option value="all">👥 {t.allGroups}</option>
                   {groups.map((g) => (
@@ -2535,7 +2535,7 @@ export const LernstudioView: React.FC<Props> = ({
                     selectedTeacherFilter === 'all'
                       ? 'bg-primary text-white border-primary shadow-2xs'
                       : 'bg-surface hover:bg-surface-hover text-text-muted border-surface-border'
-                  } min-h-[44px]`}
+                  }`}
                 >
                   {language === 'ar' ? 'الكل' : language === 'de' ? 'Alle' : 'All'}
                 </button>
@@ -2552,10 +2552,10 @@ export const LernstudioView: React.FC<Props> = ({
                         active
                           ? 'bg-primary text-white border-primary shadow-2xs'
                           : 'bg-surface hover:bg-surface-hover text-text-main border-surface-border'
-                      } min-h-[44px]`}
+                      }`}
                     >
                       <span>أ. {tItem.name}</span>
-                      <span className="opacity-75 tabular-nums">({tItem.count})</span>
+                      <span className="opacity-75 tabular-nums hidden sm:inline">({tItem.count})</span>
                     </button>
                   );
                 })}
@@ -2589,7 +2589,7 @@ export const LernstudioView: React.FC<Props> = ({
                   type="button"
                   onClick={handleTriggerP2pSync}
                   disabled={isP2pSyncing}
-                  className="inline-flex items-center gap-1.5 text-xs font-bold text-primary hover:underline cursor-pointer disabled:opacity-50 min-h-[44px]"
+                  className="inline-flex items-center gap-1.5 text-xs font-bold text-primary hover:underline cursor-pointer disabled:opacity-50"
                   title={language === 'ar' ? 'مزامنة المجموعات مباشرة بين أجهزتك المتصلة (P2P)' : 'Sync sets directly between paired devices (P2P)'} aria-label={language === 'ar' ? 'مزامنة المجموعات مباشرة بين أجهزتك المتصلة (P2P)' : 'Sync sets directly between paired devices (P2P)'}
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${isP2pSyncing ? 'animate-spin' : ''}`} />
@@ -2613,7 +2613,7 @@ export const LernstudioView: React.FC<Props> = ({
                       setSelectedGroupFilter('all');
                       setSearchTerm('');
                     }}
-                    className="text-xs text-primary hover:underline font-bold cursor-pointer min-h-[44px]"
+                    className="text-xs text-primary hover:underline font-bold cursor-pointer"
                   >
                     {t.resetFilters}
                   </button>
@@ -2643,7 +2643,7 @@ export const LernstudioView: React.FC<Props> = ({
                 setAiModalInitialTab('generate');
                 setIsAiModalOpen(true);
               }}
-              className="px-5 py-2.5 bg-primary hover:bg-primary-hover text-white rounded-xl text-xs font-black shadow-md inline-flex items-center gap-1.5 cursor-pointer min-h-[44px]"
+              className="px-5 py-2.5 bg-primary hover:bg-primary-hover text-white rounded-xl text-xs font-black shadow-md inline-flex items-center gap-1.5 cursor-pointer"
             >
               <Sparkles className="w-4 h-4" />
               <span>{t.aiImport}</span>
@@ -2761,7 +2761,7 @@ export const LernstudioView: React.FC<Props> = ({
                           setSelectedSetForMode(set);
                           setActiveMode('games_portal');
                         }}
-                        className="w-full py-2 px-3 min-h-[44px] rounded-lg text-xs font-bold shadow-xs cursor-pointer inline-flex items-center justify-center gap-1.5 bg-primary hover:bg-primary-hover active:scale-95 text-white transition-colors"
+                        className="w-full py-2 px-3 rounded-lg text-xs font-bold shadow-xs cursor-pointer inline-flex items-center justify-center gap-1.5 bg-primary hover:bg-primary-hover active:scale-95 text-white transition-colors"
                       >
                         <Gamepad2 className="w-3.5 h-3.5 shrink-0" />
                         <span>{t.playGame}</span>
@@ -2774,7 +2774,7 @@ export const LernstudioView: React.FC<Props> = ({
                             onClick={() => {
                               openTeachPage(set);
                             }}
-                            className="flex-1 min-w-0 min-h-[44px] py-1.5 px-2 bg-surface hover:bg-surface-hover text-text-main border border-surface-border rounded-lg text-[11px] leading-tight font-semibold cursor-pointer inline-flex items-center justify-center gap-1.5 transition-colors"
+                            className="flex-1 min-w-0 py-1.5 px-2 bg-surface hover:bg-surface-hover text-text-main border border-surface-border rounded-lg text-[11px] leading-tight font-semibold cursor-pointer inline-flex items-center justify-center gap-1.5 transition-colors"
                           >
                             <BookOpen className="w-3.5 h-3.5 shrink-0 text-primary" />
                             <span className="break-words text-center">{t.teachMode}</span>
@@ -2786,7 +2786,7 @@ export const LernstudioView: React.FC<Props> = ({
                               setSelectedSetForWorksheet(set);
                               setIsWorksheetModalOpen(true);
                             }}
-                            className="flex-1 min-w-0 min-h-[44px] py-1.5 px-2 bg-surface hover:bg-surface-hover border border-surface-border text-text-main rounded-lg text-[11px] leading-tight font-semibold cursor-pointer inline-flex items-center justify-center gap-1.5 transition-colors"
+                            className="flex-1 min-w-0 py-1.5 px-2 bg-surface hover:bg-surface-hover border border-surface-border text-text-main rounded-lg text-[11px] leading-tight font-semibold cursor-pointer inline-flex items-center justify-center gap-1.5 transition-colors"
                           >
                             <Printer className="w-3.5 h-3.5 text-text-muted shrink-0" />
                             <span className="break-words text-center">{t.printWorksheet}</span>
@@ -2801,7 +2801,7 @@ export const LernstudioView: React.FC<Props> = ({
                               setHomeworkModalInitialTab('create');
                               setIsHomeworkModalOpen(true);
                             }}
-                            className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center p-1.5 bg-surface hover:bg-surface-hover border border-surface-border text-text-main hover:text-primary rounded-lg transition-colors cursor-pointer shrink-0"
+                            className=" inline-flex items-center justify-center p-1.5 bg-surface hover:bg-surface-hover border border-surface-border text-text-main hover:text-primary rounded-lg transition-colors cursor-pointer shrink-0"
                             title={language === 'ar' ? 'إنشاء واجب تفاعلي لهذه المجموعة' : 'Hausaufgabe für dieses Set erstellen'} aria-label={language === 'ar' ? 'إنشاء واجب تفاعلي لهذه المجموعة' : 'Hausaufgabe für dieses Set erstellen'}
                           >
                             <Send className="w-3.5 h-3.5" />
@@ -2810,7 +2810,7 @@ export const LernstudioView: React.FC<Props> = ({
                           <button
                             type="button"
                             onClick={() => handleShareWhatsApp(set)}
-                            className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center p-1.5 text-text-muted hover:text-emerald-500 hover:bg-emerald-500/10 rounded-lg transition-colors cursor-pointer"
+                            className=" inline-flex items-center justify-center p-1.5 text-text-muted hover:text-emerald-500 hover:bg-emerald-500/10 rounded-lg transition-colors cursor-pointer"
                             title={t.shareWhatsApp} aria-label={t.shareWhatsApp}
                           >
                             <Share2 className="w-3.5 h-3.5" />
@@ -2819,7 +2819,7 @@ export const LernstudioView: React.FC<Props> = ({
                           <button
                             type="button"
                             onClick={() => handleCopySetCode(set)}
-                            className={`min-w-[44px] min-h-[44px] inline-flex items-center justify-center p-1.5 rounded-lg transition-colors cursor-pointer relative ${
+                            className={` inline-flex items-center justify-center p-1.5 rounded-lg transition-colors cursor-pointer relative ${
                               copiedSetId === set.id
                                 ? 'text-emerald-500 bg-emerald-500/10'
                                 : 'text-text-muted hover:text-primary hover:bg-surface-hover'
@@ -2849,7 +2849,7 @@ export const LernstudioView: React.FC<Props> = ({
                                   setSetToEdit(set);
                                   setIsSetEditorOpen(true);
                                 }}
-                                className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center p-1.5 text-text-muted hover:text-primary hover:bg-surface-hover rounded-lg transition-colors cursor-pointer"
+                                className=" inline-flex items-center justify-center p-1.5 text-text-muted hover:text-primary hover:bg-surface-hover rounded-lg transition-colors cursor-pointer"
                                 title={t.editSet} aria-label={t.editSet}
                               >
                                 <Edit3 className="w-3.5 h-3.5" />
@@ -2862,7 +2862,7 @@ export const LernstudioView: React.FC<Props> = ({
                                     handleDeleteSetLocal(set.id);
                                   }
                                 }}
-                                className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center p-1.5 text-text-muted hover:text-red-500 hover:bg-surface-hover rounded-lg transition-colors cursor-pointer"
+                                className=" inline-flex items-center justify-center p-1.5 text-text-muted hover:text-red-500 hover:bg-surface-hover rounded-lg transition-colors cursor-pointer"
                                 title={t.deleteSet} aria-label={t.deleteSet}
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
@@ -2872,7 +2872,7 @@ export const LernstudioView: React.FC<Props> = ({
                             <button
                               type="button"
                               onClick={() => handleDuplicateToEdit(set)}
-                              className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center p-1.5 text-text-muted hover:text-primary hover:bg-surface-hover rounded-lg transition-colors cursor-pointer"
+                              className=" inline-flex items-center justify-center p-1.5 text-text-muted hover:text-primary hover:bg-surface-hover rounded-lg transition-colors cursor-pointer"
                               title={language === 'ar' ? 'نسخ للتعديل (المجموعة تابعة لمعلم آخر)' : 'Duplicate to Edit (Owned by another teacher)'} aria-label={language === 'ar' ? 'نسخ للتعديل (المجموعة تابعة لمعلم آخر)' : 'Duplicate to Edit (Owned by another teacher)'}
                             >
                               <Copy className="w-3.5 h-3.5" />
@@ -2899,7 +2899,7 @@ export const LernstudioView: React.FC<Props> = ({
                       window.scrollTo({ top: 0, behavior: 'smooth' });
                     }}
                     disabled={currentPage === 1}
-                    className="px-3.5 py-2 min-h-[44px] rounded-xl bg-surface-hover hover:bg-surface border border-surface-border text-xs font-bold text-text-main disabled:opacity-40 cursor-pointer transition-colors"
+                    className="px-3.5 py-2 rounded-xl bg-surface-hover hover:bg-surface border border-surface-border text-xs font-bold text-text-main disabled:opacity-40 cursor-pointer transition-colors"
                   >
                     {language === 'ar' ? 'السابق' : language === 'de' ? 'Zurück' : 'Previous'}
                   </button>
@@ -2910,7 +2910,7 @@ export const LernstudioView: React.FC<Props> = ({
                       window.scrollTo({ top: 0, behavior: 'smooth' });
                     }}
                     disabled={currentPage === totalPages}
-                    className="px-3.5 py-2 min-h-[44px] rounded-xl bg-primary text-white hover:bg-primary-hover text-xs font-bold disabled:opacity-40 cursor-pointer transition-colors shadow-xs"
+                    className="px-3.5 py-2 rounded-xl bg-primary text-white hover:bg-primary-hover text-xs font-bold disabled:opacity-40 cursor-pointer transition-colors shadow-xs"
                   >
                     {language === 'ar' ? 'التالي' : language === 'de' ? 'Weiter' : 'Next'}
                   </button>
@@ -2942,7 +2942,7 @@ export const LernstudioView: React.FC<Props> = ({
                         verbLevelFilter === lvl
                           ? 'bg-primary text-white border-primary shadow-2xs'
                           : 'bg-surface-hover border-surface-border text-text-main hover:bg-surface'
-                      } min-h-[44px]`}
+                      }`}
                     >
                       <span>{lvl === 'all' ? (language === 'ar' ? 'كل المستويات' : 'All Levels') : lvl}</span>
                       <span className="tabular-nums opacity-80">{count}</span>
@@ -2961,7 +2961,7 @@ export const LernstudioView: React.FC<Props> = ({
                     placeholder={language === 'ar' ? 'ابحث بالفعل، المعنى، حرف الجر...' : 'Search verb, meaning, preposition...'}
                     className={`w-full py-2 bg-surface-hover/70 border border-surface-border rounded-lg text-xs font-medium text-text-main focus:outline-none focus:ring-1 focus:ring-primary ${
                       language === 'ar' ? 'pr-9 pl-3' : 'pl-9 pr-3'
-                    } min-h-[44px]`}
+                    }`}
                   />
                 </div>
 
@@ -2969,7 +2969,7 @@ export const LernstudioView: React.FC<Props> = ({
                   value={verbClassFilter}
                   aria-label={language === 'ar' ? 'تصنيف الفعل' : 'Verb classification'}
                   onChange={(e) => setVerbClassFilter(e.target.value as 'all' | VerbClassification)}
-                  className="px-2.5 py-2 bg-surface-hover/70 border border-surface-border rounded-lg text-xs font-medium text-text-main focus:outline-none focus:ring-1 focus:ring-primary cursor-pointer min-h-[44px]"
+                  className="px-2.5 py-2 bg-surface-hover/70 border border-surface-border rounded-lg text-xs font-medium text-text-main focus:outline-none focus:ring-1 focus:ring-primary cursor-pointer"
                 >
                   <option value="all">{language === 'ar' ? 'كل التصنيفات النحوية' : 'All Classifications'}</option>
                   {ALL_VERB_CLASSIFICATIONS.map((c) => (
@@ -2981,7 +2981,7 @@ export const LernstudioView: React.FC<Props> = ({
                   value={verbTopicFilter}
                   aria-label={language === 'ar' ? 'موضوع الفعل' : 'Verb topic'}
                   onChange={(e) => setVerbTopicFilter(e.target.value as 'all' | VerbTopicTag)}
-                  className="px-2.5 py-2 bg-surface-hover/70 border border-surface-border rounded-lg text-xs font-medium text-text-main focus:outline-none focus:ring-1 focus:ring-primary cursor-pointer min-h-[44px]"
+                  className="px-2.5 py-2 bg-surface-hover/70 border border-surface-border rounded-lg text-xs font-medium text-text-main focus:outline-none focus:ring-1 focus:ring-primary cursor-pointer"
                 >
                   <option value="all">{language === 'ar' ? 'كل الموضوعات (14)' : 'All Topics (14)'}</option>
                   {ALL_VERB_TOPIC_TAGS.map((tp) => (
@@ -3015,7 +3015,7 @@ export const LernstudioView: React.FC<Props> = ({
                       setSelectedSetForMode(tempSet);
                       setActiveMode('games_portal');
                     }}
-                    className="px-3 py-1.5 rounded-lg bg-primary text-white text-xs font-bold cursor-pointer inline-flex items-center gap-1 min-h-[44px]"
+                    className="px-3 py-1.5 rounded-lg bg-primary text-white text-xs font-bold cursor-pointer inline-flex items-center gap-1"
                   >
                     <Gamepad2 className="w-3.5 h-3.5" />
                     <span>{language === 'ar' ? 'العب بالمحدد' : 'Play'}</span>
@@ -3035,7 +3035,7 @@ export const LernstudioView: React.FC<Props> = ({
                       });
                       openTeachPage(tempSet);
                     }}
-                    className="px-3 py-1.5 rounded-lg bg-surface border border-surface-border text-text-main text-xs font-bold cursor-pointer inline-flex items-center gap-1 min-h-[44px]"
+                    className="px-3 py-1.5 rounded-lg bg-surface border border-surface-border text-text-main text-xs font-bold cursor-pointer inline-flex items-center gap-1"
                   >
                     <BookOpen className="w-3.5 h-3.5 text-primary" />
                     <span>{t.teachMode}</span>
@@ -3057,7 +3057,7 @@ export const LernstudioView: React.FC<Props> = ({
                       setHomeworkModalInitialTab('create');
                       setIsHomeworkModalOpen(true);
                     }}
-                    className="px-3 py-1.5 rounded-lg bg-surface border border-surface-border text-text-main text-xs font-bold cursor-pointer inline-flex items-center gap-1 min-h-[44px]"
+                    className="px-3 py-1.5 rounded-lg bg-surface border border-surface-border text-text-main text-xs font-bold cursor-pointer inline-flex items-center gap-1"
                   >
                     <Send className="w-3.5 h-3.5 text-primary" />
                     <span>{language === 'ar' ? 'واجب بالمحدد' : 'Homework'}</span>
@@ -3077,7 +3077,7 @@ export const LernstudioView: React.FC<Props> = ({
                         verbIds: [...selectedVerbIds]
                       });
                     }}
-                    className="px-3 py-1.5 rounded-lg bg-primary text-white text-xs font-bold cursor-pointer inline-flex items-center gap-1 min-h-[44px]"
+                    className="px-3 py-1.5 rounded-lg bg-primary text-white text-xs font-bold cursor-pointer inline-flex items-center gap-1"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     <span>{language === 'ar' ? 'حفظ كمجموعة مخصصة' : 'Save as Group'}</span>
@@ -3086,7 +3086,7 @@ export const LernstudioView: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() => setSelectedVerbIds([])}
-                    className="px-2.5 py-1.5 rounded-lg text-xs font-bold text-rose-500 hover:bg-rose-500/10 cursor-pointer min-h-[44px]"
+                    className="px-2.5 py-1.5 rounded-lg text-xs font-bold text-rose-500 hover:bg-rose-500/10 cursor-pointer"
                   >
                     {language === 'ar' ? 'إلغاء' : 'Clear'}
                   </button>
@@ -3111,7 +3111,7 @@ export const LernstudioView: React.FC<Props> = ({
                       setSelectedVerbIds((prev) => Array.from(new Set([...prev, ...pageIds])));
                     }
                   }}
-                  className="text-primary font-bold hover:underline cursor-pointer min-h-[44px]"
+                  className="text-primary font-bold hover:underline cursor-pointer"
                 >
                   {language === 'ar' ? 'تحديد الصفحة الحالية' : 'Toggle Page Selection'}
                 </button>
@@ -3134,7 +3134,7 @@ export const LernstudioView: React.FC<Props> = ({
                   >
                     <div className="space-y-2">
                       <div className="flex items-start justify-between gap-2">
-                        <label className="flex items-start gap-2 cursor-pointer flex-1 min-w-0 min-h-[44px] items-center">
+                        <label className="flex items-start gap-2 cursor-pointer flex-1 min-w-0 items-center">
                           <input
                             type="checkbox"
                             checked={isSelected}
@@ -3164,7 +3164,7 @@ export const LernstudioView: React.FC<Props> = ({
                         <button
                           type="button"
                           onClick={() => speakGermanText(v.infinitive, 0.85)}
-                          className="p-1.5 rounded-lg bg-surface-hover hover:bg-surface text-primary border border-surface-border cursor-pointer shrink-0 min-h-[44px] min-w-[44px] inline-flex items-center justify-center"
+                          className="p-1.5 rounded-lg bg-surface-hover hover:bg-surface text-primary border border-surface-border cursor-pointer shrink-0 inline-flex items-center justify-center"
                           title="Pronounce" aria-label="Pronounce"
                         >
                           <Volume2 className="w-3.5 h-3.5" />
@@ -3205,7 +3205,7 @@ export const LernstudioView: React.FC<Props> = ({
                     <button
                       type="button"
                       onClick={() => setExpandedVerbId(isExpanded ? null : v.id)}
-                      className="text-[11px] font-bold text-primary hover:underline text-start cursor-pointer min-h-[44px]"
+                      className="text-[11px] font-bold text-primary hover:underline text-start cursor-pointer"
                     >
                       {isExpanded
                         ? (language === 'ar' ? 'إخفاء التصريف والمثال ▲' : 'Hide Conjugation ▲')
@@ -3226,7 +3226,7 @@ export const LernstudioView: React.FC<Props> = ({
                     type="button"
                     disabled={verbPage <= 1}
                     onClick={() => setVerbPage((p) => Math.max(1, p - 1))}
-                    className="px-3 py-1.5 rounded-lg bg-surface-hover border border-surface-border disabled:opacity-40 cursor-pointer min-h-[44px]"
+                    className="px-3 py-1.5 rounded-lg bg-surface-hover border border-surface-border disabled:opacity-40 cursor-pointer"
                   >
                     {language === 'ar' ? 'السابق' : 'Prev'}
                   </button>
@@ -3234,7 +3234,7 @@ export const LernstudioView: React.FC<Props> = ({
                     type="button"
                     disabled={verbPage >= totalVerbPages}
                     onClick={() => setVerbPage((p) => Math.min(totalVerbPages, p + 1))}
-                    className="px-3 py-1.5 rounded-lg bg-primary text-white disabled:opacity-40 cursor-pointer min-h-[44px]"
+                    className="px-3 py-1.5 rounded-lg bg-primary text-white disabled:opacity-40 cursor-pointer"
                   >
                     {language === 'ar' ? 'التالي' : 'Next'}
                   </button>
@@ -3265,7 +3265,7 @@ export const LernstudioView: React.FC<Props> = ({
                         verbGroupCategoryFilter === cat.id
                           ? 'bg-primary text-white border-primary shadow-2xs'
                           : 'bg-surface-hover border-surface-border text-text-muted hover:text-text-main'
-                      } min-h-[44px]`}
+                      }`}
                     >
                       {cat.label}
                     </button>
@@ -3286,7 +3286,7 @@ export const LernstudioView: React.FC<Props> = ({
                       verbIds: []
                     });
                   }}
-                  className="px-3 py-1.5 rounded-lg bg-primary hover:bg-primary-hover text-white text-xs font-bold cursor-pointer inline-flex items-center gap-1.5 min-h-[44px]"
+                  className="px-3 py-1.5 rounded-lg bg-primary hover:bg-primary-hover text-white text-xs font-bold cursor-pointer inline-flex items-center gap-1.5"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>{language === 'ar' ? 'مجموعة أفعال جديدة' : 'New Verb Group'}</span>
@@ -3302,7 +3302,7 @@ export const LernstudioView: React.FC<Props> = ({
                   placeholder={language === 'ar' ? 'ابحث باسم المجموعة أو اسم المعلم...' : 'Search group or teacher...'}
                   className={`w-full py-2 bg-surface-hover/70 border border-surface-border rounded-lg text-xs font-medium text-text-main focus:outline-none focus:ring-1 focus:ring-primary ${
                     language === 'ar' ? 'pr-9 pl-3' : 'pl-9 pr-3'
-                  } min-h-[44px]`}
+                  }`}
                 />
               </div>
             </div>
@@ -3333,7 +3333,7 @@ export const LernstudioView: React.FC<Props> = ({
                       setSelectedSetForMode(tempSet);
                       setActiveMode('games_portal');
                     }}
-                    className="px-3 py-1.5 rounded-lg bg-primary text-white text-xs font-bold cursor-pointer inline-flex items-center gap-1 min-h-[44px]"
+                    className="px-3 py-1.5 rounded-lg bg-primary text-white text-xs font-bold cursor-pointer inline-flex items-center gap-1"
                   >
                     <Gamepad2 className="w-3.5 h-3.5" />
                     <span>{language === 'ar' ? 'العب معاً' : 'Play Combined'}</span>
@@ -3356,7 +3356,7 @@ export const LernstudioView: React.FC<Props> = ({
                       });
                       openTeachPage(tempSet);
                     }}
-                    className="px-3 py-1.5 rounded-lg bg-surface border border-surface-border text-text-main text-xs font-bold cursor-pointer inline-flex items-center gap-1 min-h-[44px]"
+                    className="px-3 py-1.5 rounded-lg bg-surface border border-surface-border text-text-main text-xs font-bold cursor-pointer inline-flex items-center gap-1"
                   >
                     <BookOpen className="w-3.5 h-3.5 text-primary" />
                     <span>{t.teachMode}</span>
@@ -3381,7 +3381,7 @@ export const LernstudioView: React.FC<Props> = ({
                       setHomeworkModalInitialTab('create');
                       setIsHomeworkModalOpen(true);
                     }}
-                    className="px-3 py-1.5 rounded-lg bg-surface border border-surface-border text-text-main text-xs font-bold cursor-pointer inline-flex items-center gap-1 min-h-[44px]"
+                    className="px-3 py-1.5 rounded-lg bg-surface border border-surface-border text-text-main text-xs font-bold cursor-pointer inline-flex items-center gap-1"
                   >
                     <Send className="w-3.5 h-3.5 text-primary" />
                     <span>{language === 'ar' ? 'واجب معاً' : 'Homework Combined'}</span>
@@ -3405,7 +3405,7 @@ export const LernstudioView: React.FC<Props> = ({
                         verbIds: combined.map((v) => v.id)
                       });
                     }}
-                    className="px-3 py-1.5 rounded-lg bg-primary text-white text-xs font-bold cursor-pointer inline-flex items-center gap-1 min-h-[44px]"
+                    className="px-3 py-1.5 rounded-lg bg-primary text-white text-xs font-bold cursor-pointer inline-flex items-center gap-1"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     <span>{language === 'ar' ? 'دمج كمجموعة جديدة' : 'Merge as New Group'}</span>
@@ -3414,7 +3414,7 @@ export const LernstudioView: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() => setSelectedVerbGroupIds([])}
-                    className="px-2 py-1.5 text-xs font-bold text-rose-500 hover:underline cursor-pointer min-h-[44px]"
+                    className="px-2 py-1.5 text-xs font-bold text-rose-500 hover:underline cursor-pointer"
                   >
                     {language === 'ar' ? 'مسح' : 'Clear'}
                   </button>
@@ -3445,7 +3445,7 @@ export const LernstudioView: React.FC<Props> = ({
                   >
                     <div className="space-y-2">
                       <div className="flex items-start justify-between gap-2 text-[11px] text-text-muted">
-                        <label className="flex items-center gap-2 cursor-pointer min-h-[44px]">
+                        <label className="flex items-center gap-2 cursor-pointer">
                           <input
                             type="checkbox"
                             checked={isGroupChecked}
@@ -3484,7 +3484,7 @@ export const LernstudioView: React.FC<Props> = ({
                           setSelectedSetForMode(launchSet());
                           setActiveMode('games_portal');
                         }}
-                        className="w-full py-2 px-3 rounded-lg bg-primary hover:bg-primary-hover text-white text-xs font-bold cursor-pointer inline-flex items-center justify-center gap-1.5 min-h-[44px]"
+                        className="w-full py-2 px-3 rounded-lg bg-primary hover:bg-primary-hover text-white text-xs font-bold cursor-pointer inline-flex items-center justify-center gap-1.5"
                       >
                         <Gamepad2 className="w-3.5 h-3.5" />
                         <span>{t.playGame}</span>
@@ -3496,7 +3496,7 @@ export const LernstudioView: React.FC<Props> = ({
                           onClick={() => {
                             openTeachPage(launchSet());
                           }}
-                          className="flex-1 py-1.5 px-2 bg-surface hover:bg-surface-hover border border-surface-border text-text-main rounded-lg text-xs font-semibold cursor-pointer inline-flex items-center justify-center gap-1 min-h-[44px]"
+                          className="flex-1 py-1.5 px-2 bg-surface hover:bg-surface-hover border border-surface-border text-text-main rounded-lg text-xs font-semibold cursor-pointer inline-flex items-center justify-center gap-1"
                         >
                           <BookOpen className="w-3.5 h-3.5 text-primary shrink-0" />
                           <span className="break-words text-center">{t.teachMode}</span>
@@ -3509,7 +3509,7 @@ export const LernstudioView: React.FC<Props> = ({
                             setHomeworkModalInitialTab('create');
                             setIsHomeworkModalOpen(true);
                           }}
-                          className="flex-1 py-1.5 px-2 bg-surface hover:bg-surface-hover border border-surface-border text-text-main rounded-lg text-xs font-semibold cursor-pointer inline-flex items-center justify-center gap-1 min-h-[44px]"
+                          className="flex-1 py-1.5 px-2 bg-surface hover:bg-surface-hover border border-surface-border text-text-main rounded-lg text-xs font-semibold cursor-pointer inline-flex items-center justify-center gap-1"
                         >
                           <Send className="w-3.5 h-3.5 text-primary shrink-0" />
                           <span>{language === 'ar' ? 'واجب' : 'Homework'}</span>
@@ -3545,7 +3545,7 @@ export const LernstudioView: React.FC<Props> = ({
                                     }
                               );
                             }}
-                            className="flex-1 py-1.5 px-2 bg-surface hover:bg-surface-hover border border-surface-border text-text-main rounded-lg text-xs font-semibold cursor-pointer inline-flex items-center justify-center gap-1 min-h-[44px]"
+                            className="flex-1 py-1.5 px-2 bg-surface hover:bg-surface-hover border border-surface-border text-text-main rounded-lg text-xs font-semibold cursor-pointer inline-flex items-center justify-center gap-1"
                           >
                             <Edit3 className="w-3.5 h-3.5 text-amber-500 shrink-0" />
                             <span>{language === 'ar' ? 'تخصيص' : 'Customize'}</span>
@@ -3567,7 +3567,7 @@ export const LernstudioView: React.FC<Props> = ({
                                   verbIds: [...grp.verbIds]
                                 });
                               }}
-                              className="p-1.5 bg-surface hover:bg-surface-hover border border-surface-border text-text-main hover:text-primary rounded-lg cursor-pointer min-h-[44px] min-w-[44px] inline-flex items-center justify-center"
+                              className="p-1.5 bg-surface hover:bg-surface-hover border border-surface-border text-text-main hover:text-primary rounded-lg cursor-pointer inline-flex items-center justify-center"
                               title={t.editSet} aria-label={t.editSet}
                             >
                               <Edit3 className="w-3.5 h-3.5" />
@@ -3579,7 +3579,7 @@ export const LernstudioView: React.FC<Props> = ({
                                   handleDeleteSetLocal(grp.id);
                                 }
                               }}
-                              className="p-1.5 bg-surface hover:bg-surface-hover border border-surface-border text-text-muted hover:text-rose-500 rounded-lg cursor-pointer min-h-[44px] min-w-[44px] inline-flex items-center justify-center"
+                              className="p-1.5 bg-surface hover:bg-surface-hover border border-surface-border text-text-muted hover:text-rose-500 rounded-lg cursor-pointer inline-flex items-center justify-center"
                               title={t.deleteSet} aria-label={t.deleteSet}
                             >
                               <Trash2 className="w-3.5 h-3.5" />
@@ -3717,7 +3717,7 @@ export const LernstudioView: React.FC<Props> = ({
                   type="button"
                   onClick={() => void handleCloseVerbGroupEditor()}
                   aria-label={language === 'ar' ? 'إغلاق' : 'Close'}
-                  className="p-1.5 rounded-lg text-text-muted hover:text-text-main hover:bg-surface-hover cursor-pointer min-h-[44px] min-w-[44px] inline-flex items-center justify-center"
+                  className="p-1.5 rounded-lg text-text-muted hover:text-text-main hover:bg-surface-hover cursor-pointer inline-flex items-center justify-center"
                 >
                   <X className="w-5 h-5" />
                 </button>
@@ -3734,7 +3734,7 @@ export const LernstudioView: React.FC<Props> = ({
                       value={verbGroupEditor.titleAr}
                       onChange={(e) => setVerbGroupEditor((prev) => prev ? { ...prev, titleAr: e.target.value } : null)}
                       placeholder="مثال: أفعال السفر المهمة"
-                      className="w-full px-3 py-2 rounded-xl bg-surface-hover border border-surface-border text-xs font-bold text-text-main min-h-[44px]"
+                      className="w-full px-3 py-2 rounded-xl bg-surface-hover border border-surface-border text-xs font-bold text-text-main"
                     />
                   </div>
                   <div>
@@ -3747,7 +3747,7 @@ export const LernstudioView: React.FC<Props> = ({
                       value={verbGroupEditor.titleDe}
                       onChange={(e) => setVerbGroupEditor((prev) => prev ? { ...prev, titleDe: e.target.value } : null)}
                       placeholder="e.g. Reiseverben A2"
-                      className="w-full px-3 py-2 rounded-xl bg-surface-hover border border-surface-border text-xs font-bold text-text-main min-h-[44px]"
+                      className="w-full px-3 py-2 rounded-xl bg-surface-hover border border-surface-border text-xs font-bold text-text-main"
                     />
                   </div>
                   <div>
@@ -3759,7 +3759,7 @@ export const LernstudioView: React.FC<Props> = ({
                       value={verbGroupEditor.creatorTeacherName}
                       onChange={(e) => setVerbGroupEditor((prev) => prev ? { ...prev, creatorTeacherName: e.target.value } : null)}
                       placeholder={resolvedCreatorName}
-                      className="w-full px-3 py-2 rounded-xl bg-surface-hover border border-surface-border text-xs font-bold text-text-main min-h-[44px]"
+                      className="w-full px-3 py-2 rounded-xl bg-surface-hover border border-surface-border text-xs font-bold text-text-main"
                     />
                   </div>
                 </div>
@@ -3774,7 +3774,7 @@ export const LernstudioView: React.FC<Props> = ({
                     value={verbGroupEditor.descriptionAr}
                     onChange={(e) => setVerbGroupEditor((prev) => prev ? { ...prev, descriptionAr: e.target.value } : null)}
                     placeholder={language === 'ar' ? 'مثال: أفعال السفر للجريد 5' : 'e.g. Travel verbs for grade 5'}
-                    className="w-full px-3 py-2 rounded-xl bg-surface-hover border border-surface-border text-xs font-bold text-text-main min-h-[44px]"
+                    className="w-full px-3 py-2 rounded-xl bg-surface-hover border border-surface-border text-xs font-bold text-text-main"
                   />
                 </div>
 
@@ -3788,14 +3788,14 @@ export const LernstudioView: React.FC<Props> = ({
                       placeholder={language === 'ar' ? 'ابحث لإضافة أو إزالة أفعال...' : 'Search verbs to add/remove...'}
                       className={`w-full py-1.5 rounded-lg bg-surface-hover border border-surface-border text-xs ${
                         language === 'ar' ? 'pr-8 pl-2' : 'pl-8 pr-2'
-                      } min-h-[44px]`}
+                      }`}
                     />
                   </div>
                   <select
                     value={editorVerbLevel}
                     aria-label={language === 'ar' ? 'مستوى الأفعال' : 'Verb level'}
                     onChange={(e) => setEditorVerbLevel(e.target.value as 'all' | VerbLevel)}
-                    className="px-2.5 py-1.5 rounded-lg bg-surface-hover border border-surface-border text-xs font-bold min-h-[44px]"
+                    className="px-2.5 py-1.5 rounded-lg bg-surface-hover border border-surface-border text-xs font-bold"
                   >
                     <option value="all">A1-A2</option>
                     <option value="A1">A1</option>
@@ -3814,7 +3814,7 @@ export const LernstudioView: React.FC<Props> = ({
                         key={v.id}
                         className={`p-2 rounded-lg border text-xs flex items-center gap-2 cursor-pointer ${
                           checked ? 'bg-primary/10 border-primary' : 'bg-surface border-surface-border'
-                        } min-h-[44px]`}
+                        }`}
                       >
                         <input
                           type="checkbox"
@@ -3845,7 +3845,7 @@ export const LernstudioView: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={() => void handleCloseVerbGroupEditor()}
-                  className="px-4 py-2 rounded-xl bg-surface-hover text-xs font-bold text-text-main cursor-pointer min-h-[44px]"
+                  className="px-4 py-2 rounded-xl bg-surface-hover text-xs font-bold text-text-main cursor-pointer"
                 >
                   {language === 'ar' ? 'إلغاء' : 'Cancel'}
                 </button>
@@ -3900,7 +3900,7 @@ export const LernstudioView: React.FC<Props> = ({
                     handleSaveSetLocal(syncSet);
                     setVerbGroupEditor(null);
                   }}
-                  className="px-5 py-2 rounded-xl bg-primary hover:bg-primary-hover text-white text-xs font-black cursor-pointer disabled:opacity-40 min-h-[44px]"
+                  className="px-5 py-2 rounded-xl bg-primary hover:bg-primary-hover text-white text-xs font-black cursor-pointer disabled:opacity-40"
                 >
                   {language === 'ar' ? 'حفظ ومزامنة للمعلمين' : 'Save & Share Group'}
                 </button>
@@ -3927,7 +3927,7 @@ export const LernstudioView: React.FC<Props> = ({
               onClick={clearCopiedSetMessage}
               aria-label={language === 'ar' ? 'إغلاق' : language === 'de' ? 'Schließen' : 'Close'}
               title={language === 'ar' ? 'إغلاق' : language === 'de' ? 'Schließen' : 'Close'}
-              className="min-w-[44px] min-h-[44px] flex items-center justify-center text-slate-400 hover:text-white hover:bg-white/10 rounded-lg cursor-pointer shrink-0"
+              className=" flex items-center justify-center text-slate-400 hover:text-white hover:bg-white/10 rounded-lg cursor-pointer shrink-0"
             >
               <X className="w-4 h-4" />
             </button>

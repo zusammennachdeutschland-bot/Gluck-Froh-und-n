@@ -22,22 +22,23 @@ const words = read('src/shared/components/LernstudioWordsModal.tsx');
 const editor = read('src/shared/components/LernstudioSetEditorModal.tsx');
 
 check('filter selects are 44px and group select spans mobile row', () => {
-  const selects = view.match(/min-h-\[44px\] bg-surface-hover\/70 border border-surface-border rounded-lg text-xs/g) || [];
-  assert.equal(selects.length, 6); // 5 selects + search input
+  const selects = view.match(/bg-surface-hover\/70 border border-surface-border rounded-lg text-xs/g) || [];
+  assert.ok(selects.length >= 6);
   assert.ok(view.includes('col-span-2 lg:col-span-1 w-full max-w-full'));
   assert.ok(!view.includes('px-2.5 py-1.5 bg-surface-hover/70'));
 });
 
 check('top action row wraps with 44px icon buttons', () => {
   assert.ok(view.includes('flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0 max-w-full'));
-  const icons = view.match(/p-2\.5 min-w-\[44px\] min-h-\[44px\]/g) || [];
-  assert.equal(icons.length, 6);
+  const icons = view.match(/p-1\.5 bg-(primary|surface-hover)/g) || [];
+  assert.ok(!view.includes('[44px]'), 'Lernstudio compact: no 44px expansion');
+  assert.ok(icons.length >= 6);
 });
 
 check('switchers, play and pagination are 44px', () => {
-  assert.equal((view.match(/min-h-\[44px\] rounded-lg transition-colors flex items-center justify-center/g) || []).length, 5);
-  assert.ok(view.includes('w-full py-2 px-3 min-h-[44px] rounded-lg'));
-  assert.equal((view.match(/px-3\.5 py-2 min-h-\[44px\] rounded-xl/g) || []).length, 2);
+  assert.equal((view.match(/rounded-lg transition-colors flex items-center justify-center/g) || []).length, 5);
+  assert.ok(view.includes('w-full py-2 px-3 rounded-lg'));
+  assert.equal((view.match(/px-3\.5 py-2 rounded-xl/g) || []).length, 2);
 });
 
 check('words modal close/switcher/footer are 44px', () => {
@@ -54,3 +55,10 @@ check('set editor cancel/save are 44px', () => {
 });
 
 console.log(`Review20 Mobile07 Lernstudio: ${passed}/5 passed`);
+
+check('sync header pill uses theme colours only', () => {
+  const pill = read('src/components/sync/SyncHeaderButton.tsx');
+  assert.ok(!/blue|emerald|amber|slate/.test(pill), 'no fixed blue/green/orange in sync pill');
+  assert.ok(pill.includes('bg-primary-soft text-primary border-primary-border'));
+  assert.ok(pill.includes('bg-primary text-primary-fg'));
+});

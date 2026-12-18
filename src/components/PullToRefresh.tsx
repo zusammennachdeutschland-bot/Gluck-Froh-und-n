@@ -27,6 +27,7 @@ export const PullToRefresh: React.FC<PullToRefreshProps> = ({
   // L15 (2026-12-06): a failed refresh used to fail silently (console only).
   // Show the failure on screen so the user knows the data did not refresh.
   const [refreshError, setRefreshError] = useState<string | null>(null);
+  const [refreshDone, setRefreshDone] = useState(false);
   const startYRef = useRef<number | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const isPullingRef = useRef(false);
@@ -133,6 +134,8 @@ export const PullToRefresh: React.FC<PullToRefreshProps> = ({
 
       try {
         await Promise.resolve(onRefresh());
+        setRefreshDone(true);
+        window.setTimeout(() => setRefreshDone(false), 2500);
       } catch (err) {
         console.error('Pull to refresh error:', err);
         // L15 (2026-12-06): surface the failure visibly; it clears itself
@@ -189,6 +192,13 @@ export const PullToRefresh: React.FC<PullToRefreshProps> = ({
 
       {/* L15 (2026-12-06): visible refresh-failure notice (role=status so
           screen readers announce it). */}
+      {refreshDone && !isRefreshing && !refreshError && (
+        <div role="status" className="absolute left-0 right-0 top-2 z-20 flex justify-center pointer-events-none px-4">
+          <div className="flex items-center gap-2 bg-primary-soft border border-primary-border px-3.5 py-1.5 rounded-full shadow-lg">
+            <span className="text-[11px] font-bold text-primary">✓</span>
+          </div>
+        </div>
+      )}
       {refreshError && !isRefreshing && (
         <div
           role="status"

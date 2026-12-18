@@ -562,7 +562,7 @@ export const StudentsView: React.FC = () => {
   }, [filteredArchivedStudents, safeArchivedStudentsPage, archivedStudentsPageSize]);
 
   return (
-    <div className="space-y-3 sm:space-y-4">
+    <div className="space-y-2">
       {/* Top Controls */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-3">
         <h2 className="text-sm sm:text-base font-black text-text-main flex items-center gap-1.5 sm:gap-2">
@@ -576,7 +576,7 @@ export const StudentsView: React.FC = () => {
           <button
             type="button"
             onClick={() => setIsAddStudentModalOpen(true)}
-            className="min-w-[44px] min-h-[44px] p-2 sm:p-2.5 bg-primary hover:bg-primary-hover active:scale-95 text-primary-fg rounded-xl transition-all flex items-center justify-center cursor-pointer shadow-xs shrink-0"
+            className=" p-1.5 bg-primary hover:bg-primary-hover active:scale-95 text-primary-fg rounded-xl transition-all flex items-center justify-center cursor-pointer shadow-xs shrink-0"
             title={_t('إضافة طالب جديد', 'Add New Student', 'Neuen Schüler hinzufügen')}
             aria-label={_t('إضافة طالب جديد', 'Add New Student', 'Neuen Schüler hinzufügen')}
           >
@@ -587,7 +587,7 @@ export const StudentsView: React.FC = () => {
           <button
             type="button"
             onClick={() => setIsAddGroupModalOpen(true)}
-            className="min-w-[44px] min-h-[44px] p-2 sm:p-2.5 bg-surface hover:bg-surface-hover active:scale-95 text-primary border border-surface-border rounded-xl transition-all flex items-center justify-center cursor-pointer shrink-0"
+            className=" p-1.5 bg-surface hover:bg-surface-hover active:scale-95 text-primary border border-surface-border rounded-xl transition-all flex items-center justify-center cursor-pointer shrink-0"
             title={_t('إضافة مجموعة جديدة', 'Add New Group', 'Neue Gruppe hinzufügen')}
             aria-label={_t('إضافة مجموعة جديدة', 'Add New Group', 'Neue Gruppe hinzufügen')}
           >
@@ -598,7 +598,7 @@ export const StudentsView: React.FC = () => {
           <button
             type="button"
             onClick={() => setIsAiImportModalOpen(true)}
-            className="min-w-[44px] min-h-[44px] p-2 sm:p-2.5 bg-surface hover:bg-surface-hover active:scale-95 text-primary border border-surface-border rounded-xl transition-all flex items-center justify-center cursor-pointer shrink-0"
+            className=" p-1.5 bg-surface hover:bg-surface-hover active:scale-95 text-primary border border-surface-border rounded-xl transition-all flex items-center justify-center cursor-pointer shrink-0"
             title={_t('استيراد طلاب المجموعة بالذكاء الاصطناعي', 'AI Group Import', 'KI-Gruppenimport')}
             aria-label={_t('استيراد طلاب المجموعة بالذكاء الاصطناعي', 'AI Group Import', 'KI-Gruppenimport')}
           >
@@ -609,7 +609,7 @@ export const StudentsView: React.FC = () => {
           <button
             type="button"
             onClick={() => setIsGenderAssignModalOpen(true)}
-            className="min-w-[44px] min-h-[44px] p-2 sm:p-2.5 bg-surface hover:bg-surface-hover active:scale-95 text-primary border border-surface-border rounded-xl transition-all flex items-center justify-center cursor-pointer shrink-0 relative"
+            className=" p-1.5 bg-surface hover:bg-surface-hover active:scale-95 text-primary border border-surface-border rounded-xl transition-all flex items-center justify-center cursor-pointer shrink-0 relative"
             title={_t('تحديد جنس الطلاب (ولد / بنت)', 'Assign Student Gender', 'Geschlecht zuweisen')}
             aria-label={_t('تحديد جنس الطلاب (ولد / بنت)', 'Assign Student Gender', 'Geschlecht zuweisen')}
           >
@@ -625,7 +625,7 @@ export const StudentsView: React.FC = () => {
           <button
             type="button"
             onClick={() => setIsStudentPhoneSyncModalOpen(true)}
-            className="min-w-[44px] min-h-[44px] p-2 sm:p-2.5 bg-surface hover:bg-surface-hover active:scale-95 text-primary border border-surface-border rounded-xl transition-all flex items-center justify-center cursor-pointer shrink-0"
+            className=" p-1.5 bg-surface hover:bg-surface-hover active:scale-95 text-primary border border-surface-border rounded-xl transition-all flex items-center justify-center cursor-pointer shrink-0"
             title={_t('إضافة أو تعديل أرقام هواتف الطلاب والربط بجهات الاتصال', 'Student Phones & Contacts', 'Schüler-Telefon & Kontakte')}
             aria-label={_t('إضافة أو تعديل أرقام هواتف الطلاب والربط بجهات الاتصال', 'Student Phones & Contacts', 'Schüler-Telefon & Kontakte')}
           >
@@ -636,7 +636,7 @@ export const StudentsView: React.FC = () => {
           <button
             type="button"
             onClick={() => setIsContactsModalOpen(true)}
-            className="min-w-[44px] min-h-[44px] p-2 sm:p-2.5 bg-surface hover:bg-surface-hover active:scale-95 text-primary border border-surface-border rounded-xl transition-all flex items-center justify-center cursor-pointer shrink-0"
+            className=" p-1.5 bg-surface hover:bg-surface-hover active:scale-95 text-primary border border-surface-border rounded-xl transition-all flex items-center justify-center cursor-pointer shrink-0"
             title={_t('توحيد صيغ أسماء الاتصال بحافظة الهاتف', 'Contacts Cleanup', 'Kontakte vereinheitlichen')}
             aria-label={_t('توحيد صيغ أسماء الاتصال بحافظة الهاتف', 'Contacts Cleanup', 'Kontakte vereinheitlichen')}
           >
@@ -647,7 +647,7 @@ export const StudentsView: React.FC = () => {
           <button
             type="button"
             onClick={() => setIsWhatsAppQueueOpen(true)}
-            className="min-w-[44px] min-h-[44px] p-2 sm:p-2.5 bg-surface hover:bg-surface-hover active:scale-95 text-primary border border-surface-border rounded-xl transition-all flex items-center justify-center cursor-pointer shrink-0"
+            className=" p-1.5 bg-surface hover:bg-surface-hover active:scale-95 text-primary border border-surface-border rounded-xl transition-all flex items-center justify-center cursor-pointer shrink-0"
             title={_t('طابور إرسال رسائل وتقارير الواتساب', 'WhatsApp Dispatch Queue', 'WhatsApp-Warteschlange')}
             aria-label={_t('طابور إرسال رسائل وتقارير الواتساب', 'WhatsApp Dispatch Queue', 'WhatsApp-Warteschlange')}
           >
@@ -658,7 +658,7 @@ export const StudentsView: React.FC = () => {
           <button
             type="button"
             onClick={() => setIsBulkCertificatesModalOpen(true)}
-            className="min-w-[44px] min-h-[44px] p-2 sm:p-2.5 bg-surface hover:bg-surface-hover active:scale-95 text-primary border border-surface-border rounded-xl transition-all flex items-center justify-center cursor-pointer shrink-0"
+            className=" p-1.5 bg-surface hover:bg-surface-hover active:scale-95 text-primary border border-surface-border rounded-xl transition-all flex items-center justify-center cursor-pointer shrink-0"
             title={_t('إصدار شهادات التقدير والتفوق للطلاب', 'Issue Certificates', 'Zertifikate ausstellen')}
             aria-label={_t('إصدار شهادات التقدير والتفوق للطلاب', 'Issue Certificates', 'Zertifikate ausstellen')}
           >
@@ -669,7 +669,7 @@ export const StudentsView: React.FC = () => {
           <button
             type="button"
             onClick={() => setIsGroupAnalyticsModalOpen(true)}
-            className="min-w-[44px] min-h-[44px] p-2 sm:p-2.5 bg-surface hover:bg-surface-hover active:scale-95 text-primary border border-surface-border rounded-xl transition-all flex items-center justify-center cursor-pointer shrink-0"
+            className=" p-1.5 bg-surface hover:bg-surface-hover active:scale-95 text-primary border border-surface-border rounded-xl transition-all flex items-center justify-center cursor-pointer shrink-0"
             title={_t('إحصائيات وتقارير المجموعات', 'Group Analytics & Reports', 'Gruppenstatistiken')}
             aria-label={_t('إحصائيات وتقارير المجموعات', 'Group Analytics & Reports', 'Gruppenstatistiken')}
           >
@@ -680,7 +680,7 @@ export const StudentsView: React.FC = () => {
           <button
             type="button"
             onClick={() => setIsRandomPickerModalOpen(true)}
-            className="min-w-[44px] min-h-[44px] p-2 sm:p-2.5 bg-surface hover:bg-surface-hover active:scale-95 text-primary border border-surface-border rounded-xl transition-all flex items-center justify-center cursor-pointer shrink-0"
+            className=" p-1.5 bg-surface hover:bg-surface-hover active:scale-95 text-primary border border-surface-border rounded-xl transition-all flex items-center justify-center cursor-pointer shrink-0"
             title={_t('عجلة اختيار طالب عشوائي للحصة', 'Random Student Picker', 'Zufällige Schülerauswahl')}
             aria-label={_t('عجلة اختيار طالب عشوائي للحصة', 'Random Student Picker', 'Zufällige Schülerauswahl')}
           >
@@ -694,7 +694,7 @@ export const StudentsView: React.FC = () => {
         <button
           type="button"
           onClick={() => setActiveSegment('summary')}
-          className={`min-h-[44px] py-1 sm:py-1.5 rounded-lg transition-all flex items-center justify-center gap-1 cursor-pointer truncate ${
+          className={` py-1 sm:py-1.5 rounded-lg transition-all flex items-center justify-center gap-1 cursor-pointer truncate ${
             activeSegment === 'summary'
               ? 'bg-surface text-primary shadow-xs border border-surface-border'
               : 'text-text-muted hover:text-text-main hover:bg-surface/50'
@@ -707,7 +707,7 @@ export const StudentsView: React.FC = () => {
         <button
           type="button"
           onClick={() => setActiveSegment('students')}
-          className={`min-h-[44px] py-1 sm:py-1.5 rounded-lg transition-all cursor-pointer truncate ${
+          className={` py-1 sm:py-1.5 rounded-lg transition-all cursor-pointer truncate ${
             activeSegment === 'students'
               ? 'bg-surface text-primary shadow-xs border border-surface-border'
               : 'text-text-muted hover:text-text-main hover:bg-surface/50'
@@ -719,7 +719,7 @@ export const StudentsView: React.FC = () => {
         <button
           type="button"
           onClick={() => setActiveSegment('groups')}
-          className={`min-h-[44px] py-1 sm:py-1.5 rounded-lg transition-all cursor-pointer truncate ${
+          className={` py-1 sm:py-1.5 rounded-lg transition-all cursor-pointer truncate ${
             activeSegment === 'groups'
               ? 'bg-surface text-primary shadow-xs border border-surface-border'
               : 'text-text-muted hover:text-text-main hover:bg-surface/50'
@@ -731,7 +731,7 @@ export const StudentsView: React.FC = () => {
         <button
           type="button"
           onClick={() => setActiveSegment('archive')}
-          className={`min-h-[44px] py-1 sm:py-1.5 rounded-lg transition-all flex items-center justify-center gap-1 cursor-pointer truncate ${
+          className={` py-1 sm:py-1.5 rounded-lg transition-all flex items-center justify-center gap-1 cursor-pointer truncate ${
             activeSegment === 'archive'
               ? 'bg-surface text-primary shadow-xs border border-surface-border'
               : 'text-text-muted hover:text-text-main hover:bg-surface/50'
@@ -752,12 +752,12 @@ export const StudentsView: React.FC = () => {
             placeholder={activeSegment === 'students' ? t('students_search_placeholder') : t('students_search_group_placeholder')}
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            className="min-h-[44px] w-full pl-8 pr-7 py-1.5 bg-surface border border-surface-border rounded-lg text-xs font-medium focus:outline-none focus:ring-1 focus:ring-primary text-text-main placeholder:text-text-muted/60"
+            className=" w-full pl-8 pr-7 py-1.5 bg-surface border border-surface-border rounded-lg text-xs font-medium focus:outline-none focus:ring-1 focus:ring-primary text-text-main placeholder:text-text-muted/60"
           />
           {searchTerm && (
             <button
               onClick={() => setSearchTerm('')}
-              className="min-h-[44px] min-w-[44px] absolute right-0 top-1/2 -translate-y-1/2 inline-flex items-center justify-center text-text-muted/70 hover:text-text-main cursor-pointer"
+              className=" absolute right-0 top-1/2 -translate-y-1/2 inline-flex items-center justify-center text-text-muted/70 hover:text-text-main cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -768,7 +768,7 @@ export const StudentsView: React.FC = () => {
           <select
             value={selectedGrade}
             onChange={(e) => setSelectedGrade(e.target.value)}
-            className="flex-1 min-w-[118px] sm:flex-initial min-h-[44px] px-2.5 py-1.5 bg-surface border border-surface-border rounded-lg text-xs font-bold text-text-main focus:outline-none focus:ring-1 focus:ring-primary cursor-pointer"
+            className="flex-1 min-w-[118px] sm:flex-initial px-2.5 py-1.5 bg-surface border border-surface-border rounded-lg text-xs font-bold text-text-main focus:outline-none focus:ring-1 focus:ring-primary cursor-pointer"
           >
             <option value="all">{t('students_all_grades')}</option>
             <optgroup label={_t('مستويات الكورسات واللغات (Courses)', 'Course Levels (Language)', 'Sprachniveaus')}>
@@ -786,7 +786,7 @@ export const StudentsView: React.FC = () => {
           <select
             value={selectedMode}
             onChange={(e) => setSelectedMode(e.target.value as any)}
-            className="flex-1 min-w-[104px] sm:flex-initial min-h-[44px] px-2.5 py-1.5 bg-surface border border-surface-border rounded-lg text-xs font-bold text-text-main focus:outline-none focus:ring-1 focus:ring-primary cursor-pointer"
+            className="flex-1 min-w-[104px] sm:flex-initial px-2.5 py-1.5 bg-surface border border-surface-border rounded-lg text-xs font-bold text-text-main focus:outline-none focus:ring-1 focus:ring-primary cursor-pointer"
             title={_t('تصفية حسب نمط الحضور (أونلاين / حضوري)', 'Filter by learning mode (Online / Offline)', 'Nach Modus filtern')}
           >
             <option value="all">{_t('كل الأنماط', 'All Modes', 'Alle Modi')}</option>
@@ -798,7 +798,7 @@ export const StudentsView: React.FC = () => {
             <select
               value={studentSortBy}
               onChange={(e) => setStudentSortBy(e.target.value as any)}
-              className="flex-1 min-w-[128px] sm:flex-initial min-h-[44px] px-2.5 py-1.5 bg-surface border border-surface-border rounded-lg text-xs font-bold text-text-main focus:outline-none focus:ring-1 focus:ring-primary cursor-pointer"
+              className="flex-1 min-w-[128px] sm:flex-initial px-2.5 py-1.5 bg-surface border border-surface-border rounded-lg text-xs font-bold text-text-main focus:outline-none focus:ring-1 focus:ring-primary cursor-pointer"
             >
               <option value="name">{_t('ترتيب: أبجدي', 'Sort: Alphabetical', 'Sortierung: Alphabetisch')}</option>
               <option value="attendance">{_t('ترتيب: نسبة الحضور', 'Sort: Attendance Rate', 'Sortierung: Anwesenheitsquote')}</option>
@@ -814,7 +814,7 @@ export const StudentsView: React.FC = () => {
               type="button"
               id="quick-gender-assign-trigger-btn"
               onClick={() => setIsGenderAssignModalOpen(true)}
-              className="min-h-[44px] px-2.5 py-1.5 bg-surface hover:bg-surface-hover active:scale-95 border border-surface-border text-text-main font-black text-xs rounded-lg transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs shrink-0"
+              className=" px-2.5 py-1.5 bg-surface hover:bg-surface-hover active:scale-95 border border-surface-border text-text-main font-black text-xs rounded-lg transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs shrink-0"
               title={_t('تحديد جنس الطلاب سريعاً (ولد / بنت)', 'Quick gender classification (boy / girl)', 'Schnelle Geschlechtsbestimmung')}
             >
               <span className="text-xs">👦👧</span>
@@ -836,7 +836,7 @@ export const StudentsView: React.FC = () => {
                 setSelectedGroupDay('all');
                 setStudentSortBy('name');
               }}
-              className="min-h-[44px] px-2 py-1.5 bg-surface-hover hover:bg-surface-border border border-surface-border text-text-main rounded-lg text-xs font-bold transition-all cursor-pointer shrink-0"
+              className=" px-2 py-1.5 bg-surface-hover hover:bg-surface-border border border-surface-border text-text-main rounded-lg text-xs font-bold transition-all cursor-pointer shrink-0"
               title={t('students_reset_filters')}
             >
               {t('students_reset_filters')}
@@ -852,7 +852,7 @@ export const StudentsView: React.FC = () => {
           <select
             value={selectedGroupDay}
             onChange={(e) => setSelectedGroupDay(e.target.value)}
-            className="min-h-[44px] w-full bg-surface border border-surface-border text-text-main text-xs font-bold rounded-lg px-3 py-1.5 appearance-none focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary shadow-2xs cursor-pointer"
+            className=" w-full bg-surface border border-surface-border text-text-main text-xs font-bold rounded-lg px-3 py-1.5 appearance-none focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary shadow-2xs cursor-pointer"
           >
             <option value="all">{t('students_all_days') || 'All Days'}</option>
             <option value="today">{t('students_today') || 'Today'} ({GERMAN_WEEKDAYS.find(w => w.dayNum === new Date().getDay())?.short})</option>
@@ -884,7 +884,7 @@ export const StudentsView: React.FC = () => {
             <button
               type="button"
               onClick={() => setIsBulkWhatsAppQueueOpen(true)}
-              className="min-h-[44px] px-3 py-1.5 bg-primary hover:bg-primary-hover text-white rounded-lg text-xs font-black shadow-xs flex items-center gap-1.5 transition-all cursor-pointer active:scale-95"
+              className=" px-3 py-1.5 bg-primary hover:bg-primary-hover text-white rounded-lg text-xs font-black shadow-xs flex items-center gap-1.5 transition-all cursor-pointer active:scale-95"
             >
               <Flame className="w-3.5 h-3.5 text-amber-300" />
               <span>{_t('طابور إرسال واتساب ⚡', 'WhatsApp Queue ⚡', 'WhatsApp-Warteschlange ⚡')}</span>
@@ -896,7 +896,7 @@ export const StudentsView: React.FC = () => {
                 setBulkMoveTargetGroupId(activeGroups[0]?.id || ''); // P2-1: never default to an archived/deleted group
                 setIsBulkMoveModalOpen(true);
               }}
-              className="min-h-[44px] px-3 py-1.5 bg-primary hover:bg-primary-hover text-white rounded-lg text-xs font-bold shadow-xs flex items-center gap-1.5 transition-all cursor-pointer active:scale-95"
+              className=" px-3 py-1.5 bg-primary hover:bg-primary-hover text-white rounded-lg text-xs font-bold shadow-xs flex items-center gap-1.5 transition-all cursor-pointer active:scale-95"
             >
               <ArrowRightLeft className="w-3.5 h-3.5" />
               <span>{_t('نقل الطلاب المحددين إلى مجموعة', 'Move Selected to Group', 'In Gruppe verschieben')}</span>
@@ -910,7 +910,7 @@ export const StudentsView: React.FC = () => {
                   setSelectedStudentIds([]);
                 }
               }}
-              className="min-h-[44px] px-3 py-1.5 bg-primary hover:bg-primary-hover text-white rounded-lg text-xs font-bold shadow-xs flex items-center gap-1.5 transition-all cursor-pointer active:scale-95"
+              className=" px-3 py-1.5 bg-primary hover:bg-primary-hover text-white rounded-lg text-xs font-bold shadow-xs flex items-center gap-1.5 transition-all cursor-pointer active:scale-95"
             >
               <Trash2 className="w-3.5 h-3.5" />
               <span>{_t('حذف المحددين', 'Delete Selected', 'Ausgewählte löschen')}</span>
@@ -919,7 +919,7 @@ export const StudentsView: React.FC = () => {
             <button
               type="button"
               onClick={() => setSelectedStudentIds([])}
-              className="min-h-[44px] px-2.5 py-1.5 bg-surface hover:bg-surface-hover text-text-muted hover:text-text-main rounded-lg text-xs font-bold border border-surface-border transition-all cursor-pointer"
+              className=" px-2.5 py-1.5 bg-surface hover:bg-surface-hover text-text-muted hover:text-text-main rounded-lg text-xs font-bold border border-surface-border transition-all cursor-pointer"
             >
               {_t('إلغاء التحديد', 'Deselect All', 'Abbrechen')}
             </button>
@@ -941,7 +941,7 @@ export const StudentsView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setIsAddStudentModalOpen(true)}
-                className="min-h-[44px] mt-2 px-3 py-1.5 bg-primary hover:bg-primary-hover text-white font-bold text-xs rounded-lg shadow-xs transition-all inline-flex items-center gap-1.5 cursor-pointer active:scale-95 hover:shadow-lg hover:shadow-primary/30"
+                className=" mt-2 px-3 py-1.5 bg-primary hover:bg-primary-hover text-white font-bold text-xs rounded-lg shadow-xs transition-all inline-flex items-center gap-1.5 cursor-pointer active:scale-95 hover:shadow-lg hover:shadow-primary/30"
               >
                 <UserPlus className="w-3.5 h-3.5" />
                 <span>{t('students_add_student')}</span>
@@ -968,7 +968,7 @@ export const StudentsView: React.FC = () => {
                     setSelectedStudentTab('overview');
                   }}
                 >
-                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5 min-w-0 flex-1">
                     {/* Multi-select checkbox */}
                     <button
                       type="button"
@@ -980,7 +980,7 @@ export const StudentsView: React.FC = () => {
                             : [...prev, student.id]
                         );
                       }}
-                      className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center p-1 text-text-muted hover:text-primary transition-colors cursor-pointer shrink-0"
+                      className=" inline-flex items-center justify-center p-1 text-text-muted hover:text-primary transition-colors cursor-pointer shrink-0"
                       title={isSelected ? _t('إلغاء التحديد', 'Deselect', 'Abwählen') : _t('تحديد الطالب', 'Select student', 'Schüler auswählen')}
                     >
                       {isSelected ? (
@@ -1066,7 +1066,7 @@ export const StudentsView: React.FC = () => {
                               e.stopPropagation();
                               setSelectedGroup(studentGroup);
                             }}
-                            dir="auto" className="min-h-[44px] font-extrabold text-text-main hover:text-primary hover:underline bg-surface-hover border border-surface-border px-1.5 py-1 rounded text-[9px] break-words text-start min-w-0 cursor-pointer transition-colors"
+                            dir="auto" className=" font-extrabold text-text-main hover:text-primary hover:underline bg-surface-hover border border-surface-border px-1.5 py-1 rounded text-[9px] break-words text-start min-w-0 cursor-pointer transition-colors"
                             title={_t('انقر لفتح قائمة وبيانات المجموعة', 'Click to open group details & profile', 'Klicken, um Gruppendetails zu öffnen')}
                           >
                             {studentGroup.name}
@@ -1111,7 +1111,7 @@ export const StudentsView: React.FC = () => {
                           e.stopPropagation();
                           setActiveMenuId(activeMenuId === `student_${student.id}` ? null : `student_${student.id}`);
                         }}
-                        className={`min-h-[44px] min-w-[44px] inline-flex items-center justify-center p-2 rounded-lg text-text-muted/70 hover:text-text-main transition-all hover:bg-surface-hover cursor-pointer ${
+                        className={` inline-flex items-center justify-center p-2 rounded-lg text-text-muted/70 hover:text-text-main transition-all hover:bg-surface-hover cursor-pointer ${
                           activeMenuId === `student_${student.id}` ? 'bg-surface-hover text-text-main' : ''
                         }`}
                         title={t('auto_options')}
@@ -1142,7 +1142,7 @@ export const StudentsView: React.FC = () => {
                                 setSelectedStudentTab('overview');
                                 setActiveMenuId(null);
                               }}
-                              className="min-h-[44px] w-full px-4 py-2 text-xs font-bold text-text-main hover:bg-surface-hover flex items-center gap-2.5 cursor-pointer text-left rtl:text-right"
+                              className=" w-full px-4 py-2 text-xs font-bold text-text-main hover:bg-surface-hover flex items-center gap-2.5 cursor-pointer text-left rtl:text-right"
                             >
                               <User className="w-4 h-4 text-primary" />
                               <span>{t('auto_view_profile')}</span>
@@ -1157,7 +1157,7 @@ export const StudentsView: React.FC = () => {
                                 setTargetGroupIdForMove(activeGroups.some(g => g.id === student.groupId) ? student.groupId : (student.groupId ? '' : (activeGroups[0]?.id || ''))); // P2-1
                                 setActiveMenuId(null);
                               }}
-                              className="min-h-[44px] w-full px-4 py-2 text-xs font-bold text-primary hover:bg-primary-soft flex items-center gap-2.5 cursor-pointer text-left rtl:text-right"
+                              className=" w-full px-4 py-2 text-xs font-bold text-primary hover:bg-primary-soft flex items-center gap-2.5 cursor-pointer text-left rtl:text-right"
                             >
                               <ArrowRightLeft className="w-4 h-4 text-primary" />
                               <span>{_t('نقل إلى مجموعة / فصل آخر', 'Move to Another Group', 'In andere Gruppe verschieben')}</span>
@@ -1172,7 +1172,7 @@ export const StudentsView: React.FC = () => {
                                 setSelectedStudentTab('attendance');
                                 setActiveMenuId(null);
                               }}
-                              className="min-h-[44px] w-full px-4 py-2 text-xs font-bold text-text-main hover:bg-surface-hover flex items-center gap-2.5 cursor-pointer text-left rtl:text-right"
+                              className=" w-full px-4 py-2 text-xs font-bold text-text-main hover:bg-surface-hover flex items-center gap-2.5 cursor-pointer text-left rtl:text-right"
                             >
                               <FileText className="w-4 h-4 text-primary" />
                               <span>{t('auto_check_attendance')}</span>
@@ -1187,7 +1187,7 @@ export const StudentsView: React.FC = () => {
                                 setSelectedStudentTab('scores');
                                 setActiveMenuId(null);
                               }}
-                              className="min-h-[44px] w-full px-4 py-2 text-xs font-bold text-text-main hover:bg-surface-hover flex items-center gap-2.5 cursor-pointer text-left rtl:text-right"
+                              className=" w-full px-4 py-2 text-xs font-bold text-text-main hover:bg-surface-hover flex items-center gap-2.5 cursor-pointer text-left rtl:text-right"
                             >
                               <Award className="w-4 h-4 text-primary" />
                               <span>{t('auto_scores_homework')}</span>
@@ -1202,7 +1202,7 @@ export const StudentsView: React.FC = () => {
                                 setSelectedStudentTab('payments');
                                 setActiveMenuId(null);
                               }}
-                              className="min-h-[44px] w-full px-4 py-2 text-xs font-bold text-text-main hover:bg-surface-hover flex items-center gap-2.5 cursor-pointer text-left rtl:text-right"
+                              className=" w-full px-4 py-2 text-xs font-bold text-text-main hover:bg-surface-hover flex items-center gap-2.5 cursor-pointer text-left rtl:text-right"
                             >
                               <DollarSign className="w-4 h-4 text-primary" />
                               <span>{t('auto_payment_history')}</span>
@@ -1217,7 +1217,7 @@ export const StudentsView: React.FC = () => {
                                 setSelectedStudentTab('recordings');
                                 setActiveMenuId(null);
                               }}
-                              className="min-h-[44px] w-full px-4 py-2 text-xs font-bold text-text-main hover:bg-surface-hover flex items-center gap-2.5 cursor-pointer text-left rtl:text-right"
+                              className=" w-full px-4 py-2 text-xs font-bold text-text-main hover:bg-surface-hover flex items-center gap-2.5 cursor-pointer text-left rtl:text-right"
                             >
                               <Video className="w-4 h-4 text-primary" />
                               <span>{_t('تسجيلات الحصص', 'Lesson Recordings', 'Aufnahmen')}</span>
@@ -1241,7 +1241,7 @@ export const StudentsView: React.FC = () => {
                                         e.stopPropagation();
                                         setActiveMenuId(null);
                                       }}
-                                      className="min-h-[44px] w-full px-4 py-2 text-xs font-bold text-text-main hover:bg-surface-hover flex items-center gap-2.5 cursor-pointer text-left rtl:text-right"
+                                      className=" w-full px-4 py-2 text-xs font-bold text-text-main hover:bg-surface-hover flex items-center gap-2.5 cursor-pointer text-left rtl:text-right"
                                     >
                                       <Send className="w-4 h-4 text-primary" />
                                       <span>
@@ -1259,7 +1259,7 @@ export const StudentsView: React.FC = () => {
                                         e.stopPropagation();
                                         setActiveMenuId(null);
                                       }}
-                                      className="min-h-[44px] w-full px-4 py-2 text-xs font-bold text-text-main hover:bg-surface-hover flex items-center gap-2.5 cursor-pointer text-left rtl:text-right"
+                                      className=" w-full px-4 py-2 text-xs font-bold text-text-main hover:bg-surface-hover flex items-center gap-2.5 cursor-pointer text-left rtl:text-right"
                                     >
                                       <Phone className="w-4 h-4 text-primary" />
                                       <span>{t('auto_call_phone')}</span>
@@ -1283,7 +1283,7 @@ export const StudentsView: React.FC = () => {
                                 });
                                 setActiveMenuId(null);
                               }}
-                              className="min-h-[44px] w-full px-4 py-2 text-xs font-bold text-primary hover:bg-primary-soft flex items-center gap-2.5 cursor-pointer text-left rtl:text-right"
+                              className=" w-full px-4 py-2 text-xs font-bold text-primary hover:bg-primary-soft flex items-center gap-2.5 cursor-pointer text-left rtl:text-right"
                             >
                               <Trash2 className="w-4 h-4 text-primary" />
                               <span>{t('auto_delete_archive')}</span>
@@ -1331,7 +1331,7 @@ export const StudentsView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setIsAddGroupModalOpen(true)}
-                className="min-h-[44px] mt-3 px-4 py-2 bg-primary hover:bg-primary-hover text-white font-bold text-xs rounded-xl shadow-xs transition-all inline-flex items-center gap-1.5 cursor-pointer"
+                className=" mt-3 px-4 py-2 bg-primary hover:bg-primary-hover text-white font-bold text-xs rounded-xl shadow-xs transition-all inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <Plus className="w-4 h-4" />
                 <span>{t('students_add_group')}</span>
@@ -1365,7 +1365,7 @@ export const StudentsView: React.FC = () => {
                     : 'hover:shadow-xs active:scale-[0.99] active:bg-surface-hover z-0'
                 }`}
               >
-                <div className="flex items-center gap-2.5 min-w-0">
+                <div className="flex items-center gap-1.5 min-w-0">
                   <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-lg flex items-center justify-center shrink-0 border transition-all bg-primary-soft border-primary-border text-primary">
                     {group.type === 'online' ? <Video className="w-4 h-4" /> : <MapPin className="w-4 h-4" />}
                   </div>
@@ -1392,7 +1392,7 @@ export const StudentsView: React.FC = () => {
                             setSelectedGroup(group);
                             setSelectedGroupInitialTab('recordings');
                           }}
-                          className="min-h-[44px] min-w-[44px] justify-center font-bold text-primary bg-primary-soft border border-primary-border px-2 py-0.2 rounded text-[9px] inline-flex items-center gap-1 cursor-pointer hover:bg-primary-soft/80 transition-all shrink-0"
+                          className=" justify-center font-bold text-primary bg-primary-soft border border-primary-border px-2 py-0.2 rounded text-[9px] inline-flex items-center gap-1 cursor-pointer hover:bg-primary-soft/80 transition-all shrink-0"
                           title={_t('عرض تسجيلات المجموعة', 'View Group Recordings', 'Aufnahmen der Gruppe anzeigen')}
                         >
                           <Video className="w-2.5 h-2.5 text-primary" />
@@ -1427,7 +1427,7 @@ export const StudentsView: React.FC = () => {
                         e.stopPropagation();
                         setActiveMenuId(activeMenuId === `group_${group.id}` ? null : `group_${group.id}`);
                       }}
-                      className={`min-h-[44px] min-w-[44px] inline-flex items-center justify-center p-2 rounded-lg text-text-muted/70 hover:text-text-main transition-all hover:bg-surface-hover cursor-pointer ${
+                      className={` inline-flex items-center justify-center p-2 rounded-lg text-text-muted/70 hover:text-text-main transition-all hover:bg-surface-hover cursor-pointer ${
                         activeMenuId === `group_${group.id}` ? 'bg-surface-hover text-text-main' : ''
                       }`}
                       title={t('auto_options')}
@@ -1457,7 +1457,7 @@ export const StudentsView: React.FC = () => {
                               setSelectedGroupInitialTab('details');
                               setActiveMenuId(null);
                             }}
-                            className="min-h-[44px] w-full px-4 py-2 text-xs font-bold text-text-main hover:bg-surface-hover flex items-center gap-2.5 cursor-pointer text-left rtl:text-right"
+                            className=" w-full px-4 py-2 text-xs font-bold text-text-main hover:bg-surface-hover flex items-center gap-2.5 cursor-pointer text-left rtl:text-right"
                           >
                             <User className="w-4 h-4 text-primary" />
                             <span>{t('auto_view_details')}</span>
@@ -1471,7 +1471,7 @@ export const StudentsView: React.FC = () => {
                               setSelectedGroupInitialTab('recordings');
                               setActiveMenuId(null);
                             }}
-                            className="min-h-[44px] w-full px-4 py-2 text-xs font-bold text-text-main hover:bg-surface-hover flex items-center gap-2.5 cursor-pointer text-left rtl:text-right"
+                            className=" w-full px-4 py-2 text-xs font-bold text-text-main hover:bg-surface-hover flex items-center gap-2.5 cursor-pointer text-left rtl:text-right"
                           >
                             <Video className="w-4 h-4 text-primary" />
                             <span>{_t('تسجيلات الحصص', 'Lesson Recordings', 'Aufnahmen')} ({groupRecordingsCount})</span>
@@ -1487,7 +1487,7 @@ export const StudentsView: React.FC = () => {
                               setGroupToClearStudents(group);
                               setActiveMenuId(null);
                             }}
-                            className="min-h-[44px] w-full px-4 py-2 text-xs font-bold text-primary hover:bg-primary-soft flex items-center gap-2.5 cursor-pointer text-left rtl:text-right"
+                            className=" w-full px-4 py-2 text-xs font-bold text-primary hover:bg-primary-soft flex items-center gap-2.5 cursor-pointer text-left rtl:text-right"
                           >
                             <UserX className="w-4 h-4 text-primary" />
                             <span>{_t('مسح طلاب المجموعة', 'Delete Group Students', 'Schüler der Gruppe löschen')} ({count})</span>
@@ -1504,7 +1504,7 @@ export const StudentsView: React.FC = () => {
                               });
                               setActiveMenuId(null);
                             }}
-                            className="min-h-[44px] w-full px-4 py-2 text-xs font-bold text-primary hover:bg-primary-soft flex items-center gap-2.5 cursor-pointer text-left rtl:text-right"
+                            className=" w-full px-4 py-2 text-xs font-bold text-primary hover:bg-primary-soft flex items-center gap-2.5 cursor-pointer text-left rtl:text-right"
                           >
                             <Trash2 className="w-4 h-4 text-primary" />
                             <span>{t('auto_delete_archive')}</span>
@@ -1541,7 +1541,7 @@ export const StudentsView: React.FC = () => {
       {activeSegment === 'summary' && (
         <div className="space-y-2 sm:space-y-2.5 animate-fade-in text-xs select-none">
           {/* 3 Unified Visual Ratio Bars inside a single sleek widget */}
-          <div className="p-3 rounded-2xl bg-surface border border-surface-border shadow-2xs divide-y divide-surface-border/60 space-y-2.5">
+          <div className="p-2.5 rounded-2xl bg-surface border border-surface-border shadow-2xs divide-y divide-surface-border/60 space-y-2.5">
             {/* 1. Groups vs Private Visual Bar */}
             <div className="pt-0.5 space-y-1.5">
               <div className="flex items-center justify-between text-[11px] font-bold">
@@ -1628,7 +1628,7 @@ export const StudentsView: React.FC = () => {
           </div>
 
           {/* Grade Breakdown (كام واحد في كام جريد + تفاصيل الأونلاين والأوفلاين) */}
-          <div className="p-2.5 sm:p-3 rounded-xl bg-surface border border-surface-border shadow-2xs space-y-2">
+          <div className="p-2 rounded-xl bg-surface border border-surface-border shadow-2xs space-y-2">
             <div className="flex items-center justify-between">
               <h3 className="text-xs font-black text-text-main flex items-center gap-1.5 min-w-0">
                 <GraduationCap className="w-4 h-4 text-primary shrink-0" />
@@ -1654,7 +1654,7 @@ export const StudentsView: React.FC = () => {
                         setSelectedGrade(gradeName);
                         setActiveSegment('students');
                       }}
-                      className="min-w-[44px] min-h-[44px] p-2 sm:p-2.5 rounded-xl bg-surface-hover/60 hover:bg-surface-hover border border-surface-border/70 transition-all cursor-pointer flex flex-col gap-1.5 group active:scale-[0.99]"
+                      className=" p-2 rounded-xl bg-surface-hover/60 hover:bg-surface-hover border border-surface-border/70 transition-all cursor-pointer flex flex-col gap-1.5 group active:scale-[0.99]"
                       title={_t(`انقر لعرض طلاب ${gradeName}`, `Click to view students in ${gradeName}`, `Klicken, um Schüler anzuzeigen`)}
                     >
                       <div className="flex items-center justify-between gap-1 text-xs">
@@ -1706,7 +1706,7 @@ export const StudentsView: React.FC = () => {
             <button
               type="button"
               onClick={() => setIsGenderAssignModalOpen(true)}
-              className="min-h-[44px] text-primary hover:underline font-bold text-[10.5px] flex items-center gap-1 cursor-pointer"
+              className=" text-primary hover:underline font-bold text-[10.5px] flex items-center gap-1 cursor-pointer"
             >
               <span>👦👧</span>
               <span>{_t('تعديل تصنيف الجنس', 'Manage Gender Classification', 'Geschlecht verwalten')}</span>
@@ -1766,7 +1766,7 @@ export const StudentsView: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => handleRestoreStudent(student)}
-                        className="min-h-[44px] px-2.5 py-1.5 bg-primary-soft hover:bg-primary-soft/80 text-primary rounded-xl text-xs font-bold transition-all flex items-center gap-1 cursor-pointer"
+                        className=" px-2.5 py-1.5 bg-primary-soft hover:bg-primary-soft/80 text-primary rounded-xl text-xs font-bold transition-all flex items-center gap-1 cursor-pointer"
                         title={t('students_restore')}
                       >
                         <RotateCcw className="w-3.5 h-3.5" />
@@ -1782,7 +1782,7 @@ export const StudentsView: React.FC = () => {
                             name: student.name
                           });
                         }}
-                        className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center p-1.5 bg-primary-soft hover:bg-primary-soft/80 text-primary rounded-xl transition-all cursor-pointer"
+                        className=" inline-flex items-center justify-center p-1.5 bg-primary-soft hover:bg-primary-soft/80 text-primary rounded-xl transition-all cursor-pointer"
                         title={t('delete')}
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -1845,7 +1845,7 @@ export const StudentsView: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => handleRestoreGroup(group)}
-                      className="min-h-[44px] px-2.5 py-1.5 bg-primary-soft hover:bg-primary-soft/80 text-primary rounded-xl text-xs font-bold transition-all flex items-center gap-1 cursor-pointer"
+                      className=" px-2.5 py-1.5 bg-primary-soft hover:bg-primary-soft/80 text-primary rounded-xl text-xs font-bold transition-all flex items-center gap-1 cursor-pointer"
                       title={t('students_restore')}
                     >
                       <RotateCcw className="w-3.5 h-3.5" />
@@ -1861,7 +1861,7 @@ export const StudentsView: React.FC = () => {
                           name: group.name
                         });
                       }}
-                      className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center p-1.5 bg-primary-soft hover:bg-primary-soft/80 text-primary rounded-xl transition-all cursor-pointer"
+                      className=" inline-flex items-center justify-center p-1.5 bg-primary-soft hover:bg-primary-soft/80 text-primary rounded-xl transition-all cursor-pointer"
                       title={t('delete')}
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -1991,7 +1991,7 @@ export const StudentsView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setStudentToMove(null)}
-                className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center p-1 text-text-muted hover:text-text-main rounded-lg cursor-pointer"
+                className=" inline-flex items-center justify-center p-1 text-text-muted hover:text-text-main rounded-lg cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -2005,7 +2005,7 @@ export const StudentsView: React.FC = () => {
                 <select
                   value={targetGroupIdForMove}
                   onChange={(e) => setTargetGroupIdForMove(e.target.value)}
-                  className="min-h-[44px] w-full px-3 py-2.5 bg-surface border border-surface-border rounded-xl text-xs font-bold text-text-main focus:outline-none focus:ring-2 focus:ring-primary/40 cursor-pointer"
+                  className=" w-full px-3 py-2.5 bg-surface border border-surface-border rounded-xl text-xs font-bold text-text-main focus:outline-none focus:ring-2 focus:ring-primary/40 cursor-pointer"
                 >
                   <option value="">{_t('-- بدون مجموعة --', '-- No Group --', '-- Keine Gruppe --')}</option>
                   {activeGroups.map(g => (
@@ -2030,7 +2030,7 @@ export const StudentsView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setStudentToMove(null)}
-                className="min-h-[44px] px-3.5 py-2 text-xs font-bold text-text-muted hover:text-text-main rounded-xl border border-surface-border hover:bg-surface-hover transition-colors cursor-pointer"
+                className=" px-3.5 py-2 text-xs font-bold text-text-muted hover:text-text-main rounded-xl border border-surface-border hover:bg-surface-hover transition-colors cursor-pointer"
               >
                 {_t('إلغاء', 'Cancel', 'Abbrechen')}
               </button>
@@ -2039,7 +2039,7 @@ export const StudentsView: React.FC = () => {
                 onClick={() => {
                   if (moveStudent(studentToMove.id, targetGroupIdForMove || '')) setStudentToMove(null); // S8-78; refusal keeps modal open
                 }}
-                className="min-h-[44px] px-4 py-2 bg-primary hover:bg-primary-hover text-white rounded-xl text-xs font-black shadow-sm flex items-center gap-1.5 transition-transform active:scale-95 cursor-pointer"
+                className=" px-4 py-2 bg-primary hover:bg-primary-hover text-white rounded-xl text-xs font-black shadow-sm flex items-center gap-1.5 transition-transform active:scale-95 cursor-pointer"
               >
                 <ArrowRightLeft className="w-4 h-4" />
                 <span>{_t('تأكيد النقل', 'Confirm Move', 'Verschieben bestätigen')}</span>
@@ -2068,7 +2068,7 @@ export const StudentsView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setIsBulkMoveModalOpen(false)}
-                className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center p-1 text-text-muted hover:text-text-main rounded-lg cursor-pointer"
+                className=" inline-flex items-center justify-center p-1 text-text-muted hover:text-text-main rounded-lg cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -2082,7 +2082,7 @@ export const StudentsView: React.FC = () => {
                 <select
                   value={bulkMoveTargetGroupId}
                   onChange={(e) => setBulkMoveTargetGroupId(e.target.value)}
-                  className="min-h-[44px] w-full px-3 py-2.5 bg-surface border border-surface-border rounded-xl text-xs font-bold text-text-main focus:outline-none focus:ring-2 focus:ring-primary/40 cursor-pointer"
+                  className=" w-full px-3 py-2.5 bg-surface border border-surface-border rounded-xl text-xs font-bold text-text-main focus:outline-none focus:ring-2 focus:ring-primary/40 cursor-pointer"
                 >
                   <option value="">{_t('-- بدون مجموعة --', '-- No Group --', '-- Keine Gruppe --')}</option>
                   {activeGroups.map(g => (
@@ -2112,7 +2112,7 @@ export const StudentsView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setIsBulkMoveModalOpen(false)}
-                className="min-h-[44px] px-3.5 py-2 text-xs font-bold text-text-muted hover:text-text-main rounded-xl border border-surface-border hover:bg-surface-hover transition-colors cursor-pointer"
+                className=" px-3.5 py-2 text-xs font-bold text-text-muted hover:text-text-main rounded-xl border border-surface-border hover:bg-surface-hover transition-colors cursor-pointer"
               >
                 {_t('إلغاء', 'Cancel', 'Abbrechen')}
               </button>
@@ -2124,7 +2124,7 @@ export const StudentsView: React.FC = () => {
                     setIsBulkMoveModalOpen(false);
                   }
                 }}
-                className="min-h-[44px] px-4 py-2 bg-primary hover:bg-primary-hover text-white rounded-xl text-xs font-black shadow-sm flex items-center gap-1.5 transition-transform active:scale-95 cursor-pointer"
+                className=" px-4 py-2 bg-primary hover:bg-primary-hover text-white rounded-xl text-xs font-black shadow-sm flex items-center gap-1.5 transition-transform active:scale-95 cursor-pointer"
               >
                 <ArrowRightLeft className="w-4 h-4" />
                 <span>{_t(`نقل (${selectedStudentIds.length}) طالب`, `Move (${selectedStudentIds.length}) students`, `(${selectedStudentIds.length}) Schüler verschieben`)}</span>
@@ -2155,7 +2155,7 @@ export const StudentsView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setGroupToClearStudents(null)}
-                className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center p-1 text-text-muted hover:text-text-main rounded-lg cursor-pointer"
+                className=" inline-flex items-center justify-center p-1 text-text-muted hover:text-text-main rounded-lg cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -2185,7 +2185,7 @@ export const StudentsView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setGroupToClearStudents(null)}
-                className="min-h-[44px] px-3.5 py-2 text-xs font-bold text-text-muted hover:text-text-main rounded-xl border border-surface-border hover:bg-surface-hover transition-colors cursor-pointer"
+                className=" px-3.5 py-2 text-xs font-bold text-text-muted hover:text-text-main rounded-xl border border-surface-border hover:bg-surface-hover transition-colors cursor-pointer"
               >
                 {_t('إلغاء', 'Cancel', 'Abbrechen')}
               </button>
@@ -2195,7 +2195,7 @@ export const StudentsView: React.FC = () => {
                   deleteStudentsByGroup(groupToClearStudents.id);
                   setGroupToClearStudents(null);
                 }}
-                className="min-h-[44px] px-4 py-2 bg-primary hover:bg-primary-hover text-white rounded-xl text-xs font-black shadow-sm flex items-center gap-1.5 transition-transform active:scale-95 cursor-pointer"
+                className=" px-4 py-2 bg-primary hover:bg-primary-hover text-white rounded-xl text-xs font-black shadow-sm flex items-center gap-1.5 transition-transform active:scale-95 cursor-pointer"
               >
                 <Trash2 className="w-4 h-4" />
                 <span>{_t('تأكيد مسح الطلاب', 'Confirm Delete Students', 'Schüler löschen')}</span>

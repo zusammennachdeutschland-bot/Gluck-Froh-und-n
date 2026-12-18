@@ -69,16 +69,16 @@ export const SyncHeaderButton: React.FC<SyncHeaderButtonProps> = ({
     : _t('سحابة الواجبات غير متاحة', 'Homework cloud unavailable', 'Hausaufgaben-Cloud nicht verfügbar');
 
   const badgeStyles = isSyncing
-    ? 'bg-blue-500/10 text-blue-700 border-blue-300/80 dark:bg-blue-900/30 dark:text-blue-300 dark:border-blue-700/60'
+    ? 'bg-primary-soft text-primary border-primary-border'
     : isP2PConnected
-    ? 'bg-emerald-500/10 text-emerald-700 border-emerald-300/80 dark:bg-emerald-900/30 dark:text-emerald-300 dark:border-emerald-700/60'
-    : 'bg-slate-500/10 text-slate-600 border-slate-300/80 dark:bg-slate-800/50 dark:text-slate-300 dark:border-slate-700/60';
+    ? 'bg-primary-soft text-primary border-primary-border'
+    : 'bg-surface-hover text-text-muted border-surface-border';
 
   const dotStyles = isSyncing
-    ? 'bg-blue-500 animate-pulse'
+    ? 'bg-primary animate-pulse'
     : isP2PConnected
-    ? 'bg-emerald-500 shadow-xs shadow-emerald-500/50'
-    : 'bg-slate-400 dark:bg-slate-500';
+    ? 'bg-primary shadow-xs'
+    : 'bg-text-muted/50';
 
   return (
     <motion.button
@@ -97,7 +97,7 @@ export const SyncHeaderButton: React.FC<SyncHeaderButtonProps> = ({
       {/* Indicator Dot / Spinner */}
       <div className="relative flex items-center justify-center shrink-0">
         {isSyncing ? (
-          <RefreshCw className="w-3.5 h-3.5 animate-spin text-blue-600 dark:text-blue-400" />
+          <RefreshCw className="w-3.5 h-3.5 animate-spin text-primary" />
         ) : (
           <span className={`w-2 h-2 rounded-full ${isOpen ? 'bg-white' : dotStyles}`} />
         )}
@@ -105,20 +105,20 @@ export const SyncHeaderButton: React.FC<SyncHeaderButtonProps> = ({
 
       {/* Wifi / Cloud Icon */}
       {isSyncing ? null : isP2PConnected ? (
-        <Wifi className={`w-3 h-3 ${isOpen ? 'text-white' : 'text-emerald-600 dark:text-emerald-400'}`} />
+        <Wifi className={`w-3 h-3 ${isOpen ? 'text-white' : 'text-primary'}`} />
       ) : (
-        <Cloud className={`w-3 h-3 ${isOpen ? 'text-white/80' : 'text-slate-500 dark:text-slate-400'}`} />
+        <Cloud className={`w-3 h-3 ${isOpen ? 'text-white/80' : 'text-text-muted'}`} />
       )}
 
       {/* Combined pending changes or connected count badge */}
       {(pendingP2PChanges > 0 || pendingHwCount > 0) && (
-        <span className="bg-amber-500 text-white font-black text-[9px] px-1 py-0.2 rounded-full font-mono shrink-0">
+        <span className="bg-primary text-primary-fg font-black text-[9px] px-1 py-0.2 rounded-full font-mono shrink-0">
           {pendingP2PChanges + pendingHwCount}
         </span>
       )}
 
       {connectedCount > 0 && (
-        <span className="bg-emerald-600 text-white font-black text-[9px] px-1 py-0.2 rounded-full font-mono shrink-0">
+        <span className="bg-primary text-primary-fg font-black text-[9px] px-1 py-0.2 rounded-full font-mono shrink-0">
           {connectedCount}
         </span>
       )}
