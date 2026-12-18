@@ -73,7 +73,7 @@ import {
   getUpcomingGroupSchedule
 } from '../utils/scheduleUtils';
 import { isLessonEffectivelyPaidForStudent, resolveLessonCycleNumber, getLessonSessionNumber, resolveTaughtTodayTopic, isLessonTopicLeakedFromTeacherNotes } from '../utils/lessonUtils';
-import { calculateDuePaymentCycles, expandPaidLessonIdsToCycles, getStudentCyclePricing, isLessonBeforeStudentJoinedGroup } from '../utils/paymentUtils';
+import { applyAdvanceCreditCoverage, calculateDuePaymentCycles, expandPaidLessonIdsToCycles, getStudentCyclePricing, isLessonBeforeStudentJoinedGroup } from '../utils/paymentUtils';
 import { formatTime, normalizeDateToISO, parseTime } from '../utils/timeUtils';
 import { publishParentPortalSnapshot } from '../shared/parentPortalService';
 import { recordFirestoreRead } from '../shared/firestoreReadFreshness';
@@ -222,6 +222,46 @@ export function filterPortalHomeworkRows<
   T extends { title: string; writtenText: string }
 >(rows: T[]): T[] {
   return (rows || []).filter((r) => !isPlaceholderHomeworkRow(r.title, r.writtenText));
+}
+
+/**
+ * Comparison-only normalization for the homework title/body dedupe below:
+ * trim, collapse whitespace, drop tatweel + Arabic diacritics and trailing
+ * punctuation. Two texts that differ ONLY by those are the same homework
+ * text written twice; genuinely different texts never normalize equal.
+ */
+export function normalizePortalHomeworkText(value: string): string {
+  return String(value || '')
+    .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/[.!?؟،,;؛:…]+$/u, '')
+    .trim()
+    .toLowerCase();
+}
+
+/**
+ * The report save writes the SAME homework text into homeworkTitle,
+ * homeworkDescription and arabicHomeworkRequired (LessonControlModal), so
+ * a snapshot row's title and writtenText are usually identical and the
+ * portal rendered the text twice — bold title, then body (Abdo screenshot
+ * 2026-12-18). Collapse an equal pair to ONE copy: the body (regular
+ * weight) stays, the title clears; the page still shows date/status.
+ * Distinct title+body both survive; an empty side stays empty.
+ * Applied in the snapshot builder (future snapshots are clean) AND in the
+ * portal page render (already-published snapshots heal on deploy, no
+ * republish tap needed).
+ */
+export function dedupePortalHomeworkText(
+  title: string,
+  writtenText: string
+): { title: string; writtenText: string } {
+  const t = String(title || '').trim();
+  const w = String(writtenText || '').trim();
+  if (t && w && normalizePortalHomeworkText(t) === normalizePortalHomeworkText(w)) {
+    return { title: '', writtenText: w };
+  }
+  return { title: t, writtenText: w };
 }
 
 /** Overall performance level → 1-5 (for the level trend). */
@@ -527,15 +567,27 @@ export function buildParentPortalSnapshotForStudent(
   const reportedAsc = studentLessons
     .filter(isEligibleReportedLesson)
     .sort((a, b) => (lessonKey(a) < lessonKey(b) ? -1 : lessonKey(a) > lessonKey(b) ? 1 : 0));
+  // FIX165-G (09 P3): one row per online assignment — the same
+  // assignment re-attached in consecutive reports emitted duplicate
+  // rows that ate the 5-row cap. withHomework is newest-first, so
+  // keeping the first occurrence keeps the latest re-assignment.
+  const seenHomeworkAssignmentIds = new Set<string>();
   for (const l of withHomework) {
     const writtenText = String(
       l.report?.arabicHomeworkRequired || l.report?.homeworkDescription || ''
     ).trim();
     if (!writtenText) continue;
+    const rowAssignmentId = l.report?.onlineHomeworkAssignmentId
+      ? String(l.report.onlineHomeworkAssignmentId)
+      : null;
     const title = String(
       l.report?.onlineHomeworkTitle || l.report?.homeworkTitle || l.title || 'Hausaufgabe'
     );
     if (isPlaceholderHomeworkRow(title, writtenText)) continue;
+    if (rowAssignmentId) {
+      if (seenHomeworkAssignmentIds.has(rowAssignmentId)) continue;
+      seenHomeworkAssignmentIds.add(rowAssignmentId);
+    }
     // S7-21: the checking lesson is the next eligible lesson the student
     // did NOT miss AND that actually recorded a done/grade for them.
     // Absent at the first checking lesson used to freeze the row Pending
@@ -549,12 +601,15 @@ export function buildParentPortalSnapshotForStudent(
           x.report?.studentHomeworkDone?.[student.id] === 'no' ||
           validGrade(x.report?.studentHomeworkGrade?.[student.id]) !== null)
     );
+    // Title == written text (the common report-save shape) publishes ONE
+    // copy — see dedupePortalHomeworkText.
+    const deduped = dedupePortalHomeworkText(title, writtenText);
     openHomework.push({
       assignmentId: l.report?.onlineHomeworkAssignmentId
         ? String(l.report.onlineHomeworkAssignmentId)
         : null,
-      title,
-      writtenText,
+      title: deduped.title,
+      writtenText: deduped.writtenText,
       date: l.date ? String(l.date) : null,
       deadline: null,
       shortId: l.report?.onlineHomeworkShortId
@@ -810,20 +865,50 @@ export function buildParentPortalSnapshotForStudent(
       // but a completed lesson counts with OR without a report
       // (Finance's due derivation never required one). An explicitly
       // exempted lesson/entry still owes nothing.
+      const isBillingEligible = (l: Lesson): boolean => {
+        if (!isEligiblePastLesson(l) || !isAttended(l)) return false;
+        if (l.paymentStatus === 'exempted') return false;
+        const entry: any = (l.studentPayments as any)?.[student.id]
+          || (l.report?.studentPayments as any)?.[student.id];
+        return (entry?.paymentStatus || entry?.status) !== 'exempted';
+      };
       const completed = studentLessons
         .filter(inCurrentCycle)
-        .filter((l) => {
-          if (!isEligiblePastLesson(l) || !isAttended(l)) return false;
-          if (l.paymentStatus === 'exempted') return false;
-          const entry: any = (l.studentPayments as any)?.[student.id]
-            || (l.report?.studentPayments as any)?.[student.id];
-          return (entry?.paymentStatus || entry?.status) !== 'exempted';
-        });
-      const billable = completed.filter((l) => !isPaidForStudent(l));
+        .filter(isBillingEligible);
+      // FIX165 (team29 P2): advance credit covers completed lessons
+      // exactly as Finance does — the fallback used to ignore it and
+      // demand the whole cycle from prepaid (upfront) students.
+      // Candidates span every cycle so credit allocates
+      // chronologically, never stealing an earlier cycle's cover.
+      const advanceCandidates = studentLessons
+        .filter((l) => !l.deleted && l.status !== 'cancelled')
+        .filter(isBillingEligible)
+        .filter((l) => !isPaidForStudent(l))
+        .sort((a, b) => (lessonKey(a) < lessonKey(b) ? -1 : lessonKey(a) > lessonKey(b) ? 1 : 0));
+      const stillBillableIds = new Set(
+        applyAdvanceCreditCoverage(
+          student.id, payments || [], lessons || [], advanceCandidates,
+          cyclePricing ? { amountDue: cyclePricing.amountDue, cycleLength: cyclePricing.cycleLength } : undefined
+        ).map((l) => l.id)
+      );
+      const billable = completed.filter(
+        (l) => !isPaidForStudent(l) && stillBillableIds.has(l.id));
+      // FIX165: future-cycle remainder cash (pending record, money
+      // paid, no lessons) nets off this cycle like Finance links it.
+      const remainderCash = (payments || [])
+        .filter((p) => p && !p.deleted && p.studentId === student.id
+          && ['pending', 'not_yet'].includes(String(p.status || ''))
+          && (Number(p.amountPaid) || 0) > 0
+          && (p.lessonDates || []).length === 0
+          && ![...(p.lessonIds || []), ...(p.lessonId ? [p.lessonId] : [])]
+            .some((id) => id && !id.startsWith('virtual_'))
+          && (!p.groupId || !group?.id || p.groupId === group.id))
+        .reduce((sum, p) => sum + (Number(p.amountPaid) || 0), 0);
       if (billable.length > 0) {
         // W2: the current cycle has started (billable completed lessons)
         // — this is the fact the 'upfront' cycleDue rule reuses.
-        currentCycleHasBillable = true;
+        // FIX165: set after remainder netting below — a fully
+        // cash-covered cycle is not due now.
         // Review 2026-12-15 P2-11: one slice is only the plain
         // mid-cycle on_completion display. Per-lesson students owe
         // every unpaid lesson; upfront students owe the whole cycle
@@ -850,9 +935,21 @@ export function buildParentPortalSnapshotForStudent(
           paymentStatus = 'pending';
           amountDue = perSession;
         }
+        // FIX165: net future-cycle remainder cash; only the applied
+        // part counts toward cyclePaid (excess stays future credit).
+        if (remainderCash > 0 && amountDue > 0) {
+          const applied = Math.min(remainderCash, amountDue);
+          amountDue = Math.round((amountDue - applied) * 100) / 100;
+          fallbackCyclePaid += applied;
+          if (paymentStatus === 'pending') paymentStatus = 'partial';
+        }
+        currentCycleHasBillable = amountDue > 0;
       } else if (completed.length > 0) {
-        // Every completed lesson of the current cycle is paid.
+        // Every completed lesson of the current cycle is paid
+        // (including advance-covered — FIX165). cyclePaid shows the
+        // covered share, not a full cycle prepaid halfway through.
         currentCycleFullyPaid = true;
+        fallbackCyclePaid = completed.length * perSession;
         paymentStatus = 'paid';
         amountDue = 0;
       } else {
@@ -897,10 +994,12 @@ export function buildParentPortalSnapshotForStudent(
     cyclePaid = hasDueCycle
       // N9-F10: never show more paid than the displayed total costs.
       ? Math.min(cycleTotal, Math.max(0, dueCyclePaidSum))
-      : currentCycleFullyPaid
-        ? cycleTotal
-        // #18: mid-cycle partial — show what was actually paid.
-        : Math.min(cycleTotal, Math.max(0, fallbackCyclePaid));
+      : fallbackCyclePaid > 0
+        // #18 + FIX165: show what was actually paid/covered.
+        ? Math.min(cycleTotal, Math.max(0, fallbackCyclePaid))
+        : currentCycleFullyPaid
+          ? cycleTotal
+          : 0;
     // Review19 #35: fee − discount − paid = due must hold on screen.
     cycleDiscount = hasDueCycle
       ? Math.min(cycleTotal, Math.max(0, dueCycleDiscountSum))
@@ -1279,7 +1378,9 @@ export function buildParentPortalSnapshotForStudent(
       rawUrl1 && isRecordingHostUrl(rawUrl1) && !isZoomJoinLinkUrl(rawUrl1)
         ? rawUrl1
         : grainUrl1 || rawUrl1;
-    if (url1) {
+    // army20 #2: id-only slot (no URL anywhere) still publishes via
+    // its complete mirror — keep in agreement with the collector.
+    if (url1 || String(l.grainMeta?.recordingId || '').trim()) {
       slots.push({
         url: url1,
         grainRecordingId: String(l.grainMeta?.recordingId || '').trim(),
@@ -1287,12 +1388,12 @@ export function buildParentPortalSnapshotForStudent(
         slot: 'part1'
       });
     }
-    const rawUrl2 = String(l.report?.recordingLink2 || '').trim();
+    const rawUrl2 = String(l.report?.recordingLink2 || (l as any).recordingLink2 || '').trim();
     const url2 =
       rawUrl2 && isRecordingHostUrl(rawUrl2) && !isZoomJoinLinkUrl(rawUrl2)
         ? rawUrl2
         : String(l.grainMeta?.recordingUrlPart2 || '').trim() || rawUrl2;
-    if (url2 && url2 !== url1) {
+    if ((url2 && url2 !== url1) || (!url2 && String(l.grainMeta?.recordingIdPart2 || '').trim())) {
       slots.push({
         url: url2,
         grainRecordingId: String(l.grainMeta?.recordingIdPart2 || '').trim(),
@@ -1302,7 +1403,6 @@ export function buildParentPortalSnapshotForStudent(
     }
     for (const slot of slots) {
       const rawUrl = slot.url;
-      if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) continue;
       // Grain -> YouTube / Dailymotion mirror (2026-12-05): a complete
       // mirror swaps the 30-day Grain link for the permanent provider
       // link; without one the Grain URL stays (fallback). The swap only
@@ -1337,6 +1437,8 @@ export function buildParentPortalSnapshotForStudent(
       // are untouched by this gate, exactly like the report.
       // Non-recording URLs (homework/material links) never publish as
       // recordings; a complete mirror still publishes via providerUrls.
+      // Id-only / non-URL slot: only a complete mirror can carry it.
+      if (Object.keys(providerUrls).length === 0 && (!rawUrl || !/^https?:\/\//i.test(rawUrl))) continue;
       if (Object.keys(providerUrls).length === 0 && !isRecordingHostUrl(rawUrl)) continue;
       // Review 12 #21: a Zoom join link is on a recording host but is
       // never a recording — without a complete mirror it must not
@@ -1495,10 +1597,21 @@ export function collectStudentSnapshotMirrorIds(student: Student, lessons: Lesso
     // a missing one would flip-flop the snapshot hash (P7).
     if (l.status === 'cancelled') continue;
     if (isLessonBeforeStudentJoinedGroup(l, student)) continue;
+    // army20 #2: a lesson known only via grainMeta (ids/URLs, report
+    // fields empty) is a prefetch candidate too — the publisher emits
+    // its slots, so its mirrors must be in the prefetched map.
     const url = String(
-      l.report?.recordingLink || l.report?.recordingLink2 || (l as any).recordingLink || ''
+      l.report?.recordingLink ||
+        l.report?.recordingLink2 ||
+        (l as any).recordingLink ||
+        (l as any).recordingLink2 ||
+        l.grainMeta?.recordingUrl ||
+        l.grainMeta?.recordingUrlPart2 ||
+        l.grainMeta?.recordingId ||
+        l.grainMeta?.recordingIdPart2 ||
+        ''
     ).trim();
-    if (!url || !/^https?:\/\//i.test(url)) continue;
+    if (!url) continue;
     candidates.push(l);
     if (candidates.length >= maxIds) break;
   }

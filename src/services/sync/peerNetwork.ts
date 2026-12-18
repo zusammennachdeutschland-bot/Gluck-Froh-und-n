@@ -195,6 +195,10 @@ class PeerNetwork {
   public myDeviceId: string | null = null;
   public currentPairingPin: string | null = null;
   public currentPairingPinExpiresAt: number = 0;
+  // Device-bug fix: a PIN that already paired a device. It is dead
+  // for validation immediately, but its listener stays alive until
+  // the pairing response has flushed (see consumePairingPin).
+  private consumedPairingPin: string | null = null;
   public lastIssuedPin: string | null = null;
   public lastIssuedPinExpiresAt: number = 0;
   public brokerConnected: boolean = false;
@@ -245,6 +249,17 @@ class PeerNetwork {
       return { ok: false, errorCode: 'PIN_INVALID', message: 'Invalid 6-digit pairing code.' };
     }
     const now = Date.now();
+    // Device-bug fix: a consumed (already-paired) PIN is not a guess —
+    // report it like an expired code so it never counts toward the
+    // wrong-PIN lockout and the initiator gets an actionable state
+    // ("enter the new code") instead of PIN_INVALID.
+    if (this.consumedPairingPin && cleanSubmitted === this.consumedPairingPin) {
+      return {
+        ok: false,
+        errorCode: 'PIN_EXPIRED',
+        message: 'Pairing code was already used. Enter the new code shown on the other device.'
+      };
+    }
     if (this.currentPairingPin && cleanSubmitted === this.currentPairingPin) {
       if (this.currentPairingPinExpiresAt > 0 && now > this.currentPairingPinExpiresAt) {
         this.disablePairingPin();
@@ -338,10 +353,14 @@ class PeerNetwork {
       return result;
     }
 
-    this.brokerConnected = false;
-    this.lastHostErrorCode = 'ID_IN_USE';
-    this.lastHostErrorMessage = 'Device signalling ID is already in use.';
-    connectivityEngine.setBrokerStatus(false, 'ID_IN_USE', this.lastHostErrorMessage);
+    // R20-syncfix (army15 #7): only claim global status if this
+    // attempt is still the current one for this peer id.
+    if (this.myId === peerId && !this.brokerConnected) {
+      this.brokerConnected = false;
+      this.lastHostErrorCode = 'ID_IN_USE';
+      this.lastHostErrorMessage = 'Device signalling ID is already in use.';
+      connectivityEngine.setBrokerStatus(false, 'ID_IN_USE', this.lastHostErrorMessage);
+    }
     return {
       peerId,
       brokerConnected: false,
@@ -371,14 +390,22 @@ class PeerNetwork {
         isSettled = true;
         clearTimeout(initTimeout);
 
-        this.brokerConnected = res.brokerConnected;
-        this.lastHostErrorCode = res.errorCode || null;
-        this.lastHostErrorMessage = res.errorMessage || null;
-        connectivityEngine.setBrokerStatus(
-          res.brokerConnected,
-          res.errorCode || null,
-          res.errorMessage || null
-        );
+        // R20-syncfix (army15 #7): a superseded candidate (a newer
+        // startHost replaced this.peer, or destroy()+restart) must
+        // not flip global broker status — its late error/timeout
+        // marked a healthy host disconnected and pairing refused.
+        // It still resolves its own promise with its own result.
+        const superseded = Boolean(candidatePeer) && this.peer !== candidatePeer && this.peer !== null;
+        if (!superseded) {
+          this.brokerConnected = res.brokerConnected;
+          this.lastHostErrorCode = res.errorCode || null;
+          this.lastHostErrorMessage = res.errorMessage || null;
+          connectivityEngine.setBrokerStatus(
+            res.brokerConnected,
+            res.errorCode || null,
+            res.errorMessage || null
+          );
+        }
 
         if (destroyFailedPeer) {
           suppressLifecycleEvents = true;
@@ -461,6 +488,10 @@ class PeerNetwork {
       });
 
       candidatePeer.on('error', (err: any) => {
+        // R20-syncfix (army15 #7): same identity guard as the other
+        // lifecycle handlers — a superseded candidate's error must
+        // not touch the current peer's status/pending connects.
+        if (suppressLifecycleEvents || this.peer !== candidatePeer) return;
         const errType = String(err?.type || '');
         const errMsg = String(err?.message || err || 'Unknown PeerJS error');
 
@@ -562,6 +593,7 @@ class PeerNetwork {
 
     this.currentPairingPin = cleanPin;
     this.currentPairingPinExpiresAt = expiresAt;
+    if (this.consumedPairingPin !== cleanPin) this.consumedPairingPin = null;
     this.lastIssuedPin = cleanPin;
     this.lastIssuedPinExpiresAt = expiresAt;
 
@@ -688,6 +720,32 @@ class PeerNetwork {
         });
       }
     });
+  }
+
+  /**
+   * Device-bug fix (pairing asymmetry): mark the live PIN consumed
+   * WITHOUT destroying its listener. Peer.destroy() closes every
+   * data connection on that peer — the old pair handler destroyed
+   * the pairing listener before returning, so the auth-token
+   * response never reached the initiator ("Connection closed
+   * before completing handshake"): the host persisted the paired
+   * peer, the initiator kept zero devices, and later syncs failed
+   * "not paired or access was revoked". Consuming first keeps the
+   * PIN single-use (validatePairingPin rejects it at once) while
+   * the connection survives long enough for the response to flush;
+   * the caller retires the listener and publishes the rotated PIN
+   * right after (localServer deferred rotation).
+   */
+  public consumePairingPin(): void {
+    if (this.currentPairingPin) {
+      this.consumedPairingPin = this.currentPairingPin;
+    }
+    if (this.pairingPinTimer) {
+      clearTimeout(this.pairingPinTimer);
+      this.pairingPinTimer = null;
+    }
+    this.currentPairingPin = null;
+    this.currentPairingPinExpiresAt = 0;
   }
 
   public disablePairingPin() {
@@ -1276,6 +1334,7 @@ class PeerNetwork {
     this.lastHostErrorMessage = null;
     this.lastIssuedPin = null;
     this.lastIssuedPinExpiresAt = 0;
+    this.consumedPairingPin = null;
     this.startHostPromise = null;
     this.startHostDeviceKey = null;
   }

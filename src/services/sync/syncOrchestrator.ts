@@ -721,7 +721,17 @@ export async function runSyncCycle(
           errCode !== 'TIMEOUT';
         workingPeer.lastErrorCode = errCode;
         workingPeer.lastErrorMessage = errMsg;
-        if (errCode === 'UNAUTHORIZED_DEVICE') {
+        // Device-bug fix: only a RESPONDER rejection ("not paired
+        // or access was revoked" / invalid token) proves the
+        // pairing is dead on the other side. A local fail-closed
+        // "connection is not authenticated" (connection dropped or
+        // was replaced mid-exchange) is transient — marking
+        // requiresRePairing for it created a revoked zombie record
+        // that blocked every later sync until manual re-pair.
+        if (
+          errCode === 'UNAUTHORIZED_DEVICE' &&
+          !/connection is not authenticated/i.test(errMsg)
+        ) {
           workingPeer.requiresRePairing = true;
         }
         await writeSyncStateAfterExchange(dataSource, peerId, {
@@ -1303,7 +1313,43 @@ export async function getLocalPageImageChunk(params: {
  * skipping duplicates, retrying interrupted chunks, and validating checksums prior to saving.
  * Never throws: failures are reported cleanly without disturbing P2P delta sync.
  */
-export async function syncMissingPageImagesWithPeer(params: {
+// R20-syncfix (army15 #2): per-peer in-flight guard. This fired
+// fire-and-forget on EVERY inbound exchange chunk, so a chunked sync
+// launched N parallel copies of the same image transfer over the
+// connection the exchange itself was using. Concurrent calls for the
+// same peer join the running transfer instead.
+const pageImageSyncInFlight = new Map<string, Promise<{
+  transferredIds: string[];
+  skippedExistingIds: string[];
+  failedIds: string[];
+  error?: string;
+}>>();
+
+export function syncMissingPageImagesWithPeer(params: {
+  peer: Pick<PairedPeer, 'deviceId'> & Partial<PairedPeer>;
+  dataSource: SyncDataSource;
+  transport?: PageImageSyncTransport;
+  chunkSizeChars?: number;
+  maxRetriesPerChunk?: number;
+}): Promise<{
+  transferredIds: string[];
+  skippedExistingIds: string[];
+  failedIds: string[];
+  error?: string;
+}> {
+  const peerKey = String(params.peer?.deviceId || '');
+  const running = pageImageSyncInFlight.get(peerKey);
+  if (running) return running;
+  const run = syncMissingPageImagesWithPeerLocked(params).finally(() => {
+    if (pageImageSyncInFlight.get(peerKey) === run) {
+      pageImageSyncInFlight.delete(peerKey);
+    }
+  });
+  pageImageSyncInFlight.set(peerKey, run);
+  return run;
+}
+
+async function syncMissingPageImagesWithPeerLocked(params: {
   peer: Pick<PairedPeer, 'deviceId'> & Partial<PairedPeer>;
   dataSource: SyncDataSource;
   transport?: PageImageSyncTransport;

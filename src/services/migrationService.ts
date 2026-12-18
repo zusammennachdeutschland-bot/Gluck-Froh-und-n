@@ -100,9 +100,14 @@ export async function migrateFromLocalStorageToIndexedDB(): Promise<void> {
     // Check if localStorage is supported/available
     let isLocalStorageSupported = false;
     try {
-      const testKey = '__test_mig__';
-      window.localStorage.setItem(testKey, '1');
-      window.localStorage.removeItem(testKey);
+      // FIX165-E (24-4): probe READABILITY, never writability. On an
+      // essentially-full localStorage the old setItem test key threw
+      // QuotaExceededError and migration aborted entirely, leaving
+      // legacy keys single-copy forever. Migration only reads
+      // localStorage (writes go to IndexedDB), so a full store is fine.
+      const ls = window.localStorage;
+      void ls.length;
+      ls.getItem('__test_mig__');
       isLocalStorageSupported = true;
     } catch (e) {
       console.warn('localStorage is blocked or not supported during migration:', e);

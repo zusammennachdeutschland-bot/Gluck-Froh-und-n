@@ -107,6 +107,57 @@ export function isQuestionTimerSupported(gameModeId: string): boolean {
   return QUESTION_TIMER_GAME_MODES.has(gameModeId);
 }
 
+/**
+ * Army24 #6: question styles each game can actually consume. The picker
+ * used to offer grammar/verb/ar_to_de/audio for every game, but only the
+ * template games, Race, Wheel, Classroom and GameRunner read
+ * `questionType` fully; Balloon/Basket consume only 'article' (else plain
+ * German→meaning vocab), Tug consumes mixed/de_to_ar/article, and the
+ * vocab-only games (Memory, Ninja, Box, …) never read it — a dead setting
+ * whose pool guard could even block a start. Same fix shape as the
+ * Review14 #58 timer: hide what the game cannot consume and send the
+ * effective type the game will really play.
+ */
+export type GameQuestionType = GameSetupConfig['questionType'];
+
+export const ALL_GAME_QUESTION_TYPES: GameQuestionType[] = [
+  'mixed', 'grammar', 'verb_conjugation', 'verb_sentence',
+  'de_to_ar', 'ar_to_de', 'article', 'audio'
+];
+
+const FULL_QUESTION_TYPE_GAME_MODES: ReadonlySet<string> = new Set([
+  ...QUESTION_TIMER_GAME_MODES, 'race', 'wheel', 'classroom', 'game'
+]);
+
+export function getSupportedQuestionTypes(gameModeId: string): GameQuestionType[] {
+  if (FULL_QUESTION_TYPE_GAME_MODES.has(gameModeId)) return [...ALL_GAME_QUESTION_TYPES];
+  if (gameModeId === 'balloon_pop' || gameModeId === 'basket_catch') {
+    return ['de_to_ar', 'article'];
+  }
+  if (gameModeId === 'tug_of_war') return ['mixed', 'de_to_ar', 'article'];
+  return [];
+}
+
+/**
+ * The type a game will really play: the teacher's choice when supported,
+ * otherwise the game's real default. Vocab-only games default to
+ * 'de_to_ar' so the pool/minimum guards check vocabulary material (not a
+ * grammar pool they would never use); sentence games keep 'mixed' because
+ * they can run on grammar sentence material with no vocab items.
+ */
+export function resolveEffectiveQuestionType(
+  gameModeId: string,
+  chosen: GameQuestionType
+): GameQuestionType {
+  const supported = getSupportedQuestionTypes(gameModeId);
+  if (supported.length === 0) {
+    return gameModeId === 'sentence_builder' || gameModeId === 'solo_sentence'
+      ? 'mixed'
+      : 'de_to_ar';
+  }
+  return supported.includes(chosen) ? chosen : supported[0];
+}
+
 // X-P2-14 — the "Start game" button must be disabled when the set has too
 // few playable items to build real multi-choice questions. Exported for tests.
 // (N9-S1: the old 0-only check let 1–3 item vocab sets start and auto-win.)
@@ -223,7 +274,8 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
       gameModeId === 'word_detective' ||
       gameModeId === 'sorting' ||
       gameModeId === 'memory' ||
-      gameModeId === 'whats_in_box' ||
+      // Army24 #3: whats_in_box rotates teams — it is a team game
+      // (manifest category now 'team'); do not force solo setup here.
       gameModeId === 'word_rhythm' ||
       gameModeId === 'word_wash'
     );
@@ -259,7 +311,14 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
   );
 
   // Class & Student Roster State
-  const [selectedGroupId, setSelectedGroupId] = useState<string>('');
+  // Army23: preselect the set's assigned group (when still selectable)
+  // so its roster/team names load instead of generic teams.
+  const [selectedGroupId, setSelectedGroupId] = useState<string>(() =>
+    set.assignedGroupId &&
+    groups.some((g) => g.id === set.assignedGroupId && !g.deleted && g.status !== 'archived')
+      ? set.assignedGroupId
+      : ''
+  );
   const [selectedStudentId, setSelectedStudentId] = useState<string>('');
   const [filterDay, setFilterDay] = useState<string>('all');
   const [filterTime, setFilterTime] = useState<string>('all');
@@ -340,9 +399,17 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
     }));
   }, [isSoloGame, groupStudents, rosterMode, activeTeamsCount]);
 
-  // Sync team names with class roster when class or roster mode changes
+  // Sync team names with class roster when class or roster mode changes.
+  // Army23: when the roster source changes away from a split roster
+  // (group cleared/empty, custom colours), reset stale student names
+  // instead of starting the game with the previous class's names.
+  const teamNameSourceRef = React.useRef<string | null>(null);
   useEffect(() => {
-    if (!isSoloGame && selectedGroupId && groupStudents.length > 0 && rosterMode === 'split_teams') {
+    if (isSoloGame) return;
+    const sourceKey = `${selectedGroupId}::${rosterMode}::${activeTeamsCount}`;
+    const sourceChanged = teamNameSourceRef.current !== sourceKey;
+    teamNameSourceRef.current = sourceKey;
+    if (selectedGroupId && groupStudents.length > 0 && rosterMode === 'split_teams') {
       setTeamNames((prev) => {
         const next = [...prev];
         for (let teamIdx = 0; teamIdx < activeTeamsCount; teamIdx++) {
@@ -354,8 +421,19 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
         }
         return next;
       });
+    } else if (sourceChanged) {
+      setTeamNames(
+        rosterMode === 'custom_colors'
+          ? getCustomColorTeamNames(isRtl)
+          : [
+              isRtl ? 'الفريق الأوّل (🔴)' : 'Team 1 (🔴)',
+              isRtl ? 'الفريق الثاني (🔵)' : 'Team 2 (🔵)',
+              isRtl ? 'الفريق الثالث (🟢)' : 'Team 3 (🟢)',
+              isRtl ? 'الفريق الرابع (🟡)' : 'Team 4 (🟡)'
+            ]
+      );
     }
-  }, [isSoloGame, selectedGroupId, groupStudents, rosterMode, activeTeamsCount]);
+  }, [isSoloGame, selectedGroupId, groupStudents, rosterMode, activeTeamsCount, isRtl]);
 
   // Auto-detect current active scheduled class ("⚡ Current Active Class ⚡")
   const handleDetectCurrentClass = () => {
@@ -376,19 +454,24 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
     );
   };
 
+  // Army24 #6: only styles this game consumes are offered (picker below),
+  // and guards/start use the effective type it will really play.
+  const supportedQuestionTypes = getSupportedQuestionTypes(gameModeId);
+  const effectiveQuestionType = resolveEffectiveQuestionType(gameModeId, questionType);
+
   // N9-S1: the minimum depends on the question type — vocab questions draw
   // their choices from the item pool (need 4), grammar/verb questions carry
   // their own options (1 exercise/verb is already a real question).
   const minPlayableForStart = useMemo(
-    () => getMinPlayableItemsForGame(questionType, hasGrammar || hasVerbContent),
-    [questionType, hasGrammar, hasVerbContent]
+    () => getMinPlayableItemsForGame(effectiveQuestionType, hasGrammar || hasVerbContent),
+    [effectiveQuestionType, hasGrammar, hasVerbContent]
   );
 
   // Review20 #14 + pass2 #1: ANY chosen type whose own pool is empty
   // must not start (grammar with zero exercises, vocab types on a
   // pure-grammar set, verb types with no verbs, …) — the pool is
   // honestly empty now, no mixed leak, and games crash/open dead on it.
-  const questionTypePoolEmpty = isQuestionTypePoolEmpty(questionType, {
+  const questionTypePoolEmpty = isQuestionTypePoolEmpty(effectiveQuestionType, {
     itemCount: totalItemsCount,
     grammarExerciseCount,
     hasVerbContent,
@@ -402,7 +485,7 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
     if (questionTypePoolEmpty || isGameStartDisabled(playablePoolCount, minPlayableForStart)) return;
     onStart({
       questionCount,
-      questionType,
+      questionType: effectiveQuestionType,
       gameMode: isSoloGame ? 'single' : gameMode,
       teamNames: isSoloGame
         ? [selectedStudentObj?.name || 'لاعب فردي']
@@ -452,7 +535,7 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
         ]
       : []),
     {
-      id: 'mixed',
+      id: 'mixed' as const,
       labelAr: '🔀 أسئلة عشوائية ومختلطة (شامل)',
       labelEn: '🔀 Mixed & Random Questions',
       descAr: hasGrammar
@@ -478,21 +561,21 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
         ]
       : []),
     {
-      id: 'de_to_ar',
+      id: 'de_to_ar' as const,
       labelAr: '🇩🇪 ⬅️ 🇪🇬 ألماني ⬅️ عربي',
       labelEn: '🇩🇪 ⬅️ 🇪🇬 German to Arabic',
       descAr: 'عرض الكلمة أو المثال بالألمانية وتخمين المعنى العربي',
       disabled: totalItemsCount === 0
     },
     {
-      id: 'ar_to_de',
+      id: 'ar_to_de' as const,
       labelAr: '🇪🇬 ⬅️ 🇩🇪 عربي ⬅️ ألماني',
       labelEn: '🇪🇬 ⬅️ 🇩🇪 Arabic to German',
       descAr: 'عرض المعنى العربي واختيار التعبير الألماني الصحيح',
       disabled: totalItemsCount === 0
     },
     {
-      id: 'article',
+      id: 'article' as const,
       labelAr: '🏷️ أدوات المعرفة (der / die / das)',
       labelEn: '🏷️ Articles (der / die / das)',
       descAr: isArticleSupported
@@ -501,13 +584,14 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
       disabled: !isArticleSupported
     },
     {
-      id: 'audio',
+      id: 'audio' as const,
       labelAr: '🎧 استماع ونطق بصوت ألماني',
       labelEn: '🎧 Listening & Pronunciation',
       descAr: 'الاستماع للصوت الألماني النقي وتخمين المفهوم',
       disabled: totalItemsCount === 0
     }
-  ];
+    // Army24 #6: only styles this game actually consumes.
+  ].filter((item) => supportedQuestionTypes.includes(item.id));
 
   return (
     <div
@@ -520,8 +604,8 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
           <button
             type="button"
             onClick={onBack}
-            className="p-2 rounded-lg bg-surface-hover text-text-main hover:bg-surface border border-surface-border cursor-pointer transition-colors min-h-[44px]"
-            title={isRtl ? 'رجوع للألعاب' : 'Back to Games Hub'}
+            className="p-2 rounded-lg bg-surface-hover text-text-main hover:bg-surface border border-surface-border cursor-pointer transition-colors min-h-[44px] min-w-[44px] inline-flex items-center justify-center"
+            title={isRtl ? 'رجوع للألعاب' : 'Back to Games Hub'} aria-label={isRtl ? 'رجوع للألعاب' : 'Back to Games Hub'}
           >
             <ArrowLeft className={`w-4 h-4 ${isRtl ? 'rotate-180' : ''}`} />
           </button>
@@ -594,11 +678,13 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
               </div>
             </div>
 
-            {!isPureVerbSet && (
+            {/* Army24 #6: verb-group merging only affects games that
+                consume the full question-type pool. */}
+            {!isPureVerbSet && supportedQuestionTypes.length === ALL_GAME_QUESTION_TYPES.length && (
               <button
                 type="button"
                 onClick={() => setShowMixedVerbPicker((p) => !p)}
-                className={`px-3 py-1.5 rounded-xl text-[11px] font-black border transition-all cursor-pointer inline-flex items-center gap-1.5 ${
+                className={`px-3 py-1.5 min-h-[44px] rounded-xl text-[11px] font-black border transition-all cursor-pointer inline-flex items-center gap-1.5 ${
                   extraVerbGroupIds.length > 0 || showMixedVerbPicker
                     ? 'bg-primary text-white border-primary'
                     : 'bg-surface-hover text-primary border-primary/30 hover:bg-primary/10'
@@ -631,13 +717,13 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() => setExtraVerbGroupIds([])}
-                    className="text-[11px] font-bold text-rose-500 hover:underline cursor-pointer"
+                    className="text-[11px] font-bold text-rose-500 hover:underline cursor-pointer min-h-[44px]"
                   >
                     {isRtl ? 'مسح' : 'Clear'}
                   </button>
                 )}
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-44 overflow-y-auto pr-1">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-44 overflow-y-auto overscroll-contain pe-1 overscroll-contain">
                 {BUILTIN_VERB_GROUPS.map((vg) => {
                   const selected = extraVerbGroupIds.includes(vg.id);
                   return (
@@ -649,7 +735,7 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
                         selected
                           ? 'bg-primary text-white border-primary'
                           : 'bg-surface hover:bg-surface-hover border-surface-border text-text-main'
-                      }`}
+                      } min-h-[44px]`}
                     >
                       <span className="truncate">
                         {isRtl ? vg.titleAr : vg.titleDe} ({vg.titleDe})
@@ -690,11 +776,11 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
                     key={`${idx}_${cnt}`}
                     type="button"
                     onClick={() => setQuestionCount(targetCount)}
-                    className={`py-2.5 px-3 rounded-2xl text-xs font-black border transition-all cursor-pointer text-center ${
+                    className={`${isAll ? 'col-span-2 sm:col-span-1 ' : ''}py-2.5 px-3 rounded-2xl text-xs font-black border transition-all cursor-pointer text-center ${
                       isSelected
-                        ? 'bg-primary text-white border-primary shadow-sm scale-105'
+                        ? 'bg-primary text-white border-primary shadow-sm ring-2 ring-primary/40'
                         : 'bg-surface-hover text-text-main border-surface-border hover:border-primary/40'
-                    }`}
+                    } min-h-[44px]`}
                   >
                     {displayLabel}
                   </button>
@@ -703,14 +789,16 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
             </div>
           </div>
 
-          {/* Question Type Selector */}
+          {/* Question Type Selector — Army24 #6: hidden for vocab-only
+              games that never read questionType (timer-fix shape). */}
+          {supportedQuestionTypes.length > 0 && (
           <div className="space-y-2 pt-2">
             <label className="text-xs font-bold text-text-muted block">
               {isRtl ? 'نمط ونوع الأسئلة:' : 'Question Quiz Style:'}
             </label>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               {questionStyleOptions.map((item) => {
-                const isSelected = questionType === item.id;
+                const isSelected = effectiveQuestionType === item.id;
                 const isDisabled = Boolean(item.disabled);
                 return (
                   <button
@@ -726,7 +814,7 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
                         : isSelected
                         ? 'bg-primary/10 border-primary text-primary shadow-2xs font-black cursor-pointer'
                         : 'bg-surface-hover border-surface-border text-text-main hover:bg-surface cursor-pointer'
-                    }`}
+                    } min-h-[44px]`}
                   >
                     <div className={`p-1.5 rounded-xl text-xs ${isSelected ? 'bg-primary text-white' : 'bg-surface text-text-muted'}`}>
                       {isSelected ? <Check className="w-3.5 h-3.5" /> : <HelpCircle className="w-3.5 h-3.5" />}
@@ -740,6 +828,7 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
               })}
             </div>
           </div>
+          )}
 
           {/* Difficulty Selector */}
           <div className="space-y-2 pt-2">
@@ -762,9 +851,9 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
                     onClick={() => setDifficulty(lvl.id)}
                     className={`py-2.5 px-3 rounded-2xl text-xs font-black border transition-all cursor-pointer text-center ${
                       isSelected
-                        ? 'bg-primary text-white border-primary shadow-sm scale-105'
+                        ? 'bg-primary text-white border-primary shadow-sm ring-2 ring-primary/40'
                         : 'bg-surface-hover text-text-main border-surface-border hover:border-primary/40'
-                    }`}
+                    } min-h-[44px]`}
                   >
                     {isRtl ? lvl.labelAr : language === 'de' ? lvl.labelDe : lvl.labelEn}
                   </button>
@@ -795,7 +884,7 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
             <button
               type="button"
               onClick={handleDetectCurrentClass}
-              className="px-3.5 py-1.5 bg-primary hover:bg-primary-hover text-white rounded-xl text-xs font-black shadow-md transition-all transform hover:scale-105 cursor-pointer inline-flex items-center gap-1.5"
+              className="px-3.5 py-1.5 min-h-[44px] bg-primary hover:bg-primary-hover text-white rounded-xl text-xs font-black shadow-md transition-all transform hover:scale-105 cursor-pointer inline-flex items-center gap-1.5"
             >
               <Zap className="w-3.5 h-3.5 fill-white" />
               <span>{t.currentClassBtn}</span>
@@ -816,8 +905,9 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
               <span className="font-bold text-text-muted shrink-0">{t.filterByDay}</span>
               <select
                 value={filterDay}
+                aria-label={isRtl ? 'اليوم' : 'Day'}
                 onChange={(e) => setFilterDay(e.target.value)}
-                className="flex-1 px-2.5 py-1.5 rounded-xl border border-surface-border bg-surface text-xs font-bold text-text-main focus:outline-none focus:border-primary cursor-pointer"
+                className="flex-1 min-w-0 min-h-[44px] px-2.5 py-1.5 rounded-xl border border-surface-border bg-surface text-xs font-bold text-text-main focus:outline-none focus:border-primary cursor-pointer"
               >
                 <option value="all">{t.allDays}</option>
                 <option value="sunday">الأحد / Sunday</option>
@@ -834,8 +924,9 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
               <span className="font-bold text-text-muted shrink-0">{t.filterByTime}</span>
               <select
                 value={filterTime}
+                aria-label={isRtl ? 'الوقت' : 'Time'}
                 onChange={(e) => setFilterTime(e.target.value)}
-                className="flex-1 px-2.5 py-1.5 rounded-xl border border-surface-border bg-surface text-xs font-bold text-text-main focus:outline-none focus:border-primary cursor-pointer"
+                className="flex-1 min-w-0 min-h-[44px] px-2.5 py-1.5 rounded-xl border border-surface-border bg-surface text-xs font-bold text-text-main focus:outline-none focus:border-primary cursor-pointer"
               >
                 <option value="all">{t.allTimes}</option>
                 <option value="morning">{t.morningTime}</option>
@@ -849,11 +940,12 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
           <div className="space-y-2">
             <select
               value={selectedGroupId}
+              aria-label={isRtl ? 'المجموعة' : 'Group'}
               onChange={(e) => {
                 setSelectedGroupId(e.target.value);
                 setSelectedStudentId('');
               }}
-              className="w-full px-4 py-2.5 bg-surface border border-surface-border rounded-2xl text-xs font-black text-text-main focus:outline-none focus:border-primary shadow-xs cursor-pointer"
+              className="w-full px-4 py-2.5 bg-surface border border-surface-border rounded-2xl text-xs font-black text-text-main focus:outline-none focus:border-primary shadow-xs cursor-pointer min-h-[44px]"
             >
               <option value="">-- {t.allGroups} --</option>
               {filteredAppGroups.map((g) => {
@@ -870,14 +962,14 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
           {/* Active Student Picker for Solo Games */}
           {isSoloGame && selectedGroupId && groupStudents.length > 0 && (
             <div className="p-3 bg-emerald-500/10 border border-emerald-500/30 rounded-2xl space-y-2 animate-scale-up">
-              <label className="text-xs font-black text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5">
+              <label className="text-xs font-black text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5" htmlFor="ls-gs-1">
                 <User className="w-4 h-4 text-emerald-600" />
                 <span>{isRtl ? 'اختيار الطالب الذي يخوض التحدي الفردي الآن (اختياري):' : 'Select Active Student for Solo Challenge:'}</span>
               </label>
-              <select
+              <select id="ls-gs-1"
                 value={selectedStudentId}
                 onChange={(e) => setSelectedStudentId(e.target.value)}
-                className="w-full px-3.5 py-2 bg-surface border border-emerald-500/40 rounded-xl text-xs font-bold text-text-main focus:outline-none focus:border-emerald-500 cursor-pointer"
+                className="w-full px-3.5 py-2 bg-surface border border-emerald-500/40 rounded-xl text-xs font-bold text-text-main focus:outline-none focus:border-emerald-500 cursor-pointer min-h-[44px]"
               >
                 <option value="">-- {isRtl ? 'جميع طلاب الفصل (تحدي فردي عام)' : 'All Class Students (General Solo)'} --</option>
                 {groupStudents.map((st) => (
@@ -916,7 +1008,7 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
                   rosterMode === 'split_teams'
                     ? 'bg-primary text-white border-primary shadow-sm font-black'
                     : 'bg-surface hover:bg-surface-hover border-surface-border text-text-main'
-                }`}
+                } min-h-[44px]`}
               >
                 {t.splitGroupTeams}
               </button>
@@ -928,7 +1020,7 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
                   rosterMode === 'individual'
                     ? 'bg-primary text-white border-primary shadow-sm font-black'
                     : 'bg-surface hover:bg-surface-hover border-surface-border text-text-main'
-                }`}
+                } min-h-[44px]`}
               >
                 {t.individualStudents}
               </button>
@@ -945,7 +1037,7 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
                   rosterMode === 'custom_colors'
                     ? 'bg-primary text-white border-primary shadow-sm font-black'
                     : 'bg-surface hover:bg-surface-hover border-surface-border text-text-main'
-                }`}
+                } min-h-[44px]`}
               >
                 {t.customTeams}
               </button>
@@ -967,9 +1059,9 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
                     onClick={() => setGameMode(m.id as any)}
                     className={`p-3 rounded-2xl text-xs font-black border transition-all cursor-pointer text-center ${
                       isSelected
-                        ? 'bg-primary text-white border-primary shadow-sm scale-105'
+                        ? 'bg-primary text-white border-primary shadow-sm ring-2 ring-primary/40'
                         : 'bg-surface-hover text-text-main border-surface-border hover:border-indigo-400'
-                    }`}
+                    } min-h-[44px]`}
                   >
                     {isRtl ? m.labelAr : m.labelEn}
                   </button>
@@ -987,7 +1079,7 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   {Array.from({ length: activeTeamsCount }).map((_, idx) => (
                     <div key={idx} className="flex items-center gap-2">
-                      <span className="text-xs font-black text-text-muted shrink-0 w-14">
+                      <span className="text-xs font-black text-text-muted shrink-0 w-16">
                         {isRtl ? `فريق ${idx + 1}:` : `Team ${idx + 1}:`}
                       </span>
                       <input
@@ -995,7 +1087,8 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
                         value={teamNames[idx] || ''}
                         onChange={(e) => updateTeamName(idx, e.target.value)}
                         placeholder={isRtl ? `اسم الفريق ${idx + 1}` : `Team ${idx + 1} Name`}
-                        className="w-full px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-xs font-bold text-text-main focus:outline-none focus:border-indigo-500"
+                        aria-label={isRtl ? `اسم الفريق ${idx + 1}` : `Team ${idx + 1} Name`}
+                        className="flex-1 min-w-0 px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-xs font-bold text-text-main focus:outline-none focus:border-indigo-500 min-h-[44px]"
                       />
                     </div>
                   ))}
@@ -1111,7 +1204,7 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
                       isSelected
                         ? 'bg-rose-600 text-white border-rose-600 shadow-2xs'
                         : 'bg-surface-hover text-text-main border-surface-border'
-                    }`}
+                    } min-h-[44px]`}
                   >
                     {isRtl ? tItem.labelAr : tItem.labelEn}
                   </button>
@@ -1130,7 +1223,7 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
               </h4>
             </div>
             <div className="space-y-2">
-              <label className="flex items-center justify-between p-2 rounded-xl bg-surface-hover border border-surface-border cursor-pointer">
+              <label className="flex items-center justify-between p-2 rounded-xl bg-surface-hover border border-surface-border cursor-pointer min-h-[44px]">
                 <span className="text-xs font-bold text-text-main">
                   {isRtl ? '🎧 النطق الألماني التلقائي' : '🎧 German Speech'}
                 </span>
@@ -1138,11 +1231,11 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
                   type="checkbox"
                   checked={enableAudio}
                   onChange={(e) => setEnableAudio(e.target.checked)}
-                  className="w-4 h-4 rounded text-primary accent-primary cursor-pointer"
+                  className="w-5 h-5 rounded text-primary accent-primary cursor-pointer"
                 />
               </label>
 
-              <label className="flex items-center justify-between p-2 rounded-xl bg-surface-hover border border-surface-border cursor-pointer">
+              <label className="flex items-center justify-between p-2 rounded-xl bg-surface-hover border border-surface-border cursor-pointer min-h-[44px]">
                 <span className="text-xs font-bold text-text-main">
                   {isRtl ? '🎵 التأثيرات والمؤثرات الصوتية' : '🎵 Sound FX'}
                 </span>
@@ -1150,7 +1243,7 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
                   type="checkbox"
                   checked={enableSoundFx}
                   onChange={(e) => setEnableSoundFx(e.target.checked)}
-                  className="w-4 h-4 rounded text-primary accent-primary cursor-pointer"
+                  className="w-5 h-5 rounded text-primary accent-primary cursor-pointer"
                 />
               </label>
             </div>
@@ -1178,8 +1271,14 @@ export const LernstudioGameSetupScreen: React.FC<Props> = ({
                 ? `المجموعة صغيرة جداً — يلزم ${minPlayableForStart} عناصر على الأقل لأسئلة اختيار من متعدد حقيقية`
                 : `Set is too small — at least ${minPlayableForStart} playable items are needed for real multiple-choice questions`
               : undefined
+          } aria-label={
+            isGameStartDisabled(playablePoolCount, minPlayableForStart)
+              ? isRtl
+                ? `المجموعة صغيرة جداً — يلزم ${minPlayableForStart} عناصر على الأقل لأسئلة اختيار من متعدد حقيقية`
+                : `Set is too small — at least ${minPlayableForStart} playable items are needed for real multiple-choice questions`
+              : undefined
           }
-          className="flex-1 max-w-md py-2.5 px-6 bg-primary hover:bg-primary-hover text-white rounded-xl font-bold text-sm shadow-xs transition-colors cursor-pointer flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-primary"
+          className="flex-1 max-w-md py-2.5 px-6 bg-primary hover:bg-primary-hover text-white rounded-xl font-bold text-sm shadow-xs transition-colors cursor-pointer flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-primary min-h-[44px]"
         >
           <Play className="w-4 h-4 fill-current" />
           <span>{isRtl ? 'ابدأ اللعبة الآن' : 'Start Game Now'}</span>

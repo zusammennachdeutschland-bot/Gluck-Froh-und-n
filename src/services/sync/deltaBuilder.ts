@@ -9,16 +9,14 @@ import {
 } from '../../types';
 import { createProtocolHeader } from './protocolNegotiator';
 import { sanitizeEntityForGrainPrivacy } from '../grainService';
+import { parseTimestampMs } from './mergeEngine';
 
 function parseRecordTimestampMs(record: any): number {
   if (!record || typeof record !== 'object') return 0;
-  const raw = record.updatedAt ?? record.completedAt ?? record.createdAt;
-  if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
-  if (typeof raw === 'string' && raw.trim()) {
-    const parsed = Date.parse(raw);
-    if (Number.isFinite(parsed)) return parsed;
-  }
-  return 0;
+  // R20-syncfix: same parsing as mergeEngine.parseTimestampMs —
+  // numeric-string / seconds-epoch stamps read as 0 here made the
+  // record unsendable (originRev fallback + timeNewer both dead).
+  return parseTimestampMs(record.updatedAt ?? record.completedAt ?? record.createdAt);
 }
 
 function isUnmodifiedBuiltinCurriculumSet(entityKey: string, record: any): boolean {
@@ -471,7 +469,13 @@ export function resetWatermarksForPeer(
 export function calculatePendingOutbox(
   watermarkTable: PeerWatermarkTable,
   localData: Record<string, SyncableRecord[]>,
-  pairedPeers: PairedPeer[] = []
+  pairedPeers: PairedPeer[] = [],
+  // R20-fix3 (broad-sync #6): the REAL local device id, exactly as
+  // buildOutboundDelta passes it. Hardcoding 'unknown' here made a
+  // record with originRevision but no originDeviceId look up a
+  // different watermark bucket than the delta builder — permanently
+  // "pending" in the UI although sync would never send it again.
+  localDeviceId?: string
 ): PendingOutboxSummary {
   const byEntity: Record<string, number> = {};
   const pendingItems: PendingEntityItem[] = [];
@@ -505,7 +509,7 @@ export function calculatePendingOutbox(
             entityKey: entityType,
             watermarkTable,
             targetPeerId: peer.deviceId,
-            localDeviceId: 'unknown',
+            localDeviceId: localDeviceId || 'unknown',
             peerLastSynced: peer.lastSyncedTimestamp || 0
           })
         );

@@ -63,6 +63,21 @@ const clampInt = (value: unknown, min: number, max: number, fallback: number): n
 const boolOr = (value: unknown, fallback: boolean): boolean =>
   typeof value === 'boolean' ? value : fallback;
 
+// CrossC P3-7a: minute settings snap to the UI option lists — a
+// legacy/hand-edited off-list value rendered a blank controlled
+// <select> while scheduling silently used the stored number.
+export const BEFORE_PRAYER_MINUTE_OPTIONS = [5, 10, 15, 20, 30] as const;
+export const AZKAR_INTERVAL_OPTIONS = [5, 10, 15, 20, 30] as const;
+export const SAHOOR_MINUTE_OPTIONS = [15, 30, 45, 60, 90, 120] as const;
+const snapToOptions = (
+  value: unknown, options: readonly number[], fallback: number,
+): number => {
+  const n = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return options.reduce((best, o) =>
+    (Math.abs(o - n) < Math.abs(best - n) ? o : best), options[0]);
+};
+
 /** Merge unknown/partial data onto defaults, clamping every range. */
 export function normalizeWorshipSettings(
   raw: Partial<WorshipSettings> | null | undefined,
@@ -74,15 +89,15 @@ export function normalizeWorshipSettings(
     asrMethod: r.asrMethod === 'hanafi' ? 'hanafi' : 'shafi',
     adhanEnabled: boolOr(r.adhanEnabled, d.adhanEnabled),
     beforePrayerEnabled: boolOr(r.beforePrayerEnabled, d.beforePrayerEnabled),
-    beforePrayerMinutes: clampInt(r.beforePrayerMinutes, 1, 60, d.beforePrayerMinutes),
+    beforePrayerMinutes: snapToOptions(r.beforePrayerMinutes, BEFORE_PRAYER_MINUTE_OPTIONS, d.beforePrayerMinutes),
     azkarEnabled: boolOr(r.azkarEnabled, d.azkarEnabled),
-    azkarIntervalMinutes: clampInt(r.azkarIntervalMinutes, 5, 30, d.azkarIntervalMinutes),
+    azkarIntervalMinutes: snapToOptions(r.azkarIntervalMinutes, AZKAR_INTERVAL_OPTIONS, d.azkarIntervalMinutes),
     azkarStartHour: clampInt(r.azkarStartHour, 0, 23, d.azkarStartHour),
     azkarEndHour: clampInt(r.azkarEndHour, 0, 23, d.azkarEndHour),
     quietUntil: typeof r.quietUntil === 'number' && Number.isFinite(r.quietUntil) && r.quietUntil > 0
       ? r.quietUntil : 0,
     sahoorEnabled: boolOr(r.sahoorEnabled, d.sahoorEnabled),
-    sahoorMinutesBeforeFajr: clampInt(r.sahoorMinutesBeforeFajr, 15, 120, d.sahoorMinutesBeforeFajr),
+    sahoorMinutesBeforeFajr: snapToOptions(r.sahoorMinutesBeforeFajr, SAHOOR_MINUTE_OPTIONS, d.sahoorMinutesBeforeFajr),
     fullAdhanEnabled: typeof r.fullAdhanEnabled === 'boolean' ? r.fullAdhanEnabled : d.fullAdhanEnabled,
   };
 }
@@ -90,6 +105,10 @@ export function normalizeWorshipSettings(
 type Listener = (settings: WorshipSettings) => void;
 const listeners = new Set<Listener>();
 let cache: WorshipSettings | null = null;
+/** Army27/28 persist boolean: last write actually landed? Callers
+ * used to show toggles ON while quota silently ate the save. */
+let lastPersistOk = true;
+export function worshipSettingsStorageHealthy(): boolean { return lastPersistOk; }
 let storageListenerInstalled = false;
 
 function readStored(): WorshipSettings {
@@ -97,8 +116,16 @@ function readStored(): WorshipSettings {
     if (typeof localStorage === 'undefined') return { ...DEFAULT_WORSHIP_SETTINGS };
     const raw = localStorage.getItem(WORSHIP_SETTINGS_STORAGE_KEY);
     if (!raw) return { ...DEFAULT_WORSHIP_SETTINGS };
-    return normalizeWorshipSettings(JSON.parse(raw));
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') {
+      // CrossC P3-7c: corrupt stored settings silently became
+      // defaults with healthy=true — a reset looked intentional.
+      lastPersistOk = false;
+      return { ...DEFAULT_WORSHIP_SETTINGS };
+    }
+    return normalizeWorshipSettings(parsed as Partial<WorshipSettings>);
   } catch {
+    lastPersistOk = false;
     return { ...DEFAULT_WORSHIP_SETTINGS };
   }
 }
@@ -117,6 +144,17 @@ function installStorageListener(): void {
     window.addEventListener('storage', (event) => {
       if (event.key !== WORSHIP_SETTINGS_STORAGE_KEY) return;
       cache = readStored();
+      // CrossC P3-7b: another tab's landed write proves storage
+      // works again — the banner must not outlive it. (A corrupt
+      // value read above re-flags unhealthy.)
+      if (event.newValue !== null && lastPersistOk !== false) {
+        lastPersistOk = true;
+      } else if (event.newValue !== null) {
+        try {
+          const parsed: unknown = JSON.parse(event.newValue);
+          if (parsed && typeof parsed === 'object') lastPersistOk = true;
+        } catch { /* corrupt: stay unhealthy */ }
+      }
       notify();
     });
   } catch { /* non-browser runtime */ }
@@ -141,8 +179,14 @@ export function updateWorshipSettings(patch: Partial<WorshipSettings>): WorshipS
   try {
     if (typeof localStorage !== 'undefined') {
       localStorage.setItem(WORSHIP_SETTINGS_STORAGE_KEY, JSON.stringify(next));
+      lastPersistOk = true;
+    } else {
+      lastPersistOk = false;
     }
-  } catch { /* quota full: in-memory copy still applies this session */ }
+  } catch {
+    /* quota full: in-memory copy still applies this session */
+    lastPersistOk = false;
+  }
   notify();
   return next;
 }

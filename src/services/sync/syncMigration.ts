@@ -224,7 +224,14 @@ export function migrateLegacyPeerRecords(state: SyncStateMetadata): {
       port === 0;
 
     if (wasP2p) {
-      if (hasToken && rawPeer.requiresRePairing) {
+      // Device-bug fix: a requiresRePairing flag set because the
+      // other device rejected our token (UNAUTHORIZED_DEVICE — not
+      // paired / revoked on that side) is REAL state, not an
+      // accidental legacy flag. Clearing it on every boot revived
+      // the dead pairing, auto-sync retried into the same rejection
+      // forever, and the re-pair state never stuck. Only clear the
+      // flag when no such rejection is recorded.
+      if (hasToken && rawPeer.requiresRePairing && rawPeer.lastErrorCode !== 'UNAUTHORIZED_DEVICE') {
         didChange = true;
         return {
           ...rawPeer,

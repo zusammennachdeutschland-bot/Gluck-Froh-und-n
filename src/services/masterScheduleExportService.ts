@@ -1,24 +1,36 @@
 
 import { SchoolSettings, TeacherProfile, AppLanguage, CustomTimedSession } from '../types';
 import { calculatePeriodsTimings, getCustomSessionsForPeriod, getUnmatchedCustomSessions, customSessionBelongsToTeacher, pdfImageSliceOffsets, getActiveSchoolDayKeys } from '../utils/schoolUtils';
-import html2canvas from 'html2canvas';
 import { jsPDF } from 'jspdf';
 import { Capacitor } from '@capacitor/core';
 import { Filesystem, Directory } from '@capacitor/filesystem';
-import { sanitizeModernCssColors, dataUrlToBlob } from '../utils/certificateExportUtils';
+import { dataUrlToBlob } from '../utils/certificateExportUtils';
+import { renderWithHtml2Canvas } from '../utils/html2canvasColorSanitize';
 import { SchoolScheduleExportOptions } from './schoolScheduleExportService';
 import { escapeHtml } from '../utils/securityUtils';
 import { saveToPhoneSubfolderAndRegister, shareFileNative } from './downloadedFilesService';
+import { wirePrintWindow } from '../utils/printWindow';
 
+export type MasterScheduleExportMode = 'save' | 'share';
+
+/**
+ * Review20 fix26 #3: save and share are different actions. Save must
+ * only save/download; share additionally opens the share sheet. The
+ * old single path always opened the native share sheet, so tapping
+ * Save on the phone popped Share, and tapping Share on web silently
+ * downloaded instead.
+ */
 export async function exportMasterSchedule(
   settings: SchoolSettings,
   profile: TeacherProfile,
   options: SchoolScheduleExportOptions,
-  type: 'pdf' | 'image'
-): Promise<{ success: boolean; filename?: string; error?: string }> {
+  type: 'pdf' | 'image',
+  mode: MasterScheduleExportMode = 'save'
+): Promise<{ success: boolean; filename?: string; shared?: boolean; error?: string }> {
+  let tempContainer: HTMLElement | null = null;
   try {
     const isRtl = options.language === 'ar' || profile.language === 'ar';
-    const tempContainer = createMasterExportDomElement(settings, options, isRtl, profile);
+    tempContainer = createMasterExportDomElement(settings, options, isRtl, profile);
     document.body.appendChild(tempContainer);
     
     if (document.fonts && document.fonts.ready) {
@@ -26,7 +38,7 @@ export async function exportMasterSchedule(
     }
     await new Promise(resolve => setTimeout(resolve, 80));
 
-    const canvas = await html2canvas(tempContainer, {
+    const canvas = await renderWithHtml2Canvas(tempContainer, {
       scale: 2.5,
       useCORS: true,
       allowTaint: false,
@@ -42,10 +54,6 @@ export async function exportMasterSchedule(
         }
       }
     });
-
-    if (tempContainer && document.body.contains(tempContainer)) {
-      document.body.removeChild(tempContainer);
-    }
 
     const title = options.language === 'ar' ? 'الجدول الموحد' : 'Master Schedule';
     const filenameBase = `Master_Schedule_${Date.now()}`;
@@ -75,13 +83,14 @@ export async function exportMasterSchedule(
         showNativeToast: true
       });
       
-      const shareResult = Capacitor.isNativePlatform() && reg.nativeUri
-        ? await shareFileNative(reg.nativeUri, filename)
-        : 'failed';
-      if (shareResult === 'failed') {
+      if (mode === 'share') {
+        const shared = await shareMasterFile(reg.nativeUri, filename, () => pdf.output('blob'), 'application/pdf');
+        return { success: shared, filename, shared, ...(shared ? {} : { error: 'Share failed; file was saved' }) };
+      }
+      if (!Capacitor.isNativePlatform()) {
         pdf.save(filename);
       }
-      return { success: true, filename };
+      return { success: true, filename, shared: false };
     } else {
       const format = options.format === 'jpeg' ? 'jpeg' : 'png';
       const mimeType = format === 'jpeg' ? 'image/jpeg' : 'image/png';
@@ -99,25 +108,99 @@ export async function exportMasterSchedule(
         showNativeToast: true
       });
 
-      const shareResult = Capacitor.isNativePlatform() && reg.nativeUri
-        ? await shareFileNative(reg.nativeUri, filename)
-        : 'failed';
-      if (shareResult === 'failed') {
-        const blob = dataUrlToBlob(dataUrl);
-        const objectUrl = URL.createObjectURL(blob);
-        const link = document.createElement('a');
-        link.href = objectUrl;
-        link.download = filename;
-        document.body.appendChild(link);
-        link.click();
-        setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+      if (mode === 'share') {
+        const shared = await shareMasterFile(reg.nativeUri, filename, () => dataUrlToBlob(dataUrl), mimeType);
+        return { success: shared, filename, shared, ...(shared ? {} : { error: 'Share failed; file was saved' }) };
       }
-      return { success: true, filename };
+      if (!Capacitor.isNativePlatform()) {
+        downloadBlob(dataUrlToBlob(dataUrl), filename);
+      }
+      return { success: true, filename, shared: false };
     }
   } catch (err: any) {
     console.error(err);
     return { success: false, error: err.message };
+  } finally {
+    // Review20 fix26 #5: temp container leaked when rendering threw.
+    if (tempContainer && document.body.contains(tempContainer)) {
+      document.body.removeChild(tempContainer);
+    }
   }
+}
+
+/**
+ * Review20 fix2 (crossF P2-2): Print in master scope printed the
+ * personal schedule. Print the master DOM through the same print
+ * window pattern as the personal schedule.
+ */
+export function printMasterSchedule(
+  settings: SchoolSettings,
+  profile: TeacherProfile,
+  options: SchoolScheduleExportOptions
+): { success: boolean; error?: string } {
+  try {
+    const isRtl = options.language === 'ar' || profile.language === 'ar';
+    const element = createMasterExportDomElement(settings, options, isRtl, profile);
+    void saveToPhoneSubfolderAndRegister({
+      title: 'طباعة الجدول الموحد للقسم',
+      fileName: `Master_Schedule_Print_${Date.now()}.html`,
+      category: 'schedules',
+      actionType: 'print',
+      format: 'html',
+      textContent: element.outerHTML
+    });
+    const printWindow = window.open('', '_blank');
+    if (!printWindow) return { success: false, error: 'Print window blocked' };
+    printWindow.document.write(`<!DOCTYPE html><html dir="${isRtl ? 'rtl' : 'ltr'}"><head><meta charset="utf-8"><title>${escapeHtml(isRtl ? 'الجدول الموحد للقسم' : 'Unified Department Master Schedule')}</title><style>@page{size:A4 landscape;margin:6mm}*{box-sizing:border-box;-webkit-print-color-adjust:exact!important;print-color-adjust:exact!important}body{margin:0;background:#fff}#print-wrapper>div{position:static!important;left:auto!important;top:auto!important;width:100%!important;min-height:auto!important;padding:10px!important}</style></head><body><div id="print-wrapper">${element.outerHTML}</div></body></html>`);
+    printWindow.document.close();
+    wirePrintWindow(printWindow, { delayMs: 250 });
+    return { success: true };
+  } catch (err: any) {
+    console.error('Master print failed:', err);
+    return { success: false, error: err?.message || 'Print failed' };
+  }
+}
+
+function downloadBlob(blob: Blob, filename: string): void {
+  const objectUrl = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = objectUrl;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  setTimeout(() => {
+    if (document.body.contains(link)) document.body.removeChild(link);
+    URL.revokeObjectURL(objectUrl);
+  }, 1000);
+}
+
+/** Share only; returns false on a real failure (file stays saved). */
+async function shareMasterFile(
+  nativeUri: string | undefined,
+  filename: string,
+  makeBlob: () => Blob,
+  mimeType: string
+): Promise<boolean> {
+  if (Capacitor.isNativePlatform()) {
+    if (!nativeUri) return false;
+    const result = await shareFileNative(nativeUri, filename, 'مشاركة الجدول الموحد');
+    return result !== 'failed';
+  }
+  const blob = makeBlob();
+  if (typeof navigator !== 'undefined' && navigator.share && typeof navigator.canShare === 'function') {
+    try {
+      const file = new File([blob], filename, { type: mimeType });
+      if (navigator.canShare({ files: [file] })) {
+        await navigator.share({ files: [file], title: filename });
+        return true;
+      }
+    } catch (err: any) {
+      if (err?.name === 'AbortError') return true; // user dismissed
+      console.warn('Web share failed, falling back to download:', err);
+    }
+  }
+  downloadBlob(blob, filename);
+  return true;
 }
 
 /** Review20 #6: master schedule days follow presence settings (Fri/Sat included when active). */

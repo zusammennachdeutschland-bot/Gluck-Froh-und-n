@@ -242,7 +242,17 @@ export async function pairWithPeer(
     header: createProtocolHeader()
   };
 
+  // Device-bug fix: one bounded retry when the connection opened
+  // then closed before the handshake completed (or ICE failed) —
+  // a transient drop must not strand pairing half-done. A
+  // peer-unavailable (nobody listening on that PIN) and PIN
+  // rejections are NOT retried: the first would just fail again,
+  // the second must never burn lockout attempts. If the first
+  // attempt actually paired but its response was lost, the host
+  // has consumed the PIN and the retry returns the actionable
+  // PIN_EXPIRED "already used — enter the new code" state.
   const candidates: Array<{ rawTarget: string; label: string }> = [
+    { rawTarget: cleanPin, label: formatPairingPinId(cleanPin) },
     { rawTarget: cleanPin, label: formatPairingPinId(cleanPin) }
   ];
 
@@ -358,8 +368,13 @@ export async function pairWithPeer(
         latencyMs: Date.now() - startedAt
       });
 
-      // Fallback from deterministic device ID to PIN peer ID ONLY on PEER_OFFLINE
-      if (!isLast && lastErrorCode === 'PEER_OFFLINE') {
+      // Bounded handshake retry (see candidates above): only a
+      // close-before-handshake or ICE failure earns the second try.
+      const handshakeClosed =
+        lastErrorCode === 'PEER_OFFLINE' &&
+        /closed before completing handshake/i.test(lastErrorMessage);
+      if (!isLast && (handshakeClosed || lastErrorCode === 'ICE_FAILED')) {
+        await new Promise((r) => setTimeout(r, 600));
         continue;
       }
       break;

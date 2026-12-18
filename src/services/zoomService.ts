@@ -53,6 +53,9 @@ export interface ZoomUiMetaState {
   lastTestedAt: string | null;
   lastMigrationAt: string | null;
   lastError: string | null;
+  /** Transient (never persisted): set by disconnectZoomAccount —
+   * true only when the server confirmed the vault delete is durable. */
+  vaultCleared?: boolean;
 }
 
 export interface ZoomVerifiedMeetingCandidate {
@@ -210,6 +213,17 @@ let inMemoryZoomUiMetaFallback: ZoomUiMetaState | null = null;
 
 export function __setZoomProxyFetchForTesting(fn: ZoomProxyFetchFn | null): void {
   customZoomProxyFetchForTesting = fn;
+}
+
+// FIX165-A (final review 14 P3): bound every Zoom proxy fetch — a
+// stalled connection used to hang auto-sync forever (in-flight
+// flag stuck, all later syncs silently dropped until reload).
+// A timeout surfaces as the existing NETWORK_ERROR path; a create
+// POST is never auto-retried on it (ambiguous outcome), matching
+// the server's ambiguous-POST rule.
+let zoomProxyFetchTimeoutMs = 20_000;
+export function __setZoomProxyFetchTimeoutForTesting(ms: number | null): void {
+  zoomProxyFetchTimeoutMs = ms && ms > 0 ? ms : 20_000;
 }
 
 export function __resetZoomServiceMemoryForTesting(): void {
@@ -459,6 +473,58 @@ export async function loadGrainRecordingMatches(): Promise<GrainRecordingMatch[]
   return inMemoryMatchesFallback;
 }
 
+/** FIX165-A (final review 01 P2): merge an auto-sync result back
+ * over the CURRENT rows instead of wholesale-replacing them. A
+ * group time edit landing while a Zoom/Calendar auto-sync was in
+ * flight reconciled the session to the new slot (needs_update),
+ * but the finishing sync applied its pre-edit snapshot — session
+ * reverted to the old time/'synced' in state and storage, the
+ * queued Calendar trailing run found nothing pending, and Zoom +
+ * Google stayed at the old time silently. Rows edited/created
+ * during the sync (newer updatedAt, or absent at sync start) win;
+ * rows removed during the sync stay removed; everything else
+ * takes the sync result. `preservedIds` non-empty means a local
+ * edit raced the sync and the caller must re-run both syncs. */
+export function mergeAutoSyncRowsPreservingNewerLocal<T extends { id: string; updatedAt?: number }>(
+  resultRows: T[],
+  currentRows: T[],
+  startRowIds: ReadonlySet<string>
+): { rows: T[]; preservedIds: string[] } {
+  const currentById = new Map((currentRows || []).filter(r => r?.id).map(r => [r.id, r]));
+  const resultIds = new Set<string>();
+  const preservedIds: string[] = [];
+  const rows: T[] = [];
+  for (const resultRow of resultRows || []) {
+    if (!resultRow?.id) continue;
+    resultIds.add(resultRow.id);
+    const current = currentById.get(resultRow.id);
+    if (!current) {
+      if (startRowIds.has(resultRow.id)) {
+        preservedIds.push(resultRow.id); // removed locally during sync
+        continue;
+      }
+      rows.push(resultRow);
+      continue;
+    }
+    if (Number(current.updatedAt || 0) > Number(resultRow.updatedAt || 0)) {
+      preservedIds.push(resultRow.id);
+      rows.push(current);
+    } else {
+      rows.push(resultRow);
+    }
+  }
+  for (const current of currentRows || []) {
+    if (!current?.id || resultIds.has(current.id)) continue;
+    if (!startRowIds.has(current.id)) {
+      preservedIds.push(current.id); // created locally during sync
+      rows.push(current);
+    }
+    // Present at start, absent from result: the sync removed it
+    // intentionally (e.g. deleted-session cleanup) — stays removed.
+  }
+  return { rows, preservedIds };
+}
+
 /**
  * Durably persists Zoom workspace collections to storage and verifies read-back BEFORE
  * callers may claim a session is Synced. Never swallows write/read-back failures.
@@ -576,13 +642,30 @@ export async function saveGrainRecordingMatches(items: GrainRecordingMatch[]): P
 }
 
 async function performProxyFetch(url: string, init?: RequestInit) {
-  if (customZoomProxyFetchForTesting) {
-    return customZoomProxyFetchForTesting(url, init);
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timedInit = controller ? { ...(init || {}), signal: controller.signal } : init;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      (async () => {
+        if (customZoomProxyFetchForTesting) {
+          return customZoomProxyFetchForTesting(url, timedInit);
+        }
+        if (typeof fetch !== 'function') {
+          throw new Error('Fetch API is unavailable in this runtime.');
+        }
+        return fetch(url, timedInit);
+      })(),
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          try { controller?.abort(); } catch {}
+          reject(new Error(`Zoom proxy request timed out after ${zoomProxyFetchTimeoutMs}ms`));
+        }, zoomProxyFetchTimeoutMs);
+      })
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
   }
-  if (typeof fetch !== 'function') {
-    throw new Error('Fetch API is unavailable in this runtime.');
-  }
-  return fetch(url, init);
 }
 
 async function buildZoomProxyAuthHeaders(forceRefreshSession = false): Promise<Record<string, string>> {
@@ -989,23 +1072,94 @@ export async function testZoomConnection(): Promise<{ ok: boolean; state: ZoomUi
   return { ok: true, state };
 }
 
+/** True only for a real IANA timezone name (calendar #5). */
+export function isValidIanaTimezone(tz: string): boolean {
+  const clean = String(tz || '').trim();
+  if (!clean || clean.length > 64) return false;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: clean });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function updateZoomDefaultTimezone(defaultTimezone: string): Promise<{ ok: boolean; state: ZoomUiMetaState; error?: string }> {
   const cleanTz = defaultTimezone.trim() || DEFAULT_ZOOM_TIMEZONE;
+  // calendar #5: a typo'd zone must never be saved anywhere or
+  // reported as success; local meta changes only after the server
+  // confirms the save.
+  if (!isValidIanaTimezone(cleanTz)) {
+    return {
+      ok: false,
+      state: loadZoomUiMeta(),
+      error: `Invalid timezone: ${cleanTz}. Use an IANA name like Africa/Cairo.`
+    };
+  }
   const res = await callZoomProxyJson('/api/zoom/settings', {
     method: 'PATCH',
     body: JSON.stringify({ defaultTimezone: cleanTz })
   });
-  const state = saveZoomUiMeta({ defaultTimezone: cleanTz });
   if (!res.ok) {
-    return { ok: false, state, error: res.error };
+    return { ok: false, state: loadZoomUiMeta(), error: res.error };
   }
+  const state = saveZoomUiMeta({ defaultTimezone: cleanTz });
   return { ok: true, state };
 }
 
+/** Zoom's hard cap for a fixed-time recurring series (calendar #8). */
+export const ZOOM_SERIES_MAX_OCCURRENCES = 50;
+
+/** Last occurrence instant for a series starting at `startIsoLocal`. */
+export function computeZoomSeriesExpiresAt(
+  startIsoLocal: string,
+  repeatIntervalWeeks: number,
+  occurrences = ZOOM_SERIES_MAX_OCCURRENCES
+): string | undefined {
+  const startMs = Date.parse(startIsoLocal);
+  if (!Number.isFinite(startMs)) return undefined;
+  const interval = repeatIntervalWeeks === 2 ? 2 : 1;
+  const lastMs = startMs + (Math.max(1, occurrences) - 1) * interval * 7 * 24 * 60 * 60 * 1000;
+  return new Date(lastMs).toISOString();
+}
+
+/** Sessions whose Zoom series ends within `withinDays` (or already
+ * ended) — the teacher must re-sync/recreate before parents get
+ * reminders for a series with no future occurrence. Sessions with no
+ * stamped expiry (created before this tracking) are not guessed. */
+export function findExpiringZoomSeries(
+  sessions: GroupWeeklySession[],
+  nowMs = Date.now(),
+  withinDays = 28
+): Array<{ session: GroupWeeklySession; expiresAt: string; expired: boolean }> {
+  const horizon = nowMs + withinDays * 24 * 60 * 60 * 1000;
+  return (sessions || [])
+    .filter((sess) => sess && !sess.deleted && sess.zoomMeetingId && sess.zoomSeriesExpiresAt)
+    .map((sess) => ({
+      session: sess,
+      expiresAt: sess.zoomSeriesExpiresAt as string,
+      expired: Date.parse(sess.zoomSeriesExpiresAt as string) < nowMs
+    }))
+    .filter((x) => Number.isFinite(Date.parse(x.expiresAt)) && Date.parse(x.expiresAt) <= horizon)
+    .sort((a, b) => Date.parse(a.expiresAt) - Date.parse(b.expiresAt));
+}
+
 export async function disconnectZoomAccount(): Promise<ZoomUiMetaState> {
-  await callZoomProxyJson('/api/zoom/disconnect', { method: 'POST', body: '{}' });
+  const res = await callZoomProxyJson('/api/zoom/disconnect', { method: 'POST', body: '{}' });
+  // calendar #1: the server answers 503 disconnected:false when the
+  // vault delete is not durable (credentials may return after a
+  // restart). Never report "vault cleared" then — keep the connected
+  // state visible so the teacher retries instead of trusting a lie.
+  if (!res.ok || res.data?.disconnected === false) {
+    const state = saveZoomUiMeta({
+      lastError:
+        res.error ||
+        'Disconnect was not saved on the server — the saved Zoom credentials may still exist. Please retry disconnect.'
+    });
+    return { ...state, vaultCleared: false };
+  }
   cachedZoomLoopbackSessionToken = null;
-  return saveZoomUiMeta({
+  const state = saveZoomUiMeta({
     connected: false,
     hasCredentials: false,
     maskedAccountId: null,
@@ -1016,6 +1170,7 @@ export async function disconnectZoomAccount(): Promise<ZoomUiMetaState> {
     hostEmail: null,
     lastError: null
   });
+  return { ...state, vaultCleared: true };
 }
 
 export async function fetchHostStartUrlForSession(
@@ -1308,6 +1463,7 @@ export async function createOrReplaceZoomMeetingForSession(params: {
     meetingSource: 'zoom_api',
     syncState: 'synced',
     lastSyncedAt: new Date(nowMs).toISOString(),
+    zoomSeriesExpiresAt: computeZoomSeriesExpiresAt(startTimeIsoLocal, repeatInterval),
     ...(zoomChangedForCalendar ? { calendarSyncStatus: 'needs_update' as const } : {}),
     lastError: undefined,
     planWarning40Min,
@@ -1509,10 +1665,20 @@ export function evaluateRemoteZoomMeetingMatch(
   const expectedTimeHm = normalize24HourTime(session.startTime, session.startTime);
   const expectedRepeatInterval: 1 | 2 =
     session.recurrence === 'biweekly_a' || session.recurrence === 'biweekly_b' ? 2 : 1;
-  const effectiveTz = remote.timezone || session.timezone || fallbackTimezone || DEFAULT_ZOOM_TIMEZONE;
+  const sessionTz = session.timezone || fallbackTimezone || DEFAULT_ZOOM_TIMEZONE;
+  const remoteTz = (remote.timezone || '').trim();
+  // army21 P3-4: compare the remote start in the SESSION timezone.
+  // The old code used the REMOTE zone, so 17:00 Europe/Berlin matched
+  // a 17:00 Africa/Cairo session as verified_strong although the
+  // instant is an hour off. A wall-clock startTime (no offset) is in
+  // the remote zone, so a differing remote zone cannot be converted
+  // from wall time alone — that is a schedule mismatch, not a match.
+  const effectiveTz = sessionTz;
 
   const weeklyDays = parseZoomWeeklyDays(remote.recurrence?.weeklyDays);
   const rawOccurrenceStart = remote.startTime || remote.occurrences?.[0]?.startTime;
+  const isWallClockStart = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/.test(String(rawOccurrenceStart || '').trim());
+  const remoteTzDiffers = Boolean(remoteTz && remoteTz !== sessionTz);
   const zonedStart = extractZonedWeekdayAndTime(rawOccurrenceStart, effectiveTz);
   const remoteDuration =
     typeof remote.duration === 'number' && remote.duration > 0
@@ -1552,7 +1718,15 @@ export function evaluateRemoteZoomMeetingMatch(
   }
 
   let timeConfirmed = false;
-  if (zonedStart) {
+  if (remoteTzDiffers && isWallClockStart) {
+    // Wall time in another zone: weekday/time/phase read off it are
+    // not the session's — never verified_strong from this alone.
+    scheduleMismatch = true;
+    reasons.push(`Timezone mismatch (remote ${remoteTz}, session ${sessionTz})`);
+  } else if (remoteTzDiffers && zonedStart) {
+    reasons.push(`Remote timezone ${remoteTz} converted to session timezone ${sessionTz} for comparison`);
+  }
+  if (zonedStart && !(remoteTzDiffers && isWallClockStart)) {
     if (zonedStart.timeHm === expectedTimeHm) {
       timeConfirmed = true;
       reasons.push(`Start time matches (${expectedTimeHm} ${effectiveTz})`);
@@ -2246,6 +2420,9 @@ export async function updateZoomMeetingForSession(params: {
     meetingSource: 'zoom_api',
     syncState: 'synced',
     lastSyncedAt: new Date(nowMs).toISOString(),
+    // PATCH re-sends recurrence end_times:50 from the new start, so
+    // the horizon moves with it (renewal path for calendar #8).
+    zoomSeriesExpiresAt: computeZoomSeriesExpiresAt(startTimeIsoLocal, repeatInterval),
     ...((timezoneChanged || joinUrlChanged) &&
     (params.session.googleCalendarEventId || params.session.calendarSyncStatus === 'synced')
       ? { calendarSyncStatus: 'needs_update' as const }

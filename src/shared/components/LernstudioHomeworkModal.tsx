@@ -99,6 +99,7 @@ import {
 } from '../../utils/homeworkIdeas';
 import { isArticleGameSupported } from '../lernstudioQuestionAdapter';
 import { isHomeworkAssignmentWithinFollowUpWindow } from '../../utils/homeworkFollowUpUtils';
+import { homeworkDeadlineToCairoDateInput } from '../homeworkDeadline';
 import {
   hasGrammarContent,
   isGrammarSet,
@@ -577,6 +578,22 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
     setQuestionTypeCounts({});
   }, [currentSet?.id]);
 
+  // Review20 fix3 (broad P3-3): items/exercises arriving under the
+  // SAME set id after open (sync/edit of a set that initially had
+  // none) left an empty selection that the counts read as "all"
+  // while creation filtered by empty. Toggles keep >=1, so an empty
+  // selection is never deliberate: reseed it to all when content
+  // arrives. A non-empty teacher selection is never touched.
+  useEffect(() => {
+    if (selectedItemIds.length === 0 && (currentSet?.items?.length || 0) > 0) {
+      setSelectedItemIds((currentSet?.items || []).map((it) => it.id));
+    }
+    if (selectedGrammarExerciseIds.length === 0 && currentSet) {
+      const gramEx = getGrammarLessonExercises(currentSet);
+      if (gramEx.length > 0) setSelectedGrammarExerciseIds(gramEx.map((ex) => ex.id));
+    }
+  }, [currentSet, selectedItemIds.length, selectedGrammarExerciseIds.length]);
+
   // A8 — rebuild the persisted per-student 'for review' lists from past
   // submissions whenever the modal opens for a group: fresh wrong words merge
   // in, words answered correctly since drop out, teacher-dismissed words stay out.
@@ -1029,18 +1046,21 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
     });
   };
 
+  // Review20 fix3 (broad P3-3): empty selection = empty everywhere.
+  // `selected.length || wholeSet.length` made the display + the B4
+  // zero-question guard pass while creation built a 0-item (vocab)
+  // or all-exercises (grammar) homework.
   const effectiveVocabCount =
     contentSource === 'verb' || contentSource === 'grammar'
       ? 0
-      : Math.max(0, selectedItemIds.length || currentSet?.items?.length || 0) +
-        addedReviewItems.length;
+      : selectedItemIds.length + addedReviewItems.length;
   const effectiveVerbCount =
     contentSource === 'vocab' || contentSource === 'grammar' ? 0 : resolvedSelectedVerbs.length;
   const effectiveGrammarCount =
     contentSource === 'verb'
       ? 0
       : contentSource === 'grammar' || activeQuestionTypesForSource.includes('grammar_exercise')
-      ? Math.max(0, selectedGrammarExerciseIds.length || currentGrammarExercises.length)
+      ? selectedGrammarExerciseIds.length
       : 0;
   const effectiveWordStageCount =
     contentSource === 'verb'
@@ -1153,6 +1173,25 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
         setCreateError('تاريخ التسليم في الماضي — الواجب سيكون منتهياً من لحظة إنشائه. اختر تاريخاً من اليوم فصاعداً.');
         return;
       }
+    }
+    // Review20 fix3 (broad P3-3): a chosen stage that ends empty
+    // blocks creation — vocab with no selected words (and no review
+    // words), or a grammar stage with no selected exercises, must
+    // never silently become an empty/all-content homework.
+    if (
+      contentSource === 'vocab' &&
+      !(currentSet?.items || []).some((it) => selectedItemIds.includes(it.id)) &&
+      addedReviewItems.length === 0
+    ) {
+      setCreateError('مفيش كلمات مختارة للواجب — اختر كلمة واحدة على الأقل من المجموعة.');
+      return;
+    }
+    if (
+      (contentSource === 'grammar' || activeQuestionTypesForSource.includes('grammar_exercise')) &&
+      !currentGrammarExercises.some((ex) => selectedGrammarExerciseIds.includes(ex.id))
+    ) {
+      setCreateError('مفيش تمارين قواعد مختارة للواجب — اختر تمرين واحد على الأقل.');
+      return;
     }
     // B4: a homework with 0 questions must never be created (it would
     // auto-complete at 0%). This also covers the missing vocab-empty guard:
@@ -1406,9 +1445,10 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
         strippedSet?.grammarContent && (includesGrammarStage || hasGrammarForSet)
           ? {
               ...strippedSet.grammarContent,
-              ...(finalGrammarExercises.length > 0
-                ? { exercises: JSON.parse(JSON.stringify(finalGrammarExercises)) }
-                : {})
+              // Review20 fix3 (broad P3-3): the snapshot carries ONLY
+              // the selected exercises — keeping the set's full list
+              // when none were selected made the player serve all.
+              exercises: JSON.parse(JSON.stringify(finalGrammarExercises))
             }
           : strippedSet?.grammarContent;
 
@@ -1719,21 +1759,28 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
     try {
       const targetId = deleteConfirmHw.id;
       const targetShortId = deleteConfirmHw.shortId;
-      await deleteHomeworkAssignmentWithConfirmation(targetId, {
+      const res = await deleteHomeworkAssignmentWithConfirmation(targetId, {
         shortIdHint: targetShortId,
         ownerUidHint: deleteConfirmHw.ownerUid
       });
+      // Review20 fix3 (army19 #5): a failed delete must not look
+      // exactly like a successful one — toast and keep the confirm.
+      if (!res.deletedLocally) {
+        inAppToast('تعذر حذف الواجب — لم يُحذف. حاول مرة أخرى.');
+        return;
+      }
       setAssignmentsList((prev) => prev.filter((a) => a.id !== targetId));
       setPreservedDeletedGroups(getPreservedSubmissionsForDeletedAssignments());
       if (selectedDetails?.assignment?.id === targetId) {
         setSelectedDetails(null);
       }
       setPendingSyncCount(getPendingHomeworkSyncCount());
+      setDeleteConfirmHw(null);
     } catch (error: any) {
       console.error('Failed to delete assignment:', error);
+      inAppToast('تعذر حذف الواجب — لم يُحذف. حاول مرة أخرى.');
     } finally {
       setIsDeleting(false);
-      setDeleteConfirmHw(null);
     }
   };
 
@@ -1745,6 +1792,11 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
     setTogglingActiveId(hw.id);
     try {
       const res = await setHomeworkAssignmentActiveStatus(hw.id, nextActive);
+      if (!res.assignment) {
+        // Review20 fix3 (army19 #5): silent no-op looked like success.
+        inAppToast(nextActive ? 'تعذر إعادة فتح الواجب — حاول مرة أخرى.' : 'تعذر إغلاق الواجب — حاول مرة أخرى.');
+        return;
+      }
       if (res.assignment) {
         setAssignmentsList((prev) =>
           prev.map((item) =>
@@ -1777,6 +1829,9 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
         }
       }
       setPendingSyncCount(getPendingHomeworkSyncCount());
+    } catch (error: any) {
+      console.error('Failed to toggle assignment:', error);
+      inAppToast(nextActive ? 'تعذر إعادة فتح الواجب — حاول مرة أخرى.' : 'تعذر إغلاق الواجب — حاول مرة أخرى.');
     } finally {
       setTogglingActiveId(null);
     }
@@ -1787,14 +1842,25 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
     setEditingHw(hw);
     setEditHwTitle(hw.title || '');
     setEditHwMaxAttempts(typeof hw.maxAttempts === 'number' ? hw.maxAttempts : 0);
-    // Legacy deadlines were stored as full ISO instants; the date input
-    // needs the `YYYY-MM-DD` part only.
-    setEditHwDeadline(hw.deadline ? String(hw.deadline).slice(0, 10) : '');
+    // Review20 fix3 (army19 #5): legacy ISO instants convert via
+    // Cairo date parts — slicing the UTC date shifted the day.
+    setEditHwDeadline(homeworkDeadlineToCairoDateInput(hw.deadline));
   };
 
   const handleSaveEditAssignment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingHw) return;
+    // Review20 fix3 (army19 #5): same past-deadline rule as create —
+    // moving the deadline into the past silently auto-closed the
+    // assignment on save. An UNCHANGED already-past deadline stays
+    // editable (title/attempts fix on an expired homework).
+    const nextDeadline = editHwDeadline.trim();
+    const originalDeadline = homeworkDeadlineToCairoDateInput(editingHw.deadline);
+    const todayCairo = homeworkDeadlineToCairoDateInput(new Date().toISOString());
+    if (nextDeadline && nextDeadline !== originalDeadline && todayCairo && nextDeadline < todayCairo) {
+      inAppToast('تاريخ التسليم في الماضي — الواجب هيتقفل فوراً. اختر تاريخاً من اليوم فصاعداً أو امسح الموعد.');
+      return;
+    }
     setIsSavingHwEdit(true);
     try {
       const res = await updateHomeworkAssignmentMetadata(editingHw.id, {
@@ -1804,6 +1870,11 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
         // '' clears the deadline (every reader treats '' as "no deadline").
         deadline: editHwDeadline.trim()
       });
+      if (!res.assignment) {
+        // Review20 fix3 (army19 #5): keep the form open, say it failed.
+        inAppToast('تعذر حفظ تعديلات الواجب — لم تُحفظ. حاول مرة أخرى.');
+        return;
+      }
       if (res.assignment) {
         setAssignmentsList((prev) =>
           prev.map((item) =>
@@ -1833,6 +1904,9 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
       }
       setPendingSyncCount(getPendingHomeworkSyncCount());
       setEditingHw(null);
+    } catch (error: any) {
+      console.error('Failed to edit assignment:', error);
+      inAppToast('تعذر حفظ تعديلات الواجب — لم تُحفظ. حاول مرة أخرى.');
     } finally {
       setIsSavingHwEdit(false);
     }
@@ -1910,7 +1984,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                   setSelectedDetails(null);
                   setCreatedShareLink(null);
                 }}
-                className={`px-3 py-1.5 rounded-md text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                className={`min-h-[44px] px-3 rounded-md text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
                   activeTab === 'create'
                     ? 'bg-surface text-primary shadow-xs'
                     : 'text-text-muted hover:text-text-main'
@@ -1926,7 +2000,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                   setActiveTab('results');
                   loadAllAssignments();
                 }}
-                className={`px-3 py-1.5 rounded-md text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                className={`min-h-[44px] px-3 rounded-md text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
                   activeTab === 'results'
                     ? 'bg-surface text-primary shadow-xs'
                     : 'text-text-muted hover:text-text-main'
@@ -1957,7 +2031,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                   // Ignore sign-in popup cancellation
                 }
               }}
-              className="px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-[11px] flex items-center gap-1 cursor-pointer shrink-0"
+              className="min-h-[44px] px-3 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-[11px] flex items-center gap-1 cursor-pointer shrink-0"
             >
               <Cloud className="w-3.5 h-3.5" />
               <span>تسجيل الدخول بحساب Google وتفعيل المزامنة</span>
@@ -1976,7 +2050,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
               type="button"
               disabled={flushingPending}
               onClick={handleFlushPendingSync}
-              className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-bold text-[11px] flex items-center gap-1 cursor-pointer shrink-0"
+              className="min-h-[44px] px-2.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-bold text-[11px] flex items-center gap-1 cursor-pointer shrink-0"
             >
               <RefreshCw className={`w-3 h-3 ${flushingPending ? 'animate-spin' : ''}`} />
               <span>{flushingPending ? 'جاري المزامنة...' : 'إعادة محاولة المزامنة'}</span>
@@ -2004,7 +2078,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                     <button
                       type="button"
                       onClick={() => setCreateError(null)}
-                      className="text-rose-500 hover:underline text-[11px] cursor-pointer shrink-0"
+                      className="text-rose-500 hover:underline text-[11px] cursor-pointer shrink-0 min-h-[44px]"
                     >
                       إغلاق
                     </button>
@@ -2016,7 +2090,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                     <button
                       type="button"
                       onClick={() => setCreateWarning(null)}
-                      className="text-amber-600 hover:underline text-[11px] cursor-pointer shrink-0"
+                      className="text-amber-600 hover:underline text-[11px] cursor-pointer shrink-0 min-h-[44px]"
                     >
                       إغلاق
                     </button>
@@ -2049,7 +2123,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                           contentSource === src.id
                             ? 'bg-primary text-white shadow-xs'
                             : 'text-text-muted hover:text-text-main hover:bg-surface-hover'
-                        }`}
+                        } min-h-[44px]`}
                       >
                         {src.label}
                       </button>
@@ -2103,14 +2177,14 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                               ? 'ابحث عن درس قواعد (بالاسم، المستوى، أو الموضوع)...'
                               : 'ابحث عن مجموعة كلمات (بالاسم، الصف، المعلم، أو كلمة)...'
                           }
-                          className="w-full pr-8 pl-7 py-1.5 bg-surface border border-surface-border rounded-xl text-text-main text-xs font-semibold outline-none focus:ring-1 focus:ring-primary"
+                          className="w-full pr-8 pl-12 py-1.5 bg-surface border border-surface-border rounded-xl text-text-main text-xs font-semibold outline-none focus:ring-1 focus:ring-primary min-h-[44px]"
                         />
                         {vocabSetSearchQuery && (
                           <button
                             type="button"
                             onClick={() => setVocabSetSearchQuery('')}
-                            className="absolute left-2 top-1/2 -translate-y-1/2 text-text-muted hover:text-text-main p-0.5 cursor-pointer"
-                            title="مسح البحث"
+                            className="absolute left-0 top-1/2 -translate-y-1/2 text-text-muted hover:text-text-main p-0.5 cursor-pointer min-h-[44px] min-w-[44px] inline-flex items-center justify-center"
+                            title="مسح البحث" aria-label="مسح البحث"
                           >
                             <X className="w-3.5 h-3.5" />
                           </button>
@@ -2148,7 +2222,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                               setKindFilter === kind.id
                                 ? 'bg-primary text-white border-primary shadow-2xs'
                                 : 'bg-surface text-text-muted border-surface-border hover:text-text-main hover:bg-surface-hover'
-                            }`}
+                            } min-h-[44px]`}
                           >
                             {kind.label}
                           </button>
@@ -2159,8 +2233,9 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                       </div>
                       <select
                         value={selectedSetId}
+                        aria-label="المجموعة المستهدفة"
                         onChange={(e) => setSelectedSetId(e.target.value)}
-                        className="w-full px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-text-main text-xs font-semibold outline-none focus:ring-1 focus:ring-primary"
+                        className="w-full px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-text-main text-xs font-semibold outline-none focus:ring-1 focus:ring-primary min-h-[44px]"
                       >
                         {filteredVocabSets.length === 0 ? (
                           <option value="" disabled>
@@ -2194,14 +2269,14 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                     </div>
                   ) : (
                     <div className="space-y-1">
-                      <label className="text-xs font-bold text-text-main flex items-center gap-1.5">
+                      <label className="text-xs font-bold text-text-main flex items-center gap-1.5" htmlFor="ls-hw-1">
                         <BookOpen className="w-3.5 h-3.5 text-primary" />
                         <span>ضمائر وأسماء التصريف:</span>
                       </label>
-                      <select
+                      <select id="ls-hw-1"
                         value={verbSubjectPoolMode}
                         onChange={(e) => setVerbSubjectPoolMode(e.target.value as any)}
-                        className="w-full px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-text-main text-xs font-semibold outline-none focus:ring-1 focus:ring-primary"
+                        className="w-full px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-text-main text-xs font-semibold outline-none focus:ring-1 focus:ring-primary min-h-[44px]"
                       >
                         <option value="pronouns_and_names">الضمائر بتوضيح عربي + أسماء ومركّبات (Ahmed / Mona / Ahmed und ich)</option>
                         <option value="pronouns_only">الضمائر الشخصية فقط بتوضيح عربي (ich / du / er / sie / Sie...)</option>
@@ -2222,7 +2297,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                           setAudienceMode('open');
                           setCreateError(null);
                         }}
-                        className={`py-1.5 px-2 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                        className={`min-h-[44px] px-2 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
                           audienceMode === 'open'
                             ? 'bg-surface text-primary shadow-xs'
                             : 'text-text-muted hover:text-text-main'
@@ -2240,7 +2315,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                             setSelectedGroupId(selectableGroups[0].id);
                           }
                         }}
-                        className={`py-1.5 px-2 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                        className={`min-h-[44px] px-2 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
                           audienceMode === 'group'
                             ? 'bg-surface text-primary shadow-xs'
                             : 'text-text-muted hover:text-text-main'
@@ -2256,14 +2331,14 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                 {/* Subject pool selector for Mixed mode too */}
                 {contentSource === 'mixed' && (
                   <div className="space-y-1">
-                    <label className="text-xs font-bold text-text-main flex items-center gap-1.5">
+                    <label className="text-xs font-bold text-text-main flex items-center gap-1.5" htmlFor="ls-hw-2">
                       <BookOpen className="w-3.5 h-3.5 text-primary" />
                       <span>ضمائر وأسماء أسئلة تصريف الأفعال:</span>
                     </label>
-                    <select
+                    <select id="ls-hw-2"
                       value={verbSubjectPoolMode}
                       onChange={(e) => setVerbSubjectPoolMode(e.target.value as any)}
-                      className="w-full px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-text-main text-xs font-semibold outline-none focus:ring-1 focus:ring-primary"
+                      className="w-full px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-text-main text-xs font-semibold outline-none focus:ring-1 focus:ring-primary min-h-[44px]"
                     >
                       <option value="pronouns_and_names">الضمائر بتوضيح عربي + أسماء ومركّبات (Ahmed / Mona / Ahmed und ich)</option>
                       <option value="pronouns_only">الضمائر الشخصية فقط بتوضيح عربي (ich / du / er / sie / Sie...)</option>
@@ -2297,7 +2372,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                               verbGroupCategoryFilter === tab.id
                                 ? 'bg-primary text-white'
                                 : 'bg-surface border border-surface-border text-text-muted hover:text-text-main'
-                            }`}
+                            } min-h-[44px]`}
                           >
                             {tab.label}
                           </button>
@@ -2306,7 +2381,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                     </div>
 
                     {/* Built-in & Custom Verb Group Chips */}
-                    <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto p-2 bg-surface rounded-xl border border-surface-border">
+                    <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto overscroll-contain p-2 bg-surface rounded-xl border border-surface-border">
                       {allVerbGroups
                         .filter((g) => verbGroupCategoryFilter === 'all' || g.category === verbGroupCategoryFilter)
                         .map((g) => {
@@ -2320,7 +2395,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                                 isSelected
                                   ? 'bg-primary text-white border-primary shadow-2xs'
                                   : 'bg-surface-hover text-text-main border-surface-border hover:border-primary/40'
-                              }`}
+                              } min-h-[44px]`}
                             >
                               <span>{g.titleDe}</span>
                               <span className="text-[10px] opacity-80">({g.verbIds.length})</span>
@@ -2348,7 +2423,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                           value={verbSearchQuery}
                           onChange={(e) => setVerbSearchQuery(e.target.value)}
                           placeholder="ابحث عن فعل بالألماني أو العربي (مثال: aufstehen، يعمل، mit)..."
-                          className="w-full pr-8 pl-3 py-1.5 bg-surface border border-surface-border rounded-lg text-xs font-semibold outline-none focus:ring-1 focus:ring-primary"
+                          className="w-full pr-8 pl-3 py-1.5 bg-surface border border-surface-border rounded-lg text-xs font-semibold outline-none focus:ring-1 focus:ring-primary min-h-[44px]"
                         />
                       </div>
                       <div className="flex items-center gap-1">
@@ -2361,7 +2436,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                               verbLevelFilter === lvl
                                 ? 'bg-primary text-white border-primary'
                                 : 'bg-surface border-surface-border text-text-muted'
-                            }`}
+                            } min-h-[44px]`}
                           >
                             {lvl === 'all' ? 'كل المستويات' : lvl}
                           </button>
@@ -2371,14 +2446,14 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                         <button
                           type="button"
                           onClick={() => setSelectedVerbIds(filteredBrowseVerbs.slice(0, 20).map((v) => v.id))}
-                          className="px-2 py-1 rounded-lg bg-primary/10 text-primary hover:bg-primary/20 text-[10px] font-bold cursor-pointer"
+                          className="px-2 py-1 rounded-lg bg-primary/10 text-primary hover:bg-primary/20 text-[10px] font-bold cursor-pointer min-h-[44px]"
                         >
                           أول 20 فعل
                         </button>
                         <button
                           type="button"
                           onClick={() => setSelectedVerbIds(filteredBrowseVerbs.slice(0, 10).map((v) => v.id))}
-                          className="px-2 py-1 rounded-lg bg-primary/10 text-primary hover:bg-primary/20 text-[10px] font-bold cursor-pointer"
+                          className="px-2 py-1 rounded-lg bg-primary/10 text-primary hover:bg-primary/20 text-[10px] font-bold cursor-pointer min-h-[44px]"
                         >
                           أول 10
                         </button>
@@ -2389,7 +2464,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                               setSelectedVerbGroupIds([]);
                               setSelectedVerbIds([]);
                             }}
-                            className="px-2 py-1 rounded-lg bg-rose-500/10 text-rose-600 text-[10px] font-bold cursor-pointer"
+                            className="px-2 py-1 rounded-lg bg-rose-500/10 text-rose-600 text-[10px] font-bold cursor-pointer min-h-[44px]"
                           >
                             مسح ({resolvedSelectedVerbs.length})
                           </button>
@@ -2398,7 +2473,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                     </div>
 
                     {/* Verb Selection Pills (capped display 80 for fast UI) */}
-                    <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto p-2 bg-surface rounded-xl border border-surface-border">
+                    <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto overscroll-contain p-2 bg-surface rounded-xl border border-surface-border">
                       {filteredBrowseVerbs.slice(0, 80).map((v) => {
                         const isChecked = resolvedSelectedVerbs.some((sv) => sv.id === v.id);
                         return (
@@ -2410,7 +2485,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                               isChecked
                                 ? 'bg-primary text-white'
                                 : 'bg-surface-hover text-text-main border border-surface-border hover:border-primary/40'
-                            }`}
+                            } min-h-[44px]`}
                           >
                             <span dir="ltr">{v.infinitive}</span>
                             <span className="text-[10px] opacity-80">({v.arabic})</span>
@@ -2433,20 +2508,20 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                           value={newVerbGroupTitle}
                           onChange={(e) => setNewVerbGroupTitle(e.target.value)}
                           placeholder="اسم مجموعة مخصصة لحفظ هذه الأفعال لكل المعلمين..."
-                          className="flex-1 min-w-[160px] px-2.5 py-1.5 bg-surface border border-surface-border rounded-lg text-[11px] font-semibold outline-none focus:ring-1 focus:ring-primary"
+                          className="flex-1 min-w-[160px] px-2.5 py-1.5 bg-surface border border-surface-border rounded-lg text-[11px] font-semibold outline-none focus:ring-1 focus:ring-primary min-h-[44px]"
                         />
                         <input
                           type="text"
                           value={newVerbGroupTeacherName}
                           onChange={(e) => setNewVerbGroupTeacherName(e.target.value)}
                           placeholder="اسم المعلم (اختياري)"
-                          className="w-36 px-2.5 py-1.5 bg-surface border border-surface-border rounded-lg text-[11px] font-semibold outline-none focus:ring-1 focus:ring-primary"
+                          className="w-36 px-2.5 py-1.5 bg-surface border border-surface-border rounded-lg text-[11px] font-semibold outline-none focus:ring-1 focus:ring-primary min-h-[44px]"
                         />
                         <button
                           type="button"
                           disabled={!newVerbGroupTitle.trim()}
                           onClick={handleSaveInlineCustomVerbGroup}
-                          className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-[11px] font-bold cursor-pointer shrink-0"
+                          className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-[11px] font-bold cursor-pointer shrink-0 min-h-[44px]"
                         >
                           + حفظ كمجموعة مشتركة
                         </button>
@@ -2479,11 +2554,12 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                     ) : (
                       <select
                         value={selectedGroupId}
+                        aria-label="المجموعة / الفصل"
                         onChange={(e) => {
                           setSelectedGroupId(e.target.value);
                           setCreateError(null);
                         }}
-                        className="w-full px-3 py-2 bg-surface border border-surface-border rounded-xl text-text-main text-xs font-semibold outline-none focus:ring-1 focus:ring-primary"
+                        className="w-full px-3 py-2 bg-surface border border-surface-border rounded-xl text-text-main text-xs font-semibold outline-none focus:ring-1 focus:ring-primary min-h-[44px]"
                       >
                         {selectableGroups.map((g) => {
                           const groupCount = students.filter(
@@ -2513,14 +2589,14 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                 {/* 1b. Optional lesson recording link (B7) — none by default. */}
                 {audienceMode === 'group' && groupRecordings.length > 0 && (
                   <div className="space-y-1.5">
-                    <label className="text-xs font-bold text-text-main flex items-center gap-1.5">
+                    <label className="text-xs font-bold text-text-main flex items-center gap-1.5" htmlFor="ls-hw-3">
                       <span>🎥</span>
                       <span>تسجيل الحصة (اختياري):</span>
                     </label>
-                    <select
+                    <select id="ls-hw-3"
                       value={selectedRecordingId}
                       onChange={(e) => setSelectedRecordingId(e.target.value)}
-                      className="w-full px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-text-main text-xs font-semibold outline-none focus:ring-1 focus:ring-primary"
+                      className="w-full px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-text-main text-xs font-semibold outline-none focus:ring-1 focus:ring-primary min-h-[44px]"
                     >
                       <option value="">— بدون تسجيل —</option>
                       {groupRecordings.map((r) => (
@@ -2540,11 +2616,11 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                 {/* 2. Custom Title & Max Attempts Row */}
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div className="space-y-1 sm:col-span-2">
-                    <label className="text-xs font-bold text-text-main flex items-center gap-1.5">
+                    <label className="text-xs font-bold text-text-main flex items-center gap-1.5" htmlFor="ls-hw-4">
                       <span>✏️</span>
                       <span>عنوان الواجب (اختياري):</span>
                     </label>
-                    <input
+                    <input id="ls-hw-4"
                       type="text"
                       value={title}
                       onChange={(e) => setTitle(e.target.value)}
@@ -2553,19 +2629,19 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                           ? 'مثال: واجب تصريف الأفعال A1'
                           : `مثال: واجب ${currentSet?.title || 'الألماني'}`
                       }
-                      className="w-full px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-text-main text-xs font-semibold outline-none focus:ring-1 focus:ring-primary"
+                      className="w-full px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-text-main text-xs font-semibold outline-none focus:ring-1 focus:ring-primary min-h-[44px]"
                     />
                   </div>
 
                   <div className="space-y-1">
-                    <label className="text-xs font-bold text-text-main flex items-center gap-1.5">
+                    <label className="text-xs font-bold text-text-main flex items-center gap-1.5" htmlFor="ls-hw-5">
                       <Target className="w-3.5 h-3.5 text-primary" />
                       <span>عدد المحاولات للطالب:</span>
                     </label>
-                    <select
+                    <select id="ls-hw-5"
                       value={maxAttempts}
                       onChange={(e) => setMaxAttempts(Number(e.target.value))}
-                      className="w-full px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-text-main text-xs font-semibold outline-none focus:ring-1 focus:ring-primary"
+                      className="w-full px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-text-main text-xs font-semibold outline-none focus:ring-1 focus:ring-primary min-h-[44px]"
                     >
                       <option value={0}>♾️ مفتوح (تحسين الدرجة)</option>
                       <option value={1}>1️⃣ محاولة واحدة فقط</option>
@@ -2577,29 +2653,29 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
 
                 {/* 2b. Deadline & Time Limit (B3) */}
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <label className="flex items-center gap-2 px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-xs font-bold text-text-main cursor-pointer">
+                  <label className="flex items-center gap-2 px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-xs font-bold text-text-main cursor-pointer min-h-[44px]">
                     <input
                       type="checkbox"
                       checked={hasDeadline}
                       onChange={(e) => setHasDeadline(e.target.checked)}
-                      className="w-4 h-4 accent-primary cursor-pointer"
+                      className="w-5 h-5 accent-primary cursor-pointer"
                     />
                     <span>📅 له موعد تسليم (Deadline)</span>
                   </label>
                   <div className="space-y-1">
-                    <label className="text-xs font-bold text-text-main">تاريخ التسليم:</label>
-                    <input
+                    <label className="text-xs font-bold text-text-main" htmlFor="ls-hw-6">تاريخ التسليم:</label>
+                    <input id="ls-hw-6"
                       type="date"
                       min={(() => { const n = new Date(); return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}-${String(n.getDate()).padStart(2, '0')}`; })()}
                       value={deadlineDate}
                       disabled={!hasDeadline}
                       onChange={(e) => setDeadlineDate(e.target.value)}
-                      className="w-full px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-text-main text-xs font-semibold outline-none focus:ring-1 focus:ring-primary disabled:opacity-50"
+                      className="w-full px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-text-main text-xs font-semibold outline-none focus:ring-1 focus:ring-primary disabled:opacity-50 min-h-[44px]"
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="text-xs font-bold text-text-main">الحد الزمني الكلي (دقائق — اختياري):</label>
-                    <input
+                    <label className="text-xs font-bold text-text-main" htmlFor="ls-hw-7">الحد الزمني الكلي (دقائق — اختياري):</label>
+                    <input id="ls-hw-7"
                       type="number"
                       min={1}
                       value={timeLimitMinutes}
@@ -2608,7 +2684,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                         setTimeLimitMinutes(v === '' ? '' : Math.max(1, Math.round(Number(v) || 1)));
                       }}
                       placeholder="مثال: 30"
-                      className="w-full px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-text-main text-xs font-semibold outline-none focus:ring-1 focus:ring-primary"
+                      className="w-full px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-text-main text-xs font-semibold outline-none focus:ring-1 focus:ring-primary min-h-[44px]"
                     />
                   </div>
                 </div>
@@ -2628,7 +2704,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                           setQuestionTypes(activeQuestionMetaList.map((m) => m.id));
                         }
                       }}
-                      className="text-[11px] font-bold text-primary hover:underline cursor-pointer"
+                      className="text-[11px] font-bold text-primary hover:underline cursor-pointer min-h-[44px]"
                     >
                       {activeQuestionTypesForSource.length === activeQuestionMetaList.length ? 'مرحلة واحدة فقط' : 'تحديد كل المراحل'}
                     </button>
@@ -2656,7 +2732,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                                   allActiveMatchPreset
                                     ? 'bg-primary text-white shadow-2xs'
                                     : 'bg-surface border border-surface-border text-text-muted hover:text-text-main'
-                                }`}
+                                } min-h-[44px]`}
                               >
                                 {preset} أسئلة
                               </button>
@@ -2669,7 +2745,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                             !hasCustomStageCounts
                               ? 'bg-primary text-white shadow-2xs'
                               : 'bg-surface border border-surface-border text-text-muted hover:text-text-main'
-                          }`}
+                          } min-h-[44px]`}
                         >
                           الكل ({fullMaxQuestions})
                         </button>
@@ -2695,7 +2771,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                               toggleQuestionType(meta.id);
                             }
                           }}
-                          className={`p-2.5 rounded-xl border text-right transition-all flex flex-col justify-between gap-2 cursor-pointer select-none overflow-hidden min-w-0 ${
+                          className={`p-2.5 rounded-xl border text-start transition-all flex flex-col justify-between gap-2 cursor-pointer select-none overflow-hidden min-w-0 ${
                             active
                               ? 'bg-primary/10 border-primary text-primary'
                               : 'bg-surface-hover border-surface-border text-text-muted hover:text-text-main'
@@ -2736,8 +2812,8 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                                     e.stopPropagation();
                                     setSingleStageQuestionCount(meta.id, stageCount - 1);
                                   }}
-                                  className="w-5 h-5 rounded-md bg-surface border border-surface-border text-text-main flex items-center justify-center text-xs font-black hover:bg-primary hover:text-white disabled:opacity-30 disabled:pointer-events-none cursor-pointer shrink-0 transition-colors"
-                                  title="تقليل عدد أسئلة هذا النوع"
+                                  className="w-11 h-11 rounded-md bg-surface border border-surface-border text-text-main flex items-center justify-center text-xs font-black hover:bg-primary hover:text-white disabled:opacity-30 disabled:pointer-events-none cursor-pointer shrink-0 transition-colors min-h-[44px]"
+                                  title="تقليل عدد أسئلة هذا النوع" aria-label="تقليل عدد أسئلة هذا النوع"
                                 >
                                   −
                                 </button>
@@ -2749,12 +2825,12 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                                       setSingleStageQuestionCount(meta.id, Number(e.target.value));
                                     }}
                                     onClick={(e) => e.stopPropagation()}
-                                    className={`px-1 py-0.5 rounded-md text-[10px] font-black outline-none cursor-pointer border max-w-[58px] shrink-0 text-center ${
+                                    className={`px-1 py-0.5 rounded-md text-[10px] font-black outline-none cursor-pointer border max-w-[80px] shrink-0 text-center ${
                                       isReduced
                                         ? 'bg-amber-500/15 border-amber-500/40 text-amber-700 dark:text-amber-300'
                                         : 'bg-surface border-surface-border text-primary'
-                                    }`}
-                                    title="اختر عدد الأسئلة لهذا النوع"
+                                    } min-h-[44px]`}
+                                    title="اختر عدد الأسئلة لهذا النوع" aria-label="اختر عدد الأسئلة لهذا النوع"
                                   >
                                     {Array.from({ length: stageMax }, (_, i) => i + 1).map((num) => (
                                       <option key={num} value={num}>
@@ -2768,6 +2844,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                                     min={1}
                                     max={stageMax}
                                     value={stageCount}
+                                    aria-label="عدد أسئلة هذا النوع"
                                     onChange={(e) => {
                                       e.stopPropagation();
                                       setSingleStageQuestionCount(meta.id, Number(e.target.value) || 1);
@@ -2777,7 +2854,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                                       isReduced
                                         ? 'bg-amber-500/15 border-amber-500/40 text-amber-700 dark:text-amber-300'
                                         : 'bg-surface border-surface-border text-primary'
-                                    }`}
+                                    } min-h-[44px]`}
                                   />
                                 )}
                                 <button
@@ -2787,8 +2864,8 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                                     e.stopPropagation();
                                     setSingleStageQuestionCount(meta.id, stageCount + 1);
                                   }}
-                                  className="w-5 h-5 rounded-md bg-surface border border-surface-border text-text-main flex items-center justify-center text-xs font-black hover:bg-primary hover:text-white disabled:opacity-30 disabled:pointer-events-none cursor-pointer shrink-0 transition-colors"
-                                  title="زيادة عدد أسئلة هذا النوع"
+                                  className="w-11 h-11 rounded-md bg-surface border border-surface-border text-text-main flex items-center justify-center text-xs font-black hover:bg-primary hover:text-white disabled:opacity-30 disabled:pointer-events-none cursor-pointer shrink-0 transition-colors min-h-[44px]"
+                                  title="زيادة عدد أسئلة هذا النوع" aria-label="زيادة عدد أسئلة هذا النوع"
                                 >
                                   +
                                 </button>
@@ -2820,12 +2897,12 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                               setSelectedItemIds(currentSet.items.map((i) => i.id));
                             }
                           }}
-                          className="text-[11px] font-bold text-primary hover:underline cursor-pointer"
+                          className="text-[11px] font-bold text-primary hover:underline cursor-pointer min-h-[44px]"
                         >
                           {selectedItemIds.length === currentSet.items.length ? 'إلغاء التحديد' : 'تحديد الكل'}
                         </button>
                       </div>
-                      <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto p-2 bg-surface-hover rounded-xl border border-surface-border">
+                      <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto overscroll-contain p-2 bg-surface-hover rounded-xl border border-surface-border">
                         {currentSet.items.map((it) => {
                           const active = selectedItemIds.includes(it.id);
                           return (
@@ -2837,7 +2914,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                                 active
                                   ? 'bg-primary text-white'
                                   : 'bg-surface text-text-muted border border-surface-border'
-                              }`}
+                              } min-h-[44px]`}
                             >
                               <span>{it.german}</span>
                               <span className="text-[10px] opacity-75">({it.arabic})</span>
@@ -2861,7 +2938,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                           اضغط على كلمة لإضافتها للواجب (اختياري)
                         </span>
                       </div>
-                      <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto p-2 bg-surface-hover rounded-xl border border-surface-border">
+                      <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto overscroll-contain p-2 bg-surface-hover rounded-xl border border-surface-border">
                         {reviewWords.map((w) => {
                           const added = isReviewWordAdded(w);
                           return (
@@ -2876,8 +2953,12 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                               <button
                                 type="button"
                                 onClick={() => toggleReviewWord(w)}
-                                className="px-2.5 py-1 cursor-pointer flex items-center gap-1"
+                                className="px-2.5 py-1 cursor-pointer flex items-center gap-1 min-h-[44px]"
                                 title={
+                                  added
+                                    ? 'مضافة للواجب — اضغط مرة أخرى لإزالتها (لو كانت من خارج المجموعة)'
+                                    : 'أضف هذه الكلمة للواجب'
+                                } aria-label={
                                   added
                                     ? 'مضافة للواجب — اضغط مرة أخرى لإزالتها (لو كانت من خارج المجموعة)'
                                     : 'أضف هذه الكلمة للواجب'
@@ -2893,8 +2974,8 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                               <button
                                 type="button"
                                 onClick={() => removeReviewWord(w)}
-                                className="pr-1 pl-1.5 py-1 cursor-pointer opacity-70 hover:opacity-100"
-                                title="إزالة من قائمة المراجعة"
+                                className="ps-1 pe-1.5 py-1 cursor-pointer opacity-70 hover:opacity-100 min-h-[44px] min-w-[44px] inline-flex items-center justify-center"
+                                title="إزالة من قائمة المراجعة" aria-label="إزالة من قائمة المراجعة"
                               >
                                 ✕
                               </button>
@@ -2921,12 +3002,12 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                           </span>
                         </label>
                         <div className="flex items-center gap-3">
-                          <label className="inline-flex items-center gap-1.5 text-[11px] font-bold text-text-main cursor-pointer">
+                          <label className="inline-flex items-center gap-1.5 text-[11px] font-bold text-text-main cursor-pointer min-h-[44px]">
                             <input
                               type="checkbox"
                               checked={includeGrammarStudy}
                               onChange={(e) => setIncludeGrammarStudy(e.target.checked)}
-                              className="rounded border-surface-border text-primary"
+                              className="rounded border-surface-border text-primary w-5 h-5 shrink-0"
                             />
                             <span>عرض شرح القاعدة والأمثلة قبل الاختبار</span>
                           </label>
@@ -2939,7 +3020,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                                 setSelectedGrammarExerciseIds(currentGrammarExercises.map((ex) => ex.id));
                               }
                             }}
-                            className="text-[11px] font-bold text-primary hover:underline cursor-pointer"
+                            className="text-[11px] font-bold text-primary hover:underline cursor-pointer min-h-[44px]"
                           >
                             {selectedGrammarExerciseIds.length === currentGrammarExercises.length
                               ? 'تمرين واحد فقط'
@@ -2947,7 +3028,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                           </button>
                         </div>
                       </div>
-                      <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto p-2 bg-surface rounded-xl border border-surface-border">
+                      <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto overscroll-contain p-2 bg-surface rounded-xl border border-surface-border">
                         {currentGrammarExercises.map((ex, idx) => {
                           const active = selectedGrammarExerciseIds.includes(ex.id);
                           const label = (ex.question || ex.sentenceWithBlank || ex.faultySentence || ex.prompt || ex.correctAnswer || '').slice(0, 48);
@@ -2956,11 +3037,11 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                               key={ex.id}
                               type="button"
                               onClick={() => toggleGrammarExerciseItem(ex.id)}
-                              className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 text-right ${
+                              className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 text-start ${
                                 active
                                   ? 'bg-primary text-white'
                                   : 'bg-surface-hover text-text-muted border border-surface-border'
-                              }`}
+                              } min-h-[44px]`}
                             >
                               <span className="text-[10px] opacity-80">#{idx + 1}</span>
                               <span dir="auto" className="truncate max-w-[220px]">
@@ -3009,7 +3090,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                         <button
                           type="button"
                           onClick={() => setAllStagesQuestionCount('all')}
-                          className="text-primary font-bold hover:underline cursor-pointer"
+                          className="text-primary font-bold hover:underline cursor-pointer min-h-[44px]"
                         >
                           (إعادة للكل: {fullMaxQuestions} سؤال)
                         </button>
@@ -3020,7 +3101,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                   <button
                     type="submit"
                     disabled={isCreating}
-                    className="px-5 py-2.5 bg-primary hover:bg-primary-hover active:scale-95 text-white font-bold rounded-xl shadow-xs flex items-center gap-2 text-xs cursor-pointer transition-all"
+                    className="px-5 py-2.5 bg-primary hover:bg-primary-hover active:scale-95 text-white font-bold rounded-xl shadow-xs flex items-center gap-2 text-xs cursor-pointer transition-all min-h-[44px]"
                   >
                     {isCreating ? (
                       <>
@@ -3086,11 +3167,12 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                         readOnly
                         dir="ltr"
                         value={createdShareLink}
-                        className="bg-transparent text-text-main font-mono text-xs flex-1 outline-none truncate focus-visible:ring-2 focus-visible:ring-primary rounded"
+                        aria-label="رابط الواجب"
+                        className="bg-transparent text-text-main font-mono text-xs flex-1 outline-none truncate focus-visible:ring-2 focus-visible:ring-primary rounded min-h-[44px]"
                       />
                       <button
                         onClick={() => handleCopy(createdShareLink, 'created')}
-                        className="px-3 py-1.5 bg-primary hover:bg-primary-hover active:scale-95 text-white font-bold text-xs rounded-lg flex items-center gap-1.5 shrink-0 cursor-pointer shadow-xs"
+                        className="px-3 py-1.5 bg-primary hover:bg-primary-hover active:scale-95 text-white font-bold text-xs rounded-lg flex items-center gap-1.5 shrink-0 cursor-pointer shadow-xs min-h-[44px]"
                       >
                         {copiedId === 'created' ? (
                           <>
@@ -3112,7 +3194,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                           const msg = `🇩🇪 *واجب الألماني التفاعلي (Glück Lernstudio)*${groupLabel}\n📚 *${createdAssignment?.title || 'واجب جديد'}*\n\nيرجى الضغط على الرابط التالي لبدء حل الواجب:\n${createdShareLink}`;
                           window.open(buildWhatsAppUrl(undefined, msg), '_blank', 'noopener,noreferrer');
                         }}
-                        className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white text-xs font-bold rounded-xl flex items-center gap-1.5 cursor-pointer shadow-xs"
+                        className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white text-xs font-bold rounded-xl flex items-center gap-1.5 cursor-pointer shadow-xs min-h-[44px]"
                       >
                         <Share2 className="w-3.5 h-3.5" />
                         <span>فتح واتساب برسالة الواجب</span>
@@ -3125,7 +3207,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                           const msg = `🇩🇪 *واجب الألماني التفاعلي (Glück Lernstudio)*${groupLabel}\n📚 *${createdAssignment?.title || 'واجب جديد'}*\n\nيرجى الضغط على الرابط التالي لبدء حل الواجب:\n${createdShareLink}`;
                           void handleCopy(msg, 'whatsapp_msg');
                         }}
-                        className="px-3.5 py-2 bg-surface hover:bg-surface-hover border border-surface-border text-text-main text-xs font-semibold rounded-xl flex items-center gap-1.5 cursor-pointer"
+                        className="px-3.5 py-2 bg-surface hover:bg-surface-hover border border-surface-border text-text-main text-xs font-semibold rounded-xl flex items-center gap-1.5 cursor-pointer min-h-[44px]"
                       >
                         <Copy className="w-3.5 h-3.5" />
                         <span>
@@ -3190,7 +3272,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                           setFlushingPending(false);
                         }
                       }}
-                      className="px-4 py-2 bg-amber-600 hover:bg-amber-500 text-white font-bold text-xs rounded-xl inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
+                      className="px-4 py-2 bg-amber-600 hover:bg-amber-500 text-white font-bold text-xs rounded-xl inline-flex items-center gap-1.5 cursor-pointer shadow-xs min-h-[44px]"
                     >
                       <RefreshCw className={`w-3.5 h-3.5 ${flushingPending ? 'animate-spin' : ''}`} />
                       <span>{flushingPending ? 'جاري تأكيد الحفظ السحابي...' : 'تأكيد الحفظ السحابي وتفعيل الرابط القصير'}</span>
@@ -3209,7 +3291,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                         loadAllAssignments();
                       }
                     }}
-                    className="px-3.5 py-2 bg-surface hover:bg-surface-hover border border-surface-border text-text-main text-xs font-semibold rounded-xl flex items-center gap-1.5 cursor-pointer"
+                    className="px-3.5 py-2 bg-surface hover:bg-surface-hover border border-surface-border text-text-main text-xs font-semibold rounded-xl flex items-center gap-1.5 cursor-pointer min-h-[44px]"
                   >
                     <BarChart3 className="w-3.5 h-3.5 text-primary" /> متابعة طلاب هذا الواجب
                   </button>
@@ -3220,7 +3302,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                       setCreatedShareLink(null);
                       setCreatedAssignment(null);
                     }}
-                    className="px-3 py-2 text-text-muted hover:text-text-main hover:bg-surface-hover text-xs font-medium rounded-xl cursor-pointer"
+                    className="px-3 py-2 text-text-muted hover:text-text-main hover:bg-surface-hover text-xs font-medium rounded-xl cursor-pointer min-h-[44px]"
                   >
                     + إنشاء واجب آخر
                   </button>
@@ -3243,7 +3325,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                         setInspectingSubmission(null);
                         setInspectingStudentAttempts([]);
                       }}
-                      className="px-3 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-surface-border text-text-main text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                      className="px-3 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-surface-border text-text-main text-xs font-semibold flex items-center gap-1.5 cursor-pointer min-h-[44px]"
                     >
                       <ArrowRight className="w-3.5 h-3.5" />
                       <span>العودة لكل الواجبات</span>
@@ -3258,7 +3340,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                           })
                         }
                         disabled={loadingDetails}
-                        className="px-3 py-1.5 rounded-lg bg-primary/10 hover:bg-primary/20 border border-primary/25 text-primary text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                        className="px-3 py-1.5 rounded-lg bg-primary/10 hover:bg-primary/20 border border-primary/25 text-primary text-xs font-bold flex items-center gap-1.5 cursor-pointer min-h-[44px]"
                       >
                         <RefreshCw className={`w-3.5 h-3.5 ${loadingDetails ? 'animate-spin' : ''}`} />
                         <span>{loadingDetails ? 'جاري التحديث...' : 'تحديث التقرير'}</span>
@@ -3269,7 +3351,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                           type="button"
                           onClick={handleLoadMoreDetails}
                           disabled={loadingMoreDetails}
-                          className="px-3 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-surface-border text-text-main text-xs font-bold cursor-pointer"
+                          className="px-3 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-surface-border text-text-main text-xs font-bold cursor-pointer min-h-[44px]"
                         >
                           {loadingMoreDetails ? 'جاري التحميل...' : 'تحميل المزيد'}
                         </button>
@@ -3280,7 +3362,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                         onClick={() =>
                           handleCopy(buildHomeworkShareUrl(selectedDetails.assignment, vercelDomain), selectedDetails.assignment.id)
                         }
-                        className="px-3 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-surface-border text-text-main text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                        className="px-3 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-surface-border text-text-main text-xs font-semibold flex items-center gap-1.5 cursor-pointer min-h-[44px]"
                       >
                         {copiedId === selectedDetails.assignment.id ? (
                           <>
@@ -3296,8 +3378,8 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                       <button
                         type="button"
                         onClick={() => handleOpenEditAssignment(selectedDetails.assignment)}
-                        className="px-2.5 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-surface-border text-text-main text-xs font-semibold flex items-center gap-1 cursor-pointer"
-                        title="تعديل عنوان وإعدادات الواجب"
+                        className="px-2.5 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-surface-border text-text-main text-xs font-semibold flex items-center gap-1 cursor-pointer min-h-[44px]"
+                        title="تعديل عنوان وإعدادات الواجب" aria-label="تعديل عنوان وإعدادات الواجب"
                       >
                         <Edit3 className="w-3.5 h-3.5 text-primary" />
                         <span>تعديل</span>
@@ -3313,7 +3395,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                           isHomeworkAutoClosedByDeadline(selectedDetails.assignment)
                             ? 'bg-emerald-500/10 hover:bg-emerald-500/20 border-emerald-500/30 text-emerald-600 dark:text-emerald-400'
                             : 'bg-amber-500/10 hover:bg-amber-500/20 border-amber-500/30 text-amber-600 dark:text-amber-400'
-                        }`}
+                        } min-h-[44px]`}
                       >
                         {selectedDetails.assignment.isActive === false ||
                         selectedDetails.assignment.status === 'closed' ||
@@ -3333,7 +3415,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                       <button
                         type="button"
                         onClick={() => setDeleteConfirmHw(selectedDetails.assignment)}
-                        className="px-3 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/20 text-rose-600 dark:text-rose-400 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                        className="px-3 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/20 text-rose-600 dark:text-rose-400 text-xs font-bold flex items-center gap-1.5 cursor-pointer min-h-[44px]"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                         <span>حذف</span>
@@ -3482,7 +3564,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                             setInspectingSubmission(null);
                             setInspectingStudentAttempts([]);
                           }}
-                          className="px-3 py-1.5 rounded-lg bg-surface-hover hover:bg-surface border border-surface-border text-xs font-bold text-text-main cursor-pointer"
+                          className="px-3 py-1.5 rounded-lg bg-surface-hover hover:bg-surface border border-surface-border text-xs font-bold text-text-main cursor-pointer min-h-[44px]"
                         >
                           إغلاق التفاصيل ✕
                         </button>
@@ -3505,7 +3587,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                                   isCurrent
                                     ? 'bg-primary text-white border-primary'
                                     : 'bg-surface-hover text-text-main border-surface-border hover:border-primary/40'
-                                }`}
+                                } min-h-[44px]`}
                               >
                                 المحاولة #{att.attemptNumber || idx + 1} ({attScore}%{isAttCompleted ? '' : ' · قيد الحل'})
                               </button>
@@ -3520,7 +3602,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                           بدأ الطالب الواجب ولم يرسل إجابة السؤال الأول بعد...
                         </div>
                       ) : (
-                        <div className="space-y-1.5 max-h-64 overflow-y-auto pr-0.5">
+                        <div className="space-y-1.5 max-h-64 overflow-y-auto overscroll-contain pe-0.5 overscroll-contain">
                           {inspectingSubmission.responses.map((r, idx) => (
                             <div
                               key={idx}
@@ -3579,10 +3661,10 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                         detailSubTab === 'students'
                           ? 'bg-surface text-primary shadow-xs'
                           : 'text-text-muted hover:text-text-main'
-                      }`}
+                      } min-h-[44px]`}
                     >
                       <Users className="w-3.5 h-3.5 shrink-0" />
-                      <span className="truncate">
+                      <span className="leading-tight text-center break-words min-w-0">
                         الطلاب ({selectedDetails.studentStatusSummary?.length || 0})
                       </span>
                     </button>
@@ -3594,10 +3676,10 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                         detailSubTab === 'questions'
                           ? 'bg-surface text-primary shadow-xs'
                           : 'text-text-muted hover:text-text-main'
-                      }`}
+                      } min-h-[44px]`}
                     >
                       <ListChecks className="w-3.5 h-3.5 shrink-0" />
-                      <span className="truncate">
+                      <span className="leading-tight text-center break-words min-w-0">
                         تحليل الأسئلة ({selectedDetails.questionAccuracy?.length || 0})
                       </span>
                     </button>
@@ -3609,10 +3691,10 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                         detailSubTab === 'attempts'
                           ? 'bg-surface text-primary shadow-xs'
                           : 'text-text-muted hover:text-text-main'
-                      }`}
+                      } min-h-[44px]`}
                     >
                       <Activity className="w-3.5 h-3.5 shrink-0" />
-                      <span className="truncate">
+                      <span className="leading-tight text-center break-words min-w-0">
                         المحاولات ({selectedDetails.submissions?.length || 0})
                       </span>
                     </button>
@@ -3638,7 +3720,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                                 studentStatusFilter === f.id
                                   ? 'bg-primary text-white'
                                   : 'bg-surface-hover text-text-muted hover:text-text-main border border-surface-border'
-                              }`}
+                              } min-h-[44px]`}
                             >
                               {f.label}
                             </button>
@@ -3670,7 +3752,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                                       `empty_${selectedDetails.assignment.id}`
                                     )
                                   }
-                                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-primary hover:bg-primary-hover text-white text-xs font-bold cursor-pointer shadow-xs"
+                                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-primary hover:bg-primary-hover text-white text-xs font-bold cursor-pointer shadow-xs min-h-[44px]"
                                 >
                                   {copiedId === `empty_${selectedDetails.assignment.id}` ? (
                                     <>
@@ -3779,7 +3861,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                                     <button
                                       type="button"
                                       onClick={() => handleInspectStudent(st)}
-                                      className="px-2.5 py-1.5 rounded-lg bg-surface-hover hover:bg-surface border border-surface-border text-text-main text-xs font-bold flex items-center gap-1 cursor-pointer"
+                                      className="px-2.5 py-1.5 rounded-lg bg-surface-hover hover:bg-surface border border-surface-border text-text-main text-xs font-bold flex items-center gap-1 cursor-pointer min-h-[44px]"
                                     >
                                       <Eye className="w-3.5 h-3.5 text-primary" />
                                       <span>إجابات الطالب</span>
@@ -3938,7 +4020,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                                   <button
                                     type="button"
                                     onClick={() => handleInspectSingleSubmission(sub)}
-                                    className="px-2.5 py-1.5 rounded-lg bg-surface-hover hover:bg-surface border border-surface-border text-text-main text-xs font-bold flex items-center gap-1 cursor-pointer"
+                                    className="px-2.5 py-1.5 rounded-lg bg-surface-hover hover:bg-surface border border-surface-border text-text-main text-xs font-bold flex items-center gap-1 cursor-pointer min-h-[44px]"
                                   >
                                     <Eye className="w-3.5 h-3.5 text-primary" />
                                     <span>تفاصيل الإجابات</span>
@@ -3947,7 +4029,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                                     <button
                                       type="button"
                                       onClick={() => handleDeleteStudentData(sub)}
-                                      className="p-1.5 rounded-lg text-text-muted hover:text-rose-500 hover:bg-rose-500/10 transition-colors cursor-pointer"
+                                      className="p-1.5 rounded-lg text-text-muted hover:text-rose-500 hover:bg-rose-500/10 transition-colors cursor-pointer min-h-[44px] min-w-[44px] inline-flex items-center justify-center"
                                       title="حذف بيانات هذا الطالب في الواجب"
                                       aria-label="حذف بيانات هذا الطالب في الواجب"
                                     >
@@ -3977,8 +4059,9 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                         <Filter className="w-3 h-3 text-text-muted" />
                         <select
                           value={filterGroup}
+                           aria-label="تصفية حسب المجموعة"
                           onChange={(e) => setFilterGroup(e.target.value)}
-                          className="bg-transparent text-text-main font-bold text-xs outline-none cursor-pointer focus-visible:ring-2 focus-visible:ring-primary rounded"
+                          className="bg-transparent text-text-main font-bold text-xs outline-none cursor-pointer focus-visible:ring-2 focus-visible:ring-primary rounded min-h-[44px]"
                         >
                           <option value="all">كل الواجبات</option>
                           <option value="open_only">🌍 مفتوح لأي اسم</option>
@@ -4011,7 +4094,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                         type="button"
                         onClick={() => loadAllAssignments(true)}
                         disabled={loadingResults}
-                        className="px-3 py-1.5 rounded-lg bg-surface-hover hover:bg-surface border border-surface-border text-xs font-bold text-text-main flex items-center gap-1.5 cursor-pointer"
+                        className="px-3 py-1.5 rounded-lg bg-surface-hover hover:bg-surface border border-surface-border text-xs font-bold text-text-main flex items-center gap-1.5 cursor-pointer min-h-[44px]"
                       >
                         <RefreshCw className={`w-3.5 h-3.5 ${loadingResults ? 'animate-spin' : ''}`} />
                         <span>{loadingResults ? 'جاري التحديث...' : 'تحديث'}</span>
@@ -4020,7 +4103,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                       <button
                         type="button"
                         onClick={() => setActiveTab('create')}
-                        className="px-3.5 py-1.5 rounded-lg bg-primary hover:bg-primary-hover text-white font-bold text-xs flex items-center gap-1 cursor-pointer shadow-xs"
+                        className="px-3.5 py-1.5 rounded-lg bg-primary hover:bg-primary-hover text-white font-bold text-xs flex items-center gap-1 cursor-pointer shadow-xs min-h-[44px]"
                       >
                         <Plus className="w-3.5 h-3.5" />
                         <span>إنشاء واجب</span>
@@ -4038,7 +4121,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                       <button
                         type="button"
                         onClick={() => setActiveTab('create')}
-                        className="px-4 py-2 rounded-xl bg-primary hover:bg-primary-hover text-white font-bold text-xs cursor-pointer shadow-xs inline-flex items-center gap-1.5"
+                        className="px-4 py-2 rounded-xl bg-primary hover:bg-primary-hover text-white font-bold text-xs cursor-pointer shadow-xs inline-flex items-center gap-1.5 min-h-[44px]"
                       >
                         <Plus className="w-3.5 h-3.5" />
                         <span>إنشاء أول واجب تفاعلي</span>
@@ -4093,8 +4176,8 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                                 <button
                                   type="button"
                                   onClick={() => handleOpenEditAssignment(hw)}
-                                  className="p-1.5 rounded-lg text-text-muted hover:text-primary hover:bg-primary/10 transition-colors cursor-pointer"
-                                  title="تعديل عنوان وإعدادات الواجب"
+                                  className="p-1.5 rounded-lg text-text-muted hover:text-primary hover:bg-primary/10 transition-colors cursor-pointer min-h-[44px] min-w-[44px] inline-flex items-center justify-center"
+                                  title="تعديل عنوان وإعدادات الواجب" aria-label="تعديل عنوان وإعدادات الواجب"
                                 >
                                   <Edit3 className="w-3.5 h-3.5" />
                                 </button>
@@ -4106,8 +4189,12 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                                     hw.isActive === false || hw.status === 'closed' || isHomeworkAutoClosedByDeadline(hw)
                                       ? 'text-amber-500 hover:bg-emerald-500/10 hover:text-emerald-500'
                                       : 'text-text-muted hover:text-amber-500 hover:bg-amber-500/10'
-                                  }`}
+                                  } min-h-[44px] min-w-[44px] inline-flex items-center justify-center`}
                                   title={
+                                    hw.isActive === false || hw.status === 'closed' || isHomeworkAutoClosedByDeadline(hw)
+                                      ? 'إعادة فتح الواجب للطلاب'
+                                      : 'إغلاق الواجب مؤقتاً'
+                                  } aria-label={
                                     hw.isActive === false || hw.status === 'closed' || isHomeworkAutoClosedByDeadline(hw)
                                       ? 'إعادة فتح الواجب للطلاب'
                                       : 'إغلاق الواجب مؤقتاً'
@@ -4122,8 +4209,8 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                                 <button
                                   type="button"
                                   onClick={() => setDeleteConfirmHw(hw)}
-                                  className="p-1.5 rounded-lg text-text-muted hover:text-rose-500 hover:bg-rose-500/10 transition-colors cursor-pointer"
-                                  title="حذف الواجب نهائياً"
+                                  className="p-1.5 rounded-lg text-text-muted hover:text-rose-500 hover:bg-rose-500/10 transition-colors cursor-pointer min-h-[44px] min-w-[44px] inline-flex items-center justify-center"
+                                  title="حذف الواجب نهائياً" aria-label="حذف الواجب نهائياً"
                                 >
                                   <Trash2 className="w-4 h-4" />
                                 </button>
@@ -4178,7 +4265,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                                 <button
                                   type="button"
                                   onClick={() => handleCopy(shareUrl, hw.id)}
-                                  className="px-2.5 py-1.5 rounded-lg bg-surface-hover hover:bg-surface border border-surface-border text-text-main font-bold text-xs flex items-center gap-1 cursor-pointer"
+                                  className="px-2.5 py-1.5 rounded-lg bg-surface-hover hover:bg-surface border border-surface-border text-text-main font-bold text-xs flex items-center gap-1 cursor-pointer min-h-[44px]"
                                 >
                                   {copiedId === hw.id ? (
                                     <>
@@ -4198,8 +4285,8 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                                     const msg = `🇩🇪 *واجب الألماني التفاعلي (Glück Lernstudio)*${groupText}\n📚 *${hw.title}*\n\nيرجى فتح الرابط لبدء حل الواجب:\n${shareUrl}`;
                                     window.open(buildWhatsAppUrl(undefined, msg), '_blank', 'noopener,noreferrer');
                                   }}
-                                  className="p-1.5 rounded-lg bg-surface-hover hover:bg-surface border border-surface-border text-emerald-600 dark:text-emerald-400 cursor-pointer"
-                                  title="فتح واتساب برسالة الواجب"
+                                  className="p-1.5 rounded-lg bg-surface-hover hover:bg-surface border border-surface-border text-emerald-600 dark:text-emerald-400 cursor-pointer min-h-[44px] min-w-[44px] inline-flex items-center justify-center"
+                                  title="فتح واتساب برسالة الواجب" aria-label="فتح واتساب برسالة الواجب"
                                 >
                                   <Share2 className="w-3.5 h-3.5" />
                                 </button>
@@ -4208,7 +4295,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                               <button
                                 type="button"
                                 onClick={() => handleOpenDetails(hw.id, hw)}
-                                className="px-3 py-1.5 rounded-lg bg-primary hover:bg-primary-hover text-white font-bold text-xs flex items-center gap-1 cursor-pointer shadow-xs active:scale-95"
+                                className="px-3 py-1.5 rounded-lg bg-primary hover:bg-primary-hover text-white font-bold text-xs flex items-center gap-1 cursor-pointer shadow-xs active:scale-95 min-h-[44px]"
                               >
                                 <BarChart3 className="w-3.5 h-3.5" />
                                 <span>متابعة الطلاب ({completedCount + inProgressCount})</span>
@@ -4226,7 +4313,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                       <button
                         type="button"
                         onClick={() => setShowArchivedResults((prev) => !prev)}
-                        className="w-full px-3 py-2 rounded-xl bg-surface-hover hover:bg-surface border border-surface-border text-xs font-bold text-text-main flex items-center justify-between cursor-pointer"
+                        className="w-full px-3 py-2 rounded-xl bg-surface-hover hover:bg-surface border border-surface-border text-xs font-bold text-text-main flex items-center justify-between cursor-pointer min-h-[44px]"
                       >
                         <span className="flex items-center gap-2">
                           <BarChart3 className="w-3.5 h-3.5 text-primary" />
@@ -4307,7 +4394,8 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={() => setEditingHw(null)}
-                className="p-1 rounded-lg text-text-muted hover:text-text-main cursor-pointer"
+                aria-label="إغلاق"
+                className="p-1 rounded-lg text-text-muted hover:text-text-main cursor-pointer min-h-[44px] min-w-[44px] inline-flex items-center justify-center"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -4315,22 +4403,22 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
 
             <div className="space-y-3">
               <div>
-                <label className="block text-xs font-bold text-text-main mb-1">عنوان الواجب:</label>
-                <input
+                <label className="block text-xs font-bold text-text-main mb-1" htmlFor="ls-hw-8">عنوان الواجب:</label>
+                <input id="ls-hw-8"
                   type="text"
                   value={editHwTitle}
                   onChange={(e) => setEditHwTitle(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl bg-surface-hover border border-surface-border text-xs font-bold text-text-main outline-none focus:border-primary"
+                  className="w-full px-3 py-2 rounded-xl bg-surface-hover border border-surface-border text-xs font-bold text-text-main outline-none focus:border-primary min-h-[44px]"
                   required
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-text-main mb-1">عدد المحاولات للطالب:</label>
-                <select
+                <label className="block text-xs font-bold text-text-main mb-1" htmlFor="ls-hw-9">عدد المحاولات للطالب:</label>
+                <select id="ls-hw-9"
                   value={editHwMaxAttempts}
                   onChange={(e) => setEditHwMaxAttempts(Number(e.target.value))}
-                  className="w-full px-3 py-2 rounded-xl bg-surface-hover border border-surface-border text-xs font-bold text-text-main outline-none focus:border-primary cursor-pointer"
+                  className="w-full px-3 py-2 rounded-xl bg-surface-hover border border-surface-border text-xs font-bold text-text-main outline-none focus:border-primary cursor-pointer min-h-[44px]"
                 >
                   <option value={0}>♾️ مفتوح (تحسين الدرجة)</option>
                   <option value={1}>1️⃣ محاولة واحدة فقط (امتحان)</option>
@@ -4340,12 +4428,12 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-text-main mb-1">آخر موعد للتسليم (اختياري):</label>
-                <input
+                <label className="block text-xs font-bold text-text-main mb-1" htmlFor="ls-hw-10">آخر موعد للتسليم (اختياري):</label>
+                <input id="ls-hw-10"
                   type="date"
                   value={editHwDeadline}
                   onChange={(e) => setEditHwDeadline(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl bg-surface-hover border border-surface-border text-xs font-bold text-text-main outline-none focus:border-primary"
+                  className="w-full px-3 py-2 rounded-xl bg-surface-hover border border-surface-border text-xs font-bold text-text-main outline-none focus:border-primary min-h-[44px]"
                 />
                 <p className="text-[10px] text-text-muted mt-1">الواجب يبقى مفتوحاً حتى نهاية هذا اليوم. اتركه فارغاً لإلغاء الموعد.</p>
               </div>
@@ -4355,7 +4443,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
               <button
                 type="submit"
                 disabled={isSavingHwEdit}
-                className="flex-1 py-2 rounded-xl bg-primary hover:bg-primary-hover text-white font-bold text-xs cursor-pointer shadow-xs"
+                className="flex-1 py-2 rounded-xl bg-primary hover:bg-primary-hover text-white font-bold text-xs cursor-pointer shadow-xs min-h-[44px]"
               >
                 {isSavingHwEdit ? 'جاري الحفظ...' : 'حفظ التعديلات'}
               </button>
@@ -4363,7 +4451,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                 type="button"
                 disabled={isSavingHwEdit}
                 onClick={() => setEditingHw(null)}
-                className="flex-1 py-2 rounded-xl bg-surface-hover hover:bg-surface border border-surface-border text-text-main font-bold text-xs cursor-pointer"
+                className="flex-1 py-2 rounded-xl bg-surface-hover hover:bg-surface border border-surface-border text-text-main font-bold text-xs cursor-pointer min-h-[44px]"
               >
                 إلغاء
               </button>
@@ -4393,7 +4481,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                 type="button"
                 disabled={isDeleting}
                 onClick={handleDeleteAssignment}
-                className="flex-1 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs cursor-pointer shadow-xs transition-colors"
+                className="flex-1 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs cursor-pointer shadow-xs transition-colors min-h-[44px]"
               >
                 {isDeleting ? 'جاري الحذف...' : 'نعم، احذف الواجب'}
               </button>
@@ -4402,7 +4490,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                 type="button"
                 disabled={isDeleting}
                 onClick={() => setDeleteConfirmHw(null)}
-                className="flex-1 py-2 rounded-xl bg-surface-hover hover:bg-surface border border-surface-border text-text-main font-bold text-xs cursor-pointer"
+                className="flex-1 py-2 rounded-xl bg-surface-hover hover:bg-surface border border-surface-border text-text-main font-bold text-xs cursor-pointer min-h-[44px]"
               >
                 إلغاء
               </button>

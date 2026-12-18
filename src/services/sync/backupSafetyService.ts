@@ -26,13 +26,17 @@ export function reconcileSyncStateAfterRestore(
       if (!item) continue;
       totalEntitiesScanned++;
       const rev = (item as SyncableRecord).originRevision;
-      if (typeof rev === 'number' && rev > maxFoundRevision) {
+      // R20-syncfix: Infinity/NaN revisions must not poison the counter.
+      if (typeof rev === 'number' && Number.isFinite(rev) && rev > maxFoundRevision) {
         maxFoundRevision = rev;
       }
     }
   }
 
-  const currentCounter = currentSyncState?.localRevisionCounter || 0;
+  const rawCounter = currentSyncState?.localRevisionCounter;
+  const currentCounter = typeof rawCounter === 'number' && Number.isFinite(rawCounter) && rawCounter > 0
+    ? Math.floor(rawCounter)
+    : 0;
   // Advance sequence counter safely beyond any restored revision (+100 buffer for safety)
   const nextRevisionCounter = Math.max(currentCounter, maxFoundRevision) + 100;
 

@@ -193,18 +193,37 @@ function defaultStorage(): AzkarStorageLike | null {
   }
 }
 
+// CrossC P3-5: session cache like raceTracker — quota-failed
+// counts used to revert on section switch (load re-read storage).
+// Cache wins while storage raw is unchanged; an external write
+// (raw changed) wins over the cache.
+let cachedProgress: AzkarProgress | null = null;
+let lastSeenRaw: string | null | undefined;
+let cacheStorage: AzkarStorageLike | null | undefined;
+function rawOf(storage: AzkarStorageLike | null): string | null {
+  try { return storage?.getItem(AZKAR_PROGRESS_STORAGE_KEY) ?? null; } catch { return null; }
+}
+
 export function loadAzkarProgress(
   storage: AzkarStorageLike | null = defaultStorage(),
   now: Date = new Date(),
 ): AzkarProgress {
   const today = localDateKey(now);
-  if (!storage) return emptyAzkarProgress(today);
-  try {
-    const raw = storage.getItem(AZKAR_PROGRESS_STORAGE_KEY);
-    return normalizeAzkarProgress(raw ? JSON.parse(raw) : null, today);
-  } catch {
-    return emptyAzkarProgress(today);
+  if (storage !== cacheStorage) {
+    cacheStorage = storage; cachedProgress = null; lastSeenRaw = undefined;
   }
+  const raw = rawOf(storage);
+  if (cachedProgress && raw === lastSeenRaw) {
+    cachedProgress = normalizeAzkarProgress(cachedProgress, today);
+    return cachedProgress;
+  }
+  lastSeenRaw = raw;
+  try {
+    cachedProgress = normalizeAzkarProgress(raw ? JSON.parse(raw) : null, today);
+  } catch {
+    cachedProgress = emptyAzkarProgress(today);
+  }
+  return cachedProgress;
 }
 
 /** Returns false when storage is missing/full — caller keeps in-memory state. */
@@ -212,11 +231,16 @@ export function saveAzkarProgress(
   progress: AzkarProgress,
   storage: AzkarStorageLike | null = defaultStorage(),
 ): boolean {
+  cacheStorage = storage;
+  cachedProgress = progress;
   if (!storage) return false;
+  const raw = JSON.stringify(progress);
   try {
-    storage.setItem(AZKAR_PROGRESS_STORAGE_KEY, JSON.stringify(progress));
+    storage.setItem(AZKAR_PROGRESS_STORAGE_KEY, raw);
+    lastSeenRaw = raw;
     return true;
   } catch {
+    lastSeenRaw = rawOf(storage);
     return false;
   }
 }

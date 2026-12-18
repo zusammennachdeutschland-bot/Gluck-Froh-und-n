@@ -131,20 +131,46 @@ export interface TasbihStorageLike {
 function defaultStorage(): TasbihStorageLike | null {
   try { return typeof localStorage !== 'undefined' ? localStorage : null; } catch { return null; }
 }
+// CrossC P3-5: session cache (see azkarProgress) — quota-failed
+// counts survive section switches; external writes still win.
+let cachedTasbih: TasbihState | null = null;
+let lastSeenRaw: string | null | undefined;
+let cacheStorage: TasbihStorageLike | null | undefined;
+function rawOf(storage: TasbihStorageLike | null): string | null {
+  try { return storage?.getItem(TASBIH_STORAGE_KEY) ?? null; } catch { return null; }
+}
 export function loadTasbih(
   storage: TasbihStorageLike | null = defaultStorage(),
   today: string = cairoDateKey(),
 ): TasbihState {
-  if (!storage) return emptyTasbih(today);
+  if (storage !== cacheStorage) {
+    cacheStorage = storage; cachedTasbih = null; lastSeenRaw = undefined;
+  }
+  const raw = rawOf(storage);
+  if (cachedTasbih && raw === lastSeenRaw) {
+    cachedTasbih = normalizeTasbih(cachedTasbih, today);
+    return cachedTasbih;
+  }
+  lastSeenRaw = raw;
   try {
-    const raw = storage.getItem(TASBIH_STORAGE_KEY);
-    return normalizeTasbih(raw ? JSON.parse(raw) : null, today);
-  } catch { return emptyTasbih(today); }
+    cachedTasbih = normalizeTasbih(raw ? JSON.parse(raw) : null, today);
+  } catch { cachedTasbih = emptyTasbih(today); }
+  return cachedTasbih;
 }
 export function saveTasbih(
   state: TasbihState,
   storage: TasbihStorageLike | null = defaultStorage(),
 ): boolean {
+  cacheStorage = storage;
+  cachedTasbih = state;
   if (!storage) return false;
-  try { storage.setItem(TASBIH_STORAGE_KEY, JSON.stringify(state)); return true; } catch { return false; }
+  const raw = JSON.stringify(state);
+  try {
+    storage.setItem(TASBIH_STORAGE_KEY, raw);
+    lastSeenRaw = raw;
+    return true;
+  } catch {
+    lastSeenRaw = rawOf(storage);
+    return false;
+  }
 }

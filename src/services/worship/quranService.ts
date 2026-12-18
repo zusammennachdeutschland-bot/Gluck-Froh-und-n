@@ -435,6 +435,33 @@ export const QURAN_FETCH_TIMEOUT_MS = 15000;
 /** Pass3 P3-3: a hung/blocked IndexedDB read must not freeze the
  * load before the (already timed-out) network fetch even starts. */
 export const QURAN_CACHE_TIMEOUT_MS = 3000;
+/** Army28 Quran cache expiry: cached surah text never expired, so a
+ * corrected edition/corrupt-but-parseable entry rendered forever.
+ * Entries are wrapped {cachedAt,payload}; older than this refetch
+ * (offline fallback keeps the stale copy rather than nothing). */
+export const QURAN_CACHE_TTL_MS = 90 * 24 * 60 * 60 * 1000;
+
+export function wrapQuranCacheEntry(payload: unknown, now: number = Date.now()): unknown {
+  return { cachedAt: now, payload };
+}
+
+/** Unwrap a cache entry. Legacy raw payloads (pre-expiry) count as
+ * fresh once and are rewrapped by the caller. */
+export function unwrapQuranCacheEntry(
+  entry: unknown, now: number = Date.now(),
+): { payload: unknown; fresh: boolean; legacy: boolean } | null {
+  if (!entry || typeof entry !== 'object') return null;
+  const r = entry as { cachedAt?: unknown; payload?: unknown };
+  if (typeof r.cachedAt === 'number' && 'payload' in r) {
+    return {
+      payload: r.payload,
+      fresh: Number.isFinite(r.cachedAt) && now - r.cachedAt < QURAN_CACHE_TTL_MS
+        && r.cachedAt <= now,
+      legacy: false,
+    };
+  }
+  return { payload: entry, fresh: true, legacy: true };
+}
 
 export interface FetchSurahOptions {
   edition?: string;
@@ -506,6 +533,7 @@ async function fetchSurahAyahsInternal(
   const edition = options.edition ?? QURAN_TEXT_EDITION;
   const cache = options.cache === undefined ? defaultCache() : options.cache;
   const key = cacheKey(surah, edition);
+  let staleFallback: QuranAyah[] | null = null;
 
   if (cache && !options.forceRefresh) {
     const cached = await Promise.race([
@@ -515,12 +543,24 @@ async function fetchSurahAyahsInternal(
           options.cacheTimeoutMs ?? QURAN_CACHE_TIMEOUT_MS);
       }),
     ]);
-    if (cached) {
+    const unwrapped = unwrapQuranCacheEntry(cached);
+    if (unwrapped?.fresh) {
       try {
-        return { surah: meta, ayahs: parseAlQuranCloudSurahResponse(cached, surah), source: 'cache' };
+        const ayahs = parseAlQuranCloudSurahResponse(unwrapped.payload, surah);
+        if (unwrapped.legacy) {
+          // Stamp legacy entries so the TTL starts now.
+          void cache.set(key, wrapQuranCacheEntry(unwrapped.payload)).catch(() => undefined);
+        }
+        return { surah: meta, ayahs, source: 'cache' };
       } catch {
         // Corrupt/stale cache entry: fall through to the network.
       }
+    } else if (unwrapped) {
+      // Expired: try the network below, but keep the stale text as
+      // the offline fallback instead of showing nothing.
+      try {
+        staleFallback = parseAlQuranCloudSurahResponse(unwrapped.payload, surah);
+      } catch { /* corrupt expired entry: no fallback */ }
     }
   }
 
@@ -540,6 +580,7 @@ async function fetchSurahAyahsInternal(
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     json = await res.json();
   } catch {
+    if (staleFallback) return { surah: meta, ayahs: staleFallback, source: 'cache' };
     throw new QuranOfflineError();
   } finally {
     if (timer) clearTimeout(timer);
@@ -548,13 +589,18 @@ async function fetchSurahAyahsInternal(
   try {
     ayahs = parseAlQuranCloudSurahResponse(json, surah);
   } catch {
+    // Fix165 K (team17 P3-3): a malformed 200 (API shape change —
+    // the scenario parse validation anticipates) must fall back to
+    // the expired-but-valid cached text like a fetch failure does,
+    // not block reading while good text sits on the device.
+    if (staleFallback) return { surah: meta, ayahs: staleFallback, source: 'cache' };
     // Parse/validation failures surface in Arabic, never raw English.
     throw new QuranOfflineError(
       'وصلت بيانات غير سليمة من مصدر القرآن. جرّب تاني بعد شوية.',
     );
   }
   // Cache write must not delay already-fetched text (hung IndexedDB).
-  if (cache) void cache.set(key, json).catch(() => undefined);
+  if (cache) void cache.set(key, wrapQuranCacheEntry(json)).catch(() => undefined);
   return { surah: meta, ayahs, source: 'network' };
 }
 
@@ -744,17 +790,35 @@ function defaultStorage(): QuranStorageLike | null {
   }
 }
 
+// CrossC P3-5: session cache (see azkarProgress) — a quota-failed
+// khatma advance survives section switches; external writes win.
+let cachedReading: QuranReadingState | null = null;
+let lastSeenReadingRaw: string | null | undefined;
+let readingCacheStorage: QuranStorageLike | null | undefined;
+function readingRawOf(storage: QuranStorageLike | null): string | null {
+  try { return storage?.getItem(QURAN_READING_STORAGE_KEY) ?? null; } catch { return null; }
+}
 export function loadQuranReadingState(
   storage: QuranStorageLike | null = defaultStorage(),
   now: Date = new Date(),
 ): QuranReadingState {
-  if (!storage) return emptyQuranReadingState(now);
-  try {
-    const raw = storage.getItem(QURAN_READING_STORAGE_KEY);
-    return normalizeQuranReadingState(raw ? JSON.parse(raw) : null, now);
-  } catch {
-    return emptyQuranReadingState(now);
+  if (storage !== readingCacheStorage) {
+    readingCacheStorage = storage;
+    cachedReading = null;
+    lastSeenReadingRaw = undefined;
   }
+  const raw = readingRawOf(storage);
+  if (cachedReading && raw === lastSeenReadingRaw) {
+    cachedReading = normalizeQuranReadingState(cachedReading, now);
+    return cachedReading;
+  }
+  lastSeenReadingRaw = raw;
+  try {
+    cachedReading = normalizeQuranReadingState(raw ? JSON.parse(raw) : null, now);
+  } catch {
+    cachedReading = emptyQuranReadingState(now);
+  }
+  return cachedReading;
 }
 
 /** Returns false when storage is missing/full — caller keeps in-memory state. */
@@ -762,11 +826,16 @@ export function saveQuranReadingState(
   state: QuranReadingState,
   storage: QuranStorageLike | null = defaultStorage(),
 ): boolean {
+  readingCacheStorage = storage;
+  cachedReading = state;
   if (!storage) return false;
+  const raw = JSON.stringify(state);
   try {
-    storage.setItem(QURAN_READING_STORAGE_KEY, JSON.stringify(state));
+    storage.setItem(QURAN_READING_STORAGE_KEY, raw);
+    lastSeenReadingRaw = raw;
     return true;
   } catch {
+    lastSeenReadingRaw = readingRawOf(storage);
     return false;
   }
 }

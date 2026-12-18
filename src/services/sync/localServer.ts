@@ -310,7 +310,12 @@ export async function getOrEnsureActivePairingPin(
   ttlMs: number = PAIRING_PIN_TTL_MS
 ): Promise<{ pin: string; pinExpiresAt: number }> {
   const ds = dataSource || activeDataSource;
-  const state = stateInput || ds?.getSyncState() || (await storage.getItem<SyncStateMetadata>('dl_sync_state'));
+  // R20-syncfix (army15 #1): the caller snapshot may predate a long
+  // host-start await during which pairing/watermarks changed; using
+  // it as the write base clobbered those changes (and could resurrect
+  // a rotated PIN as the displayed code). Fresh state always wins;
+  // the snapshot is only a fallback when nothing fresher exists.
+  const state = ds?.getSyncState() || stateInput || (await storage.getItem<SyncStateMetadata>('dl_sync_state'));
   const now = Date.now();
 
   if (
@@ -329,8 +334,21 @@ export async function getOrEnsureActivePairingPin(
   const nextExpiresAt = now + Math.max(1000, ttlMs);
 
   if (state) {
+    // Re-read once more at write time and merge ONLY the PIN fields
+    // into the freshest state (same pattern as persistPairingPin).
+    const freshest = ds?.getSyncState() || state;
+    // A valid PIN appeared meanwhile (pairing rotation / New Code):
+    // adopt it instead of overwriting with ours.
+    if (
+      freshest !== state &&
+      freshest.pairingPin && /^\d{6}$/.test(freshest.pairingPin) &&
+      typeof freshest.pairingPinExpiresAt === 'number' &&
+      freshest.pairingPinExpiresAt > Date.now()
+    ) {
+      return { pin: freshest.pairingPin, pinExpiresAt: freshest.pairingPinExpiresAt };
+    }
     const updatedState = sanitizeSyncStateForStorage({
-      ...state,
+      ...freshest,
       pairingPin: nextPin,
       pairingPinExpiresAt: nextExpiresAt,
       pairingPinUpdatedAt: now
@@ -424,6 +442,56 @@ function authenticateInboundPeer(
   }
 
   return matched;
+}
+
+/**
+ * Device-bug fix: retire the consumed PIN listener and publish the
+ * rotated PIN only after the pairing response has had time to flush
+ * over the connection the initiator dialed. Guards: if a newer PIN
+ * took over meanwhile ("New Code", another pairing, host restart
+ * re-enabling the rotated PIN), the deferred step must not kill the
+ * live listener or resurrect the stale rotated code.
+ */
+let pairRotationDelayMs = 1200;
+
+/** Test hook: shorten the deferred PIN rotation delay. */
+export function __setPairRotationDelayForTests(ms: number): void {
+  pairRotationDelayMs = Math.max(0, ms);
+}
+
+function scheduleDeferredPairingPinRotation(
+  rotatedPin: string,
+  rotatedExpiresAt: number,
+  localDeviceId: string
+): void {
+  setTimeout(() => {
+    void (async () => {
+      const fresh = getCurrentDataSourceState();
+      // A newer PIN was persisted meanwhile — it owns the listener.
+      if (fresh?.pairingPin && fresh.pairingPin !== rotatedPin) return;
+      // The rotated PIN is already live (host restart re-enabled it).
+      if (peerNetwork.currentPairingPin === rotatedPin) return;
+      // A different PIN is live — never tear it down from here.
+      if (peerNetwork.currentPairingPin) return;
+      peerNetwork.disablePairingPin();
+      const renewed = await enablePairingPinWithRenewal(
+        rotatedPin,
+        rotatedExpiresAt,
+        activeDataSource || undefined
+      );
+      const enableRes = renewed.enableRes;
+      notifyHostListeners({
+        listening: peerNetwork.brokerConnected,
+        brokerConnected: peerNetwork.brokerConnected,
+        peerId: peerNetwork.myId || '',
+        deviceId: localDeviceId,
+        pin: enableRes.ok ? renewed.pin : '',
+        pinExpiresAt: enableRes.ok ? renewed.pinExpiresAt : 0,
+        errorCode: enableRes.errorCode,
+        errorMessage: enableRes.message
+      });
+    })().catch(() => {});
+  }, pairRotationDelayMs);
 }
 
 let lastPairAttemptAtMs = 0;
@@ -561,20 +629,19 @@ async function handlePairRoute(data: any, state: any): Promise<any> {
 
   presenceService.updatePresenceManually(remoteDeviceId, true);
 
-  // Immediately retire old PIN listener and publish rotated single-use PIN
-  peerNetwork.disablePairingPin();
-  const renewed = await enablePairingPinWithRenewal(rotatedPin, rotatedExpiresAt, activeDataSource || undefined);
-  const enableRes = renewed.enableRes;
-  notifyHostListeners({
-    listening: peerNetwork.brokerConnected,
-    brokerConnected: peerNetwork.brokerConnected,
-    peerId: peerNetwork.myId || '',
-    deviceId: state.localDeviceId,
-    pin: enableRes.ok ? renewed.pin : '',
-    pinExpiresAt: enableRes.ok ? renewed.pinExpiresAt : 0,
-    errorCode: enableRes.errorCode,
-    errorMessage: enableRes.message
-  });
+  // Device-bug fix (pairing asymmetry): do NOT destroy the pairing
+  // listener here. The initiator dialed the PIN-derived peer id, and
+  // Peer.destroy() closes all of its data connections — destroying
+  // it before this handler returns killed the connection carrying
+  // the auth-token response ("Connection closed before completing
+  // handshake"). The host kept the paired record, the initiator
+  // kept zero devices, and every later sync hit "not paired or
+  // access was revoked". Consume the PIN now (single-use holds:
+  // validation rejects it immediately), return the response over
+  // the still-open connection, and retire the listener + publish
+  // the rotated PIN a moment later.
+  peerNetwork.consumePairingPin();
+  scheduleDeferredPairingPinRotation(rotatedPin, rotatedExpiresAt, state.localDeviceId);
 
   return {
     ok: true,
@@ -766,7 +833,9 @@ export async function startLocalServer(
     return failedResult;
   }
 
-  const dsState = syncState || activeDataSource?.getSyncState();
+  // R20-syncfix (army15 #1): re-read AFTER the host-start await; the
+  // passed snapshot predates it and may be stale (see above).
+  const dsState = activeDataSource?.getSyncState() || syncState;
   const ensured = await getOrEnsureActivePairingPin(dsState, dataSource);
   const renewed = await enablePairingPinWithRenewal(ensured.pin, ensured.pinExpiresAt, dataSource);
   const pinRes = renewed.enableRes;

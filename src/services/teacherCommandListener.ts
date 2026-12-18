@@ -421,8 +421,18 @@ export class TeacherCommandInbox {
             return;
           }
           toExecute = claimed;
-        } catch (err) {
-          console.warn('[teacherCommands] claim failed, falling back to re-read guard:', cmd.id, err);
+        } catch (err: any) {
+          // army22: a claim whose outcome is UNKNOWN (network) may
+          // have landed server-side — executing anyway risks double
+          // execution. Only a rules denial (claimed not yet allowed
+          // by published rules) may fall back to the re-read guard.
+          const code = String(err?.code || '');
+          if (!code.includes('permission-denied') && !code.includes('PERMISSION_DENIED')) {
+            console.warn('[teacherCommands] claim outcome unknown, not executing:', cmd.id, err);
+            this.executedIds.delete(cmd.id);
+            return;
+          }
+          console.warn('[teacherCommands] claim denied by rules, falling back to re-read guard:', cmd.id, err);
         }
       }
       const executor = this.opts.executor ?? (await loadExecutor());
@@ -447,12 +457,19 @@ export class TeacherCommandInbox {
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : 'execution failed';
-      // A denied write-back after a successful execution must not flip
-      // the recorded decision to 'failed'.
-      if (!decisionRecorded) this.markDecided(cmd.id, 'failed', { ok: false, message });
-      try {
-        await this.opts.store.updateStatus(cmd.id, 'failed', { ok: false, message });
-      } catch {}
+      // army22 double-execution flip: a denied write-back after a
+      // successful execution must not flip the recorded decision to
+      // 'failed' — neither locally NOR in Firestore. The old catch
+      // unconditionally wrote 'failed' even when decisionRecorded,
+      // so an applied command read as failed server-side (and a
+      // re-queue/retry could execute it again). The decided registry
+      // retries the true write-back on the next snapshot.
+      if (!decisionRecorded) {
+        this.markDecided(cmd.id, 'failed', { ok: false, message });
+        try {
+          await this.opts.store.updateStatus(cmd.id, 'failed', { ok: false, message });
+        } catch {}
+      }
     } finally {
       this.queue = this.queue.filter((d) => d.id !== cmd.id);
       this.busy = false;

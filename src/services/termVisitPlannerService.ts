@@ -45,32 +45,54 @@ const WEEKDAY_NAMES_EN: Record<string, string> = {
 /**
  * Gets default term dates if not provided
  */
-export function getDefaultTermDates(currentTerm?: string): { startDate: string; endDate: string; term: string } {
-  const now = new Date();
+export function getDefaultTermDates(currentTerm?: string, now: Date = new Date()): { startDate: string; endDate: string; term: string } {
   const year = now.getFullYear();
   const month = now.getMonth(); // 0-11
-
-  // Default Term 1 (Sep - Jan) or Term 2 (Feb - May)
-  let term = currentTerm || 'الفصل الدراسي الأول';
-  let startYear = year;
-  let endYear = year;
-
-  if (month >= 8 || month <= 0) {
-    // Term 1: Sep 15 to Jan 25
-    if (month === 0) startYear = year - 1;
-    return {
-      term,
-      startDate: `${startYear}-09-15`,
-      endDate: `${endYear}-01-25`
-    };
-  } else {
-    // Term 2: Feb 01 to May 31
-    return {
-      term: currentTerm || 'الفصل الدراسي الثاني',
-      startDate: `${year}-02-01`,
-      endDate: `${year}-05-31`
-    };
+  // Review20 fix2 (army25 #4): strip years first — "Term 1 2026" contains
+  // a "2" (and "2026/2027" both digits) and was read as Term 2.
+  const label = String(currentTerm || '').replace(/20\d\d/g, ' ');
+  const wantsTerm2 = /(^|\D)2(\D|$)|ثاني|ثان/.test(label) && !/(^|\D)1(\D|$)|اول|أول/.test(label);
+  const wantsTerm1 = /(^|\D)1(\D|$)|اول|أول/.test(label) && !wantsTerm2;
+  // Season containing today; Jun-Aug is summer break -> next Term 1.
+  const seasonTerm2 = month >= 1 && month <= 4;
+  const term2 = wantsTerm2 || (!wantsTerm1 && seasonTerm2);
+  if (term2) {
+    // Feb-May of the school year containing today (Sep-Dec -> next Feb).
+    const y = month >= 8 ? year + 1 : year;
+    return { term: currentTerm || 'الفصل الدراسي الثاني', startDate: `${y}-02-01`, endDate: `${y}-05-31` };
   }
+  // Term 1: Sep 15 to Jan 25 of the FOLLOWING year. The old code used the
+  // same year for both, so Sep-Dec produced endDate < startDate and an
+  // empty planner. Feb-Aug asking for Term 1 means the upcoming September.
+  const startYear = month === 0 ? year - 1 : year;
+  return {
+    term: currentTerm || 'الفصل الدراسي الأول',
+    startDate: `${startYear}-09-15`,
+    endDate: `${startYear + 1}-01-25`
+  };
+}
+
+/** Repair a persisted/configured range: empty/invalid -> defaults;
+ * inverted (incl. the old Sep->Jan same-year bug already saved on
+ * devices) -> corrected instead of an forever-empty plan. */
+export function normalizeTermDateRange(
+  startRaw?: string, endRaw?: string, currentTerm?: string
+): { startDate: string; endDate: string } {
+  const defaults = getDefaultTermDates(currentTerm);
+  let startDate = normalizeDateToISO(String(startRaw || '')) || '';
+  let endDate = normalizeDateToISO(String(endRaw || '')) || '';
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate)) startDate = defaults.startDate;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(endDate)) endDate = defaults.endDate;
+  if (startDate > endDate) {
+    const [sy, sm] = startDate.split('-').map(Number);
+    const [ey, em, ed] = endDate.split('-').map(Number);
+    if (sy === ey && sm >= 9 && em === 1) {
+      endDate = `${ey + 1}-01-${String(ed).padStart(2, '0')}`;
+    } else {
+      [startDate, endDate] = [endDate, startDate];
+    }
+  }
+  return { startDate, endDate };
 }
 
 /**
@@ -128,10 +150,17 @@ export function generateTermVisitPlan(
   const existingSettings = schoolSettingsRaw?.termVisitPlannerSettings || schoolSettings.termVisitPlannerSettings;
 
   const term = customPlannerSettings?.term || existingSettings?.term || defaultDates.term;
-  const startDate = customPlannerSettings?.startDate || existingSettings?.startDate || defaultDates.startDate;
-  const endDate = customPlannerSettings?.endDate || existingSettings?.endDate || defaultDates.endDate;
-  const workingDays = customPlannerSettings?.workingDays || existingSettings?.workingDays || ['0', '1', '2', '3', '4'];
-  const visitsPerTeacherPerClass = customPlannerSettings?.visitsPerTeacherPerClass || existingSettings?.visitsPerTeacherPerClass || 1;
+  const { startDate, endDate } = normalizeTermDateRange(
+    customPlannerSettings?.startDate || existingSettings?.startDate,
+    customPlannerSettings?.endDate || existingSettings?.endDate,
+    term
+  );
+  const rawWorkingDays = customPlannerSettings?.workingDays || existingSettings?.workingDays || ['0', '1', '2', '3', '4'];
+  const workingDays = Array.from(new Set((Array.isArray(rawWorkingDays) ? rawWorkingDays : [])
+    .map(d => String(d)).filter(d => /^[0-6]$/.test(d))));
+  if (workingDays.length === 0) workingDays.push('0', '1', '2', '3', '4');
+  const visitsPerTeacherPerClass = Math.max(1, Math.min(5,
+    Math.floor(Number(customPlannerSettings?.visitsPerTeacherPerClass || existingSettings?.visitsPerTeacherPerClass) || 1)));
 
   // 2. Identify All Teachers & Their Assigned Classes/Sections
   const activeTeachers = teachers.filter(t => t.isActive && !t.isHod);
@@ -161,7 +190,12 @@ export function generateTermVisitPlan(
     });
 
     // Create a requirement item per teacher-class
+    const seenClassKeys = new Set<string>();
     classesSet.forEach(className => {
+      // '5A' and 'Grade 5 - 5A' are one requirement, not two.
+      const classKey = normalizeClassCode(className).toLowerCase();
+      if (seenClassKeys.has(classKey)) return;
+      seenClassKeys.add(classKey);
       const reqId = `req_${teacher.id}_${className.replace(/\s+/g, '_')}`;
       requirementsMap.set(reqId, {
         id: reqId,
@@ -184,10 +218,18 @@ export function generateTermVisitPlan(
     const cleanB = termB.trim().toLowerCase();
     if (cleanA === cleanB) return true;
 
-    const isA1 = cleanA.includes('1') || cleanA.includes('اول') || cleanA.includes('أول');
-    const isA2 = cleanA.includes('2') || cleanA.includes('ثاني') || cleanA.includes('ثان');
-    const isB1 = cleanB.includes('1') || cleanB.includes('اول') || cleanB.includes('أول');
-    const isB2 = cleanB.includes('2') || cleanB.includes('ثاني') || cleanB.includes('ثان');
+    // Review20 fix2 (army25 #4): ordinal from a bounded token after
+    // stripping years — "الفصل الأول 2026/2027" was both term 1 AND 2,
+    // so completed visits silently failed the term match.
+    const ord = (s: string) => {
+      const noYear = s.replace(/20\d\d/g, ' ');
+      return {
+        one: /(^|\D)1(\D|$)|اول|أول/.test(noYear),
+        two: /(^|\D)2(\D|$)|ثاني|ثان/.test(noYear),
+      };
+    };
+    const { one: isA1, two: isA2 } = ord(cleanA);
+    const { one: isB1, two: isB2 } = ord(cleanB);
 
     if (isA1 && isB2) return false;
     if (isA2 && isB1) return false;
@@ -245,12 +287,11 @@ export function generateTermVisitPlan(
 
     requirementsMap.forEach(req => {
       const reqTeacherName = (req.teacherName || '').toString().trim().toLowerCase();
-      const teacherMatches = (vTeacherId && req.teacherId === vTeacherId) || 
-                             (vTeacherName && reqTeacherName && (
-                               vTeacherName === reqTeacherName || 
-                               vTeacherName.includes(reqTeacherName) || 
-                               reqTeacherName.includes(vTeacherName)
-                             ));
+      // Id is authoritative when present; name match must be exact —
+      // substring matching credited 'Ahmed' visits to 'Ahmed Samy'.
+      const teacherMatches = vTeacherId
+        ? req.teacherId === vTeacherId
+        : !!(vTeacherName && reqTeacherName && vTeacherName === reqTeacherName);
 
       if (teacherMatches && isMatchingClass(req.gradeClass, vClass)) {
         req.completedVisitsCount += 1;
@@ -260,6 +301,62 @@ export function generateTermVisitPlan(
       }
     });
   });
+
+  // 3b. Preserve user-decided visits across regeneration. Manual picks,
+  // reschedules and cancellations are saved into
+  // termVisitPlannerSettings.plannedVisits, but regeneration used to
+  // rebuild from scratch and silently drop every one of them.
+  const teacherNameById = new Map(teachers.map((t: any) => [t.id, t.name]));
+  const visitSlotKey = (teacherId: string, gradeClass: string, date: string, period: number) =>
+    `${teacherId}|${normalizeClassCode(gradeClass || '').toLowerCase()}|${date}|${period}`;
+  const preservedVisits: PlannedVisitRecord[] = [];
+  const preservedIds = new Set<string>();
+  const preservedSlotKeys = new Set<string>();
+  const cancelledSlotKeys = new Set<string>();
+  ((existingSettings?.plannedVisits || []) as PlannedVisitRecord[]).forEach(v => {
+    if (!v || typeof v !== 'object') return;
+    const userDecided = v.isManualOverride || v.status === 'rescheduled' || v.status === 'cancelled'
+      || String(v.id || '').startsWith('manual_');
+    if (!userDecided) return;
+    if (v.term && !isSameTerm(v.term, term)) return;
+    const date = normalizeDateToISO(String(v.date || '')) || '';
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !v.teacherId || !v.gradeClass) return;
+    // FIX165-D (06 P2): a preserved visit outside the (possibly
+    // narrowed) term range must not satisfy a requirement, block a
+    // slot, or be emitted into the plan/export.
+    if (date < startDate || date > endDate) return;
+    const periodNumber = Math.max(1, Math.floor(Number(v.periodNumber) || 1));
+    const key = visitSlotKey(v.teacherId, v.gradeClass, date, periodNumber);
+    if ((v.id && preservedIds.has(v.id)) || preservedSlotKeys.has(key)) return;
+    if (v.id) preservedIds.add(v.id);
+    preservedSlotKeys.add(key);
+    if (v.status === 'cancelled') cancelledSlotKeys.add(key);
+    if (v.rescheduledFromDate && v.rescheduledFromPeriod) {
+      cancelledSlotKeys.add(visitSlotKey(v.teacherId, v.gradeClass,
+        normalizeDateToISO(String(v.rescheduledFromDate)) || v.rescheduledFromDate,
+        Math.floor(Number(v.rescheduledFromPeriod) || 1)));
+    }
+    const dayObj = parseLocalDate(date);
+    const dayKey = isNaN(dayObj.getTime()) ? String(v.dayKey || '0') : dayObj.getDay().toString();
+    preservedVisits.push({
+      ...v, date, periodNumber, dayKey,
+      teacherName: v.teacherName || teacherNameById.get(v.teacherId) || '',
+      weekdayNameAr: WEEKDAY_NAMES_AR[dayKey], weekdayNameEn: WEEKDAY_NAMES_EN[dayKey],
+      isManualOverride: true
+    });
+  });
+  // Preserved planned/rescheduled visits count toward their requirement,
+  // so auto-scheduling does not duplicate a visit the user already set.
+  preservedVisits.forEach(v => {
+    if (v.status === 'cancelled') return;
+    requirementsMap.forEach(req => {
+      if (req.teacherId === v.teacherId && isMatchingClass(req.gradeClass, v.gradeClass)) {
+        req.plannedVisitsCount += 1;
+      }
+    });
+  });
+  const remainingFor = (req: TermVisitRequirement) =>
+    Math.max(0, req.requiredVisitsCount - req.completedVisitsCount - req.plannedVisitsCount);
 
   // 4. Build List of Term Working Dates
   const termDates: Array<{ dateStr: string; dayKey: string; weekIndex: number }> = [];
@@ -345,8 +442,18 @@ export function generateTermVisitPlan(
     });
   });
 
+  // Completed and user-decided visits occupy the HOD: never auto-plan
+  // another visit into the same date+period.
+  termVisits.forEach(v => {
+    const d = normalizeDateToISO(String(v.visitedDate || v.date || v.visitedAt || '').split('T')[0]) || '';
+    if (d) hodBusySlots.add(`${d}_${Math.max(1, Math.floor(Number(v.periodNumber) || 1))}`);
+  });
+  preservedVisits.forEach(v => {
+    if (v.status !== 'cancelled') hodBusySlots.add(`${v.date}_${v.periodNumber}`);
+  });
+
   // 6. Map Teacher Teaching Slots: `${teacherId}_${dayKey}_${periodNumber}` => `className`
-  const teacherTeachingMap = new Map<string, string>(); // key: `${teacherId}_${dayKey}_${periodNumber}`, val: className
+  const teacherTeachingMap = new Map<string, string[]>(); // key -> classes taught that slot (duplicates kept)
 
   Object.keys(teacherSchedules).forEach(teacherId => {
     const tSched = teacherSchedules[teacherId] || {};
@@ -354,7 +461,8 @@ export function generateTermVisitPlan(
       const records = tSched[dayKey] || [];
       records.forEach(rec => {
         if (rec.className && rec.className.trim()) {
-          teacherTeachingMap.set(`${teacherId}_${dayKey}_${rec.periodNumber}`, rec.className.trim());
+          const k = `${teacherId}_${dayKey}_${rec.periodNumber}`;
+          teacherTeachingMap.set(k, [...(teacherTeachingMap.get(k) || []), rec.className.trim()]);
         }
       });
     });
@@ -368,7 +476,8 @@ export function generateTermVisitPlan(
         const pStart = parseTimeToMinutes(p.startTime);
         const pEnd = parseTimeToMinutes(p.endTime);
         if (startMin >= pStart - 10 && startMin < pEnd) {
-          teacherTeachingMap.set(`${cs.teacherId}_${cs.dayKey}_${p.periodNumber}`, cs.className.trim());
+          const k = `${cs.teacherId}_${cs.dayKey}_${p.periodNumber}`;
+          teacherTeachingMap.set(k, [...(teacherTeachingMap.get(k) || []), cs.className.trim()]);
         }
       });
     }
@@ -378,7 +487,7 @@ export function generateTermVisitPlan(
   const candidateSlotsMap = new Map<string, Array<{ dateStr: string; dayKey: string; periodNumber: number; weekIndex: number }>>();
 
   requirementsMap.forEach(req => {
-    if (req.isSatisfied) return;
+    if (remainingFor(req) === 0) return;
 
     const slots: Array<{ dateStr: string; dayKey: string; periodNumber: number; weekIndex: number }> = [];
 
@@ -389,15 +498,23 @@ export function generateTermVisitPlan(
         if (hodBusySlots.has(slotKey)) continue;
 
         // Teacher MUST be teaching this exact class at this dayKey & periodNumber
-        const taughtClass = teacherTeachingMap.get(`${req.teacherId}_${dayKey}_${pNum}`);
-        if (taughtClass && isMatchingClass(taughtClass, req.gradeClass)) {
+        const taughtClasses = teacherTeachingMap.get(`${req.teacherId}_${dayKey}_${pNum}`) || [];
+        if (taughtClasses.some(c => isMatchingClass(c, req.gradeClass))
+          && !cancelledSlotKeys.has(visitSlotKey(req.teacherId, req.gradeClass, dateStr, pNum))) {
           slots.push({ dateStr, dayKey, periodNumber: pNum, weekIndex });
         }
       }
     });
 
-    req.availableSlotCount = slots.length;
-    candidateSlotsMap.set(req.id, slots);
+    // Review20 fix2 (army25 #3): never plan into the past while future
+    // slots exist for this requirement (mid-term regeneration preferred
+    // the emptiest — past — weeks). A term entirely in the past keeps
+    // its slots so historical fixtures/terms still plan.
+    const todayIso = formatLocalDate(new Date());
+    const futureSlots = slots.filter(s => s.dateStr >= todayIso);
+    const usableSlots = futureSlots.length > 0 ? futureSlots : slots;
+    req.availableSlotCount = usableSlots.length;
+    candidateSlotsMap.set(req.id, usableSlots);
   });
 
   // 8. Deterministic Constrained-First Scheduling
@@ -406,91 +523,86 @@ export function generateTermVisitPlan(
 
   // Convert unsatisfied requirements to array and sort by candidate slot count (ascending)
   const unsatisfiedReqs = Array.from(requirementsMap.values())
-    .filter(req => !req.isSatisfied)
+    .filter(req => remainingFor(req) > 0)
     .sort((a, b) => a.availableSlotCount - b.availableSlotCount);
 
   // Track planned visits per week to distribute evenly across term
   const visitsPerWeekCount = new Map<number, number>();
 
+  const todayStr = formatLocalDate(new Date());
   unsatisfiedReqs.forEach(req => {
     const candidateSlots = candidateSlotsMap.get(req.id) || [];
-
-    if (candidateSlots.length === 0) {
-      req.conflictReason = 'لا يوجد أوقات تقاطع بين جدول المعلم المتاح وجدول رئيس القسم بدون تعارض';
-      conflicts.push({
-        teacherName: req.teacherName,
-        className: req.gradeClass,
-        reason: req.conflictReason
+    // Plan EVERY remaining visit (visitsPerTeacherPerClass > 1 used to
+    // plan only one), preferring future dates and distinct days.
+    const chosenDates = new Set(preservedVisits
+      .filter(v => v.status !== 'cancelled' && v.teacherId === req.teacherId && isMatchingClass(req.gradeClass, v.gradeClass))
+      .map(v => v.date));
+    let plannedHere = 0;
+    while (remainingFor(req) > 0) {
+      const availableSlots = candidateSlots.filter(sl => !hodBusySlots.has(`${sl.dateStr}_${sl.periodNumber}`));
+      if (availableSlots.length === 0) break;
+      availableSlots.sort((a, b) => {
+        const pastA = a.dateStr < todayStr ? 1 : 0;
+        const pastB = b.dateStr < todayStr ? 1 : 0;
+        if (pastA !== pastB) return pastA - pastB;
+        const dupA = chosenDates.has(a.dateStr) ? 1 : 0;
+        const dupB = chosenDates.has(b.dateStr) ? 1 : 0;
+        if (dupA !== dupB) return dupA - dupB;
+        const countA = visitsPerWeekCount.get(a.weekIndex) || 0;
+        const countB = visitsPerWeekCount.get(b.weekIndex) || 0;
+        if (countA !== countB) return countA - countB;
+        return a.dateStr.localeCompare(b.dateStr) || a.periodNumber - b.periodNumber;
       });
-      return;
-    }
-
-    // Filter slots that are still available (not taken by another visit scheduled earlier)
-    const availableSlots = candidateSlots.filter(s => !hodBusySlots.has(`${s.dateStr}_${s.periodNumber}`));
-
-    if (availableSlots.length === 0) {
-      req.conflictReason = 'تم حجز جميع الفترات المتاحة لهذا المعلم لزيارات معلمين آخرين';
-      conflicts.push({
+      const chosenSlot = availableSlots[0];
+      hodBusySlots.add(`${chosenSlot.dateStr}_${chosenSlot.periodNumber}`);
+      visitsPerWeekCount.set(chosenSlot.weekIndex, (visitsPerWeekCount.get(chosenSlot.weekIndex) || 0) + 1);
+      chosenDates.add(chosenSlot.dateStr);
+      const pTiming = periodTimings.find(pt => pt.periodNumber === chosenSlot.periodNumber);
+      plannedVisits.push({
+        id: `plan_${req.teacherId}_${normalizeClassCode(req.gradeClass)}_${chosenSlot.dateStr}_${chosenSlot.periodNumber}`,
+        term,
+        teacherId: req.teacherId,
         teacherName: req.teacherName,
-        className: req.gradeClass,
-        reason: req.conflictReason
+        gradeClass: req.gradeClass,
+        date: chosenSlot.dateStr,
+        dayKey: chosenSlot.dayKey,
+        weekdayNameAr: WEEKDAY_NAMES_AR[chosenSlot.dayKey],
+        weekdayNameEn: WEEKDAY_NAMES_EN[chosenSlot.dayKey],
+        periodNumber: chosenSlot.periodNumber,
+        startTime: pTiming?.startTime,
+        endTime: pTiming?.endTime,
+        status: 'planned',
+        notes: `زيارة صفية مجدولة - ${req.gradeClass}`
       });
-      return;
+      req.plannedVisitsCount += 1;
+      plannedHere += 1;
     }
-
-    // Pick best slot: prefer week with lowest current visits count to balance across term
-    availableSlots.sort((a, b) => {
-      const countA = visitsPerWeekCount.get(a.weekIndex) || 0;
-      const countB = visitsPerWeekCount.get(b.weekIndex) || 0;
-      if (countA !== countB) return countA - countB;
-      // If same week count, pick earlier date
-      return a.dateStr.localeCompare(b.dateStr);
-    });
-
-    const chosenSlot = availableSlots[0];
-    const slotKey = `${chosenSlot.dateStr}_${chosenSlot.periodNumber}`;
-
-    // Mark slot as busy for HOD
-    hodBusySlots.add(slotKey);
-    visitsPerWeekCount.set(chosenSlot.weekIndex, (visitsPerWeekCount.get(chosenSlot.weekIndex) || 0) + 1);
-
-    const pTiming = periodTimings.find(p => p.periodNumber === chosenSlot.periodNumber);
-
-    const newVisit: PlannedVisitRecord = {
-      id: `plan_${req.teacherId}_${chosenSlot.dateStr}_${chosenSlot.periodNumber}`,
-      term,
-      teacherId: req.teacherId,
-      teacherName: req.teacherName,
-      gradeClass: req.gradeClass,
-      date: chosenSlot.dateStr,
-      dayKey: chosenSlot.dayKey,
-      weekdayNameAr: WEEKDAY_NAMES_AR[chosenSlot.dayKey],
-      weekdayNameEn: WEEKDAY_NAMES_EN[chosenSlot.dayKey],
-      periodNumber: chosenSlot.periodNumber,
-      startTime: pTiming?.startTime,
-      endTime: pTiming?.endTime,
-      status: 'planned',
-      notes: `زيارة صفية مجدولة - ${req.gradeClass}`
-    };
-
-    plannedVisits.push(newVisit);
-    req.plannedVisitsCount += 1;
+    if (remainingFor(req) > 0) {
+      req.conflictReason = candidateSlots.length === 0
+        ? 'لا يوجد أوقات تقاطع بين جدول المعلم المتاح وجدول رئيس القسم بدون تعارض'
+        : 'تم حجز جميع الفترات المتاحة لهذا المعلم لزيارات معلمين آخرين';
+      conflicts.push({ teacherName: req.teacherName, className: req.gradeClass, reason: req.conflictReason });
+    }
+    void plannedHere;
   });
 
-  // Add historical completed visits to the plannedVisits array as 'completed'
+  // Add historical completed visits. Field aliases (date/gradeClass from
+  // hodVisits rows) used to produce empty date/class rows that broke
+  // sorting, filtering and print grouping.
   termVisits.forEach(v => {
-    const dayObj = new Date(v.visitedDate);
+    const date = normalizeDateToISO(String(v.visitedDate || v.date || v.visitedAt || '').split('T')[0]) || '';
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return; // still counted above; no invented date
+    const dayObj = parseLocalDate(date);
     const dayKey = !isNaN(dayObj.getTime()) ? dayObj.getDay().toString() : '0';
-    const pNum = Number(v.periodNumber) || 1;
-    const pTiming = periodTimings.find(p => p.periodNumber === pNum);
-
+    const pNum = Math.max(1, Math.floor(Number(v.periodNumber) || 1));
+    const pTiming = periodTimings.find(pt => pt.periodNumber === pNum);
     plannedVisits.push({
-      id: `completed_${v.id}`,
+      id: `completed_${v.id || `${v.teacherId || v.teacherName}_${date}_${pNum}`}`,
       term,
-      teacherId: v.teacherId,
-      teacherName: v.teacherName,
-      gradeClass: v.className,
-      date: v.visitedDate,
+      teacherId: v.teacherId || '',
+      teacherName: v.teacherName || teacherNameById.get(v.teacherId) || '',
+      gradeClass: v.className || v.gradeClass || v.class || '',
+      date,
       dayKey,
       weekdayNameAr: WEEKDAY_NAMES_AR[dayKey],
       weekdayNameEn: WEEKDAY_NAMES_EN[dayKey],
@@ -503,17 +615,23 @@ export function generateTermVisitPlan(
     });
   });
 
-  // Sort visits chronologically
+  // User-decided visits ride along (cancelled ones stay visible/countable
+  // and keep their slot from being auto-recreated for that teacher/class).
+  preservedVisits.forEach(v => {
+    const pTiming = periodTimings.find(pt => pt.periodNumber === v.periodNumber);
+    plannedVisits.push({ ...v, startTime: v.startTime || pTiming?.startTime, endTime: v.endTime || pTiming?.endTime });
+  });
+
   plannedVisits.sort((a, b) => {
-    if (a.date !== b.date) return a.date.localeCompare(b.date);
-    return a.periodNumber - b.periodNumber;
+    const byDate = String(a.date || '').localeCompare(String(b.date || ''));
+    return byDate !== 0 ? byDate : a.periodNumber - b.periodNumber;
   });
 
   // 9. Calculate Final Summary KPIs
   const totalRequirements = Array.from(requirementsMap.values()).length;
   const completedCount = Array.from(requirementsMap.values()).filter(r => r.isSatisfied).length;
   const plannedCount = plannedVisits.filter(v => v.status === 'planned' || v.status === 'rescheduled').length;
-  const unscheduledCount = Array.from(requirementsMap.values()).filter(r => !r.isSatisfied && r.plannedVisitsCount === 0).length;
+  const unscheduledCount = Array.from(requirementsMap.values()).filter(r => remainingFor(r) > 0).length;
 
   const coveragePercentage = totalRequirements > 0 
     ? Math.round((completedCount / totalRequirements) * 100) 

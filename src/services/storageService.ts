@@ -444,17 +444,27 @@ async function flushAllPendingWrites(): Promise<void> {
   // landing during the OTA-apply flush) were missed by the one-shot
   // key snapshot and lost on the apply reload. Bounded rounds so a
   // continuously-writing key cannot spin the flush forever.
+  // R20-syncfix P2: a failed key must not block flushing the rest, but
+  // the flush itself must NOT resolve as if everything is durable —
+  // OTA-apply / backup / sync-ack callers awaited this and proceeded
+  // (reload, ack, "saved") over writes that never reached disk. The
+  // first failure is rethrown after every other key had its chance;
+  // still-pending writes after the round cap are a failure too.
+  let firstError: unknown = null;
   for (let round = 0; round < 20; round++) {
     const keys = Object.keys(pendingWrites);
-    if (keys.length === 0) return;
+    if (keys.length === 0) break;
     for (const key of keys) {
       try {
         await flushPendingWrite(key);
-      } catch {
-        // One key failing must not block flushing the rest; the failing
-        // caller's promise already rejected with the real error.
+      } catch (err) {
+        if (firstError === null) firstError = err;
       }
     }
+  }
+  if (firstError !== null) throw firstError;
+  if (Object.keys(pendingWrites).length > 0) {
+    throw new Error('Storage flush incomplete: writes still pending after flush rounds.');
   }
 }
 
@@ -467,18 +477,100 @@ function registerStorageFlushListeners(): void {
   try {
     if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
       document.addEventListener('visibilitychange', () => {
-        if (document.hidden) void flushAllPendingWrites();
+        if (document.hidden) void flushAllPendingWrites().catch(() => {});
       });
     }
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-      window.addEventListener('pagehide', () => void flushAllPendingWrites());
-      window.addEventListener('beforeunload', () => void flushAllPendingWrites());
+      window.addEventListener('pagehide', () => void flushAllPendingWrites().catch(() => {}));
+      window.addEventListener('beforeunload', () => void flushAllPendingWrites().catch(() => {}));
     }
   } catch {
     // Non-browser runtimes (tests): flushing is driven by flushPendingWrites().
   }
 }
 registerStorageFlushListeners();
+
+/** R20-fix3 (broad-sync #5): read the DURABLE copy with getItem
+ * semantics — a divergence marker means the localStorage mirror is
+ * newer than the primary, so the mirror is the durable truth and the
+ * stale primary must never be compared against (false failure) or
+ * counted as presence for the new value (false success). Bypasses
+ * memoryStore/pendingWrites (callers flush first); waits out an
+ * in-flight per-key write chain so a write still landing is not
+ * read as the old value. `expectedHint` disambiguates mirror
+ * parsing for raw string values ("123" stored raw vs JSON 123). */
+async function readDurableValue(
+  key: string,
+  expectedHint?: unknown
+): Promise<{ found: boolean; value: unknown }> {
+  const chain = keyWriteChains[key];
+  if (chain) {
+    try { await chain; } catch { /* the write's own caller got the error */ }
+  }
+  const parseMirror = (raw: string): unknown => {
+    if (typeof expectedHint === 'string' && raw === expectedHint) return raw;
+    try { return JSON.parse(raw); } catch { return raw; }
+  };
+  // Diverged: mirror is newer — it is the only durable truth.
+  try {
+    if (hasLocalStorageRuntime() && localStorage.getItem(divergedMarkerKey(key)) !== null) {
+      const raw = localStorage.getItem(key);
+      if (raw !== null) return { found: true, value: parseMirror(raw) };
+      // Marker without a mirror: fall through to the primary copy.
+    }
+  } catch { /* fall through */ }
+  if (simulatePrimaryDbForTests) {
+    if (simulatedPrimaryDbStore.has(key)) {
+      return { found: true, value: simulatedPrimaryDbStore.get(key) };
+    }
+  } else if (isLocalforageSupported) {
+    try {
+      const forageVal = await localforage.getItem(key);
+      if (forageVal !== null && forageVal !== undefined) {
+        return { found: true, value: forageVal };
+      }
+    } catch (e: any) {
+      if (typeof e?.message === 'string' && e.message.includes('No available storage method')) {
+        isLocalforageSupported = false;
+      }
+    }
+  }
+  if (hasLocalStorageRuntime()) {
+    try {
+      const raw = localStorage.getItem(key);
+      if (raw !== null) return { found: true, value: parseMirror(raw) };
+    } catch { /* ignore */ }
+  }
+  if (!isLocalforageSupported && !hasLocalStorageRuntime() && !simulatePrimaryDbForTests) {
+    if (memoryStore[key] !== undefined && memoryStore[key] !== null) {
+      return { found: true, value: memoryStore[key] };
+    }
+  }
+  return { found: false, value: null };
+}
+
+/** Stable (key-order-insensitive) equality for durable read-back.
+ * Returns null when the values cannot be serialized for comparison
+ * (circular/BigInt) — callers then fall back to presence only. */
+function durableValuesEqual(a: unknown, b: unknown): boolean | null {
+  if (a === b) return true;
+  const stable = (v: unknown): string | undefined => JSON.stringify(v, (_k, val) => {
+    if (val && typeof val === 'object' && !Array.isArray(val) && !(val instanceof Date)) {
+      const sorted: Record<string, unknown> = {};
+      for (const k of Object.keys(val).sort()) sorted[k] = val[k];
+      return sorted;
+    }
+    return val;
+  });
+  try {
+    const sa = stable(a);
+    const sb = stable(b);
+    if (sa === undefined || sb === undefined) return null;
+    return sa === sb;
+  } catch {
+    return null;
+  }
+}
 
 export const storage = {
   async getItem<T>(key: string): Promise<T | null> {
@@ -704,45 +796,25 @@ export const storage = {
     await flushAllPendingWrites();
   },
 
+  /** R20-fix3 (broad-sync #5): NOT presence-only anymore. The
+   * durable copy (marker-aware: a diverged mirror is the truth) must
+   * equal the value this session last wrote (memoryStore) — a stale
+   * pre-restore copy no longer "verifies" a restore commit. Keys
+   * with no session value keep the presence contract (nothing to
+   * compare against); unserializable values fall back to presence. */
   async verifyDurableReadBack(keys: string[]): Promise<boolean> {
-    await this.flushPendingWrites();
+    try { await this.flushPendingWrites(); } catch { return false; }
     for (const key of keys) {
       try {
         if (storageFailureHookForTests) {
           storageFailureHookForTests('get', key);
         }
-        let verified = false;
-        if (simulatePrimaryDbForTests) {
-          if (simulatedPrimaryDbStore.has(key)) {
-            verified = true;
-          }
-        } else if (isLocalforageSupported) {
-          try {
-            const forageVal = await localforage.getItem(key);
-            if (forageVal !== null && forageVal !== undefined) {
-              verified = true;
-            }
-          } catch (e: any) {
-            if (typeof e?.message === 'string' && e.message.includes('No available storage method')) {
-              isLocalforageSupported = false;
-            }
-          }
-        }
-        if (!verified && hasLocalStorageRuntime()) {
-          try {
-            const raw = localStorage.getItem(key);
-            if (raw !== null) {
-              verified = true;
-            }
-          } catch {
-            // Fall through
-          }
-        }
-        if (!verified && !isLocalforageSupported && !hasLocalStorageRuntime() && !simulatePrimaryDbForTests) {
-          verified = memoryStore[key] !== undefined && memoryStore[key] !== null;
-        }
-        if (!verified) {
-          return false;
+        const expected = memoryStore[key];
+        const { found, value } = await readDurableValue(key, expected);
+        if (!found || value === null || value === undefined) return false;
+        if (expected !== undefined && expected !== null) {
+          const equal = durableValuesEqual(expected, value);
+          if (equal === false) return false;
         }
       } catch {
         return false;
@@ -756,80 +828,31 @@ export const storage = {
     expectedValue: T,
     equalityFn?: (a: T, b: T) => boolean
   ): Promise<boolean> {
-    await this.flushPendingWrites();
+    try { await this.flushPendingWrites(); } catch { return false; }
     try {
       if (storageFailureHookForTests) {
         storageFailureHookForTests('get', key);
       }
-      let found = false;
-      let readVal: any = null;
-
-      if (simulatePrimaryDbForTests) {
-        if (simulatedPrimaryDbStore.has(key)) {
-          readVal = simulatedPrimaryDbStore.get(key);
-          found = true;
-        }
-      } else if (isLocalforageSupported) {
-        try {
-          const forageVal = await localforage.getItem<T>(key);
-          if (forageVal !== null && forageVal !== undefined) {
-            readVal = forageVal;
-            found = true;
-          }
-        } catch (e: any) {
-          if (typeof e?.message === 'string' && e.message.includes('No available storage method')) {
-            isLocalforageSupported = false;
-          }
-        }
-      }
-
-      if (!found && hasLocalStorageRuntime()) {
-        try {
-          const raw = localStorage.getItem(key);
-          if (raw !== null) {
-            try {
-              readVal = JSON.parse(raw);
-            } catch {
-              readVal = raw;
-            }
-            found = true;
-          }
-        } catch {
-          // ignore
-        }
-      }
-
-      if (!found && !isLocalforageSupported && !hasLocalStorageRuntime() && !simulatePrimaryDbForTests) {
-        if (memoryStore[key] !== undefined && memoryStore[key] !== null) {
-          readVal = memoryStore[key];
-          found = true;
-        }
-      }
-
+      // R20-fix3 (broad-sync #5): marker-aware durable read — when
+      // the mirror is the newer copy, compare against the mirror,
+      // never the stale primary.
+      const { found, value: readVal } = await readDurableValue(key, expectedValue);
       if (!found || readVal === null || readVal === undefined) {
         return false;
       }
-
       if (equalityFn) {
-        return equalityFn(expectedValue, readVal);
+        return equalityFn(expectedValue, readVal as T);
       }
-
-      if (Array.isArray(expectedValue)) {
-        if (!Array.isArray(readVal)) return false;
-        if (expectedValue.length !== readVal.length) return false;
-        return JSON.stringify(expectedValue) === JSON.stringify(readVal);
-      }
-
-      const expStr = typeof expectedValue === 'string' ? expectedValue : JSON.stringify(expectedValue);
-      const actStr = typeof readVal === 'string' ? readVal : JSON.stringify(readVal);
-      return expStr === actStr;
+      const equal = durableValuesEqual(expectedValue, readVal);
+      // Unserializable expected value: presence is all we can prove.
+      return equal === null ? true : equal;
     } catch {
       return false;
     }
   },
 
   async verifyDurableRemoved(key: string): Promise<boolean> {
-    await this.flushPendingWrites();
+    try { await this.flushPendingWrites(); } catch { return false; }
     try {
       if (storageFailureHookForTests) {
         storageFailureHookForTests('get', key);
@@ -946,7 +969,10 @@ export const storage = {
   async clear(): Promise<void> {
     // M12: flush every pending write before clearing — otherwise a setItem
     // racing clear() resolved as "saved" without ever reaching disk.
-    await flushAllPendingWrites();
+    // R20-syncfix: a flush FAILURE must not block the wipe — the data
+    // is being erased either way; the failed setItem callers already
+    // rejected with the real error.
+    try { await flushAllPendingWrites(); } catch { /* wipe proceeds */ }
     // P2-27: also await writes already in flight (flushed, awaiting
     // IndexedDB) — one landing after the wipe resurrected wiped data.
     // Capture chains BEFORE raising the barrier: writes queued during

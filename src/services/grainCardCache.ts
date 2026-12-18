@@ -25,8 +25,10 @@ import type { GrainEducationalDraft } from '../types';
  * generated while part 2 was still pending is stored with
  * `complete: false` — the picker renders it instantly on reopen but
  * still re-checks Grain for part 2 instead of serving it as final.
- * There is no explicit regenerate button on the card; disconnecting
- * Grain clears the cache (see disconnectGrainAccount).
+ * The card's «إعادة بناء الهومورك» regenerate button (2026-12-18)
+ * overwrites the entry via putCachedGrainCard after re-running the
+ * AI over all recording parts; disconnecting Grain clears the cache
+ * (see disconnectGrainAccount).
  */
 
 export const GRAIN_CARD_CACHE_STORAGE_KEY = 'glueck_grain_card_cache_v1';
@@ -100,7 +102,11 @@ function sanitizeEntry(raw: any, nowMs: number): GrainCardCacheEntry | null {
   if (nowMs - cachedAtMs > GRAIN_CARD_CACHE_TTL_MS || cachedAtMs > nowMs + 60 * 1000) return null;
   const title = String(raw.title || '').trim().slice(0, MAX_TITLE_CHARS);
   const explainedAr = String(raw.explainedAr || '').trim().slice(0, MAX_EXPLAINED_CHARS);
-  if (!title && !explainedAr) return null;
+  // army22 #1: title/explainedAr are unused by the picker — a card
+  // carrying only titlesDe/homeworkOptionsAr is still usable and must
+  // cache/rehydrate instead of being dropped here.
+  const homeworkOptionsAr = capOptions(raw.homeworkOptionsAr, MAX_HOMEWORK_OPTIONS);
+  if (!title && !explainedAr && capOptions(raw.titlesDe, MAX_TITLE_OPTIONS).length === 0 && homeworkOptionsAr.length === 0) return null;
   const primaryRecordingId = recordingIds.includes(raw.primaryRecordingId)
     ? String(raw.primaryRecordingId)
     : recordingIds[0];
@@ -123,7 +129,7 @@ function sanitizeEntry(raw: any, nowMs: number): GrainCardCacheEntry | null {
     title,
     explainedAr,
     titlesDe,
-    homeworkOptionsAr: capOptions(raw.homeworkOptionsAr, MAX_HOMEWORK_OPTIONS)
+    homeworkOptionsAr
   };
 }
 
@@ -239,6 +245,17 @@ export function putCachedGrainCard(input: {
     nowMs
   );
   if (!entry) return null;
+  // FIX165-I P2-2: never overwrite a cached card that has options
+  // with one that has none (weak AI response destroying good options).
+  const existing = memoryCache.get(entry.key);
+  if (
+    existing &&
+    (existing.titlesDe.length > 0 || existing.homeworkOptionsAr.length > 0) &&
+    entry.titlesDe.length === 0 &&
+    entry.homeworkOptionsAr.length === 0
+  ) {
+    return existing;
+  }
   memoryCache.delete(entry.key);
   memoryCache.set(entry.key, entry);
   while (memoryCache.size > GRAIN_CARD_CACHE_MAX_ENTRIES) {

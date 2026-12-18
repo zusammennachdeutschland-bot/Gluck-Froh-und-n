@@ -142,12 +142,21 @@ const MAX_HOMEWORK_OPTION_CHARS = 150;
 /** "No homework" statements the model might put in the options list — a
  *  non-homework line must never become a tappable homework option. */
 const HOMEWORK_OPTION_NO_HOMEWORK_WORDS = [
-  'لم يُذكر',
+  'لم يذكر',
   'لا يوجد واجب',
   'لا واجب',
+  'مفيش واجب',
+  'ما فيش واجب',
   'no homework',
   'keine hausaufgabe'
 ];
+
+/** Strip Arabic diacritics/tatweel so 'لم يُذكر' and the plain spelling
+ *  models actually write ('لم يذكر واجب في المحاضرة') match the same
+ *  no-homework filter (army22 #1 neighbour). */
+function stripArabicDiacritics(text: string): string {
+  return text.replace(/[\u064B-\u0652\u0670\u0640]/g, '');
+}
 /**
  * Safety bound for the transcript in the prompt (chars). A 60-minute
  * lesson transcript is far below this; the bound only guards against a
@@ -156,6 +165,10 @@ const HOMEWORK_OPTION_NO_HOMEWORK_WORDS = [
  */
 const MAX_TRANSCRIPT_CHARS = 60000;
 const MAX_AI_SUMMARY_CHARS = 12000;
+// FIX165-I (team22 P3): template sections were the one unbounded
+// prompt input — cap each section and their joined total.
+const MAX_TEMPLATE_SECTION_CHARS = 4000;
+const MAX_TEMPLATE_SECTIONS_TOTAL_CHARS = 12000;
 
 function cleanSentence(text: string): string {
   return String(text || '')
@@ -182,7 +195,12 @@ function cleanGrainTitleLineLocal(text: string): string {
  * uses the real name, never a placeholder.
  */
 export function buildParticipantInstruction(participants: string[]): string {
-  const names = (participants || []).map((n) => String(n || '').trim()).filter(Boolean);
+  // CROSS165-X4: prompt inputs beside the capped template sections
+  // were unbounded — cap names/count like every other prompt input.
+  const names = (participants || [])
+    .map((n) => String(n || '').trim().slice(0, 80))
+    .filter(Boolean)
+    .slice(0, 40);
   if (names.length === 1) {
     return `الحصة فردية لطالب واحد اسمه «${names[0]}» — اكتب الملخص باسمه (مثال: «شرح ${names[0]}…» أو «تدرّب ${names[0]} على…») ولا تستخدم كلمة «الطلاب» أبداً.`;
   }
@@ -194,9 +212,13 @@ export function buildParticipantInstruction(participants: string[]): string {
 
 /** Prompt section for the teacher's per-student evaluations (if any). */
 function buildEvaluationSection(evaluations: LectureStudentEvaluation[]): string[] {
-  const list = (evaluations || []).filter((e) => e && e.name?.trim() && e.evaluationAr?.trim());
+  const list = (evaluations || [])
+    .filter((e) => e && e.name?.trim() && e.evaluationAr?.trim())
+    .slice(0, 40);
   if (list.length === 0) return [];
-  const lines = list.map((e) => `- ${e.name.trim()}: ${e.evaluationAr.trim()}`);
+  const lines = list.map(
+    (e) => `- ${e.name.trim().slice(0, 80)}: ${e.evaluationAr.trim().slice(0, 1000)}`
+  );
   const solo = list.length === 1;
   return [
     '--- تقييم المعلم للطالب (من التقرير نفسه، وهو رأي المعلم لا استنتاج) ---',
@@ -207,10 +229,42 @@ function buildEvaluationSection(evaluations: LectureStudentEvaluation[]): string
   ];
 }
 
+/**
+ * Bound the combined transcript for the prompt. Parts are joined
+ * part 1 -> part 2 -> ..., and the homework is assigned at the END
+ * (usually in the last part), so a plain head slice could cut exactly
+ * the homework-bearing tail when part 1 alone is huge (Abdo
+ * 2026-12-18 regenerate). Over the bound, keep the head (what was
+ * explained) AND the tail (homework), dropping only the middle.
+ */
+export function boundLectureTranscript(transcript: string): string {
+  const text = String(transcript || '').trim();
+  if (text.length <= MAX_TRANSCRIPT_CHARS) return text;
+  const marker = '\n[…حُذف جزء من منتصف النص لطوله…]\n';
+  const budget = MAX_TRANSCRIPT_CHARS - marker.length;
+  const headChars = Math.floor(budget * 0.7);
+  const tailChars = budget - headChars;
+  return `${text.slice(0, headChars)}${marker}${text.slice(text.length - tailChars)}`;
+}
+
 export function buildLectureSummaryPrompt(input: LectureSummaryInput): string {
-  const transcript = (input.transcript || '').trim().slice(0, MAX_TRANSCRIPT_CHARS);
+  const transcript = boundLectureTranscript(input.transcript || '');
   const aiSummary = (input.aiSummary || '').trim().slice(0, MAX_AI_SUMMARY_CHARS);
-  const sections = (input.templateSections || []).filter((s) => (s.content || '').trim());
+  const sections: Array<{ title: string; content: string }> = [];
+  let sectionsBudget = MAX_TEMPLATE_SECTIONS_TOTAL_CHARS;
+  for (const s of input.templateSections || []) {
+    const content = (s.content || '').trim();
+    if (!content || sectionsBudget <= 0) continue;
+    const capped = content.slice(
+      0,
+      Math.min(MAX_TEMPLATE_SECTION_CHARS, sectionsBudget)
+    );
+    sections.push({
+      title: String(s.title || '').slice(0, 200),
+      content: capped.length < content.length ? `${capped}\n[…حُذف باقي القسم لطوله…]` : capped
+    });
+    sectionsBudget -= capped.length;
+  }
   return [
     'أنت مساعد معلم لغة ألمانية. أمامك محاضرة ألمانية كاملة من Grain: ملخصها، ونصّها الكامل، وأقسامها.',
     'اكتب ملخصاً قصيراً بالعربية مما شُرح فعلاً في المحاضرة — من المادة التالية فقط، لا تضف أي مثال أو رقم أو درجة أو تفصيلة غير مذكورة فيها.',
@@ -223,10 +277,10 @@ export function buildLectureSummaryPrompt(input: LectureSummaryInput): string {
     '- إذا كانت المادة ضعيفة جداً ولا تكفي لجملتين، اكتب جملة واحدة صادقة بما هو موجود فقط.',
     `- ${buildParticipantInstruction(input.participants || [])}`,
     '--- المحاضرة ---',
-    `العنوان: ${input.title || ''}`,
+    `العنوان: ${String(input.title || '').slice(0, 300)}`,
     `ملخص Grain: ${aiSummary || '(لا يوجد ملخص بعد)'}`,
     ...(sections.length > 0
-      ? sections.map((s) => `قسم «${s.title}»: ${s.content.trim()}`)
+      ? sections.map((s) => `قسم «${s.title}»: ${s.content}`)
       : []),
     ...(transcript ? [`نص المحاضرة الكامل:\n${transcript}`] : []),
     ...buildEvaluationSection(input.studentEvaluations || [])
@@ -247,9 +301,14 @@ function parseLectureSummaryJson(raw: string): GrainComposedSummary | null {
   if (!parsed || typeof parsed !== 'object') return null;
   const obj = parsed as Record<string, unknown>;
   const title = cleanGrainTitleLineLocal(String(obj.title || ''));
-  const explainedAr = cleanSentence(String(obj.explainedAr || ''));
-  if (!title || !explainedAr) return null;
-  if (explainedAr.length < 20 || explainedAr.length > MAX_EXPLAINED_CHARS) return null;
+  const explainedRaw = cleanSentence(String(obj.explainedAr || ''));
+  // army22 #1: title/explainedAr are NOT rendered or written anywhere
+  // since the card declutter — only titlesDe + homeworkOptionsAr are.
+  // An out-of-bounds unused field must degrade that field, never veto
+  // the whole picker. Overlong explainedAr is truncated to the cap;
+  // a missing/short one degrades to '' (format helper filters empties).
+  const explainedAr =
+    explainedRaw.length >= 20 ? explainedRaw.slice(0, MAX_EXPLAINED_CHARS) : '';
   const homeworkRaw = obj.homeworkAr;
   // Homework options for "Nächste Hausaufgabe" (Abdo 2026-12-11 19:40
   // EET): the same call now returns `homeworkOptionsAr` — one short
@@ -269,6 +328,9 @@ function parseLectureSummaryJson(raw: string): GrainComposedSummary | null {
   // quota). Invalid/missing options never fail the summary — the picker
   // then shows no options and the report stays manual for the title.
   const titlesDe = parseLectureTitleOptions(obj.titlesDe);
+  // Nothing usable at all (no picker options and no summary text) is
+  // still an honest null — never an empty card.
+  if (titlesDe.length === 0 && homeworkOptionsAr.length === 0 && !explainedAr) return null;
   return { title: title.slice(0, MAX_TITLE_CHARS), explainedAr, homeworkAr, homeworkOptionsAr, titlesDe };
 }
 
@@ -285,8 +347,12 @@ export function parseLectureTitleOptions(raw: unknown): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
   for (const item of raw) {
-    const title = cleanSentence(String(item || '')).slice(0, MAX_TITLE_CHARS);
-    if (title.length < 3) continue;
+    // FIX165-I (team22 P3): validate the UNtruncated title — slicing
+    // first let a 9-word title pass cut mid-word; Arabic-script
+    // titles are not German titles and never enter the report field.
+    const title = cleanSentence(String(item || ''));
+    if (title.length < 3 || title.length > MAX_TITLE_CHARS) continue;
+    if (/[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/.test(title)) continue;
     const words = title.split(/\s+/).filter(Boolean);
     if (words.length < 2 || words.length > MAX_TITLE_OPTION_WORDS) continue;
     const lowered = title.toLowerCase();
@@ -419,7 +485,7 @@ export function parseLectureHomeworkOptions(raw: unknown): string[] {
   for (const item of items) {
     const option = cleanSentence(String(item || '')).slice(0, MAX_HOMEWORK_OPTION_CHARS);
     if (option.length < 3) continue;
-    const lowered = option.toLowerCase();
+    const lowered = stripArabicDiacritics(option.toLowerCase());
     if (HOMEWORK_OPTION_NO_HOMEWORK_WORDS.some((w) => lowered.includes(w))) continue;
     if (seen.has(lowered)) continue;
     seen.add(lowered);

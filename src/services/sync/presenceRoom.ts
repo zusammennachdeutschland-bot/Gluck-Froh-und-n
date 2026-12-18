@@ -19,6 +19,10 @@ let activeRoomPeerCtor: PeerConstructor = DefaultPeerCtor as unknown as PeerCons
 const ROOM_ANNOUNCE_INTERVAL_MS = 20000;
 const ROOM_HEARTBEAT_INTERVAL_MS = 30000;
 const ROOM_STALE_TIMEOUT_MS = 65000;
+/** R20-syncfix (army15 #4): holder broadcasts members at least every
+ * heartbeat (30 s). No members message for this long while 'joined'
+ * means the holder path is dead-but-open — re-elect. */
+const JOINER_LIVENESS_TIMEOUT_MS = 75000;
 /** R15-31: hard cap on room members (incl. holder). Anyone who knows
  * the room id could announce unbounded ghost deviceIds; each one
  * was stored and rebroadcast to everyone. Abdo has a handful of
@@ -576,6 +580,14 @@ class PresenceRoomService {
   private holderReconnectGraceMs = HOLDER_RECONNECT_GRACE_MS;
   private consecutiveElectionFailures = 0;
   private startSeq = 0;
+  // R20-syncfix (army15 #4/#6)
+  private lastMembersAt = 0;
+  private joinerLivenessTimer: any = null;
+  private joinerLivenessTimeoutMs = JOINER_LIVENESS_TIMEOUT_MS;
+  private wakeListenersAttached = false;
+  private membersApplySeq = 0;
+  private holderAnnounceSeq = 0;
+  private latestAnnounceSeqByDevice = new Map<string, number>();
 
   // Overridable timings for fast deterministic tests
   private failoverJitterMinMs = 2000;
@@ -593,6 +605,10 @@ class PresenceRoomService {
 
   public __setHolderReconnectGraceForTests(ms: number) {
     this.holderReconnectGraceMs = ms;
+  }
+
+  public __setJoinerLivenessForTests(ms: number) {
+    this.joinerLivenessTimeoutMs = ms;
   }
 
   public getState(): PresenceRoomState {
@@ -632,6 +648,53 @@ class PresenceRoomService {
     }
   }
 
+  /**
+   * Device-bug fix: explicit discovery scan behind the refresh
+   * button. The button used to only refresh host status / probe
+   * already-paired peers — it never touched the presence room, so
+   * a zombie room (dead holder path, throttled timers, missed
+   * announce) stayed invisible no matter how often it was tapped.
+   * Hosting: prune + rebroadcast the member list now. Joined:
+   * re-announce to the holder now (its broadcast then refreshes
+   * every joiner's list). Connecting with no election pending:
+   * restart the claim-or-join scan. Signed out / no identity:
+   * return the state as-is so the UI can surface why.
+   */
+  public refresh(): PresenceRoomState {
+    if (!this.localIdentity || !this.roomId) {
+      return this.getState();
+    }
+    if (this.status === 'hosting') {
+      this.pruneStaleMembers();
+      // Force past the broadcast coalescing window: this is a
+      // user-triggered scan, the list must go out now.
+      this.lastBroadcastAt = 0;
+      this.broadcastMembersFromHolder();
+      this.notify();
+    } else if (this.status === 'joined') {
+      void this.sendAnnounceToHolder();
+      this.notify();
+    } else if (!this.electionTimer) {
+      this.scheduleFailoverElection();
+    }
+    return this.getState();
+  }
+
+  /** Re-announce / rebroadcast when the app returns to the
+   * foreground or the network comes back — background timer
+   * throttling otherwise leaves this device stale-filtered out
+   * of the other device's list until the next 20–30 s tick. */
+  private attachWakeListeners() {
+    if (this.wakeListenersAttached || typeof window === 'undefined') return;
+    this.wakeListenersAttached = true;
+    window.addEventListener('online', () => this.refresh());
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') this.refresh();
+      });
+    }
+  }
+
   public async start(options: StartPresenceRoomOptions): Promise<PresenceRoomState> {
     const uid = String(options.uid || '').trim();
     const deviceId = String(options.deviceId || '').trim();
@@ -651,9 +714,12 @@ class PresenceRoomService {
     ) {
       if (this.localIdentity.deviceName !== deviceName) {
         this.localIdentity.deviceName = deviceName;
-        this.sendAnnounceToHolder();
       }
-      return this.getState();
+      // Already in the room: a repeated start() (auth re-fire,
+      // modal reopen) re-announces/rebroadcasts instead of
+      // silently doing nothing while the list looks empty.
+      this.attachWakeListeners();
+      return this.refresh();
     }
 
     this.stop('connecting');
@@ -667,6 +733,7 @@ class PresenceRoomService {
     this.localIdentity = { uid, deviceId, deviceName, platform };
     this.roomId = computedRoomId;
     this.status = 'connecting';
+    this.attachWakeListeners();
     this.notify();
 
     await this.claimHolderOrJoin(seq);
@@ -769,6 +836,14 @@ class PresenceRoomService {
       if (proof) {
         this.selfProof = proof;
         this.memberProofs.set(selfRecord.deviceId, proof);
+        // Device-bug fix: joiners drop member entries without a
+        // signed proof, so a broadcast that raced ahead of this
+        // signature left the HOLDER invisible to joiners until the
+        // next heartbeat. Rebroadcast now that the proof exists.
+        if (this.status === 'hosting') {
+          this.lastBroadcastAt = 0;
+          this.broadcastMembersFromHolder();
+        }
       }
     });
 
@@ -844,6 +919,11 @@ class PresenceRoomService {
 
   private setupHolderIncomingConnection(conn: DataConnection) {
     let connDeviceId: string | null = null;
+    // R20-syncfix (army15 #6): an announce whose verify await outlives
+    // its connection registered a ghost member; two announces for one
+    // device resolving out of order let the older close the newer
+    // live connection. Track closure + per-device arrival sequence.
+    let connClosed = false;
 
     conn.on('data', async (msg: any) => {
       if (!isValidPresenceMessage(msg)) {
@@ -851,11 +931,16 @@ class PresenceRoomService {
       }
       if (msg.type === 'announce') {
         const dev = msg.device as DiscoveredRoomDevice;
+        const announceSeq = ++this.holderAnnounceSeq;
+        const announcedId = String(dev?.deviceId || '').trim();
+        if (announcedId) this.latestAnnounceSeqByDevice.set(announcedId, announceSeq);
         // Reject impersonation attempts: an announce for a device whose key
         // is already pinned must carry a valid signature under that key.
         if (!(await verifyPresenceAnnounce(msg, dev))) {
           return;
         }
+        if (connClosed || !(conn as any).open) return;
+        if (announcedId && this.latestAnnounceSeqByDevice.get(announcedId) !== announceSeq) return;
         const cleanDev: DiscoveredRoomDevice = {
           deviceId: String(dev.deviceId).trim(),
           deviceName: String(dev.deviceName || 'Companion Device').trim().slice(0, 80),
@@ -894,6 +979,7 @@ class PresenceRoomService {
     });
 
     conn.on('close', () => {
+      connClosed = true;
       if (connDeviceId) {
         // S8-113: identity guard — a stale connection closing must not
         // evict the live connection/member registered under this id.
@@ -939,8 +1025,19 @@ class PresenceRoomService {
     // filterVerifiedPresenceMembers) — a fake holder can no longer
     // invent a member list.
     if (!this.selfProof || Date.now() - this.selfProof.ts > 60_000) {
+      const proofWasMissingOrStale =
+        !this.selfProof || Date.now() - this.selfProof.ts > 90_000;
       void signPresenceAnnounce(selfRecord).then((proof) => {
-        if (proof) this.selfProof = proof;
+        if (!proof) return;
+        this.selfProof = proof;
+        this.memberProofs.set(selfRecord.deviceId, proof);
+        // The payload just sent carried a missing/near-stale proof
+        // (joiners drop those entries) — send the fresh one now
+        // instead of leaving the holder invisible for a heartbeat.
+        if (proofWasMissingOrStale && this.status === 'hosting') {
+          this.lastBroadcastAt = 0;
+          this.broadcastMembersFromHolder();
+        }
       });
     }
     if (this.selfProof) this.memberProofs.set(selfRecord.deviceId, this.selfProof);
@@ -1017,6 +1114,19 @@ class PresenceRoomService {
           }
           this.consecutiveElectionFailures = 0;
           this.status = 'joined';
+          // R20-syncfix (army15 #4): liveness watchdog for the joined
+          // state — a dead-but-open holder path fires no close/error,
+          // so without this discovery stayed 'joined' over a corpse
+          // until restart. Holder broadcasts >= every heartbeat.
+          this.lastMembersAt = Date.now();
+          if (this.joinerLivenessTimer) clearInterval(this.joinerLivenessTimer);
+          const checkEveryMs = Math.max(250, Math.min(15000, Math.floor(this.joinerLivenessTimeoutMs / 3)));
+          this.joinerLivenessTimer = setInterval(() => {
+            if (seq !== this.startSeq || this.status !== 'joined') return;
+            if (Date.now() - this.lastMembersAt > this.joinerLivenessTimeoutMs) {
+              this.scheduleFailoverElection();
+            }
+          }, checkEveryMs);
           this.sendAnnounceToHolder();
           this.notify();
         });
@@ -1026,6 +1136,10 @@ class PresenceRoomService {
             return;
           }
           if (msg.type === 'members' && Array.isArray(msg.devices)) {
+            this.lastMembersAt = Date.now();
+            // R20-syncfix (army15 #6): apply in arrival order — a slow
+            // verification of an older list must not overwrite a newer.
+            const applySeq = ++this.membersApplySeq;
             // R18-9: NEVER trust the holder's list as-is — whoever
             // claimed the room id first could invent members (and
             // harvest a pairing PIN by visual confusion). Each
@@ -1037,6 +1151,7 @@ class PresenceRoomService {
               this.localIdentity?.deviceId || ''
             ).then((verified) => {
               if (seq !== this.startSeq || !this.localIdentity) return;
+              if (applySeq !== this.membersApplySeq) return;
               const nextMap = new Map<string, DiscoveredRoomDevice>();
               for (const dev of verified) nextMap.set(dev.deviceId, dev);
               this.membersMap = nextMap;
@@ -1147,6 +1262,10 @@ class PresenceRoomService {
       clearTimeout(this.broadcastTimer);
       this.broadcastTimer = null;
     }
+    if (this.joinerLivenessTimer) {
+      clearInterval(this.joinerLivenessTimer);
+      this.joinerLivenessTimer = null;
+    }
     for (const [, conn] of this.holderConnections) {
       try {
         conn.close();
@@ -1195,5 +1314,6 @@ export function __resetPresenceRoomForTests() {
   presenceRoom.__setFailoverJitterForTests(2000, 5000);
   presenceRoom.__setWatchdogForTests(10000);
   presenceRoom.__setHolderReconnectGraceForTests(10000);
+  presenceRoom.__setJoinerLivenessForTests(75000);
   __resetPresenceSigningForTests();
 }

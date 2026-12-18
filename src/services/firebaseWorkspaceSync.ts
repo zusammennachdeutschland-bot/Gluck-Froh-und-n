@@ -268,6 +268,10 @@ export async function getCloudSyncControlState(workspaceId: string): Promise<{
   syncGeneration: string;
   isError?: boolean;
   isQuotaExceeded?: boolean;
+  /** FIX165-F (review26 P2): the control-doc get was permission-denied
+   *  — with the pre-fix rules that is exactly what a MISSING control
+   *  doc returns, so a manual upload may reactivate (create it). */
+  isPermissionDenied?: boolean;
   rawDoc?: any;
 }> {
   if (isFirestoreReadQuotaExhausted()) {
@@ -299,7 +303,14 @@ export async function getCloudSyncControlState(workspaceId: string): Promise<{
       markFirestoreReadQuotaExhausted();
     }
     console.warn('Fail-safe: Failed to read cloud sync control state:', err);
-    return { isPaused: true, syncGeneration: '', isError: true, isQuotaExceeded: isQuota };
+    const code = String((err as any)?.code || '');
+    return {
+      isPaused: true,
+      syncGeneration: '',
+      isError: true,
+      isQuotaExceeded: isQuota,
+      isPermissionDenied: code.includes('permission-denied')
+    };
   }
 }
 
@@ -1690,7 +1701,14 @@ export async function uploadWorkspaceToGoogleCloud(
       controlState.syncGeneration = getLocalActiveGeneration() || 'gen_initial';
     }
     if (controlState.isPaused) {
-      if (options?.isManual && !controlState.isError) {
+      // FIX165-F (review26 P2): a permission-denied control-doc read
+      // is how a fresh workspace (no sync_control_chunk_0 yet) reads
+      // under the old rules — manual upload must be able to create
+      // it via reactivation instead of being gated off forever. A
+      // genuinely paused doc reads successfully (no error), so this
+      // cannot bypass a real pause; if the doc exists with a foreign
+      // owner, the reactivation write itself is rules-denied.
+      if (options?.isManual && (!controlState.isError || controlState.isPermissionDenied)) {
         const reactRes = await reactivateCloudSync(uid);
         if (reactRes.success) {
           controlState.isPaused = false;

@@ -16,7 +16,7 @@ export const getSignedTransactionAmount = (
   accountType?: string
 ): number => {
   if (!tx || tx.deleted) return 0;
-  const amount = tx.amount || 0;
+  const amount = Number(tx.amount) || 0; // army12 #7: string amounts must add, never concatenate
   const mirror = accountType === 'credit' ? -1 : 1;
   if (tx.type === 'income' || tx.type === 'investment_return') {
     return tx.accountId === accountId ? mirror * amount : 0;
@@ -82,9 +82,12 @@ export const computeAccountBalance = (
   if (!account) return 0;
 
   // Baseline initial balance (safeguard for migrated or newly created accounts)
-  const initial = account.initialBalance !== undefined
-    ? account.initialBalance
-    : (account.openingBalance !== undefined ? account.openingBalance : 0);
+  // Army12 #7: a restored string baseline ("1000") used to CONCATENATE
+  // with every signed amount (1000 + 500 -> 1000500). Coerce here as
+  // defence in depth, whatever path the record arrived by.
+  const initial = account.initialBalance !== undefined && account.initialBalance !== null
+    ? (Number(account.initialBalance) || 0)
+    : (Number(account.openingBalance) || 0);
 
   let balance = initial;
 
@@ -120,7 +123,9 @@ export const recalculateAllAccountBalances = (
   const safeTxs = Array.isArray(transactions) ? transactions : [];
 
   return accounts.map(acc => {
-    const safeAccount = { ...acc };
+    // Review20 money (army12): every recalculation also migrates a
+    // stored full account/card number down to its last 4 digits.
+    const safeAccount = sanitizeFinanceAccountNumbers(sanitizeFinanceAccountNumber({ ...acc }));
     // Baseline safeguard: preserve initialBalance if undefined.
     // M24 (2026-12-06): NEVER seed initialBalance from currentBalance.
     // currentBalance already includes every transaction, so stamping it as
@@ -153,20 +158,237 @@ export const recalculateAllAccountBalances = (
  * account either do we fall back to the first live one; with no live
  * accounts at all the id still names the default (created on first write).
  */
+export const DEFAULT_FINANCE_ACCOUNT_ID = 'acc_main_cash';
+
 export const resolveFinanceAccountId = (
   requestedId: string | undefined | null,
   accounts: FinanceAccount[],
-  defaultId = 'acc_main_cash'
+  defaultId = DEFAULT_FINANCE_ACCOUNT_ID
 ): string => {
   // Review 15 #2: an account switched inactive ("يظهر في العمليات
   // المالية" off) must not receive new operations — neither as the
   // explicit choice nor as the default/first-live fallback. Its
   // balance still exists and lists/totals still show it; only new
   // money movement resolves elsewhere.
-  const live = (accounts || []).filter(a => !a.deleted && a.isActive !== false);
+  const live = (accounts || []).filter(a => a && !a.deleted && a.isActive !== false);
   if (requestedId && live.some(a => a.id === requestedId)) return requestedId;
   if (live.some(a => a.id === defaultId)) return defaultId;
-  return live[0]?.id || defaultId;
+  // Army12 #2: with the default gone (legacy/synced deletion — deleting
+  // it is blocked now), the fallback used to be live[0], and accounts
+  // are prepended on creation, so ALL future default money silently
+  // rerouted to the NEWEST account, possibly investment/credit. Fall
+  // back deterministically to the OLDEST live cash account, then the
+  // oldest ordinary (non-credit, non-investment) account, then the
+  // oldest live account of any type. With none live, the default id
+  // stands and addFinanceTransaction resurrects/creates it visibly.
+  const oldestFirst = live
+    .map((a, index) => ({ a, index }))
+    .sort((x, y) => String(x.a.createdAt || '').localeCompare(String(y.a.createdAt || '')) || y.index - x.index)
+    .map(x => x.a);
+  const fallback = oldestFirst.find(a => a.type === 'cash')
+    || oldestFirst.find(a => a.type !== 'credit' && a.type !== 'investment')
+    || oldestFirst[0];
+  return fallback?.id || defaultId;
+};
+
+/**
+ * Army12 #2: the default cash account is the landing place for every
+ * payment/bill/installment that resolves "to default" — deleting it
+ * rerouted all of that money (or, with no live account left, posted
+ * it into the deleted record where no total shows it). It can be
+ * renamed/recoloured, never deleted. Pure.
+ */
+export const canDeleteFinanceAccount = (
+  accountId: string | undefined | null,
+  defaultId = DEFAULT_FINANCE_ACCOUNT_ID
+): boolean => !!accountId && accountId !== defaultId;
+
+/**
+ * Army12 #2: make sure the default account exists AND is live before
+ * money posts to it. The old auto-create guard only checked presence,
+ * so a deleted/inactive default record suppressed creation and the
+ * transaction landed invisibly on the deleted account. A deleted or
+ * suspended default is resurrected (its ledger balance becomes
+ * visible again); a missing one is created from `defaultAccount`.
+ * Same list back when the default is already live. Pure.
+ */
+export const ensureLiveDefaultFinanceAccount = (
+  accounts: FinanceAccount[],
+  defaultAccount: FinanceAccount
+): FinanceAccount[] => {
+  const list = accounts || [];
+  const existing = list.find(a => a && a.id === defaultAccount.id);
+  if (!existing) return [...list, { ...defaultAccount }];
+  if (!existing.deleted && existing.isActive !== false) return list;
+  return list.map(a => (a.id === defaultAccount.id
+    ? { ...a, deleted: false, isActive: true }
+    : a));
+};
+
+/**
+ * Army12 #4 (+ #2): when an account's type/currency may no longer
+ * change. Transactions lock it (Review16 #2 — changing them
+ * reinterprets history); LIVE linked recurring bills / installments
+ * lock it too — the scheduled future movements were priced in this
+ * type/currency (bank->credit flips the sign rule for every future
+ * bill payment; EGP->USD relabels a 5,000 EGP installment as $5,000).
+ * The default cash account is always locked (its type/currency ARE
+ * the default-money semantics). Pure.
+ */
+export interface FinanceAccountTypeCurrencyLock {
+  locked: boolean;
+  reason: 'default' | 'transactions' | 'linked-plans' | 'linked-groups' | null;
+  recurringCount: number;
+  installmentCount: number;
+  groupCount: number;
+}
+export const financeAccountTypeCurrencyLock = (
+  accountId: string | undefined | null,
+  transactions: FinanceTransaction[] = [],
+  recurring: FinanceRecurring[] = [],
+  installments: FinanceInstallment[] = [],
+  defaultId = DEFAULT_FINANCE_ACCOUNT_ID,
+  // Cross-fix P3-2: groups routing their payments to this account
+  // (Group.defaultFinanceAccountId) lock it too — flipping EGP->USD
+  // or bank->credit before the first transaction reinterprets every
+  // future payment those groups send here.
+  groups: Array<{ defaultFinanceAccountId?: string; deleted?: boolean; status?: string }> = []
+): FinanceAccountTypeCurrencyLock => {
+  const groupCount = (groups || []).filter(
+    g => g && !g.deleted && g.status !== 'archived' && accountId && g.defaultFinanceAccountId === accountId
+  ).length;
+  const recurringCount = (recurring || []).filter(
+    r => r && !r.deleted && r.isActive !== false && r.accountId === accountId
+  ).length;
+  const installmentCount = (installments || []).filter(
+    i => i && !i.deleted && i.status !== 'completed' && i.accountId === accountId
+  ).length;
+  if (accountId && accountId === defaultId) {
+    return { locked: true, reason: 'default', recurringCount, installmentCount, groupCount };
+  }
+  const hasTransactions = (transactions || []).some(
+    tx => tx && !tx.deleted && (tx.accountId === accountId || tx.toAccountId === accountId)
+  );
+  if (hasTransactions) return { locked: true, reason: 'transactions', recurringCount, installmentCount, groupCount };
+  if (recurringCount + installmentCount > 0) {
+    return { locked: true, reason: 'linked-plans', recurringCount, installmentCount, groupCount };
+  }
+  if (groupCount > 0) {
+    return { locked: true, reason: 'linked-groups', recurringCount, installmentCount, groupCount };
+  }
+  return { locked: false, reason: null, recurringCount, installmentCount, groupCount };
+};
+
+/**
+ * Army12 #7: coerce an account's numeric fields to real numbers. A
+ * legacy/hand-edited backup could restore them as strings
+ * (initialBalance "1000"), and every `+=` downstream then
+ * concatenated instead of adding — balance, investment totals and
+ * contribution amounts alike. Present-but-unusable values become
+ * undefined (absent), never a string; currentBalance falls back to
+ * 0. Same object back when nothing changes. Pure.
+ */
+const FINANCE_ACCOUNT_NUMERIC_FIELDS = [
+  'initialBalance', 'openingBalance', 'initialCapital', 'totalContributions',
+  'accumulatedReturns', 'creditLimit', 'annualInterestRate', 'annualRate',
+  'recurringContributionAmount',
+] as const;
+export const sanitizeFinanceAccountNumbers = <T extends Record<string, any>>(account: T): T => {
+  if (!account || typeof account !== 'object') return account;
+  let changed = false;
+  const next: Record<string, any> = { ...account };
+  for (const field of FINANCE_ACCOUNT_NUMERIC_FIELDS) {
+    const value = next[field];
+    if (value === undefined || value === null) continue;
+    const num = typeof value === 'number' ? value : Number(value);
+    const clean = Number.isFinite(num) ? num : undefined;
+    if (clean !== value) { next[field] = clean; changed = true; }
+  }
+  if (next.currentBalance !== undefined && typeof next.currentBalance !== 'number') {
+    const num = Number(next.currentBalance);
+    next.currentBalance = Number.isFinite(num) ? num : 0;
+    changed = true;
+  } else if (typeof next.currentBalance === 'number' && !Number.isFinite(next.currentBalance)) {
+    next.currentBalance = 0;
+    changed = true;
+  }
+  return changed ? (next as T) : account;
+};
+
+/**
+ * Army12 #10: an investment period is due when its calendar DATE has
+ * arrived — string comparison, never `new Date('YYYY-MM-DD') <= now`
+ * (UTC midnight = 02:00 Cairo, so today's contribution/return did
+ * not mint between 00:00 and 02:00). Pure.
+ */
+export const isInvestmentPeriodDue = (
+  periodDateStr: string | undefined | null,
+  todayStr: string
+): boolean => {
+  const iso = normalizeDateToISO(String(periodDateStr || '').substring(0, 10));
+  return !!iso && iso <= todayStr;
+};
+
+/**
+ * Review20 money F1: where a NEW transaction books. A balance
+ * adjustment is a correction OF the named account, not a new
+ * operation — it must land on that account even when suspended
+ * (rerouting it moved the default account while the modal showed the
+ * suspended one adjusted, and desynced investment capital from the
+ * ledger). Every other transaction keeps the live-account rule. A
+ * deleted/unknown named account still resolves away. Pure.
+ */
+export const resolveFinanceTransactionAccountId = (
+  tx: { accountId?: string; type?: string; note?: string; balanceAdjustment?: boolean },
+  accounts: FinanceAccount[],
+  defaultId = 'acc_main_cash'
+): string => {
+  if (tx?.accountId && isBalanceAdjustmentTransaction(tx)
+    && (accounts || []).some(a => a && a.id === tx.accountId && !a.deleted)) {
+    return tx.accountId;
+  }
+  return resolveFinanceAccountId(tx?.accountId, accounts, defaultId);
+};
+
+/**
+ * Review20 money F1: a group's default receiving account only counts
+ * while it is LIVE. A suspended default used to be accepted by the
+ * payment surfaces (their selects list live accounts only), so the
+ * displayed account, the group-intended account and the booked
+ * account could all differ silently. Falls back to the default cash
+ * account, visibly (the select shows it). Pure.
+ */
+export const resolveGroupDefaultFinanceAccountId = (
+  groupDefaultId: string | undefined | null,
+  accounts: FinanceAccount[],
+  defaultId = 'acc_main_cash'
+): string => {
+  const live = (accounts || []).filter(a => a && !a.deleted && a.isActive !== false);
+  if (groupDefaultId && live.some(a => a.id === groupDefaultId)) return groupDefaultId;
+  return resolveFinanceAccountId(undefined, accounts, defaultId);
+};
+
+/**
+ * Review20 money (army12): only the last 4 digits of an account/card
+ * number may be stored or shown. The full number used to persist in
+ * plaintext (local storage, sync, backups) although every display
+ * masked it and auto-payment matching only ever needs the last 4.
+ * Non-digit separators are stripped; fewer than 4 digits keeps what
+ * was entered (it cannot be a full card number). Pure.
+ */
+export const accountNumberLast4 = (value: unknown): string | undefined => {
+  const digits = String(value ?? '').replace(/\D/g, '');
+  if (!digits) return undefined;
+  return digits.length > 4 ? digits.slice(-4) : digits;
+};
+
+/** Army12: an account with its number reduced to last4 — same object
+ * back when nothing changes, so migration writes only real changes. */
+export const sanitizeFinanceAccountNumber = <T extends { accountNumber?: string }>(account: T): T => {
+  if (!account || account.accountNumber === undefined) return account;
+  const last4 = accountNumberLast4(account.accountNumber);
+  if (last4 === account.accountNumber) return account;
+  return { ...account, accountNumber: last4 };
 };
 
 /**
@@ -512,6 +734,22 @@ export const isCrossCurrencyTransfer = (
 ): boolean => !!from && !!to
   && (from.currency || 'EGP').toUpperCase() !== (to.currency || 'EGP').toUpperCase();
 
+/**
+ * FIX165 (team04 P3): a transaction whose account no longer exists is
+ * ghost money — it appears in no balance, so headline income/expense
+ * sums must exclude it (R20P2-9 did this for today's income only;
+ * the dashboard month/chart/category sums still counted orphans,
+ * whose currency defaults to EGP). With no accounts known at all the
+ * caller cannot judge, so nothing is excluded (today-income parity).
+ */
+export const isKnownAccountTransaction = (
+  tx: { accountId?: string },
+  accounts: FinanceAccount[] | undefined | null
+): boolean => {
+  if (!accounts || accounts.length === 0) return true;
+  return Boolean(tx?.accountId) && accounts.some(a => a && a.id === tx.accountId);
+};
+
 /** #4: currency of the account a transaction belongs to (EGP when unknown). */
 export const transactionCurrency = (
   tx: { accountId?: string },
@@ -562,7 +800,11 @@ export const groupAmountsByCurrency = (
 export const investmentCapitalEvents = (
   transactions: FinanceTransaction[],
   accountId: string
-): { date: string; amount: number }[] => (transactions || [])
+): { date: string; amount: number }[] => dedupeInvestmentPeriodTransactions(transactions || [])
+  // Review20 money I2: period-key duplicates (same contribution minted
+  // on two devices, both rows surviving sync) count ONCE here too —
+  // the balance already deduped them, but the return base counted a
+  // duplicated contribution twice and compounded on phantom capital.
   .filter(tx => tx && !tx.deleted && tx.date && (
     tx.type === 'income' || tx.type === 'expense' || tx.type === 'transfer'
     || (tx.type === 'adjustment' && tx.note === 'Recurring Contribution')
@@ -572,6 +814,180 @@ export const investmentCapitalEvents = (
     amount: getSignedTransactionAmount(tx, accountId),
   }))
   .filter(event => event.amount !== 0);
+
+/**
+ * Review20 money F2: average-daily capital base for a monthly/yearly
+ * return trigger. The old base was period-END capital × the full
+ * period rate — a deposit two days before the trigger minted a whole
+ * month/year of return, and a withdrawal on the last day erased it.
+ * Capital is weighted by the days it was actually present in the
+ * period ending on the trigger (monthly: previous month, yearly:
+ * previous year): `capitalBase` (+ reinvested returns) counts from
+ * `accrualStart` (account creation / re-eligibility, clamped to the
+ * period), each dated capital event from its own date. The running
+ * balance is floored at 0 per segment, never negative. Pure.
+ */
+export const investmentPeriodReturnBase = (args: {
+  frequency: string;
+  triggerDateStr: string;
+  capitalBase: number;
+  events: { date: string; amount: number }[];
+  reinvestedReturns?: number;
+  accrualStartStr?: string | null;
+}): number => {
+  const triggerIso = normalizeDateToISO(String(args.triggerDateStr || '').substring(0, 10));
+  if (!triggerIso || (args.frequency !== 'monthly' && args.frequency !== 'yearly')) {
+    return Math.max(0, (Number(args.capitalBase) || 0)
+      + cumulativeContributionsAsOf(args.events || [], triggerIso || '9999-12-31')
+      + (Number(args.reinvestedReturns) || 0));
+  }
+  const toUtc = (iso: string) => Date.UTC(
+    Number(iso.substring(0, 4)), Number(iso.substring(5, 7)) - 1, Number(iso.substring(8, 10))
+  );
+  const trigger = toUtc(triggerIso);
+  const year = Number(triggerIso.substring(0, 4));
+  const month = Number(triggerIso.substring(5, 7));
+  const periodStart = args.frequency === 'yearly'
+    ? Date.UTC(year - 1, 0, 1)
+    : Date.UTC(year, month - 2, 1);
+  const periodDays = Math.round((trigger - periodStart) / 86400000);
+  if (periodDays <= 0) return 0;
+  const accrualIso = normalizeDateToISO(String(args.accrualStartStr || '').substring(0, 10));
+  const capitalFrom = accrualIso ? Math.max(periodStart, toUtc(accrualIso)) : periodStart;
+  // Segments: [fromMs, balanceDeltaAtFrom]. The opening capital joins
+  // at capitalFrom; events before the period are already present at
+  // periodStart (but not before the account started accruing).
+  const deltas = new Map<number, number>();
+  const addDelta = (ms: number, amount: number) => {
+    if (ms >= trigger) return;
+    deltas.set(ms, (deltas.get(ms) || 0) + amount);
+  };
+  addDelta(capitalFrom, (Number(args.capitalBase) || 0) + (Number(args.reinvestedReturns) || 0));
+  for (const event of args.events || []) {
+    const iso = normalizeDateToISO(String(event?.date || '').substring(0, 10));
+    if (!iso) continue;
+    addDelta(Math.max(periodStart, capitalFrom, toUtc(iso)), Number(event.amount) || 0);
+  }
+  const points = [...deltas.keys()].sort((a, b) => a - b);
+  let balance = 0;
+  let weighted = 0;
+  for (let i = 0; i < points.length; i++) {
+    balance += deltas.get(points[i]) || 0;
+    const until = i + 1 < points.length ? points[i + 1] : trigger;
+    const days = Math.round((until - points[i]) / 86400000);
+    if (days > 0) weighted += Math.max(0, balance) * days;
+  }
+  return Math.round((weighted / periodDays) * 100) / 100;
+};
+
+/**
+ * Review20 money I1: markers to stamp when an account BECOMES
+ * eligible to mint. While suspended / at a 0% rate / not an
+ * investment, neither marker advanced — on reactivation the loop
+ * minted the whole ineligible gap retroactively at today's terms.
+ * Becoming eligible resets accrual to today: returns accrue from
+ * today (`investmentAccrualStartDate`, lastCompounded = today so the
+ * gap is never scanned), and a stale contribution date moves to
+ * today (due once, never the whole gap). An account that was
+ * already eligible keeps its markers — active-but-unopened catch-up
+ * still works. Pure.
+ */
+export interface InvestmentEligibilityTerms {
+  type?: string;
+  isActive?: boolean;
+  annualInterestRate?: number;
+  compoundingFrequency?: string;
+  recurringContributionAmount?: number;
+  nextContributionDate?: string;
+}
+export const resolveInvestmentEligibilityReset = (
+  existing: InvestmentEligibilityTerms | null | undefined,
+  next: InvestmentEligibilityTerms,
+  todayStr: string
+): { lastCompoundedDate?: string; investmentAccrualStartDate?: string; nextContributionDate?: string } => {
+  const reset: { lastCompoundedDate?: string; investmentAccrualStartDate?: string; nextContributionDate?: string } = {};
+  const wasReturnEligible = !!existing && existing.type === 'investment'
+    && existing.isActive !== false && (Number(existing.annualInterestRate) || 0) > 0;
+  const isReturnEligible = next.type === 'investment'
+    && next.isActive !== false && (Number(next.annualInterestRate) || 0) > 0;
+  // FIX165 (team29 P2): changing the compounding frequency while
+  // eligible re-minted the already-compounded part of the period at
+  // the new frequency (daily through 15 Jan -> monthly minted a full
+  // January on 1 Feb). A frequency change resets accrual like
+  // becoming eligible: the first new-frequency period time-weights
+  // from the change date. An absent frequency reads as the modal's
+  // 'daily' default, so legacy records saved unchanged keep catch-up.
+  const frequencyChanged = wasReturnEligible && isReturnEligible
+    && (existing?.compoundingFrequency || 'daily') !== (next.compoundingFrequency || 'daily');
+  if (isReturnEligible && (!wasReturnEligible || frequencyChanged)) {
+    reset.lastCompoundedDate = todayStr;
+    reset.investmentAccrualStartDate = todayStr;
+  }
+  const wasContributionEligible = !!existing && existing.type === 'investment'
+    && existing.isActive !== false && (Number(existing.recurringContributionAmount) || 0) > 0;
+  const isContributionEligible = next.type === 'investment'
+    && next.isActive !== false && (Number(next.recurringContributionAmount) || 0) > 0;
+  if (isContributionEligible && !wasContributionEligible) {
+    const wanted = String(next.nextContributionDate || '').substring(0, 10);
+    reset.nextContributionDate = wanted && wanted > todayStr ? wanted : todayStr;
+  }
+  return reset;
+};
+
+/**
+ * Review20 money F4: account-modal money fields that must never save
+ * negative/zero. A −500 recurring contribution minted a −500
+ * adjustment every period; a saved 0 silently killed the schedule
+ * while its toggle showed on. Returns the first invalid field, or
+ * null when the save may proceed. Pure.
+ */
+export const invalidFinanceAccountMoneyField = (form: {
+  type: string;
+  creditLimit?: number;
+  annualInterestRate?: number;
+  recurringContributionEnabled?: boolean;
+  recurringContributionAmount?: number;
+  /** Army12 #6 remainder: the capital field, passed only for
+   * investment accounts (a negative cash/bank balance can be a real
+   * overdraft; negative investment capital cannot — returns clamp
+   * it to 0 while the balance stays negative and a later rename-save
+   * rewrote capital to 0). */
+  initialBalance?: number;
+  /** Army12 #6 remainder: a cleared contribution date stored '' and
+   * generation silently stopped forever while the modal redisplayed
+   * today as if scheduled. */
+  nextContributionDate?: string;
+}): 'creditLimit' | 'annualInterestRate' | 'recurringContributionAmount'
+  | 'initialBalance' | 'nextContributionDate' | null => {
+  if (form.type === 'credit' && (Number(form.creditLimit) || 0) < 0) return 'creditLimit';
+  if (form.type === 'investment' && (Number(form.annualInterestRate) || 0) < 0) return 'annualInterestRate';
+  if (form.type === 'investment' && form.initialBalance !== undefined
+    && (Number(form.initialBalance) || 0) < 0) return 'initialBalance';
+  if (form.type === 'investment' && form.recurringContributionEnabled
+    && !((Number(form.recurringContributionAmount) || 0) > 0)) return 'recurringContributionAmount';
+  if (form.type === 'investment' && form.recurringContributionEnabled
+    && form.nextContributionDate !== undefined
+    && !normalizeDateToISO(String(form.nextContributionDate || '').substring(0, 10))) {
+    return 'nextContributionDate';
+  }
+  return null;
+};
+
+/**
+ * Review20 money I3: does a manual capital event dated `dateStr`
+ * fall inside a period whose returns are already minted? Backdating
+ * a deposit/withdrawal (or editing/deleting an old one) into a
+ * compounded period never corrects the minted return rows — the
+ * surfaces warn before saving instead of silently desyncing. Pure.
+ */
+export const investmentCapitalEventAffectsMintedReturns = (
+  account: { type?: string; lastCompoundedDate?: string } | null | undefined,
+  dateStr: string | undefined | null
+): boolean => {
+  if (!account || account.type !== 'investment' || !account.lastCompoundedDate) return false;
+  const date = String(dateStr || '').substring(0, 10);
+  return !!date && date <= String(account.lastCompoundedDate).substring(0, 10);
+};
 
 /**
  * Review 15 #3: an installment plan's status after its money terms
@@ -718,13 +1134,14 @@ export const calculateTodaysIncome = (transactions: FinanceTransaction[], accoun
     // no longer exists) is ghost income — it appears in no balance,
     // so it must not inflate the headline either.
     if (!tx.accountId) continue;
-    if (accounts && accounts.length > 0 && !accounts.some(a => a && a.id === tx.accountId)) continue;
+    if (!isKnownAccountTransaction(tx, accounts)) continue;
     // #4: with accounts known, only EGP income counts toward the EGP
     // headline — a USD account's income is not pounds.
     if (accounts && transactionCurrency(tx, accounts) !== 'EGP') continue;
     if (!tx.deleted && tx.date && tx.date.startsWith(todayPrefix)) {
       if (tx.type === 'income' || tx.type === 'investment_return') {
-        todayIncome += tx.amount;
+        // FIX165 (team04 P3): string amounts must add, never concatenate.
+        todayIncome += Number(tx.amount) || 0;
       }
     }
   }

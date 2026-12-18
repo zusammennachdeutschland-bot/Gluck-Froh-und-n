@@ -94,13 +94,6 @@ export const LernstudioGamesPortalView: React.FC<Props> = ({
       categoryKey: 'spaceFleetCategory'
     },
     {
-      id: 'rocket_countdown',
-      titleKey: 'rocketCountdownTitle',
-      emoji: '🚀',
-      category: 'team',
-      categoryKey: 'rocketCountdownCategory'
-    },
-    {
       id: 'tower_architects',
       titleKey: 'towerArchitectsTitle',
       emoji: '🏰',
@@ -134,23 +127,58 @@ export const LernstudioGamesPortalView: React.FC<Props> = ({
       emoji: '✍️',
       category: 'team',
       categoryKey: 'teamSentenceCategory'
-    }
+    },
+    {
+      id: 'island_crossing',
+      titleKey: 'islandCrossingTitle',
+      emoji: '🏝️',
+      category: 'team',
+      categoryKey: 'islandCrossingCategory'
+    },
+    {
+      id: 'puzzle_masters',
+      titleKey: 'puzzleMastersTitle',
+      emoji: '🧩',
+      category: 'team',
+      categoryKey: 'puzzleMastersCategory'
+    },
+    {
+      id: 'target_attack',
+      titleKey: 'targetAttackTitle',
+      emoji: '🎯',
+      category: 'team',
+      categoryKey: 'targetAttackCategory'
+    },
+    {
+      id: 'whats_in_box',
+      titleKey: 'whatsInBoxTitle',
+      emoji: '📦',
+      category: 'team',
+      categoryKey: 'whatsInBoxCategory'
+    },
+    {
+      id: 'pit_stop',
+      titleKey: 'pitStopTitle',
+      emoji: '🏁',
+      category: 'team',
+      categoryKey: 'pitStopCategory'
+    },
   ];
 
   const soloGames: GameItemConfig[] = [
+    {
+      id: 'rocket_countdown',
+      titleKey: 'rocketCountdownTitle',
+      emoji: '🚀',
+      category: 'solo',
+      categoryKey: 'rocketCountdownCategory'
+    },
     {
       id: 'bridge_builder',
       titleKey: 'bridgeBuilderTitle',
       emoji: '🌉',
       category: 'solo',
       categoryKey: 'bridgeBuilderCategory'
-    },
-    {
-      id: 'island_crossing',
-      titleKey: 'islandCrossingTitle',
-      emoji: '🏝️',
-      category: 'solo',
-      categoryKey: 'islandCrossingCategory'
     },
     {
       id: 'submarine_explore',
@@ -181,32 +209,11 @@ export const LernstudioGamesPortalView: React.FC<Props> = ({
       categoryKey: 'factoryMachineCategory'
     },
     {
-      id: 'puzzle_masters',
-      titleKey: 'puzzleMastersTitle',
-      emoji: '🧩',
-      category: 'solo',
-      categoryKey: 'puzzleMastersCategory'
-    },
-    {
-      id: 'target_attack',
-      titleKey: 'targetAttackTitle',
-      emoji: '🎯',
-      category: 'solo',
-      categoryKey: 'targetAttackCategory'
-    },
-    {
       id: 'vending_machine',
       titleKey: 'vendingMachineTitle',
       emoji: '🥤',
       category: 'solo',
       categoryKey: 'vendingMachineCategory'
-    },
-    {
-      id: 'whats_in_box',
-      titleKey: 'whatsInBoxTitle',
-      emoji: '📦',
-      category: 'solo',
-      categoryKey: 'whatsInBoxCategory'
     },
     {
       id: 'word_rhythm',
@@ -228,13 +235,6 @@ export const LernstudioGamesPortalView: React.FC<Props> = ({
       emoji: '🔍',
       category: 'solo',
       categoryKey: 'followCluesCategory'
-    },
-    {
-      id: 'pit_stop',
-      titleKey: 'pitStopTitle',
-      emoji: '🏁',
-      category: 'solo',
-      categoryKey: 'pitStopCategory'
     },
     {
       id: 'word_ninja',
@@ -312,11 +312,11 @@ export const LernstudioGamesPortalView: React.FC<Props> = ({
     >
       {/* Top Bar Header */}
       <div className="bg-surface p-3 sm:p-3.5 rounded-xl border border-surface-border shadow-xs flex items-center justify-between gap-3 flex-wrap">
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-3 min-w-0 flex-1">
           <button
             type="button"
             onClick={onBack}
-            className="p-2 rounded-lg bg-surface-hover text-text-main hover:bg-surface hover:text-primary transition-colors cursor-pointer border border-surface-border inline-flex items-center gap-1.5 text-xs font-bold shrink-0 min-h-[44px]"
+            className="p-2 rounded-lg bg-surface-hover text-text-main hover:bg-surface hover:text-primary transition-colors cursor-pointer border border-surface-border inline-flex items-center gap-1.5 text-xs font-bold shrink-0 min-h-[44px] min-w-[44px]"
           >
             <ArrowLeft className={`w-4 h-4 ${isRtl ? 'rotate-180' : ''}`} />
             <span>{t.gamesPortalBack}</span>
@@ -324,13 +324,13 @@ export const LernstudioGamesPortalView: React.FC<Props> = ({
 
           <div className="flex items-center gap-2 flex-wrap min-w-0">
             <Gamepad2 className="w-5 h-5 text-primary shrink-0" />
-            <h1 className="text-sm sm:text-base font-bold text-text-main truncate">
+            <h1 className="text-sm sm:text-base font-bold text-text-main truncate min-w-0">
               {t.gamesPortalTitle}
             </h1>
-            <span className="text-xs font-bold text-primary truncate">
+            <span className="text-xs font-bold text-primary truncate min-w-0 max-w-full">
               · {displayTitle}
             </span>
-            <span className="text-xs text-text-muted">
+            <span className="text-xs text-text-muted min-w-0 break-words">
               {itemsCount > 0 && hasGrammar
                 ? `(${itemsCount} ${t.vocabularyCount} + ${grammarExerciseCount} ${language === 'ar' ? 'تمرين' : language === 'de' ? 'Übungen' : 'exercises'})`
                 : hasGrammar && itemsCount === 0
@@ -414,12 +414,12 @@ export const LernstudioGamesPortalView: React.FC<Props> = ({
                   {/* Thumbnail Header */}
                   <div className="w-full h-28 rounded-lg overflow-hidden bg-background relative shrink-0 border border-surface-border">
                     <GameThumbnailArt gameId={game.id} className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" />
-                    <span className="absolute top-2 right-2 px-2 py-0.5 rounded text-[10px] font-bold bg-black/60 text-white backdrop-blur-xs flex items-center gap-1">
+                    <span className="absolute top-2 end-2 px-2 py-0.5 rounded text-[10px] font-bold bg-black/60 text-white backdrop-blur-xs flex items-center gap-1">
                       <span>{game.emoji}</span>
                       <span>{t.teamLabel}</span>
                     </span>
                     {!isDisabled && compat.status === 'adapted' && (
-                      <span className="absolute bottom-2 left-2 px-2 py-0.5 rounded text-[10px] font-bold bg-indigo-600/85 text-white backdrop-blur-xs">
+                      <span className="absolute bottom-2 start-2 px-2 py-0.5 rounded text-[10px] font-bold bg-indigo-600/85 text-white backdrop-blur-xs">
                         📘 {adaptedBadgeText}
                       </span>
                     )}
@@ -446,7 +446,7 @@ export const LernstudioGamesPortalView: React.FC<Props> = ({
                     <button
                       type="button"
                       disabled
-                      className="w-full py-2 px-3 rounded-lg text-xs font-bold text-text-muted bg-surface-hover border border-surface-border cursor-not-allowed shrink-0"
+                      className="w-full py-2 px-3 rounded-lg text-xs font-bold text-text-muted bg-surface-hover border border-surface-border cursor-not-allowed shrink-0 min-h-[44px]"
                     >
                       {t.unavailableBtn}
                     </button>
@@ -457,7 +457,7 @@ export const LernstudioGamesPortalView: React.FC<Props> = ({
                         e.stopPropagation();
                         onSelectGame(game.id);
                       }}
-                      className="w-full py-2 px-3 rounded-lg text-xs font-bold cursor-pointer inline-flex items-center justify-center gap-1.5 shrink-0 bg-primary hover:bg-primary-hover text-white transition-colors shadow-xs"
+                      className="w-full py-2 px-3 rounded-lg text-xs font-bold cursor-pointer inline-flex items-center justify-center gap-1.5 shrink-0 bg-primary hover:bg-primary-hover text-white transition-colors shadow-xs min-h-[44px]"
                     >
                       <Play className="w-3.5 h-3.5 fill-current" />
                       <span>{t.startBtn}</span>
@@ -509,12 +509,12 @@ export const LernstudioGamesPortalView: React.FC<Props> = ({
                   {/* Thumbnail Header */}
                   <div className="w-full h-28 rounded-lg overflow-hidden bg-background relative shrink-0 border border-surface-border">
                     <GameThumbnailArt gameId={game.id} className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" />
-                    <span className="absolute top-2 right-2 px-2 py-0.5 rounded text-[10px] font-bold bg-black/60 text-white backdrop-blur-xs flex items-center gap-1">
+                    <span className="absolute top-2 end-2 px-2 py-0.5 rounded text-[10px] font-bold bg-black/60 text-white backdrop-blur-xs flex items-center gap-1">
                       <span>{game.emoji}</span>
                       <span>{t.soloLabel}</span>
                     </span>
                     {!isDisabled && compat.status === 'adapted' && (
-                      <span className="absolute bottom-2 left-2 px-2 py-0.5 rounded text-[10px] font-bold bg-indigo-600/85 text-white backdrop-blur-xs">
+                      <span className="absolute bottom-2 start-2 px-2 py-0.5 rounded text-[10px] font-bold bg-indigo-600/85 text-white backdrop-blur-xs">
                         📘 {adaptedBadgeText}
                       </span>
                     )}
@@ -548,7 +548,7 @@ export const LernstudioGamesPortalView: React.FC<Props> = ({
                     <button
                       type="button"
                       disabled
-                      className="w-full py-2 px-3 rounded-lg text-xs font-bold text-text-muted bg-surface-hover border border-surface-border cursor-not-allowed shrink-0"
+                      className="w-full py-2 px-3 rounded-lg text-xs font-bold text-text-muted bg-surface-hover border border-surface-border cursor-not-allowed shrink-0 min-h-[44px]"
                     >
                       {t.unavailableBtn}
                     </button>
@@ -559,7 +559,7 @@ export const LernstudioGamesPortalView: React.FC<Props> = ({
                         e.stopPropagation();
                         onSelectGame(game.id);
                       }}
-                      className="w-full py-2 px-3 rounded-lg text-xs font-bold cursor-pointer inline-flex items-center justify-center gap-1.5 shrink-0 bg-primary hover:bg-primary-hover text-white transition-colors shadow-xs"
+                      className="w-full py-2 px-3 rounded-lg text-xs font-bold cursor-pointer inline-flex items-center justify-center gap-1.5 shrink-0 bg-primary hover:bg-primary-hover text-white transition-colors shadow-xs min-h-[44px]"
                     >
                       <Play className="w-3.5 h-3.5 fill-current" />
                       <span>{t.startBtn}</span>

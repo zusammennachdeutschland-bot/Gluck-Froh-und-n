@@ -42,9 +42,18 @@ import { decideTemplateGameEnd } from './games/useTemplateGameQuestions';
 
 
 /** Review20 #15: sentence-builder material must be real — a stored
- * 4-element sentence or an example sentence. Never invent one. */
+ * 4-element sentence or an example sentence. Never invent one.
+ * Army24 #7: the predicate must match the renderer, which only uses
+ * sentence4Elements when length === 4 — a stored 3- or 5-element array
+ * with no example rendered an unanswerable empty question. */
 export function hasSentenceBuilderMaterial(item: LernstudioItem): boolean {
-  if (item.sentence4Elements && item.sentence4Elements.filter((x) => x.trim()).length >= 3) return true;
+  if (
+    item.sentence4Elements &&
+    item.sentence4Elements.length === 4 &&
+    item.sentence4Elements.filter((x) => x.trim()).length >= 3
+  ) {
+    return true;
+  }
   const words = String(item.exampleSentenceGerman || '').trim().split(/\s+/).filter(Boolean);
   return words.length >= 3;
 }
@@ -804,7 +813,7 @@ export const LernstudioGameRunner: React.FC<Props> = ({
         <p className="text-xs text-text-muted">{t.noSetsDesc}</p>
         <button
           onClick={onBack}
-          className="px-4 py-2 bg-primary text-white text-xs font-bold rounded-xl shadow-xs"
+          className="px-4 py-2 bg-primary text-white text-xs font-bold rounded-xl shadow-xs min-h-[44px]"
         >
           {t.returnToSetsBtn}
         </button>
@@ -827,7 +836,7 @@ export const LernstudioGameRunner: React.FC<Props> = ({
           <button
             type="button"
             onClick={onBack}
-            className="p-2 text-text-muted hover:text-text-main bg-surface-hover hover:bg-surface rounded-lg text-xs font-bold border border-surface-border transition-colors cursor-pointer inline-flex items-center gap-1"
+            className="p-2 text-text-muted hover:text-text-main bg-surface-hover hover:bg-surface rounded-lg text-xs font-bold border border-surface-border transition-colors cursor-pointer inline-flex items-center gap-1 min-h-[44px] min-w-[44px]"
           >
             <ArrowRight className={`w-4 h-4 ${language !== 'ar' ? 'rotate-180' : ''}`} />
             <span>{t.returnToSetsBtn}</span>
@@ -871,12 +880,12 @@ export const LernstudioGameRunner: React.FC<Props> = ({
       </div>
 
       {/* Game Type Switcher Tabs */}
-      <div className="flex flex-wrap gap-1 bg-surface-hover p-1 rounded-lg border border-surface-border text-xs font-bold">
+      <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-1 bg-surface-hover p-1 rounded-lg border border-surface-border text-xs font-bold">
         {grammarQuestions.length > 0 && (
           <button
             type="button"
             onClick={() => switchGameMode('grammar')}
-            className={`flex-1 min-w-[130px] py-1.5 px-2.5 rounded-md transition-all cursor-pointer ${
+            className={`flex-1 min-w-0 sm:min-w-[130px] min-h-[44px] py-1.5 px-2.5 rounded-md transition-all cursor-pointer ${
               selectedGameType === 'grammar' ? 'bg-surface text-primary shadow-xs' : 'text-text-muted hover:text-text-main'
             }`}
           >
@@ -889,7 +898,7 @@ export const LernstudioGameRunner: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => switchGameMode('verb_conjugation')}
-              className={`flex-1 min-w-[120px] py-1.5 px-2.5 rounded-md transition-all cursor-pointer ${
+              className={`flex-1 min-w-0 sm:min-w-[120px] min-h-[44px] py-1.5 px-2.5 rounded-md transition-all cursor-pointer ${
                 selectedGameType === 'verb_conjugation' ? 'bg-surface text-primary shadow-xs' : 'text-text-muted hover:text-text-main'
               }`}
             >
@@ -898,7 +907,7 @@ export const LernstudioGameRunner: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => switchGameMode('verb_sentence')}
-              className={`flex-1 min-w-[120px] py-1.5 px-2.5 rounded-md transition-all cursor-pointer ${
+              className={`flex-1 min-w-0 sm:min-w-[120px] min-h-[44px] py-1.5 px-2.5 rounded-md transition-all cursor-pointer ${
                 selectedGameType === 'verb_sentence' ? 'bg-surface text-primary shadow-xs' : 'text-text-muted hover:text-text-main'
               }`}
             >
@@ -912,7 +921,7 @@ export const LernstudioGameRunner: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => switchGameMode('multiple_choice')}
-              className={`flex-1 min-w-[110px] py-1.5 px-2.5 rounded-md transition-all cursor-pointer ${
+              className={`flex-1 min-w-0 sm:min-w-[110px] min-h-[44px] py-1.5 px-2.5 rounded-md transition-all cursor-pointer ${
                 selectedGameType === 'multiple_choice' ? 'bg-surface text-primary shadow-xs' : 'text-text-muted hover:text-text-main'
               }`}
             >
@@ -922,7 +931,7 @@ export const LernstudioGameRunner: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => switchGameMode('missing_letter')}
-              className={`flex-1 min-w-[110px] py-1.5 px-2.5 rounded-md transition-all cursor-pointer ${
+              className={`flex-1 min-w-0 sm:min-w-[110px] min-h-[44px] py-1.5 px-2.5 rounded-md transition-all cursor-pointer ${
                 selectedGameType === 'missing_letter' ? 'bg-surface text-primary shadow-xs' : 'text-text-muted hover:text-text-main'
               }`}
             >
@@ -933,7 +942,7 @@ export const LernstudioGameRunner: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => switchGameMode('sentence_builder')}
-              className={`flex-1 min-w-[110px] py-1.5 px-2.5 rounded-md transition-all cursor-pointer ${
+              className={`flex-1 min-w-0 sm:min-w-[110px] min-h-[44px] py-1.5 px-2.5 rounded-md transition-all cursor-pointer ${
                 selectedGameType === 'sentence_builder' ? 'bg-surface text-primary shadow-xs' : 'text-text-muted hover:text-text-main'
               }`}
             >
@@ -944,7 +953,7 @@ export const LernstudioGameRunner: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => switchGameMode('emoji_vocab')}
-              className={`flex-1 min-w-[110px] py-1.5 px-2.5 rounded-md transition-all cursor-pointer ${
+              className={`flex-1 min-w-0 sm:min-w-[110px] min-h-[44px] py-1.5 px-2.5 rounded-md transition-all cursor-pointer ${
                 selectedGameType === 'emoji_vocab' ? 'bg-surface text-primary shadow-xs' : 'text-text-muted hover:text-text-main'
               }`}
             >
@@ -954,7 +963,7 @@ export const LernstudioGameRunner: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => switchGameMode('scrambled_letters')}
-              className={`flex-1 min-w-[110px] py-1.5 px-2.5 rounded-md transition-all cursor-pointer ${
+              className={`flex-1 min-w-0 sm:min-w-[110px] min-h-[44px] py-1.5 px-2.5 rounded-md transition-all cursor-pointer ${
                 selectedGameType === 'scrambled_letters' ? 'bg-surface text-primary shadow-xs' : 'text-text-muted hover:text-text-main'
               }`}
             >
@@ -999,11 +1008,11 @@ export const LernstudioGameRunner: React.FC<Props> = ({
             </p>
           )}
           {wrongItems.length > 0 && (
-            <div className="text-right space-y-2 max-w-md mx-auto w-full">
+            <div className="text-start space-y-2 max-w-md mx-auto w-full">
               <h3 className="text-xs font-black text-text-main text-center">
                 📝 كلمات تحتاج مراجعة ({wrongItems.length}):
               </h3>
-              <div className="max-h-44 overflow-y-auto space-y-1.5 pr-0.5">
+              <div className="max-h-44 overflow-y-auto overscroll-contain space-y-1.5 pe-0.5 overscroll-contain">
                 {wrongItems.map((w) => (
                   <div
                     key={w.id}
@@ -1013,14 +1022,14 @@ export const LernstudioGameRunner: React.FC<Props> = ({
                       <button
                         type="button"
                         onClick={() => speakGermanText(w.german, 0.9)}
-                        className="p-1 rounded-md bg-surface border border-surface-border text-text-main cursor-pointer shrink-0"
+                        className="p-1 rounded-md bg-surface border border-surface-border text-text-main cursor-pointer shrink-0 min-h-[44px] min-w-[44px] inline-flex items-center justify-center"
                         aria-label="استمع للنطق"
                       >
                         <Volume2 className="w-3.5 h-3.5" />
                       </button>
-                      <span className="text-text-main font-mono" dir="ltr">{w.german}</span>
+                      <span className="text-text-main font-mono truncate min-w-0" dir="ltr">{w.german}</span>
                     </div>
-                    <span className="text-text-muted truncate">{w.arabic}</span>
+                    <span className="text-text-muted truncate min-w-0">{w.arabic}</span>
                   </div>
                 ))}
               </div>
@@ -1028,7 +1037,7 @@ export const LernstudioGameRunner: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={startRetryRound}
-                  className="w-full py-2.5 px-4 rounded-xl bg-primary hover:bg-primary-hover text-white font-black text-xs sm:text-sm flex items-center justify-center gap-2 cursor-pointer transition-colors shadow-xs"
+                  className="w-full py-2.5 px-4 rounded-xl bg-primary hover:bg-primary-hover text-white font-black text-xs sm:text-sm flex items-center justify-center gap-2 cursor-pointer transition-colors shadow-xs min-h-[44px]"
                 >
                   <RotateCcw className="w-4 h-4" />
                   <span>🔁 اتدرب على الكلمات دي (تدريب بدون نقاط)</span>
@@ -1041,7 +1050,7 @@ export const LernstudioGameRunner: React.FC<Props> = ({
             <button
               type="button"
               onClick={handleRestartGame}
-              className="px-5 py-2.5 bg-primary text-white rounded-xl text-xs font-black shadow-md inline-flex items-center gap-2 cursor-pointer"
+              className="px-5 py-2.5 bg-primary text-white rounded-xl text-xs font-black shadow-md inline-flex items-center gap-2 cursor-pointer min-h-[44px]"
             >
               <RotateCcw className="w-4 h-4" />
               <span>{t.restartGameBtn}</span>
@@ -1050,7 +1059,7 @@ export const LernstudioGameRunner: React.FC<Props> = ({
             <button
               type="button"
               onClick={onBack}
-              className="px-5 py-2.5 bg-surface hover:bg-surface-hover border border-surface-border text-text-main rounded-xl text-xs font-black cursor-pointer"
+              className="px-5 py-2.5 bg-surface hover:bg-surface-hover border border-surface-border text-text-main rounded-xl text-xs font-black cursor-pointer min-h-[44px]"
             >
               {t.returnToSetsBtn}
             </button>
@@ -1062,12 +1071,13 @@ export const LernstudioGameRunner: React.FC<Props> = ({
           <div className="space-y-1">
             <div className="flex items-center justify-between text-xs font-extrabold text-text-muted">
               <span>{t.questionProgress} {currentIndex + 1} / {(retryGrammarDeck ?? grammarQuestions).length}</span>
-              <span>{Math.round(((currentIndex + 1) / Math.max(1, grammarQuestions.length)) * 100)}%</span>
+              {/* Army24 #8: %/bar use the same retry-aware denominator as the counter. */}
+              <span>{Math.round(((currentIndex + 1) / Math.max(1, (retryGrammarDeck ?? grammarQuestions).length)) * 100)}%</span>
             </div>
             <div className="w-full h-2 bg-surface-hover rounded-full overflow-hidden">
               <div
                 className="h-full bg-primary transition-all duration-300 rounded-full"
-                style={{ width: `${((currentIndex + 1) / Math.max(1, grammarQuestions.length)) * 100}%` }}
+                style={{ width: `${((currentIndex + 1) / Math.max(1, (retryGrammarDeck ?? grammarQuestions).length)) * 100}%` }}
               />
             </div>
           </div>
@@ -1110,7 +1120,7 @@ export const LernstudioGameRunner: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={() => speakGermanText(speechToPlay, 0.85)}
-                  className="mt-1 px-3 py-1 rounded-xl bg-surface border border-surface-border text-[11px] font-bold text-primary hover:bg-surface-hover cursor-pointer inline-flex items-center gap-1"
+                  className="mt-1 px-3 py-1 rounded-xl bg-surface border border-surface-border text-[11px] font-bold text-primary hover:bg-surface-hover cursor-pointer inline-flex items-center gap-1 min-h-[44px]"
                 >
                   <Volume2 className="w-3.5 h-3.5" />
                   <span>
@@ -1144,7 +1154,7 @@ export const LernstudioGameRunner: React.FC<Props> = ({
                       type="button"
                       disabled={feedback !== null}
                       onClick={() => setGrammarOrderedTokens((prev) => prev.filter((_, p) => p !== pos))}
-                      className="px-3 py-1.5 bg-primary text-white rounded-xl text-xs font-bold shadow-xs cursor-pointer hover:bg-rose-500 transition-colors font-mono"
+                      className="px-3 py-1.5 bg-primary text-white rounded-xl text-xs font-bold shadow-xs cursor-pointer hover:bg-rose-500 transition-colors font-mono min-h-[44px]"
                     >
                       {grammarScrambledTokens[tokIdx]?.word} ×
                     </button>
@@ -1165,7 +1175,7 @@ export const LernstudioGameRunner: React.FC<Props> = ({
                         used
                           ? 'opacity-30 bg-surface-hover border-surface-border'
                           : 'bg-surface hover:bg-primary-soft border-surface-border text-text-main shadow-xs'
-                      }`}
+                      } min-h-[44px]`}
                     >
                       {item.word}
                     </button>
@@ -1183,7 +1193,7 @@ export const LernstudioGameRunner: React.FC<Props> = ({
                       .join(' ');
                     handleCheckGrammarAnswer(assembled);
                   }}
-                  className={`px-8 py-3 rounded-2xl font-black text-xs shadow-md transition-all cursor-pointer disabled:opacity-50 ${activeTheme.primaryBg}`}
+                  className={`px-8 py-3 rounded-2xl font-black text-xs shadow-md transition-all cursor-pointer disabled:opacity-50 ${activeTheme.primaryBg} min-h-[44px]`}
                 >
                   {t.checkAnswerBtn}
                 </button>
@@ -1205,13 +1215,13 @@ export const LernstudioGameRunner: React.FC<Props> = ({
                 }}
                 placeholder={language === 'ar' ? 'اكتب الإجابة بالألمانية...' : 'Type your German answer...'}
                 dir="ltr"
-                className="w-full px-4 py-3 rounded-2xl border border-surface-border bg-surface text-text-main text-center font-bold text-base focus:outline-none focus:border-primary font-mono"
+                className="w-full px-4 py-3 rounded-2xl border border-surface-border bg-surface text-text-main text-center font-bold text-base focus:outline-none focus:border-primary font-mono min-h-[44px]"
               />
               <button
                 type="button"
                 disabled={feedback !== null || !userAnswerText.trim()}
                 onClick={() => handleCheckGrammarAnswer(userAnswerText)}
-                className={`w-full py-3 rounded-2xl font-black text-xs transition-all shadow-md cursor-pointer disabled:opacity-50 ${activeTheme.primaryBg}`}
+                className={`w-full py-3 rounded-2xl font-black text-xs transition-all shadow-md cursor-pointer disabled:opacity-50 ${activeTheme.primaryBg} min-h-[44px]`}
               >
                 {t.checkAnswerBtn}
               </button>
@@ -1234,7 +1244,7 @@ export const LernstudioGameRunner: React.FC<Props> = ({
                         opt.trim().toLowerCase() === currentGrammarQuestion.correctAnswer.trim().toLowerCase()
                       ? 'bg-emerald-500 text-white border-emerald-600'
                       : 'bg-surface hover:bg-surface-hover border-surface-border text-text-main'
-                  }`}
+                  } min-h-[44px]`}
                 >
                   {opt}
                   {feedback !== null &&
@@ -1268,7 +1278,7 @@ export const LernstudioGameRunner: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={handleNextQuestion}
-                  className="px-5 py-2 bg-primary hover:bg-primary-hover text-white rounded-xl text-xs font-black shadow-md cursor-pointer transition-all inline-flex items-center gap-1"
+                  className="px-5 py-2 bg-primary hover:bg-primary-hover text-white rounded-xl text-xs font-black shadow-md cursor-pointer transition-all inline-flex items-center gap-1 min-h-[44px]"
                 >
                   <span>
                     {currentIndex + 1 < grammarQuestions.length
@@ -1354,7 +1364,7 @@ export const LernstudioGameRunner: React.FC<Props> = ({
                                 : feedback !== null && !feedback.isCorrect && isRight
                                 ? 'bg-emerald-500 text-white border-emerald-600'
                                 : 'bg-surface hover:bg-surface-hover border-surface-border text-text-main'
-                            }`}
+                            } min-h-[44px]`}
                           >
                             {opt}
                             {feedback !== null && !feedback.isCorrect && isRight ? ' ✓' : ''}
@@ -1399,7 +1409,7 @@ export const LernstudioGameRunner: React.FC<Props> = ({
                             : showCorrectOption
                             ? 'bg-emerald-500 text-white border-emerald-600'
                             : 'bg-surface hover:bg-surface-hover border-surface-border text-text-main'
-                        }`}
+                        } min-h-[44px]`}
                       >
                         {opt}
                         {showCorrectOption ? ' ✓' : ''}
@@ -1433,13 +1443,13 @@ export const LernstudioGameRunner: React.FC<Props> = ({
                     }}
                     placeholder="..."
                     dir="ltr"
-                    className="w-full px-4 py-3 rounded-2xl border border-surface-border bg-surface text-text-main text-center font-bold text-lg focus:outline-none focus:border-primary font-mono"
+                    className="w-full px-4 py-3 rounded-2xl border border-surface-border bg-surface text-text-main text-center font-bold text-lg focus:outline-none focus:border-primary font-mono min-h-[44px]"
                   />
                   <button
                     type="button"
                     disabled={feedback !== null || !userAnswerText.trim()}
                     onClick={handleCheckMissingLetter}
-                    className={`w-full py-3 rounded-2xl font-black text-xs transition-all shadow-md cursor-pointer ${activeTheme.primaryBg}`}
+                    className={`w-full py-3 rounded-2xl font-black text-xs transition-all shadow-md cursor-pointer ${activeTheme.primaryBg} min-h-[44px]`}
                   >
                     {t.checkAnswerBtn}
                   </button>
@@ -1465,7 +1475,7 @@ export const LernstudioGameRunner: React.FC<Props> = ({
                         key={`${elemIdx}_${pos}`}
                         type="button"
                         onClick={() => setSentenceBuiltIndices((prev) => prev.filter((_, i) => i !== pos))}
-                        className="px-3 py-1.5 bg-primary text-white rounded-xl text-xs font-bold shadow-xs cursor-pointer hover:bg-red-500 transition-colors font-mono"
+                        className="px-3 py-1.5 bg-primary text-white rounded-xl text-xs font-bold shadow-xs cursor-pointer hover:bg-red-500 transition-colors font-mono min-h-[44px]"
                       >
                         {sentenceElements[elemIdx]} ×
                       </button>
@@ -1487,7 +1497,7 @@ export const LernstudioGameRunner: React.FC<Props> = ({
                           isUsed
                             ? 'opacity-30 bg-surface-hover border-surface-border'
                             : 'bg-surface hover:bg-primary-soft border-surface-border text-text-main shadow-xs'
-                        }`}
+                        } min-h-[44px]`}
                       >
                         {elem}
                       </button>
@@ -1499,7 +1509,7 @@ export const LernstudioGameRunner: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() => setTeacherOverride((prev) => !prev)}
-                    className="text-[11px] font-bold text-text-muted hover:text-primary transition-colors cursor-pointer inline-flex items-center gap-1"
+                    className="text-[11px] font-bold text-text-muted hover:text-primary transition-colors cursor-pointer inline-flex items-center gap-1 min-h-[44px]"
                   >
                     <ThumbsUp className="w-3.5 h-3.5" />
                     <span>{t.teacherPassBtn}</span>
@@ -1509,7 +1519,7 @@ export const LernstudioGameRunner: React.FC<Props> = ({
                     type="button"
                     disabled={feedback !== null || sentenceBuiltIndices.length === 0}
                     onClick={handleCheckSentenceBuilder}
-                    className={`px-6 py-2.5 rounded-xl font-black text-xs shadow-md transition-all cursor-pointer ${activeTheme.primaryBg}`}
+                    className={`px-6 py-2.5 rounded-xl font-black text-xs shadow-md transition-all cursor-pointer ${activeTheme.primaryBg} min-h-[44px]`}
                   >
                     {t.checkAnswerBtn}
                   </button>
@@ -1533,14 +1543,14 @@ export const LernstudioGameRunner: React.FC<Props> = ({
                     onChange={(e) => setUserAnswerText(e.target.value)}
                     placeholder="e.g. die Katze"
                     dir="ltr"
-                    className="w-full px-4 py-3 rounded-2xl border border-surface-border bg-surface text-text-main text-center font-bold text-base focus:outline-none focus:border-primary font-mono"
+                    className="w-full px-4 py-3 rounded-2xl border border-surface-border bg-surface text-text-main text-center font-bold text-base focus:outline-none focus:border-primary font-mono min-h-[44px]"
                   />
 
                   <div className="flex items-center justify-between gap-2">
                     <button
                       type="button"
                       onClick={() => setTeacherOverride((prev) => !prev)}
-                      className="text-[11px] font-bold text-text-muted hover:text-primary cursor-pointer inline-flex items-center gap-1"
+                      className="text-[11px] font-bold text-text-muted hover:text-primary cursor-pointer inline-flex items-center gap-1 min-h-[44px]"
                     >
                       <ThumbsUp className="w-3.5 h-3.5" />
                       <span>{t.teacherPassBtn}</span>
@@ -1550,7 +1560,7 @@ export const LernstudioGameRunner: React.FC<Props> = ({
                       type="button"
                       disabled={feedback !== null || !userAnswerText.trim()}
                       onClick={handleCheckEmojiVocab}
-                      className={`px-6 py-2.5 rounded-xl font-black text-xs shadow-md transition-all cursor-pointer ${activeTheme.primaryBg}`}
+                      className={`px-6 py-2.5 rounded-xl font-black text-xs shadow-md transition-all cursor-pointer ${activeTheme.primaryBg} min-h-[44px]`}
                     >
                       {t.checkAnswerBtn}
                     </button>
@@ -1577,7 +1587,7 @@ export const LernstudioGameRunner: React.FC<Props> = ({
                         key={idx}
                         type="button"
                         onClick={() => setScrambledSelected((prev) => prev.filter((i) => i !== idx))}
-                        className="w-10 h-10 bg-primary text-white rounded-xl text-base font-black shadow-xs cursor-pointer hover:bg-red-500 transition-colors font-mono"
+                        className="w-11 h-11 bg-primary text-white rounded-xl text-base font-black shadow-xs cursor-pointer hover:bg-red-500 transition-colors font-mono min-h-[44px]"
                       >
                         {scrambledLetters[idx].char}
                       </button>
@@ -1612,7 +1622,7 @@ export const LernstudioGameRunner: React.FC<Props> = ({
                     type="button"
                     disabled={feedback !== null || scrambledSelected.length === 0}
                     onClick={handleCheckScrambled}
-                    className={`px-8 py-3 rounded-2xl font-black text-xs shadow-md transition-all cursor-pointer ${activeTheme.primaryBg}`}
+                    className={`px-8 py-3 rounded-2xl font-black text-xs shadow-md transition-all cursor-pointer ${activeTheme.primaryBg} min-h-[44px]`}
                   >
                     {t.checkAnswerBtn}
                   </button>
@@ -1638,7 +1648,7 @@ export const LernstudioGameRunner: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={handleNextQuestion}
-                    className="px-5 py-2 bg-primary hover:bg-primary-hover text-white rounded-xl text-xs font-black shadow-md cursor-pointer transition-all inline-flex items-center gap-1"
+                    className="px-5 py-2 bg-primary hover:bg-primary-hover text-white rounded-xl text-xs font-black shadow-md cursor-pointer transition-all inline-flex items-center gap-1 min-h-[44px]"
                   >
                     <span>{currentIndex + 1 < activeListLength ? (language === 'ar' ? 'السؤال التالي ➔' : language === 'de' ? 'Nächste Frage ➔' : 'Next Question ➔') : (language === 'ar' ? 'إنهاء التدريب 🎉' : language === 'de' ? 'Training beenden 🎉' : 'Finish Practice 🎉')}</span>
                   </button>

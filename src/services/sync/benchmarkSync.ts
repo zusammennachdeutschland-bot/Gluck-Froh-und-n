@@ -144,7 +144,7 @@ export function runSyncStressBenchmark(): BenchmarkMetrics {
   const t2 = performance.now();
   const outbox = calculatePendingOutbox(watermarkTable, localData, [
     { deviceId: 'peer_target', deviceName: 'Peer 1', lastKnownIp: '192.168.1.5', port: 8765, lastSyncedTimestamp: 0, isOnline: true }
-  ]);
+  ], localDevice.id);
   const outboxCalculationTimeMs = Math.round((performance.now() - t2) * 100) / 100;
 
   const totalEntities = groups.length + students.length + lessons.length + payments.length;

@@ -15,9 +15,9 @@ export interface WorshipNativePlugin {
   updatePrayerWidget(options: { json: string }): Promise<void>;
   clearPrayerWidget(): Promise<void>;
   canScheduleExactAlarms(): Promise<{ granted: boolean }>;
-  openExactAlarmSettings(): Promise<void>;
+  openExactAlarmSettings(): Promise<{ opened?: boolean }>;
   canUseFullScreenIntent(): Promise<{ granted: boolean }>;
-  openFullScreenIntentSettings(): Promise<void>;
+  openFullScreenIntentSettings(): Promise<{ opened?: boolean }>;
 }
 
 const WorshipNative = registerPlugin<WorshipNativePlugin>('Worship', {
@@ -28,9 +28,9 @@ const WorshipNative = registerPlugin<WorshipNativePlugin>('Worship', {
     updatePrayerWidget: async () => {},
     clearPrayerWidget: async () => {},
     canScheduleExactAlarms: async () => ({ granted: true }),
-    openExactAlarmSettings: async () => {},
+    openExactAlarmSettings: async () => ({ opened: true }),
     canUseFullScreenIntent: async () => ({ granted: true }),
-    openFullScreenIntentSettings: async () => {},
+    openFullScreenIntentSettings: async () => ({ opened: true }),
   },
 });
 
@@ -129,11 +129,12 @@ export async function checkExactAdhanPermission(): Promise<boolean | null> {
   }
 }
 
-export async function openExactAdhanSettings(): Promise<void> {
-  if (!Capacitor.isNativePlatform()) return;
+export async function openExactAdhanSettings(): Promise<boolean> {
+  if (!Capacitor.isNativePlatform()) return true;
   try {
-    await WorshipNative.openExactAlarmSettings();
-  } catch { /* best effort */ }
+    const res = await WorshipNative.openExactAlarmSettings();
+    return res?.opened !== false;
+  } catch { return false; }
 }
 
 /**
@@ -154,23 +155,27 @@ export async function checkFullScreenAdhanPermission(): Promise<boolean | null> 
   }
 }
 
-export async function openFullScreenAdhanSettings(): Promise<void> {
-  if (!Capacitor.isNativePlatform()) return;
+export async function openFullScreenAdhanSettings(): Promise<boolean> {
+  if (!Capacitor.isNativePlatform()) return true;
   try {
-    await WorshipNative.openFullScreenIntentSettings();
-  } catch { /* best effort */ }
+    const res = await WorshipNative.openFullScreenIntentSettings();
+    return res?.opened !== false;
+  } catch { return false; }
 }
 
-export async function cancelFullAdhanAlarms(): Promise<void> {
+export async function cancelFullAdhanAlarms(): Promise<boolean> {
   // Pass4 P1-1: invalidation point for every cancel caller, first —
   // even if the native call below fails or this is web, the next sync
   // must reschedule instead of trusting a stale fingerprint.
+  // Army27 #2: returns success so callers can retry a failed cancel
+  // instead of leaving exact alarms ringing under master-off.
   invalidateNativeAlarmSchedule();
-  if (!Capacitor.isNativePlatform()) return;
+  if (!Capacitor.isNativePlatform()) return true;
   try {
     await WorshipNative.cancelAdhanAlarms();
+    return true;
   } catch {
-    /* best effort */
+    return false;
   }
 }
 

@@ -13,6 +13,7 @@ import {
 import {
   generateLernstudioPrompt,
   generateUniversalSmartLernstudioPrompt,
+  resolveSetKindFromContent,
   validateAndParseLernstudioJson,
   validateLernstudioSetForWorksheet
 } from '../../utils/lernstudioAiUtils';
@@ -35,7 +36,13 @@ import {
 } from '../grammarEngine';
 import { deletePageImageRecord } from '../lernstudioPageImageStore';
 import { partitionSaveableSetItems } from '../lernstudioVocabularyAdapter';
-import { applySetItemGermanEdit } from './LernstudioSetEditorModal';
+import {
+  applyGrammarExampleEdit,
+  applyGrammarExerciseEdit,
+  applyGrammarRuleEdit,
+  applySetItemGermanEdit,
+  parseGrammarOptionsText
+} from './LernstudioSetEditorModal';
 import { inAppConfirm } from '../inAppDialog';
 import { SERIES_LIST, SERIES_META, isSeriesId } from '../seriesMeta';
 import {
@@ -255,6 +262,11 @@ interface Props {
   teacherName?: string;
   language?: string;
   initialTab?: 'generate' | 'import' | 'from_images';
+  /** FIX165 #12: folder the teacher created from — new sets inherit it
+   * when the import/extraction itself carries no book/grade. */
+  initialSeries?: string;
+  initialEdition?: string;
+  initialGrade?: string;
   onClose: () => void;
   onImportSet: (newSet: LernstudioSet) => void;
 }
@@ -264,6 +276,9 @@ export const LernstudioAiModal: React.FC<Props> = ({
   teacherName,
   language = 'ar',
   initialTab = 'generate',
+  initialSeries,
+  initialEdition,
+  initialGrade,
   onClose,
   onImportSet
 }) => {
@@ -280,6 +295,7 @@ export const LernstudioAiModal: React.FC<Props> = ({
 
   // Universal Smart Prompt State
   const [copiedPrompt, setCopiedPrompt] = useState(false);
+  const [clipboardError, setClipboardError] = useState<string | null>(null);
   const [showPromptText, setShowPromptText] = useState(false);
 
   // Importer State
@@ -288,6 +304,9 @@ export const LernstudioAiModal: React.FC<Props> = ({
   const [importError, setImportError] = useState<string | null>(null);
   const [parsedPreview, setParsedPreview] = useState<Partial<LernstudioSet> | null>(null);
   const [validationInfo, setValidationInfo] = useState<{ warnings: string[]; repairedCount: number } | null>(null);
+  // FIX165 #3: raw pipe-separated text per draft exercise field — the
+  // join/split/trim/filter controlled value ate the separator typed.
+  const [draftPipeText, setDraftPipeText] = useState<Record<string, string>>({});
 
   // Image-to-Set Extractor State — general set creation from photos:
   // camera capture or gallery upload (1–6 pages), any set kind.
@@ -319,10 +338,22 @@ export const LernstudioAiModal: React.FC<Props> = ({
     creatorTeacherName.trim() || defaultCreatorName || undefined
   );
 
-  const handleCopyPrompt = () => {
-    navigator.clipboard.writeText(generatedPrompt);
-    setCopiedPrompt(true);
-    setTimeout(() => setCopiedPrompt(false), 3000);
+  const handleCopyPrompt = async () => {
+    // Army23: only claim "copied" after the write actually resolves.
+    try {
+      await navigator.clipboard.writeText(generatedPrompt);
+      setClipboardError(null);
+      setCopiedPrompt(true);
+      setTimeout(() => setCopiedPrompt(false), 3000);
+    } catch {
+      setCopiedPrompt(false);
+      setClipboardError(
+        isRtl
+          ? 'تعذّر النسخ التلقائي — اعرض نص البرومبت وانسخه يدويًا.'
+          : 'Automatic copy failed — show the prompt text and copy it manually.'
+      );
+      setShowPromptText(true);
+    }
   };
 
   const evaluateJsonInput = (rawText: string) => {
@@ -360,10 +391,19 @@ export const LernstudioAiModal: React.FC<Props> = ({
     try {
       const clipText = await navigator.clipboard.readText();
       if (clipText) {
+        setClipboardError(null);
         evaluateJsonInput(clipText);
+      } else {
+        setClipboardError(
+          isRtl ? 'الحافظة فاضية — انسخ الكود الأول أو الصقه يدويًا.' : 'Clipboard is empty — copy the code first or paste manually.'
+        );
       }
     } catch {
-      // Clipboard API permission denied or unsupported; user can paste manually
+      setClipboardError(
+        isRtl
+          ? 'تعذّرت قراءة الحافظة — الصق الكود يدويًا في الخانة.'
+          : 'Could not read the clipboard — paste the code manually.'
+      );
     }
   };
 
@@ -389,12 +429,33 @@ export const LernstudioAiModal: React.FC<Props> = ({
         id: `set_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
         title: targetPreview.title || (isRtl ? 'مجموعة مستوردة' : 'Imported Set'),
         topic: targetPreview.topic || targetPreview.title || 'ألماني',
-        grade: targetPreview.grade || undefined,
+        grade: targetPreview.grade || initialGrade || undefined,
         level: targetPreview.level || 'A1',
-        series: targetPreview.series || 'general',
-        edition: targetPreview.edition || undefined,
+        // FIX165 #12: creating from inside a folder inherits it when
+        // the pasted set carries no book of its own.
+        series:
+          targetPreview.series && targetPreview.series !== 'general'
+            ? targetPreview.series
+            : initialSeries || targetPreview.series || 'general',
+        edition:
+          targetPreview.edition ||
+          (initialSeries && (!targetPreview.series || targetPreview.series === 'general')
+            ? initialEdition
+            : undefined),
         difficulty: targetPreview.difficulty || 'medium',
         setKind: targetPreview.setKind,
+        // Army-learning #5: paste-import must keep what the parser kept —
+        // translations, verb linkage and folder/category identity.
+        ...(targetPreview.titleTranslations ? { titleTranslations: targetPreview.titleTranslations } : {}),
+        ...(targetPreview.topicTranslations ? { topicTranslations: targetPreview.topicTranslations } : {}),
+        ...(targetPreview.descriptionTranslations
+          ? { descriptionTranslations: targetPreview.descriptionTranslations }
+          : {}),
+        ...(targetPreview.category ? { category: targetPreview.category } : {}),
+        ...(targetPreview.verbIds?.length ? { verbIds: targetPreview.verbIds } : {}),
+        ...(targetPreview.basedOnBuiltinGroupId
+          ? { basedOnBuiltinGroupId: targetPreview.basedOnBuiltinGroupId }
+          : {}),
         contentOrigin: 'teacher_created',
         hasArticles: targetPreview.hasArticles,
         sentenceBuilderSupported: targetPreview.sentenceBuilderSupported,
@@ -502,7 +563,19 @@ export const LernstudioAiModal: React.FC<Props> = ({
 
       // Draft only — nothing is imported here. The teacher reviews/edits the
       // draft below and only handleSaveExtractedDraft imports it.
-      setExtractedDraft(draft);
+      // FIX165 #12: inherit the folder created from (draft book/grade
+      // selects still let the teacher change it before saving).
+      setDraftPipeText({});
+      setExtractedDraft({
+        ...draft,
+        ...(!draft.series || draft.series === 'general'
+          ? {
+              ...(initialSeries ? { series: initialSeries } : {}),
+              ...(initialSeries && initialEdition ? { edition: initialEdition } : {})
+            }
+          : {}),
+        ...(draft.grade ? {} : initialGrade ? { grade: initialGrade } : {})
+      });
       setExtractionWarnings(warnings);
     } catch (err: any) {
       if (isAiLogicQuotaError(err)) {
@@ -543,7 +616,7 @@ export const LernstudioAiModal: React.FC<Props> = ({
     setActiveTab('simple');
   };
 
-  const handleCopyVisionFallbackPrompt = () => {
+  const handleCopyVisionFallbackPrompt = async () => {
     const prompt = generateLernstudioPrompt({
       topic:
         grammarTopicInput.trim() ||
@@ -555,15 +628,23 @@ export const LernstudioAiModal: React.FC<Props> = ({
       teacherName: creatorTeacherName.trim() || defaultCreatorName || undefined,
       setMode: 'auto'
     });
-    navigator.clipboard.writeText(prompt);
-    setCopiedVisionFallbackPrompt(true);
-    setTimeout(() => setCopiedVisionFallbackPrompt(false), 2500);
+    try {
+      await navigator.clipboard.writeText(prompt);
+      setClipboardError(null);
+      setCopiedVisionFallbackPrompt(true);
+      setTimeout(() => setCopiedVisionFallbackPrompt(false), 2500);
+    } catch {
+      setCopiedVisionFallbackPrompt(false);
+      setClipboardError(
+        isRtl ? 'تعذّر النسخ التلقائي — انسخ البرومبت يدويًا.' : 'Automatic copy failed — copy the prompt manually.'
+      );
+    }
   };
 
   const handleUpdateDraftExercise = (idx: number, patch: Partial<GrammarExercise>) => {
     if (!extractedDraft?.grammarContent) return;
     const nextExercises = extractedDraft.grammarContent.exercises.map((ex, i) =>
-      i === idx ? { ...ex, ...patch } : ex
+      i === idx ? applyGrammarExerciseEdit(ex, patch) : ex
     );
     setExtractedDraft({
       ...extractedDraft,
@@ -625,7 +706,7 @@ export const LernstudioAiModal: React.FC<Props> = ({
       ...extractedDraft,
       grammarContent: {
         ...extractedDraft.grammarContent,
-        rules: extractedDraft.grammarContent.rules.map((r, i) => (i === idx ? { ...r, ...patch } : r))
+        rules: extractedDraft.grammarContent.rules.map((r, i) => (i === idx ? applyGrammarRuleEdit(r, patch) : r))
       }
     });
   };
@@ -661,7 +742,7 @@ export const LernstudioAiModal: React.FC<Props> = ({
       ...extractedDraft,
       grammarContent: {
         ...extractedDraft.grammarContent,
-        examples: extractedDraft.grammarContent.examples.map((ex, i) => (i === idx ? { ...ex, ...patch } : ex))
+        examples: extractedDraft.grammarContent.examples.map((ex, i) => (i === idx ? applyGrammarExampleEdit(ex, patch) : ex))
       }
     });
   };
@@ -713,6 +794,17 @@ export const LernstudioAiModal: React.FC<Props> = ({
 
   const handleSaveExtractedDraft = async () => {
     if (!extractedDraft) return;
+    // FIX165 #11: a cleared title/topic is a validation error, not a
+    // silent unnamed-set fallback at normalize time.
+    if (!extractedDraft.title.trim()) {
+      setExtractionError(isRtl ? 'يرجى إدخال عنوان المجموعة قبل الحفظ.' : 'Please enter a set title before saving.');
+      return;
+    }
+    const draftTopic = (extractedDraft.grammarContent?.grammarTopic || extractedDraft.topic || '').trim();
+    if (!draftTopic) {
+      setExtractionError(isRtl ? 'يرجى إدخال موضوع المجموعة قبل الحفظ.' : 'Please enter a set topic before saving.');
+      return;
+    }
     const resolvedTeacherName =
       creatorTeacherName.trim() ||
       extractedDraft.createdByTeacherName?.trim() ||
@@ -738,6 +830,35 @@ export const LernstudioAiModal: React.FC<Props> = ({
     const validExercises = (extractedDraft.grammarContent?.exercises || []).filter(
       (ex) => ex.question.trim() && ex.correctAnswer.trim()
     );
+    const validRules = (extractedDraft.grammarContent?.rules || []).filter(
+      (r) => r.title?.trim() || r.summaryAr?.trim()
+    );
+    const validExamples = (extractedDraft.grammarContent?.examples || []).filter((ex) =>
+      ex.german?.trim()
+    );
+    // FIX165 #11: incomplete grammar content drops only after a
+    // confirm naming the counts (mirrors the set editor).
+    const droppedGrammarBits: string[] = [];
+    const droppedExCount = (extractedDraft.grammarContent?.exercises.length || 0) - validExercises.length;
+    const droppedRuleCount = (extractedDraft.grammarContent?.rules.length || 0) - validRules.length;
+    const droppedExampleCount =
+      (extractedDraft.grammarContent?.examples.length || 0) - validExamples.length;
+    if (droppedExCount > 0)
+      droppedGrammarBits.push(isRtl ? `${droppedExCount} تمرين ناقص` : `${droppedExCount} incomplete exercise(s)`);
+    if (droppedRuleCount > 0)
+      droppedGrammarBits.push(isRtl ? `${droppedRuleCount} قاعدة ناقصة` : `${droppedRuleCount} incomplete rule(s)`);
+    if (droppedExampleCount > 0)
+      droppedGrammarBits.push(isRtl ? `${droppedExampleCount} مثال ناقص` : `${droppedExampleCount} incomplete example(s)`);
+    if (
+      droppedGrammarBits.length > 0 &&
+      !(await inAppConfirm(
+        isRtl
+          ? `فيه ${droppedGrammarBits.join(' و')} (بدون سؤال/إجابة أو نص) وهيتحذف عند الحفظ. تكمل الحفظ؟`
+          : `${droppedGrammarBits.join(', ')} will be removed on save. Continue?`
+      ))
+    ) {
+      return;
+    }
     const gc = extractedDraft.grammarContent;
     const hasGrammarContent = Boolean(
       gc &&
@@ -760,10 +881,15 @@ export const LernstudioAiModal: React.FC<Props> = ({
     // Grammar is normalised only when the draft actually has grammar
     // content — a pure vocab/verb set keeps grammarContent undefined
     // (no phantom empty grammar object attached to it).
-    const normalizedGrammar = extractedDraft.grammarContent
+    // FIX165 #11: gate on hasGrammarContent itself — an all-empty
+    // grammar object must not attach a phantom grammarContent.
+    const normalizedGrammar =
+      extractedDraft.grammarContent && hasGrammarContent
       ? normalizeGrammarContent(
           {
             ...extractedDraft.grammarContent,
+            rules: validRules,
+            examples: validExamples,
             exercises: validExercises,
             origin: 'teacher_created'
           },
@@ -773,12 +899,23 @@ export const LernstudioAiModal: React.FC<Props> = ({
         )
       : undefined;
 
+    // FIX165-I: teacher edits may have removed all items/exercises
+    // — re-derive the kind from the final content at save.
+    const finalKind = resolveSetKindFromContent(
+      extractedDraft.setKind,
+      validItems,
+      hasGrammarContent
+    );
     const finalSet = stripHeavyGrammarMediaForSync(
       normalizeLernstudioSet({
         ...extractedDraft,
         ...(resolvedTeacherName ? { createdByTeacherName: resolvedTeacherName } : {}),
+        setKind: finalKind,
         items: validItems,
-        grammarContent: normalizedGrammar,
+        grammarContent:
+          hasGrammarContent && finalKind !== 'vocab' && finalKind !== 'verb_group'
+            ? normalizedGrammar
+            : undefined,
         contentOrigin: 'teacher_created',
         updatedAt: Date.now()
       })
@@ -795,11 +932,33 @@ export const LernstudioAiModal: React.FC<Props> = ({
     return 'كلمات ومفردات (Vocab)';
   };
 
+  // Army23: closing with unsaved paste/draft/pages must confirm discard.
+  const handleRequestClose = async () => {
+    const hasUnsaved =
+      Boolean(pastedJson.trim()) ||
+      Boolean(extractedDraft) ||
+      uploadedPages.length > 0 ||
+      // Army23 #2: closing mid-extraction burns the quota call and
+      // loses the draft — warn even if pages were cleared meanwhile.
+      isExtractingImages;
+    if (
+      hasUnsaved &&
+      !(await inAppConfirm(
+        isRtl
+          ? 'فيه محتوى لسه ما اتحفظش (كود ملصوق / صور / مسودة مستخرجة). تخرج وتفقده؟'
+          : 'There is unsaved content (pasted code / pages / extracted draft). Leave and discard it?'
+      ))
+    ) {
+      return;
+    }
+    onClose();
+  };
+
   return (
     <DrillInPageShell
       pageId="lernstudio-set-ai"
       title={isRtl ? 'إضافة مجموعة بالذكاء الاصطناعي' : 'Smart AI Learning Set'}
-      onBack={onClose}
+      onBack={() => void handleRequestClose()}
       backLabel={isRtl ? 'رجوع' : language === 'de' ? 'Zurück' : 'Back'}
       width="narrow"
       dir={isRtl ? 'rtl' : 'ltr'}
@@ -808,6 +967,12 @@ export const LernstudioAiModal: React.FC<Props> = ({
 
         {/* Body Content */}
         <div className="p-4 sm:p-6 overflow-y-auto space-y-5 flex-1">
+          {clipboardError && (
+            <div role="alert" className="p-3 bg-red-500/10 border border-red-500/30 text-red-600 dark:text-red-400 rounded-xl text-xs font-bold flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{clipboardError}</span>
+            </div>
+          )}
           {activeTab === 'simple' && (
             <div className="space-y-5">
               {/* STEP 1: Copy Smart Prompt */}
@@ -923,6 +1088,30 @@ export const LernstudioAiModal: React.FC<Props> = ({
                         ? ` · ${parsedPreview.grammarContent.rules.length} ${isRtl ? 'قواعد' : 'rules'} · ${parsedPreview.grammarContent.exercises.length} ${isRtl ? 'تمارين قواعد' : 'exercises'}`
                         : ''}
                     </div>
+                  </div>
+                )}
+
+                {/* FIX165 #1: import warnings (truncation caps, dropped
+                    items, missing article/plural...) were computed but
+                    never rendered — show them before the teacher saves. */}
+                {validationInfo && (validationInfo.warnings.length > 0 || validationInfo.repairedCount > 0) && (
+                  <div className="p-3 bg-amber-500/10 border border-amber-500/30 rounded-xl text-[11px] text-amber-800 dark:text-amber-200 space-y-1">
+                    <span className="font-black flex items-center gap-1">
+                      <AlertTriangle className="w-3.5 h-3.5" />
+                      <span>{isRtl ? 'تنبيهات الاستيراد:' : 'Import Warnings:'}</span>
+                    </span>
+                    <ul className="list-disc list-inside space-y-0.5">
+                      {validationInfo.warnings.map((w, i) => (
+                        <li key={i}>{w}</li>
+                      ))}
+                      {validationInfo.repairedCount > 0 && (
+                        <li>
+                          {isRtl
+                            ? `تم إصلاح ${validationInfo.repairedCount} عنصر تلقائياً أثناء الاستيراد.`
+                            : `${validationInfo.repairedCount} item(s) were auto-repaired during import.`}
+                        </li>
+                      )}
+                    </ul>
                   </div>
                 )}
 
@@ -1779,15 +1968,12 @@ export const LernstudioAiModal: React.FC<Props> = ({
                                 </label>
                                 <input
                                   type="text"
-                                  value={(ex.options || []).join(' | ')}
-                                  onChange={(e) =>
-                                    handleUpdateDraftExercise(idx, {
-                                      options: e.target.value
-                                        .split('|')
-                                        .map((s) => s.trim())
-                                        .filter(Boolean)
-                                    })
-                                  }
+                                  value={draftPipeText[`${ex.id}:options`] ?? (ex.options || []).join(' | ')}
+                                  onChange={(e) => {
+                                    const raw = e.target.value;
+                                    setDraftPipeText((prev) => ({ ...prev, [`${ex.id}:options`]: raw }));
+                                    handleUpdateDraftExercise(idx, { options: parseGrammarOptionsText(raw) });
+                                  }}
                                   dir="ltr"
                                   placeholder="habe | hast | hat"
                                   className="w-full px-2 py-1 rounded-lg border border-surface-border bg-surface-hover text-xs"
@@ -1802,15 +1988,12 @@ export const LernstudioAiModal: React.FC<Props> = ({
                                 </label>
                                 <input
                                   type="text"
-                                  value={(ex.tokens || []).join(' | ')}
-                                  onChange={(e) =>
-                                    handleUpdateDraftExercise(idx, {
-                                      tokens: e.target.value
-                                        .split('|')
-                                        .map((s) => s.trim())
-                                        .filter(Boolean)
-                                    })
-                                  }
+                                  value={draftPipeText[`${ex.id}:tokens`] ?? (ex.tokens || []).join(' | ')}
+                                  onChange={(e) => {
+                                    const raw = e.target.value;
+                                    setDraftPipeText((prev) => ({ ...prev, [`${ex.id}:tokens`]: raw }));
+                                    handleUpdateDraftExercise(idx, { tokens: parseGrammarOptionsText(raw) });
+                                  }}
                                   dir="ltr"
                                   placeholder="Ich | gehe | heute | ins | Kino."
                                   className="w-full px-2 py-1 rounded-lg border border-surface-border bg-surface-hover text-xs"
@@ -1824,15 +2007,12 @@ export const LernstudioAiModal: React.FC<Props> = ({
                               </label>
                               <input
                                 type="text"
-                                value={(ex.acceptedAnswers || []).join(' | ')}
-                                onChange={(e) =>
-                                  handleUpdateDraftExercise(idx, {
-                                    acceptedAnswers: e.target.value
-                                      .split('|')
-                                      .map((s) => s.trim())
-                                      .filter(Boolean)
-                                  })
-                                }
+                                value={draftPipeText[`${ex.id}:acceptedAnswers`] ?? (ex.acceptedAnswers || []).join(' | ')}
+                                onChange={(e) => {
+                                  const raw = e.target.value;
+                                  setDraftPipeText((prev) => ({ ...prev, [`${ex.id}:acceptedAnswers`]: raw }));
+                                  handleUpdateDraftExercise(idx, { acceptedAnswers: parseGrammarOptionsText(raw) });
+                                }}
                                 dir="ltr"
                                 placeholder="alternative answer 1 | variant 2"
                                 className="w-full px-2 py-1 rounded-lg border border-surface-border bg-surface-hover text-xs"

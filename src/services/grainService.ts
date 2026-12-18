@@ -57,6 +57,7 @@ import { clearGrainCardCache } from './grainCardCache';
 import { auth } from '../shared/firebaseCloudSync';
 import { isAndroidNativePlatform } from '../shared/googleCredentialAuthPlugin';
 import {
+  getCompleteProviderUrls,
   resolveRecordingUrlWithMirror,
   type RecordingMirror
 } from '../shared/recordingMirrors';
@@ -97,6 +98,8 @@ export interface GrainIntegrationMetaState {
   grainUserId: string | null;
   tokenName: string | null;
   lastSuccessfulSyncAt: string | null;
+  /** Transient (never persisted): disconnectGrainAccount result. */
+  vaultCleared?: boolean;
   lastError: string | null;
   lastErrorCode: string | null;
   lastProbeRecordingsCount?: number | null;
@@ -1072,26 +1075,63 @@ export async function saveGrainPersonalToken(rawToken: string): Promise<{
 export async function disconnectGrainAccount(): Promise<GrainIntegrationMetaState> {
   const runtime = detectGrainRuntime();
   clearEphemeralTranscriptCache();
-  // Cached AI card options belong to this Grain account's recordings;
-  // disconnecting wipes them with the discovered list below.
-  clearGrainCardCache();
   cachedWebLoopbackSessionToken = null;
 
+  // calendar #1: only a CONFIRMED durable server delete may be
+  // reported as "credentials cleared". The proxy answers 503
+  // disconnected:false when the token delete is not durable; a
+  // network failure means the token may never have been deleted.
+  let vaultCleared = false;
+  let disconnectError: string | null = null;
   try {
     if (grainServiceTestAdapter?.disconnect) {
       await grainServiceTestAdapter.disconnect();
+      vaultCleared = true;
     } else if (runtime === 'electron' && typeof window !== 'undefined' && (window as any).electronBridge?.grain) {
       await (window as any).electronBridge.grain.disconnect();
+      vaultCleared = true;
     } else if (runtime === 'android') {
       await invokeAndroidGrainDisconnect();
+      vaultCleared = true;
     } else if (runtime === 'web' && typeof fetch === 'function') {
       const headers = await buildWebProxyAuthHeaders();
-      await fetch('/api/grain/disconnect', { method: 'POST', headers, signal: grainFetchTimeoutSignal() });
+      const res = await fetch('/api/grain/disconnect', { method: 'POST', headers, signal: grainFetchTimeoutSignal() });
+      let body: any = null;
+      try {
+        body = await res.json();
+      } catch {
+        body = null;
+      }
+      if (res.ok && body?.disconnected !== false) {
+        vaultCleared = true;
+      } else {
+        disconnectError =
+          (typeof body?.error === 'string' && body.error) ||
+          'Disconnect was not saved on the server — the saved Grain token may still exist. Please retry disconnect.';
+      }
+    } else {
+      // No remote vault in this runtime: local cleanup is the whole job.
+      vaultCleared = true;
     }
-  } catch {
-    // Proceed with local cleanup even if remote disconnect fails
+  } catch (err: any) {
+    disconnectError =
+      err?.message ||
+      'Disconnect failed — the saved Grain token may still exist on the server. Please retry disconnect.';
   }
 
+  if (!vaultCleared) {
+    // Keep the connected state (and the discovered list) visible so
+    // the teacher retries; never toast a false "cleared".
+    const state = saveGrainIntegrationMeta({
+      lastError: disconnectError,
+      lastErrorCode: 'DISCONNECT_NOT_SAVED'
+    });
+    return { ...state, vaultCleared: false };
+  }
+
+  // Cached AI card options belong to this Grain account's recordings;
+  // disconnecting wipes them with the discovered list below.
+  clearGrainCardCache();
   inMemoryDiscoveredRecordingsFallback = [];
   if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
     try {
@@ -1102,7 +1142,7 @@ export async function disconnectGrainAccount(): Promise<GrainIntegrationMetaStat
     }
   }
 
-  return saveGrainIntegrationMeta({
+  const state = saveGrainIntegrationMeta({
     enabled: true,
     connected: false,
     hasToken: false,
@@ -1115,6 +1155,7 @@ export async function disconnectGrainAccount(): Promise<GrainIntegrationMetaStat
     lastErrorCode: null,
     capabilities: createDefaultCapabilityReport()
   });
+  return { ...state, vaultCleared: true };
 }
 
 const GRAIN_UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -2733,7 +2774,23 @@ export function recordConfirmedGrainGroupLearning(options: {
       // roster snapshot is shared across the group's slots.
       return studentIds.length > 0 ? { ...item, studentIds } : item;
     }
+    // FIX165-I P2-3: append the correction only to prev-group records
+    // at the corrected weekday/time slot — appending to every slot
+    // penalized slots the teacher never corrected (multi-slot groups).
     if (prevSuggestedGroupId && item.groupId === prevSuggestedGroupId) {
+      const itemDay = item.lessonWeekday ?? item.recordingDayOfWeek;
+      const itemMin =
+        parseTimeHmToMinutes(item.lessonScheduledStartTime) ??
+        parseTimeHmToMinutes(item.recordingStartTime);
+      const correctedMin = lessonParsed.valid
+        ? lessonParsed.minutesOfDay
+        : parseTimeHmToMinutes(lessonScheduledStartTime);
+      const sameSlot =
+        (itemDay === lessonWeekday || itemDay === recDayOfWeek) &&
+        itemMin !== null &&
+        correctedMin !== null &&
+        Math.abs(itemMin - correctedMin) <= 55;
+      if (!sameSlot) return item;
       const itemHistory = item.correctionHistory || [];
       return {
         ...item,
@@ -2880,8 +2937,19 @@ export function evaluateGroupLearningBoostForCandidate(options: {
     return max;
   }, 0);
 
+  // FIX165-I P2-3: one correction lives on both the chosen-group
+  // record and the prev-group record — count distinct corrections,
+  // not records, so a single correction is -14, not the -24 cap.
+  const distinctCorrectionsAway = new Set<string>();
+  for (const r of correctedAwayRecords) {
+    for (const c of r.correctionHistory || []) {
+      if (c.previousSuggestedGroupId === groupId && c.chosenGroupId !== groupId) {
+        distinctCorrectionsAway.add(`${c.correctedAt}::${c.previousSuggestedGroupId}::${c.chosenLessonId}`);
+      }
+    }
+  }
   const wasCorrectedAway =
-    correctedAwayRecords.length > 0 && latestCorrectionAwayMs >= latestConfirmationMs;
+    distinctCorrectionsAway.size > 0 && latestCorrectionAwayMs >= latestConfirmationMs;
 
   if (confirmedForGroup.length > 0 && !wasCorrectedAway) {
     // 1. Check Recurring Weekday + Start-Time slot alignment with previous teacher confirmations for this group.id
@@ -2978,7 +3046,7 @@ export function evaluateGroupLearningBoostForCandidate(options: {
   }
 
   if (wasCorrectedAway) {
-    boost -= Math.min(24, correctedAwayRecords.length * 14);
+    boost -= Math.min(24, distinctCorrectionsAway.size * 14);
     learnedRecurringRuleId = undefined;
     reasons.push(
       'Smart Group Learning: teacher previously corrected and reassigned this time slot to another group'
@@ -3443,34 +3511,36 @@ export function evaluateRecordingMatchAgainstLessons(
 
   // Check if already linked to any non-deleted lesson
   const activeLessons = (lessons || []).filter((l) => l && !l.deleted && l.status !== 'cancelled');
-  const alreadyLinkedLesson = activeLessons.find((l) => {
-    const r1 = (l.recordingLink || l.report?.recordingLink || '').trim();
-    const r2 = (l.recordingLink2 || l.report?.recordingLink2 || '').trim();
-    const gId1 = l.grainMeta?.recordingId;
-    const gId2 = l.grainMeta?.recordingIdPart2;
-    return (
-      (r1 && r1 === cleanRecUrl) ||
-      (r2 && r2 === cleanRecUrl) ||
-      (gId1 && gId1 === recording.id) ||
-      (gId2 && gId2 === recording.id)
-    );
-  });
+  // FIX165-I P3-5: grainMeta lives on the lesson AND/OR its report,
+  // and may carry only the URL — check both metas, ids and URLs.
+  const lessonLinksRecording = (l: Lesson): boolean => {
+    const urls = [
+      l.recordingLink,
+      l.report?.recordingLink,
+      l.recordingLink2,
+      l.report?.recordingLink2,
+      l.grainMeta?.recordingUrl,
+      l.grainMeta?.recordingUrlPart2,
+      l.report?.grainMeta?.recordingUrl,
+      l.report?.grainMeta?.recordingUrlPart2
+    ].map((u) => String(u || '').trim());
+    const ids = [
+      l.grainMeta?.recordingId,
+      l.grainMeta?.recordingIdPart2,
+      l.report?.grainMeta?.recordingId,
+      l.report?.grainMeta?.recordingIdPart2
+    ];
+    return urls.includes(cleanRecUrl) || ids.includes(recording.id);
+  };
+  const alreadyLinkedLesson = activeLessons.find(lessonLinksRecording);
 
   // Review20 #2: a recording already linked to a lesson that was later
   // cancelled (or deleted) stays blocked — it must never be re-matched to
   // another active lesson. An active link (teacher re-assigned it) wins.
   if (!alreadyLinkedLesson) {
-    const cancelledLinkedLesson = (lessons || []).find((l) => {
-      if (!l || (!l.deleted && l.status !== 'cancelled')) return false;
-      const r1 = (l.recordingLink || l.report?.recordingLink || '').trim();
-      const r2 = (l.recordingLink2 || l.report?.recordingLink2 || '').trim();
-      return (
-        (r1 && r1 === cleanRecUrl) ||
-        (r2 && r2 === cleanRecUrl) ||
-        l.grainMeta?.recordingId === recording.id ||
-        l.grainMeta?.recordingIdPart2 === recording.id
-      );
-    });
+    const cancelledLinkedLesson = (lessons || []).find(
+      (l) => l && (l.deleted || l.status === 'cancelled') && lessonLinksRecording(l)
+    );
     if (cancelledLinkedLesson) {
       return {
         ...recording,
@@ -4083,9 +4153,15 @@ export function evaluateRecordingMatchAgainstLessons(
     // evidence). A manual, legacy, or unconfirmed link has no such
     // candidate and reports 0/low with no evidence instead of 100/high.
     const ownCandidate = candidates.find((c) => c.lessonId === alreadyLinkedLesson.id);
+    // CROSS165-X4: same report-level grainMeta blind spot FIX165-I
+    // P3-5 closed in lessonLinksRecording — a part-2 link carried
+    // only by report.grainMeta (id or URL) was reported as part 1.
     const isLinkedInPart2 =
       (alreadyLinkedLesson.recordingLink2 || alreadyLinkedLesson.report?.recordingLink2 || '').trim() === cleanRecUrl ||
-      alreadyLinkedLesson.grainMeta?.recordingIdPart2 === recording.id;
+      alreadyLinkedLesson.grainMeta?.recordingIdPart2 === recording.id ||
+      alreadyLinkedLesson.report?.grainMeta?.recordingIdPart2 === recording.id ||
+      String(alreadyLinkedLesson.grainMeta?.recordingUrlPart2 || '').trim() === cleanRecUrl ||
+      String(alreadyLinkedLesson.report?.grainMeta?.recordingUrlPart2 || '').trim() === cleanRecUrl;
     const partSlot: 'part1' | 'part2' = isLinkedInPart2 ? 'part2' : 'part1';
     const statuses: GrainWorkflowStatusBadge[] = [
       ...(alreadyLinkedLesson.grainMeta?.matchedAutomatically ? (['automatically_matched'] as const) : []),
@@ -4481,7 +4557,12 @@ export function detectGrainTwoPartRecordingPairs(options: {
   const { recordings, lessons, groups } = options;
   const cfg = normalizePart2DetectionConfig(options.part2Config);
   const activeLessons = (lessons || []).filter((l) => l && !l.deleted && l.status !== 'cancelled');
-  const activeGroups = (groups || []).filter((g) => g && !g.deleted);
+  // FIX165-I P3-6: archived groups never acquire auto-matched part 2s
+  // via pairing (mirrors the evaluator's archived exclusion).
+  const activeGroups = (groups || []).filter((g) => g && !g.deleted && g.status !== 'archived');
+  const inactiveGroupIds = new Set(
+    (groups || []).filter((g) => g && (g.deleted || g.status === 'archived')).map((g) => g.id)
+  );
 
   const byId = new Map<string, GrainDiscoveredRecording>();
   for (const r of recordings || []) {
@@ -4526,6 +4607,7 @@ export function detectGrainTwoPartRecordingPairs(options: {
   for (const lesson of activeLessons) {
     // Offline (in-person) lessons have no recording: never pair a Part 2 to them.
     if (lesson.type === 'offline') continue;
+    if (lesson.groupId && inactiveGroupIds.has(lesson.groupId)) continue;
     const lessonTime = parseLessonDateTimeMinutes(lesson.date, lesson.time);
     if (!lessonTime.valid) continue;
 
@@ -4545,8 +4627,11 @@ export function detectGrainTwoPartRecordingPairs(options: {
     }
 
     // Also check if the lesson already has Part 1 stored in `lesson.grainMeta` (even if only Part 2 is in the current batch)
-    const existingPart1Id = lesson.grainMeta?.recordingId;
-    const existingPart1Timestamp = lesson.grainMeta?.startTimestamp;
+    // CROSS165-X4: part 1 may live only in report.grainMeta (the
+    // P3-5 shape) — without the fallback a lone part 2 never pairs.
+    const existingPart1Id = lesson.grainMeta?.recordingId || lesson.report?.grainMeta?.recordingId;
+    const existingPart1Timestamp =
+      lesson.grainMeta?.startTimestamp || lesson.report?.grainMeta?.startTimestamp;
 
     // Sort chronologically by start timestamp so order of import (Part 2 before Part 1 or vice-versa) does not matter!
     lessonRecordings.sort((a, b) => {
@@ -6220,6 +6305,29 @@ export function syncGrainRecordingsIncrementally(
 /** Review16 #16: page cap for a normal incremental sync vs "Import all pages". */
 export const GRAIN_INCREMENTAL_MAX_PAGES = 20;
 export const GRAIN_FULL_IMPORT_MAX_PAGES = 500;
+export type GrainSyncTruncationReason =
+  | 'page-cap'
+  | 'repeat-cursor'
+  | 'minimal-payload-filter-dropped';
+
+/**
+ * Review20 army20 #5 / calendar #3: whether a finished sync may
+ * advance `lastSuccessfulSyncAt`. Only a complete, unfiltered sweep
+ * may: a truncated sweep (page cap with a live cursor, a repeating
+ * cursor, or the minimal-payload fallback that dropped the date
+ * filter) never saw the newest recordings — Grain lists oldest-first,
+ * so the cap cuts exactly those — and a filtered run (import-from-date
+ * / title search) never covered the incremental window. Advancing the
+ * watermark in either case makes the next window skip recordings that
+ * were never fetched, silently and self-perpetuatingly.
+ */
+export function grainSyncMayAdvanceWatermark(args: {
+  truncated?: boolean;
+  filtered?: boolean;
+}): boolean {
+  return !args.truncated && !args.filtered;
+}
+
 export function resolveGrainSyncMaxPages(forceFull?: boolean, maxPages?: number): number {
   if (forceFull) {
     return Math.min(GRAIN_FULL_IMPORT_MAX_PAGES, Math.max(1, maxPages || GRAIN_FULL_IMPORT_MAX_PAGES));
@@ -6255,6 +6363,9 @@ async function syncGrainRecordingsIncrementallyInner(options: {
   newCount: number;
   lessonPatches?: Record<string, Partial<Lesson>>;
   autoMatchedLessonIds?: string[];
+  /** True when paging ended with recordings still unfetched (army20 #5). */
+  truncated?: boolean;
+  truncationReason?: GrainSyncTruncationReason;
   error?: string;
   errorCode?: string;
 }> {
@@ -6323,6 +6434,11 @@ async function syncGrainRecordingsIncrementallyInner(options: {
   // minimal. The date window is the last thing surrendered.
   let payloadMode: 'full' | 'filter_only' | 'minimal' = 'full';
   const fetchedRaw: any[] = [];
+  // army20 #5: a sweep that ends with a live cursor (cap hit, repeat
+  // cursor) or that surrendered its date filter (minimal payload) is
+  // truncated — it must say so and must not advance the watermark.
+  let truncationReason: GrainSyncTruncationReason | undefined;
+  const filteredRun = Boolean(options.afterDatetime || options.beforeDatetime || options.titleSearch);
 
   for (let page = 0; page < maxPages; page++) {
     if (options.signal?.aborted) {
@@ -6366,8 +6482,13 @@ async function syncGrainRecordingsIncrementallyInner(options: {
       });
     }
     if (!res.ok && page === 0 && payloadMode === 'filter_only') {
-      // Last resort: documented minimal "{}" request.
+      // Last resort: documented minimal "{}" request. Dropping a real
+      // filter turns this into an unfiltered oldest-first sweep whose
+      // cap can cut the newest recordings: mark it truncated.
       payloadMode = 'minimal';
+      if (Object.keys(filter).length > 0) {
+        truncationReason = 'minimal-payload-filter-dropped';
+      }
       res = await executeScopedGrainOperation({
         operation: 'list_recordings',
         signal: options.signal,
@@ -6420,11 +6541,22 @@ async function syncGrainRecordingsIncrementallyInner(options: {
 
     const rawNextCursor = res.data?.cursor ?? res.data?.next_cursor;
     const nextCursor = typeof rawNextCursor === 'string' ? rawNextCursor.trim() : '';
-    // A repeating cursor would page forever on a full import — stop.
-    if (nextCursor && seenCursors.has(nextCursor)) break;
+    // A repeating cursor would page forever on a full import — stop,
+    // but say the sweep is truncated: recordings past it never arrived.
+    if (nextCursor && seenCursors.has(nextCursor)) {
+      truncationReason = truncationReason || 'repeat-cursor';
+      break;
+    }
     if (nextCursor) seenCursors.add(nextCursor);
-    if (nextCursor && pageItems.length > 0) {
+    if (nextCursor) {
+      // An empty page carrying a cursor is a pagination quirk, not the
+      // end: keep paging (the seen-cursor guard bounds a stuck cursor).
       cursor = nextCursor;
+      if (page === maxPages - 1) {
+        // Cap hit with a live cursor: the newest recordings (last
+        // pages, oldest-first listing) were never fetched.
+        truncationReason = truncationReason || 'page-cap';
+      }
     } else {
       break;
     }
@@ -6712,11 +6844,19 @@ async function syncGrainRecordingsIncrementallyInner(options: {
     // Non-fatal match trace persistence
   }
 
+  const truncated = Boolean(truncationReason);
   saveGrainIntegrationMeta({
     connected: true,
-    lastSuccessfulSyncAt: nowIso,
-    lastError: null,
-    lastErrorCode: null
+    // army20 #5: only a complete unfiltered sweep advances the
+    // watermark; a truncated/filtered run keeps the previous one so
+    // the next incremental window still covers the unfetched tail.
+    ...(grainSyncMayAdvanceWatermark({ truncated, filtered: filteredRun })
+      ? { lastSuccessfulSyncAt: nowIso }
+      : {}),
+    lastError: truncated
+      ? 'Grain sync incomplete: not all recordings were fetched. Use "Import all pages" or "Import from date".'
+      : null,
+    lastErrorCode: truncated ? 'SYNC_TRUNCATED' : null
   });
 
   return {
@@ -6724,7 +6864,8 @@ async function syncGrainRecordingsIncrementallyInner(options: {
     recordings: mergedList.filter((r) => !r.removedFromLibrary),
     newCount,
     lessonPatches: finalLessonPatches,
-    autoMatchedLessonIds
+    autoMatchedLessonIds,
+    ...(truncated ? { truncated: true, truncationReason } : {})
   };
 }
 
@@ -7305,6 +7446,21 @@ export async function generateEducationalDraftForRecording(
      * built from one half of the lesson only.
      */
     pairedRecording?: GrainDiscoveredRecording | null;
+    /**
+     * Any FURTHER parts of the same lesson beyond primary + paired
+     * (part 3+ after another Zoom cut, Abdo 2026-12-18 «إعادة بناء
+     * الهومورك»): every part's summary/sections/transcript feed the
+     * single AI call, ordered part 1 -> part 2 -> later parts.
+     */
+    additionalRecordings?: GrainDiscoveredRecording[];
+    /**
+     * Regenerate (Abdo 2026-12-18): bypass the in-memory composed-
+     * summary cache read so the AI really re-runs even when the
+     * material is byte-identical (the old options may have been built
+     * from part 1 only / a stale card). The fresh result overwrites
+     * the cache entry. One AI call, no retries.
+     */
+    forceRegenerate?: boolean;
     /** Injected text generator (tests); defaults to the AI Logic call. */
     generateText?: LectureSummaryGenerateText;
     /** Aborts the Grain fetches and, crucially, stops the Gemini
@@ -7326,12 +7482,18 @@ export async function generateEducationalDraftForRecording(
   // lesson — the homework is usually assigned in part 2.
   const partOrder = (r: GrainDiscoveredRecording): number =>
     r.detectedPartSlot === 'part1' ? 0 : r.detectedPartSlot === 'part2' ? 2 : 1;
+  const seenRecordingIds = new Set<string>();
   const orderedRecordings = [
     recording,
-    ...(options?.pairedRecording && options.pairedRecording.id !== recording.id
-      ? [options.pairedRecording]
-      : [])
-  ].sort(
+    ...(options?.pairedRecording ? [options.pairedRecording] : []),
+    ...(options?.additionalRecordings || [])
+  ]
+    .filter((r) => {
+      if (!r?.id || seenRecordingIds.has(r.id)) return false;
+      seenRecordingIds.add(r.id);
+      return true;
+    })
+    .sort(
     (a, b) =>
       partOrder(a) - partOrder(b) ||
       String(a.startDatetime || '').localeCompare(String(b.startDatetime || ''))
@@ -7551,7 +7713,9 @@ export async function generateEducationalDraftForRecording(
         participants,
         evaluations
       });
-      const cached = composedSummaryCache.get(summaryKey);
+      const cached = options?.forceRegenerate
+        ? undefined
+        : composedSummaryCache.get(summaryKey);
       if (cached !== undefined) {
         draft.composedSummary = cached.summary;
         draft.composedSummarySource = cached.source;
@@ -7870,19 +8034,59 @@ export function buildMultiLessonParentReportData(options: {
     let verifiedUrl2: string | undefined;
     let excludedStatus: GrainShareAccessClassification | undefined;
 
+    // Review20 army20 #1: a COMPLETE mirror satisfies inclusion even
+    // when the Grain link itself is not public-verified — the same rule
+    // the single-lesson report and the portal publisher already apply.
+    // The mirror only stands in for THIS slot's recording: an empty /
+    // Zoom-join field, or a field holding the slot's own Grain URL (or
+    // no stored Grain URL to contradict it). A different Grain URL
+    // pasted into the field keeps its own gate and is never replaced.
+    const completeMirrorUrl = (
+      grainId: string | undefined,
+      rawLink: string,
+      storedGrainUrl: string | undefined
+    ): string | undefined => {
+      const id = String(grainId || '').trim();
+      if (!id || !options.recordingMirrors) return undefined;
+      const stored = String(storedGrainUrl || '').trim();
+      const standsForSlot =
+        !rawLink || !!normalizeZoomMeetingUrl(rawLink) || !stored || rawLink === stored;
+      if (!standsForSlot) return undefined;
+      const urls = getCompleteProviderUrls(options.recordingMirrors.get(id));
+      const ordered =
+        options.primaryProvider === 'dailymotion'
+          ? [urls.dailymotion, urls.youtube, urls.telegram]
+          : [urls.youtube, urls.dailymotion, urls.telegram];
+      return ordered.find(Boolean);
+    };
+    const grainId1 = lesson.grainMeta?.recordingId || lesson.report?.grainMeta?.recordingId;
+    const grainId2 =
+      lesson.grainMeta?.recordingIdPart2 || lesson.report?.grainMeta?.recordingIdPart2;
+    const grainUrl1 = lesson.grainMeta?.recordingUrl || lesson.report?.grainMeta?.recordingUrl;
+    const grainUrl2 =
+      lesson.grainMeta?.recordingUrlPart2 || lesson.report?.grainMeta?.recordingUrlPart2;
+    const mirrorUrl1 = completeMirrorUrl(grainId1, rawLink1, grainUrl1);
+    const mirrorUrl2 = completeMirrorUrl(grainId2, rawLink2, grainUrl2);
+
     if (rawLink1) {
       if (normalizeZoomMeetingUrl(rawLink1)) {
-        excludedStatus = 'link_unavailable';
-        nonPublicWarnings.push({
-          lessonId: lesson.id,
-          lessonDate: lesson.date,
-          lessonTitle: lesson.title || lesson.groupName,
-          classification: 'link_unavailable'
-        });
+        if (mirrorUrl1) {
+          verifiedUrl1 = mirrorUrl1;
+        } else {
+          excludedStatus = 'link_unavailable';
+          nonPublicWarnings.push({
+            lessonId: lesson.id,
+            lessonDate: lesson.date,
+            lessonTitle: lesson.title || lesson.groupName,
+            classification: 'link_unavailable'
+          });
+        }
       } else if (isGrainRecordingUrl(rawLink1)) {
         const cls1 = getLessonRecordingShareClassification(lesson, 'recordingLink', discovered);
         if (isParentReadyPublicGrainLink(rawLink1, cls1)) {
           verifiedUrl1 = rawLink1;
+        } else if (mirrorUrl1) {
+          verifiedUrl1 = mirrorUrl1;
         } else {
           excludedStatus = cls1;
           nonPublicWarnings.push({
@@ -7894,7 +8098,13 @@ export function buildMultiLessonParentReportData(options: {
         }
       } else if (!/\/_\/public-api\/|\/transcript(\/|$)|\.(mp4|webm)(\?|$)/i.test(rawLink1)) {
         verifiedUrl1 = rawLink1;
+      } else if (mirrorUrl1) {
+        verifiedUrl1 = mirrorUrl1;
       }
+    } else if (mirrorUrl1) {
+      // Slot known only by grainMeta.recordingId (no URL anywhere):
+      // the complete mirror is still the recording.
+      verifiedUrl1 = mirrorUrl1;
     }
 
     if (rawLink2 && !normalizeZoomMeetingUrl(rawLink2)) {
@@ -7902,32 +8112,38 @@ export function buildMultiLessonParentReportData(options: {
         const cls2 = getLessonRecordingShareClassification(lesson, 'recordingLink2', discovered);
         if (isParentReadyPublicGrainLink(rawLink2, cls2)) {
           verifiedUrl2 = rawLink2;
+        } else if (mirrorUrl2) {
+          verifiedUrl2 = mirrorUrl2;
         } else if (!excludedStatus) {
           excludedStatus = cls2;
         }
       } else if (!/\/_\/public-api\/|\/transcript(\/|$)|\.(mp4|webm)(\?|$)/i.test(rawLink2)) {
         verifiedUrl2 = rawLink2;
+      } else if (mirrorUrl2) {
+        verifiedUrl2 = mirrorUrl2;
       }
+    } else if (mirrorUrl2) {
+      verifiedUrl2 = mirrorUrl2;
     }
 
     // Grain -> YouTube mirror (2026-12-05): swap a verified Grain link
-    // for its complete mirror's YouTube URL. The inclusion decision
-    // above is unchanged — a non-public Grain link stays excluded even
-    // when a mirror exists; the swap only changes the URL that is sent.
-    if (verifiedUrl1) {
+    // for its complete mirror's provider URL (primary-resolved). A
+    // non-public Grain link with a complete mirror already entered via
+    // mirrorUrl1/2 above; without a mirror it stays excluded.
+    if (verifiedUrl1 && verifiedUrl1 !== mirrorUrl1) {
       verifiedUrl1 = resolveRecordingUrlWithMirror({
         currentUrl: verifiedUrl1,
-        grainRecordingUrl: lesson.grainMeta?.recordingUrl,
-        grainRecordingId: lesson.grainMeta?.recordingId,
+        grainRecordingUrl: grainUrl1,
+        grainRecordingId: grainId1,
         mirrors: options.recordingMirrors,
         primaryProvider: options.primaryProvider
       });
     }
-    if (verifiedUrl2) {
+    if (verifiedUrl2 && verifiedUrl2 !== mirrorUrl2) {
       verifiedUrl2 = resolveRecordingUrlWithMirror({
         currentUrl: verifiedUrl2,
-        grainRecordingUrl: lesson.grainMeta?.recordingUrlPart2,
-        grainRecordingId: lesson.grainMeta?.recordingIdPart2,
+        grainRecordingUrl: grainUrl2,
+        grainRecordingId: grainId2,
         mirrors: options.recordingMirrors,
         primaryProvider: options.primaryProvider
       });

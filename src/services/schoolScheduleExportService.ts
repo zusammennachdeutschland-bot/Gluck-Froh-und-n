@@ -1,6 +1,5 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
-import html2canvas from 'html2canvas';
 import { jsPDF } from 'jspdf';
 import { Capacitor } from '@capacitor/core';
 import { Filesystem, Directory } from '@capacitor/filesystem';
@@ -20,10 +19,8 @@ import {
   customSessionBelongsToTeacher,
   pdfImageSliceOffsets
 } from '../utils/schoolUtils';
-import { 
-  sanitizeModernCssColors, 
-  dataUrlToBlob 
-} from '../utils/certificateExportUtils';
+import { dataUrlToBlob } from '../utils/certificateExportUtils';
+import { renderWithHtml2Canvas } from '../utils/html2canvasColorSanitize';
 import { generateRecurringSchoolScheduleIcs } from '../utils/schoolScheduleIcsUtils';
 import { escapeHtml } from '../utils/securityUtils';
 import { saveToPhoneSubfolderAndRegister, shareFileNative } from './downloadedFilesService';
@@ -42,6 +39,9 @@ export interface SchoolScheduleExportOptions {
   paperOrientation?: 'landscape' | 'portrait';
   quality?: number;
   scale?: number;
+  /** FIX165-D (06 P2): per-teacher export — that teacher's custom
+   * sessions only; omitted = HOD's own schedule. */
+  exportTeacherId?: string;
 }
 
 export interface ScheduleExportDayInfo {
@@ -154,9 +154,12 @@ export function buildSchoolScheduleExportModel(
   // custom sessions must not leak into it (legacy profile.id rows count
   // as the HOD's own).
   const knownTeacherIds = (currentSettings.teachers || []).map(t => t.id);
-  const hodIdentity = { legacyIds: [(profile as any)?.id], names: [(currentSettings as any)?.hodName, profile?.displayName, (profile as any)?.name] };
+  // FIX165-D (06 P2): HOD legacy identity only for the HOD's own
+  // export; a colleague's export gets exactly their own sessions.
+  const hodIdentity = options.exportTeacherId ? undefined
+    : { legacyIds: [(profile as any)?.id], names: [(currentSettings as any)?.hodName, profile?.displayName, (profile as any)?.name] };
   const ownCustomSessions = (currentSettings.customTimedSessions || []).filter(cs =>
-    customSessionBelongsToTeacher(cs, 'hod', knownTeacherIds, hodIdentity)
+    customSessionBelongsToTeacher(cs, options.exportTeacherId || 'hod', knownTeacherIds, hodIdentity)
   );
 
   // Also collect any unmatched custom sessions across active days to ensure complete schedule coverage in export
@@ -528,7 +531,7 @@ export async function renderScheduleToCanvas(
     const isNative = Capacitor.isNativePlatform();
     const scale = options.scale || (isNative ? 2.0 : 2.5);
 
-    const canvas = await html2canvas(tempContainer, {
+    const canvas = await renderWithHtml2Canvas(tempContainer, {
       scale,
       useCORS: true,
       allowTaint: false,
@@ -544,13 +547,8 @@ export async function renderScheduleToCanvas(
           clonedDoc.body.classList.remove('dark');
           clonedDoc.body.style.backgroundColor = '#ffffff';
         }
-        // Sanitize inline styles
-        const styles = clonedDoc.querySelectorAll('style');
-        styles.forEach(s => {
-          if (s.textContent) {
-            s.textContent = sanitizeModernCssColors(s.textContent);
-          }
-        });
+        // Modern colors (oklch/color()/color-mix) are baked to rgb by
+        // renderWithHtml2Canvas — see html2canvasColorSanitize.ts.
       }
     });
 
@@ -632,8 +630,10 @@ export async function exportSchoolScheduleAsImage(
 export async function exportSchoolScheduleAsPdf(
   settings: SchoolSettings | null | undefined,
   profile: TeacherProfile | null | undefined,
-  options: SchoolScheduleExportOptions = {}
-): Promise<{ success: boolean; filename?: string; error?: string }> {
+  options: SchoolScheduleExportOptions = {},
+  // Review20 fix2 (army26 P3-3): share must actually share.
+  mode: 'save' | 'share' = 'save'
+): Promise<{ success: boolean; filename?: string; shared?: boolean; error?: string }> {
   try {
     const model = buildSchoolScheduleExportModel(settings, profile, {
       ...options,
@@ -672,7 +672,7 @@ export async function exportSchoolScheduleAsPdf(
     const filename = `${model.filenameBase}.pdf`;
     const pdfDataUri = pdf.output('datauristring');
 
-    await saveToPhoneSubfolderAndRegister({
+    const reg = await saveToPhoneSubfolderAndRegister({
       title: `جدول المدرسة (PDF): ${model.title}`,
       fileName: filename,
       category: 'schedules',
@@ -682,8 +682,29 @@ export async function exportSchoolScheduleAsPdf(
       showNativeToast: true
     });
 
-    if (Capacitor.isNativePlatform()) {
-      return { success: true, filename };
+    if (mode === 'share') {
+      if (Capacitor.isNativePlatform()) {
+        if (!reg.nativeUri) return { success: false, filename, shared: false, error: 'Share failed; file was saved' };
+        const shareResult = await shareFileNative(reg.nativeUri, filename, 'مشاركة جدول المدرسة');
+        return shareResult !== 'failed'
+          ? { success: true, filename, shared: true }
+          : { success: false, filename, shared: false, error: 'Share failed; file was saved' };
+      }
+      const blob = pdf.output('blob');
+      if (typeof navigator !== 'undefined' && navigator.share && typeof navigator.canShare === 'function') {
+        try {
+          const file = new File([blob], filename, { type: 'application/pdf' });
+          if (navigator.canShare({ files: [file] })) {
+            await navigator.share({ files: [file], title: filename });
+            return { success: true, filename, shared: true };
+          }
+        } catch (err: any) {
+          if (err?.name === 'AbortError') return { success: true, filename, shared: true };
+        }
+      }
+      // No share target: fall through to download, reported as such.
+    } else if (Capacitor.isNativePlatform()) {
+      return { success: true, filename, shared: false };
     }
 
     // 2. Web / Desktop Fallback: Trigger PDF Blob Download
@@ -703,7 +724,7 @@ export async function exportSchoolScheduleAsPdf(
       URL.revokeObjectURL(objectUrl);
     }, 1000);
 
-    return { success: true, filename };
+    return { success: true, filename, shared: false };
   } catch (error: any) {
     console.error('Error exporting school schedule as PDF:', error);
     return { 
@@ -724,7 +745,8 @@ export async function exportSchoolScheduleAsIcs(
   try {
     const { icsContent, filename } = generateRecurringSchoolScheduleIcs(settings, profile, {
       language: options.language || profile?.language || 'ar',
-      includePresence: options.includeSchoolTimes ?? false
+      includePresence: options.includeSchoolTimes ?? false,
+      exportTeacherId: options.exportTeacherId
     });
 
     const reg = await saveToPhoneSubfolderAndRegister({
@@ -787,17 +809,18 @@ export async function shareSchoolSchedule(
   settings: SchoolSettings | null | undefined,
   profile: TeacherProfile | null | undefined,
   options: SchoolScheduleExportOptions = {}
-): Promise<{ success: boolean; error?: string }> {
+): Promise<{ success: boolean; shared?: boolean; error?: string }> {
   try {
     const format = options.format || 'png';
     const model = buildSchoolScheduleExportModel(settings, profile, options);
 
     if (format === 'ics') {
-      return exportSchoolScheduleAsIcs(settings, profile, options);
+      const res = await exportSchoolScheduleAsIcs(settings, profile, options);
+      return { ...res, shared: false };
     }
 
     if (format === 'pdf') {
-      return exportSchoolScheduleAsPdf(settings, profile, options);
+      return exportSchoolScheduleAsPdf(settings, profile, options, 'share');
     }
 
     const canvas = await renderScheduleToCanvas(model, options);
@@ -821,7 +844,7 @@ export async function shareSchoolSchedule(
     if (Capacitor.isNativePlatform() && reg.nativeUri) {
       const shareResult = await shareFileNative(reg.nativeUri, filename, model.language === 'ar' ? 'مشاركة جدول المدرسة' : 'Share School Schedule');
       if (shareResult !== 'failed') {
-        return { success: true };
+        return { success: true, shared: true };
       }
       // 'failed': the helper already showed a clear error toast; fall through
       // to the direct download fallback below.
@@ -842,7 +865,7 @@ export async function shareSchoolSchedule(
       URL.revokeObjectURL(blobUrl);
     }, 4000);
 
-    return { success: true };
+    return { success: true, shared: false };
   } catch (error: any) {
     console.error('Error sharing school schedule:', error);
     return { 

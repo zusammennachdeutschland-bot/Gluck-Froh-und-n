@@ -125,6 +125,12 @@ export interface CleanupRebuildPreview {
   manualResolutionItems: ManualResolutionItem[];
   reconciledSessions: GroupWeeklySession[];
   reconciledHistory: ZoomMeetingHistory[];
+  /** army21 cleanup-exclude: unfiltered originals so un-excluding a
+   * meeting RESTORES its rebuild/calendar deletion (the filtered
+   * lists alone made exclusion irreversible). */
+  allActiveSessionsToRebuild?: CleanupRebuildPreview['activeSessionsToRebuild'];
+  allCalendarEventsToDelete?: CalendarCleanupEventDecision[];
+  baseCalendarEventsUntouchedCount?: number;
   historicalZoomMeetingIds: string[];
   historicalZoomJoinUrls: string[];
   storedCalendarEventIds: string[];
@@ -839,23 +845,32 @@ export function applyCleanupMeetingExclusions(
   // Review20 #3: excluding a meeting also excludes its calendar
   // event and its session's rebuild — otherwise execution orphaned
   // the kept meeting by deleting its event and replacing its link.
+  // army21: recompute from the UNFILTERED originals every time, so
+  // un-excluding restores the rebuild/event (previously the filtered
+  // lists were re-filtered and exclusion was irreversible).
+  const allRebuild = preview.allActiveSessionsToRebuild ?? preview.activeSessionsToRebuild;
+  const allCalendar = preview.allCalendarEventsToDelete ?? preview.calendarEventsToDelete;
+  const baseUntouched =
+    preview.baseCalendarEventsUntouchedCount ??
+    preview.calendarEventsUntouchedCount -
+      (allCalendar.length - preview.calendarEventsToDelete.length);
   const excludedSessionIds = new Set<string>();
   for (const m of zoomMeetings) {
     if (m.excludedByUser && m.associatedSessionId) excludedSessionIds.add(m.associatedSessionId);
   }
-  for (const item of preview.activeSessionsToRebuild) {
+  for (const item of allRebuild) {
     if (item.previousZoomMeetingId && excludedMeetingIds.has(item.previousZoomMeetingId)) {
       excludedSessionIds.add(item.sessionId);
     }
   }
-  const activeSessionsToRebuild = preview.activeSessionsToRebuild.filter(
+  const activeSessionsToRebuild = allRebuild.filter(
     (item) => !excludedSessionIds.has(item.sessionId)
   );
-  const calendarEventsToDelete = preview.calendarEventsToDelete.filter((e) =>
+  const calendarEventsToDelete = allCalendar.filter((e) =>
     !(e.matchedZoomMeetingIds || []).some((id) => excludedMeetingIds.has(id)) &&
     !(e.matchedSessionId && excludedSessionIds.has(e.matchedSessionId))
   );
-  const removedCalendarCount = preview.calendarEventsToDelete.length - calendarEventsToDelete.length;
+  const removedCalendarCount = allCalendar.length - calendarEventsToDelete.length;
   return {
     ...preview,
     zoomMeetings,
@@ -864,7 +879,10 @@ export function applyCleanupMeetingExclusions(
     activeGluckOnlineSessionsCount: activeSessionsToRebuild.length,
     calendarEventsToDelete,
     calendarEventsToDeleteCount: calendarEventsToDelete.length,
-    calendarEventsUntouchedCount: preview.calendarEventsUntouchedCount + removedCalendarCount
+    calendarEventsUntouchedCount: baseUntouched + removedCalendarCount,
+    allActiveSessionsToRebuild: allRebuild,
+    allCalendarEventsToDelete: allCalendar,
+    baseCalendarEventsUntouchedCount: baseUntouched
   };
 }
 
@@ -1114,17 +1132,63 @@ export interface ExecuteCleanupRebuildResult {
 export async function executeZoomCalendarCleanupRebuild(
   params: ExecuteCleanupRebuildParams
 ): Promise<ExecuteCleanupRebuildResult> {
+  // FIX165-A (final review 14 P2): claim the lock SYNCHRONOUSLY at
+  // entry, before any await. The old code only assigned
+  // activeOperationLockId after the snapshot/operation saves and
+  // the whole resume-reconcile block, so two concurrent starts
+  // (rapid double-tap past stale React state, two mounted
+  // sections) both passed the check, overwrote each other's
+  // persisted operation and minted duplicate Zoom meetings; the
+  // first finisher also cleared the second's lock in `finally`.
   if (activeOperationLockId) {
-    const currentOp = (await loadCleanupRebuildOperation())!;
+    const currentOp = await loadCleanupRebuildOperation();
+    const nowIso = new Date().toISOString();
+    // The holder may still be in its pre-persist setup window, so
+    // there may be no saved operation yet — return a placeholder
+    // record instead of the old non-null-asserted null.
+    const placeholder: CleanupRebuildOperationRecord = {
+      operationId: activeOperationLockId,
+      snapshotId: '',
+      state: 'cleanup_in_progress',
+      startedAtIso: nowIso,
+      updatedAtIso: nowIso,
+      hostEmail: null,
+      hostScope: 'single_connected_host',
+      timezone: DEFAULT_ZOOM_TIMEZONE,
+      includeGoogleCalendar: false,
+      obsoleteReferencesCleared: false,
+      zoomMeetingsFoundBeforeCleanup: 0,
+      calendarEventsUntouchedCount: 0,
+      calendarUntouchedEventIds: [],
+      zoomDeletions: [],
+      calendarDeletions: [],
+      rebuilds: [],
+      manualResolutionItems: [],
+      report: undefined as unknown as CleanupRebuildFinalReport
+    };
+    placeholder.report = buildReportFromOperation(placeholder);
     return {
       ok: false,
       locked: true,
-      operation: currentOp,
+      operation: currentOp ?? placeholder,
       sessions: params.existingSessions,
       records: params.existingRecords,
       history: params.existingHistory
     };
   }
+  const lockClaimId = `cleanup_lock_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  activeOperationLockId = lockClaimId;
+  try {
+    return await executeZoomCalendarCleanupRebuildInner(params);
+  } finally {
+    // Clear only our own claim — never another run's lock.
+    if (activeOperationLockId === lockClaimId) activeOperationLockId = null;
+  }
+}
+
+async function executeZoomCalendarCleanupRebuildInner(
+  params: ExecuteCleanupRebuildParams
+): Promise<ExecuteCleanupRebuildResult> {
 
   const pacingDelayMs = params.pacingDelayMs ?? 120;
   const retryDelayMs = params.retryDelayMs ?? 450;
@@ -1256,7 +1320,8 @@ export async function executeZoomCalendarCleanupRebuild(
     operation = await saveCleanupRebuildOperation(operation);
   }
 
-  activeOperationLockId = operation.operationId;
+  // FIX165-A: lock already claimed synchronously by the wrapper;
+  // it stays the claim id for the whole run (only truthiness is read).
 
   const emitProgress = async (currentItemLabel?: string) => {
     if (!operation) return;
@@ -1922,9 +1987,9 @@ export async function executeZoomCalendarCleanupRebuild(
       records: workingRecords,
       history: workingHistory
     };
-  } finally {
-    activeOperationLockId = null;
   }
+  // FIX165-A: no lock clearing here — the wrapper releases its own
+  // claim; clearing unconditionally used to admit a third run.
 }
 
 // ============================================================================

@@ -34,7 +34,7 @@ import {
   Eye
 } from 'lucide-react';
 import { inAppConfirm } from '../inAppDialog';
-import { overlayInHiddenBranch } from '../backNavigation';
+import { overlayInHiddenBranch, visibleOverlayAbove } from '../backNavigation';
 
 function shuffleArray<T>(array: T[]): T[] {
   const result = [...array];
@@ -655,23 +655,9 @@ export const LernstudioTeachPage: React.FC<Props> = ({
     };
   }, []);
 
-  // Save progress
-  const saveProgress = (stage: number, itemIndex: number, completed: number[], newStars: number) => {
-    try {
-      localStorage.setItem(
-        STORAGE_KEY,
-        JSON.stringify({
-          stage,
-          itemIndex,
-          completedStages: completed,
-          stars: newStars,
-          updatedAt: Date.now()
-        })
-      );
-    } catch (e) {
-      console.warn('Could not save teach progress', e);
-    }
-  };
+  // Army-learning #6: teach progress was write-only (saved every step,
+  // deleted on open, read nowhere) — orphan keys pressured the already
+  // full localStorage. Writes removed; open/reset still clear old keys.
 
   const handleResetProgress = async () => {
     // Q23: one tap used to wipe all teach progress — confirm first.
@@ -1142,7 +1128,6 @@ export const LernstudioTeachPage: React.FC<Props> = ({
     setStageQuestionIndex(0);
     resetAnswerState();
     setShuffleKey((k) => k + 1);
-    saveProgress(nextStageNum, 0, updatedCompleted, stars + 2);
   };
 
   // --- Handlers for Stage 1 (Showcase) ---
@@ -1150,7 +1135,6 @@ export const LernstudioTeachPage: React.FC<Props> = ({
     if (stageQuestionIndex + 1 < items.length) {
       const nextIdx = stageQuestionIndex + 1;
       setStageQuestionIndex(nextIdx);
-      saveProgress(1, nextIdx, completedStages, stars);
     } else {
       // Finished Stage 1 -> move to Stage 2 automatically
       handleNextStage(2);
@@ -1161,7 +1145,6 @@ export const LernstudioTeachPage: React.FC<Props> = ({
     if (stageQuestionIndex > 0) {
       const prevIdx = stageQuestionIndex - 1;
       setStageQuestionIndex(prevIdx);
-      saveProgress(1, prevIdx, completedStages, stars);
     }
   };
 
@@ -1185,7 +1168,6 @@ export const LernstudioTeachPage: React.FC<Props> = ({
       const prevIdx = stageQuestionIndex - 1;
       setStageQuestionIndex(prevIdx);
       resetAnswerState();
-      saveProgress(currentStage, prevIdx, completedStages, stars);
       return;
     }
     if (currentStage > 1) {
@@ -1195,7 +1177,6 @@ export const LernstudioTeachPage: React.FC<Props> = ({
       setCurrentStage(prevStage);
       setStageQuestionIndex(prevIdx);
       resetAnswerState();
-      saveProgress(prevStage, prevIdx, completedStages, stars);
     }
   };
 
@@ -1206,7 +1187,6 @@ export const LernstudioTeachPage: React.FC<Props> = ({
       const nextIdx = stageQuestionIndex + 1;
       setStageQuestionIndex(nextIdx);
       resetAnswerState();
-      saveProgress(2, nextIdx, completedStages, stars);
     } else {
       // Finished Stage 2 -> move to Stage 3
       handleNextStage(3);
@@ -1262,7 +1242,6 @@ export const LernstudioTeachPage: React.FC<Props> = ({
       const nextIdx = stageQuestionIndex + 1;
       setStageQuestionIndex(nextIdx);
       resetAnswerState();
-      saveProgress(3, nextIdx, completedStages, stars);
     } else {
       // Finished Stage 3 -> move to Stage 4
       handleNextStage(4);
@@ -1314,7 +1293,6 @@ export const LernstudioTeachPage: React.FC<Props> = ({
       const nextIdx = stageQuestionIndex + 1;
       setStageQuestionIndex(nextIdx);
       resetAnswerState();
-      saveProgress(4, nextIdx, completedStages, stars);
     } else {
       // Finished Stage 4 -> move to Stage 5 (Silben zusammensetzen)
       handleNextStage(5);
@@ -1366,7 +1344,6 @@ export const LernstudioTeachPage: React.FC<Props> = ({
       const nextIdx = stageQuestionIndex + 1;
       setStageQuestionIndex(nextIdx);
       resetAnswerState();
-      saveProgress(5, nextIdx, completedStages, stars);
     } else {
       // Finished Stage 5 -> move to Stage 6 (Fehlender Buchstabe)
       handleNextStage(6);
@@ -1443,7 +1420,6 @@ export const LernstudioTeachPage: React.FC<Props> = ({
       const nextIdx = stageQuestionIndex + 1;
       setStageQuestionIndex(nextIdx);
       resetAnswerState();
-      saveProgress(6, nextIdx, completedStages, stars);
     } else {
       // Finished Stage 6 -> move to Stage 7 (Buchstabenfolge)
       handleNextStage(7);
@@ -1494,7 +1470,6 @@ export const LernstudioTeachPage: React.FC<Props> = ({
       const nextIdx = stageQuestionIndex + 1;
       setStageQuestionIndex(nextIdx);
       resetAnswerState();
-      saveProgress(7, nextIdx, completedStages, stars);
     } else {
       // Finished Stage 7 -> move to Stage 8 (Wort vervollständigen)
       handleNextStage(8);
@@ -1575,7 +1550,6 @@ export const LernstudioTeachPage: React.FC<Props> = ({
       const nextIdx = stageQuestionIndex + 1;
       setStageQuestionIndex(nextIdx);
       resetAnswerState();
-      saveProgress(8, nextIdx, completedStages, stars);
     } else {
       // Finished Stage 8 -> move to Stage 9 (Spiele)
       handleNextStage(9);
@@ -1799,6 +1773,10 @@ export const LernstudioTeachPage: React.FC<Props> = ({
       // the Lernstudio tab) — Escape/arrows belong to the visible
       // page; acting here closed/advanced Teach invisibly.
       if (rootRef.current && overlayInHiddenBranch(rootRef.current)) return;
+      // Pass11 P3-2: a modal/search opened OVER Teach (branch not
+      // hidden) owns Escape/arrows — acting here too closed Teach
+      // AND the modal on one press.
+      if (rootRef.current && visibleOverlayAbove(rootRef.current)) return;
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName;
       const typing =
@@ -1851,8 +1829,8 @@ export const LernstudioTeachPage: React.FC<Props> = ({
       dir={isRtl ? 'rtl' : 'ltr'}
     >
         {/* Header */}
-        <div className="px-4 py-3 border-b border-surface-border flex items-center justify-between bg-surface shrink-0 gap-2">
-          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+        <div className="px-4 py-3 border-b border-surface-border flex items-center justify-between bg-surface shrink-0 gap-2 flex-wrap">
+          <div className="flex items-center gap-2.5 min-w-[160px] flex-1">
             <div className="p-2 bg-primary/10 text-primary rounded-lg shrink-0">
               <BookOpen className="w-4 h-4" />
             </div>
@@ -1871,7 +1849,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-1 shrink-0">
+          <div className="flex items-center gap-1 shrink-0 flex-wrap justify-end ms-auto">
             <button
               type="button"
               onClick={() => {
@@ -1887,8 +1865,8 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                 soundEnabled
                   ? 'text-primary bg-primary/10 hover:bg-primary/20'
                   : 'text-red-500 bg-red-500/10 hover:bg-red-500/20'
-              }`}
-              title={soundEnabled ? 'كتم الصوت' : 'تفعيل النطق'}
+              } min-h-[44px] min-w-[44px]`}
+              title={soundEnabled ? 'كتم الصوت' : 'تفعيل النطق'} aria-label={soundEnabled ? 'كتم الصوت' : 'تفعيل النطق'}
             >
               {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
             </button>
@@ -1899,8 +1877,8 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                 hideTranslation
                   ? 'text-amber-500 bg-amber-500/10 hover:bg-amber-500/20'
                   : 'text-primary bg-primary/10 hover:bg-primary/20'
-              }`}
-              title={hideTranslation ? 'إظهار الترجمة' : 'إخفاء الترجمة'}
+              } min-h-[44px] min-w-[44px]`}
+              title={hideTranslation ? 'إظهار الترجمة' : 'إخفاء الترجمة'} aria-label={hideTranslation ? 'إظهار الترجمة' : 'إخفاء الترجمة'}
             >
               <Eye className="w-4 h-4" />
             </button>
@@ -1919,24 +1897,24 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                 resetAnswerState();
                 setShuffleKey((k) => k + 1);
               }}
-              className="p-1.5 text-text-muted hover:text-text-main hover:bg-surface-hover rounded-lg transition-colors cursor-pointer"
-              title="خلط الأسئلة"
+              className="p-1.5 text-text-muted hover:text-text-main hover:bg-surface-hover rounded-lg transition-colors cursor-pointer min-h-[44px] min-w-[44px] inline-flex items-center justify-center"
+              title="خلط الأسئلة" aria-label="خلط الأسئلة"
             >
               <Shuffle className="w-4 h-4" />
             </button>
             <button
               type="button"
               onClick={handleResetProgress}
-              className="p-1.5 text-text-muted hover:text-text-main hover:bg-surface-hover rounded-lg transition-colors cursor-pointer"
-              title="إعادة التقدّم من البداية"
+              className="p-1.5 text-text-muted hover:text-text-main hover:bg-surface-hover rounded-lg transition-colors cursor-pointer min-h-[44px] min-w-[44px] inline-flex items-center justify-center"
+              title="إعادة التقدّم من البداية" aria-label="إعادة التقدّم من البداية"
             >
               <RotateCcw className="w-4 h-4" />
             </button>
             <button
               type="button"
               onClick={onClose}
-              className="px-2.5 py-1.5 text-text-main hover:bg-surface-hover rounded-lg transition-colors cursor-pointer inline-flex items-center gap-1 text-xs font-bold"
-              title={isRtl ? 'العودة للمجموعات' : 'Back to sets'}
+              className="px-2.5 py-1.5 text-text-main hover:bg-surface-hover rounded-lg transition-colors cursor-pointer inline-flex items-center gap-1 text-xs font-bold min-h-[44px]"
+              title={isRtl ? 'العودة للمجموعات' : 'Back to sets'} aria-label={isRtl ? 'العودة للمجموعات' : 'Back to sets'}
             >
               <ChevronRight className={`w-4 h-4 ${isRtl ? '' : 'rotate-180'}`} />
               <span>{isRtl ? 'المجموعات' : 'Sets'}</span>
@@ -1959,7 +1937,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                 teachViewMode === 'vocab'
                   ? 'bg-primary text-white shadow-2xs'
                   : 'bg-surface-hover text-text-muted hover:text-text-main'
-              }`}
+              } min-h-[44px]`}
             >
               <BookOpen className="w-3.5 h-3.5" />
               <span>{t.vocabTeachingTab} ({items.length})</span>
@@ -1971,7 +1949,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                 teachViewMode === 'grammar'
                   ? 'bg-primary text-white shadow-2xs'
                   : 'bg-surface-hover text-text-muted hover:text-text-main'
-              }`}
+              } min-h-[44px]`}
             >
               <GraduationCap className="w-3.5 h-3.5" />
               <span>{t.grammarLessonTab} ({grammarRules.length})</span>
@@ -1982,7 +1960,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
         {/* GRAMMAR LESSON MODE SUB-NAVIGATION */}
         {teachViewMode === 'grammar' && grammarAvailable ? (
           <>
-            <div className="bg-surface-hover border-b border-surface-border px-2.5 py-2 shrink-0 grid grid-cols-4 gap-1.5">
+            <div className="bg-surface-hover border-b border-surface-border px-2.5 py-2 shrink-0 grid grid-cols-2 sm:grid-cols-4 gap-1.5">
               {[
                 { id: 'rules' as const, label: t.grammarRulesOverviewTab, icon: <GraduationCap className="w-3.5 h-3.5" /> },
                 { id: 'examples' as const, label: `${t.grammarExamplesTab} (${grammarExamples.length})`, icon: <BookOpen className="w-3.5 h-3.5" /> },
@@ -1997,10 +1975,10 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                     grammarTab === tab.id
                       ? 'bg-primary text-white border-primary shadow-2xs'
                       : 'bg-surface text-text-muted hover:text-text-main border-surface-border'
-                  }`}
+                  } min-h-[44px]`}
                 >
                   {tab.icon}
-                  <span className="truncate">{tab.label}</span>
+                  <span className="leading-tight text-center break-words min-w-0">{tab.label}</span>
                 </button>
               ))}
             </div>
@@ -2038,7 +2016,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                         <button
                           type="button"
                           onClick={() => setExpandedRuleIds((prev) => ({ ...prev, [ruleKey]: !prev[ruleKey] }))}
-                          className="w-full flex items-center justify-between gap-2 text-start cursor-pointer"
+                          className="w-full flex items-center justify-between gap-2 text-start cursor-pointer min-h-[44px]"
                         >
                           <div className="flex items-center gap-2 min-w-0 flex-wrap">
                             <span className="w-6 h-6 rounded-full bg-primary/10 text-primary text-xs font-black flex items-center justify-center shrink-0">
@@ -2049,7 +2027,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                             </span>
                           </div>
                           {rule.pattern && (
-                            <code dir="ltr" className="px-2 py-0.5 rounded-md bg-amber-500/10 text-amber-700 dark:text-amber-300 text-[11px] font-mono font-bold shrink-0">
+                            <code dir="ltr" className="px-2 py-0.5 rounded-md bg-amber-500/10 text-amber-700 dark:text-amber-300 text-[11px] font-mono font-bold min-w-0 break-words">
                               {rule.pattern}
                             </code>
                           )}
@@ -2062,11 +2040,11 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                             </p>
                             {rule.table && rule.table.headers.length > 0 && (
                               <div className="overflow-x-auto rounded-lg border border-surface-border" dir="ltr">
-                                <table className="w-full text-xs border-collapse">
+                                <table className="w-full min-w-[480px] text-xs border-collapse">
                                   <thead>
                                     <tr className="bg-surface-hover">
                                       {rule.table.headers.map((h, hIdx) => (
-                                        <th key={hIdx} className="p-2 text-left font-black text-text-main border-b border-surface-border">
+                                        <th scope="col" key={hIdx} className="p-2 text-left font-black text-text-main border-b border-surface-border">
                                           {h}
                                         </th>
                                       ))}
@@ -2132,8 +2110,8 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                         <button
                           type="button"
                           onClick={() => handleSpeakGerman(ex.german)}
-                          className="p-2 rounded-xl bg-primary/10 text-primary hover:bg-primary hover:text-white transition-all cursor-pointer shrink-0"
-                          title={t.listenAudio}
+                          className="p-2 rounded-xl bg-primary/10 text-primary hover:bg-primary hover:text-white transition-all cursor-pointer shrink-0 min-h-[44px] min-w-[44px] inline-flex items-center justify-center"
+                          title={t.listenAudio} aria-label={t.listenAudio}
                         >
                           <Volume2 className="w-4 h-4" />
                         </button>
@@ -2163,8 +2141,8 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                           <button
                             type="button"
                             onClick={() => handleSpeakGerman(currentGrammarEx.question)}
-                            className="p-2 rounded-xl bg-primary/10 text-primary hover:bg-primary/20 cursor-pointer shrink-0"
-                            title={t.listenAudio}
+                            className="p-2 rounded-xl bg-primary/10 text-primary hover:bg-primary/20 cursor-pointer shrink-0 min-h-[44px] min-w-[44px] inline-flex items-center justify-center"
+                            title={t.listenAudio} aria-label={t.listenAudio}
                           >
                             <Volume2 className="w-4 h-4" />
                           </button>
@@ -2196,7 +2174,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                                   selected
                                     ? 'bg-primary/15 border-primary text-primary'
                                     : 'bg-surface-hover/70 border-surface-border text-text-main hover:border-primary/40'
-                                }`}
+                                } min-h-[44px]`}
                               >
                                 {opt}
                               </button>
@@ -2221,7 +2199,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                                     setGrammarOrderTokens((prev) => prev.filter((_, i) => i !== idx));
                                     setGrammarFeedback(null);
                                   }}
-                                  className="px-2.5 py-1 rounded-lg bg-primary text-white text-xs font-bold cursor-pointer"
+                                  className="px-2.5 py-1 rounded-lg bg-primary text-white text-xs font-bold cursor-pointer min-h-[44px]"
                                 >
                                   {tok}
                                 </button>
@@ -2247,7 +2225,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                                   setGrammarOrderTokens((prev) => [...prev, tok]);
                                   setGrammarFeedback(null);
                                 }}
-                                className={`px-3 py-1.5 rounded-lg bg-surface-hover border border-surface-border text-xs font-bold text-text-main hover:border-primary cursor-pointer ${pieceUsed ? 'opacity-35 line-through cursor-not-allowed' : ''}`}
+                                className={`px-3 py-1.5 rounded-lg bg-surface-hover border border-surface-border text-xs font-bold text-text-main hover:border-primary cursor-pointer ${pieceUsed ? 'opacity-35 line-through cursor-not-allowed' : ''} min-h-[44px]`}
                               >
                                 {tok}
                               </button>
@@ -2278,7 +2256,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                             setGrammarFeedback(null);
                           }}
                           placeholder="Deutsch Antwort eingeben..."
-                          className="w-full p-3 rounded-xl bg-background border border-surface-border text-sm font-bold text-text-main focus:outline-none focus:border-primary"
+                          className="w-full p-3 rounded-xl bg-background border border-surface-border text-sm font-bold text-text-main focus:outline-none focus:border-primary min-h-[44px]"
                         />
                       )}
 
@@ -2288,7 +2266,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                           type="button"
                           disabled={grammarSubmitted}
                           onClick={handleCheckGrammarPractice}
-                          className="px-4 py-2 rounded-xl bg-primary hover:bg-primary-hover text-white text-xs font-black cursor-pointer"
+                          className="px-4 py-2 rounded-xl bg-primary hover:bg-primary-hover text-white text-xs font-black cursor-pointer min-h-[44px]"
                         >
                           {t.checkExerciseAnswer}
                         </button>
@@ -2296,7 +2274,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                           <button
                             type="button"
                             onClick={() => setGrammarHintVisible((v) => !v)}
-                            className="px-3 py-2 rounded-xl bg-surface-hover border border-surface-border text-xs font-bold text-text-main cursor-pointer inline-flex items-center gap-1"
+                            className="px-3 py-2 rounded-xl bg-surface-hover border border-surface-border text-xs font-bold text-text-main cursor-pointer inline-flex items-center gap-1 min-h-[44px]"
                           >
                             <Lightbulb className="w-3.5 h-3.5 text-amber-500" />
                             <span>{grammarHintVisible ? t.hideHint : t.showHint}</span>
@@ -2305,7 +2283,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                         <button
                           type="button"
                           onClick={() => setGrammarAnswerRevealed((v) => !v)}
-                          className="px-3 py-2 rounded-xl bg-surface-hover border border-surface-border text-xs font-bold text-text-main cursor-pointer inline-flex items-center gap-1"
+                          className="px-3 py-2 rounded-xl bg-surface-hover border border-surface-border text-xs font-bold text-text-main cursor-pointer inline-flex items-center gap-1 min-h-[44px]"
                         >
                           <Eye className="w-3.5 h-3.5 text-primary" />
                           <span>{t.revealAnswer}</span>
@@ -2358,7 +2336,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                           g.compat.isPlayable
                             ? 'bg-surface hover:bg-surface-hover border-surface-border hover:border-primary/40 cursor-pointer'
                             : 'bg-surface/40 border-surface-border/50 opacity-50 cursor-not-allowed'
-                        }`}
+                        } min-h-[44px]`}
                       >
                         <div className="flex items-center gap-2.5 min-w-0">
                           <span className="text-xl shrink-0">{g.icon}</span>
@@ -2388,7 +2366,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                       setGrammarExIndex((i) => Math.max(0, i - 1));
                       resetGrammarExerciseState();
                     }}
-                    className="px-4 py-2 bg-surface-hover hover:bg-surface-border disabled:opacity-40 text-text-main rounded-xl text-xs font-bold cursor-pointer inline-flex items-center gap-1"
+                    className="px-4 py-2 bg-surface-hover hover:bg-surface-border disabled:opacity-40 text-text-main rounded-xl text-xs font-bold cursor-pointer inline-flex items-center gap-1 min-h-[44px]"
                   >
                     <ChevronRight className={`w-4 h-4 ${isRtl ? '' : 'rotate-180'}`} />
                     <span>{t.prevSlide}</span>
@@ -2400,7 +2378,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                       setGrammarExIndex((i) => Math.min(grammarExercises.length - 1, i + 1));
                       resetGrammarExerciseState();
                     }}
-                    className="px-5 py-2 bg-primary hover:bg-primary-hover disabled:opacity-40 text-white rounded-xl text-xs font-black cursor-pointer inline-flex items-center gap-1"
+                    className="px-5 py-2 bg-primary hover:bg-primary-hover disabled:opacity-40 text-white rounded-xl text-xs font-black cursor-pointer inline-flex items-center gap-1 min-h-[44px]"
                   >
                     <span>{t.nextQuestionBtn}</span>
                     <ChevronLeft className={`w-4 h-4 ${isRtl ? '' : 'rotate-180'}`} />
@@ -2416,14 +2394,14 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                       else if (grammarTab === 'practice') setGrammarTab('games');
                       else onClose();
                     }}
-                    className="px-4 py-2 bg-primary hover:bg-primary-hover text-white rounded-xl text-xs font-black cursor-pointer"
+                    className="px-4 py-2 bg-primary hover:bg-primary-hover text-white rounded-xl text-xs font-black cursor-pointer min-h-[44px]"
                   >
                     {grammarTab === 'games' ? (isRtl ? 'العودة للمجموعات' : 'Back to sets') : t.nextSlide}
                   </button>
                   <button
                     type="button"
                     onClick={onClose}
-                    className="px-4 py-2 bg-surface-hover hover:bg-surface border border-surface-border text-text-muted rounded-xl text-xs font-bold cursor-pointer"
+                    className="px-4 py-2 bg-surface-hover hover:bg-surface border border-surface-border text-text-muted rounded-xl text-xs font-bold cursor-pointer min-h-[44px]"
                   >
                     {isRtl ? 'العودة للمجموعات' : 'Back to sets'}
                   </button>
@@ -2450,13 +2428,13 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                     resetAnswerState();
                     setShuffleKey((k) => k + 1);
                   }}
-                  className={`flex items-center justify-center h-8 w-8 sm:h-9 sm:w-auto sm:flex-1 rounded-xl text-sm font-bold transition-all cursor-pointer border ${
+                  className={`flex items-center justify-center h-11 w-11 sm:h-11 sm:w-auto sm:flex-1 rounded-xl text-sm font-bold transition-all cursor-pointer border ${
                     isActive
                       ? 'bg-primary text-white border-primary shadow-xs scale-[1.03]'
                       : isDone
                       ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20'
                       : 'bg-surface text-text-muted hover:text-text-main border-surface-border'
-                  }`}
+                  } min-h-[44px]`}
                   title={`${stg.title} — ${stg.desc}`}
                   aria-label={stg.title}
                 >
@@ -2477,7 +2455,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
           {currentStage === 1 && (
             <div className="w-full space-y-4 flex-1 flex flex-col items-center justify-center">
               <div className="w-full bg-surface border border-surface-border rounded-xl p-5 sm:p-8 space-y-4 shadow-xs relative">
-                <span className="absolute top-4 right-4 text-xs font-bold text-text-muted">
+                <span className="absolute top-4 end-4 text-xs font-bold text-text-muted">
                   كلمة {stageQuestionIndex + 1} من {items.length}
                 </span>
 
@@ -2494,22 +2472,22 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                         {articleBadgeLabel(items[stageQuestionIndex].article)}
                       </span>
                     )}
-                    <h3 className="text-4xl sm:text-7xl font-black text-text-main tracking-tight font-mono" dir="ltr" lang="de">
+                    <h3 className="text-3xl sm:text-7xl font-black text-text-main tracking-tight font-mono break-words max-w-full min-w-0" dir="ltr" lang="de">
                       {items[stageQuestionIndex].german}
                     </h3>
                     <button
                       type="button"
                       onClick={() => handleSpeakGerman(buildTeacherStudySpeechText(items[stageQuestionIndex]))}
-                      className="p-2.5 bg-primary hover:bg-primary-hover text-white rounded-2xl shadow-md transition-all cursor-pointer inline-flex items-center justify-center active:scale-95"
-                      title={t.listenAudio}
+                      className="p-2.5 bg-primary hover:bg-primary-hover text-white rounded-2xl shadow-md transition-all cursor-pointer inline-flex items-center justify-center active:scale-95 min-h-[44px]"
+                      title={t.listenAudio} aria-label={t.listenAudio}
                     >
                       <Volume2 className="w-6 h-6" />
                     </button>
                     <button
                       type="button"
                       onClick={() => handleSpeakGerman(items[stageQuestionIndex].german, true)}
-                      className="px-2.5 py-2.5 bg-amber-500 hover:bg-amber-600 text-white rounded-2xl shadow-md transition-all cursor-pointer inline-flex items-center justify-center gap-1 active:scale-95"
-                      title="نطق بطيء"
+                      className="px-2.5 py-2.5 bg-amber-500 hover:bg-amber-600 text-white rounded-2xl shadow-md transition-all cursor-pointer inline-flex items-center justify-center gap-1 active:scale-95 min-h-[44px]"
+                      title="نطق بطيء" aria-label="نطق بطيء"
                     >
                       <span className="text-base leading-none">🐢</span>
                       <span className="text-xs font-black">بطيء</span>
@@ -2538,7 +2516,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                   const conj = stageVerb?.praesens || items[stageQuestionIndex].conjugation;
                   if (!conj) return null;
                   return (
-                    <div className="max-w-2xl mx-auto space-y-2 text-right">
+                    <div className="max-w-2xl mx-auto space-y-2 text-start">
                       {stageVerb && (
                         <div className="flex flex-wrap items-center justify-center gap-1.5">
                           <span className="px-2 py-0.5 rounded-md bg-primary/10 border border-primary/20 text-primary text-[11px] font-bold">
@@ -2583,7 +2561,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
 
                 {/* Example Sentence */}
                 {(items[stageQuestionIndex].exampleSentenceGerman || items[stageQuestionIndex].exampleSentenceArabic) && (
-                  <div className="p-3.5 bg-surface/90 border border-surface-border rounded-2xl space-y-1 text-right max-w-2xl mx-auto">
+                  <div className="p-3.5 bg-surface/90 border border-surface-border rounded-2xl space-y-1 text-start max-w-2xl mx-auto">
                     <span className="text-[10px] font-bold text-text-muted uppercase tracking-wider block">
                       جملة توضيحية:
                     </span>
@@ -2593,7 +2571,8 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                         <button
                           type="button"
                           onClick={() => handleSpeakGerman(items[stageQuestionIndex].exampleSentenceGerman!)}
-                          className="p-1 bg-surface-hover hover:bg-primary-soft text-primary rounded-lg transition-colors cursor-pointer shrink-0"
+                          aria-label={t.listenAudio}
+                          className="p-1 bg-surface-hover hover:bg-primary-soft text-primary rounded-lg transition-colors cursor-pointer shrink-0 min-h-[44px] min-w-[44px] inline-flex items-center justify-center"
                         >
                           <Volume2 className="w-3.5 h-3.5" />
                         </button>
@@ -2663,7 +2642,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                           ? 'bg-emerald-500 text-white border-emerald-500 scale-105'
                           : 'bg-red-500 text-white border-red-500'
                         : 'bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border-emerald-500/30'
-                    }`}
+                    } min-h-[44px]`}
                   >
                     <CheckCircle2 className="w-6 h-6" />
                     <span>صح (Richtig)</span>
@@ -2679,7 +2658,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                           ? 'bg-emerald-500 text-white border-emerald-500 scale-105'
                           : 'bg-red-500 text-white border-red-500'
                         : 'bg-red-500/10 hover:bg-red-500/20 text-red-600 dark:text-red-400 border-red-500/30'
-                    }`}
+                    } min-h-[44px]`}
                   >
                     <XCircle className="w-6 h-6" />
                     <span>غلط (Falsch)</span>
@@ -2766,7 +2745,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                         type="button"
                         disabled={isAnswerSubmitted}
                         onClick={() => handleStage3Answer(choice)}
-                        className={`py-4 px-5 rounded-2xl text-lg font-black font-mono border transition-all cursor-pointer flex items-center justify-between gap-3 shadow-xs ${btnClass}`}
+                        className={`py-4 px-5 rounded-2xl text-lg font-black font-mono border transition-all cursor-pointer flex items-center justify-between gap-3 shadow-xs ${btnClass} min-h-[44px]`}
                         dir="ltr"
                       >
                         <span className="flex items-center gap-2 min-w-0">
@@ -2813,7 +2792,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                         <button
                           type="button"
                           onClick={() => handleSpeakGerman(stage3Questions[stageQuestionIndex].targetItem.german)}
-                          className="flex items-center gap-1.5 text-xs text-red-700 dark:text-red-300 font-bold bg-red-500/20 hover:bg-red-500/30 px-3 py-1 rounded-full border border-red-500/30 cursor-pointer transition-colors shadow-2xs"
+                          className="flex items-center gap-1.5 text-xs text-red-700 dark:text-red-300 font-bold bg-red-500/20 hover:bg-red-500/30 px-3 py-1 rounded-full border border-red-500/30 cursor-pointer transition-colors shadow-2xs min-h-[44px]"
                         >
                           <Volume2 className="w-3.5 h-3.5 text-red-500" />
                           <span>{language === 'ar' ? 'استمع لنطق الكلمة' : language === 'de' ? 'Aussprache anhören' : 'Listen to word'}</span>
@@ -2876,7 +2855,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                         type="button"
                         disabled={isAnswerSubmitted}
                         onClick={() => handleStage4Answer(choice)}
-                        className={`py-2.5 px-3 rounded-xl text-xs sm:text-sm font-black font-mono border transition-all cursor-pointer flex items-center justify-center text-center gap-1.5 shadow-2xs ${btnClass}`}
+                        className={`py-2.5 px-3 rounded-xl text-xs sm:text-sm font-black font-mono border transition-all cursor-pointer flex items-center justify-center text-center gap-1.5 shadow-2xs ${btnClass} min-h-[44px]`}
                         dir="ltr"
                       >
                         {choice.article && (
@@ -2914,7 +2893,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                         <button
                           type="button"
                           onClick={() => handleSpeakGerman(stage4Questions[stageQuestionIndex].targetItem.german)}
-                          className="flex items-center gap-1.5 text-xs text-red-700 dark:text-red-300 font-bold bg-red-500/20 hover:bg-red-500/30 px-3 py-1 rounded-full border border-red-500/30 cursor-pointer transition-colors shadow-2xs"
+                          className="flex items-center gap-1.5 text-xs text-red-700 dark:text-red-300 font-bold bg-red-500/20 hover:bg-red-500/30 px-3 py-1 rounded-full border border-red-500/30 cursor-pointer transition-colors shadow-2xs min-h-[44px]"
                         >
                           <Volume2 className="w-3.5 h-3.5 text-red-500" />
                           <span>{language === 'ar' ? 'استمع لنطق الكلمة' : language === 'de' ? 'Aussprache anhören' : 'Listen to word'}</span>
@@ -3156,7 +3135,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                         <button
                           type="button"
                           onClick={() => handleSpeakGerman(stage5Questions[stageQuestionIndex].targetItem.german)}
-                          className="flex items-center gap-1.5 text-xs text-red-700 dark:text-red-300 font-bold bg-red-500/20 hover:bg-red-500/30 px-3 py-1 rounded-full border border-red-500/30 cursor-pointer transition-colors shadow-2xs"
+                          className="flex items-center gap-1.5 text-xs text-red-700 dark:text-red-300 font-bold bg-red-500/20 hover:bg-red-500/30 px-3 py-1 rounded-full border border-red-500/30 cursor-pointer transition-colors shadow-2xs min-h-[44px]"
                         >
                           <Volume2 className="w-3.5 h-3.5 text-red-500" />
                           <span>{language === 'ar' ? 'استمع لنطق الكلمة' : language === 'de' ? 'Aussprache anhören' : 'Listen to word'}</span>
@@ -3436,7 +3415,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                               : retryFeedback !== null && !retryFeedback.isCorrect && isCorrectOpt
                               ? 'bg-emerald-500 text-white border-emerald-600'
                               : 'bg-surface hover:bg-surface-hover border-surface-border text-text-main'
-                          }`}
+                          } min-h-[44px]`}
                         >
                           {opt.german}
                           {retryFeedback !== null && !retryFeedback.isCorrect && isCorrectOpt ? ' ✓' : ''}
@@ -3461,7 +3440,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                     <button
                       type="button"
                       onClick={advanceRetry}
-                      className="px-5 py-2.5 rounded-xl bg-primary hover:bg-primary-hover text-white font-black text-xs shadow-md cursor-pointer"
+                      className="px-5 py-2.5 rounded-xl bg-primary hover:bg-primary-hover text-white font-black text-xs shadow-md cursor-pointer min-h-[44px]"
                     >
                       التالي ➔
                     </button>
@@ -3496,10 +3475,10 @@ export const LernstudioTeachPage: React.FC<Props> = ({
               )}
               {wrongItems.length > 0 && (
                 <div className="w-full max-w-2xl space-y-2">
-                  <h4 className="text-xs font-black text-text-main text-right">
+                  <h4 className="text-xs font-black text-text-main text-start">
                     📝 كلمات تحتاج مراجعة ({wrongItems.length}):
                   </h4>
-                  <div className="max-h-44 overflow-y-auto space-y-1.5 pr-0.5">
+                  <div className="max-h-44 overflow-y-auto overscroll-contain space-y-1.5 pe-0.5 overscroll-contain">
                     {wrongItems.map((w) => (
                       <div
                         key={w.id}
@@ -3509,7 +3488,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                           <button
                             type="button"
                             onClick={() => speakGermanText(w.german, 0.9)}
-                            className="p-1 rounded-md bg-surface border border-surface-border text-text-main cursor-pointer shrink-0"
+                            className="p-1 rounded-md bg-surface border border-surface-border text-text-main cursor-pointer shrink-0 min-h-[44px] min-w-[44px] inline-flex items-center justify-center"
                             aria-label="استمع للنطق"
                           >
                             <Volume2 className="w-3.5 h-3.5" />
@@ -3523,7 +3502,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={startRetryRound}
-                    className="w-full py-2.5 px-4 rounded-xl bg-primary hover:bg-primary-hover text-white font-black text-xs sm:text-sm flex items-center justify-center gap-2 cursor-pointer transition-colors shadow-xs"
+                    className="w-full py-2.5 px-4 rounded-xl bg-primary hover:bg-primary-hover text-white font-black text-xs sm:text-sm flex items-center justify-center gap-2 cursor-pointer transition-colors shadow-xs min-h-[44px]"
                   >
                     <RotateCcw className="w-4 h-4" />
                     <span>🔁 اتدرب على الكلمات دي (تدريب بدون نقاط)</span>
@@ -3533,7 +3512,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
 
               {/* Game Mode Recommendations Grid */}
               <div className="w-full space-y-2">
-                <h4 className="text-xs font-black text-text-muted uppercase tracking-wider text-right">
+                <h4 className="text-xs font-black text-text-muted uppercase tracking-wider text-start">
                   اختر لعبة لمراجعة الكلمات:
                 </h4>
 
@@ -3541,7 +3520,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() => onLaunchGame && onLaunchGame('wheel')}
-                    className="p-3 bg-surface hover:bg-surface-hover border border-surface-border rounded-2xl text-right transition-all hover:scale-[1.02] shadow-2xs group cursor-pointer"
+                    className="p-3 bg-surface hover:bg-surface-hover border border-surface-border rounded-2xl text-start transition-all hover:scale-[1.02] shadow-2xs group cursor-pointer min-h-[44px]"
                   >
                     <div className="text-2xl mb-1">🎡</div>
                     <div className="text-xs font-black text-text-main">عجلة الحظ</div>
@@ -3551,7 +3530,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() => onLaunchGame && onLaunchGame('race')}
-                    className="p-3 bg-surface hover:bg-surface-hover border border-surface-border rounded-2xl text-right transition-all hover:scale-[1.02] shadow-2xs group cursor-pointer"
+                    className="p-3 bg-surface hover:bg-surface-hover border border-surface-border rounded-2xl text-start transition-all hover:scale-[1.02] shadow-2xs group cursor-pointer min-h-[44px]"
                   >
                     <div className="text-2xl mb-1">🏎️</div>
                     <div className="text-xs font-black text-text-main">سباق السيارات</div>
@@ -3561,7 +3540,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() => onLaunchGame && onLaunchGame('memory')}
-                    className="p-3 bg-surface hover:bg-surface-hover border border-surface-border rounded-2xl text-right transition-all hover:scale-[1.02] shadow-2xs group cursor-pointer"
+                    className="p-3 bg-surface hover:bg-surface-hover border border-surface-border rounded-2xl text-start transition-all hover:scale-[1.02] shadow-2xs group cursor-pointer min-h-[44px]"
                   >
                     <div className="text-2xl mb-1">🧠</div>
                     <div className="text-xs font-black text-text-main">لعبة الذاكرة</div>
@@ -3571,7 +3550,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() => onLaunchGame && onLaunchGame('sorting')}
-                    className="p-3 bg-surface hover:bg-surface-hover border border-surface-border rounded-2xl text-right transition-all hover:scale-[1.02] shadow-2xs group cursor-pointer"
+                    className="p-3 bg-surface hover:bg-surface-hover border border-surface-border rounded-2xl text-start transition-all hover:scale-[1.02] shadow-2xs group cursor-pointer min-h-[44px]"
                   >
                     <div className="text-2xl mb-1">🧩</div>
                     <div className="text-xs font-black text-text-main">ترتيب الكلمات</div>
@@ -3581,7 +3560,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() => onLaunchGame && onLaunchGame('sentence_builder')}
-                    className="p-3 bg-surface hover:bg-surface-hover border border-surface-border rounded-2xl text-right transition-all hover:scale-[1.02] shadow-2xs group cursor-pointer"
+                    className="p-3 bg-surface hover:bg-surface-hover border border-surface-border rounded-2xl text-start transition-all hover:scale-[1.02] shadow-2xs group cursor-pointer min-h-[44px]"
                   >
                     <div className="text-2xl mb-1">📝</div>
                     <div className="text-xs font-black text-text-main">تكوين الجمل</div>
@@ -3591,7 +3570,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() => onLaunchGame && onLaunchGame('balloon_pop')}
-                    className="p-3 bg-surface hover:bg-surface-hover border border-surface-border rounded-2xl text-right transition-all hover:scale-[1.02] shadow-2xs group cursor-pointer"
+                    className="p-3 bg-surface hover:bg-surface-hover border border-surface-border rounded-2xl text-start transition-all hover:scale-[1.02] shadow-2xs group cursor-pointer min-h-[44px]"
                   >
                     <div className="text-2xl mb-1">🎈</div>
                     <div className="text-xs font-black text-text-main">فرقعة البالونات</div>
@@ -3601,7 +3580,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() => onLaunchGame && onLaunchGame('tictactoe')}
-                    className="p-3 bg-surface hover:bg-surface-hover border border-surface-border rounded-2xl text-right transition-all hover:scale-[1.02] shadow-2xs group cursor-pointer"
+                    className="p-3 bg-surface hover:bg-surface-hover border border-surface-border rounded-2xl text-start transition-all hover:scale-[1.02] shadow-2xs group cursor-pointer min-h-[44px]"
                   >
                     <div className="text-2xl mb-1">❌⭕</div>
                     <div className="text-xs font-black text-text-main">لعبة X-O الكلمات</div>
@@ -3611,7 +3590,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() => onLaunchGame && onLaunchGame('ultimate_tictactoe')}
-                    className="p-3 bg-surface hover:bg-surface-hover border border-amber-500/40 rounded-2xl text-right transition-all hover:scale-[1.02] shadow-2xs group cursor-pointer"
+                    className="p-3 bg-surface hover:bg-surface-hover border border-amber-500/40 rounded-2xl text-start transition-all hover:scale-[1.02] shadow-2xs group cursor-pointer min-h-[44px]"
                   >
                     <div className="text-2xl mb-1">👑</div>
                     <div className="text-xs font-black text-text-main">Ultimate XO (9×9)</div>
@@ -3621,7 +3600,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() => onLaunchGame && onLaunchGame('basket_catch')}
-                    className="p-3 bg-surface hover:bg-surface-hover border border-surface-border rounded-2xl text-right transition-all hover:scale-[1.02] shadow-2xs group cursor-pointer"
+                    className="p-3 bg-surface hover:bg-surface-hover border border-surface-border rounded-2xl text-start transition-all hover:scale-[1.02] shadow-2xs group cursor-pointer min-h-[44px]"
                   >
                     <div className="text-2xl mb-1">🧺</div>
                     <div className="text-xs font-black text-text-main">سلة التقاط الكلمات</div>
@@ -3631,7 +3610,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() => onLaunchGame && onLaunchGame('tug_of_war')}
-                    className="p-3 bg-surface hover:bg-surface-hover border border-surface-border rounded-2xl text-right transition-all hover:scale-[1.02] shadow-2xs group cursor-pointer"
+                    className="p-3 bg-surface hover:bg-surface-hover border border-surface-border rounded-2xl text-start transition-all hover:scale-[1.02] shadow-2xs group cursor-pointer min-h-[44px]"
                   >
                     <div className="text-2xl mb-1">🪢</div>
                     <div className="text-xs font-black text-text-main">تحدي شد الحبل</div>
@@ -3641,7 +3620,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() => onLaunchGame && onLaunchGame('word_ninja')}
-                    className="p-3 bg-surface hover:bg-surface-hover border border-surface-border rounded-2xl text-right transition-all hover:scale-[1.02] shadow-2xs group cursor-pointer"
+                    className="p-3 bg-surface hover:bg-surface-hover border border-surface-border rounded-2xl text-start transition-all hover:scale-[1.02] shadow-2xs group cursor-pointer min-h-[44px]"
                   >
                     <div className="text-2xl mb-1">🥷</div>
                     <div className="text-xs font-black text-text-main">نينجا الكلمات</div>
@@ -3651,7 +3630,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() => onLaunchGame && onLaunchGame('space_defense')}
-                    className="p-3 bg-surface hover:bg-surface-hover border border-surface-border rounded-2xl text-right transition-all hover:scale-[1.02] shadow-2xs group cursor-pointer"
+                    className="p-3 bg-surface hover:bg-surface-hover border border-surface-border rounded-2xl text-start transition-all hover:scale-[1.02] shadow-2xs group cursor-pointer min-h-[44px]"
                   >
                     <div className="text-2xl mb-1">🚀</div>
                     <div className="text-xs font-black text-text-main">الدفاع الفضائي</div>
@@ -3661,7 +3640,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() => onLaunchGame && onLaunchGame('whack_a_mole')}
-                    className="p-3 bg-surface hover:bg-surface-hover border border-surface-border rounded-2xl text-right transition-all hover:scale-[1.02] shadow-2xs group cursor-pointer"
+                    className="p-3 bg-surface hover:bg-surface-hover border border-surface-border rounded-2xl text-start transition-all hover:scale-[1.02] shadow-2xs group cursor-pointer min-h-[44px]"
                   >
                     <div className="text-2xl mb-1">🔨</div>
                     <div className="text-xs font-black text-text-main">اضرب الخلد</div>
@@ -3671,7 +3650,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() => onLaunchGame && onLaunchGame('word_detective')}
-                    className="p-3 bg-surface hover:bg-surface-hover border border-surface-border rounded-2xl text-right transition-all hover:scale-[1.02] shadow-2xs group cursor-pointer"
+                    className="p-3 bg-surface hover:bg-surface-hover border border-surface-border rounded-2xl text-start transition-all hover:scale-[1.02] shadow-2xs group cursor-pointer min-h-[44px]"
                   >
                     <div className="text-2xl mb-1">🕵️‍♂️</div>
                     <div className="text-xs font-black text-text-main">المحقق وكلمة السر</div>
@@ -3681,7 +3660,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() => onLaunchGame && onLaunchGame('games_portal')}
-                    className="p-3 bg-primary text-white border border-primary/20 rounded-2xl text-right transition-all hover:scale-[1.02] shadow-sm group cursor-pointer"
+                    className="p-3 bg-primary text-white border border-primary/20 rounded-2xl text-start transition-all hover:scale-[1.02] shadow-sm group cursor-pointer min-h-[44px]"
                   >
                     <div className="text-2xl mb-1">🎮</div>
                     <div className="text-xs font-black">بوابة الألعاب</div>
@@ -3692,7 +3671,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                     <button
                       type="button"
                       onClick={onOpenClassroomBoard}
-                      className="p-3 bg-surface hover:bg-surface-hover border border-surface-border rounded-2xl text-right transition-all hover:scale-[1.02] shadow-2xs group cursor-pointer"
+                      className="p-3 bg-surface hover:bg-surface-hover border border-surface-border rounded-2xl text-start transition-all hover:scale-[1.02] shadow-2xs group cursor-pointer min-h-[44px]"
                     >
                       <div className="text-2xl mb-1">🏫</div>
                       <div className="text-xs font-black text-text-main">لوحة الفصل</div>
@@ -3715,7 +3694,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                 type="button"
                 onClick={handleStage1Prev}
                 disabled={stageQuestionIndex === 0}
-                className="px-4 py-2 bg-surface-hover hover:bg-surface-border disabled:opacity-40 text-text-main rounded-xl text-xs font-bold transition-all cursor-pointer inline-flex items-center gap-1.5"
+                className="px-4 py-2 bg-surface-hover hover:bg-surface-border disabled:opacity-40 text-text-main rounded-xl text-xs font-bold transition-all cursor-pointer inline-flex items-center gap-1.5 min-h-[44px]"
               >
                 <ChevronRight className={`w-4 h-4 ${isRtl ? '' : 'rotate-180'}`} />
                 <span>الكلمة السابقة</span>
@@ -3728,7 +3707,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={handleStage1Next}
-                className="px-5 py-2 bg-primary hover:bg-primary-hover text-white rounded-xl text-xs font-black shadow-md transition-all cursor-pointer inline-flex items-center gap-1.5"
+                className="px-5 py-2 bg-primary hover:bg-primary-hover text-white rounded-xl text-xs font-black shadow-md transition-all cursor-pointer inline-flex items-center gap-1.5 min-h-[44px]"
               >
                 <span>{stageQuestionIndex + 1 < items.length ? 'الكلمة التالية' : 'الانتقال لـ صح أم غلط 🚀'}</span>
                 <ChevronLeft className={`w-4 h-4 ${isRtl ? '' : 'rotate-180'}`} />
@@ -3741,7 +3720,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={handlePrevQuestion}
-                className="px-4 py-2 bg-surface-hover hover:bg-surface-border text-text-main rounded-xl text-xs font-bold transition-all cursor-pointer inline-flex items-center gap-1.5"
+                className="px-4 py-2 bg-surface-hover hover:bg-surface-border text-text-main rounded-xl text-xs font-bold transition-all cursor-pointer inline-flex items-center gap-1.5 min-h-[44px]"
               >
                 <ChevronRight className={`w-4 h-4 ${isRtl ? '' : 'rotate-180'}`} />
                 <span>السابق</span>
@@ -3755,7 +3734,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                 type="button"
                 disabled={!isAnswerSubmitted}
                 onClick={handleStage2NextQuestion}
-                className="px-5 py-2 bg-primary hover:bg-primary-hover disabled:opacity-40 text-white rounded-xl text-xs font-black shadow-md transition-all cursor-pointer inline-flex items-center gap-1.5"
+                className="px-5 py-2 bg-primary hover:bg-primary-hover disabled:opacity-40 text-white rounded-xl text-xs font-black shadow-md transition-all cursor-pointer inline-flex items-center gap-1.5 min-h-[44px]"
               >
                 <span>
                   {stageQuestionIndex + 1 < stage2Questions.length ? 'السؤال التالي' : 'الانتقال للمرحلة الثالثة 🚀'}
@@ -3770,7 +3749,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={handlePrevQuestion}
-                className="px-4 py-2 bg-surface-hover hover:bg-surface-border text-text-main rounded-xl text-xs font-bold transition-all cursor-pointer inline-flex items-center gap-1.5"
+                className="px-4 py-2 bg-surface-hover hover:bg-surface-border text-text-main rounded-xl text-xs font-bold transition-all cursor-pointer inline-flex items-center gap-1.5 min-h-[44px]"
               >
                 <ChevronRight className={`w-4 h-4 ${isRtl ? '' : 'rotate-180'}`} />
                 <span>السابق</span>
@@ -3784,7 +3763,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                 type="button"
                 disabled={!isAnswerSubmitted}
                 onClick={handleStage3NextQuestion}
-                className="px-5 py-2 bg-primary hover:bg-primary-hover disabled:opacity-40 text-white rounded-xl text-xs font-black shadow-md transition-all cursor-pointer inline-flex items-center gap-1.5"
+                className="px-5 py-2 bg-primary hover:bg-primary-hover disabled:opacity-40 text-white rounded-xl text-xs font-black shadow-md transition-all cursor-pointer inline-flex items-center gap-1.5 min-h-[44px]"
               >
                 <span>
                   {stageQuestionIndex + 1 < stage3Questions.length ? 'السؤال التالي' : 'الانتقال للمرحلة الرابعة 🚀'}
@@ -3799,7 +3778,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={handlePrevQuestion}
-                className="px-4 py-2 bg-surface-hover hover:bg-surface-border text-text-main rounded-xl text-xs font-bold transition-all cursor-pointer inline-flex items-center gap-1.5"
+                className="px-4 py-2 bg-surface-hover hover:bg-surface-border text-text-main rounded-xl text-xs font-bold transition-all cursor-pointer inline-flex items-center gap-1.5 min-h-[44px]"
               >
                 <ChevronRight className={`w-4 h-4 ${isRtl ? '' : 'rotate-180'}`} />
                 <span>السابق</span>
@@ -3813,7 +3792,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                 type="button"
                 disabled={!isAnswerSubmitted}
                 onClick={handleStage4NextQuestion}
-                className="px-5 py-2 bg-primary hover:bg-primary-hover disabled:opacity-40 text-white rounded-xl text-xs font-black shadow-md transition-all cursor-pointer inline-flex items-center gap-1.5"
+                className="px-5 py-2 bg-primary hover:bg-primary-hover disabled:opacity-40 text-white rounded-xl text-xs font-black shadow-md transition-all cursor-pointer inline-flex items-center gap-1.5 min-h-[44px]"
               >
                 <span>
                   {stageQuestionIndex + 1 < stage4Questions.length ? 'السؤال التالي' : 'الانتقال للمرحلة الخامسة 🚀'}
@@ -3828,7 +3807,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={handlePrevQuestion}
-                className="px-4 py-2 bg-surface-hover hover:bg-surface-border text-text-main rounded-xl text-xs font-bold transition-all cursor-pointer inline-flex items-center gap-1.5"
+                className="px-4 py-2 bg-surface-hover hover:bg-surface-border text-text-main rounded-xl text-xs font-bold transition-all cursor-pointer inline-flex items-center gap-1.5 min-h-[44px]"
               >
                 <ChevronRight className={`w-4 h-4 ${isRtl ? '' : 'rotate-180'}`} />
                 <span>السابق</span>
@@ -3842,7 +3821,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                 type="button"
                 disabled={!isAnswerSubmitted}
                 onClick={handleSyllableNextQuestion}
-                className="px-5 py-2 bg-primary hover:bg-primary-hover disabled:opacity-40 text-white rounded-xl text-xs font-black shadow-md transition-all cursor-pointer inline-flex items-center gap-1.5"
+                className="px-5 py-2 bg-primary hover:bg-primary-hover disabled:opacity-40 text-white rounded-xl text-xs font-black shadow-md transition-all cursor-pointer inline-flex items-center gap-1.5 min-h-[44px]"
               >
                 <span>
                   {stageQuestionIndex + 1 < syllableQuestions.length ? 'السؤال التالي' : 'الانتقال للمرحلة السادسة 🚀'}
@@ -3857,7 +3836,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={handlePrevQuestion}
-                className="px-4 py-2 bg-surface-hover hover:bg-surface-border text-text-main rounded-xl text-xs font-bold transition-all cursor-pointer inline-flex items-center gap-1.5"
+                className="px-4 py-2 bg-surface-hover hover:bg-surface-border text-text-main rounded-xl text-xs font-bold transition-all cursor-pointer inline-flex items-center gap-1.5 min-h-[44px]"
               >
                 <ChevronRight className={`w-4 h-4 ${isRtl ? '' : 'rotate-180'}`} />
                 <span>السابق</span>
@@ -3871,7 +3850,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                 type="button"
                 disabled={!isAnswerSubmitted}
                 onClick={handleStage5NextQuestion}
-                className="px-5 py-2 bg-primary hover:bg-primary-hover disabled:opacity-40 text-white rounded-xl text-xs font-black shadow-md transition-all cursor-pointer inline-flex items-center gap-1.5"
+                className="px-5 py-2 bg-primary hover:bg-primary-hover disabled:opacity-40 text-white rounded-xl text-xs font-black shadow-md transition-all cursor-pointer inline-flex items-center gap-1.5 min-h-[44px]"
               >
                 <span>
                   {stageQuestionIndex + 1 < stage5Questions.length ? 'السؤال التالي' : 'الانتقال للمرحلة السابعة 🚀'}
@@ -3886,7 +3865,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={handlePrevQuestion}
-                className="px-4 py-2 bg-surface-hover hover:bg-surface-border text-text-main rounded-xl text-xs font-bold transition-all cursor-pointer inline-flex items-center gap-1.5"
+                className="px-4 py-2 bg-surface-hover hover:bg-surface-border text-text-main rounded-xl text-xs font-bold transition-all cursor-pointer inline-flex items-center gap-1.5 min-h-[44px]"
               >
                 <ChevronRight className={`w-4 h-4 ${isRtl ? '' : 'rotate-180'}`} />
                 <span>السابق</span>
@@ -3900,7 +3879,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                 type="button"
                 disabled={!isAnswerSubmitted}
                 onClick={handleStage6NextQuestion}
-                className="px-5 py-2 bg-primary hover:bg-primary-hover disabled:opacity-40 text-white rounded-xl text-xs font-black shadow-md transition-all cursor-pointer inline-flex items-center gap-1.5"
+                className="px-5 py-2 bg-primary hover:bg-primary-hover disabled:opacity-40 text-white rounded-xl text-xs font-black shadow-md transition-all cursor-pointer inline-flex items-center gap-1.5 min-h-[44px]"
               >
                 <span>
                   {stageQuestionIndex + 1 < stage6Questions.length ? 'السؤال التالي' : 'الانتقال للمرحلة الثامنة 🚀'}
@@ -3915,7 +3894,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={handlePrevQuestion}
-                className="px-4 py-2 bg-surface-hover hover:bg-surface-border text-text-main rounded-xl text-xs font-bold transition-all cursor-pointer inline-flex items-center gap-1.5"
+                className="px-4 py-2 bg-surface-hover hover:bg-surface-border text-text-main rounded-xl text-xs font-bold transition-all cursor-pointer inline-flex items-center gap-1.5 min-h-[44px]"
               >
                 <ChevronRight className={`w-4 h-4 ${isRtl ? '' : 'rotate-180'}`} />
                 <span>السابق</span>
@@ -3929,7 +3908,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
                 type="button"
                 disabled={!isAnswerSubmitted}
                 onClick={handleStage7NextQuestion}
-                className="px-5 py-2 bg-primary hover:bg-primary-hover disabled:opacity-40 text-white rounded-xl text-xs font-black shadow-md transition-all cursor-pointer inline-flex items-center gap-1.5"
+                className="px-5 py-2 bg-primary hover:bg-primary-hover disabled:opacity-40 text-white rounded-xl text-xs font-black shadow-md transition-all cursor-pointer inline-flex items-center gap-1.5 min-h-[44px]"
               >
                 <span>
                   {stageQuestionIndex + 1 < stage7Questions.length ? 'السؤال التالي' : 'الانتقال لتهانينا والألعاب 🏆'}
@@ -3944,7 +3923,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={handleResetProgress}
-                className="px-4 py-2 bg-surface-hover hover:bg-surface-border text-text-main rounded-xl text-xs font-bold transition-all cursor-pointer inline-flex items-center gap-1.5"
+                className="px-4 py-2 bg-surface-hover hover:bg-surface-border text-text-main rounded-xl text-xs font-bold transition-all cursor-pointer inline-flex items-center gap-1.5 min-h-[44px]"
               >
                 <RotateCcw className="w-4 h-4 text-primary" />
                 <span>إعادة الدراسة من البداية</span>
@@ -3953,7 +3932,7 @@ export const LernstudioTeachPage: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={onClose}
-                className="px-5 py-2 bg-primary hover:bg-primary-hover text-white rounded-xl text-xs font-black shadow-md transition-all cursor-pointer"
+                className="px-5 py-2 bg-primary hover:bg-primary-hover text-white rounded-xl text-xs font-black shadow-md transition-all cursor-pointer min-h-[44px]"
               >
                 العودة للمجموعات
               </button>

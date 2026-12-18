@@ -7,7 +7,7 @@ import {
   getWorshipSettings, subscribeWorshipSettings, type WorshipSettings,
 } from './worshipSettings';
 import {
-  cancelWorshipNotifications, rescheduleWorshipNotifications,
+  cancelWorshipNotificationsResult, rescheduleWorshipNotifications,
 } from './worshipNotifications';
 import {
   cancelFullAdhanAlarms, checkExactAdhanPermission,
@@ -173,11 +173,30 @@ async function syncWorshipSchedulesInternal(): Promise<void> {
 
   if (!isWorshipMasterEnabled()) {
     // Master OFF means off — adhan/before/azkar/sahoor included.
+    let cancelError: string | undefined;
     if (native) {
-      await cancelFullAdhanAlarms();
-      await cancelWorshipNotifications();
+      if (!(await cancelFullAdhanAlarms())) {
+        cancelError = 'native adhan cancel failed';
+      }
+      const cancel = await cancelWorshipNotificationsResult();
+      if (cancel.error) cancelError = cancel.error;
     }
     await pushPrayerWidgetData(buildPrayerWidgetData(settings));
+    if (cancelError) {
+      // Army27 #2: a failed cancel keeps ringing under master-off;
+      // arm the same bounded retry instead of clearing it.
+      if (!retryTimer) {
+        const delay = worshipRetryDelayMs(cancelError, retryAttempt);
+        if (delay !== null) {
+          retryAttempt += 1;
+          retryTimer = setTimeout(() => {
+            retryTimer = null;
+            void syncWorshipSchedules({ fromRetry: true });
+          }, delay);
+        }
+      }
+      return;
+    }
     // Pass6 P3-3: a completed sync supersedes any retry timer a
     // previous failed run armed (see success branch below).
     retryAttempt = 0;

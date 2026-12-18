@@ -62,6 +62,15 @@ export interface DrillInPageShellProps {
   /** Content column width on desktop; mobile is always full width. */
   width?: 'narrow' | 'wide' | 'full';
   dir?: 'rtl' | 'ltr';
+  /**
+   * Page owns the bottom safe-area inset (its pinned footer carries
+   * pb-[max(…,env(safe-area-inset-bottom,…))] and must sit flush with
+   * the screen bottom). Default: shell adds the inset below the page
+   * content. Without this, a flush footer would be raised by the
+   * shell inset with a background strip under it (Stundenbericht
+   * device bug, 2026-12-18).
+   */
+  flushBottom?: boolean;
   children: React.ReactNode;
 }
 
@@ -84,6 +93,7 @@ export const DrillInPageShell: React.FC<DrillInPageShellProps> = ({
   backLabel,
   width = 'wide',
   dir,
+  flushBottom = false,
   children,
 }) => {
   // Latest onBack without re-registering (registration order = stack order).
@@ -109,25 +119,53 @@ export const DrillInPageShell: React.FC<DrillInPageShellProps> = ({
     const hidden: Array<{
       el: HTMLElement; inert: boolean; ariaHidden: string | null; visibility: string;
     }> = [];
+    const pathNodes = new Set<HTMLElement>();
+    const isolateSibling = (sibling: HTMLElement) => {
+      if (hidden.some((h) => h.el === sibling)) return;
+      if (sibling.matches('[data-global-toast], [data-inapp-toast]')) return;
+      hidden.push({
+        el: sibling,
+        inert: (sibling as HTMLElement & { inert?: boolean }).inert === true,
+        ariaHidden: sibling.getAttribute('aria-hidden'),
+        visibility: sibling.style.visibility,
+      });
+      (sibling as HTMLElement & { inert?: boolean }).inert = true;
+      sibling.setAttribute('aria-hidden', 'true');
+      sibling.style.visibility = 'hidden';
+    };
+    let observer: MutationObserver | null = null;
     if (section) {
       let node: HTMLElement | null = section;
+      const parents: HTMLElement[] = [];
       while (node && node !== document.body) {
+        pathNodes.add(node);
         const parent: HTMLElement | null = node.parentElement;
         if (!parent) break;
+        parents.push(parent);
         Array.from(parent.children).forEach((sibling) => {
           if (sibling === node || !(sibling instanceof HTMLElement)) return;
-          if (sibling.matches('[data-global-toast], [data-inapp-toast]')) return;
-          hidden.push({
-            el: sibling,
-            inert: (sibling as HTMLElement & { inert?: boolean }).inert === true,
-            ariaHidden: sibling.getAttribute('aria-hidden'),
-            visibility: sibling.style.visibility,
-          });
-          (sibling as HTMLElement & { inert?: boolean }).inert = true;
-          sibling.setAttribute('aria-hidden', 'true');
-          sibling.style.visibility = 'hidden';
+          isolateSibling(sibling);
         });
         node = parent;
+      }
+      // Fix165-L: crossing the 768px breakpoint mounts fresh chrome
+      // (DesktopSidebar/Header/dock) as NEW sibling branches that the
+      // mount snapshot never isolated — TalkBack could reach them.
+      // Isolate late siblings too, except interrupting dialogs
+      // (role=dialog / data-dismissable) which must stay visible.
+      if (typeof MutationObserver !== 'undefined') {
+        observer = new MutationObserver((records) => {
+          records.forEach((rec) => {
+            rec.addedNodes.forEach((added) => {
+              if (!(added instanceof HTMLElement)) return;
+              if (pathNodes.has(added) || added.contains(section)) return;
+              if (added.matches('[role="dialog"], [data-dismissable], [data-drill-in-page]')
+                || added.querySelector('[role="dialog"], [data-dismissable], [data-drill-in-page]')) return;
+              isolateSibling(added);
+            });
+          });
+        });
+        parents.forEach((p) => observer!.observe(p, { childList: true }));
       }
       backBtnRef.current?.focus({ preventScroll: true });
     }
@@ -168,6 +206,7 @@ export const DrillInPageShell: React.FC<DrillInPageShellProps> = ({
     document.addEventListener('keydown', onKey);
     return () => {
       mounted = false;
+      observer?.disconnect();
       document.removeEventListener('keydown', onKey);
       const idx = shellStack.lastIndexOf(token);
       if (idx >= 0) shellStack.splice(idx, 1);
@@ -213,7 +252,7 @@ export const DrillInPageShell: React.FC<DrillInPageShellProps> = ({
           </div>
         </div>
       </header>
-      <div className={`${column} flex-1 min-h-0 flex flex-col pb-[env(safe-area-inset-bottom,0px)]`}>
+      <div className={`${column} flex-1 min-h-0 flex flex-col ${flushBottom ? '' : 'pb-[env(safe-area-inset-bottom,0px)]'}`}>
         {children}
       </div>
     </section>

@@ -34,7 +34,7 @@
  */
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { Network } from '@capacitor/network';
-import { APK_ASSET_NAME, GITHUB_RELEASES_API_URL } from './appUpdate';
+import { APK_ASSET_NAME, GITHUB_RELEASES_API_BASE_URL } from './appUpdate';
 
 export const APK_FILE_NAME = 'app-release.apk';
 
@@ -111,6 +111,19 @@ export const READY_APK_STORAGE_KEY = 'dl_apk_ready_record';
 // and redownloaded it (mobile data). Memory covers the session; the
 // eviction retry (dead Firestore keys, same as OTA storageSet) gives
 // the persisted copy its best chance to survive restart.
+// R20-syncfix: evict dead Firestore localStorage keys (quota hogs
+// from the removed cloud-sync) and retry a small critical write —
+// shared by the ready-APK record and the Wi-Fi-only setting, whose
+// silent quota failure reverted them across restart.
+function evictDeadFirestoreKeys(storage: Storage): void {
+  for (let i = (storage.length ?? 0) - 1; i >= 0; i--) {
+    const k = storage.key?.(i);
+    if (k && /^(firestore_clients_|firestore_targets_|firestore_mutations_|firestore_online_state_|firestore_sequence_number_|firestore_zombie_)/.test(k)) {
+      storage.removeItem(k);
+    }
+  }
+}
+
 let readyApkMemory: ReadyApkRecord | null = null;
 // R20P2-3: once a write was attempted this session, memory is truth —
 // a stale stored record (quota-blocked overwrite / failed remove)
@@ -121,6 +134,13 @@ export function writeReadyApkRecord(
   storage: (Pick<Storage, 'setItem' | 'removeItem'> & Partial<Pick<Storage, 'length' | 'key'>>) | null | undefined =
     typeof localStorage !== 'undefined' ? localStorage : null
 ): boolean {
+  // R20-syncfix: never persist (or session-trust) a malformed record —
+  // NaN/Infinity bytes or versionCode read back as a "ready" APK that
+  // could never match the release, looping install/redownload.
+  if (record && (!record.tag || !Number.isFinite(record.bytes) || record.bytes <= 0
+    || !Number.isFinite(record.versionCode) || record.versionCode < 0)) {
+    record = null;
+  }
   readyApkMemory = record;
   readyApkMemorySet = true;
   try {
@@ -131,11 +151,7 @@ export function writeReadyApkRecord(
   } catch {
     if (!record || !storage) return false;
     try {
-      const ls = storage as Storage;
-      for (let i = (ls.length ?? 0) - 1; i >= 0; i--) {
-        const k = ls.key?.(i);
-        if (k && /^(firestore_clients_|firestore_targets_|firestore_mutations_|firestore_online_state_|firestore_sequence_number_|firestore_zombie_)/.test(k)) ls.removeItem(k);
-      }
+      evictDeadFirestoreKeys(storage as Storage);
       storage.setItem(READY_APK_STORAGE_KEY, JSON.stringify(record));
       return true;
     } catch { return false; }
@@ -152,10 +168,11 @@ export function readReadyApkRecord(
     if (!raw) return readyApkMemory; // R20-sync12 session fallback
     const j = JSON.parse(raw);
     if (!j || typeof j.tag !== 'string' || !j.tag) return null;
-    if (typeof j.bytes !== 'number' || !(j.bytes > 0)) return null;
+    if (typeof j.bytes !== 'number' || !Number.isFinite(j.bytes) || !(j.bytes > 0)) return null;
     return {
       tag: j.tag,
-      versionCode: typeof j.versionCode === 'number' ? j.versionCode : 0,
+      versionCode: typeof j.versionCode === 'number' && Number.isFinite(j.versionCode) && j.versionCode >= 0
+        ? Math.floor(j.versionCode) : 0,
       bytes: j.bytes,
       sha256: typeof j.sha256 === 'string' && /^[a-f0-9]{64}$/i.test(j.sha256) ? j.sha256.toLowerCase() : null
     };
@@ -171,7 +188,9 @@ export function isReadyApkForRelease(
   release: { tag: string; sizeBytes?: number | null; sha256?: string | null }
 ): boolean {
   if (!record || record.tag !== release.tag) return false;
-  if (release.sizeBytes && record.bytes !== release.sizeBytes) return false;
+  if (!Number.isFinite(record.bytes) || record.bytes <= 0) return false;
+  if (typeof release.sizeBytes === 'number' && Number.isFinite(release.sizeBytes)
+    && release.sizeBytes > 0 && record.bytes !== release.sizeBytes) return false;
   if (release.sha256 && record.sha256 !== release.sha256.toLowerCase()) return false;
   return true;
 }
@@ -321,30 +340,51 @@ export function isDownloadCancelledError(err: unknown): boolean {
  * (appUpdate.ts deliberately drops the asset size from ApkReleaseInfo, so
  * this re-queries the API rather than threading a new field through it.)
  */
+export const APK_ASSET_SIZE_TIMEOUT_MS = 10000;
+
 export async function fetchApkAssetSize(
   tag: string,
-  fetchImpl: typeof fetch = fetch
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs: number = APK_ASSET_SIZE_TIMEOUT_MS
 ): Promise<number | null> {
+  // FIX165-F (review08 P3-1): the size is optional (latest.sizeBytes
+  // already exists), so a hung connection must never wedge the card
+  // in "downloading" with a dead Cancel — abort after ~10s and
+  // return null, like checkForAppUpdate's timeout.
+  let controller: AbortController | null = null;
+  let timer: ReturnType<typeof setTimeout> | null = null;
   try {
-    const res = await fetchImpl(GITHUB_RELEASES_API_URL, {
-      headers: { Accept: 'application/vnd.github+json' }
-    });
+    if (typeof AbortController !== 'undefined') {
+      controller = new AbortController();
+      timer = setTimeout(() => controller!.abort(), timeoutMs);
+    }
+    // R20-syncfix: query the release BY TAG. The old list fetch read
+    // only page 1 (100 releases); once the repo passed 100 releases
+    // the target tag fell off the page, size came back null, and the
+    // truncation/ready-record size binding silently turned off.
+    if (!/^[A-Za-z0-9._-]{1,100}$/.test(tag)) return null;
+    const res = await fetchImpl(
+      `${GITHUB_RELEASES_API_BASE_URL}/tags/${encodeURIComponent(tag)}`,
+      {
+        headers: { Accept: 'application/vnd.github+json' },
+        ...(controller ? { signal: controller.signal } : {})
+      }
+    );
     if (!res.ok) return null;
     const data: unknown = await res.json();
-    if (!Array.isArray(data)) return null;
-    for (const r of data as Array<{ tag_name?: unknown; assets?: unknown }>) {
-      if (!r || typeof r !== 'object' || r.tag_name !== tag) continue;
-      if (!Array.isArray(r.assets)) return null;
-      const apk = r.assets.find(
-        (a): a is { name?: unknown; size?: unknown } =>
-          !!a && typeof a === 'object' && (a as { name?: unknown }).name === APK_ASSET_NAME
-      );
-      const size = apk?.size;
-      return typeof size === 'number' && Number.isFinite(size) && size > 0 ? size : null;
-    }
-    return null;
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+    const release = data as { tag_name?: unknown; assets?: unknown };
+    if (release.tag_name !== tag || !Array.isArray(release.assets)) return null;
+    const apk = release.assets.find(
+      (a): a is { name?: unknown; size?: unknown } =>
+        !!a && typeof a === 'object' && (a as { name?: unknown }).name === APK_ASSET_NAME
+    );
+    const size = apk?.size;
+    return typeof size === 'number' && Number.isFinite(size) && size > 0 ? size : null;
   } catch {
     return null;
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 
@@ -504,7 +544,17 @@ export function writeWifiOnlyUpdateSetting(
     storage.setItem(UPDATE_WIFI_ONLY_STORAGE_KEY, enabled ? 'true' : 'false');
     return true;
   } catch {
-    return false;
+    // R20-syncfix: localStorage-full silently reverted the toggle on
+    // restart (ON in-session, old 'false' after relaunch = cellular
+    // downloads). Evict dead Firestore keys and retry once, like the
+    // ready-APK record; the boolean still reports honest failure.
+    try {
+      evictDeadFirestoreKeys(storage as Storage);
+      storage.setItem(UPDATE_WIFI_ONLY_STORAGE_KEY, enabled ? 'true' : 'false');
+      return true;
+    } catch {
+      return false;
+    }
   }
 }
 

@@ -10,6 +10,44 @@ const LOCK_TIMEOUT_MS = 25000;
 const MAX_FAILURES_BEFORE_QUARANTINE = 3;
 const QUARANTINE_DURATION_MS = 5 * 60 * 1000; // 5 minutes
 
+/** CROSS165-X3: user-initiated triggers. FIX165-E (07-5) exempted only
+ * 'Manual Sync' from quarantine, but 'Force Full Sync' (RecoveryTools /
+ * LinkedDevicesHub) and 'Repair Sync' are equally explicit teacher
+ * actions: quarantine must neither block them (recovery is exactly when
+ * the teacher forces a sync) nor be fed by their failures. */
+export function isManualSyncTrigger(trigger: SyncTriggerSource): boolean {
+  return trigger === 'Manual Sync' || trigger === 'Force Full Sync' || trigger === 'Repair Sync';
+}
+
+/** CROSS165-X3: RecoveryTools "force full sync against all connected
+ * devices" called the per-peer forceSyncPeer with NO peer id, so it
+ * always failed ("Paired peer undefined not found", after resetting a
+ * watermark bucket for "undefined") while the UI reported success.
+ * Run every paired peer SEQUENTIALLY (executeSync holds one lock;
+ * parallel calls would busy-fail) and collect per-peer failures —
+ * a resolved { success: false } is a failure, not a success. */
+export async function runForceFullSyncForPeers(
+  peerIds: string[],
+  runOne: (peerId: string) => Promise<{ success: boolean; report?: { errorMessage?: string } } | unknown>
+): Promise<{ syncedPeerIds: string[]; failures: { peerId: string; error: string }[] }> {
+  const syncedPeerIds: string[] = [];
+  const failures: { peerId: string; error: string }[] = [];
+  for (const peerId of peerIds) {
+    if (!peerId) continue;
+    try {
+      const res: any = await runOne(peerId);
+      if (res && res.success === false) {
+        failures.push({ peerId, error: res.report?.errorMessage || 'Sync failed.' });
+      } else {
+        syncedPeerIds.push(peerId);
+      }
+    } catch (err: any) {
+      failures.push({ peerId, error: err?.message || String(err) });
+    }
+  }
+  return { syncedPeerIds, failures };
+}
+
 interface PeerFailureRecord {
   consecutiveFailures: number;
   lastFailureAt: number;
@@ -54,6 +92,13 @@ class AutoSyncEngine {
       record.consecutiveFailures = 0;
     }
     return false;
+  }
+
+  /** Device-bug fix: a fresh (re-)pairing heals the peer — failures
+   * recorded against the old revoked/half-paired state must not
+   * quarantine the initial sync that drains the outbox. */
+  public clearQuarantine(peerId: string): void {
+    this.failureTracker.delete(peerId);
   }
 
   public getQuarantineInfo(peerId: string): { isQuarantined: boolean; remainingSeconds: number } {
@@ -195,7 +240,7 @@ class AutoSyncEngine {
     }
 
     // If automatic trigger and peer is quarantined, skip silently
-    if (trigger !== 'Manual Sync' && this.isQuarantined(peerId)) {
+    if (!isManualSyncTrigger(trigger) && this.isQuarantined(peerId)) {
       const skipReport: SyncCycleReport = {
         id: 'sync_quarantine_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7),
         timestamp: Date.now(),
@@ -248,7 +293,11 @@ class AutoSyncEngine {
         this.recordSuccess(peerId);
         presenceService.updatePresenceManually(peerId, true);
       } else {
-        this.recordFailure(peerId);
+        // FIX165-E (07-5): manual attempts must not quarantine
+        // auto-sync — quarantine only gates non-manual triggers, so
+        // counting manual failures punished auto-sync for the
+        // teacher retrying while the peer was offline.
+        if (!isManualSyncTrigger(trigger)) this.recordFailure(peerId);
         if (result.report.errorMessage) {
           connectivityEngine.setSyncError(result.report.errorMessage);
         }
@@ -256,7 +305,7 @@ class AutoSyncEngine {
 
       return result;
     } catch (err: any) {
-      this.recordFailure(peerId);
+      if (!isManualSyncTrigger(trigger)) this.recordFailure(peerId); // FIX165-E (07-5)
       const errorReport: SyncCycleReport = {
         id: 'sync_err_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7),
         timestamp: Date.now(),
@@ -293,7 +342,19 @@ class AutoSyncEngine {
     this.pendingPeersToSync.clear();
 
     for (const peerId of peerIds) {
-      await this.executeSync(peerId, trigger, false);
+      const { report } = await this.executeSync(peerId, trigger, false);
+      // FIX165-E (07-5): the queue was cleared up front, so a peer
+      // that lost the lock to a manual/background cycle between
+      // peers was silently dropped. Re-queue busy peers + retry.
+      if (report.id.startsWith('sync_busy_')) {
+        this.pendingPeersToSync.add(peerId);
+      }
+    }
+    if (this.pendingPeersToSync.size > 0) {
+      if (this.debounceTimer) clearTimeout(this.debounceTimer);
+      this.debounceTimer = setTimeout(() => {
+        this.flushPendingSyncs(trigger);
+      }, 3000);
     }
   }
 

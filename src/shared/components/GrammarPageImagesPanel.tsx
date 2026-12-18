@@ -12,6 +12,7 @@ import {
   isPageImagesBundleFileSizeValid
 } from '../lernstudioPageImageStore';
 import { Camera, Download, ImageOff, Upload } from 'lucide-react';
+import { useLocalToast } from '../useLocalToast';
 
 interface Props {
   pageImageRefs?: GrammarPageImageRef[];
@@ -28,7 +29,24 @@ export const GrammarPageImagesPanel: React.FC<Props> = ({
   const lt = (ar: string, en: string, de: string): string =>
     language === 'de' ? de : language === 'ar' ? ar : en;
   const [loadedMap, setLoadedMap] = useState<Map<string, StoredPageImageRecord>>(new Map());
-  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [statusMsg, setStatusMsgState] = useState<string | null>(null);
+  const [statusIsError, setStatusIsError] = useState(false);
+  // Pass11 P3-7: sequenced announcements behind persistent live
+  // regions — successes polite, refusals/errors assertive (they
+  // used to ride the same polite-looking primary banner).
+  const { toastMsg: statusAnnounce, showToast: announceStatus, clearToast: clearStatusAnnounce } = useLocalToast(0);
+  const { toastMsg: statusErrorAnnounce, showToast: announceStatusError, clearToast: clearStatusErrorAnnounce } = useLocalToast(0);
+  const setStatusMsg = (msg: string | null) => {
+    setStatusMsgState(msg);
+    setStatusIsError(false);
+    if (msg) { clearStatusErrorAnnounce(); announceStatus(msg, 0); } else { clearStatusAnnounce(); clearStatusErrorAnnounce(); }
+  };
+  const setStatusError = (msg: string) => {
+    setStatusMsgState(msg);
+    setStatusIsError(true);
+    clearStatusAnnounce();
+    announceStatusError(msg, 0);
+  };
   const [busy, setBusy] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -94,19 +112,19 @@ export const GrammarPageImagesPanel: React.FC<Props> = ({
       // Pass5 core #2: honest, localized refusal — never write a bundle
       // import would reject wholesale.
       if (err instanceof PageImagesBundleExportError && err.code === 'too_many_images') {
-        setStatusMsg(lt(
+        setStatusError(lt(
           `لم يتم التصدير: ${err.imageCount} صورة، والملف الواحد يستوعب ${MAX_PAGE_IMAGES_PER_BUNDLE} صورة كحد أقصى عند الاستيراد. انقل الصور عبر مزامنة P2P بدلاً من ذلك.`,
           `Export refused: ${err.imageCount} images, but one file can hold at most ${MAX_PAGE_IMAGES_PER_BUNDLE} on import. Transfer them via P2P sync instead.`,
           `Export abgelehnt: ${err.imageCount} Bilder, eine Datei fasst beim Import höchstens ${MAX_PAGE_IMAGES_PER_BUNDLE}. Bitte stattdessen per P2P-Sync übertragen.`
         ));
       } else if (err instanceof PageImagesBundleExportError) {
-        setStatusMsg(lt(
+        setStatusError(lt(
           'لم يتم التصدير: حجم الصور أكبر مما يستوعبه ملف واحد قابل للاستيراد. انقل الصور عبر مزامنة P2P بدلاً من ذلك.',
           'Export refused: the images are larger than one importable file can hold. Transfer them via P2P sync instead.',
           'Export abgelehnt: Die Bilder sind größer, als eine importierbare Datei fassen kann. Bitte stattdessen per P2P-Sync übertragen.'
         ));
       } else {
-        setStatusMsg(err?.message || lt('فشل تصدير حزمة الصور.', 'Failed to export page bundle.', 'Export der Seitenbilder fehlgeschlagen.'));
+        setStatusError(err?.message || lt('فشل تصدير حزمة الصور.', 'Failed to export page bundle.', 'Export der Seitenbilder fehlgeschlagen.'));
       }
     } finally {
       setBusy(false);
@@ -121,7 +139,7 @@ export const GrammarPageImagesPanel: React.FC<Props> = ({
     // refuse oversized/wrong files instantly instead of loading the
     // whole file into memory first.
     if (!isPageImagesBundleFileSizeValid(file.size)) {
-      setStatusMsg(lt(
+      setStatusError(lt(
         `لم يتم الاستيراد: حجم الملف أكبر من الحد الأقصى لحزمة صور الصفحات (${Math.round(MAX_PAGE_IMAGES_BUNDLE_CHARS / (1024 * 1024))} ميجابايت). اختر ملف .glueck-pages.json الصحيح، أو انقل الصور عبر مزامنة P2P.`,
         `Import refused: the file is larger than the page-images bundle limit (${Math.round(MAX_PAGE_IMAGES_BUNDLE_CHARS / (1024 * 1024))} MB). Pick the correct .glueck-pages.json file, or transfer the images via P2P sync.`,
         `Import abgelehnt: Die Datei ist größer als das Limit für Seitenbilder-Bundles (${Math.round(MAX_PAGE_IMAGES_BUNDLE_CHARS / (1024 * 1024))} MB). Bitte die richtige .glueck-pages.json-Datei wählen oder die Bilder per P2P-Sync übertragen.`
@@ -141,7 +159,7 @@ export const GrammarPageImagesPanel: React.FC<Props> = ({
             : `Imported ${res.importedCount} image(s) (${res.skippedDuplicates} duplicates skipped).`
         );
       } catch (err: any) {
-        setStatusMsg(err?.message || (isRtl ? 'ملف حزمة الصور غير صالح.' : 'Invalid page images bundle.'));
+        setStatusError(err?.message || (isRtl ? 'ملف حزمة الصور غير صالح.' : 'Invalid page images bundle.'));
       } finally {
         setBusy(false);
       }
@@ -167,7 +185,7 @@ export const GrammarPageImagesPanel: React.FC<Props> = ({
             <button
               type="button"
               onClick={handleExportBundle}
-              disabled={busy}
+              aria-disabled={busy}
               className="px-2.5 py-1 rounded-lg bg-surface border border-surface-border text-text-main hover:border-primary/40 text-[11px] font-bold cursor-pointer inline-flex items-center gap-1"
             >
               <Download className="w-3 h-3 text-primary" />
@@ -183,8 +201,8 @@ export const GrammarPageImagesPanel: React.FC<Props> = ({
           />
           <button
             type="button"
-            onClick={() => fileInputRef.current?.click()}
-            disabled={busy}
+            onClick={() => { if (!busy) fileInputRef.current?.click(); }}
+            aria-disabled={busy}
             className="px-2.5 py-1 rounded-lg bg-primary/10 text-primary hover:bg-primary/20 text-[11px] font-bold cursor-pointer inline-flex items-center gap-1"
           >
             <Upload className="w-3 h-3" />
@@ -201,8 +219,10 @@ export const GrammarPageImagesPanel: React.FC<Props> = ({
         </p>
       )}
 
+      <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">{statusAnnounce ?? ''}</div>
+      <div role="alert" aria-live="assertive" aria-atomic="true" className="sr-only">{statusErrorAnnounce ?? ''}</div>
       {statusMsg && (
-        <p className="text-[11px] font-bold text-primary bg-primary/10 px-2.5 py-1 rounded-lg">{statusMsg}</p>
+        <p className={`text-[11px] font-bold px-2.5 py-1 rounded-lg ${statusIsError ? 'text-rose-600 dark:text-rose-400 bg-rose-500/10' : 'text-primary bg-primary/10'}`}>{statusMsg}</p>
       )}
 
       <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">

@@ -12,6 +12,7 @@ import { playLernstudioSound, playGermanVoiceFeedback } from '../../utils/lernst
 import { speakGermanText } from '../../utils/audioSpeechUtils';
 import { SharedVictoryTrophyArt } from './GameArtAssets';
 import { GameSetupConfig } from './LernstudioGameSetupScreen';
+import { buildTeamScoresMap, gameCoveredIgnoringOwnOverlays } from './games/useTemplateGameQuestions';
 import { useGameEffects } from './effects/GameEffectsOverlay';
 import {
   isArticleGameSupported,
@@ -163,6 +164,15 @@ export function classroomPassed(correct: number, total: number): boolean {
   return total > 0 && correct / total >= 0.6;
 }
 
+/** CrossA P2: pass/accuracy denominator is the whole question deck —
+ * unanswered tiles count as not correct, so ending early after one
+ * correct answer is not a 100% pass. Power cards are not questions. */
+export function classroomQuestionCount(
+  tiles: Pick<BaamboozleTile, 'isPowerCard'>[]
+): number {
+  return (tiles || []).filter((t) => !t.isPowerCard).length;
+}
+
 /** Accuracy 0-100; an unanswered game is 0%, never a free 100%. */
 export function classroomAccuracy(correct: number, total: number): number {
   return total > 0 ? Math.min(100, Math.round((correct / total) * 100)) : 0;
@@ -230,14 +240,18 @@ function extractArticle(germanWord: string): { article: 'der' | 'die' | 'das' | 
  */
 export function mergeClassroomTeamScores<
   T extends { id: string; name: string; score: number; streak: number }
->(previousTeams: T[], rebuiltTeams: T[]): T[] {
+>(previousTeams: T[], rebuiltTeams: T[], preserveNames: boolean = true): T[] {
   const previousById = new Map((previousTeams || []).map((t) => [t.id, t]));
   return (rebuiltTeams || []).map((team) => {
     const previous = previousById.get(team.id);
     if (!previous) return team;
     return {
       ...team,
-      name: previous.name || team.name,
+      // Army23: when the roster source changed (group/mode/count), the
+      // rebuilt name wins — preserving it kept the previous class's
+      // student names on the teams. Same-source rebuilds (sync) keep
+      // a teacher-renamed name.
+      name: preserveNames ? previous.name || team.name : team.name,
       score: previous.score,
       streak: previous.streak
     };
@@ -283,6 +297,16 @@ export function buildChoicesForItem(
       ? ['كلب 🐶', 'قطة 🐱', 'كتاب 📖', 'تفاحة 🍎', 'مدرسة 🏫', 'منزل 🏠']
       : ['Dog 🐶', 'Cat 🐱', 'Book 📖', 'Apple 🍎', 'School 🏫', 'House 🏠'];
 
+  // CrossA P3-3: one normalized key (article/ال/emoji stripped) for
+  // every duplicate check below — pool labels and fallback top-ups.
+  const normWord = (s: string) =>
+    String(s || '')
+      .toLowerCase()
+      .replace(/^(der|die|das)\s+/, '')
+      .replace(/^ال/, '')
+      .replace(/[^\p{L}\p{N}]+/gu, ' ')
+      .trim();
+
   const options: MagicChoiceOption[] = [
     {
       id: `correct_${targetItem.id}`,
@@ -299,7 +323,7 @@ export function buildChoicesForItem(
     const distLabel = isTargetGerman
       ? dist.german
       : getItemPromptText(dist, activeLanguage);
-    if (distLabel && !options.some((o) => o.label.toLowerCase() === distLabel.toLowerCase())) {
+    if (distLabel && !options.some((o) => normWord(o.label) === normWord(distLabel))) {
       options.push({
         id: `dist_${dist.id}_${idx}`,
         label: distLabel,
@@ -310,10 +334,33 @@ export function buildChoicesForItem(
     }
   });
 
+  // Army-learning #10: fallback top-ups must not duplicate the correct
+  // answer semantically (target der Hund/الكلب vs fallback كلب/der Hund).
+  const targetGermanKey = normWord(targetItem.german);
+  const targetMeaningKey = normWord(getItemPromptText(targetItem, activeLanguage));
+  const fallbackPairs: Array<[string, string]> = fallbackGermanWords.map((de, i) => [
+    de,
+    fallbackTranslations[i]
+  ]);
   let fallbackIdx = 0;
   while (options.length < 4 && fallbackIdx < fallbackGermanWords.length) {
-    const candidate = isTargetGerman ? fallbackGermanWords[fallbackIdx] : fallbackTranslations[fallbackIdx];
-    if (!options.some((o) => o.label.toLowerCase() === candidate.toLowerCase())) {
+    const [fbGerman, fbMeaning] = fallbackPairs[fallbackIdx];
+    const candidate = isTargetGerman ? fbGerman : fbMeaning;
+    const duplicatesTarget =
+      normWord(fbGerman) === targetGermanKey ||
+      (targetMeaningKey !== '' && normWord(fbMeaning) === targetMeaningKey);
+    // CrossA P3-3: also exclude a fallback that semantically duplicates
+    // an existing pool distractor (pool Hund/كلب vs fallback der Hund/
+    // كلب 🐶) — check both sides (label + subLabel) of every option.
+    const duplicatesExisting = options.some(
+      (o) =>
+        normWord(o.label) === normWord(fbGerman) ||
+        normWord(o.label) === normWord(fbMeaning) ||
+        (o.subLabel !== undefined &&
+          (normWord(o.subLabel) === normWord(fbGerman) ||
+            normWord(o.subLabel) === normWord(fbMeaning)))
+    );
+    if (!duplicatesTarget && !duplicatesExisting) {
       options.push({
         id: `fallback_${fallbackIdx}`,
         label: candidate,
@@ -477,8 +524,31 @@ export const LernstudioClassroomBoard: React.FC<Props> = ({
     [language]
   );
 
+  // Army23: a set assigned to a deleted/archived group must not build
+  // its roster from that dead group.
+  useEffect(() => {
+    if (
+      selectedGroupId &&
+      groups.length > 0 &&
+      !groups.some((g) => g.id === selectedGroupId && !g.deleted && g.status !== 'archived')
+    ) {
+      setSelectedGroupId('');
+    }
+  }, [groups, selectedGroupId]);
+
+  const teamRosterKeyRef = useRef<string | null>(null);
+
   // Build teams from gameConfig or group selection
   useEffect(() => {
+    const rosterKey = [
+      selectedGroupId,
+      rosterMode,
+      teamCount,
+      language,
+      (gameConfig?.teamNames || []).join('|')
+    ].join('::');
+    const preserveNames = teamRosterKeyRef.current === rosterKey;
+    teamRosterKeyRef.current = rosterKey;
     if (gameConfig?.teamNames && gameConfig.teamNames.length > 0 && teams.length === 0) {
       const configuredTeams: BaamboozleTeam[] = gameConfig.teamNames.map((tName, i) => {
         const color = COLOR_PALETTES[i % COLOR_PALETTES.length];
@@ -493,7 +563,7 @@ export const LernstudioClassroomBoard: React.FC<Props> = ({
           streak: 0
         };
       });
-      setTeams((prev) => mergeClassroomTeamScores(prev, configuredTeams));
+      setTeams((prev) => mergeClassroomTeamScores(prev, configuredTeams, preserveNames));
       return;
     }
 
@@ -513,7 +583,7 @@ export const LernstudioClassroomBoard: React.FC<Props> = ({
           streak: 0
         };
       });
-      setTeams((prev) => mergeClassroomTeamScores(prev, newTeams));
+      setTeams((prev) => mergeClassroomTeamScores(prev, newTeams, preserveNames));
     } else if (rosterMode === 'split_teams' && groupStudents.length > 0) {
       const newTeams: BaamboozleTeam[] = Array.from({ length: teamCount }).map((_, teamIdx) => {
         const assignedStudents = groupStudents.filter((_, sIdx) => sIdx % teamCount === teamIdx);
@@ -535,7 +605,7 @@ export const LernstudioClassroomBoard: React.FC<Props> = ({
           streak: 0
         };
       });
-      setTeams((prev) => mergeClassroomTeamScores(prev, newTeams));
+      setTeams((prev) => mergeClassroomTeamScores(prev, newTeams, preserveNames));
     } else {
       const baseColors = COLOR_PALETTES.slice(0, teamCount);
       const newTeams: BaamboozleTeam[] = baseColors.map((c, i) => ({
@@ -548,7 +618,7 @@ export const LernstudioClassroomBoard: React.FC<Props> = ({
         score: 0,
         streak: 0
       }));
-      setTeams((prev) => mergeClassroomTeamScores(prev, newTeams));
+      setTeams((prev) => mergeClassroomTeamScores(prev, newTeams, preserveNames));
     }
   }, [selectedGroupId, rosterMode, teamCount, groups, students, language, gameConfig]);
 
@@ -917,6 +987,12 @@ export const LernstudioClassroomBoard: React.FC<Props> = ({
     let interval: ReturnType<typeof setInterval> | null = null;
     if (isTimerRunning && timerSeconds !== null && timerSeconds > 0) {
       interval = setInterval(() => {
+        // Mobile08 + Fix2 crossB P2-1: turn timer pauses while covered
+        // by ANOTHER page/modal or a hidden tab — but not by its own
+        // tile modal (the only state the timer runs in; counting it
+        // froze the countdown forever). The tile modal below carries
+        // data-game-own-overlay.
+        if (gameCoveredIgnoringOwnOverlays()) return;
         setTimerSeconds((prev) => (prev !== null && prev > 1 ? prev - 1 : 0));
       }, 1000);
     } else if (timerSeconds === 0 && isTimerRunning && activeTile) {
@@ -962,7 +1038,8 @@ export const LernstudioClassroomBoard: React.FC<Props> = ({
       // Victory celebration only on a real pass (>=60%): ending early
       // with nothing answered, or finishing below 60%, must not get
       // the champion/confetti/fanfare treatment.
-      const passed = classroomPassed(correctRef.current, totalRef.current);
+      const deckQuestions = Math.max(classroomQuestionCount(tiles), totalRef.current);
+      const passed = classroomPassed(correctRef.current, deckQuestions);
       if (passed) {
         setBearMood('champion');
         playLernstudioSound('fanfare_victory');
@@ -971,20 +1048,23 @@ export const LernstudioClassroomBoard: React.FC<Props> = ({
       } else {
         setBearMood('encouraging');
       }
-      if (!reportedRef.current && onGameComplete) {
+      // CrossA P2: ending with nothing answered records no attempt
+      // (a 0% failed attempt would still pollute best/last stats).
+      if (!reportedRef.current && onGameComplete && totalRef.current > 0) {
         reportedRef.current = true;
         const usedTeams = finalTeams || teams;
         const bestScore = usedTeams.reduce((max, tm) => Math.max(max, tm.score), 0);
-        const teamScores: Record<string, number> = {};
-        usedTeams.forEach((tm) => {
-          teamScores[cleanTeamDisplayName(tm.name) || tm.name] = tm.score;
-        });
+        // Army24 #5: duplicate names must not overwrite each other.
+        const teamScores = buildTeamScoresMap(
+          usedTeams.map((tm) => cleanTeamDisplayName(tm.name) || tm.name),
+          usedTeams.map((tm) => tm.score)
+        );
         onGameComplete({
           gameMode: 'classroom',
           score: bestScore,
           maxScore: computeClassroomMaxScore(tiles, bestScore),
-          accuracy: classroomAccuracy(correctRef.current, totalRef.current),
-          passed: classroomPassed(correctRef.current, totalRef.current),
+          accuracy: classroomAccuracy(correctRef.current, deckQuestions),
+          passed: classroomPassed(correctRef.current, deckQuestions),
           durationSeconds: Math.max(1, Math.round((Date.now() - startedAtRef.current) / 1000)),
           teamScores,
           difficulty: gameConfig?.difficulty || set.difficulty
@@ -1299,7 +1379,7 @@ export const LernstudioClassroomBoard: React.FC<Props> = ({
             <button
               type="button"
               onClick={onBack}
-              className="px-3.5 py-2 rounded-2xl bg-slate-900/80 hover:bg-slate-900 text-white border border-white/15 backdrop-blur-md text-xs font-black transition-all cursor-pointer inline-flex items-center gap-1.5 shadow-lg"
+              className="min-h-[44px] px-3.5 py-2 rounded-2xl bg-slate-900/80 hover:bg-slate-900 text-white border border-white/15 backdrop-blur-md text-xs font-black transition-all cursor-pointer inline-flex items-center gap-1.5 shadow-lg"
             >
               <ArrowRight className={`w-4 h-4 ${language !== 'ar' ? 'rotate-180' : ''}`} />
               <span>{language === 'ar' ? 'رجوع للألعاب' : language === 'de' ? 'Zurück' : 'Back to Games'}</span>
@@ -1414,7 +1494,7 @@ export const LernstudioClassroomBoard: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={handleDetectCurrentClass}
-                className="px-3.5 py-1.5 bg-primary hover:bg-primary-hover text-white rounded-xl text-xs font-black shadow-md transition-all cursor-pointer inline-flex items-center gap-1.5"
+                className="min-h-[44px] px-3.5 py-1.5 bg-primary hover:bg-primary-hover text-white rounded-xl text-xs font-black shadow-md transition-all cursor-pointer inline-flex items-center gap-1.5"
               >
                 <Zap className="w-3.5 h-3.5 fill-white" />
                 <span>{t.currentClassBtn}</span>
@@ -1534,7 +1614,7 @@ export const LernstudioClassroomBoard: React.FC<Props> = ({
                       key={count}
                       type="button"
                       onClick={() => setTeamCount(count)}
-                      className={`px-3.5 py-1.5 rounded-xl text-xs font-black transition-all cursor-pointer tabular-nums ${
+                      className={`min-h-[44px] min-w-[44px] inline-flex items-center justify-center px-3.5 py-1.5 rounded-xl text-xs font-black transition-all cursor-pointer tabular-nums ${
                         teamCount === count ? 'bg-amber-400 text-slate-950' : 'bg-white/10 text-slate-300'
                       }`}
                     >
@@ -1658,7 +1738,10 @@ export const LernstudioClassroomBoard: React.FC<Props> = ({
   // 2. GRAND CHAMPIONSHIP CEREMONY (Victory Screen with Royal Professor Nano Bear)
   // ============================================================================
   if (isGameOver) {
-    const passedGame = classroomPassed(correctRef.current, totalRef.current);
+    const passedGame = classroomPassed(
+      correctRef.current,
+      Math.max(classroomQuestionCount(tiles), totalRef.current)
+    );
     const sortedTeams = [...teams].sort((a, b) => b.score - a.score);
     const winner = sortedTeams[0] || { name: 'Winner', score: 0, badgeEmoji: '👑' };
 
@@ -1830,7 +1913,7 @@ export const LernstudioClassroomBoard: React.FC<Props> = ({
           <button
             type="button"
             onClick={onBack}
-            className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-black transition-all cursor-pointer inline-flex items-center gap-1"
+            className="min-h-[44px] px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-black transition-all cursor-pointer inline-flex items-center gap-1"
           >
             <ArrowRight className={`w-3.5 h-3.5 ${language !== 'ar' ? 'rotate-180' : ''}`} />
             <span>{language === 'ar' ? 'خروج' : 'Exit'}</span>
@@ -1839,7 +1922,7 @@ export const LernstudioClassroomBoard: React.FC<Props> = ({
           <button
             type="button"
             onClick={() => setIsPlaying(false)}
-            className="px-3 py-1.5 text-amber-300 hover:text-amber-200 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/30 rounded-xl text-xs font-black transition-all cursor-pointer inline-flex items-center gap-1.5"
+            className="min-h-[44px] px-3 py-1.5 text-amber-300 hover:text-amber-200 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/30 rounded-xl text-xs font-black transition-all cursor-pointer inline-flex items-center gap-1.5"
           >
             <Settings className="w-3.5 h-3.5" />
             <span>{t.settingsBtn}</span>
@@ -2025,7 +2108,7 @@ export const LernstudioClassroomBoard: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() => handleUpdateTeamScore(idx, -5)}
-                    className="w-7 h-7 rounded-xl bg-black/30 hover:bg-black/50 active:scale-90 text-white font-black text-xs flex items-center justify-center cursor-pointer transition-all border border-white/10"
+                    className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-xl bg-black/30 hover:bg-black/50 active:scale-90 text-white font-black text-xs flex items-center justify-center cursor-pointer transition-all border border-white/10"
                     title="-5"
                   >
                     <Minus className="w-3.5 h-3.5" />
@@ -2033,7 +2116,7 @@ export const LernstudioClassroomBoard: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() => handleUpdateTeamScore(idx, 10)}
-                    className="w-7 h-7 rounded-xl bg-white/25 hover:bg-white/40 active:scale-90 text-white font-black text-xs flex items-center justify-center cursor-pointer transition-all border border-white/20"
+                    className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-xl bg-white/25 hover:bg-white/40 active:scale-90 text-white font-black text-xs flex items-center justify-center cursor-pointer transition-all border border-white/20"
                     title="+10"
                   >
                     <Plus className="w-3.5 h-3.5" />
@@ -2217,6 +2300,7 @@ export const LernstudioClassroomBoard: React.FC<Props> = ({
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
+            data-game-own-overlay
             className="fixed inset-0 z-[100] bg-slate-950/85 backdrop-blur-md flex items-center justify-center p-3 sm:p-5 overflow-y-auto"
           >
             <motion.div
@@ -2268,7 +2352,7 @@ export const LernstudioClassroomBoard: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={handleCloseTileModal}
-                    className="p-1.5 rounded-xl text-slate-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+                    className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center p-1.5 rounded-xl text-slate-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
                   >
                     <X className="w-5 h-5" />
                   </button>
@@ -2389,7 +2473,7 @@ export const LernstudioClassroomBoard: React.FC<Props> = ({
                         <button
                           type="button"
                           onClick={() => speakGermanText(activeTile.item!.german, 0.88)}
-                          className="px-3.5 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-300 text-xs font-black inline-flex items-center gap-1.5 cursor-pointer transition-all"
+                          className="min-h-[44px] px-3.5 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-300 text-xs font-black inline-flex items-center gap-1.5 cursor-pointer transition-all"
                         >
                           <Volume2 className="w-4 h-4" />
                           <span>{language === 'ar' ? 'استماع (1.0x)' : 'Listen (1.0x)'}</span>
@@ -2398,7 +2482,7 @@ export const LernstudioClassroomBoard: React.FC<Props> = ({
                         <button
                           type="button"
                           onClick={() => speakGermanText(activeTile.item!.german, 0.6)}
-                          className="px-3.5 py-1.5 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 text-sky-300 text-xs font-black inline-flex items-center gap-1.5 cursor-pointer transition-all"
+                          className="min-h-[44px] px-3.5 py-1.5 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 text-sky-300 text-xs font-black inline-flex items-center gap-1.5 cursor-pointer transition-all"
                         >
                           <Snail className="w-4 h-4" />
                           <span>{language === 'ar' ? 'بطيء (0.6x)' : 'Slow (0.6x)'}</span>

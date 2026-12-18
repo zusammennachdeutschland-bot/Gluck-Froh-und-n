@@ -9,7 +9,7 @@ import { formatLocalDate, parseTime, formatTime, normalizeDateToISO } from '../u
 import { normalizeDigits } from '../utils/phoneUtils';
 import { getSchoolSettings, calculatePeriodsTimings } from '../utils/schoolUtils';
 import { safeLocalStorageSetItem } from './storageService';
-import { getProjectedLessonsForRange } from '../utils/scheduleUtils';
+import { getProjectedLessonsForRange, isPhantomLesson } from '../utils/scheduleUtils';
 import { alarmAudioService } from './alarmAudioService';
 // Review20 P2-7 (worship parts): master-off / cancel-all / wipe must
 // also stop worship alerts, and a master-on rebuild must resync them.
@@ -574,16 +574,8 @@ export const openAndroidNotificationSettings = async () => {
   }
 };
 
-/**
- * Checks if "Display over other apps" (SYSTEM_ALERT_WINDOW) is granted on Android
- */
-export const checkOverlayPermission = async (): Promise<boolean> => {
-  return true;
-};
-
-export const openOverlayPermissionSettings = async () => {
-  // Overlay permissions disabled per user request
-};
+// Fix165 K (team18 P3): overlay permission stubs removed with the
+// manifest permission — no overlay window exists to grant for.
 
 const clearMediaSession = () => {
   if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
@@ -1382,7 +1374,12 @@ const rebuildAllNotificationSchedulesInternal = async (
       .filter(l => typeof l.id === 'string' && l.id.startsWith('l_auto_'));
   } catch { projectedLessons = []; }
   const upcomingLessons = [...lessons, ...projectedLessons]
-    .filter(l => (l.status === 'scheduled' || l.status === 'in_progress') && !l.deleted);
+    .filter(l => (l.status === 'scheduled' || l.status === 'in_progress') && !l.deleted)
+    // CROSS165-X1 (neighbour of FIX165-A 21-P2): native reminders
+    // still rang for an archived student's phantom lesson (and an
+    // archived group's unstarted lessons) — students/groups were
+    // already parameters here, just never consulted in this section.
+    .filter(l => !isPhantomLesson(l, students, groups));
   // R15-32: a snooze for a lesson that has since been cancelled,
   // deleted or completed must not ring. Rebuilds run on data change
   // (debounced) and on foreground, well inside the 5-minute snooze.

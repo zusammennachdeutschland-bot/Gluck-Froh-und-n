@@ -31,10 +31,13 @@ export const GITHUB_RELEASES_API_URL =
   `${GITHUB_RELEASES_API_BASE_URL}?per_page=${RELEASES_PAGE_SIZE}`;
 /**
  * Paging cap for the update check: 10 pages x 100 releases = 1,000
- * releases, far beyond one build per CI run. The loop also stops early on
- * the first page that holds a usable APK release (releases come
- * newest-first, so that page holds the newest usable build) or on an empty
- * page (past the end of the list).
+ * releases, far beyond one build per CI run. The loop stops as soon
+ * as a build NEWER than the running one is found, on a short page
+ * (GitHub pagination: fewer than per_page = last page), or on an
+ * empty page. R20-fix3 (broad-sync #8): it no longer stops at the
+ * first page holding any usable release — a re-created old release
+ * lands on page 1 and used to shadow a higher build on page 2,
+ * reporting up-to-date while a newer APK existed.
  */
 export const MAX_RELEASE_PAGES = 10;
 export const APK_ASSET_NAME = 'app-release.apk';
@@ -151,6 +154,11 @@ export function isUpdateAvailable(currentBuildNumber: number, latestVersionCode:
 export type UpdateCheckResult =
   | { status: 'update-available'; latest: ApkReleaseInfo }
   | { status: 'up-to-date'; latest: ApkReleaseInfo | null }
+  // Cross-fix P3-8: the page cap was exhausted on full pages with no
+  // newer build found — that is NOT proof of up-to-date (a newer
+  // build could sit past the cap), so it is distinguishable and
+  // callers must not claim "latest version" or consume the throttle.
+  | { status: 'check-incomplete'; latest: ApkReleaseInfo | null }
   | { status: 'error'; message: 'network' | 'bad-response' | 'rate-limit' };
 
 type FetchLike = (
@@ -168,9 +176,11 @@ type FetchLike = (
  * Pages through the releases list (100 per page, newest first) instead of
  * reading only the first 10 (OLD-C6): CI publishes one release per build,
  * so the newest usable APK build can sit well past page 1 once the repo
- * has more than 10 releases. Stops at the first page holding a usable APK
- * release — that page holds the newest usable build, since the API returns
- * releases newest-first. The single timeout covers the whole page walk.
+ * has more than 10 releases. Keeps the best build across pages until an
+ * update is found or the list ends (short/empty page) — a re-published
+ * old release on page 1 must not shadow a newer build behind it
+ * (broad-sync #8). Normal case stays one request: page 1 is short or
+ * already holds a newer build. The single timeout covers the walk.
  */
 export async function checkForAppUpdate(
   currentBuildNumber: number,
@@ -188,6 +198,8 @@ export async function checkForAppUpdate(
       headers: { Accept: 'application/vnd.github+json' },
       ...(controller ? { signal: controller.signal } : {})
     };
+    let best: ApkReleaseInfo | null = null;
+    let reachedListEnd = false;
     for (let page = 1; page <= MAX_RELEASE_PAGES; page++) {
       const res = await fetchImpl(
         `${GITHUB_RELEASES_API_BASE_URL}?per_page=${RELEASES_PAGE_SIZE}&page=${page}`,
@@ -203,19 +215,25 @@ export async function checkForAppUpdate(
       }
       const data = await res.json();
       if (!Array.isArray(data)) return { status: 'error', message: 'bad-response' };
-      if (data.length === 0) break;
+      if (data.length === 0) { reachedListEnd = true; break; }
       const latest = findLatestApkRelease(data);
-      if (latest) {
-        return isUpdateAvailable(currentBuildNumber, latest.versionCode)
-          ? { status: 'update-available', latest }
-          : { status: 'up-to-date', latest };
+      if (latest && (!best || latest.versionCode > best.versionCode)) best = latest;
+      // An update exists — report it now; a possibly even newer
+      // build on a later page is found by the next check after
+      // installing, and walking on would burn rate-limit budget.
+      if (best && isUpdateAvailable(currentBuildNumber, best.versionCode)) {
+        return { status: 'update-available', latest: best };
       }
-      // No usable release on this page: keep walking until an empty page
-      // (past the end) or the page cap. A short page is NOT treated as the
-      // last page — the walk costs one extra request at most, and stopping
-      // early on a short page could miss a usable build on the next page.
+      // R20-fix3 (broad-sync #8): best <= running build is NOT proof
+      // of up-to-date while full pages remain — a higher build can
+      // sit behind re-created old releases. A short page IS the
+      // last page (GitHub pagination contract), so stop there;
+      // that keeps the normal up-to-date check at one request.
+      if (data.length < RELEASES_PAGE_SIZE) { reachedListEnd = true; break; }
     }
-    return { status: 'up-to-date', latest: null };
+    // Cross-fix P3-8: cap exhausted on full pages = unproven.
+    if (!reachedListEnd) return { status: 'check-incomplete', latest: best };
+    return { status: 'up-to-date', latest: best };
   } catch {
     return { status: 'error', message: 'network' };
   } finally {

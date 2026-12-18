@@ -19,7 +19,7 @@ import { Group } from '../../types';
 import { PROGRAM_GRADES } from '../../utils/lernstudioTranslations';
 import { getVerbByInfinitive } from '../verbEngine';
 import { clampLernstudioLevel } from '../lernstudioAiUtils';
-import { partitionSaveableGrammarExercises, partitionSaveableSetItems } from '../lernstudioVocabularyAdapter';
+import { buildMissingLetterMask, partitionSaveableGrammarExercises, partitionSaveableSetItems } from '../lernstudioVocabularyAdapter';
 import { auth } from '../firebaseCloudSync';
 import {
   inferSetKind,
@@ -40,6 +40,10 @@ interface Props {
   groups: Group[];
   teacherName?: string;
   language?: string;
+  /** FIX165 #12: folder the teacher created from — new sets inherit it. */
+  initialSeries?: string;
+  initialEdition?: string;
+  initialGrade?: string;
   onClose: () => void;
   onSaveSet: (set: LernstudioSet) => void;
 }
@@ -92,24 +96,36 @@ export function applySetItemGermanEdit(
   updates: Partial<LernstudioItem>
 ): LernstudioItem {
   if (updates.german === undefined || updates.german === item.german) {
+    // FIX165 #6: switching wordType away from verb must drop the verb
+    // identity (verbId/conjugation/classifications/separablePrefix/
+    // preposition+case) — it kept counting as a verb everywhere.
+    if (updates.wordType && updates.wordType !== 'verb') {
+      return {
+        ...item,
+        ...updates,
+        verbId: undefined,
+        conjugation: undefined,
+        classifications: undefined,
+        separablePrefix: undefined,
+        preposition: undefined,
+        prepositionCase: undefined,
+        verbEntry: undefined
+      };
+    }
     return { ...item, ...updates };
   }
   const german = updates.german.trim();
   const articleMatch = german.match(/^(der|die|das)\s+(.+)$/i);
   const bareWord = (articleMatch ? articleMatch[2] : german).trim();
-  const isVerb = (updates.wordType || item.wordType) === 'verb' || Boolean(item.verbId);
+  const isVerb = updates.wordType ? updates.wordType === 'verb' : item.wordType === 'verb' || Boolean(item.verbId);
   const verbMatch = isVerb && bareWord ? getVerbByInfinitive(bareWord) : null;
   const singleWord = bareWord && !/\s/.test(bareWord) ? bareWord : '';
   const derived: Partial<LernstudioItem> = {
     article: !isVerb && articleMatch
       ? (articleMatch[1].toLowerCase() as 'der' | 'die' | 'das')
       : undefined,
-    missingLetterWord:
-      singleWord.length >= 3
-        ? singleWord.slice(0, Math.floor(singleWord.length / 2)) +
-          '_' +
-          singleWord.slice(Math.floor(singleWord.length / 2) + 1)
-        : '',
+    // Army-learning #7: shared consonant mask (never a vowel, no phrases).
+    missingLetterWord: buildMissingLetterMask(german),
     // Syllables that no longer join back to the word are dropped;
     // downstream derives a split from the word itself.
     syllables:
@@ -146,6 +162,26 @@ export function applySetItemGermanEdit(
         ? item.example
         : undefined,
     verbEntry: undefined,
+    // FIX165 #6: hidden fields describing the OLD word (not editable in
+    // the editor) must not survive a German-word change — Katze->Hund
+    // kept english "cat", the cat image and its category. Explicit
+    // fields in the same update (auto-fill) still win via ...updates.
+    english: undefined,
+    imageUrl: undefined,
+    category: undefined,
+    // CROSS165-X9: the emoji is a clue (emoji_vocab / worksheets) for the
+    // OLD word — Katze 🐱 -> Hund kept the cat. Reset to the generic
+    // default on a real word change; a typo/article-only fix (same bare
+    // word) and an explicit emoji in the same update keep theirs.
+    emoji:
+      bareWord &&
+      bareWord.toLowerCase() ===
+        item.german.trim().replace(/^(der|die|das)\s+/i, '').trim().toLowerCase()
+        ? item.emoji
+        : isVerb
+          ? '🔤'
+          : '📚',
+    prepositionCase: undefined,
     ...(isVerb
       ? verbMatch
         ? {
@@ -160,9 +196,116 @@ export function applySetItemGermanEdit(
             classifications: undefined,
             separablePrefix: undefined
           }
-      : {})
+      : {
+          // Non-verb: no verb identity may ride along either.
+          verbId: undefined,
+          conjugation: undefined,
+          classifications: undefined,
+          separablePrefix: undefined,
+          preposition: undefined
+        })
   };
   return { ...item, ...derived, ...updates };
+}
+
+
+/**
+ * FIX165 #5: editing a grammar exercise's visible fields must not leave
+ * stale hidden fields games still use (tokens that cannot form the new
+ * answer = unwinnable ordering exercise, old blank/faulty sentence,
+ * accepted answers for the old answer). Explicit patch fields win.
+ */
+export function applyGrammarExerciseEdit(
+  ex: GrammarExercise,
+  patch: Partial<GrammarExercise>
+): GrammarExercise {
+  const next: GrammarExercise = { ...ex, ...patch };
+  const questionChanged = patch.question !== undefined && patch.question !== ex.question;
+  const answerChanged =
+    patch.correctAnswer !== undefined && patch.correctAnswer !== ex.correctAnswer;
+  const typeChanged = patch.type !== undefined && patch.type !== ex.type;
+  if (questionChanged) {
+    if (patch.sentenceWithBlank === undefined) next.sentenceWithBlank = undefined;
+    if (patch.faultySentence === undefined) next.faultySentence = undefined;
+    if (patch.prompt === undefined) next.prompt = undefined;
+  }
+  if (answerChanged && patch.acceptedAnswers === undefined) {
+    next.acceptedAnswers = undefined;
+  }
+  // CROSS165-X9: hidden explanation variants describe the OLD
+  // question/answer and are shown after answering (GameRunner) — drop
+  // them like the other stale fields. explanationAr stays: it is the
+  // visible, editable field in editor + AI draft.
+  if (questionChanged || answerChanged) {
+    if (patch.explanation === undefined) next.explanation = undefined;
+    if (patch.explanationDe === undefined) next.explanationDe = undefined;
+    if (patch.explanationEn === undefined) next.explanationEn = undefined;
+  }
+  if ((answerChanged || typeChanged) && patch.tokens === undefined) {
+    if (next.type === 'sentence_ordering') {
+      const words = (next.correctAnswer || '').trim().split(/\s+/).filter(Boolean);
+      next.tokens = words.length >= 2 ? words : undefined;
+    } else if (typeChanged) {
+      next.tokens = undefined;
+    }
+  }
+  if (typeChanged) {
+    if (next.type !== 'fill_blank' && patch.sentenceWithBlank === undefined)
+      next.sentenceWithBlank = undefined;
+    if (next.type !== 'correct_mistake' && patch.faultySentence === undefined)
+      next.faultySentence = undefined;
+  }
+  return next;
+}
+
+/** FIX165 #5: rule title/pattern/summary edits drop stale localized
+ * titles, table and tips that described the old rule text. */
+export function applyGrammarRuleEdit(
+  rule: GrammarRule,
+  patch: Partial<GrammarRule>
+): GrammarRule {
+  const next: GrammarRule = { ...rule, ...patch };
+  if (patch.title !== undefined && patch.title !== rule.title) {
+    if (patch.titleAr === undefined) next.titleAr = undefined;
+    if (patch.titleDe === undefined) next.titleDe = undefined;
+    if (patch.titleEn === undefined) next.titleEn = undefined;
+  }
+  if (patch.pattern !== undefined && patch.pattern !== rule.pattern) {
+    if (patch.table === undefined) next.table = undefined;
+    if (patch.tipAr === undefined) next.tipAr = undefined;
+    if (patch.tipDe === undefined) next.tipDe = undefined;
+    if (patch.tipEn === undefined) next.tipEn = undefined;
+  }
+  if (patch.summaryAr !== undefined && patch.summaryAr !== rule.summaryAr) {
+    if (patch.tipAr === undefined) next.tipAr = undefined;
+    if (patch.summaryDe === undefined) next.summaryDe = undefined;
+    if (patch.summaryEn === undefined) next.summaryEn = undefined;
+  }
+  return next;
+}
+
+/** FIX165 #5: example sentence edits drop stale highlight/english/notes. */
+export function applyGrammarExampleEdit(
+  example: GrammarExample,
+  patch: Partial<GrammarExample>
+): GrammarExample {
+  const next: GrammarExample = { ...example, ...patch };
+  if (patch.german !== undefined && patch.german !== example.german) {
+    if (
+      patch.highlight === undefined &&
+      !(next.highlight && patch.german.toLowerCase().includes(next.highlight.toLowerCase()))
+    )
+      next.highlight = undefined;
+    if (patch.english === undefined) next.english = undefined;
+    if (patch.noteAr === undefined) next.noteAr = undefined;
+    if (patch.noteDe === undefined) next.noteDe = undefined;
+    if (patch.noteEn === undefined) next.noteEn = undefined;
+  }
+  if (patch.arabic !== undefined && patch.arabic !== example.arabic) {
+    if (patch.english === undefined) next.english = undefined;
+    if (patch.noteAr === undefined) next.noteAr = undefined;
+  }
+  return next;
 }
 
 /**
@@ -188,9 +331,8 @@ export function describeKindSwitchLosses(input: {
   if (input.grammarRuleCount > 0) grammarBits.push(input.isRtl ? `${input.grammarRuleCount} قاعدة` : `${input.grammarRuleCount} rule(s)`);
   if (input.grammarExampleCount > 0) grammarBits.push(input.isRtl ? `${input.grammarExampleCount} مثال` : `${input.grammarExampleCount} example(s)`);
   if (input.grammarExerciseCount > 0) grammarBits.push(input.isRtl ? `${input.grammarExerciseCount} تمرين قواعد` : `${input.grammarExerciseCount} grammar exercise(s)`);
-  if (input.setKind === 'grammar' && input.validItemCount > 0) {
-    losses.push(input.isRtl ? `${input.validItemCount} كلمة` : `${input.validItemCount} word(s)`);
-  }
+  // FIX165 #12: grammar sets KEEP their anchor vocabulary on save, so
+  // words are not a kind-switch loss anymore.
   if (input.setKind === 'verb_group') {
     const nonVerbs = input.validItemCount - input.verbItemCount;
     if (nonVerbs > 0) losses.push(input.isRtl ? `${nonVerbs} عنصر مش فعل` : `${nonVerbs} non-verb item(s)`);
@@ -204,12 +346,61 @@ export function describeKindSwitchLosses(input: {
   return losses;
 }
 
+/**
+ * CrossA P3-1: localized title/topic/description translations win over
+ * the raw fields in the library, so renaming in the editor must not
+ * leave the old translations behind. A real rename drops the stale
+ * translations (new name shows in every language); a non-owned fork
+ * that only appends the copy suffix suffixes each translation instead
+ * (same as duplicate-to-edit), so the fork stays distinguishable.
+ * Returns only the fields that must override the setToEdit spread.
+ */
+export function resolveSetTranslationUpdates(
+  setToEdit: Pick<LernstudioSet, 'title' | 'topic' | 'description' | 'titleTranslations' | 'topicTranslations' | 'descriptionTranslations'> | null | undefined,
+  next: { title: string; topic: string; description?: string; isNonOwnedFork: boolean; copySuffix: string }
+): Partial<Pick<LernstudioSet, 'titleTranslations' | 'topicTranslations' | 'descriptionTranslations'>> {
+  if (!setToEdit) return {};
+  const updates: Partial<Pick<LernstudioSet, 'titleTranslations' | 'topicTranslations' | 'descriptionTranslations'>> = {};
+  const originalTitle = (setToEdit.title || '').trim();
+  if (next.title !== originalTitle) {
+    if (next.isNonOwnedFork && next.title === `${originalTitle}${next.copySuffix}` && setToEdit.titleTranslations) {
+      updates.titleTranslations = Object.fromEntries(
+        Object.entries(setToEdit.titleTranslations).map(([lang, value]) => [
+          lang,
+          value ? `${value}${next.copySuffix}` : value
+        ])
+      ) as LernstudioSet['titleTranslations'];
+    } else if (setToEdit.titleTranslations) {
+      updates.titleTranslations = undefined;
+    }
+  } else if (next.isNonOwnedFork && setToEdit.titleTranslations) {
+    // Title already contained '(' so no suffix was appended to it;
+    // suffix the localized titles so the fork is not indistinguishable.
+    updates.titleTranslations = Object.fromEntries(
+      Object.entries(setToEdit.titleTranslations).map(([lang, value]) => [
+        lang,
+        value && !value.endsWith(next.copySuffix.trim()) ? `${value}${next.copySuffix}` : value
+      ])
+    ) as LernstudioSet['titleTranslations'];
+  }
+  if (next.topic !== (setToEdit.topic || '').trim() && setToEdit.topicTranslations) {
+    updates.topicTranslations = undefined;
+  }
+  if ((next.description || '') !== (setToEdit.description || '').trim() && setToEdit.descriptionTranslations) {
+    updates.descriptionTranslations = undefined;
+  }
+  return updates;
+}
+
 export const LernstudioSetEditorModal: React.FC<Props> = ({
   isOpen,
   setToEdit,
   groups,
   teacherName,
   language = 'ar',
+  initialSeries,
+  initialEdition,
+  initialGrade,
   onClose,
   onSaveSet
 }) => {
@@ -226,18 +417,30 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
   const [setKind, setSetKind] = useState<LernstudioSetKind>(initialKind);
   const [title, setTitle] = useState(setToEdit?.title || '');
   const [topic, setTopic] = useState(setToEdit?.topic || '');
-  const [grade, setGrade] = useState(setToEdit?.grade || '');
+  const [grade, setGrade] = useState(setToEdit?.grade || initialGrade || '');
   // S7-57: sets are capped at A2 — clamp a legacy B1+ level on open.
   const [level, setLevel] = useState<LernstudioLevel>(clampLernstudioLevel(setToEdit?.level));
-  const initialSeriesEdition = sanitizeSeriesEdition(setToEdit?.series, setToEdit?.edition);
+  const initialSeriesEdition = sanitizeSeriesEdition(setToEdit?.series ?? initialSeries, setToEdit?.edition ?? initialEdition);
   const [series, setSeries] = useState<SeriesId>(initialSeriesEdition.series);
   const [edition, setEdition] = useState(initialSeriesEdition.edition || '');
   const [difficulty, setDifficulty] = useState<LernstudioDifficulty>(setToEdit?.difficulty || 'medium');
   // Review18 #14: archived/deleted groups are not linkable; a stale
   // link to one is dropped on open instead of silently re-saved.
   const selectableGroups = filterSelectableGroups(groups);
+  const activeUid = auth?.currentUser?.uid?.trim() || null;
+  const isNonOwned = Boolean(
+    setToEdit &&
+    setToEdit.createdByUid &&
+    activeUid &&
+    setToEdit.createdByUid !== activeUid &&
+    !setToEdit.id.startsWith('curric_')
+  );
+  // Army23 #5 (uncovered sub-point): a fork must not silently stay
+  // assigned to the source set's group — start unassigned; the teacher
+  // picks a group for the copy explicitly in the select below.
   const [assignedGroupId, setAssignedGroupId] = useState(
-    setToEdit?.assignedGroupId &&
+    !isNonOwned &&
+      setToEdit?.assignedGroupId &&
       isSelectableGroup(groups.find((g) => g.id === setToEdit.assignedGroupId))
       ? setToEdit.assignedGroupId
       : ''
@@ -252,15 +455,6 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
   const [grammarOptionsText, setGrammarOptionsText] = useState<Record<string, string>>({});
   const [autoFillHint, setAutoFillHint] = useState<string | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
-
-  const activeUid = auth?.currentUser?.uid?.trim() || null;
-  const isNonOwned = Boolean(
-    setToEdit &&
-    setToEdit.createdByUid &&
-    activeUid &&
-    setToEdit.createdByUid !== activeUid &&
-    !setToEdit.id.startsWith('curric_')
-  );
 
   const [items, setItems] = useState<LernstudioItem[]>(
     setToEdit?.items ||
@@ -472,10 +666,11 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
     // Review20 #10: the chosen kind decides what content survives save.
     // Grammar sets carry no vocab items; verb groups carry verb items
     // only; vocab/verb_group carry no grammar (cleared below).
+    // FIX165 #12: grammar kind keeps its (optional) anchor vocabulary —
+    // the editor offers Add Word/Verb under grammar, so save must not
+    // delete them (the AI draft already kept them).
     const validItems =
-      setKind === 'grammar'
-        ? []
-        : setKind === 'verb_group'
+      setKind === 'verb_group'
           ? allValidItems.filter(
               (i) => i.wordType === 'verb' || Boolean(i.verbId) || Boolean(i.conjugation?.ich)
             )
@@ -508,7 +703,6 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
       return;
     }
     if (
-      setKind !== 'grammar' &&
       droppedCount > 0 &&
       !(await inAppConfirm(
         isRtl
@@ -598,7 +792,19 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
         {
           ...(setToEdit?.grammarContent || {}),
           lessonTitle: lessonTitle.trim() || title.trim(),
+          // FIX165 #5: renaming drops stale localized title/topic
+          // variants carried by the grammarContent spread above.
+          ...((lessonTitle.trim() || title.trim()) !== (setToEdit?.grammarContent?.lessonTitle || '').trim()
+            ? { lessonTitleAr: undefined, lessonTitleDe: undefined, lessonTitleEn: undefined }
+            : {}),
           grammarTopic: grammarTopic.trim() || topic.trim() || title.trim(),
+          ...((grammarTopic.trim() || topic.trim() || title.trim()) !==
+          (setToEdit?.grammarContent?.grammarTopic || '').trim()
+            ? { grammarTopicAr: undefined, grammarTopicDe: undefined, grammarTopicEn: undefined }
+            : {}),
+          ...(explanationAr.trim() !== (setToEdit?.grammarContent?.explanationAr || '').trim()
+            ? { explanationEn: undefined }
+            : {}),
           explanationAr: explanationAr.trim(),
           // Review 17 #42: explicit undefined clears the German
           // explanation — the conditional spread let the old text survive
@@ -629,6 +835,7 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
     const finalTitle = isNonOwned && !title.includes('(')
       ? `${title.trim()} (${isRtl ? 'نسختي' : 'Copy'})`
       : title.trim();
+    const finalTopic = topic.trim() || grammarTopic.trim() || title.trim();
     const finalOwnerUid = isNonOwned
       ? activeUid || undefined
       : setToEdit?.createdByUid || activeUid || undefined;
@@ -638,7 +845,15 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
         ...(setToEdit ? setToEdit : {}),
         id: finalSetId,
         title: finalTitle,
-        topic: topic.trim() || grammarTopic.trim() || title.trim(),
+        topic: finalTopic,
+        // CrossA P3-1: drop/suffix stale localized title/topic/description.
+        ...resolveSetTranslationUpdates(setToEdit, {
+          title: finalTitle,
+          topic: finalTopic,
+          description: description.trim() || undefined,
+          isNonOwnedFork: isNonOwned,
+          copySuffix: ` (${isRtl ? 'نسختي' : 'Copy'})`
+        }),
         grade: grade.trim() || undefined,
         level,
         series,
@@ -664,12 +879,27 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
         // normalizeLernstudioSet / JSON storage, so the field is gone from
         // the saved set. Grammar is only cleared when the grammar editor
         // is shown (otherwise the teacher never touched it).
-        ...(derivedVerbIds.length === 0 || finalKind === 'grammar' ? { verbIds: undefined } : {}),
+        ...(derivedVerbIds.length === 0 ? { verbIds: undefined } : {}),
         ...(finalKind === 'vocab' || finalKind === 'verb_group' || (showGrammarEditor && !nextGrammarContent)
           ? { grammarContent: undefined }
           : {}),
         ...(finalKind === 'vocab' || finalKind === 'verb_group'
           ? { customExercises: undefined }
+          : {}),
+        // Army23: a fork is a new set — never inherit the source's
+        // MCP command stamp / publish / archive / sync identity.
+        ...(isNonOwned
+          ? {
+              createdByCommandId: undefined,
+              published: undefined,
+              publishedAt: undefined,
+              isArchived: undefined,
+              deleted: undefined,
+              version: undefined,
+              originDeviceId: undefined,
+              originRevision: undefined,
+              lastSyncedAt: undefined
+            }
           : {}),
         createdAt: isNonOwned ? new Date().toISOString() : setToEdit?.createdAt || new Date().toISOString(),
         updatedAt: Date.now()
@@ -687,12 +917,14 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
       onBack={() => void handleRequestClose()}
       backLabel={isRtl ? 'رجوع' : language === 'de' ? 'Zurück' : 'Back'}
       width="wide"
+      flushBottom
       dir={isRtl ? 'rtl' : 'ltr'}
     >
       <div className="bg-surface w-full flex-1 min-h-0 overflow-hidden flex flex-col">
 
         {/* Form Body */}
-        <form onSubmit={handleSave} className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5">
+        <form onSubmit={handleSave} className="flex-1 min-h-0 flex flex-col">
+          <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 sm:p-6 space-y-5">
           {isNonOwned && (
             <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-700 dark:text-amber-300 text-xs font-bold flex items-center gap-2">
               <AlertTriangle className="w-4 h-4 shrink-0" />
@@ -733,7 +965,7 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
                     setKind === kindId
                       ? 'bg-primary text-white border-primary shadow-xs'
                       : 'bg-surface text-text-main border-surface-border hover:border-primary/40'
-                  }`}
+                  } min-h-[44px]`}
                 >
                   {label}
                 </button>
@@ -744,45 +976,45 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
           {/* Metadata Section */}
           <div className="p-4 bg-surface-hover/50 border border-surface-border rounded-2xl grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div className="sm:col-span-2">
-              <label className="text-xs font-bold text-text-muted block mb-1">
+              <label className="text-xs font-bold text-text-muted block mb-1" htmlFor="ls-ed-1">
                 {isRtl ? 'عنوان المجموعة (Title): *' : language === 'de' ? 'Titel des Sets: *' : 'Set Title: *'}
               </label>
-              <input
+              <input id="ls-ed-1"
                 type="text"
                 required
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
                 placeholder={setKind === 'grammar' ? 'مثال: Akkusativ – المفعول به' : 'مثال: Tiere und Haustiere'}
-                className="w-full px-3 py-2 rounded-xl border border-surface-border bg-surface text-text-main text-xs font-bold focus:outline-none focus:border-primary"
+                className="w-full px-3 py-2 rounded-xl border border-surface-border bg-surface text-text-main text-xs font-bold focus:outline-none focus:border-primary min-h-[44px]"
               />
             </div>
 
             <div>
-              <label className="text-xs font-bold text-text-muted block mb-1">
+              <label className="text-xs font-bold text-text-muted block mb-1" htmlFor="ls-ed-2">
                 {isRtl
                   ? 'اسم المدرس مُنشئ المجموعة: *'
                   : language === 'de'
                   ? 'Name des Lehrers: *'
                   : 'Creator Teacher Name: *'}
               </label>
-              <input
+              <input id="ls-ed-2"
                 type="text"
                 required
                 value={creatorTeacherName}
                 onChange={(e) => setCreatorTeacherName(e.target.value)}
                 placeholder={isRtl ? 'مثال: أ. محمد / Herr Ahmed' : 'Lehrername'}
-                className="w-full px-3 py-2 rounded-xl border border-surface-border bg-surface text-text-main text-xs font-bold focus:outline-none focus:border-primary"
+                className="w-full px-3 py-2 rounded-xl border border-surface-border bg-surface text-text-main text-xs font-bold focus:outline-none focus:border-primary min-h-[44px]"
               />
             </div>
 
             <div>
-              <label className="text-xs font-bold text-text-muted block mb-1">
+              <label className="text-xs font-bold text-text-muted block mb-1" htmlFor="ls-ed-3">
                 {isRtl ? 'المستوى الأوروبي (CEFR):' : 'CEFR Level:'}
               </label>
-              <select
+              <select id="ls-ed-3"
                 value={level}
                 onChange={(e) => setLevel(e.target.value as LernstudioLevel)}
-                className="w-full px-3 py-2 rounded-xl border border-surface-border bg-surface text-text-main text-xs font-bold focus:outline-none focus:border-primary cursor-pointer"
+                className="w-full px-3 py-2 rounded-xl border border-surface-border bg-surface text-text-main text-xs font-bold focus:outline-none focus:border-primary cursor-pointer min-h-[44px]"
               >
                 <option value="A1">A1</option>
                 <option value="A2">A2</option>
@@ -790,16 +1022,16 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
             </div>
 
             <div>
-              <label className="text-xs font-bold text-text-muted block mb-1">
+              <label className="text-xs font-bold text-text-muted block mb-1" htmlFor="ls-ed-4">
                 {isRtl ? 'الكتاب (اختياري):' : 'Book (optional):'}
               </label>
-              <select
+              <select id="ls-ed-4"
                 value={series}
                 onChange={(e) => {
                   setSeries(e.target.value as SeriesId);
                   setEdition('');
                 }}
-                className="w-full px-3 py-2 rounded-xl border border-surface-border bg-surface text-text-main text-xs font-bold focus:outline-none focus:border-primary cursor-pointer"
+                className="w-full px-3 py-2 rounded-xl border border-surface-border bg-surface text-text-main text-xs font-bold focus:outline-none focus:border-primary cursor-pointer min-h-[44px]"
               >
                 {SERIES_LIST.map((s) => (
                   <option key={s.id} value={s.id}>
@@ -810,14 +1042,14 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
             </div>
 
             <div>
-              <label className="text-xs font-bold text-text-muted block mb-1">
+              <label className="text-xs font-bold text-text-muted block mb-1" htmlFor="ls-ed-5">
                 {isRtl ? 'المرحلة (اختياري):' : 'Stage (optional):'}
               </label>
-              <select
+              <select id="ls-ed-5"
                 value={edition}
                 disabled={SERIES_META[series].stages.length === 0}
                 onChange={(e) => setEdition(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border border-surface-border bg-surface text-text-main text-xs font-bold focus:outline-none focus:border-primary cursor-pointer disabled:opacity-50"
+                className="w-full px-3 py-2 rounded-xl border border-surface-border bg-surface text-text-main text-xs font-bold focus:outline-none focus:border-primary cursor-pointer disabled:opacity-50 min-h-[44px]"
               >
                 <option value="">{isRtl ? '-- اختر المرحلة --' : '-- Select Stage --'}</option>
                 {SERIES_META[series].stages.map((st) => (
@@ -829,26 +1061,26 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
             </div>
 
             <div>
-              <label className="text-xs font-bold text-text-muted block mb-1">
+              <label className="text-xs font-bold text-text-muted block mb-1" htmlFor="ls-ed-6">
                 {isRtl ? 'الموضوع (Topic):' : 'Topic:'}
               </label>
-              <input
+              <input id="ls-ed-6"
                 type="text"
                 value={topic}
                 onChange={(e) => setTopic(e.target.value)}
                 placeholder={setKind === 'grammar' ? 'Akkusativ / Präsens' : 'مثال: المفردات...'}
-                className="w-full px-3 py-2 rounded-xl border border-surface-border bg-surface text-text-main text-xs font-bold focus:outline-none focus:border-primary"
+                className="w-full px-3 py-2 rounded-xl border border-surface-border bg-surface text-text-main text-xs font-bold focus:outline-none focus:border-primary min-h-[44px]"
               />
             </div>
 
             <div>
-              <label className="text-xs font-bold text-text-muted block mb-1">
+              <label className="text-xs font-bold text-text-muted block mb-1" htmlFor="ls-ed-7">
                 {isRtl ? 'الصف / المنهج (Grade):' : 'Grade:'}
               </label>
-              <select
+              <select id="ls-ed-7"
                 value={grade}
                 onChange={(e) => setGrade(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border border-surface-border bg-surface text-text-main text-xs font-bold focus:outline-none focus:border-primary cursor-pointer"
+                className="w-full px-3 py-2 rounded-xl border border-surface-border bg-surface text-text-main text-xs font-bold focus:outline-none focus:border-primary cursor-pointer min-h-[44px]"
               >
                 <option value="">{isRtl ? '-- اختر الصف --' : '-- Select Grade --'}</option>
                 {PROGRAM_GRADES.map((g) => (
@@ -860,13 +1092,13 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
             </div>
 
             <div className="sm:col-span-2">
-              <label className="text-xs font-bold text-text-muted block mb-1">
+              <label className="text-xs font-bold text-text-muted block mb-1" htmlFor="ls-ed-8">
                 {isRtl ? 'ربط بجروب معين (اختياري):' : 'Assign Group (optional):'}
               </label>
-              <select
+              <select id="ls-ed-8"
                 value={assignedGroupId}
                 onChange={(e) => setAssignedGroupId(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border border-surface-border bg-surface text-text-main text-xs font-bold focus:outline-none focus:border-primary cursor-pointer"
+                className="w-full px-3 py-2 rounded-xl border border-surface-border bg-surface text-text-main text-xs font-bold focus:outline-none focus:border-primary cursor-pointer min-h-[44px]"
               >
                 <option value="">{isRtl ? 'بدون ربط (مستقلة)' : 'None (Independent)'}</option>
                 {selectableGroups.map((g) => (
@@ -878,13 +1110,13 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
             </div>
 
             <div>
-              <label className="text-xs font-bold text-text-muted block mb-1">
+              <label className="text-xs font-bold text-text-muted block mb-1" htmlFor="ls-ed-9">
                 {isRtl ? 'الصعوبة:' : 'Difficulty:'}
               </label>
-              <select
+              <select id="ls-ed-9"
                 value={difficulty}
                 onChange={(e) => setDifficulty(e.target.value as LernstudioDifficulty)}
-                className="w-full px-3 py-2 rounded-xl border border-surface-border bg-surface text-text-main text-xs font-bold"
+                className="w-full px-3 py-2 rounded-xl border border-surface-border bg-surface text-text-main text-xs font-bold min-h-[44px]"
               >
                 <option value="easy">{isRtl ? 'سهل' : 'Easy'}</option>
                 <option value="medium">{isRtl ? 'متوسط' : 'Medium'}</option>
@@ -893,23 +1125,23 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
             </div>
 
             <div className="sm:col-span-2">
-              <label className="text-xs font-bold text-text-muted block mb-1">
+              <label className="text-xs font-bold text-text-muted block mb-1" htmlFor="ls-ed-10">
                 {isRtl ? 'وصف المجموعة (اختياري):' : 'Description (optional):'}
               </label>
-              <input
+              <input id="ls-ed-10"
                 type="text"
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border border-surface-border bg-surface text-text-main text-xs font-bold focus:outline-none focus:border-primary"
+                className="w-full px-3 py-2 rounded-xl border border-surface-border bg-surface text-text-main text-xs font-bold focus:outline-none focus:border-primary min-h-[44px]"
               />
             </div>
 
-            <label className="flex items-center gap-2 text-xs font-bold text-text-main cursor-pointer self-end pb-2">
+            <label className="flex items-center gap-2 text-xs font-bold text-text-main cursor-pointer self-end pb-2 min-h-[44px]">
               <input
                 type="checkbox"
                 checked={hasArticles}
                 onChange={(e) => setHasArticles(e.target.checked)}
-                className="w-4 h-4 cursor-pointer"
+                className="w-5 h-5 cursor-pointer"
               />
               <span>{isRtl ? 'الكلمات بأدوات تعريف (der/die/das)' : 'Words have articles (der/die/das)'}</span>
             </label>
@@ -927,53 +1159,53 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="text-[10.5px] font-bold text-text-muted block mb-1">
+                  <label className="text-[10.5px] font-bold text-text-muted block mb-1" htmlFor="ls-ed-11">
                     {isRtl ? 'عنوان الدرس النحوي:' : 'Grammar Lesson Title:'}
                   </label>
-                  <input
+                  <input id="ls-ed-11"
                     type="text"
                     value={lessonTitle}
                     onChange={(e) => setLessonTitle(e.target.value)}
                     placeholder={title || 'مثال: Der Akkusativ'}
-                    className="w-full px-3 py-1.5 rounded-lg border border-surface-border bg-surface text-xs font-bold text-text-main"
+                    className="w-full px-3 py-1.5 rounded-lg border border-surface-border bg-surface text-xs font-bold text-text-main min-h-[44px]"
                   />
                 </div>
                 <div>
-                  <label className="text-[10.5px] font-bold text-text-muted block mb-1">
+                  <label className="text-[10.5px] font-bold text-text-muted block mb-1" htmlFor="ls-ed-12">
                     {isRtl ? 'اسم القاعدة بالألمانية:' : 'Grammar Topic (DE):'}
                   </label>
-                  <input
+                  <input id="ls-ed-12"
                     type="text"
                     value={grammarTopic}
                     onChange={(e) => setGrammarTopic(e.target.value)}
                     dir="ltr"
                     placeholder="Präsens / Akkusativ / Modalverben"
-                    className="w-full px-3 py-1.5 rounded-lg border border-surface-border bg-surface text-xs font-bold text-text-main"
+                    className="w-full px-3 py-1.5 rounded-lg border border-surface-border bg-surface text-xs font-bold text-text-main min-h-[44px]"
                   />
                 </div>
                 <div>
-                  <label className="text-[10.5px] font-bold text-text-muted block mb-1">
+                  <label className="text-[10.5px] font-bold text-text-muted block mb-1" htmlFor="ls-ed-13">
                     {isRtl ? 'شرح القاعدة بالعربية:' : 'Arabic Explanation:'}
                   </label>
-                  <textarea
+                  <textarea id="ls-ed-13"
                     rows={2}
                     value={explanationAr}
                     onChange={(e) => setExplanationAr(e.target.value)}
                     placeholder="اشرح متى وكيف نستخدم هذه القاعدة ببساطة..."
-                    className="w-full px-3 py-1.5 rounded-lg border border-surface-border bg-surface text-xs text-text-main"
+                    className="w-full px-3 py-1.5 rounded-lg border border-surface-border bg-surface text-xs text-text-main min-h-[44px]"
                   />
                 </div>
                 <div>
-                  <label className="text-[10.5px] font-bold text-text-muted block mb-1">
+                  <label className="text-[10.5px] font-bold text-text-muted block mb-1" htmlFor="ls-ed-14">
                     {isRtl ? 'ملخص بالألمانية (اختياري):' : 'German Explanation (optional):'}
                   </label>
-                  <textarea
+                  <textarea id="ls-ed-14"
                     rows={2}
                     value={explanationDe}
                     onChange={(e) => setExplanationDe(e.target.value)}
                     dir="ltr"
                     placeholder="Kurze Erklärung auf Deutsch..."
-                    className="w-full px-3 py-1.5 rounded-lg border border-surface-border bg-surface text-xs text-text-main"
+                    className="w-full px-3 py-1.5 rounded-lg border border-surface-border bg-surface text-xs text-text-main min-h-[44px]"
                   />
                 </div>
               </div>
@@ -994,7 +1226,7 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={handleAddRule}
-                    className="px-2.5 py-1 rounded-lg bg-surface border border-surface-border text-primary text-[11px] font-bold cursor-pointer inline-flex items-center gap-1"
+                    className="px-2.5 py-1 rounded-lg bg-surface border border-surface-border text-primary text-[11px] font-bold cursor-pointer inline-flex items-center gap-1 min-h-[44px]"
                   >
                     <Plus className="w-3 h-3" />
                     <span>{isRtl ? 'إضافة قاعدة' : 'Add Rule'}</span>
@@ -1006,34 +1238,35 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
                       type="text"
                       value={r.title}
                       onChange={(e) =>
-                        setRules((prev) => prev.map((it, i) => (i === rIdx ? { ...it, title: e.target.value } : it)))
+                        setRules((prev) => prev.map((it, i) => (i === rIdx ? applyGrammarRuleEdit(it, { title: e.target.value }) : it)))
                       }
                       placeholder={isRtl ? 'عنوان القاعدة' : 'Rule title'}
-                      className="sm:col-span-3 px-2 py-1 rounded-lg border border-surface-border bg-surface-hover text-xs font-bold"
+                      className="sm:col-span-3 px-2 py-1 rounded-lg border border-surface-border bg-surface-hover text-xs font-bold min-h-[44px]"
                     />
                     <input
                       type="text"
                       value={r.pattern || ''}
                       onChange={(e) =>
-                        setRules((prev) => prev.map((it, i) => (i === rIdx ? { ...it, pattern: e.target.value } : it)))
+                        setRules((prev) => prev.map((it, i) => (i === rIdx ? applyGrammarRuleEdit(it, { pattern: e.target.value }) : it)))
                       }
                       placeholder="Subjekt + Verb + ..."
                       dir="ltr"
-                      className="sm:col-span-3 px-2 py-1 rounded-lg border border-surface-border bg-surface-hover text-xs font-mono"
+                      className="sm:col-span-3 px-2 py-1 rounded-lg border border-surface-border bg-surface-hover text-xs font-mono min-h-[44px]"
                     />
                     <input
                       type="text"
                       value={r.summaryAr}
                       onChange={(e) =>
-                        setRules((prev) => prev.map((it, i) => (i === rIdx ? { ...it, summaryAr: e.target.value } : it)))
+                        setRules((prev) => prev.map((it, i) => (i === rIdx ? applyGrammarRuleEdit(it, { summaryAr: e.target.value }) : it)))
                       }
                       placeholder={isRtl ? 'الشرح المختصر بالعربية' : 'Arabic summary'}
-                      className="sm:col-span-5 px-2 py-1 rounded-lg border border-surface-border bg-surface-hover text-xs"
+                      className="sm:col-span-5 px-2 py-1 rounded-lg border border-surface-border bg-surface-hover text-xs min-h-[44px]"
                     />
                     <button
                       type="button"
                       onClick={() => setRules((prev) => prev.filter((_, i) => i !== rIdx))}
-                      className="sm:col-span-1 p-1 text-text-muted hover:text-red-500 justify-self-end cursor-pointer"
+                      aria-label={isRtl ? 'حذف' : 'Delete'}
+                      className="sm:col-span-1 p-1 text-text-muted hover:text-red-500 justify-self-end cursor-pointer min-h-[44px] min-w-[44px] inline-flex items-center justify-center"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -1050,7 +1283,7 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={handleAddExample}
-                    className="px-2.5 py-1 rounded-lg bg-surface border border-surface-border text-primary text-[11px] font-bold cursor-pointer inline-flex items-center gap-1"
+                    className="px-2.5 py-1 rounded-lg bg-surface border border-surface-border text-primary text-[11px] font-bold cursor-pointer inline-flex items-center gap-1 min-h-[44px]"
                   >
                     <Plus className="w-3 h-3" />
                     <span>{isRtl ? 'إضافة مثال' : 'Add Example'}</span>
@@ -1062,25 +1295,26 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
                       type="text"
                       value={ex.german}
                       onChange={(e) =>
-                        setExamples((prev) => prev.map((it, i) => (i === eIdx ? { ...it, german: e.target.value } : it)))
+                        setExamples((prev) => prev.map((it, i) => (i === eIdx ? applyGrammarExampleEdit(it, { german: e.target.value }) : it)))
                       }
                       placeholder="Ich habe einen Hund."
                       dir="ltr"
-                      className="sm:col-span-6 px-2 py-1 rounded-lg border border-surface-border bg-surface-hover text-xs font-bold"
+                      className="sm:col-span-6 px-2 py-1 rounded-lg border border-surface-border bg-surface-hover text-xs font-bold min-h-[44px]"
                     />
                     <input
                       type="text"
                       value={ex.arabic}
                       onChange={(e) =>
-                        setExamples((prev) => prev.map((it, i) => (i === eIdx ? { ...it, arabic: e.target.value } : it)))
+                        setExamples((prev) => prev.map((it, i) => (i === eIdx ? applyGrammarExampleEdit(it, { arabic: e.target.value }) : it)))
                       }
                       placeholder="أنا لدي كلب."
-                      className="sm:col-span-5 px-2 py-1 rounded-lg border border-surface-border bg-surface-hover text-xs"
+                      className="sm:col-span-5 px-2 py-1 rounded-lg border border-surface-border bg-surface-hover text-xs min-h-[44px]"
                     />
                     <button
                       type="button"
                       onClick={() => setExamples((prev) => prev.filter((_, i) => i !== eIdx))}
-                      className="sm:col-span-1 p-1 text-text-muted hover:text-red-500 justify-self-end cursor-pointer"
+                      aria-label={isRtl ? 'حذف' : 'Delete'}
+                      className="sm:col-span-1 p-1 text-text-muted hover:text-red-500 justify-self-end cursor-pointer min-h-[44px] min-w-[44px] inline-flex items-center justify-center"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -1097,14 +1331,14 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={handleAddGrammarExercise}
-                    className="px-2.5 py-1 rounded-lg bg-primary text-white text-[11px] font-bold cursor-pointer inline-flex items-center gap-1"
+                    className="px-2.5 py-1 rounded-lg bg-primary text-white text-[11px] font-bold cursor-pointer inline-flex items-center gap-1 min-h-[44px]"
                   >
                     <Plus className="w-3 h-3" />
                     <span>{isRtl ? 'إضافة تمرين قواعد' : 'Add Grammar Exercise'}</span>
                   </button>
                 </div>
 
-                <div className="space-y-2.5 max-h-80 overflow-y-auto pr-1">
+                <div className="space-y-2.5 max-h-80 overflow-y-auto overscroll-contain pe-1 overscroll-contain">
                   {grammarExercises.map((ex, idx) => (
                     <div
                       key={ex.id || idx}
@@ -1113,18 +1347,19 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2 flex-wrap">
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5 min-w-0 max-w-full">
                           <span className="text-xs font-black text-primary">#{idx + 1}</span>
                           <select
                             value={ex.type}
+                            aria-label={isRtl ? 'نوع التمرين' : 'Exercise type'}
                             onChange={(e) =>
                               setGrammarExercises((prev) =>
                                 prev.map((it, i) =>
-                                  i === idx ? { ...it, type: e.target.value as GrammarExerciseType } : it
+                                  i === idx ? applyGrammarExerciseEdit(it, { type: e.target.value as GrammarExerciseType }) : it
                                 )
                               )
                             }
-                            className="px-2 py-0.5 rounded-lg border border-surface-border bg-surface-hover text-[11px] font-bold"
+                            className="px-2 py-0.5 rounded-lg border border-surface-border bg-surface-hover text-[11px] font-bold min-h-[44px] min-w-0 max-w-full"
                           >
                             {VALID_GRAMMAR_EXERCISE_TYPES.map((t) => (
                               <option key={t} value={t}>
@@ -1134,6 +1369,7 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
                           </select>
                           <select
                             value={ex.source || 'original'}
+                            aria-label={isRtl ? 'مصدر التمرين' : 'Exercise source'}
                             onChange={(e) =>
                               setGrammarExercises((prev) =>
                                 prev.map((it, i) =>
@@ -1141,13 +1377,13 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
                                 )
                               )
                             }
-                            className="px-2 py-0.5 rounded-lg border border-surface-border bg-surface-hover text-[10.5px] font-bold"
+                            className="px-2 py-0.5 rounded-lg border border-surface-border bg-surface-hover text-[10.5px] font-bold min-h-[44px] min-w-0 max-w-full"
                           >
                             <option value="original">{isRtl ? 'أصلي / يدوي' : 'Original'}</option>
                             <option value="generated">{isRtl ? 'مولّد AI' : 'AI Generated'}</option>
                           </select>
                           {ex.isUncertain && (
-                            <span className="px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-700 text-[10px] font-bold inline-flex items-center gap-1">
+                            <span className="px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-bold inline-flex items-center gap-1">
                               <AlertTriangle className="w-3 h-3" />
                               <span>{isRtl ? 'مراجعة مطلوبة' : 'Uncertain'}</span>
                             </span>
@@ -1156,7 +1392,8 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
                         <button
                           type="button"
                           onClick={() => setGrammarExercises((prev) => prev.filter((_, i) => i !== idx))}
-                          className="p-1 text-text-muted hover:text-red-500 cursor-pointer"
+                      aria-label={isRtl ? 'حذف' : 'Delete'}
+                          className="p-1 text-text-muted hover:text-red-500 cursor-pointer min-h-[44px] min-w-[44px] inline-flex items-center justify-center"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -1164,46 +1401,46 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                         <div>
-                          <label className="text-[10px] font-bold text-text-muted block">
+                          <label className="text-[10px] font-bold text-text-muted block" htmlFor={`ls-ed-15-${idx}`}>
                             {isRtl ? 'السؤال / الجملة:' : 'Question:'}
                           </label>
-                          <input
+                          <input id={`ls-ed-15-${idx}`}
                             type="text"
                             value={ex.question}
                             onChange={(e) =>
                               setGrammarExercises((prev) =>
-                                prev.map((it, i) => (i === idx ? { ...it, question: e.target.value } : it))
+                                prev.map((it, i) => (i === idx ? applyGrammarExerciseEdit(it, { question: e.target.value }) : it))
                               )
                             }
                             dir="ltr"
                             placeholder="Ich ___ einen Bruder. (haben)"
-                            className="w-full px-2 py-1 rounded-lg border border-surface-border bg-surface-hover text-xs font-bold"
+                            className="w-full px-2 py-1 rounded-lg border border-surface-border bg-surface-hover text-xs font-bold min-h-[44px]"
                           />
                         </div>
                         <div>
-                          <label className="text-[10px] font-bold text-text-muted block">
+                          <label className="text-[10px] font-bold text-text-muted block" htmlFor={`ls-ed-16-${idx}`}>
                             {isRtl ? 'الإجابة الصحيحة:' : 'Correct Answer:'}
                           </label>
-                          <input
+                          <input id={`ls-ed-16-${idx}`}
                             type="text"
                             value={ex.correctAnswer}
                             onChange={(e) =>
                               setGrammarExercises((prev) =>
                                 prev.map((it, i) =>
-                                  i === idx ? { ...it, correctAnswer: e.target.value, isUncertain: false } : it
+                                  i === idx ? applyGrammarExerciseEdit(it, { correctAnswer: e.target.value, isUncertain: false }) : it
                                 )
                               )
                             }
                             dir="ltr"
                             placeholder="habe"
-                            className="w-full px-2 py-1 rounded-lg border border-surface-border bg-surface-hover text-xs font-bold"
+                            className="w-full px-2 py-1 rounded-lg border border-surface-border bg-surface-hover text-xs font-bold min-h-[44px]"
                           />
                         </div>
                         <div>
-                          <label className="text-[10px] font-bold text-text-muted block">
+                          <label className="text-[10px] font-bold text-text-muted block" htmlFor={`ls-ed-17-${idx}`}>
                             {isRtl ? 'الخيارات (افصل بـ | للاختيار من متعدد):' : 'Options (separate with |):'}
                           </label>
-                          <input
+                          <input id={`ls-ed-17-${idx}`}
                             type="text"
                             value={grammarOptionsText[ex.id] ?? (ex.options || []).join(' | ')}
                             onChange={(e) => {
@@ -1217,14 +1454,14 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
                             }}
                             dir="ltr"
                             placeholder="habe | hast | hat | haben"
-                            className="w-full px-2 py-1 rounded-lg border border-surface-border bg-surface-hover text-xs"
+                            className="w-full px-2 py-1 rounded-lg border border-surface-border bg-surface-hover text-xs min-h-[44px]"
                           />
                         </div>
                         <div>
-                          <label className="text-[10px] font-bold text-text-muted block">
+                          <label className="text-[10px] font-bold text-text-muted block" htmlFor={`ls-ed-18-${idx}`}>
                             {isRtl ? 'تعليل / شرح الحل بالعربية:' : 'Explanation (Ar):'}
                           </label>
-                          <input
+                          <input id={`ls-ed-18-${idx}`}
                             type="text"
                             value={ex.explanationAr || ''}
                             onChange={(e) =>
@@ -1233,7 +1470,7 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
                               )
                             }
                             placeholder="مع الضمير ich نستخدم habe"
-                            className="w-full px-2 py-1 rounded-lg border border-surface-border bg-surface-hover text-xs"
+                            className="w-full px-2 py-1 rounded-lg border border-surface-border bg-surface-hover text-xs min-h-[44px]"
                           />
                         </div>
                       </div>
@@ -1266,7 +1503,7 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={() => handleAddItem('noun')}
-                  className="px-3 py-1.5 bg-primary-soft hover:bg-primary-soft/80 text-primary rounded-xl text-xs font-bold transition-all cursor-pointer inline-flex items-center gap-1"
+                  className="px-3 py-1.5 bg-primary-soft hover:bg-primary-soft/80 text-primary rounded-xl text-xs font-bold transition-all cursor-pointer inline-flex items-center gap-1 min-h-[44px]"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>{isRtl ? 'إضافة كلمة' : 'Add Word'}</span>
@@ -1274,7 +1511,7 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={() => handleAddItem('verb')}
-                  className="px-3 py-1.5 bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-600 dark:text-indigo-300 border border-indigo-500/25 rounded-xl text-xs font-bold transition-all cursor-pointer inline-flex items-center gap-1"
+                  className="px-3 py-1.5 bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-600 dark:text-indigo-300 border border-indigo-500/25 rounded-xl text-xs font-bold transition-all cursor-pointer inline-flex items-center gap-1 min-h-[44px]"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>{isRtl ? 'إضافة فعل' : 'Add Verb'}</span>
@@ -1289,7 +1526,7 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
                   : 'This grammar set works directly with rules & exercises without requiring vocabulary items.'}
               </p>
             ) : (
-              <div className="space-y-3 max-h-96 overflow-y-auto pr-1">
+              <div className="space-y-3 max-h-96 overflow-y-auto overscroll-contain pe-1 overscroll-contain">
                 {items.map((item, idx) => {
                   const isVerb =
                     item.wordType === 'verb' ||
@@ -1306,6 +1543,7 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
                           <span className="text-xs font-black text-primary">#{idx + 1}</span>
                           <select
                             value={item.wordType || (isVerb ? 'verb' : 'noun')}
+                            aria-label={isRtl ? 'نوع الكلمة' : 'Word type'}
                             onChange={(e) => {
                               const nextType = e.target.value as LernstudioWordType;
                               handleUpdateItem(idx, {
@@ -1334,6 +1572,7 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
                         <button
                           type="button"
                           onClick={() => handleRemoveItem(idx)}
+                      aria-label={isRtl ? 'حذف' : 'Delete'}
                           disabled={setKind !== 'grammar' && setKind !== 'mixed' && items.length <= 1}
                           className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center p-1 text-text-muted hover:text-red-500 disabled:opacity-30 cursor-pointer"
                         >
@@ -1343,7 +1582,7 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
 
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                         <div>
-                          <label className="text-[10px] font-bold text-text-muted block">
+                          <label className="text-[10px] font-bold text-text-muted block" htmlFor={`ls-ed-19-${idx}`}>
                             {isVerb
                               ? isRtl
                                 ? 'مصدر الفعل (Infinitiv): *'
@@ -1352,34 +1591,34 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
                               ? 'الكلمة بالألمانية (German): *'
                               : 'German Word: *'}
                           </label>
-                          <input
+                          <input id={`ls-ed-19-${idx}`}
                             type="text"
                             value={item.german}
                             onChange={(e) => handleUpdateItem(idx, { german: e.target.value })}
                             placeholder={isVerb ? 'einkaufen' : 'die Katze'}
                             dir="ltr"
-                            className="w-full px-2.5 py-1.5 rounded-lg border border-surface-border bg-surface text-text-main text-xs font-bold ltr"
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-surface-border bg-surface text-text-main text-xs font-bold ltr min-h-[44px]"
                           />
                         </div>
 
                         <div>
-                          <label className="text-[10px] font-bold text-text-muted block">
+                          <label className="text-[10px] font-bold text-text-muted block" htmlFor={`ls-ed-20-${idx}`}>
                             {isRtl ? 'الترجمة بالعربية: *' : 'Arabic Translation: *'}
                           </label>
-                          <input
+                          <input id={`ls-ed-20-${idx}`}
                             type="text"
                             value={item.arabic}
                             onChange={(e) => handleUpdateItem(idx, { arabic: e.target.value })}
                             placeholder={isVerb ? 'يتسوق' : 'القطة'}
-                            className="w-full px-2.5 py-1.5 rounded-lg border border-surface-border bg-surface text-text-main text-xs font-bold"
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-surface-border bg-surface text-text-main text-xs font-bold min-h-[44px]"
                           />
                         </div>
 
                         <div>
-                          <label className="text-[10px] font-bold text-text-muted block">
+                          <label className="text-[10px] font-bold text-text-muted block" htmlFor={`ls-ed-21-${idx}`}>
                             {!isVerb ? (isRtl ? 'الجمع (Plural):' : 'Plural:') : isRtl ? 'حرف الجر:' : 'Preposition:'}
                           </label>
-                          <input
+                          <input id={`ls-ed-21-${idx}`}
                             type="text"
                             value={!isVerb ? item.plural || '' : item.preposition || ''}
                             onChange={(e) =>
@@ -1389,42 +1628,42 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
                               )
                             }
                             dir="ltr"
-                            className="w-full px-2.5 py-1.5 rounded-lg border border-surface-border bg-surface text-text-main text-xs font-bold ltr"
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-surface-border bg-surface text-text-main text-xs font-bold ltr min-h-[44px]"
                           />
                         </div>
 
                         <div>
-                          <label className="text-[10px] font-bold text-text-muted block">
+                          <label className="text-[10px] font-bold text-text-muted block" htmlFor={`ls-ed-22-${idx}`}>
                             {isRtl ? 'جملة مثال بالألمانية:' : 'Example (DE):'}
                           </label>
-                          <input
+                          <input id={`ls-ed-22-${idx}`}
                             type="text"
                             value={item.exampleSentenceGerman || ''}
                             onChange={(e) => handleUpdateItem(idx, { exampleSentenceGerman: e.target.value })}
                             dir="ltr"
-                            className="w-full px-2.5 py-1.5 rounded-lg border border-surface-border bg-surface text-text-main text-xs font-bold ltr"
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-surface-border bg-surface text-text-main text-xs font-bold ltr min-h-[44px]"
                           />
                         </div>
 
                         <div>
-                          <label className="text-[10px] font-bold text-text-muted block">
+                          <label className="text-[10px] font-bold text-text-muted block" htmlFor={`ls-ed-23-${idx}`}>
                             {isRtl ? 'ترجمة جملة المثال:' : 'Example (AR):'}
                           </label>
-                          <input
+                          <input id={`ls-ed-23-${idx}`}
                             type="text"
                             value={item.exampleSentenceArabic || ''}
                             onChange={(e) => handleUpdateItem(idx, { exampleSentenceArabic: e.target.value })}
-                            className="w-full px-2.5 py-1.5 rounded-lg border border-surface-border bg-surface text-text-main text-xs font-bold"
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-surface-border bg-surface text-text-main text-xs font-bold min-h-[44px]"
                           />
                         </div>
 
                         <div>
-                          <label className="text-[10px] font-bold text-text-muted block">Emoji:</label>
-                          <input
+                          <label className="text-[10px] font-bold text-text-muted block" htmlFor={`ls-ed-24-${idx}`}>Emoji:</label>
+                          <input id={`ls-ed-24-${idx}`}
                             type="text"
                             value={item.emoji || ''}
                             onChange={(e) => handleUpdateItem(idx, { emoji: e.target.value })}
-                            className="w-full px-2.5 py-1.5 rounded-lg border border-surface-border bg-surface text-text-main text-xs font-bold text-center"
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-surface-border bg-surface text-text-main text-xs font-bold text-center min-h-[44px]"
                           />
                         </div>
                       </div>
@@ -1434,7 +1673,7 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
                           <span className="text-[10.5px] font-black text-primary block">
                             {isRtl ? 'تصريف المضارع (Präsens):' : 'Präsens Conjugation:'}
                           </span>
-                          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2" dir="ltr">
+                          <div className="grid grid-cols-1 xs:grid-cols-2 sm:grid-cols-3 gap-2" dir="ltr">
                             {(
                               [
                                 ['ich', 'ich'],
@@ -1446,12 +1685,13 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
                               ] as const
                             ).map(([slot, label]) => (
                               <div key={slot} className="flex items-center gap-1.5">
-                                <span className="text-[10px] font-bold text-text-muted w-16 shrink-0">{label}</span>
+                                <label htmlFor={`ls-conj-${idx}-${slot}`} className="text-[10px] font-bold text-text-muted w-[72px] shrink-0">{label}</label>
                                 <input
                                   type="text"
+                                  id={`ls-conj-${idx}-${slot}`}
                                   value={item.conjugation?.[slot] || ''}
                                   onChange={(e) => handleUpdateConjugation(idx, slot, e.target.value)}
-                                  className="flex-1 min-w-0 px-2 py-1 rounded-md border border-surface-border bg-surface text-text-main text-xs font-bold"
+                                  className="flex-1 min-w-0 px-2 py-1 rounded-md border border-surface-border bg-surface text-text-main text-xs font-bold min-h-[44px]"
                                 />
                               </div>
                             ))}
@@ -1465,18 +1705,21 @@ export const LernstudioSetEditorModal: React.FC<Props> = ({
             )}
           </div>
 
-          {/* Action Buttons */}
-          <div className="flex items-center justify-end gap-2 pt-3 border-t border-surface-border">
+          </div>
+
+          {/* Action Buttons — pinned in-flow flush footer (no sticky:
+              device rule, Stundenbericht bar bug 2026-12-18) */}
+          <div className="shrink-0 bg-surface flex items-center justify-end gap-2 px-4 sm:px-6 pt-3 pb-[max(12px,env(safe-area-inset-bottom,12px))] border-t border-surface-border">
             <button
               type="button"
               onClick={() => void handleRequestClose()}
-              className="px-4 py-2 bg-surface hover:bg-surface-hover border border-surface-border text-text-main rounded-xl text-xs font-bold cursor-pointer"
+              className="px-4 py-2 min-h-[44px] bg-surface hover:bg-surface-hover border border-surface-border text-text-main rounded-xl text-xs font-bold cursor-pointer"
             >
               {isRtl ? 'إلغاء' : language === 'de' ? 'Abbrechen' : 'Cancel'}
             </button>
             <button
               type="submit"
-              className="px-6 py-2 bg-primary text-white rounded-xl text-xs font-black shadow-md cursor-pointer inline-flex items-center gap-1.5"
+              className="px-6 py-2 min-h-[44px] bg-primary text-white rounded-xl text-xs font-black shadow-md cursor-pointer inline-flex items-center gap-1.5"
             >
               <Save className="w-4 h-4" />
               <span>{isRtl ? 'حفظ المجموعة' : language === 'de' ? 'Set speichern' : 'Save Set'}</span>

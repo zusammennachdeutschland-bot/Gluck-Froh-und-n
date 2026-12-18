@@ -326,9 +326,14 @@ export function planWorshipNotifications(
 // ---------------------------------------------------------------- native side
 
 let channelsCreated = false;
+// Army27 #6: action-types registration tracked separately — one
+// throw used to latch channelsCreated and lose Open/Dismiss actions
+// for the whole session.
+let actionTypesRegistered = false;
 
 export async function initWorshipNotificationChannels(): Promise<void> {
-  if (!Capacitor.isNativePlatform() || channelsCreated) return;
+  if (!Capacitor.isNativePlatform()
+    || (channelsCreated && actionTypesRegistered)) return;
   try {
     for (const spec of WORSHIP_CHANNEL_SPECS) {
       await LocalNotifications.createChannel({
@@ -353,7 +358,7 @@ export async function initWorshipNotificationChannels(): Promise<void> {
       } catch { /* already gone */ }
     }
     try {
-      await LocalNotifications.registerActionTypes({
+      if (!actionTypesRegistered) await LocalNotifications.registerActionTypes({
         types: [{
           id: WORSHIP_ACTION_TYPE_ID,
           actions: [
@@ -362,6 +367,7 @@ export async function initWorshipNotificationChannels(): Promise<void> {
           ],
         }],
       });
+      actionTypesRegistered = true;
     } catch (e) {
       console.warn('worship registerActionTypes notice:', e);
     }
@@ -372,8 +378,13 @@ export async function initWorshipNotificationChannels(): Promise<void> {
 }
 
 /** Cancel every pending worship notification (native only). */
-export async function cancelWorshipNotifications(): Promise<number> {
-  if (!Capacitor.isNativePlatform()) return 0;
+export interface WorshipCancelResult { cancelled: number; error?: string }
+
+/** Army27 #2: cancel failure must be distinguishable from "nothing
+ * pending" so worshipSync's bounded retry can run — a swallowed
+ * failure left alerts armed after toggles/master went off. */
+export async function cancelWorshipNotificationsResult(): Promise<WorshipCancelResult> {
+  if (!Capacitor.isNativePlatform()) return { cancelled: 0 };
   try {
     const pending = await LocalNotifications.getPending();
     const ids = (pending.notifications || [])
@@ -382,11 +393,15 @@ export async function cancelWorshipNotifications(): Promise<number> {
     if (ids.length > 0) {
       await LocalNotifications.cancel({ notifications: ids });
     }
-    return ids.length;
+    return { cancelled: ids.length };
   } catch (err) {
     console.warn('cancelWorshipNotifications failed:', err);
-    return 0;
+    return { cancelled: 0, error: String((err as Error)?.message || err) };
   }
+}
+
+export async function cancelWorshipNotifications(): Promise<number> {
+  return (await cancelWorshipNotificationsResult()).cancelled;
 }
 
 export interface WorshipScheduleResult {
@@ -405,17 +420,34 @@ export interface WorshipScheduleResult {
  * window could swallow an alert due that very minute.
  */
 export function worshipPlanMatchesPending(
-  plan: ReadonlyArray<{ id: number; at: Date }>,
-  pending: ReadonlyArray<{ id: number; schedule?: { at?: string | Date } }>,
+  plan: ReadonlyArray<{
+    id: number; at: Date; channelId?: string; title?: string; body?: string;
+  }>,
+  pending: ReadonlyArray<{
+    id: number; schedule?: { at?: string | Date };
+    channelId?: string; title?: string; body?: string;
+  }>,
 ): boolean {
   if (plan.length !== pending.length) return false;
-  const pendingAt = new Map<number, number>();
+  const byId = new Map<number, (typeof pending)[number]>();
   for (const n of pending) {
     const at = n.schedule?.at ? new Date(n.schedule.at).getTime() : NaN;
-    if (!Number.isFinite(at) || pendingAt.has(n.id)) return false;
-    pendingAt.set(n.id, at);
+    if (!Number.isFinite(at) || byId.has(n.id)) return false;
+    byId.set(n.id, n);
   }
-  return plan.every((item) => pendingAt.get(item.id) === item.at.getTime());
+  // Army-worship P2-1: id+instant alone defeated the v3 channel
+  // migration — pre-update pending matched, so v3 was never created
+  // and legacy never deleted. Channel/title/body must match too
+  // (when the pending entry carries them).
+  return plan.every((item) => {
+    const n = byId.get(item.id);
+    if (!n) return false;
+    if (new Date(n.schedule!.at!).getTime() !== item.at.getTime()) return false;
+    if (item.channelId && n.channelId && n.channelId !== item.channelId) return false;
+    if (item.title && n.title && n.title !== item.title) return false;
+    if (item.body && n.body && n.body !== item.body) return false;
+    return true;
+  });
 }
 
 /**
@@ -437,24 +469,29 @@ export async function rescheduleWorshipNotifications(
   let previousPending: LocalNotificationSchema[] = [];
   try {
     const pending = await LocalNotifications.getPending();
-    previousPending = (pending.notifications || [])
+    // Army27 #4: past-due store entries (rejected during chunked
+    // scheduling, never fired) must join the stale-cancel set —
+    // filtering to future-only let them accumulate until reboot.
+    previousPending = ((pending.notifications || [])
       .filter((n) => isWorshipNotificationId(n.id)
         || (n as { extra?: { worship?: boolean } }).extra?.worship === true)
-      .filter((n) => {
-        const at = (n as { schedule?: { at?: string | Date } }).schedule?.at;
-        return !at || new Date(at).getTime() > Date.now();
-      }) as LocalNotificationSchema[];
+      ) as LocalNotificationSchema[];
   } catch { /* snapshot is best-effort */ }
+  // Army-worship P2-1: channel migration runs even on identical
+  // plan (v3 creation + legacy deletion must not be skipped).
+  await initWorshipNotificationChannels();
   // Identical plan already pending: touch nothing.
   if (plan.length > 0 && worshipPlanMatchesPending(plan, previousPending)) {
     return { scheduled: plan.length, planned: plan.length, native: true };
   }
   const scheduledIds = new Set<number>();
   try {
-    await initWorshipNotificationChannels();
     if (plan.length === 0) {
-      await cancelWorshipNotifications();
-      return { scheduled: 0, planned: 0, native: true };
+      const cancel = await cancelWorshipNotificationsResult();
+      return {
+        scheduled: 0, planned: 0, native: true,
+        ...(cancel.error ? { error: cancel.error } : {}),
+      };
     }
     const notifications: LocalNotificationSchema[] = plan.map((item) => ({
       id: item.id,
@@ -547,6 +584,8 @@ export function filterRestorableWorshipPending<T extends { id: number; extra?: u
   };
   return previous.filter((n) => {
     if (alreadyScheduledIds.has(n.id)) return false;
+    const at = (n as { schedule?: { at?: string | Date } }).schedule?.at;
+    if (at && new Date(at).getTime() <= Date.now()) return false;
     const kind = kindOf(n);
     return kind !== null && enabled[kind];
   });

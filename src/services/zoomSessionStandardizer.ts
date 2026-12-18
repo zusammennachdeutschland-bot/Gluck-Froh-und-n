@@ -411,15 +411,42 @@ export function computeSessionSeriesStartWallTime(session: {
  * Patching an existing series with a past anchor resurrects manually
  * deleted/moved past occurrences and regenerates history at the new
  * time. Existing unchanged series keep their remote DTSTART (the
- * calendar sync omits start/end/recurrence from the PATCH). */
+ * calendar sync omits start/end/recurrence from the PATCH).
+ *
+ * Device bug 2026-12-18: when today IS the session weekday, the anchor
+ * stays TODAY even if the lesson time already passed (group moved
+ * 16:00 -> 13:00 and synced at 14:30): rolling to next week made
+ * today's occurrence vanish from Google Calendar entirely. Anchoring
+ * to today resurrects at most today's occurrence — exactly the lesson
+ * the schedule change is about — never earlier history. */
 export function computeFutureSeriesStartWallTime(session: {
   weekday: number;
   startTime: string;
   timezone?: string;
   recurrence?: ScheduleRecurrence;
 }, referenceDate: Date = new Date()): { dateYmd: string; startTimeIsoLocal: string } {
+  const tz = session.timezone || DEFAULT_ZOOM_TIMEZONE;
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: tz,
+      year: 'numeric', month: '2-digit', day: '2-digit', weekday: 'long'
+    }).formatToParts(referenceDate);
+    const map: Record<string, string> = {};
+    for (const p of parts) map[p.type] = p.value;
+    const localWeekday = normalizeWeekdayIndex(map.weekday);
+    const todayYmd = `${map.year}-${map.month}-${map.day}`;
+    const parityOk = session.recurrence !== 'biweekly_a' && session.recurrence !== 'biweekly_b'
+      ? true
+      : getAlternatingWeekFromYmdUtc(todayYmd) === (session.recurrence === 'biweekly_a' ? 'A' : 'B');
+    if (localWeekday === session.weekday && parityOk && /^\d{4}-\d{2}-\d{2}$/.test(todayYmd)) {
+      return {
+        dateYmd: todayYmd,
+        startTimeIsoLocal: `${todayYmd}T${normalize24HourTime(session.startTime)}:00`
+      };
+    }
+  } catch { /* fall through to next-occurrence anchor */ }
   return computeNextSessionStartWallTime(
-    session.weekday, session.startTime, session.timezone || DEFAULT_ZOOM_TIMEZONE,
+    session.weekday, session.startTime, tz,
     referenceDate, session.recurrence
   );
 }
@@ -630,6 +657,29 @@ export function reconcileGroupWeeklySessions(options: {
 
   // Helper to claim best existing session for each normalized slot
   const pool = [...groupSessions];
+  // Pass12 core #4: among claim candidates prefer the session that
+  // already carries the live remote series (Zoom meeting / Calendar
+  // event), then a synced one, before pool order. Exact duplicates
+  // at one slot are the residue of the old duplicate-series bugs
+  // and sync/merge can reorder the pool — a plain findIndex kept a
+  // pending twin listed first, soft-archived the synced series
+  // parents hold the link to, and auto-sync minted a replacement.
+  const claimRank = (s: GroupWeeklySession) =>
+    ((s.zoomMeetingId || s.googleCalendarEventId) ? 2 : 0)
+    + (s.syncState === 'synced' ? 1 : 0);
+  const findBestPoolIndex = (pred: (s: GroupWeeklySession) => boolean): number => {
+    let bestIdx = -1;
+    let bestRank = -1;
+    for (let i = 0; i < pool.length; i++) {
+      if (matchedExistingIds.has(pool[i].id) || !pred(pool[i])) continue;
+      const rank = claimRank(pool[i]);
+      if (rank > bestRank) {
+        bestRank = rank;
+        bestIdx = i;
+      }
+    }
+    return bestIdx;
+  };
 
   // Pass9 #6: pre-claim deferred slots' existing sessions BEFORE the
   // main loop, so a free same-weekday slot cannot claim (and move)
@@ -647,8 +697,8 @@ export function reconcileGroupWeeklySessions(options: {
   // Phase 1: exact-time claims for every deferred slot first, so one
   // deferred slot's fallback can never steal another's exact session.
   for (const slot of deferredSlotsList) {
-    const idx = pool.findIndex(
-      (s) => !matchedExistingIds.has(s.id) && s.weekday === slot.weekday && s.startTime === slot.startTime
+    const idx = findBestPoolIndex(
+      (s) => s.weekday === slot.weekday && s.startTime === slot.startTime
     );
     if (idx >= 0) {
       matchedExistingIds.add(pool[idx].id);
@@ -670,8 +720,8 @@ export function reconcileGroupWeeklySessions(options: {
   );
   for (const slot of deferredSlotsList) {
     if (nextGroupSessions.some((s) => s.weekday === slot.weekday && s.startTime === slot.startTime)) continue;
-    const idx = pool.findIndex(
-      (s) => !matchedExistingIds.has(s.id) && s.weekday === slot.weekday
+    const idx = findBestPoolIndex(
+      (s) => s.weekday === slot.weekday
         && !freeSlotKeys.has(`${s.weekday}_${normalize24HourTime(s.startTime, '')}`)
     );
     if (idx >= 0) {
@@ -680,22 +730,47 @@ export function reconcileGroupWeeklySessions(options: {
     }
   }
 
-  for (const slot of dedupedSlots) {
+  // Pass11 core #1: the SAME two-phase discipline for the main
+  // (non-deferred) loop. Claiming slot-by-slot let an earlier-listed
+  // free slot's same-weekday fallback steal (and move) a later free
+  // slot's synced session, then create a duplicate series for the
+  // untouched slot — pure slot-order luck. Phase 1: exact-time
+  // claims for every free slot. Phase 2: same-weekday fallback
+  // (time edited) only for sessions not exactly matching a free
+  // slot that weekday. Phase 3: single-to-single fallback.
+  const freeClaimBySlotIdx = new Map<number, number>();
+  const claimFreeSlot = (slotIdx: number, poolIdx: number) => {
+    freeClaimBySlotIdx.set(slotIdx, poolIdx);
+    matchedExistingIds.add(pool[poolIdx].id);
+  };
+  dedupedSlots.forEach((slot, slotIdx) => {
+    if (deferredSlotKeys.has(`${slot.weekday}_${slot.startTime}`)) return;
+    const idx = findBestPoolIndex(
+      (s) => s.weekday === slot.weekday && s.startTime === slot.startTime
+    );
+    if (idx >= 0) claimFreeSlot(slotIdx, idx);
+  });
+  dedupedSlots.forEach((slot, slotIdx) => {
+    if (deferredSlotKeys.has(`${slot.weekday}_${slot.startTime}`)) return;
+    if (freeClaimBySlotIdx.has(slotIdx)) return;
+    const idx = findBestPoolIndex(
+      (s) => s.weekday === slot.weekday
+        && !freeSlotKeys.has(`${s.weekday}_${normalize24HourTime(s.startTime, '')}`)
+    );
+    if (idx >= 0) claimFreeSlot(slotIdx, idx);
+  });
+  if (dedupedSlots.length === 1 && !freeClaimBySlotIdx.has(0)
+    && !deferredSlotKeys.has(`${dedupedSlots[0].weekday}_${dedupedSlots[0].startTime}`)
+    && pool.filter((s) => !matchedExistingIds.has(s.id)).length === 1) {
+    claimFreeSlot(0, pool.findIndex((s) => !matchedExistingIds.has(s.id)));
+  }
+
+  for (let slotIdx = 0; slotIdx < dedupedSlots.length; slotIdx++) {
+    const slot = dedupedSlots[slotIdx];
     // Pass9 #6: deferred slot — already preserved above (or no
     // session exists yet and none is created while conflicted).
     if (deferredSlotKeys.has(`${slot.weekday}_${slot.startTime}`)) continue;
-    // 1. Exact weekday + startTime match
-    let matchedIdx = pool.findIndex(
-      (s) => !matchedExistingIds.has(s.id) && s.weekday === slot.weekday && s.startTime === slot.startTime
-    );
-    // 2. Same weekday match (time edited)
-    if (matchedIdx === -1) {
-      matchedIdx = pool.findIndex((s) => !matchedExistingIds.has(s.id) && s.weekday === slot.weekday);
-    }
-    // 3. Single-to-single slot fallback (weekday & time changed when 1 slot -> 1 slot)
-    if (matchedIdx === -1 && dedupedSlots.length === 1 && pool.filter((s) => !matchedExistingIds.has(s.id)).length === 1) {
-      matchedIdx = pool.findIndex((s) => !matchedExistingIds.has(s.id));
-    }
+    const matchedIdx = freeClaimBySlotIdx.get(slotIdx) ?? -1;
 
     const standardizedTitle = formatStandardizedZoomTopic(slot.weekday, slot.startTime, group.name);
     const effectiveTz = timezone || DEFAULT_ZOOM_TIMEZONE;

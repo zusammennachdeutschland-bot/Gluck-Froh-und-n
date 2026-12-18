@@ -610,7 +610,10 @@ export function buildGrainLibraryEntries(options: {
       segments.push({
         slot: 'part2',
         recordingId: effectiveLesson.grainMeta.recordingIdPart2,
-        title: effectiveLesson.grainMeta.recordingTitlePart2 || `${primary.title} (Part 2)`,
+        // army20 #3: never synthesise a "(Part 2)" title — it is
+        // nonstandard, so an upload request carrying it is guaranteed
+        // to expire. Both parts share the real standardized title.
+        title: effectiveLesson.grainMeta.recordingTitlePart2 || primary.title,
         startDatetime: effectiveLesson.grainMeta.startTimestampPart2 || primary.startDatetime,
         endDatetime: effectiveLesson.grainMeta.endTimestampPart2,
         durationMinutes: effectiveLesson.grainMeta.durationMinutesPart2 || 20,

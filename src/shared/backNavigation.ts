@@ -125,6 +125,98 @@ export function overlayInHiddenBranch(el: Element): boolean {
   }
 }
 
+/**
+ * Review20 pass11 P3-2: is a visible modal layer open ABOVE `el`
+ * (Teach page / Basket game, neither of which is itself a
+ * `.fixed.inset-0` overlay)? An add-modal / GlobalSearch /
+ * RecentlyDeleted opened over the Lernstudio tab does not hide
+ * the branch, so the hidden-branch guard alone let one Escape
+ * close both layers and arrows act under the modal. Any visible
+ * fixed overlay counts — including no-X confirms, whose own
+ * Escape handler owns the press — except: loading screens,
+ * pointer-events-none decorative layers (game effects), overlays
+ * in a hidden branch, and an ANCESTOR overlay containing `el`
+ * (the surface `el` itself lives in, never a layer above it).
+ * An overlay INSIDE `el` (victory modal) does count.
+ */
+export function visibleOverlayAbove(
+  el: Element,
+  doc?: Document,
+  options?: { afterOnly?: boolean },
+): boolean {
+  try {
+    const scope = doc ?? (typeof document !== 'undefined' ? document : null);
+    if (!scope || typeof scope.querySelectorAll !== 'function') return false;
+    const overlays = scope.querySelectorAll(
+      '.fixed.inset-0:not([data-loading-screen])',
+    );
+    for (const overlay of Array.from(overlays)) {
+      if (overlay === el) continue;
+      if (overlay.classList && overlay.classList.contains('pointer-events-none')) continue;
+      if (overlayInHiddenBranch(overlay)) continue;
+      if (typeof overlay.contains === 'function' && overlay.contains(el)) continue;
+      // Pass12 P3-4: afterOnly (GoogleCloud confirms, which ARE
+      // overlays themselves) counts only overlays AFTER `el` in DOM
+      // order — the sibling confirm / an under-layer rendered
+      // earlier is not "above" and must not kill Escape. Teach/
+      // Basket keep the any-overlay default: a modal covering them
+      // may sit earlier in the tree. No compareDocumentPosition
+      // (test fakes) falls back to counting the overlay.
+      if (options?.afterOnly
+        && typeof el.compareDocumentPosition === 'function'
+        && !(el.compareDocumentPosition(overlay) & 4)) continue;
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+/** Pass12 P3-8: TTL-cached visibleOverlayAbove for frame-rate
+ * callers (Basket's 40ms simulation tick ran a full-DOM scan
+ * 25x/sec). Covered state is at most ttlMs stale — a modal opening
+ * pauses the game within one TTL instead of one tick. `now`
+ * injectable for tests. */
+export function createOverlayAboveCache(
+  ttlMs = 200,
+  now: () => number = () => Date.now(),
+): (el: Element) => boolean {
+  let lastEl: Element | null = null;
+  let lastAt = -Infinity;
+  let lastValue = false;
+  return (el: Element) => {
+    const t = now();
+    if (el === lastEl && t - lastAt < ttlMs) return lastValue;
+    lastEl = el; lastAt = t; lastValue = visibleOverlayAbove(el);
+    return lastValue;
+  };
+}
+
+/** Pass12 P3-2: is a template game (mounted in the Lernstudio tab,
+ * never inside an overlay) covered right now — hidden tab, drill-in
+ * page, or any visible modal over it? Document-level twin of the
+ * Basket container check for the 17 timer games with no container
+ * ref. Loading screens, pointer-events-none effect layers and
+ * hidden-branch overlays do not count. */
+export function documentCoveredForGame(doc?: Document): boolean {
+  try {
+    const scope = doc ?? (typeof document !== 'undefined' ? document : null);
+    if (!scope) return false;
+    if ((scope as Document).hidden) return true;
+    if (typeof scope.querySelectorAll !== 'function') return false;
+    for (const overlay of Array.from(scope.querySelectorAll(
+      '.fixed.inset-0:not([data-loading-screen])'))) {
+      if (overlay.classList && overlay.classList.contains('pointer-events-none')) continue;
+      if (overlayInHiddenBranch(overlay)) continue;
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 export function getDismissableOverlays(doc: Document): Element[] {
   return Array.from(doc.querySelectorAll('.fixed.inset-0:not([data-loading-screen])')).filter(
     // Drill-in pages (DrillInPageShell) are pages, not modals: Android

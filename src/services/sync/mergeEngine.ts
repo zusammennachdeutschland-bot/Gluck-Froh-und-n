@@ -13,10 +13,40 @@ export interface MergeResult<T extends SyncableRecord> {
 }
 
 export function parseTimestampMs(val: any): number {
-  if (typeof val === 'number' && !isNaN(val)) return val;
+  // R20-syncfix: numeric strings ('1735689600000' from JSON/CSV/backup
+  // round-trips) Date.parse to NaN and read as epoch 0 — the record
+  // then lost every merge. Seconds-epoch values (10 digits, e.g. Unix
+  // timestamps from other tools) read as 1970 ms. Infinity passed the
+  // old !isNaN check and won every comparison forever. Firestore
+  // Timestamp shapes ({seconds,nanoseconds} / {_seconds,_nanoseconds})
+  // arrive via homework/cloud copies.
+  const normalize = (n: number): number => {
+    if (!Number.isFinite(n) || n <= 0) return 0;
+    // Only the plausible modern seconds range (2001-2103 as seconds;
+    // as ms that is Jan/Feb 1970) is converted — small values stay
+    // ms so drift tolerances and synthetic stamps keep their scale.
+    return n >= 1e9 && n <= 4.2e9 ? Math.round(n * 1000) : Math.round(n);
+  };
+  if (typeof val === 'number') return normalize(val);
   if (typeof val === 'string' && val.trim()) {
-    const parsed = Date.parse(val);
-    if (!isNaN(parsed)) return parsed;
+    const trimmed = val.trim();
+    if (/^\d+(\.\d+)?$/.test(trimmed)) return normalize(Number(trimmed));
+    const parsed = Date.parse(trimmed);
+    if (Number.isFinite(parsed)) return parsed > 0 ? parsed : 0;
+    return 0;
+  }
+  if (val && typeof val === 'object') {
+    if (val instanceof Date) return normalize(val.getTime());
+    const seconds = typeof val.seconds === 'number' ? val.seconds
+      : typeof val._seconds === 'number' ? val._seconds : null;
+    if (seconds !== null && Number.isFinite(seconds) && seconds > 0) {
+      const nanos = typeof val.nanoseconds === 'number' ? val.nanoseconds
+        : typeof val._nanoseconds === 'number' ? val._nanoseconds : 0;
+      return Math.round(seconds * 1000 + (Number.isFinite(nanos) ? nanos / 1e6 : 0));
+    }
+    if (typeof val.toMillis === 'function') {
+      try { return normalize(val.toMillis()); } catch { return 0; }
+    }
   }
   return 0;
 }
@@ -58,8 +88,23 @@ export function mergeDeletedItems<T extends { id: string }>(
       const existingTime = parseTimestampMs(existingEntry.deletedAt || (existingEntry.item as any)?.updatedAt);
       const incomingTime = parseTimestampMs(incomingEntry.deletedAt || (incomingEntry.item as any)?.updatedAt);
 
+      // R20-syncfix: the rebuilt wrapper used to keep only
+      // {deletedAt,item} — unlinkedStudentIds (the students a group
+      // delete unlinked, re-linked on restore) was dropped whenever
+      // both devices held the trash entry, so restoring the group
+      // after a sync left its students unlinked. Union both sides'
+      // lists (either delete may have unlinked a different subset)
+      // and carry any other wrapper fields from the newer entry.
+      const unlinked = Array.from(new Set([
+        ...(Array.isArray(existingEntry.unlinkedStudentIds) ? existingEntry.unlinkedStudentIds : []),
+        ...(Array.isArray(incomingEntry.unlinkedStudentIds) ? incomingEntry.unlinkedStudentIds : [])
+      ].filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim())));
+      const unlinkedField = unlinked.length > 0 ? { unlinkedStudentIds: unlinked } : {};
       if (incomingTime > existingTime) {
         map.set(id, {
+          ...existingEntry,
+          ...incomingEntry,
+          ...unlinkedField,
           deletedAt: incomingEntry.deletedAt || existingEntry.deletedAt || new Date().toISOString(),
           item: {
             ...existingEntry.item,
@@ -68,6 +113,9 @@ export function mergeDeletedItems<T extends { id: string }>(
         });
       } else if (existingTime > incomingTime) {
         map.set(id, {
+          ...incomingEntry,
+          ...existingEntry,
+          ...unlinkedField,
           deletedAt: existingEntry.deletedAt || incomingEntry.deletedAt || new Date().toISOString(),
           item: {
             ...incomingEntry.item,
@@ -76,6 +124,9 @@ export function mergeDeletedItems<T extends { id: string }>(
         });
       } else {
         map.set(id, {
+          ...existingEntry,
+          ...incomingEntry,
+          ...unlinkedField,
           deletedAt: incomingEntry.deletedAt || existingEntry.deletedAt || new Date().toISOString(),
           item: {
             ...existingEntry.item,
@@ -270,14 +321,32 @@ export function mergeRecentlyDeleted(
     });
   };
 
+  // R20-syncfix: a trash bucket this build does not know (added by a
+  // newer app version on the peer) was silently dropped by the merge
+  // and the watermark ack then told the sender it was delivered.
+  // Preserve unknown buckets by merging them like the known ones, so
+  // the data survives until this device updates.
+  const knownBuckets = new Set(['students', 'groups', 'lessons', 'sets', 'payments', 'purgedRecords']);
+  const extraBuckets: Record<string, DeletedItem<any>[]> = {};
+  for (const source of [local, incoming]) {
+    for (const [bucket, entries] of Object.entries(source as unknown as Record<string, unknown>)) {
+      if (knownBuckets.has(bucket) || !Array.isArray(entries)) continue;
+      extraBuckets[bucket] = mergeDeletedItems(
+        extraBuckets[bucket] || [],
+        entries as DeletedItem<any>[]
+      );
+    }
+  }
+
   return {
+    ...extraBuckets,
     students: filterSoftDeleted(mergedStudents, 'student'),
     groups: filterSoftDeleted(mergedGroups, 'group'),
     lessons: filterSoftDeleted(mergedLessons, 'lesson'),
     sets: filterSoftDeleted(mergedSets, 'set'),
     payments: filterSoftDeleted(mergedPayments, 'payment'),
     purgedRecords: mergedPurged
-  };
+  } as RecentlyDeletedData;
 }
 
 /**

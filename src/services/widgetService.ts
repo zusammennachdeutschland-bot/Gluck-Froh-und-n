@@ -5,6 +5,7 @@ import { formatLocalDate, parseTime, formatTime, formatTimeDisplay, parseLocalDa
 import { calculateDuePaymentCycles } from '../utils/paymentUtils';
 import { calculateOverallAttendance } from '../utils/lessonUtils';
 import { buildWhatsAppUrl, formatWhatsAppPhone } from '../utils/phoneUtils';
+import { isPhantomLesson } from '../utils/scheduleUtils';
 
 export interface WidgetManagerPlugin {
   updateWidget(): Promise<void>;
@@ -177,11 +178,12 @@ const getAttendanceRate = (lessons: Lesson[], students: Student[]): number => {
 /**
  * 1. Sync Today's Lessons to SharedPreferences ('widget_today_lessons')
  */
-export const syncTodayLessonsToWidget = async (lessons: Lesson[]) => {
+export const syncTodayLessonsToWidget = async (lessons: Lesson[], students: Student[] = [], groups: Group[] = []) => {
   try {
     const todayStr = formatLocalDate();
     const todaysLessons = lessons
-      .filter(l => l.date === todayStr && !l.deleted && l.status !== 'cancelled')
+      // CROSS165-X1: phantom lessons never reach the home widget.
+      .filter(l => l.date === todayStr && !l.deleted && l.status !== 'cancelled' && !isPhantomLesson(l, students, groups))
       .sort(byDateTime)
       .map(l => ({
         id: l.id,
@@ -235,7 +237,8 @@ export const syncPaymentsDueToWidget = async (
 ) => {
   try {
     const dueCycles = calculateDuePaymentCycles(students, groups, lessons, payments);
-    const overdueCount = new Set(dueCycles.map(c => c.studentId).filter(Boolean)).size || dueCycles.length;
+    const collectableCycles = dueCycles.filter(c => (Number(c.amountDue) || 0) > 0); // Review20 money P1
+    const overdueCount = new Set(collectableCycles.map(c => c.studentId).filter(Boolean)).size || collectableCycles.length;
 
     const totalOutstanding = dueCycles.reduce((sum, item) => {
       return sum + Math.max(0, item.amountDue || 0);
@@ -339,11 +342,11 @@ export const syncMiniDashboardToWidget = async (
 // few survivors, so the bench refills itself between app opens.
 export const WIDGET_UPCOMING_STORED_MAX = 30;
 
-export const syncUpcomingLessonsToWidget = async (lessons: Lesson[], students: Student[], now: Date = new Date()) => {
+export const syncUpcomingLessonsToWidget = async (lessons: Lesson[], students: Student[], now: Date = new Date(), groups: Group[] = []) => {
   try {
     const todayStr = formatLocalDate(now);
     const upcoming = lessons
-      .filter(l => l.date >= todayStr && l.status === 'scheduled' && !l.deleted)
+      .filter(l => l.date >= todayStr && l.status === 'scheduled' && !l.deleted && !isPhantomLesson(l, students, groups))
       .map(l => {
         const start = parseLocalDate(l.date);
         start.setMinutes(parseTime(l.time || '00:00'), 0, 0);
@@ -358,7 +361,7 @@ export const syncUpcomingLessonsToWidget = async (lessons: Lesson[], students: S
         date: l.date,
         endAt,
         title: l.title || l.groupName || l.studentName || 'Lektion',
-        studentCount: l.groupId ? students.filter(s => s.groupId === l.groupId).length : 1
+        studentCount: l.groupId ? students.filter(s => s.groupId === l.groupId && !s.deleted && s.status !== 'archived').length : 1
       }));
 
     await Preferences.set({
@@ -381,7 +384,7 @@ export const syncContactRemindersToWidget = async (
   try {
     const todayStr = formatLocalDate();
     const todayLessons = lessons
-      .filter(l => l.date === todayStr && !l.deleted && l.status !== 'cancelled')
+      .filter(l => l.date === todayStr && !l.deleted && l.status !== 'cancelled' && !isPhantomLesson(l, students, groups))
       .sort(byDateTime);
 
     const contactItems: Array<{
@@ -413,7 +416,8 @@ export const syncContactRemindersToWidget = async (
         });
       } else if (l.groupId) {
         const group = groups.find(g => g.id === l.groupId);
-        const groupStudents = students.filter(s => s.groupId === l.groupId);
+        // CROSS165-X1: archived students get no contact reminder.
+        const groupStudents = students.filter(s => s.groupId === l.groupId && !s.deleted && s.status !== 'archived');
         if (groupStudents.length > 0) {
           groupStudents.forEach(s => {
             const rawPhone = s.studentPhone || s.phone || s.parentPhone || '';
@@ -514,7 +518,7 @@ export const syncInteractiveScheduleToWidget = async (
     // and, when truncating, keeps upcoming lessons instead of the
     // oldest ones in the window.
     const scheduleItems = selectWidgetScheduleLessons(
-      lessons, startStr, endStr, formatLocalDate(today)
+      lessons.filter(l => !isPhantomLesson(l, students, groups)), startStr, endStr, formatLocalDate(today)
     ).map(l => {
       let details = l.notes || l.grade || '';
       if (!details) {
@@ -577,7 +581,8 @@ export const syncFinanceTrackerToWidget = async (
 
     // 3. Due Students
     const dueCycles = calculateDuePaymentCycles(students, groups, lessons, payments);
-    const dueStudentsCount = new Set(dueCycles.map(c => c.studentId).filter(Boolean)).size || dueCycles.length;
+    const collectableCycles = dueCycles.filter(c => (Number(c.amountDue) || 0) > 0); // Review20 money P1
+    const dueStudentsCount = new Set(collectableCycles.map(c => c.studentId).filter(Boolean)).size || collectableCycles.length;
     const dueStudentsTotal = dueCycles.reduce((sum, item) => {
       return sum + Math.max(0, item.amountDue || 0);
     }, 0);
@@ -632,21 +637,22 @@ export const syncAllWidgetsToNative = async (data: {
       financeRecurring = []
     } = data;
     const todayStr = formatLocalDate();
-    const todayLessons = lessons.filter(l => l.date === todayStr && !l.deleted && l.status !== 'cancelled');
+    const todayLessons = lessons.filter(l => l.date === todayStr && !l.deleted && l.status !== 'cancelled' && !isPhantomLesson(l, students, groups));
 
     const monthlyRev = getMonthlyRevenue(payments);
     const attendanceRate = getAttendanceRate(lessons, students);
     const dueCycles = calculateDuePaymentCycles(students, groups, lessons, payments);
-    const overdueCount = new Set(dueCycles.map(c => c.studentId).filter(Boolean)).size || dueCycles.length;
+    const collectableCycles = dueCycles.filter(c => (Number(c.amountDue) || 0) > 0); // Review20 money P1
+    const overdueCount = new Set(collectableCycles.map(c => c.studentId).filter(Boolean)).size || collectableCycles.length;
 
     await Promise.all([
-      syncTodayLessonsToWidget(lessons),
+      syncTodayLessonsToWidget(lessons, students, groups),
       syncActiveSessionToWidget(activeSession || null),
       syncPaymentsDueToWidget(students, groups, lessons, payments),
       syncTodosToWidget(todos),
       syncRevenueToWidget(payments, profile),
       syncMiniDashboardToWidget(todayLessons.length, countActiveStudentsForWidget(students), attendanceRate, monthlyRev, overdueCount),
-      syncUpcomingLessonsToWidget(lessons, students),
+      syncUpcomingLessonsToWidget(lessons, students, new Date(), groups),
       syncContactRemindersToWidget(lessons, students, groups),
       syncInteractiveScheduleToWidget(lessons, groups, students),
       syncFinanceTrackerToWidget(students, groups, lessons, payments, financeInstallments, financeRecurring)
