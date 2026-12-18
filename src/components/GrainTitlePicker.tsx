@@ -44,7 +44,17 @@ export function findTrustedGrainRecordingForLesson(
   lesson: Pick<Lesson, 'id' | 'groupId' | 'date' | 'time'>
 ): GrainDiscoveredRecording | undefined {
   const direct =
-    recs.find((r) => r.confirmedLessonId === lesson.id) ||
+    // Review20 #2: a stored confirmedLessonId is trusted only when the
+    // recording's current match status still agrees (not cancelled /
+    // unmatched after re-evaluation).
+    recs.find(
+      (r) =>
+        r.confirmedLessonId === lesson.id &&
+        !r.cancelledLessonId &&
+        (r.matchStatus === 'already_linked' ||
+          r.matchStatus === 'automatically_matched' ||
+          r.matchStatus === 'strong_match')
+    ) ||
     recs.find(
       (r) =>
         r.suggestedLessonId === lesson.id &&
@@ -83,9 +93,21 @@ export function findPairedGrainRecording(
   matched: GrainDiscoveredRecording,
   lesson: Pick<Lesson, 'id'>
 ): GrainDiscoveredRecording | undefined {
+  // Review20 #4: an explicit pair link is stale when the other recording
+  // is now confirmed/suggested for a DIFFERENT lesson or tied to a
+  // cancelled lesson — it must not leak into this lesson's report.
+  const belongsElsewhere = (r: GrainDiscoveredRecording): boolean =>
+    Boolean(r.cancelledLessonId) ||
+    Boolean(r.confirmedLessonId && r.confirmedLessonId !== lesson.id) ||
+    Boolean(
+      r.suggestedLessonId &&
+        r.suggestedLessonId !== lesson.id &&
+        (r.matchStatus === 'automatically_matched' || r.matchStatus === 'strong_match')
+    );
   return recs.find(
     (r) =>
       r.id !== matched.id &&
+      !belongsElsewhere(r) &&
       (r.id === matched.pairedRecordingId ||
         r.pairedRecordingId === matched.id ||
         ((r.confirmedLessonId === lesson.id ||
@@ -129,6 +151,68 @@ export function resolveGrainPartLinkUrls(input: {
     (paired && paired.detectedPartSlot !== 'part1' ? clean(paired.recordingUrl) : undefined) ||
     clean(input.grainMetaPart2Url);
   return { part1Url, part2Url };
+}
+
+
+/**
+ * Review20 #6: part 2 can exist even when the lesson duration is missing
+ * or <=45 (Zoom cuts at ~45 and the lesson ran over). Part 2 is only
+ * ruled out when BOTH the scheduled duration is known <=45 AND the
+ * recording itself ended well before the Zoom cut (<40 min). Unknown
+ * durations keep the card incomplete so a reopen re-checks Grain.
+ */
+/**
+ * Review20 pass2 #5: how long after the lesson ended a part 2 can
+ * still plausibly appear (Zoom cut + Grain processing). Past this
+ * window "possibly pending" is over — otherwise a 45-min lesson that
+ * simply ended at 42 min (no part 2 ever) kept the card cache
+ * incomplete forever and every report reopen re-synced Grain and
+ * regenerated the AI draft.
+ */
+export const GRAIN_PART2_PENDING_WINDOW_MS = 3 * 60 * 60 * 1000;
+
+export function isGrainPart2PossiblyPending(input: {
+  lessonDurationMinutes?: number | null;
+  recordingDurationMinutes?: number | null;
+  part2Known: boolean;
+  /** Lesson start (epoch ms) when known — enables the time cap. */
+  lessonStartMs?: number | null;
+  /** Recording start (epoch ms) when known — fallback reference. */
+  recordingStartMs?: number | null;
+  nowMs?: number;
+}): boolean {
+  if (input.part2Known) return false;
+  const lessonDur = Number(input.lessonDurationMinutes || 0);
+  const recDur = Number(input.recordingDurationMinutes || 0);
+  // Time cap: once the lesson (or recording) ended more than the
+  // window ago, no part 2 is coming — the card may complete.
+  const nowMs = input.nowMs ?? Date.now();
+  const startMs =
+    input.lessonStartMs && Number.isFinite(input.lessonStartMs)
+      ? input.lessonStartMs
+      : input.recordingStartMs && Number.isFinite(input.recordingStartMs)
+        ? input.recordingStartMs
+        : null;
+  if (startMs !== null) {
+    const durMin = lessonDur || recDur || 60;
+    const endedMs = startMs + durMin * 60 * 1000;
+    if (nowMs - endedMs > GRAIN_PART2_PENDING_WINDOW_MS) return false;
+  }
+  if (lessonDur > 45) return true;
+  if (!lessonDur || !recDur) return true;
+  return recDur >= 40;
+}
+
+/** Lesson start epoch ms from its local date/time, or null. */
+export function grainLessonStartMs(
+  lesson: Pick<Lesson, 'date' | 'time'>
+): number | null {
+  const ymd = normalizeDateToISO(normalizeDigits(String(lesson.date || '')));
+  if (!ymd || !lesson.time || !/^\d/.test(normalizeDigits(lesson.time.trim()))) return null;
+  const [y, m, d] = ymd.split('-').map(Number);
+  const minutes = parseTime(lesson.time);
+  if (!y || !m || !d || !Number.isFinite(minutes)) return null;
+  return new Date(y, m - 1, d, Math.floor(minutes / 60), minutes % 60).getTime();
 }
 
 export type GrainTitlePickerStatus =
@@ -431,8 +515,13 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
         // pairedRecordingId or detected slot suppressed retries while
         // link 2 stayed empty and parents got part 1 only.
         const part2Known = Boolean(currentLinksRef.current.link2?.trim() || part2Url);
-        const part2Pending =
-          !part2Known && (selectedLesson.durationMinutes || 0) > 45;
+        const part2Pending = isGrainPart2PossiblyPending({
+          lessonDurationMinutes: selectedLesson.durationMinutes,
+          recordingDurationMinutes: matched.durationMinutes,
+          part2Known,
+          lessonStartMs: grainLessonStartMs(selectedLesson),
+          recordingStartMs: Date.parse(matched.startDatetime || '') || null
+        });
         // Card cache (Abdo 2026-12-17): a COMPLETE cached card for this
         // exact lesson + recording set is served as-is — no Grain
         // detail/transcript fetch, no AI call. An incomplete entry
@@ -505,7 +594,16 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
         // all keep the entry incomplete so a reopen re-checks Grain
         // instead of freezing a half-lesson card.
         const part2MaterialMissing =
-          !paired && (part2Pending || (part2Known && (selectedLesson.durationMinutes || 0) > 45));
+          !paired &&
+          (part2Pending ||
+            (part2Known &&
+              isGrainPart2PossiblyPending({
+                lessonDurationMinutes: selectedLesson.durationMinutes,
+                recordingDurationMinutes: matched.durationMinutes,
+                part2Known: false,
+                lessonStartMs: grainLessonStartMs(selectedLesson),
+                recordingStartMs: Date.parse(matched.startDatetime || '') || null
+              })));
         putCachedGrainCard({
           lessonId: selectedLesson.id,
           recordingIds: cardRecordingIds,

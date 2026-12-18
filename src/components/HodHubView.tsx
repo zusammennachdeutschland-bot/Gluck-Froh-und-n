@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useApp } from '../context/AppContext';
+import { useLocalToast } from '../shared/useLocalToast';
 import { Users, Calendar, BookOpen, FileText, CheckCircle2, AlertTriangle, Clock, Plus, Trash2, Edit3, Send, Sparkles, Printer, Check, X, Shield, FileCheck, Layers, ChevronRight, RefreshCw, RotateCcw, Upload, Phone, MessageCircle, Copy, MapPin, Eye, Target, ClipboardList, Award, BarChart3, Download, Loader2, GraduationCap, Tag, CheckSquare, Square, Pin, Search, MessageSquare, AlertCircle, Bookmark, Coffee, Save } from 'lucide-react';
-import { calculatePeriodsTimings, parseTimeToMinutes, getCustomSessionsForPeriod, getUnmatchedCustomSessions, getMergedDayScheduleItems } from '../utils/schoolUtils';
+import { calculatePeriodsTimings, parseTimeToMinutes, getCustomSessionsForPeriod, getUnmatchedCustomSessions, getMergedDayScheduleItems, customSessionBelongsToTeacher, getActiveSchoolDayKeys } from '../utils/schoolUtils';
 import { 
   printObservationReport, 
   downloadObservationReportPdf, 
@@ -72,11 +73,14 @@ export const HodHubView: React.FC = () => {
     externalDataVersion
   } = useApp();
   const schoolSettings = profile?.schoolSettings || {} as any;
+  // Pass2 #4/#8: positive HOD identity for legacy rows + active days
+  // from presence (Fri/Sat included when enabled), same as Master export.
+  const hodIdentity = { legacyIds: [profile?.id], names: [schoolSettings.hodName, profile?.displayName, (profile as any)?.name] };
+  const activeDayKeys = getActiveSchoolDayKeys(schoolSettings);
 
   const [activeTab, setActiveTab] = useState<'overview' | 'timetables' | 'stage_managers' | 'plans' | 'term_visit_planner' | 'action_plans' | 'staff' | 'students' | 'complaints'>('overview');
   const [isFabOpen, setIsFabOpen] = useState(false);
-  const [showToast, setShowToast] = useState(false);
-  const [toastMsg, setToastMsg] = useState('');
+  const { toastMsg, showToast: triggerToast } = useLocalToast(3000); // pass8 P3-2
   const [activeLoadingAction, setActiveLoadingAction] = useState<{ id: string; type: 'download' | 'share' | 'save' } | null>(null);
   const [downloadingPlanId, setDownloadingPlanId] = useState<string | null>(null);
   const [isDownloadingAllPlans, setIsDownloadingAllPlans] = useState(false);
@@ -142,13 +146,6 @@ export const HodHubView: React.FC = () => {
     } finally {
       setActiveLoadingAction(null);
     }
-  };
-
-  // Helper for toast
-  const triggerToast = (msg: string) => {
-    setToastMsg(msg);
-    setShowToast(true);
-    setTimeout(() => setShowToast(false), 3000);
   };
 
   // Live Data SWR & Polling State
@@ -516,7 +513,7 @@ export const HodHubView: React.FC = () => {
   // Matrix View State
   const [matrixViewMode, setMatrixViewMode] = useState<'grid' | 'single'>('grid');
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
-  const [matrixDayFilter, setMatrixDayFilter] = useState<'all' | '0' | '1' | '2' | '3' | '4'>('all');
+  const [matrixDayFilter, setMatrixDayFilter] = useState<string>('all');
   const [selectedSingleTeacher, setSelectedSingleTeacher] = useState<string>('');
   const [showClearMatrixTeacherConfirm, setShowClearMatrixTeacherConfirm] = useState(false);
   const [selectedCellDetails, setSelectedCellDetails] = useState<{
@@ -699,8 +696,7 @@ export const HodHubView: React.FC = () => {
       return dayKey === matrixDayFilter;
     }
     const realDayKey = liveTimeInfo.realDayKey;
-    const schoolDays = ['0', '1', '2', '3', '4'];
-    return schoolDays.includes(realDayKey) ? dayKey === realDayKey : dayKey === '0';
+    return activeDayKeys.includes(realDayKey) ? dayKey === realDayKey : dayKey === activeDayKeys[0];
   };
 
   const handleOpenAddCustomSession = (prefill?: { teacherId?: string; dayKey?: string; startTime?: string; endTime?: string }) => {
@@ -995,7 +991,8 @@ export const HodHubView: React.FC = () => {
 
     // Include customTimedSessions
     const customForTeacher = (schoolSettings.customTimedSessions || []).filter(
-      (s: CustomTimedSession) => s.teacherId === teacherId
+      // Review20 #7: legacy HOD sessions saved with profile.id count as 'hod'.
+      (s: CustomTimedSession) => customSessionBelongsToTeacher(s, teacherId, (teachers || []).map((t: any) => t.id), hodIdentity)
     );
     customForTeacher.forEach((s: CustomTimedSession) => {
       if (!scheduleRecords.some((r: any) => r.id === s.id)) {
@@ -1057,7 +1054,7 @@ export const HodHubView: React.FC = () => {
 
   const getTeacherCustomSessions = (teacherId: string, dayKey?: string) => {
     const list = (schoolSettings.customTimedSessions || []) as CustomTimedSession[];
-    return list.filter(s => s.teacherId === teacherId && (!dayKey || s.dayKey === dayKey));
+    return list.filter(s => customSessionBelongsToTeacher(s, teacherId, (teachers || []).map((t: any) => t.id), hodIdentity) && (!dayKey || s.dayKey === dayKey));
   };
 
   const getTeacherTodaySchedule = (teacherId: string) => {
@@ -1085,7 +1082,7 @@ export const HodHubView: React.FC = () => {
     const todaySchedule = schedules?.[todayKey] || [];
     const activeLessons = todaySchedule.filter((l: any) => l.subjectName || l.className);
     const customSessionsToday = (schoolSettings.customTimedSessions || []).filter(
-      (s: CustomTimedSession) => s.teacherId === teacherId && s.dayKey === todayKey
+      (s: CustomTimedSession) => customSessionBelongsToTeacher(s, teacherId, (teachers || []).map((t: any) => t.id), hodIdentity) && s.dayKey === todayKey
     );
 
     if (activeLessons.length === 0 && customSessionsToday.length === 0) return { status: 'no_class' };
@@ -2440,8 +2437,10 @@ export const HodHubView: React.FC = () => {
   return (
     <div className="space-y-2 max-w-7xl mx-auto pb-12">
       {/* Toast */}
-      {showToast && (
-        <div className="fixed top-3 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 bg-emerald-600 text-white px-2.5 py-1 rounded-xl shadow-lg font-bold text-[11px] animate-bounce">
+      {/* Pass7 P3-1: persistent empty live region; visual toast below is aria-hidden */}
+      <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">{toastMsg ?? ''}</div>
+      {toastMsg && (
+        <div aria-hidden="true" className="fixed top-3 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 bg-emerald-600 text-white px-2.5 py-1 rounded-xl shadow-lg font-bold text-[11px] animate-bounce">
           <CheckCircle2 className="w-4 h-4" />
           <span>{toastMsg}</span>
         </div>
@@ -2723,7 +2722,9 @@ export const HodHubView: React.FC = () => {
                             todayKey,
                             p.periodNumber,
                             timings,
-                            t.id
+                            t.id,
+                            (teachers || []).map((x: any) => x.id),
+                            hodIdentity
                           );
 
                           return (
@@ -3040,7 +3041,7 @@ export const HodHubView: React.FC = () => {
                   >
                     {_t('الكل', 'All', 'Alle')}
                   </button>
-                  {['0','1','2','3','4'].map(d => (
+                  {activeDayKeys.map(d => (
                     <button 
                       key={d}
                       onClick={() => setMatrixDayFilter(d as any)}
@@ -3195,7 +3196,7 @@ export const HodHubView: React.FC = () => {
                     </tr>
                   </thead>
                   <tbody>
-                    {(['0','1','2','3','4'].filter(d => matrixDayFilter === 'all' || d === matrixDayFilter)).map((dayKey) => {
+                    {(activeDayKeys.filter(d => matrixDayFilter === 'all' || d === matrixDayFilter)).map((dayKey) => {
                       const dayUnmatchedCustoms = getUnmatchedCustomSessions(schoolSettings.customTimedSessions, dayKey, timings);
                       
                       return (
@@ -3260,7 +3261,9 @@ export const HodHubView: React.FC = () => {
                                   dayKey,
                                   period.periodNumber,
                                   timings,
-                                  t.id
+                                  t.id,
+                                  (teachers || []).map((x: any) => x.id),
+                                  hodIdentity
                                 );
 
                                 return (
@@ -3350,7 +3353,7 @@ export const HodHubView: React.FC = () => {
                                 </div>
                               </td>
                               {teachers.map(t => {
-                                const teacherUnmatched = dayUnmatchedCustoms.filter((s: CustomTimedSession) => s.teacherId === t.id);
+                                const teacherUnmatched = dayUnmatchedCustoms.filter((s: CustomTimedSession) => customSessionBelongsToTeacher(s, t.id, (teachers || []).map((x: any) => x.id), hodIdentity));
                                 return (
                                   <td 
                                     key={t.id} 
@@ -3406,7 +3409,7 @@ export const HodHubView: React.FC = () => {
                       {_t('يرجى اختيار معلم من القائمة أعلاه لعرض جدوله.', 'Please select a teacher from the dropdown above to view their schedule.', 'Bitte wählen Sie oben einen Lehrer aus, um dessen Stundenplan anzuzeigen.')}
                     </div>
                   ) : (
-                    (['0','1','2','3','4'].filter(d => matrixDayFilter === 'all' || d === matrixDayFilter)).map((dayKey) => {
+                    (activeDayKeys.filter(d => matrixDayFilter === 'all' || d === matrixDayFilter)).map((dayKey) => {
                       const teacherSchedule = selectedSingleTeacher === 'hod' 
                         ? schoolSettings.schedule?.[dayKey] 
                         : schoolSettings.teacherSchedules?.[selectedSingleTeacher]?.[dayKey];
@@ -3416,7 +3419,9 @@ export const HodHubView: React.FC = () => {
                         schoolSettings.customTimedSessions,
                         dayKey,
                         timings,
-                        selectedSingleTeacher
+                        selectedSingleTeacher,
+                        (teachers || []).map((x: any) => x.id),
+                        hodIdentity
                       );
                       
                       if (unifiedTimelineItems.length === 0) return null;

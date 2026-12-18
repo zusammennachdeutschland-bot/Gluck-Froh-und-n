@@ -5,7 +5,7 @@ import { Users, Bot, Sparkles, Phone, AtSign, X } from 'lucide-react';
 import { AiImportModal } from './AiImportModal';
 import { GroupForm, GroupFormData } from './GroupForm';
 import { PREDEFINED_GRADES, COURSE_LEVELS, SCHOOL_GRADES } from '../data/initialData';
-import { isWhatsAppUsername, cleanWhatsAppUsername } from '../utils/phoneUtils';
+import { isWhatsAppUsername, cleanWhatsAppUsername, resolveGroupInviteLink } from '../utils/phoneUtils';
 import { normalizeEgyptianPhone } from '../utils/contactsStandardizer';
 import { NewGroupContactsPromptModal } from './NewGroupContactsPromptModal';
 import { Group, Student } from '../types';
@@ -94,7 +94,7 @@ export const AddGroupModal: React.FC<AddGroupModalProps> = ({ onClose }) => {
       address: data.type === 'offline' ? data.address : undefined,
       color: data.color,
       lessonDurationMinutes: Number(data.lessonDurationMinutes),
-      whatsAppGroupLink: data.whatsAppGroupLink.trim()
+      whatsAppGroupLink: resolveGroupInviteLink(data.whatsAppGroupLink)
     });
 
     let createdStudent: Student | null = null;

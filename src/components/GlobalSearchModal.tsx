@@ -1,8 +1,10 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useApp } from '../context/AppContext';
 import { Search, X, Users, BookOpen, Calendar, DollarSign, ArrowRight, User } from 'lucide-react';
 import { normalizeSearchText } from '../utils/nameUtils';
 import { normalizeDateToISO } from '../utils/timeUtils';
+import { deferUntilPagesClosed } from '../shared/deferredTabSwitch';
+import { overlayInHiddenBranch } from '../shared/backNavigation';
 
 /**
  * Review18 #41: lessons/payments are capped at five results, so they
@@ -40,6 +42,7 @@ export const GlobalSearchModal: React.FC = () => {
   } = useApp();
 
   const [query, setQuery] = useState('');
+  const rootRef = useRef<HTMLDivElement | null>(null);
 
   // R15-36: Escape closes AND clears the query (it used to leave the old
   // search text behind for the next open).
@@ -47,6 +50,10 @@ export const GlobalSearchModal: React.FC = () => {
     if (!isGlobalSearchOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        // Pass9 P3-2: hidden behind a drill-in page (lesson tap opened
+        // over search) — Escape belongs to the page; reveal search
+        // (and its query) intact instead of closing invisibly.
+        if (rootRef.current && overlayInHiddenBranch(rootRef.current)) return;
         setIsGlobalSearchOpen(false);
         setQuery('');
       }
@@ -105,6 +112,7 @@ export const GlobalSearchModal: React.FC = () => {
 
   return (
     <div
+      ref={rootRef}
       className="fixed inset-0 z-50 flex items-start justify-center pt-[max(2rem,calc(env(safe-area-inset-top,24px)+1rem))] p-2 sm:px-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-200"
       onClick={handleClose}
     >
@@ -166,8 +174,12 @@ export const GlobalSearchModal: React.FC = () => {
                         key={student.id}
                         onClick={() => {
                           // R15-36: open the student, not just the tab.
-                          setGlobalSearchTarget({ kind: 'student', id: student.id, nonce: Date.now() });
-                          setActiveTab('students');
+                          // Pass4 P2-2: defer target+tab together — under an open
+                          // drill-in page the target was consumed invisibly.
+                          deferUntilPagesClosed(() => {
+                            setGlobalSearchTarget({ kind: 'student', id: student.id, nonce: Date.now() });
+                            setActiveTab('students');
+                          }, { kind: `search:student:${student.id}`, priority: 0 });
                           handleClose();
                         }}
                         className="w-full text-left p-3 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-700/50 transition flex items-center justify-between group"
@@ -205,8 +217,12 @@ export const GlobalSearchModal: React.FC = () => {
                         key={group.id}
                         onClick={() => {
                           // R15-36: open the group, not just the tab.
-                          setGlobalSearchTarget({ kind: 'group', id: group.id, nonce: Date.now() });
-                          setActiveTab('students');
+                          // Pass4 P2-2: defer target+tab together — under an open
+                          // drill-in page the target was consumed invisibly.
+                          deferUntilPagesClosed(() => {
+                            setGlobalSearchTarget({ kind: 'group', id: group.id, nonce: Date.now() });
+                            setActiveTab('students');
+                          }, { kind: `search:group:${group.id}`, priority: 0 });
                           handleClose();
                         }}
                         className="w-full text-left p-3 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-700/50 transition flex items-center justify-between group"
@@ -282,8 +298,12 @@ export const GlobalSearchModal: React.FC = () => {
                         key={payment.id}
                         onClick={() => {
                           // R15-36: open the payment, not just the tab.
-                          setGlobalSearchTarget({ kind: 'payment', id: payment.id, nonce: Date.now() });
-                          setActiveTab('payments');
+                          // Pass4 P2-2: defer target+tab together — under an open
+                          // drill-in page the target was consumed invisibly.
+                          deferUntilPagesClosed(() => {
+                            setGlobalSearchTarget({ kind: 'payment', id: payment.id, nonce: Date.now() });
+                            setActiveTab('payments');
+                          }, { kind: `search:payment:${payment.id}`, priority: 0 });
                           handleClose();
                         }}
                         className="w-full text-left p-3 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-700/50 transition flex items-center justify-between group"

@@ -289,10 +289,63 @@ export function stripMirrorTitleSuffix(title) {
     .trim();
 }
 
+const STANDARDIZED_WEEKDAYS = [
+  'Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday',
+  // Historical app titles used German weekday names; they are still the
+  // standardized weekday/time/group shape, unlike a bare student/class name.
+  'Sonntag', 'Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag'
+];
+const STANDARDIZED_TITLE_RE = new RegExp(
+  `^(${STANDARDIZED_WEEKDAYS.join('|')})\\s*-\\s*(\\d{1,2}):(\\d{2})\\s*-\\s*(.+)$`,
+  'i'
+);
+
+/**
+ * Abdo's rule (2026-12-17): only the app's standardized Grain title
+ * "{Weekday} - {HH:mm} - {GroupName}" may enter a mirror upload queue.
+ * Bare names ("KLasse10", "Asser Samie") and every other nonstandard title
+ * are terminally ignored: no upload, no playlist, no repeated hold/retry.
+ * A decorated mirror-doc title is accepted only when stripping its
+ * date/part suffix leaves that exact standardized base title.
+ */
+export function parseStandardizedMirrorTitle(title) {
+  const clean = stripMirrorTitleSuffix(title);
+  const match = STANDARDIZED_TITLE_RE.exec(clean);
+  if (!match) return null;
+  const hour = Number(match[2]);
+  const minute = Number(match[3]);
+  const groupName = match[4].trim();
+  if (hour > 23 || minute > 59 || !groupName) return null;
+  // A date/part fragment inside the group segment is a parser-shaped
+  // nonstandard title, never a real app group name.
+  if (/الجزء/.test(groupName) || /\d{4}-\d{2}-\d{2}|\d{2}\.\d{2}\.\d{4}/.test(groupName)) {
+    return null;
+  }
+  return {
+    weekday: match[1],
+    time: `${String(hour).padStart(2, '0')}:${match[3]}`,
+    groupName
+  };
+}
+
+export function isStandardizedMirrorTitle(title) {
+  return parseStandardizedMirrorTitle(title) !== null;
+}
+
 export function parseGroupNameFromTitle(title) {
-  const parts = stripMirrorTitleSuffix(title).split(' - ');
-  if (parts.length < 3) return '';
-  return parts.slice(2).join(' - ').trim();
+  return parseStandardizedMirrorTitle(title)?.groupName || '';
+}
+
+/** Split a queue without guessing: standardized titles stay, all else is ignored. */
+export function partitionStandardizedMirrorQueue(recordings) {
+  const eligible = [];
+  const ignored = [];
+  for (const rec of recordings || []) {
+    const title = rec?.grainTitle || rec?.title || '';
+    if (isStandardizedMirrorTitle(title)) eligible.push(rec);
+    else ignored.push(rec);
+  }
+  return { eligible, ignored };
 }
 
 /** The playlist title IS the group name, exactly as in the Grain title. */

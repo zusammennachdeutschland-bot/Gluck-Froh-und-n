@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, safeStorage, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, safeStorage, session, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
 
@@ -68,6 +68,11 @@ function isAppFileUrl(rawUrl) {
   }
 }
 function isLocalDevUrl(rawUrl) {
+  // Review20: dev-server trust must never ship. In the packaged app ANY
+  // localhost page (another local tool's web UI) could otherwise load
+  // in-window with the preload bridge and pass validateIpcSender,
+  // reaching the Grain/Zoom vault IPC. Packaged = bundled file only.
+  if (app.isPackaged) return false;
   try {
     const parsed = new URL(String(rawUrl || ''));
     return (
@@ -124,16 +129,76 @@ function toDesktopWhatsAppUrl(parsed) {
   return null;
 }
 const ALLOWED_EXTERNAL_SCHEMES = new Set(['https:', 'http:', 'mailto:', 'tel:']);
+// Pass3 P3-4: shell.openExternal returns a promise — a missing
+// handler (no WhatsApp/ZapFast for whatsapp://, no mail client)
+// rejected unhandled and the click silently did nothing. WhatsApp
+// falls back to the https form; anything else at least logs.
+function whatsappHttpsFallback(desktopUrl) {
+  try {
+    const parsed = new URL(desktopUrl);
+    if (parsed.hostname === 'send') {
+      const phone = parsed.searchParams.get('phone') || '';
+      const text = parsed.searchParams.get('text');
+      if (!/^\d{6,15}$/.test(phone)) return null;
+      return 'https://wa.me/' + phone
+        + (text ? '?text=' + encodeWhatsAppText(text) : '');
+    }
+    if (parsed.hostname === 'chat') {
+      const code = parsed.searchParams.get('code') || '';
+      if (/^[A-Za-z0-9_-]{10,64}$/.test(code)) {
+        return 'https://chat.whatsapp.com/' + code;
+      }
+    }
+  } catch { /* no fallback */ }
+  return null;
+}
+function openExternalWithFallback(url, fallbackUrl) {
+  // Defence in depth (round2 gates): re-validate here too, so no
+  // caller can reach shell.openExternal with an unfiltered scheme.
+  // whatsapp: only ever arrives rebuilt by toDesktopWhatsAppUrl.
+  let validatedUrl;
+  try {
+    const parsed = new URL(String(url || ''));
+    if (!ALLOWED_EXTERNAL_SCHEMES.has(parsed.protocol)
+        && parsed.protocol !== 'whatsapp:') return;
+    validatedUrl = parsed.toString();
+  } catch { return; }
+  let validatedFallback = null;
+  if (fallbackUrl && fallbackUrl !== validatedUrl) {
+    try {
+      const parsedFallback = new URL(String(fallbackUrl));
+      if (parsedFallback.protocol === 'https:') {
+        validatedFallback = parsedFallback.toString();
+      }
+    } catch { /* no fallback */ }
+  }
+  let attempt;
+  try {
+    attempt = shell.openExternal(validatedUrl);
+  } catch {
+    attempt = Promise.reject(new Error('openExternal threw'));
+  }
+  Promise.resolve(attempt).catch(() => {
+    if (validatedFallback) {
+      Promise.resolve(shell.openExternal(validatedFallback)).catch((err) => {
+        console.warn('openExternal fallback failed:', err && err.message);
+      });
+    } else {
+      console.warn('openExternal failed (no handler?):', validatedUrl.split(':')[0] + ':');
+    }
+  });
+}
 function openExternalSafely(rawUrl) {
   try {
     const parsed = new URL(String(rawUrl || ''));
     const desktopWhatsApp = toDesktopWhatsAppUrl(parsed);
     if (desktopWhatsApp) {
-      shell.openExternal(desktopWhatsApp);
+      openExternalWithFallback(
+        desktopWhatsApp, whatsappHttpsFallback(desktopWhatsApp));
       return true;
     }
     if (!ALLOWED_EXTERNAL_SCHEMES.has(parsed.protocol)) return false;
-    shell.openExternal(parsed.toString());
+    openExternalWithFallback(parsed.toString(), null);
     return true;
   } catch {
     return false;
@@ -568,6 +633,45 @@ function createWindow() {
     icon: path.join(__dirname, '../dist/icon.png')
   });
 
+  // Review20: Electron's default permission handler approves requests.
+  // Only the app's own page (bundled file, or the unpackaged dev server)
+  // may use camera (QR pairing — video only, the app never asks for a
+  // microphone), notifications, clipboard-read (Lernstudio AI paste)
+  // and fullscreen (classroom board); embedded third-party frames
+  // (YouTube/Dailymotion/reCAPTCHA) and every other permission
+  // (geolocation, display capture, midi, ...) are denied.
+  const ALLOWED_PERMISSIONS = new Set(['media', 'notifications', 'clipboard-read', 'fullscreen']);
+  const isAppPermissionRequest = (requestingUrl) =>
+    isAppFileUrl(requestingUrl) || isLocalDevUrl(requestingUrl);
+  const isAllowedPermission = (permission, details) => {
+    if (!ALLOWED_PERMISSIONS.has(permission)) return false;
+    if (permission === 'media') {
+      // Camera only: a request that includes audio is denied outright
+      // rather than silently granting the microphone too.
+      const types = details && details.mediaTypes;
+      if (!Array.isArray(types) || types.length === 0) return false;
+      return types.includes('video') && !types.includes('audio');
+    }
+    return true;
+  };
+  session.defaultSession.setPermissionRequestHandler((_wc, permission, callback, details) => {
+    callback(
+      isAllowedPermission(permission, details) &&
+        isAppPermissionRequest(details && details.requestingUrl)
+    );
+  });
+  session.defaultSession.setPermissionCheckHandler((_wc, permission, requestingOrigin) => {
+    // Check-handler origins are scheme+host only ('file://' for the
+    // bundled page); navigation is already pinned to dist/index.html,
+    // so a file:// origin here can only be the app page itself.
+    const originOk =
+      requestingOrigin === 'file://' || isLocalDevUrl(requestingOrigin);
+    // The check handler gets no mediaTypes, so 'media' here only
+    // answers "may this origin ask"; the request handler above is
+    // what actually gates video-vs-audio before any capture starts.
+    return ALLOWED_PERMISSIONS.has(permission) && originOk;
+  });
+
   // Load the compiled index.html
   mainWindow.loadFile(path.join(__dirname, '../dist/index.html'));
 
@@ -582,8 +686,43 @@ function createWindow() {
   // (validateIpcSender accepts only dist/index.html / localhost), so
   // this closes the spoofing / unsandboxed-child surface.
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    // Pass3 P3-4: print flows open window.open('', '_blank') and
+    // document.write the print HTML into it. Denying about:blank
+    // broke every Electron print path (wrong-content fallback or
+    // nothing). Allow ONLY a blank child, fully sandboxed, with NO
+    // preload/IPC bridge; real URLs still go to the system browser.
+    if (url === 'about:blank' || url === '') {
+      return {
+        action: 'allow',
+        overrideBrowserWindowOptions: {
+          width: 900,
+          height: 700,
+          autoHideMenuBar: true,
+          webPreferences: {
+            nodeIntegration: false,
+            contextIsolation: true,
+            sandbox: true,
+            webSecurity: true,
+          },
+        },
+      };
+    }
     openExternalSafely(url);
     return { action: 'deny' };
+  });
+  // Print child containment: it may not navigate away from
+  // about:blank or spawn further windows; links go external.
+  mainWindow.webContents.on('did-create-window', (childWindow) => {
+    childWindow.webContents.setWindowOpenHandler(({ url }) => {
+      openExternalSafely(url);
+      return { action: 'deny' };
+    });
+    childWindow.webContents.on('will-navigate', (event, url) => {
+      if (url !== 'about:blank') {
+        event.preventDefault();
+        openExternalSafely(url);
+      }
+    });
   });
   mainWindow.webContents.on('will-navigate', (event, url) => {
     let parsed;
@@ -1078,11 +1217,17 @@ function registerZoomSecureIpcHandlers() {
     // send 'none', which would switch off recording on a meeting that had it).
     if (payload?.autoRecording === 'cloud') patchBody.settings.auto_recording = 'cloud';
     if (Object.keys(patchBody.settings).length === 0) delete patchBody.settings;
+    // R20-calendar1: forward occurrenceId as Zoom ?occurrence_id= (see
+    // zoomServerProxy) so a single-occurrence move never moves the series.
+    const occurrenceId = String(payload?.occurrenceId || '').trim();
+    const occurrenceQs = /^[A-Za-z0-9_-]{1,64}$/.test(occurrenceId)
+      ? `?occurrence_id=${encodeURIComponent(occurrenceId)}` : '';
+    const patchUrl = `${ZOOM_API_BASE_URL}/meetings/${encodeURIComponent(meetingId)}${occurrenceQs}`;
     // F27 (fourth pass): refresh-once-and-retry on 401, exactly like
     // list/get/delete already do — PATCH is idempotent, so the retry is
     // safe. Without this a server-side-revoked cached token fails every
     // update until it expires (up to 1 h).
-    let apiRes = await performElectronZoomFetch(`${ZOOM_API_BASE_URL}/meetings/${encodeURIComponent(meetingId)}`, {
+    let apiRes = await performElectronZoomFetch(patchUrl, {
       method: 'PATCH',
       headers: { Authorization: `Bearer ${tokenRes.accessToken}`, 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify(patchBody)
@@ -1090,7 +1235,7 @@ function registerZoomSecureIpcHandlers() {
     if (apiRes.status === 401) {
       const refreshed = await getElectronZoomAccessToken(creds, true);
       if (refreshed.ok && refreshed.accessToken) {
-        apiRes = await performElectronZoomFetch(`${ZOOM_API_BASE_URL}/meetings/${encodeURIComponent(meetingId)}`, {
+        apiRes = await performElectronZoomFetch(patchUrl, {
           method: 'PATCH',
           headers: { Authorization: `Bearer ${refreshed.accessToken}`, 'Content-Type': 'application/json', Accept: 'application/json' },
           body: JSON.stringify(patchBody)
@@ -1203,16 +1348,40 @@ function registerZoomSecureIpcHandlers() {
       return { ok: false, httpStatus: outStatus, exists: apiRes.status !== 404, error: msg, retryAfter: apiRes.retryAfter };
     }
     const m = parseElectronZoomJsonSafeIds(apiRes.bodyText);
+    // Review20 pass2 #1: Electron must return type/recurrence/occurrences
+    // like the proxy/Android bridges — without them the reschedule path
+    // could not tell a recurring series from a single meeting and a
+    // one-lesson move PATCHed (moved) the whole series.
+    const rawRecurrence = m.recurrence && typeof m.recurrence === 'object' ? m.recurrence : undefined;
+    const recurrence = rawRecurrence ? {
+      type: typeof rawRecurrence.type === 'number' ? rawRecurrence.type : undefined,
+      repeatInterval: typeof rawRecurrence.repeat_interval === 'number' ? rawRecurrence.repeat_interval : undefined,
+      weeklyDays: rawRecurrence.weekly_days !== undefined && rawRecurrence.weekly_days !== null
+        ? String(rawRecurrence.weekly_days) : undefined
+    } : undefined;
+    const occurrences = Array.isArray(m.occurrences)
+      ? m.occurrences.slice(0, 200).map((occ) => ({
+          occurrenceId: occ && occ.occurrence_id !== undefined ? String(occ.occurrence_id) : undefined,
+          startTime: occ && typeof occ.start_time === 'string' ? occ.start_time : undefined,
+          duration: occ && typeof occ.duration === 'number' ? occ.duration : undefined,
+          status: occ && typeof occ.status === 'string' ? occ.status : undefined
+        }))
+      : undefined;
     return {
       ok: true,
       httpStatus: 200,
       exists: true,
       zoomMeetingId: String(m.id || meetingId),
+      type: typeof m.type === 'number' ? m.type : undefined,
       topic: String(m.topic || ''),
       joinUrl: String(m.join_url || ''),
       startUrl: typeof m.start_url === 'string' ? m.start_url : undefined,
       meetingPasscode: typeof m.password === 'string' ? m.password : undefined,
+      startTime: typeof m.start_time === 'string' ? m.start_time : undefined,
+      duration: typeof m.duration === 'number' ? m.duration : undefined,
       timezone: typeof m.timezone === 'string' ? m.timezone : undefined,
+      recurrence,
+      occurrences,
       status: typeof m.status === 'string' ? m.status : 'waiting'
     };
   });

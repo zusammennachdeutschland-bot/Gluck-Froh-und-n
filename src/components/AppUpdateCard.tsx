@@ -97,8 +97,10 @@ export default function AppUpdateCard() {
   const [wifiOnly, setWifiOnly] = useState<boolean>(() => readWifiOnlyUpdateSetting());
   const toggleWifiOnly = () => {
     const next = !wifiOnly;
-    setWifiOnly(next);
+    // R20-sync7: session memory in the plugin makes OTA agree even if
+    // persistence fails; read back so the toggle never lies.
     writeWifiOnlyUpdateSetting(next);
+    setWifiOnly(readWifiOnlyUpdateSetting());
   };
 
   // Elapsed-time ticker for the download phase only.
@@ -171,7 +173,13 @@ export default function AppUpdateCard() {
       void reconcilePendingOtaFromDevice(otaDl.version).then(() => setOtaPending(getPendingOta())).catch(() => {});
     }
   }, [otaDl.percent, otaDl.version, otaPending]);
+  // Pass7 P3-2: aria-disabled + guard, never `disabled` — disabling
+  // the focused button on activation dropped keyboard/SR focus to
+  // <body> for the whole check/download.
+  const otaBusy = otaApplying || (otaChecking && !otaPending && otaDl.phase !== 'ready'
+    && !(otaDl.percent !== null && otaDl.percent >= 100));
   const handleOtaCheck = async () => {
+    if (otaBusy) return;
     // Heal a 100%-downloaded bundle with no ready record first, so
     // this tap applies it instead of starting another download.
     await reconcilePendingOtaFromDevice().catch(() => null);
@@ -351,12 +359,15 @@ export default function AppUpdateCard() {
     });
     try {
       const res = await downloadApkFile(latest.downloadUrl, expectedBytes ?? latest.sizeBytes, latest.sha256);
+      // R20-sync12: read back — if neither storage nor memory holds
+      // the record, the install below still proceeds this session.
       writeReadyApkRecord({
         tag: latest.tag,
         versionCode: latest.versionCode,
         bytes: res.bytes,
         sha256: res.sha256 || latest.sha256 || null
       });
+      void readReadyApkRecord();
       setDownloadedTag(latest.tag);
       await handleInstall();
     } catch (err) {
@@ -427,6 +438,7 @@ export default function AppUpdateCard() {
             : _t('تنزيل APK', 'Download APK', 'APK laden')
           : 'APK-Update';
   const handleApkButton = () => {
+    if (apkBusy) return; // pass7 P3-2 guard (aria-disabled below)
     if (phase === 'update-available' || (phase === 'needs-permission' && downloadedTag !== null && downloadedTag === latest?.tag)) {
       void handleDownloadAndInstall();
     } else {
@@ -608,17 +620,17 @@ export default function AppUpdateCard() {
         <button
           type="button"
           onClick={handleOtaCheck}
-          disabled={otaApplying || (otaChecking && !otaPending && otaDl.phase !== 'ready' && !(otaDl.percent !== null && otaDl.percent >= 100))}
-          className="min-h-[52px] py-3 px-3 bg-primary hover:bg-primary-hover text-primary-fg rounded-2xl font-black text-sm transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+          aria-disabled={otaBusy}
+          className={`min-h-[52px] py-3 px-3 bg-primary hover:bg-primary-hover text-primary-fg rounded-2xl font-black text-sm transition-all flex items-center justify-center gap-2 ${otaBusy ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}
         >
-          {otaApplying || (otaChecking && !otaPending && otaDl.phase !== 'ready' && !(otaDl.percent !== null && otaDl.percent >= 100)) ? <Loader2 className="w-4 h-4 animate-spin motion-reduce:animate-none shrink-0" /> : <Zap className="w-4 h-4 shrink-0" />}
+          {otaBusy ? <Loader2 className="w-4 h-4 animate-spin motion-reduce:animate-none shrink-0" /> : <Zap className="w-4 h-4 shrink-0" />}
           <span>{otaApplying ? _t('جارٍ التطبيق…', 'Applying…', 'Wird angewendet…') : (otaPending || otaDl.phase === 'ready' || (otaDl.percent !== null && otaDl.percent >= 100)) ? _t('طبّق الأونلاين', 'Apply online update', 'Online-Update anwenden') : otaChecking ? _t('جارٍ التحقق…', 'Checking…', 'Wird geprüft…') : 'Online-Update'}</span>
         </button>
         <button
           type="button"
           onClick={handleApkButton}
-          disabled={apkBusy}
-          className="min-h-[52px] py-3 px-3 bg-surface-hover hover:bg-primary-soft text-text-main border border-surface-border rounded-2xl font-black text-sm transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+          aria-disabled={apkBusy}
+          className={`min-h-[52px] py-3 px-3 bg-surface-hover hover:bg-primary-soft text-text-main border border-surface-border rounded-2xl font-black text-sm transition-all flex items-center justify-center gap-2 ${apkBusy ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}
         >
           {apkBusy ? <Loader2 className="w-4 h-4 animate-spin motion-reduce:animate-none shrink-0" /> : <Download className="w-4 h-4 shrink-0" />}
           <span>{apkLabel}</span>

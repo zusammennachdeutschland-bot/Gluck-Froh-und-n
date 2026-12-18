@@ -437,7 +437,7 @@ class TestPureHelpers(unittest.TestCase):
     def test_parse_group_name(self):
         self.assertEqual(tm.parse_group_name_from_title("Friday - 15:00 - Nour und Linda"), "Nour und Linda")
         self.assertEqual(tm.parse_group_name_from_title("Friday - 15:00 - A - B"), "A - B")
-        self.assertEqual(tm.parse_group_name_from_title("No pattern here"), "")
+        self.assertEqual(tm.parse_group_name_from_title("test"), "")
         self.assertEqual(tm.parse_group_name_from_title("Friday - 15:00"), "")
 
     def test_parse_group_name_strips_date_part_suffix(self):
@@ -465,9 +465,31 @@ class TestPureHelpers(unittest.TestCase):
         self.assertEqual(
             tm.parse_group_name_from_title("Thursday - 17:30 - Bana Arwa Lojain Fairoz und Iayan"),
             "Bana Arwa Lojain Fairoz und Iayan")
-        # (e) title without the pattern still returns "".
-        self.assertEqual(tm.parse_group_name_from_title("No pattern here"), "")
+        # (e) generic title still returns "".
+        self.assertEqual(tm.parse_group_name_from_title("test"), "")
         self.assertEqual(tm.parse_group_name_from_title("Thursday \u2013 2026-12-03"), "")
+
+    def test_bare_name_titles_are_ignored_not_resolved(self):
+        # Abdo 2026-12-17: bare/nonstandard titles do not enter upload.
+        for title in (
+            "KLasse10",
+            "Asser Samie",
+            "rital ayman \u2013 2026-12-09 \u2013 \u0627\u0644\u062c\u0632\u0621 \u0627\u0644\u0623\u0648\u0644",
+            "Friday - 25:00 - Nour und Linda",
+            "Random - 15:00 - Nour und Linda",
+        ):
+            self.assertEqual(tm.parse_group_name_from_title(title), "", title)
+            self.assertFalse(tm.is_standardized_title(title), title)
+        self.assertTrue(tm.is_standardized_title(
+            "Friday - 15:00 - Nour und Linda \u2013 2026-12-04 \u2013 \u0627\u0644\u062c\u0632\u0621 \u0627\u0644\u0623\u0648\u0644"))
+        view = {
+            tm.normalize_name("Klasse 10"): tm.GroupSchedule(group_id="g_k10", group_name="Klasse 10"),
+            tm.normalize_name("Asser_Samy"): tm.GroupSchedule(group_id="g_as", group_name="Asser_Samy"),
+        }
+        self.assertEqual(tm.resolve_schedule_entry("Klasse 10", view).group_id, "g_k10")
+        self.assertIsNone(tm.resolve_schedule_entry("Asser Samie", view),
+                          "near-spelling guessing is removed")
+        self.assertIsNone(tm.resolve_schedule_entry("Unknown Person", view))
 
     def test_slugify_group_key_arabic_names_distinct_stable(self):
         # F34: two Arabic-only distinct names must not collide on the old
@@ -529,7 +551,7 @@ class TestPureHelpers(unittest.TestCase):
         self.assertIn("('Saturday', '21:00')", detail)
         rec2 = make_recording("x", "Random test meeting",
                               "2026-12-04T13:00:00Z", "2026-12-04T13:40:00Z", 2400)
-        self.assertIn("carries no group", tm.hold_detail(rec2, view, "no-group-in-title"))
+        self.assertIn("not standardized", tm.hold_detail(rec2, view, "nonstandard-title"))
 
     def test_detect_part(self):
         early = make_recording("a", "Friday - 15:00 - G", "2026-12-04T13:00:00Z", "2026-12-04T13:40:00Z", 2400)
@@ -705,10 +727,14 @@ class TestTrigger(unittest.TestCase):
         decision, reason = tm.confirm_session(rec, self.view, self.now)
         self.assertEqual((decision, reason), ("held", "schedule-unconfirmed"))
 
-    def test_held_no_group_in_title(self):
-        rec = make_recording("x", "Random test meeting",
-                             "2026-12-04T13:00:00Z", "2026-12-04T13:40:00Z", 2400)
-        self.assertEqual(tm.confirm_session(rec, self.view, self.now)[0], "held")
+    def test_ignored_nonstandard_title(self):
+        for title in ("Random test meeting", "KLasse10", "Asser Samie"):
+            rec = make_recording("x", title,
+                                 "2026-12-04T13:00:00Z", "2026-12-04T13:40:00Z", 2400,
+                                 zoom_id="999")
+            self.assertEqual(
+                tm.confirm_session(rec, self.view, self.now),
+                ("ignored", "nonstandard-title"), title)
 
     def test_group_key_prefers_group_id(self):
         rec = make_recording("x", "Friday - 15:00 - Nour und Linda",
@@ -799,6 +825,36 @@ class TestRunner(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(counts["uploaded"], 0)
         self.assertEqual(gateway.channels, {})
         self.assertEqual(store.mirrors["h1"]["providers"]["telegram"]["status"], "held")
+
+    async def test_nonstandard_titles_ignored_once_and_queue_continues(self):
+        bare = make_recording("bare", "KLasse10",
+                              "2026-12-04T12:00:00Z", "2026-12-04T12:40:00Z", 2400,
+                              zoom_id="999")
+        std = make_recording("std", "Friday - 15:00 - Nour und Linda",
+                             "2026-12-04T13:00:00Z", "2026-12-04T13:40:00Z", 2400,
+                             zoom_id="999")
+        store = FakeStore(nour_snapshots())
+        store.mirrors["bare"] = {
+            "title": "KLasse10", "startDatetime": "2026-12-04T12:00:00Z",
+            "providers": {"telegram": {"status": "held", "reason": "no-group-in-title"}},
+        }
+        gateway = FakeGateway()
+        runner = self._runner(store, gateway, FakeGrain([bare, std]))
+        counts = await runner.run()
+        self.assertEqual(counts["ignored"], 1)
+        self.assertEqual(counts["held"], 0)
+        self.assertEqual(counts["uploaded"], 1, "standardized recording behind it still uploads")
+        self.assertEqual(store.mirrors["bare"]["providers"]["telegram"]["status"], "ignored")
+        self.assertEqual(store.mirrors["bare"]["providers"]["telegram"]["reason"], "nonstandard-title")
+        # Second run: Grain may list it again, but it is skipped as ignored;
+        # with no Grain listing, the seed drops the ignored doc entirely.
+        counts2 = await runner.run()
+        self.assertEqual(counts2["ignored"], 1)
+        self.assertEqual(counts2["uploaded"], 0)
+        runner.grain = FakeGrain([])
+        counts3 = await runner.run()
+        self.assertEqual(counts3["listed"], 0)
+        self.assertEqual(counts3["ignored"], 0)
 
     async def test_dry_run_writes_nothing(self):
         rec = make_recording("d1", "Friday - 15:00 - Nour und Linda",
@@ -2047,6 +2103,16 @@ class TestWeekdayFoldersRunner(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(gateway.folders["الجمعة"]["peers"], [cid])
         self.assertEqual(store.channels["g_nl"]["folderSet"], "Friday")
 
+    async def test_folder_limit_marked_once_upload_continues(self):
+        store = FakeStore(nour_snapshots())
+        gateway = FakeGateway()
+        gateway.fail_folder_with = RuntimeError(
+            "RPCError 400: DIALOG_FILTERS_TOO_MUCH (caused by UpdateDialogFilterRequest)")
+        counts = await self._runner(store, gateway, FakeGrain([self._friday_rec()])).run()
+        self.assertEqual(counts["uploaded"], 1)
+        self.assertEqual(counts["folders_set"], 0)
+        self.assertEqual(store.channels["g_nl"]["folderSet"], "limit")
+
     async def test_folder_backfill_falls_back_to_single_weekday_slot(self):
         # No mirror docs at all (channel adopted from elsewhere): a group
         # whose slots all fall on one weekday files under that weekday.
@@ -2460,7 +2526,7 @@ class TestRealTitleShapes(unittest.TestCase):
             start_datetime="2026-12-04T13:46:00Z",
             end_datetime="2026-12-04T14:06:00Z", duration_seconds=1200)
         decision, reason = tm.confirm_session(rec, view, now)
-        self.assertEqual((decision, reason), ("held", "bad-group-parse"))
+        self.assertEqual((decision, reason), ("ignored", "nonstandard-title"))
         self.assertTrue(tm._is_bad_group_name("Nour und Linda — 2026-12-04 — الجزء الثاني"))
         self.assertTrue(tm._is_bad_group_name("nour-und-linda-2026-12-04"))
         self.assertFalse(tm._is_bad_group_name("Nour und Linda"))
@@ -2534,11 +2600,13 @@ class TestSiblingConfirmationRealTitles(unittest.IsolatedAsyncioTestCase):
         store = FakeStore(nour_snapshots())
         gateway = FakeGateway()
         counts = await self._runner(store, gateway, FakeGrain([rec])).run()
-        self.assertEqual(counts["held"], 1)
+        self.assertEqual(counts["ignored"], 1)
+        self.assertEqual(counts["held"], 0)
         self.assertEqual(counts["uploaded"], 0)
         self.assertEqual(gateway.channels, {})
+        self.assertEqual(store.mirrors["bad2"]["providers"]["telegram"]["status"], "ignored")
         self.assertEqual(
-            store.mirrors["bad2"]["providers"]["telegram"]["reason"], "bad-group-parse")
+            store.mirrors["bad2"]["providers"]["telegram"]["reason"], "nonstandard-title")
 
     async def test_dec4_part2s_confirm_via_sibling_path_a(self):
         # Live run #6 regression: all four Dec-4 part 2s stayed held

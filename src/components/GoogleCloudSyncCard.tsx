@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
+import { useLocalToast } from '../shared/useLocalToast';
 import {
   Cloud,
   CloudOff,
@@ -15,7 +16,8 @@ import {
   LogIn,
   Upload,
   HardDrive,
-  Download
+  Download,
+  X
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
@@ -197,10 +199,54 @@ export const GoogleCloudSyncCard: React.FC<GoogleCloudSyncCardProps> = ({ compac
   const [actionLoading, setActionLoading] = useState<
     'sync_hw' | 'flush_hw' | 'login' | 'email_login' | 'clear' | 'erase' | null
   >(null);
-  const [feedbackMsg, setFeedbackMsg] = useState<{
+  const [feedbackMsg, setFeedbackMsgState] = useState<{
     type: 'success' | 'error';
     text: string;
   } | null>(null);
+  // Pass10 P3-4: announcement toasts behind the persistent live
+  // regions. The visible banner state alone never re-announced a
+  // repeat identical message (email-validation errors set the same
+  // text without nulling first); the sequenced toast clear-firsts
+  // the region text so repeats announce, while the visible banner
+  // (and focus on its close button) never unmounts mid-repeat.
+  const { toastMsg: feedbackSuccessAnnounce, showToast: announceFeedbackSuccess, clearToast: clearFeedbackSuccessAnnounce } = useLocalToast(0);
+  const { toastMsg: feedbackErrorAnnounce, showToast: announceFeedbackError, clearToast: clearFeedbackErrorAnnounce } = useLocalToast(0);
+  const setFeedbackMsg = (msg: { type: 'success' | 'error'; text: string } | null) => {
+    setFeedbackMsgState(msg);
+    if (!msg) {
+      clearFeedbackSuccessAnnounce();
+      clearFeedbackErrorAnnounce();
+    } else if (msg.type === 'success') {
+      clearFeedbackErrorAnnounce();
+      announceFeedbackSuccess(msg.text, 0);
+    } else {
+      clearFeedbackSuccessAnnounce();
+      announceFeedbackError(msg.text, 0);
+    }
+  };
+  // Pass10 P3-5: confirm/restore blocks unmount on completion (and
+  // cancel) with focus inside them — return focus to the invoking
+  // button, unless the user already moved focus elsewhere during
+  // the operation (never steal it back).
+  const restoreInvokeRef = useRef<HTMLButtonElement | null>(null);
+  const restoreBlockRef = useRef<HTMLDivElement | null>(null);
+  const clearInvokeRef = useRef<HTMLButtonElement | null>(null);
+  const clearBlockRef = useRef<HTMLDivElement | null>(null);
+  const eraseInvokeRef = useRef<HTMLButtonElement | null>(null);
+  const eraseBlockRef = useRef<HTMLDivElement | null>(null);
+  const closeBlockReturningFocus = (
+    close: () => void,
+    blockRef: React.RefObject<HTMLDivElement | null>,
+    invokeRef: React.RefObject<HTMLButtonElement | null>,
+  ) => {
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    const stranded = !active || active === document.body
+      || (!!blockRef.current && blockRef.current.contains(active));
+    close();
+    if (stranded && typeof requestAnimationFrame !== 'undefined') {
+      requestAnimationFrame(() => invokeRef.current?.focus({ preventScroll: true }));
+    }
+  };
   const [showUnauthorizedDomainHelper, setShowUnauthorizedDomainHelper] = useState(false);
   const [domainCopied, setDomainCopied] = useState(false);
   const [showAndroidShaHelper, setShowAndroidShaHelper] = useState(false);
@@ -219,13 +265,25 @@ export const GoogleCloudSyncCard: React.FC<GoogleCloudSyncCardProps> = ({ compac
   const [eraseGate, setEraseGate] = useState<EraseDeviceBackupGateStatus | null>(null);
   const [eraseGateChecking, setEraseGateChecking] = useState(false);
   const [showEraseConfirmModal, setShowEraseConfirmModal] = useState(false);
+  // Pass9 P3-6: synchronous re-entry guards for the aria-disabled
+  // destructive buttons (state alone lags a same-tick double tap;
+  // clear/erase/restore must never run twice or auto-run). The
+  // erase attempt token lets Cancel during the fresh gate check
+  // abort the erase instead of it proceeding after the modal closed.
+  const clearBusyRef = useRef(false);
+  const eraseBusyRef = useRef(false);
+  const eraseAttemptRef = useRef(0);
+  const restoreBusyRef = useRef(false);
+  const [eraseConfirming, setEraseConfirming] = useState(false);
 
   // Q29: honest data location + manual restore from the cloud (one tap, confirmed).
   const [restoreState, setRestoreState] = useState<'idle' | 'downloading' | 'confirm' | 'restoring'>('idle');
   const [restoreCandidate, setRestoreCandidate] = useState<{ backupJsonStr: string; remoteTimestampIso: string | null } | null>(null);
 
   const handleRestoreFromCloud = async () => {
-    if (restoreState === 'downloading' || restoreState === 'restoring') return;
+    // Pass9 P3-6: aria-disabled keeps focus; guard here.
+    if (restoreState !== 'idle' || !firebaseUser || restoreBusyRef.current) return;
+    restoreBusyRef.current = true;
     setFeedbackMsg(null);
     setRestoreState('downloading');
     try {
@@ -243,11 +301,14 @@ export const GoogleCloudSyncCard: React.FC<GoogleCloudSyncCardProps> = ({ compac
     } catch (err: any) {
       setFeedbackMsg({ type: 'error', text: err?.message || _t('تعذر تنزيل النسخة من السحابة.', 'Could not download the copy from the cloud.', 'Kopie konnte nicht geladen werden.') });
       setRestoreState('idle');
+    } finally {
+      restoreBusyRef.current = false;
     }
   };
 
   const handleConfirmRestoreFromCloud = async () => {
-    if (!restoreCandidate) return;
+    if (!restoreCandidate || restoreBusyRef.current) return;
+    restoreBusyRef.current = true;
     setRestoreState('restoring');
     try {
       const ok = await importBackupFile(restoreCandidate.backupJsonStr);
@@ -260,8 +321,11 @@ export const GoogleCloudSyncCard: React.FC<GoogleCloudSyncCardProps> = ({ compac
     } catch (err: any) {
       setFeedbackMsg({ type: 'error', text: err?.message || _t('تعذرت الاستعادة.', 'Restore failed.', 'Wiederherstellung fehlgeschlagen.') });
     } finally {
-      setRestoreCandidate(null);
-      setRestoreState('idle');
+      restoreBusyRef.current = false;
+      closeBlockReturningFocus(() => {
+        setRestoreCandidate(null);
+        setRestoreState('idle');
+      }, restoreBlockRef, restoreInvokeRef);
     }
   };
 
@@ -618,7 +682,7 @@ export const GoogleCloudSyncCard: React.FC<GoogleCloudSyncCardProps> = ({ compac
   };
 
   const handleFlushPendingHomework = async () => {
-    if (actionLoading !== null) return;
+    if (actionLoading !== null || pendingHwCount === 0) return;
     setActionLoading('flush_hw');
     setFeedbackMsg(null);
     setSyncStatus('syncing');
@@ -653,6 +717,9 @@ export const GoogleCloudSyncCard: React.FC<GoogleCloudSyncCardProps> = ({ compac
   };
 
   const handleClearCloudData = async () => {
+    // Pass9 P3-6: aria-disabled + synchronous guard (was unguarded).
+    if (clearBusyRef.current || actionLoading !== null) return;
+    clearBusyRef.current = true;
     setActionLoading('clear');
     setFeedbackMsg(null);
     try {
@@ -677,14 +744,16 @@ export const GoogleCloudSyncCard: React.FC<GoogleCloudSyncCardProps> = ({ compac
         text: err?.message || 'حدث خطأ أثناء تنظيف بيانات السحابة.'
       });
     } finally {
+      clearBusyRef.current = false;
       setActionLoading(null);
-      setShowClearConfirmModal(false);
+      closeBlockReturningFocus(
+        () => setShowClearConfirmModal(false), clearBlockRef, clearInvokeRef);
     }
   };
 
   // OLD-18: on-demand backup-gate check (one Firestore read pass).
   const handleCheckEraseBackupGate = async () => {
-    if (eraseGateChecking || actionLoading !== null) return;
+    if (eraseGateChecking || actionLoading !== null || !isOnline) return;
     setEraseGateChecking(true);
     try {
       const status = await checkEraseDeviceBackupGate();
@@ -696,23 +765,31 @@ export const GoogleCloudSyncCard: React.FC<GoogleCloudSyncCardProps> = ({ compac
 
   // OLD-18: erase only after a FRESH gate check at the moment of no return.
   const handleConfirmEraseDevice = async () => {
-    if (actionLoading !== null) return;
-    const fresh = await checkEraseDeviceBackupGate();
-    setEraseGate(fresh);
-    if (!fresh.ok) {
-      setShowEraseConfirmModal(false);
-      setFeedbackMsg({
-        type: 'error',
-        text: _t(
-          'تعذّر التحقق من نسخة سحابية حديثة وصالحة قبل المسح — لم يُمسح أي شيء.',
-          'Could not verify a recent valid cloud copy before erasing — nothing was erased.',
-          'Keine aktuelle gültige Cloud-Kopie verifiziert — nichts wurde gelöscht.'
-        )
-      });
-      return;
-    }
-    setActionLoading('erase');
+    // Pass9 P3-6: synchronous guard + attempt token. Cancel during
+    // the gate check invalidates the attempt, so the erase can
+    // never auto-proceed after the teacher backed out.
+    if (eraseBusyRef.current || actionLoading !== null) return;
+    eraseBusyRef.current = true;
+    const attempt = ++eraseAttemptRef.current;
+    setEraseConfirming(true);
     try {
+      const fresh = await checkEraseDeviceBackupGate();
+      if (attempt !== eraseAttemptRef.current) return; // cancelled mid-check
+      setEraseGate(fresh);
+      if (!fresh.ok) {
+        closeBlockReturningFocus(
+          () => setShowEraseConfirmModal(false), eraseBlockRef, eraseInvokeRef);
+        setFeedbackMsg({
+          type: 'error',
+          text: _t(
+            'تعذّر التحقق من نسخة سحابية حديثة وصالحة قبل المسح — لم يُمسح أي شيء.',
+            'Could not verify a recent valid cloud copy before erasing — nothing was erased.',
+            'Keine aktuelle gültige Cloud-Kopie verifiziert — nichts wurde gelöscht.'
+          )
+        });
+        return;
+      }
+      setActionLoading('erase');
       await signOutTeacherFirebaseAndWipeDeviceData();
       // The wipe reloads the page in a real browser; this is only reached in
       // runtimes without a reload (or if the reload was skipped).
@@ -725,15 +802,22 @@ export const GoogleCloudSyncCard: React.FC<GoogleCloudSyncCardProps> = ({ compac
         )
       });
     } catch (err: any) {
-      setFeedbackMsg({
-        type: 'error',
-        text:
-          err?.message ||
-          _t('تعذّر مسح هذا الجهاز.', 'Failed to erase this device.', 'Gerät konnte nicht gelöscht werden.')
-      });
+      if (attempt === eraseAttemptRef.current) {
+        setFeedbackMsg({
+          type: 'error',
+          text:
+            err?.message ||
+            _t('تعذّر مسح هذا الجهاز.', 'Failed to erase this device.', 'Gerät konnte nicht gelöscht werden.')
+        });
+      }
     } finally {
+      eraseBusyRef.current = false;
+      setEraseConfirming(false);
       setActionLoading(null);
-      setShowEraseConfirmModal(false);
+      if (attempt === eraseAttemptRef.current) {
+        closeBlockReturningFocus(
+          () => setShowEraseConfirmModal(false), eraseBlockRef, eraseInvokeRef);
+      }
     }
   };
 
@@ -830,8 +914,8 @@ export const GoogleCloudSyncCard: React.FC<GoogleCloudSyncCardProps> = ({ compac
             </p>
           </div>
         </div>
-        {restoreState === 'confirm' && restoreCandidate ? (
-          <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 rounded-xl p-3 space-y-2">
+        {(restoreState === 'confirm' || restoreState === 'restoring') && restoreCandidate ? (
+          <div ref={restoreBlockRef} className="bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 rounded-xl p-3 space-y-2">
             <p className="text-xs font-bold text-amber-900 dark:text-amber-200">
               {_t(
                 `لقيت نسخة في السحابة${restoreCandidate.remoteTimestampIso ? ` (بتاريخ ${new Date(restoreCandidate.remoteTimestampIso).toLocaleString()})` : ''} — الاستعادة هتستبدل بيانات الجهاز ده بنسخة السحابة. متأكد؟`,
@@ -842,15 +926,25 @@ export const GoogleCloudSyncCard: React.FC<GoogleCloudSyncCardProps> = ({ compac
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
+                aria-disabled={restoreState === 'restoring'}
                 onClick={handleConfirmRestoreFromCloud}
-                className="px-3.5 py-2 bg-amber-600 hover:bg-amber-500 text-white font-bold text-xs rounded-xl cursor-pointer shadow-xs"
+                className={`px-3.5 py-2 bg-amber-600 hover:bg-amber-500 text-white font-bold text-xs rounded-xl shadow-xs ${restoreState === 'restoring' ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
               >
-                {_t('أيوه، استعد بياناتي', 'Yes, restore my data', 'Ja, wiederherstellen')}
+                {restoreState === 'restoring'
+                  ? _t('جاري الاستعادة...', 'Restoring...', 'Wird wiederhergestellt...')
+                  : _t('أيوه، استعد بياناتي', 'Yes, restore my data', 'Ja, wiederherstellen')}
               </button>
               <button
                 type="button"
-                onClick={() => { setRestoreCandidate(null); setRestoreState('idle'); }}
-                className="px-3.5 py-2 bg-surface hover:bg-surface-hover border border-surface-border text-text-main font-bold text-xs rounded-xl cursor-pointer"
+                aria-disabled={restoreState === 'restoring'}
+                onClick={() => {
+                  if (restoreBusyRef.current) return;
+                  closeBlockReturningFocus(() => {
+                    setRestoreCandidate(null);
+                    setRestoreState('idle');
+                  }, restoreBlockRef, restoreInvokeRef);
+                }}
+                className={`px-3.5 py-2 bg-surface hover:bg-surface-hover border border-surface-border text-text-main font-bold text-xs rounded-xl ${restoreState === 'restoring' ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
               >
                 {_t('إلغاء', 'Cancel', 'Abbrechen')}
               </button>
@@ -859,9 +953,10 @@ export const GoogleCloudSyncCard: React.FC<GoogleCloudSyncCardProps> = ({ compac
         ) : (
           <button
             type="button"
-            disabled={restoreState !== 'idle' || !firebaseUser}
+            ref={restoreInvokeRef}
+            aria-disabled={restoreState !== 'idle' || !firebaseUser}
             onClick={handleRestoreFromCloud}
-            className="px-4 py-2 bg-primary hover:bg-primary-hover disabled:opacity-50 text-white font-bold text-xs rounded-xl inline-flex items-center gap-1.5 cursor-pointer shadow-xs disabled:cursor-not-allowed"
+            className={`px-4 py-2 bg-primary hover:bg-primary-hover text-white font-bold text-xs rounded-xl inline-flex items-center gap-1.5 shadow-xs ${restoreState !== 'idle' || !firebaseUser ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
           >
             <Download className={`w-3.5 h-3.5 ${restoreState === 'downloading' ? 'animate-bounce' : ''}`} />
             <span>
@@ -886,9 +981,9 @@ export const GoogleCloudSyncCard: React.FC<GoogleCloudSyncCardProps> = ({ compac
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              disabled={actionLoading !== null}
+              aria-disabled={actionLoading !== null}
               onClick={handleGoogleSignIn}
-              className="w-full sm:w-auto px-5 py-2.5 bg-slate-900 hover:bg-slate-800 dark:bg-white dark:hover:bg-slate-100 dark:text-slate-950 text-white font-black text-xs rounded-xl transition-all flex items-center justify-center gap-2.5 cursor-pointer shadow-xs whitespace-nowrap active:scale-98 shrink-0"
+              className={`w-full sm:w-auto min-h-[44px] px-5 py-2.5 bg-white hover:bg-slate-100 text-slate-950 border border-slate-300 font-black text-xs rounded-xl transition-all flex items-center justify-center gap-2.5 shadow-xs whitespace-normal break-words active:scale-98 shrink-0 ${actionLoading !== null ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
             >
               {actionLoading === 'login' ? (
                 <RefreshCw className="w-4 h-4 animate-spin" />
@@ -939,9 +1034,11 @@ export const GoogleCloudSyncCard: React.FC<GoogleCloudSyncCardProps> = ({ compac
                     setShowAndroidShaHelper(false);
                     setShowEmailLoginFallback(false);
                   }}
-                  className="text-xs text-text-muted hover:text-text-main px-1.5 py-0.5 cursor-pointer"
+                  aria-label={_t('إغلاق', 'Close', 'Schließen')}
+                  title={_t('إغلاق', 'Close', 'Schließen')}
+                  className="text-text-muted hover:text-text-main min-w-[44px] min-h-[44px] inline-flex items-center justify-center cursor-pointer shrink-0"
                 >
-                  ✕
+                  <X className="w-4 h-4" />
                 </button>
               </div>
 
@@ -1050,9 +1147,9 @@ export const GoogleCloudSyncCard: React.FC<GoogleCloudSyncCardProps> = ({ compac
                   />
                   <button
                     type="button"
-                    disabled={actionLoading !== null}
+                    aria-disabled={actionLoading !== null}
                     onClick={handleEmailPasswordCloudSignIn}
-                    className="px-4 py-2 bg-primary hover:bg-primary-hover text-white font-black text-xs rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
+                    className={`px-4 py-2 bg-primary hover:bg-primary-hover text-white font-black text-xs rounded-xl transition-all flex items-center justify-center gap-1.5 shadow-xs ${actionLoading !== null ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
                   >
                     {actionLoading === 'email_login' ? (
                       <RefreshCw className="w-3.5 h-3.5 animate-spin" />
@@ -1189,9 +1286,9 @@ export const GoogleCloudSyncCard: React.FC<GoogleCloudSyncCardProps> = ({ compac
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
               <button
                 type="button"
-                disabled={actionLoading !== null}
+                aria-disabled={actionLoading !== null}
                 onClick={handleSyncHomeworkNow}
-                className="py-2.5 px-4 bg-primary hover:bg-primary-hover disabled:opacity-50 text-white font-black text-xs rounded-xl transition-all flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap shadow-xs"
+                className={`py-2.5 px-4 bg-primary hover:bg-primary-hover text-white font-black text-xs rounded-xl transition-all flex items-center justify-center gap-2 whitespace-nowrap shadow-xs ${actionLoading !== null ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
               >
                 <RefreshCw className={`w-4 h-4 ${actionLoading === 'sync_hw' ? 'animate-spin' : ''}`} />
                 <span>
@@ -1205,9 +1302,9 @@ export const GoogleCloudSyncCard: React.FC<GoogleCloudSyncCardProps> = ({ compac
 
               <button
                 type="button"
-                disabled={actionLoading !== null || pendingHwCount === 0}
+                aria-disabled={actionLoading !== null || pendingHwCount === 0}
                 onClick={handleFlushPendingHomework}
-                className="py-2.5 px-4 bg-surface hover:bg-surface-hover border border-surface-border disabled:opacity-50 text-text-main font-bold text-xs rounded-xl transition-all flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
+                className={`py-2.5 px-4 bg-surface hover:bg-surface-hover border border-surface-border text-text-main font-bold text-xs rounded-xl transition-all flex items-center justify-center gap-2 whitespace-nowrap ${actionLoading !== null || pendingHwCount === 0 ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
               >
                 <Upload className={`w-4 h-4 text-primary ${actionLoading === 'flush_hw' ? 'animate-bounce' : ''}`} />
                 <span>
@@ -1226,9 +1323,10 @@ export const GoogleCloudSyncCard: React.FC<GoogleCloudSyncCardProps> = ({ compac
             <div className="pt-2 flex justify-end">
               <button
                 type="button"
-                disabled={actionLoading !== null}
-                onClick={() => setShowClearConfirmModal(true)}
-                className="py-1.5 px-3 text-red-600 dark:text-red-400 hover:bg-red-500/10 border border-red-500/20 rounded-xl text-[11px] font-bold transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                ref={clearInvokeRef}
+                aria-disabled={actionLoading !== null}
+                onClick={() => { if (actionLoading === null) setShowClearConfirmModal(true); }}
+                className={`py-1.5 px-3 text-red-600 dark:text-red-400 hover:bg-red-500/10 border border-red-500/20 rounded-xl text-[11px] font-bold transition-all flex items-center gap-1.5 ${actionLoading !== null ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
                 title={_t(
                   'حذف بيانات مساحة العمل القديمة من السحابة مع الحفاظ على الواجبات المنشورة وبيانات الجهاز',
                   'Clear legacy workspace data in cloud while keeping published homework',
@@ -1332,9 +1430,9 @@ export const GoogleCloudSyncCard: React.FC<GoogleCloudSyncCardProps> = ({ compac
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  disabled={eraseGateChecking || actionLoading !== null || !isOnline}
+                  aria-disabled={eraseGateChecking || actionLoading !== null || !isOnline}
                   onClick={handleCheckEraseBackupGate}
-                  className="py-2 px-3.5 bg-surface hover:bg-surface-hover border border-surface-border disabled:opacity-50 text-text-main font-bold text-xs rounded-xl transition-all flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed"
+                  className={`py-2 px-3.5 bg-surface hover:bg-surface-hover border border-surface-border text-text-main font-bold text-xs rounded-xl transition-all flex items-center gap-1.5 ${eraseGateChecking || actionLoading !== null || !isOnline ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
                   title={
                     !isOnline
                       ? _t('محتاج إنترنت عشان تتحقق من النسخة السحابية', 'Internet needed to verify the cloud copy', 'Internet zum Prüfen der Cloud-Kopie nötig')
@@ -1350,9 +1448,10 @@ export const GoogleCloudSyncCard: React.FC<GoogleCloudSyncCardProps> = ({ compac
                 </button>
                 <button
                   type="button"
-                  disabled={!eraseGate?.ok || eraseGateChecking || actionLoading !== null}
-                  onClick={() => setShowEraseConfirmModal(true)}
-                  className="py-2 px-3.5 bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white font-bold text-xs rounded-xl transition-all flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed shadow-xs"
+                  ref={eraseInvokeRef}
+                  aria-disabled={!eraseGate?.ok || eraseGateChecking || actionLoading !== null}
+                  onClick={() => { if (eraseGate?.ok && !eraseGateChecking && actionLoading === null) setShowEraseConfirmModal(true); }}
+                  className={`py-2 px-3.5 bg-red-600 hover:bg-red-700 text-white font-bold text-xs rounded-xl transition-all flex items-center gap-1.5 shadow-xs ${!eraseGate?.ok || eraseGateChecking || actionLoading !== null ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
                   title={
                     !eraseGate
                       ? _t('تحقق من النسخة السحابية الأول', 'Verify the cloud backup first', 'Bitte zuerst das Cloud-Backup prüfen')
@@ -1381,7 +1480,7 @@ export const GoogleCloudSyncCard: React.FC<GoogleCloudSyncCardProps> = ({ compac
 
       {/* Confirmation Modal for Clearing Legacy Cloud Data */}
       {showClearConfirmModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in">
+        <div ref={clearBlockRef} className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in">
           <div className="bg-surface border border-surface-border rounded-2xl max-w-md w-full p-5 shadow-2xl space-y-4">
             <div className="flex items-start gap-3">
               <div className="w-10 h-10 rounded-xl bg-red-500/10 border border-red-500/20 flex items-center justify-center text-red-500 shrink-0">
@@ -1421,17 +1520,21 @@ export const GoogleCloudSyncCard: React.FC<GoogleCloudSyncCardProps> = ({ compac
             <div className="flex items-center justify-end gap-2.5 pt-2">
               <button
                 type="button"
-                disabled={actionLoading === 'clear'}
-                onClick={() => setShowClearConfirmModal(false)}
-                className="px-4 py-2 rounded-xl text-xs font-bold text-text-muted hover:text-text-main hover:bg-surface-hover transition-colors cursor-pointer disabled:opacity-50"
+                aria-disabled={actionLoading === 'clear'}
+                onClick={() => {
+                  if (clearBusyRef.current) return;
+                  closeBlockReturningFocus(
+                    () => setShowClearConfirmModal(false), clearBlockRef, clearInvokeRef);
+                }}
+                className={`px-4 py-2 rounded-xl text-xs font-bold text-text-muted hover:text-text-main hover:bg-surface-hover transition-colors ${actionLoading === 'clear' ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
               >
                 {_t('إلغاء', 'Cancel', 'Abbrechen')}
               </button>
               <button
                 type="button"
-                disabled={actionLoading === 'clear'}
+                aria-disabled={actionLoading === 'clear'}
                 onClick={handleClearCloudData}
-                className="px-4 py-2 bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white font-bold text-xs rounded-xl transition-all flex items-center gap-1.5 cursor-pointer shadow-xs"
+                className={`px-4 py-2 bg-red-600 hover:bg-red-700 text-white font-bold text-xs rounded-xl transition-all flex items-center gap-1.5 shadow-xs ${actionLoading === 'clear' ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
               >
                 {actionLoading === 'clear' ? (
                   <>
@@ -1452,7 +1555,7 @@ export const GoogleCloudSyncCard: React.FC<GoogleCloudSyncCardProps> = ({ compac
 
       {/* OLD-18: Confirmation Modal for Erasing This Device */}
       {showEraseConfirmModal && eraseGate?.ok && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in">
+        <div ref={eraseBlockRef} className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in">
           <div className="bg-surface border border-surface-border rounded-2xl max-w-md w-full p-5 shadow-2xl space-y-4">
             <div className="flex items-start gap-3">
               <div className="w-10 h-10 rounded-xl bg-red-500/10 border border-red-500/20 flex items-center justify-center text-red-500 shrink-0">
@@ -1488,22 +1591,29 @@ export const GoogleCloudSyncCard: React.FC<GoogleCloudSyncCardProps> = ({ compac
             <div className="flex items-center justify-end gap-2.5 pt-2">
               <button
                 type="button"
-                disabled={actionLoading === 'erase'}
-                onClick={() => setShowEraseConfirmModal(false)}
-                className="px-4 py-2 rounded-xl text-xs font-bold text-text-muted hover:text-text-main hover:bg-surface-hover transition-colors cursor-pointer disabled:opacity-50"
+                aria-disabled={actionLoading === 'erase'}
+                onClick={() => {
+                  if (actionLoading === 'erase') return;
+                  eraseAttemptRef.current += 1;
+                  closeBlockReturningFocus(
+                    () => setShowEraseConfirmModal(false), eraseBlockRef, eraseInvokeRef);
+                }}
+                className={`px-4 py-2 rounded-xl text-xs font-bold text-text-muted hover:text-text-main hover:bg-surface-hover transition-colors ${actionLoading === 'erase' ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
               >
                 {_t('إلغاء', 'Cancel', 'Abbrechen')}
               </button>
               <button
                 type="button"
-                disabled={actionLoading === 'erase'}
+                aria-disabled={eraseConfirming}
                 onClick={handleConfirmEraseDevice}
-                className="px-4 py-2 bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white font-bold text-xs rounded-xl transition-all flex items-center gap-1.5 cursor-pointer shadow-xs"
+                className={`px-4 py-2 bg-red-600 hover:bg-red-700 text-white font-bold text-xs rounded-xl transition-all flex items-center gap-1.5 shadow-xs ${eraseConfirming ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
               >
-                {actionLoading === 'erase' ? (
+                {eraseConfirming ? (
                   <>
                     <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                    <span>{_t('جاري المسح...', 'Erasing...', 'Wird gelöscht...')}</span>
+                    <span>{actionLoading === 'erase'
+                      ? _t('جاري المسح...', 'Erasing...', 'Wird gelöscht...')
+                      : _t('جاري التحقق من النسخة...', 'Verifying the copy...', 'Kopie wird geprüft...')}</span>
                   </>
                 ) : (
                   <>
@@ -1568,8 +1678,8 @@ export const GoogleCloudSyncCard: React.FC<GoogleCloudSyncCardProps> = ({ compac
               </button>
             </div>
           ) : (
-            <div className="flex items-center gap-2 w-full sm:w-auto justify-between sm:justify-end">
-              <code dir="ltr" className="font-mono text-xs text-primary font-bold bg-primary/10 px-2 py-0.5 rounded-md truncate max-w-[220px]">
+            <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto justify-between sm:justify-end min-w-0">
+              <code dir="ltr" title={vercelDomain} className="font-mono text-xs text-primary font-bold bg-primary/10 px-2 py-1 rounded-md break-all whitespace-normal max-w-full min-w-0 text-start">
                 {vercelDomain}
               </code>
               <div className="flex items-center gap-1 shrink-0">
@@ -1600,6 +1710,8 @@ export const GoogleCloudSyncCard: React.FC<GoogleCloudSyncCardProps> = ({ compac
       </div>
 
       {/* Feedback Banner */}
+      <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">{feedbackSuccessAnnounce ?? ''}</div>
+      <div role="alert" aria-live="assertive" aria-atomic="true" className="sr-only">{feedbackErrorAnnounce ?? ''}</div>
       {feedbackMsg && (
         <div
           className={`p-3 rounded-xl text-xs font-bold flex items-center justify-between gap-2 ${
@@ -1611,10 +1723,13 @@ export const GoogleCloudSyncCard: React.FC<GoogleCloudSyncCardProps> = ({ compac
           <span>{feedbackMsg.text}</span>
           <button
             type="button"
+            data-toast-close
             onClick={() => setFeedbackMsg(null)}
-            className="text-current opacity-70 hover:opacity-100 cursor-pointer px-1"
+            aria-label={_t('إغلاق', 'Close', 'Schließen')}
+            title={_t('إغلاق', 'Close', 'Schließen')}
+            className="text-current opacity-70 hover:opacity-100 cursor-pointer min-w-[44px] min-h-[44px] inline-flex items-center justify-center shrink-0"
           >
-            ✕
+            <X className="w-4 h-4" />
           </button>
         </div>
       )}

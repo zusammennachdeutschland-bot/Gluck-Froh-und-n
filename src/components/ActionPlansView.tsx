@@ -5,6 +5,7 @@ import {
   FileText, Check, Award, ArrowUpRight, Shield, Layers, HelpCircle, Download
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { useLocalToast } from '../shared/useLocalToast';
 import { StudentActionPlan, WeeklyPlanLog, HodGermanStudent } from '../types';
 import { storage } from '../services/storageService';
 import { printActionPlansReport, downloadActionPlansPdf } from '../utils/printObservationUtils';
@@ -77,14 +78,8 @@ export const ActionPlansView: React.FC<ActionPlansViewProps> = ({
   const [isLoading, setIsLoading] = useState(true);
 
   // Toast
-  const [showToast, setShowToast] = useState(false);
-  const [toastMsg, setToastMsg] = useState('');
-
-  const triggerToast = (msg: string) => {
-    setToastMsg(msg);
-    setShowToast(true);
-    setTimeout(() => setShowToast(false), 3000);
-  };
+  // Pass8 P3-2: shared sequenced toast (repeat re-announces, A-B-A safe).
+  const { toastMsg, showToast: triggerToast } = useLocalToast(3000);
 
   // Filters
   const [searchQuery, setSearchQuery] = useState('');
@@ -452,8 +447,10 @@ export const ActionPlansView: React.FC<ActionPlansViewProps> = ({
   return (
     <div className="space-y-3 text-text-main pb-12">
       {/* Toast Notification */}
-      {showToast && (
-        <div className="fixed top-3 left-1/2 -translate-x-1/2 z-50 bg-slate-900 text-white dark:bg-white dark:text-slate-900 px-3 py-1.5 rounded-xl shadow-2xl text-[11px] font-black flex items-center gap-2 border border-surface-border animate-bounce">
+      {/* Pass7 P3-1: persistent empty live region; visual toast below is aria-hidden */}
+      <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">{toastMsg ?? ''}</div>
+      {toastMsg && (
+        <div aria-hidden="true" className="fixed top-3 left-1/2 -translate-x-1/2 z-50 bg-slate-900 text-white dark:bg-white dark:text-slate-900 px-3 py-1.5 rounded-xl shadow-2xl text-[11px] font-black flex items-center gap-2 border border-surface-border animate-bounce">
           <Sparkles className="w-4 h-4 text-amber-400" />
           <span>{toastMsg}</span>
         </div>

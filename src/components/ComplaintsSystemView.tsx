@@ -6,6 +6,7 @@ import {
   Square, Sparkles, MessageSquare, AlertCircle, Layers
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { useLocalToast } from '../shared/useLocalToast';
 import { Complaint, HodGermanStudent, SchoolSettings, Teacher, VisitRecord } from '../types';
 import { storage } from '../services/storageService';
 import { generateStageManagerReportPrint } from '../utils/printComplaintUtils';
@@ -95,9 +96,25 @@ export const STUDENT_TO_TEACHER_ACTIONS = [
 
 export const ACADEMIC_TERMS = ['Term 1', 'Term 2', 'Term 3'];
 export const ACADEMIC_MONTHS = [
-  'September', 'October', 'November', 'December', 
-  'January', 'February', 'March', 'April', 'May', 'June'
+  'September', 'October', 'November', 'December',
+  'January', 'February', 'March', 'April', 'May', 'June', 'July', 'August'
 ];
+
+/** Review20 pass2 #9: term a month belongs to (Sep-Dec T1, Jan-Apr T2,
+ * Jun-Aug T3; data's own term wins) — title must match the data. */
+export function complaintTermForMonth(month: string): string {
+  if (['September', 'October', 'November', 'December', 'January'].includes(month)) return 'Term 1';
+  if (['February', 'March', 'April', 'May'].includes(month)) return 'Term 2';
+  if (['June', 'July', 'August'].includes(month)) return 'Term 3';
+  return '';
+}
+
+/** Review20 #14: a new complaint defaults to the CURRENT month, not October. */
+export function getCurrentComplaintMonth(date: Date = new Date()): string {
+  const names = ['January', 'February', 'March', 'April', 'May', 'June',
+    'July', 'August', 'September', 'October', 'November', 'December'];
+  return names[date.getMonth()];
+}
 
 interface ComplaintsSystemViewProps {
   embeddedTeacherId?: string; // Optional: filter for single teacher view in modal
@@ -150,12 +167,7 @@ export const ComplaintsSystemView: React.FC<ComplaintsSystemViewProps> = ({
   const [filterOnlyStageVisits, setFilterOnlyStageVisits] = useState<boolean>(true);
 
   // Toast Notification
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
-
-  const showToast = (msg: string) => {
-    setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 3000);
-  };
+  const { toastMsg: toastMessage, showToast } = useLocalToast(3000); // pass8 P3-2
 
   // Form State for New / Edit Complaint
   const [formDirection, setFormDirection] = useState<'TEACHER_TO_STUDENT' | 'STUDENT_TO_TEACHER'>('TEACHER_TO_STUDENT');
@@ -168,7 +180,7 @@ export const ComplaintsSystemView: React.FC<ComplaintsSystemViewProps> = ({
   const [formCustomAction, setFormCustomAction] = useState<string>('');
   const [formNotes, setFormNotes] = useState<string>('');
   const [formTerm, setFormTerm] = useState<string>(schoolSettings.currentTerm || 'Term 1');
-  const [formMonth, setFormMonth] = useState<string>('October');
+  const [formMonth, setFormMonth] = useState<string>(() => getCurrentComplaintMonth());
 
   const toggleReason = (opt: string) => {
     setSelectedReasons(prev =>
@@ -338,7 +350,7 @@ export const ComplaintsSystemView: React.FC<ComplaintsSystemViewProps> = ({
     setFormCustomAction('');
     setFormNotes('');
     setFormTerm(schoolSettings.currentTerm || 'Term 1');
-    setFormMonth('October');
+    setFormMonth(getCurrentComplaintMonth());
     setIsAddModalOpen(true);
   };
 
@@ -378,7 +390,7 @@ export const ComplaintsSystemView: React.FC<ComplaintsSystemViewProps> = ({
 
     setFormNotes(c.notes || '');
     setFormTerm(c.term || 'Term 1');
-    setFormMonth(c.month || 'October');
+    setFormMonth(c.month || getCurrentComplaintMonth());
     setIsAddModalOpen(true);
   };
 
@@ -563,10 +575,17 @@ export const ComplaintsSystemView: React.FC<ComplaintsSystemViewProps> = ({
         return;
       }
     } else if (dispatchReportType === 'monthly') {
+      // Review20 #1: monthly = ONE month. With no month filter chosen it
+      // is the current month — never every month under an October title.
+      const effectiveMonth = monthFilter !== 'all' ? monthFilter : getCurrentComplaintMonth();
       targetComplaintsToPrint = complaints.filter(c =>
         belongsToStage(c.gradeClass, targetManager) &&
-        (monthFilter === 'all' || c.month === monthFilter)
+        c.month === effectiveMonth
       );
+      if (targetComplaintsToPrint.length === 0 && selectedVisits.length === 0) {
+        showToast(_t('لا توجد شكاوى في هذا الشهر — لم يُطبع تقرير فارغ', 'No complaints in this month — no empty report printed', 'Keine Beschwerden in diesem Monat'));
+        return;
+      }
     } else {
       targetComplaintsToPrint = complaints.filter(c =>
         belongsToStage(c.gradeClass, targetManager) &&
@@ -579,8 +598,12 @@ export const ComplaintsSystemView: React.FC<ComplaintsSystemViewProps> = ({
       generateStageManagerReportPrint({
         stageManagerName: targetManager.name,
         stageName: (targetManager as any).gradeBand || 'قسم اللغة الألمانية',
-        term: formTerm || 'Term 1',
-        month: monthFilter !== 'all' ? monthFilter : 'أكتوبر',
+        // Pass2 #9: monthly title term comes from the month/data, never
+        // a stale term filter (Term 1 filter + December data).
+        term: dispatchReportType === 'monthly'
+          ? (targetComplaintsToPrint[0]?.term || complaintTermForMonth(monthFilter !== 'all' ? monthFilter : getCurrentComplaintMonth()) || 'كل الفصول الدراسية')
+          : (termFilter !== 'all' ? termFilter : 'كل الفصول الدراسية'),
+        month: monthFilter !== 'all' ? monthFilter : getCurrentComplaintMonth(),
         reportDate: new Date().toLocaleDateString('ar-EG', { year: 'numeric', month: 'long', day: 'numeric' }),
         hodName: schoolSettings.hodName || profile?.displayName || '',
         complaints: targetComplaintsToPrint,
@@ -627,8 +650,10 @@ export const ComplaintsSystemView: React.FC<ComplaintsSystemViewProps> = ({
   return (
     <div className="space-y-3.5 max-w-7xl mx-auto pb-10">
       {/* Toast Notification Banner */}
+      {/* Pass7 P3-1: persistent empty live region; visual toast below is aria-hidden */}
+      <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">{toastMessage ? (toastMessage) : ''}</div>
       {toastMessage && (
-        <div className="fixed top-3 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 bg-emerald-600 text-white px-2.5 py-1 rounded-xl shadow-xl font-bold text-[11px] animate-bounce">
+        <div aria-hidden="true" className="fixed top-3 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 bg-emerald-600 text-white px-2.5 py-1 rounded-xl shadow-xl font-bold text-[11px] animate-bounce">
           <CheckCircle2 className="w-4 h-4" />
           <span>{toastMessage}</span>
         </div>

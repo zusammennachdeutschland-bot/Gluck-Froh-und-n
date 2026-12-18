@@ -10,7 +10,7 @@ import { Capacitor } from '@capacitor/core';
 import { Filesystem, Directory, Encoding } from '@capacitor/filesystem';
 import { shareFileNative } from '../services/downloadedFilesService';
 import { getSchoolSettings } from '../utils/schoolUtils';
-import { generateMonthlySchoolScheduleIcsEvents } from '../utils/schoolScheduleIcsUtils';
+import { generateMonthlySchoolScheduleIcsEvents, hodOwnCustomSessions, AFRICA_CAIRO_VTIMEZONE_LINES } from '../utils/schoolScheduleIcsUtils';
 import { resolveActiveMeetingLinkForLesson } from '../services/zoomSessionStandardizer';
 import { escapeIcsText, foldIcsLine, ICS_TIMEZONE } from '../utils/exportUtils';
 
@@ -47,8 +47,10 @@ export const ExportMonthlyCalendarModal: React.FC<ExportMonthlyCalendarModalProp
     );
     // S8-151: custom-timed sessions count too — a schedule with ONLY
     // custom sessions must not disable the school-schedule export.
-    return scheduled + (schoolSettings.customTimedSessions?.length || 0);
-  }, [schoolSettings]);
+    // Pass3 learning #1: only the HOD's OWN customs — staff rows in the
+    // shared store are not his weekly school lessons.
+    return scheduled + hodOwnCustomSessions(schoolSettings, profile).length;
+  }, [schoolSettings, profile]);
 
   const [selectedYear, setSelectedYear] = useState<number>(currentYear);
   const [selectedMonth, setSelectedMonth] = useState<number>(currentMonthIndex); // 0-11
@@ -128,7 +130,9 @@ export const ExportMonthlyCalendarModal: React.FC<ExportMonthlyCalendarModalProp
       'PRODID:-//Glück//Teacher Assistant Calendar//EN',
       'CALSCALE:GREGORIAN',
       'METHOD:PUBLISH',
-      foldIcsLine('X-WR-CALNAME:Glück Schedule - ' + MONTH_NAMES_DISPLAY[selectedMonth] + ' ' + selectedYear)
+      foldIcsLine('X-WR-CALNAME:Glück Schedule - ' + MONTH_NAMES_DISPLAY[selectedMonth] + ' ' + selectedYear),
+      // Review20 #27: define the TZID the events reference.
+      ...AFRICA_CAIRO_VTIMEZONE_LINES
     ];
 
     const exportedGroupIds = new Set<string>();
@@ -165,7 +169,12 @@ export const ExportMonthlyCalendarModal: React.FC<ExportMonthlyCalendarModalProp
       // Review16 #17: 12-hour stored times export as 24-hour, DTEND never NaN.
       const { startDT, endDT } = icsDateTimeRange(l.date, l.time, duration);
 
-      const uid = `lesson_${l.id}_${cleanDate}@teacherassistant`;
+      // Review20 #20: UID from the stable lesson id only, so a
+      // rescheduled lesson updates its event on re-import instead of
+      // duplicating. Projected l_auto ids embed their date (each
+      // weekly occurrence is its own event), so they keep it.
+      const uid = `lesson_${l.id}@teacherassistant`;
+      void cleanDate;
       const summary = `🇩🇪 German Lesson - ${groupName}`;
 
       let desc = `Group: ${groupName}\n\nStudents:\n${studentListText}\n\nGrade: ${grade}\nType: ${lessonType.toUpperCase()}\nPayment: ${price} EGP (${paymentCycle})`;
@@ -180,6 +189,7 @@ export const ExportMonthlyCalendarModal: React.FC<ExportMonthlyCalendarModalProp
       icsLines.push('BEGIN:VEVENT');
       icsLines.push(foldIcsLine(`UID:${uid}`));
       icsLines.push(`DTSTAMP:${new Date().toISOString().replace(/[-:]/g, '').split('.')[0]}Z`);
+      icsLines.push(`SEQUENCE:${Math.max(0, Math.floor(Number((l as any).updatedAt || 0) / 1000))}`);
       icsLines.push(`DTSTART;TZID=${ICS_TIMEZONE}:${startDT}`);
       icsLines.push(`DTEND;TZID=${ICS_TIMEZONE}:${endDT}`);
       icsLines.push(foldIcsLine(`SUMMARY:${escapeIcsText(summary)}`));
@@ -218,7 +228,8 @@ export const ExportMonthlyCalendarModal: React.FC<ExportMonthlyCalendarModalProp
         {
           includePresence: includeSchoolPresence,
           language: (reportLanguage || language) as any,
-          reminderMinutes: 15
+          reminderMinutes: 15,
+          profile
         }
       );
       icsLines.push(...schoolIcsData.icsLines);

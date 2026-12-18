@@ -9,6 +9,7 @@ import {
   CheckCircle2,
 } from 'lucide-react';
 import { HodGermanStudent } from '../types';
+import { useLocalToast } from '../shared/useLocalToast';
 import { extractGradeFromClass, compareClassCodes } from '../utils/classNormalizer';
 import { buildCsv } from '../utils/exportUtils';
 
@@ -285,12 +286,7 @@ export const HodFamiliesView: React.FC<HodFamiliesViewProps> = ({
   const [searchQuery, setSearchQuery] = useState(initialSearch);
   const [filterMode, setFilterMode] = useState<'all' | '3plus' | 'twins' | 'bus'>('all');
   const [selectedGradeFilter, setSelectedGradeFilter] = useState<string>('all');
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
-
-  const showToast = (msg: string) => {
-    setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 3000);
-  };
+  const { toastMsg: toastMessage, showToast } = useLocalToast(3000); // pass8 P3-2
 
   // Compute all sibling families (strictly matching up to the last name)
   const allFamilies = useMemo(() => {
@@ -420,8 +416,10 @@ export const HodFamiliesView: React.FC<HodFamiliesViewProps> = ({
   return (
     <div className="space-y-3.5 max-w-7xl mx-auto pb-12 animate-fade-in">
       {/* Toast Notification */}
+      {/* Pass7 P3-1: persistent empty live region; visual toast below is aria-hidden */}
+      <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">{toastMessage ? (toastMessage) : ''}</div>
       {toastMessage && (
-        <div className="fixed top-3 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 bg-emerald-600 text-white px-3 py-1.5 rounded-xl shadow-xl font-bold text-xs animate-bounce">
+        <div aria-hidden="true" className="fixed top-3 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 bg-emerald-600 text-white px-3 py-1.5 rounded-xl shadow-xl font-bold text-xs animate-bounce">
           <CheckCircle2 className="w-4 h-4" />
           <span>{toastMessage}</span>
         </div>

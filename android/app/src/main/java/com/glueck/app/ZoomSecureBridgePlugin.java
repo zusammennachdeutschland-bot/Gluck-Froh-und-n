@@ -960,6 +960,22 @@ public class ZoomSecureBridgePlugin extends Plugin {
         Boolean waitingRoomBoxed = call.getBoolean("waitingRoom", false);
         final boolean waitingRoom = Boolean.TRUE.equals(waitingRoomBoxed);
         final String autoRecording = "cloud".equals(call.getString("autoRecording", "none")) ? "cloud" : "none";
+        // R20-calendar1: single-occurrence move — forward occurrenceId as
+        // Zoom ?occurrence_id=. Fail-closed (pass2): a present-but-
+        // malformed id rejects instead of PATCHing the whole series.
+        final String rawOccurrenceId = call.getString("occurrenceId", "");
+        final String occurrenceId = rawOccurrenceId != null ? rawOccurrenceId.trim() : "";
+        if (!occurrenceId.isEmpty() && !occurrenceId.matches("[A-Za-z0-9_-]{1,64}")) {
+            JSObject out = new JSObject();
+            out.put("ok", false);
+            out.put("httpStatus", 400);
+            out.put("code", "INVALID_OCCURRENCE_ID");
+            out.put("error", "Invalid occurrenceId; the meeting series was NOT moved.");
+            call.resolve(out);
+            return;
+        }
+        final String occurrenceQs = occurrenceId.isEmpty()
+            ? "" : "?occurrence_id=" + occurrenceId;
 
         ioExecutor.execute(() -> {
             try {
@@ -1005,7 +1021,7 @@ public class ZoomSecureBridgePlugin extends Plugin {
 
                 HttpResult apiRes = performZoomApiWithRefresh(
                     creds,
-                    "/meetings/" + meetingId,
+                    "/meetings/" + meetingId + occurrenceQs,
                     "PATCH",
                     patchBody.toString()
                 );
@@ -1234,7 +1250,7 @@ public class ZoomSecureBridgePlugin extends Plugin {
                     org.json.JSONArray occArr = m.optJSONArray("occurrences");
                     if (occArr != null) {
                         com.getcapacitor.JSArray occOut = new com.getcapacitor.JSArray();
-                        int maxOcc = Math.min(3, occArr.length());
+                        int maxOcc = Math.min(200, occArr.length());
                         for (int i = 0; i < maxOcc; i++) {
                             JSONObject occ = occArr.optJSONObject(i);
                             if (occ != null) {

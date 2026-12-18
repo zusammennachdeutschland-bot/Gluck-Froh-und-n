@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { useApp } from '../context/AppContext';
 import { Lesson } from '../types';
 import { formatLocalDate, parseLocalDate } from '../utils/timeUtils';
@@ -6,7 +6,7 @@ import { isPendingStatus, pickAuthoritativeLesson, normalizeTime } from '../util
 import { getGroupScheduleSlots, getDayNumber, isDateMatchingGroupRecurrence } from '../utils/scheduleUtils';
 import { useLocalDateKey } from '../utils/dailyLessonUtils';
 import { getDashboardTodaySummary } from '../utils/dashboardStatsUtils';
-import { Bell, CheckCircle2, Clock, Trash2, Award, History, BarChart2, Settings, Menu, Sparkles, BookOpen, Layers, X, Users, Gamepad2, Video, SlidersHorizontal, ShieldCheck, MoonStar } from 'lucide-react';
+import { Bell, CheckCircle2, Clock, Trash2, Award, History, BarChart2, Settings, Menu, Sparkles, BookOpen, Layers, X, Users, Gamepad2, Video, SlidersHorizontal, ShieldCheck, MoonStar, ChevronDown } from 'lucide-react';
 import { NotificationsModal } from './NotificationsModal';
 import { motion, AnimatePresence } from 'motion/react';
 import { SyncHeaderButton } from './sync/SyncHeaderButton';
@@ -14,6 +14,7 @@ import { SyncCenterModal } from './sync/SyncCenterModal';
 import { pairWithPeer } from '../services/sync/syncClient';
 import { getCairoHour } from '../utils/greetingUtils';
 import { TeacherCrestLogo } from '../shared/components/TeacherCrestLogo';
+import { overlayInHiddenBranch } from '../shared/backNavigation';
 
 export const Header: React.FC = () => {
   const { 
@@ -59,10 +60,15 @@ export const Header: React.FC = () => {
   const [showNotifications, setShowNotifications] = useState(false);
   const [showToast, setShowToast] = useState(false);
   const [showMainMenuDrawer, setShowMainMenuDrawer] = useState(false);
+  const drawerRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     if (!showMainMenuDrawer) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setShowMainMenuDrawer(false);
+      if (e.key !== 'Escape') return;
+      // Pass9 P3-2: drawer hidden behind a drill-in page must not
+      // close invisibly on the press that steps the page back.
+      if (drawerRef.current && overlayInHiddenBranch(drawerRef.current)) return;
+      setShowMainMenuDrawer(false);
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
@@ -204,11 +210,14 @@ export const Header: React.FC = () => {
       'أ.', 'أستاذ', 'أستاذة', 'الاستاذ', 'الأستاذ', 'الأستاذة', 'الاستاذة', 'د.', 'دكتور', 'دكتورة', 'معلم', 'معلمة', 'كابتن', 'سيد', 'سيدة'
     ]);
 
-    if (parts.length > 1 && titles.has(parts[0].toLowerCase())) {
-      return parts[1];
+    const start = parts.length > 1 && titles.has(parts[0].toLowerCase()) ? 1 : 0;
+    // Compound first names are one name: عبد الرحمن / عبد الله / أبو بكر
+    // (and Abdul Rahman) must not greet as just «عبد!».
+    const compoundHeads = new Set(['عبد', 'أبو', 'ابو', 'أم', 'ام', 'abdul', 'abd', 'abu', 'umm']);
+    if (parts.length > start + 1 && compoundHeads.has(parts[start].toLowerCase())) {
+      return `${parts[start]} ${parts[start + 1]}`;
     }
-
-    return parts[0];
+    return parts[start];
   }, [language, profile?.displayName, profile?.displayNameAr, profile?.displayNameEn, profile?.nameAr, profile?.nameEn]);
 
   // Review 12 #24: the greeting hour was frozen at first render
@@ -421,7 +430,7 @@ export const Header: React.FC = () => {
       {/* Main Menu Side Drawer (Opened by 3-Bars button) */}
       <AnimatePresence>
         {showMainMenuDrawer && (
-          <div id="main-menu-drawer" role="dialog" aria-modal="true" aria-label="Main Menu" className="fixed inset-0 z-50 flex">
+          <div ref={drawerRef} id="main-menu-drawer" role="dialog" aria-modal="true" aria-label="Main Menu" className="fixed inset-0 z-50 flex">
             {/* Backdrop */}
             <motion.div
               initial={{ opacity: 0 }}
@@ -449,7 +458,7 @@ export const Header: React.FC = () => {
                     <TeacherCrestLogo size="sm" />
                     <div className="min-w-0 flex-1">
                       <h2 className="font-black text-base tracking-tight text-text-main">Glück OS</h2>
-                      <p className="text-xs text-text-muted truncate">{profile.displayName || 'Deutschlehrer'}</p>
+                      <p dir="auto" title={profile.displayName || undefined} className="text-xs text-text-muted truncate text-start">{profile.displayName || 'Deutschlehrer'}</p>
                     </div>
                   </div>
                   <button
@@ -490,7 +499,8 @@ export const Header: React.FC = () => {
                 </button>
 
                 {/* Navigation Items (Reflects bottomNavOrder) */}
-                <div className="space-y-0.5 flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y">
+                <div className="relative flex-1 min-h-0 flex flex-col">
+                <div className="space-y-0.5 flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y pb-6 scroll-fade-b">
                   {(() => {
                     const drawerItemMap: Record<string, { label: string; icon: any }> = {
                       home: { label: t('nav_home') || (language === 'ar' ? 'الرئيسية' : language === 'de' ? 'Startseite' : 'Home'), icon: Sparkles },
@@ -548,6 +558,12 @@ export const Header: React.FC = () => {
                     });
                   })()}
                 </div>
+                <div aria-hidden="true" className="pointer-events-none absolute bottom-0 inset-x-0 h-10 bg-gradient-to-t from-surface via-surface/80 to-transparent flex items-end justify-center pb-0.5">
+                  <span className="w-8 h-8 rounded-full bg-primary text-white shadow-lg flex items-center justify-center animate-bounce">
+                    <ChevronDown className="w-4 h-4" />
+                  </span>
+                </div>
+                </div>
               </div>
 
               {/* Drawer Footer: Trash & Settings */}
@@ -576,8 +592,10 @@ export const Header: React.FC = () => {
       </AnimatePresence>
  
       {/* Refresh Toast Notification */}
+      {/* Pass8 P3-2: persistent empty live region; visual toast aria-hidden */}
+      <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">{showToast ? (t('dataRefreshed')) : ''}</div>
       {showToast && (
-        <div className="bg-primary text-white text-xs font-bold py-2 px-4 shadow-lg flex items-center justify-center gap-2 animate-scale-up">
+        <div aria-hidden="true" className="bg-primary text-white text-xs font-bold py-2 px-4 shadow-lg flex items-center justify-center gap-2 animate-scale-up">
           <CheckCircle2 className="w-4 h-4" />
           <span>✓ {t('dataRefreshed')}</span>
         </div>

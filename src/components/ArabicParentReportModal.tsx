@@ -1,13 +1,16 @@
 import { App as CapacitorApp } from '@capacitor/app';
 import { Toast } from '@capacitor/toast';
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import { DrillInPageShell } from '../shared/components/DrillInPageShell';
+import { useLocalToast } from '../shared/useLocalToast';
+import { escapeBelongsToOverlayOverPage } from '../shared/backNavigation';
 import { Lesson, Student, TeacherProfile, LessonReport } from '../types';
 import { useApp } from '../context/AppContext';
 import { buildWhatsAppUrl, openWhatsAppUrl, buildWhatsAppGroupUrl, resolveStudentWhatsAppContact, isWhatsAppUsername, cleanWhatsAppUsername, formatContactDisplay } from '../utils/phoneUtils';
 import { getTeacherArabicName } from '../utils/teacherUtils';
 import { formatTimeDisplay, parseLocalDate, getLocalDateStr, formatLocalTimeCompact } from '../utils/timeUtils';
 import { isLikelyFemaleStudent, getStudentRoleLabel, getArabicAttendanceString } from '../utils/genderUtils';
-import { calculateSequentialSessionNumber, resolveLessonCycleNumber, getLessonSessionNumber, resolveTaughtTodayTopic, resolveStudentReportAttendance, resolveReportHomework, resolvePreviousHomeworkStatusText, stripAbsentStudentGradesFromReport } from '../utils/lessonUtils';
+import { calculateSequentialSessionNumber, resolveLessonCycleNumber, getLessonSessionNumber, resolveTaughtTodayTopic, resolveStudentReportAttendance, resolveReportHomework, resolvePreviousHomeworkStatusText, stripAbsentStudentGradesFromReport, normalizeTime } from '../utils/lessonUtils';
 import { getTimeBasedGreeting, getCairoHour } from '../utils/greetingUtils';
 import { isStudentMatchingLessonWeek } from '../utils/scheduleUtils';
 import { 
@@ -61,6 +64,90 @@ export { isLikelyFemaleStudent } from '../utils/genderUtils';
 export { resolveTaughtTodayTopic, resolveStudentReportAttendance, resolveReportHomework, resolvePreviousHomeworkStatusText } from '../utils/lessonUtils';
 
 const ARABIC_DAYS = ['الأحد', 'الإثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
+
+/**
+ * Review20 #4: previous-homework detection for the parent report,
+ * pure and testable. The old inline version had an UNGUARDED fallback
+ * (newest homework-bearing lesson, even a FUTURE one) and parsed times
+ * with `new Date(date + 'T' + time)`, which is NaN for '3:00 PM' /
+ * '٥:٠٠ م' and defaulted isPrior to true. Same rule as the reminder
+ * modal's findReminderPreviousHomework (X-P2-16/N9-L14): normalizeTime
+ * parses range/Arabic-marker times, and an unparseable time counts as
+ * prior ONLY when the date alone proves it (strictly earlier date).
+ * No earlier homework = '' — never a later lesson's homework.
+ */
+export function findArabicReportPreviousHomework(
+  lessons: Lesson[] | undefined | null,
+  currentLesson: Lesson,
+  groupId: string | undefined,
+  studentId: string | undefined,
+  studentName: string | undefined
+): string {
+  const nameKey = (studentName || '').trim().toLowerCase();
+  const candidates = (lessons || []).filter(l => {
+    if (!l || l.id === currentLesson.id) return false;
+    if (l.deleted) return false;
+    if (l.status === 'cancelled') return false;
+    const matchGroup = groupId && l.groupId === groupId;
+    const matchStudent = (studentId && (l.studentId === studentId || l.report?.studentAttendance?.[studentId] !== undefined)) ||
+      (nameKey && l.studentName && l.studentName.trim().toLowerCase() === nameKey);
+    return Boolean(matchGroup || matchStudent);
+  });
+  if (candidates.length === 0) return '';
+
+  const lessonStartMs = (l: Lesson): number | null => {
+    if (!l.date) return null;
+    try {
+      const d = parseLocalDate(l.date);
+      if (Number.isNaN(d.getTime())) return null;
+      const token = normalizeTime((l.time || '').split('-')[0].trim());
+      const m = token.match(/^(\d{1,2}):(\d{2})/);
+      if (!m) return null;
+      d.setHours(parseInt(m[1], 10), parseInt(m[2], 10), 0, 0);
+      return d.getTime();
+    } catch {
+      return null;
+    }
+  };
+  const lessonDateMs = (l: Lesson): number | null => {
+    if (!l.date) return null;
+    try {
+      const d = parseLocalDate(l.date);
+      return Number.isNaN(d.getTime()) ? null : d.getTime();
+    } catch {
+      return null;
+    }
+  };
+  const currentMs = lessonStartMs(currentLesson);
+  const currentDateMs = lessonDateMs(currentLesson);
+  const isPriorLesson = (l: Lesson): boolean => {
+    const lMs = lessonStartMs(l);
+    if (lMs !== null && currentMs !== null) return lMs <= currentMs;
+    const lDateMs = lessonDateMs(l);
+    if (lDateMs !== null && currentDateMs !== null) return lDateMs < currentDateMs;
+    return false;
+  };
+  const homeworkOf = (l: Lesson): string => (
+    l.report?.arabicHomeworkRequired ||
+    l.report?.homeworkDescription ||
+    l.report?.homeworkTitle ||
+    l.homeworkDescription ||
+    l.homeworkTitle ||
+    ''
+  ).trim();
+
+  candidates.sort((a, b) => {
+    const timeA = lessonStartMs(a);
+    const timeB = lessonStartMs(b);
+    if (timeA !== null && timeB !== null && timeA !== timeB) return timeB - timeA;
+    if (timeA !== null && timeB === null) return -1;
+    if (timeA === null && timeB !== null) return 1;
+    return (b.sessionNumber || 0) - (a.sessionNumber || 0);
+  });
+
+  const earlier = candidates.find(l => isPriorLesson(l) && Boolean(homeworkOf(l)));
+  return earlier ? homeworkOf(earlier) : '';
+}
 
 const getLessonArabicDay = (dateStr?: string, fallbackDay?: string): string => {
   if (dateStr) {
@@ -396,10 +483,19 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
   // never block or fail a send). Matches the StudentProfileModal pattern.
   const handleCreatePortalLink = async () => {
     if (!activeStudent?.id || isCreatingPortalLink) return;
+    // Review20 pass2 #2: an archived student must never get a fresh
+    // portal link from the report (archived = does not exist; the
+    // archive sweep revoked their link on purpose).
+    if ((activeStudent as { status?: string }).status === 'archived') {
+      setPortalLinkError(
+        _t('الطالب مؤرشف — رابط البوابة متوقف ولا يمكن إنشاء رابط جديد له.', 'This student is archived — the portal link is stopped and no new link can be created.', 'Dieser Schüler ist archiviert – der Portal-Link ist gestoppt.')
+      );
+      return;
+    }
     setIsCreatingPortalLink(true);
     setPortalLinkError(null);
     try {
-      await createParentPortalToken(activeStudent.id);
+      await createParentPortalToken(activeStudent.id, { studentStatus: (activeStudent as { status?: string }).status });
       // New link = no snapshot yet; publish so the parent sees data, not
       // an empty portal (createParentPortalToken also requests this —
       // the debounced pass collapses both into one).
@@ -448,63 +544,15 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
       return lesson.report.previousHomeworkDescription.trim();
     }
 
-    const studentId = activeStudent?.id || lesson.studentId;
-    const groupId = lesson.groupId || activeStudent?.groupId;
-    const studentName = (activeStudent?.name || lesson.studentName || '').trim().toLowerCase();
-
-    // Find previous candidate lessons for this group or student
-    const candidateLessons = (lessons || []).filter(l => {
-      if (l.id === lesson.id) return false;
-      if (l.deleted) return false;
-      if (l.status === 'cancelled') return false;
-
-      const matchGroup = groupId && l.groupId === groupId;
-      const matchStudent = (studentId && (l.studentId === studentId || l.report?.studentAttendance?.[studentId] !== undefined)) ||
-        (studentName && l.studentName && l.studentName.trim().toLowerCase() === studentName);
-
-      return Boolean(matchGroup || matchStudent);
-    });
-
-    if (candidateLessons.length === 0) return '';
-
-    // Sort by date and time descending
-    candidateLessons.sort((a, b) => {
-      const timeA = new Date(`${a.date}T${a.time || '00:00'}`).getTime();
-      const timeB = new Date(`${b.date}T${b.time || '00:00'}`).getTime();
-      if (!isNaN(timeA) && !isNaN(timeB) && timeA !== timeB) {
-        return timeB - timeA;
-      }
-      return (b.sessionNumber || 0) - (a.sessionNumber || 0);
-    });
-
-    const currentLessonTime = new Date(`${lesson.date}T${lesson.time || '00:00'}`).getTime();
-    
-    // Find the closest lesson prior to this one that has homework recorded
-    const earlierLesson = candidateLessons.find(l => {
-      const lTime = new Date(`${l.date}T${l.time || '00:00'}`).getTime();
-      const isPrior = !isNaN(currentLessonTime) && !isNaN(lTime) ? lTime <= currentLessonTime : true;
-      const hw = l.report?.arabicHomeworkRequired || l.report?.homeworkDescription || l.report?.homeworkTitle || l.homeworkDescription || l.homeworkTitle;
-      return isPrior && Boolean(hw && hw.trim());
-    });
-
-    const targetPrevLesson = earlierLesson || candidateLessons.find(l => {
-      const hw = l.report?.arabicHomeworkRequired || l.report?.homeworkDescription || l.report?.homeworkTitle || l.homeworkDescription || l.homeworkTitle;
-      return Boolean(hw && hw.trim());
-    });
-
-    if (targetPrevLesson) {
-      const hw = (
-        targetPrevLesson.report?.arabicHomeworkRequired ||
-        targetPrevLesson.report?.homeworkDescription ||
-        targetPrevLesson.report?.homeworkTitle ||
-        targetPrevLesson.homeworkDescription ||
-        targetPrevLesson.homeworkTitle ||
-        ''
-      ).trim();
-      return hw;
-    }
-
-    return '';
+    // Review20 #4: time-guarded previous-homework lookup (pure helper
+    // above) — a future lesson's homework is never "الواجب السابق".
+    return findArabicReportPreviousHomework(
+      lessons,
+      lesson,
+      lesson.groupId || activeStudent?.groupId,
+      activeStudent?.id || lesson.studentId,
+      activeStudent?.name || lesson.studentName
+    );
   }, [lessons, lesson, activeStudent]);
 
   const [previousHomework, setPreviousHomework] = useState<string>(() => {
@@ -693,7 +741,9 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
   // input; the teacher can still reveal the input to paste a link if one
   // exists (redesign: offline variant).
   const [showRecordingInput, setShowRecordingInput] = useState<boolean>(false);
-  const [autoSavedNotice, setAutoSavedNotice] = useState<boolean>(false);
+  // Pass10 P3-4: sequenced toast + persistent live region (was a
+  // boolean + bare timer; repeat saves never re-announced).
+  const { toastMsg: autoSavedNotice, showToast: showAutoSavedNotice } = useLocalToast(2500);
   // Grades/level nudge (NON-BLOCKING, OLD-GRADES-NUDGE): same reminder as
   // the lesson-report form, shared helper src/utils/gradesNudge.ts. This
   // modal's saves bypass handleSaveReport, so the gate lives here — in
@@ -886,7 +936,7 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
     const keysToUpdate = [studentId];
     if (activeStudent?.id && !keysToUpdate.includes(activeStudent.id)) keysToUpdate.push(activeStudent.id);
     if (lesson.studentId && !keysToUpdate.includes(lesson.studentId)) keysToUpdate.push(lesson.studentId);
-    if (!keysToUpdate.includes('single')) keysToUpdate.push('single');
+    if (!lesson.groupId && !keysToUpdate.includes('single')) keysToUpdate.push('single');
 
     setLocalAttendance(prev => {
       const next = { ...prev };
@@ -1034,9 +1084,8 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
       });
     }
 
-    setAutoSavedNotice(true);
-    setTimeout(() => setAutoSavedNotice(false), 2500);
-  }, [lesson.id, lesson.report, localReport, groupStudents, activeStudent, recordingLink, recordingLink2, finalGeneratedText, previousHomework, updateLesson, saveLessonReport, onSaveReport]);
+    showAutoSavedNotice(_t('تم الحفظ في القوائم تلقائياً ✓', 'Saved to lists ✓', 'Gespeichert ✓'), 2500);
+  }, [lesson.id, lesson.report, localReport, groupStudents, activeStudent, recordingLink, recordingLink2, finalGeneratedText, previousHomework, updateLesson, saveLessonReport, onSaveReport, _t, showAutoSavedNotice]);
 
   // Grades/level nudge actions (NON-BLOCKING): Skip runs ALL deferred
   // saves — direct report saves first (in deferral order), then
@@ -2659,6 +2708,7 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       if (showGroupProfile || showDispatchQueueModal || certCreatePrefill) return;
+      if (escapeBelongsToOverlayOverPage()) return; // pass8 P3-1
       void handleRequestClose();
     };
     document.addEventListener('keydown', onKey);
@@ -2675,24 +2725,21 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
   );
 
   return (
-    <div
-      onClick={(e) => {
-        if (e.target === e.currentTarget) {
-          void handleRequestClose();
-        }
-      }}
-      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 pb-0 overflow-hidden"
+    <DrillInPageShell
+      pageId="parent-report"
+      title={t('auto_share_session_report')}
+      onBack={() => void handleRequestClose()}
+      backLabel={_t('رجوع', 'Back', 'Zurück')}
+      width="narrow"
+      dir={language === 'ar' ? 'rtl' : 'ltr'}
     >
       <div
-        role="dialog"
-        aria-modal="true"
-        aria-label={t('auto_share_session_report')}
         onClick={(e) => e.stopPropagation()}
-        className={`bg-surface border border-surface-border w-full max-w-xl rounded-t-[28px] sm:rounded-2xl shadow-2xl flex flex-col max-h-[92dvh] sm:max-h-[90vh] h-auto overflow-hidden animate-scale-up ${language === 'ar' ? 'text-right' : 'text-left'}`} 
+        className="bg-surface w-full flex-1 min-h-0 flex flex-col overflow-hidden" 
         dir={language === 'ar' ? 'rtl' : 'ltr'}
       >
-        <div data-sheet-handle className="w-12 h-1.5 bg-slate-200 dark:bg-slate-800 rounded-full mx-auto mt-3 mb-1 sm:hidden shrink-0" />
-        
+        <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">{autoSavedNotice ?? ''}</div>
+
         {/* Header: title + who/date + language (segmented, in header) + close */}
         <div className="bg-surface px-3.5 py-2.5 sm:px-5 sm:py-3 border-b border-surface-border shrink-0">
           <div className="flex items-center gap-2 sm:gap-2.5">
@@ -2730,18 +2777,6 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
               compact={true}
               onLanguageChange={() => setIsManualEdited(false)}
             />
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                void handleRequestClose();
-              }}
-              className="w-11 h-11 min-w-[44px] min-h-[44px] p-2 bg-surface-hover hover:bg-slate-200 dark:hover:bg-slate-800 rounded-full text-text-muted hover:text-text-main transition-all cursor-pointer shrink-0 border border-surface-border active:scale-95 shadow-2xs flex items-center justify-center"
-              title={t('auto_cancel')}
-              aria-label={t('auto_cancel')}
-            >
-              <X className="w-4 h-4 sm:w-4.5 sm:h-4.5" />
-            </button>
           </div>
         </div>
 
@@ -3061,7 +3096,7 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
               {autoSavedNotice && (
                 <span className="text-[10px] text-primary flex items-center gap-1 animate-scale-up font-bold">
                   <Check className="w-3 h-3 text-primary" />
-                  <span>{_t('تم الحفظ في القوائم تلقائياً ✓', 'Saved to lists ✓', 'Gespeichert ✓')}</span>
+                  <span>{autoSavedNotice}</span>
                 </span>
               )}
               <span className="ms-auto flex items-center">
@@ -3517,7 +3552,7 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
                   </p>
                   <button
                     type="button"
-                    disabled={isCreatingPortalLink}
+                    disabled={isCreatingPortalLink || (activeStudent as { status?: string } | undefined)?.status === 'archived'}
                     onClick={(e) => {
                       e.stopPropagation();
                       void handleCreatePortalLink();
@@ -3810,6 +3845,6 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
           }}
         />
       )}
-    </div>
+    </DrillInPageShell>
   );
 };

@@ -174,6 +174,9 @@ import {
   findSiblings,
   detectPart,
   parseGroupNameFromTitle,
+  parseStandardizedMirrorTitle,
+  isStandardizedMirrorTitle,
+  partitionStandardizedMirrorQueue,
   buildPlaylistTitle,
   buildVideoTitle,
   buildVideoDescription,
@@ -249,6 +252,9 @@ export {
   findSiblings,
   detectPart,
   parseGroupNameFromTitle,
+  parseStandardizedMirrorTitle,
+  isStandardizedMirrorTitle,
+  partitionStandardizedMirrorQueue,
   buildPlaylistTitle,
   buildVideoTitle,
   buildVideoDescription,
@@ -444,6 +450,121 @@ export function isCompleteMirror(doc) {
   );
 }
 
+export function isIgnoredMirrorProvider(entry) {
+  return entry?.status === 'ignored';
+}
+
+function mirrorProviderHasArtifact(provider, entry, doc) {
+  if (!entry || typeof entry !== 'object') {
+    return provider === 'youtube' && typeof doc?.youtubeVideoId === 'string' && !!doc.youtubeVideoId;
+  }
+  if (provider === 'telegram') return typeof entry.messageId === 'number';
+  return (typeof entry.videoId === 'string' && !!entry.videoId) ||
+    (typeof entry.url === 'string' && !!entry.url) ||
+    (provider === 'youtube' && typeof doc?.youtubeVideoId === 'string' && !!doc.youtubeVideoId);
+}
+
+/**
+ * Terminal state for a bare/nonstandard title. Existing provider artifacts
+ * are preserved exactly (an already-uploaded Klasse 10 video is neither
+ * deleted nor playlisted); every provider without an artifact becomes
+ * status:'ignored', so seeds and later runs drop it instead of holding it.
+ */
+export function buildNonstandardIgnoredMirrorUpdate({ recording, existing = null, updatedAt }) {
+  const providers = {};
+  for (const provider of ['youtube', 'dailymotion', 'telegram']) {
+    const entry = existing?.providers?.[provider];
+    if (mirrorProviderHasArtifact(provider, entry, existing)) {
+      providers[provider] = entry;
+    } else {
+      providers[provider] = {
+        ...(provider === 'telegram' && entry?.summaryPosted !== undefined
+          ? { summaryPosted: entry.summaryPosted }
+          : {}),
+        ...(provider === 'telegram' && entry?.summaryMessageId !== undefined
+          ? { summaryMessageId: entry.summaryMessageId }
+          : {}),
+        status: 'ignored',
+        reason: 'nonstandard-title',
+        updatedAt: updatedAt ?? new Date().toISOString()
+      };
+    }
+  }
+  const youtubeHasArtifact = mirrorProviderHasArtifact(
+    'youtube', existing?.providers?.youtube, existing
+  );
+  return {
+    ownerUid: OWNER_UID,
+    grainRecordingId: recording.id,
+    title: existing?.title || recording.title || '',
+    grainTitle: stripMirrorTitleSuffix(recording.grainTitle || recording.title || ''),
+    ...(Number.isInteger(recording.part) && recording.part >= 1
+      ? { part: recording.part }
+      : Number.isInteger(existing?.part) && existing.part >= 1
+        ? { part: existing.part }
+        : {}),
+    startDatetime: recording.startDatetime || existing?.startDatetime || '',
+    durationSeconds: recording.durationSeconds || existing?.durationSeconds || 0,
+    mediaType: recording.mediaType || existing?.mediaType || 'video',
+    ...(youtubeHasArtifact
+      ? {}
+      : { status: 'ignored', youtubeVideoId: '', youtubeUrl: '', playlistTitle: '' }),
+    providers,
+    updatedAt: updatedAt ?? new Date().toISOString()
+  };
+}
+
+function nonstandardIgnoredAlreadyRecorded(existing) {
+  if (!existing || typeof existing !== 'object') return false;
+  for (const provider of ['youtube', 'dailymotion', 'telegram']) {
+    const entry = existing.providers?.[provider];
+    if (mirrorProviderHasArtifact(provider, entry, existing)) continue;
+    if (!isIgnoredMirrorProvider(entry) || entry.reason !== 'nonstandard-title') return false;
+  }
+  return mirrorProviderHasArtifact('youtube', existing.providers?.youtube, existing) ||
+    existing.status === 'ignored';
+}
+
+/**
+ * The title gate runs before YouTube/Dailymotion dispatch. Nonstandard
+ * titles never consume upload budget or enter either flow. The only
+ * exception is a removed recording that still has an artifact: it stays
+ * queued solely so the existing retraction branch can delete that artifact.
+ * A Firestore mark failure still excludes the recording from this run and
+ * never blocks the standardized recordings behind it.
+ */
+export async function applyStandardizedTitleGate({ db, FieldValue, recordings }) {
+  const { eligible, ignored } = partitionStandardizedMirrorQueue(recordings);
+  const keepIds = new Set(eligible.map((rec) => rec.id));
+  const ignoredIds = [];
+  const unmarkedIds = [];
+  for (const rec of ignored) {
+    try {
+      const mirror = await getMirror(db, rec.id);
+      if (isRemovedMirrorDoc(mirror) && hasMirrorProviderArtifact(mirror)) {
+        keepIds.add(rec.id);
+        continue;
+      }
+      if (!nonstandardIgnoredAlreadyRecorded(mirror)) {
+        await writeMirror(db, rec.id, buildNonstandardIgnoredMirrorUpdate({
+          recording: rec,
+          existing: mirror,
+          updatedAt: FieldValue.serverTimestamp()
+        }));
+      }
+      ignoredIds.push(rec.id);
+    } catch (err) {
+      unmarkedIds.push(rec.id);
+      log(`WARNING: could not mark nonstandard-title recording ${rec.id} ignored (${sanitizeLogText(err?.message || String(err))}) — excluded from this run, queue continues`);
+    }
+  }
+  return {
+    queue: (recordings || []).filter((rec) => keepIds.has(rec.id)),
+    ignoredIds,
+    unmarkedIds
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Start-date floor (Abdo's rule, 2026-12-12)
 // ---------------------------------------------------------------------------
@@ -532,10 +653,13 @@ export function selectSeededRecordings(
     if (isRemovedMirrorDoc(data)) {
       if (!hasMirrorProviderArtifact(data)) continue;
     } else if (
-      (isCompleteMirror(data) || isTerminalProcessingFailure(data.providers?.youtube)) &&
-      (isCompleteDmMirror(data) || isTerminalProcessingFailure(data.providers?.dailymotion))
+      (isCompleteMirror(data) || isTerminalProcessingFailure(data.providers?.youtube) ||
+        isIgnoredMirrorProvider(data.providers?.youtube)) &&
+      (isCompleteDmMirror(data) || isTerminalProcessingFailure(data.providers?.dailymotion) ||
+        isIgnoredMirrorProvider(data.providers?.dailymotion))
     ) {
-      // S7-10: done or terminally failed on both providers — never re-seed.
+      // Done, terminally failed, or terminally ignored (nonstandard
+      // title) on both providers — never re-seed or clog the queue.
       continue;
     }
     const part = Number.isInteger(data.part) && data.part >= 1 ? data.part : undefined;
@@ -1275,6 +1399,14 @@ async function runYoutubeFlow({ db, FieldValue, token, withParts, budget, proces
         outcomes[rec.id] = 'removed';
         continue;
       }
+      if (!isStandardizedMirrorTitle(rec.grainTitle || rec.title)) {
+        // Defense in depth behind the dispatcher gate: an already-uploaded
+        // nonstandard video is left alone — no playlist backfill, no retry.
+        log(`Ignoring ${rec.id} ("${rec.title}" part ${rec.part}) — nonstandard title, no YouTube upload or playlist`);
+        skippedMirrored++;
+        outcomes[rec.id] = 'ignored';
+        continue;
+      }
       if (isCompleteMirror(mirror)) {
         // Backfill playlistId (2026-12-10) so the parent report can
         // link the group's YouTube playlist for older mirrors too.
@@ -1576,12 +1708,18 @@ async function main() {
     `${nonVideo.length} non-video skipped`);
 
   if (dryRun) {
-    for (const rec of withParts) {
+    const { eligible: standardized, ignored: nonstandard } =
+      partitionStandardizedMirrorQueue(withParts);
+    for (const rec of nonstandard) {
+      log(`IGNORE ${rec.id} | "${rec.title}" | nonstandard title — no upload, no playlist, no retry`);
+    }
+    for (const rec of standardized) {
       log(`PLAN ${rec.id} | "${rec.title}" | part ${rec.part} | ` +
-        `${rec.durationSeconds}s | playlist: "${rec.groupName || '(none — title has no group)'}"`);
+        `${rec.durationSeconds}s | playlist: "${rec.groupName}"`);
     }
     log(`Dry run: no writes to YouTube, Dailymotion or Firestore. ` +
-      `${withParts.length} recording(s) would be processed. ` +
+      `${standardized.length} standardized recording(s) would be processed; ` +
+      `${nonstandard.length} nonstandard recording(s) ignored. ` +
       `YouTube plan: up to ${budget}/day. ` +
       `Dailymotion plan: up to ${dmBudgets.count} video(s) / ${dmBudgets.seconds}s per Cairo day. ` +
       `The live provider comes from mirror_settings/provider at run time.`);
@@ -1677,6 +1815,39 @@ async function main() {
     }
   } catch (err) {
     log(`WARNING: could not read YouTube upload requests (${sanitizeLogText(err?.message || String(err))}) — continuing without them`);
+  }
+
+  // Standardized-title gate (Abdo, 2026-12-17): bare/nonstandard titles
+  // do not enter YouTube/Dailymotion upload at all. Mark them terminally
+  // ignored once; standardized recordings behind them continue normally.
+  // This also ends an explicit request for such a recording instead of
+  // leaving it pending forever. Removed-with-artifact recordings remain
+  // queued only for retraction (see applyStandardizedTitleGate).
+  const titleGate = await applyStandardizedTitleGate({
+    db, FieldValue, recordings: withParts
+  });
+  withParts = titleGate.queue;
+  if (titleGate.ignoredIds.length > 0 || titleGate.unmarkedIds.length > 0) {
+    log(`Nonstandard-title gate: ${titleGate.ignoredIds.length} recording(s) terminally ignored` +
+      (titleGate.unmarkedIds.length
+        ? `, ${titleGate.unmarkedIds.length} excluded but not marked (Firestore write failed)`
+        : '') +
+      ' — no upload, no playlist, no queue block');
+  }
+  const ignoredRequestIds = youtubeRequestIds.filter((id) =>
+    titleGate.ignoredIds.includes(id));
+  for (const id of ignoredRequestIds) {
+    try {
+      await markYoutubeUploadRequestTerminal(
+        db, FieldValue, id, 'expired', 'nonstandard-title'
+      );
+    } catch (err) {
+      log(`WARNING: could not expire nonstandard-title upload request for ${id} (${sanitizeLogText(err?.message || String(err))})`);
+    }
+  }
+  if (ignoredRequestIds.length > 0) {
+    youtubeRequestIds = youtubeRequestIds.filter((id) => !ignoredRequestIds.includes(id));
+    requestedRecordings = requestedRecordings.filter((rec) => !ignoredRequestIds.includes(rec.id));
   }
 
   // Keep the portal embed working: record the Dailymotion player id in the

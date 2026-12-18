@@ -2113,9 +2113,8 @@ app.post('/api/parent/resolve', async (req, res) => {
           // A10 (sixth-pass 2026-12-07): avatar for the child picker —
           // http(s) only, re-checked here (the snapshot already filters,
           // but the picker reads the raw snapshot field).
-          ...(typeof (snap as any)?.student?.avatarUrl === 'string' &&
-          isSafePublicImageUrl((snap as any).student.avatarUrl)
-            ? { avatarUrl: String((snap as any).student.avatarUrl) }
+          ...(sanitizePortalAvatarUrl((snap as any)?.student?.avatarUrl)
+            ? { avatarUrl: sanitizePortalAvatarUrl((snap as any).student.avatarUrl) }
             : {})
         });
       }
@@ -2723,19 +2722,51 @@ export function canParentConfirmPayment(
  * a hash of the portal token (solo link), so one child had two course
  * profiles and rotating the token orphaned the solo one. The server now
  * derives ONE key per student from ownerUid + studentId: identical via
- * solo link, family link and after token rotation, and a SHA-256 digest
- * reveals neither id (reversing it needs guessing both random ids) and
- * never the token. Migration: course progress saved locally on the
+ * solo link, family link and after token rotation, and the digest
+ * never reveals the token. (Review20 P2-1: the two ids are NOT secret
+ * — see the HMAC note in derivePortalCourseGuestKey.) Migration: course progress saved locally on the
  * course origin under the OLD keys (studentId / token-hash) cannot be
  * moved by the portal (different origin storage) — it stays under the
  * old profile; every visit from now on lands on this one stable key.
  */
-export function derivePortalCourseGuestKey(ownerUid: string, studentId: string): string {
-  const digest = crypto
-    .createHash('sha256')
-    .update(`gluck-course-guest-v1:${String(ownerUid || '')}:${String(studentId || '')}`, 'utf8')
-    .digest('hex');
+export function derivePortalCourseGuestKey(
+  ownerUid: string,
+  studentId: string,
+  secretOverride?: string
+): string {
+  // Review20 P2-1: ownerUid (literal in the public firestore.rules) and
+  // studentId (served in group-homework DTOs) are NOT secret, so the
+  // plain v1 hash is computable by anyone holding a group link. When
+  // the server-only PORTAL_COURSE_GUEST_SECRET env var is set (same
+  // env-secret pattern as GRAIN_VAULT_MASTER_KEY), derive with HMAC so
+  // the key cannot be computed off-server. WITHOUT the env var the
+  // legacy v1 derivation is preserved byte-for-byte, so existing course
+  // progress is never orphaned silently: setting the secret is Abdo's
+  // explicit call, and it rotates every guest key once (progress saved
+  // under the old keys stays under the old profile).
+  const secret = String(
+    secretOverride !== undefined ? secretOverride : process.env.PORTAL_COURSE_GUEST_SECRET || ''
+  ).trim();
+  const material = `gluck-course-guest-v1:${String(ownerUid || '')}:${String(studentId || '')}`;
+  const digest = secret
+    ? crypto.createHmac('sha256', secret).update(`gluck-course-guest-v2:${material}`, 'utf8').digest('hex')
+    : crypto.createHash('sha256').update(material, 'utf8').digest('hex');
   return `s${digest.slice(0, 32)}`;
+}
+
+/**
+ * Review20 P3-2: the publisher only ever publishes http(s) avatars
+ * (isPublishableAvatarUrl; data URLs never leave the device), so the
+ * server DTO must gate avatars with an http(s)-only check. The old
+ * gate used isSafePublicImageUrl (data:image/ or /path only — the
+ * homework-image helper, #38), the exact complement, which dropped
+ * every real avatar. Keep isSafePublicImageUrl for set/homework
+ * images; avatars use this.
+ */
+export function sanitizePortalAvatarUrl(value: unknown): string {
+  const url = typeof value === 'string' ? value.trim() : '';
+  if (!url || url.length > 2048) return '';
+  return /^https?:\/\//i.test(url) ? url : '';
 }
 
 /**
@@ -2854,7 +2885,7 @@ async function buildParentPortalDto(studentId: string, ownerUid: string): Promis
         : {}),
       groupName: String(snapshot.student?.groupName || ''),
       ...(snapGrade ? { grade: snapGrade } : {}),
-      ...(isSafePublicImageUrl(snapAvatar) ? { avatarUrl: snapAvatar } : {}) // #38
+      ...(sanitizePortalAvatarUrl(snapAvatar) ? { avatarUrl: sanitizePortalAvatarUrl(snapAvatar) } : {})
     };
     const att = snapshot.attendance || ({} as any);
     dto.attendance = {

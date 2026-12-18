@@ -1,4 +1,5 @@
 import React, { useMemo, useState, useEffect, useCallback } from 'react';
+import { DrillInPageShell } from '../shared/components/DrillInPageShell';
 import { useApp } from '../context/AppContext';
 import { StudentProfileModal } from './StudentProfileModal';
 import { GroupProfileModal } from './GroupProfileModal';
@@ -616,8 +617,14 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
   };
 
   return (
-    <div className="fixed inset-0 bg-black/65 backdrop-blur-md z-[100] flex justify-end animate-fade-in">
-      <div className={`w-full max-w-xl h-full bg-surface shadow-2xl flex flex-col ${isRtl ? 'text-right' : 'text-left'} animate-slide-in-right border-l border-surface-border`}>
+    <DrillInPageShell
+      pageId="data-health"
+      title={_t('صحة البيانات والتنظيف', 'Data Health Center', 'Daten-Gesundheitszentrum')}
+      onBack={onClose}
+      backLabel={_t('رجوع', 'Back', 'Zurück')}
+      width="wide"
+    >
+      <div className={`w-full flex-1 min-h-0 bg-surface flex flex-col ${isRtl ? 'text-right' : 'text-left'}`}>
         {/* Top Bar Header */}
         <div className="flex items-center justify-between px-3.5 py-2.5 sm:p-4 border-b border-surface-border bg-surface-hover/40 shrink-0">
           <div className="flex items-center gap-2 sm:gap-3 min-w-0">
@@ -648,16 +655,6 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
               <span className="hidden sm:inline">{_t('فحص قاعدة البيانات', 'Scan Database', 'Scan durchführen')}</span>
             </button>
 
-            {/* L15 (2026-12-06): icon-only close needs a name for screen
-                readers and a 44px touch target. */}
-            <button
-              onClick={onClose}
-              aria-label={_t('إغلاق', 'Close', 'Schließen')}
-              title={_t('إغلاق', 'Close', 'Schließen')}
-              className="p-1 sm:p-2 min-w-11 min-h-11 flex items-center justify-center bg-surface-hover rounded-lg sm:rounded-xl text-text-muted hover:text-text-main transition-colors cursor-pointer"
-            >
-              <X className="w-4 h-4 sm:w-5 sm:h-5" />
-            </button>
           </div>
         </div>
 
@@ -1343,7 +1340,7 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
           onClose={() => setSelectedGroup(null)}
         />
       )}
-    </div>
+    </DrillInPageShell>
   );
 };
 

@@ -26,8 +26,10 @@ const version =
 
 const SKIP = (rel) =>
   rel.startsWith('ota/') || rel === 'server.cjs' || rel.startsWith('server.cjs.') || rel.endsWith('.map') ||
-  // Unused in app (228KB compressed) — smaller OTA = fewer dropouts.
-  rel === 'logo.svg';
+  // Unused on Android (pruned from the APK too) — smaller OTA = fewer
+  // dropouts. pwa-192x192.png is KEPT: MediaSession artwork references it.
+  rel === 'logo.svg' || rel === 'logo.png' ||
+  rel === 'pwa-maskable-512x512.png' || rel === 'apple-touch-icon.png';
 
 function walk(dir, base = '') {
   const out = [];

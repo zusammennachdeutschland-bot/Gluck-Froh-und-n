@@ -1,4 +1,5 @@
 import React, { useState, useMemo } from 'react';
+import { DrillInPageShell } from '../shared/components/DrillInPageShell';
 import { 
   X, Calendar, Clock, AlertTriangle, UserCheck, Shield, 
   Printer, Download, MessageCircle, Filter, Plus, Trash2, Edit3, 
@@ -17,6 +18,7 @@ import {
   SYSTEM_STAGES
 } from '../utils/staffAttendanceUtils';
 import { escapeHtml } from '../utils/securityUtils';
+import { wirePrintWindow } from '../utils/printWindow';
 import { useApp } from '../context/AppContext';
 
 interface DetailedStaffAttendanceModalProps {
@@ -124,9 +126,37 @@ export const DetailedStaffAttendanceModal: React.FC<DetailedStaffAttendanceModal
       <td>${i + 1}</td><td>${escapeHtml(t.teacherName)}</td><td>${escapeHtml(t.stageName || '')}</td>
       <td>${t.absences}</td><td>${t.lateArrivals}</td><td>${t.earlyLeaves}</td>
       <td>${t.delayMinutes}</td><td>${t.totalViolations}</td><td>${t.disciplineScore}%</td></tr>`).join('');
-    const logRows = filteredRecords.map(r => `<tr>
+    // Review20 #9: printed log carries the same detail as the screen —
+    // localized type, reason, minutes/times, excuse status, substitutes.
+    const logRows = filteredRecords.map(r => {
+      const typeLabel = r.type === 'absence' ? _t('غياب', 'Absence', 'Abwesenheit')
+        : r.type === 'late_arrival' ? _t('تأخير صباحي', 'Late Arrival', 'Verspätung')
+        : _t('انصراف مبكر', 'Early Leave', 'Früher Feierabend');
+      const details: string[] = [];
+      if (r.type === 'absence') {
+        details.push(r.absenceScope === 'lesson_based'
+          ? `${_t('حصة', 'Period', 'Stunde')} ${r.periodNumber ?? ''} (${r.lessonClass || ''})`
+          : _t('يوم كامل', 'Full day', 'Ganzer Tag'));
+        details.push(r.absenceStatus === 'excused' ? _t('بعذر', 'Excused', 'Entschuldigt') : _t('بدون عذر', 'Unexcused', 'Unentschuldigt'));
+        if (r.replacementAssignments && r.replacementAssignments.length > 0) {
+          details.push(`${_t('الاحتياطي:', 'Substitutes:', 'Vertretung:')} ${r.replacementAssignments.map(a => `${a.className || `${_t('حصة', 'Period', 'Stunde')} ${a.periodNumber}`}: ${a.replacementTeacherName || _t('بدون تعويض', 'No cover', 'Keine')}`).join(' | ')}`);
+        } else if (r.replacementTeacherName) {
+          details.push(`${_t('المعلم البديل:', 'Replacement:', 'Vertretung:')} ${r.replacementTeacherName}`);
+        }
+      } else if (r.type === 'late_arrival') {
+        details.push(`${_t('المقرر:', 'Scheduled:', 'Soll:')} ${r.scheduledArrivalTime || ''} | ${_t('الفعلي:', 'Actual:', 'Ist:')} ${r.actualArrivalTime || ''} (${r.delayMinutes ?? 0} ${_t('دقيقة تأخير', 'min delay', 'Min.')})`);
+      } else if (r.type === 'early_leave') {
+        details.push(`${_t('المقرر:', 'Scheduled:', 'Soll:')} ${r.scheduledLeaveTime || ''} | ${_t('الفعلي:', 'Actual:', 'Ist:')} ${r.actualLeaveTime || ''} (${r.lostMinutes ?? 0} ${_t('دقيقة مفقودة', 'lost min', 'Min.')})`);
+      }
+      if (r.stageSecretaryName) {
+        details.push(`${_t('تم إخطار السكرتيرة:', 'Notified Sec:', 'Sekr. benachrichtigt:')} ${r.stageSecretaryName}`);
+      }
+      if (r.notes) details.push(r.notes);
+      return `<tr>
       <td>${escapeHtml(r.date)}</td><td>${escapeHtml(r.teacherName)}</td>
-      <td>${escapeHtml(r.type)}</td><td>${escapeHtml(r.stageName || '')}</td></tr>`).join('');
+      <td>${escapeHtml(typeLabel)}</td><td>${escapeHtml(r.stageName || '')}</td>
+      <td>${escapeHtml(r.reason || '')}</td><td>${escapeHtml(details.join(' · '))}</td></tr>`;
+    }).join('');
     const htmlStr = `<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
       <title>${escapeHtml(_t('تقرير حضور وانضباط المعلمين', 'Staff Attendance Report', 'Anwesenheitsbericht'))}</title>
       <style>body{font-family:sans-serif;color:#111827;padding:24px}table{width:100%;border-collapse:collapse;margin:12px 0}
@@ -148,15 +178,17 @@ export const DetailedStaffAttendanceModal: React.FC<DetailedStaffAttendanceModal
       <h3>${escapeHtml(_t('سجل الوقائع', 'Event Logs', 'Ereignisprotokoll'))} (${filteredRecords.length})</h3>
       <table><thead><tr><th>${escapeHtml(_t('التاريخ', 'Date', 'Datum'))}</th>
       <th>${escapeHtml(_t('المعلم', 'Teacher', 'Lehrer'))}</th><th>${escapeHtml(_t('النوع', 'Type', 'Typ'))}</th>
-      <th>${escapeHtml(_t('المرحلة', 'Stage', 'Stufe'))}</th></tr></thead>
+      <th>${escapeHtml(_t('المرحلة', 'Stage', 'Stufe'))}</th>
+      <th>${escapeHtml(_t('السبب', 'Reason', 'Grund'))}</th>
+      <th>${escapeHtml(_t('التفاصيل', 'Details', 'Details'))}</th></tr></thead>
       <tbody>${logRows}</tbody></table>
-      <script>window.onload=function(){window.print();};</script>
       </body></html>`;
     const printWindow = window.open('', '_blank');
     if (printWindow) {
       printWindow.document.open();
       printWindow.document.write(htmlStr);
       printWindow.document.close();
+      wirePrintWindow(printWindow, { delayMs: 250 });
     } else {
       const iframe = document.createElement('iframe');
       iframe.style.position = 'fixed';
@@ -223,9 +255,15 @@ export const DetailedStaffAttendanceModal: React.FC<DetailedStaffAttendanceModal
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-[105] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 animate-fade-in" onClick={onClose}>
+    <DrillInPageShell
+      pageId="staff-attendance-history"
+      title={_t('تقرير حضور وانضباط المعلمين', 'Staff Attendance Report', 'Anwesenheitsbericht')}
+      onBack={onClose}
+      backLabel={_t('رجوع', 'Back', 'Zurück')}
+      width="wide"
+    >
       <div 
-        className="bg-surface border border-surface-border rounded-2xl sm:rounded-3xl w-full max-w-4xl max-h-[92vh] shadow-2xl flex flex-col overflow-hidden animate-scale-up"
+        className="bg-surface w-full flex-1 min-h-0 flex flex-col overflow-hidden"
         onClick={e => e.stopPropagation()}
       >
         {/* Header */}
@@ -260,12 +298,6 @@ export const DetailedStaffAttendanceModal: React.FC<DetailedStaffAttendanceModal
             >
               <MessageCircle className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
               <span className="hidden sm:inline">{_t('واتساب', 'WhatsApp', 'WhatsApp')}</span>
-            </button>
-            <button
-              onClick={onClose}
-              className="p-1 sm:p-2 hover:bg-surface-hover rounded-lg sm:rounded-xl text-text-muted cursor-pointer transition-colors"
-            >
-              <X className="w-4 h-4 sm:w-5 sm:h-5" />
             </button>
           </div>
         </div>
@@ -691,6 +723,6 @@ export const DetailedStaffAttendanceModal: React.FC<DetailedStaffAttendanceModal
 
         </div>
       </div>
-    </div>
+    </DrillInPageShell>
   );
 };

@@ -19,17 +19,18 @@ const PRUNABLE_FILES = [
   'server.cjs.map',
   'logo.svg',
   'logo.png',
-  // NOTE: 'icon.png' and 'pwa-512x512.png' are intentionally NOT pruned:
-  // notificationService.ts (icon: '/icon.png') and alarmAudioService.ts /
-  // notificationService.ts (MediaSession '/pwa-512x512.png') still reference
-  // them, and on Android those paths would 404 (no icon / no media art).
+  // NOTE: 'icon.png', 'pwa-192x192.png', 'pwa-512x512.png' and
+  // 'assets/brand/teacher-crest-logo.png' are intentionally NOT pruned:
+  // notificationService.ts (icon: '/icon.png'), alarmAudioService.ts /
+  // notificationService.ts (MediaSession artwork 192/512) and
+  // reportCardImage.ts / TeacherCrestLogo.tsx (crest png) reference them,
+  // and on Android those paths would 404. build.gradle's
+  // ignoreAssetsPattern must likewise NOT list them (review20).
   'icon.ico',
   'fg.png',
   'bg.png',
   'apple-touch-icon.png',
-  'pwa-192x192.png',
   'pwa-maskable-512x512.png',
-  path.join('assets', 'brand', 'teacher-crest-logo.png'),
   // Dead game art: magic_chest_closed.webp is unreferenced anywhere in
   // src/ (only magic_chest_open is used, in LernstudioClassroomBoard.tsx)
   // and has 0 mentions in asset_provenance.json. The source file was

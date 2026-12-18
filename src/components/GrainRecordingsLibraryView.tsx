@@ -446,6 +446,18 @@ function MirrorStatusChips({
                   {tr('يُرفع إلى تيليجرام', 'Uploading to Telegram', 'Telegram-Upload läuft')}
                 </span>
               </span>
+            ) : tgStatus.status === 'ignored' ? (
+              <span
+                key={`${seg.recordingId}-tg`}
+                title={tr('عنوان غير قياسي — لن يُرفع على تيليجرام', 'Nonstandard title — will not upload to Telegram', 'Nicht standardisierter Titel — kein Telegram-Upload')}
+                className="inline-flex items-center gap-1 rounded-full bg-surface-hover text-text-muted px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap"
+              >
+                <XCircle className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {partLabel}
+                  {tr('تيليجرام متجاهل', 'Telegram ignored', 'Telegram ignoriert')}
+                </span>
+              </span>
             ) : tgStatus.status === 'held' ? (
               <span
                 key={`${seg.recordingId}-tg`}
@@ -1654,7 +1666,7 @@ export const GrainRecordingsLibraryView: React.FC = () => {
       {/* S13 (sixth pass): mirror/portal chips on this screen come from
           Firestore, not from P2P — show their staleness when offline or
           when the last successful read is over an hour old. */}
-      <MirrorPortalStalenessNote />
+      <MirrorPortalStalenessNote scope="mirror" />
       {/* Compact Top Action Bar (Header already displays the section title) */}
       <div className="flex items-center justify-between gap-2">
         <div className="min-w-0 text-xs text-text-muted truncate">
@@ -1872,7 +1884,7 @@ export const GrainRecordingsLibraryView: React.FC = () => {
         </div>
 
         {/* Single Unified Status Segmented Bar (Counts + Filtering in one bar) */}
-        <div className="flex items-center gap-1 bg-surface-hover p-1 rounded-xl border border-surface-border overflow-x-auto hide-scrollbar">
+        <div className="flex flex-wrap items-center gap-1 bg-surface-hover p-1 rounded-xl border border-surface-border max-w-full min-w-0">
           {filterTabs.map((tab) => {
             const isActive = statusFilter === tab.key;
             return (
@@ -1880,7 +1892,7 @@ export const GrainRecordingsLibraryView: React.FC = () => {
                 key={tab.key}
                 type="button"
                 onClick={() => setStatusFilter(tab.key)}
-                className={`min-h-[34px] px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 transition-all cursor-pointer flex items-center gap-1.5 border ${
+                className={`min-h-[44px] px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap transition-all cursor-pointer flex items-center gap-1.5 border ${
                   isActive
                     ? 'bg-surface text-primary border-surface-border shadow-2xs'
                     : 'border-transparent text-text-muted hover:text-text-main hover:bg-surface/50'

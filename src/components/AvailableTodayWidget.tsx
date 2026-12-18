@@ -58,20 +58,20 @@ export const AvailableTodayWidget: React.FC = () => {
       </div>
 
       {/* Stats */}
-      <div className="grid grid-cols-3 gap-2">
+      <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1.15fr)] gap-2">
         <div className="flex flex-col gap-0.5">
-          <span className="text-[9px] font-bold text-text-muted uppercase tracking-wider">{t('auto_free_hours')}</span>
-          <span className="text-xs sm:text-sm font-black text-primary font-mono">{totalHours}</span>
+          <span className="text-[9px] font-bold text-text-muted uppercase tracking-wider whitespace-nowrap">{t('auto_free_hours')}</span>
+          <span dir="ltr" className="text-xs sm:text-sm font-black text-primary font-mono whitespace-nowrap text-start">{totalHours}</span>
         </div>
         
         <div className="flex flex-col gap-0.5 border-inline-start border-surface-border ps-2">
-          <span className="text-[9px] font-bold text-text-muted uppercase tracking-wider">{t('auto_slots')}</span>
+          <span className="text-[9px] font-bold text-text-muted uppercase tracking-wider whitespace-nowrap">{t('auto_slots')}</span>
           <span className="text-xs sm:text-sm font-black text-primary font-mono">{slotsCount}</span>
         </div>
 
         <div className="flex flex-col gap-0.5 border-inline-start border-surface-border ps-2">
-          <span className="text-[9px] font-bold text-text-muted uppercase tracking-wider">{t('auto_next_slot')}</span>
-          <span className="text-[11px] sm:text-xs font-black text-text-main font-mono">
+          <span className="text-[9px] font-bold text-text-muted uppercase tracking-wider whitespace-nowrap">{t('auto_next_slot')}</span>
+          <span className={`text-[11px] sm:text-xs font-black text-text-main whitespace-nowrap ${nextSlot ? 'font-mono' : ''}`}>
             {nextSlot ? `${nextSlot.start}` : t('auto_none')}
           </span>
         </div>

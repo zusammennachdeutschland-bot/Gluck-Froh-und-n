@@ -222,9 +222,25 @@
             android:name=".AdhanReceiver"
             android:enabled="true"
             android:exported="false" />
+        <!-- Review20 P1-2/P2-3: reschedule persisted exact adhan alarms
+             + prune stale worship notifications + refresh the prayer
+             widget after reboot / update / clock change. These are
+             protected system broadcasts (only Android can send them). -->
+        <receiver
+            android:name=".AdhanBootReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+            </intent-filter>
+        </receiver>
         <activity
             android:name=".AdhanActivity"
             android:exported="false"
+            android:launchMode="singleTop"
             android:excludeFromRecents="true"
             android:showWhenLocked="true"
             android:turnScreenOn="true" />

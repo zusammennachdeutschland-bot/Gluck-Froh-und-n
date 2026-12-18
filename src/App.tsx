@@ -15,7 +15,7 @@ import { QuickTodoWidget } from './components/QuickTodoWidget';
 import { InspirationCardWidget } from './components/InspirationCardWidget';
 import { SchoolTodayCard } from './components/SchoolTodayCard';
 import { PrayerHomeCard } from './components/PrayerHomeCard';
-import { initWorshipSync } from './services/worship/worshipSync';
+import { initWorshipSync, setWorshipMasterEnabled } from './services/worship/worshipSync';
 import { ScheduleView } from './components/ScheduleView';
 import { StudentsView } from './components/StudentsView';
 import { DesktopSidebar } from './components/desktop/DesktopSidebar';
@@ -44,7 +44,7 @@ import { SchoolScheduleView } from './components/SchoolScheduleView';
 import { BackupModal } from './components/BackupModal';
 import { AddFinanceTransactionModal } from './components/finance/modals/AddFinanceTransactionModal';
 
-import { AnimatePresence, motion } from 'motion/react';
+import { motion } from 'motion/react';
 import { BottomNav } from './components/BottomNav';
 import { LessonControlModal } from './components/LessonControlModal';
 import { AddLessonModal } from './components/AddLessonModal';
@@ -76,6 +76,10 @@ import {
 } from './services/calendarSyncService';
 import { subscribeNativeCalendarAuthProcessRestored } from './shared/googleCredentialAuthPlugin';
 import { requestBackStep, getDismissableOverlays, getTopmostDismissableOverlay } from './shared/backNavigation';
+import {
+  deferUntilPagesClosed,
+  goToTabWhenPagesClosed as deferTabSwitch,
+} from './shared/deferredTabSwitch';
 import { AppUpdateBanner } from './components/AppUpdateBanner';
 import { OtaApprovalBanner } from './components/OtaApprovalBanner';
 import { checkForAppUpdate } from './shared/appUpdate';
@@ -182,6 +186,33 @@ function MainApp() {
     queueCount: teacherCommandQueueCount,
   } = useTeacherCommands(teacherCommandContext);
 
+  // Review20 pass2 P3 + pass4 P2-2/P3-3: a notification/widget tap
+  // must not switch the tab UNDER an open drill-in page. Shared
+  // one-observer/latest-slot mechanism (also used by Alt+1..8 and
+  // global search) in src/shared/deferredTabSwitch.ts.
+  const goToTabWhenPagesClosed = useCallback((tab: string) => {
+    deferTabSwitch(tab, setActiveTab as (t: string) => void);
+  }, [setActiveTab]);
+
+  // Review20 pass8 P2-1: an EXTERNAL open (lesson notification tap,
+  // widget glueck://lesson/… / active_lesson / quick_*, add-*
+  // deep links) mounts inside #root. While a body-portal page
+  // (dispatch queue / homework follow-up) is open, #root is the
+  // hidden background branch — the lesson/quick-transaction mounted
+  // invisibly, stole focus/Tab into the hidden branch, and the
+  // first Android Back closed the unseen page instead of the
+  // visible one. Route every external open through the same
+  // defer-until-pages-closed slot as tab switches: it opens
+  // visibly the moment the last page closes, and Back meanwhile
+  // steps the visible page. Internal opens (tapping a lesson in a
+  // list) are untouched — they stack visibly over their origin.
+  const openLessonWhenPagesClosed = useCallback(
+    (lesson: Parameters<typeof openLessonControl>[0]) => {
+      deferUntilPagesClosed(() => openLessonControl(lesson), { kind: `lesson:${lesson.id}` });
+    },
+    [openLessonControl],
+  );
+
   // App-update alert (2026-12-01, Abdo: "عايز البرنامج يبعت اشعار لو في
   // تحديث") — LOCAL teacher-only alert, reusing the existing
   // checkForAppUpdate (GitHub releases). Runs on app start and whenever
@@ -257,12 +288,15 @@ function MainApp() {
           'localNotificationActionPerformed',
           (action) => {
             const extra: any = action?.notification?.extra;
+            // DISMISS_WORSHIP only silences the alert — it must never
+            // navigate (extra.worship below would open the worship tab).
+            if ((action as any)?.actionId === 'DISMISS_WORSHIP') return;
             if (extra?.openUpdater) {
               requestOpenUpdater();
-              setActiveTab('settings');
+              goToTabWhenPagesClosed('settings');
             }
             if (extra?.worship) {
-              setActiveTab('worship');
+              goToTabWhenPagesClosed('worship');
             }
           }
         );
@@ -286,6 +320,12 @@ function MainApp() {
   }, []);
 
   useEffect(() => { initWorshipSync(); }, []);
+
+  // Master notification switch governs worship too: give worshipSync the
+  // immediate, storage-independent signal on every toggle.
+  useEffect(() => {
+    setWorshipMasterEnabled(notificationSettings?.masterEnabled !== false);
+  }, [notificationSettings?.masterEnabled]);
 
   // Ensure notification channels and system permissions are properly configured for outside-the-app alerts
   useEffect(() => {
@@ -313,13 +353,16 @@ function MainApp() {
 
   const openSettingsIntegrations = useCallback(() => {
     try {
-      (window as any).__glueckPendingSettingsCategory = 'grain';
+      // Calendar OAuth return: integrations category, Zoom tab. ('grain'
+      // pending now means the Grain tab — Recordings deep-link.)
+      (window as any).__glueckPendingSettingsCategory = 'zoom';
     } catch {}
-    setActiveTab('settings');
+    // Pass3 P3-1: defer under an open drill-in page like worship.
+    goToTabWhenPagesClosed('settings');
     try {
       window.dispatchEvent(new CustomEvent('glueck:open-integrations'));
     } catch {}
-  }, [setActiveTab]);
+  }, [goToTabWhenPagesClosed]);
 
   // Process pending Web Firebase Calendar OAuth redirect results exactly once on startup,
   // and recover gracefully if Android recreated the process while native Google consent was open.
@@ -421,7 +464,7 @@ function MainApp() {
       if (lessonId && lessonId !== 'null') {
         const targetLesson = lessons.find(l => l.id === lessonId);
         if (targetLesson) {
-          openLessonControl(targetLesson);
+          openLessonWhenPagesClosed(targetLesson);
         } else {
           // R14-52: arm with a timestamp — a lesson that only appears
           // much later (sync/restore) must not pop open unexpectedly.
@@ -442,54 +485,57 @@ function MainApp() {
       case 'payments':
       case 'quick_payment':
       case 'quick_student_payment':
-        setActiveTab('payments');
+        goToTabWhenPagesClosed('payments');
         break;
       case 'quick_income':
-        setQuickTransactionType('income');
+        deferUntilPagesClosed(() => setQuickTransactionType('income'), { kind: 'quick:income' });
         break;
       case 'quick_expense':
-        setQuickTransactionType('expense');
+        deferUntilPagesClosed(() => setQuickTransactionType('expense'), { kind: 'quick:expense' });
         break;
       case 'quick_transfer':
-        setQuickTransactionType('transfer');
+        deferUntilPagesClosed(() => setQuickTransactionType('transfer'), { kind: 'quick:transfer' });
         break;
       case 'schedule':
-        setActiveTab('schedule');
+        goToTabWhenPagesClosed('schedule');
         break;
       case 'students':
       // S8-32: QuickActions widget "Nachricht" button.
       case 'message':
       case 'messages':
-        setActiveTab('students');
+        goToTabWhenPagesClosed('students');
         break;
       case 'history':
-        setActiveTab('history');
+        goToTabWhenPagesClosed('history');
         break;
       case 'reports':
-        setActiveTab('reports');
+        goToTabWhenPagesClosed('reports');
         break;
       case 'settings':
-        setActiveTab('settings');
+        goToTabWhenPagesClosed('settings');
+        break;
+      case 'worship':
+        goToTabWhenPagesClosed('worship');
         break;
       case 'integrations':
         openSettingsIntegrations();
         break;
       case 'freetime':
       case 'free_time':
-        setActiveTab('freeTime');
+        goToTabWhenPagesClosed('freeTime');
         break;
       case 'home':
       case 'dashboard':
-        setActiveTab('home');
+        goToTabWhenPagesClosed('home');
         break;
       // S8-32: CurrentLesson widget — open the running lesson, else
       // the schedule so the teacher can start one.
       case 'active_lesson': {
         const running = lessons.find(l => l.status === 'in_progress' && !l.deleted);
         if (running) {
-          openLessonControl(running);
+          openLessonWhenPagesClosed(running);
         } else {
-          setActiveTab('schedule');
+          goToTabWhenPagesClosed('schedule');
         }
         break;
       }
@@ -502,7 +548,7 @@ function MainApp() {
         const todoId =
           actionSegments[1]?.toLowerCase() === 'complete' ? actionSegments[2] : '';
         const todo = todoId ? (todos || []).find(td => td.id === todoId && !td.deleted) : null;
-        setActiveTab('home');
+        goToTabWhenPagesClosed('home');
         if (todo && !todo.completed) {
           void inAppConfirm(
             language === 'ar'
@@ -518,25 +564,25 @@ function MainApp() {
       }
       case 'quick_lesson':
       case 'add_quick_lesson':
-        setIsAddQuickLessonModalOpen(true);
+        deferUntilPagesClosed(() => setIsAddQuickLessonModalOpen(true), { kind: 'add-quick-lesson' });
         break;
       case 'add_lesson':
-        setIsAddLessonModalOpen(true);
+        deferUntilPagesClosed(() => setIsAddLessonModalOpen(true), { kind: 'add-lesson' });
         break;
       case 'add_student':
-        setIsAddStudentModalOpen(true);
+        deferUntilPagesClosed(() => setIsAddStudentModalOpen(true), { kind: 'add-student' });
         break;
       case 'add_group':
-        setIsAddGroupModalOpen(true);
+        deferUntilPagesClosed(() => setIsAddGroupModalOpen(true), { kind: 'add-group' });
         break;
       case 'start_lesson':
-        setIsStartLessonNowModalOpen(true);
+        deferUntilPagesClosed(() => setIsStartLessonNowModalOpen(true), { kind: 'start-lesson' });
         break;
       default:
         // Unknown action: ignore (allowlist, S8-112).
         break;
     }
-  }, [lessons, todos, updateTodo, language, openLessonControl, openSettingsIntegrations, triggerToast, setActiveTab, setIsAddLessonModalOpen, setIsAddQuickLessonModalOpen, setIsAddStudentModalOpen, setIsAddGroupModalOpen, setIsStartLessonNowModalOpen]);
+  }, [lessons, todos, updateTodo, language, openLessonWhenPagesClosed, openSettingsIntegrations, triggerToast, goToTabWhenPagesClosed, setIsAddLessonModalOpen, setIsAddQuickLessonModalOpen, setIsAddStudentModalOpen, setIsAddGroupModalOpen, setIsStartLessonNowModalOpen]);
 
   const handleDeepLinkRef = useRef(handleDeepLink);
   useEffect(() => {
@@ -554,18 +600,20 @@ function MainApp() {
     if (lessons.length > 0) {
       const target = lessons.find(l => l.id === pendingLessonId);
       if (target) {
-        openLessonControl(target);
+        openLessonWhenPagesClosed(target);
         setPendingLessonId(null);
         return;
       }
     }
     const timer = setTimeout(() => setPendingLessonId(null), expiresIn);
     return () => clearTimeout(timer);
-  }, [pendingLessonId, lessons, openLessonControl]);
+  }, [pendingLessonId, lessons, openLessonWhenPagesClosed]);
 
   // Handle outside-the-app notification actions and clicks (Start lesson, Snooze, Dismiss)
   useEffect(() => {
     const unsub = setupNotificationActionListener(({ actionId, lessonId }) => {
+      // Worship dismiss action: silence only, no navigation/lesson logic.
+      if (actionId === 'DISMISS_WORSHIP') return;
       if (actionId === 'START_LESSON' || actionId === 'tap') {
         // R17-30: only a lesson notification dismisses a lesson alarm.
         // dismissLessonAlarm(undefined) cleared EVERY delivered lesson
@@ -575,7 +623,7 @@ function MainApp() {
         if (lessonId) {
           const target = lessons.find(l => l.id === lessonId);
           if (target) {
-            openLessonControl(target);
+            openLessonWhenPagesClosed(target);
           }
         }
       } else if (actionId === 'SNOOZE_ALARM') {
@@ -588,7 +636,7 @@ function MainApp() {
     return () => {
       unsub();
     };
-  }, [lessons, openLessonControl, dismissLessonAlarm, snoozeLessonAlarm]);
+  }, [lessons, openLessonWhenPagesClosed, dismissLessonAlarm, snoozeLessonAlarm]);
 
   // Native Widget Deep-Link Router & Cold Start listener
   useEffect(() => {
@@ -787,8 +835,31 @@ function MainApp() {
           // lesson control modal would throw away the report underneath.
           // More than one fixed overlay means a nested one is open: dismiss
           // only the topmost and stay where we are.
-          if (getDismissableOverlays(document).length > 1) {
+          const dismissableOverlays = getDismissableOverlays(document);
+          if (dismissableOverlays.length > 1) {
             if (dismissTopmostOverlay()) {
+              return;
+            }
+          }
+
+          // Drill-in pages (cards-to-pages): a modal inside the top page
+          // (or a global dialog over it) dismisses first; otherwise the
+          // top page itself steps back to its origin — before the named
+          // globals below, so e.g. the parent-report page over the lesson
+          // page closes alone instead of closeLessonControl() taking both.
+          // The one overlay that does NOT pre-empt the page is an ancestor
+          // STAY modal containing it (AI import page inside Add Group):
+          // the page steps back into that modal first.
+          const drillInPages = document.querySelectorAll('[data-drill-in-page]');
+          if (drillInPages.length > 0) {
+            const topPage = drillInPages[drillInPages.length - 1];
+            const soleOverlay = dismissableOverlays.length === 1 ? dismissableOverlays[0] : null;
+            if (soleOverlay && !soleOverlay.contains(topPage)) {
+              if (dismissTopmostOverlay()) {
+                return;
+              }
+            }
+            if (requestBackStep()) {
               return;
             }
           }
@@ -866,164 +937,100 @@ function MainApp() {
 
   return (
     <div className="min-h-[100dvh] bg-background text-text-main font-sans antialiased overflow-hidden">
-      {/* ================= MOBILE EXPERIENCE (Preserved 100%) ================= */}
-      {!isDesktopLayout && (
-      <div className="max-w-lg mx-auto bg-background h-[100dvh] shadow-2xl relative flex flex-col border-x border-surface-border/80 dark:border-surface-border">
-        <Header />
+      {/* ONE shell for both layouts: crossing the 768px breakpoint
+          (rotate / resize / split-screen) only restyles the chrome —
+          the tab view below keeps its tree position and key, so its
+          local state (unsaved Settings edits, open profiles, filters,
+          scroll) survives instead of remounting fresh. Home is the one
+          exception: mobile widgets vs DesktopDashboard are different
+          components by design. */}
+      <div className={isDesktopLayout
+        ? 'flex h-[100dvh] w-full bg-background overflow-hidden'
+        : 'max-w-lg mx-auto bg-background h-[100dvh] shadow-2xl relative flex flex-col border-x border-surface-border/80 dark:border-surface-border'}>
+        {isDesktopLayout ? <DesktopSidebar /> : <Header />}
 
-        {/* Tab View Content Area with Pull-to-Refresh & Full Multi-Device Sync */}
-        <PullToRefresh
-          disabled={activeTab !== 'home' || isControlModalOpen || isAddLessonModalOpen || isAddQuickLessonModalOpen || isStartLessonNowModalOpen || isAddStudentModalOpen || isAddGroupModalOpen || isBackupModalOpen || !!quickTransactionType}
-          onRefresh={async () => {
-            refreshCalendarAndDashboard();
-            try {
-              await syncAllPeers();
-            } catch (err) {
-              console.warn('[PullToRefresh] Sync error:', err);
-            }
-          }}
-          pullText={language === 'ar' ? 'اسحب للأسفل للتحديث والمزامنة...' : language === 'de' ? 'Zum Aktualisieren & Synchronisieren nach unten ziehen...' : 'Pull down to refresh & sync...'}
-          releaseText={language === 'ar' ? 'اترك للتحديث والمزامنة الشاملة الآن' : language === 'de' ? 'Loslassen zum Aktualisieren & Synchronisieren' : 'Release to refresh & sync all'}
-          refreshingText={language === 'ar' ? 'جارٍ تحديث ومزامنة البيانات مع الأجهزة...' : language === 'de' ? 'Daten werden aktualisiert & synchronisiert...' : 'Refreshing & syncing all devices...'}
-          className="flex-1 px-2.5 py-2.5 sm:p-3 md:p-4 pb-[calc(5.5rem+env(safe-area-inset-bottom,0px))] overflow-x-hidden"
-        >
-          <div
-            key={`mobile-${activeTab}`}
-            className="space-y-2.5 sm:space-y-3 animate-tab-switch"
+        <div className="flex-1 flex flex-col h-full min-w-0 min-h-0 overflow-hidden bg-background">
+          {isDesktopLayout ? <DesktopTopBar /> : null}
+
+          <PullToRefresh
+            disabled={isDesktopLayout || activeTab !== 'home' || isControlModalOpen || isAddLessonModalOpen || isAddQuickLessonModalOpen || isStartLessonNowModalOpen || isAddStudentModalOpen || isAddGroupModalOpen || isBackupModalOpen || !!quickTransactionType}
+            onRefresh={async () => {
+              refreshCalendarAndDashboard();
+              try {
+                await syncAllPeers();
+              } catch (err) {
+                console.warn('[PullToRefresh] Sync error:', err);
+              }
+            }}
+            pullText={language === 'ar' ? 'اسحب للأسفل للتحديث والمزامنة...' : language === 'de' ? 'Zum Aktualisieren & Synchronisieren nach unten ziehen...' : 'Pull down to refresh & sync...'}
+            releaseText={language === 'ar' ? 'اترك للتحديث والمزامنة الشاملة الآن' : language === 'de' ? 'Loslassen zum Aktualisieren & Synchronisieren' : 'Release to refresh & sync all'}
+            refreshingText={language === 'ar' ? 'جارٍ تحديث ومزامنة البيانات مع الأجهزة...' : language === 'de' ? 'Daten werden aktualisiert & synchronisiert...' : 'Refreshing & syncing all devices...'}
+            className={isDesktopLayout
+              ? 'flex-1 p-4 md:p-6 overflow-x-hidden bg-slate-50/40 dark:bg-background'
+              : 'flex-1 px-2.5 py-2.5 sm:p-3 md:p-4 pb-[calc(5.5rem+env(safe-area-inset-bottom,0px))] overflow-x-hidden'}
           >
-            {activeTab === 'home' && <OtaApprovalBanner />}
-            <React.Suspense fallback={<LoadingScreen />}>
-              {activeTab === 'home' && (
-                <>
-                  {/* Daily Inspiration & Gratitude Card */}
-                  <PrayerHomeCard />
-                  <InspirationCardWidget />
+            <motion.div
+              key={activeTab}
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.25, ease: [0.16, 1, 0.3, 1] }}
+              className={isDesktopLayout ? 'max-w-7xl mx-auto w-full space-y-2.5 sm:space-y-3' : 'space-y-2.5 sm:space-y-3 animate-tab-switch'}
+            >
+              {/* OTA banner on BOTH layouts: wide native screens
+                  (tablet/landscape) never saw the pending update. */}
+              {activeTab === 'home' && <OtaApprovalBanner />}
+              <React.Suspense fallback={<LoadingScreen />}>
+                {activeTab === 'home' && (isDesktopLayout ? <DesktopDashboard /> : (
+                  <>
+                    <PrayerHomeCard />
+                    <InspirationCardWidget />
+                    <SchoolTodayCard />
+                    <HomeworkFollowUpWidget />
+                    <AppUpdateBanner />
+                    <TodaysProgressTimeline />
+                    <QuickTodoWidget />
+                    <TomorrowsLessonsWidget />
+                    <AvailableTodayWidget />
+                    <DailyStats />
+                    <PaymentAlertsCard />
+                    <SmartDailySummaryWidget />
+                  </>
+                ))}
 
-                  {/* School Today Card */}
-                  <SchoolTodayCard />
+                {activeTab === 'schedule' && <ScheduleView />}
+                {activeTab === 'students' && <StudentsView />}
+                {activeTab === 'parentPortal' && <ParentPortalManagementPage />}
+                {activeTab === 'history' && <SessionHistoryView />}
+                {activeTab === 'payments' && <FinanceView />}
+                {activeTab === 'reports' && <ReportsView />}
+                {activeTab === 'settings' && <SettingsView />}
+                {activeTab === 'worship' && <WorshipView />}
+                {activeTab === 'freeTime' && <FreeTimeSlotsView />}
+                {activeTab === 'certificates' && <CertificateCenter />}
+                {activeTab === 'schoolSchedule' && <SchoolScheduleView />}
+                {activeTab === 'hod' && <HodHubView />}
+                {activeTab === 'lernstudio' && (
+                  <LernstudioView
+                    sets={lernstudioSets || []}
+                    groups={groups || []}
+                    schoolName={profile?.displayNameAr || profile?.displayName || 'Glück'}
+                    teacherName={profile?.displayNameAr || profile?.nameAr || profile?.displayName || profile?.displayNameEn}
+                    onSaveSet={saveLernstudioSet}
+                    onDeleteSet={deleteLernstudioSet}
+                    language={language}
+                  />
+                )}
+                {activeTab === 'grainRecordings' && <GrainRecordingsLibraryView />}
+              </React.Suspense>
 
-                  {/* Homework Follow-up Reminder Card */}
-                  <HomeworkFollowUpWidget />
-
-                  {/* New-version alert banner (local, teacher-only) */}
-                  <AppUpdateBanner />
-
-                  {/* Morning confirm icon lives in the timeline header
-                      (TodaysProgressTimeline), not as a bar here. */}
-
-                  {/* Today's Progress Timeline */}
-                  <TodaysProgressTimeline />
-
-                  {/* Compact Collapsible To-Do Widget */}
-                  <QuickTodoWidget />
-
-                  {/* Tomorrow's Lessons Compact Widget */}
-                  <TomorrowsLessonsWidget />
-                  <AvailableTodayWidget />
-
-                  {/* Weekly & Monthly Statistics */}
-                  <DailyStats />
-
-                  {/* Payment Alerts */}
-                  <PaymentAlertsCard />
-
-                  {/* Smart Daily Summary Widget at bottom of Dashboard */}
-                  <SmartDailySummaryWidget />
-                </>
-              )}
-
-              {activeTab === 'schedule' && <ScheduleView />}
-              {activeTab === 'students' && <StudentsView />}
-              {activeTab === 'parentPortal' && <ParentPortalManagementPage />}
-              {activeTab === 'history' && <SessionHistoryView />}
-              {activeTab === 'payments' && <FinanceView />}
-              {activeTab === 'reports' && <ReportsView />}
-              {activeTab === 'settings' && <SettingsView />}
-              {activeTab === 'worship' && <WorshipView />}
-              {activeTab === 'freeTime' && <FreeTimeSlotsView />}
-              {activeTab === 'certificates' && <CertificateCenter />}
-              {activeTab === 'schoolSchedule' && <SchoolScheduleView />}
-              {activeTab === 'hod' && <HodHubView />}
-              {activeTab === 'lernstudio' && (
-                <LernstudioView
-                  sets={lernstudioSets || []}
-                  groups={groups || []}
-                  schoolName={profile?.displayNameAr || profile?.displayName || 'Glück'}
-                  teacherName={profile?.displayNameAr || profile?.nameAr || profile?.displayName || profile?.displayNameEn}
-                  onSaveSet={saveLernstudioSet}
-                  onDeleteSet={deleteLernstudioSet}
-                  language={language}
-                />
-              )}
-              {activeTab === 'grainRecordings' && <GrainRecordingsLibraryView />}
-            </React.Suspense>
-
-            {/* Generous Clearance Spacer for Floating BottomNav */}
-            <div className="h-16 sm:h-20 w-full pointer-events-none shrink-0" aria-hidden="true" />
-          </div>
-        </PullToRefresh>
-
-        {/* Bottom Navigation */}
-        <BottomNav />
-      </div>
-      )}
-
-      {/* ================= DESKTOP WORKSPACE (Professional & Full Space) ================= */}
-      {isDesktopLayout && (
-      <div className="flex h-[100dvh] w-full bg-background overflow-hidden">
-        {/* Desktop Sidebar (Left in LTR, Right in RTL) */}
-        <DesktopSidebar />
-
-        {/* Main Content Pane */}
-        <div className="flex-1 flex flex-col h-full min-w-0 overflow-hidden bg-background">
-          {/* Top Bar with Search, Actions & Profile */}
-          <DesktopTopBar />
-
-          {/* Desktop Content Canvas */}
-          <main className="flex-1 p-4 md:p-6 overflow-y-auto overflow-x-hidden bg-slate-50/40 dark:bg-background">
-            <div className="max-w-7xl mx-auto w-full">
-              <AnimatePresence mode="wait">
-                <motion.div
-                  key={`desktop-${activeTab}`}
-                  initial={{ opacity: 0, y: 6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -6 }}
-                  transition={{ duration: 0.25, ease: [0.16, 1, 0.3, 1] }}
-                >
-                  <React.Suspense fallback={<LoadingScreen />}>
-                    {activeTab === 'home' && <DesktopDashboard />}
-                    {activeTab === 'schedule' && <ScheduleView />}
-                    {activeTab === 'students' && <StudentsView />}
-                    {activeTab === 'parentPortal' && <ParentPortalManagementPage />}
-                    {activeTab === 'history' && <SessionHistoryView />}
-                    {activeTab === 'payments' && <FinanceView />}
-                    {activeTab === 'reports' && <ReportsView />}
-                    {activeTab === 'settings' && <SettingsView />}
-                    {activeTab === 'worship' && <WorshipView />}
-                    {activeTab === 'freeTime' && <FreeTimeSlotsView />}
-                    {activeTab === 'certificates' && <CertificateCenter />}
-                    {activeTab === 'schoolSchedule' && <SchoolScheduleView />}
-                    {activeTab === 'hod' && <HodHubView />}
-                    {activeTab === 'lernstudio' && (
-                      <LernstudioView
-                        sets={lernstudioSets || []}
-                        groups={groups || []}
-                        schoolName={profile?.displayNameAr || profile?.displayName || 'Glück'}
-                        teacherName={profile?.displayNameAr || profile?.nameAr || profile?.displayName || profile?.displayNameEn}
-                        onSaveSet={saveLernstudioSet}
-                        onDeleteSet={deleteLernstudioSet}
-                        language={language}
-                      />
-                    )}
-                    {activeTab === 'grainRecordings' && <GrainRecordingsLibraryView />}
-                  </React.Suspense>
-                </motion.div>
-              </AnimatePresence>
-            </div>
-          </main>
+              {/* Clearance spacer for the floating BottomNav (mobile) */}
+              <div className={isDesktopLayout ? 'h-0 w-full pointer-events-none shrink-0' : 'h-16 sm:h-20 w-full pointer-events-none shrink-0'} aria-hidden="true" />
+            </motion.div>
+          </PullToRefresh>
         </div>
+
+        {isDesktopLayout ? null : <BottomNav />}
       </div>
-      )}
 
       {/* ================= SHARED GLOBAL MODALS & DIALOGS ================= */}
       <React.Suspense fallback={null}>
@@ -1121,7 +1128,12 @@ function dismissTopmostOverlay(): boolean {
       closeBtn.click();
     } else {
       const escapeEvent = new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true });
-      window.dispatchEvent(escapeEvent);
+      // Review20 pass2 P1-1: dispatch on document, not window — the
+      // inAppConfirm listener is on document (capture), and an event
+      // dispatched on window never reaches document, so Back was
+      // swallowed forever in front of a guarded page's confirm.
+      // Bubbling still delivers it to window listeners afterwards.
+      document.dispatchEvent(escapeEvent);
     }
     return true;
   } catch {

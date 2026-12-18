@@ -38,6 +38,8 @@ import * as z from 'zod/v4';
 import {
   TEACHER_COMMANDS_COLLECTION,
   TEACHER_COMMAND_TTL_MS,
+  TEACHER_COMMAND_MAX_STRING_CHARS,
+  TEACHER_COMMAND_MAX_PAYLOAD_CHARS,
   type TeacherCommandDoc,
   type TeacherCommandType
 } from '../shared/teacherCommands.js';
@@ -471,6 +473,37 @@ const MAX_PENDING_TEACHER_COMMANDS = 50;
 // so retries make progress without the app ever opening.
 const PENDING_TEACHER_COMMAND_SCAN_LIMIT = 200;
 
+/**
+ * Review20 P3-1: mirror the device validator's payload caps
+ * (teacherCommands.payloadWithinSizeCaps: ≤10,000 chars per string,
+ * ≤100,000 total string chars, ≤5,000 nodes, ≤500 per array). The MCP
+ * zod schemas allow far more (e.g. create_learning_set 200 words with
+ * full conjugations ≈720k chars), so a schema-valid call used to
+ * queue fine, then the device marked it failed:payload_too_large
+ * without ever showing the confirmation card. Reject here, before
+ * writing, with a clear error the AI client can act on.
+ */
+export function teacherCommandPayloadWithinDeviceCaps(payload: unknown): boolean {
+  let total = 0;
+  const stack: unknown[] = [payload];
+  let nodes = 0;
+  while (stack.length > 0) {
+    const v = stack.pop();
+    if (++nodes > 5000) return false;
+    if (typeof v === 'string') {
+      if (v.length > TEACHER_COMMAND_MAX_STRING_CHARS) return false;
+      total += v.length;
+      if (total > TEACHER_COMMAND_MAX_PAYLOAD_CHARS) return false;
+    } else if (Array.isArray(v)) {
+      if (v.length > 500) return false;
+      stack.push(...v);
+    } else if (v && typeof v === 'object') {
+      stack.push(...Object.values(v as Record<string, unknown>));
+    }
+  }
+  return true;
+}
+
 async function queueTeacherCommand(
   clientId: McpClientId,
   type: TeacherCommandType,
@@ -485,6 +518,11 @@ async function queueTeacherCommand(
     );
   }
   const cleanOwnerUid = ownerUid.trim();
+  if (!teacherCommandPayloadWithinDeviceCaps(payload)) {
+    return errorResult(
+      `The ${type} payload is too large for the teacher app (limits: ${TEACHER_COMMAND_MAX_PAYLOAD_CHARS} total characters, ${TEACHER_COMMAND_MAX_STRING_CHARS} per string). Nothing was queued and no confirmation card will appear. Split it into smaller calls (e.g. fewer words per learning set) and try again.`
+    );
+  }
   let idempotencyKey = deriveCommandIdempotencyKey(type, payload);
   try {
     const db = getAuthoritativeFirestore();
@@ -736,7 +774,7 @@ const WRITE_TOOL_DEFS: Array<{
   {
     type: 'change_group_time',
     title: 'Change Group Time',
-    description: `Queue changing a group's weekday and time. ${QUEUE_NOTE}`,
+    description: `Queue changing a group's weekday and time. If the weekday is one the group already has, only that day's time changes. If it is a new weekday and the group meets on exactly one day, the group MOVES to the new weekday (old day removed, future lessons and the Zoom/Calendar series move with it, same link). If the group meets on several days and the weekday is new, the command is refused — it cannot tell which day should move. ${QUEUE_NOTE}`,
     inputSchema: z.object({
       groupId: z.string().max(200).min(1).describe('Group id (from get_student).'),
       weekday: z.number().int().min(0).max(6).describe('Weekday: 0 = Sunday, 1 = Monday, …, 6 = Saturday.'),

@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { DrillInPageShell } from '../shared/components/DrillInPageShell';
 import { useApp } from '../context/AppContext';
 import {
   parseAiImportText,
@@ -25,7 +26,7 @@ import {
   Users, Calendar, Clock, DollarSign, ArrowRight, ShieldCheck, FileText, ChevronRight, MessageSquareCode,
   AtSign, Phone, Layers, ExternalLink, MapPin, Video, MessageCircle, Smartphone, UserPlus, Loader2, ClipboardPaste
 } from 'lucide-react';
-import { isWhatsAppUsername, formatContactDisplay } from '../utils/phoneUtils';
+import { isWhatsAppUsername, formatContactDisplay, resolveGroupInviteLink } from '../utils/phoneUtils';
 import { Group, Student } from '../types';
 import { contactsSyncService } from '../services/contactsSyncService';
 import { NewGroupContactsPromptModal } from './NewGroupContactsPromptModal';
@@ -190,7 +191,7 @@ export const AiImportModal: React.FC<AiImportModalProps> = ({
           pricePerSession,
           zoomLink: group.type === 'online' ? (group.zoom_link || '') : undefined,
           address: group.type === 'offline' ? (group.address || '') : undefined,
-          whatsAppGroupLink: group.whatsapp_link || '',
+          whatsAppGroupLink: resolveGroupInviteLink(group.whatsapp_link),
           color
         }, { silent: true });
       }
@@ -284,15 +285,17 @@ export const AiImportModal: React.FC<AiImportModalProps> = ({
   };
 
   return (
-    <div 
-      onClick={handleClose} 
-      className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-xs flex items-end sm:items-center justify-center pt-[max(24px,env(safe-area-inset-top,24px))] overflow-y-auto font-sans p-0 sm:p-4 pb-0"
+    <DrillInPageShell
+      pageId="ai-import"
+      title={language === 'ar' ? 'استيراد بالذكاء الاصطناعي' : t('auto_import_group_students_ai_te')}
+      onBack={handleClose}
+      backLabel={_t('رجوع', 'Back', 'Zurück')}
+      width="wide"
     >
       <div 
         onClick={(e) => e.stopPropagation()} 
-        className="bg-surface border border-surface-border rounded-t-[28px] sm:rounded-2xl pb-safe-bottom sm:pb-0 mb-0 w-full max-w-3xl shadow-2xl overflow-hidden animate-scale-up flex flex-col max-h-[92vh]"
+        className="bg-surface w-full flex-1 min-h-0 overflow-hidden flex flex-col"
       >
-        <div data-sheet-handle className="w-12 h-1.5 bg-slate-200 dark:bg-slate-800 rounded-full mx-auto mt-2.5 mb-1 sm:hidden shrink-0" />
         
         {/* Header */}
         <div className="bg-surface-hover/30 border-b border-surface-border px-3.5 py-2.5 sm:p-4 text-text-main flex items-center justify-between shrink-0">
@@ -317,12 +320,6 @@ export const AiImportModal: React.FC<AiImportModalProps> = ({
               </p>
             </div>
           </div>
-          <button 
-            onClick={handleClose} 
-            className="text-text-muted hover:text-text-main hover:bg-surface-hover p-1 sm:p-1.5 rounded-lg transition-colors cursor-pointer shrink-0"
-          >
-            <X className="w-4 h-4 sm:w-5 sm:h-5" />
-          </button>
         </div>
 
         {/* Modal Body */}
@@ -928,7 +925,7 @@ export const AiImportModal: React.FC<AiImportModalProps> = ({
           }}
         />
       )}
-    </div>
+    </DrillInPageShell>
   );
 };
 

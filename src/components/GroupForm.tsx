@@ -6,6 +6,7 @@ import { Video, MapPin, DollarSign, Calendar, Sparkles, Repeat, Check, Info } fr
 import { isGroupPerLesson, resolveDefaultGrade } from '../utils/lessonUtils';
 import { getCurrentAlternatingWeek, biweeklyStartsThisWeek } from '../utils/scheduleUtils';
 import { detectMeetingLinkPlatform, getGroupOnlinePlatform } from '../utils/groupPlatformUtils';
+import { resolveGroupInviteLink } from '../utils/phoneUtils';
 
 export interface GroupFormData {
   name: string;
@@ -131,6 +132,16 @@ export const GroupForm: React.FC<GroupFormProps> = ({ initialData, onSubmit, isE
       setNoDaysAck(true);
       return;
     }
+    // Review20 pass2 #3: a non-empty WhatsApp group link must be a real
+    // chat.whatsapp.com invite — never save an arbitrary URL as the group.
+    if (whatsAppGroupLink.trim() && !resolveGroupInviteLink(whatsAppGroupLink)) {
+      setFormError(_t(
+        'رابط جروب واتساب غير صالح — لازم يكون رابط دعوة chat.whatsapp.com. لم يُحفظ شيء.',
+        'Invalid WhatsApp group link — it must be a chat.whatsapp.com invite link. Nothing was saved.',
+        'Ungültiger WhatsApp-Gruppenlink – es muss ein chat.whatsapp.com-Einladungslink sein. Nichts wurde gespeichert.'
+      ));
+      return;
+    }
     setFormError(null);
 
     const isPerLesson = paymentCycle === 'per_lesson';
@@ -162,7 +173,7 @@ export const GroupForm: React.FC<GroupFormProps> = ({ initialData, onSubmit, isE
       address,
       color,
       lessonDurationMinutes: Number(lessonDurationMinutes),
-      whatsAppGroupLink
+      whatsAppGroupLink: resolveGroupInviteLink(whatsAppGroupLink)
     });
   };
 

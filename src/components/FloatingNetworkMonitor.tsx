@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useApp } from '../context/AppContext';
 import { networkMonitorService, NetworkMetrics, ConnectionQuality } from '../services/networkMonitorService';
+import { useDrillInPagesOpen } from '../shared/deferredTabSwitch';
 import { Activity, Wifi, WifiOff, X, ArrowUpRight, ArrowDownRight, RefreshCw, Zap } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 
@@ -8,6 +9,17 @@ export const FloatingNetworkMonitor: React.FC = () => {
   const { activeLessonSession, language, _t } = useApp();
   const [metrics, setMetrics] = useState<NetworkMetrics>(() => networkMonitorService.getMetrics());
   const [showPopover, setShowPopover] = useState(false);
+  // Pass6 P3-1: hidden while a drill-in page is open — the fixed
+  // z-9999 pill used to paint over the z-[45] lesson-control page
+  // inert (shell background isolation), a dead tappable-looking
+  // target covering the page corner for the whole online lesson.
+  // Stays mounted (metrics keep updating, drag position survives),
+  // only renders null; an open popover closes so it cannot
+  // reappear stale when the page closes.
+  const pageOpen = useDrillInPagesOpen();
+  useEffect(() => {
+    if (pageOpen) setShowPopover(false);
+  }, [pageOpen]);
   const isArabic = language === 'ar';
 
   // Draggable position coordinates (default: top-right or top-left with safe margins)
@@ -69,8 +81,10 @@ export const FloatingNetworkMonitor: React.FC = () => {
     };
   }, [showPopover]);
 
-  // Only show the floating ping badge when an ONLINE lesson session is currently active/started
-  if (!isOnlineSession) {
+  // Only show the floating ping badge when an ONLINE lesson session
+  // is currently active/started, and never over a drill-in page
+  // (pass6 P3-1 — see pageOpen above).
+  if (!isOnlineSession || pageOpen) {
     return null;
   }
 

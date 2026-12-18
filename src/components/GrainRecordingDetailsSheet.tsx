@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { DrillInPageShell } from '../shared/components/DrillInPageShell';
 import {
   X,
   ExternalLink,
@@ -144,19 +145,18 @@ export const GrainRecordingDetailsSheet: React.FC<GrainRecordingDetailsSheetProp
   const unavailableText = tr('غير متاح في هذا التسجيل', 'Unavailable', 'Nicht verfügbar');
 
   return (
-    <div
-      className="fixed inset-0 z-[60] bg-black/55 backdrop-blur-[2px] flex items-end md:items-center justify-center p-0 md:p-4"
-      onClick={onClose}
-      role="dialog"
-      aria-modal="true"
-      aria-label={entry.title}
+    <DrillInPageShell
+      pageId="recording-details"
+      title={entry.title}
+      onBack={onClose}
+      backLabel={tr('رجوع', 'Back', 'Zurück')}
+      width="narrow"
     >
       <div
-        className="w-full md:max-w-2xl max-h-[92dvh] md:max-h-[88vh] rounded-t-3xl md:rounded-2xl bg-surface border-t md:border border-surface-border shadow-2xl flex flex-col overflow-hidden"
+        className="w-full flex-1 min-h-0 bg-surface flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Mobile grab handle */}
-        <div data-sheet-handle className="md:hidden w-10 h-1 bg-surface-border rounded-full mx-auto mt-2.5 mb-1 shrink-0" />
 
         {/* Sticky Sheet Header */}
         <div className="px-4 sm:px-5 py-3 border-b border-surface-border flex items-start justify-between gap-3 shrink-0">
@@ -172,14 +172,6 @@ export const GrainRecordingDetailsSheet: React.FC<GrainRecordingDetailsSheetProp
                 : ` · ${tr('مقطع واحد', '1 segment', '1 Segment')}`}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label={tr('إغلاق التفاصيل', 'Close details', 'Details schließen')}
-            className="min-h-[44px] min-w-[44px] -me-2 -mt-1 flex items-center justify-center rounded-xl text-text-muted hover:text-text-main hover:bg-surface-hover cursor-pointer transition-colors shrink-0"
-          >
-            <X className="w-5 h-5" />
-          </button>
         </div>
 
         {/* Scrollable Details Body */}
@@ -722,6 +714,6 @@ export const GrainRecordingDetailsSheet: React.FC<GrainRecordingDetailsSheetProp
           </div>
         </div>
       </div>
-    </div>
+    </DrillInPageShell>
   );
 };

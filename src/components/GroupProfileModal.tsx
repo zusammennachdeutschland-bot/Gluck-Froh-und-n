@@ -1,4 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { DrillInPageShell } from '../shared/components/DrillInPageShell';
+import { escapeBelongsToOverlayOverPage } from '../shared/backNavigation';
 import { useApp } from '../context/AppContext';
 import { Group, Lesson, Student, ScheduleRecurrence } from '../types';
 import { 
@@ -13,11 +15,13 @@ import { GroupForm, GroupFormData } from './GroupForm';
 import { AddStudentModal } from './AddStudentModal';
 import { StudentProfileModal } from './StudentProfileModal';
 import { getGroupCycleInfo, isGroupPerLesson, getLessonSessionNumber, compareLessonsChronologically, computeStartingSessionNumberForTargetLesson } from '../utils/lessonUtils';
-import { buildWhatsAppUrl, whatsAppLinkTarget, openWhatsAppUrl, buildWhatsAppGroupUrl } from '../utils/phoneUtils';
+import { buildWhatsAppUrl, whatsAppLinkTarget, openWhatsAppUrl, buildWhatsAppGroupUrl, copyTextThenOpenWhatsApp } from '../utils/phoneUtils';
+import { resolveGroupInviteLink } from '../utils/reportCardShare';
 import { isLikelyFemaleStudent } from '../utils/genderUtils';
 import { transliterateArabicNameToEnglish } from '../utils/nameUtils';
 import { GroupWeeklySessionsPanel } from './GroupWeeklySessionsPanel';
 import { inAppConfirm, inAppToast } from '../shared/inAppDialog';
+import { useLocalToast } from '../shared/useLocalToast';
 
 interface GroupProfileModalProps {
   group: Group;
@@ -52,7 +56,8 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
   const [showFullAddStudentModal, setShowFullAddStudentModal] = useState(false);
   const [existingStudentSearch, setExistingStudentSearch] = useState('');
   const [isSubmittingStudent, setIsSubmittingStudent] = useState(false);
-  const [studentActionSuccess, setStudentActionSuccess] = useState<string | null>(null);
+  // Pass9 P3-5: sequenced toast + persistent live region.
+  const { toastMsg: studentActionSuccess, showToast: showStudentActionSuccess } = useLocalToast(3000);
   const [selectedStudentForProfile, setSelectedStudentForProfile] = useState<Student | null>(null);
 
   // Lock body scroll while modal is active and handle Escape key
@@ -63,7 +68,9 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
     const handleKeyDown = (e: KeyboardEvent) => {
       // S7-70: while a student profile is stacked on top, Escape belongs
       // to it alone — closing the group too would lose the context.
-      if (e.key === 'Escape' && !selectedStudentForProfile) {
+      // Pass8 P3-1: same visible-modal guard as the student page.
+      if (e.key === 'Escape' && !selectedStudentForProfile
+        && !escapeBelongsToOverlayOverPage()) {
         onClose();
       }
     };
@@ -89,13 +96,16 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
     return Boolean(r1 || r2);
   });
 
-  const handleCopyLink = (lesson: Lesson, link: string) => {
-    navigator.clipboard.writeText(link);
+  const handleCopyLink = async (lesson: Lesson, link: string) => {
+    try { await navigator.clipboard.writeText(link); } catch {
+      inAppToast(_t('تعذّر النسخ — انسخ الرابط يدوياً.', 'Copy failed — please copy the link manually.', 'Kopieren fehlgeschlagen – bitte Link manuell kopieren.'));
+      return;
+    }
     setCopiedLessonId(`${lesson.id}_${link}`);
     setTimeout(() => setCopiedLessonId(null), 2000);
   };
 
-  const handleShareRecordingWhatsApp = (lesson: Lesson) => {
+  const handleShareRecordingWhatsApp = async (lesson: Lesson) => {
     const r1 = lesson.recordingLink?.trim() || lesson.report?.recordingLink?.trim();
     const r2 = lesson.recordingLink2?.trim() || lesson.report?.recordingLink2?.trim();
     
@@ -125,15 +135,17 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
       msg += _t(`🎥 *رابط تسجيل الحصة:* ${r2}\n`, `🎥 *Lesson Recording Link:* ${r2}\n`, `🎥 *Aufnahmelink:* ${r2}\n`);
     }
 
-    if (group.whatsAppGroupLink) {
-      // S8-82: a WhatsApp group invite link cannot prefill text — copy
-      // the message first so it can be pasted into the group.
-      void navigator.clipboard?.writeText(msg).then(() => {
-        inAppToast(_t('تم نسخ نص التسجيل — الصقه في مجموعة واتساب', 'Recording message copied — paste it into the WhatsApp group', 'Nachricht kopiert — in der WhatsApp-Gruppe einfügen'));
-      }).catch(() => {
-        inAppToast(_t('تعذر نسخ النص — انسخه يدوياً قبل الإرسال', 'Could not copy the message — copy it manually before sending', 'Nachricht konnte nicht kopiert werden'));
-      });
-      openWhatsAppUrl(buildWhatsAppGroupUrl(group.whatsAppGroupLink));
+    const validGroupLink = group.whatsAppGroupLink ? resolveGroupInviteLink(group.whatsAppGroupLink.trim()) : '';
+    if (group.whatsAppGroupLink && !validGroupLink) {
+      inAppToast(_t('رابط مجموعة واتساب المحفوظ غير صالح — صحّحه أولاً. لم يُفتح شيء.', 'The saved WhatsApp group link is invalid — fix it first. Nothing was opened.', 'Der gespeicherte WhatsApp-Gruppenlink ist ungültig – bitte zuerst korrigieren. Nichts wurde geöffnet.'));
+      return;
+    }
+    if (validGroupLink) {
+      // Review20 #9: open only after the copy succeeds.
+      const opened = await copyTextThenOpenWhatsApp(msg, buildWhatsAppGroupUrl(validGroupLink));
+      inAppToast(opened
+        ? _t('تم نسخ نص التسجيل — الصقه في مجموعة واتساب', 'Recording message copied — paste it into the WhatsApp group', 'Nachricht kopiert — in der WhatsApp-Gruppe einfügen')
+        : _t('تعذر نسخ النص — انسخه يدوياً قبل الإرسال. لم يُفتح شيء.', 'Could not copy the message — copy it manually before sending. Nothing was opened.', 'Nachricht konnte nicht kopiert werden. Nichts wurde geöffnet.'));
     } else {
       window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, '_blank');
     }
@@ -176,7 +188,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
     : (group.startingSessionNumber || 1);
 
   const [selectedUpcomingCycleNumber, setSelectedUpcomingCycleNumber] = useState<number>(detectedNextSessionNum);
-  const [cycleUpdateSuccessMsg, setCycleUpdateSuccessMsg] = useState<string | null>(null);
+  const { toastMsg: cycleUpdateSuccessMsg, showToast: showCycleUpdateSuccess } = useLocalToast(4000);
 
   useEffect(() => {
     setSelectedUpcomingCycleNumber(detectedNextSessionNum);
@@ -195,12 +207,11 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
       });
     }
 
-    setCycleUpdateSuccessMsg(_t(
+    showCycleUpdateSuccess(_t(
       `✓ تم حفظ وضبط الحصة القادمة برقم (${chosenNum} من ${cycleTotalSessions}) وتحديث كافة مواعيد المجموعة بنجاح`,
       `✓ Set upcoming session to (${chosenNum}/${cycleTotalSessions}) and updated all group lessons`,
       `✓ Nächste Sitzung auf (${chosenNum}/${cycleTotalSessions}) gesetzt`
-    ));
-    setTimeout(() => setCycleUpdateSuccessMsg(null), 4000);
+    ), 4000);
   };
 
   const handleAddNewStudentToGroup = (e: React.FormEvent) => {
@@ -245,9 +256,8 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
       setNewStudentPhone('');
       setNewStudentCertName('');
       setShowAddStudentSection(false);
-      setStudentActionSuccess(_t(`تمت إضافة الطالب ${trimmedName} بنجاح إلى المجموعة وبيانات البرنامج!`, `Student ${trimmedName} added successfully!`, `Schüler ${trimmedName} erfolgreich hinzugefügt!`));
+      showStudentActionSuccess(_t(`تمت إضافة الطالب ${trimmedName} بنجاح إلى المجموعة وبيانات البرنامج!`, `Student ${trimmedName} added successfully!`, `Schüler ${trimmedName} erfolgreich hinzugefügt!`), 3500);
       /* confetti removed */
-      setTimeout(() => setStudentActionSuccess(null), 3500);
     } catch (err) {
       console.error(err);
     } finally {
@@ -260,9 +270,8 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
     if (!student) return;
 
     moveStudent(studentId, group.id); // S8-77: official move logic (history/pricing/portal)
-    setStudentActionSuccess(_t(`تم ضم الطالب ${student.name} إلى المجموعة!`, `Student ${student.name} assigned to group!`, `Schüler ${student.name} zugewiesen!`));
+    showStudentActionSuccess(_t(`تم ضم الطالب ${student.name} إلى المجموعة!`, `Student ${student.name} assigned to group!`, `Schüler ${student.name} zugewiesen!`), 3000);
     /* confetti removed */
-    setTimeout(() => setStudentActionSuccess(null), 3000);
   };
 
   const handleRemoveStudentFromGroup = async (studentId: string, studentName: string) => {
@@ -272,8 +281,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
       `Möchten Sie ${studentName} aus dieser Gruppe entfernen?`
     ))) {
       moveStudent(studentId, ''); // S8-77/S8-78: explicit no-group via move logic
-      setStudentActionSuccess(_t(`تمت إزالة ${studentName} من المجموعة.`, `${studentName} removed from group.`, `${studentName} entfernt.`));
-      setTimeout(() => setStudentActionSuccess(null), 2500);
+      showStudentActionSuccess(_t(`تمت إزالة ${studentName} من المجموعة.`, `${studentName} removed from group.`, `${studentName} entfernt.`), 2500);
     }
   };
 
@@ -320,7 +328,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
       address: data.type === 'offline' ? data.address : undefined,
       color: data.color,
       lessonDurationMinutes: Number(data.lessonDurationMinutes),
-      whatsAppGroupLink: data.whatsAppGroupLink.trim()
+      whatsAppGroupLink: resolveGroupInviteLink(data.whatsAppGroupLink)
     };
 
     updateGroup(group.id, updatedGroupData);
@@ -333,22 +341,21 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
   };
 
   return (
-    <div
-      role="dialog"
-      data-modal="true"
-      onTouchStart={(e) => e.stopPropagation()}
-      onTouchMove={(e) => e.stopPropagation()}
-      onTouchEnd={(e) => e.stopPropagation()}
-      style={{ overscrollBehaviorY: 'contain' }}
-      className="fixed inset-0 z-[60] bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center pt-[max(24px,env(safe-area-inset-top,24px))] p-0 sm:p-4 pb-0 overscroll-contain"
+    <DrillInPageShell
+      pageId="group-profile"
+      title={_t('ملف المجموعة', 'Group Profile', 'Gruppenprofil')}
+      onBack={onClose}
+      backLabel={_t('رجوع', 'Back', 'Zurück')}
+      width="wide"
     >
       <div
         onTouchStart={(e) => e.stopPropagation()}
         onTouchMove={(e) => e.stopPropagation()}
         onTouchEnd={(e) => e.stopPropagation()}
-        className="bg-surface border border-surface-border rounded-t-[28px] sm:rounded-2xl pb-safe-bottom sm:pb-0 mb-0 w-full max-w-lg shadow-2xl overflow-hidden animate-scale-up flex flex-col max-h-[90vh] overscroll-contain"
+        className="bg-surface w-full flex-1 min-h-0 overflow-hidden flex flex-col overscroll-contain"
       >
-        <div data-sheet-handle className="w-12 h-1.5 bg-slate-200 dark:bg-slate-800 rounded-full mx-auto mt-2.5 mb-1 sm:hidden shrink-0" />
+        <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">{cycleUpdateSuccessMsg ?? ''}</div>
+        <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">{studentActionSuccess ?? ''}</div>
         
         {/* Chic Modern Header (No harsh blue bar!) */}
         <div className="bg-surface dark:bg-slate-900 border-b border-surface-border px-3.5 pt-2 pb-3 sm:px-5 sm:pt-3 sm:pb-3.5 shrink-0 space-y-2.5">
@@ -370,7 +377,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
               {/* Title & Group Category */}
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
-                  <h2 className="text-sm sm:text-base font-black text-text-main truncate tracking-tight">
+                  <h2 dir="auto" title={group.name} className="text-sm sm:text-base font-black text-text-main line-clamp-2 break-words text-start tracking-tight min-w-0">
                     {group.name}
                   </h2>
                   <span className="text-[9.5px] sm:text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-primary-soft text-primary border border-primary-border/60 shrink-0">
@@ -387,7 +394,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
 
             {/* Actions: WhatsApp shortcut if link exists + Elegant Close */}
             <div className="flex items-center gap-1 shrink-0">
-              {group.whatsAppGroupLink && (
+              {resolveGroupInviteLink(group.whatsAppGroupLink) && (
                 <a
                   href={buildWhatsAppGroupUrl(group.whatsAppGroupLink)}
                   target={whatsAppLinkTarget(buildWhatsAppGroupUrl(group.whatsAppGroupLink))}
@@ -399,14 +406,6 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
                   <span className="hidden sm:inline">{_t('جروب واتساب', 'WhatsApp', 'WhatsApp')}</span>
                 </a>
               )}
-              <button
-                type="button"
-                onClick={onClose}
-                className="p-1.5 sm:p-2 rounded-xl text-text-muted hover:text-text-main hover:bg-surface-hover dark:hover:bg-slate-800 transition-colors cursor-pointer"
-                title={_t('إغلاق', 'Close', 'Schließen')}
-              >
-                <X className="w-4 h-4 sm:w-5 sm:h-5" />
-              </button>
             </div>
           </div>
 
@@ -824,7 +823,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
                                   className="p-2 bg-surface hover:bg-surface-hover rounded-xl border border-surface-border text-xs flex items-center justify-between gap-2 transition-all"
                                 >
                                   <div className="min-w-0">
-                                    <p className="font-bold text-text-main truncate">{s.name}</p>
+                                    <p dir="auto" title={s.name} className="font-bold text-text-main line-clamp-2 break-words text-start">{s.name}</p>
                                     <p className="text-[10px] text-text-muted truncate">
                                       {s.parentPhone} • {currentGrp ? currentGrp.name : _t('بدون مجموعة', 'No group', 'Keine Gruppe')}
                                     </p>
@@ -1272,6 +1271,6 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
           onClose={() => setSelectedStudentForProfile(null)}
         />
       )}
-    </div>
+    </DrillInPageShell>
   );
 };

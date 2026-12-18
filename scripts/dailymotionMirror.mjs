@@ -120,6 +120,7 @@ import {
   getMirror,
   writeMirror,
   isRemovedMirrorDoc,
+  isStandardizedMirrorTitle,
   initFirestore
 } from './grainMirrorCommon.mjs';
 
@@ -1056,6 +1057,11 @@ export async function runDailymotionFlow({
         }
         await deleteDmProviderEntry(db, FieldValue, rec.id);
         retracted++;
+        continue;
+      }
+      if (!isStandardizedMirrorTitle(rec.grainTitle || rec.title)) {
+        log(`Ignoring ${rec.id} ("${rec.title}" part ${rec.part}) — nonstandard title, no Dailymotion upload or playlist`);
+        skippedMirrored++;
         continue;
       }
       if (isCompleteDmMirror(mirror)) {

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="de">
+<html lang="ar" dir="rtl">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
@@ -53,6 +53,18 @@
       // in dark mode (white status bar flash), and a custom hex only set
       // --primary/--primary-soft, leaving blue --primary-text/hover/fg.
       try {
+        // Language/dir before first paint (default Arabic RTL): the
+        // skeleton used to paint LTR lang=de until React mounted.
+        var lang = (localStorage.getItem('dl_language') || '').replace(/^"|"$/g, '');
+        if (['ar', 'en', 'de'].indexOf(lang) < 0) {
+          try {
+            var prof = JSON.parse(localStorage.getItem('dl_profile') || 'null');
+            if (prof && ['ar', 'en', 'de'].indexOf(prof.language) >= 0) lang = prof.language;
+          } catch (e2) {}
+        }
+        if (['ar', 'en', 'de'].indexOf(lang) < 0) lang = 'ar';
+        document.documentElement.setAttribute('lang', lang);
+        document.documentElement.setAttribute('dir', lang === 'ar' ? 'rtl' : 'ltr');
         var t = (localStorage.getItem('dl_theme') || '').replace(/^"|"$/g, '');
         var a = (localStorage.getItem('dl_accent_color') || '').replace(/^"|"$/g, '');
         var r = document.documentElement;

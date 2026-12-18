@@ -267,6 +267,8 @@ def _positive_part(value) -> int | None:
     return None
 
 
+
+
 def parse_part_marker(title: str) -> int | None:
     """The part number when the title carries the part suffix
     " – {date} – الجزء الأول/الثاني/الثالث/N" (either dash variant —
@@ -321,27 +323,71 @@ def find_part_siblings(recording: Recording, all_recordings: list[Recording]) ->
     ]
 
 
-def parse_group_name_from_title(title: str) -> str:
-    """Group name from the standardized Grain title "{Weekday} - {HH:mm} -
-    {GroupName}": everything after the second " - ". A bare Grain title
-    carries no suffix at all; the " – {date} – {part}" suffix (either
-    dash variant) appears only on the video titles the YouTube/
-    Dailymotion mirrors build, which surface again in seeded mirror
-    docs — the suffix is stripped so part 1 and part 2 of one lesson —
-    and every lesson of the group — resolve to the same group name
-    (one private channel per group). A group name itself never contains
-    either dash separator. '' when the title does not follow the pattern
-    (the channel is then never guessed)."""
-    parts = _normalize_dashes(title).split(" - ")
-    if len(parts) < 3:
-        return ""
-    group = " - ".join(parts[2:]).strip()
-    return group.split(" – ")[0].strip()
+_BAD_GROUP_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}|\d{2}\.\d{2}\.\d{4}")
 
+
+_STANDARDIZED_WEEKDAYS = (
+    "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday",
+    "Saturday", "Sonntag", "Montag", "Dienstag", "Mittwoch",
+    "Donnerstag", "Freitag", "Samstag",
+)
+_STANDARDIZED_TITLE_RE = re.compile(
+    r"^(" + "|".join(_STANDARDIZED_WEEKDAYS) +
+    r")\s*-\s*(\d{1,2}):(\d{2})\s*-\s*(.+)$",
+    re.IGNORECASE,
+)
+
+
+def _strip_mirror_title_suffix(title: str) -> str:
+    clean = _normalize_dashes(title).strip()
+    clean = re.sub(
+        r"\s+–\s+\d{4}-\d{2}-\d{2}(\s+–\s+الجزء\s+\S+)?$",
+        "", clean,
+    )
+    clean = re.sub(r"\s+–\s+الجزء\s+\S+$", "", clean)
+    return clean.strip()
+
+
+def parse_standardized_title(title: str) -> tuple[str, str, str] | None:
+    """(weekday, HH:mm, group) only for the app's standardized title.
+
+    Abdo's rule (2026-12-17): bare names and every other nonstandard
+    Grain title are terminally ignored by the mirrors — no Telegram
+    upload, no channel guess, and no repeated held/retry queue entry.
+    A decorated mirror-doc title counts only when removing its
+    date/part suffix leaves the exact standardized base title.
+    """
+    match = _STANDARDIZED_TITLE_RE.match(_strip_mirror_title_suffix(title))
+    if not match:
+        return None
+    hour, minute = int(match.group(2)), int(match.group(3))
+    group = match.group(4).strip()
+    if hour > 23 or minute > 59 or not group:
+        return None
+    if "الجزء" in group or _BAD_GROUP_DATE_RE.search(group):
+        return None
+    return (match.group(1), f"{hour:02d}:{minute:02d}", group)
+
+
+def is_standardized_title(title: str) -> bool:
+    return parse_standardized_title(title) is not None
+
+
+def parse_group_name_from_title(title: str) -> str:
+    parsed = parse_standardized_title(title)
+    return parsed[2] if parsed else ""
 
 def normalize_name(name: str) -> str:
-    return re.sub(r"\s+", " ", str(name or "").strip().lower())
+    return re.sub(r"\s+", " ", re.sub(r"[_-]+", " ", str(name or "").strip().lower()))
 
+
+def resolve_schedule_entry(group_name: str, schedule_view: dict):
+    """Exact normalized schedule match only. Near-spelling guesses were
+    removed with bare-name acceptance: a nonstandard title is ignored,
+    and a standardized title must name its group exactly (normalization
+    only folds case, underscores/hyphens and repeated spaces)."""
+    key = normalize_name(group_name)
+    return schedule_view.get(key) if key else None
 
 def sibling_key(group_name: str, start_datetime: str) -> tuple[str, str] | None:
     """(normalized group name, Cairo date) — the lesson identity shared by
@@ -357,8 +403,6 @@ def sibling_key(group_name: str, start_datetime: str) -> tuple[str, str] | None:
         return None
     return (group, day)
 
-
-_BAD_GROUP_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}|\d{2}\.\d{2}\.\d{4}")
 
 
 def _is_bad_group_name(name: str) -> bool:
@@ -919,7 +963,8 @@ def confirm_session(
 ) -> tuple[str, str]:
     """CALENDAR/ZOOM-AWARE trigger. Returns (decision, reason).
     Decisions: 'confirmed' (upload), 'not-ready' (skip quietly this run),
-    'held' (do not upload; write a held state so the hold is visible).
+    'held' (standardized title awaiting schedule proof), and 'ignored'
+    (bare/nonstandard title: terminal, never enters the upload queue).
 
     A Grain recording existing at all IS evidence a meeting ran — the
     schedule/Zoom check below is the guard that places the video in the
@@ -929,9 +974,8 @@ def confirm_session(
         SLOT_TOLERANCE_MINUTES -> confirmed (see slot_matches()).
       - Group has NO snapshot yet (brand-new group) -> confirmed, the
         Grain title is authoritative until the first snapshot lands.
-      - Group name still carries a date/part suffix (the title parsers
-        failed to strip it) -> held (bad-group-parse); a suffix-shaped
-        group name is never a real group (live run #7 phantom channel).
+      - Bare/nonstandard title -> ignored (nonstandard-title), even with
+        Zoom evidence: only the app's standardized title is eligible.
       - Group HAS snapshots but neither Zoom nor slot matches -> held.
         Typical causes: the group was renamed (snapshots still carry the
         old name), or a stray meeting. Nothing is uploaded to a wrong
@@ -942,16 +986,15 @@ def confirm_session(
         those entries carry no time, so this is date-level, not a slot
         match).
     """
+    parsed = parse_standardized_title(recording.title)
+    if parsed is None:
+        return ("ignored", "nonstandard-title")
     if not session_ended(recording, now):
         return ("not-ready", "session-not-ended")
-    if not recording.group_name:
-        return ("held", "no-group-in-title")
-    if _is_bad_group_name(recording.group_name):
-        # Defense in depth (live run #7): a group name that still
-        # carries a date/part suffix is a parser failure, never a real
-        # group — confirming it would create a phantom channel.
-        return ("held", "bad-group-parse")
-    entry = schedule_view.get(normalize_name(recording.group_name))
+    group_name = recording.group_name or parsed[2]
+    if _is_bad_group_name(group_name):
+        return ("ignored", "nonstandard-title")
+    entry = resolve_schedule_entry(group_name, schedule_view)
     if entry is not None and entry.ambiguous:
         # S7-19: two groups share this name; snapshots carry no Zoom
         # id to prove ownership, so never guess a channel.
@@ -977,14 +1020,12 @@ def hold_detail(recording: Recording, schedule_view: dict[str, GroupSchedule], r
     of a bare reason. Contains only a weekday/time and slot list — never
     links, ids or secrets (log() sanitizes anyway)."""
     if reason == "schedule-unconfirmed":
-        entry = schedule_view.get(normalize_name(recording.group_name))
+        entry = resolve_schedule_entry(recording.group_name, schedule_view)
         weekday, hhmm = cairo_weekday_time(recording.start_datetime)
         slots = sorted(entry.slots) if entry else []
         return f"recorded {weekday or '?'} {hhmm or '?'} vs slots {slots}"
-    if reason == "no-group-in-title":
-        return f"title {recording.title!r} carries no group"
-    if reason == "bad-group-parse":
-        return f"group name {recording.group_name!r} still carries a date/part suffix"
+    if reason == "nonstandard-title":
+        return f"title {recording.title!r} is not standardized"
     return ""
 
 
@@ -1395,7 +1436,13 @@ class TelegramGateway:
     async def rename_channel(self, channel_id: int, title: str) -> None:
         from telethon.tl.functions.channels import EditTitleRequest
 
-        await self._client(EditTitleRequest(self._peer(channel_id), title))
+        try:
+            await self._client(EditTitleRequest(self._peer(channel_id), title))
+        except Exception as e:
+            # Already that title (live 2026-12-17): a no-op, not a failure.
+            if "not modified" in str(e).lower() or "CHAT_NOT_MODIFIED" in str(e):
+                return
+            raise
 
     async def set_channel_photo(self, channel_id: int, photo_path: str) -> None:
         """Set the channel photo to the teacher's logo. The file is
@@ -1573,7 +1620,7 @@ def group_key_for(recording: Recording, schedule_view: dict[str, GroupSchedule])
     for a brand-new group). A later snapshot publish upgrades the doc:
     the runner copies the name-keyed doc to the groupId key once, then
     keeps using the groupId key."""
-    entry = schedule_view.get(normalize_name(recording.group_name))
+    entry = resolve_schedule_entry(recording.group_name, schedule_view)
     if entry is not None and entry.group_id:
         return entry.group_id
     return "name:" + slugify_group_key(recording.group_name)
@@ -1602,7 +1649,7 @@ class TelegramMirrorRunner:
         self._recent_mirrors_cache: list[dict] | None = None
         self.counts = {
             "listed": 0, "confirmed": 0, "uploaded": 0, "skipped": 0,
-            "held": 0, "failed": 0, "channels_created": 0, "invites_created": 0,
+            "held": 0, "ignored": 0, "failed": 0, "channels_created": 0, "invites_created": 0,
             "photos_set": 0, "summaries_posted": 0, "folders_set": 0,
             "retracted": 0,
         }
@@ -1695,6 +1742,9 @@ class TelegramMirrorRunner:
                     if tg.get("status") == "complete" and is_telegram_message_link(
                         str(tg.get("url") or "")
                     ):
+                        continue
+                    if tg.get("status") == "ignored":
+                        # Terminal nonstandard title — never re-seed/retry.
                         continue
                     try:
                         start_dt = datetime.fromisoformat(start.replace("Z", "+00:00"))
@@ -2140,6 +2190,20 @@ class TelegramMirrorRunner:
         try:
             await self.gateway.add_channel_to_folder(channel_id, title)
         except Exception as e:
+            if "DIALOG_FILTERS_TOO_MUCH" in str(e):
+                # Account folder limit reached (live 2026-12-17): record
+                # once so later runs stop retrying/logging; upload is
+                # unaffected. Teacher frees a folder to re-enable.
+                log(f"Channel folder skipped for \"{group_name}\" — "
+                    "Telegram folder limit reached")
+                try:
+                    self.store.write_channel(group_key, {
+                        "folderSet": "limit",
+                        "updatedAt": self.store.server_timestamp(),
+                    })
+                except Exception:
+                    pass
+                return False
             log(f"Channel folder failed for \"{group_name}\" — upload continues: "
                 f"{sanitize_log_text(str(e))[:200]}")
             return False
@@ -2636,6 +2700,10 @@ class TelegramMirrorRunner:
                     log(f"Finalized {rec.id} — already uploaded, no re-upload")
                     await self._post_lesson_summary(rec, channel_id, report_view)
                 return
+        if tg.get("status") == "ignored":
+            log(f"Skip {rec.id} — nonstandard title already terminally ignored")
+            self.counts["ignored"] += 1
+            return
         if tg.get("status") == "blocked" and tg.get("blockedUntil"):
             try:
                 until = datetime.fromisoformat(str(tg["blockedUntil"]).replace("Z", "+00:00"))
@@ -2666,6 +2734,22 @@ class TelegramMirrorRunner:
 
         # --- calendar/Zoom-aware trigger ------------------------------------
         decision, reason = confirm_session(rec, schedule_view, now)
+        if decision == "ignored":
+            # Bare/nonstandard title: persist the terminal state once so
+            # the seed drops it forever; other recordings continue.
+            log(f"Ignore {rec.id} — nonstandard title; no channel, no upload, no retry")
+            self.counts["ignored"] += 1
+            if not self.dry_run:
+                providers["telegram"] = _preserve_summary_fields(
+                    telegram_provider_doc(
+                        "ignored", reason=reason,
+                        updated_at=self.store.server_timestamp(),
+                    ), tg)
+                self.store.write_mirror(rec.id, {
+                    **_mirror_seed_fields(rec),
+                    "providers": providers,
+                })
+            return
         if decision == "not-ready":
             log(f"Skip {rec.id} — session not ended yet ({reason})")
             self.counts["skipped"] += 1
@@ -2713,7 +2797,7 @@ class TelegramMirrorRunner:
         key = group_key_for(rec, schedule_view)
         key = self._adopt_channel_key(key, rec.group_name)
         channel_doc = self.store.get_channel(key)
-        entry = schedule_view.get(normalize_name(rec.group_name))
+        entry = resolve_schedule_entry(rec.group_name, schedule_view)
         just_created = False
         if channel_doc and channel_doc.get("channelId"):
             channel_id = int(channel_doc["channelId"])

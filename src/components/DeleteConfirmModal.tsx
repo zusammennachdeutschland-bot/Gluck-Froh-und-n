@@ -58,8 +58,14 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
               </p>
             </div>
           </div>
-          <button onClick={onClose} className="p-1 sm:p-1.5 text-text-muted hover:text-text-main transition-colors shrink-0">
-            <X className="w-4 h-4 sm:w-5 sm:h-5" />
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={_t('إغلاق', 'Close', 'Schließen')}
+            title={_t('إغلاق', 'Close', 'Schließen')}
+            className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-text-muted hover:text-text-main hover:bg-surface-hover transition-colors shrink-0 cursor-pointer"
+          >
+            <X className="w-5 h-5" />
           </button>
         </div>
 

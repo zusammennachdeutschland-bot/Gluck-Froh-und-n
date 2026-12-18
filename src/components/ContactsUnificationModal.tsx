@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { DrillInPageShell } from '../shared/components/DrillInPageShell';
 import { useApp } from '../context/AppContext';
 import { Student } from '../types';
 import { 
@@ -417,9 +418,16 @@ export const ContactsUnificationModal: React.FC<ContactsUnificationModalProps> =
   const canUseWebPicker = contactsSyncService.hasWebContactPicker();
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/60 backdrop-blur-xs">
+    <DrillInPageShell
+      pageId="contacts-unify"
+      title={_t('توحيد جهات الاتصال', 'Unify Contacts', 'Kontakte vereinheitlichen')}
+      onBack={onClose}
+      backLabel={_t('رجوع', 'Back', 'Zurück')}
+      width="wide"
+      dir={language === 'ar' ? 'rtl' : 'ltr'}
+    >
       <div 
-        className="w-full max-w-4xl max-h-[88dvh] sm:max-h-[85vh] bg-surface rounded-2xl shadow-2xl border border-surface-border flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-200"
+        className="w-full flex-1 min-h-0 bg-surface flex flex-col overflow-hidden"
         dir={language === 'ar' ? 'rtl' : 'ltr'}
       >
         {/* Header */}
@@ -459,12 +467,6 @@ export const ContactsUnificationModal: React.FC<ContactsUnificationModalProps> =
               className="p-2 rounded-xl text-text-muted hover:text-text-main hover:bg-surface-hover border border-surface-border transition-all cursor-pointer disabled:opacity-50"
             >
               <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin text-primary' : ''}`} />
-            </button>
-            <button
-              onClick={onClose}
-              className="p-2 rounded-xl text-text-muted hover:text-text-main hover:bg-surface-hover border border-surface-border transition-all cursor-pointer"
-            >
-              <X className="w-4 h-4" />
             </button>
           </div>
         </div>
@@ -1226,6 +1228,6 @@ export const ContactsUnificationModal: React.FC<ContactsUnificationModalProps> =
           </div>
         </div>
       </div>
-    </div>
+    </DrillInPageShell>
   );
 };
