@@ -282,7 +282,13 @@ check('dead public assets stripped from dist/OTA/APK/Electron', () => {
   for (const excl of ['!dist/logo.svg', '!dist/alsunLogo.svg', '!dist/assets/games/asset_provenance.json']) {
     assert.ok(pkg.build.files.includes(excl), `electron-builder files missing ${excl}`);
   }
+  // APK #688: verify script must not require stripped provenance in
+  // dist/android (only in source public/), else Build Web fails.
+  const verify = read('scripts/verify_no_aistudio_attachments.cjs');
+  assert.ok(verify.includes("f !== 'asset_provenance.json'"), 'verify must exclude provenance from build outputs');
+  assert.ok(verify.includes('BUILD_GAME_FILES'), 'verify build/android checks use BUILD_GAME_FILES');
 });
+
 
 check('Electron: GPU flags, atomic vault, bounded bodies, load failure, notification hang', () => {
   const main = read('electron/main.cjs');

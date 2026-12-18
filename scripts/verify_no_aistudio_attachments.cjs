@@ -146,7 +146,15 @@ function walkFiles(dirPath, skipDirs = new Set()) {
   return results;
 }
 
-function verifyRuntimeAssetsInDir(baseDir, label, requiredBrandFiles = REQUIRED_WEB_BRAND_FILES) {
+// asset_provenance.json is build metadata: required in source public/
+// (generator provenance record) but intentionally stripped from dist by
+// vite.config.ts, excluded from OTA/Electron, and pruned from Android
+// assets — requiring it in build outputs broke APK #688 Build Web.
+const BUILD_GAME_FILES = REQUIRED_GAME_FILES.filter(
+  (f) => f !== 'asset_provenance.json'
+);
+
+function verifyRuntimeAssetsInDir(baseDir, label, requiredBrandFiles = REQUIRED_WEB_BRAND_FILES, requiredGameFiles = REQUIRED_GAME_FILES) {
   let ok = true;
   if (!fs.existsSync(baseDir)) {
     console.error(`ERROR: Missing ${label} directory: ${path.relative(rootDir, baseDir)}`);
@@ -161,7 +169,7 @@ function verifyRuntimeAssetsInDir(baseDir, label, requiredBrandFiles = REQUIRED_
     }
   }
 
-  for (const gameFile of REQUIRED_GAME_FILES) {
+  for (const gameFile of requiredGameFiles) {
     const full = path.join(baseDir, 'assets', 'games', gameFile);
     if (!fs.existsSync(full) || fs.statSync(full).size === 0) {
       console.error(`ERROR: Missing or empty required game asset in ${label}: assets/games/${gameFile}`);
@@ -235,7 +243,7 @@ if (checkBuild) {
       failed = true;
     }
   }
-  if (!verifyRuntimeAssetsInDir(path.join(rootDir, 'dist'), 'dist/')) {
+  if (!verifyRuntimeAssetsInDir(path.join(rootDir, 'dist'), 'dist/', REQUIRED_WEB_BRAND_FILES, BUILD_GAME_FILES)) {
     failed = true;
   }
 }
@@ -252,7 +260,7 @@ if (checkAndroid) {
     console.error('ERROR: Node server bundle (server.cjs) must not be packaged inside Android assets.');
     failed = true;
   }
-  if (!verifyRuntimeAssetsInDir(androidPublicDir, 'android/app/src/main/assets/public/', REQUIRED_ANDROID_BRAND_FILES)) {
+  if (!verifyRuntimeAssetsInDir(androidPublicDir, 'android/app/src/main/assets/public/', REQUIRED_ANDROID_BRAND_FILES, BUILD_GAME_FILES)) {
     failed = true;
   }
 }
@@ -285,4 +293,4 @@ if (failed) {
   process.exit(1);
 }
 
-console.log('✅ Verified: No conversation attachments in workspace/builds, all 48 game assets + brand logo present, zero broken references.');
+console.log('✅ Verified: No conversation attachments in workspace/builds, all required game assets + brand logo present, zero broken references.');
