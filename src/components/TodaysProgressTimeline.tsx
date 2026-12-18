@@ -1288,6 +1288,16 @@ export const TodaysProgressTimeline: React.FC = () => {
                     <div className="flex items-center justify-between gap-1.5 min-w-0">
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5 min-w-0">
+                          {isOnlineLesson && (
+                            <span
+                              className="inline-flex items-center p-0.5 rounded text-primary shrink-0"
+                              data-lesson-mode="online"
+                              title={t('next_action_online')}
+                              aria-label={t('next_action_online')}
+                            >
+                              <Video className="w-3.5 h-3.5 shrink-0" />
+                            </span>
+                          )}
                           <h4 dir="auto" title={targetGroup ? targetGroup.name : (lesson.studentName || lesson.groupName || lesson.title)} className={`text-xs sm:text-[12.5px] font-bold line-clamp-2 break-words text-start leading-tight ${
                             isCompletedState
                               ? 'text-text-muted'
@@ -1299,16 +1309,6 @@ export const TodaysProgressTimeline: React.FC = () => {
                           }`}>
                             {targetGroup ? targetGroup.name : (lesson.studentName || lesson.groupName || lesson.title)}
                           </h4>
-                          {isOnlineLesson && (
-                            <span
-                              className="inline-flex items-center p-0.5 rounded text-primary shrink-0"
-                              data-lesson-mode="online"
-                              title={t('next_action_online')}
-                              aria-label={t('next_action_online')}
-                            >
-                              <Video className="w-3.5 h-3.5 shrink-0" />
-                            </span>
-                          )}
                         </div>
                       </div>
 
