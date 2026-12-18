@@ -57,7 +57,7 @@ ok('#24 parent-only contact');
 
 // #26/#10 invite links
 assert.equal(buildWhatsAppGroupUrl('https://chat.whatsapp.com/invite/AbCdEfGh12345678', { externalApp: true }),
-  'whatsapp://chat?code=AbCdEfGh12345678');
+  'https://web.whatsapp.com/accept?code=AbCdEfGh12345678');
 assert.equal(resolveGroupInviteLink('https://chat.whatsapp.com'), '');
 assert.equal(resolveGroupInviteLink('https://chat.whatsapp.com/invite/AbCdEfGh12345678'),
   'https://chat.whatsapp.com/invite/AbCdEfGh12345678');

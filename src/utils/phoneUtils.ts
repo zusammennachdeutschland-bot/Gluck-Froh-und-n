@@ -243,7 +243,7 @@ export function buildWhatsAppUrl(
 /**
  * Group invite link for opening: with the external app in play
  * (Electron, or web setting on) a chat.whatsapp.com invite becomes
- * whatsapp://chat?code=… (canonical form, no slash: ZapFast treats chat/?code= as a file path and errors 'Could not read file') so ZapFast opens the group; otherwise the
+ * https://web.whatsapp.com/accept?code=… — the whatsapp://chat scheme is not reliably handed to ZapFast on Abdo's PC (browser offers xdg-open, then Kio Client errors 'Could not read file whatsapp://chat/?code=…'), so group invites use the WhatsApp Web accept page, which opens the group directly; otherwise the
  * invite link is returned untouched. Anything that is not a valid
  * invite link is returned as-is (callers validate before opening).
  */
@@ -273,7 +273,7 @@ export function buildWhatsAppGroupUrl(
   if (!link) return '';
   if (!useExternalWhatsAppApp(options)) return link;
   const code = new URL(link).pathname.replace(/^\//, '').replace(/^invite\//i, '').replace(/\/+$/, '');
-  return `whatsapp://chat?code=${encodeURIComponent(code)}`;
+  return `https://web.whatsapp.com/accept?code=${encodeURIComponent(code)}`;
 }
 
 /** Review20 #14: a contact is only sendable when it is a plausible
