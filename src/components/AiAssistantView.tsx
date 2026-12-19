@@ -11,7 +11,7 @@ import {isMeetGroup} from '../utils/groupPlatformUtils';
 import {buildAssistantSnapshot,buildAssistantPrompt,parseAssistantReply,proactiveBriefing,boodyBadgeCount,normalizeMemory,applyMemory,learnFromUserText,localInstantAnswer,localReportDraft,cachedReplyStale,correctWeekdays,assistantCacheKey,isPaymentMessagesQuestion,looksLikePastedTransfer,summarizeDetectedTransfers,DEFAULT_BOODY_SOUL,localDate,type AssistantAction,type MemoryEntry,type ActionLogEntry} from '../utils/aiAssistant';
 import {capacitorSmsReader,localDetectionStore,scanTransferMessages,parsePastedSmsTextWithAi,ingestParsedTransfers,learnSenderMapping,markDetectedConfirmed,markDetectedDismissed,recordTransferAllocation,remainingTransferAllocations,confirmRemainderBlock,splitAmountAcrossCycles,suggestTransferAccountId,familyStudentsFor,transferChannelLabel,type DetectedTransfer} from '../services/autoPaymentDetectionService';
 import {calculateDuePaymentCycles,freshShareBundleSize} from '../utils/paymentUtils';
-import {BOODY_ROBOT_IMG,BOODY_PEEK_IMG} from '../assets/boodyRobot';
+import {BOODY_ROBOT_IMG,BOODY_PEEK_IMG,BOODY_PEEK_HANDS_IMG} from '../assets/boodyRobot';
 const MEM='gluck_assistant_memory';const SOUL='gluck_assistant_soul';const HIST='gluck_assistant_history';const LOG='gluck_assistant_log';const CACHE='gluck_assistant_cache';
 const load=(k:string,f:any)=>{try{return JSON.parse(localStorage.getItem(k)||'')??f}catch{return f}};
 // Character: professional robot illustration, compact tucked pose in
@@ -217,19 +217,21 @@ export const AiAssistantView:React.FC=()=>{
       that hand inside the corner radius. The max() branch covers
       wide phones/tablets where the dock caps at max-w-lg. */}
   <button onClick={()=>{setBriefOpen(true);setOpen(true);}} aria-label="بودي" title="بودي"
-    className="fixed z-[35] bottom-[62px] w-[68px] h-[100px] sm:bottom-24 sm:w-16 sm:h-16 bg-transparent border-0 shadow-none flex items-center justify-center [&>span]:w-full [&>span]:h-full"
+    className="fixed z-[35] bottom-[calc(62px+env(safe-area-inset-bottom,0px))] w-[68px] h-[100px] sm:bottom-24 sm:w-16 sm:h-16 bg-transparent border-0 shadow-none flex items-center justify-center [&>span]:w-full [&>span]:h-full"
     style={{insetInlineEnd:'max(calc(4% + 22px), calc(50% - 218px))',transform:'translate(var(--gluck-dock-edge-x,0px), var(--gluck-dock-top-offset,0px))'}}>
     <Character busy={busy} peek float/>
     <Character busy={busy} float/>
     {boodyBadgeCount(brief.length,briefDay,snapshot.today)>0&&<span className="absolute top-5 -start-1 sm:-top-0.5 min-w-5 h-5 px-1 rounded-full bg-primary text-[var(--primary-fg,#fff)] text-[11px] font-black flex items-center justify-center">{boodyBadgeCount(brief.length,briefDay,snapshot.today)}</span>}
   </button>
-  {/* Fingers in FRONT of the dock edge (z-41, clipped to the hands
-      strip) so he reads as gripping it, not cut off by it. */}
-  <span aria-hidden="true" className="fixed z-[41] bottom-[62px] w-[68px] h-[100px] pointer-events-none select-none sm:hidden"
-    style={{insetInlineEnd:'max(calc(4% + 22px), calc(50% - 218px))',transform:'translate(var(--gluck-dock-edge-x,0px), var(--gluck-dock-top-offset,0px))',clipPath:'inset(86% 0 0 0)'}}>
+  {/* Hands in FRONT of the dock edge (z-41) so he reads as gripping
+      it, not cut off by it. Hands-only asset: the torso between the
+      hands is transparent — clipping the full peek image here left a
+      rectangular torso slab over the dock icons (Abdo 2026-12-19). */}
+  <span aria-hidden="true" className="fixed z-[41] bottom-[calc(62px+env(safe-area-inset-bottom,0px))] w-[68px] h-[100px] pointer-events-none select-none sm:hidden"
+    style={{insetInlineEnd:'max(calc(4% + 22px), calc(50% - 218px))',transform:'translate(var(--gluck-dock-edge-x,0px), var(--gluck-dock-top-offset,0px))'}}>
     <span className="boody-peek-lean relative block w-full h-full">
      <span className="boody-breathe relative block w-full h-full">
-      <img src={BOODY_PEEK_IMG} alt="" draggable={false} className="boody-robot-img w-full h-full object-contain"/>
+      <img src={BOODY_PEEK_HANDS_IMG} alt="" draggable={false} className="boody-hands-img w-full h-full object-contain"/>
      </span>
     </span>
   </span>

@@ -147,7 +147,9 @@ assert.ok(robotSrc.includes('compact tucked pose')&&robotSrc.includes('no raised
 console.log('aiAssistant tucked robot + blink ok');
 // 2026-12-19: Boody peeks from behind the dock, hands on its top edge.
 assert.ok(viewSrc.includes('BOODY_PEEK_IMG')&&viewSrc.includes('peek float'),'peek pose wired on mobile float');
-assert.ok(viewSrc.includes('z-[35]')&&viewSrc.includes('z-[41]')&&viewSrc.includes("clipPath:'inset(86% 0 0 0)'"),'body behind dock, fingers clipped in front of edge');
+assert.ok(viewSrc.includes('z-[35]')&&viewSrc.includes('z-[41]')&&viewSrc.includes('BOODY_PEEK_HANDS_IMG')&&!viewSrc.includes('clipPath'),'body behind dock, hands-only layer in front of edge, no clipped torso rectangle');
+assert.ok((viewSrc.match(/bottom-\[calc\(62px\+env\(safe-area-inset-bottom,0px\)\)\]/g)||[]).length===2,'both peek layers include safe-area inset like the dock, else hands land on dock icons');
+assert.ok(robotSrc.includes('BOODY_PEEK_HANDS_IMG')&&cssSrc.includes('.boody-hands-img'),'hands asset + shadowless theme-hue class');
 assert.ok(robotSrc.includes('BOODY_PEEK_IMG')&&robotSrc.includes('both hands leaning/gripping'),'peek asset present');
 assert.ok(navSrc.includes("'--gluck-dock-edge-x'")&&navSrc.includes("'--gluck-dock-progress'"),'dock publishes edge-x + progress for peek ride/lean');
 assert.ok(cssSrc.includes('.boody-peek-lean')&&cssSrc.includes('--gluck-dock-progress'),'peek lean follows dock shrink');

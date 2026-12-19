@@ -364,6 +364,9 @@ html {
      outfit (shading kept) to match --primary. White/black accents
      desaturate instead. Antenna glow follows --primary too. */
   .boody-robot-img { filter: var(--boody-filter, hue-rotate(0deg)) drop-shadow(0 6px 6px rgba(0,0,0,.25)); }
+  /* Hands in front of the dock: theme hue only, no drop shadow
+     smearing over the dock face/icons. */
+  .boody-hands-img { filter: var(--boody-filter, hue-rotate(0deg)); }
   :root.accent-pink { --boody-filter: hue-rotate(-32deg); }
   :root.accent-lime { --boody-filter: hue-rotate(88deg); }
   :root.accent-darkblue { --boody-filter: hue-rotate(222deg); }
