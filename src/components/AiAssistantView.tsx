@@ -398,18 +398,18 @@ export const AiAssistantView:React.FC=()=>{
       that hand inside the corner radius. The max() branch covers
       wide phones/tablets where the dock caps at max-w-lg. */}
   <button onClick={()=>{playMood('tap');setTimeout(()=>{setBriefOpen(true);setOpen(true);},260);}} aria-label="بودي" title="بودي"
-    className="fixed z-[35] bottom-[calc(62px+env(safe-area-inset-bottom,0px))] w-[60px] h-[88px] sm:bottom-24 sm:w-16 sm:h-16 bg-transparent border-0 shadow-none flex items-center justify-center [&>span]:w-full [&>span]:h-full"
-    style={{insetInlineEnd:'max(calc(4% + 24px), calc(50% - 220px))',transform:'translate(var(--gluck-dock-edge-x,0px), var(--gluck-dock-top-offset,0px))'}}>
+    className="fixed z-[35] bottom-[calc(62px+env(safe-area-inset-bottom,0px))] w-[52px] h-[76px] sm:bottom-24 sm:w-16 sm:h-16 bg-transparent border-0 shadow-none flex items-center justify-center [&>span]:w-full [&>span]:h-full"
+    style={{insetInlineEnd:'max(calc(4% + 26px), calc(50% - 218px))',transform:'translate(var(--gluck-dock-edge-x,0px), var(--gluck-dock-top-offset,0px))'}}>
     <Character busy={busy} peek float mood={mood}/>
     <Character busy={busy} float mood={mood}/>
-    {boodyBadgeCount(brief.length,briefDay,snapshot.today)>0&&<span className="boody-badge-pulse absolute top-4 -start-1 sm:-top-0.5 min-w-5 h-5 px-1 rounded-full bg-primary text-[var(--primary-fg,#fff)] text-[11px] font-black flex items-center justify-center">{boodyBadgeCount(brief.length,briefDay,snapshot.today)}</span>}
+    {boodyBadgeCount(brief.length,briefDay,snapshot.today)>0&&<span className="boody-badge-pulse absolute top-3 -start-1 sm:-top-0.5 min-w-5 h-5 px-1 rounded-full bg-primary text-[var(--primary-fg,#fff)] text-[11px] font-black flex items-center justify-center">{boodyBadgeCount(brief.length,briefDay,snapshot.today)}</span>}
   </button>
   {/* Hands in FRONT of the dock edge (z-41) so he reads as gripping
       it, not cut off by it. Hands-only asset: the torso between the
       hands is transparent — clipping the full peek image here left a
       rectangular torso slab over the dock icons (Abdo 2026-12-19). */}
-  <span aria-hidden="true" className="fixed z-[41] bottom-[calc(62px+env(safe-area-inset-bottom,0px))] w-[60px] h-[88px] pointer-events-none select-none sm:hidden"
-    style={{insetInlineEnd:'max(calc(4% + 24px), calc(50% - 220px))',transform:'translate(var(--gluck-dock-edge-x,0px), var(--gluck-dock-top-offset,0px))'}}>
+  <span aria-hidden="true" className="fixed z-[41] bottom-[calc(62px+env(safe-area-inset-bottom,0px))] w-[52px] h-[76px] pointer-events-none select-none sm:hidden"
+    style={{insetInlineEnd:'max(calc(4% + 26px), calc(50% - 218px))',transform:'translate(var(--gluck-dock-edge-x,0px), var(--gluck-dock-top-offset,0px))'}}>
     <span className="boody-peek-lean relative block w-full h-full">
      <span className={`boody-mood boody-mood-${mood} ${mood==='clap'?'boody-hands-mood-clap':''} relative block w-full h-full`}>
      <span className="boody-breathe relative block w-full h-full">
