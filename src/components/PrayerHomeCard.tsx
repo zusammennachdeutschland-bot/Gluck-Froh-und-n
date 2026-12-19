@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, ChevronDown, MoonStar } from 'lucide-react';
+import { Check, ChevronDown } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
   getCityById, getNextPrayer, getHijriDate, getPrayerTimesForDate,
@@ -11,9 +11,8 @@ import { buildPrayerWidgetData } from '../services/worship/worshipSync';
 import { requestWorshipSection } from '../services/worship/worshipNav';
 import {
   WEATHER_LABELS, WEATHER_REFRESH_MS, fetchWeather, readCachedWeather,
-  weatherIsStale, type WeatherNow,
+  weatherIsStale, type WeatherKind, type WeatherNow,
 } from '../services/worship/weather';
-import { WeatherAnimatedIcon } from './WeatherAnimatedIcon';
 import {
   RACE_PRAYER_INDEX, canMarkRacePrayer, cairoDateKey, loadRaceName, loadRaceStore,
   pushRaceBoardMerged, raceStorageHealthy, retryPersistRaceStore, saveRaceStore,
@@ -24,8 +23,7 @@ import {
  * Decorative mihrab arch (chosen design 6) rising from the bottom-right
  * corner: two nested arches, an eight-pointed star inside, and a small
  * circle above it. Pure inline SVG, stroke = currentColor, so it inherits
- * text-primary-fg and follows every accent in light/dark — including
- * white/black, where --primary-fg flips against --primary.
+ * white over the weather sky (v2 scene), faint gold-white identity touch.
  * Review20 visual: at 150px/opacity .22 the arch lines struck through
  * the prayer title/countdown and the expanded rows. Now 104px, pushed
  * further past the corner, opacity .12, and faded out toward the top
@@ -50,6 +48,161 @@ const PrayerCardPattern: React.FC = () => (
       <circle cx="72" cy="52" r="3" />
     </g>
   </svg>
+);
+
+
+/**
+ * Weather-sky scene (v2 design approved 2026-12-19 from Abdo's
+ * examples): the card is a sky that changes with condition + time of
+ * day instead of the flat theme colour — warm sunset gradient for a
+ * clear afternoon, blue day, grey-blue cloud/rain, navy night with
+ * crescent + stars, pale snow. Layered drifting clouds sit at the
+ * bottom (the dates read dark on them), rain/snow/stars animate, and
+ * the mihrab arch stays as a faint identity touch. Pure inline
+ * SVG/CSS (.wx-scene-* in index.css), frozen by the weather-animation
+ * setting and prefers-reduced-motion. Decorative only.
+ */
+type WeatherSceneKind = 'sunny' | 'day' | 'cloudy' | 'rain' | 'night' | 'snow';
+
+const cairoHour = (now: Date): number => {
+  try {
+    return Number(new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Africa/Cairo', hour: '2-digit', hourCycle: 'h23',
+    }).format(now)) % 24;
+  } catch {
+    return now.getHours();
+  }
+};
+
+const weatherSceneFor = (
+  weather: WeatherNow | null, now: Date,
+): { scene: WeatherSceneKind; kind: WeatherKind | null } => {
+  const hour = cairoHour(now);
+  if (!weather) {
+    return { scene: hour >= 6 && hour < 18 ? 'day' : 'night', kind: null };
+  }
+  switch (weather.kind) {
+    case 'clear-day':
+      return { scene: hour >= 15 ? 'sunny' : 'day', kind: weather.kind };
+    case 'clear-night':
+      return { scene: 'night', kind: weather.kind };
+    case 'partly-cloudy':
+      return { scene: weather.isDay ? 'day' : 'night', kind: weather.kind };
+    case 'cloudy':
+    case 'fog':
+      return { scene: 'cloudy', kind: weather.kind };
+    case 'snow':
+      return { scene: 'snow', kind: weather.kind };
+    default:
+      return { scene: 'rain', kind: weather.kind };
+  }
+};
+
+const CLOUD_LAYERS: { height: number; marginTop: number; fill: string; cls: string; seed: number }[] = [
+  { height: 62, marginTop: 0, fill: 'rgba(255,255,255,.28)', cls: 'wx-cloud-layer-1', seed: 0 },
+  { height: 52, marginTop: -38, fill: 'rgba(255,255,255,.48)', cls: 'wx-cloud-layer-2', seed: 37 },
+  { height: 42, marginTop: -30, fill: 'rgba(255,255,255,.90)', cls: 'wx-cloud-layer-3', seed: 71 },
+];
+
+const WeatherScene: React.FC<{
+  scene: WeatherSceneKind;
+  kind: WeatherKind | null;
+  animated: boolean;
+}> = ({ scene, kind, animated }) => (
+  <div
+    aria-hidden="true"
+    data-weather-scene={scene}
+    className={`pointer-events-none absolute inset-0 overflow-hidden ${animated ? '' : 'wx-static'}`}
+  >
+    <div className={`wx-scene-sky wx-scene-${scene}`} />
+    {(scene === 'sunny' || scene === 'day') && (
+      <div className={scene === 'sunny' ? 'wx-orb-sun' : 'wx-orb-day'} />
+    )}
+    {scene === 'night' && <div className="wx-orb-moon" />}
+    {scene === 'night' && (
+      <div className="absolute inset-0">
+        {Array.from({ length: 22 }, (_, i) => (
+          <span
+            key={i}
+            className="wx-scene-star"
+            style={{
+              left: `${(i * 47) % 96 + 2}%`,
+              top: `${(i * 29) % 46}px`,
+              animationDelay: `${(i % 9) * 0.3}s`,
+            }}
+          />
+        ))}
+      </div>
+    )}
+    {scene === 'rain' && (
+      <div className="absolute inset-0">
+        {Array.from({ length: kind === 'drizzle' ? 14 : 26 }, (_, i) => (
+          <span
+            key={i}
+            className="wx-scene-rain"
+            style={{
+              left: `${(i * 47) % 96 + 2}%`,
+              top: '-10px',
+              animationDelay: `${(i % 9) * 0.14}s`,
+            }}
+          />
+        ))}
+        {(kind === 'thunderstorm' || kind === 'hail') && (
+          <svg viewBox="0 0 48 48" className="wx-scene-bolt absolute left-[46%] top-1 h-9 w-9" aria-hidden="true">
+            <path d="M26 4 13 27h8l-4 17L34 19h-9l5-15Z" fill="currentColor" />
+          </svg>
+        )}
+      </div>
+    )}
+    {scene === 'snow' && (
+      <div className="absolute inset-0">
+        {Array.from({ length: 24 }, (_, i) => (
+          <span
+            key={i}
+            className="wx-scene-snow"
+            style={{
+              left: `${(i * 47) % 96 + 2}%`,
+              top: '-10px',
+              animationDelay: `${(i % 9) * 0.5}s`,
+            }}
+          />
+        ))}
+      </div>
+    )}
+    {kind === 'fog' && (
+      <div className="absolute inset-x-0 top-8 space-y-3">
+        {[0, 1, 2].map((i) => (
+          <div key={i} className="wx-scene-fog" style={{ animationDelay: `${i * 0.7}s` }} />
+        ))}
+      </div>
+    )}
+    <div className="absolute inset-x-0 -bottom-1.5">
+      {CLOUD_LAYERS.map((layer) => (
+        <svg
+          key={layer.cls}
+          viewBox="0 0 600 62"
+          preserveAspectRatio="none"
+          height={layer.height}
+          className={`${layer.cls} block w-full`}
+          style={{ marginTop: layer.marginTop }}
+          aria-hidden="true"
+        >
+          <g fill={layer.fill}>
+            {Array.from({ length: 9 }, (_, i) => (
+              <ellipse
+                key={i}
+                cx={-30 + i * 82}
+                cy={44 + ((i * 13 + layer.seed) % 9)}
+                rx={64 + ((i * 29 + layer.seed) % 44)}
+                ry={20 + ((i * 17 + layer.seed) % 12)}
+              />
+            ))}
+            <rect x="0" y="46" width="600" height="16" />
+          </g>
+        </svg>
+      ))}
+    </div>
+  </div>
 );
 
 /**
@@ -237,8 +390,11 @@ export const PrayerHomeCard: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [next.name, next.time.getTime(), settings.cityId, settings.asrMethod]);
 
+  const { scene, kind: sceneKind } = weatherSceneFor(weather, now);
+
   return (
-    <div className="relative w-full bg-primary text-primary-fg border border-primary rounded-xl shadow-2xs overflow-hidden transition-all">
+    <div className="relative w-full text-white rounded-[22px] shadow-[0_14px_34px_-12px_rgba(30,20,40,.45)] overflow-hidden transition-all">
+      <WeatherScene scene={scene} kind={sceneKind} animated={settings.weatherAnimationEnabled} />
       <PrayerCardPattern />
       <button
         type="button"
@@ -270,47 +426,46 @@ export const PrayerHomeCard: React.FC = () => {
             openWorshipPage();
           }
         }}
-        className="relative w-full min-h-[44px] text-start px-2.5 py-3 flex items-center gap-2.5 cursor-pointer select-none [-webkit-touch-callout:none]"
+        dir="rtl"
+        className="relative w-full min-h-[44px] text-start px-[18px] pt-4 pb-3 flex flex-col cursor-pointer select-none [-webkit-touch-callout:none] [text-shadow:0_1px_10px_rgba(0,0,0,.18)]"
         // Pass4 P3-7: minute-granularity in the label (visual keeps seconds).
         aria-label={`${next.labelAr} · ${formatPrayerTimeAr(next.time)} · ${_t('بعد', 'in', 'in')} ${formatCountdownMinutes(next.msUntil)} · ${hijri.formattedAr} · ${gregorian} · ${weatherText} — ${_t('مواقيت الصلاة — دوسة طويلة لصفحة العبادة', 'Prayer times — long-press for worship page', 'Gebetszeiten — lang drücken für Gebetsseite')}`}
         title={_t('دوسة: باقي المواقيت · دوسة طويلة: صفحة العبادة', 'Tap: all prayer times · Long-press: worship page', 'Tippen: alle Gebetszeiten · Lang drücken: Gebetsseite')}
       >
-        <span className="p-2 bg-primary-fg/15 rounded-lg shrink-0 flex items-center justify-center">
-          <MoonStar className="w-5 h-5" />
-        </span>
-        <span className="flex-1 min-w-0">
-          <span className="block text-base font-black truncate tabular-nums">
-            {next.labelAr} · {formatPrayerTimeAr(next.time)}
+        <span className="flex w-full items-start gap-3.5">
+          <span className="flex-1 min-w-0">
+            <span className="block text-[25px] font-black leading-tight truncate">
+              {next.labelAr}
+            </span>
+            <span className="block text-[15px] font-semibold tabular-nums">
+              {formatPrayerTimeAr(next.time)}
+            </span>
+            <span className="mt-2 inline-flex items-center gap-1 rounded-full border border-white/35 bg-white/20 px-2.5 py-0.5 text-[12.5px] font-bold tabular-nums">
+              {_t('بعد', 'in', 'in')} {formatCountdown(next.msUntil)}
+              <ChevronDown className={`h-3.5 w-3.5 shrink-0 transition-transform ${expanded ? 'rotate-180' : ''}`} />
+            </span>
           </span>
-          <span className="block text-xs opacity-90 truncate tabular-nums">
-            {_t('بعد', 'in', 'in')} {formatCountdown(next.msUntil)} · {hijri.formattedAr}
-          </span>
-          <span className="block text-[11px] opacity-85 truncate">
-            {gregorian}
-          </span>
-        </span>
-        <span className="shrink-0 flex flex-col items-center gap-0.5 min-w-[64px] max-w-[92px] text-center">
-          {weather ? (
-            <WeatherAnimatedIcon
-              kind={weather.kind}
-              animated={settings.weatherAnimationEnabled}
-              className="h-9 w-9"
-            />
-          ) : (
-            <span className="h-9 w-9 rounded-full bg-primary-fg/15 animate-pulse" aria-hidden="true" />
-          )}
-          <span className="block text-[11px] font-black leading-tight tabular-nums">
-            {weather ? `${Math.round(weather.temperature)}° ${weatherLabel}` : weatherText}
-          </span>
-          <span className="block text-[10px] leading-tight opacity-85 truncate max-w-full">
-            {_t(city.nameAr, city.nameEn, city.nameEn)}
+          <span dir="ltr" className="shrink-0 text-left">
+            <span className="block text-[52px] font-extralight leading-none tracking-tight tabular-nums">
+              {weather ? Math.round(weather.temperature) : '--'}
+              <sup className="text-2xl font-light">°</sup>
+            </span>
+            <span className="mt-1 block text-end text-sm font-extrabold leading-tight">
+              {weather ? weatherLabel : weatherText}
+            </span>
+            <span className="block text-end text-xs font-bold leading-tight opacity-95">
+              {_t(city.nameAr, city.nameEn, city.nameEn)}
+            </span>
           </span>
         </span>
-        <ChevronDown className={`w-5 h-5 shrink-0 transition-transform ${expanded ? 'rotate-180' : ''}`} />
+        <span className="mt-3.5 flex w-full items-center justify-between gap-2.5 text-[12.5px] font-bold text-slate-900/80 [text-shadow:0_1px_0_rgba(255,255,255,.55)]">
+          <span className="truncate">{gregorian}</span>
+          <span className="shrink-0">{hijri.formattedAr}</span>
+        </span>
       </button>
       {expanded && (
-        <ul dir="rtl" className="relative px-2.5 pb-2.5 space-y-1">
-          <li className="flex flex-wrap items-center gap-x-3 gap-y-1 min-h-[44px] px-2.5 py-1.5 rounded-lg text-xs bg-primary-fg/10 tabular-nums">
+        <ul dir="rtl" className="relative mx-3 mb-3 space-y-1 rounded-2xl border border-white/30 bg-black/25 p-2">
+          <li className="flex flex-wrap items-center gap-x-3 gap-y-1 min-h-[44px] px-2.5 py-1.5 rounded-xl text-xs tabular-nums border-b border-white/20">
             <span className="font-black">{weatherText}</span>
             {weather && (
               <>
@@ -339,7 +494,7 @@ export const PrayerHomeCard: React.FC = () => {
               return (
                 <li
                   key={p.name}
-                  className={`flex items-center gap-2 min-h-[44px] px-2.5 py-1.5 rounded-lg text-sm bg-primary-fg/10 ${
+                  className={`flex items-center gap-2 min-h-[44px] px-2.5 py-1.5 rounded-xl text-sm bg-white/10 ${
                     isPast ? 'opacity-75' : ''
                   }`}
                 >
@@ -374,20 +529,16 @@ export const PrayerHomeCard: React.FC = () => {
                     : notDueYet
                       ? _t('لسه ما جاش وقتها', 'Not due yet', 'Noch nicht fällig')
                       : _t('دوس لو صليتها', 'Tap if you prayed it', 'Tippen, wenn du es gebetet hast')}
-                  className={`flex w-full items-center gap-2 min-h-[44px] px-2.5 py-1.5 rounded-lg text-sm text-start select-none ${notDueYet ? 'cursor-default opacity-75' : 'cursor-pointer active:bg-primary-fg/30'} ${
-                    isNext || prayed ? 'bg-primary-fg/25' : 'bg-primary-fg/10'
+                  className={`flex w-full items-center gap-2 min-h-[44px] px-2.5 py-1.5 rounded-lg text-sm text-start select-none ${notDueYet ? 'cursor-default opacity-75' : 'cursor-pointer active:bg-white/30'} ${
+                    isNext || prayed ? 'bg-white/25' : 'bg-white/10'
                   } ${isNext ? 'font-black' : ''} ${isPast && !isNext && !prayed ? 'opacity-75' : ''}`}
                 >
                   <span
                     aria-hidden="true"
-                    // text-[var(--primary)], NOT text-primary: index.css
-                    // forces .bg-primary .text-primary to --primary-fg
-                    // !important, which would paint the check white on
-                    // the white filled circle (invisible).
                     className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full border-2 ${
                       prayed
-                        ? 'border-primary-fg bg-primary-fg text-[var(--primary)]'
-                        : 'border-primary-fg/50 text-transparent'
+                        ? 'border-white bg-white text-red-700'
+                        : 'border-white/60 text-transparent'
                     }`}
                   >
                     <Check className="h-4 w-4" strokeWidth={3.5} />
@@ -407,7 +558,7 @@ export const PrayerHomeCard: React.FC = () => {
           {next.isTomorrow && (
             // Tomorrow's Fajr is not today's tracker day: static, never
             // marks today (the tracker only marks today/past days).
-            <li className="flex items-center gap-2 min-h-[44px] px-2.5 py-1.5 rounded-lg text-sm bg-primary-fg/25 font-black">
+            <li className="flex items-center gap-2 min-h-[44px] px-2.5 py-1.5 rounded-xl text-sm bg-white/25 font-black">
               <span className="w-6 shrink-0" aria-hidden="true" />
               <span className="flex-1 min-w-0 truncate">{next.labelAr} ({_t('بكرة', 'tomorrow', 'morgen')})</span>
               <span className="shrink-0 tabular-nums">{formatPrayerTimeAr(next.time)}</span>
@@ -424,7 +575,7 @@ export const PrayerHomeCard: React.FC = () => {
             <button
               type="button"
               onClick={openWorshipPage}
-              className="flex w-full items-center justify-center gap-2 min-h-[44px] px-2.5 py-1.5 rounded-lg text-sm font-black bg-primary-fg/25 hover:bg-primary-fg/35 cursor-pointer select-none"
+              className="flex w-full items-center justify-center gap-2 min-h-[44px] px-2.5 py-1.5 rounded-lg text-sm font-black bg-white/25 hover:bg-white/35 cursor-pointer select-none"
             >
               {_t('فتح صفحة العبادة', 'Open worship page', 'Gebetsseite öffnen')}
             </button>

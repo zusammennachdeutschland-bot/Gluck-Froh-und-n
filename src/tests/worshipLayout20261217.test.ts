@@ -185,7 +185,7 @@ check('dashboard card: next prayer + countdown + hijri, themed, opens worship', 
   assert.match(home, /next\.labelAr/);
   assert.match(home, /formatCountdown\(next\.msUntil\)/);
   assert.match(home, /hijri\.formattedAr/);
-  assert.match(home, /bg-primary text-primary-fg/);
+  assert.match(home, /data-weather-scene=\{scene\}/); // v2 sky scene, not flat theme colour
   assert.match(home, /setActiveTab\('worship'\)/);
   const app = read('src/App.tsx');
   assert.match(app, /<PrayerHomeCard \/>/);

@@ -105,13 +105,10 @@ check('save/load round-trip: tracker reads exactly what the card wrote', () => {
 check('card: rows are real toggle buttons with pressed state + check', () => {
   assert.match(card, /aria-pressed=\{prayed\}/);
   assert.match(card, /onClick=\{\(\) => togglePrayed\(p\.name\)\}/);
-  assert.match(card, /import \{ Check, ChevronDown, MoonStar \} from 'lucide-react'/);
+  assert.match(card, /import \{ Check, ChevronDown \} from 'lucide-react'/);
   assert.match(card, /<Check className="h-4 w-4" strokeWidth=\{3\.5\} \/>/);
-  // Filled circle + primary check; text-[var(--primary)] because
-  // index.css forces .bg-primary .text-primary to --primary-fg
-  // !important (white check on white circle would be invisible).
-  assert.match(card, /'border-primary-fg bg-primary-fg text-\[var\(--primary\)\]'/);
-  assert.doesNotMatch(card, /bg-primary-fg text-primary'/);
+  // v2 sky scene: filled white circle + red check (preview design).
+  assert.match(card, /'border-white bg-white text-red-700'/);
   assert.match(card, /'صليتها', 'Prayed', 'Gebetet'/);
   assert.match(card, /prayedState === 2/, 'late state from tracker is shown');
   assert.match(card, /min-h-\[44px\]/, '44px tap target');
@@ -140,9 +137,10 @@ check('card: sunrise + tomorrow rows stay static (no button, no mark)', () => {
   assert.doesNotMatch(tomorrowBlock, /<button|togglePrayed/);
 });
 
-check('card: theme tokens only, no hardcoded colour (light/dark + accents)', () => {
-  assert.doesNotMatch(card, /#[0-9a-fA-F]{3,8}\b|rgba?\(|emerald|green-|teal-|lime-|amber-|yellow-|gold/i);
-  assert.match(card, /bg-primary text-primary-fg/);
+check('card: v2 sky scene, gradients in CSS not TSX hex', () => {
+  assert.doesNotMatch(card, /#[0-9a-fA-F]{3,8}\b|emerald|green-|teal-|lime-/i);
+  assert.match(card, /data-weather-scene=\{scene\}/);
+  assert.match(card, /text-white rounded-\[22px\]/);
 });
 
 console.log(`\n${n} checks passed`);

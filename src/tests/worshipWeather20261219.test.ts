@@ -83,7 +83,9 @@ check('city setting covers prayer + weather, Manial Shiha included', () => {
 check('card shows Gregorian date + weather and auto-updates', () => {
   const card = read('src/components/PrayerHomeCard.tsx');
   assert.match(card, /weekday: 'long', day: 'numeric', month: 'long', year: 'numeric'/);
-  assert.match(card, /WeatherAnimatedIcon/);
+  assert.match(card, /WeatherScene scene=\{scene\}/);
+  assert.match(card, /data-weather-scene/);
+  assert.match(card, /settings\.weatherAnimationEnabled/);
   assert.match(card, /WEATHER_REFRESH_MS/);
   assert.match(card, /visibilitychange/);
   assert.match(card, /glueck-refresh-all/);

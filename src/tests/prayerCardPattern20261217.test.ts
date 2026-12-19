@@ -23,7 +23,7 @@ check('pattern: design 6 mihrab arch, bottom-right, cropped by card', () => {
   assert.match(home, /<circle cx="72" cy="52" r="3" \/>/);
   // R20 visual: smaller arch bleeding past the bottom-right corner; card clips it.
   assert.match(home, /absolute -bottom-\[34px\] -right-\[30px\] h-\[104px\] w-\[104px\]/);
-  assert.match(home, /relative w-full bg-primary text-primary-fg border border-primary rounded-xl shadow-2xs overflow-hidden/);
+  assert.match(home, /relative w-full text-white rounded-\[22px\][^\"]*overflow-hidden/);
 });
 
 check('pattern: decorative only — aria-hidden, no pointer events, text above it', () => {
@@ -31,8 +31,8 @@ check('pattern: decorative only — aria-hidden, no pointer events, text above i
   assert.match(home, /focusable="false"/);
   assert.match(home, /pointer-events-none absolute/);
   // Button and expanded list paint above the pattern.
-  assert.match(home, /className="relative w-full min-h-\[44px\]/);
-  assert.match(home, /<ul dir="rtl" className="relative px-2\.5 pb-2\.5/);
+  assert.match(home, /className="relative w-full min-h-\[44px\][^\"]*flex flex-col/);
+  assert.match(home, /<ul dir="rtl" className="relative mx-3 mb-3[^\"]*bg-black\/25/);
 });
 
 check('pattern: subtle — R20 opacity 0.12 with top fade mask', () => {
@@ -41,22 +41,26 @@ check('pattern: subtle — R20 opacity 0.12 with top fade mask', () => {
 });
 
 // --- theme following ---------------------------------------------------------
-check('theme: pattern strokes currentColor (= primary-fg), no hardcoded colour', () => {
+check('scene v2: sky gradients live in CSS, card TSX has no hex palette', () => {
   assert.match(home, /stroke="currentColor"/);
   assert.match(home, /fill="none"/);
-  // No hex/rgb/named palette colour anywhere in the card: the pattern must
-  // follow the chosen accent, so a fixed colour would break some theme.
-  assert.doesNotMatch(home, /#[0-9a-fA-F]{3,8}\b|rgba?\(|emerald|green-|teal-|lime-|amber-|yellow-|gold/i);
+  assert.match(home, /data-weather-scene=\{scene\}/);
+  assert.match(home, /weatherSceneFor\(weather, now\)/);
+  for (const scene of ['sunny', 'day', 'cloudy', 'rain', 'night', 'snow']) {
+    assert.match(css, new RegExp(`\\.wx-scene-${scene} \\{ background: linear-gradient`));
+  }
+  assert.doesNotMatch(home, /#[0-9a-fA-F]{3,8}\b|emerald|green-|teal-|lime-|amber-|yellow-/i);
   assert.doesNotMatch(home, /<img|url\(|https?:\/\//, 'no external image');
 });
 
-check('theme: white/black accents flip --primary-fg, so pattern stays visible', () => {
-  // Dark white accent: primary white, fg black -> black pattern on white.
-  assert.match(css, /--primary: #ffffff;\s*\n\s*--primary-fg: #000000;/);
-  // Light black accent: primary black, fg white -> white pattern on black.
-  assert.match(css, /--primary: #000000;\s*\n\s*--primary-fg: #ffffff;/);
-  // Card text (and thus currentColor) is primary-fg on primary in both modes.
-  assert.match(home, /bg-primary text-primary-fg/);
+check('scene v2: white text on sky, big temp, dates on clouds', () => {
+  assert.match(home, /text-white rounded-\[22px\]/);
+  assert.match(home, /text-\[52px\] font-extralight/);
+  assert.match(home, /wx-cloud-layer-1/);
+  assert.match(css, /\.wx-orb-sun/);
+  assert.match(css, /\.wx-orb-moon::after/);
+  assert.match(css, /\.wx-scene-rain/);
+  assert.match(css, /\.wx-static \.wx-cloud-layer-1/);
 });
 
 // --- behaviour unchanged ------------------------------------------------------

@@ -241,6 +241,77 @@ html {
     .wx-drop, .wx-flake, .wx-fog-line, .wx-bolt { animation: none; }
   }
 
+
+  /* Worship-card weather sky scene v2 (2026-12-19, approved preview):
+     gradient sky per condition/time, glowing sun or crescent moon,
+     layered drifting clouds, rain/snow/stars/fog. Transform/opacity
+     only; frozen by .wx-static (settings) and reduced-motion. */
+  .wx-scene-sky { position: absolute; inset: 0; }
+  .wx-scene-sunny { background: linear-gradient(118deg, #c94f43 0%, #e0704f 34%, #eda35c 68%, #f6c453 100%); }
+  .wx-scene-day { background: linear-gradient(118deg, #2e6fb7 0%, #4a93cf 45%, #7db9e2 100%); }
+  .wx-scene-cloudy { background: linear-gradient(118deg, #5d84ad 0%, #7fa3c4 55%, #a8c2da 100%); }
+  .wx-scene-rain { background: linear-gradient(118deg, #3c4c63 0%, #55687f 55%, #72859b 100%); }
+  .wx-scene-night { background: linear-gradient(118deg, #101d3d 0%, #1c2f5e 55%, #2c4476 100%); }
+  .wx-scene-snow { background: linear-gradient(118deg, #7fa8c9 0%, #a5c4de 55%, #c9ddef 100%); }
+  .wx-orb-sun, .wx-orb-day, .wx-orb-moon { position: absolute; border-radius: 50%; }
+  .wx-orb-sun {
+    width: 178px; height: 178px; left: -64px; top: -88px;
+    background: radial-gradient(circle at 42% 42%, #fff3c4, #ffd34d 55%, #ffb52e);
+    box-shadow: 0 0 70px 26px rgba(255, 196, 64, .55);
+  }
+  .wx-orb-day {
+    width: 142px; height: 142px; left: -56px; top: -72px;
+    background: radial-gradient(circle at 42% 42%, #fff8d6, #ffe27a 58%, #ffcf4d);
+    box-shadow: 0 0 56px 20px rgba(255, 220, 110, .5);
+  }
+  .wx-orb-moon {
+    width: 104px; height: 104px; left: 26px; top: -34px;
+    background: #f6e7b8;
+    box-shadow: 0 0 44px 12px rgba(246, 231, 184, .35);
+  }
+  .wx-orb-moon::after {
+    content: ''; position: absolute; inset: 0; border-radius: 50%;
+    background: #22355f; transform: translate(-26px, 8px);
+  }
+  @keyframes wxSceneDrift { 0%, 100% { transform: translateX(0); } 50% { transform: translateX(14px); } }
+  @keyframes wxSceneDriftR { 0%, 100% { transform: translateX(0); } 50% { transform: translateX(-18px); } }
+  .wx-cloud-layer-1 { animation: wxSceneDrift 26s ease-in-out infinite; }
+  .wx-cloud-layer-2 { animation: wxSceneDriftR 34s ease-in-out infinite; }
+  .wx-cloud-layer-3 { animation: wxSceneDrift 44s ease-in-out infinite reverse; }
+  @keyframes wxSceneRainFall { from { transform: translateY(0) rotate(14deg); } to { transform: translateY(190px) rotate(14deg); } }
+  .wx-scene-rain {
+    position: absolute; display: block; width: 1.6px; height: 15px; border-radius: 2px;
+    background: linear-gradient(rgba(255, 255, 255, 0), rgba(255, 255, 255, .75));
+    animation: wxSceneRainFall .85s linear infinite;
+  }
+  @keyframes wxSceneSnowFall { from { transform: translateY(0); } to { transform: translateY(190px) translateX(-16px); } }
+  .wx-scene-snow {
+    position: absolute; display: block; width: 5px; height: 5px; border-radius: 50%;
+    background: #fff; opacity: .9;
+    animation: wxSceneSnowFall 4.5s linear infinite;
+  }
+  .wx-scene-star {
+    position: absolute; display: block; width: 3px; height: 3px; border-radius: 50%;
+    background: #ffe9a8;
+    animation: wxStarTwinkle 2.6s ease-in-out infinite;
+  }
+  .wx-scene-fog {
+    height: 10px; margin: 0 8%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, .55), transparent);
+    animation: wxFogSlide 4s ease-in-out infinite;
+  }
+  .wx-scene-bolt { color: #ffd34d; animation: wxBoltFlash 2.2s ease-in-out infinite; }
+  .wx-static .wx-cloud-layer-1, .wx-static .wx-cloud-layer-2,
+  .wx-static .wx-cloud-layer-3, .wx-static .wx-scene-rain,
+  .wx-static .wx-scene-snow, .wx-static .wx-scene-star,
+  .wx-static .wx-scene-fog, .wx-static .wx-scene-bolt { animation: none; }
+  @media (prefers-reduced-motion: reduce) {
+    .wx-cloud-layer-1, .wx-cloud-layer-2, .wx-cloud-layer-3,
+    .wx-scene-rain, .wx-scene-snow, .wx-scene-star,
+    .wx-scene-fog, .wx-scene-bolt { animation: none; }
+  }
+
   .no-scrollbar {
     scrollbar-width: none;
     -ms-overflow-style: none;
