@@ -133,7 +133,7 @@ assert.ok(viewSrc.includes('aria-label="ضيف صور"'),'plus button present');
 console.log('aiAssistant full-name + plus camera/gallery ok');
 // 2026-12-19: Boody static — no dancing/bobbing/flap; moves only with dock morph.
 assert.ok(!viewSrc.includes('gluckFloat')&&!viewSrc.includes('gluckFlap'),'no bobbing/flap animation');
-assert.ok(viewSrc.includes('translateY(var(--gluck-dock-top-offset,0px))'),'Boody rides dock morph offset');
+assert.ok(viewSrc.includes('var(--gluck-dock-top-offset,0px)')&&viewSrc.includes('var(--gluck-dock-edge-x,0px)'),'Boody rides dock morph top+edge offsets');
 const navSrc=readFs2(new URL('../components/BottomNav.tsx',import.meta.url),'utf8');
 assert.ok(navSrc.includes("setProperty(\n        '--gluck-dock-top-offset'"),'dock publishes top offset per frame');
 console.log('aiAssistant static + dock-ride ok');
@@ -145,6 +145,14 @@ assert.ok(cssSrc.includes('@keyframes boodyBlink')&&cssSrc.includes('@keyframes 
 const robotSrc=readFs2(new URL('../assets/boodyRobot.ts',import.meta.url),'utf8');
 assert.ok(robotSrc.includes('compact tucked pose')&&robotSrc.includes('no raised arm'),'tucked robot asset');
 console.log('aiAssistant tucked robot + blink ok');
+// 2026-12-19: Boody peeks from behind the dock, hands on its top edge.
+assert.ok(viewSrc.includes('BOODY_PEEK_IMG')&&viewSrc.includes('peek float'),'peek pose wired on mobile float');
+assert.ok(viewSrc.includes('z-[35]')&&viewSrc.includes('z-[41]')&&viewSrc.includes("clipPath:'inset(86% 0 0 0)'"),'body behind dock, fingers clipped in front of edge');
+assert.ok(robotSrc.includes('BOODY_PEEK_IMG')&&robotSrc.includes('both hands leaning/gripping'),'peek asset present');
+assert.ok(navSrc.includes("'--gluck-dock-edge-x'")&&navSrc.includes("'--gluck-dock-progress'"),'dock publishes edge-x + progress for peek ride/lean');
+assert.ok(cssSrc.includes('.boody-peek-lean')&&cssSrc.includes('--gluck-dock-progress'),'peek lean follows dock shrink');
+assert.ok((viewSrc.match(/max\(calc\(4% \+ 22px\), calc\(50% - 218px\)\)/g)||[]).length===2,'both peek layers inset so outer hand rests on dock edge, not past its corner');
+console.log('aiAssistant peek-behind-dock ok');
 // --- 48-team Boody upgrade 2026-12-19 ---
 import {scrubPhones} from '../utils/aiAssistant';
 assert.equal(parseAssistantReply(JSON.stringify({reply:'x',actions:[{type:'navigate',tab:'nope',label:'x'},{type:'cancel_lesson',lessonId:'l1',label:'غلط'}]}),rich).actions?.length,1,'bad action dropped, sibling survives');

@@ -81,6 +81,17 @@ export const BottomNav: React.FC = () => {
         + dock.offsetHeight * (1 - dockScaleForProgress(progress));
       document.documentElement.style.setProperty(
         '--gluck-dock-top-offset', `${topOffset.toFixed(2)}px`);
+      // Boody peeks from behind the dock's end edge, hands on top
+      // (Abdo 2026-12-19): as the dock shrinks toward the centre its
+      // end edge also moves inward — publish that (signed for RTL,
+      // where Boody peeks from the left) plus raw progress for his
+      // lean, so his hands stay glued to the edge while it drops.
+      const edgeIn = dock.offsetWidth * (1 - dockScaleForProgress(progress)) / 2;
+      const rtl = document.documentElement.getAttribute('dir') === 'rtl';
+      document.documentElement.style.setProperty(
+        '--gluck-dock-edge-x', `${(rtl ? edgeIn : -edgeIn).toFixed(2)}px`);
+      document.documentElement.style.setProperty(
+        '--gluck-dock-progress', progress.toFixed(4));
     }
   };
 

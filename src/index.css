@@ -384,6 +384,18 @@ html {
   :root.accent-white { --boody-filter: saturate(0) brightness(1.3); }
   :root.accent-black { --boody-filter: saturate(0) brightness(.62); }
   .boody-breathe { animation: boodyBreathe 3.2s ease-in-out infinite; transform-origin: 50% 92%; }
+  /* Peek lean: hands stay on the dock edge, head dips/leans a touch
+     as the dock shrinks under him (progress published per frame by
+     BottomNav; sign flips in RTL where he peeks from the left). */
+  .boody-peek-lean {
+    transform: rotate(calc(var(--gluck-dock-progress, 0) * -2.5deg))
+      scaleY(calc(1 - var(--gluck-dock-progress, 0) * 0.05));
+    transform-origin: 50% 94%;
+  }
+  [dir='rtl'] .boody-peek-lean {
+    transform: rotate(calc(var(--gluck-dock-progress, 0) * 2.5deg))
+      scaleY(calc(1 - var(--gluck-dock-progress, 0) * 0.05));
+  }
   .boody-eyelid {
     position: absolute; width: 11%; height: 7%;
     background: #141a2e; border-radius: 999px;
@@ -403,6 +415,7 @@ html {
   }
   @media (prefers-reduced-motion: reduce) {
     .boody-breathe, .boody-eyelid, .boody-antenna-glow { animation: none; }
+    .boody-peek-lean, [dir='rtl'] .boody-peek-lean { transform: none; }
     .boody-eyelid { opacity: 0; }
   }
 

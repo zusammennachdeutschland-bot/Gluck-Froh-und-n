@@ -11,24 +11,28 @@ import {isMeetGroup} from '../utils/groupPlatformUtils';
 import {buildAssistantSnapshot,buildAssistantPrompt,parseAssistantReply,proactiveBriefing,boodyBadgeCount,normalizeMemory,applyMemory,learnFromUserText,localInstantAnswer,localReportDraft,cachedReplyStale,correctWeekdays,assistantCacheKey,isPaymentMessagesQuestion,looksLikePastedTransfer,summarizeDetectedTransfers,DEFAULT_BOODY_SOUL,localDate,type AssistantAction,type MemoryEntry,type ActionLogEntry} from '../utils/aiAssistant';
 import {capacitorSmsReader,localDetectionStore,scanTransferMessages,parsePastedSmsTextWithAi,ingestParsedTransfers,learnSenderMapping,markDetectedConfirmed,markDetectedDismissed,recordTransferAllocation,remainingTransferAllocations,confirmRemainderBlock,splitAmountAcrossCycles,suggestTransferAccountId,familyStudentsFor,transferChannelLabel,type DetectedTransfer} from '../services/autoPaymentDetectionService';
 import {calculateDuePaymentCycles,freshShareBundleSize} from '../utils/paymentUtils';
-import {BOODY_ROBOT_IMG} from '../assets/boodyRobot';
+import {BOODY_ROBOT_IMG,BOODY_PEEK_IMG} from '../assets/boodyRobot';
 const MEM='gluck_assistant_memory';const SOUL='gluck_assistant_soul';const HIST='gluck_assistant_history';const LOG='gluck_assistant_log';const CACHE='gluck_assistant_cache';
 const load=(k:string,f:any)=>{try{return JSON.parse(localStorage.getItem(k)||'')??f}catch{return f}};
-// Character: professional robot illustration, compact tucked pose, no
-// raised arm, no flying objects, no background/button (Abdo 2026-12-19).
+// Character: professional robot illustration, compact tucked pose in
+// the chat header; on mobile he peeks from behind the dock, upper body
+// only, both hands leaning on its top edge (Abdo 2026-12-19). No raised
+// arm, no flying objects, no background/button.
 // Outfit follows the theme accent (.boody-robot-img hue per accent).
 // Avatar life only: blinking eyelids, antenna glow, gentle breathing —
 // in place, no dancing/flying/bobbing; moves with the dock morph.
 // Busy shows as a small amber dot.
-const Character:React.FC<{busy?:boolean}>=({busy})=>(
- <span className="relative inline-flex w-12 h-12">
+const Character:React.FC<{busy?:boolean;peek?:boolean;float?:boolean}>=({busy,peek,float})=>(
+ <span className={`relative w-full h-full ${float?(peek?'inline-flex sm:hidden':'hidden sm:inline-flex'):'inline-flex'}`}>
+  <span className={peek?'boody-peek-lean relative block w-full h-full':'relative block w-full h-full'}>
   <span className="boody-breathe relative block w-full h-full">
-   <img src={BOODY_ROBOT_IMG} alt="" aria-hidden="true" draggable={false} className="boody-robot-img w-full h-full object-contain select-none"/>
-   <span aria-hidden="true" className="boody-antenna-glow" style={{left:'35%',top:'0%'}}/>
-   <span aria-hidden="true" className="boody-eyelid" style={{left:'38%',top:'31.5%'}}/>
-   <span aria-hidden="true" className="boody-eyelid" style={{left:'57%',top:'31.5%'}}/>
+   <img src={peek?BOODY_PEEK_IMG:BOODY_ROBOT_IMG} alt="" aria-hidden="true" draggable={false} className="boody-robot-img w-full h-full object-contain select-none"/>
+   <span aria-hidden="true" className="boody-antenna-glow" style={peek?{left:'27%',top:'1%'}:{left:'35%',top:'0%'}}/>
+   <span aria-hidden="true" className="boody-eyelid" style={peek?{left:'34%',top:'38%'}:{left:'38%',top:'31.5%'}}/>
+   <span aria-hidden="true" className="boody-eyelid" style={peek?{left:'63%',top:'36.5%'}:{left:'57%',top:'31.5%'}}/>
   </span>
-  {busy&&<span className="absolute bottom-0 end-0 w-3 h-3 rounded-full bg-amber-400 border-2 border-surface"/>}
+  </span>
+  {busy&&<span className={`absolute ${peek?'top-8 end-0':'bottom-0 end-0'} w-3 h-3 rounded-full bg-amber-400 border-2 border-surface`}/>}
  </span>);
 export const AiAssistantView:React.FC=()=>{
  const app:any=useApp();const [open,setOpen]=useState(false);
@@ -200,12 +204,36 @@ export const AiAssistantView:React.FC=()=>{
  const clearChat=()=>{if(busyRef.current)return;setMsgs([]);setPending(null);setPendingSet(null);setClearAsk(false);try{localStorage.removeItem(HIST);localStorage.removeItem(CACHE);}catch{}};
  const chips=['إيه أهم حاجة النهاردة؟','مين دفع؟ اقرأ الرسائل','مين عليه فلوس؟','حضرلي حصة بكرة','إيه اللي ناقص أتابعه؟'];
  return <>
-  {!open&&<button onClick={()=>{setBriefOpen(true);setOpen(true);}} aria-label="بودي" title="بودي"
-    className="fixed z-40 bottom-24 end-3 w-16 h-16 bg-transparent border-0 shadow-none flex items-center justify-center [&>span]:w-16 [&>span]:h-16"
-    style={{transform:'translateY(var(--gluck-dock-top-offset,0px))'}}>
-    <Character busy={busy}/>
-    {boodyBadgeCount(brief.length,briefDay,snapshot.today)>0&&<span className="absolute -top-0.5 -start-0.5 min-w-5 h-5 px-1 rounded-full bg-primary text-[var(--primary-fg,#fff)] text-[11px] font-black flex items-center justify-center">{boodyBadgeCount(brief.length,briefDay,snapshot.today)}</span>}
-  </button>}
+  {!open&&<>
+  {/* Peek pose (mobile): Boody stands BEHIND the dock (z-35 < dock
+      z-40), only his upper body shows, hands on the dock's top edge.
+      He rides the dock morph: top offset down + edge offset inward,
+      leaning a touch as it shrinks. Desktop (no dock) keeps the
+      tucked full robot. Inline-end inset keeps BOTH hands on the
+      dock's straight top edge: the dock is 92% wide and centred, so
+      its edge sits ~4%+4px in from the screen edge — anchoring
+      Boody at the screen edge left his outer hand floating past
+      the dock's rounded corner (Abdo 2026-12-19); +18px more puts
+      that hand inside the corner radius. The max() branch covers
+      wide phones/tablets where the dock caps at max-w-lg. */}
+  <button onClick={()=>{setBriefOpen(true);setOpen(true);}} aria-label="بودي" title="بودي"
+    className="fixed z-[35] bottom-[62px] w-[68px] h-[100px] sm:bottom-24 sm:w-16 sm:h-16 bg-transparent border-0 shadow-none flex items-center justify-center [&>span]:w-full [&>span]:h-full"
+    style={{insetInlineEnd:'max(calc(4% + 22px), calc(50% - 218px))',transform:'translate(var(--gluck-dock-edge-x,0px), var(--gluck-dock-top-offset,0px))'}}>
+    <Character busy={busy} peek float/>
+    <Character busy={busy} float/>
+    {boodyBadgeCount(brief.length,briefDay,snapshot.today)>0&&<span className="absolute top-5 -start-1 sm:-top-0.5 min-w-5 h-5 px-1 rounded-full bg-primary text-[var(--primary-fg,#fff)] text-[11px] font-black flex items-center justify-center">{boodyBadgeCount(brief.length,briefDay,snapshot.today)}</span>}
+  </button>
+  {/* Fingers in FRONT of the dock edge (z-41, clipped to the hands
+      strip) so he reads as gripping it, not cut off by it. */}
+  <span aria-hidden="true" className="fixed z-[41] bottom-[62px] w-[68px] h-[100px] pointer-events-none select-none sm:hidden"
+    style={{insetInlineEnd:'max(calc(4% + 22px), calc(50% - 218px))',transform:'translate(var(--gluck-dock-edge-x,0px), var(--gluck-dock-top-offset,0px))',clipPath:'inset(86% 0 0 0)'}}>
+    <span className="boody-peek-lean relative block w-full h-full">
+     <span className="boody-breathe relative block w-full h-full">
+      <img src={BOODY_PEEK_IMG} alt="" draggable={false} className="boody-robot-img w-full h-full object-contain"/>
+     </span>
+    </span>
+  </span>
+  </>}
   {open&&<div dir="rtl" role="dialog" aria-modal="true" aria-label="بودي" onKeyDown={e=>e.key==='Escape'&&(stopCamera(),setOpen(false))} className="fixed inset-0 z-50 flex items-end sm:items-center justify-center">
    <div className="absolute inset-0 bg-black/45" onClick={()=>{stopCamera();setOpen(false);}}/>
    <div className="relative w-full sm:max-w-lg h-[86dvh] sm:h-[78dvh] bg-background rounded-t-3xl sm:rounded-3xl shadow-2xl flex flex-col overflow-hidden">
