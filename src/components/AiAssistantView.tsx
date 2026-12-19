@@ -213,22 +213,22 @@ export const AiAssistantView:React.FC=()=>{
       dock's straight top edge: the dock is 92% wide and centred, so
       its edge sits ~4%+4px in from the screen edge — anchoring
       Boody at the screen edge left his outer hand floating past
-      the dock's rounded corner (Abdo 2026-12-19); +18px more puts
+      the dock's rounded corner (Abdo 2026-12-19); +20px more puts
       that hand inside the corner radius. The max() branch covers
       wide phones/tablets where the dock caps at max-w-lg. */}
   <button onClick={()=>{setBriefOpen(true);setOpen(true);}} aria-label="بودي" title="بودي"
-    className="fixed z-[35] bottom-[calc(62px+env(safe-area-inset-bottom,0px))] w-[68px] h-[100px] sm:bottom-24 sm:w-16 sm:h-16 bg-transparent border-0 shadow-none flex items-center justify-center [&>span]:w-full [&>span]:h-full"
-    style={{insetInlineEnd:'max(calc(4% + 22px), calc(50% - 218px))',transform:'translate(var(--gluck-dock-edge-x,0px), var(--gluck-dock-top-offset,0px))'}}>
+    className="fixed z-[35] bottom-[calc(62px+env(safe-area-inset-bottom,0px))] w-[60px] h-[88px] sm:bottom-24 sm:w-16 sm:h-16 bg-transparent border-0 shadow-none flex items-center justify-center [&>span]:w-full [&>span]:h-full"
+    style={{insetInlineEnd:'max(calc(4% + 24px), calc(50% - 220px))',transform:'translate(var(--gluck-dock-edge-x,0px), var(--gluck-dock-top-offset,0px))'}}>
     <Character busy={busy} peek float/>
     <Character busy={busy} float/>
-    {boodyBadgeCount(brief.length,briefDay,snapshot.today)>0&&<span className="absolute top-5 -start-1 sm:-top-0.5 min-w-5 h-5 px-1 rounded-full bg-primary text-[var(--primary-fg,#fff)] text-[11px] font-black flex items-center justify-center">{boodyBadgeCount(brief.length,briefDay,snapshot.today)}</span>}
+    {boodyBadgeCount(brief.length,briefDay,snapshot.today)>0&&<span className="absolute top-4 -start-1 sm:-top-0.5 min-w-5 h-5 px-1 rounded-full bg-primary text-[var(--primary-fg,#fff)] text-[11px] font-black flex items-center justify-center">{boodyBadgeCount(brief.length,briefDay,snapshot.today)}</span>}
   </button>
   {/* Hands in FRONT of the dock edge (z-41) so he reads as gripping
       it, not cut off by it. Hands-only asset: the torso between the
       hands is transparent — clipping the full peek image here left a
       rectangular torso slab over the dock icons (Abdo 2026-12-19). */}
-  <span aria-hidden="true" className="fixed z-[41] bottom-[calc(62px+env(safe-area-inset-bottom,0px))] w-[68px] h-[100px] pointer-events-none select-none sm:hidden"
-    style={{insetInlineEnd:'max(calc(4% + 22px), calc(50% - 218px))',transform:'translate(var(--gluck-dock-edge-x,0px), var(--gluck-dock-top-offset,0px))'}}>
+  <span aria-hidden="true" className="fixed z-[41] bottom-[calc(62px+env(safe-area-inset-bottom,0px))] w-[60px] h-[88px] pointer-events-none select-none sm:hidden"
+    style={{insetInlineEnd:'max(calc(4% + 24px), calc(50% - 220px))',transform:'translate(var(--gluck-dock-edge-x,0px), var(--gluck-dock-top-offset,0px))'}}>
     <span className="boody-peek-lean relative block w-full h-full">
      <span className="boody-breathe relative block w-full h-full">
       <img src={BOODY_PEEK_HANDS_IMG} alt="" draggable={false} className="boody-hands-img w-full h-full object-contain"/>
