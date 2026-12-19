@@ -239,12 +239,38 @@ addConfiguredOrigin(process.env.APP_URL);
 addConfiguredOrigin(process.env.VERCEL_URL);
 addConfiguredOrigin(process.env.VERCEL_PROJECT_PRODUCTION_URL);
 
+/**
+ * Review21 team11: a loopback Origin is allowed in EVERY runtime, not
+ * only outside production. The bundled self-hosted server
+ * (NODE_ENV=production, HOST=127.0.0.1 — server.ts's default bind)
+ * serves the app from http://localhost:<port>, so gating loopback on
+ * NODE_ENV made every browser API call from its own page 403. A web
+ * page cannot forge its Origin header, so a loopback Origin really is
+ * a page served from this machine; a remote site's Origin never
+ * matches. Non-loopback origins still need the configured allowlist.
+ * CrossD: in production only THIS server's own port is trusted — any
+ * other local page (another dev server the teacher happens to open)
+ * could otherwise mint a loopback Grain/Zoom session token, whose
+ * issuance trusts loopback socket + loopback Origin. Dev keeps any
+ * port (Vite preview on 5173 etc.); a custom production origin can
+ * still be allowlisted via APP_URL.
+ */
+export function isAllowedAppOrigin(origin: string): boolean {
+  if (!origin) return true;
+  if (allowedAppOrigins.has(origin)) return true;
+  const m = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::(\d+))?$/i.exec(origin);
+  if (!m) return false;
+  if (process.env.NODE_ENV !== 'production') return true;
+  const parsedPort = Number(process.env.PORT);
+  const ownPort = Number.isInteger(parsedPort) && parsedPort > 0 && parsedPort <= 65535
+    ? parsedPort
+    : 3000; // server.ts default
+  return Number(m[2]) === ownPort;
+}
+
 app.use((req, res, next) => {
   const origin = typeof req.headers?.origin === 'string' ? req.headers.origin.trim() : '';
-  const isLocalDevelopmentOrigin =
-    process.env.NODE_ENV !== 'production' &&
-    /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin);
-  const isAllowedOrigin = !origin || allowedAppOrigins.has(origin) || isLocalDevelopmentOrigin;
+  const isAllowedOrigin = isAllowedAppOrigin(origin);
 
   if (origin && !isAllowedOrigin) {
     return res.status(403).json({ error: 'Origin is not allowed' });
@@ -5936,6 +5962,18 @@ registerGrainServerRoutes(app, verifyFirebaseIdToken);
 
 // Register authenticated server-side Zoom Server-to-Server OAuth & Meeting proxy routes
 registerZoomServerRoutes(app, verifyFirebaseIdToken);
+
+// Review21 team11: an unknown /api/* path (or a known path with an
+// unhandled method) must answer JSON 404 here. Without this it fell
+// through to the self-hosted server's SPA catch-all (server.ts
+// app.get('*') -> index.html with HTTP 200), so a mistyped/removed API
+// route looked like success to clients parsing the body, and on
+// Vercel it returned Express's default HTML 404. Registered last, so
+// every real route above still wins; non-/api paths are untouched
+// (the SPA/static layer owns them).
+app.use('/api', (_req, res) => {
+  res.status(404).json({ success: false, error: 'Not found' });
+});
 
 export default app;
 

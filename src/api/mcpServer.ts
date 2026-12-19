@@ -419,7 +419,7 @@ function isToolError(value: ParentPortalSnapshotDoc | ToolTextResult): value is 
 }
 
 // ============================================================================
-// Write path: one queue handler shared by all 26 command tools
+// Write path: one queue handler shared by all 27 command tools
 // ============================================================================
 
 /**
@@ -768,8 +768,12 @@ const studentOrGroupSchema = z
 const QUEUE_NOTE =
   'This only queues the command in Firestore — nothing changes until the teacher confirms it on the device (on-device confirmation card).';
 
-// One entry per TEACHER_COMMAND_TYPES value. The input schema mirrors
-// TeacherCommandPayloads for that type (see src/shared/teacherCommands.ts).
+// One entry per TEACHER_COMMAND_TYPES value EXCEPT extend_homework_deadline
+// and block_date: both are deliberately DISABLED (no MCP tool, and the
+// on-device executors refuse stale queued docs — see
+// teacherCommandExecutors.ts). Do not re-add them here without lifting
+// that disable. The input schema mirrors TeacherCommandPayloads for
+// that type (see src/shared/teacherCommands.ts).
 const WRITE_TOOL_DEFS: Array<{
   type: TeacherCommandType;
   title: string;
@@ -2817,7 +2821,7 @@ export function createMcpServer(clientId: McpClientId): McpServer {
     }
   );
 
-  // ---- Write tools (21): one per TEACHER_COMMAND_TYPES entry --------------
+  // ---- Write tools (27): one per enabled TEACHER_COMMAND_TYPES entry ------
   // Each tool only queues a command doc; execution needs the teacher's
   // on-device tap. Input schemas mirror TeacherCommandPayloads.
 

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { getFreePeriodsForDate, getBookableSlots, formatTimeDisplay, formatLocalDate } from '../utils/timeUtils';
+import { getFreePeriodsForDate, getBookableSlots, formatTimeDisplay, formatLocalDate, parseLocalDate } from '../utils/timeUtils';
 import { checkOverlapIncludingSameGroup, filterSelectableGroups, isSelectableGroup } from '../utils/lessonUtils';
 import { getLessonsForDate } from '../utils/dailyLessonUtils';
 import { useApp } from '../context/AppContext';
@@ -59,7 +59,9 @@ export const AddLessonModal: React.FC<AddLessonModalProps> = ({ onClose }) => {
     const weekStep = rec === 'weekly' ? 1 : 2;
     if (isWeeklyRecurring) {
       for (let i = 0; i < repeatWeeks; i++) {
-        const d = new Date(date);
+        // Review21: parse as a local calendar date — new Date(iso)
+        // is UTC midnight and shifts the weekday west of Cairo.
+        const d = parseLocalDate(date);
         d.setDate(d.getDate() + (i * 7 * weekStep));
         const dateStr = formatLocalDate(d);
         const dummyLesson = { 
@@ -132,7 +134,10 @@ export const AddLessonModal: React.FC<AddLessonModalProps> = ({ onClose }) => {
         if (draft.studentId) {
           const draftStudent = students.find(s => s.id === draft.studentId);
           const effectiveDraftGroupId = draftGroupSelectable ? draft.groupId : groupId;
-          if (draftStudent && draftStudent.groupId === effectiveDraftGroupId) {
+          // Review21: an archived/deleted student does not exist —
+          // a stale draft must not re-attach them to a new lesson.
+          if (draftStudent && !draftStudent.deleted && draftStudent.status !== 'archived'
+            && draftStudent.groupId === effectiveDraftGroupId) {
             setStudentId(draft.studentId);
           }
         }
@@ -174,7 +179,8 @@ export const AddLessonModal: React.FC<AddLessonModalProps> = ({ onClose }) => {
     setFormError(null);
 
     // Review16 #19: never attach a student from another group.
-    const targetStudent = students.find(s => s.id === studentId && s.groupId === groupId);
+    const targetStudent = students.find(s => s.id === studentId && s.groupId === groupId
+      && !s.deleted && s.status !== 'archived');
 
     addLesson({
       groupId,
@@ -350,7 +356,7 @@ export const AddLessonModal: React.FC<AddLessonModalProps> = ({ onClose }) => {
                   ))}
                 </div>
                 <p className="text-[9.5px] text-primary dark:text-primary font-semibold italic mt-0.5 break-words leading-relaxed">
-                  ✓ {_t(`كل ${new Date(date).toLocaleDateString('ar-EG', { weekday: 'long' })} الساعة ${time}`, `Every ${new Date(date).toLocaleDateString('en-GB', { weekday: 'long' })} at ${time}`, `Jeden ${new Date(date).toLocaleDateString('de-DE', { weekday: 'short' })} um ${time} Uhr.`)}
+                  ✓ {_t(`كل ${parseLocalDate(date).toLocaleDateString('ar-EG', { weekday: 'long' })} الساعة ${time}`, `Every ${parseLocalDate(date).toLocaleDateString('en-GB', { weekday: 'long' })} at ${time}`, `Jeden ${parseLocalDate(date).toLocaleDateString('de-DE', { weekday: 'short' })} um ${time} Uhr.`)}
                 </p>
               </div>
             )}

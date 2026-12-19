@@ -88,9 +88,13 @@ export function findArabicReportPreviousHomework(
     if (!l || l.id === currentLesson.id) return false;
     if (l.deleted) return false;
     if (l.status === 'cancelled') return false;
-    const matchGroup = groupId && l.groupId === groupId;
+    // Review21: a classmate's PRIVATE lesson shares the groupId — its
+    // homework is not this student's previous homework.
+    const matchGroup = groupId && l.groupId === groupId && (!l.studentId || l.studentId === studentId);
     const matchStudent = (studentId && (l.studentId === studentId || l.report?.studentAttendance?.[studentId] !== undefined)) ||
-      (nameKey && l.studentName && l.studentName.trim().toLowerCase() === nameKey);
+      // CrossB: name match only for legacy lessons with no studentId
+      // — a same-named classmate's private lesson is not this child's.
+      (nameKey && l.studentName && l.studentName.trim().toLowerCase() === nameKey && (!l.studentId || l.studentId === studentId));
     return Boolean(matchGroup || matchStudent);
   });
   if (candidates.length === 0) return '';
@@ -329,19 +333,28 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
 
   // Find students associated with this lesson or group
   const allGroupStudents = useMemo(() => {
+    // Review21: studentId wins — a 1:1 lesson carries the student's
+    // groupId, and the whole group became report tabs / group-send
+    // recipients for a private lesson.
+    if (lesson.studentId) {
+      return students.filter(s => !s.deleted && s.status !== 'archived' && s.id === lesson.studentId);
+    }
     return lesson.groupId ? students.filter(s => !s.deleted && s.status !== 'archived' && s.groupId === lesson.groupId) : [];
-  }, [lesson.groupId, students]);
+  }, [lesson.groupId, lesson.studentId, students]);
 
   // Scheduled students for this lesson based on alternating week schedule (or students who have explicit recorded attendance)
   const groupStudents = useMemo(() => {
-    if (!lesson.groupId) return [];
+    if (!lesson.groupId && !lesson.studentId) return [];
     return allGroupStudents.filter(s => {
+      // Review21: the named private student is always in their lesson,
+      // whatever their alternating-week recurrence says.
+      if (lesson.studentId && s.id === lesson.studentId) return true;
       // If student has explicit attendance record in this lesson, keep them!
       if (lesson.report?.studentAttendance?.[s.id] !== undefined) return true;
       if (!lesson.date) return true;
       return isStudentMatchingLessonWeek(s.scheduleRecurrence, lesson.date);
     });
-  }, [allGroupStudents, lesson.groupId, lesson.date, lesson.report?.studentAttendance]);
+  }, [allGroupStudents, lesson.groupId, lesson.studentId, lesson.date, lesson.report?.studentAttendance]);
 
   const isGroupLesson = (Boolean(lesson.groupId) || groupStudents.length > 0) && groupStudents.length > 1;
 
@@ -839,7 +852,10 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
     const allList = lessons || [];
     const filtered = allList.filter((l) => {
       if (l.id === lesson.id) return true;
-      if (lesson.groupId && l.groupId === lesson.groupId) return true;
+      if (l.deleted || l.status === 'cancelled') return false; // CrossB: deleted/cancelled recordings are not candidates
+      // Review21: private lessons of classmates (same groupId) are not
+      // candidates for this report's multi-lesson/recording pick.
+      if (!l.studentId && !lesson.studentId && lesson.groupId && l.groupId === lesson.groupId) return true;
       if (activeStudent?.id && (l.studentId === activeStudent.id || l.attendance?.[activeStudent.id] || l.report?.studentAttendance?.[activeStudent.id])) {
         return true;
       }
@@ -1348,7 +1364,9 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
         studentId: activeStudent?.id ?? lesson.studentId,
         studentName: activeStudent?.name ?? lesson.studentName
       },
-      lessons || [],
+      // CrossB: group lookup ignores studentId — exclude classmates'
+      // private lessons from this student's previous-homework source.
+      (lessons || []).filter(l => !l.studentId || l.studentId === (activeStudent?.id ?? lesson.studentId)),
       { requireCompletedOrReported: true }
     );
   }, [lesson, activeStudent?.id, activeStudent?.name, lessons]);

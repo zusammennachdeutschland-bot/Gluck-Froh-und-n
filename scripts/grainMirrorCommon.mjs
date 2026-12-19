@@ -102,9 +102,12 @@ export const UPLOADING_STALE_MS = 30 * 60_000;
 export function sanitizeLogText(text) {
   return String(text ?? '')
     .replace(/https?:\/\/[^\s]*youtube\.com\/watch\?v=[\w-]+/gi, '[youtube-url]')
+    // CrossC: nocookie embeds and /v/ /clip/ shapes leaked the id too.
+    .replace(/https?:\/\/[^\s]*youtube(?:-nocookie)?\.com\/(?:shorts|live|embed|v|clip)\/[\w-]+/gi, '[youtube-url]')
+    .replace(/https?:\/\/dai\.ly\/[\w-]+/gi, '[dailymotion-url]')
     .replace(/https?:\/\/youtu\.be\/[\w-]+/gi, '[youtube-url]')
     .replace(/([?&]v=)[\w-]{11}/g, '$1[video-id]')
-    .replace(/https?:\/\/[^\s]*dailymotion\.com\/video\/[\w-]+/gi, '[dailymotion-url]')
+    .replace(/https?:\/\/[^\s]*dailymotion\.com\/(?:video|embed\/video)\/[\w-]+/gi, '[dailymotion-url]')
     .replace(/https?:\/\/[^\s]*dailymotion\.com\/player\/[^\s]*/gi, '[dailymotion-url]')
     .replace(/([?&]video=)k[0-9a-z]+/gi, '$1[k-id]')
     .replace(/\bk(?=[0-9a-z]*\d)[0-9a-z]{5,}\b/gi, '[dm-video-id]')
@@ -148,10 +151,20 @@ export function ptDateString(date = new Date()) {
  * flows re-read Firestore state and pass it in on rollover.
  */
 export function rolloverDailyBudget({ budgetDay, used, today, storedDay = '', storedUsed = 0 }) {
-  if (!today || today === budgetDay) return { budgetDay, used, rolledOver: false };
+  // CrossC: the same-day branch returned `used` raw — a NaN/negative
+  // in-memory count made every budget comparison pass all day.
+  if (!today || today === budgetDay) {
+    return {
+      budgetDay,
+      used: Number.isFinite(used) ? Math.max(0, Math.floor(used)) : 0,
+      rolledOver: false
+    };
+  }
   return {
     budgetDay: today,
-    used: storedDay === today && typeof storedUsed === 'number' ? storedUsed : 0,
+    // Review21: NaN/negative stored count made the budget check
+    // pass forever (NaN comparisons) — sanitize to a real count.
+    used: storedDay === today && Number.isFinite(storedUsed) ? Math.max(0, Math.floor(storedUsed)) : 0,
     rolledOver: true
   };
 }
@@ -167,14 +180,15 @@ export function rolloverDailyBudget({ budgetDay, used, today, storedDay = '', st
  */
 export function normalizeRecording(raw) {
   const r = raw && typeof raw === 'object' ? raw : {};
-  const durationSeconds =
-    typeof r.duration_ms === 'number'
-      ? Math.round(r.duration_ms / 1000)
-      : typeof r.duration_seconds === 'number'
-        ? r.duration_seconds
-        : typeof r.duration === 'number'
-          ? r.duration
-          : 0;
+  // CrossC: a NaN/negative duration_ms used to shadow a valid
+  // duration_seconds — take the first usable value in precedence order.
+  const candidates = [
+    typeof r.duration_ms === 'number' ? Math.round(r.duration_ms / 1000) : NaN,
+    typeof r.duration_seconds === 'number' ? r.duration_seconds : NaN,
+    typeof r.duration === 'number' ? r.duration : NaN
+  ];
+  // Review21: NaN/negative duration poisoned budget/part math.
+  const durationSeconds = candidates.find((d) => Number.isFinite(d) && d > 0) || 0;
   return {
     id: String(r.id ?? '').trim(),
     title: String(r.title ?? '').trim(),
@@ -437,7 +451,12 @@ export function isFreshUploadingMarker(entry, nowMs = Date.now()) {
   const startedMs = Date.parse(String(entry.uploadStartedAt || ''));
   if (!Number.isFinite(startedMs)) return false;
   const age = nowMs - startedMs;
-  return age >= 0 && age < UPLOADING_STALE_MS;
+  // Review21: a future-dated marker (clock skew) is still fresh —
+  // treating it as stale let a concurrent run double-upload.
+  // CrossC: but a marker dated far in the future (corrupt clock) stayed
+  // "fresh" until that date, wedging the recording forever. Skew
+  // tolerance is one stale window, not unbounded.
+  return age < UPLOADING_STALE_MS && age > -UPLOADING_STALE_MS;
 }
 
 /**
@@ -448,7 +467,8 @@ export function isFreshUploadingMarker(entry, nowMs = Date.now()) {
  * visible in the doc) and the flows stop re-uploading it.
  */
 export function nextProcessingFailureState(entry, nowIso = new Date().toISOString()) {
-  const prev = typeof entry?.processingAttempts === 'number' ? entry.processingAttempts : 0;
+  // Review21: NaN attempts never reached the terminal cap.
+  const prev = Number.isFinite(entry?.processingAttempts) ? Math.max(0, Math.floor(entry.processingAttempts)) : 0;
   return {
     status: 'failed',
     processingAttempts: prev + 1,
@@ -837,7 +857,7 @@ export async function readDailyUploadState(db) {
   const d = snap.data() || {};
   return {
     ptDate: typeof d.ptDate === 'string' ? d.ptDate : '',
-    uploadedCount: typeof d.uploadedCount === 'number' ? d.uploadedCount : 0
+    uploadedCount: Number.isFinite(d.uploadedCount) ? Math.max(0, Math.floor(d.uploadedCount)) : 0
   };
 }
 
@@ -848,8 +868,8 @@ export async function incrementDailyUploadCount(db, FieldValue, todayPt) {
     const snap = await tx.get(ref);
     const data = snap.exists ? snap.data() : {};
     const count =
-      data?.ptDate === todayPt && typeof data?.uploadedCount === 'number'
-        ? data.uploadedCount + 1
+      data?.ptDate === todayPt && Number.isFinite(data?.uploadedCount)
+        ? Math.max(0, Math.floor(data.uploadedCount)) + 1
         : 1;
     tx.set(ref, { ptDate: todayPt, uploadedCount: count, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
   });

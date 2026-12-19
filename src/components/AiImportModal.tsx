@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import { DrillInPageShell } from '../shared/components/DrillInPageShell';
 import { useApp } from '../context/AppContext';
 import { copyText } from '../shared/clipboard';
@@ -30,6 +30,7 @@ import {
 import { isWhatsAppUsername, formatContactDisplay, resolveGroupInviteLink } from '../utils/phoneUtils';
 import { Group, Student } from '../types';
 import { contactsSyncService } from '../services/contactsSyncService';
+import { detectMeetingLinkPlatform } from '../utils/groupPlatformUtils';
 import { NewGroupContactsPromptModal } from './NewGroupContactsPromptModal';
 
 const GROUP_PALETTE = ['indigo', 'purple', 'emerald', 'sky', 'amber', 'rose', 'blue'];
@@ -68,6 +69,10 @@ export const AiImportModal: React.FC<AiImportModalProps> = ({
     alreadyCount: number;
   } | null>(null);
   const [selectedGroupForContacts, setSelectedGroupForContacts] = useState<Group | null>(null);
+  // CrossB: hook MUST stay above the early return — this modal is
+  // always mounted with isOpen toggling, and a hook after the return
+  // changed the hook count on open (React crash).
+  const confirmingRef = useRef(false);
 
   if (!isOpen) return null;
 
@@ -75,7 +80,9 @@ export const AiImportModal: React.FC<AiImportModalProps> = ({
 
   const handleCopySample = async (template: string, type: string) => {
     const ok = await copyText(template);
-    setImportText(template);
+    // Review21: copying a sample must not destroy text the teacher
+    // already pasted/typed — only fill an empty box.
+    if (!importText.trim()) setImportText(template);
     if (!ok) { triggerToast(_t('تعذّر النسخ — انسخ النص يدوياً', 'Copy failed — copy the text manually', 'Kopieren fehlgeschlagen – Text manuell kopieren')); return; }
     setCopied(type);
     setTimeout(() => setCopied(null), 2000);
@@ -125,7 +132,11 @@ export const AiImportModal: React.FC<AiImportModalProps> = ({
   };
 
   const handleConfirmImport = () => {
+    // Review21: double-tap re-ran the whole import against stale
+    // props — duplicate groups and duplicate students in them.
+    if (confirmingRef.current || isSuccess) return;
     if (!parseResult.isValid || parseResult.groups.length === 0) return;
+    confirmingRef.current = true;
 
     const createdGroups: Group[] = [];
     const createdAllStudents: Student[] = [];
@@ -151,7 +162,9 @@ export const AiImportModal: React.FC<AiImportModalProps> = ({
       if (group.payment_type === 'per_lesson') {
         sessionCount = 1;
         pricePerSession = group.lesson_price ?? group.payment_amount;
-        monthlyPackagePrice = pricePerSession * 4;
+        // Review21: per-lesson package price is the lesson price —
+        // x4 invented a 4-lesson debt for a per-lesson group.
+        monthlyPackagePrice = pricePerSession;
       } else if (group.payment_type === '4_lessons') {
         sessionCount = 4;
         pricePerSession = group.lesson_price ?? Math.round(group.payment_amount / 4);
@@ -193,7 +206,10 @@ export const AiImportModal: React.FC<AiImportModalProps> = ({
           sessionCount,
           monthlyPackagePrice,
           pricePerSession,
-          zoomLink: group.type === 'online' ? (group.zoom_link || '') : undefined,
+          // Review21: a Meet link in zoom_link is stored as Meet.
+          zoomLink: group.type === 'online' && detectMeetingLinkPlatform(group.zoom_link) !== 'meet' ? (group.zoom_link || '') : undefined,
+          meetLink: group.type === 'online' && detectMeetingLinkPlatform(group.zoom_link) === 'meet' ? group.zoom_link : undefined,
+          onlinePlatform: group.type === 'online' ? (detectMeetingLinkPlatform(group.zoom_link) === 'meet' ? 'meet' : 'zoom') : undefined,
           address: group.type === 'offline' ? (group.address || '') : undefined,
           whatsAppGroupLink: resolveGroupInviteLink(group.whatsapp_link),
           color
@@ -273,6 +289,7 @@ export const AiImportModal: React.FC<AiImportModalProps> = ({
   };
 
   const handleReset = () => {
+    confirmingRef.current = false;
     setImportText('');
     setAiDescription('');
     setAiImportError(null);

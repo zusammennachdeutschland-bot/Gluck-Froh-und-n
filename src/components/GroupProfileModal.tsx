@@ -15,12 +15,13 @@ import { GroupForm, GroupFormData } from './GroupForm';
 import { AddStudentModal } from './AddStudentModal';
 import { StudentProfileModal } from './StudentProfileModal';
 import { getGroupCycleInfo, isGroupPerLesson, getLessonSessionNumber, compareLessonsChronologically, computeStartingSessionNumberForTargetLesson } from '../utils/lessonUtils';
-import { buildWhatsAppUrl, whatsAppLinkTarget, openWhatsAppUrl, buildWhatsAppGroupUrl, copyTextThenOpenWhatsApp } from '../utils/phoneUtils';
+import { buildWhatsAppUrl, whatsAppLinkTarget, openWhatsAppUrl, buildWhatsAppGroupUrl, copyTextThenOpenWhatsApp, isWhatsAppUsername, cleanWhatsAppUsername } from '../utils/phoneUtils';
 import { resolveGroupInviteLink } from '../utils/reportCardShare';
 import { isLikelyFemaleStudent } from '../utils/genderUtils';
 import { transliterateArabicNameToEnglish, normalizeSearchText } from '../utils/nameUtils';
 import { GroupWeeklySessionsPanel } from './GroupWeeklySessionsPanel';
 import { inAppConfirm, inAppToast } from '../shared/inAppDialog';
+import { normalizeEgyptianPhone, isPlausiblePhoneNumber } from '../utils/contactsStandardizer';
 import { useLocalToast } from '../shared/useLocalToast';
 
 interface GroupProfileModalProps {
@@ -87,7 +88,9 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
   const cycleInfo = getGroupCycleInfo(group, fullLessonsForNumbering, language);
 
   const groupLessons = lessons
-    .filter(l => l.groupId === group.id && l.status !== 'cancelled')
+    // CrossB: members' PRIVATE lessons carry the groupId — their
+    // recordings must never list/share as group recordings.
+    .filter(l => l.groupId === group.id && !l.studentId && !l.deleted && l.status !== 'cancelled') // Review21: deleted lessons/recordings never shown or shared
     .sort((a, b) => compareLessonsChronologically(b, a)); // Fix165-L
 
   const groupLessonsWithRecordings = groupLessons.filter(l => {
@@ -177,7 +180,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
   // Find upcoming scheduled lessons for this group
   const upcomingScheduledLessons = useMemo(() => {
     return (lessons || [])
-      .filter(l => l.groupId === group.id && !l.deleted && l.status === 'scheduled')
+      .filter(l => l.groupId === group.id && !l.studentId && !l.deleted && l.status === 'scheduled') // CrossB: private slot is not the group's next lesson
       .sort(compareLessonsChronologically);
   }, [lessons, group.id]);
 
@@ -214,8 +217,19 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
     ), 4000);
   };
 
+  // Review21: an archived/deleted group does not exist for enrolment
+  // — adding/moving students into it made them vanish from active
+  // views, and editing it regenerated future lessons.
+  const groupArchivedOrDeleted = group.status === 'archived' || !!group.deleted;
+  const refuseArchivedGroup = (): boolean => {
+    if (!groupArchivedOrDeleted) return false;
+    inAppToast(_t('المجموعة مؤرشفة — استعدها أولاً قبل تعديلها أو إضافة طلاب.', 'Group is archived — restore it first before editing or adding students.', 'Gruppe ist archiviert — zuerst wiederherstellen.'));
+    return true;
+  };
+
   const handleAddNewStudentToGroup = (e: React.FormEvent) => {
     e.preventDefault();
+    if (refuseArchivedGroup()) return;
     if (isSubmittingStudent) return; // Pass12 P3-6
     if (!newStudentName.trim()) return;
     if (!newStudentPhone.trim()) {
@@ -224,7 +238,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
     }
 
     const trimmedName = newStudentName.trim();
-    if (students.some(s => !s.deleted && s.groupId === group.id && (s.name || '').trim().toLowerCase() === trimmedName.toLowerCase())) { // S8-80: duplicate scope = target group
+    if (students.some(s => !s.deleted && s.status !== 'archived' && s.groupId === group.id && (s.name || '').trim().toLowerCase() === trimmedName.toLowerCase())) { // S8-80 + Review21 archived never blocks
       inAppToast(_t(
         'يوجد طالب بنفس الاسم بالفعل! لا يمكن إضافة اسم مكرر.',
         'A student with the same name already exists! Duplicate names are blocked.',
@@ -233,16 +247,25 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
       return;
     }
 
+    const rawPhone = newStudentPhone.trim();
+    const phoneIsUser = isWhatsAppUsername(rawPhone);
+    if (phoneIsUser ? !cleanWhatsAppUsername(rawPhone) : !isPlausiblePhoneNumber(rawPhone)) {
+      inAppToast(_t('رقم هاتف ولي الأمر غير صالح — اكتب رقم موبايل صحيح أو يوزر نيم.', 'Parent phone is invalid.', 'Ungültige Telefonnummer.'));
+      return;
+    }
     setIsSubmittingStudent(true);
     try {
-      const trimmedPhone = newStudentPhone.trim();
-      const detectedGender = isLikelyFemaleStudent(trimmedName) ? 'female' : newStudentGender;
+      const trimmedPhone = phoneIsUser ? `@${cleanWhatsAppUsername(rawPhone)}` : normalizeEgyptianPhone(rawPhone);
+      // Review21: a manual gender choice wins over the name guess.
+      const detectedGender = hasManualGender ? newStudentGender : (isLikelyFemaleStudent(trimmedName) ? 'female' : newStudentGender);
       const finalCertName = newStudentCertName.trim() || transliterateArabicNameToEnglish(trimmedName);
 
       addStudent({
         name: trimmedName,
         certificateName: finalCertName,
         parentPhone: trimmedPhone,
+        parentUsername: phoneIsUser ? cleanWhatsAppUsername(rawPhone) : undefined,
+        parentContactType: phoneIsUser ? 'username' : 'phone',
         parentName: '',
         studentPhone: '',
         gender: detectedGender,
@@ -267,6 +290,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
   };
 
   const handleAddExistingStudentToGroup = (studentId: string) => {
+    if (refuseArchivedGroup()) return;
     const student = students.find(s => s.id === studentId);
     if (!student) return;
 
@@ -278,6 +302,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
   };
 
   const handleRemoveStudentFromGroup = async (studentId: string, studentName: string) => {
+    if (refuseArchivedGroup()) return;
     if (await inAppConfirm(_t(
       `هل أنت متأكد من إزالة ${studentName} من هذه المجموعة؟\n(سيبقى الطالب محفوظاً في بيانات البرنامج كطالب بدون مجموعة)`,
       `Are you sure you want to remove ${studentName} from this group? (Student will remain in the app as unassigned)`,
@@ -296,6 +321,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
   });
 
   const handleSubmit = (data: GroupFormData) => {
+    if (refuseArchivedGroup()) return; // Review21: no lesson regeneration for archived groups
     const isPerLesson = data.paymentCycle === 'per_lesson' || data.paymentModel === 'per_session';
     const effectiveSessionCount = isPerLesson ? 1 : Math.max(2, Number(data.sessionCount) || 4);
     const pricePerSession = Number(data.pricePerSession) || 0;

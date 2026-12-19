@@ -24,7 +24,9 @@ import androidx.core.app.NotificationCompat;
  * survives the app being closed; stop from the notification, the
  * adhan screen, or a volume key on that screen. The audio resource
  * is looked up by name so the app still compiles before
- * res/raw/adhan_full.* is added (falls back to the chime).
+ * res/raw/adhan_full.* is added (falls back to the bell — Review21:
+ * it fell back to notif_chime, but the agreed sound until a licensed
+ * adhan file lands is the bell, same as the adhan channel).
  */
 public class AdhanService extends Service {
     public static final String ACTION_START = "com.glueck.app.ADHAN_START";
@@ -123,7 +125,7 @@ public class AdhanService extends Service {
         final int generation = ++playbackGeneration;
         stopPlayerOnly();
         int resId = getResources().getIdentifier("adhan_full", "raw", getPackageName());
-        if (resId == 0) resId = getResources().getIdentifier("notif_chime", "raw", getPackageName());
+        if (resId == 0) resId = getResources().getIdentifier("notif_bell", "raw", getPackageName());
         if (resId == 0) { stopPlaybackWithFallback(); return; }
         Uri uri = Uri.parse("android.resource://" + getPackageName() + "/" + resId);
         prepared = false;

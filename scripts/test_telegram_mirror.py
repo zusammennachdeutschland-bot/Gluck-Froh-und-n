@@ -3184,5 +3184,26 @@ class TestEighthW9(unittest.TestCase):
         self.assertIsNone(tm.find_lesson_summary(snap, "2026-12-04"))
 
 
+class Review21TelegramTests(unittest.TestCase):
+    def test_summary_truncation_preserves_homework(self):
+        msg = tm.build_summary_message("G", "2026-12-04", "شرح " * 2000, "حل صفحة 12")
+        self.assertLessEqual(len(msg), tm.SUMMARY_MESSAGE_MAX_CHARS)
+        self.assertIn("الواجب: حل صفحة 12", msg)
+
+    def test_summary_long_group_name_preserves_homework(self):
+        # CrossC: uncapped header ate the budget and cut homework off.
+        msg = tm.build_summary_message("مجموعة " * 1000, "2026-12-04", "شرح الدرس", "حل صفحة 12")
+        self.assertLessEqual(len(msg), tm.SUMMARY_MESSAGE_MAX_CHARS)
+        self.assertIn("الواجب: حل صفحة 12", msg)
+
+    def test_slug_long_names_do_not_collide(self):
+        base = "a" * 70
+        self.assertNotEqual(
+            tm.slugify_group_key(base + " one"),
+            tm.slugify_group_key(base + " two"),
+        )
+        self.assertLessEqual(len(tm.slugify_group_key(base + " one")), 64)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

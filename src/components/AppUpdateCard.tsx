@@ -16,7 +16,6 @@ import {
   AlertTriangle,
   CheckCircle2,
   Download,
-  Loader2,
   RefreshCw,
   Smartphone,
   X,
@@ -566,9 +565,9 @@ export default function AppUpdateCard() {
           <span dir="ltr">APK · Build #{build}</span>
           <span className="text-text-muted font-bold">· {statusText}</span>
         </p>
-        <p className="text-[11px] font-medium text-text-muted mt-1" dir="auto">{otaLine} · {_t('اختبار OTA 15/12', 'OTA test 15/12', 'OTA-Test 15.12.')}</p>
+        <p className="text-[11px] font-medium text-text-muted mt-1" dir="auto">{otaLine}</p>
         {(otaApplyError || otaDiag?.status?.startsWith('فشل تطبيق')) && (
-          <p className="text-[11px] font-bold text-rose-600 mt-1" dir="auto">{otaApplyError || otaDiag.status}</p>
+          <p className="text-[11px] font-bold text-rose-600 mt-1" dir="auto">{otaApplyError || _t(otaDiag.status, 'Applying the online update failed — tap “Apply online update” again.', 'Online-Update konnte nicht angewendet werden — bitte erneut tippen.')}</p>
         )}
       </div>
 
@@ -704,7 +703,7 @@ export default function AppUpdateCard() {
           aria-disabled={otaBusy}
           className={`min-h-[52px] py-3 px-3 bg-primary hover:bg-primary-hover text-primary-fg rounded-2xl font-black text-sm transition-all flex items-center justify-center gap-2 ${otaBusy ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}
         >
-          {otaBusy ? <Loader2 className="w-4 h-4 animate-spin motion-reduce:animate-none shrink-0" /> : <Zap className="w-4 h-4 shrink-0" />}
+          <Zap className={`w-4 h-4 shrink-0 ${otaBusy ? 'animate-pulse motion-reduce:animate-none' : ''}`} />
           <span>{otaApplying ? _t('جارٍ التطبيق…', 'Applying…', 'Wird angewendet…') : (otaPending || otaDl.phase === 'ready' || (otaDl.percent !== null && otaDl.percent >= 100)) ? _t('طبّق الأونلاين', 'Apply online update', 'Online-Update anwenden') : otaChecking ? _t('جارٍ التحقق…', 'Checking…', 'Wird geprüft…') : 'Online-Update'}</span>
         </button>
         <button
@@ -713,7 +712,7 @@ export default function AppUpdateCard() {
           aria-disabled={apkBusy}
           className={`min-h-[52px] py-3 px-3 bg-surface-hover hover:bg-primary-soft text-text-main border border-surface-border rounded-2xl font-black text-sm transition-all flex items-center justify-center gap-2 ${apkBusy ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}
         >
-          {apkBusy ? <Loader2 className="w-4 h-4 animate-spin motion-reduce:animate-none shrink-0" /> : <Download className="w-4 h-4 shrink-0" />}
+          <Download className={`w-4 h-4 shrink-0 ${apkBusy ? 'animate-pulse motion-reduce:animate-none' : ''}`} />
           <span>{apkLabel}</span>
         </button>
       </div>

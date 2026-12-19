@@ -72,6 +72,7 @@ export function findTrustedGrainRecordingForLesson(
       recs.filter(
         (r) =>
           r.suggestedLessonId === lesson.id &&
+          !r.cancelledLessonId &&
           (r.matchStatus === 'automatically_matched' || r.matchStatus === 'strong_match')
       )
     );
@@ -165,11 +166,30 @@ export function findAllPairedGrainRecordings(
     grew = false;
     for (const r of recs) {
       if (includedIds.has(r.id) || belongsElsewhere(r)) continue;
-      const linkedToIncluded =
+      const pairLinked =
         (r.pairedRecordingId && includedIds.has(r.pairedRecordingId)) ||
         recs.some((o) => includedIds.has(o.id) && o.pairedRecordingId === r.id);
+      // Review21: a stale pair link alone must not pull another
+      // day's recording into this report — parts start within
+      // 120 min of an included part.
+      // CrossC: an unparseable start on either side also waved the
+      // stale link through; pair-link-only membership now needs both
+      // starts to parse and fit the window (same-lesson identity
+      // below is unaffected).
+      const rStartMs = Date.parse(r.startDatetime || '');
+      const pairPlausible =
+        Number.isFinite(rStartMs) &&
+        recs.some((o) => {
+          if (!includedIds.has(o.id)) return false;
+          const oMs = Date.parse(o.startDatetime || '');
+          return Number.isFinite(oMs) && Math.abs(rStartMs - oMs) <= 120 * 60000;
+        });
+      const linkedToIncluded = pairLinked && pairPlausible;
       const sameLesson =
-        (r.confirmedLessonId === lesson.id ||
+        ((r.confirmedLessonId === lesson.id &&
+          (r.matchStatus === 'already_linked' ||
+            r.matchStatus === 'automatically_matched' ||
+            r.matchStatus === 'strong_match')) ||
           (r.suggestedLessonId === lesson.id &&
             (r.matchStatus === 'automatically_matched' || r.matchStatus === 'strong_match')) ||
           isStandardizedSessionRecordingForLesson(r, lesson));
@@ -228,9 +248,17 @@ export function resolveGrainPartLinkUrls(input: {
   const part2Url =
     clean(patch?.recordingLink2) ||
     (matched.detectedPartSlot === 'part2' ? clean(matched.recordingUrl) : undefined) ||
-    (paired && paired.detectedPartSlot !== 'part1' ? clean(paired.recordingUrl) : undefined) ||
+    // Review21: unknown-slot paired is part 2 only when matched is
+    // not already part 2 — else the same URL filled both slots.
+    (paired &&
+    (paired.detectedPartSlot === 'part2' ||
+      (!paired.detectedPartSlot && matched.detectedPartSlot !== 'part2'))
+      ? clean(paired.recordingUrl)
+      : undefined) ||
     clean(input.grainMetaPart2Url);
-  return { part1Url, part2Url };
+  // CrossC: the same URL arriving via patch/meta for both slots must
+  // not fill part 1 AND part 2 (parents get part 1 twice, no part 2).
+  return { part1Url, part2Url: part2Url && part2Url !== part1Url ? part2Url : undefined };
 }
 
 

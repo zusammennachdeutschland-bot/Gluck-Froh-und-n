@@ -12,6 +12,7 @@ import { HodGermanStudent } from '../types';
 import { useLocalToast } from '../shared/useLocalToast';
 import { extractGradeFromClass, compareClassCodes } from '../utils/classNormalizer';
 import { buildCsv } from '../utils/exportUtils';
+import { copyText, COPY_FAILED } from '../shared/clipboard';
 
 export interface SiblingGroup {
   id: string;
@@ -376,8 +377,9 @@ export const HodFamiliesView: React.FC<HodFamiliesViewProps> = ({
           }`
       )
       .join('\n');
-    navigator.clipboard.writeText(header + rows);
-    showToast(_t('تم نسخ بيانات العائلة والإخوة!', 'Family details copied!', 'Familiendaten kopiert!'));
+    void copyText(header + rows).then(ok => showToast(ok
+      ? _t('تم نسخ بيانات العائلة والإخوة!', 'Family details copied!', 'Familiendaten kopiert!')
+      : _t(COPY_FAILED.ar, COPY_FAILED.en, COPY_FAILED.de)));
   };
 
   // Copy all filtered families for WhatsApp
@@ -397,8 +399,9 @@ export const HodFamiliesView: React.FC<HodFamiliesViewProps> = ({
       text += `\n`;
     });
 
-    navigator.clipboard.writeText(text);
-    showToast(_t('تم نسخ قائمة العائلات والإخوة للواتساب!', 'Copied families list for WhatsApp!', 'Familienliste für WhatsApp kopiert!'));
+    void copyText(text).then(ok => showToast(ok
+      ? _t('تم نسخ قائمة العائلات والإخوة للواتساب!', 'Copied families list for WhatsApp!', 'Familienliste für WhatsApp kopiert!')
+      : _t(COPY_FAILED.ar, COPY_FAILED.en, COPY_FAILED.de)));
   };
 
   // Export CSV of families

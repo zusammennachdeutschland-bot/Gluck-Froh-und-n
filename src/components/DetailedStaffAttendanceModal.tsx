@@ -127,7 +127,7 @@ export const DetailedStaffAttendanceModal: React.FC<DetailedStaffAttendanceModal
       if (activeRange === 'this_week' && !isDateInCurrentWeek(r.date)) return false;
       if (activeRange === 'this_month' && !isDateInCurrentMonth(r.date)) return false;
       return true;
-    }).sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+    }).sort((a, b) => String(b.date || '').localeCompare(String(a.date || ''))); // Review21: NaN comparator on invalid dates
   }, [attendanceRecords, selectedStage, activeRange, teachers, schoolSettings, todayIso]);
 
   // S8-163: print a standalone document. Bare window.print() produced a
@@ -177,13 +177,16 @@ export const DetailedStaffAttendanceModal: React.FC<DetailedStaffAttendanceModal
       <td>${escapeHtml(typeLabel)}</td><td>${escapeHtml(r.stageName || '')}</td>
       <td>${escapeHtml(r.reason || '')}</td><td>${escapeHtml(details.join(' · '))}</td></tr>`;
     }).join('');
-    const htmlStr = `<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
+    // Review21: print document follows the report language, not
+    // always Arabic/RTL with an Arabic date.
+    const printLang = reportLanguage || language || 'ar';
+    const htmlStr = `<!DOCTYPE html><html lang="${printLang}" dir="${printLang === 'ar' ? 'rtl' : 'ltr'}"><head><meta charset="utf-8">
       <title>${escapeHtml(_t('تقرير حضور وانضباط المعلمين', 'Staff Attendance Report', 'Anwesenheitsbericht'))}</title>
       <style>body{font-family:sans-serif;color:#111827;padding:24px}table{width:100%;border-collapse:collapse;margin:12px 0}
-      th,td{border:1px solid #d1d5db;padding:6px 8px;font-size:12px;text-align:right}th{background:#f3f4f6}</style></head>
+      th,td{border:1px solid #d1d5db;padding:6px 8px;font-size:12px;text-align:${printLang === 'ar' ? 'right' : 'left'}}th{background:#f3f4f6}</style></head>
       <body>
       <h2>${escapeHtml(schoolSettings.schoolName || '')} — ${escapeHtml(_t('تقرير حضور وانضباط المعلمين', 'Staff Attendance Report', 'Anwesenheitsbericht'))}</h2>
-      <p>${escapeHtml(rangeLabel)} · ${escapeHtml(new Date().toLocaleDateString('ar-EG'))}</p>
+      <p>${escapeHtml(rangeLabel)} · ${escapeHtml(new Date().toLocaleDateString(printLang === 'ar' ? 'ar-EG' : printLang === 'de' ? 'de-DE' : 'en-GB'))}</p>
       <p>${escapeHtml(_t('الغياب', 'Absences', 'Fehltage'))}: ${metrics.totalAbsences} ·
          ${escapeHtml(_t('التأخير', 'Late', 'Verspätungen'))}: ${metrics.totalLateArrivals} ·
          ${escapeHtml(_t('انصراف مبكر', 'Early Leaves', 'Früher Feierabend'))}: ${metrics.totalEarlyLeaves} ·
@@ -219,7 +222,10 @@ export const DetailedStaffAttendanceModal: React.FC<DetailedStaffAttendanceModal
       iframe.style.border = '0';
       document.body.appendChild(iframe);
       const doc = iframe.contentWindow?.document;
-      if (doc) {
+      if (!doc) {
+        // Review21: leaked a hidden iframe on every failed print.
+        if (document.body.contains(iframe)) document.body.removeChild(iframe);
+      } else {
         doc.open();
         doc.write(htmlStr);
         doc.close();
@@ -241,9 +247,11 @@ export const DetailedStaffAttendanceModal: React.FC<DetailedStaffAttendanceModal
 
   // WhatsApp summary share
   const handleShareWhatsApp = () => {
-    const title = activeRange === 'this_week' 
+    const title = activeRange === 'this_week'
       ? '📊 تقرير انضباط وحضور المعلمين الأسبوعي - HOD Report'
-      : '📊 تقرير انضباط وحضور المعلمين الشهري - HOD Report';
+      : activeRange === 'this_month'
+        ? '📊 تقرير انضباط وحضور المعلمين الشهري - HOD Report'
+        : '📊 تقرير انضباط وحضور المعلمين (كل السجلات) - HOD Report'; // Review21: 'all' was titled monthly
 
     const lines = [
       `*${schoolSettings.schoolName || 'المدرسة'}*`,

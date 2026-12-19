@@ -8,7 +8,7 @@ import {
   contactsSyncService, 
   ContactsAuditResult 
 } from '../services/contactsSyncService';
-import { ContactAuditItem } from '../utils/contactsStandardizer';
+import { ContactAuditItem, isPlausiblePhoneNumber } from '../utils/contactsStandardizer';
 import { 
   X, CheckCircle2, AlertTriangle, RefreshCw, Smartphone, 
   Search, ShieldCheck, CheckSquare, Square, 
@@ -86,7 +86,9 @@ export const ContactsUnificationModal: React.FC<ContactsUnificationModalProps> =
         });
         setSelectedIds(preselected);
         const missingPhones = new Set<string>();
-        res.missingStudents.forEach(m => missingPhones.add(m.phone));
+        // Review21: never preselect an invalid phone / empty proposal
+        // for contact creation.
+        res.missingStudents.forEach(m => { if (m.proposedName && isPlausiblePhoneNumber(m.phone)) missingPhones.add(m.phone); });
         setSelectedMissingPhones(missingPhones);
       } else {
         // Explicit rescan: keep the user's selections that still exist.
@@ -238,7 +240,7 @@ export const ContactsUnificationModal: React.FC<ContactsUnificationModalProps> =
 
   // Execute Batch Standardization
   const handleExecuteStandardization = async () => {
-    if (!auditResult) return;
+    if (!auditResult || isExecuting) return;
     const itemsToUpdate = auditResult.items
       .filter(item => selectedIds.has(item.id))
       .map(item => ({
@@ -420,6 +422,7 @@ export const ContactsUnificationModal: React.FC<ContactsUnificationModalProps> =
       note: `طالب في ${m.student.grade} - تطبيق Glück`
     }));
 
+    if (itemsToExport.length === 0) { inAppToast(_t('لا توجد جهات اتصال محددة للتصدير', 'No contacts selected to export', 'Keine Kontakte zum Exportieren')); return; }
     contactsSyncService.downloadVcf('Glueck_Missing_Contacts', itemsToExport);
   };
 

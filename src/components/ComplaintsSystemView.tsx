@@ -315,21 +315,35 @@ export const ComplaintsSystemView: React.FC<ComplaintsSystemViewProps> = ({
       return allVisits;
     }
 
+    // CrossC: substring matching leaked across grades — class "1A"
+    // matched a Grades 10–12 manager ("Grade 10".includes("1")), and
+    // "10A" matched Grades 1–3. Compare exact grade numbers (with
+    // range expansion for bands like "Grades 10–12").
+    const gradeNumbersOf = (s: string): Set<number> => {
+      const out = new Set<number>();
+      const str = String(s || '');
+      for (const m of str.matchAll(/(\d{1,2})\s*[–—-]\s*(\d{1,2})/g)) {
+        const lo = parseInt(m[1], 10);
+        const hi = parseInt(m[2], 10);
+        if (lo >= 1 && hi <= 12 && lo <= hi) for (let g = lo; g <= hi; g++) out.add(g);
+      }
+      if (out.size === 0) {
+        for (const m of str.matchAll(/(?:^|\D)(1[0-2]|[1-9])(?:\D|$)/g)) out.add(parseInt(m[1], 10));
+      }
+      return out;
+    };
+    const managerGrades = new Set<number>();
+    assigned.forEach((g: string) => gradeNumbersOf(g).forEach(n => managerGrades.add(n)));
+    gradeNumbersOf(bandStr).forEach(n => managerGrades.add(n));
+
     const matched = allVisits.filter(v => {
       const cls = (v.className || (v as any).class || '').trim();
       if (!cls) return true;
-      if (assigned.some((g: string) => cls.toLowerCase().includes(g.toLowerCase()) || g.toLowerCase().includes(cls.toLowerCase()))) {
-        return true;
-      }
-      if (bandStr && (cls.toLowerCase().includes(bandStr.toLowerCase()) || bandStr.toLowerCase().includes(cls.toLowerCase()))) {
-        return true;
-      }
-      const numMatch = cls.match(/\d+/);
-      if (numMatch) {
-        const num = numMatch[0];
-        if (assigned.some((g: string) => g.includes(num)) || bandStr.includes(num)) {
-          return true;
-        }
+      if (managerGrades.size === 0) return true;
+      const clsGrades = gradeNumbersOf(cls);
+      if (clsGrades.size === 0) return true;
+      for (const g of clsGrades) {
+        if (managerGrades.has(g)) return true;
       }
       return false;
     });
@@ -342,7 +356,10 @@ export const ComplaintsSystemView: React.FC<ComplaintsSystemViewProps> = ({
     if (isDispatchReportModalOpen) {
       setSelectedVisitIdsForReport(availableVisitsForReport.map(v => v.id));
     }
-  }, [isDispatchReportModalOpen, selectedStageManagerId, availableVisitsForReport.length]);
+    // Review21: depend on the visit IDS, not just the count — a
+    // same-count manager change kept the previous manager's selection.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isDispatchReportModalOpen, selectedStageManagerId, availableVisitsForReport.map(v => v.id).join(',')]);
 
   // Open Form Modal (New or Edit)
   const handleOpenAddModal = () => {

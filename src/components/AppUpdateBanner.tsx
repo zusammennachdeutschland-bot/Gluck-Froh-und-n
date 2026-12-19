@@ -12,6 +12,7 @@
 import React from 'react';
 import { Download, X } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { deferUntilPagesClosed } from '../shared/deferredTabSwitch';
 import {
   markUpdateAlertDismissed,
   requestOpenUpdater,
@@ -26,8 +27,12 @@ export const AppUpdateBanner: React.FC = () => {
   if (!pending) return null;
 
   const handleUpdate = () => {
-    requestOpenUpdater();
-    setActiveTab('settings');
+    // Review21: same deferred switch as OtaApprovalBanner — a direct
+    // setActiveTab could land Settings under an open drill-in page.
+    deferUntilPagesClosed(() => {
+      requestOpenUpdater();
+      setActiveTab('settings');
+    }, { kind: 'ota-about', priority: 0 });
   };
 
   const handleDismiss = () => {

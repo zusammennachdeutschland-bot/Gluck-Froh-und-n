@@ -177,16 +177,19 @@ export function resolveMirrorProvider(settingsDoc, { dmEnvPresent = false } = {}
 
 /** Remaining budget for today under BOTH caps (never negative). */
 export function dmBudgetRemaining({ usedCount, usedSeconds, countBudget = DM_DAILY_VIDEO_BUDGET, secondsBudget = DM_DAILY_SECONDS_BUDGET }) {
+  // Review21: negative/NaN used values inflated the remaining budget.
+  const usedC = Number.isFinite(usedCount) ? Math.max(0, usedCount) : countBudget;
+  const usedS = Number.isFinite(usedSeconds) ? Math.max(0, usedSeconds) : secondsBudget;
   return {
-    remainingCount: Math.max(0, countBudget - usedCount),
-    remainingSeconds: Math.max(0, secondsBudget - usedSeconds)
+    remainingCount: Math.max(0, countBudget - usedC),
+    remainingSeconds: Math.max(0, secondsBudget - usedS)
   };
 }
 
 /** True when one more recording of `durationSeconds` still fits BOTH caps. */
 export function dmBudgetFits({ usedCount, usedSeconds, durationSeconds, countBudget = DM_DAILY_VIDEO_BUDGET, secondsBudget = DM_DAILY_SECONDS_BUDGET }) {
   const { remainingCount, remainingSeconds } = dmBudgetRemaining({ usedCount, usedSeconds, countBudget, secondsBudget });
-  return remainingCount >= 1 && remainingSeconds >= (durationSeconds || 0);
+  return remainingCount >= 1 && remainingSeconds >= (Number.isFinite(durationSeconds) && durationSeconds > 0 ? durationSeconds : 0);
 }
 
 export function parseDmDailyBudgets(rawCount, rawSeconds) {

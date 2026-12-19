@@ -376,6 +376,15 @@ export const BottomNav: React.FC = () => {
     }
     // Released on the button: menu stays open for a tap.
   };
+  // Review21: Escape closes the long-press menu (keyboard/PC parity).
+  useEffect(() => {
+    if (!dockMenuOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { setDockMenuOpen(false); setDockMenuHighlight(null); }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [dockMenuOpen]);
   const onLastDockPointerCancel = () => {
     clearLongPress();
     if (longPressFiredRef.current) { setDockMenuOpen(false); setDockMenuHighlight(null); }
@@ -401,7 +410,7 @@ export const BottomNav: React.FC = () => {
         <div className="relative w-full flex justify-center">
           {dockMenuOpen && remainingTabs.length > 0 && (
             <>
-              <button type="button" aria-label={_t('إغلاق', 'Close', 'Schließen')} className="fixed inset-0 z-[39] cursor-default" onClick={() => { setDockMenuOpen(false); setDockMenuHighlight(null); }} />
+              <button type="button" aria-label={_t('إغلاق', 'Close', 'Schließen')} className="fixed inset-0 z-[39] cursor-default pointer-events-auto" onClick={() => { setDockMenuOpen(false); setDockMenuHighlight(null); }} />
               <div role="menu" aria-label={_t('بقية الصفحات', 'More pages', 'Weitere Seiten')} className="absolute bottom-full right-1 z-[41] mb-2 w-52 max-h-[60dvh] overflow-y-auto rounded-2xl border border-surface-border bg-surface shadow-2xl p-1 pointer-events-auto">
                 {remainingTabs.map((tab) => {
                   const IconComponent = tab.icon;
@@ -494,7 +503,7 @@ export const BottomNav: React.FC = () => {
                     />
                     {(tab as any).badge && (
                       <span aria-hidden="true" className={`absolute -top-1.5 -right-2 text-[10px] font-bold px-1 min-w-[16px] h-[16px] rounded-full flex items-center justify-center shadow-xs ${isActive ? 'bg-primary-fg text-primary' : 'bg-primary text-primary-fg'}`}>
-                        {(tab as any).badge}
+                        {(tab as any).badge > 99 ? '99+' : (tab as any).badge}
                       </span>
                     )}
                   </span>

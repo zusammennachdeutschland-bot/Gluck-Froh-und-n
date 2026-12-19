@@ -9,7 +9,7 @@ import { X, UserPlus, Info, Phone, AtSign, Sparkles, Repeat, RotateCcw } from 'l
 import { isWhatsAppUsername, cleanWhatsAppUsername } from '../utils/phoneUtils';
 import { isLikelyFemaleStudent } from '../utils/genderUtils';
 import { transliterateArabicNameToEnglish, ensureTwoPartName } from '../utils/nameUtils';
-import { normalizeEgyptianPhone } from '../utils/contactsStandardizer';
+import { normalizeEgyptianPhone, isPlausiblePhoneNumber } from '../utils/contactsStandardizer';
 
 interface AddStudentModalProps {
   onClose: () => void;
@@ -29,6 +29,7 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
   // overwrite certificateName while it still equals that suggestion (or
   // is empty), never a manual correction.
   const lastAutoCertNameRef = useRef('');
+  const submittingRef = useRef(false);
   // Review19 #29: archived/deleted groups are never offered or chosen
   // by default — a student saved into one gets no expected lessons and
   // vanishes from the active group views.
@@ -106,7 +107,7 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
         // S8-158: the group this modal was opened for wins over a stale
         // draft's group; also ignore a draft group that no longer exists.
         if (!initialGroupId && draft.groupId && isSelectableGroup(groups.find(g => g.id === draft.groupId))) setGroupId(draft.groupId);
-        if (draft.scheduleRecurrence) setScheduleRecurrence(draft.scheduleRecurrence);
+        if (!initialGroupId && draft.scheduleRecurrence) setScheduleRecurrence(draft.scheduleRecurrence); // Review21: opening group's rhythm wins over stale draft
         if (draft.paymentDueTiming === 'upfront' || draft.paymentDueTiming === 'on_completion') setPaymentDueTiming(draft.paymentDueTiming);
         if (!initialGroupId && draft.grade) setGrade(draft.grade); // S8-158 keep opening group's grade
         if (draft.parentName) setParentName(draft.parentName);
@@ -177,7 +178,7 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
       return;
     }
     const normalizedName = (name || '').trim().toLowerCase();
-    const isDuplicate = students.some(s => !s.deleted && (s.groupId || '') === (groupId || '') && (s.name || '').trim().toLowerCase() === normalizedName); // S8-80: same name allowed in other groups
+    const isDuplicate = students.some(s => !s.deleted && s.status !== 'archived' && (s.groupId || '') === (groupId || '') && (s.name || '').trim().toLowerCase() === normalizedName); // S8-80 + Review21: archived = doesn't exist, never blocks
     if (isDuplicate) {
       setFormError(_t(
         'يوجد طالب بنفس الاسم بالفعل! لا يمكن إضافة اسم مكرر.',
@@ -186,6 +187,22 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
       ));
       return;
     }
+    // Review21: real mobile or real username only — "@" alone and
+    // "123" used to save as the parent's contact.
+    const parentIsUserCheck = parentContactType === 'username' || isWhatsAppUsername(parentPhone);
+    if (parentIsUserCheck ? !cleanWhatsAppUsername(parentPhone) : !isPlausiblePhoneNumber(parentPhone)) {
+      setFormError(_t('رقم هاتف ولي الأمر غير صالح — اكتب رقم موبايل صحيح أو يوزر نيم.', 'Parent phone is invalid — enter a real mobile number or username.', 'Ungültige Eltern-Telefonnummer.'));
+      return;
+    }
+    if (studentPhone.trim()) {
+      const studentIsUserCheck = studentContactType === 'username' || isWhatsAppUsername(studentPhone);
+      if (studentIsUserCheck ? !cleanWhatsAppUsername(studentPhone) : !isPlausiblePhoneNumber(studentPhone)) {
+        setFormError(_t('رقم هاتف الطالب غير صالح.', 'Student phone is invalid.', 'Ungültige Schüler-Telefonnummer.'));
+        return;
+      }
+    }
+    if (submittingRef.current) return; // Review21: double-tap duplicate
+    submittingRef.current = true;
     setFormError(null);
 
     const isParentUser = parentContactType === 'username' || isWhatsAppUsername(parentPhone);
@@ -200,7 +217,7 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
     const finalParentName = parentName.trim() || (parentRelation === 'father' ? `أبو ${name.trim()}` : `أم ${name.trim()}`);
 
     addStudent({
-      name,
+      name: name.trim(),
       certificateName: certificateName.trim(),
       gender,
       groupId,
@@ -214,7 +231,7 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
       studentPhone: finalStudentPhone,
       studentUsername: isStudentUser ? cleanStudentUser : undefined,
       studentContactType: isStudentUser ? 'username' : (hasStudentVal ? 'phone' : undefined),
-      notes,
+      notes: notes.trim(),
       avatarUrl: ''
     });
 

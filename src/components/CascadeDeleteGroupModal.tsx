@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { AlertTriangle, Trash2, X, Check } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 
@@ -19,6 +19,11 @@ export const CascadeDeleteGroupModal: React.FC<CascadeDeleteGroupModalProps> = (
 }) => {
   const { students, payments, cascadeDeleteGroup, getFullLessonsSnapshot, t, _t, language } = useApp();
   const [confirmText, setConfirmText] = useState('');
+  const executedRef = useRef(false);
+  // Review21: the typed confirmation must never carry over to a
+  // different group (or a reopen) — a same-named group was one tap
+  // from cascade deletion with the text pre-filled.
+  useEffect(() => { setConfirmText(''); executedRef.current = false; }, [groupId, isOpen]);
 
   if (!isOpen) return null;
 
@@ -39,18 +44,19 @@ export const CascadeDeleteGroupModal: React.FC<CascadeDeleteGroupModalProps> = (
   let examCount = 0;
 
   groupLessons.forEach(l => {
-    if (l.report?.attendanceStatus) attendanceCount++;
-    if (l.report?.studentAttendance) {
-      attendanceCount += Object.keys(l.report.studentAttendance).length;
-    }
-    
-    if (l.report?.homeworkStatus) homeworkCount++;
+    // Review21: per-student entries OR the whole-lesson status, not
+    // both — the old count double-counted every reported lesson.
+    const attEntries = l.report?.studentAttendance ? Object.keys(l.report.studentAttendance).length : 0;
+    attendanceCount += attEntries || (l.report?.attendanceStatus ? 1 : 0);
+    const hwEntries = l.report?.studentHomeworkDone ? Object.keys(l.report.studentHomeworkDone).length : 0;
+    homeworkCount += hwEntries || (l.report?.homeworkStatus ? 1 : 0);
+    // CrossB: whole-lesson homework/exam status OR per-student score
+    // entries, not both (the score path re-added the same records).
     if (l.report?.examScore !== undefined) examCount++;
-
     if (l.report?.studentScores) {
       Object.values(l.report.studentScores).forEach((score: any) => {
-        if (score.homework) homeworkCount++;
-        if (score.exam !== undefined) examCount++;
+        if (!hwEntries && !l.report?.homeworkStatus && score.homework) homeworkCount++;
+        if (l.report?.examScore === undefined && score.exam !== undefined) examCount++;
       });
     }
   });
@@ -62,7 +68,8 @@ export const CascadeDeleteGroupModal: React.FC<CascadeDeleteGroupModalProps> = (
   const isConfirmed = confirmText.trim() === groupName.trim();
 
   const handleExecute = () => {
-    if (!isConfirmed) return;
+    if (!isConfirmed || executedRef.current) return;
+    executedRef.current = true;
     cascadeDeleteGroup(groupId);
     onSuccess();
   };

@@ -232,17 +232,17 @@ export const ActionPlansView: React.FC<ActionPlansViewProps> = ({
     setFormTeacherId(plan.teacherId);
 
     const presetWeaknesses = WEAKNESS_AREAS_PRESETS;
-    const matchedWeakness = presetWeaknesses.filter(w => plan.weaknessAreas.includes(w));
+    const matchedWeakness = presetWeaknesses.filter(w => (plan.weaknessAreas || []).includes(w));
     setSelectedWeaknessAreas(matchedWeakness);
 
-    const customWeak = plan.weaknessAreas.filter(w => !presetWeaknesses.includes(w)).join(', ');
+    const customWeak = (plan.weaknessAreas || []).filter(w => !presetWeaknesses.includes(w)).join(', ');
     setCustomWeakness(customWeak);
 
     const presetSteps = ACTION_STEPS_PRESETS;
-    const matchedSteps = presetSteps.filter(s => plan.actionSteps.includes(s));
+    const matchedSteps = presetSteps.filter(s => (plan.actionSteps || []).includes(s));
     setSelectedActionSteps(matchedSteps);
 
-    const customStep = plan.actionSteps.filter(s => !presetSteps.includes(s)).join(', ');
+    const customStep = (plan.actionSteps || []).filter(s => !presetSteps.includes(s)).join(', ');
     setCustomActionStep(customStep);
 
     setFormTerm(plan.term || 'الفصل الدراسي الأول');
@@ -256,6 +256,19 @@ export const ActionPlansView: React.FC<ActionPlansViewProps> = ({
 
     const selectedStudent = germanStudents.find(s => s.id === formStudentId);
     const selectedTeacher = teachersList.find((t: any) => t.id === formTeacherId);
+
+    // Review21: never fabricate a student/teacher — a plan saved with
+    // an invented id could never be matched or followed up.
+    // CrossC: editing could also re-point a plan at a nonexistent
+    // student/teacher id (guard only ran on create). Unchanged ids
+    // stay allowed even if the roster no longer lists them.
+    if (
+      (!selectedStudent && formStudentId !== editingPlan?.studentId) ||
+      (!selectedTeacher && formTeacherId !== editingPlan?.teacherId)
+    ) {
+      triggerToast(_t('يرجى اختيار الطالب والمعلم أولاً', 'Please select the student and teacher first', 'Bitte Schüler und Lehrer wählen'));
+      return;
+    }
 
     const finalWeaknesses = [...selectedWeaknessAreas];
     if (customWeakness.trim()) {
@@ -360,7 +373,7 @@ export const ActionPlansView: React.FC<ActionPlansViewProps> = ({
   // Open Log Modal
   const handleOpenLogModal = (plan: StudentActionPlan) => {
     setSelectedPlanForLog(plan);
-    const nextWeek = (plan.weeklyLogs?.length || 0) + 1;
+    const nextWeek = Math.max(0, ...(plan.weeklyLogs || []).map(l => Number(l.weekNumber) || 0)) + 1; // Review21: length+1 duplicated week numbers after gaps
     setLogWeekNumber(nextWeek);
     setLogDate(formatLocalDate());
     setLogProgress('تحسن تدريجي بسيط');
@@ -387,7 +400,10 @@ export const ActionPlansView: React.FC<ActionPlansViewProps> = ({
         return {
           ...p,
           status: shouldClosePlan ? ('RESOLVED' as const) : p.status,
-          weeklyLogs: [...(p.weeklyLogs || []), newLog]
+          // Review21: same week number replaces that week's log
+          // instead of appending a duplicate week.
+          weeklyLogs: [...(p.weeklyLogs || []).filter(l => Number(l.weekNumber) !== Number(newLog.weekNumber)), newLog]
+            .sort((a, b) => Number(a.weekNumber) - Number(b.weekNumber))
         };
       }
       return p;

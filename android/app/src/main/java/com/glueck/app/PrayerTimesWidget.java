@@ -1,5 +1,6 @@
 package com.glueck.app;
 
+import android.app.AlarmManager;
 import android.app.PendingIntent;
 import android.appwidget.AppWidgetManager;
 import android.appwidget.AppWidgetProvider;
@@ -23,13 +24,65 @@ import org.json.JSONObject;
  * 36h. Now it picks the first upcoming prayer still in the future
  * and computes the countdown at render time (updatePeriodMillis
  * re-renders every 30 min; boot also refreshes via AdhanBootReceiver).
+ * Review21: 30-min re-render alone left a PASSED prayer shown as
+ * "next" for up to half an hour — update() now arms a one-shot
+ * refresh alarm at the next prayer instant (+1s) so the widget
+ * rolls over on time even if the app is never opened.
  * Tap opens ags19://action/worship (App.tsx must route it — see
  * review20 fix report; widget side already sends it).
  */
 public class PrayerTimesWidget extends AppWidgetProvider {
+    private static final int ROLLOVER_REQUEST_CODE = 990602;
+
     @Override
     public void onUpdate(Context context, AppWidgetManager manager, int[] appWidgetIds) {
         for (int id : appWidgetIds) update(context, manager, id);
+    }
+
+    @Override
+    public void onDisabled(Context context) {
+        // Last widget removed: no rollover alarm left behind.
+        scheduleRollover(context, 0);
+    }
+
+    /** One-shot refresh at the next prayer instant; at<=0 cancels. */
+    private static void scheduleRollover(Context context, long at) {
+        try {
+            AlarmManager am = (AlarmManager)
+                    context.getSystemService(Context.ALARM_SERVICE);
+            if (am == null) return;
+            AppWidgetManager manager = AppWidgetManager.getInstance(context);
+            int[] ids = manager.getAppWidgetIds(
+                    new android.content.ComponentName(context, PrayerTimesWidget.class));
+            Intent intent = new Intent(context, PrayerTimesWidget.class)
+                    .setAction(AppWidgetManager.ACTION_APPWIDGET_UPDATE)
+                    .putExtra(AppWidgetManager.EXTRA_APPWIDGET_IDS, ids);
+            PendingIntent pi = PendingIntent.getBroadcast(context,
+                    ROLLOVER_REQUEST_CODE, intent,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            if (at <= System.currentTimeMillis() || ids.length == 0) {
+                am.cancel(pi);
+                return;
+            }
+            boolean exactArmed = false;
+            if (WorshipPlugin.exactAllowed(context)
+                    && android.os.Build.VERSION.SDK_INT
+                            >= android.os.Build.VERSION_CODES.M) {
+                try {
+                    am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi);
+                    exactArmed = true;
+                } catch (SecurityException revoked) {
+                    // CrossD: grant revoked between check and set (or
+                    // OEM refusal) — fall through to inexact instead
+                    // of losing the rollover until the 30-min update.
+                }
+            }
+            if (!exactArmed) {
+                // Inexact needs no grant; may slip in doze, but the
+                // 30-min periodic update remains the backstop.
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi);
+            }
+        } catch (Throwable ignored) { }
     }
 
     static void update(Context context, AppWidgetManager manager, int appWidgetId) {
@@ -93,6 +146,9 @@ public class PrayerTimesWidget extends AppWidgetProvider {
                         at > now ? "بعد " + formatCountdown(at - now)
                                 : obj.optString("countdown", ""));
             }
+            // Review21 rollover: refresh just after this prayer so
+            // it stops being "next" on time (see class comment).
+            scheduleRollover(context, at > now ? at + 1000 : 0);
         } catch (Exception e) {
             views.setTextViewText(R.id.prayer_next_name, "مواقيت الصلاة");
             views.setTextViewText(R.id.prayer_next_time, "افتح البرنامج للتحديث");

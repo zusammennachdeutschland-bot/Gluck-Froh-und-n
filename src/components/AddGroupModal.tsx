@@ -7,10 +7,9 @@ import { AiImportModal } from './AiImportModal';
 import { GroupForm, GroupFormData } from './GroupForm';
 import { PREDEFINED_GRADES, COURSE_LEVELS, SCHOOL_GRADES } from '../data/initialData';
 import { isWhatsAppUsername, cleanWhatsAppUsername, resolveGroupInviteLink } from '../utils/phoneUtils';
-import { normalizeEgyptianPhone } from '../utils/contactsStandardizer';
+import { normalizeEgyptianPhone, isPlausiblePhoneNumber } from '../utils/contactsStandardizer';
 import { NewGroupContactsPromptModal } from './NewGroupContactsPromptModal';
 import { Group, Student } from '../types';
-import { findDuplicateStudentByName } from '../utils/nameUtils';
 import { resolveDefaultGrade } from '../utils/lessonUtils';
 
 interface AddGroupModalProps {
@@ -18,7 +17,7 @@ interface AddGroupModalProps {
 }
 
 export const AddGroupModal: React.FC<AddGroupModalProps> = ({ onClose }) => {
-  const { addGroup, addStudent, students, groups, generateGroupScheduleLessons, triggerToast, profile, language, t, _t } = useApp();
+  const { addGroup, addStudent, groups, generateGroupScheduleLessons, triggerToast, profile, language, t, _t } = useApp();
 
   const [isAiImportOpen, setIsAiImportOpen] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -41,6 +40,7 @@ export const AddGroupModal: React.FC<AddGroupModalProps> = ({ onClose }) => {
   // Fix165-L: dirty-close guard (form state lives in GroupForm, so
   // track real input/change events; nested AI-import page excluded).
   const dirtyRef = useRef(false);
+  const submittingRef = useRef(false); // Review21: double-tap created two groups
   const markDirty = (e: React.SyntheticEvent) => {
     if ((e.target as HTMLElement).closest?.('[data-drill-in-page]')) return;
     dirtyRef.current = true;
@@ -50,6 +50,7 @@ export const AddGroupModal: React.FC<AddGroupModalProps> = ({ onClose }) => {
   };
 
   const handleSubmit = (data: GroupFormData) => {
+    if (submittingRef.current) return;
     if (createStudentWithGroup) {
       if (!studentName.trim()) {
         setSubmitError(t('auto_please_enter_student_name'));
@@ -59,18 +60,22 @@ export const AddGroupModal: React.FC<AddGroupModalProps> = ({ onClose }) => {
         setSubmitError(_t('رقم الهاتف أو اليوزر نيم لولي الأمر مطلوب', 'Parent phone number or WhatsApp username is required', 'Telefonnummer oder WhatsApp-Benutzername der Eltern ist erforderlich'));
         return;
       }
-      const dupStudent = findDuplicateStudentByName(students, studentName);
-      if (dupStudent) {
-        const dupMsg = _t(
-          `يوجد طالب مسجل مسبقاً بهذا الاسم (${dupStudent.name}). يرجى تعديل الاسم لتجنب التكرار.`,
-          `A student with this name already exists (${dupStudent.name}). Please enter a distinct name.`,
-          `Ein Schüler mit diesem Namen existiert bereits (${dupStudent.name}).`
-        );
-        triggerToast(dupMsg);
+      // Review21: no global name block — a same-named student in
+      // another group is a DISTINCT student (the three Judys);
+      // duplicate scope is the target group (S8-80), and this group
+      // is brand new. Archived students never block either.
+      const parentIsUser = studentContactType === 'username' || isWhatsAppUsername(studentParentPhone);
+      if (parentIsUser ? !cleanWhatsAppUsername(studentParentPhone) : !isPlausiblePhoneNumber(studentParentPhone)) {
+        setSubmitError(_t('رقم هاتف ولي الأمر غير صالح — اكتب رقم موبايل صحيح أو يوزر نيم.', 'Parent phone is invalid — enter a real mobile number or username.', 'Ungültige Eltern-Telefonnummer.'));
+        return;
+      }
+      if (studentPhone.trim() && !(isWhatsAppUsername(studentPhone) ? cleanWhatsAppUsername(studentPhone) : isPlausiblePhoneNumber(studentPhone))) {
+        setSubmitError(_t('رقم هاتف الطالب غير صالح.', 'Student phone is invalid.', 'Ungültige Schüler-Telefonnummer.'));
         return;
       }
     }
 
+    submittingRef.current = true;
     setSubmitError(null);
     const isPerLesson = data.paymentCycle === 'per_lesson';
     const effectiveSessionCount = isPerLesson ? 1 : Math.max(2, Number(data.sessionCount) || 4);

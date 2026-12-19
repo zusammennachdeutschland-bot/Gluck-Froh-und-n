@@ -506,7 +506,12 @@ def _mirror_doc_part(doc: dict) -> int | None:
 def slugify_group_key(name: str) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", normalize_name(name)).strip("-")
     if slug:
-        return slug[:64]
+        if len(slug) <= 64:
+            return slug
+        # Review21: plain truncation collided long names differing
+        # only after char 64 into one channel — keep a hash suffix.
+        digest = hashlib.sha256(str(name or "").encode("utf-8")).hexdigest()[:8]
+        return f"{slug[:55].rstrip('-')}-{digest}"
     # F34: a non-Latin-only name (e.g. Arabic-only) slugged to '' — the
     # old constant "unnamed-group" collided every such group into ONE
     # channel. Fall back to a stable per-name hash so distinct names get
@@ -681,11 +686,22 @@ def build_summary_message(group_name: str, recording_date: str,
     """ONE short Arabic message, posted under the video. ONLY what was
     explained + the homework — the builder never receives attendance,
     evaluation, grades or payment data, so none of it can leak in."""
-    lines = [
-        f"📚 ملخص حصة {group_name} — {recording_date}",
-        f"ما تم شرحه: {taught}",
-        f"📝 الواجب: {homework}",
-    ]
+    header = f"📚 ملخص حصة {group_name} — {recording_date}"
+    # CrossC: an uncapped header (very long group name) ate the whole
+    # budget and the final slice cut the homework off again.
+    if len(header) > SUMMARY_MESSAGE_MAX_CHARS // 4:
+        header = header[:SUMMARY_MESSAGE_MAX_CHARS // 4 - 1].rstrip() + "…"
+    homework_line = f"📝 الواجب: {homework}"
+    # Review21: truncating the joined message could cut the homework
+    # off entirely under a long taught text — shrink taught instead,
+    # homework always survives whole.
+    if len(homework_line) > SUMMARY_MESSAGE_MAX_CHARS // 2:
+        homework_line = homework_line[:SUMMARY_MESSAGE_MAX_CHARS // 2 - 1].rstrip() + "…"
+    budget = SUMMARY_MESSAGE_MAX_CHARS - len(header) - len(homework_line) - 2
+    taught_text = str(taught or "")
+    if len(taught_text) + len("ما تم شرحه: ") > budget:
+        taught_text = taught_text[:max(0, budget - len("ما تم شرحه: ") - 1)].rstrip() + "…"
+    lines = [header, f"ما تم شرحه: {taught_text}", homework_line]
     return "\n".join(lines)[:SUMMARY_MESSAGE_MAX_CHARS]
 
 

@@ -388,7 +388,7 @@ export const Header: React.FC = () => {
                   ? 'bg-primary text-white border-primary shadow-xs'
                   : 'bg-background dark:bg-background hover:bg-surface-hover text-text-main border-surface-border/80'
               }`}
-              aria-label="Notifications"
+              aria-label={_t('الإشعارات', 'Notifications', 'Benachrichtigungen')}
               title={t('notifications') || 'Benachrichtigungen'}
             >
               <Bell className={`w-4 h-4 ${showNotifications ? 'text-white' : 'text-primary'}`} />
@@ -433,7 +433,7 @@ export const Header: React.FC = () => {
       {/* Main Menu Side Drawer (Opened by 3-Bars button) */}
       <AnimatePresence>
         {showMainMenuDrawer && (
-          <div ref={drawerRef} id="main-menu-drawer" role="dialog" aria-modal="true" aria-label="Main Menu" className="fixed inset-0 z-50 flex">
+          <div ref={drawerRef} id="main-menu-drawer" role="dialog" aria-modal="true" aria-label={_t('القائمة الرئيسية', 'Main Menu', 'Hauptmenü')} className="fixed inset-0 z-50 flex">
             {/* Backdrop */}
             <motion.div
               initial={{ opacity: 0 }}
@@ -467,8 +467,8 @@ export const Header: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => setShowMainMenuDrawer(false)}
-                    className="w-8 h-8 inline-flex items-center justify-center p-1.5 rounded-xl text-text-muted hover:text-text-main hover:bg-surface-hover transition-colors cursor-pointer shrink-0"
-                    aria-label="Close menu"
+                    className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center p-1.5 rounded-xl text-text-muted hover:text-text-main hover:bg-surface-hover transition-colors cursor-pointer shrink-0"
+                    aria-label={_t('إغلاق القائمة', 'Close menu', 'Menü schließen')}
                   >
                     <X className="w-4 h-4" />
                   </button>

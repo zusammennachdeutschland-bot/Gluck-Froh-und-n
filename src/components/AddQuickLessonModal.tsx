@@ -44,7 +44,8 @@ export const AddQuickLessonModal: React.FC<AddQuickLessonModalProps> = ({ onClos
   const [date, setDate] = useState(todayStr);
   const [time, setTime] = useState(() => getNearestHourTime());
   const [type, setType] = useState<LessonType>('online');
-  const [amountDue, setAmountDue] = useState(250);
+  // Review21: never invent a price — 0 = no fee recorded yet.
+  const [amountDue, setAmountDue] = useState(0);
   const [amountPaid, setAmountPaid] = useState(0);
   const [paymentStatus, setPaymentStatus] = useState<PaymentStatus>('pending');
   const [quickNotes, setQuickNotes] = useState('');

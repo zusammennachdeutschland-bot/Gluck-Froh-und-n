@@ -106,6 +106,7 @@ export const GroupForm: React.FC<GroupFormProps> = ({ initialData, onSubmit, isE
   const [whatsAppGroupLink, setWhatsAppGroupLink] = useState(initialData?.whatsAppGroupLink || '');
 
   const toggleScheduleDay = (day: string) => {
+    setNoDaysAck(false); // Review21: re-warn if days are removed again
     setScheduleDays(prev => {
       if (prev.includes(day)) {
         return prev.filter(d => d !== day);
@@ -150,12 +151,42 @@ export const GroupForm: React.FC<GroupFormProps> = ({ initialData, onSubmit, isE
       ));
       return;
     }
+    // Review21: a negative price/duration typed into the number
+    // inputs saved as-is and produced negative debts/lesson ends.
+    // CrossB: pricePerSession is submitted in BOTH cycles — a stale
+    // negative typed under per-lesson then switched to monthly saved.
+    const priceToCheck = paymentCycle === 'per_lesson' ? Number(pricePerSession) : Number(monthlyPackagePrice);
+    if (!Number.isFinite(priceToCheck) || priceToCheck < 0 || !Number.isFinite(Number(pricePerSession)) || Number(pricePerSession) < 0 || !Number.isFinite(Number(lessonDurationMinutes)) || Number(lessonDurationMinutes) <= 0) {
+      setFormError(_t('السعر ومدة الحصة لازم يكونوا أرقام صحيحة غير سالبة — لم يُحفظ شيء.', 'Price and lesson duration must be valid non-negative numbers — nothing was saved.', 'Preis und Dauer müssen gültige, nicht negative Zahlen sein — nichts gespeichert.'));
+      return;
+    }
     setFormError(null);
 
     const isPerLesson = paymentCycle === 'per_lesson';
     const effectiveSessionCount = isPerLesson ? 1 : Math.max(2, Number(sessionCount) || 4);
+    // Review21: store each permanent link in its own platform field
+    // and prune day-times of deselected days (stale entries generated
+    // lessons on days the teacher had removed).
+    const zoomFieldPlatform = detectMeetingLinkPlatform(zoomLink);
+    const meetFieldPlatform = detectMeetingLinkPlatform(meetLink);
+    // CrossB: both fields holding the SAME platform means that
+    // platform (two Meet links saved as Zoom left no usable link);
+    // swapped fields (Meet in Zoom box + Zoom in Meet box) keep the
+    // toggle — both platforms are genuinely present.
+    const presentPlatforms = new Set([zoomFieldPlatform, meetFieldPlatform].filter(Boolean));
+    const effectivePlatform: 'zoom' | 'meet' =
+      presentPlatforms.size === 1 ? ([...presentPlatforms][0] as 'zoom' | 'meet') : onlinePlatform;
+    const storedZoomLink = zoomFieldPlatform === 'zoom' ? zoomLink.trim()
+      : meetFieldPlatform === 'zoom' ? meetLink.trim()
+      : zoomFieldPlatform === 'meet' ? '' : zoomLink.trim();
+    const storedMeetLink = meetFieldPlatform === 'meet' ? meetLink.trim()
+      : zoomFieldPlatform === 'meet' ? zoomLink.trim()
+      : meetFieldPlatform === 'zoom' ? '' : meetLink.trim();
+    const prunedDayTimes = Object.fromEntries(
+      Object.entries(dayTimes).filter(([day]) => scheduleDays.includes(day))
+    );
     onSubmit({
-      name,
+      name: name.trim(),
       grade,
       type,
       paymentCycle: isPerLesson ? 'per_lesson' : 'monthly',
@@ -173,11 +204,11 @@ export const GroupForm: React.FC<GroupFormProps> = ({ initialData, onSubmit, isE
       scheduleRecurrence,
       scheduleDays,
       scheduleTime,
-      dayTimes,
+      dayTimes: prunedDayTimes,
       // Store the permanent link in its own platform's field only.
-      zoomLink: onlinePlatform === 'meet' && detectMeetingLinkPlatform(zoomLink) === 'meet' ? '' : zoomLink,
-      meetLink: onlinePlatform === 'zoom' && detectMeetingLinkPlatform(meetLink) === 'zoom' ? '' : meetLink,
-      onlinePlatform,
+      zoomLink: storedZoomLink,
+      meetLink: storedMeetLink,
+      onlinePlatform: effectivePlatform,
       address,
       color,
       lessonDurationMinutes: Number(lessonDurationMinutes),
@@ -332,6 +363,9 @@ export const GroupForm: React.FC<GroupFormProps> = ({ initialData, onSubmit, isE
                 onChange={(e) => setSessionCount(Number(e.target.value))}
                 className="min-h-[44px] w-full px-3 py-2 bg-surface border border-surface-border dark:border-surface-border-soft rounded-xl text-xs font-bold"
               >
+                {![4, 8, 10, 12, 16, 20, 24].includes(sessionCount) && sessionCount > 1 && (
+                  <option value={sessionCount}>Alle {sessionCount} Lektionen (Every {sessionCount})</option>
+                )}
                 <option value={4}>Alle 4 Lektionen (Every 4)</option>
                 <option value={8}>Alle 8 Lektionen (Every 8)</option>
                 <option value={10}>Alle 10 Lektionen (Every 10)</option>
