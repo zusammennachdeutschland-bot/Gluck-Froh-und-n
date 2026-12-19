@@ -277,8 +277,23 @@ const tomCross=localInstantAnswer('بكرة عندي إيه',crossSnap)||'';
 assert.ok(!tomCross.includes('Friday Group 12:00'),'cancelled tomorrow lesson not listed as happening');
 console.log('aiAssistant review21 crossA ok');
 // badge == briefing shown on open (no notification double-count, dismissed = 0)
-import {boodyBadgeCount} from '../utils/aiAssistant';
+import {boodyBadgeCount,sanitizeAssistantText} from '../utils/aiAssistant';
 assert.equal(boodyBadgeCount(6,'','2026-12-19'),6);
 assert.equal(boodyBadgeCount(6,'2026-12-19','2026-12-19'),0,'dismissed today: badge 0, opening shows nothing');
 assert.equal(boodyBadgeCount(0,'','2026-12-19'),0);
 console.log('aiAssistant badge ok');
+// Screenshot 2026-12-19: verbose, ID leak, 9am/pm mixup, wrong Judy target.
+const judySnap=buildAssistantSnapshot({
+ students:[{id:'s1',name:'Judy Hossam El-Din',nameAr:'جودي حسام الدين',groupId:'g1'},{id:'s2',name:'Judy Mohamed',nameAr:'جودي محمد',groupId:'g2'}],
+ groups:[{id:'g1',name:'Judy Hossam El-Din',schedules:[{day:'Saturday',time:'09:00'}]},{id:'g2',name:'Kinda und Judy',schedules:[{day:'Saturday',time:'09:00'}]}],
+ lessons:[{id:'l_auto_g_123_2026-12-19_0900',groupId:'g2',groupName:'Kinda und Judy',date:'2026-12-19',time:'09:00',status:'scheduled'},
+  {id:'l2',groupId:'g1',groupName:'Judy Hossam El-Din',date:'2026-12-23',time:'09:00',status:'scheduled'}],
+},new Date(2026,11,19,12,0));
+assert.ok(!sanitizeAssistantText('يا أستاذ عبدالرحمن، الحصة l_auto_g_798673675191_wukwm_2026-12-19_0900 تمام').includes('l_auto'),'lesson id never leaks');
+assert.ok(!sanitizeAssistantText('يا أستاذ عبدالرحمن، تمام').startsWith('يا أستاذ'),'no honorific repetition');
+assert.equal(parseAssistantReply(JSON.stringify({reply:'شرح طويل '.repeat(50),actions:[{type:'change_group_time',groupId:'g1',weekday:3,time:'21:00',label:'x'}]}),judySnap,'غير ميعاد جودي حسام الدين من السبت إلى الأربع الساعة 9 الصبح').actions?.length,0,'9 الصبح rejects 21:00');
+const okMove=parseAssistantReply(JSON.stringify({reply:'شرح طويل '.repeat(50),actions:[{type:'change_group_time',groupId:'g1',weekday:3,time:'09:00',label:'x'}]}),judySnap,'غير ميعاد جودي حسام الدين من السبت إلى الأربع الساعة 9 الصبح');
+assert.equal(okMove.actions?.length,1,'correct Wed 09:00 accepted'); assert.ok(okMove.reply.length<40,'action reply concise');
+assert.equal(parseAssistantReply(JSON.stringify({reply:'x',actions:[{type:'delete_lesson',lessonId:'l_auto_g_123_2026-12-19_0900',label:'x'}]}),judySnap,'امسح حصة جودي حسام الدين الساعة 9 الصبح').actions?.length,0,'full name never deletes Kinda und Judy lesson');
+assert.equal(parseAssistantReply(JSON.stringify({reply:'x',actions:[{type:'delete_group',groupId:'g1',label:'x'}]}),judySnap,'امسح حصة جودي حسام الدين').actions?.length,0,'delete lesson scope is not delete group');
+console.log('aiAssistant screenshot-fix ok');

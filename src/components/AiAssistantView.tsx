@@ -155,11 +155,11 @@ export const AiAssistantView:React.FC=()=>{
    if(a.type==='update_student')app.updateStudent(a.studentId,{...(a.name?{name:a.name}:{}) ,...(a.grade?{schoolGrade:a.grade}:{}) ,...(a.notes!==undefined?{notes:a.notes}:{})});
    if(a.type==='move_student')app.moveStudent(a.studentId,a.groupId);
    if(a.type==='archive_student')app.archiveStudent(a.studentId);
-   if(a.type==='delete_student')app.deleteStudent(a.studentId);
+   if(a.type==='delete_student'){app.deleteStudent(a.studentId);undo={kind:'restore_student',id:a.studentId};}
    if(a.type==='update_group')app.updateGroup(a.groupId,{...(a.name?{name:a.name}:{}) ,...(a.price!==undefined?{monthlyPackagePrice:a.price}:{}) ,...(a.sessionCount?{sessionCount:a.sessionCount}:{})});
    if(a.type==='archive_group')app.archiveGroup(a.groupId);
-   if(a.type==='delete_group')app.deleteGroup(a.groupId);
-   if(a.type==='delete_lesson')app.deleteLesson(a.lessonId);
+   if(a.type==='delete_group'){app.deleteGroup(a.groupId);undo={kind:'restore_group',id:a.groupId};}
+   if(a.type==='delete_lesson'){app.deleteLesson(a.lessonId);undo={kind:'restore_lesson',id:a.lessonId};}
    if(a.type==='complete_lesson')app.updateLesson(a.lessonId,{status:'completed'});
    if(a.type==='toggle_todo')app.toggleTodo(a.todoId);
    if(a.type==='delete_todo')app.deleteTodo(a.todoId);
@@ -189,6 +189,9 @@ export const AiAssistantView:React.FC=()=>{
   if(e.undo.kind==='delete_lesson')app.deleteLesson(e.undo.id);
   if(e.undo.kind==='delete_student')app.deleteStudent(e.undo.id);
   if(e.undo.kind==='delete_group')app.deleteGroup(e.undo.id);
+  if(e.undo.kind==='restore_lesson')app.restoreItem('lesson',e.undo.id);
+  if(e.undo.kind==='restore_student')app.restoreItem('student',e.undo.id);
+  if(e.undo.kind==='restore_group')app.restoreItem('group',e.undo.id);
   const n=log.filter(x=>x!==e);setLog(n);try{localStorage.setItem(LOG,JSON.stringify(n))}catch{}
   save([...msgs,{role:'assistant',text:`رجعت في: ${e.label}`}]);};
  const clearChat=()=>{if(busyRef.current)return;setMsgs([]);setPending(null);setPendingSet(null);setClearAsk(false);try{localStorage.removeItem(HIST);localStorage.removeItem(CACHE);}catch{}};

@@ -44,7 +44,7 @@ export interface AssistantDraft { kind: DraftKind; title: string; text: string }
 export interface AssistantReply { reply: string; thinking?: string; action?: AssistantAction | null; actions?: AssistantAction[]; draft?: AssistantDraft | null; followUps?: string[] }
 export type MemoryKind = 'preference' | 'decision' | 'followup' | 'correction' | 'fact';
 export interface MemoryEntry { text: string; at: number; kind?: MemoryKind }
-export interface ActionLogEntry { at: number; label: string; type: string; undo?: { kind: 'delete_todo' | 'delete_lesson' | 'delete_student' | 'delete_group'; id: string } }
+export interface ActionLogEntry { at: number; label: string; type: string; undo?: { kind: 'delete_todo' | 'delete_lesson' | 'delete_student' | 'delete_group' | 'restore_lesson' | 'restore_student' | 'restore_group'; id: string } }
 
 const TABS = ['home', 'schedule', 'students', 'parentPortal', 'payments', 'reports', 'settings', 'worship', 'freeTime', 'certificates', 'schoolSchedule', 'hod', 'lernstudio', 'grainRecordings', 'history'];
 const WD = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
@@ -493,7 +493,9 @@ export function buildAssistantPrompt(question: string, snapshot: any, memory: an
 - الأرقام والتواريخ وأيام الأسبوع محسوبة جاهزة في البيانات؛ انسخها حرفيًا ومتحسبش ولا تعدّ بنفسك أبدًا. النهاردة ${context.today} (${context.todayWeekday}) وبكرة ${context.tomorrow} (${context.tomorrowWeekday}).
 - متخترعش أسعار أو أسماء أو مواعيد أو معلومات مش في البيانات؛ لو مش عارف قول مش باين عندي واسأل.
 - لو قال الاسم الكامل أو اسم يميّز طالب واحد (زي «جودي حسام» أو «كارما أمير») فهو معروف بالظبط: جاوب ونفّذ على طول ومتسألش يقصد مين. اسأل بس لو قال الاسم الأول لوحده وفيه أكتر من طالب بنفس الاسم ومش واضح من السياق، وقبل أي تنفيذ.
-- رد بالمصري الطبيعي الواضح، مفيد ومباشر، من غير كلام شرح عن نفسك ومن غير أي مصطلحات تقنية أو أسماء حقول أو إنجليزية برمجية.
+- رد بالمصري في جملة أو جملتين قصيرين بالكتير. ممنوع تبدأ بـ«يا أستاذ عبدالرحمن» أو تكرر اسم المعلم أو تعيد شرح طلبه أو تعدد بدائل ما طلبهاش. كارت التأكيد هيعرض التنفيذ، فمتسألش «أكد؟» في النص.
+- آخر تصحيح من المعلم يلغي اللي قبله فورًا: «9 الصبح» يعني 09:00 و«9 مساءً/بالليل» يعني 21:00، ومتخلطش بينهم أبدًا. «امسح حصة» يعني حصة واحدة بس مش مجموعة، و«امسح الجروب» بس هو حذف مجموعة. الهدف لازم يطابق الاسم الكامل اللي قاله بالظبط، مش مجموعة تانية فيها نفس الاسم الأول.
+- ممنوع تمامًا تكتب أي معرف داخلي أو كود طويل في الرد.
 - لما تقترح، اقترح خطوة عملية واحدة محددة تناسب سؤاله، والاقتراحات اللي تحت تكون أسئلة متابعة طبيعية مش مكررة.
 - لو طلب تنفيذ، اقترح لحد 3 خطوات مترابطة وسيؤكدها المعلم قبل التنفيذ؛ ولو قال معلومة تفتكرها اقترح حفظها في الذاكرة.
 ذاكرتك عن المعلم: ${JSON.stringify(mem)}
@@ -514,8 +516,12 @@ actions لحد 3 خطوات مترابطة بالترتيب، أو فاضية ل
 const TECH = /recentLessons|upcomingLessons|duePayments|todayWeekday|tomorrowWeekday|groupId|lessonId|paymentId|studentId|insights|snapshot|JSON|prompt|\b[a-z]+[A-Z][A-Za-z]*\b|\b[a-z]+_[a-z_]+\b/g;
 export function sanitizeAssistantText(t: string): string {
   return scrubPhones(String(t || ''))
+    .replace(/\b[0-9a-f]{8}-[0-9a-f-]{27,}\b/gi, '')
+    .replace(/\b[a-z][a-z0-9]*(?:_[a-z0-9]+){2,}\b/gi, '') // l_auto_g_… lesson ids
+    .replace(/\b(?=[a-z0-9_-]*\d)[a-z0-9]+(?:[_-][a-z0-9]+)+\b/gi, '')
     .replace(TECH, '')
     .replace(/\b(?:l|s|g|p)_[a-z0-9]{6,}\b/g, '') // internal ids
+    .replace(/^(?:يا\s+)?أستاذ\s+عبد\s*الرحمن[،,]?\s*/,'')
     .replace(/\s{2,}/g, ' ').replace(/\s+([،.؟!])/g, '$1').trim();
 }
 /** Fix any weekday the model paired with a known date. */
@@ -633,6 +639,40 @@ export function parseAssistantReply(raw: string, snapshot: any, question = ''): 
       if (action && action.type === 'update_payment_plan' && (!snapshot.students.some((x: any) => x.id === action.studentId && !x.archived) || !['per_lesson','4_lessons','8_lessons','12_lessons','custom_bundle'].includes(action.plan) || (action.bundleSize !== undefined && (!Number.isInteger(action.bundleSize) || action.bundleSize < 1 || action.bundleSize > 52)) || (action.price !== undefined && !(Number.isFinite(Number(action.price)) && Number(action.price) >= 0)))) action = null;
       if (action && action.type === 'add_finance_account') { if (!String(action.name || '').trim()) action = null; else action.name = String(action.name).trim().slice(0, 60); }
       if (action && !['navigate', 'add_todo', 'cancel_lesson', 'reschedule_lesson', 'change_group_time', 'add_lesson', 'add_student', 'update_student', 'move_student', 'archive_student', 'delete_student', 'add_group', 'update_group', 'archive_group', 'delete_group', 'delete_lesson', 'complete_lesson', 'toggle_todo', 'delete_todo', 'add_finance', 'record_payment', 'set_appearance', 'refresh_data', 'sync_now', 'backup_now', 'export_backup', 'mark_notifications_read', 'restore_item', 'delete_set', 'duplicate_group', 'add_certificate', 'add_school_note', 'advance_payment', 'exempt_lesson', 'update_payment_plan', 'open_lesson', 'add_finance_account', 'remember', 'forget'].includes(action.type)) action = null;
+      if (action && question) {
+        const q = norm(question);
+        // Explicit clock guard: «9 الصبح» can never become 21:00 and
+        // «9 مساءً» can never become 09:00 (screenshot failure).
+        const clock = /(\d{1,2})(?::(\d{2}))?\s*(الصبح|صباحا|صباحًا|مساءا|مساءً|بالليل|ليلا|ليلًا)/.exec(q);
+        if (clock && action.time) {
+          let h = Number(clock[1]); const pm = /مساء|بالليل|ليلا/.test(clock[3]);
+          if (pm && h < 12) h += 12; if (!pm && h === 12) h = 0;
+          if (action.time !== `${String(h).padStart(2,'0')}:${clock[2] || '00'}`) action = null;
+        }
+        // Target weekday = LAST weekday named («من السبت إلى الأربع»).
+        if (action && action.type === 'change_group_time') {
+          const days = [...q.matchAll(/الاحد|الاثنين|الثلاثاء|الاربعاء|الاربع|الخميس|الجمعه|السبت/g)].map(m => m[0]);
+          const map:any = {'الاحد':0,'الاثنين':1,'الثلاثاء':2,'الاربعاء':3,'الاربع':3,'الخميس':4,'الجمعه':5,'السبت':6};
+          if (days.length && action.weekday !== map[days[days.length-1]]) action = null;
+        }
+        // Full-name target guard: «جودي حسام الدين» must never hit the
+        // Kinda und Judy group/lesson just because both contain Judy.
+        if (action) {
+          const named = (snapshot.students || []).filter((x:any) => !x.archived && [x.name, x.nameEn].some((n:any) => {
+            const nn = norm(String(n || '')); return nn.split(' ').length >= 2 && q.includes(nn);
+          }));
+          if (named.length) {
+            const okGroups = new Set(named.map((x:any) => x.group).filter(Boolean));
+            const le2 = [...(snapshot.upcomingLessons||[]),...(snapshot.recentLessons||[])].find((x:any)=>x.id===action.lessonId);
+            const gr2 = (snapshot.groups||[]).find((x:any)=>x.id===action.groupId);
+            if (action.studentId && !named.some((x:any)=>x.id===action.studentId)) action = null;
+            else if (gr2 && okGroups.size && !okGroups.has(gr2.name) && !named.some((x:any)=>gr2.name?.includes(x.name)||gr2.name?.includes(x.nameEn))) action = null;
+            else if (le2 && okGroups.size && !okGroups.has(le2.group)) action = null;
+          }
+        }
+        // Scope guard: deleting ONE lesson is not deleting the group.
+        if (action && action.type === 'delete_group' && /امسح.*حصه|احذف.*حصه/.test(q) && !/جروب|مجموعه/.test(q)) action = null;
+      }
       if (action) {
         const amb = question ? ambiguousNamesIn(question, snapshot) : [];
         // A bare shared first name must not execute against ANY guessed
@@ -703,8 +743,10 @@ export function parseAssistantReply(raw: string, snapshot: any, question = ''): 
     const followUps: string[] = Array.isArray(j.followUps)
       ? [...new Set<string>(j.followUps.map((f: any) => sanitizeAssistantText(String(f))).filter((f: string) => f.length > 2))].slice(0, 2)
       : [];
-    const reply = correctWeekdays(sanitizeAssistantText(String(j.reply || '')), snapshot)
+    let reply = correctWeekdays(sanitizeAssistantText(String(j.reply || '')), snapshot)
       || 'معرفتش أجاوب على دي، جرب تسألني بصيغة تانية.';
+    if (validated.length) reply = 'تمام، راجع كارت التأكيد:';
+    else if (!draft) { const parts = reply.split(/(?<=[.؟!])\s+/).filter(Boolean); if (parts.length > 2) reply = parts.slice(0,2).join(' '); if (reply.length > 320) reply = reply.slice(0,317).trim() + '…'; }
     return { reply, action, actions: validated, draft, followUps };
   } catch {
     return { reply: correctWeekdays(sanitizeAssistantText(raw), snapshot), action: null, actions: [], draft: null, followUps: [] };
