@@ -116,15 +116,10 @@ check('compact: no countdown capsule, weather animations kept', () => {
   assert.match(css, /\.wx-scene-snow \{/);
   assert.match(css, /\.wx-orb-sun/);
 });
-// 2026-12-19: top-middle empty space used — prayed progress, azkar,
-// prayer after next + feels-like, compact, no capsule, same height.
-check('top-middle: prayed progress + azkar + after-next, no capsule', () => {
-  assert.match(home, /صلوات اليوم/);
-  assert.match(home, /prayedCount\}\/5/);
-  assert.match(home, /أذكار الصباح/);
-  assert.match(home, /afterNext/);
-  assert.match(home, /محسوسة/);
-  assert.match(home, /flex-1 min-w-0 px-1 pt-0\.5 text-center/);
-  assert.doesNotMatch(home, /rounded-full border border-white\/35 bg-white\/20/);
+// 2026-12-19: Abdo rejected the top-middle info — centre stays empty.
+check('top-middle info removed, centre empty', () => {
+  assert.doesNotMatch(home, /flex-1 min-w-0 px-1 pt-0\.5 text-center/);
+  assert.doesNotMatch(home, /morningAzkarDone|afterNext/);
+  assert.match(home, /aria-hidden="true" className="flex-1 min-w-0"/);
 });
 console.log(`prayerCardPattern20261217 final: ${n} checks passed`);

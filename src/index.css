@@ -358,6 +358,31 @@ html {
     0%, 100% { transform: scale(1); }
     50% { transform: scale(1.018); }
   }
+
+  /* Boody wears the theme (Abdo 2026-12-19): the robot illustration's
+     outfit is red; rotating its hue per accent class recolours the
+     outfit (shading kept) to match --primary. White/black accents
+     desaturate instead. Antenna glow follows --primary too. */
+  .boody-robot-img { filter: var(--boody-filter, none); }
+  :root.accent-pink { --boody-filter: hue-rotate(-32deg); }
+  :root.accent-lime { --boody-filter: hue-rotate(88deg); }
+  :root.accent-darkblue { --boody-filter: hue-rotate(222deg); }
+  :root.accent-blue { --boody-filter: hue-rotate(214deg); }
+  :root.accent-green { --boody-filter: hue-rotate(138deg); }
+  :root.accent-purple { --boody-filter: hue-rotate(268deg); }
+  :root.accent-orange { --boody-filter: hue-rotate(28deg); }
+  :root.accent-red { --boody-filter: none; }
+  :root.accent-teal { --boody-filter: hue-rotate(174deg); }
+  :root.accent-indigo { --boody-filter: hue-rotate(238deg); }
+  :root.accent-rose { --boody-filter: hue-rotate(-14deg); }
+  :root.accent-amber { --boody-filter: hue-rotate(42deg); }
+  :root.accent-emerald { --boody-filter: hue-rotate(152deg); }
+  :root.accent-fuchsia { --boody-filter: hue-rotate(298deg); }
+  :root.accent-cyan { --boody-filter: hue-rotate(188deg); }
+  :root.accent-violet { --boody-filter: hue-rotate(258deg); }
+  :root.accent-slate { --boody-filter: hue-rotate(218deg) saturate(.3); }
+  :root.accent-white { --boody-filter: saturate(0) brightness(1.3); }
+  :root.accent-black { --boody-filter: saturate(0) brightness(.62); }
   .boody-breathe { animation: boodyBreathe 3.2s ease-in-out infinite; transform-origin: 50% 92%; }
   .boody-eyelid {
     position: absolute; width: 11%; height: 7%;
@@ -373,7 +398,7 @@ html {
   .boody-antenna-glow {
     position: absolute; width: 22%; height: 22%;
     border-radius: 50%; pointer-events: none;
-    background: radial-gradient(circle, rgba(255, 190, 90, .55), transparent 68%);
+    background: radial-gradient(circle, color-mix(in srgb, var(--primary) 55%, transparent), transparent 68%);
     animation: boodyGlow 2.4s ease-in-out infinite;
   }
   @media (prefers-reduced-motion: reduce) {

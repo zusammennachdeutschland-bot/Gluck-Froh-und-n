@@ -322,17 +322,9 @@ export const PrayerHomeCard: React.FC = () => {
   // the worship tracker show here without a remount and vice versa.
   const raceDayKey = cairoDateKey(now);
   const raceDay = loadRaceStore()[raceDayKey];
-  // Top-middle space (Abdo 2026-12-19 screenshot: empty between the
-  // next prayer and the weather): today's prayed progress + azkar +
-  // the prayer after next / feels-like. Same race store, no capsule,
-  // no extra card height — three compact lines matching the sides.
+  // Centre info tried 2026-12-19 and rejected by Abdo the same day —
+  // the middle stays empty; prayedCount only feeds the aria-label.
   const prayedCount = (raceDay?.p ?? []).slice(0, 5).filter((v) => v > 0).length;
-  const morningAzkarDone = Boolean(raceDay && (raceDay.a & 1));
-  const eveningAzkarDone = Boolean(raceDay && (raceDay.a & 2));
-  const afterNext = today.list.find((p) => (
-    RACE_PRAYER_INDEX[p.name] !== undefined
-    && p.time.getTime() > next.time.getTime()
-  ));
 
   const togglePrayed = (prayerName: string) => {
     // Patch from the freshest store, never a render-stale copy, so rapid
@@ -431,34 +423,7 @@ export const PrayerHomeCard: React.FC = () => {
               <ChevronDown className={`h-3.5 w-3.5 shrink-0 transition-transform ${expanded ? 'rotate-180' : ''}`} />
             </span>
           </span>
-          <span className="flex-1 min-w-0 px-1 pt-0.5 text-center">
-            <span className="block truncate text-[12px] font-black leading-tight">
-              {_t('صلوات اليوم', 'Prayers today', 'Gebete heute')}{' '}
-              <span className="tabular-nums">{prayedCount}/5</span>
-            </span>
-            <span aria-hidden="true" className="mt-1 flex items-center justify-center gap-1">
-              {[0, 1, 2, 3, 4].map((i) => (
-                <span
-                  key={i}
-                  className={`h-1 w-4 rounded-full ${i < prayedCount ? 'bg-white' : 'bg-white/30'}`}
-                />
-              ))}
-            </span>
-            <span className="mt-1 block truncate text-[11px] font-bold leading-tight opacity-95">
-              {_t('أذكار الصباح', 'Morning azkar', 'Morgen-Adhkar')} {morningAzkarDone ? '✓' : '—'}
-              {' · '}
-              {_t('المساء', 'Evening', 'Abend')} {eveningAzkarDone ? '✓' : '—'}
-            </span>
-            <span className="block truncate text-[11px] font-bold leading-tight opacity-95 tabular-nums">
-              {afterNext
-                ? `${_t('بعدها', 'Then', 'Danach')} ${afterNext.labelAr} ${formatPrayerTimeAr(afterNext.time)}`
-                : ''}
-              {afterNext && weather ? ' · ' : ''}
-              {weather
-                ? `${_t('محسوسة', 'Feels', 'Gefühlt')} ${Math.round(weather.apparentTemperature)}°`
-                : ''}
-            </span>
-          </span>
+          <span aria-hidden="true" className="flex-1 min-w-0" />
           <span dir="ltr" className="shrink-0 text-left">
             <span className="block text-[32px] font-extralight leading-none tracking-tight tabular-nums">
               {weather ? Math.round(weather.temperature) : '--'}

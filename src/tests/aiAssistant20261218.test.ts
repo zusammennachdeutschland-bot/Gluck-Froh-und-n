@@ -308,4 +308,6 @@ console.log('aiAssistant screenshot-fix ok');
 // Robot character (Abdo 2026-12-19): professional illustration, no owl/shapes.
 assert.ok(viewSrc.includes('BOODY_ROBOT_IMG')&&viewSrc.includes("from '../assets/boodyRobot'"),'robot character image wired');
 assert.ok(!viewSrc.includes('owl-bot')&&!viewSrc.includes('<ellipse'),'shape-built owl gone');
+assert.ok(viewSrc.includes('boody-robot-img'),'robot outfit theme class wired');
+for(const a of ['pink','lime','darkblue','blue','green','purple','orange','red','teal','indigo','rose','amber','emerald','fuchsia','cyan','violet','slate','white','black']) assert.ok(cssSrc.includes(':root.accent-'+a+' { --boody-filter:'),'boody wears accent '+a);
 console.log('aiAssistant robot character ok');

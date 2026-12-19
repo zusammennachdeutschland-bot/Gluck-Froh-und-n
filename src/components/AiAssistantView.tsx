@@ -16,13 +16,14 @@ const MEM='gluck_assistant_memory';const SOUL='gluck_assistant_soul';const HIST=
 const load=(k:string,f:any)=>{try{return JSON.parse(localStorage.getItem(k)||'')??f}catch{return f}};
 // Character: professional robot illustration, compact tucked pose, no
 // raised arm, no flying objects, no background/button (Abdo 2026-12-19).
+// Outfit follows the theme accent (.boody-robot-img hue per accent).
 // Avatar life only: blinking eyelids, antenna glow, gentle breathing —
 // in place, no dancing/flying/bobbing; moves with the dock morph.
 // Busy shows as a small amber dot.
 const Character:React.FC<{busy?:boolean}>=({busy})=>(
  <span className="relative inline-flex w-12 h-12">
   <span className="boody-breathe relative block w-full h-full">
-   <img src={BOODY_ROBOT_IMG} alt="" aria-hidden="true" draggable={false} className="w-full h-full object-contain drop-shadow-lg select-none"/>
+   <img src={BOODY_ROBOT_IMG} alt="" aria-hidden="true" draggable={false} className="boody-robot-img w-full h-full object-contain drop-shadow-lg select-none"/>
    <span aria-hidden="true" className="boody-antenna-glow" style={{left:'35%',top:'0%'}}/>
    <span aria-hidden="true" className="boody-eyelid" style={{left:'38%',top:'31.5%'}}/>
    <span aria-hidden="true" className="boody-eyelid" style={{left:'57%',top:'31.5%'}}/>
