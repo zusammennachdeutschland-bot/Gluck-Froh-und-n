@@ -556,7 +556,7 @@ export default function AppUpdateCard() {
             if (stage === 'finishing') return `${_t('بيجهّز التحديث للتطبيق', 'Preparing the update to apply', 'Update wird zum Anwenden vorbereitet')}${ver}${pct}`;
             return `${_t('بينزّل التحديث الأونلاين', 'Downloading the online update', 'Online-Update wird heruntergeladen')}${ver}${otaDl.downloadedBytes !== null && otaDl.sizeBytes ? ` · ${formatDownloadSize(otaDl.downloadedBytes)} / ${formatDownloadSize(otaDl.sizeBytes)}` : otaDl.sizeBytes ? ` · ${formatDownloadSize(otaDl.sizeBytes)}` : ''}${pct}`;
           })()
-        : `${_t('النسخة الأونلاين', 'Online version', 'Online-Version')}: ${otaDiag?.version ?? '—'} · ${otaDl.phase === 'error' ? _t('تعذّر فحص الأونلاين', 'online check failed', 'Online-Prüfung fehlgeschlagen') : otaDl.phase === 'wifi-wait' ? _t('مستني واي فاي', 'waiting for Wi-Fi', 'wartet auf WLAN') : otaDl.phase === 'up-to-date' ? _t('محدث', 'up to date', 'aktuell') : otaDl.phase === 'checking' || otaChecking ? _t('جارٍ التحقق…', 'Checking…', 'Wird geprüft…') : _t('لم يتم الفحص بعد', 'Not checked yet', 'Noch nicht geprüft')}`;
+        : `${_t('النسخة الشغالة', 'Current version', 'Aktuelle Version')}: ${otaDiag?.version ?? '—'} · ${otaDl.phase === 'error' ? _t('تعذّر فحص الأونلاين', 'online check failed', 'Online-Prüfung fehlgeschlagen') : otaDl.phase === 'wifi-wait' ? _t('مستني واي فاي', 'waiting for Wi-Fi', 'wartet auf WLAN') : otaDl.phase === 'up-to-date' ? _t('محدث', 'up to date', 'aktuell') : otaDl.phase === 'checking' || otaChecking ? _t('جارٍ التحقق…', 'Checking…', 'Wird geprüft…') : _t('لم يتم الفحص بعد', 'Not checked yet', 'Noch nicht geprüft')}`;
 
   return (
     <div className="bg-surface-hover/40 border border-surface-border rounded-2xl p-4 space-y-3">
@@ -575,7 +575,7 @@ export default function AppUpdateCard() {
       {phase === 'up-to-date' && (
         <p className="text-xs font-bold text-primary flex items-center gap-1.5">
           <CheckCircle2 className="w-4 h-4" />
-          <span>{_t('النسخة اللي عندك هي الأحدث.', 'You already have the latest version.', 'Du hast bereits die neueste Version.')}</span>
+          <span>{_t('نسخة APK هي الأحدث — التحديث الأونلاين من زرار Online-Update.', 'The APK is the latest — online updates come from the Online-Update button.', 'Die APK ist aktuell — Online-Updates über die Online-Update-Taste.')}</span>
         </p>
       )}
       {phase === 'update-available' && readyApkGoneNote && (

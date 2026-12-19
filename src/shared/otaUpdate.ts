@@ -397,6 +397,56 @@ function manifestResult(manifest: Partial<OtaManifest> | null | undefined) {
   return { manifest, bundleUrl: resolveOtaBundleUrl(manifest), sizeBytes: Number(manifest.size) > 0 ? Number(manifest.size) : null, source: 'github' as OtaManifestSource };
 }
 
+export interface OtaManifestHit {
+  manifest: Partial<OtaManifest>;
+  bundleUrl: string;
+  sizeBytes: number | null;
+  source: OtaManifestSource;
+}
+
+/** Cache-bust a manifest URL. The native CapacitorHttp fetch used the
+ * bare asset URL while the web fetch already appended ?t= — a cached
+ * manifest.json (CDN/WebView) naming the RUNNING version made the
+ * check report "up to date" minutes after a new OTA published
+ * (2026-12-19: online bfcd9e6a, device on e70ba4a9 said latest). */
+export function otaManifestCacheBustUrl(url: string, now: number): string {
+  return `${url}${url.includes('?') ? '&' : '?'}t=${now}`;
+}
+
+/**
+ * Pure choice among manifest hits from several sources. A hit naming
+ * a different version from GitHub is authoritative. But an
+ * "up to date" verdict (every GitHub hit names the running version)
+ * must not rest on one possibly-cached response: a different-version
+ * hit from another source whose builtAt is NEWER than the
+ * running-version manifest wins, so a stale cached manifest can
+ * never hide a published update. A different-version hit that is
+ * not provably newer (lagging Vercel) never condemns up-to-date.
+ */
+export function chooseOtaManifestHit(
+  hits: Array<OtaManifestHit | null | undefined>,
+  runningVersion: string,
+): OtaManifestHit | null {
+  const valid = hits.filter((h): h is OtaManifestHit => !!h?.manifest?.version && !!h?.manifest?.checksum);
+  if (!valid.length) return null;
+  const githubDifferent = valid.find((h) => h.source === 'github' && h.manifest.version !== runningVersion);
+  if (githubDifferent) return githubDifferent;
+  const runningBuiltAts = valid
+    .filter((h) => h.manifest.version === runningVersion)
+    .map((h) => parseOtaBuiltAt(h.manifest.builtAt))
+    .filter((ms): ms is number => ms !== null);
+  const runningFloor = runningBuiltAts.length ? Math.max(...runningBuiltAts) : null;
+  const fresherDifferent = valid
+    .filter((h) => h.manifest.version !== runningVersion)
+    .filter((h) => {
+      const builtAt = parseOtaBuiltAt(h.manifest.builtAt);
+      return builtAt !== null && (runningFloor === null || builtAt > runningFloor);
+    })
+    .sort((a, b) => (parseOtaBuiltAt(b.manifest.builtAt) ?? 0) - (parseOtaBuiltAt(a.manifest.builtAt) ?? 0))[0];
+  if (fresherDifferent) return fresherDifferent;
+  return valid.find((h) => h.source === 'github') ?? valid[0];
+}
+
 /** Per-source manifest fetch cap. Without it a hung connection blocked
  * the in-flight check (and everything queued behind it, incl. apply's
  * freshness fetch) forever. */
@@ -469,25 +519,36 @@ export function isOtaDownloadTimeoutError(err: unknown): boolean {
 
 /**
  * GitHub manifest asset first (direct URL, no API rate limit), then the
- * GitHub API release body, then Vercel.
+ * GitHub API release body, then Vercel. Every manifest request is
+ * cache-busted, and a hit naming the RUNNING version is cross-checked
+ * against the other sources before "up to date" is believed — one
+ * cached manifest response must never hide a published update
+ * (2026-12-19). A different-version GitHub hit returns immediately,
+ * so the common update path costs no extra requests.
  */
-export async function fetchOtaManifest(): Promise<{ manifest: Partial<OtaManifest>; bundleUrl: string; sizeBytes: number | null; source: OtaManifestSource } | null> {
+export async function fetchOtaManifest(): Promise<OtaManifestHit | null> {
+  const running = currentOtaVersion();
+  const hits: OtaManifestHit[] = [];
   // 1) Direct asset URL via native HTTP (no CORS, no 60/hr API cap).
   try {
     if (Capacitor.isNativePlatform()) {
-      const res = await withOtaTimeout(CapacitorHttp.get({ url: OTA_GITHUB_MANIFEST_URL, headers: { Accept: 'application/json' }, connectTimeout: OTA_MANIFEST_TIMEOUT_MS, readTimeout: OTA_MANIFEST_TIMEOUT_MS }), OTA_MANIFEST_TIMEOUT_MS);
+      const res = await withOtaTimeout(CapacitorHttp.get({ url: otaManifestCacheBustUrl(OTA_GITHUB_MANIFEST_URL, Date.now()), headers: { Accept: 'application/json', 'Cache-Control': 'no-cache', Pragma: 'no-cache' }, connectTimeout: OTA_MANIFEST_TIMEOUT_MS, readTimeout: OTA_MANIFEST_TIMEOUT_MS }), OTA_MANIFEST_TIMEOUT_MS);
       if (res.status >= 200 && res.status < 300) {
         const data = typeof res.data === 'string' ? JSON.parse(res.data) : res.data;
         const hit = manifestResult(data as Partial<OtaManifest>);
-        if (hit) return hit;
+        if (hit) hits.push(hit);
       }
     }
   } catch { /* fall through */ }
-  try {
-    const res = await withOtaTimeout(fetch(`${OTA_GITHUB_MANIFEST_URL}?t=${Date.now()}`, { cache: 'no-store' }), OTA_MANIFEST_TIMEOUT_MS);
-    if (res.ok) { const hit = manifestResult((await res.json()) as Partial<OtaManifest>); if (hit) return hit; }
-  } catch { /* CORS/offline — fall through */ }
-  // 2) GitHub API release body (rate-limited, fallback only).
+  if (!hits.length) {
+    try {
+      const res = await withOtaTimeout(fetch(otaManifestCacheBustUrl(OTA_GITHUB_MANIFEST_URL, Date.now()), { cache: 'no-store' }), OTA_MANIFEST_TIMEOUT_MS);
+      if (res.ok) { const hit = manifestResult((await res.json()) as Partial<OtaManifest>); if (hit) hits.push(hit); }
+    } catch { /* CORS/offline — fall through */ }
+  }
+  if (hits[0] && hits[0].manifest.version !== running) return hits[0];
+  // 2) GitHub API release body (rate-limited): cross-checks an
+  // up-to-date claim from the asset, fallback when the asset failed.
   try {
     const res = await withOtaTimeout(fetch(OTA_GITHUB_API_URL, { cache: 'no-store', headers: { Accept: 'application/vnd.github+json' } }), OTA_MANIFEST_TIMEOUT_MS);
     if (res.ok) {
@@ -496,18 +557,21 @@ export async function fetchOtaManifest(): Promise<{ manifest: Partial<OtaManifes
       const wantedName = resolveOtaBundleUrl(manifest).split('/').pop();
       const asset = Array.isArray(rel?.assets) ? rel.assets.find((a: any) => a?.name === wantedName) : null;
       if (manifest?.version && manifest?.checksum) {
-        return { manifest, bundleUrl: asset?.browser_download_url || resolveOtaBundleUrl(manifest), sizeBytes: Number(asset?.size) > 0 ? Number(asset.size) : (Number(manifest.size) > 0 ? Number(manifest.size) : null), source: 'github' as OtaManifestSource };
+        hits.push({ manifest, bundleUrl: asset?.browser_download_url || resolveOtaBundleUrl(manifest), sizeBytes: Number(asset?.size) > 0 ? Number(asset.size) : (Number(manifest.size) > 0 ? Number(manifest.size) : null), source: 'github' as OtaManifestSource });
       }
     }
   } catch { /* fall through to Vercel */ }
+  const afterApi = chooseOtaManifestHit(hits, running);
+  if (afterApi && afterApi.manifest.version !== running) return afterApi;
+  // 3) Vercel manifest: last cross-check / fallback, cache-busted.
   try {
-    const res = await withOtaTimeout(fetch(OTA_MANIFEST_URL, { cache: 'no-store' }), OTA_MANIFEST_TIMEOUT_MS);
+    const res = await withOtaTimeout(fetch(otaManifestCacheBustUrl(OTA_MANIFEST_URL, Date.now()), { cache: 'no-store' }), OTA_MANIFEST_TIMEOUT_MS);
     // Vercel manifest's url field names the GitHub rolling asset, whose
     // bytes/checksum may differ from this manifest — always download
     // the Vercel bundle that was built alongside it.
-    if (res.ok) { const manifest = (await res.json()) as Partial<OtaManifest>; return { manifest, bundleUrl: OTA_BUNDLE_URL, sizeBytes: Number(manifest.size) > 0 ? Number(manifest.size) : null, source: 'vercel' as OtaManifestSource }; }
+    if (res.ok) { const manifest = (await res.json()) as Partial<OtaManifest>; if (manifest?.version && manifest?.checksum) hits.push({ manifest, bundleUrl: OTA_BUNDLE_URL, sizeBytes: Number(manifest.size) > 0 ? Number(manifest.size) : null, source: 'vercel' as OtaManifestSource }); }
   } catch { /* offline */ }
-  return null;
+  return chooseOtaManifestHit(hits, running);
 }
 
 function storageGet(key: string): string | null {
@@ -1296,7 +1360,7 @@ async function initOtaUpdatesInner(manual = false): Promise<string> {
           let checksum = manifest.checksum;
           if (attempt === 2 && fetched.source === 'github') {
             try {
-              const res = await withOtaTimeout(fetch(OTA_MANIFEST_URL, { cache: 'no-store' }), OTA_MANIFEST_TIMEOUT_MS);
+              const res = await withOtaTimeout(fetch(otaManifestCacheBustUrl(OTA_MANIFEST_URL, Date.now()), { cache: 'no-store' }), OTA_MANIFEST_TIMEOUT_MS);
               if (res.ok) {
                 const vm = (await res.json()) as Partial<OtaManifest>;
                 if (vm?.version === manifest.version && vm?.checksum) { url = OTA_BUNDLE_URL; checksum = vm.checksum; }

@@ -1,6 +1,6 @@
 import assert from 'node:assert';
 // @ts-ignore - pure helper only; plugin import is side-effect free under tsx
-import { shouldApplyOta, clampOtaPercent, otaProgressStage, OTA_GITHUB_API_URL, OTA_GITHUB_BUNDLE_URL, OTA_GITHUB_MANIFEST_URL, shouldThrottleOtaCheck } from '../shared/otaUpdate';
+import { shouldApplyOta, clampOtaPercent, otaProgressStage, OTA_GITHUB_API_URL, OTA_GITHUB_BUNDLE_URL, OTA_GITHUB_MANIFEST_URL, shouldThrottleOtaCheck, otaManifestCacheBustUrl, chooseOtaManifestHit } from '../shared/otaUpdate';
 
 const sum = 'a'.repeat(64);
 assert.equal(shouldApplyOta({ version: 'abc', url: '/ota/bundle.zip', checksum: sum }, 'bundled', null), true);
@@ -152,3 +152,25 @@ assert.ok(otaSrc.includes('void reconcilePendingOtaFromDeviceInner(manifest.vers
 assert.ok(!otaSrc.includes('void reconcilePendingOtaFromDevice(manifest.version'), '100% timer must not queue behind download');
 assert.ok(otaSrc.includes('existing.version !== otaState.version'), 'reconcile cannot announce superseded bundle mid-download');
 console.log('FIX165-F ota reconcile queue: assertions passed');
+
+// 2026-12-19 false "up to date": online bfcd9e6a published, device on
+// e70ba4a9 said latest. Native manifest fetch had no cache-bust (web
+// fetch did), and the first hit naming the running version returned
+// without cross-checking any other source.
+assert.equal(otaManifestCacheBustUrl('https://x/manifest.json', 123), 'https://x/manifest.json?t=123');
+assert.equal(otaManifestCacheBustUrl('https://x/manifest.json?a=1', 123), 'https://x/manifest.json?a=1&t=123');
+assert.ok(otaSrc.includes('CapacitorHttp.get({ url: otaManifestCacheBustUrl(OTA_GITHUB_MANIFEST_URL'), 'native manifest fetch cache-busted');
+assert.ok(otaSrc.includes("'Cache-Control': 'no-cache'"), 'native manifest fetch sends no-cache');
+const hit = (version: string, builtAt: string, source: 'github' | 'vercel') => ({ manifest: { version, checksum: sum, builtAt }, bundleUrl: 'u', sizeBytes: 1, source });
+const staleRunning = hit('e70ba4a9', '2026-12-18T21:15:55.372Z', 'github');
+const freshVercel = hit('bfcd9e6a', '2026-12-19T06:24:00.579Z', 'vercel');
+assert.equal(chooseOtaManifestHit([staleRunning, freshVercel], 'e70ba4a9')?.manifest.version, 'bfcd9e6a', 'fresher different-version hit beats cached up-to-date');
+assert.equal(chooseOtaManifestHit([staleRunning, hit('bfcd9e6a', '2026-12-19T06:23:38.851Z', 'github')], 'e70ba4a9')?.manifest.version, 'bfcd9e6a', 'API cross-check beats cached asset');
+assert.equal(chooseOtaManifestHit([hit('bfcd9e6a', '2026-12-19T06:23:38.851Z', 'github'), staleRunning], 'e70ba4a9')?.manifest.version, 'bfcd9e6a', 'github different-version authoritative');
+const laggingVercel = hit('oldver01', '2026-12-18T20:00:00.000Z', 'vercel');
+assert.equal(chooseOtaManifestHit([staleRunning, laggingVercel], 'e70ba4a9')?.manifest.version, 'e70ba4a9', 'lagging vercel cannot condemn up-to-date');
+assert.equal(chooseOtaManifestHit([staleRunning], 'e70ba4a9')?.manifest.version, 'e70ba4a9', 'confirmed up-to-date stands');
+assert.equal(chooseOtaManifestHit([], 'e70ba4a9'), null);
+assert.ok(card.includes('النسخة الشغالة'), 'About line names the RUNNING version, not online');
+assert.ok(card.includes('نسخة APK هي الأحدث'), 'APK up-to-date line does not claim overall latest');
+console.log('ota false-up-to-date 20261219: assertions passed');
