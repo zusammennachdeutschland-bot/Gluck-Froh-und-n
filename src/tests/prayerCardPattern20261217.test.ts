@@ -48,7 +48,11 @@ check('scene v2: sky gradients live in CSS, card TSX has no hex palette', () => 
   assert.match(home, /weatherSceneFor\(weather, now\)/);
   for (const scene of ['sunny', 'day', 'cloudy', 'rain', 'night', 'snow']) {
     assert.match(css, new RegExp(`\\.wx-scene-${scene} \\{ background: linear-gradient`));
+    // Variant 1 (2026-12-19): sky in shades of the theme colour —
+    // every scene gradient derives from --primary, no fixed blue.
+    assert.match(css, new RegExp(`\\.wx-scene-${scene} \\{[^}]*color-mix\\(in srgb, var\\(--primary\\)`));
   }
+  assert.doesNotMatch(css, /\.wx-scene-(day|cloudy|rain|night|snow) \{[^}]*#(2e6fb7|5d84ad|3c4c63|101d3d|7fa8c9)/);
   assert.doesNotMatch(home, /#[0-9a-fA-F]{3,8}\b|emerald|green-|teal-|lime-|amber-|yellow-/i);
   assert.doesNotMatch(home, /<img|url\(|https?:\/\//, 'no external image');
 });

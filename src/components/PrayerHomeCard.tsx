@@ -54,8 +54,9 @@ const PrayerCardPattern: React.FC = () => (
 /**
  * Weather-sky scene (v2 design approved 2026-12-19 from Abdo's
  * examples): the card is a sky that changes with condition + time of
- * day instead of the flat theme colour — warm sunset gradient for a
- * clear afternoon, blue day, grey-blue cloud/rain, navy night with
+ * day in shades of the theme colour (variant 1, chosen 2026-12-19)
+ * instead of fixed blue — warm sunset gradient for a clear
+ * afternoon, theme-shade day, muted cloud/rain, dark night with
  * crescent + stars, pale snow. Layered drifting clouds sit at the
  * bottom (the dates read dark on them), rain/snow/stars animate, and
  * the mihrab arch stays as a faint identity touch. Pure inline
@@ -537,7 +538,7 @@ export const PrayerHomeCard: React.FC = () => {
                     aria-hidden="true"
                     className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full border-2 ${
                       prayed
-                        ? 'border-white bg-white text-red-700'
+                        ? 'border-white bg-white text-[color:var(--primary)]'
                         : 'border-white/60 text-transparent'
                     }`}
                   >

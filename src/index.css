@@ -242,17 +242,20 @@ html {
   }
 
 
-  /* Worship-card weather sky scene v2 (2026-12-19, approved preview):
-     gradient sky per condition/time, glowing sun or crescent moon,
-     layered drifting clouds, rain/snow/stars/fog. Transform/opacity
-     only; frozen by .wx-static (settings) and reduced-motion. */
+  /* Worship-card weather sky scene v2 (2026-12-19, approved preview;
+     variant 1 chosen same day: sky in shades of the theme colour, so
+     the card follows any accent instead of fixed blue): gradient sky
+     per condition/time derived from --primary via color-mix, glowing
+     sun or crescent moon, layered drifting clouds, rain/snow/stars/
+     fog. Transform/opacity only; frozen by .wx-static (settings) and
+     reduced-motion. */
   .wx-scene-sky { position: absolute; inset: 0; }
-  .wx-scene-sunny { background: linear-gradient(118deg, #c94f43 0%, #e0704f 34%, #eda35c 68%, #f6c453 100%); }
-  .wx-scene-day { background: linear-gradient(118deg, #2e6fb7 0%, #4a93cf 45%, #7db9e2 100%); }
-  .wx-scene-cloudy { background: linear-gradient(118deg, #5d84ad 0%, #7fa3c4 55%, #a8c2da 100%); }
-  .wx-scene-rain { background: linear-gradient(118deg, #3c4c63 0%, #55687f 55%, #72859b 100%); }
-  .wx-scene-night { background: linear-gradient(118deg, #101d3d 0%, #1c2f5e 55%, #2c4476 100%); }
-  .wx-scene-snow { background: linear-gradient(118deg, #7fa8c9 0%, #a5c4de 55%, #c9ddef 100%); }
+  .wx-scene-sunny { background: linear-gradient(118deg, color-mix(in srgb, var(--primary) 30%, #ffe3b3) 0%, color-mix(in srgb, var(--primary) 62%, #ffb27a) 38%, var(--primary) 72%, color-mix(in srgb, var(--primary) 72%, #000) 100%); }
+  .wx-scene-day { background: linear-gradient(118deg, color-mix(in srgb, var(--primary) 35%, #fff) 0%, color-mix(in srgb, var(--primary) 68%, #fff) 42%, var(--primary) 78%, color-mix(in srgb, var(--primary) 78%, #000) 100%); }
+  .wx-scene-cloudy { background: linear-gradient(118deg, color-mix(in srgb, var(--primary) 42%, #a7adb5) 0%, color-mix(in srgb, var(--primary) 62%, #7d8791) 52%, color-mix(in srgb, var(--primary) 78%, #000) 100%); }
+  .wx-scene-rain { background: linear-gradient(118deg, color-mix(in srgb, var(--primary) 52%, #334155) 0%, color-mix(in srgb, var(--primary) 68%, #000) 55%, color-mix(in srgb, var(--primary) 48%, #000) 100%); }
+  .wx-scene-night { background: linear-gradient(118deg, color-mix(in srgb, var(--primary) 38%, #000) 0%, color-mix(in srgb, var(--primary) 58%, #000) 55%, color-mix(in srgb, var(--primary) 80%, #000) 100%); }
+  .wx-scene-snow { background: linear-gradient(118deg, color-mix(in srgb, var(--primary) 24%, #fff) 0%, color-mix(in srgb, var(--primary) 48%, #fff) 48%, color-mix(in srgb, var(--primary) 82%, #fff) 100%); }
   .wx-orb-sun, .wx-orb-day, .wx-orb-moon { position: absolute; border-radius: 50%; }
   .wx-orb-sun {
     width: 178px; height: 178px; left: -64px; top: -88px;
@@ -271,7 +274,7 @@ html {
   }
   .wx-orb-moon::after {
     content: ''; position: absolute; inset: 0; border-radius: 50%;
-    background: #22355f; transform: translate(-26px, 8px);
+    background: color-mix(in srgb, var(--primary) 45%, #000); transform: translate(-26px, 8px);
   }
   @keyframes wxSceneDrift { 0%, 100% { transform: translateX(0); } 50% { transform: translateX(14px); } }
   @keyframes wxSceneDriftR { 0%, 100% { transform: translateX(0); } 50% { transform: translateX(-18px); } }
