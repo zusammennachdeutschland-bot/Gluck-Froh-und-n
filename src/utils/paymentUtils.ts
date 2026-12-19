@@ -3137,6 +3137,41 @@ export const allocateAdvancePaymentFifo = (
     })
     .sort((a, b) => getRecordFifoSortKey(a.p).localeCompare(getRecordFifoSortKey(b.p)));
 
+  // Review21: overlapping/duplicate open records are ONE debt. Two
+  // pending records billing the same lessons (or lessons already paid/
+  // exempted through another record) each took FIFO cash, so one
+  // advance settled the same cycle twice and the excess credit
+  // shrank. Cap each record, oldest first, to its fresh-lesson share
+  // (the P2-18 prorate every other surface applies); a fully covered
+  // record takes nothing and is left untouched. Records with no real
+  // lesson ids carry no overlap evidence and keep their full debt.
+  const fifoCoveredLessonIds = new Set<string>();
+  workingPayments.forEach(p => {
+    if (!p || p.deleted || p.studentId !== input.studentId) return;
+    if (p.status === 'paid' || p.status === 'exempted' || p.paymentType === 'exemption') {
+      [...(p.lessonIds || []), ...(p.lessonId ? [p.lessonId] : [])]
+        .filter(id => id && !id.startsWith('virtual_'))
+        .forEach(id => fifoCoveredLessonIds.add(id));
+    }
+  });
+  // CrossB: a record already holding cash/discount for these lessons
+  // claims them first in the cap — otherwise an older duplicate
+  // pending record took the full advance while the partial record's
+  // collected cash double-billed the same cycle (excess never credited).
+  const capOrder = [...debtIndices].sort((a, b) =>
+    ((Number(b.p.amountPaid) || 0) + (Number(b.p.discountAmount) || 0))
+    - ((Number(a.p.amountPaid) || 0) + (Number(a.p.discountAmount) || 0)));
+  for (const item of capOrder) {
+    const realIds = [...new Set([...(item.p.lessonIds || []), ...(item.p.lessonId ? [item.p.lessonId] : [])]
+      .filter(id => id && !id.startsWith('virtual_')))];
+    if (realIds.length === 0) continue;
+    const freshIds = realIds.filter(id => !fifoCoveredLessonIds.has(id));
+    if (freshIds.length < realIds.length) {
+      item.rem = Math.round((item.rem * freshIds.length / realIds.length) * 100) / 100;
+    }
+    freshIds.forEach(id => fifoCoveredLessonIds.add(id));
+  }
+
   let remainingToAllocate = safeTotalAmount;
   let allocatedToDebtAmount = 0;
   const fullySettledLessonIds: string[] = [];

@@ -372,7 +372,7 @@ export function openWhatsAppUrl(url: string): void {
   const target = toPcWhatsAppWebUrl(url);
   // Scheme via current tab: browser prompts/handles to ZapFast and
   // the app page stays put; _blank would leave a blank tab.
-  if (target.startsWith('whatsapp://')) window.location.href = target;
+  if (target.startsWith('whatsapp://') && window.location) window.location.href = target;
   else window.open(target, '_blank');
 }
 

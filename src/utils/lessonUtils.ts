@@ -1132,7 +1132,7 @@ export const normalizeTime = (t?: string): string => {
     .replace(/：/g, ':')
     .replace(/\s*(صباحاً|صباحا|صباح)\s*$/i, ' am')
     .replace(/\s*(مساءً|مساءا|مساء)\s*$/i, ' pm');
-  const ampmMatch = clean.match(/^(\d{1,2}):(\d{1,2})\s*(a\.?m\.?|p\.?m\.?|ص|م)$/i);
+  const ampmMatch = clean.match(/^(\d{1,2}):(\d{1,2})(?::\d{1,2})?\s*(a\.?m\.?|p\.?m\.?|ص|م)$/i);
   if (ampmMatch) {
     let h = parseInt(ampmMatch[1], 10);
     const m = ampmMatch[2].padStart(2, '0');
@@ -1142,7 +1142,11 @@ export const normalizeTime = (t?: string): string => {
     return `${String(h).padStart(2, '0')}:${m}`;
   }
   const parts = clean.split(':');
-  if (parts.length === 2 && /^\d{1,2}$/.test(parts[0].trim()) && /^\d{1,2}$/.test(parts[1].trim())) {
+  // Review21: "17:00:00" (seconds form from imports/sync) must read
+  // as 17:00 — returning it raw broke every slot-key/time equality.
+  if ((parts.length === 2 || parts.length === 3)
+    && /^\d{1,2}$/.test(parts[0].trim()) && /^\d{1,2}$/.test(parts[1].trim())
+    && (parts.length === 2 || /^\d{1,2}$/.test(parts[2].trim()))) {
     return `${parts[0].trim().padStart(2, '0')}:${parts[1].trim().padStart(2, '0')}`;
   }
   return clean;
@@ -1178,7 +1182,12 @@ const checkOverlapInternal = (l1: any, l2: any, includeSameGroup: boolean) => {
   // saving a real lesson in its old slot with a phantom conflict.
   if (l1.deleted || l2.deleted) return false;
   if (l1.id === l2.id) return false;
-  if (l1.date !== l2.date) return false;
+  // Review21: same calendar day in different stored formats
+  // (19.12.2026 vs 2026-12-19, zoned ISO) is the same day — raw
+  // string equality hid real double-bookings.
+  const overlapDate1 = normalizeDateToISO(String(l1.date || '')) || l1.date;
+  const overlapDate2 = normalizeDateToISO(String(l2.date || '')) || l2.date;
+  if (overlapDate1 !== overlapDate2) return false;
   
   // Completed and cancelled sessions have already concluded or been voided; they must NEVER trigger active schedule conflicts
   const isL1Done = l1.status === 'completed' || l1.status === 'cancelled' || (l1.report && l1.report.attendanceStatus === 'completed');
@@ -1363,7 +1372,10 @@ export const areDuplicateLessons = (l1: any, l2: any, students?: any[], students
   // the creation write's own dedupe keeps the cancelled record and destroys
   // the new lesson. Two cancelled lessons at one slot still dedupe.
   if ((l1.status === 'cancelled') !== (l2.status === 'cancelled')) return false;
-  if (l1.date !== l2.date) return false;
+  // Review21: see checkOverlapInternal — format-variant same day.
+  const dupDate1 = normalizeDateToISO(String(l1.date || '')) || l1.date;
+  const dupDate2 = normalizeDateToISO(String(l2.date || '')) || l2.date;
+  if (dupDate1 !== dupDate2) return false;
 
   if (!isSameLessonTarget(l1, l2, students, studentsById)) return false;
 

@@ -24,7 +24,8 @@ export function teacherOwnCustomSessions(
   exportTeacherId?: string,
 ) {
   const knownTeacherIds = (settings?.teachers || []).map((t) => t.id);
-  const hodIdentity = exportTeacherId ? undefined : {
+  // Review21: explicit 'hod' is still the HOD — legacy identity applies.
+  const hodIdentity = exportTeacherId && exportTeacherId !== 'hod' ? undefined : {
     legacyIds: [(profile as any)?.id],
     names: [settings?.hodName, profile?.displayName, (profile as any)?.name],
   };
@@ -72,13 +73,39 @@ export const AFRICA_CAIRO_VTIMEZONE_LINES: string[] = [
   'END:VTIMEZONE'
 ];
 
-/** DTEND must be after DTSTART; typo/overnight ends get +45m. */
+/** DTEND must be after DTSTART. Review21: a plausible overnight end
+ * (23:30 -> 00:15, wrapped duration <= 12h) rolls to the NEXT date —
+ * the old +45m wrap stayed on the start date, still before DTSTART,
+ * so strict clients dropped the event. A typo end far before the
+ * start (10:00 -> 09:00) keeps the +45m same-day fallback. */
 export function icsEndAfterStart(startDT: string, endDT: string): string {
   if (endDT > startDT) return endDT;
-  const m = startDT.match(/^(\d{8})T(\d{2})(\d{2})(\d{2})$/);
+  const m = startDT.match(/^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})$/);
+  const e = endDT.match(/^\d{8}T(\d{2})(\d{2})(\d{2})$/);
   if (!m) return endDT;
-  const total = (Number(m[2]) * 60 + Number(m[3]) + 45) % 1440;
-  return `${m[1]}T${String(Math.floor(total / 60)).padStart(2, '0')}${String(total % 60).padStart(2, '0')}${m[4]}`;
+  const startMin = Number(m[4]) * 60 + Number(m[5]);
+  if (e) {
+    const endMin = Number(e[1]) * 60 + Number(e[2]);
+    const wrapped = endMin + 1440 - startMin;
+    if (endMin < startMin && wrapped <= 720) {
+      const next = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + 1);
+      const ymd = `${next.getFullYear()}${String(next.getMonth() + 1).padStart(2, '0')}${String(next.getDate()).padStart(2, '0')}`;
+      return `${ymd}T${e[1]}${e[2]}${e[3]}`;
+    }
+  }
+  const total = (startMin + 45) % 1440;
+  const rolled = startMin + 45 >= 1440;
+  const base = rolled
+    ? (() => { const n = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + 1);
+        return `${n.getFullYear()}${String(n.getMonth() + 1).padStart(2, '0')}${String(n.getDate()).padStart(2, '0')}`; })()
+    : `${m[1]}${m[2]}${m[3]}`;
+  return `${base}T${String(Math.floor(total / 60)).padStart(2, '0')}${String(total % 60).padStart(2, '0')}${m[6]}`;
+}
+
+/** Review21: UIDs are emitted raw — a newline/control in an imported
+ * custom-session id injected extra ICS property lines. */
+export function sanitizeIcsUid(uid: string): string {
+  return String(uid ?? '').replace(/[\s\x00-\x1F\x7F,;\\]/g, '_') || 'event@teacherassistant';
 }
 
 export interface SchoolIcsEventItem {
@@ -130,7 +157,7 @@ export function getUpcomingDateForDayKey(dayKey: string, baseDate = new Date()):
 export function formatIcsEventBlock(event: SchoolIcsEventItem, reminderMinutes = 15): string[] {
   const lines: string[] = [];
   lines.push('BEGIN:VEVENT');
-  lines.push(`UID:${event.uid}`);
+  lines.push(`UID:${sanitizeIcsUid(event.uid)}`);
   // calendar #10: stable UID + recomputed DTSTART needs an advancing
   // SEQUENCE or re-imports are ignored as "not newer".
   lines.push(`SEQUENCE:${Math.floor(Date.now() / 1000)}`);
@@ -289,8 +316,17 @@ export function generateMonthlySchoolScheduleIcsEvents(
     // S8-151: custom-timed sessions were only in the recurring export;
     // the monthly expansion dropped them entirely.
     const customSessions = teacherOwnCustomSessions(settings, options.profile, options.exportTeacherId).filter(cs => cs.dayKey === dayKey);
+    const seenCustomIds = new Map<string, number>();
     customSessions.forEach((cs) => {
       totalPeriodsCount++;
+      // Review21: duplicate session ids produced duplicate UIDs —
+      // calendar clients silently dropped every copy after the first.
+      // CrossC: key on the SANITIZED id — "a b" and "a_b" are
+      // distinct raw ids that sanitize to the same UID.
+      const seenKey = sanitizeIcsUid(cs.id);
+      const seenCount = (seenCustomIds.get(seenKey) || 0) + 1;
+      seenCustomIds.set(seenKey, seenCount);
+      const uidSuffix = seenCount > 1 ? `_${seenCount}` : '';
       const cleanStartTime = icsTimeHhMmSs(cs.startTime);
       const cleanEndTime = icsTimeHhMmSs(cs.endTime);
       const subject = cs.subjectName || (lang === 'ar' ? 'حصة بتوقيت مخصص' : 'Custom Timed Session');
@@ -304,7 +340,7 @@ export function generateMonthlySchoolScheduleIcsEvents(
         cs.notes ? `Notes: ${cs.notes}` : ''
       ].filter(Boolean);
       events.push({
-        uid: `school_custom_session_${dateStr}_${cs.id}@teacherassistant`,
+        uid: `school_custom_session_${dateStr}_${cs.id}${uidSuffix}@teacherassistant`,
         summary: `⏱️ ${subject} ${cls}`.trim(),
         description: descLines.join('\n'),
         location: cs.room ? `School - ${cs.room}` : 'School',
@@ -375,6 +411,7 @@ export function generateRecurringSchoolScheduleIcs(
 
   let periodsCount = 0;
   let activeDaysCount = 0;
+  const seenRecurringCustomIds = new Map<string, number>();
   const now = new Date();
 
   Object.entries(settings.presence).forEach(([dayKey, presence]) => {
@@ -458,6 +495,11 @@ export function generateRecurringSchoolScheduleIcs(
     const customSessions = teacherOwnCustomSessions(settings, profile, options.exportTeacherId).filter(cs => cs.dayKey === dayKey);
     customSessions.forEach((cs) => {
       periodsCount++;
+      // CrossC: sanitized-id key, as in the monthly generator.
+      const seenKey = sanitizeIcsUid(cs.id);
+      const seenCount = (seenRecurringCustomIds.get(seenKey) || 0) + 1;
+      seenRecurringCustomIds.set(seenKey, seenCount);
+      const uidSuffix = seenCount > 1 ? `_${seenCount}` : '';
 
       const cleanStartTime = icsTimeHhMmSs(cs.startTime);
       const cleanEndTime = icsTimeHhMmSs(cs.endTime);
@@ -478,7 +520,7 @@ export function generateRecurringSchoolScheduleIcs(
       ].filter(Boolean);
 
       const customEvt: SchoolIcsEventItem = {
-        uid: `school_custom_session_rrule_${cs.id}@teacherassistant`,
+        uid: `school_custom_session_rrule_${cs.id}${uidSuffix}@teacherassistant`,
         summary,
         description: descLines.join('\n'),
         location: cs.room ? `School - ${cs.room}` : 'School',

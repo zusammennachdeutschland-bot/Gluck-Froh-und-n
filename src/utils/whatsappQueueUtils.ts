@@ -173,7 +173,12 @@ export function buildMorningReminderMessage(
   // the entries in queue order, which is not guaranteed to be time
   // order — sort by lesson start so the parent always reads the day
   // chronologically. Unparseable starts keep their relative order last.
-  const sorted = [...entries].sort((a, b) => {
+  // Review21: the same (student, lesson) handed in twice (queue
+  // expansion overlap) printed the child's block twice in one message.
+  const uniqueEntries = entries.filter(
+    (e, idx) => entries.findIndex((x) => x.student.id === e.student.id && x.lesson.id === e.lesson.id) === idx
+  );
+  const sorted = [...uniqueEntries].sort((a, b) => {
     const aMs = getLessonStartMs(a.lesson);
     const bMs = getLessonStartMs(b.lesson);
     if (aMs === null && bMs === null) return 0;
@@ -467,6 +472,10 @@ function buildQueueMessageBodyForStudent(
       lines.push(`ملخص حصة الألماني يا *${studentDisplayName}* 🇩🇪`);
     }
     if (dayDateLine) lines.push(dayDateLine);
+    // Review21: streamlined omitted absence entirely — an absent
+    // student's parent read it as attended (standard/egyptian warn).
+    if (isAbsent) lines.push(`❌ تنبيه: غياب عن الحصة.`);
+    else if (isLate) lines.push(`⚠️ ملاحظة: حضور متأخر.`);
     if (taughtToday) lines.push(`📖 اللي اتشرح:\n${taughtToday}`);
     if (nextHomework) lines.push(`📝 الهومورك الجاي:\n${nextHomework}`);
     lines.push(`مع تحيات: *${teacherSig}* 🇩🇪`);
@@ -2113,16 +2122,19 @@ function collectMorningParentKeys(
   const parentKeys = new Map<string, string[]>();
   for (const ls of eligibleLessons || []) {
     let lessonStudents: Student[] = [];
-    if (ls.groupId) {
-      lessonStudents = (students || []).filter(
-        (s) => !s.deleted && s.status !== 'archived' && s.groupId === ls.groupId
-      );
-    } else if (ls.studentId) {
+    // Review21: a 1:1 lesson carries the student's groupId too
+    // (StartLessonNowModal) — studentId wins, or every group parent
+    // gets a confirmation for a private lesson their child is not in.
+    if (ls.studentId) {
       // Review #26 (2026-12-06): an archived student does not exist right
       // now — a 1:1 lesson must not count them as a parent to confirm.
       // (The group branch above already filters archived students.)
       const st = (students || []).find((s) => s.id === ls.studentId && !s.deleted && s.status !== 'archived');
       if (st) lessonStudents = [st];
+    } else if (ls.groupId) {
+      lessonStudents = (students || []).filter(
+        (s) => !s.deleted && s.status !== 'archived' && s.groupId === ls.groupId
+      );
     } else if (ls.studentName) {
       const st = (students || []).find(
         (s) => !s.deleted && s.status !== 'archived' && typeof s.name === 'string' && s.name.trim().toLowerCase() === ls.studentName!.trim().toLowerCase()

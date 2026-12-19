@@ -1,10 +1,10 @@
-import { getGroupScheduleSlots, getDayNumber, isDateMatchingGroupRecurrence, isReplaceableStaleAutoLesson, groupScheduleChangedAt } from './scheduleUtils';
+import { getGroupScheduleSlots, getDayNumber, isDateMatchingGroupRecurrence } from './scheduleUtils';
 import { formatLocalDate, normalizeDateToISO, parseLocalDate } from './timeUtils';
+import { normalizeTime } from './lessonUtils';
 
-const normTime = (t?: string) => {
-  const m = String(t || '').trim().match(/^(\d{1,2}):(\d{2})/);
-  return m ? `${m[1].padStart(2, '0')}:${m[2]}` : String(t || '');
-};
+// Review21: the old local regex read "5:00 PM" / Arabic-digit times as
+// 05:00, so the heal looked at (and regenerated) the wrong slot.
+const normTime = (t?: string) => normalizeTime(t) || String(t || '').trim();
 
 export interface MissingStandingLesson {
   group: any; date: string; time: string;
@@ -26,8 +26,8 @@ export function findMissingStandingLessons(
   groups: any[], lessons: any[],
   opts: { today?: string; horizonDays?: number; purgedLessonIds?: Set<string>; automaticDeletedIds?: Set<string> } = {}
 ): MissingStandingLesson[] {
-  const today = opts.today || formatLocalDate();
-  const horizon = opts.horizonDays ?? 14;
+  const today = normalizeDateToISO(opts.today || '') || formatLocalDate();
+  const horizon = Math.max(0, Math.floor(opts.horizonDays ?? 14) || 0);
   const purged = opts.purgedLessonIds || new Set<string>();
   const autoDeleted = opts.automaticDeletedIds || new Set<string>();
   const out: MissingStandingLesson[] = [];
@@ -41,17 +41,27 @@ export function findMissingStandingLessons(
     if (!group || group.deleted || group.status === 'archived') continue;
     const slots = getGroupScheduleSlots(group);
     if (!slots.length) continue;
-    const schedChangedAt = groupScheduleChangedAt(group);
     for (let offset = 0; offset <= horizon; offset++) {
       const d = parseLocalDate(today); d.setDate(d.getDate() + offset);
       if (!isDateMatchingGroupRecurrence(group.scheduleRecurrence, d)) continue;
       const date = formatLocalDate(d);
+      const seenSlotTimes = new Set<string>();
       for (const slot of slots.filter(s => getDayNumber(s.day) === d.getDay())) {
         const time = normTime(slot.time || group.scheduleTime || '17:00');
+        // Review21: duplicate standing slots (same day+time listed
+        // twice) must heal once, not report/restore the slot twice.
+        if (seenSlotTimes.has(time)) continue;
+        seenSlotTimes.add(time);
         const rows = bySlot.get(`${group.id}_${date}_${time}`) || [];
         if (rows.some(l => !l.deleted)) continue; // live incl. cancelled/completed: present/handled
         const lessonId = `l_auto_${group.id}_${date}_${time.replace(':', '')}`;
-        const deletedRow = rows.find(l => l.deleted);
+        // Review21: a deleted CANCELLED row is a handled slot, not a
+        // missing scheduled lesson — restoring it brought back a
+        // cancelled lesson that kept suppressing the slot while the
+        // heal toast claimed a scheduled lesson returned. Prefer a
+        // non-cancelled deleted row when both exist.
+        const deletedRow = rows.find(l => l.deleted && l.status !== 'cancelled');
+        if (!deletedRow && rows.some(l => l.deleted && l.status === 'cancelled')) continue;
         if (deletedRow) {
           // Abdo 2026-12-18: pull-refresh returns ANY standing-slot
           // lesson missing from calendar/home (Judy/Yomna). Pre-audit
