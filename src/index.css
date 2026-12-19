@@ -416,10 +416,90 @@ html {
     background: radial-gradient(circle, color-mix(in srgb, var(--primary) 55%, transparent), transparent 68%);
     animation: boodyGlow 2.4s ease-in-out infinite;
   }
+  /* Boody mood system (28 animations, Abdo 2026-12-19): one mood class
+     on the character wrapper; transform/opacity only; overlays are
+     inline SVG (no emoji). Hands layer gets the same class so clap /
+     hop stay in sync with the body. */
+  .boody-mood { transform-origin: 50% 92%; transition: transform .45s cubic-bezier(.22,1,.36,1); }
+  .boody-mood-gaze-left { transform: translateX(-1.5px) rotate(-.8deg); }
+  .boody-mood-gaze-right { transform: translateX(1.5px) rotate(.8deg); }
+  .boody-mood-alert { transform: translateY(-3px); }
+  .boody-mood-alert .boody-antenna-glow { animation-duration: 1.1s; }
+  .boody-mood-clock { transform: rotate(-2deg); }
+  .boody-mood-prayer .boody-antenna-glow { animation-duration: 3.6s; opacity: .5; }
+  .boody-mood-friday .boody-antenna-glow { animation-duration: 3s; }
+  .boody-mood-night .boody-eyelid, .boody-mood-sleep .boody-eyelid { animation: none; opacity: .85; }
+  .boody-mood-sleep { transform: translateY(2px) rotate(1.5deg); }
+  .boody-mood-offline .boody-antenna-glow { animation: none; opacity: .08; }
+  .boody-mood-offline { filter: saturate(.55); }
+  .boody-mood-thinking .boody-antenna-glow { animation-duration: .7s; }
+  @keyframes boodyTap { 0%,100%{transform:translateY(0) scale(1)} 35%{transform:translateY(-5px) scale(1.03)} 65%{transform:translateY(1px) scale(.98)} }
+  .boody-mood-tap { animation: boodyTap .42s cubic-bezier(.22,1,.36,1); }
+  @keyframes boodyClap { 0%,100%{transform:translateY(0) scale(1,1)} 18%{transform:translateY(1px) scale(1.04,.94)} 38%{transform:translateY(-5px) scale(.97,1.05) rotate(-2.4deg)} 58%{transform:translateY(1px) scale(1.04,.94)} 78%{transform:translateY(-5px) scale(.97,1.05) rotate(2.4deg)} }
+  .boody-mood-clap { animation: boodyClap .55s ease-in-out 4; }
+  .boody-hands-mood-clap { animation: boodyHandsClap .55s ease-in-out 4; transform-origin: 50% 92%; }
+  @keyframes boodyHandsClap { 0%,100%{transform:scaleX(1)} 50%{transform:scaleX(.86)} }
+  @keyframes boodyCelebrate { 0%,100%{transform:translateY(0) scale(1,1)} 14%{transform:translateY(2px) scale(1.07,.9)} 34%{transform:translateY(-11px) scale(.95,1.08) rotate(-3.5deg)} 52%{transform:translateY(0) scale(1.05,.93)} 70%{transform:translateY(-11px) scale(.95,1.08) rotate(3.5deg)} 88%{transform:translateY(1px) scale(1.03,.96)} }
+  .boody-mood-celebrate { animation: boodyCelebrate .85s cubic-bezier(.22,1,.36,1) 4; }
+  @keyframes boodyCry { 0%,100%{transform:translateY(2px) rotate(0)} 25%{transform:translateY(3px) rotate(-1.6deg)} 75%{transform:translateY(3px) rotate(1.6deg)} }
+  .boody-mood-cry { animation: boodyCry .5s ease-in-out 5; }
+  @keyframes boodyPop { 0%{transform:scale(1)} 30%{transform:scale(1.07)} 60%{transform:scale(.98)} 100%{transform:scale(1)} }
+  .boody-mood-money, .boody-mood-check, .boody-mood-headphones, .boody-mood-wink { animation: boodyPop .6s cubic-bezier(.22,1,.36,1) 2; }
+  @keyframes boodySurprise { 0%,100%{transform:translateY(2px)} 30%{transform:translateY(-6px) scale(1.04)} 60%{transform:translateY(0)} }
+  .boody-mood-surprise, .boody-mood-online-back { animation: boodySurprise .7s cubic-bezier(.22,1,.36,1) 2; }
+  @keyframes boodySpin { from{transform:rotateY(0)} to{transform:rotateY(360deg)} }
+  .boody-mood-theme-spin { animation: boodySpin .9s cubic-bezier(.22,1,.36,1); }
+  @keyframes boodyScratch { 0%,100%{transform:rotate(0)} 25%{transform:rotate(-3deg) translateY(1px)} 75%{transform:rotate(2deg)} }
+  .boody-mood-scratch { animation: boodyScratch .65s ease-in-out 3; }
+  @keyframes boodyDizzy { 0%,100%{transform:rotate(0)} 25%{transform:rotate(-4deg)} 75%{transform:rotate(4deg)} }
+  .boody-mood-dizzy { animation: boodyDizzy .8s ease-in-out 3; }
+  @keyframes boodyPointDown { 0%,100%{transform:translateY(0)} 50%{transform:translateY(3px)} }
+  .boody-mood-update { animation: boodyPointDown 1.1s ease-in-out infinite; }
+  /* Mood overlays v2: glossy artwork, physics-y motion (Abdo:
+     primitive flat icons rejected 2026-12-19). */
+  .boody-overlay { position: absolute; pointer-events: none; color: var(--primary); }
+  .boody-overlay-none { animation: none; }
+  @keyframes boodyFloatUp { 0%{opacity:0; transform:translateY(6px) scale(.7)} 22%{opacity:1; transform:translateY(0) scale(1.06)} 38%{transform:translateY(-3px) scale(1)} 78%{opacity:1} 100%{opacity:0; transform:translateY(-16px) scale(1.02)} }
+  .boody-overlay-float { animation: boodyFloatUp 1.9s cubic-bezier(.22,1,.36,1) infinite; }
+  @keyframes boodyCoinSpin { 0%{opacity:0; transform:translateY(8px) rotateY(0) scale(.7)} 20%{opacity:1} 55%{transform:translateY(-7px) rotateY(340deg) scale(1.05)} 80%{transform:translateY(-3px) rotateY(360deg) scale(1)} 100%{opacity:0; transform:translateY(-12px) rotateY(360deg)} }
+  .boody-overlay-coin { animation: boodyCoinSpin 1.7s cubic-bezier(.22,1,.36,1) infinite; transform-style: preserve-3d; }
+  @keyframes boodyTear { 0%{opacity:0; transform:translateY(-3px) scale(.6)} 28%{opacity:1; transform:translateY(1px) scale(1)} 100%{opacity:0; transform:translateY(15px) scale(.92)} }
+  .boody-overlay-tear { animation: boodyTear 1s cubic-bezier(.5,0,.8,.4) infinite; }
+  @keyframes boodyHeartBeat { 0%,100%{transform:scale(1)} 18%{transform:scale(1.22)} 36%{transform:scale(.96)} 54%{transform:scale(1.14)} 72%{transform:scale(1)} }
+  .boody-overlay-heart { animation: boodyHeartBeat 1.15s ease-in-out infinite; transform-origin: 50% 60%; }
+  @keyframes boodyBob { 0%,100%{transform:translateY(0)} 50%{transform:translateY(4px)} }
+  .boody-overlay-bob { animation: boodyBob 1s ease-in-out infinite; }
+  @keyframes boodyGlowPulse { 0%,100%{transform:scale(1); filter:drop-shadow(0 0 3px rgba(245,158,11,.55))} 50%{transform:scale(1.07); filter:drop-shadow(0 0 9px rgba(245,158,11,.9))} }
+  .boody-overlay-glow { animation: boodyGlowPulse 2.2s ease-in-out infinite; }
+  @keyframes boodySpinSlow { from{transform:rotate(0)} to{transform:rotate(360deg)} }
+  .boody-overlay-spin-slow { animation: boodySpinSlow 1.6s linear infinite; }
+  @keyframes boodySparkle { 0%,100%{opacity:0; transform:scale(.4) rotate(0)} 45%{opacity:1; transform:scale(1.15) rotate(35deg)} 70%{opacity:.85; transform:scale(.9) rotate(55deg)} }
+  .boody-sparkle { transform-box: fill-box; transform-origin: center; animation: boodySparkle 1.25s ease-in-out infinite; }
+  @keyframes boodyCheckDraw { 0%{stroke-dasharray:34; stroke-dashoffset:34} 55%{stroke-dashoffset:0} 100%{stroke-dasharray:34; stroke-dashoffset:0} }
+  .boody-check-draw { animation: boodyCheckDraw 1.5s cubic-bezier(.65,0,.35,1) infinite; }
+  @keyframes boodyConfettiFall { 0%{opacity:0; transform:translateY(-6px) rotate(0) } 14%{opacity:1} 55%{transform:translateY(16px) translateX(3px) rotate(190deg)} 100%{opacity:0; transform:translateY(34px) translateX(-3px) rotate(380deg)} }
+  .boody-confetti-piece { animation: boodyConfettiFall 1.45s cubic-bezier(.3,.6,.6,1) infinite; box-shadow: 0 1px 3px rgba(0,0,0,.22); }
+  .boody-confetti-ribbon { width:5px; height:13px; border-radius:3px 1px 3px 1px; }
+  .boody-confetti-dot { width:7px; height:7px; border-radius:50%; }
+  .boody-confetti-star { width:9px; height:9px; clip-path: polygon(50% 0,63% 37%,100% 50%,63% 63%,50% 100%,37% 63%,0 50%,37% 37%); }
+  @keyframes boodyThinkDot { 0%,100%{transform:translateY(0) scale(.75); opacity:.45} 40%{transform:translateY(-6px) scale(1.15); opacity:1} }
+  .boody-think-dot { width:8px; height:8px; border-radius:50%;
+    background: radial-gradient(circle at 32% 30%, #fff, var(--primary) 62%);
+    box-shadow: 0 2px 5px rgba(0,0,0,.25);
+    animation: boodyThinkDot 1.05s ease-in-out infinite; }
+  @keyframes boodyBadgePulse { 0%,100%{transform:scale(1)} 50%{transform:scale(1.18)} }
+  .boody-badge-pulse { animation: boodyBadgePulse 1.6s ease-in-out infinite; }
   @media (prefers-reduced-motion: reduce) {
     .boody-breathe, .boody-eyelid, .boody-antenna-glow { animation: none; }
     .boody-peek-lean, [dir='rtl'] .boody-peek-lean { transform: none; }
     .boody-eyelid { opacity: 0; }
+    .boody-mood, .boody-hands-mood-clap, .boody-overlay-float,
+    .boody-overlay-tear, .boody-overlay-coin, .boody-overlay-heart, .boody-overlay-bob,
+    .boody-overlay-glow, .boody-overlay-spin-slow, .boody-confetti-piece,
+    .boody-think-dot, .boody-sparkle, .boody-check-draw, .boody-badge-pulse {
+      animation: none; transition: none; transform: none;
+    }
+    .boody-mood-night .boody-eyelid, .boody-mood-sleep .boody-eyelid { opacity: .85; }
   }
 
   .no-scrollbar {

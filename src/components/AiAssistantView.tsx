@@ -12,6 +12,9 @@ import {buildAssistantSnapshot,buildAssistantPrompt,parseAssistantReply,proactiv
 import {capacitorSmsReader,localDetectionStore,scanTransferMessages,parsePastedSmsTextWithAi,ingestParsedTransfers,learnSenderMapping,markDetectedConfirmed,markDetectedDismissed,recordTransferAllocation,remainingTransferAllocations,confirmRemainderBlock,splitAmountAcrossCycles,suggestTransferAccountId,familyStudentsFor,transferChannelLabel,type DetectedTransfer} from '../services/autoPaymentDetectionService';
 import {calculateDuePaymentCycles,freshShareBundleSize} from '../utils/paymentUtils';
 import {BOODY_ROBOT_IMG,BOODY_PEEK_IMG,BOODY_PEEK_HANDS_IMG} from '../assets/boodyRobot';
+import {boodyCounts,boodyEventMood,boodyAmbientMood,isHardQuestion,BOODY_MOOD_MS,type BoodyMood,type BoodyCounts} from '../utils/boodyAnimations';
+import {getNextPrayer,getHijriDate,cairoMinutesOfDay} from '../services/worship/prayerTimes';
+import {getWorshipSettings} from '../services/worship/worshipSettings';
 const MEM='gluck_assistant_memory';const SOUL='gluck_assistant_soul';const HIST='gluck_assistant_history';const LOG='gluck_assistant_log';const CACHE='gluck_assistant_cache';
 const load=(k:string,f:any)=>{try{return JSON.parse(localStorage.getItem(k)||'')??f}catch{return f}};
 // Character: professional robot illustration, compact tucked pose in
@@ -22,14 +25,124 @@ const load=(k:string,f:any)=>{try{return JSON.parse(localStorage.getItem(k)||'')
 // Avatar life only: blinking eyelids, antenna glow, gentle breathing —
 // in place, no dancing/flying/bobbing; moves with the dock morph.
 // Busy shows as a small amber dot.
-const Character:React.FC<{busy?:boolean;peek?:boolean;float?:boolean}>=({busy,peek,float})=>(
+// Mood overlays v2 (Abdo 2026-12-19: "شكلهم بدائي"): rich gradient /
+// glass / glossy SVG artwork instead of flat line icons — gold coins
+// with shine, glass tears, ribbon confetti, frosted badges, soft
+// glows and sparkles. No emoji; theme colour leads, gold/sky accents.
+const MoodOverlay:React.FC<{mood:BoodyMood;peek?:boolean}>=({mood,peek})=>{
+ const top=peek?'2%':'-2%';
+ const defs=(id:string)=>(
+  <defs>
+   <linearGradient id={`bg-${id}`} x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0%" stopColor="#fff" stopOpacity=".95"/>
+    <stop offset="55%" stopColor="var(--primary)" stopOpacity=".35"/>
+    <stop offset="100%" stopColor="var(--primary)" stopOpacity=".65"/>
+   </linearGradient>
+   <radialGradient id={`coin-${id}`} cx=".35" cy=".3" r=".9">
+    <stop offset="0%" stopColor="#fff7d6"/><stop offset="45%" stopColor="#ffd95e"/>
+    <stop offset="80%" stopColor="#f5a623"/><stop offset="100%" stopColor="#d9820b"/>
+   </radialGradient>
+   <radialGradient id={`tear-${id}`} cx=".35" cy=".3" r=".95">
+    <stop offset="0%" stopColor="#eaf7ff"/><stop offset="55%" stopColor="#7dd3fc"/>
+    <stop offset="100%" stopColor="#0284c7"/>
+   </radialGradient>
+   <linearGradient id={`heart-${id}`} x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0%" stopColor="#fda4af"/><stop offset="100%" stopColor="#e11d48"/>
+   </linearGradient>
+   <linearGradient id={`moon-${id}`} x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0%" stopColor="#fef9c3"/><stop offset="100%" stopColor="#f59e0b"/>
+   </linearGradient>
+  </defs>);
+ const svg=(id:string,paths:React.ReactNode,style:React.CSSProperties,cls='boody-overlay-float',size='36%')=>(
+  <svg aria-hidden="true" viewBox="0 0 48 48" className={`boody-overlay ${cls}`}
+   style={{width:size,height:size,filter:'drop-shadow(0 3px 5px rgba(0,0,0,.28))',...style}}>{defs(id)}{paths}</svg>);
+ const badge=(id:string,inner:React.ReactNode,style:React.CSSProperties,cls='boody-overlay-float')=>svg(id,<>
+   <circle cx="24" cy="24" r="20" fill={`url(#bg-${id})`} stroke="rgba(255,255,255,.85)" strokeWidth="1.6"/>
+   <ellipse cx="17" cy="13" rx="9" ry="5" fill="#fff" opacity=".55" transform="rotate(-24 17 13)"/>
+   {inner}</>,style,cls);
+ const spark=(x:number,y:number,s:number,d:string,c='#ffd95e')=>(
+  <path key={`${x}-${y}`} d={`M${x} ${y-s} Q${x+s*.18} ${y-s*.18} ${x+s} ${y} Q${x+s*.18} ${y+s*.18} ${x} ${y+s} Q${x-s*.18} ${y+s*.18} ${x-s} ${y} Q${x-s*.18} ${y-s*.18} ${x} ${y-s}Z`}
+   fill={c} className="boody-sparkle" style={{animationDelay:d}}/>);
+ const coin=(id:string,style:React.CSSProperties)=>svg(id,<>
+   <circle cx="24" cy="24" r="19" fill={`url(#coin-${id})`} stroke="#b45309" strokeWidth="1.6"/>
+   <circle cx="24" cy="24" r="14.5" fill="none" stroke="#fff3c4" strokeWidth="1.6" opacity=".8"/>
+   <text x="24" y="31" textAnchor="middle" fontSize="19" fontWeight="800" fill="#92400e" fontFamily="inherit">$</text>
+   <ellipse cx="16" cy="13" rx="8" ry="4.5" fill="#fff" opacity=".65" transform="rotate(-28 16 13)"/>
+  </>,style,'boody-overlay-coin');
+ switch(mood){
+  case 'cry':return <>{['16%','56%'].map((l,i)=>svg(`cry${i}`,<>
+    <path d="M24 4c6 9 11 15 11 22a11 11 0 1 1-22 0c0-7 5-13 11-22z" fill={`url(#tear-cry${i})`} opacity=".95"/>
+    <ellipse cx="18.5" cy="27" rx="3.4" ry="6" fill="#fff" opacity=".75" transform="rotate(-14 18.5 27)"/>
+   </>,{left:l,top:'40%',animationDelay:`${i*.45}s`},'boody-overlay-tear','30%'))}</>;
+  case 'money':return <>{coin('m1',{left:'-4%',top})}{coin('m2',{right:'-4%',top,animationDelay:'.35s'})}
+   {svg('ms',<>{spark(12,14,7,'0s')}{spark(36,10,5,'.4s')}{spark(38,34,6,'.8s')}</>,{left:'27%',top:'-6%'},'boody-overlay-none','46%')}</>;
+  case 'check':return badge('ck',<path d="m15 25 6.5 6.5L34 18" fill="none" stroke="#fff" strokeWidth="5"
+    strokeLinecap="round" strokeLinejoin="round" className="boody-check-draw"/>,{right:'-2%',top});
+  case 'headphones':return svg('hp',<>
+    <path d="M8 30v-6a16 16 0 0 1 32 0v6" fill="none" stroke="var(--primary)" strokeWidth="5" strokeLinecap="round"/>
+    <rect x="3" y="27" width="10" height="16" rx="5" fill={`url(#bg-hp)`} stroke="rgba(255,255,255,.8)"/>
+    <rect x="35" y="27" width="10" height="16" rx="5" fill={`url(#bg-hp)`} stroke="rgba(255,255,255,.8)"/>
+   </>,{left:'31%',top:'-8%'},'boody-overlay-float','38%');
+  case 'clock':return badge('cl',<>
+    <circle cx="24" cy="24" r="13" fill="#fff" opacity=".92"/>
+    <path d="M24 16v8l6 4" fill="none" stroke="var(--primary)" strokeWidth="3.4" strokeLinecap="round"/>
+    <circle cx="24" cy="24" r="2.2" fill="var(--primary)"/></>,{right:'-2%',top});
+  case 'prayer':case 'ramadan':return svg('mn',<>
+    <path d="M36 30A17 17 0 1 1 18 6a13.5 13.5 0 0 0 18 24z" fill={`url(#moon-mn)`}/>
+    {spark(38,10,5,'0s','#fde68a')}{spark(43,22,3.6,'.5s','#fde68a')}{spark(31,4,3,'.9s','#fff7d6')}
+   </>,{right:'-2%',top},'boody-overlay-glow');
+  case 'eid':return svg('eid',<>
+    <path d="M7 34a17 13 0 0 1 34 0z" fill={`url(#bg-eid)`} stroke="rgba(255,255,255,.85)" strokeWidth="1.6"/>
+    <rect x="4" y="33" width="40" height="5" rx="2.5" fill="#f59e0b"/>
+    <circle cx="24" cy="17" r="4" fill={`url(#coin-eid)`}/></>,{left:'31%',top:'-9%'},'boody-overlay-float','38%');
+  case 'sleep':return svg('sl',<>
+    <circle cx="15" cy="35" r="7" fill="#fff" opacity=".35"/>
+    <circle cx="27" cy="24" r="10" fill="#fff" opacity=".45"/>
+    <text x="27" y="30" textAnchor="middle" fontSize="15" fontWeight="800" fill="var(--primary)">Z</text>
+    <text x="39" y="14" textAnchor="middle" fontSize="12" fontWeight="800" fill="var(--primary)" opacity=".75">z</text>
+   </>,{right:'-2%',top},'boody-overlay-float');
+  case 'offline':return badge('off',<>
+    <path d="M13 21a16 16 0 0 1 22 0M17.5 27a10 10 0 0 1 13 0" fill="none" stroke="#fff" strokeWidth="3.6" strokeLinecap="round" opacity=".9"/>
+    <circle cx="24" cy="34" r="2.6" fill="#fff"/>
+    <path d="m13 37 22-26" stroke="#f43f5e" strokeWidth="4.4" strokeLinecap="round"/></>,{right:'-2%',top});
+  case 'update':return badge('up',<path d="M24 13v17m0 0 7.5-7.5M24 30l-7.5-7.5" fill="none" stroke="#fff"
+    strokeWidth="5" strokeLinecap="round" strokeLinejoin="round"/>,{right:'-2%',top},'boody-overlay-bob');
+  case 'wink':return svg('wk',<>
+    <path d="M24 41S8 31 5.6 20.4A9.6 9.6 0 0 1 24 11a9.6 9.6 0 0 1 18.4 9.4C40 31 24 41 24 41z" fill={`url(#heart-wk)`}/>
+    <ellipse cx="16" cy="17" rx="5" ry="3.4" fill="#fff" opacity=".7" transform="rotate(-24 16 17)"/>
+   </>,{right:'-2%',top},'boody-overlay-heart');
+  case 'scratch':return badge('sc',<>
+    <text x="24" y="33" textAnchor="middle" fontSize="26" fontWeight="800" fill="#fff">?</text></>,{right:'-2%',top});
+  case 'dizzy':return svg('dz',<>
+    <path d="M24 24a3.5 3.5 0 1 1 3.5 3.5 7 7 0 1 1-7-7 11 11 0 1 1 11 11" fill="none"
+     stroke="var(--primary)" strokeWidth="3.6" strokeLinecap="round"/>
+    {spark(40,8,4,'0s')}{spark(7,38,4,'.5s')}</>,{right:'-2%',top},'boody-overlay-spin-slow');
+  case 'clap':return svg('cp',<>{spark(8,16,6,'0s')}{spark(40,14,7,'.25s')}{spark(24,5,5,'.5s')}
+    {spark(5,34,4,'.4s','#fff')}{spark(43,34,4,'.15s','#fff')}</>,
+    {left:'24%',top:'-10%'},'boody-overlay-none','52%');
+  case 'celebrate':return <>{[
+    [4,'#f59e0b',0],[16,'var(--primary)',.15],[28,'#38bdf8',.3],[42,'#f43f5e',.1],
+    [56,'#a78bfa',.4],[68,'#34d399',.22],[80,'#ffd95e',.35],[90,'var(--primary)',.05],
+   ].map(([l,c,d],i)=><span key={i} aria-hidden="true"
+     className={`boody-overlay boody-confetti-piece ${i%3===0?'boody-confetti-ribbon':i%3===1?'boody-confetti-dot':'boody-confetti-star'}`}
+     style={{left:`${l}%`,top:'-4%',background:c as string,animationDelay:`${d}s`}}/>)}
+   {svg('cb',<>{spark(10,12,6,'0s')}{spark(38,8,7,'.3s')}{spark(24,20,5,'.6s','#fff')}</>,
+     {left:'26%',top:'-12%'},'boody-overlay-none','48%')}</>;
+  case 'thinking':return <>{[0,1,2].map(i=><span key={i} aria-hidden="true"
+    className="boody-overlay boody-think-dot" style={{right:`${i*15}%`,top:'-2%',animationDelay:`${i*.22}s`}}/>)}</>;
+  default:return null;
+ }};
+const Character:React.FC<{busy?:boolean;peek?:boolean;float?:boolean;mood?:BoodyMood}>=({busy,peek,float,mood='idle'})=>(
  <span className={`relative w-full h-full ${float?(peek?'inline-flex sm:hidden':'hidden sm:inline-flex'):'inline-flex'}`}>
   <span className={peek?'boody-peek-lean relative block w-full h-full':'relative block w-full h-full'}>
+  <span className={`boody-mood boody-mood-${mood} relative block w-full h-full`}>
   <span className="boody-breathe relative block w-full h-full">
    <img src={peek?BOODY_PEEK_IMG:BOODY_ROBOT_IMG} alt="" aria-hidden="true" draggable={false} className="boody-robot-img w-full h-full object-contain select-none"/>
    <span aria-hidden="true" className="boody-antenna-glow" style={peek?{left:'27%',top:'1%'}:{left:'35%',top:'0%'}}/>
    <span aria-hidden="true" className="boody-eyelid" style={peek?{left:'34%',top:'38%'}:{left:'38%',top:'31.5%'}}/>
    <span aria-hidden="true" className="boody-eyelid" style={peek?{left:'63%',top:'36.5%'}:{left:'57%',top:'31.5%'}}/>
+   <MoodOverlay mood={mood} peek={peek}/>
+  </span>
   </span>
   </span>
   {busy&&<span className={`absolute ${peek?'top-8 end-0':'bottom-0 end-0'} w-3 h-3 rounded-full bg-amber-400 border-2 border-surface`}/>}
@@ -47,6 +160,72 @@ export const AiAssistantView:React.FC=()=>{
  const snapshot=useMemo(()=>buildAssistantSnapshot({...app,dueCycles}),[dueCycles,app.students,app.groups,app.lessons,app.payments,app.todos,app.homeworkAssignments,app.financeAccounts,app.financeTransactions,app.lernstudioSets,app.certificates,app.notifications,app.recentlyDeleted,app.financeRecurring,app.financeInstallments,app.schoolNotes,app.theme,app.language,app.accentColor,app.profile,app.hodStudents,app.hodComplaints,app.hodActionPlans,app.hodVisits,app.autoSyncEnabled,app.isSyncReady,app.lastBackupTime,dayTick]);
  const brief=useMemo(()=>{const b=proactiveBriefing(snapshot);return transfers.length?[`عندك ${transfers.length} تحويل دفع مستني تأكيدك — اسألني «مين دفع؟».`,...b].slice(0,6):b;},[snapshot,transfers.length]);
  useEffect(()=>{const el=scrollRef.current;if(!el)return;const go=()=>{el.scrollTop=el.scrollHeight;};requestAnimationFrame(go);const id=setTimeout(go,80);return ()=>clearTimeout(id);},[msgs,busy,open,pending,briefOpen]);
+ // --- Boody mood system (28 animations) ---
+ const [eventMood,setEventMood]=useState<BoodyMood|null>(null);
+ const [ambientTick,setAmbientTick]=useState(0);
+ const moodTimer=useRef<any>(null);
+ const playMood=(m:BoodyMood)=>{setEventMood(m);clearTimeout(moodTimer.current);
+  moodTimer.current=setTimeout(()=>setEventMood(null),BOODY_MOOD_MS[m]??1800);};
+ const playMoodRef=useRef(playMood);playMoodRef.current=playMood;
+ const eventMoodRef=useRef<BoodyMood|null>(null);eventMoodRef.current=eventMood;
+ // Event moods from real data changes; first sight is baseline only.
+ const countsRef=useRef<BoodyCounts|null>(null);
+ useEffect(()=>{const next=boodyCounts(app,snapshot.today);
+  const m=boodyEventMood(countsRef.current,next);countsRef.current=next;
+  if(m&&!open)playMoodRef.current(m);
+ },[app.lessons,app.payments,app.homeworkAssignments,snapshot.today]);
+ // Online/offline + theme spin + OTA-ready + idle/sleep/wake.
+ const [online,setOnline]=useState(()=>typeof navigator==='undefined'||navigator.onLine!==false);
+ const [updateReady,setUpdateReady]=useState(()=>{try{return !!localStorage.getItem('dl_ota_ready_bundle')}catch{return false}});
+ const lastActRef=useRef(Date.now());const wasSleepRef=useRef(false);
+ useEffect(()=>{
+  const on=()=>{setOnline(true);playMoodRef.current('online-back');};
+  const off=()=>setOnline(false);
+  const ota=()=>setUpdateReady(true);
+  const act=()=>{const idle=Date.now()-lastActRef.current;lastActRef.current=Date.now();
+   if(wasSleepRef.current&&idle>=5*60*1000){wasSleepRef.current=false;playMoodRef.current('surprise');}
+   if(idle>=60000)setAmbientTick(t=>t+1);};
+  window.addEventListener('online',on);window.addEventListener('offline',off);
+  window.addEventListener('gluck-ota-ready',ota);
+  window.addEventListener('pointerdown',act,{passive:true});
+  window.addEventListener('keydown',act);
+  const minute=setInterval(()=>setAmbientTick(t=>t+1),60000);
+  return ()=>{window.removeEventListener('online',on);window.removeEventListener('offline',off);
+   window.removeEventListener('gluck-ota-ready',ota);
+   window.removeEventListener('pointerdown',act);window.removeEventListener('keydown',act);
+   clearInterval(minute);};
+ },[]);
+ const accentRef=useRef<any>(undefined);
+ useEffect(()=>{if(accentRef.current===undefined){accentRef.current=app.accentColor;return;}
+  if(accentRef.current!==app.accentColor){accentRef.current=app.accentColor;if(!open)playMoodRef.current('theme-spin');}
+ },[app.accentColor]);
+ // Idle gaze: alternate sides every ~9-15s, never while open/busy/hidden.
+ useEffect(()=>{if(open||busy)return;let alive=true;let wait:any;let hold:any;let side=0;
+  const reduced=typeof matchMedia!=='undefined'&&matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if(reduced)return;
+  const schedule=()=>{wait=setTimeout(()=>{if(!alive||document.hidden){schedule();return;}
+    if(Date.now()-lastActRef.current<5000||eventMoodRef.current){schedule();return;}
+    playMoodRef.current(side++%2?'gaze-left':'gaze-right');schedule();
+   },9000+Math.random()*6000);};
+  schedule();
+  return ()=>{alive=false;clearTimeout(wait);clearTimeout(hold);};
+ },[open,busy]);
+ const mood:BoodyMood=useMemo(()=>{void ambientTick;
+  if(eventMood)return eventMood;
+  const now=new Date();const mins=cairoMinutesOfDay(now);
+  let minutesToPrayer:number|null=null;
+  try{const s=getWorshipSettings();const np=getNextPrayer(now,{cityId:s.cityId,asrMethod:s.asrMethod});
+   minutesToPrayer=np?Math.round(np.msUntil/60000):null;}catch{}
+  const hijri=getHijriDate(now);
+  const lessonSoon=(app.lessons||[]).some((l:any)=>l.date===snapshot.today&&!['completed','cancelled'].includes(l.status)
+   &&(()=>{const [h,m]=String(l.time||'').split(':').map(Number);const start=(h||0)*60+(m||0);return start-mins>=0&&start-mins<=15;})());
+  const unread=(app.notifications||[]).filter((n:any)=>n&&!n.read&&!n.deletedAt).length;
+  const idleMs=Date.now()-lastActRef.current;
+  if(idleMs>=5*60*1000)wasSleepRef.current=true;
+  return boodyAmbientMood({hour:Math.floor(mins/60),weekday:new Date(snapshot.today+'T12:00:00Z').getUTCDay(),
+   hijriMonth:hijri.month,hijriDay:hijri.day,minutesToPrayer,lessonSoon,
+   unread,online,idleMs,busy,updateReady});
+ },[eventMood,ambientTick,app.lessons,app.notifications,snapshot.today,online,busy,updateReady]);
  const save=(m:any[])=>{const capped=m.slice(-40);setMsgs(capped);try{localStorage.setItem(HIST,JSON.stringify(capped))}catch{}};
  const dropCache=()=>{try{localStorage.removeItem(CACHE)}catch{}};
 
@@ -117,7 +296,7 @@ export const AiAssistantView:React.FC=()=>{
     const words=(draft.items||[]).slice(0,12).map((i:any)=>`${i.german||i.word||''}${i.arabic?' = '+i.arabic:''}`).filter(Boolean).join('، ');
     save([...next,{role:'assistant',text:`عملت مسودة مجموعة «${draft.title||'من الصور'}» فيها ${(draft.items||[]).length} عنصر${words?': '+words:''}${warnings?.length?' — '+warnings.join(' '):''}. أحفظها في مجموعاتي؟`}]);
     setImages([]);setPendingSet(draft);
-   }catch(e:any){save([...next,{role:'assistant',text:e?.message?.includes('quota')||e?.name?.includes('Quota')?'حصة جيميناي المجانية خلصت دلوقتي — بتتجدد يوميًا، جرب بعدين أو اسألني سؤال محلي زي «عندي إيه النهاردة؟».':'معرفتش أستخرج مجموعة من الصور، اتأكد إنها واضحة وجرب تاني.'}]);}
+   }catch(e:any){playMood('dizzy');save([...next,{role:'assistant',text:e?.message?.includes('quota')||e?.name?.includes('Quota')?'حصة جيميناي المجانية خلصت دلوقتي — بتتجدد يوميًا، جرب بعدين أو اسألني سؤال محلي زي «عندي إيه النهاردة؟».':'معرفتش أستخرج مجموعة من الصور، اتأكد إنها واضحة وجرب تاني.'}]);}
    setBusyBoth(false);return;}
   const learn=learnFromUserText(q);
   if(learn){const m=applyMemory(memory,learn.kind,learn.text);setMemory(m);dropCache();try{localStorage.setItem(MEM,JSON.stringify(m))}catch{}
@@ -126,6 +305,7 @@ export const AiAssistantView:React.FC=()=>{
   if(looksLikePastedTransfer(q)){setBusyBoth(true);try{const r=await parsePastedSmsTextWithAi(q.trim(),{enabled:true});if(r.ok){await ingestParsedTransfers(localDetectionStore,[r.transfer],app.students||[],dueCycles);const pend=await reloadTransfers();reportTransfers(next,pend,'قريت الرسالة. ');}else save([...next,{role:'assistant',text:'النص ده مش باين إنه رسالة تحويل واردة — انسخ الرسالة كاملة وجرب تاني.'}]);}catch{save([...next,{role:'assistant',text:'تعذرت قراءة رسالة التحويل، جرب تاني.'}]);}setBusyBoth(false);return;}
   const reportDraft=localReportDraft(q,snap);
   if(reportDraft){save([...next,{role:'assistant',text:reportDraft.reply,draft:reportDraft.draft}]);return;}
+  if(isHardQuestion(q))playMood('scratch');
   const instant=localInstantAnswer(q,snap);
   if(instant){save([...next,{role:'assistant',text:instant}]);return;}
   const cache=load(CACHE,{});const key=assistantCacheKey(q,snap);const hit=cache[key];
@@ -136,7 +316,7 @@ export const AiAssistantView:React.FC=()=>{
   try{const raw=await generateAiText(buildAssistantPrompt(q,snap,memory,next,soul));const r=parseAssistantReply(raw,snap,q);
    save([...next,{role:'assistant',text:r.reply,followUps:r.followUps,draft:r.draft}]);if(r.actions?.length)setPending(r.actions);
    if(!followUp&&!r.actions?.length){try{cache[key]={at:Date.now(),reply:r.reply,followUps:r.followUps,draft:r.draft};localStorage.setItem(CACHE,JSON.stringify(Object.fromEntries(Object.entries(cache).slice(-30))))}catch{}}
-  }catch(e:any){save([...next,{role:'assistant',text:e?.message?.includes('quota')||e?.name?.includes('Quota')?'حصة جيميناي المجانية خلصت دلوقتي — بتتجدد يوميًا، جرب بعدين أو اسألني سؤال محلي زي «عندي إيه النهاردة؟».':'معرفتش أوصل لجيميناي، اتأكد من النت وتسجيل الدخول وجرب تاني.'}]);}
+  }catch(e:any){playMood('dizzy');save([...next,{role:'assistant',text:e?.message?.includes('quota')||e?.name?.includes('Quota')?'حصة جيميناي المجانية خلصت دلوقتي — بتتجدد يوميًا، جرب بعدين أو اسألني سؤال محلي زي «عندي إيه النهاردة؟».':'معرفتش أوصل لجيميناي، اتأكد من النت وتسجيل الدخول وجرب تاني.'}]);}
   setBusyBoth(false);};
  const pushLog=(e:ActionLogEntry)=>{setLog(prev=>{const n=[e,...prev].slice(0,30);try{localStorage.setItem(LOG,JSON.stringify(n))}catch{}return n;});};
  const execute=async()=>{if(!pending||busyRef.current)return;setBusyBoth(true);const labels:string[]=[];const notes:string[]=[];const todo=pending;setPending(null);
@@ -190,6 +370,7 @@ export const AiAssistantView:React.FC=()=>{
    if(a.type==='remember'||a.type==='forget'){const m=applyMemory(memory,a.type,a.text);setMemory(m);dropCache();try{localStorage.setItem(MEM,JSON.stringify(m))}catch{}}
    labels.push(a.label||a.type);pushLog({at:Date.now(),label:a.label||a.type,type:a.type,undo});}catch{notes.push('تعذر تنفيذ: '+(a.label||a.type));}
   }
+  if(labels.length)playMood('wink');else playMood('dizzy');
   save([...msgs,{role:'assistant',text:labels.length?`تمام، نفذت: ${labels.join('، ')}${notes.length?' — '+notes.join('، '):''}`:(notes.join('، ')||'معرفتش أنفذ.')} ]);setBusyBoth(false);};
  const undoLast=()=>{const e=log[0];if(!e?.undo){save([...msgs,{role:'assistant',text:'آخر تنفيذ مفيهوش تراجع مباشر — استخدم سلة المحذوفات لو كان حذف.'}]);return;}
   if(e.undo.kind==='delete_todo')app.deleteTodo(e.undo.id);
@@ -216,12 +397,12 @@ export const AiAssistantView:React.FC=()=>{
       the dock's rounded corner (Abdo 2026-12-19); +20px more puts
       that hand inside the corner radius. The max() branch covers
       wide phones/tablets where the dock caps at max-w-lg. */}
-  <button onClick={()=>{setBriefOpen(true);setOpen(true);}} aria-label="بودي" title="بودي"
+  <button onClick={()=>{playMood('tap');setTimeout(()=>{setBriefOpen(true);setOpen(true);},260);}} aria-label="بودي" title="بودي"
     className="fixed z-[35] bottom-[calc(62px+env(safe-area-inset-bottom,0px))] w-[60px] h-[88px] sm:bottom-24 sm:w-16 sm:h-16 bg-transparent border-0 shadow-none flex items-center justify-center [&>span]:w-full [&>span]:h-full"
     style={{insetInlineEnd:'max(calc(4% + 24px), calc(50% - 220px))',transform:'translate(var(--gluck-dock-edge-x,0px), var(--gluck-dock-top-offset,0px))'}}>
-    <Character busy={busy} peek float/>
-    <Character busy={busy} float/>
-    {boodyBadgeCount(brief.length,briefDay,snapshot.today)>0&&<span className="absolute top-4 -start-1 sm:-top-0.5 min-w-5 h-5 px-1 rounded-full bg-primary text-[var(--primary-fg,#fff)] text-[11px] font-black flex items-center justify-center">{boodyBadgeCount(brief.length,briefDay,snapshot.today)}</span>}
+    <Character busy={busy} peek float mood={mood}/>
+    <Character busy={busy} float mood={mood}/>
+    {boodyBadgeCount(brief.length,briefDay,snapshot.today)>0&&<span className="boody-badge-pulse absolute top-4 -start-1 sm:-top-0.5 min-w-5 h-5 px-1 rounded-full bg-primary text-[var(--primary-fg,#fff)] text-[11px] font-black flex items-center justify-center">{boodyBadgeCount(brief.length,briefDay,snapshot.today)}</span>}
   </button>
   {/* Hands in FRONT of the dock edge (z-41) so he reads as gripping
       it, not cut off by it. Hands-only asset: the torso between the
@@ -230,8 +411,10 @@ export const AiAssistantView:React.FC=()=>{
   <span aria-hidden="true" className="fixed z-[41] bottom-[calc(62px+env(safe-area-inset-bottom,0px))] w-[60px] h-[88px] pointer-events-none select-none sm:hidden"
     style={{insetInlineEnd:'max(calc(4% + 24px), calc(50% - 220px))',transform:'translate(var(--gluck-dock-edge-x,0px), var(--gluck-dock-top-offset,0px))'}}>
     <span className="boody-peek-lean relative block w-full h-full">
+     <span className={`boody-mood boody-mood-${mood} ${mood==='clap'?'boody-hands-mood-clap':''} relative block w-full h-full`}>
      <span className="boody-breathe relative block w-full h-full">
       <img src={BOODY_PEEK_HANDS_IMG} alt="" draggable={false} className="boody-hands-img w-full h-full object-contain"/>
+     </span>
      </span>
     </span>
   </span>
@@ -240,7 +423,7 @@ export const AiAssistantView:React.FC=()=>{
    <div className="absolute inset-0 bg-black/45" onClick={()=>{stopCamera();setOpen(false);}}/>
    <div className="relative w-full sm:max-w-lg h-[86dvh] sm:h-[78dvh] bg-background rounded-t-3xl sm:rounded-3xl shadow-2xl flex flex-col overflow-hidden">
     <div className="shrink-0 flex items-center gap-2 px-3 py-2 border-b border-surface-border bg-surface">
-     <span className="inline-flex [&>span]:w-9 [&>span]:h-9"><Character busy={busy}/></span>
+     <span className="inline-flex [&>span]:w-9 [&>span]:h-9"><Character busy={busy} mood={busy?'thinking':mood}/></span>
      <div className="flex-1 min-w-0"><p className="font-black text-sm leading-tight">بودي</p><p className="text-[11px] text-text-muted leading-tight">عارف بيانات البرنامج • ذاكرة {memory.length}</p></div>
      <button onClick={()=>{setSoulDraft(soul);setSoulOpen(!soulOpen);}} aria-label="روح بودي وذاكرته" title="روح بودي وذاكرته" className="w-11 h-11 rounded-full border border-surface-border flex items-center justify-center"><Lightbulb className="w-5 h-5"/></button>{msgs.length>0&&<button onClick={()=>setClearAsk(!clearAsk)} aria-label="امسح المحادثة" title="امسح المحادثة" className="w-11 h-11 rounded-full border border-surface-border flex items-center justify-center"><Trash2 className="w-5 h-5"/></button>}<button onClick={()=>{stopCamera();setOpen(false);}} aria-label="إغلاق" className="w-11 h-11 rounded-full border border-surface-border flex items-center justify-center"><X className="w-4 h-4"/></button>
     </div>

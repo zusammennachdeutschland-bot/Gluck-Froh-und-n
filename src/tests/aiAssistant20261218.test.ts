@@ -318,10 +318,34 @@ assert.equal(parseAssistantReply(JSON.stringify({reply:'x',actions:[{type:'delet
 console.log('aiAssistant screenshot-fix ok');
 // Robot character (Abdo 2026-12-19): professional illustration, no owl/shapes.
 assert.ok(viewSrc.includes('BOODY_ROBOT_IMG')&&viewSrc.includes("from '../assets/boodyRobot'"),'robot character image wired');
-assert.ok(!viewSrc.includes('owl-bot')&&!viewSrc.includes('<ellipse'),'shape-built owl gone');
+assert.ok(!viewSrc.includes('owl-bot'),'shape-built owl gone');
+assert.ok(viewSrc.includes('boody-overlay-coin')&&viewSrc.includes('boody-confetti-ribbon')&&cssSrc.includes('boodyCoinSpin'),'mood overlays v2 glossy, not primitive flat icons');
 assert.ok(viewSrc.includes('boody-robot-img'),'robot outfit theme class wired');
 for(const a of ['pink','lime','darkblue','blue','green','purple','orange','red','teal','indigo','rose','amber','emerald','fuchsia','cyan','violet','slate','white','black']) assert.ok(cssSrc.includes(':root.accent-'+a+' { --boody-filter:'),'boody wears accent '+a);
 const colorSrc=readFs2(new URL('../utils/colorUtils.ts',import.meta.url),'utf8');
 assert.ok(colorSrc.includes("setProperty('--boody-filter'"),'boody filter derived from actual accent hex (shades/custom, not only preset classes)');
 assert.ok(!viewSrc.includes('drop-shadow-lg'),'tailwind drop-shadow must not override boody hue filter');
 console.log('aiAssistant robot character ok');
+
+// --- Boody 28 animations (2026-12-19) ---
+import {BOODY_ANIMATIONS,boodyCounts,boodyEventMood,boodyAmbientMood,isHardQuestion} from '../utils/boodyAnimations';
+assert.equal(BOODY_ANIMATIONS.length,28);
+const base=boodyCounts({lessons:[{date:'2026-12-19',status:'scheduled'},{date:'2026-12-19',status:'scheduled'}],payments:[],homeworkAssignments:[]},'2026-12-19');
+assert.equal(boodyEventMood(null,base),null); // baseline never false-fires
+assert.equal(boodyEventMood(base,{...base,completedToday:1}),'clap');
+assert.equal(boodyEventMood(base,{...base,completedToday:2}),'celebrate');
+assert.equal(boodyEventMood(base,{...base,cancelledToday:1}),'cry');
+assert.equal(boodyEventMood(base,{...base,paidRecords:1}),'money');
+assert.equal(boodyEventMood(base,{...base,homeworkSubmitted:1}),'check');
+assert.equal(boodyEventMood(base,{...base,recordings:1}),'headphones');
+assert.equal(boodyEventMood(base,{...base,completedToday:0,cancelledToday:0}),null);
+const ambMood=(o:any)=>boodyAmbientMood({hour:12,weekday:6,hijriMonth:7,hijriDay:10,minutesToPrayer:120,lessonSoon:false,unread:0,online:true,idleMs:0,busy:false,updateReady:false,...o});
+assert.equal(ambMood({}),'idle');assert.equal(ambMood({online:false}),'offline');
+assert.equal(ambMood({busy:true}),'thinking');assert.equal(ambMood({idleMs:6*60000}),'sleep');
+assert.equal(ambMood({minutesToPrayer:5}),'prayer');assert.equal(ambMood({lessonSoon:true}),'clock');
+assert.equal(ambMood({updateReady:true}),'update');assert.equal(ambMood({unread:2}),'alert');
+assert.equal(ambMood({hijriMonth:9}),'ramadan');assert.equal(ambMood({hijriMonth:10,hijriDay:1}),'eid');
+assert.equal(ambMood({hijriMonth:12,hijriDay:10}),'eid');assert.equal(ambMood({hour:23}),'night');
+assert.equal(ambMood({weekday:5}),'friday');
+assert.ok(isHardQuestion('إيه؟ وليه؟'));assert.ok(!isHardQuestion('مين دفع؟'));
+console.log('boody animations ok');
