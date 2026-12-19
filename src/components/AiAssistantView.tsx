@@ -31,6 +31,7 @@ export const AiAssistantView:React.FC=()=>{
  const app:any=useApp();const [open,setOpen]=useState(false);
  const [msgs,setMsgs]=useState<any[]>(()=>load(HIST,[]));const [input,setInput]=useState('');const [busy,setBusy]=useState(false);const [pending,setPending]=useState<AssistantAction[]|null>(null);const [log,setLog]=useState<ActionLogEntry[]>(()=>load(LOG,[]));const [memory,setMemory]=useState<MemoryEntry[]>(()=>normalizeMemory(load(MEM,[])));
  const scrollRef=useRef<HTMLDivElement>(null);const fileRef=useRef<HTMLInputElement>(null);const cameraRef=useRef<HTMLInputElement>(null);const [attachOpen,setAttachOpen]=useState(false);
+ const videoRef=useRef<HTMLVideoElement>(null);const streamRef=useRef<MediaStream|null>(null);const [camOpen,setCamOpen]=useState(false);const [camError,setCamError]=useState('');
  const [images,setImages]=useState<any[]>([]);const [pendingSet,setPendingSet]=useState<any>(null);const [transfers,setTransfers]=useState<DetectedTransfer[]>([]);const [soul,setSoul]=useState<string>(()=>{try{return localStorage.getItem(SOUL)||DEFAULT_BOODY_SOUL}catch{return DEFAULT_BOODY_SOUL}});const [soulOpen,setSoulOpen]=useState(false);const [soulDraft,setSoulDraft]=useState('');const [memDraft,setMemDraft]=useState('');
  const dueCycles=useMemo(()=>{try{return calculateDuePaymentCycles(app.students||[],app.groups||[],app.lessons||[],app.payments||[])}catch{return[]}},[app.students,app.groups,app.lessons,app.payments]);
  const reloadTransfers=async()=>{try{const list=await localDetectionStore.loadDetected();const pend=list.filter((d:any)=>d.status==='pending');setTransfers(pend);return pend;}catch{return[];}};
@@ -75,6 +76,28 @@ export const AiAssistantView:React.FC=()=>{
   save([...msgs,{role:'assistant',text:'تمام، سجلت '+t.amount+' جنيه دفعة لـ '+[...new Set(names)].join('، ')+' واتعلمت إن المرسل ده بتاعهم.'}]);};
  const dismissTransfer=async(t:DetectedTransfer)=>{await markDetectedDismissed(localDetectionStore,t.id);await reloadTransfers();};
  const pickImages=async(e:any)=>{const files=Array.from(e.target.files||[]).slice(0,6-images.length);e.target.value='';if(!files.length)return;try{const {inputs,errors}=await preparePageImagesForExtraction(files as File[],images.length+1);setImages([...images,...inputs].slice(0,6));if(errors.length)save([...msgs,{role:'assistant',text:errors.join(' ')}]);}catch{save([...msgs,{role:'assistant',text:'تعذرت قراءة الصور.'}]);}};
+ // Native capture: Android WebView ignores <input capture> and opens the
+ // gallery, so the camera button opens an in-app camera (getUserMedia, same
+ // proven path as the QR pairing scanner) and captures frames to the same
+ // image pipeline. File-input capture stays only as a no-camera fallback.
+ const stopCamera=()=>{streamRef.current?.getTracks().forEach(t=>t.stop());streamRef.current=null;setCamOpen(false);};
+ useEffect(()=>()=>{streamRef.current?.getTracks().forEach(t=>t.stop());},[]);
+ const openCamera=async()=>{setAttachOpen(false);setCamError('');
+  if(!navigator.mediaDevices?.getUserMedia){cameraRef.current?.click();return;}
+  try{const stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:1920},height:{ideal:1080}},audio:false});
+   streamRef.current=stream;setCamOpen(true);
+   requestAnimationFrame(()=>{if(videoRef.current){videoRef.current.srcObject=stream;videoRef.current.play().catch(()=>{});}});
+  }catch{setCamError('معرفتش أفتح الكاميرا — اتأكد إن إذن الكاميرا مفعّل للبرنامج، أو اختار من معرض الصور.');setCamOpen(true);}};
+ const capturePhoto=async()=>{const v=videoRef.current;if(!v||!v.videoWidth||images.length>=6)return;
+  const canvas=document.createElement('canvas');canvas.width=v.videoWidth;canvas.height=v.videoHeight;
+  canvas.getContext('2d')?.drawImage(v,0,0);
+  const blob=await new Promise<Blob|null>(r=>canvas.toBlob(r,'image/jpeg',0.92));if(!blob)return;
+  try{const file=new File([blob],`boody-camera-${Date.now()}.jpg`,{type:'image/jpeg'});
+   const {inputs,errors}=await preparePageImagesForExtraction([file],images.length+1);
+   setImages(prev=>[...prev,...inputs].slice(0,6));
+   if(errors.length)setCamError(errors.join(' '));
+   if(images.length+inputs.length>=6)stopCamera();
+  }catch{setCamError('تعذرت قراءة الصورة، جرب تاني.');}};
  const ask=async(q:string)=>{if((!q.trim()&&!images.length)||busy)return;
   const text=q.trim()||'اعمل مجموعة تعليمية من الصور دي';
   const next=[...msgs,{role:'user',text:images.length?`${text} (📷 ${images.length})`:text}];save(next);setInput('');
@@ -177,6 +200,17 @@ export const AiAssistantView:React.FC=()=>{
      <div className="flex-1 min-w-0"><p className="font-black text-sm leading-tight">بودي</p><p className="text-[11px] text-text-muted leading-tight">عارف بيانات البرنامج • ذاكرة {memory.length}</p></div>
      <button onClick={()=>{setSoulDraft(soul);setSoulOpen(!soulOpen);}} aria-label="روح بودي وذاكرته" title="روح بودي وذاكرته" className="w-11 h-11 rounded-full border border-surface-border flex items-center justify-center"><Lightbulb className="w-5 h-5"/></button><button onClick={()=>setOpen(false)} aria-label="إغلاق" className="w-11 h-11 rounded-full border border-surface-border flex items-center justify-center"><X className="w-4 h-4"/></button>
     </div>
+    {camOpen&&<div className="absolute inset-0 z-20 bg-black flex flex-col">
+     <div className="flex items-center gap-2 p-2 text-white"><p className="flex-1 text-sm font-bold">صوّر صفحة الكتاب ({images.length}/6)</p>
+      <button onClick={stopCamera} aria-label="اقفل الكاميرا" className="w-11 h-11 rounded-full bg-white/15 flex items-center justify-center"><X className="w-5 h-5"/></button></div>
+     {camError?<div className="flex-1 flex flex-col items-center justify-center gap-3 p-4 text-center"><p className="text-white text-sm leading-7">{camError}</p>
+      <button onClick={()=>{stopCamera();fileRef.current?.click();}} className="min-h-11 px-4 rounded-2xl bg-primary text-[var(--primary-fg,#fff)] font-bold">اختار من معرض الصور</button></div>
+     :<><video ref={videoRef} playsInline muted className="flex-1 min-h-0 w-full object-cover"/>
+     <div className="flex items-center justify-center gap-4 p-4 pb-[calc(1rem+env(safe-area-inset-bottom,0px))]">
+      <button onClick={stopCamera} className="min-h-11 px-4 rounded-2xl bg-white/15 text-white font-bold">تمام ({images.length})</button>
+      <button onClick={capturePhoto} aria-label="صوّر" className="w-16 h-16 rounded-full bg-white border-4 border-primary flex items-center justify-center"><Camera className="w-7 h-7 text-primary"/></button>
+      <span className="min-w-[76px]"/></div></>}
+    </div>}
     {soulOpen&&<div className="shrink-0 max-h-[45dvh] overflow-y-auto border-b border-surface-border bg-surface px-3 py-2 space-y-2">
      <p className="text-xs font-black">ملف روح بودي — شخصيته، عدّلها واحفظ</p>
      <textarea maxLength={2000} value={soulDraft} onChange={e=>setSoulDraft(e.target.value)} rows={5} className="w-full rounded-xl bg-background border border-surface-border p-2 text-[13px] outline-none"/>
@@ -202,7 +236,7 @@ export const AiAssistantView:React.FC=()=>{
      <input ref={cameraRef} type="file" accept="image/jpeg,image/png,image/webp" capture="environment" className="hidden" onChange={pickImages}/>
      <span className="relative shrink-0">
       {attachOpen&&<span className="absolute bottom-full mb-1 start-0 z-10 flex flex-col gap-1 rounded-2xl border border-surface-border bg-surface p-1 shadow-lg">
-       <button onClick={()=>{setAttachOpen(false);cameraRef.current?.click();}} className="h-10 px-3 rounded-xl hover:bg-surface-hover flex items-center gap-2 text-sm font-bold whitespace-nowrap"><Camera className="w-4 h-4"/>كاميرا</button>
+       <button onClick={openCamera} className="h-10 px-3 rounded-xl hover:bg-surface-hover flex items-center gap-2 text-sm font-bold whitespace-nowrap"><Camera className="w-4 h-4"/>كاميرا</button>
        <button onClick={()=>{setAttachOpen(false);fileRef.current?.click();}} className="h-10 px-3 rounded-xl hover:bg-surface-hover flex items-center gap-2 text-sm font-bold whitespace-nowrap"><Image className="w-4 h-4"/>معرض الصور</button>
       </span>}
       <button onClick={()=>setAttachOpen(!attachOpen)} aria-label="ضيف صور" aria-expanded={attachOpen} title={`ضيف صور (${images.length}/6) من الكاميرا أو المعرض واعمل منها مجموعة`} disabled={images.length>=6} className="w-11 h-11 rounded-2xl border border-surface-border flex items-center justify-center"><Plus className={`w-5 h-5 transition-transform ${attachOpen?'rotate-45':''}`}/></button>

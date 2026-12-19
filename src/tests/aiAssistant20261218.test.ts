@@ -121,7 +121,13 @@ assert.equal(ambiguousNamesIn('كارما دفعت؟',amb2).length,1,'bare Karma
 assert.ok(buildAssistantPrompt('جودي حسام عندها حصة امتى',amb2,[],[]).includes('متسألش يقصد مين'),'prompt: full name answers directly');
 import {readFileSync as readFs2} from 'node:fs';
 const viewSrc=readFs2(new URL('../components/AiAssistantView.tsx',import.meta.url),'utf8');
-assert.ok(viewSrc.includes('capture="environment"'),'plus menu camera capture');
+assert.ok(viewSrc.includes('capture="environment"'),'plus menu camera capture fallback');
+// 2026-12-19: Android WebView ignores <input capture> and opens gallery —
+// camera button must open in-app getUserMedia camera, not the file input.
+assert.ok(viewSrc.includes('getUserMedia'),'camera button opens native in-app camera');
+assert.ok(viewSrc.includes('onClick={openCamera}'),'camera menu item wired to in-app camera');
+assert.ok(!viewSrc.includes('cameraRef.current?.click();}} className="h-10'),'camera menu item does not open gallery file input');
+assert.ok(viewSrc.includes('capturePhoto')&&viewSrc.includes('صوّر صفحة الكتاب'),'capture frame into image pipeline');
 assert.ok(viewSrc.includes('كاميرا')&&viewSrc.includes('معرض الصور'),'plus menu camera/gallery choices');
 assert.ok(viewSrc.includes('aria-label="ضيف صور"'),'plus button present');
 console.log('aiAssistant full-name + plus camera/gallery ok');
