@@ -11,6 +11,7 @@ import {
   getPhoneMatchKey,
   buildStandardizedContactProposal,
   isContactAlreadyStandardized,
+  isPlausiblePhoneNumber,
   ContactAuditItem
 } from '../utils/contactsStandardizer';
 import { isWhatsAppUsername } from '../utils/phoneUtils';
@@ -268,17 +269,25 @@ export const contactsSyncService = {
    * - NOT_IN_CONTACTS
    */
   async runAudit(students: Student[]): Promise<ContactsAuditResult> {
-    const activeStudents = students.filter(s => !s.deleted && s.status !== 'archived');
+    // Review21: dedupe by id — the same student twice became fake
+    // "siblings" in the standardized name.
+    const seenStudentIds = new Set<string>();
+    const activeStudents = students.filter(s => !s.deleted && s.status !== 'archived'
+      && (!s.id || (seenStudentIds.has(s.id) ? false : (seenStudentIds.add(s.id), true))));
     const rawContacts = await this.fetchRawContacts(activeStudents);
 
     // 1. Group active students by parent phone match key
     const studentPhoneMap = new Map<string, Student[]>();
+    const invalidPhoneStudents: Student[] = [];
     activeStudents.forEach(s => {
       const phone = s.parentPhone?.trim();
       // P3-7: a WhatsApp username is not a phone number — never offer
       // to create a phone contact / VCF card with '@name' as the number
       // (auditRosterContacts already filtered these).
       if (!phone || isWhatsAppUsername(phone) || s.parentContactType === 'username') return;
+      // Review21: garbage numbers ("123") must not match/create
+      // contacts — surface them as missing-with-invalid-reason.
+      if (!isPlausiblePhoneNumber(phone)) { invalidPhoneStudents.push(s); return; }
       const key = getPhoneMatchKey(phone);
       if (!key) return;
 
@@ -412,6 +421,15 @@ export const contactsSyncService = {
       }
     });
 
+    invalidPhoneStudents.forEach(s => {
+      missingStudents.push({
+        student: s,
+        proposedName: '',
+        phone: s.parentPhone,
+        reason: 'رقم هاتف ولي الأمر المسجل غير صالح — صحّحه في بيانات الطالب أولاً، لن يتم إنشاء جهة اتصال برقم وهمي.'
+      });
+    });
+
     // Calculate metrics
     const needsUpdateCount = auditItems.filter(i => i.status === 'NEEDS_UPDATE').length;
     const alreadyStandardizedCount = auditItems.filter(i => i.status === 'ALREADY_STANDARDIZED').length;
@@ -463,6 +481,12 @@ export const contactsSyncService = {
     const queue: ContactAuditItem[] = [];
     for (const item of itemsToUpdate) {
       const cid = item.contactId || item.id;
+      if (!item.proposedName?.trim()) {
+        failedCount++;
+        failedItems.push(item);
+        errors.push(`تم تخطي "${item.currentName}": الاسم المقترح فارغ`);
+        continue;
+      }
       if (item.status === 'AMBIGUOUS' || item.status === 'MISSING_ENGLISH_NAME') {
         failedCount++;
         failedItems.push(item);
@@ -547,8 +571,12 @@ export const contactsSyncService = {
     },
     opts?: { existingContacts?: RawDeviceContact[] }
   ): Promise<{ success: boolean; existed?: boolean; error?: string }> {
-    if (!contact.displayName || !contact.phoneNumber) {
+    if (!contact.displayName?.trim() || !contact.phoneNumber?.trim()) {
       return { success: false, error: 'Name and phone number are required' };
+    }
+    // Review21: never create a phone contact for a username/garbage.
+    if (!isPlausiblePhoneNumber(contact.phoneNumber)) {
+      return { success: false, error: 'رقم الهاتف غير صالح — لم يتم إنشاء جهة اتصال' };
     }
 
     // FIX165-J (team23 P2-3): "create" used to insert unconditionally,
@@ -671,6 +699,11 @@ export const contactsSyncService = {
     for (let i = 0; i < total; i++) {
       const c = contacts[i];
       if (onProgress) onProgress(i + 1, total, c.displayName);
+      if (!c.displayName?.trim() || !isPlausiblePhoneNumber(c.phoneNumber)) {
+        failedCount++;
+        errors.push(`خطأ في حفظ "${c.displayName}": اسم فارغ أو رقم هاتف غير صالح`);
+        continue;
+      }
       const key = getPhoneMatchKey(c.phoneNumber);
       if (key && seenBatchKeys.has(key)) {
         createdCount++; // same number twice in one batch = one contact
@@ -836,7 +869,7 @@ export const contactsSyncService = {
     for (const s of allStudents || []) mergedById.set(s.id, s);
     for (const s of rosterStudents) mergedById.set(s.id, s);
     const fullAudit = await this.runAudit([...mergedById.values()]);
-    const validStudents = rosterStudents.filter(s => s.parentPhone && !isWhatsAppUsername(s.parentPhone));
+    const validStudents = rosterStudents.filter(s => s.parentPhone && !s.deleted && s.status !== 'archived' && s.parentContactType !== 'username' && !isWhatsAppUsername(s.parentPhone) && isPlausiblePhoneNumber(s.parentPhone));
     const studentPhoneKeys = new Set(validStudents.map(s => getPhoneMatchKey(s.parentPhone)));
     const rosterByKey = new Map<string, Student>();
     for (const s of validStudents) {

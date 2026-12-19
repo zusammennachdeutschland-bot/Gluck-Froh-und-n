@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { useApp } from '../../../context/AppContext';
 import { X, Save, Edit2 } from 'lucide-react';
 import { FinanceAccount } from '../../../types';
-import { computeAccountBalance } from '../../../services/financeService';
+import { computeAccountBalance, investmentCapitalBase } from '../../../services/financeService';
 import { formatLocalDate } from '../../../utils/timeUtils';
 import { v4 as uuidv4 } from 'uuid';
 
@@ -42,7 +42,9 @@ export const BalanceAdjustmentModal: React.FC<BalanceAdjustmentModalProps> = ({ 
 
     // If this is an investment account, keep initialCapital updated as well
     if (account.type === 'investment') {
-      const currentCapital = account.initialCapital !== undefined ? account.initialCapital : (account.initialBalance || 0);
+      // Review21: recorded-0 capital stays 0 and string values add,
+      // never concatenate (investmentCapitalBase, Review19 #1/#2).
+      const currentCapital = investmentCapitalBase(account);
       updateFinanceAccount(account.id, {
         initialCapital: Math.max(0, Math.round((currentCapital + difference) * 100) / 100)
       });

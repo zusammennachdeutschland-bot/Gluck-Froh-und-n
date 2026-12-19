@@ -212,6 +212,35 @@ html {
   }
   .animate-pulse-subtle { animation: pulseSubtle 2.4s ease-in-out infinite; }
 
+  /* Worship-card weather animations (2026-12-19): transform/opacity
+     only, frozen by the settings toggle (.wx-static) and by
+     prefers-reduced-motion. */
+  @keyframes wxSunSpin { to { transform: rotate(360deg); } }
+  .wx-sun { animation: wxSunSpin 18s linear infinite; }
+  @keyframes wxMoonGlow { 0%,100% { opacity: 1; } 50% { opacity: 0.78; } }
+  .wx-moon { animation: wxMoonGlow 3.2s ease-in-out infinite; }
+  @keyframes wxStarTwinkle { 0%,100% { opacity: 0.25; } 50% { opacity: 1; } }
+  .wx-star { animation: wxStarTwinkle 1.8s ease-in-out infinite; }
+  @keyframes wxCloudDrift { 0%,100% { transform: translateX(0); } 50% { transform: translateX(2.5px); } }
+  .wx-cloud-drift { animation: wxCloudDrift 3.4s ease-in-out infinite; }
+  .wx-cloud-drift-slow { animation: wxCloudDrift 5.2s ease-in-out infinite reverse; }
+  @keyframes wxDropFall { 0% { transform: translateY(-2px); opacity: 0; } 35% { opacity: 1; } 100% { transform: translateY(3px); opacity: 0; } }
+  .wx-drop { animation: wxDropFall 1.05s ease-in infinite; }
+  @keyframes wxFlakeFall { 0% { transform: translate(0,-2px) rotate(0deg); opacity: 0; } 35% { opacity: 1; } 100% { transform: translate(-2px,3px) rotate(35deg); opacity: 0; } }
+  .wx-flake { animation: wxFlakeFall 2.4s ease-in-out infinite; transform-origin: center; transform-box: fill-box; }
+  @keyframes wxFogSlide { 0%,100% { transform: translateX(-2px); opacity: 0.55; } 50% { transform: translateX(2px); opacity: 1; } }
+  .wx-fog-line { animation: wxFogSlide 3s ease-in-out infinite; }
+  @keyframes wxBoltFlash { 0%,55%,100% { opacity: 1; } 62%,78% { opacity: 0.25; } 70% { opacity: 1; } }
+  .wx-bolt { animation: wxBoltFlash 2.2s ease-in-out infinite; }
+  .wx-static .wx-sun, .wx-static .wx-moon, .wx-static .wx-star,
+  .wx-static .wx-cloud-drift, .wx-static .wx-cloud-drift-slow,
+  .wx-static .wx-drop, .wx-static .wx-flake, .wx-static .wx-fog-line,
+  .wx-static .wx-bolt { animation: none; }
+  @media (prefers-reduced-motion: reduce) {
+    .wx-sun, .wx-moon, .wx-star, .wx-cloud-drift, .wx-cloud-drift-slow,
+    .wx-drop, .wx-flake, .wx-fog-line, .wx-bolt { animation: none; }
+  }
+
   .no-scrollbar {
     scrollbar-width: none;
     -ms-overflow-style: none;

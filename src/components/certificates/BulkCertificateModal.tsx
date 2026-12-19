@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useApp } from '../../context/AppContext';
 import { CertificateRecord, CertificateTypeKey, CertificateTemplateId, CertificateLanguage, AICertificateBackground } from '../../types';
 import {
@@ -119,10 +119,27 @@ export const BulkCertificateModal: React.FC<BulkCertificateModalProps> = ({
     setValidationError(null);
   };
 
+  const issuingRef = useRef(false);
+  // CrossC: a throw during issuing left the guard latched — the
+  // button stayed dead for the life of the modal with no error shown.
   const handleGenerateBulk = () => {
+    try {
+      handleGenerateBulkInner();
+    } catch (err) {
+      console.error('Bulk certificate issue failed', err);
+      issuingRef.current = false;
+      setValidationError(
+        _t('⚠️ تعذّر إصدار الشهادات — حاول مرة أخرى.', '⚠️ Could not issue certificates — please retry.', '⚠️ Zertifikate konnten nicht ausgestellt werden — bitte erneut versuchen.')
+      );
+    }
+  };
+  const handleGenerateBulkInner = () => {
+    // Review21: double-tap issued every certificate twice.
+    if (issuingRef.current) return;
+    issuingRef.current = true;
     setValidationError(null);
     const targetStudents = groupStudents.filter(s => selectedStudentIds.has(s.id));
-    if (targetStudents.length === 0) return;
+    if (targetStudents.length === 0) { issuingRef.current = false; return; }
 
     // Review 15 #19: the SAME validation as the individual form, per
     // selected student — an Arabic-script name on a German/English
@@ -153,6 +170,7 @@ export const BulkCertificateModal: React.FC<BulkCertificateModalProps> = ({
           `⚠️ Bitte geben Sie lateinische Namen für folgende Schüler an: ${nameIssues.join(', ')}`
         )
       );
+      issuingRef.current = false;
       return;
     }
     if (dateIssue) {
@@ -163,6 +181,7 @@ export const BulkCertificateModal: React.FC<BulkCertificateModalProps> = ({
             ? _t('⚠️ تاريخ الإصدار غير صالح.', '⚠️ Issue date is invalid.', '⚠️ Ausstellungsdatum ist ungültig.')
             : _t('⚠️ تاريخ الإصدار مطلوب.', '⚠️ Issue date is required.', '⚠️ Ausstellungsdatum ist erforderlich.')
       );
+      issuingRef.current = false;
       return;
     }
 

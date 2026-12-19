@@ -141,12 +141,21 @@ export const AddFinanceInstallmentModal: React.FC<AddFinanceInstallmentModalProp
         downPayment: down,
         installmentAmount: instAmt,
         totalInstallments: count,
-        status: resolveInstallmentStatusAfterEdit(existingInstallment.paidInstallments || 0, count, remainingAfterEdit),
+        // Review21: remaining debt is never 'completed' (Review15 #3)
+        // — editing a finished plan's amount up (count == paid) left
+        // real debt under a completed status, hidden from every
+        // status-filtered surface.
+        status: remainingAfterEdit > 0 ? 'active'
+          : resolveInstallmentStatusAfterEdit(existingInstallment.paidInstallments || 0, count, remainingAfterEdit),
         frequency,
         firstDueDate,
         // Review17 #20: re-anchoring firstDueDate/frequency must move
         // nextDueDate too, or the plan stays overdue until paid.
-        nextDueDate: resolveInstallmentNextDueDateAfterEdit(existingInstallment, firstDueDate, frequency),
+        // Review21: reactivating a completed plan moves it too.
+        nextDueDate: resolveInstallmentNextDueDateAfterEdit(
+          existingInstallment, firstDueDate, frequency,
+          existingInstallment.status === 'completed' && remainingAfterEdit > 0
+        ),
         notes,
         notificationsEnabled
       });

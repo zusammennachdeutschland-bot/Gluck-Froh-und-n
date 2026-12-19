@@ -67,7 +67,11 @@ export const CertificateCenter: React.FC = () => {
 
   // Set of students with certificates
   const honoredStudentIds = new Set(activeCertificates.map(c => c.studentId));
-  const totalHonoredStudents = safeStudents.filter(s => honoredStudentIds.has(s.id)).length;
+  // Review21: numerator counted archived/deleted students while the
+  // denominator excluded archived — honored could exceed total.
+  const countableStudents = safeStudents.filter(s => !s.deleted && s.status !== 'archived');
+  const totalHonoredStudents = countableStudents.filter(s => honoredStudentIds.has(s.id)).length;
+  const activeGroups = safeGroups.filter((g: any) => !g.deleted && !g.archived && g.status !== 'archived');
 
   const handleBatchExportToFolder = async () => {
     if (activeCertificates.length === 0 || isBatchExporting) return;
@@ -110,7 +114,7 @@ export const CertificateCenter: React.FC = () => {
 
   // Filtered Students to Honor (Only those who DO NOT have any certificates yet)
   const studentsToHonor = safeStudents.filter(s => {
-    if (s.status === 'archived') return false;
+    if (s.deleted || s.status === 'archived') return false;
     if (honoredStudentIds.has(s.id)) return false; // Hide students who already have a certificate
     if (selectedGroupFilter !== 'all' && s.groupId !== selectedGroupFilter) return false;
     if (searchQuery.trim()) {
@@ -123,6 +127,7 @@ export const CertificateCenter: React.FC = () => {
 
   // Filtered Honored Students
   const honoredStudentsList = safeStudents.filter(s => {
+    if (s.deleted) return false;
     if (!honoredStudentIds.has(s.id)) return false;
     if (selectedGroupFilter !== 'all' && s.groupId !== selectedGroupFilter) return false;
     if (searchQuery.trim()) {
@@ -255,7 +260,7 @@ export const CertificateCenter: React.FC = () => {
               {_t('الطلاب المكرمون', 'Honored Students', 'Geehrte Schüler')}
             </span>
             <span className="block text-sm sm:text-base font-black text-primary">
-              {totalHonoredStudents} / {students.filter(s => s.status !== 'archived').length}
+              {totalHonoredStudents} / {countableStudents.length}
             </span>
           </div>
 
@@ -264,7 +269,7 @@ export const CertificateCenter: React.FC = () => {
               {_t('المجموعات المكرمة', 'Active Groups', 'Gruppen')}
             </span>
             <span className="block text-sm sm:text-base font-black text-primary">
-              {groups.length}
+              {activeGroups.length}
             </span>
           </div>
         </div>
@@ -326,7 +331,7 @@ export const CertificateCenter: React.FC = () => {
           className="min-h-[44px] flex-1 max-w-full min-w-0 bg-surface dark:bg-slate-900 border border-surface-border dark:border-slate-800 rounded-lg px-2.5 py-1.5 text-xs font-bold text-text-main focus:outline-none focus:ring-1 focus:ring-primary"
         >
           <option value="all">{_t('جميع المجموعات', 'All Groups', 'Alle Gruppen')}</option>
-          {groups.map(g => (
+          {activeGroups.map(g => (
             <option key={g.id} value={g.id}>{g.name}</option>
           ))}
         </select>

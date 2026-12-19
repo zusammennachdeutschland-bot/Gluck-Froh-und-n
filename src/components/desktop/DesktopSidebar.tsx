@@ -277,21 +277,21 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
   };
 
   const navItemMap: Record<string, { label: string; icon: React.ElementType; badge: any; attention?: boolean }> = {
-    home: { label: t('nav_home') || 'Startseite', icon: Home, badge: null },
-    schedule: { label: t('nav_schedule') || 'Termine & Unterricht', icon: Calendar, badge: lessons.filter(l => l.date === formatLocalDate() && l.status !== 'cancelled').length || null },
-    students: { label: t('nav_students') || 'Schüler & Gruppen', icon: Users, badge: `${activeStudentsCount}` },
+    home: { label: t('nav_home') || _t('الرئيسية', 'Home', 'Startseite'), icon: Home, badge: null },
+    schedule: { label: t('nav_schedule') || _t('المواعيد', 'Schedule', 'Termine'), icon: Calendar, badge: lessons.filter(l => l.date === formatLocalDate() && l.status !== 'cancelled').length || null },
+    students: { label: t('nav_students') || _t('الطلاب', 'Students', 'Schüler'), icon: Users, badge: `${activeStudentsCount}` },
     parentPortal: { label: _t('بوابة أولياء الأمور', 'Parent Portal', 'Elternportal'), icon: ShieldCheck, badge: null },
-    payments: { label: t('nav_payments') || 'Zahlungen & Finanzen', icon: Wallet, badge: unreadDueCount > 0 ? `${unreadDueCount}` : null, attention: unreadDueCount > 0 },
-    history: { label: t('nav_history') || 'Sitzungsverlauf', icon: History, badge: null },
-    reports: { label: t('nav_reports') || 'Berichte & Analysen', icon: BarChart2, badge: null },
-    certificates: { label: t('nav_certificates') || 'Zertifikate-Studio', icon: Award, badge: null },
-    freeTime: { label: t('nav_free_time') || 'Freie Termine', icon: Clock, badge: null },
+    payments: { label: t('nav_payments') || _t('المالية', 'Payments', 'Zahlungen'), icon: Wallet, badge: unreadDueCount > 0 ? `${unreadDueCount}` : null, attention: unreadDueCount > 0 },
+    history: { label: t('nav_history') || _t('السجل', 'History', 'Verlauf'), icon: History, badge: null },
+    reports: { label: t('nav_reports') || _t('التقارير', 'Reports', 'Berichte'), icon: BarChart2, badge: null },
+    certificates: { label: t('nav_certificates') || _t('الشهادات', 'Certificates', 'Zertifikate'), icon: Award, badge: null },
+    freeTime: { label: t('nav_free_time') || _t('الفراغ', 'Free Time', 'Freie Termine'), icon: Clock, badge: null },
     schoolSchedule: { label: _t('جدول المدرسة', 'School Schedule', 'Stundenplan'), icon: BookOpen, badge: null },
     hod: { label: _t('إدارة القسم (HOD Hub)', 'HOD Hub', 'Fachleiter Hub'), icon: Layers, badge: null },
-    lernstudio: { label: 'Glück Lernstudio 🇩🇪', icon: Gamepad2, badge: 'NEU' },
+    lernstudio: { label: 'Glück Lernstudio 🇩🇪', icon: Gamepad2, badge: _t('جديد', 'NEW', 'NEU') },
     grainRecordings: { label: _t('تسجيلات الحصص (Grain)', 'Grain Recordings', 'Grain-Aufzeichnungen'), icon: Video, badge: null },
     worship: { label: _t('العبادة', 'Worship', 'Gebet'), icon: MoonStar, badge: null },
-    settings: { label: t('nav_settings') || 'Einstellungen', icon: Settings, badge: pendingUpdate ? '1' : null, attention: !!pendingUpdate },
+    settings: { label: t('nav_settings') || _t('الإعدادات', 'Settings', 'Einstellungen'), icon: Settings, badge: pendingUpdate ? '1' : null, attention: !!pendingUpdate },
   };
 
   const sortedNavItems = navOrder.map(id => ({ id, ...(navItemMap[id] || navItemMap['home']) }));
@@ -347,7 +347,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
                   {profile.displayName || 'Deutschlehrer'}
                 </p>
                 <p className="text-[10px] text-text-muted truncate">
-                  {profile.email || 'offline-betrieb'}
+                  {profile.email || _t('بدون بريد', 'No email', 'Keine E-Mail')}
                 </p>
               </div>
             </div>
@@ -437,7 +437,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
                   className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-bold bg-primary-soft text-primary border border-primary-border/60 hover:bg-primary-soft/80 transition-all cursor-pointer"
                 >
                   <Zap className="w-3.5 h-3.5 text-primary shrink-0" />
-                  <span className="truncate">{t('start_lesson_now') || 'Blitz-Start'}</span>
+                  <span className="truncate">{t('start_lesson_now') || _t('ابدأ حصة الآن', 'Start lesson now', 'Blitz-Start')}</span>
                 </button>
 
                 <button
@@ -445,7 +445,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
                   className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-bold text-text-main hover:bg-surface-hover/80 dark:hover:bg-surface-border/40 transition-all cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5 text-primary shrink-0" />
-                  <span className="truncate">{t('add_quick_lesson') || 'Schnell-Lektion'}</span>
+                  <span className="truncate">{t('add_quick_lesson') || _t('حصة سريعة', 'Quick lesson', 'Schnell-Lektion')}</span>
                 </button>
 
                 <button
@@ -453,7 +453,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
                   className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-bold text-text-main hover:bg-surface-hover/80 dark:hover:bg-surface-border/40 transition-all cursor-pointer"
                 >
                   <UserPlus className="w-3.5 h-3.5 text-primary shrink-0" />
-                  <span className="truncate">{t('students_add_student') || 'Schüler anlegen'}</span>
+                  <span className="truncate">{t('students_add_student') || _t('إضافة طالب', 'Add student', 'Schüler anlegen')}</span>
                 </button>
 
                 <button
@@ -461,7 +461,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
                   className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-bold text-text-main hover:bg-surface-hover/80 dark:hover:bg-surface-border/40 transition-all cursor-pointer"
                 >
                   <Layers className="w-3.5 h-3.5 text-primary shrink-0" />
-                  <span className="truncate">{t('students_add_group') || 'Gruppe anlegen'}</span>
+                  <span className="truncate">{t('students_add_group') || _t('إضافة مجموعة', 'Add group', 'Gruppe anlegen')}</span>
                 </button>
               </div>
             </>
@@ -474,14 +474,14 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
           <button
             onClick={() => setIsGlobalSearchOpen(true)}
             aria-label={t('search') || _t('بحث', 'Search', 'Suchen')}
-            title={isMinimized ? (t('search') || 'Suchen...') : undefined}
+            title={isMinimized ? (t('search') || _t('بحث…', 'Search…', 'Suchen…')) : undefined}
             className={`flex items-center rounded-xl text-xs font-medium text-text-muted bg-surface dark:bg-background border border-surface-border/80 hover:border-primary/40 transition-all cursor-pointer ${
               isMinimized ? 'p-2.5 justify-center w-full' : 'w-full justify-between px-3 py-2'
             }`}
           >
             <div className="flex items-center gap-2">
               <Search className="w-3.5 h-3.5 text-text-muted shrink-0" />
-              {!isMinimized && <span>{t('search') || 'Suchen...'}</span>}
+              {!isMinimized && <span>{t('search') || _t('بحث…', 'Search…', 'Suchen…')}</span>}
             </div>
             {!isMinimized && (
               <kbd className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-surface-border/50 text-text-muted">
@@ -492,7 +492,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
 
           {/* Bottom utility row */}
           <div className={`flex items-center pt-1 ${isMinimized ? 'flex-col gap-2 w-full justify-center' : 'justify-between'}`}>
-            {isSyncReady && syncState && !isMinimized && (
+            {isSyncReady && syncState && (
               <SyncHeaderButton
                 status={onlineCount > 0 ? 'online' : 'offline'}
                 connectedCount={onlineCount}
@@ -504,7 +504,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
               onClick={toggleTheme}
               className="p-2 rounded-xl hover:bg-surface-hover text-text-muted hover:text-text-main transition-colors cursor-pointer"
               aria-label={_t('تبديل المظهر', 'Toggle theme', 'Design wechseln')}
-              title={theme === 'amoled' ? 'AMOLED Mode (0% OLED Power)' : theme === 'dark' ? 'Dark Mode' : theme === 'tinted' ? 'Soft Tint & Pattern' : 'Light Mode'}
+              title={theme === 'amoled' ? 'AMOLED' : theme === 'dark' ? _t('داكن', 'Dark', 'Dunkel') : theme === 'tinted' ? _t('ملوّن', 'Tinted', 'Getönt') : _t('فاتح', 'Light', 'Hell')}
             >
               {theme === 'amoled' ? (
                 <Zap className="w-4 h-4 text-primary animate-pulse" />

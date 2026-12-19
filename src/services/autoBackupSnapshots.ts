@@ -139,10 +139,24 @@ async function readAutoBackupSnapshotIndexDetailedUnlocked(): Promise<{
       // entry only, or a later duplicate would overwrite its payload.
       if (seenDates.has(entry.date)) continue;
       seenDates.add(entry.date);
+      // R21-sync: a metadata-only legacy entry (no inline payload)
+      // was listed even when no per-date data key existed — a
+      // listed-but-unrestorable snapshot. Keep it only when its data
+      // key really is stored (partial earlier migration).
+      if (typeof entry.data !== 'string') {
+        const existingData = await storage.getItem(autoBackupSnapshotKey(entry.date));
+        if (typeof existingData !== 'string' || !existingData) continue;
+        metas.push({
+          date: entry.date,
+          timestamp: typeof entry.timestamp === 'string' ? entry.timestamp : '',
+          byteSize: utf8ByteSize(existingData)
+        });
+        continue;
+      }
       metas.push({
         date: entry.date,
         timestamp: typeof entry.timestamp === 'string' ? entry.timestamp : '',
-        byteSize: typeof entry.data === 'string' ? utf8ByteSize(entry.data) : 0
+        byteSize: utf8ByteSize(entry.data)
       });
       if (typeof entry.data === 'string') {
         try {
@@ -170,20 +184,18 @@ async function readAutoBackupSnapshotIndexDetailedUnlocked(): Promise<{
     return { metas, corrupt: false };
   }
 
-  return {
-    // R19-43: dedupe on read too — a duplicated date must never
-    // reach the prune/delete paths as two entries for one data key.
-    metas: dedupeAutoBackupSnapshotMetas(
-      (parsed as any[])
-        .filter((entry) => entry && typeof entry.date === 'string')
-        .map((entry) => ({
-          date: entry.date,
-          timestamp: typeof entry.timestamp === 'string' ? entry.timestamp : '',
-          byteSize: sanitizeAutoBackupByteSize(entry.byteSize)
-        }))
-    ),
-    corrupt: false
-  };
+  // R19-43: dedupe on read too — a duplicated date must never
+  // reach the prune/delete paths as two entries for one data key.
+  const deduped = dedupeAutoBackupSnapshotMetas(
+    (parsed as any[])
+      .filter((entry) => entry && typeof entry.date === 'string')
+      .map((entry) => ({
+        date: entry.date,
+        timestamp: typeof entry.timestamp === 'string' ? entry.timestamp : '',
+        byteSize: sanitizeAutoBackupByteSize(entry.byteSize)
+      }))
+  );
+  return { metas: deduped, corrupt: false };
 }
 
 export async function readAutoBackupSnapshotIndexDetailed(): Promise<{
@@ -252,7 +264,17 @@ export async function readAutoBackupSnapshotData(date: string): Promise<string |
 
 /** Metadata list for the Backup Center UI (newest first). */
 export async function listAutoBackupSnapshots(): Promise<AutoBackupSnapshotMeta[]> {
-  return readAutoBackupSnapshotIndex();
+  const metas = await readAutoBackupSnapshotIndex();
+  // CROSS A: same listed-but-unrestorable rule as the legacy branch
+  // — a metadata entry whose per-date data key is gone (partial
+  // delete / quota eviction) must not be listed as a snapshot. The
+  // index read itself stays faithful for save/delete accounting.
+  const listed: AutoBackupSnapshotMeta[] = [];
+  for (const meta of metas) {
+    const data = await storage.getItem(autoBackupSnapshotKey(meta.date));
+    if (data !== null && data !== undefined && data !== '') listed.push(meta);
+  }
+  return listed;
 }
 
 /**

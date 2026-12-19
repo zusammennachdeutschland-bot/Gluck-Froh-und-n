@@ -56,8 +56,15 @@ const round2 = (v: number): number => Math.round(v * 100) / 100;
 
 /** Baseline opening balance — same rule as computeAccountBalance. */
 export function resolveSnapshotOpeningBalance(account: FinanceAccount): number {
-  if (account.initialBalance !== undefined) return account.initialBalance;
-  if (account.openingBalance !== undefined) return account.openingBalance;
+  // Review21: coerce like computeAccountBalance (army12 #7) — a
+  // string baseline from a legacy restore concatenated with the
+  // transaction sum ('1000' + 500) instead of adding.
+  if (account.initialBalance !== undefined && account.initialBalance !== null) {
+    return Number(account.initialBalance) || 0;
+  }
+  if (account.openingBalance !== undefined && account.openingBalance !== null) {
+    return Number(account.openingBalance) || 0;
+  }
   return 0;
 }
 
@@ -71,7 +78,9 @@ export function resolveSnapshotOpeningBalance(account: FinanceAccount): number {
  * so a check built on it can never see a doubled account.
  */
 export function resolveSnapshotTrueOpeningBalance(account: FinanceAccount): number | null {
-  return account.openingBalance !== undefined ? account.openingBalance : null;
+  if (account.openingBalance === undefined || account.openingBalance === null) return null;
+  const num = Number(account.openingBalance);
+  return Number.isFinite(num) ? num : null;
 }
 
 /** P1: N15 verdict for one account against its true opening (null = cannot check). */

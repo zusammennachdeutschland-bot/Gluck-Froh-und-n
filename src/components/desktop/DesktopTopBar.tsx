@@ -58,11 +58,6 @@ export const DesktopTopBar: React.FC<DesktopTopBarProps> = () => {
   const [isSyncModalOpen, setIsSyncModalOpen] = useState(false);
   // Review20 pass2 P2-1: Settings dispatches glueck:open-sync-center;
   // only the mobile Header listened, so the PC settings button was dead.
-  useEffect(() => {
-    const openSyncCenter = () => setIsSyncModalOpen(true);
-    window.addEventListener('glueck:open-sync-center', openSyncCenter);
-    return () => window.removeEventListener('glueck:open-sync-center', openSyncCenter);
-  }, []);
   // Review20 pass2 P2-1: Settings dispatches glueck:open-sync-center;
   // only the mobile Header listened, so the PC settings button was dead.
   useEffect(() => {
@@ -159,7 +154,7 @@ export const DesktopTopBar: React.FC<DesktopTopBarProps> = () => {
 
   const handleRefreshClick = () => {
     refreshCalendarAndDashboard();
-    showToast(t('dataRefreshed') || 'Daten erfolgreich aktualisiert');
+    showToast(t('dataRefreshed') || _t('تم تحديث البيانات', 'Data refreshed', 'Daten aktualisiert'));
   };
 
   // Army30 #4: minute tick — without it the pill never appeared when a
@@ -215,7 +210,8 @@ export const DesktopTopBar: React.FC<DesktopTopBarProps> = () => {
       case 'lernstudio': return 'Glück Lernstudio 🇩🇪';
       case 'grainRecordings': return _t('تسجيلات الحصص (Grain)', 'Grain Recordings', 'Grain-Aufzeichnungen');
       case 'worship': return _t('العبادة', 'Worship', 'Gebet');
-      case 'settings': return t('nav_settings') || 'Systemeinstellungen';
+      case 'assistant': return _t('المساعد الذكي', 'AI Assistant', 'KI-Assistent');
+      case 'settings': return t('nav_settings') || _t('الإعدادات', 'Settings', 'Einstellungen');
       default: return 'Glück Cockpit';
     }
   };
@@ -305,7 +301,7 @@ export const DesktopTopBar: React.FC<DesktopTopBarProps> = () => {
               }
             >
               {isSyncing ? (
-                <RefreshCw className="w-3.5 h-3.5 animate-spin text-blue-500" />
+                <RefreshCw className="w-3.5 h-3.5 animate-pulse motion-reduce:animate-none text-blue-500" />
               ) : (
                 <MonitorSmartphone className={`w-3.5 h-3.5 ${onlineCount > 0 ? 'text-emerald-500' : 'text-text-muted'}`} />
               )}
@@ -327,7 +323,7 @@ export const DesktopTopBar: React.FC<DesktopTopBarProps> = () => {
             onClick={handleRefreshClick}
             className="p-2 rounded-xl bg-surface-hover/60 hover:bg-surface-hover text-text-main border border-surface-border transition-colors cursor-pointer"
             aria-label={t('auto_refresh_data') || _t('تحديث البيانات', 'Refresh data', 'Daten aktualisieren')}
-            title={t('auto_refresh_data') || 'Daten aktualisieren'}
+            title={t('auto_refresh_data') || _t('تحديث البيانات', 'Refresh data', 'Daten aktualisieren')}
           >
             <RefreshCw className="w-4 h-4" />
           </button>
@@ -337,7 +333,7 @@ export const DesktopTopBar: React.FC<DesktopTopBarProps> = () => {
             onClick={() => setIsRecentlyDeletedModalOpen(true)}
             className="relative p-2 rounded-xl bg-surface-hover/60 hover:bg-surface-hover text-text-main border border-surface-border transition-colors cursor-pointer"
             aria-label={`${t('recently_deleted') || _t('المحذوفات', 'Recently deleted', 'Papierkorb')}${deletedCount ? ` (${deletedCount})` : ''}`}
-            title={t('recently_deleted') || 'Papierkorb'}
+            title={t('recently_deleted') || _t('المحذوفات', 'Recently deleted', 'Papierkorb')}
           >
             <Trash2 className="w-4 h-4" />
             {deletedCount > 0 && (
@@ -352,7 +348,7 @@ export const DesktopTopBar: React.FC<DesktopTopBarProps> = () => {
             onClick={() => setShowNotifications(true)}
             className="relative p-2 rounded-xl bg-surface-hover/60 hover:bg-surface-hover text-text-main border border-surface-border transition-colors cursor-pointer"
             aria-label={`${t('notifications') || _t('الإشعارات', 'Notifications', 'Benachrichtigungen')}${unreadCount ? ` (${unreadCount})` : ''}`}
-            title={t('notifications') || 'Benachrichtigungen'}
+            title={t('notifications') || _t('الإشعارات', 'Notifications', 'Benachrichtigungen')}
           >
             <Bell className="w-4 h-4" />
             {unreadCount > 0 && (

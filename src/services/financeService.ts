@@ -489,10 +489,17 @@ export const resolveRecurringCategoryId = (
 export const resolveInstallmentNextDueDateAfterEdit = (
   existing: Pick<FinanceInstallment, 'firstDueDate' | 'frequency' | 'nextDueDate' | 'paidInstallments' | 'status'>,
   firstDueDate: string,
-  frequency: string
+  frequency: string,
+  // Review21: the edit puts a completed plan back into debt
+  // (remaining > 0 / count raised). Its stored nextDueDate is the
+  // LAST PAID due date — keeping it made the reactivated plan
+  // instantly overdue. Recompute as first due advanced one period
+  // per installment already paid, like a schedule change.
+  reactivated = false
 ): string => {
-  if (!existing || existing.status === 'completed') return existing?.nextDueDate || firstDueDate;
-  if (firstDueDate === existing.firstDueDate && frequency === existing.frequency) {
+  if (!existing) return firstDueDate;
+  if (existing.status === 'completed' && !reactivated) return existing.nextDueDate || firstDueDate;
+  if (!reactivated && firstDueDate === existing.firstDueDate && frequency === existing.frequency) {
     return existing.nextDueDate || firstDueDate;
   }
   let next = firstDueDate;
@@ -1280,7 +1287,10 @@ export const installmentBookAmount = (
  * already represented in dueCycles and using amountDue/amountPaid so NaN never occurs.
  * F18: live open statuses for the standalone list ('not_paid' is legacy-only).
  */
-const OPEN_BANNER_STATUSES = new Set(['not_paid', 'partial', 'due', 'overdue', 'pending', 'not_yet']);
+// Review21: legacy 'unpaid' is open debt too (AppContext and
+// shouldSettlePendingCycleRecord already treat it as open) — a
+// standalone unpaid record was invisible in the banner total.
+const OPEN_BANNER_STATUSES = new Set(['not_paid', 'unpaid', 'partial', 'due', 'overdue', 'pending', 'not_yet']);
 
 export const calculateStudentDueBannerTotals = (
   dueCycles: { id: string; studentId?: string; existingPaymentRecordId?: string; amountDue?: number; lessonIds?: string[] }[],
@@ -1471,7 +1481,12 @@ export const computeStudentPaymentGains = (
 } => {
   const collected = (payments || []).filter(p =>
     p && !p.deleted
-    && (p.status === 'paid' || p.status === 'partial')
+    // Review21: cash collected on a due/overdue/unpaid record is a
+    // partial collection mislabelled by status — it counts like
+    // 'partial'. pending/not_yet stay out (future-cycle credit).
+    && (p.status === 'paid' || p.status === 'partial' || p.status === 'due'
+      || String(p.status || '') === 'overdue' || String(p.status || '') === 'unpaid'
+      || p.status === 'not_paid')
     && p.paymentType !== 'exemption' && p.paymentType !== 'refund'
     && (Number(p.amountPaid) || 0) > 0
   );

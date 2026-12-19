@@ -125,7 +125,7 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
   const [filterGroupId, setFilterGroupId] = useState<string>('all');
   const [filterDay, setFilterDay] = useState<string>('all');
 
-  const activeStudents = useMemo(() => students.filter(s => s.status !== 'archived'), [students]);
+  const activeStudents = useMemo(() => students.filter(s => !s.deleted && s.status !== 'archived'), [students]); // Review21: deleted students were selectable
   const activeGroups = useMemo(() => groups.filter(g => g.status !== 'archived'), [groups]);
 
   const filteredStudents = useMemo(() => {
@@ -405,7 +405,12 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
         studentId,
         studentName: selectedStudent.name,
         recipientName: finalRecipient,
-        studentCertificateName: trimmedCertName || undefined,
+        // Review21: studentCertificateName is the LATIN name; an Arabic
+        // certificate stored the Arabic name there and later language
+        // switches reused it as the Latin field.
+        studentCertificateName: language === 'ar'
+          ? (selectedStudent.certificateName || undefined)
+          : (trimmedCertName || undefined),
         groupId: selectedStudent.groupId,
         groupName: selectedGroup?.name,
         type,
@@ -424,8 +429,10 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
         gradeOrScore: gradeOrScore.trim() || undefined,
         score: gradeOrScore.trim() || undefined,
         issueDate,
-        instructorName: instructorName.trim(),
-        teacherName: instructorName.trim(),
+        // Review21: empty instructor saved blank while preview fell
+        // back to the profile name — export then had no teacher.
+        instructorName: instructorName.trim() || profile.displayName || profile.name || 'Lehrer/in',
+        teacherName: instructorName.trim() || profile.displayName || profile.name || 'Lehrer/in',
         centerOrSchoolName: centerOrSchoolName.trim() || undefined
       });
       /* confetti removed */
@@ -436,7 +443,12 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
         studentId,
         studentName: selectedStudent.name,
         recipientName: finalRecipient,
-        studentCertificateName: trimmedCertName || undefined,
+        // Review21: studentCertificateName is the LATIN name; an Arabic
+        // certificate stored the Arabic name there and later language
+        // switches reused it as the Latin field.
+        studentCertificateName: language === 'ar'
+          ? (selectedStudent.certificateName || undefined)
+          : (trimmedCertName || undefined),
         groupId: selectedStudent.groupId,
         groupName: selectedGroup?.name,
         type,
@@ -455,8 +467,10 @@ export const CreateCertificateModal: React.FC<CreateCertificateModalProps> = ({
         gradeOrScore: gradeOrScore.trim() || undefined,
         score: gradeOrScore.trim() || undefined,
         issueDate,
-        instructorName: instructorName.trim(),
-        teacherName: instructorName.trim(),
+        // Review21: empty instructor saved blank while preview fell
+        // back to the profile name — export then had no teacher.
+        instructorName: instructorName.trim() || profile.displayName || profile.name || 'Lehrer/in',
+        teacherName: instructorName.trim() || profile.displayName || profile.name || 'Lehrer/in',
         centerOrSchoolName: centerOrSchoolName.trim() || undefined
       });
 

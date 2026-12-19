@@ -224,10 +224,29 @@ function resolveHomeworkExpectedField(questionType: string | undefined): string 
  * devices west of UTC showed the previous day. Parse as a LOCAL date.
  */
 export function formatHomeworkDeadlineAr(deadline: string): string {
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(deadline || '').trim());
+  const raw = String(deadline || '').trim();
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
+  // CrossC: an overflow DATETIME (2026-02-31T10:00) rolled to March
+  // too — validate the date part of ISO datetimes the same way.
+  const dm = m || /^(\d{4})-(\d{2})-(\d{2})[T ]/.exec(raw);
   const d = m
     ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]))
     : new Date(deadline);
+  // Review21: invalid/overflow dates (2026-02-31 rolls to March,
+  // garbage prints "Invalid Date") must not reach the student.
+  if (Number.isNaN(d.getTime())) {
+    return '';
+  }
+  if (dm) {
+    const probe = new Date(Number(dm[1]), Number(dm[2]) - 1, Number(dm[3]));
+    if (
+      probe.getFullYear() !== Number(dm[1]) ||
+      probe.getMonth() !== Number(dm[2]) - 1 ||
+      probe.getDate() !== Number(dm[3])
+    ) {
+      return '';
+    }
+  }
   return d.toLocaleDateString('ar-EG', { day: 'numeric', month: 'long' });
 }
 
@@ -299,11 +318,16 @@ export function deterministicShuffle<T>(arr: T[], seedOffset: number): T[] {
  */
 export function deterministicOrderingShuffle<T extends { text: string }>(
   arr: T[],
-  seedOffset: number
+  seedOffset: number,
+  avoidJoin?: string
 ): T[] {
   const shuffled = deterministicShuffle(arr, seedOffset);
   if (arr.length < 2) return shuffled;
-  const alreadySolved = shuffled.every((piece, i) => piece.text === arr[i].text);
+  // Review21: stored tokens may already be scrambled pieces — the
+  // presentation must avoid the CORRECT sentence, not token order.
+  const alreadySolved = avoidJoin
+    ? shuffled.map((piece) => piece.text).join(' ') === avoidJoin
+    : shuffled.every((piece, i) => piece.text === arr[i].text);
   if (!alreadySolved) return shuffled;
   const swapIdx = shuffled.findIndex((piece) => piece.text !== shuffled[0].text);
   if (swapIdx > 0) {
@@ -1106,16 +1130,24 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
     ) {
       return [];
     }
-    const allSetItems: any[] = assignment?.setSnapshot?.items || studyItems;
+    // Review21: English-only items have no arabic — prompts/options
+    // built from item.arabic were blank with an empty correct option.
+    const withMeaning = (it: any) =>
+      // CrossC: whitespace-only arabic is no meaning either.
+      it && !String(it.arabic || '').trim() && String(it.english || '').trim()
+        ? { ...it, arabic: it.english }
+        : it;
+    const allSetItems: any[] = (assignment?.setSnapshot?.items || studyItems).map(withMeaning);
     const contentSource = assignment?.contentSource;
-    const pureVocabStudyItems =
+    const pureVocabStudyItems = (
       contentSource === 'mixed'
         ? studyItems.filter((it) => !isItemVerb(it))
-        : studyItems;
+        : studyItems
+    ).map(withMeaning);
     const vocabPoolForStages =
       pureVocabStudyItems.length > 0
         ? pureVocabStudyItems
-        : studyItems;
+        : studyItems.map(withMeaning);
     const vocabPoolForDistractors =
       contentSource === 'mixed'
         ? allSetItems.filter((it) => !isItemVerb(it))
@@ -1256,11 +1288,20 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
 
         selectedGramEx.forEach((ex, exIdx) => {
           const seed = stageIdx * 89 + exIdx * 23 + (ex.question?.length || 7);
-          const hasExplicitTokens = Array.isArray(ex.tokens) && ex.tokens.length > 0;
+          // Review21: stale tokens that cannot form the correct
+          // answer make the ordering question unwinnable.
+          const hasExplicitTokens =
+            Array.isArray(ex.tokens) &&
+            ex.tokens.length > 0 &&
+            (!ex.correctAnswer ||
+              [...ex.tokens].filter(Boolean).sort().join(' ') ===
+                ex.correctAnswer.trim().split(/\s+/).filter(Boolean).sort().join(' '));
           const baseTokens =
             ex.type === 'sentence_ordering'
               ? hasExplicitTokens
-                ? ex.tokens!
+                ? // CrossC: the validity check filtered blank tokens but
+                  // the tiles kept them — a blank unwinnable tile.
+                  ex.tokens!.filter((t) => String(t || '').trim())
                 : ex.correctAnswer
                 ? ex.correctAnswer.trim().split(/\s+/).filter(Boolean)
                 : []
@@ -1277,7 +1318,8 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
                       id: `gram_tok_${ex.id}_${tIdx}`,
                       text: tok
                     })),
-                    seed
+                    seed,
+                    ex.correctAnswer?.trim().split(/\s+/).filter(Boolean).join(' ')
                   )
               : undefined;
 
@@ -1557,7 +1599,12 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
         if (qType === 'syllables') {
           const { article, wordOnly } = splitGermanArticleAndWord(item.german);
           const expectedSyllables =
-            item.syllables && Array.isArray(item.syllables) && item.syllables.length >= 2
+            // Review21: stored syllables that do not join back to the
+            // word drill a different word — regenerate instead.
+            item.syllables &&
+            Array.isArray(item.syllables) &&
+            item.syllables.length >= 2 &&
+            item.syllables.join('').toLowerCase() === wordOnly.trim().toLowerCase()
               ? item.syllables
               : /\s+/.test(wordOnly.trim())
               ? wordOnly
@@ -1874,7 +1921,9 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
         // Legacy: article_quiz
         if (qType === 'article_quiz') {
           const parsed = stripLeadingArticle(item.german);
-          const actualArticle = item.article || parsed.article;
+          // Review21: the article printed in the German text wins
+          // over a contradicting article field (der Hund + die).
+          const actualArticle = parsed.article || item.article;
           if (actualArticle) {
             list.push({
               id: qId,
@@ -4191,7 +4240,7 @@ export const HomeworkPlayerPage: React.FC<Props> = ({
                 </div>
 
                 <div className="py-2.5 px-5 rounded-xl bg-surface-hover border border-surface-border inline-block">
-                  <p className="text-xl sm:text-2xl font-bold text-primary">{currentStudyItem.arabic}</p>
+                  <p className="text-xl sm:text-2xl font-bold text-primary">{currentStudyItem.arabic || currentStudyItem.english}</p>
                 </div>
 
                 {(() => {

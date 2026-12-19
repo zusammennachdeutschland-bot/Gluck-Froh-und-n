@@ -369,7 +369,9 @@ export function findExactDueCycle(
 ): DuePaymentCycle | undefined {
   if (!transfer || transfer.amount <= 0) return undefined;
   return (cycles || []).find(
-    (c) => c && Math.abs(Number(c.amountDue) - transfer.amount) < 0.005
+    // Review21: a needsPricingReview amount is incomplete (some lesson
+    // fees unknown) — it must never read as an exact match.
+    (c) => c && !c.needsPricingReview && Math.abs(Number(c.amountDue) - transfer.amount) < 0.005
   );
 }
 
@@ -425,7 +427,10 @@ export function findCycleCoverage(
 ): CycleCoverage {
   const none: CycleCoverage = { kind: 'none', cycles: [], total: 0, leftover: 0 };
   if (!amount || amount <= 0) return none;
-  const due = (cycles || []).filter((c) => c && Number(c.amountDue) > 0);
+  // Review21: needsPricingReview cycles carry an incomplete amount —
+  // suggesting coverage for them would settle every lesson at that
+  // partial sum and erase the unknown fee (manual Finance blocks it).
+  const due = (cycles || []).filter((c) => c && !c.needsPricingReview && Number(c.amountDue) > 0);
   if (due.length === 0) return none;
   const picked: DuePaymentCycle[] = [];
   let total = 0;

@@ -2192,6 +2192,12 @@ export const FinanceStudentPayments: React.FC = () => {
               <button
                 type="button"
                 onClick={() => {
+                  // Review21: 0 is "no price", never a payment — a
+                  // zeroed custom amount must not mark the cycle paid.
+                  if (!(customProrateAmount > 0)) {
+                    triggerToast(_t('لا يمكن تعليم الدورة مدفوعة بمبلغ صفر — أدخل مبلغاً أولاً.', 'Cannot mark the cycle paid for 0 — enter an amount first.', 'Zyklus kann nicht für 0 bezahlt werden – bitte Betrag eingeben.'));
+                    return;
+                  }
                   const targetAcc = prorateAccountId || getCardAccountId(prorateModalItem.id, prorateModalItem.groupId);
                   markCyclePaymentPaid({
                     studentId: prorateModalItem.studentId,

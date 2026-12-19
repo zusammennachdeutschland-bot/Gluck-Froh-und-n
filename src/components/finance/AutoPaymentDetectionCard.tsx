@@ -311,6 +311,17 @@ export const AutoPaymentDetectionCard: React.FC<AutoPaymentDetectionCardProps> =
       : selectedCyclesFor(transfer);
     const selected = confirmableCyclesForDayFilter(selectedCyclesFor(transfer), visible, day);
     if (!studentId || selected.length === 0) return;
+    // Review21: a needsPricingReview cycle's amount excludes lessons
+    // whose fee is unknown — confirming would settle ALL its lessons
+    // at the incomplete sum (the manual Finance path blocks this).
+    if (selected.some((c) => c.needsPricingReview)) {
+      triggerToast(_t(
+        'لا يمكن تأكيد الدفع — دورة مختارة سعر بعض حصصها غير معروف والمبلغ ناقص. سجّل السعر أولاً.',
+        'Cannot confirm — a selected cycle has unknown lesson fees and its amount is incomplete. Record the price first.',
+        'Bestätigung nicht möglich – ein gewählter Zyklus hat unbekannte Preise und der Betrag ist unvollständig.'
+      ));
+      return;
+    }
     // Review19 #7: with accounts known, the money must land in the
     // exact account the card shows — no eligible account, no confirm
     // (never a silent redirect to the default).
@@ -609,6 +620,7 @@ export const AutoPaymentDetectionCard: React.FC<AutoPaymentDetectionCardProps> =
             // one cycle selected, amount < its due → partial payment).
             // Review19 #7: and only into a shown eligible account.
             const canConfirm = Boolean(studentId && selected.length > 0 && transfer.amount > 0
+              && !selected.some((c) => c.needsPricingReview)
               && (financeAccounts === undefined || accountFor(transfer)));
             const studentOptions = day
               ? activeStudents.filter(

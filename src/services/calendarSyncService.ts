@@ -2716,14 +2716,26 @@ export function isCalendarSeriesUnchanged(args: {
   // PATCH would report synced while no future occurrences exist.
   // Such a series is never "unchanged"; the PATCH must re-send the
   // open-ended recurrence. FREQ must be WEEKLY too.
-  const recMatch = recLines.some(
-    (r) =>
-      /FREQ=WEEKLY(;|$)/.test(r) &&
-      new RegExp(`INTERVAL=${args.interval}(;|$)`).test(r) &&
-      r.includes(`BYDAY=${args.byDay}`) &&
-      !/(^|;)UNTIL=/.test(r) &&
-      !/(^|;)COUNT=/.test(r)
-  );
+  // Review21: exactly one RRULE and an exact BYDAY token — the old
+  // substring check passed BYDAY=MO,TU (extra day) as unchanged, and
+  // a second RRULE line survived the omitted-recurrence PATCH.
+  const rruleLines = recLines.filter((r) => /^RRULE:/i.test(r));
+  const recMatch =
+    rruleLines.length === 1 &&
+    // CrossC: an RDATE line adds extra occurrences the omitted-recurrence
+    // PATCH would keep — that series is not unchanged either.
+    !recLines.some((r) => /^RDATE[;:]/i.test(r)) &&
+    rruleLines.some(
+      (r) =>
+        /FREQ=WEEKLY(;|$)/.test(r) &&
+        new RegExp(`INTERVAL=${args.interval}(;|$)`).test(r) &&
+        new RegExp(`(^|;)BYDAY=${args.byDay}(;|$)`).test(r) &&
+        !/(^|;)UNTIL=/.test(r) &&
+        !/(^|;)COUNT=/.test(r) &&
+        // CrossC: BYHOUR/BYMINUTE/BYSETPOS/... move or multiply the
+        // occurrences even with the right DTSTART/BYDAY.
+        !/(^|;)BY(HOUR|MINUTE|SECOND|SETPOS|MONTH|MONTHDAY|YEARDAY|WEEKNO)=/.test(r)
+    );
   if (!recMatch) return false;
   const weekday = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12)).getUTCDay();
   const timeHm = `${m[4]}:${m[5]}`;
