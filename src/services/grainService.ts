@@ -3227,7 +3227,7 @@ function normalizeNameForComparison(name?: string | null): string {
 /**
  * Token-boundary name match (L3, 2026-12-06): the old substring check
  * (`pn.includes(sn)`) matched "Ali" inside "Salim", inflating match
- * scores toward the 78/80 auto-match thresholds. Both sides are
+ * scores toward the 75 auto-match threshold. Both sides are
  * normalizeNameForComparison outputs (lowercase, single spaces); a
  * match needs the shorter side's tokens to appear as a contiguous
  * token run in the longer side — "Mohamed" matches "Mohamed Osama",
@@ -4083,7 +4083,9 @@ export function evaluateRecordingMatchAgainstLessons(
         calendarUidMatched) &&
       zoomLinkStatus !== 'mismatch' &&
       meetCodeStatus !== 'mismatch' &&
-      clampedScore >= 80;
+      // Review21: strong is >=75 — an identifier-backed 75-79 match
+      // auto-matches, it does not demand teacher confirmation.
+      clampedScore >= 75;
 
     const canAutoAssign = Boolean(
       !wasCorrectedAway &&
@@ -4091,7 +4093,7 @@ export function evaluateRecordingMatchAgainstLessons(
         !sessionSlotZoomConflict &&
         zoomLinkStatus !== 'mismatch' &&
         meetCodeStatus !== 'mismatch' &&
-        ((learnedRecurringRuleId && !scheduleChangedRequiresConfirmation && clampedScore >= 78) ||
+        ((learnedRecurringRuleId && !scheduleChangedRequiresConfirmation && clampedScore >= 75) ||
           hasStrongStandardizedEvidence)
     );
 
@@ -4615,11 +4617,16 @@ export function detectGrainTwoPartRecordingPairs(options: {
     const lessonRecordings: GrainDiscoveredRecording[] = [];
     for (const rec of byId.values()) {
       if (rec.removedFromLibrary) continue;
+      // Review21: a cancelled-tied or inaccessible recording must
+      // never be paired/promoted as this lesson's part 2 on timing.
+      if (rec.cancelledLessonId || rec.matchStatus === 'inaccessible' || !String(rec.recordingUrl || '').trim()) continue;
       const isLinkedToLesson = rec.confirmedLessonId === lesson.id;
       const isTopCandidateForLesson =
         !rec.confirmedLessonId &&
         rec.suggestedLessonId === lesson.id &&
-        rec.candidates.some((c) => c.lessonId === lesson.id);
+        // CrossC: legacy/stored recordings may carry no candidates
+        // array — pairing crashed on .some of undefined.
+        (rec.candidates || []).some((c) => c.lessonId === lesson.id);
 
       if (isLinkedToLesson || isTopCandidateForLesson) {
         lessonRecordings.push(rec);

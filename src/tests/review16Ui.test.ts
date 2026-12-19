@@ -78,7 +78,7 @@ const ok = (label: string) => { passed++; console.log(`✓ ${label}`); };
 {
   const modal = read('src/components/AddLessonModal.tsx');
   assert.ok(modal.includes('prevStudent.groupId === e.target.value ? prev :'), '19 group change clears foreign student');
-  assert.ok(modal.includes('students.find(s => s.id === studentId && s.groupId === groupId)'), '19 submit guard');
+  assert.ok(modal.includes('const targetStudent = students.find(s => s.id === studentId && s.groupId === groupId'), '19 submit guard');
   // Review18 #14 superseded the #19 pin: the draft student is validated
   // against the EFFECTIVE group — the draft group only when it is still
   // selectable (not archived/deleted), else the default selection.

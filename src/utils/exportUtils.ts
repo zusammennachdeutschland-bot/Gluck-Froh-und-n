@@ -10,8 +10,14 @@ export const ICS_TIMEZONE = 'Africa/Cairo';
 
 export function escapeIcsText(value: string): string {
   return String(value ?? '')
+    // Review21: a lone CR (old-Mac / pasted text) is a line break to
+    // strict ICS parsers — it injected raw property lines. Other C0
+    // controls and lone surrogates (invalid UTF-8 in the .ics blob)
+    // are dropped too.
+    .replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '')
+    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '')
     .replace(/\\/g, '\\\\')
-    .replace(/\r?\n/g, '\\n')
+    .replace(/\r\n|\r|\n/g, '\\n')
     .replace(/,/g, '\\,')
     .replace(/;/g, '\\;');
 }
@@ -56,7 +62,8 @@ export function foldIcsLines(lines: string[]): string[] {
 export function escapeCsvCell(value: string | number | null | undefined): string {
   let s = value === null || value === undefined ? '' : String(value);
   // Numbers are safe as-is (a real -5 must stay numeric); guard text only.
-  if (typeof value === 'string' && /^\s*[=+\-@\t\r]/.test(s)) s = `'${s}`;
+  // Review21: '|' starts a DDE command in Excel too.
+  if (typeof value === 'string' && /^\s*[=+\-@|\t\r]/.test(s)) s = `'${s}`;
   if (/[",\r\n]/.test(s)) s = `"${s.replace(/"/g, '""')}"`;
   return s;
 }

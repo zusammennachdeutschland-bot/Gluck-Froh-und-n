@@ -1139,7 +1139,12 @@ export function computeZoomSeriesExpiresAt(
   const startMs = Date.parse(startIsoLocal);
   if (!Number.isFinite(startMs)) return undefined;
   const interval = repeatIntervalWeeks === 2 ? 2 : 1;
-  const lastMs = startMs + (Math.max(1, occurrences) - 1) * interval * 7 * 24 * 60 * 60 * 1000;
+  // Review21: NaN occurrences threw RangeError from toISOString;
+  // cap at Zoom's series maximum.
+  const occ = Number.isFinite(occurrences)
+    ? Math.min(ZOOM_SERIES_MAX_OCCURRENCES, Math.max(1, Math.floor(occurrences)))
+    : ZOOM_SERIES_MAX_OCCURRENCES;
+  const lastMs = startMs + (occ - 1) * interval * 7 * 24 * 60 * 60 * 1000;
   return new Date(lastMs).toISOString();
 }
 
@@ -1152,7 +1157,7 @@ export function findExpiringZoomSeries(
   nowMs = Date.now(),
   withinDays = 28
 ): Array<{ session: GroupWeeklySession; expiresAt: string; expired: boolean }> {
-  const horizon = nowMs + withinDays * 24 * 60 * 60 * 1000;
+  const horizon = nowMs + (Number.isFinite(withinDays) ? Math.max(0, withinDays) : 28) * 24 * 60 * 60 * 1000;
   return (sessions || [])
     .filter((sess) => sess && !sess.deleted && sess.zoomMeetingId && sess.zoomSeriesExpiresAt)
     .map((sess) => ({
@@ -1765,6 +1770,15 @@ export function evaluateRemoteZoomMeetingMatch(
     }
   }
 
+  // Review21: Zoom recurrence type 2 = weekly; a daily/monthly
+  // series with matching weekly_days is a different schedule.
+  if (
+    typeof remote.recurrence?.type === 'number' &&
+    remote.recurrence.type !== 2
+  ) {
+    scheduleMismatch = true;
+    reasons.push(`Recurrence type mismatch (remote type ${remote.recurrence.type}, expected weekly type 2)`);
+  }
   if (
     typeof remote.recurrence?.repeatInterval === 'number' &&
     remote.recurrence.repeatInterval !== expectedRepeatInterval
@@ -1792,7 +1806,12 @@ export function evaluateRemoteZoomMeetingMatch(
   }
 
   let matchConfidence: ZoomVerifiedMeetingCandidate['matchConfidence'] = 'schedule_mismatch';
-  if (topicMatch) {
+  // Review21: the meeting ID is the programmatic identifier — a
+  // renamed topic must not demote the session's own API-managed
+  // meeting (with a matching schedule) to schedule_mismatch and
+  // invite a duplicate. A MANUAL link still needs the standardized
+  // topic: replacing it is the migration's whole point.
+  if (topicMatch || (sameIdAsSession && session.meetingSource === 'zoom_api')) {
     const hasStrongScheduleProof =
       isRecurringType8 &&
       weekdayConfirmed &&

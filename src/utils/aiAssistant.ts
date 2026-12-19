@@ -52,7 +52,10 @@ export const localDate = (d: Date) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 export const weekdayAr = (date: string) => {
   const [y, m, dd] = String(date || '').split('-').map(Number);
-  return y && m && dd ? WD[new Date(y, m - 1, dd).getDay()] : '';
+  if (!y || !m || !dd) return '';
+  const d = new Date(y, m - 1, dd);
+  // Reject rolled-over invalid dates (2026-02-31) instead of naming March.
+  return d.getFullYear() === y && d.getMonth() === m - 1 && d.getDate() === dd ? WD[d.getDay()] : '';
 };
 const addDays = (date: string, n: number) => {
   const [y, m, dd] = date.split('-').map(Number);
@@ -61,6 +64,27 @@ const addDays = (date: string, n: number) => {
 const mins = (t: string) => { const [h, m] = String(t || '').split(':').map(Number); return (h || 0) * 60 + (m || 0); };
 const hhmm = (v: number) => `${String(Math.floor(v / 60)).padStart(2, '0')}:${String(v % 60).padStart(2, '0')}`;
 const live = (x: any) => x && !x.deletedAt && !x.deleted;
+// CROSS A: production records carry status:'archived', not an
+// `archived` boolean — every archived guard below was dead on real
+// data (the team12 test fabricated archived:true).
+const isArchivedRec = (x: any) => !!x && (x.archived === true || x.status === 'archived');
+// CROSS A: slot days arrive as 'Friday', 'Fr', 'Freitag', 'الجمعة',
+// 'الإثنين'… — only the first/Arabic-full forms parsed, so a Fr-only
+// group read as slotless and change_group_time ADDED a second slot.
+const SLOT_WEEKDAY: Record<string, number> = {
+  sunday: 0, sun: 0, so: 0, sonntag: 0, 'الأحد': 0, 'الاحد': 0, 'أحد': 0,
+  monday: 1, mon: 1, mo: 1, montag: 1, 'الاثنين': 1, 'الإثنين': 1, 'إثنين': 1,
+  tuesday: 2, tue: 2, di: 2, dienstag: 2, 'الثلاثاء': 2, 'ثلاثاء': 2,
+  wednesday: 3, wed: 3, mi: 3, mittwoch: 3, 'الأربعاء': 3, 'الاربعاء': 3, 'أربعاء': 3,
+  thursday: 4, thu: 4, do: 4, donnerstag: 4, 'الخميس': 4, 'خميس': 4,
+  friday: 5, fri: 5, fr: 5, freitag: 5, 'الجمعة': 5, 'جمعة': 5,
+  saturday: 6, sat: 6, sa: 6, samstag: 6, 'السبت': 6, 'سبت': 6,
+};
+const slotWeekday = (day: any): number => {
+  const key = String(day || '').trim().toLowerCase();
+  return key in SLOT_WEEKDAY ? SLOT_WEEKDAY[key] : -1;
+};
+const capList = (v: any) => Array.isArray(v) ? v.slice(0, 8).map((x: any) => String(x).slice(0, 80)) : (v ? String(v).slice(0, 240) : undefined);
 export const validDateStr = (v: any) => { const m=/^(\d{4})-(\d{2})-(\d{2})$/.exec(String(v||'')); return !!m && localDate(new Date(+m[1],+m[2]-1,+m[3]))===v; };
 export const validTimeStr = (v: any) => /^([01]\d|2[0-3]):[0-5]\d$/.test(String(v||''));
 export const scrubPhones = (t: string) => String(t||'').replace(/(?:\+?20[\s-]?)?01[0125]\d[\s-]?\d{3}[\s-]?\d{4}\b/g,'[رقم محجوب]').replace(/\+\d[\d\s-]{8,}\d/g,'[رقم محجوب]');
@@ -71,7 +95,11 @@ export function buildAssistantSnapshot(d: any, now = new Date()) {
   const tomorrow = addDays(today, 1);
   const lessons = (d.lessons || []).filter(live);
   const byWhen = (a: any, b: any) => (a.date + a.time).localeCompare(b.date + b.time);
-  const upcoming = lessons.filter((l: any) => l.date >= today && l.status !== 'cancelled').sort(byWhen).slice(0, 60);
+  const archivedGroupIds = new Set((d.groups || []).filter(isArchivedRec).map((g: any) => g.id));
+  const archivedStudentIds = new Set((d.students || []).filter(isArchivedRec).map((s: any) => s.id));
+  // Archived = doesn't exist: its future lessons are not upcoming/next.
+  const upcoming = lessons.filter((l: any) => l.date >= today && l.status !== 'cancelled'
+    && !archivedGroupIds.has(l.groupId) && !(l.studentId && archivedStudentIds.has(l.studentId))).sort(byWhen).slice(0, 60);
   const recent = lessons.filter((l: any) => l.date < today).sort((a: any, b: any) => byWhen(b, a)).slice(0, 40);
   const due = (d.payments || []).filter((p: any) => live(p) && p.status !== 'paid' && (p.amountDue || 0) > (p.amountPaid || 0));
   const students = (d.students || []).filter(live);
@@ -83,8 +111,8 @@ export function buildAssistantSnapshot(d: any, now = new Date()) {
     session: l.sessionNumber, ofSessions: l.totalSessionsInPackage,
     payment: l.paymentStatus, amountDue: l.amountDue,
     report: !!l.report,
-    explained: l.report?.arabicTopicsExplained || l.report?.explainedTitles || l.report?.taught || undefined,
-    homework: l.report?.homework || l.report?.arabicHomeworkRequired || undefined,
+    explained: capList(l.report?.arabicTopicsExplained || l.report?.explainedTitles || l.report?.taught),
+    homework: (l.report?.homework || l.report?.arabicHomeworkRequired) ? String(l.report?.homework || l.report?.arabicHomeworkRequired).slice(0, 240) : undefined,
     attendance: l.attendance ? Object.values(l.attendance).filter((v: any) => v === 'present' || v?.status === 'present').length : undefined,
   });
   const snapshot: any = {
@@ -93,24 +121,26 @@ export function buildAssistantSnapshot(d: any, now = new Date()) {
     weekAhead: Array.from({ length: 7 }, (_, i) => { const date = addDays(today, i); return { date, weekday: weekdayAr(date) }; }),
     teacher: d.profile?.nameAr || d.profile?.displayName || '',
     counts: {
-      students: students.filter((s: any) => !s.archived).length,
-      groups: groups.filter((g: any) => !g.archived).length,
+      students: students.filter((s: any) => !isArchivedRec(s)).length,
+      groups: groups.filter((g: any) => !isArchivedRec(g)).length,
       lessons: lessons.length, sets: (d.lernstudioSets || []).length, certificates: (d.certificates || []).length,
     },
     // No phone numbers ever leave the device in an assistant prompt.
     students: students.slice(0, 100).map((s: any) => ({
       id: s.id, name: s.nameAr || s.name, nameEn: s.nameEn || s.name, group: groupName.get(s.groupId) || '',
-      grade: s.schoolGrade || s.grade, archived: !!s.archived, level: s.level,
+      grade: s.schoolGrade || s.grade, archived: isArchivedRec(s), level: s.level,
       paymentPlan: s.paymentPlan, bundleSize: s.bundleSize, advanceBalance: s.advanceBalance || 0,
       notes: s.notes ? String(s.notes).slice(0, 120) : undefined,
     })),
     groups: groups.map((g: any) => ({
       id: g.id, name: g.name, grade: g.grade, type: g.type, days: g.scheduleDays, time: g.scheduleTime,
-      price: g.monthlyPackagePrice, sessionCount: g.sessionCount, archived: !!g.archived,
-      students: students.filter((s: any) => s.groupId === g.id && !s.archived).map((s: any) => s.nameAr || s.name),
-      slots: (g.schedules?.length ? g.schedules : (g.scheduleDays || []).map((day: string) => ({ day, time: g.scheduleDayTimes?.[day] || g.scheduleTime })))
-        .map((slot: any) => ({ weekday: WD.indexOf(slot.day) >= 0 ? WD.indexOf(slot.day)
-          : ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'].indexOf(slot.day), day: slot.day, time: slot.time })),
+      price: g.monthlyPackagePrice, sessionCount: g.sessionCount, archived: isArchivedRec(g),
+      students: students.filter((s: any) => s.groupId === g.id && !isArchivedRec(s)).map((s: any) => s.nameAr || s.name),
+      slots: (g.schedules?.length ? g.schedules : (g.scheduleDays || []).map((day: string) => ({ day,
+          time: g.scheduleDayTimes?.[day]
+            || Object.entries(g.scheduleDayTimes || {}).find(([k]) => slotWeekday(k) === slotWeekday(day))?.[1]
+            || g.scheduleTime })))
+        .map((slot: any) => ({ weekday: slotWeekday(slot.day), day: slot.day, time: slot.time })),
     })),
     upcomingLessons: upcoming.map(lessonView),
     recentLessons: recent.map(lessonView),
@@ -136,7 +166,7 @@ export function buildAssistantSnapshot(d: any, now = new Date()) {
   const dueByStudent = new Map<string, number>();
   if (canonDue) canonDue.forEach((c:any)=>dueByStudent.set(c.studentId,(dueByStudent.get(c.studentId)||0)+(c.amountDue||0)));
   if (!canonDue) due.forEach((p: any) => { const k = p.studentId || p.studentName; if (k) dueByStudent.set(k, (dueByStudent.get(k) || 0) + Math.max(0, (p.amountDue || 0) - (p.amountPaid || 0))); });
-  snapshot.studentProfiles = students.filter((st: any) => !st.archived).slice(0, 60).map((st: any) => {
+  snapshot.studentProfiles = students.filter((st: any) => !isArchivedRec(st)).slice(0, 60).map((st: any) => {
     const mine = lessons.filter((l: any) => l.groupId === st.groupId || l.studentId === st.id);
     const att = { present: 0, absent: 0, late: 0 };
     mine.forEach((l: any) => {
@@ -145,7 +175,7 @@ export function buildAssistantSnapshot(d: any, now = new Date()) {
       if (status === 'present') att.present++; else if (status === 'absent') att.absent++; else if (status === 'late') att.late++;
     });
     const past = mine.filter((l: any) => l.date < today && l.status === 'completed').sort((a: any, b: any) => byWhen(b, a))[0];
-    const nextL = mine.filter((l: any) => l.date >= today && l.status !== 'cancelled').sort(byWhen)[0];
+    const nextL = mine.filter((l: any) => l.date >= today && l.status !== 'cancelled' && !archivedGroupIds.has(l.groupId)).sort(byWhen)[0];
     return {
       name: st.nameAr || st.name, group: groupName.get(st.groupId) || '', grade: st.schoolGrade || st.grade,
       level: st.level, dueRemaining: dueByStudent.get(st.id) || dueByStudent.get(st.nameAr || st.name) || 0, advanceBalance: st.advanceBalance || 0,
@@ -189,9 +219,10 @@ export function buildAssistantSnapshot(d: any, now = new Date()) {
 // so the model copies verified numbers instead of estimating them.
 export function deriveInsights(s: any, d: any = {}, now = new Date()) {
   const todayLessons = s.upcomingLessons.filter((l: any) => l.date === s.today);
-  const tomorrowLessons = s.upcomingLessons.filter((l: any) => l.date === s.tomorrow);
+  const active = (l: any) => !['completed', 'cancelled'].includes(l.status);
+  const tomorrowLessons = s.upcomingLessons.filter((l: any) => l.date === s.tomorrow && active(l));
   const nowMin = now.getHours() * 60 + now.getMinutes();
-  const next = s.upcomingLessons.find((l: any) => l.date > s.today || mins(l.time) >= nowMin) || null;
+  const next = s.upcomingLessons.find((l: any) => active(l) && (l.date > s.today || mins(l.time) >= nowMin)) || null;
   const gaps: string[] = [];
   const sorted = [...todayLessons].sort((a: any, b: any) => mins(a.time) - mins(b.time));
   for (let i = 0; i + 1 < sorted.length; i++) {
@@ -209,7 +240,7 @@ export function deriveInsights(s: any, d: any = {}, now = new Date()) {
   const income = tx.filter((t: any) => ['income','investment_return'].includes(t.type)).reduce((a: number, t: any) => a + (Number(t.amount)||0), 0);
   const expense = tx.filter((t: any) => t.type === 'expense').reduce((a: number, t: any) => a + (Number(t.amount)||0), 0);
   const weekCounts = s.weekAhead.map((w: any) => ({
-    ...w, lessons: s.upcomingLessons.filter((l: any) => l.date === w.date).length,
+    ...w, lessons: s.upcomingLessons.filter((l: any) => l.date === w.date && active(l)).length,
   }));
   return {
     todayCount: todayLessons.length, tomorrowCount: tomorrowLessons.length,
@@ -249,6 +280,12 @@ export function proactiveBriefing(s: any): string[] {
   if (i.frequentAbsence?.length) out.push(`غياب متكرر: ${i.frequentAbsence.join('، ')}.`);
   return out.slice(0, 6);
 }
+/** Badge must equal what opening Boody actually shows: the briefing
+ * lines (notifications already one of them — never added again), and
+ * nothing once today's briefing was dismissed. */
+export function boodyBadgeCount(briefLength: number, briefDismissedDay: string, today: string): number {
+  return briefDismissedDay === today ? 0 : Math.max(0, briefLength || 0);
+}
 
 // ---------------------------------------------------------------- memory
 export function inferMemoryKind(text: string): MemoryKind {
@@ -261,10 +298,12 @@ export function inferMemoryKind(text: string): MemoryKind {
 }
 export function normalizeMemory(raw: any): MemoryEntry[] {
   if (!Array.isArray(raw)) return [];
-  return raw.map((m: any) => typeof m === 'string'
+  const out = raw.map((m: any) => typeof m === 'string'
     ? { text: m, at: 0, kind: inferMemoryKind(m) }
     : { text: String(m?.text || ''), at: Number(m?.at || 0), kind: (m?.kind as MemoryKind) || inferMemoryKind(String(m?.text || '')) })
     .filter(m => m.text.trim());
+  const seen = new Set<string>();
+  return out.filter(m => { const k = m.text.trim(); if (seen.has(k)) return false; seen.add(k); return true; }).slice(-120);
 }
 const norm = (t: string) => t.toLowerCase().replace(/[ً-ٰٟ]/g, '').replace(/[إأآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي');
 const words = (t: string) => new Set(norm(t).split(/[^a-z0-9؀-ۿ]+/).filter(w => w.length > 2));
@@ -285,6 +324,8 @@ export function relevantMemory(memory: MemoryEntry[], question: string, limit = 
 /** "افتكر إن…" / "متفتكرش…" handled locally — zero quota, instant. */
 export function learnFromUserText(text: string): { kind: 'remember' | 'forget'; text: string } | null {
   const t = text.trim();
+  // A question («افتكر إن جودي عندها حصة امتى؟») is a question, not a memory.
+  if (/[؟?]\s*$/.test(t) && /امتى|كام|مين|ايه|إيه|فين|ازاي/.test(t)) return null;
   const forget = t.match(/^(?:انس[ىي]|متفتكرش|امسح من ذاكرتك)\s+(?:إن|ان)?\s*(.+)$/);
   if (forget) return { kind: 'forget', text: forget[1].trim() };
   const remember = t.match(/^(?:افتكر|خليك فاكر|سجل عندك)\s+(?:إن|ان)?\s*(.+)$/);
@@ -311,9 +352,14 @@ const NAME_ALIASES: Record<string, string> = {
   'تالين': 'taleen', 'يمني': 'yomna', 'يمنى': 'yomna', 'كندا': 'kinda',
   'جوليا': 'julia', 'لارا': 'lara', 'ملك': 'malak', 'حلا': 'hala',
 };
+const LATIN_VARIANTS: Record<string, string> = {
+  mohammed: 'mohamed', muhammad: 'mohamed', mohamad: 'mohamed', ahmad: 'ahmed',
+  yusuf: 'youssef', yousef: 'youssef', husam: 'hossam', eldin: 'eldin',
+};
 const nameTokens = (t: string): string[] =>
-  norm(t).split(/[^a-z0-9\u0600-\u06FF]+/).filter(Boolean)
-    .map((w) => NAME_ALIASES[w] || w.replace(/-/g, ''));
+  norm(t).replace(/\bel[-\s]+din\b/g, 'eldin').replace(/\babd[-\s]+el/g, 'abdel')
+    .split(/[^a-z0-9\u0600-\u06FF]+/).filter(Boolean)
+    .map((w) => LATIN_VARIANTS[NAME_ALIASES[w] || w] || NAME_ALIASES[w] || w);
 
 /**
  * Stage 3 — deterministic ambiguity check. A shared first name is
@@ -323,25 +369,46 @@ const nameTokens = (t: string): string[] =>
  * answer directly and never ask "which one?" (2026-12-19).
  */
 export function ambiguousNamesIn(question: string, s: any): string[] {
-  const qTokens = new Set(nameTokens(question));
-  const byFirst = new Map<string, string[][]>();
-  (s.students || []).filter((st:any)=>!st.archived).forEach((st: any) => {
-    const tokens = [...new Set([...nameTokens(String(st.name || '')), ...nameTokens(String(st.nameEn || ''))])];
-    if (tokens[0] && tokens[0].length > 2) {
-      byFirst.set(tokens[0], [...(byFirst.get(tokens[0]) || []), tokens]);
-    }
-  });
+  const rawQ = nameTokens(question);
+  // Each student contributes an Arabic and a Latin name variant; a bare
+  // first name in EITHER script is ambiguous (2026-12-19: «Retal» slipped
+  // through when nameAr «ريتال طارق» made the group key Arabic only).
+  const entries = (s.students || []).filter((st: any) => !st.archived).map((st: any) => ({
+    variants: [nameTokens(String(st.name || '')), nameTokens(String(st.nameEn || ''))]
+      .filter((v: string[], i: number, a: string[][]) => v.length && a.findIndex(x => x.join(' ') === v.join(' ')) === i),
+  })).filter((e: any) => e.variants.length);
+  const firsts = new Set<string>();
+  entries.forEach((e: any) => e.variants.forEach((v: string[]) => { if (v[0].length > 2) firsts.add(v[0]); }));
+  // Arabic clitic: «وجودي» / «وحسام» still mentions Judy / Hossam.
+  const allParts = new Set<string>();
+  entries.forEach((e: any) => e.variants.forEach((v: string[]) => v.forEach((t: string) => allParts.add(t))));
+  const qList = rawQ.map(t => { const c = t.startsWith('و') ? (NAME_ALIASES[t.slice(1)] || t.slice(1)) : t; return allParts.has(c) ? c : t; });
+  const qTokens = new Set(qList);
   const ambiguous: string[] = [];
-  for (const [first, group] of byFirst) {
-    if (group.length < 2 || !qTokens.has(first)) continue;
-    // Disambiguated when exactly one student in the group has a
-    // later name part that the question mentions and no other
-    // student in the group shares that part.
-    const identified = group.filter((tokens) =>
-      tokens.slice(1).some((part) =>
-        qTokens.has(part)
-        && group.filter((other) => other.slice(1).includes(part)).length === 1));
-    if (identified.length !== 1) ambiguous.push(first);
+  for (const first of firsts) {
+    if (!qTokens.has(first)) continue;
+    const group = entries.filter((e: any) => e.variants.some((v: string[]) => v[0] === first));
+    if (group.length < 2) continue;
+    // Disambiguated when a later name part the question mentions belongs
+    // to exactly one student in the group. Several FULL names in one
+    // question («جودي حسام وجودي محمود») identify several students and
+    // are NOT ambiguous: each first-name mention carries its own
+    // distinguishing part, so mentions <= identified students.
+    const identified = group.filter((e: any) => e.variants.some((v: string[]) =>
+      v[0] === first && v.slice(1).some((part: string) => qTokens.has(part)
+        && group.filter((o: any) => o.variants.some((ov: string[]) => ov.slice(1).includes(part))).length === 1)));
+    // CROSS A: a repeated FULL name («جودي حسام وجودي حسام») is not
+    // ambiguous — count only mentions NOT followed by a uniquely
+    // distinguishing part of an identified student.
+    const distinguishing = new Set<string>();
+    identified.forEach((e: any) => e.variants.forEach((v: string[]) => {
+      if (v[0] !== first) return;
+      v.slice(1).forEach((part: string) => {
+        if (group.filter((o: any) => o.variants.some((ov: string[]) => ov.slice(1).includes(part))).length === 1) distinguishing.add(part);
+      });
+    }));
+    const bareMentions = qList.filter((t, i) => t === first && !distinguishing.has(qList[i + 1] || '')).length;
+    if (!identified.length || bareMentions > 0) ambiguous.push(first);
   }
   return ambiguous;
 }
@@ -359,7 +426,13 @@ export function classifyIntent(q: string): AssistantIntent {
 }
 /** Focused context: deep on the asked topic, summary-only elsewhere. */
 export function buildAssistantContext(question: string, s: any, memory: MemoryEntry[], history: { role: string; text: string }[]) {
-  const lastUser=[...history].reverse().find(h=>h.role==='user')?.text||'';
+  // The view passes history INCLUDING the current question; drop that
+  // trailing copy or a short follow-up («طب وهي؟») classifies against
+  // itself instead of the previous question, and the prompt duplicates it.
+  const histIn = history.length && history[history.length - 1].role === 'user'
+    && String(history[history.length - 1].text || '').trim() === question.trim()
+    ? history.slice(0, -1) : history;
+  const lastUser=[...histIn].reverse().find(h=>h.role==='user')?.text||'';
   const shortFollow=norm(question).trim().split(/\s+/).filter(Boolean).length<=4 || /^(طب|وهي|وهو|وده|ودي|كمل|كام|امتى|الغيها|غيرها)/.test(norm(question).trim());
   const effectiveQ=shortFollow&&lastUser?`${lastUser} ${question}`:question;
   const intent = classifyIntent(effectiveQ);
@@ -370,13 +443,23 @@ export function buildAssistantContext(question: string, s: any, memory: MemoryEn
   };
   if (intent === 'money') Object.assign(base, { duePayments: s.duePayments, financeAccounts: s.financeAccounts, students: s.students, groups: s.groups });
   else if (intent === 'schedule' || intent === 'prepare') Object.assign(base, { upcomingLessons: s.upcomingLessons, recentLessons: s.recentLessons.slice(0, 15), groups: s.groups, todos: s.todos });
-  else if (intent === 'students') Object.assign(base, { studentProfiles: s.studentProfiles, students: s.students, groups: s.groups, recentLessons: s.recentLessons, duePayments: s.duePayments });
-  else if (intent === 'homework') Object.assign(base, { homework: s.homework, recentLessons: s.recentLessons, groups: s.groups, sets: s.sets });
+  else if (intent === 'students') Object.assign(base, { studentProfiles: s.studentProfiles, students: s.students, groups: s.groups, recentLessons: s.recentLessons.slice(0, 15), duePayments: s.duePayments });
+  else if (intent === 'homework') Object.assign(base, { homework: s.homework, recentLessons: s.recentLessons.slice(0, 15), groups: s.groups, sets: s.sets });
   else Object.assign(base, {
     upcomingLessons: s.upcomingLessons.slice(0, 25), recentLessons: s.recentLessons.slice(0, 15),
     duePayments: s.duePayments.slice(0, 15), todos: s.todos, homework: s.homework.slice(0, 10), studentProfiles: (s.studentProfiles || []).slice(0, 30),
     students: s.students.slice(0, 40), groups: s.groups, sets: s.sets, certificates: s.certificates, notifications: s.notifications, trash: s.trash, financeRecurring: s.financeRecurring, financeInstallments: s.financeInstallments, schoolNotes: s.schoolNotes, hod: s.hod, appearance: s.appearance, sync: s.sync,
   });
+  // An action request may span intents («الغي حصة جودي وسجل دفعها»):
+  // whichever intent won, the ids an action needs must be present or the
+  // model invents them and validation strips the action.
+  if (/ضيف|اضف|انشئ|سجل|غير|انقل|حرك|الغ|اجل|احذف|امسح|شيل|ارشف|عدل|افتح|اعف|قدم|كرر|استرجع|زود/.test(norm(effectiveQ))) {
+    if (!base.students) base.students = s.students;
+    if (!base.groups) base.groups = s.groups;
+    if (!base.upcomingLessons) base.upcomingLessons = s.upcomingLessons.slice(0, 25);
+    if (!base.duePayments) base.duePayments = s.duePayments.slice(0, 15);
+    if (!base.todos) base.todos = s.todos;
+  }
   const qTok=new Set(nameTokens(effectiveQ));
   const namedStudents=(s.students||[]).filter((st:any)=>nameTokens(`${st.name||''} ${st.nameEn||''}`).some(t=>qTok.has(t)&&t.length>2));
   if(namedStudents.length && namedStudents.length<=3){
@@ -388,8 +471,8 @@ export function buildAssistantContext(question: string, s: any, memory: MemoryEn
     if(base.recentLessons)base.recentLessons=base.recentLessons.filter((x:any)=>grps.has(x.group)).slice(0,15);
   }
   const mem=relevantMemory(memory,effectiveQ,12); let memChars=0;
-  const cappedMem=mem.filter(m=>{memChars+=m.length;return memChars<=1500;}).map(m=>scrubPhones(m.slice(0,300)));
-  return { context: base, memory: cappedMem, history: history.slice(-8).map(h=>({role:h.role,text:scrubPhones(String(h.text||'').slice(0,300))})) };
+  const cappedMem=mem.map(m=>scrubPhones(m.slice(0,300))).filter(m=>{memChars+=m.length;return memChars<=1500;});
+  return { context: base, memory: cappedMem, history: histIn.slice(-8).map(h=>({role:h.role,text:scrubPhones(String(h.text||'').slice(0,300))})) };
 }
 
 // ---------------------------------------------------------------- prompt
@@ -402,7 +485,7 @@ export const DEFAULT_BOODY_SOUL = `أنت بودي، رفيق المعلم ال�
 export function buildAssistantPrompt(question: string, snapshot: any, memory: any[], history: { role: string; text: string }[], soul: string = DEFAULT_BOODY_SOUL) {
   const { context, memory: mem, history: hist } = buildAssistantContext(
     question, snapshot, normalizeMemory(memory), history);
-  const wantsAction=/ضيف|اضف|انشئ|سجل|غير|انقل|حرك|الغ|اجل|احذف|امسح|ارشف|عدل|افتح|روح|زامن|نسخه|ثيم|لغه|دفع|كمل|خلص|اعمل مجموعه|اعمل طالب|شهاده|ملاحظه|اعف|قدم|كرر|استرجع|علم/.test(norm(question));
+  const wantsAction=/ضيف|اضف|انشئ|سجل|غير|انقل|حرك|الغ|اجل|احذف|امسح|شيل|زود|حط|ارشف|عدل|افتح|روح|زامن|نسخه|ثيم|لغه|دفع|كمل|خلص|اعمل مجموعه|اعمل طالب|اعمل مهمه|اعملها|نفذ|شهاده|ملاحظه|اعف|قدم|كرر|استرجع|علم|احفظ|بدل/.test(norm(question));
   const actionSchema = wantsAction ? '' : 'actions فاضية دايمًا في الرد ده لأنه سؤال/مسودة مش طلب تنفيذ.\n';
   return scrubPhones(`ملف روحك (شخصيتك اللي المعلم يقدر يعدلها):\n${String(soul || DEFAULT_BOODY_SOUL).slice(0, 2000)}\nأنت «بودي»، المساعد الشخصي الذكي للمعلم داخل برنامجه، عارف كل بياناته وبتفكر معاه زي زميل شاطر مش روبوت ردود.
 طريقة تفكيرك قبل الرد (داخليًا، متعرضهاش): حدد قصد المعلم بالظبط، اجمع الحقائق من البيانات، اربطها ببعض وبذاكرتك عنه، لو فيه خطوة مفيدة يقدر يعملها اقترحها، وراجع أي رقم أو تاريخ قبل ما تقوله.
@@ -453,6 +536,10 @@ export function correctWeekdays(text: string, s: any): string {
     (_m, _wd, date) => `${weekdayAr(date)} ${date}`);
   out = out.replace(new RegExp(`(\\d{4}-\\d{2}-\\d{2})\\s+(${WD.join('|')})`, 'g'),
     (_m, date) => `${date} ${weekdayAr(date)}`);
+  // «بكرة الجمعة» with no date at all (the 2026-12-19 screenshot class):
+  // tomorrow/today weekdays are computed, never the model's guess.
+  if (s.tomorrowWeekday) out = out.replace(new RegExp(`(بكرة|بكره|غدا|غدًا)\\s+(${WD.join('|')})(?!\\s+\\d{4}-)`, 'g'), `$1 ${s.tomorrowWeekday}`);
+  if (s.todayWeekday) out = out.replace(new RegExp(`(النهاردة|النهارده|اليوم)\\s+(${WD.join('|')})(?!\\s+\\d{4}-)`, 'g'), `$1 ${s.todayWeekday}`);
   return out;
 }
 export function parseAssistantReply(raw: string, snapshot: any, question = ''): AssistantReply {
@@ -463,22 +550,39 @@ export function parseAssistantReply(raw: string, snapshot: any, question = ''): 
     const validated: AssistantAction[] = [];
     for (let action of rawActions) {
       if (action && action.type === 'navigate' && !TABS.includes(action.tab)) action = null;
-      if (action && action.type === 'cancel_lesson' && !snapshot.upcomingLessons.some((l: any) => l.id === action.lessonId)) action = null;
-      if (action && action.type === 'reschedule_lesson' && (!snapshot.upcomingLessons.some((l: any) => l.id === action.lessonId)
+      const lessonOf = (id: string) => [...snapshot.upcomingLessons, ...snapshot.recentLessons].find((l: any) => l.id === id);
+      const activeLesson = (id: string) => { const l = lessonOf(id); return !!l && !['completed', 'cancelled'].includes(l.status); };
+      if (action && action.type === 'cancel_lesson' && !activeLesson(action.lessonId)) action = null;
+      if (action && action.type === 'reschedule_lesson' && (!activeLesson(action.lessonId)
         || !validDateStr(action.date) || !validTimeStr(action.time)
         || action.date < snapshot.today)) action = null;
-      if (action && action.type === 'add_lesson' && (!snapshot.groups.some((g: any) => g.id === action.groupId)
+      if (action && action.type === 'add_lesson' && (!snapshot.groups.some((g: any) => g.id === action.groupId && !g.archived)
         || !validDateStr(action.date) || !validTimeStr(action.time)
         || action.date < snapshot.today)) action = null;
       if (action && action.type === 'record_payment') {
         const p = snapshot.duePayments.find((x: any) => x.id === action.paymentId);
-        if (!p || !(action.amount > 0) || action.amount > (p.remaining ?? p.due)) action = null;
+        action.amount = Number(action.amount);
+        if (!action.method) action.method = 'cash';
+        if (!p || !Number.isFinite(action.amount) || !(action.amount > 0) || action.amount > (p.remaining ?? p.due)
+          || !['cash', 'vodafone_cash', 'instapay', 'bank_transfer'].includes(action.method)) action = null;
       }
       const validTime = validTimeStr;
       if (action && action.type === 'change_group_time') {
         const g = snapshot.groups.find((x: any) => x.id === action.groupId && !x.archived);
         if (!g || !Number.isInteger(action.weekday) || action.weekday < 0 || action.weekday > 6 || !validTime(action.time)
           || (action.moveFromWeekday !== undefined && (!Number.isInteger(action.moveFromWeekday) || action.moveFromWeekday < 0 || action.moveFromWeekday > 6))) action = null;
+        else {
+          // MOVE semantics, same as the teacher-command executor: a new
+          // weekday replaces the group's only slot — omitting
+          // moveFromWeekday must not ADD a second weekly lesson (double
+          // lessons/billing). Several slots + no source day = refuse.
+          const existing = [...new Set((g.slots || []).map((x: any) => x.weekday).filter((n: any) => Number.isInteger(n) && n >= 0 && n <= 6))];
+          if (action.moveFromWeekday !== undefined && existing.length && !existing.includes(action.moveFromWeekday)) action = null;
+          else if (!existing.includes(action.weekday) && action.moveFromWeekday === undefined) {
+            if (existing.length === 1) action.moveFromWeekday = existing[0];
+            else if (existing.length > 1) action = null;
+          }
+        }
       }
       if (action && action.type === 'add_student') {
         const name = String(action.name || '').trim();
@@ -486,7 +590,7 @@ export function parseAssistantReply(raw: string, snapshot: any, question = ''): 
           && norm(String(x.nameEn || x.name || '')) === norm(name)
           && (!action.groupId || snapshot.groups.find((g: any) => g.id === action.groupId)?.name === x.group));
         if (!name || dup || (action.groupId && !snapshot.groups.some((g: any) => g.id === action.groupId && !g.archived))) action = null;
-        else action.name = name.slice(0, 80);
+        else { action.name = name.slice(0, 80); if (action.grade) action.grade = String(action.grade).slice(0, 40); if (action.notes) action.notes = String(action.notes).slice(0, 200); }
       }
       if (action && action.type === 'add_group') {
         const name = String(action.name || '').trim();
@@ -494,43 +598,63 @@ export function parseAssistantReply(raw: string, snapshot: any, question = ''): 
         if (!name || !days.length || !validTime(action.time)
           || snapshot.groups.some((g: any) => !g.archived && norm(g.name) === norm(name))
           || (action.sessionCount !== undefined && ![1, 4, 8, 12].includes(action.sessionCount))
-          || (action.price !== undefined && !(Number(action.price) >= 0))) action = null;
-        else { action.name = name.slice(0, 80); action.days = days; }
+          || (action.price !== undefined && !(Number.isFinite(Number(action.price)) && Number(action.price) >= 0))
+          || (action.groupType !== undefined && !['online', 'offline'].includes(action.groupType))) action = null;
+        else { action.name = name.slice(0, 80); action.days = days; if (action.grade) action.grade = String(action.grade).slice(0, 40); }
       }
       if (action && ['update_student', 'move_student', 'archive_student', 'delete_student'].includes(action.type)
         && !snapshot.students.some((x: any) => x.id === action.studentId && !x.archived)) action = null;
       if (action && action.type === 'move_student' && !snapshot.groups.some((g: any) => g.id === action.groupId && !g.archived)) action = null;
       if (action && ['update_group', 'archive_group', 'delete_group'].includes(action.type)
         && !snapshot.groups.some((g: any) => g.id === action.groupId && !g.archived)) action = null;
-      if (action && action.type === 'update_group' && ((action.price !== undefined && !(Number(action.price) >= 0))
-        || (action.sessionCount !== undefined && ![1, 4, 8, 12].includes(action.sessionCount)))) action = null;
-      if (action && ['delete_lesson', 'complete_lesson'].includes(action.type)
-        && ![...snapshot.upcomingLessons, ...snapshot.recentLessons].some((l: any) => l.id === action.lessonId)) action = null;
+      if (action && action.type === 'update_group' && ((action.price !== undefined && !(Number.isFinite(Number(action.price)) && Number(action.price) >= 0))
+        || (action.sessionCount !== undefined && ![1, 4, 8, 12].includes(action.sessionCount))
+        || !(action.name || action.price !== undefined || action.sessionCount))) action = null;
+      if (action && action.type === 'update_student' && !(action.name || action.grade || action.notes !== undefined)) action = null;
+      if (action && action.type === 'delete_lesson' && !lessonOf(action.lessonId)) action = null;
+      if (action && action.type === 'complete_lesson' && !activeLesson(action.lessonId)) action = null;
       if (action && ['toggle_todo', 'delete_todo'].includes(action.type)
         && !snapshot.todos.some((t: any) => t.id === action.todoId)) action = null;
-      if (action && action.type === 'add_finance' && (!['income', 'expense'].includes(action.kind) || !(Number(action.amount) > 0))) action = null;
-      if (action && ['add_todo', 'remember', 'forget'].includes(action.type) && !String(action.text || '').trim()) action = null;
+      if (action && action.type === 'add_finance') { action.amount = Number(action.amount); if (!['income', 'expense'].includes(action.kind) || !Number.isFinite(action.amount) || !(action.amount > 0)) action = null; else if (action.note) action.note = String(action.note).slice(0, 160); }
+      if (action && ['add_todo', 'remember', 'forget'].includes(action.type)) {
+        if (!String(action.text || '').trim()) action = null;
+        else action.text = String(action.text).trim().slice(0, action.type === 'add_todo' ? 200 : 300);
+      }
       if (action && action.type==='add_todo' && action.dueDate && !validDateStr(action.dueDate)) delete action.dueDate;
-      if (action && action.type === 'set_appearance' && !((!action.theme || ['light','dark','amoled','tinted'].includes(action.theme)) && (!action.language || ['ar','en','de'].includes(action.language)) && (action.theme || action.language || action.accent))) action = null;
+      if (action && action.type === 'set_appearance' && !((!action.theme || ['light','dark','amoled','tinted'].includes(action.theme)) && (!action.language || ['ar','en','de'].includes(action.language)) && (!action.accent || /^#[0-9a-fA-F]{6}$/.test(String(action.accent))) && (action.theme || action.language || action.accent))) action = null;
       if (action && action.type === 'restore_item' && !(snapshot.trash || []).some((x: any) => x.itemType === action.itemType && x.itemId === action.itemId)) action = null;
       if (action && action.type === 'delete_set' && !(snapshot.sets || []).some((x: any) => x.id === action.setId)) action = null;
       if (action && action.type === 'duplicate_group' && !snapshot.groups.some((g: any) => g.id === action.groupId && !g.archived)) action = null;
-      if (action && action.type === 'add_certificate' && (!snapshot.students.some((x: any) => x.id === action.studentId) || !String(action.title || '').trim())) action = null;
-      if (action && action.type === 'add_school_note' && !String(action.text || '').trim()) action = null;
-      if (action && action.type === 'advance_payment' && (!snapshot.students.some((x: any) => x.id === action.studentId) || !(Number(action.amount) > 0) || !(Number(action.lessons) > 0))) action = null;
-      if (action && ['exempt_lesson','open_lesson'].includes(action.type) && ![...snapshot.upcomingLessons, ...snapshot.recentLessons].some((l: any) => l.id === action.lessonId)) action = null;
-      if (action && action.type === 'update_payment_plan' && (!snapshot.students.some((x: any) => x.id === action.studentId) || !['per_lesson','4_lessons','8_lessons','12_lessons','custom_bundle'].includes(action.plan))) action = null;
-      if (action && action.type === 'add_finance_account' && !String(action.name || '').trim()) action = null;
+      if (action && action.type === 'add_certificate') { if (!snapshot.students.some((x: any) => x.id === action.studentId && !x.archived) || !String(action.title || '').trim()) action = null; else action.title = String(action.title).trim().slice(0, 120); }
+      if (action && action.type === 'add_school_note') { if (!String(action.text || '').trim()) action = null; else action.text = String(action.text).trim().slice(0, 300); }
+      if (action && action.type === 'advance_payment') { action.amount = Number(action.amount); action.lessons = Number(action.lessons); if (!snapshot.students.some((x: any) => x.id === action.studentId && !x.archived) || !Number.isFinite(action.amount) || !(action.amount > 0) || !Number.isInteger(action.lessons) || action.lessons < 1 || action.lessons > 52) action = null; }
+      if (action && action.type === 'exempt_lesson' && !activeLesson(action.lessonId)) action = null;
+      if (action && action.type === 'open_lesson' && !lessonOf(action.lessonId)) action = null;
+      if (action && action.type === 'update_payment_plan' && (!snapshot.students.some((x: any) => x.id === action.studentId && !x.archived) || !['per_lesson','4_lessons','8_lessons','12_lessons','custom_bundle'].includes(action.plan) || (action.bundleSize !== undefined && (!Number.isInteger(action.bundleSize) || action.bundleSize < 1 || action.bundleSize > 52)) || (action.price !== undefined && !(Number.isFinite(Number(action.price)) && Number(action.price) >= 0)))) action = null;
+      if (action && action.type === 'add_finance_account') { if (!String(action.name || '').trim()) action = null; else action.name = String(action.name).trim().slice(0, 60); }
       if (action && !['navigate', 'add_todo', 'cancel_lesson', 'reschedule_lesson', 'change_group_time', 'add_lesson', 'add_student', 'update_student', 'move_student', 'archive_student', 'delete_student', 'add_group', 'update_group', 'archive_group', 'delete_group', 'delete_lesson', 'complete_lesson', 'toggle_todo', 'delete_todo', 'add_finance', 'record_payment', 'set_appearance', 'refresh_data', 'sync_now', 'backup_now', 'export_backup', 'mark_notifications_read', 'restore_item', 'delete_set', 'duplicate_group', 'add_certificate', 'add_school_note', 'advance_payment', 'exempt_lesson', 'update_payment_plan', 'open_lesson', 'add_finance_account', 'remember', 'forget'].includes(action.type)) action = null;
       if (action) {
         const amb = question ? ambiguousNamesIn(question, snapshot) : [];
-        const studentTarget=['update_student','move_student','archive_student','delete_student','add_certificate','advance_payment','update_payment_plan'].includes(action.type);
-        if (amb.length && studentTarget) continue;
+        // A bare shared first name must not execute against ANY guessed
+        // target — student, group, lesson or payment alike.
+        const targeted = (!!(action.studentId || action.groupId || action.lessonId || action.paymentId)
+          || (action.type === 'restore_item' && action.itemType !== 'set'))
+          && !['add_student', 'add_lesson'].includes(action.type);
+        if (amb.length && targeted) continue;
+        // Duplicate actions in one reply (a common model slip) would
+        // double-add students/finance on one confirmation tap.
+        const dupKey = JSON.stringify({ ...action, label: undefined });
+        if (validated.some((v: any) => JSON.stringify({ ...v, label: undefined }) === dupKey)) continue;
+        // CROSS A: same-name add_student/add_group twice with slightly
+        // different fields is still one creation, not two records.
+        if (['add_student', 'add_group'].includes(action.type)
+          && validated.some((v: any) => v.type === action.type && norm(String(v.name || '')) === norm(String(action.name || '')))) continue;
         const st=snapshot.students?.find((x:any)=>x.id===action.studentId);
         const gr=snapshot.groups?.find((x:any)=>x.id===action.groupId);
         const le=[...(snapshot.upcomingLessons||[]),...(snapshot.recentLessons||[])].find((x:any)=>x.id===action.lessonId);
         const pay=snapshot.duePayments?.find((x:any)=>x.id===action.paymentId);
-        const verb:any={delete_student:'حذف الطالب',archive_student:'أرشفة الطالب',delete_group:'حذف المجموعة',archive_group:'أرشفة المجموعة',delete_lesson:'حذف حصة',cancel_lesson:'إلغاء حصة',complete_lesson:'إكمال حصة',exempt_lesson:'إعفاء حصة',record_payment:'تسجيل دفع',change_group_time:'تغيير ميعاد مجموعة',reschedule_lesson:'نقل حصة',add_lesson:'إضافة حصة',add_student:'إضافة طالب',add_group:'إضافة مجموعة',duplicate_group:'تكرار مجموعة'};
+        const verb:any={delete_student:'حذف الطالب',archive_student:'أرشفة الطالب',delete_group:'حذف المجموعة',archive_group:'أرشفة المجموعة',delete_lesson:'حذف حصة',cancel_lesson:'إلغاء حصة',complete_lesson:'إكمال حصة',exempt_lesson:'إعفاء حصة',record_payment:'تسجيل دفع',change_group_time:'تغيير ميعاد مجموعة',reschedule_lesson:'نقل حصة',add_lesson:'إضافة حصة',add_student:'إضافة طالب',add_group:'إضافة مجموعة',duplicate_group:'تكرار مجموعة',move_student:'نقل الطالب',update_student:'تعديل الطالب',update_group:'تعديل المجموعة',add_todo:'إضافة مهمة',toggle_todo:'تعليم مهمة',delete_todo:'حذف مهمة',remember:'حفظ في الذاكرة',forget:'نسيان من الذاكرة',add_certificate:'إصدار شهادة',add_school_note:'إضافة ملاحظة مدرسة',advance_payment:'تسجيل دفع مقدم',update_payment_plan:'تغيير خطة دفع',delete_set:'حذف مجموعة تعليمية',restore_item:'استرجاع',add_finance_account:'إضافة حساب مالي',set_appearance:'تغيير المظهر',open_lesson:'فتح حصة',refresh_data:'فحص واسترجاع الحصص',sync_now:'مزامنة دلوقتي',backup_now:'عمل نسخة احتياطية',export_backup:'تصدير نسخة احتياطية',mark_notifications_read:'تعليم الإشعارات كمقروءة',navigate:'فتح صفحة'};
+        if (action.type === 'add_finance') verb.add_finance = action.kind === 'income' ? 'تسجيل دخل' : 'تسجيل مصروف';
         let label=verb[action.type]||sanitizeAssistantText(String(action.label||'تنفيذ'));
         const who=st?.name||gr?.name||le?.group||pay?.student||action.name||'';
         if(who && !label.includes(who)) label+=` ${who}`;
@@ -538,12 +662,33 @@ export function parseAssistantReply(raw: string, snapshot: any, question = ''): 
         if(action.time)label+=` ${action.time}`;
         if(action.type==='change_group_time')label+=` — ${WD[action.weekday]} ${action.time} (هيتغير في الجدول وزوم والتقويم)`;
         if(action.amount)label+=` — ${action.amount} جنيه`;
+        // The confirmation card must show WHAT will happen, from data —
+        // never only the model's own wording.
+        const METHOD_AR:any={cash:'كاش',vodafone_cash:'فودافون كاش',instapay:'إنستاباي',bank_transfer:'تحويل بنكي'};
+        if(action.type==='record_payment')label+=` (${METHOD_AR[action.method]||action.method})`;
+        if(action.type==='move_student'&&gr)label+=` إلى مجموعة ${gr.name}`;
+        if(['add_todo','remember','forget','add_school_note'].includes(action.type)&&action.text)label+=`: ${action.text}`;
+        if(['toggle_todo','delete_todo'].includes(action.type)){const td=(snapshot.todos||[]).find((x:any)=>x.id===action.todoId);if(td)label+=`: ${td.text}`;}
+        if(action.type==='add_certificate')label+=` — ${action.title}`;
+        if(action.type==='delete_set'){const st2=(snapshot.sets||[]).find((x:any)=>x.id===action.setId);if(st2)label+=` ${st2.name}`;}
+        if(action.type==='restore_item'){const tr=(snapshot.trash||[]).find((x:any)=>x.itemType===action.itemType&&x.itemId===action.itemId);if(tr)label+=` ${tr.name}`;}
+        if(action.type==='advance_payment')label+=` مقابل ${action.lessons} حصة`;
+        if(action.type==='update_payment_plan')label+=` — ${action.plan}${action.bundleSize?` (${action.bundleSize} حصة)`:''}`;
+        if(action.type==='set_appearance')label+=` — ${[action.theme,action.language,action.accent].filter(Boolean).join('، ')}`;
+        if(action.type==='add_finance'&&action.note)label+=` — ${action.note}`;
+        if(action.type==='change_group_time'&&action.moveFromWeekday!==undefined&&action.moveFromWeekday!==action.weekday)label+=` (نقل من ${WD[action.moveFromWeekday]})`;
         if(['delete_student','delete_group'].includes(action.type))label+=' (حذف نهائي من القوائم، الحصص الجاية هتتأثر)';
         // conflict warning (deterministic)
         const cDate=action.date; const cTime=action.time;
         if(cDate&&cTime&&['add_lesson','reschedule_lesson'].includes(action.type)){
-          const clash=(snapshot.upcomingLessons||[]).find((x:any)=>x.date===cDate&&x.id!==action.lessonId&&Math.abs(mins(x.time)-mins(cTime))<60);
+          const clash=(snapshot.upcomingLessons||[]).find((x:any)=>x.date===cDate&&x.id!==action.lessonId&&!['completed','cancelled'].includes(x.status)
+            && mins(cTime)<mins(x.time)+(x.duration||60)&&mins(x.time)<mins(cTime)+60);
           if(clash)label+=` ⚠️ فيه تعارض مع حصة ${clash.group} ${clash.time}`;
+        }
+        if(action.type==='change_group_time'){
+          const clash=(snapshot.groups||[]).find((x:any)=>x.id!==action.groupId&&!x.archived
+            &&(x.slots||[]).some((sl:any)=>sl.weekday===action.weekday&&sl.time&&Math.abs(mins(sl.time)-mins(action.time))<60));
+          if(clash)label+=` ⚠️ الميعاد قريب من مجموعة ${clash.name}`;
         }
         action.label=label; validated.push(action); }
     }
@@ -573,16 +718,16 @@ export function localInstantAnswer(question: string, s: any): string | null {
   // «بكرة» is ALWAYS tomorrow's computed date/weekday (2026-12-19 bug:
   // a stale/model reply said «بكرة الجمعة 2026-12-19» on Saturday 19th;
   // correct answer was الأحد 2026-12-20). Never let the model/cache say it.
-  if (/بكره|غدا/.test(t) && !/حضر|تحضير|غير|انقل|اجل|الغ|ضيف|سجل|دفع/.test(t)) {
-    const list = (s.upcomingLessons || []).filter((l: any) => l.date === s.tomorrow);
+  if (/بكره|غدا/.test(t) && !/حضر|تحضير|غير|انقل|اجل|الغ|ضيف|سجل|دفع|فلوس|مستحق|مدفعش|واجب/.test(t)) {
+    const list = (s.upcomingLessons || []).filter((l: any) => l.date === s.tomorrow && !['completed', 'cancelled'].includes(l.status));
     const names = list.slice(0, 4).map((l: any) => `${l.group} ${l.time}`).join('، ');
     return `بكرة ${s.tomorrowWeekday} ${s.tomorrow} عندك ${i.tomorrowCount} حصة${names ? `، أولها ${names}` : ''}${list.length > 4 ? '…' : ''}.`;
   }
-  if (/النهارده|اليوم/.test(t) && /عندي|ايه|حصص|جدول/.test(t) && !/حضر|تحضير|غير|انقل|اجل|الغ|ضيف|سجل|دفع/.test(t))
-    return `النهاردة ${s.todayWeekday} ${s.today} عندك ${i.todayCount} حصة${i.todayFirst ? `، أولها ${i.todayFirst}` : ''}${i.todayLast ? ` وآخرها ${i.todayLast}` : ''}.`;
+  if (/النهارده|اليوم/.test(t) && /عندي|ايه|حصص|جدول/.test(t) && !/حضر|تحضير|غير|انقل|اجل|الغ|ضيف|سجل|دفع|فلوس|مستحق|مدفعش|واجب/.test(t))
+    return `النهاردة ${s.todayWeekday} ${s.today} عندك ${i.todayCount} حصة${i.todayFirst ? `، أولها ${i.todayFirst}` : ''}${i.todayLast && i.todayLast !== i.todayFirst ? ` وآخرها ${i.todayLast}` : ''}.`;
   if (/الحصه الجايه|اول حصه|امتى الحصه|ميعاد الحصه الجايه/.test(t))
     return i.nextLesson ? `الحصة الجاية: ${i.nextLesson}.` : 'مفيش حصص جاية باينة عندي.';
-  if (/مين عليه فلوس|مين لسه مدفعش|مين مدفعش|المستحق كام|اجمالي المستحق/.test(t))
+  if (/مين عليه فلوس|مين لسه مدفعش|مين مدفعش|المستحق كام|اجمالي المستحق/.test(t) && !/بكره|غدا/.test(t))
     return i.dueCount ? `عليك ${i.dueCount} دفعة مستحقة بإجمالي ${i.dueTotal} جنيه${i.biggestDue ? `، أكبرها ${i.biggestDue.student} ${i.biggestDue.remaining} جنيه` : ''}.` : 'مفيش دفعات مستحقة باينة عندي.';
   return null;
 }
@@ -593,6 +738,11 @@ export function cachedReplyStale(reply: string, s: any): boolean {
   const dates = [...t.matchAll(/\d{4}-\d{2}-\d{2}/g)].map((m) => m[0]);
   if (/بكرة|بكره/.test(t) && dates.length && !dates.includes(s.tomorrow)) return true;
   if (/النهاردة|النهارده/.test(t) && dates.length && !dates.includes(s.today)) return true;
+  const wdAfter = (re: RegExp) => t.match(re)?.[2];
+  const tomWd = wdAfter(new RegExp(`(بكرة|بكره)\\s+(${WD.join('|')})`));
+  if (tomWd && s.tomorrowWeekday && tomWd !== s.tomorrowWeekday) return true;
+  const todayWd = wdAfter(new RegExp(`(النهاردة|النهارده)\\s+(${WD.join('|')})`));
+  if (todayWd && s.todayWeekday && todayWd !== s.todayWeekday) return true;
   return false;
 }
 /** «اكتب تقرير آخر حصة» — deterministic draft from the real last completed
@@ -621,10 +771,25 @@ export function localReportDraft(question: string, s: any): { reply: string; dra
   };
 }
 export function assistantCacheKey(question: string, s: any): string {
-  const fp = [s.today, s.counts?.students, s.counts?.lessons, s.insights?.dueTotal, s.insights?.todayCount, s.insights?.tomorrowCount,
-    (s.upcomingLessons||[]).slice(0,10).map((l:any)=>`${l.date}${l.time}${l.status}`).join(','),
-    (s.recentLessons||[]).slice(0,5).map((l:any)=>`${l.date}${l.report?1:0}`).join(',')].join('|');
-  return `${norm(question).replace(/[؟?!.,،]/g,'').trim()}::${fp}`;
+  // Fingerprint everything a cached reply could quote — a renamed group,
+  // a new todo/homework or a changed due list must not serve yesterday's
+  // answer for up to 6 hours. Hashed to keep the stored key short.
+  const raw = JSON.stringify([
+    s.today, s.counts, s.insights?.dueTotal, s.insights?.dueCount, s.insights?.todayCount,
+    s.insights?.tomorrowCount, s.insights?.completedWithoutReport, s.insights?.recordingsMissing,
+    s.insights?.monthNet, s.insights?.overdueTodos, s.insights?.homeworkDueSoon,
+    (s.students || []).map((x: any) => `${x.name}|${x.group}|${x.archived ? 1 : 0}`),
+    (s.groups || []).map((x: any) => `${x.name}|${(x.slots || []).map((sl: any) => `${sl.weekday}${sl.time}`).join(',')}`),
+    (s.upcomingLessons || []).slice(0, 15).map((l: any) => `${l.group}${l.date}${l.time}${l.status}`),
+    (s.recentLessons || []).slice(0, 5).map((l: any) => `${l.group}${l.date}${l.report ? 1 : 0}`),
+    (s.duePayments || []).map((x: any) => `${x.student}${x.remaining}`),
+    (s.todos || []).map((x: any) => `${x.text}|${x.dueDate || ''}`),
+    (s.homework || []).map((x: any) => `${x.title}|${x.dueDate || ''}|${x.submitted ?? ''}`),
+    (s.notifications || []).length,
+  ]);
+  let h = 5381;
+  for (let i = 0; i < raw.length; i++) h = ((h << 5) + h + raw.charCodeAt(i)) >>> 0;
+  return `${norm(question).replace(/[؟?!.,،]/g, '').trim()}::${s.today}:${s.insights?.dueTotal ?? ''}:${h.toString(36)}`;
 }
 
 // ------------------------------------------- payment messages (existing
@@ -634,7 +799,7 @@ export function assistantCacheKey(question: string, s: any): string {
  *  scanning the existing detection service, never by the model. */
 export function isPaymentMessagesQuestion(q: string): boolean {
   const t = norm(q);
-  return /مين دفع|من دفع|حد دفع|اقرا الرسائل|اقرأ الرسائل|رسائل الدفع|رسايل الدفع|فحص الرسائل|افحص الرسائل|تحويلات جديده|تحويلات جديدة|وصلني تحويل|دفعات جديده|مين حول فلوس|حد حول فلوس/.test(t);
+  return /مين دفع|من دفع|حد دفع|اقرا الرسائل|اقرأ الرسائل|شوف الرسائل|راجع الرسائل|رسائل الدفع|رسايل الدفع|فحص الرسائل|افحص الرسائل|تحويلات جديده|تحويلات جديدة|وصلني تحويل|وصل تحويل|دفعات جديده|مين حول فلوس|حد حول فلوس/.test(t);
 }
 /** A pasted transfer SMS (web fallback): long text carrying transfer
  *  markers — parsed by the existing detection parser, not the model. */

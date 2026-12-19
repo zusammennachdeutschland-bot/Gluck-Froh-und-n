@@ -6,6 +6,7 @@ import { calculateDuePaymentCycles } from '../utils/paymentUtils';
 import { calculateOverallAttendance } from '../utils/lessonUtils';
 import { buildWhatsAppUrl, formatWhatsAppPhone } from '../utils/phoneUtils';
 import { isPhantomLesson } from '../utils/scheduleUtils';
+import { clearPrayerWidgetData } from './worship/adhanNative';
 
 export interface WidgetManagerPlugin {
   updateWidget(): Promise<void>;
@@ -90,6 +91,12 @@ export const clearAllWidgetData = async (): Promise<void> => {
       }
     })
   );
+  // Review21: the prayer widget reads worship_widget_data from
+  // DEVICE-PROTECTED prefs (WorshipPlugin.prefs, directBootAware),
+  // not the Capacitor CE store removed above — the wipe left the
+  // next prayer/city rendered on the home screen. Clear the DE
+  // copy through the native bridge too (it also refreshes).
+  await clearPrayerWidgetData();
   // R14-19: refresh the home-screen widgets NOW — clearing the keys
   // alone left names/finances rendered until the next periodic update.
   try {

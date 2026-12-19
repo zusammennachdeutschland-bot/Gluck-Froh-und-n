@@ -173,5 +173,112 @@ assert.ok(rd!.draft.text.includes('Reem Nabil')&&rd!.draft.text.includes('2026-1
 assert.equal(localReportDraft('مين عليه فلوس؟',sat),null);
 assert.ok(viewSrc.includes('ملخص النهاردة')&&viewSrc.includes('briefOpen')&&viewSrc.includes('اخفي الملخص النهاردة'),'briefing collapsible + dismissible, not pinned');
 assert.ok(viewSrc.includes('امسح المحادثة')&&viewSrc.includes('clearChat')&&viewSrc.includes('localStorage.removeItem(HIST)'),'clear chat button');
-assert.ok(viewSrc.includes('localReportDraft(q,snapshot)')&&viewSrc.includes('cachedReplyStale(hit.reply,snapshot)'),'draft + stale-cache wired');
+assert.ok(viewSrc.includes('localReportDraft(q,snap)')&&viewSrc.includes('cachedReplyStale(hit.reply,snap)'),'draft + stale-cache wired');
 console.log('aiAssistant briefing/tomorrow/report/clear ok');
+// --- review21 team12 Boody regression hunt 2026-12-19 ---
+import {buildAssistantContext as ctx21,correctWeekdays as cw21,cachedReplyStale as stale21,weekdayAr} from '../utils/aiAssistant';
+const r21=buildAssistantSnapshot({
+ students:[{id:'a',name:'ريتال طارق',nameEn:'Retal Tarek'},{id:'b',name:'ريتال محمد',nameEn:'Retal Mohamed'},
+  {id:'c',name:'Judy Hossam El-Din'},{id:'d',name:'Judy Mahmoud'},{id:'e',name:'Karma Amir',archived:true}],
+ groups:[{id:'g1',name:'Judy',scheduleDays:['Friday'],scheduleTime:'22:00'},
+  {id:'g2',name:'Multi',schedules:[{day:'Monday',time:'10:00'},{day:'Wednesday',time:'10:00'}]}],
+ lessons:[{id:'done',groupName:'Judy',date:'2026-12-19',time:'09:00',status:'completed'},
+  {id:'next1',groupName:'Judy',date:'2026-12-20',time:'11:00',status:'scheduled'}],
+ payments:[{id:'p1',studentName:'Judy Hossam El-Din',amountDue:500,amountPaid:0,status:'pending'}],
+ todos:[{id:'t1',text:'اتصل بولي الأمر'}],
+},new Date(2026,11,19,8,0));
+// Ambiguity: bare Latin first name with Arabic nameAr; two full names; El-Din.
+assert.equal(ambiguousNamesIn('Retal paid?',r21).length,1,'bare Retal (Latin) ambiguous');
+assert.equal(ambiguousNamesIn('Retal Tarek paid?',r21).length,0,'full Retal Tarek not ambiguous');
+assert.equal(ambiguousNamesIn('قارن جودي حسام وجودي محمود',r21).length,0,'two full names not ambiguous');
+assert.equal(ambiguousNamesIn('جودي حسام وجودي',r21).length,1,'full + bare mention still ambiguous');
+assert.equal(ambiguousNamesIn('جودي الدين عندها حصة امتى',r21).length,0,'El-Din distinguishing part matches');
+// Ambiguous bare name strips group/lesson/payment targets too, not only student.
+assert.equal(parseAssistantReply(JSON.stringify({reply:'x',actions:[{type:'change_group_time',groupId:'g1',weekday:5,time:'21:00',label:'x'}]}),r21,'جودي غيري ميعادها').actions?.length,0,'ambiguous group target stripped');
+assert.equal(parseAssistantReply(JSON.stringify({reply:'x',actions:[{type:'record_payment',paymentId:'p1',amount:100,label:'x'}]}),r21,'جودي دفعت سجلها').actions?.length,0,'ambiguous payment target stripped');
+// Weekday without date + stale cache + invalid date.
+assert.equal(cw21('بكرة الجمعة عندك حصة',r21),'بكرة الأحد عندك حصة');
+assert.equal(cw21('النهاردة الجمعة عندك حصة',r21),'النهاردة السبت عندك حصة');
+assert.equal(stale21('بكرة الجمعة عندك حصة',r21),true,'weekday-only stale cache rejected');
+assert.equal(weekdayAr('2026-02-31'),'','invalid date has no weekday');
+// Duplicate actions deduped; completed lesson cannot be cancelled/completed/exempted.
+assert.equal(parseAssistantReply(JSON.stringify({reply:'x',actions:[{type:'add_student',name:'جديد',label:'a'},{type:'add_student',name:'جديد',label:'b'}]}),r21).actions?.length,1,'duplicate add_student deduped');
+assert.equal(parseAssistantReply(JSON.stringify({reply:'x',actions:[{type:'add_finance',kind:'expense',amount:50,label:'a'},{type:'add_finance',kind:'expense',amount:50,label:'a'}]}),r21).actions?.length,1,'duplicate finance deduped');
+for(const ty of ['cancel_lesson','complete_lesson','exempt_lesson','reschedule_lesson'])
+ assert.equal(parseAssistantReply(JSON.stringify({reply:'x',actions:[{type:ty,lessonId:'done',date:'2026-12-21',time:'10:00',label:'x'}]}),r21).actions?.length,0,ty+' on completed lesson stripped');
+// change_group_time MOVE semantics: new weekday replaces the only slot.
+const mv=parseAssistantReply(JSON.stringify({reply:'x',actions:[{type:'change_group_time',groupId:'g1',weekday:6,time:'10:00',label:'x'}]}),r21).actions?.[0] as any;
+assert.equal(mv?.moveFromWeekday,5,'new weekday moves from the single existing slot');
+assert.ok(mv?.label.includes('نقل من الجمعة'),'move shown on confirmation card');
+assert.equal(parseAssistantReply(JSON.stringify({reply:'x',actions:[{type:'change_group_time',groupId:'g2',weekday:6,time:'10:00',label:'x'}]}),r21).actions?.length,0,'multi-slot group, new day, no source = refused');
+assert.equal(parseAssistantReply(JSON.stringify({reply:'x',actions:[{type:'change_group_time',groupId:'g1',weekday:6,time:'10:00',moveFromWeekday:2,label:'x'}]}),r21).actions?.length,0,'moveFrom a day the group does not have refused');
+// Validation hardening.
+assert.equal(parseAssistantReply(JSON.stringify({reply:'x',actions:[{type:'record_payment',paymentId:'p1',amount:100,method:'bitcoin',label:'x'}]}),r21).actions?.length,0,'unknown payment method stripped');
+assert.ok(parseAssistantReply(JSON.stringify({reply:'x',actions:[{type:'record_payment',paymentId:'p1',amount:100,label:'x'}]}),r21).actions?.[0].label.includes('كاش'),'default method shown on card');
+assert.equal(parseAssistantReply(JSON.stringify({reply:'x',actions:[{type:'set_appearance',accent:'red;evil',label:'x'}]}),r21).actions?.length,0,'non-hex accent stripped');
+assert.equal(parseAssistantReply(JSON.stringify({reply:'x',actions:[{type:'add_group',name:'جديدة',days:[1],time:'10:00',groupType:'banana',label:'x'}]}),r21).actions?.length,0,'bad groupType stripped');
+assert.equal(parseAssistantReply(JSON.stringify({reply:'x',actions:[{type:'update_student',studentId:'c',label:'x'}]}),r21).actions?.length,0,'empty update_student stripped');
+assert.equal(parseAssistantReply(JSON.stringify({reply:'x',actions:[{type:'advance_payment',studentId:'e',amount:100,lessons:4,label:'x'}]}),r21).actions?.length,0,'advance for archived student stripped');
+assert.equal(parseAssistantReply(JSON.stringify({reply:'x',actions:[{type:'advance_payment',studentId:'c',amount:100,lessons:2.5,label:'x'}]}),r21).actions?.length,0,'fractional advance lessons stripped');
+assert.equal(parseAssistantReply(JSON.stringify({reply:'x',actions:[{type:'update_payment_plan',studentId:'c',plan:'custom_bundle',bundleSize:-3,label:'x'}]}),r21).actions?.length,0,'negative bundleSize stripped');
+const longTodo=parseAssistantReply(JSON.stringify({reply:'x',actions:[{type:'add_todo',text:'x'.repeat(500),label:'x'}]}),r21).actions?.[0] as any;
+assert.ok(longTodo.text.length<=200&&longTodo.label.includes('إضافة مهمة'),'todo capped + deterministic label');
+// Deterministic confirmation labels carry the payload.
+assert.ok(parseAssistantReply(JSON.stringify({reply:'x',actions:[{type:'add_finance',kind:'income',amount:50,note:'حصة خاصة',label:'مصروف'}]}),r21).actions?.[0].label.includes('تسجيل دخل'),'income not labelled expense by model');
+assert.ok(parseAssistantReply(JSON.stringify({reply:'x',actions:[{type:'delete_todo',todoId:'t1',label:'x'}]}),r21).actions?.[0].label.includes('اتصل بولي الأمر'),'todo text on card');
+// Context: short follow-up inherits previous intent; history not duplicated;
+// action requests carry the ids they need whatever the intent.
+const fu=ctx21('طب وهي؟',r21,[],[{role:'user',text:'مين عليه فلوس؟'},{role:'assistant',text:'...'},{role:'user',text:'طب وهي؟'}]);
+assert.equal(fu.context.intent,'money','follow-up inherits money intent');
+assert.equal(fu.history.length,2,'current question not duplicated in history');
+const actCtx=ctx21('الغي حصة جودي حسام وسجل دفعها',r21,[],[]);
+assert.ok(actCtx.context.duePayments&&actCtx.context.upcomingLessons&&actCtx.context.students,'mixed action context has payment+lesson+student ids');
+// Cache key changes when todos/groups change (same counts).
+const r21b=buildAssistantSnapshot({students:[{id:'a',name:'ريتال طارق'}],todos:[{id:'t1',text:'مهمة جديدة'}]},new Date(2026,11,19));
+const r21c=buildAssistantSnapshot({students:[{id:'a',name:'ريتال طارق'}],todos:[{id:'t1',text:'مهمة قديمة'}]},new Date(2026,11,19));
+assert.notEqual(assistantCacheKey('إيه اللي ناقص؟',r21b),assistantCacheKey('إيه اللي ناقص؟',r21c),'todo change busts cache');
+// Local answers: tomorrow-money not hijacked; question is not a memory.
+assert.equal(localInstantAnswer('بكرة مين عليه فلوس؟',r21),null,'tomorrow money goes to model, not schedule/due shortcut');
+assert.equal(learnFromUserText('افتكر إن جودي عندها حصة امتى؟'),null,'question not saved as memory');
+assert.equal(isPaymentMessagesQuestion('شوف الرسائل'),true);
+assert.ok(buildAssistantPrompt('شيل جودي حسام',r21,[],[]).includes('actions لحد 3'),'شيل is an action verb');
+// View wiring: double-tap guard, camera stops on close, images survive a
+// failed extraction, soul/memory edits bust the reply cache, midnight snap.
+assert.ok(viewSrc.includes('busyRef'),'double-tap busy ref');
+assert.ok(viewSrc.includes('stopCamera();setOpen(false)'),'closing stops camera stream');
+assert.ok(viewSrc.indexOf('setImages([]);setPendingSet(draft)')>0,'images cleared only after extraction succeeds');
+assert.ok(viewSrc.includes('dropCache()'),'soul/memory edits drop cached replies');
+assert.ok(viewSrc.includes('snapshot.today===localDate(new Date())'),'midnight-fresh snapshot in ask');
+assert.ok(viewSrc.includes('refreshCalendarAndDashboard'),'group time change refreshes calendar');
+console.log('aiAssistant review21 team12 ok');
+
+// --- Review21 CROSS A neighbours ---
+const crossSnap=buildAssistantSnapshot({
+ students:[{id:'arch1',name:'Archived Kid',status:'archived'},{id:'live1',name:'Live Kid'}],
+ groups:[{id:'garch',name:'Archived Group',status:'archived',schedules:[{day:'Fr',time:'13:00'}]},
+  {id:'gfr',name:'Friday Group',schedules:[{day:'Fr',time:'13:00'}]}],
+ lessons:[{id:'archL',groupId:'garch',groupName:'Archived Group',date:'2026-12-20',time:'10:00',status:'scheduled'},
+  {id:'tomCancel',groupId:'gfr',groupName:'Friday Group',date:'2026-12-20',time:'12:00',status:'cancelled'}],
+},new Date(2026,11,19,8,0));
+assert.equal(crossSnap.students.find((x:any)=>x.id==='arch1')?.archived,true,'status archived maps to archived flag');
+assert.equal(crossSnap.counts.students,1,'archived student not counted');
+assert.equal(crossSnap.groups.find((x:any)=>x.id==='garch')?.archived,true,'status archived group maps');
+assert.ok(!crossSnap.upcomingLessons.some((x:any)=>x.id==='archL'),'archived group lesson not upcoming/next');
+assert.equal(parseAssistantReply(JSON.stringify({reply:'x',actions:[{type:'advance_payment',studentId:'arch1',amount:100,lessons:4,label:'x'}]}),crossSnap).actions?.length,0,'advance for status-archived student stripped');
+assert.equal(parseAssistantReply(JSON.stringify({reply:'x',actions:[{type:'add_lesson',groupId:'garch',date:'2026-12-21',time:'10:00',label:'x'}]}),crossSnap).actions?.length,0,'add_lesson to archived group stripped');
+// German short slot day (Fr) still drives MOVE semantics.
+const mvFr=parseAssistantReply(JSON.stringify({reply:'x',actions:[{type:'change_group_time',groupId:'gfr',weekday:6,time:'10:00',label:'x'}]}),crossSnap).actions?.[0] as any;
+assert.equal(mvFr?.moveFromWeekday,5,'Fr slot recognised as Friday for move');
+// Same-name add_student/add_group twice in one reply; infinite price.
+assert.equal(parseAssistantReply(JSON.stringify({reply:'x',actions:[{type:'add_student',name:'جديد',grade:'5',label:'a'},{type:'add_student',name:'جديد',grade:'6',label:'b'}]}),crossSnap).actions?.length,1,'same-name add_student twice deduped');
+assert.equal(parseAssistantReply('{"reply":"x","actions":[{"type":"add_group","name":"جديدة","days":[1],"time":"10:00","price":1e999,"label":"x"}]}',crossSnap).actions?.length,0,'infinite price stripped');
+assert.equal(ambiguousNamesIn('جودي حسام وجودي حسام',r21).length,0,'repeated full name not ambiguous');
+const tomCross=localInstantAnswer('بكرة عندي إيه',crossSnap)||'';
+assert.ok(!tomCross.includes('Friday Group 12:00'),'cancelled tomorrow lesson not listed as happening');
+console.log('aiAssistant review21 crossA ok');
+// badge == briefing shown on open (no notification double-count, dismissed = 0)
+import {boodyBadgeCount} from '../utils/aiAssistant';
+assert.equal(boodyBadgeCount(6,'','2026-12-19'),6);
+assert.equal(boodyBadgeCount(6,'2026-12-19','2026-12-19'),0,'dismissed today: badge 0, opening shows nothing');
+assert.equal(boodyBadgeCount(0,'','2026-12-19'),0);
+console.log('aiAssistant badge ok');

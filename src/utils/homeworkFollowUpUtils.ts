@@ -630,5 +630,10 @@ export function isHomeworkAssignmentWithinFollowUpWindow(
   if (typeof createdAt !== 'string' || !createdAt) return true;
   const createdMs = Date.parse(createdAt);
   if (!Number.isFinite(createdMs)) return true;
+  // Review21: a far-future createdAt (clock skew / corrupt record)
+  // kept the item in the follow-up list until 8 days AFTER that
+  // future date — the badge never cleared. Same horizon rule as the
+  // dismissed-marker store above.
+  if (createdMs > nowMs + 24 * 60 * 60 * 1000) return false;
   return nowMs - createdMs <= HOMEWORK_FOLLOWUP_MAX_AGE_DAYS * 24 * 60 * 60 * 1000;
 }

@@ -104,6 +104,26 @@ export function normalizeEgyptianPhone(phone?: string | null): string {
 }
 
 /**
+ * Review21: is this a real dialable mobile number, or garbage that
+ * normalizeEgyptianPhone would dress up with a '+' ("123" -> "+123",
+ * "01312345678" -> "+01312345678")? Egyptian numbers must be a real
+ * mobile prefix (010/011/012/015); other countries must carry an
+ * explicit +/00 country code. A bare digit string is never assumed
+ * to already include a country code — phones are never invented.
+ */
+export function isPlausiblePhoneNumber(phone?: string | null): boolean {
+  if (!phone || isWhatsAppUsername(phone)) return false;
+  const raw = normalizeDigits(phone).trim();
+  if (!/^[+\d][\d\s().-]*$/.test(raw)) return false;
+  const normalized = normalizeEgyptianPhone(raw);
+  if (/^\+201[0125]\d{8}$/.test(normalized)) return true;
+  if (normalized.startsWith('+20')) return false; // Egyptian but not a mobile
+  // Explicit international (raw + or 00 prefix), 10-15 digits, no leading 0.
+  if ((raw.startsWith('+') || raw.startsWith('00')) && /^\+[1-9]\d{9,14}$/.test(normalized)) return true;
+  return false;
+}
+
+/**
  * Generates an indexable match key for a phone number.
  * Extracts the core Egyptian 10-digit number (e.g., 1012345678)
  * allowing 01012345678, +201012345678, and 00201012345678 to match seamlessly.
@@ -340,6 +360,11 @@ export function buildStandardizedContactProposal(
   const phoneKey = getPhoneMatchKey(phone);
   const formattedPhone = normalizeEgyptianPhone(phone);
   const ambiguityReasons: string[] = [];
+  // Review21: the same student twice is not siblings; two DISTINCT
+  // students sharing one English name (the three Judys) on one phone
+  // make "Judy & Judy's Mom" ambiguous — flag, never auto-rename.
+  const seenIds = new Set<string>();
+  students = students.filter(s => !s.id || (seenIds.has(s.id) ? false : (seenIds.add(s.id), true)));
 
   // Check English names
   const validStudentsWithEnglishNames: { student: Student; englishName: string }[] = [];
@@ -369,6 +394,12 @@ export function buildStandardizedContactProposal(
 
   const englishNames = validStudentsWithEnglishNames.map(x => x.englishName);
   const grades = validStudentsWithEnglishNames.map(x => x.student.grade);
+  if (new Set(englishNames.map(n => n.toLowerCase())).size !== englishNames.length) {
+    ambiguityReasons.push('يوجد أكثر من طالب بنفس الاسم الإنجليزي على نفس الرقم — راجع الاسم يدوياً قبل التوحيد.');
+  }
+  if (grades.some(g => !g || !String(g).trim())) {
+    ambiguityReasons.push('يوجد طالب بدون صف دراسي — اسم جهة الاتصال ناقص (Klasse) ويحتاج مراجعة.');
+  }
 
   // Build collective name phrase
   let namePhrase = '';
@@ -387,11 +418,13 @@ export function buildStandardizedContactProposal(
     }
   }
 
-  // Build class phrase
-  const classPhrase = joinKlasseDesignations(grades);
+  // Build class phrase — CrossB: no grade at all = no dangling
+  // "- Klasse" suffix (same fix buildStudentContactProposal got).
+  const hasAnyGrade = grades.some(g => g && String(g).trim());
+  const classPhrase = hasAnyGrade ? joinKlasseDesignations(grades) : '';
 
   // Full Standardized Name
-  const fullStandardizedName = `${namePhrase} - ${classPhrase}`;
+  const fullStandardizedName = classPhrase ? `${namePhrase} - ${classPhrase}` : namePhrase;
 
   // Check length (> 80 chars for Android contacts display)
   const isNameTooLong = fullStandardizedName.length > 80;
@@ -424,8 +457,8 @@ export function buildStandardizedContactProposal(
     const firstTwo = englishNames.slice(0, 2).join(' & ');
     const extraCount = englishNames.length - 2;
     const shortNamePart = extraCount > 0 ? `${firstTwo} +${extraCount}'s Mom` : `${firstTwo}'s Mom`;
-    const shortClassPart = joinKlasseDesignations(grades.slice(0, 2)) + (grades.length > 2 ? '...' : '');
-    shortDisplayName = `${shortNamePart} - ${shortClassPart}`;
+    const shortClassPart = hasAnyGrade ? joinKlasseDesignations(grades.slice(0, 2)) + (grades.length > 2 ? '...' : '') : '';
+    shortDisplayName = shortClassPart ? `${shortNamePart} - ${shortClassPart}` : shortNamePart;
   }
 
   return {
@@ -466,9 +499,12 @@ export interface StudentContactProposal {
  * Example: "Ahmed Ali - Klasse 4"
  */
 export function buildStudentContactProposal(student: Student): StudentContactProposal {
-  const enName = getStudentEnglishName(student) || cleanEnglishName(student.name);
-  const klasseLabel = formatKlasseName(student.grade);
-  const standardizedName = `${enName} - ${klasseLabel}`;
+  // Review21: no English name stored = keep the student's own name
+  // as-is (cleanEnglishName strips Arabic to ''/raw); no grade = no
+  // dangling "- Klasse" suffix.
+  const enName = getStudentEnglishName(student) || (student.name || '').trim();
+  const klasseLabel = student.grade ? formatKlasseName(student.grade) : '';
+  const standardizedName = klasseLabel ? `${enName} - ${klasseLabel}` : enName;
   const formattedPhone = normalizeEgyptianPhone(student.studentPhone || student.phone);
   return {
     standardizedName,

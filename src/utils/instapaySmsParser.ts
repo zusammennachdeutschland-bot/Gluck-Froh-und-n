@@ -134,7 +134,10 @@ export function parseAmountText(raw: string | undefined | null): number | null {
   return Math.round(value * 100) / 100;
 }
 
-const AMOUNT_RE = /بمبلغ\s*([0-9٠-٩۰-۹][0-9٠-٩۰-۹,.,]*)\s*جم/;
+// Review21: Arabic thousands (٬) / decimal (٫) separators belong in
+// the capture too — parseAmountText already understands them, but the
+// regex stopped before them and the whole transfer failed to parse.
+const AMOUNT_RE = /بمبلغ\s*([0-9٠-٩۰-۹][0-9٠-٩۰-۹,.,٬٫]*)\s*جم/;
 const SENDER_NAME_RE = /من\s+(.+?)\s+برقم مرجعي/;
 const REFERENCE_RE = /برقم مرجعي\s*([A-Za-z0-9]+)/;
 const DATE_RE = /بتاريخ\s*(\d{2})-(\d{2})-(\d{4})\s+(\d{2}):(\d{2})/;
@@ -143,7 +146,14 @@ const ACCOUNT_LAST4_RE = /المنتهي بـ\s*\*+\s*(\d{4})/;
 function messageDateToIso(match: RegExpMatchArray | null, fallbackMs: number): string {
   if (match) {
     const [, dd, mm, yyyy, hh, min] = match;
-    return `${yyyy}-${mm}-${dd}T${hh}:${min}:00`;
+    // Review21: an impossible date (99-99-2026) must not be stored as
+    // a bogus ISO string — fall back to the receive time.
+    const probe = new Date(Number(yyyy), Number(mm) - 1, Number(dd), Number(hh), Number(min));
+    if (probe.getFullYear() === Number(yyyy) && probe.getMonth() === Number(mm) - 1
+      && probe.getDate() === Number(dd) && probe.getHours() === Number(hh)
+      && probe.getMinutes() === Number(min)) {
+      return `${yyyy}-${mm}-${dd}T${hh}:${min}:00`;
+    }
   }
   const d = new Date(fallbackMs);
   const pad = (n: number) => String(n).padStart(2, '0');

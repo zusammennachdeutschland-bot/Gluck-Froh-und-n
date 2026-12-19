@@ -7,6 +7,10 @@ const RETENTION_PERIOD_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 
 class SyncHistoryService {
   private inMemoryCache: SyncHistoryEntry[] | null = null;
+  // R21-sync: a failed load must never let addEntry persist its
+  // single-entry view over the unread stored history (same fail-closed
+  // rule as the outgoing event queue, R19-19).
+  private loadFailed = false;
   // R17-36: every read-modify-write runs through one chain. Two
   // concurrent cycles both computed `updated` from the same snapshot
   // and the second write silently dropped the first entry; a clear
@@ -54,9 +58,11 @@ class SyncHistoryService {
       records = records || [];
       const pruned = this.pruneRecords(records);
       this.inMemoryCache = pruned;
+      this.loadFailed = false;
       return pruned;
     } catch (err) {
       console.warn('[SyncHistoryService] Failed to load history:', err);
+      this.loadFailed = true;
       return [];
     }
   }
@@ -117,6 +123,13 @@ class SyncHistoryService {
     const existingFiltered = existing.filter(item => item.id !== newEntry.id);
     const updated = [newEntry, ...existingFiltered];
     const pruned = this.pruneRecords(updated);
+    if (this.loadFailed) {
+      // Stored history unread — keep the new entry in memory only;
+      // persisting now would erase every stored entry. Next load
+      // retries (cache stays null).
+      console.warn('[SyncHistoryService] History unread; entry kept in memory, stored history untouched.');
+      return newEntry;
+    }
     this.inMemoryCache = pruned;
 
     try {
@@ -130,9 +143,20 @@ class SyncHistoryService {
 
   public async clearHistory(): Promise<void> {
     return this.runExclusive(async () => {
+      // CROSS A: fail-closed like addEntry — if the remove fails,
+      // the stored history is still there, so the cache must not
+      // pretend it is empty (the next add would persist its
+      // single-entry view over the unread stored history).
+      try {
+        await storage.removeItem(SYNC_HISTORY_STORAGE_KEY);
+        await storage.removeItem('dl_sync_history');
+      } catch (err) {
+        this.inMemoryCache = null;
+        this.loadFailed = true;
+        throw err;
+      }
       this.inMemoryCache = [];
-      await storage.removeItem(SYNC_HISTORY_STORAGE_KEY);
-      await storage.removeItem('dl_sync_history');
+      this.loadFailed = false;
     });
   }
 
@@ -144,7 +168,12 @@ class SyncHistoryService {
     // Filter valid records, deduplicate by ID, sort by descending timestamp, and cap at MAX_HISTORY_RECORDS
     return records
       .filter(r => {
-        if (!r || typeof r.timestamp !== 'number' || r.timestamp < cutoffTime) {
+        // R21-sync: NaN timestamps passed `timestamp < cutoff` (false)
+        // and poisoned the sort; Infinity never aged out.
+        // CROSS A: a far-future timestamp never ages out and pins
+        // itself at the top of the history forever.
+        if (!r || typeof r.timestamp !== 'number' || !Number.isFinite(r.timestamp)
+          || r.timestamp < cutoffTime || r.timestamp > now + 5 * 60 * 1000) {
           return false;
         }
         const recordId = r.id || `hist_${r.timestamp}`;

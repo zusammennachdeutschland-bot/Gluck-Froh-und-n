@@ -19,8 +19,8 @@ const read = (p: string) => fs.readFileSync(path.resolve(process.cwd(), p), 'utf
 
 // 8: paired part of a two-part lesson is found identifier-backed only.
 const rec = (over: any) => ({ id: 'r1', title: 'x', ...over });
-const part1 = rec({ id: 'p1', pairedRecordingId: 'p2', detectedPartSlot: 'part1' });
-const part2 = rec({ id: 'p2', detectedPartSlot: 'part2' });
+const part1 = rec({ id: 'p1', pairedRecordingId: 'p2', detectedPartSlot: 'part1', startDatetime: '2026-12-18T10:00:00' });
+const part2 = rec({ id: 'p2', detectedPartSlot: 'part2', startDatetime: '2026-12-18T10:45:00' });
 assert.equal(findPairedGrainRecording([part1, part2], part1, { id: 'L1' })?.id, 'p2');
 assert.equal(findPairedGrainRecording([part1, part2], part2, { id: 'L1' })?.id, 'p1');
 const sameLessonPart2 = rec({

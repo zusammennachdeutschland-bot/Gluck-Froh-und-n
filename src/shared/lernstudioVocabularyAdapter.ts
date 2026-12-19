@@ -135,6 +135,12 @@ export function partitionSaveableSetItems(items: LernstudioItem[]): {
   const validItems: LernstudioItem[] = [];
   let droppedCount = 0;
   let englishOnlyCount = 0;
+  // Review21: exact duplicates (same article+German+meaning) saved
+  // from the editor/AI draft became ambiguous game/homework choices
+  // judged by id. Import already collapses them; save does too now,
+  // counted in droppedCount so the confirm names them. Homonyms
+  // (der See / die See, different meaning) are kept.
+  const seenContent = new Set<string>();
   for (const item of Array.isArray(items) ? items : []) {
     const hasGerman = Boolean(item?.german?.trim());
     const hasArabic = Boolean(item?.arabic?.trim());
@@ -143,6 +149,26 @@ export function partitionSaveableSetItems(items: LernstudioItem[]): {
       droppedCount += 1;
       continue;
     }
+    const printedArticle = item.german.match(/^(der|die|das)\b/i)?.[1].toLowerCase() ?? '';
+    const dupArticle = printedArticle || String(item.article || '').toLowerCase().trim();
+    // CrossC: "die Katze" vs "Katze" (article field die) is the same
+    // item — key on the bare noun. Meaning keys on BOTH languages so
+    // an arabic+english item is not collapsed into an english-only
+    // twin (losing the arabic) or vice versa.
+    const bareGerman = item.german
+      .trim()
+      .replace(/^(der|die|das)\s+/i, '')
+      .toLowerCase();
+    const dupKey = `${dupArticle}␞${bareGerman}␞${(item.arabic || '').trim().toLowerCase()}␞${(
+      item.english || ''
+    )
+      .trim()
+      .toLowerCase()}`;
+    if (seenContent.has(dupKey)) {
+      droppedCount += 1;
+      continue;
+    }
+    seenContent.add(dupKey);
     if (!hasArabic && hasEnglish) englishOnlyCount += 1;
     validItems.push(item);
   }

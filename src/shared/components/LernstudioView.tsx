@@ -847,13 +847,16 @@ export const LernstudioView: React.FC<Props> = ({
       else if (v.level === 'A2') a2++;
       else b1++;
     }
-    return { total: ALL_VERBS.length, a1, a2, b1 };
+    // Review21: program caps at A2 — B1 verbs are not selectable, so
+    // the displayed library total is A1+A2 only.
+    return { total: a1 + a2, a1, a2, b1 };
   }, []);
 
   const filteredVerbs = useMemo(
     () =>
       filterVerbs({
-        levels: verbLevelFilter === 'all' ? undefined : [verbLevelFilter],
+        // Review21: 'all' means A1-A2 (the A2 cap), never B1.
+        levels: verbLevelFilter === 'all' ? (['A1', 'A2'] as VerbLevel[]) : [verbLevelFilter],
         classifications: verbClassFilter === 'all' ? undefined : [verbClassFilter],
         topics: verbTopicFilter === 'all' ? undefined : [verbTopicFilter],
         searchQuery: verbSearch
@@ -895,7 +898,13 @@ export const LernstudioView: React.FC<Props> = ({
   const filteredVerbGroups = useMemo(() => {
     const q = normalizeSearchText(verbGroupSearch);
     const combined: VerbGroupDefinition[] = [...customVerbGroups, ...BUILTIN_VERB_GROUPS];
+    // Review21: a B1-only group (e.g. B1 Grundverben) is above the A2
+    // cap and must not be offered for play/homework/set creation.
+    const cappedVerbIds = new Set(
+      ALL_VERBS.filter((v) => v.level === 'A1' || v.level === 'A2').map((v) => v.id)
+    );
     return combined.filter((g) => {
+      if (!g.verbIds.some((id) => cappedVerbIds.has(id))) return false;
       if (verbGroupCategoryFilter !== 'all' && g.category !== verbGroupCategoryFilter) return false;
       if (!q) return true;
       return (
@@ -2920,7 +2929,7 @@ export const LernstudioView: React.FC<Props> = ({
           </div>
         ))}
 
-        {/* TAB 2: UNIFIED GERMAN VERB LIBRARY (2,206 VERBS: A1-B1) */}
+        {/* TAB 2: UNIFIED GERMAN VERB LIBRARY (A1-A2, program cap) */}
         {hubSection === 'verb_library' && (
           <div className="space-y-3">
             {/* Level Stats & Filter Bar */}
@@ -3252,7 +3261,7 @@ export const LernstudioView: React.FC<Props> = ({
                 <div className="flex flex-wrap items-center gap-1.5 text-xs font-bold">
                   {([
                     { id: 'all', label: language === 'ar' ? 'الكل' : 'All' },
-                    { id: 'cefr', label: 'CEFR (A1-B1)' },
+                    { id: 'cefr', label: 'CEFR (A1-A2)' },
                     { id: 'grammar', label: language === 'ar' ? 'قواعد الأفعال' : 'Grammar' },
                     { id: 'topic', label: language === 'ar' ? 'الموضوعات' : 'Topics' },
                     { id: 'custom', label: language === 'ar' ? `مجموعات المعلمين (${customVerbGroups.length})` : `Custom (${customVerbGroups.length})` }

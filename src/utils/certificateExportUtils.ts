@@ -59,10 +59,23 @@ export interface ExportCertificateOptions {
  */
 export function dataUrlToBlob(dataUrl: string): Blob {
   try {
-    const arr = dataUrl.split(',');
-    const mimeMatch = arr[0].match(/:(.*?);/);
-    const mime = mimeMatch ? mimeMatch[1] : 'application/octet-stream';
-    const bstr = atob(arr[1] || '');
+    const comma = dataUrl.indexOf(',');
+    if (comma < 0) throw new Error('Invalid data URL');
+    const header = dataUrl.slice(0, comma);
+    const payload = dataUrl.slice(comma + 1);
+    const mimeMatch = header.match(/^data:([^;,]*)/i);
+    const mime = (mimeMatch && mimeMatch[1]) || 'application/octet-stream';
+    // Review21: non-base64 data URLs were atob()'d into an empty blob
+    // and callers reported a successful download of a 0-byte file.
+    // CrossC: ";base64" need not be last (";base64;charset=utf-8"),
+    // and an empty payload is still a 0-byte "success" — throw.
+    if (!/;base64(?:;|$)/i.test(header.trim())) {
+      const text = decodeURIComponent(payload);
+      if (!text) throw new Error('Invalid data URL');
+      return new Blob([text], { type: mime });
+    }
+    if (!payload.trim()) throw new Error('Invalid data URL');
+    const bstr = atob(payload);
     let n = bstr.length;
     const u8arr = new Uint8Array(n);
     while (n--) {
@@ -70,9 +83,45 @@ export function dataUrlToBlob(dataUrl: string): Blob {
     }
     return new Blob([u8arr], { type: mime });
   } catch (err) {
+    // Review21: never hand back an empty blob as if it were the file —
+    // a failed conversion must fail the export, not save 0 bytes.
     console.error('Error converting dataUrl to Blob:', err);
-    return new Blob([], { type: 'application/octet-stream' });
+    throw err instanceof Error ? err : new Error('Invalid data URL');
   }
+}
+
+/**
+ * Review21: one filename sanitizer for every certificate export.
+ * Recipient/title text carried path separators (share path), control
+ * chars, trailing dots/spaces (Windows), reserved device names and
+ * Arabic titles long enough to exceed the 255-byte filename limit —
+ * the native write then failed (or wrote into a subfolder).
+ */
+export function sanitizeCertificateFilename(raw: string, ext: string): string {
+  // CrossC: the extension was trusted raw — an ext carrying "/" (via
+  // saveFileToNativeFolder's filename parsing) reintroduced a path.
+  const cleanExt =
+    String(ext || '')
+      .replace(/^\./, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, '')
+      .slice(0, 10) || 'bin';
+  let base = String(raw || 'Certificate')
+    .replace(/[/\\?%*:|"<>\u0000-\u001F\u007F]/g, '_')
+    .replace(/\s+/g, '_')
+    .replace(/[. _]+$/g, '')
+    .replace(/^\.+/, '');
+  if (!base) base = 'Certificate';
+  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(base)) base = `${base}_cert`;
+  // Cap by UTF-8 bytes (Arabic = 2 bytes/char), keeping the extension.
+  const enc = new TextEncoder();
+  const budget = 200 - cleanExt.length - 1;
+  while (enc.encode(base).length > budget && base.length > 1) {
+    // CrossC: drop a whole code point — slice(0,-1) could split a
+    // surrogate pair (emoji in a long title) leaving a lone surrogate.
+    base = [...base].slice(0, -1).join('').replace(/[. ]+$/g, '');
+  }
+  return `${base}.${cleanExt}`;
 }
 
 /**
@@ -156,6 +205,8 @@ export async function saveFileToNativeFolder(
     return { success: false, path: '' };
   }
 
+  // Review21: filename is a path segment, never a path.
+  filename = sanitizeCertificateFilename(filename.replace(/\.[^.]*$/, ''), (filename.match(/\.([^.]*)$/)?.[1] || 'bin'));
   const cleanBase64 = base64Data.includes(',') ? base64Data.split(',')[1] : base64Data;
   const folderInfo = await ensureCertificatesFolderExists();
 
@@ -380,25 +431,18 @@ export async function renderCertificateToCanvas(
         // Wait for all images inside to load
         const images = Array.from(tempContainer.querySelectorAll('img'));
         if (images.length > 0) {
-          await Promise.all(
-            images.map(
-              img =>
-                new Promise(res => {
-                  if (img.complete) return res(true);
-                  // Review20 fix26 #5: clear handlers + timer on settle
-                  // instead of leaking them on the detached container.
-                  const done = () => {
-                    clearTimeout(timer);
-                    img.onload = null;
-                    img.onerror = null;
-                    res(true);
-                  };
-                  const timer = setTimeout(done, 2500);
-                  img.onload = done;
-                  img.onerror = done;
-                })
-            )
-          );
+          // Review21: poll until each image actually has pixels. The
+          // crest <img> swaps webp -> png on error; the old one-shot
+          // onload/onerror wait settled on the webp error and captured
+          // before the png logo arrived (PDF without the logo), and a
+          // broken image is `complete` with naturalWidth 0.
+          const deadline = Date.now() + 2500;
+          await Promise.all(images.map(async img => {
+            while (Date.now() < deadline) {
+              if (img.complete && img.naturalWidth > 0) return;
+              await new Promise(res => setTimeout(res, 60));
+            }
+          }));
         }
 
         elementToCapture = (tempContainer.firstElementChild as HTMLElement) || tempContainer;
@@ -528,7 +572,7 @@ export async function exportCertificateAsImage(
     const mimeType = format === 'jpeg' ? 'image/jpeg' : 'image/png';
     const dataUrl = canvas.toDataURL(mimeType, 0.98);
     const ext = format === 'jpeg' ? 'jpg' : 'png';
-    const safeFilename = `${filename.replace(/[/\\?%*:|"<>]/g, '_')}.${ext}`;
+    const safeFilename = sanitizeCertificateFilename(filename, ext);
 
     const studentName = typeof target === 'object' && !(target instanceof HTMLElement)
       ? (target.recipientName || target.studentName || '')
@@ -586,7 +630,7 @@ export async function exportCertificateAsPdf(
     const pageHeight = pdf.internal.pageSize.getHeight();
     pdf.addImage(imgData, 'JPEG', 0, 0, pageWidth, pageHeight, undefined, 'FAST');
 
-    const safeFilename = `${filename.replace(/[/\\?%*:|"<>]/g, '_')}.pdf`;
+    const safeFilename = sanitizeCertificateFilename(filename, 'pdf');
     const pdfBase64 = pdf.output('datauristring');
 
     const studentName = typeof target === 'object' && !(target instanceof HTMLElement)
@@ -710,7 +754,9 @@ export async function saveAllCertificatesToPhoneFolder(
     const cert = certificatesList[i];
     const recipient = nonEmptyCertText(cert.recipientName, nonEmptyCertText(cert.studentName, 'Student'));
     const title = nonEmptyCertText(cert.courseOrLevelTitle, nonEmptyCertText(cert.title, 'Certificate'));
-    const filename = `${recipient}_${title}_${cert.id.slice(-4)}`.replace(/\s+/g, '_');
+    // Review21: a legacy cert without id crashed the WHOLE batch here
+    // (outside the per-cert try) after earlier certs were saved.
+    const filename = `${recipient}_${title}_${String(cert.id || '').slice(-4)}`.replace(/\s+/g, '_');
 
     if (onProgress) {
       onProgress(i + 1, certificatesList.length, recipient);
@@ -795,7 +841,7 @@ export async function shareCertificate(
       const imgData = canvas.toDataURL('image/jpeg', 0.96);
       const pdf = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
       pdf.addImage(imgData, 'JPEG', 0, 0, pdf.internal.pageSize.getWidth(), pdf.internal.pageSize.getHeight(), undefined, 'FAST');
-      const safeFilename = `${safeBase}.pdf`;
+      const safeFilename = sanitizeCertificateFilename(safeBase, 'pdf');
       const pdfDataUri = pdf.output('datauristring');
 
       const reg = await saveToPhoneSubfolderAndRegister({
@@ -826,7 +872,7 @@ export async function shareCertificate(
     } else {
       const canvas = await renderCertificateToCanvas(target, undefined, elementId);
       const dataUrl = canvas.toDataURL('image/png', 0.95);
-      const safeFilename = `${safeBase}.png`;
+      const safeFilename = sanitizeCertificateFilename(safeBase, 'png');
 
       const reg = await saveToPhoneSubfolderAndRegister({
         title: `شهادة: ${title} - ${recipientName}`,
@@ -907,7 +953,7 @@ export async function sendCertificateWhatsApp(
     message = `🎓 *Herzlichen Glückwunsch ${recipientName}!* 🎉\n\nDu hast erfolgreich das Zertifikat *"${title}"* erhalten. 🌟\n\nBeste Grüße und weiterhin viel Erfolg,\n*${teacherName}*`;
   }
 
-  const safeFilename = `Zertifikat_${recipientName.replace(/[/\\?%*:|"<> ]/g, '_')}.png`;
+  const safeFilename = sanitizeCertificateFilename(`Zertifikat_${recipientName}`, 'png');
 
   try {
     // 1. Render certificate to high-res Master A4 canvas

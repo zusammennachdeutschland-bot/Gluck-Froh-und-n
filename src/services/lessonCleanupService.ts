@@ -238,10 +238,11 @@ export function isTombstonedLessonStillPrunable(
 ): boolean {
   if (!lesson || !lesson.id) return true;
   if (lesson.deleted) return true;
-  const dateStr = typeof lesson.date === 'string' ? lesson.date : '';
-  // L5: a lesson with no (or no parseable) date cannot be placed in any
-  // window — it is protected from pruning, so it is not still prunable.
-  if (!/^\d{4}-\d{2}-\d{2}/.test(dateStr)) return false;
+  // Review21: regex alone accepted impossible dates (2026-02-31,
+  // 2026-13-01) and string comparison then pruned them as future/
+  // historical. Only a real calendar date places a lesson in a window.
+  const dateStr = normalizeDateToISO(typeof lesson.date === 'string' ? lesson.date : '');
+  if (!dateStr) return false;
   const today = new Date(referenceDate);
   const fourteenDaysAhead = new Date(today);
   fourteenDaysAhead.setDate(today.getDate() + 14);
@@ -277,6 +278,11 @@ export function extractAutoLessonMetaFromId(id: string): { groupId: string; date
   if (!match) return null;
   const rawTime = match[3].padStart(4, '0');
   const normTime = `${rawTime.slice(0, 2)}:${rawTime.slice(2, 4)}`;
+  // CROSS A: an impossible date/time encoded in the id (2027-02-31,
+  // 9999) is unparseable provenance — callers keep the tombstone for
+  // review instead of string-comparing it into a window.
+  if (normalizeDateToISO(match[2]) !== match[2]
+    || Number(rawTime.slice(0, 2)) > 23 || Number(rawTime.slice(2, 4)) > 59) return null;
   return {
     groupId: match[1],
     date: match[2],
@@ -741,7 +747,7 @@ export function analyzeLessonCleanup(
   const futureBloatToPrune: Lesson[] = [];
   let futureProtectedCount = 0;
 
-  const activeStudents = (students || []).filter((s) => s.status !== 'archived');
+  const activeStudents = (students || []).filter((s) => !s.deleted && s.status !== 'archived'); // Review21: deleted = archived rule
 
   // Pre-calculate student balances before cleanup using Glück's canonical due payment calculator
   let preUnpaidBalancesTotal = 0;
@@ -771,12 +777,14 @@ export function analyzeLessonCleanup(
   lessons.forEach((l) => {
     if (l.deleted) return;
 
-    const lessonDate = l.date;
+    // Review21: normalize + validate the calendar date (see
+    // isTombstonedLessonStillPrunable) — 2026-02-31 is dateless here.
+    const lessonDate = normalizeDateToISO(typeof l.date === 'string' ? l.date : '');
 
     // L5: a lesson with no (or no parseable) date cannot be placed in any
     // window — the old string comparison sorted '' as "historical", so a
     // dateless lesson could be pruned as 30+ days old. Protect it.
-    if (typeof lessonDate !== 'string' || !/^\d{4}-\d{2}-\d{2}/.test(lessonDate)) {
+    if (!lessonDate) {
       datelessProtectedCount++;
       return;
     }
@@ -1015,9 +1023,14 @@ export async function executeLessonCleanup(
   if (prunedLessons.length > 0) {
     try {
       const existingArchive = (await storage.getItem<Lesson[]>(PRUNED_LESSONS_BACKUP_KEY)) || [];
-      const existingIds = new Set(existingArchive.map((l) => l.id));
-      const newToArchive = prunedLessons.filter((l) => !existingIds.has(l.id));
-      const combinedArchive = [...existingArchive, ...newToArchive];
+      // Review21: a re-pruned lesson (restored, worked on, pruned
+      // again) must archive its CURRENT row — keeping the first
+      // archived copy silently lost the newer report/notes.
+      const prunedById = new Map(prunedLessons.map((l) => [l.id, l]));
+      const combinedArchive = [
+        ...existingArchive.map((l) => prunedById.get(l.id) || l),
+        ...prunedLessons.filter((l) => !existingArchive.some((a) => a.id === l.id)),
+      ];
       // M15 (review 2026-12-06): the old .slice(-1000) silently dropped
       // the OLDEST archived lessons once the archive hit 1,000 items —
       // the very lessons the teacher is most likely to need back. The
@@ -1052,7 +1065,8 @@ export async function executeLessonCleanup(
   return {
     cleanedLessons,
     prunedLessons,
-    prunedCount: prunableIds.size,
+    // Review21: actual rows pruned, not stale analysis id count.
+    prunedCount: prunedLessons.length,
     backupArchiveKey: PRUNED_LESSONS_BACKUP_KEY
   };
 }

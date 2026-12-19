@@ -112,6 +112,11 @@ export function applySetItemGermanEdit(
         verbEntry: undefined
       };
     }
+    // Review21: switching TO verb kept the noun's article — the item
+    // then drilled der/die/das for a verb.
+    if (updates.wordType === 'verb' && item.wordType !== 'verb') {
+      return { ...item, ...updates, article: updates.article ?? undefined };
+    }
     return { ...item, ...updates };
   }
   const german = updates.german.trim();
@@ -188,13 +193,19 @@ export function applySetItemGermanEdit(
             verbId: verbMatch.id,
             conjugation: { ...verbMatch.praesens },
             classifications: [...verbMatch.classifications],
-            separablePrefix: verbMatch.separablePrefix
+            separablePrefix: verbMatch.separablePrefix,
+            // Review21: the OLD verb's preposition (warten auf) must
+            // not ride onto the new verb (gehen) — take the new
+            // verb's own, or none. Explicit updates still win below.
+            preposition: verbMatch.preposition,
+            prepositionCase: verbMatch.prepositionCase
           }
         : {
             verbId: undefined,
             conjugation: { ...EMPTY_CONJUGATION },
             classifications: undefined,
-            separablePrefix: undefined
+            separablePrefix: undefined,
+            preposition: undefined
           }
       : {
           // Non-verb: no verb identity may ride along either.

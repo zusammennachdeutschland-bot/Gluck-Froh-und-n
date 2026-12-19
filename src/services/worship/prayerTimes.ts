@@ -42,6 +42,7 @@ export interface EgyptianCity {
 export const EGYPTIAN_CITIES: readonly EgyptianCity[] = [
   { id: 'cairo', nameAr: 'القاهرة', nameEn: 'Cairo', latitude: 30.0444, longitude: 31.2357 },
   { id: 'giza', nameAr: 'الجيزة', nameEn: 'Giza', latitude: 30.0131, longitude: 31.2089 },
+  { id: 'manial-shiha', nameAr: 'منيل شيحة', nameEn: 'Manial Shiha', latitude: 29.953, longitude: 31.2396 },
   { id: 'alexandria', nameAr: 'الإسكندرية', nameEn: 'Alexandria', latitude: 31.2001, longitude: 29.9187 },
   { id: 'port-said', nameAr: 'بورسعيد', nameEn: 'Port Said', latitude: 31.2653, longitude: 32.3019 },
   { id: 'suez', nameAr: 'السويس', nameEn: 'Suez', latitude: 29.9668, longitude: 32.5498 },

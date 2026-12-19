@@ -1,5 +1,5 @@
 import { Group, Student } from '../types';
-import { isDateMatchingGroupRecurrence } from './scheduleUtils';
+import { getGroupScheduleSlots, isDateMatchingGroupRecurrence } from './scheduleUtils';
 import { parseTime } from './timeUtils';
 import { normalizeDigits } from './phoneUtils';
 
@@ -52,59 +52,65 @@ function timeToMinutes(timeStr?: string): number {
   return parseTime(timeStr);
 }
 
+// Review21: ONE slot source — getGroupScheduleSlots precedence
+// (schedules > scheduleDays+scheduleDayTimes), the same slots the
+// generator/projector use. The old OR-of-every-field check kept a
+// group "current"/filterable on a day removed from `schedules` when
+// a stale scheduleDays/scheduleDayTimes copy still named it.
+// scheduleDayTimes-only legacy groups (no canonical slots) keep the
+// old fallback.
+function canonicalSlots(group: Group): Array<{ day: string; time: string }> {
+  // Review21 integrator + CROSS A: getGroupScheduleSlots invents a
+  // 17:00 default for day-only groups — that phantom evening slot
+  // made a no-time group pass the "evening" filter / current pick.
+  // Keep its day normalization + precedence, but a slot time only
+  // exists when the group actually stores one (slot, dayTimes, or
+  // scheduleTime). A scheduleDayTimes-only legacy group (no
+  // scheduleDays) must still yield its slots.
+  const rawSchedules = (group.schedules && group.schedules.length > 0)
+    ? group.schedules
+    : (Array.isArray((group as any).scheduleSlots) && (group as any).scheduleSlots.length > 0)
+      ? (group as any).scheduleSlots
+      : null;
+  if (rawSchedules) {
+    const slots = getGroupScheduleSlots(group as any);
+    return slots.map((slot, idx) => ({
+      day: slot.day,
+      time: String(rawSchedules[idx]?.time || group.scheduleTime || ''),
+    }));
+  }
+  const dayTimes = group.scheduleDayTimes || {};
+  if (group.scheduleDays && group.scheduleDays.length > 0) {
+    const slots = getGroupScheduleSlots(group as any);
+    return slots.map((slot, idx) => ({
+      day: slot.day,
+      time: String(dayTimes[slot.day as keyof typeof dayTimes]
+        || dayTimes[group.scheduleDays![idx] as keyof typeof dayTimes]
+        || group.scheduleTime || ''),
+    }));
+  }
+  return Object.entries(dayTimes)
+    .filter(([, time]) => Boolean(time))
+    .map(([day, time]) => ({ day, time: String(time) }));
+}
+
 function groupHasDay(group: Group, dayKey: string): boolean {
   if (!group || group.deleted || group.status === 'archived') return false;
-
-  // 1. Check schedules array
-  if (Array.isArray(group.schedules) && group.schedules.length > 0) {
-    const hasMatch = group.schedules.some((s) => dayValueMatchesDayKey(s.day, dayKey));
-    if (hasMatch) return true;
-  }
-
-  // 2. Check scheduleDays
-  if (Array.isArray(group.scheduleDays) && group.scheduleDays.length > 0) {
-    const hasMatch = group.scheduleDays.some((sd) => dayValueMatchesDayKey(sd, dayKey));
-    if (hasMatch) return true;
-  }
-
-  // 3. Check scheduleDayTimes
-  if (group.scheduleDayTimes && typeof group.scheduleDayTimes === 'object') {
-    const keys = Object.keys(group.scheduleDayTimes);
-    const hasMatch = keys.some((k) => dayValueMatchesDayKey(k, dayKey));
-    if (hasMatch) return true;
-  }
-
-  return false;
+  return canonicalSlots(group).some((s) => dayValueMatchesDayKey(s.day, dayKey));
 }
 
 /** S8-137: ALL of the group's slots that day, not just the first. */
 function getGroupDayTimesMinutes(group: Group, dayKey: string): number[] {
   const times: number[] = [];
-  if (group.schedules && group.schedules.length > 0) {
-    for (const s of group.schedules) {
-      if (s.time && dayValueMatchesDayKey(s.day, dayKey)) {
-        const mins = timeToMinutes(s.time);
-        if (mins >= 0) times.push(mins);
-      }
-    }
-    if (times.length > 0) return times;
+  for (const s of canonicalSlots(group)) {
+    if (!dayValueMatchesDayKey(s.day, dayKey)) continue;
+    const mins = timeToMinutes(s.time);
+    if (mins >= 0) times.push(mins);
   }
-
-  if (group.scheduleDayTimes) {
-    for (const key of Object.keys(group.scheduleDayTimes)) {
-      if (dayValueMatchesDayKey(key, dayKey) && group.scheduleDayTimes[key]) {
-        const mins = timeToMinutes(group.scheduleDayTimes[key]);
-        if (mins >= 0) times.push(mins);
-      }
-    }
-    if (times.length > 0) return times;
-  }
-
-  if (group.scheduleTime) {
+  if (times.length === 0 && canonicalSlots(group).length === 0 && group.scheduleTime) {
     const mins = timeToMinutes(group.scheduleTime);
     if (mins >= 0) times.push(mins);
   }
-
   return times;
 }
 
@@ -161,22 +167,14 @@ export function detectCurrentScheduledGroup(
 /** Every slot time the group has on any day (minutes since midnight). */
 function getAllGroupTimesMinutes(group: Group): number[] {
   const times: number[] = [];
-  if (group.schedules && group.schedules.length > 0) {
-    for (const s of group.schedules) {
-      const mins = timeToMinutes(s.time);
-      if (mins >= 0) times.push(mins);
-    }
-    if (times.length > 0) return times;
+  for (const s of canonicalSlots(group)) {
+    const mins = timeToMinutes(s.time);
+    if (mins >= 0) times.push(mins);
   }
-  if (group.scheduleDayTimes) {
-    for (const key of Object.keys(group.scheduleDayTimes)) {
-      const mins = timeToMinutes(group.scheduleDayTimes[key]);
-      if (mins >= 0) times.push(mins);
-    }
-    if (times.length > 0) return times;
+  if (times.length === 0 && canonicalSlots(group).length === 0) {
+    const mins = timeToMinutes(group.scheduleTime);
+    if (mins >= 0) times.push(mins);
   }
-  const mins = timeToMinutes(group.scheduleTime);
-  if (mins >= 0) times.push(mins);
   return times;
 }
 
@@ -193,7 +191,7 @@ export function filterGroupsByDayAndTime(
       if (!groupHasDay(g, filterDay)) return false;
     }
 
-    // Time filter ('morning': 8-12, 'afternoon': 12-17, 'evening': 17+)
+    // Time filter ('morning': before 12, 'afternoon': 12-17, 'evening': 17+)
     // Review19 #33: (a) a group with NO slot in the chosen range must
     // not pass — the old code skipped the check when no time matched
     // today, so "evening" listed morning groups from other days;
@@ -206,7 +204,8 @@ export function filterGroupsByDayAndTime(
         : getAllGroupTimesMinutes(g);
       const inRange = candidateMinutes.some((mins) => {
         const hours = mins / 60;
-        if (filterTime === 'morning') return hours >= 8 && hours < 12;
+        // Review21: a 07:30 lesson (Abdullah/Yemna Fridays) fell in NO bucket.
+        if (filterTime === 'morning') return hours < 12;
         if (filterTime === 'afternoon') return hours >= 12 && hours < 17;
         if (filterTime === 'evening') return hours >= 17;
         return true;

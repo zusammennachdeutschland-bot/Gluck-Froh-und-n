@@ -420,6 +420,25 @@ export class TeacherCommandInbox {
             this.markDecided(cmd.id, 'failed', { ok: false, message: 'already claimed by another device' });
             return;
           }
+          // Review21 team11: re-validate the CLAIMED doc, not only the
+          // pre-claim re-read. The claim transaction reads fresh, so a
+          // command that expired (or was otherwise invalidated) between
+          // the re-read and the claim must not execute from the stale
+          // validation. claimed -> failed is an allowed transition.
+          // (The validator requires status 'pending'; the claim already
+          // moved the stored doc to 'claimed', so validate the claimed
+          // copy as the pending doc it was claimed from.)
+          const claimedValidation = validateTeacherCommand({ ...claimed, status: 'pending' });
+          if (!claimedValidation.ok) {
+            const message = claimedValidation.reason === 'expired'
+              ? 'expired'
+              : `invalid command: ${claimedValidation.reason}`;
+            this.markDecided(cmd.id, 'failed', { ok: false, message });
+            try {
+              await this.opts.store.updateStatus(cmd.id, 'failed', { ok: false, message });
+            } catch {}
+            return;
+          }
           toExecute = claimed;
         } catch (err: any) {
           // army22: a claim whose outcome is UNKNOWN (network) may
@@ -495,8 +514,24 @@ export class TeacherCommandInbox {
           this.emit();
           return;
         }
-      } catch {
-        // Old rules/offline: fall through to the plain write-back.
+      } catch (err: any) {
+        // Review21 team11 (mirror of approve's army22 guard): only a
+        // rules denial (old rules without 'claimed') may fall through
+        // to the plain write-back. An unknown-outcome claim failure
+        // must NOT mark the command rejected: the claim may not have
+        // landed, another device may be executing it right now, and
+        // the write-back transaction would flip its 'claimed' doc to
+        // 'rejected' — an applied command recorded as rejected. Leave
+        // it undecided; the next snapshot re-delivers the card.
+        const code = String(err?.code || '');
+        if (!code.includes('permission-denied') && !code.includes('PERMISSION_DENIED')) {
+          console.warn('[teacherCommands] reject claim outcome unknown, not rejecting:', cmd.id, err);
+          this.executedIds.delete(cmd.id);
+          this.busy = false;
+          this.emit();
+          return;
+        }
+        // Old rules: fall through to the plain write-back.
       }
     }
     this.markDecided(cmd.id, 'rejected', { ok: false, message: 'rejected by teacher' });

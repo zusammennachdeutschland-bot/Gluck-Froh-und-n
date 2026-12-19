@@ -56,8 +56,10 @@ assert.equal(resolveStudentWhatsAppContact({ studentPhone: '01112345678' } as an
 ok('#24 parent-only contact');
 
 // #26/#10 invite links
+// Review21: ZapFast on PC is the desired opener (Abdo confirmed
+// 2026-12-18) — group invites emit whatsapp://chat?code=, not WhatsApp Web.
 assert.equal(buildWhatsAppGroupUrl('https://chat.whatsapp.com/invite/AbCdEfGh12345678', { externalApp: true }),
-  'https://web.whatsapp.com/accept?code=AbCdEfGh12345678');
+  'whatsapp://chat?code=AbCdEfGh12345678');
 assert.equal(resolveGroupInviteLink('https://chat.whatsapp.com'), '');
 assert.equal(resolveGroupInviteLink('https://chat.whatsapp.com/invite/AbCdEfGh12345678'),
   'https://chat.whatsapp.com/invite/AbCdEfGh12345678');

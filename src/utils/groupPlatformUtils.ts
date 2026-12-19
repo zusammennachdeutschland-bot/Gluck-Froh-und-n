@@ -4,8 +4,17 @@ import type { Group } from '../types';
 export function detectMeetingLinkPlatform(url?: string | null): 'zoom' | 'meet' | null {
   const value = (url || '').trim().toLowerCase();
   if (!value) return null;
-  if (value.includes('meet.google.com')) return 'meet';
-  if (/(^|\.)zoom\.us(\/|$)/.test(value) || value.includes('zoom.us/')) return 'zoom';
+  // Review21: match the HOST, not a substring — "evil.com/zoom.us/j/1"
+  // and "evil.com/meet.google.com" are not Zoom/Meet links and must
+  // never be sent to parents as the meeting link.
+  let host = '';
+  try {
+    host = new URL(/^[a-z][a-z0-9+.-]*:\/\//.test(value) ? value : `https://${value}`).hostname;
+  } catch {
+    return null;
+  }
+  if (host === 'meet.google.com') return 'meet';
+  if (host === 'zoom.us' || host.endsWith('.zoom.us')) return 'zoom';
   return null;
 }
 
@@ -52,5 +61,7 @@ export function getGroupMeetingLink(group?: Partial<Group> | null): string {
   }
   if (detectMeetingLinkPlatform(zoomLink) === 'zoom') return zoomLink;
   if (detectMeetingLinkPlatform(meetLink) === 'zoom') return meetLink;
-  return zoomLink || meetLink;
+  // Review21: symmetric to R1-24 — a Zoom group never falls back to a
+  // stale Meet link either; no Zoom link yet means NO link.
+  return detectMeetingLinkPlatform(meetLink) === 'meet' ? zoomLink : (zoomLink || meetLink);
 }

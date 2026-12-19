@@ -242,7 +242,14 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
   );
   const customVerbGroups = useMemo(() => extractVerbGroupsFromLernstudioSets(sets), [sets]);
   const allVerbGroups = useMemo<VerbGroupDefinition[]>(
-    () => [...BUILTIN_VERB_GROUPS, ...customVerbGroups],
+    () =>
+      // Review21: B1-only groups are above the A2 cap — not offered.
+      [...BUILTIN_VERB_GROUPS, ...customVerbGroups].filter((g) =>
+        g.verbIds.some((id) => {
+          const v = ALL_VERBS.find((verb) => verb.id === id);
+          return v && (v.level === 'A1' || v.level === 'A2');
+        })
+      ),
     [customVerbGroups]
   );
 
@@ -846,17 +853,25 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
   };
 
   const resolvedSelectedVerbs = useMemo<VerbEntry[]>(() => {
+    // Review21: homework content caps at A2 — a mixed/legacy group or
+    // a stale selection must never smuggle B1 verbs into an assignment.
+    const capped = (verbs: VerbEntry[]) =>
+      verbs.filter((v) => v.level === 'A1' || v.level === 'A2');
     if (selectedVerbIds.length > 0) {
-      return resolveVerbsFromSelection({
-        verbIds: selectedVerbIds,
-        customGroups: customVerbGroups
-      });
+      return capped(
+        resolveVerbsFromSelection({
+          verbIds: selectedVerbIds,
+          customGroups: customVerbGroups
+        })
+      );
     }
     if (selectedVerbGroupIds.length > 0) {
-      return resolveVerbsFromSelection({
-        groupIds: selectedVerbGroupIds,
-        customGroups: customVerbGroups
-      });
+      return capped(
+        resolveVerbsFromSelection({
+          groupIds: selectedVerbGroupIds,
+          customGroups: customVerbGroups
+        })
+      );
     }
     return [];
   }, [selectedVerbIds, selectedVerbGroupIds, customVerbGroups]);
@@ -864,7 +879,8 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
   const filteredBrowseVerbs = useMemo<VerbEntry[]>(() => {
     if (verbSearchQuery.trim()) {
       return filterVerbs({
-        levels: verbLevelFilter === 'all' ? undefined : [verbLevelFilter],
+        // Review21: 'all' means A1-A2 (the A2 cap), never B1.
+        levels: verbLevelFilter === 'all' ? (['A1', 'A2'] as VerbLevel[]) : [verbLevelFilter],
         searchQuery: verbSearchQuery
       });
     }
@@ -872,13 +888,13 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
       return filterVerbs({
         groupIds: selectedVerbGroupIds,
         customGroups: customVerbGroups,
-        levels: verbLevelFilter === 'all' ? undefined : [verbLevelFilter]
+        levels: verbLevelFilter === 'all' ? (['A1', 'A2'] as VerbLevel[]) : [verbLevelFilter]
       });
     }
     if (verbLevelFilter !== 'all') {
       return filterVerbs({ levels: [verbLevelFilter] });
     }
-    return [...ALL_VERBS];
+    return ALL_VERBS.filter((v) => v.level === 'A1' || v.level === 'A2');
   }, [verbSearchQuery, verbLevelFilter, selectedVerbGroupIds, customVerbGroups]);
 
   const toggleVerbGroupSelection = (group: VerbGroupDefinition) => {
@@ -2097,7 +2113,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                   </div>
                 )}
 
-                {/* 0. Unified Content Source Switcher (Vocab | Grammar | Verbs A1–B1 | Mixed) */}
+                {/* 0. Unified Content Source Switcher (Vocab | Grammar | Verbs A1–A2 | Mixed) */}
                 <div className="p-2.5 rounded-xl bg-surface-hover/70 border border-surface-border space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <label className="text-xs font-bold text-text-main flex items-center gap-1.5">
@@ -2105,14 +2121,14 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
                       <span>مصدر محتوى الواجب:</span>
                     </label>
                     <span className="text-[10px] font-bold text-text-muted">
-                      مكتبة الأفعال: {ALL_VERBS.length} فعل · دروس القواعد: {grammarSets.length}
+                      مكتبة الأفعال: {ALL_VERBS.filter((v) => v.level === 'A1' || v.level === 'A2').length} فعل · دروس القواعد: {grammarSets.length}
                     </span>
                   </div>
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 bg-surface p-1 rounded-xl border border-surface-border">
                     {[
                       { id: 'vocab' as HomeworkContentSource, label: '📚 مجموعات الكلمات' },
                       { id: 'grammar' as HomeworkContentSource, label: '📘 دروس القواعد' },
-                      { id: 'verb' as HomeworkContentSource, label: '🔤 مكتبة الأفعال A1–B1' },
+                      { id: 'verb' as HomeworkContentSource, label: '🔤 مكتبة الأفعال A1–A2' },
                       { id: 'mixed' as HomeworkContentSource, label: '🔀 مختلط (كلمات + أفعال)' }
                     ].map((src) => (
                       <button

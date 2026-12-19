@@ -235,7 +235,7 @@ export function appendParentPortalLinkLine(
     tokenOverride && isValidParentPortalTokenFormat(tokenOverride)
       ? buildParentPortalLink(getVercelPublicDomain(), tokenOverride)
       : buildParentPortalLinkForStudent(studentId);
-  if (!link) return text;
+  if (!link || text.includes(link)) return text;
   return `${text}\nرابط المتابعة: ${link}`;
 }
 

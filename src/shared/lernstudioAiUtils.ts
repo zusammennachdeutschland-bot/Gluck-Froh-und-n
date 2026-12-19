@@ -552,12 +552,14 @@ export function safeParseLernstudioJsonString(rawText: string): any {
  * unknown values fall back to A1.
  */
 export function clampLernstudioLevel(raw: unknown): LernstudioLevel {
+  // Review21: sub-levels are real input (series stages are A1.1/A1.2/
+  // A2.1/A2.2, pasted JSON may say B1.1) — parse the CEFR prefix
+  // instead of exact-matching, which silently demoted A2.1/B1.1 to A1.
   const level = String(raw || '').trim().toUpperCase();
-  if (level === 'A1') return 'A1';
-  if (level === 'A2' || level === 'B1' || level === 'B2' || level === 'C1' || level === 'C2') {
-    return 'A2';
-  }
-  return 'A1';
+  const m = level.match(/^([ABC])([12])(?:\.[12])?\b/);
+  if (!m) return 'A1';
+  if (m[1] === 'A' && m[2] === '1') return 'A1';
+  return 'A2';
 }
 
 

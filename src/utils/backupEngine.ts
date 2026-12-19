@@ -19,6 +19,8 @@ import {
   mergePurgedTombstones,
   mergeDismissedDashboardLessons,
   enforcePurgedTombstonesOnWorkspace,
+  isExplicitlyRestoredAfterPurge,
+  parseTimestampMs,
   WorkspaceMutableState
 } from '../services/sync/mergeEngine';
 import { sanitizeEntityForGrainPrivacy, sanitizeGrainLessonMetadata, sanitizeGrainGroupLearningRecord } from '../services/grainService';
@@ -2234,13 +2236,22 @@ export function sweepPurgedIdsFromReplace<T extends { id: string }>(
 ): T[] {
   if (!incoming) return [];
   if (!Array.isArray(purgedRecords) || purgedRecords.length === 0) return [...incoming];
-  const purgedIds = new Set(
-    purgedRecords
-      .filter((p) => p && typeof p.id === 'string' && p.id.trim())
-      .map((p) => p.id.trim())
-  );
-  if (purgedIds.size === 0) return [...incoming];
-  return incoming.filter((it) => it && it.id && !purgedIds.has(String(it.id).trim()));
+  // R21-sync: restoredAt beats the tombstone here too — replace-mode
+  // restore used to sweep a record the teacher had explicitly
+  // restored after its purge (the Judy loop through the backup path).
+  const purgedTimeById = new Map<string, number>();
+  for (const p of purgedRecords) {
+    if (!p || typeof p.id !== 'string' || !p.id.trim()) continue;
+    const id = p.id.trim();
+    const t = Math.max(parseTimestampMs(p.purgedAt), parseTimestampMs(p.updatedAt), 1);
+    purgedTimeById.set(id, Math.max(purgedTimeById.get(id) || 0, t));
+  }
+  if (purgedTimeById.size === 0) return [...incoming];
+  return incoming.filter((it) => {
+    if (!it || !it.id) return false;
+    const t = purgedTimeById.get(String(it.id).trim());
+    return t === undefined || isExplicitlyRestoredAfterPurge(it, t);
+  });
 }
 
 // N9-S3: volatile metadata that must NOT make a built-in set look edited

@@ -36,6 +36,8 @@ export interface WorshipSettings {
   sahoorMinutesBeforeFajr: number;
   /** Full adhan audio + screen (native APK only, idea 5). */
   fullAdhanEnabled: boolean;
+  /** Animated weather glyph on the worship card. */
+  weatherAnimationEnabled: boolean;
 }
 
 export const DEFAULT_WORSHIP_SETTINGS: WorshipSettings = {
@@ -52,6 +54,7 @@ export const DEFAULT_WORSHIP_SETTINGS: WorshipSettings = {
   sahoorEnabled: true,
   sahoorMinutesBeforeFajr: 45,
   fullAdhanEnabled: true,
+  weatherAnimationEnabled: true,
 };
 
 const clampInt = (value: unknown, min: number, max: number, fallback: number): number => {
@@ -99,6 +102,7 @@ export function normalizeWorshipSettings(
     sahoorEnabled: boolOr(r.sahoorEnabled, d.sahoorEnabled),
     sahoorMinutesBeforeFajr: snapToOptions(r.sahoorMinutesBeforeFajr, SAHOOR_MINUTE_OPTIONS, d.sahoorMinutesBeforeFajr),
     fullAdhanEnabled: typeof r.fullAdhanEnabled === 'boolean' ? r.fullAdhanEnabled : d.fullAdhanEnabled,
+    weatherAnimationEnabled: boolOr(r.weatherAnimationEnabled, d.weatherAnimationEnabled),
   };
 }
 

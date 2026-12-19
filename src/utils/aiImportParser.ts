@@ -1,7 +1,8 @@
 import { GradeLevel, LessonType, PaymentCycle, ScheduleRecurrence } from '../types';
 import { getDayNumber, normalizeDayToShortKey } from './scheduleUtils';
-import { normalizeEgyptianPhone } from './contactsStandardizer';
-import { normalizeDigits } from './phoneUtils';
+import { normalizeEgyptianPhone, isPlausiblePhoneNumber } from './contactsStandardizer';
+import { detectMeetingLinkPlatform } from './groupPlatformUtils';
+import { normalizeDigits, resolveGroupInviteLink } from './phoneUtils';
 import { parseHumanNumber } from './timeUtils';
 
 export interface ParsedScheduleSlot {
@@ -344,6 +345,30 @@ export function normalizeGrade(rawGrade: string): GradeLevel | null {
   const upper = trimmed.toUpperCase();
   const cefrMatch = upper.match(/\b([ABC][12])\b/);
   if (cefrMatch) return cefrMatch[1] as GradeLevel;
+  // Review21: Egyptian stage-qualified ordinals — «الثاني الثانوي» is
+  // Grade 11, not Grade 2; «الثالث الإعدادي» is Grade 9, not 3.
+  const stageBase = /ثانوي/.test(trimmed) ? 9 : /إعدادي|اعدادي/.test(trimmed) ? 6 : /ابتدائي/.test(trimmed) ? 0 : null;
+  if (stageBase !== null) {
+    // CrossB: «الصف 11 الثانوي» / «الثاني عشر الثانوي» already carry
+    // the ABSOLUTE grade — adding the stage base rejected/misread it.
+    const stageMax = stageBase === 0 ? 6 : 3;
+    const absMin = stageBase + 1;
+    const absMax = stageBase + stageMax;
+    for (const [re, num] of ARABIC_GRADE_ORDINALS) {
+      if (!re.test(trimmed)) continue;
+      if (num > 6) return num >= absMin && num <= absMax ? (`Grade ${num}` as GradeLevel) : null;
+      if (num <= stageMax) return `Grade ${stageBase + num}` as GradeLevel;
+      return null; // e.g. «السادس الثانوي» — contradiction, not Grade 15
+    }
+    const stageDigit = trimmed.match(/\d+/);
+    if (stageDigit) {
+      const digit = parseInt(stageDigit[0], 10);
+      if (digit >= 1 && digit <= stageMax) return `Grade ${stageBase + digit}` as GradeLevel;
+      if (digit >= absMin && digit <= absMax) return `Grade ${digit}` as GradeLevel;
+      return null;
+    }
+    return null;
+  }
   for (const [re, num] of ARABIC_GRADE_ORDINALS) {
     if (re.test(trimmed)) return `Grade ${num}` as GradeLevel;
   }
@@ -364,7 +389,11 @@ export function normalizeGrade(rawGrade: string): GradeLevel | null {
 function isValidTimeStr(timeStr: string): boolean {
   if (!timeStr) return false;
   const t = normalizeDigits(timeStr).trim();
-  return /^([0-1]?[0-9]|2[0-3]):[0-5][0-9]\s*(am|pm|a\.m\.|p\.m\.|ص|م|صباحاً|صباحا|مساءً|مساءا|مساء)?$/i.test(t);
+  const m = t.match(/^([0-1]?[0-9]|2[0-3]):[0-5][0-9]\s*(am|pm|a\.m\.|p\.m\.|ص|م|صباحاً|صباحا|مساءً|مساءا|مساء)?$/i);
+  if (!m) return false;
+  // Review21: "19:00 PM" / "0:30 PM" are contradictions, not 19:00/12:30.
+  if (m[2]) { const h = parseInt(m[1], 10); if (h < 1 || h > 12) return false; }
+  return true;
 }
 
 /**
@@ -413,14 +442,21 @@ export function matchImportGroupsToExisting(
   existingGroups: Array<{ id: string; name: string; status?: string; deleted?: boolean }>
 ): ImportGroupMatch[] {
   const byName = new Map<string, string>();
+  const ambiguous = new Set<string>();
   for (const g of existingGroups || []) {
     // Review19 #29: never add imported students to an archived/deleted
     // group — they would vanish from the active group views with no
-    // expected lessons. A same-named live group later in the list wins.
+    // expected lessons.
     if (!g || g.deleted || g.status === 'archived') continue;
     const key = normalizeGroupNameForMatch(g.name);
-    if (key && !byName.has(key)) byName.set(key, g.id);
+    if (!key) continue;
+    // Review21: two live groups with the same name — guessing the
+    // first enrols students into the wrong group. No match; the
+    // preview shows a new group and the teacher decides.
+    if (byName.has(key) && byName.get(key) !== g.id) ambiguous.add(key);
+    else byName.set(key, g.id);
   }
+  ambiguous.forEach(k => byName.delete(k));
   return (parsedGroups || []).map((parsedGroup) => ({
     parsedGroup,
     existingGroupId: byName.get(normalizeGroupNameForMatch(parsedGroup.group.name)) || null
@@ -640,6 +676,12 @@ function parseIndividualGroupBlock(
 
       const formattedTime = normalizeTimeStr(timeStr);
       const normDay = normalizeDayToShortKey(dayStr);
+      // Review21: same day twice (two times) — dayTimesMap silently
+      // kept the last while schedules kept both. Refuse, don't guess.
+      if (parsedDaysSet.has(normDay)) {
+        errors.push(`${gTag}اليوم "${dayStr}" مكرر في المواعيد — اكتبه مرة واحدة بالتوقيت الصحيح.`);
+        continue;
+      }
       parsedSchedules.push({ day: normDay, time: formattedTime });
       parsedDaysSet.add(normDay);
       dayTimesMap[normDay] = formattedTime;
@@ -663,6 +705,10 @@ function parseIndividualGroupBlock(
           } else if (dStr && isValidTimeStr(tStr)) {
             const formattedTime = normalizeTimeStr(tStr);
             const normDay = normalizeDayToShortKey(dStr);
+            if (parsedDaysSet.has(normDay)) {
+              errors.push(`${gTag}اليوم "${dStr}" مكرر في المواعيد.`);
+              continue;
+            }
             parsedSchedules.push({ day: normDay, time: formattedTime });
             parsedDaysSet.add(normDay);
             dayTimesMap[normDay] = formattedTime;
@@ -675,6 +721,10 @@ function parseIndividualGroupBlock(
         } else {
           const fallbackTime = rawTimeKey && isValidTimeStr(rawTimeKey) ? normalizeTimeStr(rawTimeKey) : '18:00';
           const normDay = normalizeDayToShortKey(item);
+          if (parsedDaysSet.has(normDay)) {
+            errors.push(`${gTag}اليوم "${item}" مكرر في المواعيد.`);
+            continue;
+          }
           parsedSchedules.push({ day: normDay, time: fallbackTime });
           parsedDaysSet.add(normDay);
           dayTimesMap[normDay] = fallbackTime;
@@ -765,7 +815,9 @@ function parseIndividualGroupBlock(
     } else if (mappedPaymentCycle === '12_lessons') {
       finalPaymentAmount = parsedLessonPrice * 12;
     } else if (mappedPaymentCycle === 'monthly') {
-      finalPaymentAmount = parsedLessonPrice * 8;
+      // Review21: monthly x8 lessons was an invented package price —
+      // the month may hold 4 lessons. Require the real amount.
+      errors.push(`${gTag}نظام الدفع الشهري يحتاج "payment_amount" بالمبلغ الحقيقي — لا يمكن حسابه من سعر الحصة بدون معرفة عدد حصص الشهر.`);
     }
   } else {
     errors.push(`${gTag}بيانات التسعير مفقودة: يرجى تحديد "lesson_price" أو "payment_amount".`);
@@ -780,21 +832,24 @@ function parseIndividualGroupBlock(
     parsedLessonPrice > 0 &&
     mappedPaymentCycle
   ) {
-    const multiplier =
-      mappedPaymentCycle === 'per_lesson' ? 1
-      : mappedPaymentCycle === '4_lessons' ? 4
-      : mappedPaymentCycle === '8_lessons' ? 8
-      : mappedPaymentCycle === '12_lessons' ? 12
-      : 8;
-    finalPaymentAmount = parsedLessonPrice * multiplier;
-    warnings.push(
-      `${gTag}مبلغ الباقة كان صفرًا مع سعر حصة ${parsedLessonPrice} — تم حسابه ${finalPaymentAmount} (${parsedLessonPrice} × ${multiplier}). راجعه قبل الحفظ.`
-    );
+    if (mappedPaymentCycle === 'monthly') {
+      errors.push(`${gTag}مبلغ الباقة الشهري صفر — اكتب "payment_amount" بالمبلغ الحقيقي.`);
+    } else {
+      const multiplier =
+        mappedPaymentCycle === 'per_lesson' ? 1
+        : mappedPaymentCycle === '4_lessons' ? 4
+        : mappedPaymentCycle === '8_lessons' ? 8
+        : 12;
+      finalPaymentAmount = parsedLessonPrice * multiplier;
+      warnings.push(
+        `${gTag}مبلغ الباقة كان صفرًا مع سعر حصة ${parsedLessonPrice} — تم حسابه ${finalPaymentAmount} (${parsedLessonPrice} × ${multiplier}). راجعه قبل الحفظ.`
+      );
+    }
   }
 
   // Parse Students
   const parsedStudents: ParsedStudentData[] = [];
-  const groupSeenNames = new Set<string>();
+  const groupSeenIdentities = new Map<string, Set<string>>(); // Review21: name -> cert|phone identities
   let studentLineCount = 0;
 
   for (let idx = 0; idx < studentLines.length; idx++) {
@@ -915,23 +970,37 @@ function parseIndividualGroupBlock(
     if (!parentPhone) {
       errors.push(`${gTag}رقم هاتف أو يوزر نيم ولي الأمر مطلوب للطالب "${studentName || `سطر ${studentLineCount}`}".`);
     } else {
-      const isParentUser = parentPhone.startsWith('@') || /[a-zA-Z]/.test(parentPhone);
+      const isParentUser = parentPhone.startsWith('@') || (/[a-zA-Z]/.test(parentPhone) && !/\d{7,}/.test(parentPhone));
       if (isParentUser) {
         const clean = parentPhone.trim().replace(/^@/, '').replace(/[^a-zA-Z0-9._]/g, '');
         parentPhone = clean ? `@${clean}` : parentPhone.trim();
       } else {
+        // Review21: validate the RAW value — "123" used to import as
+        // "+123", and normalization strips stray letters silently.
+        if (!isPlausiblePhoneNumber(parentPhone)) {
+          errors.push(`${gTag}رقم هاتف ولي الأمر "${parentPhone}" للطالب "${studentName}" غير صالح — اكتب رقم موبايل صحيح أو يوزر نيم يبدأ بـ @.`);
+        }
         parentPhone = normalizeEgyptianPhone(parentPhone);
       }
     }
+    if (parentPhone.startsWith('@') && parentPhone.length < 3) {
+      errors.push(`${gTag}يوزر نيم ولي الأمر للطالب "${studentName}" فارغ بعد @.`);
+    }
 
     if (studentPhone) {
-      const isStudentUser = studentPhone.startsWith('@') || /[a-zA-Z]/.test(studentPhone);
+      const isStudentUser = studentPhone.startsWith('@') || (/[a-zA-Z]/.test(studentPhone) && !/\d{7,}/.test(studentPhone));
       if (isStudentUser) {
         const clean = studentPhone.trim().replace(/^@/, '').replace(/[^a-zA-Z0-9._]/g, '');
         studentPhone = clean ? `@${clean}` : studentPhone.trim();
       } else {
+        if (!isPlausiblePhoneNumber(studentPhone)) {
+          errors.push(`${gTag}رقم هاتف الطالب "${studentPhone}" للطالب "${studentName}" غير صالح.`);
+        }
         studentPhone = normalizeEgyptianPhone(studentPhone);
       }
+    }
+    if (studentPhone && parentPhone && studentPhone === parentPhone) {
+      warnings.push(`${gTag}رقم الطالب "${studentName}" هو نفس رقم ولي الأمر — راجعه، غالباً الرقم الشخصي مختلف.`);
     }
 
     if (!studentRecurrence) {
@@ -946,12 +1015,20 @@ function parseIndividualGroupBlock(
     }
 
     if (studentName) {
-      const lowerName = studentName.toLowerCase();
-
-      if (groupSeenNames.has(lowerName)) {
-        errors.push(`${gTag}اسم الطالب "${studentName}" مكرر داخل نفس المجموعة.`);
+      const lowerName = studentName.trim().replace(/\s+/g, ' ').toLowerCase();
+      // Review21: same name + different certificate name/phone = a
+      // DISTINCT student (the three Judys), not a duplicate. Only the
+      // same name with the same identity is a true duplicate line.
+      const identity = `${certificateName.trim().toLowerCase()}|${parentPhone.trim().toLowerCase()}`;
+      const seenForName = groupSeenIdentities.get(lowerName) || new Set<string>();
+      if (seenForName.has(identity)) {
+        errors.push(`${gTag}اسم الطالب "${studentName}" مكرر داخل نفس المجموعة بنفس البيانات.`);
       } else {
-        groupSeenNames.add(lowerName);
+        if (seenForName.size > 0) {
+          warnings.push(`${gTag}يوجد أكثر من طالب باسم "${studentName}" في نفس المجموعة ببيانات مختلفة — تم اعتبارهم طلاباً مختلفين، راجعهم قبل الحفظ.`);
+        }
+        seenForName.add(identity);
+        groupSeenIdentities.set(lowerName, seenForName);
       }
 
       if (overallSeenStudentNames.has(lowerName)) {
@@ -960,8 +1037,8 @@ function parseIndividualGroupBlock(
         overallSeenStudentNames.add(lowerName);
       }
 
-      const isParentUser = parentPhone.startsWith('@') || /[a-zA-Z]/.test(parentPhone);
-      const isStudentUser = studentPhone ? (studentPhone.startsWith('@') || /[a-zA-Z]/.test(studentPhone)) : false;
+      const isParentUser = parentPhone.startsWith('@') || (/[a-zA-Z]/.test(parentPhone) && !/\d{7,}/.test(parentPhone));
+      const isStudentUser = studentPhone ? (studentPhone.startsWith('@') || (/[a-zA-Z]/.test(studentPhone) && !/\d{7,}/.test(studentPhone))) : false;
 
       parsedStudents.push({
         name: studentName,
@@ -984,6 +1061,22 @@ function parseIndividualGroupBlock(
   // Validate WhatsApp group link if group has more than 1 student
   if (parsedStudents.length > 1 && !rawWhatsappLink.trim()) {
     errors.push(`${gTag}رابط جروب الواتساب ("whatsapp_link=...") إجباري للمجموعات التي تضم أكثر من طالب واحد.`);
+  }
+
+  // Review21: links must be real invites/meetings — an arbitrary URL
+  // used to save, then resolveGroupInviteLink silently dropped it and
+  // the group had no WhatsApp link despite the >1-student rule.
+  // CrossB: bare hosts (chat.whatsapp.com/ , zoom.us/) carry no
+  // invite/meeting code — host alone is not a usable link.
+  if (rawWhatsappLink.trim() && !resolveGroupInviteLink(rawWhatsappLink)) {
+    errors.push(`${gTag}رابط جروب الواتساب غير صالح — لازم يكون رابط دعوة chat.whatsapp.com.`);
+  }
+  if (rawZoomLink.trim()) {
+    let meetingPath = '';
+    try { meetingPath = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(rawZoomLink.trim()) ? rawZoomLink.trim() : `https://${rawZoomLink.trim()}`).pathname; } catch { meetingPath = ''; }
+    if (!detectMeetingLinkPlatform(rawZoomLink) || !/[A-Za-z0-9]/.test(meetingPath)) {
+      errors.push(`${gTag}رابط الاجتماع "${rawZoomLink}" غير صالح — لازم يكون رابط Zoom أو Google Meet حقيقي.`);
+    }
   }
 
   const isGroupValid = errors.length === 0;

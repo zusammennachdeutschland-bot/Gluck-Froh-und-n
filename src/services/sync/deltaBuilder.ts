@@ -11,6 +11,16 @@ import { createProtocolHeader } from './protocolNegotiator';
 import { sanitizeEntityForGrainPrivacy } from '../grainService';
 import { parseTimestampMs } from './mergeEngine';
 
+// CROSS A: a huge-but-finite revision (1e308) poisoned watermarks
+// exactly like Infinity did, and a fractional revision (9.7) stayed
+// forever above its floored watermark (9). Only safe-integer
+// revisions count; fractional ones floor.
+function safeRevision(v: any): number {
+  if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0) return 0;
+  const floored = Math.floor(v);
+  return Number.isSafeInteger(floored) ? floored : 0;
+}
+
 function parseRecordTimestampMs(record: any): number {
   if (!record || typeof record !== 'object') return 0;
   // R20-syncfix: same parsing as mergeEngine.parseTimestampMs —
@@ -72,9 +82,12 @@ export function isRecordSendableToPeer(
 
   const originId = record.originDeviceId || input.localDeviceId || 'unknown';
   const recordTimeMs = parseRecordTimestampMs(record);
-  const originRev = record.originRevision || (recordTimeMs > 0 ? 1 : 0);
-  const peerLastSynced = input.peerLastSynced || 0;
-  const seenRevision = input.watermarkTable[input.targetPeerId]?.[originId] || 0;
+  // R21-sync: an Infinity/NaN originRevision (corrupt import) read as
+  // forever-newer (permanent pending) and an Infinity watermark made
+  // revHigher permanently false. Only finite revisions count.
+  const originRev = safeRevision(record.originRevision) || (recordTimeMs > 0 ? 1 : 0);
+  const peerLastSynced = Number.isFinite(input.peerLastSynced) ? (input.peerLastSynced || 0) : 0;
+  const seenRevision = safeRevision(input.watermarkTable[input.targetPeerId]?.[originId]);
 
   // Multi-layer change detection to prevent missed sync:
   // 1. Revision is higher than last seen watermark for origin
@@ -282,7 +295,17 @@ export function mergeResponseDeltas(deltas: SyncDeltaPayload[]): SyncDeltaPayloa
         if (existing && existing.id) byId.set(existing.id, existing);
       }
       for (const item of items) {
-        if (item && item.id) byId.set(item.id, item);
+        if (!item || !item.id) continue;
+        // CROSS A: chunk order is not version order — an older copy
+        // in a later chunk must not overwrite a newer record.
+        const existing = byId.get(item.id);
+        if (!existing) { byId.set(item.id, item); continue; }
+        const itemTime = parseRecordTimestampMs(item);
+        const existingTime = parseRecordTimestampMs(existing);
+        if (itemTime > existingTime
+          || (itemTime === existingTime && safeRevision(item.originRevision) >= safeRevision(existing.originRevision))) {
+          byId.set(item.id, item);
+        }
       }
       (merged.records as any)[key] = Array.from(byId.values());
     }
@@ -293,12 +316,14 @@ export function mergeResponseDeltas(deltas: SyncDeltaPayload[]): SyncDeltaPayloa
         if (!tombstone || !tombstone.id) continue;
         const key = `${tombstone.type || ''}:${String(tombstone.id).trim()}`;
         const existing = purgedByKey.get(key);
+        // R21-sync: numeric-string / seconds-epoch stamps Date.parse
+        // to NaN here, so a NEWER tombstone lost to an older chunk's.
         const tombstoneTime = Math.max(
-          Date.parse(tombstone.purgedAt || '') || 0,
-          typeof tombstone.updatedAt === 'number' ? tombstone.updatedAt : 0
+          parseTimestampMs(tombstone.purgedAt),
+          parseTimestampMs(tombstone.updatedAt)
         );
         const existingTime = existing
-          ? Math.max(Date.parse(existing.purgedAt || '') || 0, typeof existing.updatedAt === 'number' ? existing.updatedAt : 0)
+          ? Math.max(parseTimestampMs(existing.purgedAt), parseTimestampMs(existing.updatedAt))
           : -1;
         if (!existing || tombstoneTime >= existingTime) purgedByKey.set(key, tombstone);
       }
@@ -314,8 +339,9 @@ export function mergeResponseDeltas(deltas: SyncDeltaPayload[]): SyncDeltaPayloa
         if (!origins || typeof origins !== 'object') continue;
         if (!mergedWatermarks[peerId]) mergedWatermarks[peerId] = {};
         for (const [originId, rev] of Object.entries(origins as Record<string, number>)) {
-          if (typeof rev !== 'number' || !Number.isFinite(rev)) continue;
-          mergedWatermarks[peerId][originId] = Math.max(mergedWatermarks[peerId][originId] || 0, rev);
+          const safeRev = safeRevision(rev);
+          if (!safeRev) continue;
+          mergedWatermarks[peerId][originId] = Math.max(mergedWatermarks[peerId][originId] || 0, safeRev);
         }
       }
     }
@@ -432,6 +458,15 @@ export function updateWatermarks(
 ): PeerWatermarkTable {
   // Deep clone to avoid mutating state directly
   const newTable: PeerWatermarkTable = JSON.parse(JSON.stringify(currentTable || {}));
+  // CROSS A: sanitize pre-existing poisoned watermarks too (JSON
+  // round-trip turns Infinity into null, huge finite stays huge).
+  for (const peer of Object.values(newTable)) {
+    if (!peer || typeof peer !== 'object') continue;
+    for (const originId of Object.keys(peer)) {
+      const safe = safeRevision((peer as any)[originId]);
+      if (safe) (peer as any)[originId] = safe; else delete (peer as any)[originId];
+    }
+  }
 
   if (!newTable[targetPeerId]) {
     newTable[targetPeerId] = {};
@@ -442,9 +477,12 @@ export function updateWatermarks(
     const originId = record.originDeviceId;
     const originRev = record.originRevision;
 
-    if (originId && typeof originRev === 'number') {
-      const currentValue = newTable[targetPeerId][originId] || 0;
-      newTable[targetPeerId][originId] = Math.max(currentValue, originRev);
+    // R21-sync: never persist an Infinity/NaN watermark — it made
+    // every later record from that origin unsendable by revision.
+    const safeRev = safeRevision(originRev);
+    if (originId && safeRev) {
+      const currentValue = safeRevision(newTable[targetPeerId][originId]);
+      newTable[targetPeerId][originId] = Math.max(currentValue, safeRev);
     }
   }
 
@@ -491,7 +529,7 @@ export function calculatePendingOutbox(
       if (!record || !record.id) continue;
       if (isUnmodifiedBuiltinCurriculumSet(entityType, record)) continue;
 
-      const originRev = record.originRevision || 0;
+      const originRev = safeRevision(record.originRevision);
       const updatedAt = parseRecordTimestampMs(record) || Date.now();
 
       // Check if ANY paired peer has not seen this revision.

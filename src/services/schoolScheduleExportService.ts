@@ -156,7 +156,7 @@ export function buildSchoolScheduleExportModel(
   const knownTeacherIds = (currentSettings.teachers || []).map(t => t.id);
   // FIX165-D (06 P2): HOD legacy identity only for the HOD's own
   // export; a colleague's export gets exactly their own sessions.
-  const hodIdentity = options.exportTeacherId ? undefined
+  const hodIdentity = options.exportTeacherId && options.exportTeacherId !== 'hod' ? undefined
     : { legacyIds: [(profile as any)?.id], names: [(currentSettings as any)?.hodName, profile?.displayName, (profile as any)?.name] };
   const ownCustomSessions = (currentSettings.customTimedSessions || []).filter(cs =>
     customSessionBelongsToTeacher(cs, options.exportTeacherId || 'hod', knownTeacherIds, hodIdentity)
@@ -177,7 +177,24 @@ export function buildSchoolScheduleExportModel(
           periodNumber: periodIndex,
           startTime: cs.startTime,
           endTime: cs.endTime || cs.startTime,
-          duration: 45,
+          // Review21: was hardcoded 45 regardless of the real slot.
+          // CrossC: overnight slots (22:00-01:00) and PM times
+          // ("2:30 PM" parsed minutes as NaN) fell back to 45 too.
+          duration: (() => {
+            const toMin = (t: string) => {
+              const raw = String(t || '').trim();
+              const m = raw.match(/(\d{1,2}):(\d{2})/);
+              if (!m) return 0;
+              let h = parseInt(m[1], 10);
+              if (/\bPM\b/i.test(raw) && h < 12) h += 12;
+              if (/\bAM\b/i.test(raw) && h === 12) h = 0;
+              return h * 60 + parseInt(m[2], 10);
+            };
+            const start = toMin(cs.startTime);
+            let d = toMin(cs.endTime || cs.startTime) - start;
+            if (d <= 0 && d + 1440 <= 720) d += 1440;
+            return d > 0 ? d : 45;
+          })(),
           isCustom: true
         });
       }

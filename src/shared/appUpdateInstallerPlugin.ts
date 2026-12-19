@@ -198,39 +198,56 @@ export function isReadyApkForRelease(
 /** R14-43: watch the connection DURING an APK download. Wi-Fi-only was
  * checked once before starting; dropping to mobile data mid-download
  * kept burning cellular. Calls onViolation once, returns unsubscribe. */
+export const WIFI_ONLY_CHANGED_EVENT = 'gluck:wifi-only-changed';
 export function watchWifiOnlyDuringDownload(
   wifiOnly: boolean,
   allowCellular: boolean,
   onViolation: () => void
 ): () => void {
-  if (!wifiOnly || allowCellular || !Capacitor.isNativePlatform()) return () => {};
+  // Review21: the setting is read LIVE, not captured at download start.
+  // Capturing it meant toggling Wi-Fi-only ON mid-download (APK or OTA)
+  // never blocked the cellular download already running, and toggling
+  // it OFF mid-download still cancelled on the next network change.
+  // `wifiOnly` stays as the caller's starting value for signature
+  // compatibility; the live setting (session memory first) decides.
+  void wifiOnly;
+  if (allowCellular || !Capacitor.isNativePlatform()) return () => {};
   let handle: { remove: () => Promise<void> } | null = null;
   let stopped = false;
+  const violate = () => {
+    if (stopped) return;
+    stopped = true;
+    onViolation();
+  };
+  const checkType = (type: UpdateConnectionType) => {
+    if (!stopped && shouldWaitForWifi(readWifiOnlyUpdateSetting(), type)) violate();
+  };
+  const recheckNow = () => {
+    void getNativeConnectionType().then(checkType).catch(() => {});
+  };
+  const onSettingChanged = () => recheckNow();
+  if (typeof window !== 'undefined') {
+    window.addEventListener(WIFI_ONLY_CHANGED_EVENT, onSettingChanged);
+  }
   Network.addListener('networkStatusChange', (status) => {
     if (stopped) return;
     const type = !status.connected ? 'unknown'
       : status.connectionType === 'wifi' ? 'wifi'
       : status.connectionType === 'cellular' ? 'cellular' : 'other';
-    if (shouldWaitForWifi(true, type as UpdateConnectionType)) {
-      stopped = true;
-      onViolation();
-    }
+    checkType(type as UpdateConnectionType);
   }).then(async (h) => {
     handle = h;
     if (stopped) { void h.remove().catch(() => {}); return; }
     // R20-sync8: a Wi-Fi drop BEFORE registration (retry sleep / size
     // fetch / async addListener) fires no event — re-read current
     // status once registered, like onWifiConnected (P3-43).
-    try {
-      const type = await getNativeConnectionType();
-      if (!stopped && shouldWaitForWifi(true, type)) {
-        stopped = true;
-        onViolation();
-      }
-    } catch { /* listener still covers transitions */ }
+    recheckNow();
   }).catch(() => {});
   return () => {
     stopped = true;
+    if (typeof window !== 'undefined') {
+      window.removeEventListener(WIFI_ONLY_CHANGED_EVENT, onSettingChanged);
+    }
     if (handle) void handle.remove().catch(() => {});
   };
 }
@@ -539,6 +556,12 @@ export function writeWifiOnlyUpdateSetting(
   storage: Pick<Storage, 'setItem'> | null | undefined = typeof localStorage !== 'undefined' ? localStorage : null
 ): boolean {
   wifiOnlyMemory = enabled;
+  // Review21: a download already running must honour the new value.
+  try {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent(WIFI_ONLY_CHANGED_EVENT, { detail: { enabled } }));
+    }
+  } catch { /* watch re-reads on network change anyway */ }
   try {
     if (!storage) return false;
     storage.setItem(UPDATE_WIFI_ONLY_STORAGE_KEY, enabled ? 'true' : 'false');

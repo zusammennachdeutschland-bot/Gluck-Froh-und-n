@@ -182,8 +182,10 @@ async function main(): Promise<void> {
       'native reminders skip phantoms');
     const app = read('src/context/AppContext.tsx');
     assert.ok(app.includes('isExplicitFieldEditFor'), 'updateLesson explicit-edit is value-aware');
-    assert.ok(app.includes('sanitizedUpdates.date !== prev.date'), 'same-date write does not flip manual');
-    assert.ok(app.includes('sanitizedUpdates.time !== prev.time'), 'same-time write does not flip manual');
+    // Review21 integrator (CrossA): canonical comparison supersedes
+    // the raw !== pins — format-variant same values are no-ops too.
+    assert.ok(app.includes('dateChanged(prev.date)'), 'same-date write does not flip manual');
+    assert.ok(app.includes('timeChanged(prev.time)'), 'same-time write does not flip manual');
   });
 
   console.log(`\n🎉 ALL CROSS165 X1 TESTS PASSED (${passed} checks)`);

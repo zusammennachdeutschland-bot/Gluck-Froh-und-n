@@ -371,6 +371,12 @@ export interface PreviousLessonLookupOptions {
  * Finds the most recent prior eligible lesson (`!deleted && status !== 'cancelled'`)
  * strictly belonging to the same group or the same private student.
  * Never returns a lesson from a different group or a different student.
+ * Review21 integrator (CrossB partial): a classmate's private lesson
+ * (studentId + groupId) is never another student's previous lesson.
+ * Group target: group lessons without studentId, plus the specified
+ * student's own private lessons when targetLesson.studentId is set
+ * (private lesson carrying its groupId, or a group lesson looked up
+ * for one student). Private target without a group: same student only.
  */
 export function findLatestEligiblePreviousLesson(
   targetLesson: Partial<Lesson> | null | undefined,
@@ -415,28 +421,36 @@ export function findLatestEligiblePreviousLesson(
     if (excluded.has(l.id)) return false;
 
     // Strict target isolation
+    const lStudentId = (l.studentId || '').trim();
     if (isTargetGroupLesson) {
       if ((l.groupId || '').trim() !== targetGroupId) return false;
+      // A candidate carrying a studentId is that student's private
+      // lesson: only the specified student's own counts. With no
+      // student specified (or a name-only target, which cannot prove
+      // identity against a stored id) private lessons never count —
+      // a classmate's private homework must not surface as the
+      // group's / another student's previous lesson.
+      if (lStudentId && lStudentId !== targetStudentId) return false;
     } else {
       const lGroupId = (l.groupId || '').trim();
       const lIsPrivate = !lGroupId || lGroupId === 'quick_group';
-      if (!lIsPrivate) return false;
-
-      const lStudentId = (l.studentId || '').trim();
       const lStudentNameNorm = normalizeName(l.studentName || (l as any).quickStudentName);
 
       const matchesById = Boolean(targetStudentId && lStudentId && lStudentId === targetStudentId);
+      // Name match is legacy-only: candidate must be a private lesson
+      // carrying no studentId (a same-named classmate's private
+      // lesson, which carries their id, never matches by name).
       const matchesByName = Boolean(
         !matchesById &&
+          !lStudentId &&
+          lIsPrivate &&
           targetStudentNameNorm &&
           lStudentNameNorm &&
           lStudentNameNorm === targetStudentNameNorm
       );
 
-      // Avoid matching different IDs that happen to share a name
-      if (targetStudentId && lStudentId && targetStudentId !== lStudentId) {
-        return false;
-      }
+      // Same-student private lesson counts even when it carries the
+      // student's groupId; any other student's never does.
       if (!matchesById && !matchesByName) {
         return false;
       }

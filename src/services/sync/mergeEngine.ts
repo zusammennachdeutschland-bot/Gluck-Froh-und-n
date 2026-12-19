@@ -2257,6 +2257,11 @@ export function enforcePurgedTombstonesOnWorkspace<T extends WorkspaceMutableSta
   const purgedGroupIds = new Set<string>();
   const purgedStudentIds = new Set<string>();
   const purgedLessonIds = new Set<string>();
+  // R21-sync: purge time per parent id — a child explicitly restored
+  // AFTER its parent's purge must not be re-tombstoned by the cascade
+  // derivation below with purgedAt=now (that fresh tombstone then beat
+  // the restore forever, the Judy loop for students/lessons).
+  const parentPurgedTimeById = new Map<string, number>();
   let maxRev = 1;
 
   for (const p of initialPurged) {
@@ -2265,8 +2270,43 @@ export function enforcePurgedTombstonesOnWorkspace<T extends WorkspaceMutableSta
     if (p.type === 'group') purgedGroupIds.add(pid);
     if (p.type === 'student') purgedStudentIds.add(pid);
     if (p.type === 'lesson') purgedLessonIds.add(pid);
-    if (typeof p.originRevision === 'number' && p.originRevision > maxRev) {
-      maxRev = p.originRevision;
+    if (p.type === 'group' || p.type === 'student') {
+      const t = Math.max(parseTimestampMs(p.purgedAt), parseTimestampMs(p.updatedAt));
+      parentPurgedTimeById.set(pid, Math.max(parentPurgedTimeById.get(pid) || 0, t));
+    }
+    if (typeof p.originRevision === 'number' && Number.isFinite(p.originRevision) && p.originRevision > maxRev) {
+      maxRev = Math.floor(p.originRevision);
+    }
+  }
+
+  // CROSS A: a parent that survived its purge via restoredAt is
+  // alive, so its UNSTAMPED children must not be cascade-derived /
+  // swept either (team08 only exempted notes/homework/etc., while
+  // students/lessons of a restored group were re-tombstoned now).
+  const ownPurgedTime = (kind: string, id: string): number => {
+    let t = 0;
+    for (const p of initialPurged) {
+      if (p && p.id && p.id.trim() === id && tombstoneMatchesEntityKind(p.type, kind)) {
+        t = Math.max(t, parseTimestampMs(p.purgedAt), parseTimestampMs(p.updatedAt), 1);
+      }
+    }
+    return t;
+  };
+  const restoredSurviving = (arr: any[] | undefined, kind: string): Set<string> => new Set(
+    (Array.isArray(arr) ? arr : [])
+      .filter((x: any) => x && x.id && isExplicitlyRestoredAfterPurge(x, ownPurgedTime(kind, String(x.id).trim())))
+      .map((x: any) => String(x.id).trim())
+  );
+  const survivingRestoredGroupIds = restoredSurviving(workspace.groups as any[], 'group');
+  const survivingRestoredStudentIds = restoredSurviving(workspace.students as any[], 'student');
+  // A student with no unbeaten own tombstone under a restored group
+  // survives with it, so their lessons are not cascade fodder.
+  for (const st of (Array.isArray(workspace.students) ? workspace.students : [])) {
+    if (!st || !st.id) continue;
+    const grpId = (st.groupId || st.archivedGroupId || '').trim();
+    if (grpId && survivingRestoredGroupIds.has(grpId)
+      && !purgedStudentIds.has(st.id.trim())) {
+      survivingRestoredStudentIds.add(st.id.trim());
     }
   }
 
@@ -2281,7 +2321,8 @@ export function enforcePurgedTombstonesOnWorkspace<T extends WorkspaceMutableSta
     if (!st || !st.id) continue;
     const sid = st.id.trim();
     const grpId = (st.groupId || st.archivedGroupId || '').trim();
-    if (grpId && purgedGroupIds.has(grpId) && !purgedStudentIds.has(sid)) {
+    if (grpId && purgedGroupIds.has(grpId) && !survivingRestoredGroupIds.has(grpId) && !purgedStudentIds.has(sid)
+      && !isExplicitlyRestoredAfterPurge(st, parentPurgedTimeById.get(grpId) || 0)) {
       purgedStudentIds.add(sid);
       derivedTombstones.push({
         id: sid,
@@ -2303,7 +2344,13 @@ export function enforcePurgedTombstonesOnWorkspace<T extends WorkspaceMutableSta
     const lid = les.id.trim();
     const grpId = (les.groupId || '').trim();
     const stId = (les.studentId || '').trim();
-    if (((grpId && purgedGroupIds.has(grpId)) || (stId && purgedStudentIds.has(stId))) && !purgedLessonIds.has(lid)) {
+    const parentPurgeTime = Math.max(
+      grpId ? (parentPurgedTimeById.get(grpId) || 0) : 0,
+      stId ? (parentPurgedTimeById.get(stId) || 0) : 0
+    );
+    if (((grpId && purgedGroupIds.has(grpId) && !survivingRestoredGroupIds.has(grpId))
+      || (stId && purgedStudentIds.has(stId) && !survivingRestoredStudentIds.has(stId))) && !purgedLessonIds.has(lid)
+      && !isExplicitlyRestoredAfterPurge(les, parentPurgeTime)) {
       purgedLessonIds.add(lid);
       derivedTombstones.push({
         id: lid,
@@ -2325,10 +2372,30 @@ export function enforcePurgedTombstonesOnWorkspace<T extends WorkspaceMutableSta
   }
 
   const finalPurged = mergedRec.purgedRecords || [];
-  const allPurgedIds = new Set<string>(finalPurged.map(p => p.id.trim()));
+  // R21-sync: tombstones are typed (R13-54) — the old untyped id set
+  // purged ANY collection whose id collided with a tombstone of a
+  // different kind (a purged lesson X deleted student X here, while
+  // mergeEntities correctly kept it), and restoredAt only saved
+  // lessons. One typed predicate for every collection: a record is
+  // swept only by a tombstone matching its kind (unknown types still
+  // fail closed by id), and an explicit restore after that purge wins.
+  const purgedTimeFor = (kind: string, id: string): number => {
+    let t = 0;
+    for (const p of finalPurged) {
+      if (p && p.id && p.id.trim() === id && tombstoneMatchesEntityKind(p.type, kind)) {
+        t = Math.max(t, parseTimestampMs(p.purgedAt), parseTimestampMs(p.updatedAt), 1);
+      }
+    }
+    return t;
+  };
+  const isOwnPurged = (item: any, kind: string): boolean => {
+    if (!item || !item.id) return false;
+    const t = purgedTimeFor(kind, String(item.id).trim());
+    return t > 0 && !isExplicitlyRestoredAfterPurge(item, t);
+  };
 
   if (Array.isArray(workspace.groups)) {
-    workspace.groups = workspace.groups.filter(g => g && g.id && !allPurgedIds.has(g.id.trim()) && !purgedGroupIds.has(g.id.trim()));
+    workspace.groups = workspace.groups.filter(g => g && g.id && !isOwnPurged(g, 'group'));
   }
 
   if (Array.isArray(workspace.students)) {
@@ -2336,7 +2403,9 @@ export function enforcePurgedTombstonesOnWorkspace<T extends WorkspaceMutableSta
       if (!s || !s.id) return false;
       const sid = s.id.trim();
       const grpId = (s.groupId || s.archivedGroupId || '').trim();
-      return !allPurgedIds.has(sid) && !purgedStudentIds.has(sid) && (!grpId || !purgedGroupIds.has(grpId));
+      return !isOwnPurged(s, 'student') && (!grpId || !purgedGroupIds.has(grpId)
+        || survivingRestoredGroupIds.has(grpId)
+        || isExplicitlyRestoredAfterPurge(s, parentPurgedTimeById.get(grpId) || 0));
     });
   }
 
@@ -2353,21 +2422,35 @@ export function enforcePurgedTombstonesOnWorkspace<T extends WorkspaceMutableSta
       const lid = l.id.trim();
       const grpId = (l.groupId || '').trim();
       const stId = (l.studentId || '').trim();
-      const restoredWins = isExplicitlyRestoredAfterPurge(l, lessonPurgedTimeById.get(lid) || 0);
+      const parentPurgeTime = Math.max(
+        grpId ? (parentPurgedTimeById.get(grpId) || 0) : 0,
+        stId ? (parentPurgedTimeById.get(stId) || 0) : 0
+      );
+      const restoredWins = isExplicitlyRestoredAfterPurge(l, Math.max(lessonPurgedTimeById.get(lid) || 0, parentPurgeTime));
+      const parentSurvives = (grpId && survivingRestoredGroupIds.has(grpId))
+        || (stId && survivingRestoredStudentIds.has(stId));
       return (
-        (restoredWins || (!allPurgedIds.has(lid) && !purgedLessonIds.has(lid))) &&
-        (!grpId || !purgedGroupIds.has(grpId)) &&
-        (!stId || !purgedStudentIds.has(stId))
+        !isOwnPurged(l, 'lesson') &&
+        (restoredWins || parentSurvives || ((!grpId || !purgedGroupIds.has(grpId)) && (!stId || !purgedStudentIds.has(stId))))
       );
     });
   }
+
+  // R21-sync: a parent that survived via restoredAt is alive — its
+  // children (notes/homework/notifications/...) must not be cascade-
+  // swept by the parent's old tombstone.
+  const survivingGroupIds = new Set((Array.isArray(workspace.groups) ? workspace.groups : []).map(g => g.id.trim()));
+  const survivingStudentIds = new Set((Array.isArray(workspace.students) ? workspace.students : []).map(x => x.id.trim()));
+  const survivingLessonIds = new Set((Array.isArray(workspace.lessons) ? workspace.lessons : []).map(x => x.id.trim()));
+  const cascadeDead = (id: string, purged: Set<string>, surviving: Set<string>): boolean =>
+    Boolean(id) && purged.has(id) && !surviving.has(id);
 
   if (Array.isArray(workspace.schoolNotes)) {
     workspace.schoolNotes = workspace.schoolNotes.filter(n => {
       if (!n || !n.id) return false;
       const stId = (n.studentId || '').trim();
       const lesId = (n.lessonId || '').trim();
-      return (!stId || !purgedStudentIds.has(stId)) && (!lesId || !purgedLessonIds.has(lesId));
+      return !isOwnPurged(n, 'schoolNotes') && !cascadeDead(stId, purgedStudentIds, survivingStudentIds) && !cascadeDead(lesId, purgedLessonIds, survivingLessonIds);
     });
   }
 
@@ -2385,15 +2468,20 @@ export function enforcePurgedTombstonesOnWorkspace<T extends WorkspaceMutableSta
       const stId = (hw.studentId || '').trim();
       const lesId = (hw.lessonId || '').trim();
       return (
-        !allPurgedIds.has(hwId) &&
-        !purgedAssignmentIds.has(hwId) &&
-        (!grpId || !purgedGroupIds.has(grpId)) &&
-        (!stId || !purgedStudentIds.has(stId)) &&
-        (!lesId || !purgedLessonIds.has(lesId))
+        !isOwnPurged(hw, 'homeworkAssignments') &&
+        !cascadeDead(grpId, purgedGroupIds, survivingGroupIds) &&
+        !cascadeDead(stId, purgedStudentIds, survivingStudentIds) &&
+        !cascadeDead(lesId, purgedLessonIds, survivingLessonIds)
       );
     });
   }
 
+  // CROSS A: a restored/surviving assignment keeps its submissions
+  // (the cascade check only knew the assignment tombstone).
+  const survivingAssignmentIds = new Set(
+    (Array.isArray(workspace.homeworkAssignments) ? workspace.homeworkAssignments : [])
+      .filter((x: any) => x && x.id).map((x: any) => String(x.id).trim())
+  );
   if (Array.isArray(workspace.homeworkSubmissions)) {
     workspace.homeworkSubmissions = workspace.homeworkSubmissions.filter((sub: any) => {
       if (!sub || !sub.id) return false;
@@ -2403,38 +2491,38 @@ export function enforcePurgedTombstonesOnWorkspace<T extends WorkspaceMutableSta
       const stId = (sub.studentId || '').trim();
       const lesId = (sub.lessonId || '').trim();
       return (
-        !allPurgedIds.has(subId) &&
-        (!assignId || (!allPurgedIds.has(assignId) && !purgedAssignmentIds.has(assignId))) &&
-        (!grpId || !purgedGroupIds.has(grpId)) &&
-        (!stId || !purgedStudentIds.has(stId)) &&
-        (!lesId || !purgedLessonIds.has(lesId))
+        !isOwnPurged(sub, 'homeworkSubmissions') &&
+        !cascadeDead(assignId, purgedAssignmentIds, survivingAssignmentIds) &&
+        !cascadeDead(grpId, purgedGroupIds, survivingGroupIds) &&
+        !cascadeDead(stId, purgedStudentIds, survivingStudentIds) &&
+        !cascadeDead(lesId, purgedLessonIds, survivingLessonIds)
       );
     });
   }
 
   if (Array.isArray(workspace.certificates)) {
-    workspace.certificates = workspace.certificates.filter((c: any) => c && c.id && !allPurgedIds.has(String(c.id).trim()));
+    workspace.certificates = workspace.certificates.filter((c: any) => c && c.id && !isOwnPurged(c, 'certificate'));
   }
   if (Array.isArray(workspace.hodStudents)) {
-    workspace.hodStudents = workspace.hodStudents.filter((s: any) => s && s.id && !allPurgedIds.has(String(s.id).trim()));
+    workspace.hodStudents = workspace.hodStudents.filter((s: any) => s && s.id && !isOwnPurged(s, 'hodStudents'));
   }
   if (Array.isArray(workspace.hodComplaints)) {
-    workspace.hodComplaints = workspace.hodComplaints.filter((c: any) => c && c.id && !allPurgedIds.has(String(c.id).trim()));
+    workspace.hodComplaints = workspace.hodComplaints.filter((c: any) => c && c.id && !isOwnPurged(c, 'hodComplaints'));
   }
   if (Array.isArray(workspace.hodActionPlans)) {
-    workspace.hodActionPlans = workspace.hodActionPlans.filter((p: any) => p && p.id && !allPurgedIds.has(String(p.id).trim()));
+    workspace.hodActionPlans = workspace.hodActionPlans.filter((p: any) => p && p.id && !isOwnPurged(p, 'hodActionPlans'));
   }
   if (Array.isArray(workspace.hodVisits)) {
-    workspace.hodVisits = workspace.hodVisits.filter((v: any) => v && v.id && !allPurgedIds.has(String(v.id).trim()));
+    workspace.hodVisits = workspace.hodVisits.filter((v: any) => v && v.id && !isOwnPurged(v, 'hodVisits'));
   }
   if (Array.isArray(workspace.customAiBackgrounds)) {
-    workspace.customAiBackgrounds = workspace.customAiBackgrounds.filter((b: any) => b && b.id && !allPurgedIds.has(String(b.id).trim()));
+    workspace.customAiBackgrounds = workspace.customAiBackgrounds.filter((b: any) => b && b.id && !isOwnPurged(b, 'customAiBackgrounds'));
   }
   if (Array.isArray(workspace.lernstudioSets)) {
     workspace.lernstudioSets = workspace.lernstudioSets.filter((s: any) => {
       if (!s || !s.id) return false;
       const sid = String(s.id).trim();
-      return !allPurgedIds.has(sid);
+      return !isOwnPurged(s, 'lernstudioSets');
     });
   }
   if (Array.isArray(workspace.groupWeeklySessions)) {
@@ -2442,7 +2530,7 @@ export function enforcePurgedTombstonesOnWorkspace<T extends WorkspaceMutableSta
       if (!s || !s.id) return false;
       const sid = String(s.id).trim();
       const gid = (s.groupId || '').trim();
-      return !allPurgedIds.has(sid) && (!gid || !purgedGroupIds.has(gid));
+      return !isOwnPurged(s, 'groupWeeklySessions') && !cascadeDead(gid, purgedGroupIds, survivingGroupIds);
     });
   }
   if (Array.isArray(workspace.zoomMeetingRecords)) {
@@ -2450,7 +2538,7 @@ export function enforcePurgedTombstonesOnWorkspace<T extends WorkspaceMutableSta
       if (!r || !r.id) return false;
       const rid = String(r.id).trim();
       const gid = (r.groupId || '').trim();
-      return !allPurgedIds.has(rid) && (!gid || !purgedGroupIds.has(gid));
+      return !isOwnPurged(r, 'zoomMeetingRecords') && !cascadeDead(gid, purgedGroupIds, survivingGroupIds);
     });
   }
   if (Array.isArray(workspace.grainRecordingMatches)) {
@@ -2459,7 +2547,7 @@ export function enforcePurgedTombstonesOnWorkspace<T extends WorkspaceMutableSta
       const mid = String(m.id).trim();
       const lid = (m.lessonId || '').trim();
       const gid = (m.groupId || '').trim();
-      return !allPurgedIds.has(mid) && (!lid || !purgedLessonIds.has(lid)) && (!gid || !purgedGroupIds.has(gid));
+      return !isOwnPurged(m, 'grainRecordingMatches') && !cascadeDead(lid, purgedLessonIds, survivingLessonIds) && !cascadeDead(gid, purgedGroupIds, survivingGroupIds);
     });
   }
 
@@ -2467,7 +2555,7 @@ export function enforcePurgedTombstonesOnWorkspace<T extends WorkspaceMutableSta
     workspace.notifications = workspace.notifications.filter(notif => {
       if (!notif || !notif.id) return false;
       const lesId = (notif.lessonId || '').trim();
-      return !lesId || !purgedLessonIds.has(lesId);
+      return !isOwnPurged(notif, 'notifications') && !cascadeDead(lesId, purgedLessonIds, survivingLessonIds);
     });
   }
 
@@ -2531,6 +2619,53 @@ export function enforcePurgedTombstonesOnWorkspace<T extends WorkspaceMutableSta
   }
 
   return workspace;
+}
+
+
+/** R21-sync: an EXPLICIT permanent delete / trash-clear is newer
+ * teacher intent than any earlier restore — strip restoredAt from the
+ * records being purged so the enforce sweep actually removes them
+ * (a restored record otherwise survived its own permanent delete
+ * whenever the tombstone time did not exceed the restore stamp,
+ * e.g. a future-skewed restore clock). Sync-arriving tombstones
+ * still lose to restoredAt; only the local explicit purge strips. */
+function stripRestoredAtForExplicitPurge<T extends WorkspaceMutableState>(
+  workspace: T,
+  tombstones: PurgedRecordTombstone[]
+): void {
+  // CROSS A: typed, per-record — the untyped id set stripped a
+  // same-id student/group when a lesson was purged, and one record's
+  // future restoredAt future-dated EVERY tombstone in the batch
+  // (beating a later legitimate restore of an unrelated record).
+  const collectionsFor = (type: string): any[][] => {
+    const rec: any = workspace.recentlyDeleted;
+    const trash = (key: string) => (rec && Array.isArray(rec[key])
+      ? rec[key].map((d: any) => d?.item).filter(Boolean) : []);
+    if (type === 'student') return [workspace.students as any[], trash('students')];
+    if (type === 'group') return [workspace.groups as any[], trash('groups')];
+    if (type === 'lesson') return [workspace.lessons as any[], trash('lessons')];
+    return [];
+  };
+  for (const t of tombstones) {
+    const tid = t.id.trim();
+    let maxRestoredAt = 0;
+    for (const arr of collectionsFor(t.type)) {
+      if (!Array.isArray(arr)) continue;
+      for (const item of arr) {
+        if (item && item.id && String(item.id).trim() === tid) {
+          maxRestoredAt = Math.max(maxRestoredAt, parseTimestampMs(item.restoredAt));
+          if (item.restoredAt !== undefined) delete item.restoredAt;
+        }
+      }
+    }
+    // The tombstone must also beat THIS record's restore stamp
+    // wherever a stale copy carrying it travels (sync/backup).
+    const tMs = Math.max(parseTimestampMs(t.purgedAt), parseTimestampMs(t.updatedAt));
+    if (maxRestoredAt > 0 && maxRestoredAt >= tMs) {
+      t.purgedAt = new Date(maxRestoredAt + 1).toISOString();
+      t.updatedAt = maxRestoredAt + 1;
+    }
+  }
 }
 
 /**
@@ -2608,6 +2743,7 @@ export function executePermanentDeleteOnWorkspace<T extends WorkspaceMutableStat
     }
   }
 
+  stripRestoredAtForExplicitPurge(workspace, newTombstones);
   enforcePurgedTombstonesOnWorkspace(workspace, newTombstones);
   return { workspace, addedTombstones: newTombstones, createdTombstones: newTombstones };
 }
@@ -2693,6 +2829,7 @@ export function executeClearRecentlyDeletedOnWorkspace<T extends WorkspaceMutabl
     purgedRecords: mergePurgedTombstones(currentRec.purgedRecords, newTombstones)
   };
 
+  stripRestoredAtForExplicitPurge(workspace, newTombstones);
   enforcePurgedTombstonesOnWorkspace(workspace, newTombstones);
   return { workspace, addedTombstones: newTombstones, createdTombstones: newTombstones };
 }
@@ -2711,7 +2848,11 @@ export function executeRestoreItemOnWorkspace<T extends WorkspaceMutableState>(
   const targetId = (id || '').trim();
   const currentRec = workspace.recentlyDeleted || { students: [], groups: [], lessons: [], purgedRecords: [] };
   const purgedList = Array.isArray(currentRec.purgedRecords) ? currentRec.purgedRecords : [];
-  const purgedIds = new Set<string>(purgedList.filter(p => p && p.id).map(p => p.id.trim()));
+  // CROSS A: typed — a purged LESSON x must not block restoring
+  // student/group x (same rule enforce learned in team08).
+  const purgedIdsFor = (kind: string) => new Set<string>(
+    purgedList.filter(p => p && p.id && tombstoneMatchesEntityKind(p.type, kind)).map(p => p.id.trim()));
+  const purgedIds = purgedIdsFor(type);
   const purgedGroupIds = new Set<string>(purgedList.filter(p => p && p.id && p.type === 'group').map(p => p.id.trim()));
   const purgedStudentIds = new Set<string>(purgedList.filter(p => p && p.id && p.type === 'student').map(p => p.id.trim()));
 
@@ -2722,10 +2863,18 @@ export function executeRestoreItemOnWorkspace<T extends WorkspaceMutableState>(
   }
 
   const mutate = <R extends SyncableRecord>(item: R): R => {
-    if (wrapMutationFn) return wrapMutationFn(item);
+    // R21-sync: every explicit restore stamps restoredAt (students and
+    // groups too, not only lessons) so a later purge sweep / sync
+    // honours the restore instead of re-deleting the record.
+    const restoredAt = Date.now();
+    if (wrapMutationFn) {
+      const wrapped = wrapMutationFn({ ...item, deleted: false, restoredAt } as R);
+      return { ...wrapped, deleted: false, restoredAt: (wrapped as any).restoredAt || restoredAt };
+    }
     return {
       ...item,
       deleted: false,
+      restoredAt,
       updatedAt: Date.now(),
       version: ((item as any).version || 1) + 1,
       originRevision: (item.originRevision || 1) + 1
@@ -2766,7 +2915,7 @@ export function executeRestoreItemOnWorkspace<T extends WorkspaceMutableState>(
 
     // Restore linked non-purged soft-deleted students belonging to this group
     const linkedStudents = (currentRec.students || []).filter(
-      d => d?.item && (d.item.groupId === targetId || d.item.archivedGroupId === targetId) && !purgedIds.has(d.item.id.trim())
+      d => d?.item && (d.item.groupId === targetId || d.item.archivedGroupId === targetId) && !purgedIdsFor('student').has(d.item.id.trim())
     );
     const linkedStudentIds = new Set(linkedStudents.map(d => d.item.id));
     if (linkedStudents.length > 0) {
@@ -2788,7 +2937,7 @@ export function executeRestoreItemOnWorkspace<T extends WorkspaceMutableState>(
       d =>
         d?.item &&
         d.item.groupId === targetId &&
-        !purgedIds.has(d.item.id.trim()) &&
+        !purgedIdsFor('lesson').has(d.item.id.trim()) &&
         (!d.item.studentId || !purgedStudentIds.has(d.item.studentId.trim()))
     );
     const linkedLessonIds = new Set(linkedLessons.map(d => d.item.id));

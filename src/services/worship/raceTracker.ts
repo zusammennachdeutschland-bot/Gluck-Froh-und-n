@@ -11,6 +11,10 @@
  *
  * Storage is tiny/device-local: last 120 days of small records.
  */
+import {
+  ADHAN_PRAYERS, computePrayerTimes, type PrayerTimesOptions,
+} from './prayerTimes';
+
 export const RACE_BOARD_URL = 'https://er4-race.er4-mgr.workers.dev/';
 export const RACE_TRACK_KEY = 'gluck.worship.raceTrack.v1';
 export const RACE_NAME_KEY = 'gluck.worship.raceName.v1';
@@ -127,19 +131,46 @@ export const RACE_PRAYER_INDEX: Readonly<Record<string, number>> = {
 };
 
 /**
+ * Review21: a prayer whose time has not come yet is NOT markable
+ * (card + today's tracker checklist) — race points for Isha at noon
+ * were earnable. Past days stay backfillable; future days never.
+ * Unmarking an already-marked future prayer (legacy/other device)
+ * stays allowed: the guard blocks marking, never unmarking.
+ */
+export function canMarkRacePrayer(
+  dayKey: string,
+  prayerIndex: number,
+  now: Date = new Date(),
+  options: PrayerTimesOptions = {},
+): boolean {
+  const todayKey = cairoDateKey(now);
+  if (dayKey < todayKey) return true;
+  if (dayKey > todayKey) return false;
+  const name = ADHAN_PRAYERS[prayerIndex];
+  if (!name) return false;
+  return computePrayerTimes(dayKey, options).times[name].getTime()
+    <= now.getTime();
+}
+
+/**
  * Home prayer-card quick mark, on the SAME store the tracker checklist
  * and the race score from (no duplicate state): tap toggles prayed
  * today — unmarked -> 1 (on time, the tracker's first state; the
  * tracker tap can still move it to 2 = late), marked (1 or 2) -> 0,
- * so a retap unmarks. No time-of-day guard, exactly like today's
- * tracker checklist, which lets any of today's 5 prayers be marked
- * before its time. Returns null for a non-tracked name (sunrise).
+ * so a retap unmarks. When `guard` is given (the card always gives
+ * it), marking a not-yet-due prayer returns null; unmarking always
+ * works. Returns null for a non-tracked name (sunrise).
  */
 export function toggleRacePrayer(
   store: RaceStore, key: string, prayerName: string,
+  guard?: { now: Date; options?: PrayerTimesOptions },
 ): RaceStore | null {
   const i = RACE_PRAYER_INDEX[prayerName];
   if (i === undefined) return null;
+  if (guard && (store[key]?.p[i] ?? 0) === 0
+    && !canMarkRacePrayer(key, i, guard.now, guard.options)) {
+    return null;
+  }
   return patchRaceDay(store, key, (d) => {
     const p = [...d.p];
     const unmarking = (p[i] ?? 0) > 0;

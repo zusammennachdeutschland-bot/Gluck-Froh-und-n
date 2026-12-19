@@ -280,7 +280,10 @@ export function generateBalancedBonusDeck(
 ): BonusCardInstance[] {
   const pool = [...BONUS_CARD_LIST];
   const chosen: BonusCardDefinition[] = [];
-  const count = Math.max(3, Math.min(cardCount, pool.length));
+  // Review21: NaN cardCount made count NaN and returned an EMPTY deck
+  // — a bonus round with no cards pauses the quiz timer forever.
+  const safeCount = Number.isFinite(cardCount) ? cardCount : BONUS_CARD_COUNT_PER_ROUND;
+  const count = Math.max(3, Math.min(safeCount, pool.length));
 
   while (chosen.length < count && pool.length > 0) {
     const totalWeight = pool.reduce((sum, c) => sum + Math.max(1, c.weight), 0);
@@ -630,8 +633,45 @@ export function advanceGamificationTimerBySeconds(
   elapsedSeconds: number,
   isPausedForOverlay = false
 ): HomeworkGamificationState {
-  let next = state;
-  const steps = Math.max(0, Math.min(3600, Math.floor(elapsedSeconds) || 0));
+  // CrossC: sanitize non-finite timer fields up front — ticking a
+  // NaN remaining time keeps it NaN forever (timer never ends).
+  let next: HomeworkGamificationState =
+    Number.isFinite(state.timeRemainingSeconds) &&
+    Number.isFinite(state.freezeRemainingSeconds) &&
+    Number.isFinite(state.slowMotionRemainingSeconds)
+      ? state
+      : {
+          ...state,
+          timeRemainingSeconds: Number.isFinite(state.timeRemainingSeconds)
+            ? state.timeRemainingSeconds
+            : 0,
+          freezeRemainingSeconds: Number.isFinite(state.freezeRemainingSeconds)
+            ? state.freezeRemainingSeconds
+            : 0,
+          slowMotionRemainingSeconds: Number.isFinite(state.slowMotionRemainingSeconds)
+            ? state.slowMotionRemainingSeconds
+            : 0
+        };
+  // Review21: the old 3600-step cap under-deducted any background
+  // absence over an hour (a 2h time limit kept an hour it should
+  // have lost). Bound the loop by what can still change instead:
+  // freeze + slow-motion + at most 2 ticks per remaining second.
+  // CrossC: a NaN/Infinity field (corrupt snapshot) made the bound
+  // NaN/Infinity — steps NaN froze the timer, Infinity looped on
+  // elapsed. Non-finite components count as 0.
+  const finiteOr0 = (n: number) => (Number.isFinite(n) ? Math.max(0, n) : 0);
+  const maxUsefulSteps =
+    finiteOr0(state.freezeRemainingSeconds) +
+    finiteOr0(state.slowMotionRemainingSeconds) +
+    2 * finiteOr0(state.timeRemainingSeconds) +
+    1;
+  const steps = Math.max(
+    0,
+    Math.min(
+      maxUsefulSteps,
+      Number.isFinite(elapsedSeconds) ? Math.floor(elapsedSeconds) : 0
+    )
+  );
   for (let i = 0; i < steps; i += 1) {
     const ticked = tickGamificationTimer(next, isPausedForOverlay);
     if (ticked === next) break;

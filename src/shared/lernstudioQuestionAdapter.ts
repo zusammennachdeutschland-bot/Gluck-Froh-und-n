@@ -601,9 +601,16 @@ export function buildDynamicQuestionPool(
 
       const sentencePieces =
         ex.type === 'sentence_ordering'
-          ? (ex.tokens && ex.tokens.length >= 2
-              ? [...ex.tokens]
-              : ex.correctAnswer.split(/\s+/).filter(Boolean))
+          ? // Review21: stale tokens that cannot form the answer are
+            // unwinnable pieces — fall back to the answer's words.
+            // CrossC: blank tokens passed the filtered check but were
+            // kept as blank pieces.
+            ex.tokens &&
+            ex.tokens.filter((t) => String(t || '').trim()).length >= 2 &&
+            [...ex.tokens].filter((t) => String(t || '').trim()).sort().join(' ') ===
+              ex.correctAnswer.split(/\s+/).filter(Boolean).sort().join(' ')
+            ? ex.tokens.filter((t) => String(t || '').trim())
+            : ex.correctAnswer.split(/\s+/).filter(Boolean)
           : undefined;
 
       pool.push({
@@ -914,7 +921,11 @@ export function buildDynamicQuestionPool(
     if (modeFilter === 'mixed' && item.missingLetterWord && isValidMissingLetterMask(item.german, item.missingLetterWord)) {
       const missingChar = extractMissingLetterChar(item.german, item.missingLetterWord);
 
-      const alphabet = ['a', 'e', 'i', 'o', 'u', 'l', 'r', 's', 't', 'n', 'm'];
+      // Review21: the mask always hides a consonant, so distractors
+      // must be consonants too. The old 11-letter pool (5 vowels +
+      // l/r/s/t/n/m) made a masked k/p/z/b/d/f/g/h/j/w/c/ß the ONLY
+      // non-pool option — identifiable without knowing the word.
+      const alphabet = 'bcdfghjklmnpqrstvwxyzß'.split('');
       const distractorLetters = seededShuffle(
         alphabet.filter((c) => c.toLowerCase() !== missingChar.toLowerCase()),
         rng
@@ -1134,13 +1145,9 @@ export function generateMemoryCardsForSet(
 export function isArticleGameSupported(set: LernstudioSet): boolean {
   if (set.hasArticles === false) return false;
   if (set.setKind === 'verb_group') return false;
-  const items = set.items || [];
-  const articleCount = items.filter((it) => {
-    if (isItemVerb(it)) return false;
-    const art = it.article || extractGermanArticle(it.german);
-    return Boolean(art && ['der', 'die', 'das'].includes(art));
-  }).length;
-  return articleCount >= 2;
+  // Review21: count distinct, unambiguous nouns only — the same noun
+  // twice (or der See + die See) is not two sortable items.
+  return extractSortingItems(set.items || []).length >= 2;
 }
 
 /**
@@ -1161,15 +1168,34 @@ export function extractSortingItems(
   rng: () => number = Math.random
 ): SortingItem[] {
   const result: SortingItem[] = [];
-
+  // Review21: a noun that exists with two articles (der See / die
+  // See) has two correct bins — sorting it judges one wrong. Drop
+  // conflicting twins and exact duplicates, like the article
+  // question in buildDynamicQuestionPool already does. The article
+  // printed in the German text wins over a contradicting field.
+  const articlesByNoun = new Map<string, Set<string>>();
+  for (const it of items) {
+    if (!it || isItemVerb(it) || !it.german) continue;
+    const article = extractGermanArticle(it.german) || it.article;
+    if (!article || !['der', 'die', 'das'].includes(article)) continue;
+    const nounKey = cleanGermanNoun(it.german).toLowerCase();
+    if (!articlesByNoun.has(nounKey)) articlesByNoun.set(nounKey, new Set());
+    articlesByNoun.get(nounKey)!.add(article);
+  }
+  const seenNouns = new Set<string>();
   items.forEach((it) => {
-    if (isItemVerb(it)) return;
-    const article = it.article || extractGermanArticle(it.german);
+    if (!it || isItemVerb(it) || !it.german) return;
+    const article = extractGermanArticle(it.german) || it.article;
     if (article && ['der', 'die', 'das'].includes(article)) {
+      const nounOnly = cleanGermanNoun(it.german);
+      const nounKey = nounOnly.toLowerCase();
+      if ((articlesByNoun.get(nounKey)?.size || 0) > 1) return;
+      if (seenNouns.has(nounKey)) return;
+      seenNouns.add(nounKey);
       result.push({
         id: it.id,
         german: it.german,
-        nounOnly: cleanGermanNoun(it.german),
+        nounOnly,
         article,
         arabic: it.arabic,
         emoji: it.emoji
@@ -1205,10 +1231,19 @@ export function buildSentenceGameQuestions(
   const results: SentenceGameQuestion[] = [];
   const items = set.items || [];
 
-  const scrambleWordsNonEqual = (words: string[]): string[] => {
+  const scrambleWordsNonEqual = (words: string[], avoidJoin?: string): string[] => {
     const shuffled = seededShuffle(words, rng);
-    if (shuffled.join(' ') === words.join(' ') && words.length > 1) {
-      return [...shuffled].reverse();
+    const solved = avoidJoin || words.join(' ');
+    if (shuffled.join(' ') !== solved || words.length < 2) return shuffled;
+    // Review21: reversing a palindrome / repeated-word sentence
+    // ("Anna und Anna") returns the solved order. Swap the first
+    // piece with the first visibly different one instead; only an
+    // all-identical sentence has no distinct permutation.
+    const swapIdx = shuffled.findIndex((w) => w !== shuffled[0]);
+    if (swapIdx > 0) {
+      const next = [...shuffled];
+      [next[0], next[swapIdx]] = [next[swapIdx], next[0]];
+      return next;
     }
     return shuffled;
   };
@@ -1218,9 +1253,19 @@ export function buildSentenceGameQuestions(
   grammarExercises.forEach((ex, idx) => {
     if (ex.type === 'sentence_ordering' && ex.correctAnswer) {
       const full = ex.correctAnswer.trim();
-      const words = (ex.tokens && ex.tokens.length >= 2 ? ex.tokens : full.split(/\s+/)).filter(Boolean);
+      // Review21: stored tokens that cannot form the correct answer
+      // (stale after an answer edit) make the round unwinnable —
+      // fall back to the answer's own words.
+      const tokenWords = (ex.tokens || []).filter(Boolean);
+      const words =
+        tokenWords.length >= 2 &&
+        [...tokenWords].sort().join(' ') === full.split(/\s+/).filter(Boolean).sort().join(' ')
+          ? tokenWords
+          : full.split(/\s+/).filter(Boolean);
       if (words.length >= 2) {
-        const shuffled = scrambleWordsNonEqual(words);
+        // Stored tokens may already be scrambled pieces: the shuffle
+        // must avoid the CORRECT sentence, not the token order.
+        const shuffled = scrambleWordsNonEqual(words, full);
         results.push({
           id: ex.id || `gram_sb_${idx}`,
           germanFull: full,

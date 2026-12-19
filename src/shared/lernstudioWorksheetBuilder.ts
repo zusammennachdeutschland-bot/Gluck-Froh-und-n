@@ -799,10 +799,17 @@ export function buildWorksheetData(
   const cleanTopic = stripCopySuffix(set.topic || set.title || 'Deutsch');
 
   const rawSchool = (options.schoolName || '').trim();
-  const rawTeacher = (options.teacherName || '').trim();
+  // Review21: branding always shows — fall back to the set's own
+  // creator name when the caller passes none / the field was cleared.
+  const rawTeacher =
+    (options.teacherName || '').trim() ||
+    String((set as any).createdByTeacherName || '').trim();
   const validTeacher = rawTeacher && !/^\d+$/.test(rawTeacher) ? rawTeacher : '';
 
-  const safeSchool = rawSchool || validTeacher || 'Glück Lernstudio';
+  // Review21: the teacher name used to become the school line and
+  // then be blanked as a duplicate — the Lehrer/in branding line
+  // vanished. School defaults to Glück Lernstudio, teacher shows too.
+  const safeSchool = rawSchool || 'Glück Lernstudio';
   const safeTeacher =
     validTeacher && validTeacher !== safeSchool ? validTeacher : '';
 
@@ -811,7 +818,21 @@ export function buildWorksheetData(
     safeGrade = '____________';
   }
 
-  const validItems: LernstudioItem[] = ((set.items || []) as LernstudioItem[]).filter((item: any) => item && typeof item === 'object' && item.german && item.arabic);
+  // Review21: English-only items are saveable everywhere else; the
+  // worksheet silently dropped them (empty sheet for such a set).
+  const validItems: LernstudioItem[] = ((set.items || []) as LernstudioItem[])
+    .filter(
+      (item: any) =>
+        item &&
+        typeof item === 'object' &&
+        String(item.german || '').trim() &&
+        // CrossC: whitespace-only arabic counted as a meaning and
+        // printed blank instead of falling back to english.
+        (String(item.arabic || '').trim() || String(item.english || '').trim())
+    )
+    .map((item: any) =>
+      String(item.arabic || '').trim() ? item : { ...item, arabic: item.english }
+    );
   const setDomainsSet = detectSetDomains(set);
   const isNumberSet = setDomainsSet.has('numbers');
   const isNounSet = !isNumberSet && validItems.filter((i: any) => detectWordType(i) === 'noun').length >= 3;
@@ -825,7 +846,14 @@ export function buildWorksheetData(
         set.grammarContent?.lessonTitleAr ||
         'ورقة عمل تعليمية'
     ),
-    level: set.level || 'A1',
+    // Review21: legacy B1+ sets print the A2 cap, not B1, on a
+    // kids' worksheet badge.
+    // CrossC: parse the CEFR prefix like clampLernstudioLevel — a
+    // sub-level set (A2.1/B1.1) or lowercase level demoted to A1.
+    level: (() => {
+      const m = String(set.level || '').trim().toUpperCase().match(/^([ABC])([12])(?:\.[12])?\b/);
+      return m && !(m[1] === 'A' && m[2] === '1') ? 'A2' : 'A1';
+    })(),
     grade: safeGrade,
     topic: cleanTopic,
     schoolName: safeSchool,

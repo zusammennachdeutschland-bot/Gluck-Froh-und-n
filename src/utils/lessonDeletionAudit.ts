@@ -28,7 +28,15 @@ export function appendLessonDeletionAudit(
   now: Date = new Date()
 ): LessonDeletionAuditEntry[] {
   const prev: LessonDeletionAuditEntry[] = Array.isArray(existing) ? existing : [];
-  const fresh = (lessons || []).filter(l => l && l.id).map(l => ({
+  // Review21: one entry per lesson per call — a sweep listing the
+  // same row twice flooded the 200-entry cap and evicted the older
+  // evidence the audit exists to keep.
+  const seenFresh = new Set<string>();
+  const fresh = (lessons || []).filter(l => {
+    if (!l || !l.id || seenFresh.has(String(l.id))) return false;
+    seenFresh.add(String(l.id));
+    return true;
+  }).map(l => ({
     at: now.toISOString(),
     reason,
     lessonId: String(l.id),

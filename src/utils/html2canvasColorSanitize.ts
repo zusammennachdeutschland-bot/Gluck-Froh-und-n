@@ -676,7 +676,14 @@ const COLOR_BEARING_PROPS = [
   'filter',
   // Review20 crossF P3-7: html2canvas parses list-style-image too — a
   // gradient list marker with modern colors would throw.
-  'list-style-image'
+  'list-style-image',
+  // Review21: gradient borders/masks/decorations carry modern colors
+  // html2canvas also parses (border-image, mask) or may read via the
+  // shorthand; bake them like background-image.
+  'border-image-source',
+  'mask-image',
+  '-webkit-mask-image',
+  'text-decoration'
 ];
 
 function bakeElementColors(el: Element, win: Window): void {

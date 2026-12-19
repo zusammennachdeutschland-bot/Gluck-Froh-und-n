@@ -485,8 +485,14 @@ export function parseLectureHomeworkOptions(raw: unknown): string[] {
   for (const item of items) {
     const option = cleanSentence(String(item || '')).slice(0, MAX_HOMEWORK_OPTION_CHARS);
     if (option.length < 3) continue;
+    // Review21: homework options are Egyptian Arabic — a non-Arabic
+    // line is not a homework option for the report field.
+    // CrossC: require an Arabic LETTER — Arabic-Indic digits or
+    // punctuation alone ("١٢٣", "؟؟؟") passed the block check.
+    if (!/[\u0621-\u064A\u066E-\u06D3]/.test(option)) continue;
     const lowered = stripArabicDiacritics(option.toLowerCase());
     if (HOMEWORK_OPTION_NO_HOMEWORK_WORDS.some((w) => lowered.includes(w))) continue;
+    if (/لم يتم ذكر|مفيش (أي )?واجب|لا يوجد أي واجب/.test(lowered)) continue;
     if (seen.has(lowered)) continue;
     seen.add(lowered);
     out.push(option);
@@ -525,14 +531,28 @@ export function applyLectureHomeworkToReport(
  * in the field; manual typing afterwards is untouched until the next
  * toggle, same replace rule as the single-tap apply above).
  */
+// CrossC: dedupe case-insensitively too — "Die Schule" / "die Schule"
+// are the same option repeated, not two titles.
+function dedupeOptions(options: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const o of (options || []).map((x) => cleanSentence(x))) {
+    const key = o.toLowerCase();
+    if (!o || seen.has(key)) continue;
+    seen.add(key);
+    out.push(o);
+  }
+  return out;
+}
+
 export function combineLectureTitleSelection(
   options: string[],
   selected: string[]
 ): string {
-  const chosen = new Set((selected || []).map((s) => cleanSentence(s)));
-  return (options || [])
-    .map((o) => cleanSentence(o))
-    .filter((o) => o && chosen.has(o))
+  const chosen = new Set((selected || []).map((s) => cleanSentence(s).toLowerCase()));
+  // Review21: duplicate options must not repeat in the report field.
+  return dedupeOptions(options)
+    .filter((o) => chosen.has(o.toLowerCase()))
     .join(' + ');
 }
 
@@ -540,10 +560,9 @@ export function combineLectureHomeworkSelection(
   options: string[],
   selected: string[]
 ): string {
-  const chosen = new Set((selected || []).map((s) => cleanSentence(s)));
-  return (options || [])
-    .map((o) => cleanSentence(o))
-    .filter((o) => o && chosen.has(o))
+  const chosen = new Set((selected || []).map((s) => cleanSentence(s).toLowerCase()));
+  return dedupeOptions(options)
+    .filter((o) => chosen.has(o.toLowerCase()))
     .join('؛ ');
 }
 
