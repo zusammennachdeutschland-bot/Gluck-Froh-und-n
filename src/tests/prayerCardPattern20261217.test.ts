@@ -59,7 +59,7 @@ check('scene v2: sky gradients live in CSS, card TSX has no hex palette', () => 
 
 check('scene v2: white text on sky, big temp, dates on clouds', () => {
   assert.match(home, /text-white rounded-\[22px\]/);
-  assert.match(home, /text-\[52px\] font-extralight/);
+  assert.match(home, /text-\[32px\] font-extralight/);
   assert.match(home, /wx-cloud-layer-1/);
   assert.match(css, /\.wx-orb-sun/);
   assert.match(css, /\.wx-orb-moon::after/);
@@ -81,4 +81,39 @@ check('behaviour: tap expand + long-press worship page unchanged', () => {
   assert.match(home, /hijri\.formattedAr/);
 });
 
-console.log(`prayerCardPattern20261217: ${n} checks passed`);
+
+
+// --- 2026-12-19 device feedback: clouds clipped at both edges and
+// the card too tall. Layers must bleed past both edges by more than
+// the 18px drift, and the compact heights stay pinned.
+check('cloud layers bleed past both edges beyond drift range', () => {
+  // Natural soft clouds bleed past both edges, no hard shapes.
+  assert.match(home, /wx-cloud-soft wx-cloud-layer-1/);
+  assert.match(css, /\.wx-cloud-soft \{[^}]*left: -48px; right: -48px/);
+  assert.match(css, /filter: blur\(13px\)/);
+  assert.doesNotMatch(home, /CLOUD_LAYERS|<ellipse/);
+  assert.match(home, /px-4 pt-2 pb-1\.5/);
+});
+
+
+// --- 2026-12-19 dark theme: card turned white with white text
+// (white accent --primary mixed toward white). Dark scenes must mix
+// toward black, and the prayed check must use --primary-fg.
+check('dark scenes mix toward black, never white', () => {
+  for (const scene of ['sunny', 'day', 'cloudy', 'rain', 'night', 'snow']) {
+    assert.match(css, new RegExp(`\\.dark \\.wx-scene-${scene} \\{[^}]*color-mix\\(in srgb, var\\(--primary\\) [0-9]+%, #`));
+    assert.doesNotMatch(css, new RegExp(`\\.dark \\.wx-scene-${scene} \\{[^}]*#fff`));
+  }
+  assert.match(home, /text-\[color:var\(--primary-fg,black\)\]/);
+  assert.match(css, /\.dark \.wx-cloud-soft \{ opacity: \.38; \}/);
+});
+console.log(`prayerCardPattern20261217 dark+natural: ${n} checks passed`);
+
+check('compact: no countdown capsule, weather animations kept', () => {
+  assert.doesNotMatch(home, /rounded-full border border-white\/35 bg-white\/20 px-2\.5/);
+  assert.match(css, /\.wx-cloud-layer-1 \{ animation: wxSceneDrift/);
+  assert.match(css, /\.wx-scene-rain \{/);
+  assert.match(css, /\.wx-scene-snow \{/);
+  assert.match(css, /\.wx-orb-sun/);
+});
+console.log(`prayerCardPattern20261217 final: ${n} checks passed`);

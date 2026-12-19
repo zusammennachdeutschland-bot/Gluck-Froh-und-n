@@ -297,3 +297,7 @@ assert.equal(okMove.actions?.length,1,'correct Wed 09:00 accepted'); assert.ok(o
 assert.equal(parseAssistantReply(JSON.stringify({reply:'x',actions:[{type:'delete_lesson',lessonId:'l_auto_g_123_2026-12-19_0900',label:'x'}]}),judySnap,'امسح حصة جودي حسام الدين الساعة 9 الصبح').actions?.length,0,'full name never deletes Kinda und Judy lesson');
 assert.equal(parseAssistantReply(JSON.stringify({reply:'x',actions:[{type:'delete_group',groupId:'g1',label:'x'}]}),judySnap,'امسح حصة جودي حسام الدين').actions?.length,0,'delete lesson scope is not delete group');
 console.log('aiAssistant screenshot-fix ok');
+// Robot character (Abdo 2026-12-19): professional illustration, no owl/shapes.
+assert.ok(viewSrc.includes('BOODY_ROBOT_IMG')&&viewSrc.includes("from '../assets/boodyRobot'"),'robot character image wired');
+assert.ok(!viewSrc.includes('owl-bot')&&!viewSrc.includes('<ellipse'),'shape-built owl gone');
+console.log('aiAssistant robot character ok');

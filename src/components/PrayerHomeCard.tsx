@@ -99,11 +99,6 @@ const weatherSceneFor = (
   }
 };
 
-const CLOUD_LAYERS: { height: number; marginTop: number; fill: string; cls: string; seed: number }[] = [
-  { height: 62, marginTop: 0, fill: 'rgba(255,255,255,.28)', cls: 'wx-cloud-layer-1', seed: 0 },
-  { height: 52, marginTop: -38, fill: 'rgba(255,255,255,.48)', cls: 'wx-cloud-layer-2', seed: 37 },
-  { height: 42, marginTop: -30, fill: 'rgba(255,255,255,.90)', cls: 'wx-cloud-layer-3', seed: 71 },
-];
 
 const WeatherScene: React.FC<{
   scene: WeatherSceneKind;
@@ -177,32 +172,11 @@ const WeatherScene: React.FC<{
         ))}
       </div>
     )}
-    <div className="absolute inset-x-0 -bottom-1.5">
-      {CLOUD_LAYERS.map((layer) => (
-        <svg
-          key={layer.cls}
-          viewBox="0 0 600 62"
-          preserveAspectRatio="none"
-          height={layer.height}
-          className={`${layer.cls} block w-full`}
-          style={{ marginTop: layer.marginTop }}
-          aria-hidden="true"
-        >
-          <g fill={layer.fill}>
-            {Array.from({ length: 9 }, (_, i) => (
-              <ellipse
-                key={i}
-                cx={-30 + i * 82}
-                cy={44 + ((i * 13 + layer.seed) % 9)}
-                rx={64 + ((i * 29 + layer.seed) % 44)}
-                ry={20 + ((i * 17 + layer.seed) % 12)}
-              />
-            ))}
-            <rect x="0" y="46" width="600" height="16" />
-          </g>
-        </svg>
-      ))}
-    </div>
+    {/* Natural soft clouds: blurred puffs along the bottom bleeding
+          past both edges — no hard ellipse shapes, nothing clipped
+          (Abdo 2026-12-19: artificial + clipped left and right). */}
+    <div className="wx-cloud-soft wx-cloud-layer-1" />
+    <div className="wx-cloud-soft wx-cloud-soft-2 wx-cloud-layer-2" />
   </div>
 );
 
@@ -428,30 +402,30 @@ export const PrayerHomeCard: React.FC = () => {
           }
         }}
         dir="rtl"
-        className="relative w-full min-h-[44px] text-start px-[18px] pt-4 pb-3 flex flex-col cursor-pointer select-none [-webkit-touch-callout:none] [text-shadow:0_1px_10px_rgba(0,0,0,.18)]"
+        className="relative w-full min-h-[44px] text-start px-4 pt-2 pb-1.5 flex flex-col cursor-pointer select-none [-webkit-touch-callout:none] [text-shadow:0_1px_10px_rgba(0,0,0,.18)]"
         // Pass4 P3-7: minute-granularity in the label (visual keeps seconds).
         aria-label={`${next.labelAr} · ${formatPrayerTimeAr(next.time)} · ${_t('بعد', 'in', 'in')} ${formatCountdownMinutes(next.msUntil)} · ${hijri.formattedAr} · ${gregorian} · ${weatherText} — ${_t('مواقيت الصلاة — دوسة طويلة لصفحة العبادة', 'Prayer times — long-press for worship page', 'Gebetszeiten — lang drücken für Gebetsseite')}`}
         title={_t('دوسة: باقي المواقيت · دوسة طويلة: صفحة العبادة', 'Tap: all prayer times · Long-press: worship page', 'Tippen: alle Gebetszeiten · Lang drücken: Gebetsseite')}
       >
         <span className="flex w-full items-start gap-3.5">
           <span className="flex-1 min-w-0">
-            <span className="block text-[25px] font-black leading-tight truncate">
+            <span className="block text-[19px] font-black leading-tight truncate">
               {next.labelAr}
             </span>
-            <span className="block text-[15px] font-semibold tabular-nums">
+            <span className="block text-[14px] font-semibold tabular-nums">
               {formatPrayerTimeAr(next.time)}
             </span>
-            <span className="mt-2 inline-flex items-center gap-1 rounded-full border border-white/35 bg-white/20 px-2.5 py-0.5 text-[12.5px] font-bold tabular-nums">
+            <span className="mt-0.5 inline-flex items-center gap-1 text-[12.5px] font-bold tabular-nums opacity-95">
               {_t('بعد', 'in', 'in')} {formatCountdown(next.msUntil)}
               <ChevronDown className={`h-3.5 w-3.5 shrink-0 transition-transform ${expanded ? 'rotate-180' : ''}`} />
             </span>
           </span>
           <span dir="ltr" className="shrink-0 text-left">
-            <span className="block text-[52px] font-extralight leading-none tracking-tight tabular-nums">
+            <span className="block text-[32px] font-extralight leading-none tracking-tight tabular-nums">
               {weather ? Math.round(weather.temperature) : '--'}
-              <sup className="text-2xl font-light">°</sup>
+              <sup className="text-base font-light">°</sup>
             </span>
-            <span className="mt-1 block text-end text-sm font-extrabold leading-tight">
+            <span className="mt-0.5 block text-end text-[13px] font-extrabold leading-tight">
               {weather ? weatherLabel : weatherText}
             </span>
             <span className="block text-end text-xs font-bold leading-tight opacity-95">
@@ -459,7 +433,7 @@ export const PrayerHomeCard: React.FC = () => {
             </span>
           </span>
         </span>
-        <span className="mt-3.5 flex w-full items-center justify-between gap-2.5 text-[12.5px] font-bold text-slate-900/80 [text-shadow:0_1px_0_rgba(255,255,255,.55)]">
+        <span className="mt-1.5 flex w-full items-center justify-between gap-2.5 text-[12px] font-bold text-white [text-shadow:0_1px_6px_rgba(0,0,0,.45)]">
           <span className="truncate">{gregorian}</span>
           <span className="shrink-0">{hijri.formattedAr}</span>
         </span>
@@ -538,7 +512,7 @@ export const PrayerHomeCard: React.FC = () => {
                     aria-hidden="true"
                     className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full border-2 ${
                       prayed
-                        ? 'border-white bg-white text-[color:var(--primary)]'
+                        ? 'border-white bg-white text-[color:var(--primary-fg,black)]'
                         : 'border-white/60 text-transparent'
                     }`}
                   >

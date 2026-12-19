@@ -250,20 +250,33 @@ html {
      fog. Transform/opacity only; frozen by .wx-static (settings) and
      reduced-motion. */
   .wx-scene-sky { position: absolute; inset: 0; }
-  .wx-scene-sunny { background: linear-gradient(118deg, color-mix(in srgb, var(--primary) 30%, #ffe3b3) 0%, color-mix(in srgb, var(--primary) 62%, #ffb27a) 38%, var(--primary) 72%, color-mix(in srgb, var(--primary) 72%, #000) 100%); }
-  .wx-scene-day { background: linear-gradient(118deg, color-mix(in srgb, var(--primary) 35%, #fff) 0%, color-mix(in srgb, var(--primary) 68%, #fff) 42%, var(--primary) 78%, color-mix(in srgb, var(--primary) 78%, #000) 100%); }
-  .wx-scene-cloudy { background: linear-gradient(118deg, color-mix(in srgb, var(--primary) 42%, #a7adb5) 0%, color-mix(in srgb, var(--primary) 62%, #7d8791) 52%, color-mix(in srgb, var(--primary) 78%, #000) 100%); }
+  /* Soft readability scrim so white text survives pale sky corners. */
+  .wx-scene-sky::after { content: ''; position: absolute; inset: 0;
+    background: linear-gradient(180deg, rgba(0,0,0,.14), transparent 46%, rgba(0,0,0,.20)); }
+  .wx-scene-sunny { background: linear-gradient(118deg, color-mix(in srgb, var(--primary) 42%, #ffd9a0) 0%, color-mix(in srgb, var(--primary) 68%, #ffb27a) 38%, var(--primary) 72%, color-mix(in srgb, var(--primary) 72%, #000) 100%); }
+  .wx-scene-day { background: linear-gradient(118deg, color-mix(in srgb, var(--primary) 52%, #fff) 0%, color-mix(in srgb, var(--primary) 76%, #fff) 42%, var(--primary) 78%, color-mix(in srgb, var(--primary) 78%, #000) 100%); }
+  .wx-scene-cloudy { background: linear-gradient(118deg, color-mix(in srgb, var(--primary) 48%, #8b939c) 0%, color-mix(in srgb, var(--primary) 66%, #6b7480) 52%, color-mix(in srgb, var(--primary) 78%, #000) 100%); }
   .wx-scene-rain { background: linear-gradient(118deg, color-mix(in srgb, var(--primary) 52%, #334155) 0%, color-mix(in srgb, var(--primary) 68%, #000) 55%, color-mix(in srgb, var(--primary) 48%, #000) 100%); }
   .wx-scene-night { background: linear-gradient(118deg, color-mix(in srgb, var(--primary) 38%, #000) 0%, color-mix(in srgb, var(--primary) 58%, #000) 55%, color-mix(in srgb, var(--primary) 80%, #000) 100%); }
-  .wx-scene-snow { background: linear-gradient(118deg, color-mix(in srgb, var(--primary) 24%, #fff) 0%, color-mix(in srgb, var(--primary) 48%, #fff) 48%, color-mix(in srgb, var(--primary) 82%, #fff) 100%); }
-  .wx-orb-sun, .wx-orb-day, .wx-orb-moon { position: absolute; border-radius: 50%; }
+  .wx-scene-snow { background: linear-gradient(118deg, color-mix(in srgb, var(--primary) 44%, #dfe9f2) 0%, color-mix(in srgb, var(--primary) 64%, #fff) 48%, color-mix(in srgb, var(--primary) 86%, #000) 100%); }
+  /* Dark theme (device 2026-12-19): white/black accents set --primary
+     to white in dark, so mixing it toward white turned the whole card
+     white with white text. In dark every scene mixes toward black
+     instead — deep theme-tinted sky, white text always readable. */
+  .dark .wx-scene-sunny { background: linear-gradient(118deg, color-mix(in srgb, var(--primary) 20%, #2a1608) 0%, color-mix(in srgb, var(--primary) 26%, #140a0e) 46%, color-mix(in srgb, var(--primary) 30%, #000) 100%); }
+  .dark .wx-scene-day { background: linear-gradient(118deg, color-mix(in srgb, var(--primary) 22%, #100c16) 0%, color-mix(in srgb, var(--primary) 28%, #0a0810) 52%, color-mix(in srgb, var(--primary) 30%, #000) 100%); }
+  .dark .wx-scene-cloudy { background: linear-gradient(118deg, color-mix(in srgb, var(--primary) 30%, #23272e) 0%, color-mix(in srgb, var(--primary) 38%, #101216) 55%, color-mix(in srgb, var(--primary) 26%, #000) 100%); }
+  .dark .wx-scene-rain { background: linear-gradient(118deg, color-mix(in srgb, var(--primary) 32%, #16202e) 0%, color-mix(in srgb, var(--primary) 40%, #000) 58%, color-mix(in srgb, var(--primary) 24%, #000) 100%); }
+  .dark .wx-scene-night { background: linear-gradient(118deg, color-mix(in srgb, var(--primary) 24%, #000) 0%, color-mix(in srgb, var(--primary) 34%, #000) 55%, color-mix(in srgb, var(--primary) 20%, #000) 100%); }
+  .dark .wx-scene-snow { background: linear-gradient(118deg, color-mix(in srgb, var(--primary) 30%, #2a3442) 0%, color-mix(in srgb, var(--primary) 38%, #141a24) 52%, color-mix(in srgb, var(--primary) 26%, #000) 100%); }
+  .wx-orb-sun, .wx-orb-day, .wx-orb-moon { position: absolute; border-radius: 50%; animation: wxMoonGlow 5s ease-in-out infinite; }
   .wx-orb-sun {
-    width: 178px; height: 178px; left: -64px; top: -88px;
+    width: 108px; height: 108px; left: -44px; top: -56px; opacity: .92;
     background: radial-gradient(circle at 42% 42%, #fff3c4, #ffd34d 55%, #ffb52e);
-    box-shadow: 0 0 70px 26px rgba(255, 196, 64, .55);
+    box-shadow: 0 0 54px 20px rgba(255, 196, 64, .45);
   }
   .wx-orb-day {
-    width: 142px; height: 142px; left: -56px; top: -72px;
+    width: 96px; height: 96px; left: -40px; top: -50px; opacity: .92;
     background: radial-gradient(circle at 42% 42%, #fff8d6, #ffe27a 58%, #ffcf4d);
     box-shadow: 0 0 56px 20px rgba(255, 220, 110, .5);
   }
@@ -281,6 +294,19 @@ html {
   .wx-cloud-layer-1 { animation: wxSceneDrift 26s ease-in-out infinite; }
   .wx-cloud-layer-2 { animation: wxSceneDriftR 34s ease-in-out infinite; }
   .wx-cloud-layer-3 { animation: wxSceneDrift 44s ease-in-out infinite reverse; }
+  /* Natural clouds (Abdo 2026-12-19: ellipse layers looked artificial
+     and clipped): blurred radial puffs along the bottom only, bleeding
+     past both edges, no hard shapes anywhere. */
+  .wx-cloud-soft { position: absolute; left: -48px; right: -48px; bottom: -26px; height: 62px;
+    filter: blur(13px); pointer-events: none;
+    background:
+      radial-gradient(ellipse 150px 34px at 12% 78%, rgba(255,255,255,.50), transparent 70%),
+      radial-gradient(ellipse 190px 40px at 38% 88%, rgba(255,255,255,.42), transparent 70%),
+      radial-gradient(ellipse 170px 36px at 66% 80%, rgba(255,255,255,.48), transparent 70%),
+      radial-gradient(ellipse 200px 42px at 92% 90%, rgba(255,255,255,.40), transparent 70%); }
+  .wx-cloud-soft-2 { bottom: -34px; height: 54px; opacity: .75; filter: blur(17px); }
+  .dark .wx-cloud-soft { opacity: .38; }
+  .dark .wx-cloud-soft-2 { opacity: .26; }
   @keyframes wxSceneRainFall { from { transform: translateY(0) rotate(14deg); } to { transform: translateY(190px) rotate(14deg); } }
   .wx-scene-rain {
     position: absolute; display: block; width: 1.6px; height: 15px; border-radius: 2px;
@@ -305,6 +331,7 @@ html {
     animation: wxFogSlide 4s ease-in-out infinite;
   }
   .wx-scene-bolt { color: #ffd34d; animation: wxBoltFlash 2.2s ease-in-out infinite; }
+  .wx-static .wx-orb-sun, .wx-static .wx-orb-day, .wx-static .wx-orb-moon,
   .wx-static .wx-cloud-layer-1, .wx-static .wx-cloud-layer-2,
   .wx-static .wx-cloud-layer-3, .wx-static .wx-scene-rain,
   .wx-static .wx-scene-snow, .wx-static .wx-scene-star,

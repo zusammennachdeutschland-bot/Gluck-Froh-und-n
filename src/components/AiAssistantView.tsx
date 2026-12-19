@@ -11,22 +11,17 @@ import {isMeetGroup} from '../utils/groupPlatformUtils';
 import {buildAssistantSnapshot,buildAssistantPrompt,parseAssistantReply,proactiveBriefing,boodyBadgeCount,normalizeMemory,applyMemory,learnFromUserText,localInstantAnswer,localReportDraft,cachedReplyStale,correctWeekdays,assistantCacheKey,isPaymentMessagesQuestion,looksLikePastedTransfer,summarizeDetectedTransfers,DEFAULT_BOODY_SOUL,localDate,type AssistantAction,type MemoryEntry,type ActionLogEntry} from '../utils/aiAssistant';
 import {capacitorSmsReader,localDetectionStore,scanTransferMessages,parsePastedSmsTextWithAi,ingestParsedTransfers,learnSenderMapping,markDetectedConfirmed,markDetectedDismissed,recordTransferAllocation,remainingTransferAllocations,confirmRemainderBlock,splitAmountAcrossCycles,suggestTransferAccountId,familyStudentsFor,transferChannelLabel,type DetectedTransfer} from '../services/autoPaymentDetectionService';
 import {calculateDuePaymentCycles,freshShareBundleSize} from '../utils/paymentUtils';
+import {BOODY_ROBOT_IMG} from '../assets/boodyRobot';
 const MEM='gluck_assistant_memory';const SOUL='gluck_assistant_soul';const HIST='gluck_assistant_history';const LOG='gluck_assistant_log';const CACHE='gluck_assistant_cache';
 const load=(k:string,f:any)=>{try{return JSON.parse(localStorage.getItem(k)||'')??f}catch{return f}};
-// Static character: little winged owl-bot, pure SVG in theme colours. No bobbing/flap (Abdo 2026-12-19) — it only moves with the dock morph.
+// Static character: professional robot illustration (Abdo chose the robot
+// 2026-12-19, rejected the shape-built owl). No dancing/bobbing — it only
+// moves with the dock morph. Busy shows as a small amber dot.
 const Character:React.FC<{busy?:boolean}>=({busy})=>(
- <svg viewBox="0 0 64 64" className="w-12 h-12 drop-shadow-lg" aria-hidden="true">
-  <ellipse cx="13" cy="36" rx="10" ry="5" fill="var(--primary)" opacity=".55"/>
-  <ellipse cx="51" cy="36" rx="10" ry="5" fill="var(--primary)" opacity=".55"/>
-  <circle cx="32" cy="32" r="17" fill="var(--primary)"/>
-  <circle cx="32" cy="35" r="12.5" fill="#fff7ed"/>
-  <circle cx="26.5" cy="31" r="3.4" fill="#1f2937"/><circle cx="37.5" cy="31" r="3.4" fill="#1f2937"/>
-  <circle cx="27.6" cy="29.8" r="1.1" fill="#fff"/><circle cx="38.6" cy="29.8" r="1.1" fill="#fff"/>
-  <path d="M29 37 Q32 40 35 37" stroke="#1f2937" strokeWidth="1.8" fill="none" strokeLinecap="round"/>
-  <path d="M32 15 L32 9" stroke="var(--primary)" strokeWidth="2.4" strokeLinecap="round"/>
-  <circle cx="32" cy="7.5" r="3" fill={busy?'#f59e0b':'#facc15'}/>
-  <ellipse cx="25" cy="50" rx="3.4" ry="2" fill="#f59e0b"/><ellipse cx="39" cy="50" rx="3.4" ry="2" fill="#f59e0b"/>
- </svg>);
+ <span className="relative inline-flex w-12 h-12">
+  <img src={BOODY_ROBOT_IMG} alt="" aria-hidden="true" draggable={false} className="w-full h-full object-contain drop-shadow-lg select-none"/>
+  {busy&&<span className="absolute bottom-0 end-0 w-3 h-3 rounded-full bg-amber-400 border-2 border-surface"/>}
+ </span>);
 export const AiAssistantView:React.FC=()=>{
  const app:any=useApp();const [open,setOpen]=useState(false);
  const [msgs,setMsgs]=useState<any[]>(()=>load(HIST,[]));const [input,setInput]=useState('');const [busy,setBusy]=useState(false);const [pending,setPending]=useState<AssistantAction[]|null>(null);const [log,setLog]=useState<ActionLogEntry[]>(()=>load(LOG,[]));const [memory,setMemory]=useState<MemoryEntry[]>(()=>normalizeMemory(load(MEM,[])));
@@ -198,7 +193,7 @@ export const AiAssistantView:React.FC=()=>{
  const chips=['إيه أهم حاجة النهاردة؟','مين دفع؟ اقرأ الرسائل','مين عليه فلوس؟','حضرلي حصة بكرة','إيه اللي ناقص أتابعه؟'];
  return <>
   {!open&&<button onClick={()=>{setBriefOpen(true);setOpen(true);}} aria-label="بودي" title="بودي"
-    className="fixed z-40 bottom-24 end-3 w-14 h-14 rounded-full bg-surface/90 backdrop-blur border border-surface-border shadow-xl flex items-center justify-center"
+    className="fixed z-40 bottom-24 end-3 w-16 h-16 bg-transparent border-0 shadow-none flex items-center justify-center [&>span]:w-16 [&>span]:h-16"
     style={{transform:'translateY(var(--gluck-dock-top-offset,0px))'}}>
     <Character busy={busy}/>
     {boodyBadgeCount(brief.length,briefDay,snapshot.today)>0&&<span className="absolute -top-0.5 -start-0.5 min-w-5 h-5 px-1 rounded-full bg-primary text-[var(--primary-fg,#fff)] text-[11px] font-black flex items-center justify-center">{boodyBadgeCount(brief.length,briefDay,snapshot.today)}</span>}
@@ -207,7 +202,7 @@ export const AiAssistantView:React.FC=()=>{
    <div className="absolute inset-0 bg-black/45" onClick={()=>{stopCamera();setOpen(false);}}/>
    <div className="relative w-full sm:max-w-lg h-[86dvh] sm:h-[78dvh] bg-background rounded-t-3xl sm:rounded-3xl shadow-2xl flex flex-col overflow-hidden">
     <div className="shrink-0 flex items-center gap-2 px-3 py-2 border-b border-surface-border bg-surface">
-     <span className="inline-flex [&>svg]:w-9 [&>svg]:h-9"><Character busy={busy}/></span>
+     <span className="inline-flex [&>span]:w-9 [&>span]:h-9"><Character busy={busy}/></span>
      <div className="flex-1 min-w-0"><p className="font-black text-sm leading-tight">بودي</p><p className="text-[11px] text-text-muted leading-tight">عارف بيانات البرنامج • ذاكرة {memory.length}</p></div>
      <button onClick={()=>{setSoulDraft(soul);setSoulOpen(!soulOpen);}} aria-label="روح بودي وذاكرته" title="روح بودي وذاكرته" className="w-11 h-11 rounded-full border border-surface-border flex items-center justify-center"><Lightbulb className="w-5 h-5"/></button>{msgs.length>0&&<button onClick={()=>setClearAsk(!clearAsk)} aria-label="امسح المحادثة" title="امسح المحادثة" className="w-11 h-11 rounded-full border border-surface-border flex items-center justify-center"><Trash2 className="w-5 h-5"/></button>}<button onClick={()=>{stopCamera();setOpen(false);}} aria-label="إغلاق" className="w-11 h-11 rounded-full border border-surface-border flex items-center justify-center"><X className="w-4 h-4"/></button>
     </div>
