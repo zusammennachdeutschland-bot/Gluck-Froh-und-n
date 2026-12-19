@@ -363,7 +363,7 @@ html {
      outfit is red; rotating its hue per accent class recolours the
      outfit (shading kept) to match --primary. White/black accents
      desaturate instead. Antenna glow follows --primary too. */
-  .boody-robot-img { filter: var(--boody-filter, none); }
+  .boody-robot-img { filter: var(--boody-filter, hue-rotate(0deg)) drop-shadow(0 6px 6px rgba(0,0,0,.25)); }
   :root.accent-pink { --boody-filter: hue-rotate(-32deg); }
   :root.accent-lime { --boody-filter: hue-rotate(88deg); }
   :root.accent-darkblue { --boody-filter: hue-rotate(222deg); }
@@ -371,7 +371,7 @@ html {
   :root.accent-green { --boody-filter: hue-rotate(138deg); }
   :root.accent-purple { --boody-filter: hue-rotate(268deg); }
   :root.accent-orange { --boody-filter: hue-rotate(28deg); }
-  :root.accent-red { --boody-filter: none; }
+  :root.accent-red { --boody-filter: hue-rotate(0deg); }
   :root.accent-teal { --boody-filter: hue-rotate(174deg); }
   :root.accent-indigo { --boody-filter: hue-rotate(238deg); }
   :root.accent-rose { --boody-filter: hue-rotate(-14deg); }

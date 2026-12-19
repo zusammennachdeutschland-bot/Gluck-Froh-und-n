@@ -310,4 +310,7 @@ assert.ok(viewSrc.includes('BOODY_ROBOT_IMG')&&viewSrc.includes("from '../assets
 assert.ok(!viewSrc.includes('owl-bot')&&!viewSrc.includes('<ellipse'),'shape-built owl gone');
 assert.ok(viewSrc.includes('boody-robot-img'),'robot outfit theme class wired');
 for(const a of ['pink','lime','darkblue','blue','green','purple','orange','red','teal','indigo','rose','amber','emerald','fuchsia','cyan','violet','slate','white','black']) assert.ok(cssSrc.includes(':root.accent-'+a+' { --boody-filter:'),'boody wears accent '+a);
+const colorSrc=readFs2(new URL('../utils/colorUtils.ts',import.meta.url),'utf8');
+assert.ok(colorSrc.includes("setProperty('--boody-filter'"),'boody filter derived from actual accent hex (shades/custom, not only preset classes)');
+assert.ok(!viewSrc.includes('drop-shadow-lg'),'tailwind drop-shadow must not override boody hue filter');
 console.log('aiAssistant robot character ok');

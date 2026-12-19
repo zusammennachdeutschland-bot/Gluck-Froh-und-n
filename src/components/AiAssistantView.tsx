@@ -23,7 +23,7 @@ const load=(k:string,f:any)=>{try{return JSON.parse(localStorage.getItem(k)||'')
 const Character:React.FC<{busy?:boolean}>=({busy})=>(
  <span className="relative inline-flex w-12 h-12">
   <span className="boody-breathe relative block w-full h-full">
-   <img src={BOODY_ROBOT_IMG} alt="" aria-hidden="true" draggable={false} className="boody-robot-img w-full h-full object-contain drop-shadow-lg select-none"/>
+   <img src={BOODY_ROBOT_IMG} alt="" aria-hidden="true" draggable={false} className="boody-robot-img w-full h-full object-contain select-none"/>
    <span aria-hidden="true" className="boody-antenna-glow" style={{left:'35%',top:'0%'}}/>
    <span aria-hidden="true" className="boody-eyelid" style={{left:'38%',top:'31.5%'}}/>
    <span aria-hidden="true" className="boody-eyelid" style={{left:'57%',top:'31.5%'}}/>

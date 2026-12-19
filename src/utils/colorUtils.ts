@@ -253,6 +253,28 @@ export function applyAccentToDocument(colorKeyOrHex: string) {
 
   const normalizedHex = hex.toLowerCase();
   const rgb = hexToRgb(hex);
+
+  // Boody wears the theme (device 2026-12-19: colour never changed):
+  // most palette shades are stored as raw hex, so no accent-* class is
+  // added and the CSS hue rules never matched. Derive the robot's
+  // outfit filter from the actual accent hex for EVERY accent —
+  // preset, shade, or custom picker colour. Base outfit is red (~2°).
+  {
+    const r = rgb.r / 255, g = rgb.g / 255, b = rgb.b / 255;
+    const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min;
+    let hue = 0;
+    if (d > 0) {
+      if (max === r) hue = ((g - b) / d) % 6;
+      else if (max === g) hue = (b - r) / d + 2;
+      else hue = (r - g) / d + 4;
+      hue *= 60; if (hue < 0) hue += 360;
+    }
+    const sat = max === 0 ? 0 : d / max;
+    const filter = sat < 0.12
+      ? `saturate(0) brightness(${max > 0.85 ? 1.3 : max < 0.2 ? 0.62 : 0.95})`
+      : `hue-rotate(${Math.round(hue - 2)}deg) saturate(${Math.min(1.6, Math.max(0.55, sat / 0.75)).toFixed(2)})`;
+    root.style.setProperty('--boody-filter', filter);
+  }
   const yiq = (rgb.r * 299 + rgb.g * 587 + rgb.b * 114) / 1000;
 
   const isWhiteAccent = yiq >= 240 || normalizedHex === '#ffffff' || normalizedHex === '#fff' || cleanKey === 'white';
