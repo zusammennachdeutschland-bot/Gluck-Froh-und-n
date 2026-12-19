@@ -342,6 +342,45 @@ html {
     .wx-scene-fog, .wx-scene-bolt { animation: none; }
   }
 
+  /* Boody avatar life (Abdo 2026-12-19): blinking eyelids over the
+     robot's glowing arc eyes, a soft antenna glow pulse and a barely
+     visible breathing scale — in place only, no dancing/flying/bobbing,
+     still moves with the dock morph. Transform/opacity only. */
+  @keyframes boodyBlink {
+    0%, 91%, 100% { opacity: 0; }
+    93%, 95% { opacity: 1; }
+  }
+  @keyframes boodyGlow {
+    0%, 100% { opacity: .25; transform: scale(.85); }
+    50% { opacity: .75; transform: scale(1.15); }
+  }
+  @keyframes boodyBreathe {
+    0%, 100% { transform: scale(1); }
+    50% { transform: scale(1.018); }
+  }
+  .boody-breathe { animation: boodyBreathe 3.2s ease-in-out infinite; transform-origin: 50% 92%; }
+  .boody-eyelid {
+    position: absolute; width: 11%; height: 7%;
+    background: #141a2e; border-radius: 999px;
+    opacity: 0; animation: boodyBlink 4.2s ease-in-out infinite;
+    pointer-events: none;
+  }
+  .boody-eyelid::after {
+    content: ''; position: absolute; left: 12%; right: 12%; top: 46%;
+    height: 2px; border-radius: 999px; background: #ffe2a8;
+    box-shadow: 0 0 4px rgba(255, 210, 130, .9);
+  }
+  .boody-antenna-glow {
+    position: absolute; width: 22%; height: 22%;
+    border-radius: 50%; pointer-events: none;
+    background: radial-gradient(circle, rgba(255, 190, 90, .55), transparent 68%);
+    animation: boodyGlow 2.4s ease-in-out infinite;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .boody-breathe, .boody-eyelid, .boody-antenna-glow { animation: none; }
+    .boody-eyelid { opacity: 0; }
+  }
+
   .no-scrollbar {
     scrollbar-width: none;
     -ms-overflow-style: none;

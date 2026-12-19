@@ -14,12 +14,19 @@ import {calculateDuePaymentCycles,freshShareBundleSize} from '../utils/paymentUt
 import {BOODY_ROBOT_IMG} from '../assets/boodyRobot';
 const MEM='gluck_assistant_memory';const SOUL='gluck_assistant_soul';const HIST='gluck_assistant_history';const LOG='gluck_assistant_log';const CACHE='gluck_assistant_cache';
 const load=(k:string,f:any)=>{try{return JSON.parse(localStorage.getItem(k)||'')??f}catch{return f}};
-// Static character: professional robot illustration (Abdo chose the robot
-// 2026-12-19, rejected the shape-built owl). No dancing/bobbing — it only
-// moves with the dock morph. Busy shows as a small amber dot.
+// Character: professional robot illustration, compact tucked pose, no
+// raised arm, no flying objects, no background/button (Abdo 2026-12-19).
+// Avatar life only: blinking eyelids, antenna glow, gentle breathing —
+// in place, no dancing/flying/bobbing; moves with the dock morph.
+// Busy shows as a small amber dot.
 const Character:React.FC<{busy?:boolean}>=({busy})=>(
  <span className="relative inline-flex w-12 h-12">
-  <img src={BOODY_ROBOT_IMG} alt="" aria-hidden="true" draggable={false} className="w-full h-full object-contain drop-shadow-lg select-none"/>
+  <span className="boody-breathe relative block w-full h-full">
+   <img src={BOODY_ROBOT_IMG} alt="" aria-hidden="true" draggable={false} className="w-full h-full object-contain drop-shadow-lg select-none"/>
+   <span aria-hidden="true" className="boody-antenna-glow" style={{left:'35%',top:'0%'}}/>
+   <span aria-hidden="true" className="boody-eyelid" style={{left:'38%',top:'31.5%'}}/>
+   <span aria-hidden="true" className="boody-eyelid" style={{left:'57%',top:'31.5%'}}/>
+  </span>
   {busy&&<span className="absolute bottom-0 end-0 w-3 h-3 rounded-full bg-amber-400 border-2 border-surface"/>}
  </span>);
 export const AiAssistantView:React.FC=()=>{

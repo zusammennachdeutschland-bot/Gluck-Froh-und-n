@@ -137,6 +137,14 @@ assert.ok(viewSrc.includes('translateY(var(--gluck-dock-top-offset,0px))'),'Bood
 const navSrc=readFs2(new URL('../components/BottomNav.tsx',import.meta.url),'utf8');
 assert.ok(navSrc.includes("setProperty(\n        '--gluck-dock-top-offset'"),'dock publishes top offset per frame');
 console.log('aiAssistant static + dock-ride ok');
+// 2026-12-19: tucked robot (no raised arm/flying book) + avatar life:
+// blinking eyelids, antenna glow, breathing — in place only.
+assert.ok(viewSrc.includes('boody-eyelid')&&viewSrc.includes('boody-antenna-glow')&&viewSrc.includes('boody-breathe'),'Boody blink/glow/breathe wired');
+const cssSrc=readFs2(new URL('../index.css',import.meta.url),'utf8');
+assert.ok(cssSrc.includes('@keyframes boodyBlink')&&cssSrc.includes('@keyframes boodyGlow'),'blink/glow keyframes in css');
+const robotSrc=readFs2(new URL('../assets/boodyRobot.ts',import.meta.url),'utf8');
+assert.ok(robotSrc.includes('compact tucked pose')&&robotSrc.includes('no raised arm'),'tucked robot asset');
+console.log('aiAssistant tucked robot + blink ok');
 // --- 48-team Boody upgrade 2026-12-19 ---
 import {scrubPhones} from '../utils/aiAssistant';
 assert.equal(parseAssistantReply(JSON.stringify({reply:'x',actions:[{type:'navigate',tab:'nope',label:'x'},{type:'cancel_lesson',lessonId:'l1',label:'غلط'}]}),rich).actions?.length,1,'bad action dropped, sibling survives');

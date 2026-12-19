@@ -322,6 +322,17 @@ export const PrayerHomeCard: React.FC = () => {
   // the worship tracker show here without a remount and vice versa.
   const raceDayKey = cairoDateKey(now);
   const raceDay = loadRaceStore()[raceDayKey];
+  // Top-middle space (Abdo 2026-12-19 screenshot: empty between the
+  // next prayer and the weather): today's prayed progress + azkar +
+  // the prayer after next / feels-like. Same race store, no capsule,
+  // no extra card height — three compact lines matching the sides.
+  const prayedCount = (raceDay?.p ?? []).slice(0, 5).filter((v) => v > 0).length;
+  const morningAzkarDone = Boolean(raceDay && (raceDay.a & 1));
+  const eveningAzkarDone = Boolean(raceDay && (raceDay.a & 2));
+  const afterNext = today.list.find((p) => (
+    RACE_PRAYER_INDEX[p.name] !== undefined
+    && p.time.getTime() > next.time.getTime()
+  ));
 
   const togglePrayed = (prayerName: string) => {
     // Patch from the freshest store, never a render-stale copy, so rapid
@@ -404,11 +415,11 @@ export const PrayerHomeCard: React.FC = () => {
         dir="rtl"
         className="relative w-full min-h-[44px] text-start px-4 pt-2 pb-1.5 flex flex-col cursor-pointer select-none [-webkit-touch-callout:none] [text-shadow:0_1px_10px_rgba(0,0,0,.18)]"
         // Pass4 P3-7: minute-granularity in the label (visual keeps seconds).
-        aria-label={`${next.labelAr} · ${formatPrayerTimeAr(next.time)} · ${_t('بعد', 'in', 'in')} ${formatCountdownMinutes(next.msUntil)} · ${hijri.formattedAr} · ${gregorian} · ${weatherText} — ${_t('مواقيت الصلاة — دوسة طويلة لصفحة العبادة', 'Prayer times — long-press for worship page', 'Gebetszeiten — lang drücken für Gebetsseite')}`}
+        aria-label={`${next.labelAr} · ${formatPrayerTimeAr(next.time)} · ${_t('بعد', 'in', 'in')} ${formatCountdownMinutes(next.msUntil)} · ${_t('صلوات اليوم', 'Prayers today', 'Gebete heute')} ${prayedCount}/5 · ${hijri.formattedAr} · ${gregorian} · ${weatherText} — ${_t('مواقيت الصلاة — دوسة طويلة لصفحة العبادة', 'Prayer times — long-press for worship page', 'Gebetszeiten — lang drücken für Gebetsseite')}`}
         title={_t('دوسة: باقي المواقيت · دوسة طويلة: صفحة العبادة', 'Tap: all prayer times · Long-press: worship page', 'Tippen: alle Gebetszeiten · Lang drücken: Gebetsseite')}
       >
-        <span className="flex w-full items-start gap-3.5">
-          <span className="flex-1 min-w-0">
+        <span className="flex w-full items-start gap-2">
+          <span className="shrink-0 min-w-[92px]">
             <span className="block text-[19px] font-black leading-tight truncate">
               {next.labelAr}
             </span>
@@ -418,6 +429,34 @@ export const PrayerHomeCard: React.FC = () => {
             <span className="mt-0.5 inline-flex items-center gap-1 text-[12.5px] font-bold tabular-nums opacity-95">
               {_t('بعد', 'in', 'in')} {formatCountdown(next.msUntil)}
               <ChevronDown className={`h-3.5 w-3.5 shrink-0 transition-transform ${expanded ? 'rotate-180' : ''}`} />
+            </span>
+          </span>
+          <span className="flex-1 min-w-0 px-1 pt-0.5 text-center">
+            <span className="block truncate text-[12px] font-black leading-tight">
+              {_t('صلوات اليوم', 'Prayers today', 'Gebete heute')}{' '}
+              <span className="tabular-nums">{prayedCount}/5</span>
+            </span>
+            <span aria-hidden="true" className="mt-1 flex items-center justify-center gap-1">
+              {[0, 1, 2, 3, 4].map((i) => (
+                <span
+                  key={i}
+                  className={`h-1 w-4 rounded-full ${i < prayedCount ? 'bg-white' : 'bg-white/30'}`}
+                />
+              ))}
+            </span>
+            <span className="mt-1 block truncate text-[11px] font-bold leading-tight opacity-95">
+              {_t('أذكار الصباح', 'Morning azkar', 'Morgen-Adhkar')} {morningAzkarDone ? '✓' : '—'}
+              {' · '}
+              {_t('المساء', 'Evening', 'Abend')} {eveningAzkarDone ? '✓' : '—'}
+            </span>
+            <span className="block truncate text-[11px] font-bold leading-tight opacity-95 tabular-nums">
+              {afterNext
+                ? `${_t('بعدها', 'Then', 'Danach')} ${afterNext.labelAr} ${formatPrayerTimeAr(afterNext.time)}`
+                : ''}
+              {afterNext && weather ? ' · ' : ''}
+              {weather
+                ? `${_t('محسوسة', 'Feels', 'Gefühlt')} ${Math.round(weather.apparentTemperature)}°`
+                : ''}
             </span>
           </span>
           <span dir="ltr" className="shrink-0 text-left">
