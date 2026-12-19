@@ -131,3 +131,16 @@ assert.ok(viewSrc.includes('translateY(var(--gluck-dock-top-offset,0px))'),'Bood
 const navSrc=readFs2(new URL('../components/BottomNav.tsx',import.meta.url),'utf8');
 assert.ok(navSrc.includes("setProperty(\n        '--gluck-dock-top-offset'"),'dock publishes top offset per frame');
 console.log('aiAssistant static + dock-ride ok');
+// --- 48-team Boody upgrade 2026-12-19 ---
+import {scrubPhones} from '../utils/aiAssistant';
+assert.equal(parseAssistantReply(JSON.stringify({reply:'x',actions:[{type:'navigate',tab:'nope',label:'x'},{type:'cancel_lesson',lessonId:'l1',label:'غلط'}]}),rich).actions?.length,1,'bad action dropped, sibling survives');
+assert.ok(parseAssistantReply(JSON.stringify({reply:'x',actions:[{type:'cancel_lesson',lessonId:'l1',label:'حاجة تانية'}]}),rich).actions?.[0].label.includes('إلغاء حصة'),'deterministic label');
+assert.equal(parseAssistantReply(JSON.stringify({reply:'x',actions:[{type:'reschedule_lesson',lessonId:'l1',date:'2027-02-31',time:'25:99',label:'x'}]}),rich).actions?.length,0,'invalid date/time rejected');
+assert.equal(parseAssistantReply(JSON.stringify({reply:'x',actions:[{type:'delete_student',studentId:'a',label:'احذف'}]}),amb2,'جودي احذفها').actions?.length,0,'ambiguous bare name strips student action');
+assert.ok(scrubPhones('كلمني 01001234567').includes('محجوب'));
+assert.equal(looksLikePastedTransfer('عايز تحويل ميعاد حصة جودي بكرة الساعة 10 عشان عندها امتحان مهم جدا في المدرسة'),false);
+assert.ok(localInstantAnswer('عندي ايه النهاردة؟',rich)?.includes('حصة'));
+assert.equal(assistantCacheKey('عندي ايه؟',rich),assistantCacheKey('عندي ايه',rich));
+const canon=buildAssistantSnapshot({students:[{id:'s1',name:'جودي'}],dueCycles:[{id:'c1',studentId:'s1',studentName:'جودي',groupName:'G',amountDue:900,status:'due'}],todos:[{id:'t9',text:'محذوفة',deleted:true},{id:'t8',text:'حية'}]},new Date(2026,11,19));
+assert.equal(canon.insights.dueTotal,900);assert.equal(canon.todos.length,1);
+console.log('aiAssistant 48-team ok');

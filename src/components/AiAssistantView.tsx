@@ -8,7 +8,7 @@ import {resolveActiveWeeklySessionForLesson} from '../services/zoomSessionStanda
 import {patchZoomMeetingForLessonReschedule} from '../services/zoomService';
 import {isEffectivelyOnlineLesson} from '../utils/lessonUtils';
 import {isMeetGroup} from '../utils/groupPlatformUtils';
-import {buildAssistantSnapshot,buildAssistantPrompt,parseAssistantReply,proactiveBriefing,normalizeMemory,applyMemory,learnFromUserText,localInstantAnswer,assistantCacheKey,isPaymentMessagesQuestion,looksLikePastedTransfer,summarizeDetectedTransfers,DEFAULT_BOODY_SOUL,type AssistantAction,type MemoryEntry,type ActionLogEntry} from '../utils/aiAssistant';
+import {buildAssistantSnapshot,buildAssistantPrompt,parseAssistantReply,proactiveBriefing,normalizeMemory,applyMemory,learnFromUserText,localInstantAnswer,assistantCacheKey,isPaymentMessagesQuestion,looksLikePastedTransfer,summarizeDetectedTransfers,DEFAULT_BOODY_SOUL,localDate,type AssistantAction,type MemoryEntry,type ActionLogEntry} from '../utils/aiAssistant';
 import {capacitorSmsReader,localDetectionStore,scanTransferMessages,parsePastedSmsTextWithAi,ingestParsedTransfers,learnSenderMapping,markDetectedConfirmed,markDetectedDismissed,recordTransferAllocation,remainingTransferAllocations,confirmRemainderBlock,splitAmountAcrossCycles,suggestTransferAccountId,familyStudentsFor,transferChannelLabel,type DetectedTransfer} from '../services/autoPaymentDetectionService';
 import {calculateDuePaymentCycles,freshShareBundleSize} from '../utils/paymentUtils';
 const MEM='gluck_assistant_memory';const SOUL='gluck_assistant_soul';const HIST='gluck_assistant_history';const LOG='gluck_assistant_log';const CACHE='gluck_assistant_cache';
@@ -19,7 +19,7 @@ const Character:React.FC<{busy?:boolean}>=({busy})=>(
   <ellipse cx="13" cy="36" rx="10" ry="5" fill="var(--primary)" opacity=".55"/>
   <ellipse cx="51" cy="36" rx="10" ry="5" fill="var(--primary)" opacity=".55"/>
   <circle cx="32" cy="32" r="17" fill="var(--primary)"/>
-  <circle cx="32" cy="35" r="12.5" fill="var(--color-surface,#fff)"/>
+  <circle cx="32" cy="35" r="12.5" fill="#fff7ed"/>
   <circle cx="26.5" cy="31" r="3.4" fill="#1f2937"/><circle cx="37.5" cy="31" r="3.4" fill="#1f2937"/>
   <circle cx="27.6" cy="29.8" r="1.1" fill="#fff"/><circle cx="38.6" cy="29.8" r="1.1" fill="#fff"/>
   <path d="M29 37 Q32 40 35 37" stroke="#1f2937" strokeWidth="1.8" fill="none" strokeLinecap="round"/>
@@ -35,7 +35,7 @@ export const AiAssistantView:React.FC=()=>{
  const dueCycles=useMemo(()=>{try{return calculateDuePaymentCycles(app.students||[],app.groups||[],app.lessons||[],app.payments||[])}catch{return[]}},[app.students,app.groups,app.lessons,app.payments]);
  const reloadTransfers=async()=>{try{const list=await localDetectionStore.loadDetected();const pend=list.filter((d:any)=>d.status==='pending');setTransfers(pend);return pend;}catch{return[];}};
  useEffect(()=>{reloadTransfers();},[open]);
- const snapshot=useMemo(()=>buildAssistantSnapshot(app),[app.students,app.groups,app.lessons,app.payments,app.todos,app.homeworkAssignments,app.financeAccounts,app.financeTransactions,app.lernstudioSets,app.certificates,app.notifications,app.recentlyDeleted,app.financeRecurring,app.financeInstallments,app.schoolNotes,app.theme,app.language,app.accentColor]);
+ const snapshot=useMemo(()=>buildAssistantSnapshot({...app,dueCycles}),[dueCycles,app.students,app.groups,app.lessons,app.payments,app.todos,app.homeworkAssignments,app.financeAccounts,app.financeTransactions,app.lernstudioSets,app.certificates,app.notifications,app.recentlyDeleted,app.financeRecurring,app.financeInstallments,app.schoolNotes,app.theme,app.language,app.accentColor]);
  const brief=useMemo(()=>{const b=proactiveBriefing(snapshot);return transfers.length?[`عندك ${transfers.length} تحويل دفع مستني تأكيدك — اسألني «مين دفع؟».`,...b].slice(0,6):b;},[snapshot,transfers.length]);
  useEffect(()=>{const el=scrollRef.current;if(el)el.scrollTop=el.scrollHeight;},[msgs,busy,open,pending]);
  const save=(m:any[])=>{setMsgs(m);try{localStorage.setItem(HIST,JSON.stringify(m.slice(-40)))}catch{}};
@@ -83,7 +83,7 @@ export const AiAssistantView:React.FC=()=>{
     const words=(draft.items||[]).slice(0,12).map((i:any)=>`${i.german||i.word||''}${i.arabic?' = '+i.arabic:''}`).filter(Boolean).join('، ');
     save([...next,{role:'assistant',text:`عملت مسودة مجموعة «${draft.title||'من الصور'}» فيها ${(draft.items||[]).length} عنصر${words?': '+words:''}${warnings?.length?' — '+warnings.join(' '):''}. أحفظها في مجموعاتي؟`}]);
     setPendingSet(draft);
-   }catch(e:any){save([...next,{role:'assistant',text:e?.message?.includes('quota')||e?.name?.includes('Quota')?'حصة جيميناي المجانية خلصت دلوقتي، جرب بعدين.':'معرفتش أستخرج مجموعة من الصور، اتأكد إنها واضحة وجرب تاني.'}]);}
+   }catch(e:any){save([...next,{role:'assistant',text:e?.message?.includes('quota')||e?.name?.includes('Quota')?'حصة جيميناي المجانية خلصت دلوقتي — بتتجدد يوميًا، جرب بعدين أو اسألني سؤال محلي زي «عندي إيه النهاردة؟».':'معرفتش أستخرج مجموعة من الصور، اتأكد إنها واضحة وجرب تاني.'}]);}
    setBusy(false);return;}
   const learn=learnFromUserText(q);
   if(learn){const m=applyMemory(memory,learn.kind,learn.text);setMemory(m);try{localStorage.setItem(MEM,JSON.stringify(m))}catch{}
@@ -94,15 +94,16 @@ export const AiAssistantView:React.FC=()=>{
   if(instant){save([...next,{role:'assistant',text:instant}]);return;}
   const cache=load(CACHE,{});const key=assistantCacheKey(q,snapshot);const hit=cache[key];
   if(hit&&Date.now()-hit.at<6*3600*1000){save([...next,{role:'assistant',text:hit.reply,followUps:hit.followUps,draft:hit.draft}]);return;}
+  if(typeof navigator!=='undefined'&&navigator.onLine===false){save([...next,{role:'assistant',text:'إنت أوفلاين دلوقتي — الأسئلة المحلية شغالة، وجرب تاني لما النت يرجع.'}]);return;}
   setBusy(true);
-  try{const raw=await generateAiText(buildAssistantPrompt(q,snapshot,memory,next,soul));const r=parseAssistantReply(raw,snapshot);
+  try{const raw=await generateAiText(buildAssistantPrompt(q,snapshot,memory,next,soul));const r=parseAssistantReply(raw,snapshot,q);
    save([...next,{role:'assistant',text:r.reply,followUps:r.followUps,draft:r.draft}]);if(r.actions?.length)setPending(r.actions);
    if(!r.actions?.length){try{cache[key]={at:Date.now(),reply:r.reply,followUps:r.followUps,draft:r.draft};localStorage.setItem(CACHE,JSON.stringify(Object.fromEntries(Object.entries(cache).slice(-30))))}catch{}}
-  }catch(e:any){save([...next,{role:'assistant',text:e?.message?.includes('quota')||e?.name?.includes('Quota')?'حصة جيميناي المجانية خلصت دلوقتي، جرب بعدين.':'معرفتش أوصل لجيميناي، اتأكد من النت وتسجيل الدخول وجرب تاني.'}]);}
+  }catch(e:any){save([...next,{role:'assistant',text:e?.message?.includes('quota')||e?.name?.includes('Quota')?'حصة جيميناي المجانية خلصت دلوقتي — بتتجدد يوميًا، جرب بعدين أو اسألني سؤال محلي زي «عندي إيه النهاردة؟».':'معرفتش أوصل لجيميناي، اتأكد من النت وتسجيل الدخول وجرب تاني.'}]);}
   setBusy(false);};
- const pushLog=(e:ActionLogEntry)=>{const n=[e,...log].slice(0,30);setLog(n);try{localStorage.setItem(LOG,JSON.stringify(n))}catch{}};
- const execute=async()=>{if(!pending)return;const labels:string[]=[];const notes:string[]=[];
-  for(const a of pending as any[]){
+ const pushLog=(e:ActionLogEntry)=>{setLog(prev=>{const n=[e,...prev].slice(0,30);try{localStorage.setItem(LOG,JSON.stringify(n))}catch{}return n;});};
+ const execute=async()=>{if(!pending||busy)return;setBusy(true);const labels:string[]=[];const notes:string[]=[];const todo=pending;setPending(null);
+  for(const a of todo as any[]){try{
    let undo:ActionLogEntry['undo'];
    if(a.type==='navigate'){app.setActiveTab(a.tab);setOpen(false);}
    if(a.type==='add_todo'){const t=app.addTodo(a.text,{dueDate:a.dueDate});if(t?.id)undo={kind:'delete_todo',id:t.id};}
@@ -118,7 +119,7 @@ export const AiAssistantView:React.FC=()=>{
     app.refreshCalendarAndDashboard?.();}
    if(a.type==='change_group_time'){const g=app.groups.find((x:any)=>x.id===a.groupId);if(g)app.updateGroup(g.id,buildGroupTimeChangeSlots(g,a.weekday,a.time,a.moveFromWeekday??null));}
    if(a.type==='add_student'){const st=app.addStudent({name:a.name,groupId:a.groupId||'',schoolGrade:a.grade,notes:a.notes});if(st?.id)undo={kind:'delete_student',id:st.id};}
-   if(a.type==='add_group'){const EN=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];const days=a.days.map((d:number)=>EN[d]);const per=a.sessionCount===1;const g=app.addGroup({name:a.name,grade:a.grade||'',type:a.groupType||'online',color:'#b91c1c',sessionCount:a.sessionCount||4,monthlyPackagePrice:a.price||0,pricePerSession:per?(a.price||0):undefined,paymentCycle:per?'per_lesson':'monthly',lessonDurationMinutes:60,scheduleDays:days,scheduleTime:a.time,scheduleDayTimes:Object.fromEntries(days.map((d:string)=>[d,a.time])),schedules:days.map((d:string)=>({day:d,time:a.time}))});if(g?.id)undo={kind:'delete_group',id:g.id};}
+   if(a.type==='add_group'){const EN=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];const days=a.days.map((d:number)=>EN[d]);const per=a.sessionCount===1;const g=app.addGroup({name:a.name,grade:a.grade||'',type:a.groupType||'online',color:'#b91c1c',sessionCount:a.sessionCount||4,monthlyPackagePrice:a.price||0,pricePerSession:per?(a.price||0):undefined,paymentCycle:per?'per_lesson':'monthly',lessonDurationMinutes:60,scheduleDays:days,scheduleTime:a.time,scheduleDayTimes:Object.fromEntries(days.map((d:string)=>[d,a.time])),schedules:days.map((d:string)=>({day:d,time:a.time}))});if(g?.id){undo={kind:'delete_group',id:g.id};try{app.generateGroupScheduleLessons?.(g.id,days,a.time,52,Object.fromEntries(days.map((d:string)=>[d,a.time])),g);}catch{}}}
    if(a.type==='add_lesson'){const g=app.groups.find((x:any)=>x.id===a.groupId);if(g){const created=app.addLesson({groupId:g.id,groupName:g.name,title:g.name,date:a.date,time:a.time,durationMinutes:g.durationMinutes||60,type:g.type,grade:g.grade,status:'scheduled',paymentStatus:'pending',amountDue:0,amountPaid:0});const id=Array.isArray(created)?created[0]?.id:created?.id;if(id)undo={kind:'delete_lesson',id};}}
    if(a.type==='record_payment')app.recordPayment(a.paymentId,a.amount,a.method||'cash');
    if(a.type==='update_student')app.updateStudent(a.studentId,{...(a.name?{name:a.name}:{}) ,...(a.grade?{schoolGrade:a.grade}:{}) ,...(a.notes!==undefined?{notes:a.notes}:{})});
@@ -132,28 +133,28 @@ export const AiAssistantView:React.FC=()=>{
    if(a.type==='complete_lesson')app.updateLesson(a.lessonId,{status:'completed'});
    if(a.type==='toggle_todo')app.toggleTodo(a.todoId);
    if(a.type==='delete_todo')app.deleteTodo(a.todoId);
-   if(a.type==='add_finance')app.addFinanceTransaction({type:a.kind,amount:a.amount,accountId:app.financeAccounts?.[0]?.id||'',date:new Date().toISOString().slice(0,10),note:a.note||'بودي'});
+   if(a.type==='add_finance')app.addFinanceTransaction({type:a.kind,amount:a.amount,accountId:(app.financeAccounts||[]).find((x:any)=>!x.deletedAt&&(x.currency||'EGP')==='EGP'&&x.type!=='credit')?.id||app.financeAccounts?.[0]?.id||'',date:localDate(new Date()),note:a.note||'بودي'});
    if(a.type==='set_appearance'){if(a.theme)app.setTheme(a.theme);if(a.language)app.setLanguage(a.language);if(a.accent)app.setAccentColor(a.accent);}
    if(a.type==='refresh_data')app.refreshCalendarAndDashboard?.();
-   if(a.type==='sync_now')await app.syncAllPeers?.();
-   if(a.type==='backup_now')await app.performBackup?.();
+   if(a.type==='sync_now'){const r=await app.syncAllPeers?.();if(!r?.syncedCount)notes.push('المزامنة ما وصلتش لأي جهاز — اتأكد إن الجهاز التاني مفتوح ومقترن');}
+   if(a.type==='backup_now'){const r=await app.performBackup?.();if(r===false)notes.push('النسخة الاحتياطية ما اتعملتش');}
    if(a.type==='export_backup')app.exportBackupFile?.();
    if(a.type==='mark_notifications_read')app.markAllNotificationsRead?.();
    if(a.type==='restore_item')app.restoreItem(a.itemType,a.itemId);
    if(a.type==='delete_set')app.deleteLernstudioSet(a.setId);
-   if(a.type==='duplicate_group')app.duplicateGroup(a.groupId);
-   if(a.type==='add_certificate'){const st=app.students.find((x:any)=>x.id===a.studentId);if(st)app.addCertificate({studentId:st.id,studentName:st.name,recipientName:st.certificateName||st.nameEn||st.name,groupId:st.groupId,certificateType:'achievement',language:'ar',template:'classic',title:a.title,description:a.title,issueDate:new Date().toISOString().slice(0,10)});}
+   if(a.type==='duplicate_group'){const g=app.groups.find((x:any)=>x.id===a.groupId);if(g){const ng=app.addGroup({...g,id:undefined,name:g.name+' (نسخة)',students:[],zoomLink:undefined,meetLink:undefined,whatsAppGroupLink:undefined,calendarEventId:undefined,archived:false});if(ng?.id)undo={kind:'delete_group',id:ng.id};notes.push('النسخة من غير طلاب ولا روابط زوم/واتساب — ضيف الطلاب واعمل رابط جديد');}}
+   if(a.type==='add_certificate'){const st=app.students.find((x:any)=>x.id===a.studentId);if(st)app.addCertificate({studentId:st.id,studentName:st.name,recipientName:st.certificateName||st.nameEn||st.name,groupId:st.groupId,certificateType:'achievement',language:'ar',template:'classic',title:a.title,description:a.title,issueDate:localDate(new Date())});}
    if(a.type==='add_school_note')app.addSchoolNote({text:a.text,title:a.text.slice(0,60)});
-   if(a.type==='advance_payment'){const st=app.students.find((x:any)=>x.id===a.studentId);const g=st&&app.groups.find((x:any)=>x.id===st.groupId);if(st)app.recordAdvancePayment({studentId:st.id,studentName:st.name,groupId:st.groupId||'',groupName:g?.name||'',numberOfLessons:a.lessons,amount:a.amount,accountId:app.financeAccounts?.[0]?.id});}
+   if(a.type==='advance_payment'){const st=app.students.find((x:any)=>x.id===a.studentId);const g=st&&app.groups.find((x:any)=>x.id===st.groupId);if(st)app.recordAdvancePayment({studentId:st.id,studentName:st.name,groupId:st.groupId||'',groupName:g?.name||'',numberOfLessons:a.lessons,amount:a.amount,accountId:(app.financeAccounts||[]).find((x:any)=>!x.deletedAt&&(x.currency||'EGP')==='EGP')?.id});}
    if(a.type==='exempt_lesson')app.exemptSingleLesson(a.lessonId);
    if(a.type==='update_payment_plan')app.updateStudentPaymentPlan(a.studentId,a.plan,a.price,a.bundleSize,a.price);
    if(a.type==='open_lesson'){const l=app.lessons.find((x:any)=>x.id===a.lessonId);if(l){app.openLessonControl(l);setOpen(false);}}
-   if(a.type==='add_finance_account')app.addFinanceAccount({name:a.name,initialBalance:0,balance:0,currency:'EGP'});
+   if(a.type==='add_finance_account')app.addFinanceAccount({name:a.name,initialBalance:0,currentBalance:0,currency:'EGP'});
    if(a.type==='remember'||a.type==='forget'){const m=applyMemory(memory,a.type,a.text);setMemory(m);try{localStorage.setItem(MEM,JSON.stringify(m))}catch{}}
-   labels.push(a.label||a.type);pushLog({at:Date.now(),label:a.label||a.type,type:a.type,undo});
+   labels.push(a.label||a.type);pushLog({at:Date.now(),label:a.label||a.type,type:a.type,undo});}catch{notes.push('تعذر تنفيذ: '+(a.label||a.type));}
   }
-  save([...msgs,{role:'assistant',text:`تمام، نفذت: ${labels.join('، ')}${notes.length?' — '+notes.join('، '):''}`}]);setPending(null);};
- const undoLast=()=>{const e=log.find(x=>x.undo);if(!e?.undo)return;
+  save([...msgs,{role:'assistant',text:labels.length?`تمام، نفذت: ${labels.join('، ')}${notes.length?' — '+notes.join('، '):''}`:(notes.join('، ')||'معرفتش أنفذ.')} ]);setBusy(false);};
+ const undoLast=()=>{const e=log[0];if(!e?.undo){save([...msgs,{role:'assistant',text:'آخر تنفيذ مفيهوش تراجع مباشر — استخدم سلة المحذوفات لو كان حذف.'}]);return;}
   if(e.undo.kind==='delete_todo')app.deleteTodo(e.undo.id);
   if(e.undo.kind==='delete_lesson')app.deleteLesson(e.undo.id);
   if(e.undo.kind==='delete_student')app.deleteStudent(e.undo.id);
@@ -166,36 +167,36 @@ export const AiAssistantView:React.FC=()=>{
     className="fixed z-40 bottom-24 end-3 w-14 h-14 rounded-full bg-surface/90 backdrop-blur border border-surface-border shadow-xl flex items-center justify-center"
     style={{transform:'translateY(var(--gluck-dock-top-offset,0px))'}}>
     <Character busy={busy}/>
-    {brief.length>0&&<span className="absolute -top-0.5 -start-0.5 min-w-5 h-5 px-1 rounded-full bg-primary text-white text-[11px] font-black flex items-center justify-center">{brief.length}</span>}
+    {(brief.length+(snapshot.notifications?.length||0))>0&&<span className="absolute -top-0.5 -start-0.5 min-w-5 h-5 px-1 rounded-full bg-primary text-[var(--primary-fg,#fff)] text-[11px] font-black flex items-center justify-center">{brief.length+(snapshot.notifications?.length||0)}</span>}
   </button>}
-  {open&&<div dir="rtl" className="fixed inset-0 z-50 flex items-end sm:items-center justify-center">
+  {open&&<div dir="rtl" role="dialog" aria-modal="true" aria-label="بودي" onKeyDown={e=>e.key==='Escape'&&setOpen(false)} className="fixed inset-0 z-50 flex items-end sm:items-center justify-center">
    <div className="absolute inset-0 bg-black/45" onClick={()=>setOpen(false)}/>
    <div className="relative w-full sm:max-w-lg h-[86dvh] sm:h-[78dvh] bg-background rounded-t-3xl sm:rounded-3xl shadow-2xl flex flex-col overflow-hidden">
     <div className="shrink-0 flex items-center gap-2 px-3 py-2 border-b border-surface-border bg-surface">
-     <span className="inline-flex"><Character busy={busy}/></span>
+     <span className="inline-flex [&>svg]:w-9 [&>svg]:h-9"><Character busy={busy}/></span>
      <div className="flex-1 min-w-0"><p className="font-black text-sm leading-tight">بودي</p><p className="text-[11px] text-text-muted leading-tight">عارف بيانات البرنامج • ذاكرة {memory.length}</p></div>
-     <button onClick={()=>{setSoulDraft(soul);setSoulOpen(!soulOpen);}} aria-label="روح بودي وذاكرته" title="روح بودي وذاكرته" className="h-9 px-2 rounded-full border border-surface-border text-xs font-bold">الروح والذاكرة</button><button onClick={()=>setOpen(false)} aria-label="إغلاق" className="w-9 h-9 rounded-full border border-surface-border flex items-center justify-center"><X className="w-4 h-4"/></button>
+     <button onClick={()=>{setSoulDraft(soul);setSoulOpen(!soulOpen);}} aria-label="روح بودي وذاكرته" title="روح بودي وذاكرته" className="w-11 h-11 rounded-full border border-surface-border flex items-center justify-center"><Lightbulb className="w-5 h-5"/></button><button onClick={()=>setOpen(false)} aria-label="إغلاق" className="w-11 h-11 rounded-full border border-surface-border flex items-center justify-center"><X className="w-4 h-4"/></button>
     </div>
     {soulOpen&&<div className="shrink-0 max-h-[45dvh] overflow-y-auto border-b border-surface-border bg-surface px-3 py-2 space-y-2">
      <p className="text-xs font-black">ملف روح بودي — شخصيته، عدّلها واحفظ</p>
-     <textarea value={soulDraft} onChange={e=>setSoulDraft(e.target.value)} rows={5} className="w-full rounded-xl bg-background border border-surface-border p-2 text-[13px] outline-none"/>
-     <div className="flex gap-1"><button onClick={()=>{const v=soulDraft.trim()||DEFAULT_BOODY_SOUL;setSoul(v);try{localStorage.setItem(SOUL,v)}catch{}save([...msgs,{role:'assistant',text:'تمام، حفظت ملف روحي الجديد وهشتغل بيه من دلوقتي.'}]);}} className="flex-1 h-9 rounded-xl bg-primary text-white text-sm font-bold">احفظ الروح</button><button onClick={()=>setSoulDraft(DEFAULT_BOODY_SOUL)} className="flex-1 h-9 rounded-xl border border-surface-border text-sm font-bold">رجع الافتراضي</button></div>
+     <textarea maxLength={2000} value={soulDraft} onChange={e=>setSoulDraft(e.target.value)} rows={5} className="w-full rounded-xl bg-background border border-surface-border p-2 text-[13px] outline-none"/>
+     <div className="flex gap-1"><button onClick={()=>{const v=soulDraft.trim()||DEFAULT_BOODY_SOUL;setSoul(v);let ok=true;try{localStorage.setItem(SOUL,v)}catch{ok=false}save([...msgs,{role:'assistant',text:ok?'تمام، حفظت ملف روحي الجديد وهشتغل بيه من دلوقتي.':'معرفتش أحفظ ملف الروح — مساحة التخزين مليانة.'}]);}} className="flex-1 min-h-11 rounded-xl bg-primary text-[var(--primary-fg,#fff)] text-sm font-bold">احفظ الروح</button><button onClick={()=>setSoulDraft(DEFAULT_BOODY_SOUL)} className="flex-1 min-h-11 rounded-xl border border-surface-border text-sm font-bold">رجع الافتراضي</button></div>
      <p className="text-xs font-black">ملف ذاكرة بودي ({memory.length})</p>
      {memory.length===0&&<p className="text-[12px] text-text-muted">لسه مفيش ذكريات — قولي «افتكر إن…» أو ضيف من هنا.</p>}
      {memory.map((m,i)=><div key={i} className="flex items-center gap-1 text-[13px]"><span className="flex-1 min-w-0">{m.text}</span><button aria-label="امسح الذكرى" onClick={()=>{const n=memory.filter((_,j)=>j!==i);setMemory(n);try{localStorage.setItem(MEM,JSON.stringify(n))}catch{}}} className="w-7 h-7 shrink-0 rounded-full border border-surface-border flex items-center justify-center"><X className="w-3.5 h-3.5"/></button></div>)}
-     <div className="flex gap-1"><input value={memDraft} onChange={e=>setMemDraft(e.target.value)} placeholder="ضيف ذكرى…" className="flex-1 min-w-0 h-9 rounded-xl bg-background border border-surface-border px-2 text-sm outline-none"/><button onClick={()=>{if(!memDraft.trim())return;const n=applyMemory(memory,'remember',memDraft.trim());setMemory(n);try{localStorage.setItem(MEM,JSON.stringify(n))}catch{}setMemDraft('');}} className="h-9 px-3 rounded-xl bg-primary text-white text-sm font-bold">ضيف</button></div>
+     <div className="flex gap-1"><input value={memDraft} onChange={e=>setMemDraft(e.target.value)} placeholder="ضيف ذكرى…" className="flex-1 min-w-0 h-9 rounded-xl bg-background border border-surface-border px-2 text-sm outline-none"/><button onClick={()=>{if(!memDraft.trim())return;const n=applyMemory(memory,'remember',memDraft.trim());setMemory(n);try{localStorage.setItem(MEM,JSON.stringify(n))}catch{}setMemDraft('');}} className="h-9 px-3 rounded-xl bg-primary text-[var(--primary-fg,#fff)] text-sm font-bold">ضيف</button></div>
     </div>}
     <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto px-3 py-2 space-y-2">
      {brief.length>0&&<div className="rounded-2xl bg-primary/10 p-2.5 space-y-1">{brief.map((b,i)=><p key={i} className="text-[13px] flex gap-1"><Lightbulb className="w-4 h-4 shrink-0 text-primary"/>{b}</p>)}</div>}
-     {log.length>0&&<div className="flex items-center gap-2 text-[11px] text-text-muted"><span>آخر تنفيذ: {log[0].label}</span>{log.some(x=>x.undo)&&<button onClick={undoLast} className="inline-flex items-center gap-1 text-primary font-bold"><Undo2 className="w-3.5 h-3.5"/>تراجع</button>}</div>}
-     <div className="flex flex-wrap gap-1">{chips.map(c=><button key={c} onClick={()=>ask(c)} className="text-xs px-2 py-1 rounded-full bg-surface border border-surface-border">{c}</button>)}</div>
-     {msgs.map((m,i)=><div key={i} className={m.role==='user'?'flex justify-start':'flex justify-end'}><div className={`max-w-[88%] rounded-2xl px-3 py-2 text-sm whitespace-pre-wrap ${m.role==='user'?'bg-primary text-white':'bg-surface border border-surface-border'}`}>{m.text}{m.draft&&<span className="block mt-2 rounded-xl bg-background border border-surface-border p-2"><b className="block text-xs mb-1">{m.draft.title}</b><span className="whitespace-pre-wrap text-[13px]">{m.draft.text}</span><button onClick={()=>navigator.clipboard?.writeText(m.draft.text)} className="mt-2 h-8 px-3 rounded-lg bg-primary text-white text-xs font-bold inline-flex items-center gap-1"><Copy className="w-3.5 h-3.5"/>انسخ المسودة</button></span>}{m.followUps?.map((f:string)=><button key={f} onClick={()=>ask(f)} className="block mt-1 text-xs text-primary underline text-start">{f}</button>)}</div></div>)}
+     {log.length>0&&<div className="flex items-center gap-2 text-[11px] text-text-muted"><span>آخر تنفيذ: {log[0].label}</span>{log[0]&&<button onClick={undoLast} className="inline-flex items-center gap-1 text-primary font-bold"><Undo2 className="w-3.5 h-3.5"/>تراجع</button>}</div>}
+     {msgs.length<3&&<div className="flex flex-wrap gap-1">{chips.map(c=><button key={c} onClick={()=>ask(c)} className="min-h-9 text-xs px-2 py-1 rounded-full bg-surface border border-surface-border">{c}</button>)}</div>}
+     {msgs.map((m,i)=><div dir="auto" key={i} className={m.role==='user'?'flex justify-start':'flex justify-end'}><div className={`max-w-[88%] rounded-2xl px-3 py-2 text-sm leading-7 break-words whitespace-pre-wrap [unicode-bidi:plaintext] ${m.role==='user'?'bg-primary text-[var(--primary-fg,#fff)]':'bg-surface border border-surface-border'}`}>{m.text}{m.draft&&<span className="block mt-2 rounded-xl bg-background border border-surface-border p-2"><b className="block text-xs mb-1">{m.draft.title}</b><span className="whitespace-pre-wrap text-[13px]">{m.draft.text}</span><button onClick={()=>navigator.clipboard?.writeText(m.draft.text)} className="mt-2 h-8 px-3 rounded-lg bg-primary text-[var(--primary-fg,#fff)] text-xs font-bold inline-flex items-center gap-1"><Copy className="w-3.5 h-3.5"/>انسخ المسودة</button></span>}{m.followUps?.map((f:string)=><button key={f} onClick={()=>ask(f)} className="block mt-1 text-xs text-primary underline text-start">{f}</button>)}</div></div>)}
      {busy&&<p className="text-sm text-text-muted animate-pulse">بيفكر…</p>}
-     {transfers.length>0&&<div className="space-y-1">{summarizeDetectedTransfers(transfers,app.students||[]).map((l,i)=>{const t=transfers[i];return <div key={l.id} className="rounded-2xl border-2 border-primary p-3 bg-surface"><p className="text-sm">{l.text}</p><div className="flex gap-1 mt-2">{l.canConfirm&&<button disabled={busy} onClick={()=>confirmTransfer(t)} className="flex-1 h-9 rounded-xl bg-primary text-white font-bold flex items-center justify-center gap-1 disabled:opacity-50"><Check className="w-4 h-4"/>سجل الدفع</button>}<button disabled={busy} onClick={()=>dismissTransfer(t)} className="flex-1 h-9 rounded-xl border border-surface-border font-bold flex items-center justify-center gap-1 disabled:opacity-50"><X className="w-4 h-4"/>تجاهل</button></div>{!l.canConfirm&&<p className="text-[11px] text-text-muted mt-1">اختيار الطالب أو مراجعة الباقي من كارت كشف الدفع في المالية.</p>}</div>;})}</div>}
-     {pendingSet&&<div className="rounded-2xl border-2 border-primary p-3 bg-surface"><p className="font-bold text-sm">أحفظ مجموعة «{pendingSet.title||'من الصور'}»؟</p><div className="flex gap-1 mt-2"><button onClick={()=>{app.saveLernstudioSet(pendingSet);save([...msgs,{role:'assistant',text:`تمام، حفظت مجموعة «${pendingSet.title||''}» في مجموعاتك.`}]);setPendingSet(null);}} className="flex-1 h-9 rounded-xl bg-primary text-white font-bold flex items-center justify-center gap-1"><Check className="w-4 h-4"/>احفظ</button><button onClick={()=>setPendingSet(null)} className="flex-1 h-9 rounded-xl border border-surface-border font-bold flex items-center justify-center gap-1"><X className="w-4 h-4"/>لأ</button></div></div>}
-     {pending&&<div className="rounded-2xl border-2 border-primary p-3 bg-surface"><p className="font-bold text-sm">أنفذ دول؟</p>{pending.map((a:any,i:number)=><p key={i} className="text-sm">{i+1}. {a.label||a.type}</p>)}<div className="flex gap-1 mt-2"><button onClick={execute} className="flex-1 h-9 rounded-xl bg-primary text-white font-bold flex items-center justify-center gap-1"><Check className="w-4 h-4"/>نفذ</button><button onClick={()=>setPending(null)} className="flex-1 h-9 rounded-xl border border-surface-border font-bold flex items-center justify-center gap-1"><X className="w-4 h-4"/>لأ</button></div></div>}
+     {transfers.length>0&&<div className="space-y-1">{summarizeDetectedTransfers(transfers,app.students||[]).map((l,i)=>{const t=transfers[i];return <div key={l.id} className="rounded-2xl border-2 border-primary p-3 bg-surface"><p className="text-sm">{l.text}</p><div className="flex gap-1 mt-2">{l.canConfirm&&<button disabled={busy} onClick={()=>confirmTransfer(t)} className="flex-1 min-h-11 rounded-xl bg-primary text-[var(--primary-fg,#fff)] font-bold flex items-center justify-center gap-1 disabled:opacity-50"><Check className="w-4 h-4"/>سجل الدفع</button>}<button disabled={busy} onClick={()=>dismissTransfer(t)} className="flex-1 min-h-11 rounded-xl border border-surface-border font-bold flex items-center justify-center gap-1 disabled:opacity-50"><X className="w-4 h-4"/>تجاهل</button></div>{!l.canConfirm&&<p className="text-[11px] text-text-muted mt-1">اختيار الطالب أو مراجعة الباقي من كارت كشف الدفع في المالية.</p>}</div>;})}</div>}
+     {pendingSet&&<div className="rounded-2xl border-2 border-primary p-3 bg-surface"><p className="font-bold text-sm">أحفظ مجموعة «{pendingSet.title||'من الصور'}»؟</p><div className="flex gap-1 mt-2"><button onClick={()=>{app.saveLernstudioSet(pendingSet);save([...msgs,{role:'assistant',text:`تمام، حفظت مجموعة «${pendingSet.title||''}» في مجموعاتك.`}]);setPendingSet(null);}} className="flex-1 min-h-11 rounded-xl bg-primary text-[var(--primary-fg,#fff)] font-bold flex items-center justify-center gap-1"><Check className="w-4 h-4"/>احفظ</button><button onClick={()=>setPendingSet(null)} className="flex-1 min-h-11 rounded-xl border border-surface-border font-bold flex items-center justify-center gap-1"><X className="w-4 h-4"/>لأ</button></div></div>}
+     {pending&&<div className="rounded-2xl border-2 border-primary p-3 bg-surface"><p className="font-bold text-sm">أنفذ دول؟</p>{pending.map((a:any,i:number)=><p key={i} className="text-sm">{i+1}. {a.label||a.type}</p>)}<div className="flex gap-1 mt-2"><button onClick={execute} className="flex-1 min-h-11 rounded-xl bg-primary text-[var(--primary-fg,#fff)] font-bold flex items-center justify-center gap-1"><Check className="w-4 h-4"/>نفذ</button><button onClick={()=>setPending(null)} className="flex-1 min-h-11 rounded-xl border border-surface-border font-bold flex items-center justify-center gap-1"><X className="w-4 h-4"/>لأ</button></div></div>}
     </div>
-    {images.length>0&&<div className="shrink-0 flex gap-1 px-2 pt-2 bg-surface">{images.map((im:any,i:number)=><span key={i} className="relative"><img src={im.dataUrl} alt="" className="w-12 h-12 rounded-lg object-cover border border-surface-border"/><button onClick={()=>setImages(images.filter((_:any,j:number)=>j!==i))} aria-label="شيل الصورة" className="absolute -top-1 -start-1 w-5 h-5 rounded-full bg-primary text-white flex items-center justify-center"><X className="w-3 h-3"/></button></span>)}</div>}
+    {images.length>0&&<div className="shrink-0 flex gap-1 px-2 pt-2 bg-surface">{images.map((im:any,i:number)=><span key={i} className="relative"><img src={im.dataUrl} alt="" className="w-12 h-12 rounded-lg object-cover border border-surface-border"/><button onClick={()=>setImages(images.filter((_:any,j:number)=>j!==i))} aria-label="شيل الصورة" className="absolute -top-1 -start-1 w-5 h-5 rounded-full bg-primary text-[var(--primary-fg,#fff)] flex items-center justify-center"><X className="w-3 h-3"/></button></span>)}</div>}
     <div className="shrink-0 flex gap-1 p-2 pb-[calc(0.5rem+env(safe-area-inset-bottom,0px))] border-t border-surface-border bg-surface">
      <input ref={fileRef} type="file" accept="image/jpeg,image/png,image/webp" multiple className="hidden" onChange={pickImages}/>
      <input ref={cameraRef} type="file" accept="image/jpeg,image/png,image/webp" capture="environment" className="hidden" onChange={pickImages}/>
@@ -204,10 +205,10 @@ export const AiAssistantView:React.FC=()=>{
        <button onClick={()=>{setAttachOpen(false);cameraRef.current?.click();}} className="h-10 px-3 rounded-xl hover:bg-surface-hover flex items-center gap-2 text-sm font-bold whitespace-nowrap"><Camera className="w-4 h-4"/>كاميرا</button>
        <button onClick={()=>{setAttachOpen(false);fileRef.current?.click();}} className="h-10 px-3 rounded-xl hover:bg-surface-hover flex items-center gap-2 text-sm font-bold whitespace-nowrap"><Image className="w-4 h-4"/>معرض الصور</button>
       </span>}
-      <button onClick={()=>setAttachOpen(!attachOpen)} aria-label="ضيف صور" aria-expanded={attachOpen} title="ضيف صور من الكاميرا أو المعرض واعمل منها مجموعة" className="w-11 h-11 rounded-2xl border border-surface-border flex items-center justify-center"><Plus className={`w-5 h-5 transition-transform ${attachOpen?'rotate-45':''}`}/></button>
+      <button onClick={()=>setAttachOpen(!attachOpen)} aria-label="ضيف صور" aria-expanded={attachOpen} title={`ضيف صور (${images.length}/6) من الكاميرا أو المعرض واعمل منها مجموعة`} disabled={images.length>=6} className="w-11 h-11 rounded-2xl border border-surface-border flex items-center justify-center"><Plus className={`w-5 h-5 transition-transform ${attachOpen?'rotate-45':''}`}/></button>
      </span>
      <input value={input} onChange={e=>setInput(e.target.value)} onKeyDown={e=>e.key==='Enter'&&ask(input)} placeholder={images.length?'اكتب عنوان المجموعة أو ابعت على طول…':'اسأل أو اطلب أي حاجة…'} className="flex-1 min-w-0 h-11 rounded-2xl bg-background border border-surface-border px-3 text-sm outline-none"/>
-     <button onClick={()=>ask(input)} disabled={busy} aria-label="إرسال" className="w-11 h-11 shrink-0 rounded-2xl bg-primary text-white flex items-center justify-center disabled:opacity-50"><Send className="w-5 h-5 -scale-x-100"/></button>
+     <button onClick={()=>ask(input)} disabled={busy} aria-label="إرسال" className="w-11 h-11 shrink-0 rounded-2xl bg-primary text-[var(--primary-fg,#fff)] flex items-center justify-center disabled:opacity-50"><Send className="w-5 h-5 -scale-x-100"/></button>
     </div>
    </div>
   </div>}
