@@ -67,14 +67,31 @@ export function findReminderPreviousHomework(
     return currentLesson.report.arabicPreviousHomework.trim();
   }
 
-  // 2. Search previous lessons for this group or student
+  // 2. Search previous lessons for this group or student.
+  // Review21 integrator (CrossB partial): a classmate's private
+  // lesson (studentId + groupId) is never this student's / the
+  // group's previous homework. Group match counts group lessons
+  // without studentId plus the specified student's own private
+  // lessons; with no student specified (group send) private lessons
+  // never count. The current lesson's own studentId constrains too,
+  // so a mismatched explicit studentId cannot leak either way.
+  const allowedStudentIds = new Set(
+    [studentId, currentLesson?.studentId].map(id => (id || '').trim()).filter(Boolean)
+  );
+  const realGroupId = groupId && groupId !== 'quick_group' ? groupId : undefined;
   const candidates = (lessons || []).filter(l => {
     if (currentLesson && l.id === currentLesson.id) return false;
     if (l.deleted) return false;
     if (l.status === 'cancelled') return false;
 
-    const matchGroup = groupId && l.groupId === groupId;
-    const matchStudent = studentId && (l.studentId === studentId || l.report?.studentAttendance?.[studentId] !== undefined);
+    const lStudentId = (l.studentId || '').trim();
+    if (lStudentId && !allowedStudentIds.has(lStudentId)) return false;
+    // Both an explicit student and a different current-lesson student
+    // named: only shared group lessons are safe for either.
+    if (lStudentId && allowedStudentIds.size > 1) return false;
+
+    const matchGroup = realGroupId && l.groupId === realGroupId;
+    const matchStudent = studentId && (lStudentId === studentId || l.report?.studentAttendance?.[studentId] !== undefined);
 
     return Boolean(matchGroup || matchStudent);
   });

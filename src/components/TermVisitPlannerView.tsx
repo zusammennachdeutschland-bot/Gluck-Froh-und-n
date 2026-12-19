@@ -232,6 +232,12 @@ export const TermVisitPlannerView: React.FC = () => {
     }
     // Completed/cancelled rows are not toggleable selections.
     const existing = planResult.plannedVisits.find(v => matchesSlot(v) && v.status !== 'completed' && v.status !== 'cancelled');
+    // Review21: the displayed week can start before the term — adding
+    // there created visits outside the term / on non-working days.
+    if (!existing && (manualTargetDayDateStr < startDate || manualTargetDayDateStr > endDate || !workingDays.includes(manualSelectedDayKey))) {
+      triggerToast(_t('هذا اليوم خارج الفصل الدراسي أو ليس يوم عمل', 'That day is outside the term or not a working day', 'Außerhalb des Semesters / kein Arbeitstag'));
+      return;
+    }
 
     let updatedVisits: PlannedVisitRecord[] = [];
     if (existing) {
@@ -398,7 +404,7 @@ export const TermVisitPlannerView: React.FC = () => {
 
   // Unique Teachers list for filter
   const teachersList = useMemo(() => {
-    return (schoolSettings.teachers || []).filter(t => t.isActive && !t.isHod);
+    return (schoolSettings.teachers || []).filter(t => t.isActive !== false && !t.isHod); // Review21: undefined isActive = active elsewhere
   }, [schoolSettings.teachers]);
 
   // Group Visits by Week
@@ -421,6 +427,17 @@ export const TermVisitPlannerView: React.FC = () => {
   // Manual Reschedule Save
   const handleSaveReschedule = () => {
     if (!editingVisit || !newDate) return;
+    // Review21: rescheduling accepted completed visits, non-working
+    // days and dates outside the term.
+    if (editingVisit.status === 'completed') {
+      triggerToast(_t('هذه الزيارة مكتملة ولا يمكن إعادة جدولتها', 'A completed visit cannot be rescheduled', 'Abgeschlossener Besuch kann nicht verschoben werden'));
+      return;
+    }
+    const reschedDay = parseLocalDate(newDate);
+    if (isNaN(reschedDay.getTime()) || newDate < startDate || newDate > endDate || !workingDays.includes(reschedDay.getDay().toString())) {
+      triggerToast(_t('الموعد الجديد خارج الفصل الدراسي أو في يوم غير عمل', 'New date is outside the term or on a non-working day', 'Neues Datum außerhalb des Semesters / kein Arbeitstag'));
+      return;
+    }
     const clash = planResult.plannedVisits.some(v =>
       v.id !== editingVisit.id && v.date === newDate
       && Number(v.periodNumber) === newPeriod && v.status !== 'cancelled');

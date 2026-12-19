@@ -400,7 +400,9 @@ export const ReportsView: React.FC = () => {
     // while the per-student dues stay open and reminders keep firing.
     // The per-student calls derive the top-level status themselves, so
     // no direct updateLesson paid write happens here for groups.
-    if (lesson.groupId) {
+    // Review21: studentId wins — marking a 1:1 lesson (groupId carried)
+    // paid billed every classmate.
+    if (lesson.groupId && !lesson.studentId) {
       const groupStudents = students
         .filter(s => s.groupId === lesson.groupId && !s.deleted && s.status !== 'archived');
       if (groupStudents.length === 0) {

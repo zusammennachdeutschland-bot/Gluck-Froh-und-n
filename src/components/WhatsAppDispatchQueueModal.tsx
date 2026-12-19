@@ -331,8 +331,12 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
           resolvedBaseList.push(st);
         } else if (st.groupId) {
           const grpLesson = findLatestEligiblePreviousLesson(
-            { groupId: st.groupId, date: getLocalDateStr(), time: '23:59' } as Lesson,
-            lessons || [],
+            // Integrator CrossB: specify the student so their own
+            // private lesson still counts as their report source,
+            // while a classmate's private lesson never does (the
+            // util enforces this now; pre-filter kept harmless).
+            { groupId: st.groupId, studentId: st.id, studentName: st.name, date: getLocalDateStr(), time: '23:59' } as Lesson,
+            (lessons || []).filter(l => !l.studentId || l.studentId === st.id),
             { requireCompletedOrReported: true }
           );
           if (grpLesson) {
@@ -357,7 +361,13 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
 
       activeLessonsForDay.forEach(ls => {
         let lessonStudents: Student[] = [];
-        if (ls.groupId) {
+        // Review21: studentId wins over groupId — a 1:1 lesson carries
+        // the student's groupId, and expanding it put every classmate's
+        // parent in the queue for a private lesson.
+        if (ls.studentId) {
+          const st = (students || []).find(s => s.id === ls.studentId && !s.deleted && s.status !== 'archived');
+          if (st) lessonStudents = [st];
+        } else if (ls.groupId) {
           // Review20 #23: a held lesson's own attendance/report keys
           // are the membership of THAT day — a student who joined
           // today must not appear in yesterday's queue, and one who
@@ -376,12 +386,6 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
           lessonStudents = (students || []).filter(
             s => !s.deleted && s.status !== 'archived' && memberIds.has(s.id)
           );
-        } else if (ls.studentId) {
-          // Review #26 (2026-12-06): an archived student does not exist
-          // right now — a 1:1 lesson must not put them in the queue.
-          // (The group branch above already filters archived students.)
-          const st = (students || []).find(s => s.id === ls.studentId && !s.deleted && s.status !== 'archived');
-          if (st) lessonStudents = [st];
         } else if (ls.studentName) {
           const st = (students || []).find(s => !s.deleted && s.status !== 'archived' && typeof s.name === 'string' && s.name.trim().toLowerCase() === ls.studentName!.trim().toLowerCase());
           if (st) lessonStudents = [st];
@@ -790,7 +794,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
             group: grp,
             meetingLink: morningMeetingLinks[ls.id] || '',
             // Finance #5: previous lesson's homework, like group send.
-            previousHomework: findReminderPreviousHomework(lessons, ls, ls.groupId, undefined),
+            previousHomework: findReminderPreviousHomework((lessons || []).filter(l => !l.studentId || l.studentId === st.id), ls, ls.groupId, st.id), // CrossB
             onlineHomeworkTitle: onlineHw?.title,
             onlineHomeworkShareUrl: onlineHw?.isValid ? onlineHw.shareUrl : null
           };
@@ -860,7 +864,10 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
     isEffectivelyOnlineLesson(activeStudentLesson, activeLessonGroup) &&
     !resolveLessonMeetingLink(activeStudentLesson);
   const groupSendEntries: MorningReminderEntry[] = useMemo(() => {
-    if (!activeStudent || !activeLessonGroup || effectiveDateStr === 'all') return [];
+    // Review21: a private lesson (studentId set, groupId carried) is
+    // never a group send, and a classmate's private slot at the same
+    // time never joins the group message.
+    if (!activeStudent || !activeLessonGroup || effectiveDateStr === 'all' || activeStudentLesson.studentId) return [];
     const gid = activeLessonGroup.id;
     // Review20 #22: search ALL of the student's lessons today (the
     // last-lesson map dropped a morning group lesson when a private
@@ -871,7 +878,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
       .filter(st => !sentMap[st.id] && !skippedSet.has(st.id))
       .flatMap(st => {
         const slotLessons = (studentLessonsMap[st.id] || [studentLessonMap[st.id]])
-          .filter((ls): ls is Lesson => Boolean(ls) && ls.groupId === gid &&
+          .filter((ls): ls is Lesson => Boolean(ls) && !ls.studentId && ls.groupId === gid &&
             (ls.id === activeStudentLesson.id || ls.time === activeStudentLesson.time));
         return slotLessons.slice(0, 1).map(ls => ({
           student: st,
@@ -899,7 +906,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
     // finder searches the group's earlier lessons, time-guarded — the
     // entries alone only carry today's lesson, which has no report yet.
     const previousHomework = findReminderPreviousHomework(
-      lessons,
+      (lessons || []).filter(l => !l.studentId), // CrossB: private homework never goes to the group
       groupSendEntries[0].lesson,
       activeLessonGroup?.id,
       undefined
@@ -953,7 +960,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
               lesson: ls,
               group: grp,
               meetingLink: morningMeetingLinks[ls.id] || '',
-              previousHomework: findReminderPreviousHomework(lessons, ls, ls.groupId, undefined),
+              previousHomework: findReminderPreviousHomework((lessons || []).filter(l => !l.studentId || l.studentId === other.id), ls, ls.groupId, other.id), // CrossB
               onlineHomeworkTitle: onlineHw?.title,
               onlineHomeworkShareUrl: onlineHw?.isValid ? onlineHw.shareUrl : null
             };
@@ -970,7 +977,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
         studentId: st.id,
         studentName: st.name
       },
-      lessons || [],
+      (lessons || []).filter(l => !l.studentId || l.studentId === st.id), // CrossB: no classmate private previous lesson
       { requireCompletedOrReported: true }
     );
     const prevHw = prevEligibleLesson?.report?.onlineHomeworkAssignmentId
@@ -1013,7 +1020,7 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
       // Review20 #6: the reminder template needs the meeting link
       // (and previous homework) outside morning mode too.
       meetingLink: resolveLessonMeetingLink(lesson),
-      previousHomework: findReminderPreviousHomework(lessons, lesson, lesson.groupId, undefined),
+      previousHomework: findReminderPreviousHomework((lessons || []).filter(l => !l.studentId || l.studentId === st.id), lesson, lesson.groupId, st.id), // CrossB
       portalToken: portalTokenForStudent(st.id)
     });
   }, [

@@ -12,6 +12,7 @@ import { useLocalToast } from '../shared/useLocalToast';
 import { HodGermanStudent, Complaint, StudentActionPlan } from '../types';
 import { storage } from '../services/storageService';
 import { buildCsv } from '../utils/exportUtils';
+import { copyText, COPY_FAILED } from '../shared/clipboard';
 import { ActionPlansView } from './ActionPlansView';
 import { HodFamiliesView, findSiblingGroups, SiblingGroup } from './HodFamiliesView';
 import { 
@@ -724,8 +725,9 @@ export const HodStudentsView: React.FC = () => {
   // Copy Single Row
   const handleCopyStudentRow = (s: HodGermanStudent) => {
     const text = `👤 ${s.nameAr} (${s.nameEn}) | 🏫 ${s.gradeClass} | ${s.gender === 'Boy' ? '👦 Boy' : '👧 Girl'} | 🚌 ${s.busLine} | 🇩🇪 German`;
-    navigator.clipboard.writeText(text);
-    showToast(_t('تم نسخ بيانات الطالب', 'Student row copied', 'Schüler kopiert'));
+    void copyText(text).then(ok => showToast(ok
+      ? _t('تم نسخ بيانات الطالب', 'Student row copied', 'Schüler kopiert')
+      : _t(COPY_FAILED.ar, COPY_FAILED.en, COPY_FAILED.de)));
   };
 
   // Copy Full Roster Text for WhatsApp
@@ -743,8 +745,9 @@ export const HodStudentsView: React.FC = () => {
     ).join('\n');
 
     const fullText = title + rows + `\n\n🇩🇪 قسم اللغة الألمانية - German Department`;
-    navigator.clipboard.writeText(fullText);
-    showToast(_t('تم نسخ القائمة ثنائية اللغة للواتساب', 'Bilingual Roster copied for WhatsApp', 'WhatsApp-Liste kopiert'));
+    void copyText(fullText).then(ok => showToast(ok
+      ? _t('تم نسخ القائمة ثنائية اللغة للواتساب', 'Bilingual Roster copied for WhatsApp', 'WhatsApp-Liste kopiert')
+      : _t(COPY_FAILED.ar, COPY_FAILED.en, COPY_FAILED.de)));
   };
 
   // Export CSV
@@ -772,10 +775,12 @@ export const HodStudentsView: React.FC = () => {
 
   // Copy System Prompt Text for External AI
   const handleCopyPromptText = () => {
-    navigator.clipboard.writeText(activePromptText);
-    setPromptCopied(true);
-    showToast(_t('تم نسخ برومبت الـ AI المنسق والموضح للـ Clipboard!', 'Standardized AI Prompt copied to clipboard!', 'Standardisierter KI-Prompt kopiert!'));
-    setTimeout(() => setPromptCopied(false), 3000);
+    void copyText(activePromptText).then(ok => {
+      if (!ok) { showToast(_t(COPY_FAILED.ar, COPY_FAILED.en, COPY_FAILED.de)); return; }
+      setPromptCopied(true);
+      showToast(_t('تم نسخ برومبت الـ AI المنسق والموضح للـ Clipboard!', 'Standardized AI Prompt copied to clipboard!', 'Standardisierter KI-Prompt kopiert!'));
+      setTimeout(() => setPromptCopied(false), 3000);
+    });
   };
 
   // Parse Pasted AI JSON Output

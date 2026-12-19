@@ -1,9 +1,10 @@
-import { checkOverlap, checkOverlapIncludingSameGroup, isEffectivelyOnlineLesson } from "../utils/lessonUtils";
+import { checkOverlap, checkOverlapIncludingSameGroup, isEffectivelyOnlineLesson, normalizeTime } from "../utils/lessonUtils";
 import React, { useState, useMemo } from 'react';
 import { useApp } from '../context/AppContext';
 import { useLocalToast } from '../shared/useLocalToast';
 import { Lesson, Group, Student } from '../types';
-import { parseLocalDate, formatLocalDate, parseTimeForSort, parseTime, formatTime, icsDateTimeRange } from '../utils/timeUtils';
+import { parseLocalDate, formatLocalDate, normalizeDateToISO, parseTimeForSort, parseTime, formatTime, icsDateTimeRange } from '../utils/timeUtils';
+import { useLocalDateKey } from '../utils/dailyLessonUtils';
 import { getProjectedLessonsForRange, getCurrentAlternatingWeek, getAlternatingWeek, getRecurrenceLabel, addMonthsClamped, isPhantomLesson } from '../utils/scheduleUtils';
 import { 
   Calendar as CalendarIcon, Clock, ChevronLeft, ChevronRight, ChevronDown,
@@ -48,6 +49,9 @@ export function buildTutoringLessonIcsEvent(params: {
   // Review19 #31: a soft-deleted lesson must not resurrect in the
   // exported calendar (cancelled already returned null).
   if (l.deleted || l.status === 'cancelled') return null;
+  // Review21: an impossible/dateless lesson exported NaNNaN DTSTART
+  // and corrupted the whole .ics import — skip it instead.
+  if (!normalizeDateToISO(l.date || '')) return null;
 
   // Review16 #17: 12-hour stored times ("5:00 PM") must export as 170000,
   // not "500 PM00" with a NaN DTEND.
@@ -103,7 +107,9 @@ export function mergeExportLessons(explicit: Lesson[], projected: Lesson[]): Les
 export const ScheduleView: React.FC = () => {
   const { lessons, getFullLessonsSnapshot, groups, students, groupWeeklySessions, profile, openLessonControl, setIsAddLessonModalOpen, setIsAddQuickLessonModalOpen, updateLesson, deleteLesson, refreshCalendarAndDashboard, t, language, _t } = useApp();
 
-  const todayStr = formatLocalDate(new Date());
+  // Review21: today must roll over at Cairo midnight while the
+  // calendar stays open (isToday / Today button went stale).
+  const todayStr = useLocalDateKey();
   const [selectedDate, setSelectedDate] = useState<string>(todayStr);
   const [calendarView, setCalendarView] = useState<'day' | 'week' | 'month'>('day');
   const { toastMsg: refreshToastMsg, showToast: showRefreshToast } = useLocalToast(2500); // pass8 P3-2
@@ -267,9 +273,18 @@ export const ScheduleView: React.FC = () => {
     return dayLessons.filter(l => l.id !== lesson.id && l.status !== 'cancelled' && l.status !== 'completed' && checkOverlapIncludingSameGroup(lesson, l));
   };
 
-  const findConflictingLesson = (date: string, time: string, excludeLessonId?: string, durationMinutes?: number) => {
-    const dummy = { id: 'dummy', date, time, durationMinutes: durationMinutes || 60 };
-    const inWindow = activeLessons.find(l => l.id !== excludeLessonId && l.status !== 'cancelled' && l.status !== 'completed' && checkOverlap(dummy, l));
+  const findConflictingLesson = (date: string, time: string, excludeLessonId?: string, durationMinutes?: number, targetGroupId?: string) => {
+    const dummy = { id: 'dummy', date, time, durationMinutes: durationMinutes || 60, groupId: targetGroupId };
+    // Review21: rescheduling onto the SAME group's overlapping (or
+    // exact-slot) lesson is a real double-booking — plain
+    // checkOverlap exempted every same-group pair.
+    const conflictsWith = (l: Lesson) => l.id !== excludeLessonId && !l.deleted
+      && l.status !== 'cancelled' && l.status !== 'completed'
+      && (checkOverlapIncludingSameGroup(dummy, l)
+        || Boolean(targetGroupId && l.groupId === targetGroupId
+          && (normalizeDateToISO(l.date) || l.date) === (normalizeDateToISO(date) || date)
+          && normalizeTime(l.time) === normalizeTime(time)));
+    const inWindow = activeLessons.find(conflictsWith);
     if (inWindow || !date) return inWindow;
     // Review19 #32: activeLessons only projects -2..+4 months around
     // the viewed date, so rescheduling 6 months out onto another
@@ -284,14 +299,14 @@ export const ScheduleView: React.FC = () => {
       groupWeeklySessions,
       getFullLessonsSnapshot()
     );
-    return projectedOnDate.find(l => l.id !== excludeLessonId && !l.deleted && l.status !== 'cancelled' && l.status !== 'completed' && !isPhantomLesson(l, students, groups) && checkOverlap(dummy, l));
+    return projectedOnDate.find(l => conflictsWith(l) && !isPhantomLesson(l, students, groups));
   };
 
   // Review19 #32: one memoized conflict for the reschedule modal
   // (the far-date projection above must not run 3× per render).
   const rescheduleConflict = useMemo(
     () => (rescheduleLesson && newDate && newTime
-      ? findConflictingLesson(newDate, newTime, rescheduleLesson.id, rescheduleLesson.durationMinutes)
+      ? findConflictingLesson(newDate, newTime, rescheduleLesson.id, rescheduleLesson.durationMinutes, rescheduleLesson.groupId)
       : undefined),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [rescheduleLesson, newDate, newTime, activeLessons, groups, lessons, groupWeeklySessions]
@@ -606,7 +621,11 @@ export const ScheduleView: React.FC = () => {
       getFullLessonsSnapshot()
     );
     let tutoringLessonsCount = 0;
-    mergeExportLessons(lessons, projectedForExport).forEach((l) => {
+    // Review21: an archived student's unstarted lesson (phantom)
+    // must not resurrect in the exported calendar; history stays.
+    mergeExportLessons(lessons, projectedForExport)
+      .filter((l) => !isPhantomLesson(l, students, groups))
+      .forEach((l) => {
       const targetGroup = groups.find(g => g.id === l.groupId);
       const groupName = l.groupName || targetGroup?.name || 'Group';
       const grade = l.grade || targetGroup?.grade || 'General';

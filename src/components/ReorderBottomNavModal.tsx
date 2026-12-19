@@ -217,7 +217,7 @@ export const ReorderBottomNavModal: React.FC<ReorderBottomNavModalProps> = ({ is
           </div>
 
           {/* Optional dock tab count (2026-12-12) */}
-          <div className="px-4 py-3 border-b border-surface-border flex items-center justify-between gap-3">
+          <div className="px-4 py-3 border-b border-surface-border flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
             <span className="text-xs font-black text-text-main">
               {_t('عدد الصفحات في الشريط', 'Pages in the bar', 'Seiten in der Leiste')}
             </span>

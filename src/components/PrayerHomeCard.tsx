@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown, MoonStar } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
-  getNextPrayer, getHijriDate, getPrayerTimesForDate,
+  getCityById, getNextPrayer, getHijriDate, getPrayerTimesForDate,
   formatCountdown, formatCountdownMinutes, formatPrayerTimeAr,
 } from '../services/worship/prayerTimes';
 import { getWorshipSettings, subscribeWorshipSettings } from '../services/worship/worshipSettings';
@@ -10,7 +10,12 @@ import { pushPrayerWidgetData } from '../services/worship/adhanNative';
 import { buildPrayerWidgetData } from '../services/worship/worshipSync';
 import { requestWorshipSection } from '../services/worship/worshipNav';
 import {
-  RACE_PRAYER_INDEX, cairoDateKey, loadRaceName, loadRaceStore,
+  WEATHER_LABELS, WEATHER_REFRESH_MS, fetchWeather, readCachedWeather,
+  weatherIsStale, type WeatherNow,
+} from '../services/worship/weather';
+import { WeatherAnimatedIcon } from './WeatherAnimatedIcon';
+import {
+  RACE_PRAYER_INDEX, canMarkRacePrayer, cairoDateKey, loadRaceName, loadRaceStore,
   pushRaceBoardMerged, raceStorageHealthy, retryPersistRaceStore, saveRaceStore,
   toggleRacePrayer,
 } from '../services/worship/raceTracker';
@@ -48,7 +53,7 @@ const PrayerCardPattern: React.FC = () => (
 );
 
 /**
- * Home card: next prayer + countdown + Hijri date.
+ * Home card: next prayer + countdown + Hijri/Gregorian dates + weather.
  * Tap expands the rest of today's prayer times inline (todo-card style);
  * long-press opens the worship page (tracker). In the expanded list each
  * of the 5 prayers is tappable: tap marks "prayed today", retap unmarks.
@@ -63,6 +68,9 @@ export const PrayerHomeCard: React.FC = () => {
   const [, setTick] = useState(0);
   const [expanded, setExpanded] = useState(false);
   const [settings, setSettings] = useState(getWorshipSettings);
+  const [weather, setWeather] = useState<WeatherNow | null>(
+    () => readCachedWeather(getWorshipSettings().cityId));
+  const [weatherFailed, setWeatherFailed] = useState(false);
   // Army27 #7: banner is day-scoped + derived from live health, so
   // it cannot outlive its truth (storage recovery / Cairo midnight).
   // CrossC P3-1/P3-2 (logic only, layout untouched): seed from
@@ -87,6 +95,42 @@ export const PrayerHomeCard: React.FC = () => {
   };
 
   useEffect(() => subscribeWorshipSettings(setSettings), []);
+  // Weather (Open-Meteo, as in er4): fetch on mount/city change, then
+  // every 15 min while visible; also on return-to-app, back-online and
+  // pull-to-refresh. Cached value shows instantly and offline.
+  useEffect(() => {
+    const city = getCityById(settings.cityId);
+    setWeather((prev) => (prev?.cityId === city.id ? prev : readCachedWeather(city.id)));
+    let dead = false;
+    let inFlight = false;
+    const refresh = (force = false) => {
+      if (dead || inFlight || document.hidden) return;
+      if (!force && !weatherIsStale(readCachedWeather(city.id))) {
+        setWeather(readCachedWeather(city.id));
+        return;
+      }
+      inFlight = true;
+      fetchWeather(city)
+        .then((fresh) => { if (!dead) { setWeather(fresh); setWeatherFailed(false); } })
+        .catch(() => { if (!dead) setWeatherFailed(true); })
+        .finally(() => { inFlight = false; });
+    };
+    refresh();
+    const id = window.setInterval(() => refresh(), WEATHER_REFRESH_MS);
+    const onVisible = () => { if (!document.hidden) refresh(); };
+    const onOnline = () => refresh(true);
+    const onPullRefresh = () => refresh(true);
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('glueck-refresh-all', onPullRefresh);
+    return () => {
+      dead = true;
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('glueck-refresh-all', onPullRefresh);
+    };
+  }, [settings.cityId]);
   // Recovery check on expand: freeing space + reopening clears
   // the warning only once the store actually re-persists.
   useEffect(() => {
@@ -123,6 +167,26 @@ export const PrayerHomeCard: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [dayKey],
   );
+  const gregorian = useMemo(() => {
+    try {
+      return new Intl.DateTimeFormat(
+        _t('ar-EG-u-nu-latn', 'en-GB', 'de-DE'),
+        { timeZone: 'Africa/Cairo', weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' },
+      ).format(new Date());
+    } catch {
+      return dayKey;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dayKey]);
+  const city = getCityById(settings.cityId);
+  const weatherLabel = weather
+    ? _t(WEATHER_LABELS[weather.kind].ar, WEATHER_LABELS[weather.kind].en, WEATHER_LABELS[weather.kind].de)
+    : '';
+  const weatherText = weather
+    ? `${Math.round(weather.temperature)}° ${weatherLabel} · ${_t(city.nameAr, city.nameEn, city.nameEn)}`
+    : weatherFailed
+      ? _t('الطقس غير متاح دلوقتي', 'Weather unavailable', 'Wetter nicht verfügbar')
+      : _t('جاري تحديث الطقس…', 'Updating weather…', 'Wetter wird aktualisiert…');
 
   // Tracker day = Cairo day (raceTracker rule), same as dayKey above. Read the store fresh on every render
   // (the 1s countdown tick re-renders anyway; loadRaceStore serves its
@@ -134,6 +198,14 @@ export const PrayerHomeCard: React.FC = () => {
   const togglePrayed = (prayerName: string) => {
     // Patch from the freshest store, never a render-stale copy, so rapid
     // taps on different rows cannot eat each other.
+    // Review21: future prayer is not markable (unmarking a legacy
+    // future mark still works). Checked against the freshest store.
+    const raceIndex = RACE_PRAYER_INDEX[prayerName];
+    if (raceIndex !== undefined
+      && !(loadRaceStore()[cairoDateKey()]?.p[raceIndex] > 0)
+      && !canMarkRacePrayer(cairoDateKey(), raceIndex, new Date(), opts)) {
+      return;
+    }
     const nextStore = toggleRacePrayer(loadRaceStore(), cairoDateKey(), prayerName);
     if (!nextStore) return; // sunrise: not a tracked prayer
     // Same steps as WorshipView.applyRace: persist (surface quota
@@ -200,7 +272,7 @@ export const PrayerHomeCard: React.FC = () => {
         }}
         className="relative w-full min-h-[44px] text-start px-2.5 py-3 flex items-center gap-2.5 cursor-pointer select-none [-webkit-touch-callout:none]"
         // Pass4 P3-7: minute-granularity in the label (visual keeps seconds).
-        aria-label={`${next.labelAr} · ${formatPrayerTimeAr(next.time)} · ${_t('بعد', 'in', 'in')} ${formatCountdownMinutes(next.msUntil)} · ${hijri.formattedAr} — ${_t('مواقيت الصلاة — دوسة طويلة لصفحة العبادة', 'Prayer times — long-press for worship page', 'Gebetszeiten — lang drücken für Gebetsseite')}`}
+        aria-label={`${next.labelAr} · ${formatPrayerTimeAr(next.time)} · ${_t('بعد', 'in', 'in')} ${formatCountdownMinutes(next.msUntil)} · ${hijri.formattedAr} · ${gregorian} · ${weatherText} — ${_t('مواقيت الصلاة — دوسة طويلة لصفحة العبادة', 'Prayer times — long-press for worship page', 'Gebetszeiten — lang drücken für Gebetsseite')}`}
         title={_t('دوسة: باقي المواقيت · دوسة طويلة: صفحة العبادة', 'Tap: all prayer times · Long-press: worship page', 'Tippen: alle Gebetszeiten · Lang drücken: Gebetsseite')}
       >
         <span className="p-2 bg-primary-fg/15 rounded-lg shrink-0 flex items-center justify-center">
@@ -213,11 +285,51 @@ export const PrayerHomeCard: React.FC = () => {
           <span className="block text-xs opacity-90 truncate tabular-nums">
             {_t('بعد', 'in', 'in')} {formatCountdown(next.msUntil)} · {hijri.formattedAr}
           </span>
+          <span className="block text-[11px] opacity-85 truncate">
+            {gregorian}
+          </span>
+        </span>
+        <span className="shrink-0 flex flex-col items-center gap-0.5 min-w-[64px] max-w-[92px] text-center">
+          {weather ? (
+            <WeatherAnimatedIcon
+              kind={weather.kind}
+              animated={settings.weatherAnimationEnabled}
+              className="h-9 w-9"
+            />
+          ) : (
+            <span className="h-9 w-9 rounded-full bg-primary-fg/15 animate-pulse" aria-hidden="true" />
+          )}
+          <span className="block text-[11px] font-black leading-tight tabular-nums">
+            {weather ? `${Math.round(weather.temperature)}° ${weatherLabel}` : weatherText}
+          </span>
+          <span className="block text-[10px] leading-tight opacity-85 truncate max-w-full">
+            {_t(city.nameAr, city.nameEn, city.nameEn)}
+          </span>
         </span>
         <ChevronDown className={`w-5 h-5 shrink-0 transition-transform ${expanded ? 'rotate-180' : ''}`} />
       </button>
       {expanded && (
         <ul dir="rtl" className="relative px-2.5 pb-2.5 space-y-1">
+          <li className="flex flex-wrap items-center gap-x-3 gap-y-1 min-h-[44px] px-2.5 py-1.5 rounded-lg text-xs bg-primary-fg/10 tabular-nums">
+            <span className="font-black">{weatherText}</span>
+            {weather && (
+              <>
+                <span>{_t('المحسوسة', 'Feels', 'Gefühlt')} {Math.round(weather.apparentTemperature)}°</span>
+                {weather.todayMax !== null && weather.todayMin !== null && (
+                  <span>{Math.round(weather.todayMax)}° / {Math.round(weather.todayMin)}°</span>
+                )}
+                <span>{_t('رطوبة', 'Humidity', 'Feuchte')} {Math.round(weather.humidity)}%</span>
+                <span>{_t('رياح', 'Wind', 'Wind')} {Math.round(weather.windKmh)} {_t('كم/س', 'km/h', 'km/h')}</span>
+                <span className="opacity-80">
+                  {_t('آخر تحديث', 'Updated', 'Aktualisiert')}{' '}
+                  {new Intl.DateTimeFormat('ar-EG-u-nu-latn', {
+                    timeZone: 'Africa/Cairo', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+                  }).format(new Date(weather.fetchedAt))}
+                  {weatherFailed ? ` · ${_t('أوفلاين', 'offline', 'offline')}` : ''}
+                </span>
+              </>
+            )}
+          </li>
           {today.list.map((p) => {
             const isNext = !next.isTomorrow && p.name === next.name;
             const isPast = p.time.getTime() <= now.getTime();
@@ -239,21 +351,30 @@ export const PrayerHomeCard: React.FC = () => {
             }
             const prayedState = raceDay?.p[raceIndex] ?? 0;
             const prayed = prayedState > 0;
+            // Review21: not-yet-due + unmarked = not markable yet
+            // (aria-disabled, focus kept; togglePrayed no-ops via
+            // the service guard). A legacy future mark can unmark.
+            const notDueYet = !isPast && !prayed;
             return (
               <li key={p.name}>
                 <button
                   type="button"
                   aria-pressed={prayed}
+                  aria-disabled={notDueYet || undefined}
                   onClick={() => togglePrayed(p.name)}
                   aria-label={`${p.labelAr} · ${formatPrayerTimeAr(p.time)} — ${
                     prayed
                       ? _t('صليتها النهاردة، دوس تاني للإلغاء', 'Prayed today, tap again to unmark', 'Heute gebetet, erneut tippen zum Aufheben')
-                      : _t('دوس لو صليتها النهاردة', 'Tap if you prayed it today', 'Tippen, wenn du es heute gebetet hast')
+                      : notDueYet
+                        ? _t('لسه ما جاش وقتها', 'Not due yet', 'Noch nicht fällig')
+                        : _t('دوس لو صليتها النهاردة', 'Tap if you prayed it today', 'Tippen, wenn du es heute gebetet hast')
                   }`}
                   title={prayed
                     ? _t('صليتها — دوسة تانية تلغيها', 'Prayed — tap again to unmark', 'Gebetet — erneut tippen zum Aufheben')
-                    : _t('دوس لو صليتها', 'Tap if you prayed it', 'Tippen, wenn du es gebetet hast')}
-                  className={`flex w-full items-center gap-2 min-h-[44px] px-2.5 py-1.5 rounded-lg text-sm text-start cursor-pointer select-none active:bg-primary-fg/30 ${
+                    : notDueYet
+                      ? _t('لسه ما جاش وقتها', 'Not due yet', 'Noch nicht fällig')
+                      : _t('دوس لو صليتها', 'Tap if you prayed it', 'Tippen, wenn du es gebetet hast')}
+                  className={`flex w-full items-center gap-2 min-h-[44px] px-2.5 py-1.5 rounded-lg text-sm text-start select-none ${notDueYet ? 'cursor-default opacity-75' : 'cursor-pointer active:bg-primary-fg/30'} ${
                     isNext || prayed ? 'bg-primary-fg/25' : 'bg-primary-fg/10'
                   } ${isNext ? 'font-black' : ''} ${isPast && !isNext && !prayed ? 'opacity-75' : ''}`}
                 >

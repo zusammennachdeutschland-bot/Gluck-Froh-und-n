@@ -235,11 +235,11 @@ export const SchoolSettingsSection: React.FC<Props> = ({ onBack }) => {
   // Add Manager with predefined Grade Band
   const handleAddManager = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newManagerName) return;
+    if (!newManagerName.trim()) return; // Review21: whitespace-only name saved
     const bandConfig = GRADE_BANDS_CONFIG.find(b => b.value === newManagerBand) || GRADE_BANDS_CONFIG[1];
     const item: StageManager = {
       id: Date.now().toString(),
-      name: newManagerName,
+      name: newManagerName.trim(),
       phone: newManagerPhone,
       gradeBand: bandConfig.value,
       assignedGradeGroups: bandConfig.grades
@@ -251,6 +251,9 @@ export const SchoolSettingsSection: React.FC<Props> = ({ onBack }) => {
 
   const handleDeleteManager = (id: string) => {
     setStageManagers(stageManagers.filter(m => m.id !== id));
+    // Review21: stale selection linked new secretaries to the deleted
+    // manager (truthy id, so the fallback never fired).
+    if (newSecManagerId === id) setNewSecManagerId('');
     // Also remove or unlink secretaries linked to this manager
     setStageSecretaries(stageSecretaries.filter(s => s.stageManagerId !== id));
   };
@@ -262,12 +265,13 @@ export const SchoolSettingsSection: React.FC<Props> = ({ onBack }) => {
   // Adding is blocked until a manager exists (button disabled below).
   const handleAddSecretary = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newSecName) return;
-    const targetManagerId = newSecManagerId || stageManagers[0]?.id;
+    if (!newSecName.trim()) return;
+    const targetManagerId = stageManagers.some(m => m.id === newSecManagerId)
+      ? newSecManagerId : stageManagers[0]?.id;
     if (!targetManagerId) return;
     const item: StageSecretary = {
       id: Date.now().toString(),
-      name: newSecName,
+      name: newSecName.trim(),
       phone: newSecPhone,
       stageManagerId: targetManagerId
     };
@@ -282,6 +286,19 @@ export const SchoolSettingsSection: React.FC<Props> = ({ onBack }) => {
 
   // Handle saving to profile & persistent storage
   const handleSaveSettings = () => {
+    // Review21: invalid values saved verbatim (departure before
+    // arrival, NaN/0 periods, 0-minute duration) and broke every
+    // schedule/export computation downstream.
+    if (!generalArrival || !generalDeparture || generalDeparture <= generalArrival) {
+      showToast(_t('وقت الانصراف يجب أن يكون بعد وقت الحضور', 'Departure must be after arrival', 'Abfahrt muss nach Ankunft liegen'));
+      return;
+    }
+    if (!Number.isFinite(periodsCount) || periodsCount < 1 || periodsCount > 16
+      || !Number.isFinite(defaultDuration) || defaultDuration < 5 || defaultDuration > 240
+      || !firstPeriodStart) {
+      showToast(_t('عدد الحصص أو مدة الحصة أو وقت البدء غير صحيح', 'Invalid periods count, duration or first period start', 'Ungültige Stundenanzahl/Dauer/Startzeit'));
+      return;
+    }
     const init = initialRef.current;
     const latest = currentSettings;
     const pick = <T,>(value: T, initial: T, latestValue: T): T =>

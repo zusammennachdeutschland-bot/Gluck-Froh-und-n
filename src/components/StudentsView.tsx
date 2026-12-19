@@ -215,9 +215,12 @@ export const StudentsView: React.FC = () => {
       if (key) batchNames.add(key);
       linked.push(s);
     }
-    linked.forEach(s => updateStudent(s.id, { status: 'active', groupId: group.id, archivedGroupId: '' }));
+    // Review21: count only restores that actually landed — a
+    // duplicate-name veto returns false and the toast overcounted.
+    const restoredCount = linked.filter(s => updateStudent(s.id, { status: 'active', groupId: group.id, archivedGroupId: '' })).length;
+    const skippedCount = batch.length - restoredCount;
     // Future lessons were soft-deleted on archive and are NOT revived.
-    inAppToast(_t(`تمت استعادة المجموعة و${linked.length} طالب — الحصص القادمة المحذوفة عند الأرشفة لم تُستعد`, `Group and ${linked.length} student(s) restored — lessons deleted on archive were not revived`, 'Gruppe wiederhergestellt — gelöschte Stunden nicht wiederhergestellt'));
+    inAppToast(_t(`تمت استعادة المجموعة و${restoredCount} طالب${skippedCount ? ` — ${skippedCount} طالب لم يُستعد (اسم مكرر في المجموعة)` : ''} — الحصص القادمة المحذوفة عند الأرشفة لم تُستعد`, `Group and ${restoredCount} student(s) restored${skippedCount ? ` — ${skippedCount} not restored (duplicate name in group)` : ''} — lessons deleted on archive were not revived`, 'Gruppe wiederhergestellt — gelöschte Stunden nicht wiederhergestellt'));
   };
 
   const groupMap = useMemo(() => {
@@ -239,10 +242,10 @@ export const StudentsView: React.FC = () => {
   const studentLessonOnlineMap = useMemo(() => {
     const map = new Map<string, boolean>();
     for (const l of lessons) {
-      if (l.type) {
-        const isOnline = l.type === 'online';
-        if (l.studentId) map.set(l.studentId, isOnline);
-        if (l.studentName) map.set(l.studentName.trim().toLowerCase(), isOnline);
+      // Review21: identity by studentId only (a name key merges the
+      // three Judys) and never from a deleted/cancelled lesson.
+      if (l.type && l.studentId && !l.deleted && l.status !== 'cancelled') {
+        map.set(l.studentId, l.type === 'online');
       }
     }
     return map;
@@ -277,7 +280,7 @@ export const StudentsView: React.FC = () => {
       if (s.groupId && groupMap.has(s.groupId)) {
         isOnline = groupMap.get(s.groupId)?.type === 'online';
       } else {
-        isOnline = studentLessonOnlineMap.get(s.id) || (Boolean(s.name) && studentLessonOnlineMap.get(s.name.trim().toLowerCase())) || false;
+        isOnline = studentLessonOnlineMap.get(s.id) || false;
       }
 
       if (isOnline) {
@@ -465,7 +468,7 @@ export const StudentsView: React.FC = () => {
       if (studentGroup) {
         isOnline = studentGroup.type === 'online';
       } else {
-        isOnline = studentLessonOnlineMap.get(s.id) || (Boolean(s.name) && studentLessonOnlineMap.get(s.name.trim().toLowerCase())) || false;
+        isOnline = studentLessonOnlineMap.get(s.id) || false;
       }
       const matchesMode = selectedMode === 'all' || (selectedMode === 'online' ? isOnline : !isOnline);
 

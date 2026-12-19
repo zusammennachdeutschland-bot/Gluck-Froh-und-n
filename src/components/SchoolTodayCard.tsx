@@ -181,20 +181,24 @@ export const SchoolTodayCard: React.FC = () => {
 
   // Map notes count per period/class for today
   const notesCountMap = useMemo(() => {
-    const map = new Map<number, number>();
+    // Review21: key by period+start — several period-0 customs (or a
+    // standard + custom in one period) shared one badge count.
+    const map = new Map<string, number>();
     const dateStr = cairoNow.dateStr;
+    const keyOf = (item: any) => `${item.period.periodNumber}|${item.period.startTime}`;
 
     (schoolNotes || []).forEach(n => {
       if (n.deleted) return;
       if (n.type === 'lesson' && n.date === dateStr && n.periodNumber !== undefined) {
-        map.set(n.periodNumber, (map.get(n.periodNumber) || 0) + 1);
+        const first = filledTimeline.find(item => item.period.periodNumber === n.periodNumber);
+        if (first) map.set(keyOf(first), (map.get(keyOf(first)) || 0) + 1);
       }
       if (n.type === 'class' && n.className) {
         // Review20 fix2 (army25 #10): badge the first row of that
         // class only — every period row was inflated by the same note.
         const first = filledTimeline.find(item =>
           item.record?.className && item.record.className.trim().toLowerCase() === n.className?.trim().toLowerCase());
-        if (first) map.set(first.period.periodNumber, (map.get(first.period.periodNumber) || 0) + 1);
+        if (first) map.set(keyOf(first), (map.get(keyOf(first)) || 0) + 1);
       }
     });
 
@@ -263,7 +267,7 @@ export const SchoolTodayCard: React.FC = () => {
           {filledTimeline.map((item, idx) => {
             const isCurrent = !!currentLesson && currentLesson.period.periodNumber === item.period.periodNumber && currentLesson.period.startTime === item.period.startTime;
             const isUpcoming = upcomingLessons.some(u => u.period.periodNumber === item.period.periodNumber && u.period.startTime === item.period.startTime);
-            const notesCount = notesCountMap.get(item.period.periodNumber) || 0;
+            const notesCount = notesCountMap.get(`${item.period.periodNumber}|${item.period.startTime}`) || 0;
             
             let statusDot = <span className="w-1.5 h-1.5 rounded-full bg-slate-300 dark:bg-slate-700 shrink-0" />;
             let rowBg = "bg-transparent hover:bg-surface-hover/50";

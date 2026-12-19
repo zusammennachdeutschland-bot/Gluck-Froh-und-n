@@ -228,6 +228,11 @@ export const SchoolScheduleView: React.FC = () => {
       inAppToast(_t('يرجى إدخال اسم الفصل أو المجموعة', 'Please enter class or group name', 'Bitte Klassen-/Gruppennamen eingeben'));
       return;
     }
+    // Review21: end <= start saved a never-current session.
+    if (!customStartTime || !customEndTime || customEndTime <= customStartTime) {
+      inAppToast(_t('وقت نهاية الحصة يجب أن يكون بعد وقت البدء', 'Session end must be after its start', 'Ende muss nach dem Start liegen'));
+      return;
+    }
 
     const existingCustoms: CustomTimedSession[] = currentSettings.customTimedSessions || [];
     let updatedCustoms: CustomTimedSession[];
@@ -492,10 +497,19 @@ export const SchoolScheduleView: React.FC = () => {
     // Pass3 learning #1: copy only the HOD's own source-day customs…
     const sourceCustoms = (currentSettings.customTimedSessions || []).filter(s => s.dayKey === selectedDay && isOwnCustomSession(s));
     
-    // Copy periods
-    const updatedSchedule = {
+    // Copy periods. Review21: strip period-0 custom-session mirrors —
+    // they carried the SOURCE session ids, so the target day showed
+    // phantom lessons pointing at the source day's sessions while the
+    // copied customs (new ids) had no mirrors at all.
+    const copiedPeriods = JSON.parse(JSON.stringify(
+      sourceSchedule.filter((r: any) => r && Number(r.periodNumber) > 0 && !r.customSessionId)));
+    let updatedSchedule: any = {
       ...currentSettings.schedule,
-      [targetDayKey]: JSON.parse(JSON.stringify(sourceSchedule))
+      [targetDayKey]: copiedPeriods
+    };
+    let updatedTeacherSchedules: any = {
+      ...((currentSettings as any).teacherSchedules || {}),
+      hod: { ...(((currentSettings as any).teacherSchedules || {}).hod || {}), [targetDayKey]: JSON.parse(JSON.stringify(copiedPeriods)) }
     };
 
     // Also copy any custom timed sessions to the new day with new IDs.
@@ -509,10 +523,24 @@ export const SchoolScheduleView: React.FC = () => {
       updatedAt: Date.now()
     }));
 
+    // Mirror the copied customs (and drop removed target customs).
+    const removedTargetCustoms = (currentSettings.customTimedSessions || [])
+      .filter(s => s.dayKey === targetDayKey && isOwnCustomSession(s));
+    for (const removed of removedTargetCustoms) {
+      const m = syncCustomSessionMirrors(updatedSchedule, updatedTeacherSchedules, null, removed.id);
+      updatedSchedule = m.schedule; updatedTeacherSchedules = m.teacherSchedules;
+    }
+    for (const copied of copiedCustoms) {
+      const m = syncCustomSessionMirrors(updatedSchedule, updatedTeacherSchedules,
+        { ...copied, teacherId: 'hod' }, copied.id);
+      updatedSchedule = m.schedule; updatedTeacherSchedules = m.teacherSchedules;
+    }
+
     updateProfile({
       schoolSettings: {
         ...currentSettings,
         schedule: updatedSchedule,
+        teacherSchedules: updatedTeacherSchedules,
         customTimedSessions: [...otherCustoms, ...copiedCustoms]
       }
     });
@@ -660,7 +688,16 @@ export const SchoolScheduleView: React.FC = () => {
       return;
     }
 
-    // Schema validation
+    // Schema validation. Review21: JSON null/array crashed here.
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      setValidationResult({
+        isValid: false,
+        errors: [_t('صيغة JSON غير صالحة. يرجى مراجعة القيمة المدخلة والتأكد من أنها كود JSON سليم.', 'Invalid JSON format. Please double check the pasted content.', 'Ungültiges JSON-Format. Bitte überprüfen Sie den eingefügten Text.')],
+        warnings: [],
+        parsedData: null
+      });
+      return;
+    }
     if (!parsed.presence || typeof parsed.presence !== 'object') {
       errors.push(_t('حقل presence مفقود أو غير صحيح.', 'Missing or invalid "presence" object.', 'Feld "presence" fehlt oder ist ungültig.'));
     }
@@ -684,7 +721,9 @@ export const SchoolScheduleView: React.FC = () => {
         errors.push(_t(`يوم غير معروف: ${k}. يجب استخدام قيم من 0 لـ 6.`, `Unknown day key: ${k}. Must be between 0 and 6.`, `Unbekannter Tagesschlüssel: ${k}. Muss zwischen 0 und 6 liegen.`));
       } else {
         const pDay = parsed.presence[k];
-        if (pDay.active) {
+        if (!pDay || typeof pDay !== 'object') {
+          errors.push(_t(`بيانات اليوم غير صحيحة: ${k}.`, `Invalid day data: ${k}.`, `Ungültige Tagesdaten: ${k}.`));
+        } else if (pDay.active) {
           if (!pDay.arrivalTime || !pDay.departureTime) {
             errors.push(_t(`بيانات الحضور والانصراف ناقصة لليوم: ${k}.`, `Missing arrival/departure time for active day: ${k}.`, `Fehlende Ankunfts-/Abfahrtszeit für aktiven Tag: ${k}.`));
           } else {
@@ -703,7 +742,8 @@ export const SchoolScheduleView: React.FC = () => {
     if (typeof periodsCount !== 'number' || periodsCount < 1 || periodsCount > 15) {
       errors.push(_t('عدد الحصص اليومية يجب أن يكون رقماً بين 1 و 15.', 'Periods count must be a number between 1 and 15.', 'Die Anzahl der Stunden muss eine Zahl zwischen 1 und 15 sein.'));
     }
-    if (!firstPeriodStart || !firstPeriodStart.includes(':')) {
+    // CrossC: a numeric firstPeriodStart (800) crashed on .includes.
+    if (typeof firstPeriodStart !== 'string' || !firstPeriodStart.includes(':')) {
       errors.push(_t('ميعاد بداية الحصة الأولى غير صحيح.', 'First period start time is invalid.', 'Der Beginn der ersten Stunde ist ungültig.'));
     }
     if (typeof defaultDuration !== 'number' || defaultDuration < 5) {
@@ -714,11 +754,19 @@ export const SchoolScheduleView: React.FC = () => {
     Object.keys(parsed.schedule).forEach(dayKey => {
       if (!validDayKeys.includes(dayKey)) return;
       const dayPresence = parsed.presence[dayKey] || { active: false };
-      const dayClasses: any[] = parsed.schedule[dayKey] || [];
+      const dayClasses: any[] = Array.isArray(parsed.schedule[dayKey]) ? parsed.schedule[dayKey] : [];
+      if (parsed.schedule[dayKey] !== undefined && !Array.isArray(parsed.schedule[dayKey])) {
+        errors.push(_t(`جدول اليوم ${dayKey} يجب أن يكون قائمة حصص.`, `Day ${dayKey} schedule must be a list of periods.`, `Tag ${dayKey} muss eine Stundenliste sein.`));
+      }
       
       const seenPeriodNumbers = new Set<number>();
 
       dayClasses.forEach(p => {
+        // CrossC: a null/non-object row crashed validation outright.
+        if (!p || typeof p !== 'object') {
+          errors.push(_t(`صف حصة غير صحيح في اليوم: ${dayKey}.`, `Invalid period row on day: ${dayKey}.`, `Ungültige Stundenzeile am Tag: ${dayKey}.`));
+          return;
+        }
         if (seenPeriodNumbers.has(p.periodNumber)) {
           errors.push(_t(`رقم حصة مكرر (${p.periodNumber}) في اليوم: ${dayKey}.`, `Duplicate period number (${p.periodNumber}) detected on day: ${dayKey}.`, `Doppelte Schulstundennummer (${p.periodNumber}) am Tag erkannt: ${dayKey}.`));
         }
@@ -744,6 +792,7 @@ export const SchoolScheduleView: React.FC = () => {
         
         const calculated = calculatePeriodsTimings(pSettings);
         dayClasses.forEach(p => {
+          if (!p || typeof p !== 'object') return;
           const timing = calculated.find(c => c.periodNumber === p.periodNumber);
           if (timing) {
             const classStart = parseTimeToMinutes(timing.startTime);

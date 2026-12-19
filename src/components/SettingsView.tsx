@@ -455,10 +455,16 @@ export const SettingsView: React.FC = () => {
     showSavedSuccessToast(t('settings_save_success'));
   };
 
-  const handleSharePaymentInfo = () => {
+  const handleSharePaymentInfo = async () => {
     const arabicSignature = profile.displayNameAr?.trim() || profile.displayName || 'المعلم';
     const text = `السلام عليكم ورحمة الله وبركاته\n\nبيانات التحويل والدفع:\n\n📱 رقم الهاتف:\n${phone || 'غير محدد'}\n\n💳 InstaPay:\n${instaPayId || 'غير محدد'}\n${vodafoneCashNumber ? `\n💸 فودافون كاش:\n${vodafoneCashNumber}\n` : ''}${bankAccount ? `\n🏦 الحساب البنكي:\n${bankAccount}\n` : ''}${paymentLink ? `\n🔗 رابط الدفع:\n${paymentLink}\n` : ''}${whatsappNumber ? `\n💬 واتساب:\n${whatsappNumber}\n` : ''}\nشكراً لحضرتك.\n\nمع تحيات\nأ. ${arabicSignature}`;
-    navigator.clipboard.writeText(text);
+    // Review21: clipboard API rejects on PC/http — copyText has the
+    // fallback. CrossD: honour its boolean like the other copy sites;
+    // showing "copied" on failure sends the teacher to paste nothing.
+    if (!(await copyText(text))) {
+      triggerToast(_t('تعذّر النسخ — انسخ النص يدوياً', 'Copy failed — copy the text manually', 'Kopieren fehlgeschlagen – Text manuell kopieren'));
+      return;
+    }
     setCopiedPaymentDetails(true);
     setTimeout(() => setCopiedPaymentDetails(false), 2500);
   };
@@ -2222,7 +2228,7 @@ export const SettingsView: React.FC = () => {
                     <button
                       type="button"
                       onClick={async () => {
-                        const info = `Glück fröhlich und froh (Build #${appBuildNumberDisplay}) • Online ${getOtaDiagnostic()?.version ?? '—'} • Updated: ${formatAppBuildTimestamp(language)} • Mr. Abdul Rahman`;
+                        const info = `Glück fröhlich und froh (Build #${appBuildNumberDisplay}) • Online ${getOtaDiagnostic()?.version ?? '—'} • ${_t('تحديث', 'Updated', 'Aktualisiert')}: ${formatAppBuildTimestamp(language)} • Mr. Abdul Rahman`;
                         if (!(await copyText(info))) { triggerToast(_t('تعذّر النسخ — انسخ النص يدوياً', 'Copy failed — copy the text manually', 'Kopieren fehlgeschlagen – Text manuell kopieren')); return; }
                         setCopiedBuildInfo(true);
                         setTimeout(() => setCopiedBuildInfo(false), 2000);
@@ -2314,7 +2320,7 @@ export const SettingsView: React.FC = () => {
                         <h4 className="text-xs sm:text-sm font-black text-text-main">
                           Mr. Abdul Rahman (عبد الرحمن غريب)
                         </h4>
-                        <p className="text-[11px] text-text-muted">Deutschlehrer & Software Architect</p>
+                        <p className="text-[11px] text-text-muted">{_t('مدرس لغة ألمانية', 'German teacher', 'Deutschlehrer')}</p>
                       </div>
                     </div>
 

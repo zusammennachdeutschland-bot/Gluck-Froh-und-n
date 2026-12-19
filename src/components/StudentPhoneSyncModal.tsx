@@ -9,9 +9,10 @@ import {
 } from 'lucide-react';
 import { contactsSyncService } from '../services/contactsSyncService';
 import { 
-  buildStudentContactProposal, 
+  buildStudentContactProposal,
   normalizeEgyptianPhone,
   isStudentPhoneIdenticalToParent,
+  isPlausiblePhoneNumber,
   getPhoneMatchKey
 } from '../utils/contactsStandardizer';
 import { normalizeSearchText } from '../utils/nameUtils';
@@ -54,6 +55,7 @@ export const StudentPhoneSyncModal: React.FC<StudentPhoneSyncModalProps> = ({
   // creation until a scan succeeds. On web/Vercel there is no phone
   // book at all — writes are simulation only and must say so.
   const [scanFailed, setScanFailed] = useState<boolean>(false);
+  const [scanSucceeded, setScanSucceeded] = useState<boolean>(false);
   const isNative = contactsSyncService.isNativeAndroid();
   const { toastMsg: toastMessage, showToast, clearToast } = useLocalToast(3800); // pass8 P3-2
 
@@ -69,8 +71,9 @@ export const StudentPhoneSyncModal: React.FC<StudentPhoneSyncModalProps> = ({
   const validatedPhone = (raw: string): string | null => {
     const trimmed = raw.trim();
     if (!trimmed || isWhatsAppUsername(trimmed)) return null;
-    const formatted = normalizeEgyptianPhone(trimmed);
-    return /^\+\d{10,15}$/.test(formatted) ? formatted : null;
+    // Review21: "+1234567890"/"+013…" passed the old digit-count
+    // regex — a real mobile or explicit international number only.
+    return isPlausiblePhoneNumber(trimmed) ? normalizeEgyptianPhone(trimmed) : null;
   };
   const clearedPhoneFields = { studentPhone: '', phone: '', studentUsername: '', username: '', studentContactType: 'phone' as const };
 
@@ -119,6 +122,7 @@ export const StudentPhoneSyncModal: React.FC<StudentPhoneSyncModalProps> = ({
       });
       setDeviceContactsByKey(map);
       setScanFailed(false);
+      setScanSucceeded(true);
     } catch (e) {
       console.warn('Could not scan device contacts for student phones:', e);
       setScanFailed(true);
@@ -168,8 +172,8 @@ export const StudentPhoneSyncModal: React.FC<StudentPhoneSyncModalProps> = ({
     // typing the parent's number (unsaved) used to make
     // delete-all-same-as-parent clear the real stored number.
     const raw = (student.studentPhone || '').trim();
-    if (!raw || raw.length < 8) {
-      return 'no_phone';
+    if (!raw || raw.length < 8 || isWhatsAppUsername(raw) || student.studentContactType === 'username') {
+      return 'no_phone'; // Review21: a username is not a phone to sync
     }
     if (isStudentPhoneIdenticalToParent(raw, student.parentPhone)) {
       return 'same_as_parent';
@@ -178,7 +182,11 @@ export const StudentPhoneSyncModal: React.FC<StudentPhoneSyncModalProps> = ({
     const parentKey = getPhoneMatchKey(student.parentPhone);
     // Make sure device contact match is for the student's own distinct number
     const existsInDeviceContacts = Boolean(key && key !== parentKey && deviceContactsByKey[key]);
-    const wasSynced = Boolean((key && syncedPhoneKeys[key]) || syncedStudentIds[student.id]);
+    // Review21: after a successful native scan the phone book is
+    // truth — a persisted synced key for a contact since deleted
+    // from the phone must not keep claiming 'in_contacts'.
+    const wasSynced = Boolean(syncedStudentIds[student.id]
+      || (key && syncedPhoneKeys[key] && !(isNative && scanSucceeded)));
     if (existsInDeviceContacts || wasSynced) {
       return 'in_contacts';
     }
@@ -238,7 +246,10 @@ export const StudentPhoneSyncModal: React.FC<StudentPhoneSyncModalProps> = ({
 
     setDeletingStudentId(student.id);
     try {
-      await updateStudent(student.id, { ...clearedPhoneFields });
+      if (!updateStudent(student.id, { ...clearedPhoneFields })) {
+        showToast('حدث خطأ أثناء حذف رقم الطالب');
+        return;
+      }
 
       setPhoneInputs((prev) => {
         const next = { ...prev };
@@ -272,7 +283,7 @@ export const StudentPhoneSyncModal: React.FC<StudentPhoneSyncModalProps> = ({
 
     let deletedCount = 0;
     for (const student of duplicates) {
-      await updateStudent(student.id, { ...clearedPhoneFields });
+      if (!updateStudent(student.id, { ...clearedPhoneFields })) continue;
       setPhoneInputs((prev) => {
         const next = { ...prev };
         delete next[student.id];
@@ -313,13 +324,16 @@ export const StudentPhoneSyncModal: React.FC<StudentPhoneSyncModalProps> = ({
       const phoneKey = getPhoneMatchKey(rawInput);
 
       // 1. Update Student in Glück Database
-      await updateStudent(student.id, {
+      if (!updateStudent(student.id, {
         studentPhone: formattedPhone,
         phone: formattedPhone,
         studentUsername: '',
         username: '',
         studentContactType: 'phone',
-      });
+      })) {
+        showToast('⚠️ تعذر حفظ الرقم في البرنامج — لم يتم تسجيله بالهاتف');
+        return;
+      }
 
       // 2. Sync / Add to Device Contacts
       const contactData = {
@@ -395,13 +409,13 @@ export const StudentPhoneSyncModal: React.FC<StudentPhoneSyncModalProps> = ({
       });
       const phoneKey = getPhoneMatchKey(rawInput);
 
-      await updateStudent(student.id, {
+      if (!updateStudent(student.id, {
         studentPhone: formattedPhone,
         phone: formattedPhone,
         studentUsername: '',
         username: '',
         studentContactType: 'phone',
-      });
+      })) { failedNames.push(student.name); continue; }
 
       const res = await contactsSyncService.createContact({
         displayName: proposal.standardizedName,
@@ -632,7 +646,7 @@ export const StudentPhoneSyncModal: React.FC<StudentPhoneSyncModalProps> = ({
                 className="min-h-[44px] flex-1 sm:w-40 px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-bold text-slate-800 dark:text-slate-200 focus:outline-none cursor-pointer"
               >
                 <option value="all">{_t('جميع المجموعات', 'All Groups', 'Alle Gruppen')}</option>
-                {groups.map((g) => (
+                {groups.filter((g) => !g.deleted && g.status !== 'archived').map((g) => (
                   <option key={g.id} value={g.id}>{g.name}</option>
                 ))}
               </select>

@@ -1,9 +1,9 @@
 import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { Group, Student, LessonType, AttendanceStatus, HomeworkStatus, PaymentStatus } from '../types';
-import { getDayNumber } from '../utils/scheduleUtils';
-import { formatLocalDate } from '../utils/timeUtils';
-import { areDuplicateLessons, getGroupCycleInfo, filterSelectableGroups } from '../utils/lessonUtils';
+import { getDayNumber, getGroupScheduleSlots } from '../utils/scheduleUtils';
+import { formatLocalDate, normalizeDateToISO } from '../utils/timeUtils';
+import { areDuplicateLessons, getGroupCycleInfo, filterSelectableGroups, normalizeTime } from '../utils/lessonUtils';
 import { getStudentCyclePricing } from '../utils/paymentUtils';
 import { 
   X, Play, Users, User, Clock, Calendar as CalendarIcon, Video, MapPin, 
@@ -85,28 +85,62 @@ export function findExistingLessonForStart(args: {
   isGroupTarget: boolean;
 }): Lesson | undefined {
   const { lessonsForDate, candidate, students, isGroupTarget } = args;
+  // Review21: a COMPLETED lesson at the exact slot is history, not
+  // the lesson to start — returning it flipped it back to
+  // in_progress (start_live) or overwrote its report
+  // (record_completed). An extra lesson at that time is a new row.
+  const candidateDate = normalizeDateToISO(candidate.date) || candidate.date;
   const live = (lessonsForDate || []).filter(
-    (l) => l && !l.deleted && l.status !== 'cancelled' && l.date === candidate.date
+    // CROSS A: a report-completed lesson still carrying status
+    // 'scheduled' is history too — reopening it overwrites the report.
+    (l) => l && !l.deleted && l.status !== 'cancelled' && l.status !== 'completed'
+      && (l.report?.attendanceStatus as string | undefined) !== 'completed'
+      && (normalizeDateToISO(l.date) || l.date) === candidateDate
   );
   const duplicate = live.find((l) => areDuplicateLessons(l, candidate, students));
   if (duplicate) return duplicate;
   if (!isGroupTarget || !candidate.groupId) return undefined;
   const toMins = (t?: string) => {
-    const [h, m] = String(t || '').split(':').map(Number);
-    return Number.isFinite(h) && Number.isFinite(m) ? h * 60 + m : -1;
+    // Review21: "5:00 PM" must read 17:00, not 05:00 (duplicate slot).
+    const [h, m] = normalizeTime(t).split(':').map(Number);
+    // CROSS A: an invalid stored time must not read as ~midnight and
+    // get picked as the nearest slot.
+    return Number.isInteger(h) && Number.isInteger(m) && h >= 0 && h < 24 && m >= 0 && m < 60
+      ? h * 60 + m : -1;
   };
   const candMins = toMins(candidate.time);
   if (candMins < 0) return undefined;
   const slot = live
     .filter(
       (l) =>
-        l.groupId === candidate.groupId &&
+        l.groupId === candidate.groupId && toMins(l.time) >= 0 &&
         (l.status === 'scheduled' || l.status === 'in_progress')
     )
     .sort((a, b) => Math.abs(toMins(a.time) - candMins) - Math.abs(toMins(b.time) - candMins))[0];
   if (!slot) return undefined;
   const window = Math.max(candidate.durationMinutes || 60, slot.durationMinutes || 60);
   return Math.abs(toMins(slot.time) - candMins) <= window ? slot : undefined;
+}
+
+/**
+ * Review21: day filter reads the canonical standing slots
+ * (schedules > scheduleDays), not scheduleDays alone — a group
+ * defined only via `schedules` never matched "today".
+ */
+export function matchGroupDayForStart(
+  group: Pick<Group, 'schedules' | 'scheduleDays' | 'scheduleDayTimes' | 'scheduleTime'>,
+  dayFilter: string,
+  todayDayNum: number
+): boolean {
+  if (!dayFilter || dayFilter === 'all') return true;
+  const targetDayNum = dayFilter === 'today' ? todayDayNum : getDayNumber(dayFilter);
+  if (targetDayNum === -1) return true;
+  const slots = getGroupScheduleSlots(group as Group);
+  if (slots.length > 0) return slots.some((slot) => getDayNumber(slot.day) === targetDayNum);
+  if (group.scheduleDayTimes) {
+    return Object.keys(group.scheduleDayTimes).some((d) => getDayNumber(d) === targetDayNum);
+  }
+  return false;
 }
 
 export const StartLessonNowModal: React.FC<StartLessonNowModalProps> = ({ onClose }) => {
@@ -135,15 +169,8 @@ export const StartLessonNowModal: React.FC<StartLessonNowModalProps> = ({ onClos
     { short: 'So', full: 'Sonntag', dayNum: 0 },
   ];
 
-  const matchGroupDay = (group: Group, dayFilter: string): boolean => {
-    if (!dayFilter || dayFilter === 'all') return true;
-    if (!group.scheduleDays || group.scheduleDays.length === 0) return false;
-
-    const targetDayNum = dayFilter === 'today' ? new Date().getDay() : getDayNumber(dayFilter);
-    if (targetDayNum === -1) return true;
-
-    return group.scheduleDays.some(d => getDayNumber(d) === targetDayNum);
-  };
+  const matchGroupDay = (group: Group, dayFilter: string): boolean =>
+    matchGroupDayForStart(group, dayFilter, new Date().getDay());
 
   const filteredGroups = activeGroups.filter(g => matchGroupDay(g, selectedDayFilter));
 

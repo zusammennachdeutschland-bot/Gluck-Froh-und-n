@@ -352,10 +352,26 @@ export const TeacherAttendanceModal: React.FC<TeacherAttendanceModalProps> = ({
     });
   };
 
+  // Review21: periods were hardcoded 1-8 while school settings allow
+  // up to 16 — a period-9+ lesson rendered with no matching option.
+  // CrossC: cap the derived count — a corrupt periodsCount/periodNumber
+  // (e.g. 1e9 from an import) built a billion-option array and froze
+  // the modal. Settings cap at 16; 32 leaves headroom for legacy rows.
+  const maxPeriodNumber = Math.min(
+    32,
+    Math.max(
+      8,
+      Number(schoolSettings?.periodSettings?.periodsCount) || 0,
+      ...teacherScheduledLessonsToday.map((l: any) => Number(l.periodNumber) || 0),
+      ...replacementAssignments.map(r => Number(r.periodNumber) || 0)
+    )
+  );
+  const periodOptions = Array.from({ length: maxPeriodNumber }, (_, i) => i + 1);
+
   const handleAddPeriod = () => {
     const existingPeriodNums = replacementAssignments.map(r => r.periodNumber);
-    let nextNum = 1;
-    for (let p = 1; p <= 8; p++) {
+    let nextNum = maxPeriodNumber + 1;
+    for (let p = 1; p <= maxPeriodNumber; p++) {
       if (!existingPeriodNums.includes(p)) {
         nextNum = p;
         break;
@@ -519,6 +535,53 @@ export const TeacherAttendanceModal: React.FC<TeacherAttendanceModalProps> = ({
       }
     }
 
+    // Review21: one substitute cannot cover two classes in the same
+    // period — neither two rows here nor another absent teacher's
+    // record that day. Auto-suggest/manual pick only excluded the
+    // substitute's own lessons, so double-cover saved silently.
+    if (attendanceType === 'absence') {
+      const mine = replacementAssignments.filter(a =>
+        a.replacementTeacherId &&
+        (absenceScope !== 'lesson_based' || Number(a.periodNumber) === effectivePeriodNumber));
+      const seenCover = new Set<string>();
+      let doubleCover = mine.find(a => {
+        const key = `${Number(a.periodNumber)}|${a.replacementTeacherId}`;
+        if (seenCover.has(key)) return true;
+        seenCover.add(key);
+        return false;
+      });
+      if (!doubleCover) {
+        const others = (schoolSettings?.staffAttendanceRecords || []).filter((r: any) =>
+          r && !r.deleted && r.date === date && r.id !== editingRecord?.id && r.teacherId !== selectedTeacher.id);
+        doubleCover = mine.find(a => others.some((r: any) =>
+          (r.replacementAssignments || []).some((x: any) =>
+            x.replacementTeacherId === a.replacementTeacherId &&
+            Number(x.periodNumber) === Number(a.periodNumber)) ||
+          (!r.replacementAssignments?.length && r.replacementTeacherId === a.replacementTeacherId &&
+            Number(r.periodNumber) === Number(a.periodNumber))));
+      }
+      // Duplicate period rows (two substitutes, one class) too.
+      // CrossC: check ALL in-scope rows, not only rows with a
+      // substitute — two blank-cover rows for one period saved too.
+      const seenPeriods = new Set<number>();
+      const dupPeriod = replacementAssignments
+        .filter(a => absenceScope !== 'lesson_based' || Number(a.periodNumber) === effectivePeriodNumber)
+        .find(a => {
+        const p = Number(a.periodNumber);
+        if (seenPeriods.has(p)) return true;
+        seenPeriods.add(p);
+        return false;
+      });
+      const clash = doubleCover || dupPeriod;
+      if (clash) {
+        inAppToast(_t(
+          `تعارض في الحصة ${clash.periodNumber}: البديل/الحصة مسجل مرتين في نفس الوقت — عدّل التوزيع قبل الحفظ`,
+          `Period ${clash.periodNumber} clash: substitute/period assigned twice at the same time — fix the assignments first`,
+          `Konflikt in Stunde ${clash.periodNumber} — bitte Zuordnung korrigieren`));
+        return;
+      }
+    }
+
     // FIX165-D (28 P3): no duplicate/contradictory same-day records.
     const conflict = findStaffAttendanceConflict(schoolSettings?.staffAttendanceRecords, {
       id: editingRecord?.id,
@@ -561,7 +624,7 @@ export const TeacherAttendanceModal: React.FC<TeacherAttendanceModalProps> = ({
         ? editingRecord.notifiedAt
         : (secretaryPhone ? new Date().toISOString() : undefined),
       updatedAt: now,
-      originRevision: 1,
+      originRevision: editingRecord?.originRevision || now,
       deleted: false
     };
 
@@ -933,7 +996,7 @@ export const TeacherAttendanceModal: React.FC<TeacherAttendanceModalProps> = ({
                               onChange={e => handleAssignmentChange(idx, 'periodNumber', e.target.value)}
                               className="px-2 py-1.5 bg-surface border border-surface-border rounded-lg font-black text-text-main text-[11px]"
                             >
-                              {[1, 2, 3, 4, 5, 6, 7, 8].map(p => (
+                              {periodOptions.map(p => (
                                 <option key={p} value={p}>{_t(`الحصة ${p}`, `Period ${p}`, `Std. ${p}`)}</option>
                               ))}
                             </select>

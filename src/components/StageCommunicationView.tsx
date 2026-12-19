@@ -43,10 +43,9 @@ export const StageCommunicationView: React.FC = () => {
   React.useEffect(() => {
     if (stageManagers.length > 0) {
       setSelectedManager(prev => {
-        if (!prev || !stageManagers.some(m => m.id === prev.id)) {
-          return stageManagers[0];
-        }
-        return prev;
+        // Review21: return the FRESH manager object — keeping `prev`
+        // froze name/phone/grades at first selection after an edit.
+        return stageManagers.find(m => m.id === prev?.id) || stageManagers[0];
       });
     } else {
       setSelectedManager(null);
@@ -98,7 +97,9 @@ export const StageCommunicationView: React.FC = () => {
       }
 
       if (/أول|اول|1st|prim 1|p1\b|g1\b/i.test(str)) grades.add(1);
-      if (/ثاني|ثاني|2nd|prim 2|p2\b|g2\b/i.test(str)) grades.add(2);
+      // CrossC: "ثاني عشر" (12th) contains ثاني — it also added
+      // grade 2, leaking Grade-12 classes into a Grade-2 stage.
+      if (/(ثاني|ثانى)(?!\s*عشر)|2nd|prim 2|p2\b|g2\b/i.test(str)) grades.add(2);
       if (/ثالث|ثالث|3rd|prim 3|p3\b|g3\b/i.test(str)) grades.add(3);
       if (/رابع|رابع|4th|prim 4|p4\b|g4\b/i.test(str)) grades.add(4);
       if (/خامس|خامس|5th|prim 5|p5\b|g5\b/i.test(str)) grades.add(5);
@@ -137,7 +138,7 @@ export const StageCommunicationView: React.FC = () => {
       inputs.push((selectedManager as any).gradeBand);
     }
     return extractGradeNumbers(inputs);
-  }, [selectedManager?.id]);
+  }, [selectedManager]);
 
   // Check if a item's gradeClass/className matches current stage
   const matchesStage = (gradeClassStr: string): boolean => {
@@ -181,16 +182,9 @@ export const StageCommunicationView: React.FC = () => {
             if (currentManagerGrades.has(g)) return true;
           }
         }
-        // Fallback string check
-        for (const cls of allClasses) {
-          if (!cls) continue;
-          const clsLower = cls.toLowerCase();
-          for (const gradeNum of currentManagerGrades) {
-            if (clsLower.includes(gradeNum.toString()) || clsLower.includes(`g${gradeNum}`) || clsLower.includes(`grade ${gradeNum}`)) {
-              return true;
-            }
-          }
-        }
+        // Review21: no substring fallback — class "10A" includes "1",
+        // leaking Grade-10 teachers into a Grades 1-3 manager's list.
+        // extractGradeNumbers already parses 10A/G10/Grade 10 exactly.
       } else {
         return true;
       }
@@ -461,8 +455,14 @@ export const StageCommunicationView: React.FC = () => {
     if (activeLoadingAction) return;
     setActiveLoadingAction({ id: record.id, type: 'download' });
     try {
-      await downloadStageFollowUpPdf(record, schoolSettings, (effectiveReportLang === 'ar'), effectiveReportLang);
-      markReportItemsSent(record); // S8-96 actual dispatch
+      const result = await downloadStageFollowUpPdf(record, schoolSettings, (effectiveReportLang === 'ar'), effectiveReportLang);
+      // Review21: failure returns {success:false}, it does not throw —
+      // marking sent anyway hid visits/complaints never dispatched.
+      if (result?.success) {
+        markReportItemsSent(record); // S8-96 actual dispatch
+      } else {
+        triggerToast(_t('فشل تحميل التقرير — لم يُعلَّم كمُرسل', 'Report download failed — not marked as sent', 'Download fehlgeschlagen — nicht als gesendet markiert'));
+      }
     } catch (err) {
       console.error('Download PDF error:', err);
     } finally {

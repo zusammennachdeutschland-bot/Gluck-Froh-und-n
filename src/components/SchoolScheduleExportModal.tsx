@@ -326,7 +326,11 @@ export const SchoolScheduleExportModal: React.FC<SchoolScheduleExportModalProps>
               <select id="fld-schoolscheduleexportmodal-1"
                 value={exportScope}
                 onChange={(e) => {
-                  setExportScope(e.target.value);
+                  // Review21: the HOD entry in the teachers list IS
+                  // "my schedule" — as a teacher scope it swapped in
+                  // teacherSchedules.hod (custom mirrors only) and
+                  // exported an empty/incomplete timetable.
+                  setExportScope(e.target.value === 'hod' ? 'my_schedule' : e.target.value);
                   if (e.target.value === 'master' && selectedFormat === 'ics') {
                     setSelectedFormat('pdf');
                   }

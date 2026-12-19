@@ -52,8 +52,24 @@ export const PullToRefresh: React.FC<PullToRefreshProps> = ({
     return false;
   };
 
+  // Review21: timers cleared on unmount (setState after unmount when
+  // the tab switched during the done/error notice).
+  const timersRef = useRef<number[]>([]);
+  useEffect(() => () => { timersRef.current.forEach((id) => window.clearTimeout(id)); }, []);
+  const later = (fn: () => void, ms: number) => {
+    timersRef.current.push(window.setTimeout(fn, ms));
+  };
+
   const handleTouchStart = (e: React.TouchEvent) => {
     if (disabled || isRefreshing) return;
+    // Review21: a second finger must not re-anchor the pull (the
+    // distance jumped and could trigger a refresh nobody asked for).
+    if (e.touches.length > 1) {
+      startYRef.current = null;
+      isPullingRef.current = false;
+      setPullDistance(0);
+      return;
+    }
     const container = containerRef.current;
     if (!container) return;
 
@@ -135,16 +151,16 @@ export const PullToRefresh: React.FC<PullToRefreshProps> = ({
       try {
         await Promise.resolve(onRefresh());
         setRefreshDone(true);
-        window.setTimeout(() => setRefreshDone(false), 2500);
+        later(() => setRefreshDone(false), 2500);
       } catch (err) {
         console.error('Pull to refresh error:', err);
         // L15 (2026-12-06): surface the failure visibly; it clears itself
         // after a few seconds or on the next refresh attempt.
         setRefreshError(refreshErrorText);
-        window.setTimeout(() => setRefreshError(null), 4000);
+        later(() => setRefreshError(null), 4000);
       } finally {
         // Smooth timeout
-        setTimeout(() => {
+        later(() => {
           setIsRefreshing(false);
           setPullDistance(0);
         }, 500);
@@ -164,6 +180,13 @@ export const PullToRefresh: React.FC<PullToRefreshProps> = ({
       onTouchStart={handleTouchStart}
       onTouchMove={handleTouchMove}
       onTouchEnd={handleTouchEnd}
+      onTouchCancel={() => {
+        // Review21: an interrupted gesture (call, system swipe) left
+        // the content shifted down with no touchend to reset it.
+        if (!isRefreshing) setPullDistance(0);
+        isPullingRef.current = false;
+        startYRef.current = null;
+      }}
       className={`relative overflow-y-auto ${className}`}
       style={{ WebkitOverflowScrolling: 'touch', overflowAnchor: 'none', overscrollBehaviorY: 'contain' }}
     >

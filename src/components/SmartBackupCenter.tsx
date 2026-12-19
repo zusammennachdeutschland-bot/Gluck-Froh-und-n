@@ -45,7 +45,7 @@ import {
 // mergeEntities (updatedAt LWW + terminal-status guard + tombstone sweep)
 // instead of a blind {...existing, ...imported} spread — and re-stamp sync
 // state afterwards so restored records are actually re-sent to peers.
-import { mergeEntities, mergeRecentlyDeleted, mergeDismissedDashboardLessons } from '../services/sync/mergeEngine';
+import { mergeEntities, mergeRecentlyDeleted, mergeDismissedDashboardLessons, isExplicitlyRestoredAfterPurge, parseTimestampMs } from '../services/sync/mergeEngine';
 import { applyRestoreSyncSafeguards } from '../services/sync/backupSafetyService';
 import { recalculateAllAccountBalances } from '../services/financeService';
 // R13-20: restores/undo run inside the sync merge lock — an inbound
@@ -544,15 +544,23 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
       writeSyncedPickerNames(snap.pickerNames ?? [], true);
     }
     if (snap.dispatchedSentState) {
+      // R21-sync: localStorage is near-full — a swallowed quota failure
+      // here left dispatched-sent markers unrestored while rollback /
+      // Undo reported success, so already-sent messages re-sent.
+      // Fail loudly; the tracker records it as a failed step.
+      const failures: string[] = [];
       const current = collectDispatchedSentState();
       for (const k of Object.keys(current)) {
         if (!(k in snap.dispatchedSentState)) {
-          try { localStorage.removeItem(k); } catch {}
+          try { localStorage.removeItem(k); } catch { failures.push(k); }
         }
       }
       for (const [k, v] of Object.entries(snap.dispatchedSentState)) {
         if (!isDispatchedSentKey(k)) continue;
-        try { localStorage.setItem(k, v); } catch {}
+        try { localStorage.setItem(k, v); } catch { failures.push(k); }
+      }
+      if (failures.length > 0) {
+        throw new Error(`تعذّرت استعادة علامات الإرسال (${failures.length}) — مساحة التخزين ممتلئة. / Could not restore ${failures.length} dispatched-sent marker(s) — storage is full.`);
       }
     }
   };
@@ -1489,13 +1497,21 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
         ): T[] => {
           if (!incoming) return [];
           if (activeRestorePurged.length === 0) return [...incoming];
-          const purgedIds = new Set(
-            activeRestorePurged
-              .filter((p: any) => p?.id && types.includes(String(p?.type || 'student')))
-              .map((p: any) => String(p.id))
-          );
-          if (purgedIds.size === 0) return [...incoming];
-          return incoming.filter((it) => !purgedIds.has(it.id));
+          // CROSS A: honour restoredAt here too (the backupEngine
+          // id-sweep learned it in team08; this typed twin did not,
+          // so a replace restore swept explicitly-restored records).
+          const purgedTimeById = new Map<string, number>();
+          for (const p of activeRestorePurged) {
+            if (!p?.id || !types.includes(String(p?.type || 'student'))) continue;
+            const pid = String(p.id).trim();
+            const t = Math.max(parseTimestampMs(p.purgedAt), parseTimestampMs(p.updatedAt), 1);
+            purgedTimeById.set(pid, Math.max(purgedTimeById.get(pid) || 0, t));
+          }
+          if (purgedTimeById.size === 0) return [...incoming];
+          return incoming.filter((it) => {
+            const t = purgedTimeById.get(String(it.id).trim());
+            return t === undefined || isExplicitlyRestoredAfterPurge(it, t);
+          });
         };
 
         console.log('parsed students', data.students?.length);

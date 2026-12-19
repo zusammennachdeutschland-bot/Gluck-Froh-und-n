@@ -38,7 +38,7 @@ import { downloadCertificatePDF, shareCertificateWhatsApp } from '../utils/certi
 import { useCertificateExportGuard } from './certificates/useCertificateExportGuard';
 import { isLikelyFemaleStudent } from '../utils/genderUtils';
 import { ensureTwoPartName, transliterateArabicNameToEnglish } from '../utils/nameUtils';
-import { normalizeEgyptianPhone } from '../utils/contactsStandardizer';
+import { normalizeEgyptianPhone, isPlausiblePhoneNumber } from '../utils/contactsStandardizer';
 import { inAppToast } from '../shared/inAppDialog';
 import { useLocalToast } from '../shared/useLocalToast';
 
@@ -410,9 +410,14 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
   const assignedGroup = (groups || []).find(g => g.id === (activeTab === 'edit' ? editGroupId : currentStudent.groupId));
   const studentCertificates = (certificates || []).filter(c => c.studentId === currentStudent.id && !c.deleted);
   const studentLessons = (lessons || []).filter(l => {
-    if (l.status === 'cancelled') return false;
-    const matchesGroup = currentStudent.groupId ? l.groupId === currentStudent.groupId : false;
-    const matchesStudent = l.studentId === currentStudent.id || l.studentName === currentStudent.name;
+    if (l.deleted || l.status === 'cancelled') return false; // Review21
+    // CrossB: a classmate's PRIVATE lesson carries the groupId too —
+    // it is not this student's lesson/recording.
+    const matchesGroup = currentStudent.groupId ? (l.groupId === currentStudent.groupId && (!l.studentId || l.studentId === currentStudent.id)) : false;
+    // Review21: name is only a legacy fallback when the lesson has
+    // no studentId — otherwise a same-named classmate's (Judy's)
+    // lessons/recordings show in this profile.
+    const matchesStudent = l.studentId ? l.studentId === currentStudent.id : l.studentName === currentStudent.name;
     return matchesGroup || matchesStudent;
   });
   // Review20 money P4: identity by studentId (name only as a legacy
@@ -485,12 +490,15 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
   const openPaymentRecord = studentPayments.find(p => p.status === 'pending' || p.status === 'partial' || p.status === 'due');
 
   const unbilledCompletedLessons = lessons.filter(l => {
-    if (l.status !== 'completed') return false;
-    const matchesGroup = assignedGroup ? l.groupId === assignedGroup.id : false;
-    const matchesStudent = l.studentId === student.id || l.studentName === student.name;
+    if (l.deleted || l.status !== 'completed') return false; // Review21
+    const matchesGroup = assignedGroup ? (l.groupId === assignedGroup.id && (!l.studentId || l.studentId === student.id)) : false; // CrossB: classmate private lesson is not billable here
+    const matchesStudent = l.studentId ? l.studentId === student.id : l.studentName === student.name;
     if (!matchesGroup && !matchesStudent) return false;
-    const att = l.report?.studentAttendance?.[student.id] || l.report?.attendanceStatus || 'present';
-    if (att === 'absent') return false;
+    const att = !l.report ? 'present' : (l.report?.studentAttendance?.[student.id] ??
+      (l.report?.studentAttendance && Object.keys(l.report.studentAttendance).length > 0
+        ? undefined
+        : (l.studentId === student.id || !l.groupId ? (l.report?.attendanceStatus || 'present') : undefined)));
+    if (att !== 'present' && att !== 'late') return false; // Review21: no entry = not billable as attended
     if (isLessonEffectivelyPaidForStudent(l, student.id, { group: assignedGroup, hasPrice: amountDue > 0 })) return false;
     return !paidLessonIds.has(l.id);
   });
@@ -512,10 +520,18 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
     currentCycleProgress = totalCount >= cycleLength ? cycleLength : ((totalCount % cycleLength) || cycleLength);
   }
 
-  // Attendance stats
-  const presentCount = studentLessons.filter(l => l.status === 'completed' && l.report && (l.report.studentAttendance?.[currentStudent.id] || l.report.attendanceStatus || 'present') === 'present').length;
-  const lateCount = studentLessons.filter(l => l.status === 'completed' && l.report && (l.report.studentAttendance?.[currentStudent.id] || l.report.attendanceStatus || 'present') === 'late').length;
-  const absentCount = studentLessons.filter(l => l.status === 'completed' && l.report && (l.report.studentAttendance?.[currentStudent.id] || l.report.attendanceStatus || 'present') === 'absent').length;
+  // Attendance stats — Review21: a missing per-student entry in a
+  // group report is NOT 'present' (same rule as StudentsView P3-12);
+  // the whole-lesson status counts only on 1:1 lessons / legacy
+  // reports with no per-student map at all.
+  const attendanceOf = (l: any): string | undefined =>
+    l.report?.studentAttendance?.[currentStudent.id] ??
+    (l.report?.studentAttendance && Object.keys(l.report.studentAttendance).length > 0
+      ? undefined
+      : (l.studentId === currentStudent.id || !l.groupId ? (l.report?.attendanceStatus || 'present') : undefined));
+  const presentCount = studentLessons.filter(l => l.status === 'completed' && l.report && attendanceOf(l) === 'present').length;
+  const lateCount = studentLessons.filter(l => l.status === 'completed' && l.report && attendanceOf(l) === 'late').length;
+  const absentCount = studentLessons.filter(l => l.status === 'completed' && l.report && attendanceOf(l) === 'absent').length;
 
   // One-tap certificate (A7): prefill from the student's EXISTING data —
   // academic level (group level, else CEFR grade) + attendance.
@@ -529,10 +545,28 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
 
   const handleSaveStudent = (e: React.FormEvent) => {
     e.preventDefault();
+    // Review21: empty name / empty-or-garbage parent contact used to
+    // save silently, orphaning the student from every send path.
+    if (!editName.trim()) {
+      inAppToast(_t('اسم الطالب لا يمكن أن يكون فارغاً — لم يُحفظ شيء', 'Student name cannot be empty — nothing was saved', 'Name darf nicht leer sein — nichts gespeichert'));
+      return;
+    }
+    const parentUserCheck = editParentContactType === 'username' || isWhatsAppUsername(editParentPhone);
+    if (parentUserCheck ? !cleanWhatsAppUsername(editParentPhone) : !isPlausiblePhoneNumber(editParentPhone)) {
+      inAppToast(_t('رقم هاتف ولي الأمر غير صالح — لم يُحفظ شيء', 'Parent phone is invalid — nothing was saved', 'Ungültige Eltern-Telefonnummer — nichts gespeichert'));
+      return;
+    }
+    if (editStudentPhone.trim()) {
+      const studentUserCheck = editStudentContactType === 'username' || isWhatsAppUsername(editStudentPhone);
+      if (studentUserCheck ? !cleanWhatsAppUsername(editStudentPhone) : !isPlausiblePhoneNumber(editStudentPhone)) {
+        inAppToast(_t('رقم هاتف الطالب غير صالح — لم يُحفظ شيء', 'Student phone is invalid — nothing was saved', 'Ungültige Schüler-Telefonnummer — nichts gespeichert'));
+        return;
+      }
+    }
     const normalizedEditName = editName.trim().toLowerCase();
     if (
       normalizedEditName &&
-      students.some(s => s.id !== currentStudent.id && !s.deleted && (s.groupId || '') === (editStatus === 'archived' ? '' : (editGroupId || '')) && (s.name || '').trim().toLowerCase() === normalizedEditName) // S8-80 target-group scope
+      students.some(s => s.id !== currentStudent.id && !s.deleted && s.status !== 'archived' && (s.groupId || '') === (editStatus === 'archived' ? '' : (editGroupId || '')) && (s.name || '').trim().toLowerCase() === normalizedEditName) // S8-80 target-group scope
     ) {
       inAppToast(_t(
         'يوجد طالب آخر بنفس الاسم بالفعل! لا يمكن تكرار اسم الطالب.',
@@ -584,8 +618,17 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
       // sees the pre-save archived status), so restore+assign in one
       // save could never land via moveStudent. updateStudent's
       // restore alignment handles the recurrence for this path.
-      ...(editStatus === 'archived' ? { groupId: '' } : groupChanged && !restoring ? {} : { groupId: editGroupId }),
-      archivedGroupId: editStatus === 'archived' ? (editGroupId || currentStudent.groupId || currentStudent.archivedGroupId || '') : '',
+      // Review21: re-saving an already-archived student must not
+      // re-send status:'archived' — updateStudent treats it as a
+      // fresh individual archive and clears the group-restore batch
+      // (archivedWithGroupId), so the student no longer revives with
+      // their group. Only a real status transition sends status.
+      ...(currentStudent.status === 'archived' && editStatus === 'archived'
+        ? {}
+        : editStatus === 'archived' ? { groupId: '' } : groupChanged && !restoring ? {} : { groupId: editGroupId }),
+      ...(currentStudent.status === 'archived' && editStatus === 'archived'
+        ? {}
+        : { archivedGroupId: editStatus === 'archived' ? (currentStudent.groupId || currentStudent.archivedGroupId || editGroupId || '') : '' }),
       scheduleRecurrence: editScheduleRecurrence,
       paymentDueTiming: editPaymentDueTiming,
       grade: editGrade,
@@ -597,7 +640,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
       studentUsername: isStudentUser ? cleanStudentUser : '',
       studentContactType: isStudentUser ? 'username' : (hasStudentVal ? 'phone' : 'phone'),
       notes: editNotes.trim(),
-      status: editStatus,
+      ...(editStatus !== (currentStudent.status || 'active') ? { status: editStatus } : {}),
       updatedAt: Date.now()
     }, groupChanged ? { duplicateScopeGroupId: editGroupId || '' } : undefined);
     if (!saved) return;
@@ -1483,7 +1526,8 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({ studen
                     <button
                       type="button"
                       onClick={() => {
-                        updateStudentCertificateName(student.id, latinNameInput);
+                        if (!latinNameInput.trim()) { inAppToast(_t('الاسم بالإنجليزية لا يمكن أن يكون فارغاً', 'English name cannot be empty', 'Englischer Name darf nicht leer sein')); return; }
+                        updateStudentCertificateName(student.id, latinNameInput.trim());
                         showLatinSavedToast(_t('تم الحفظ', 'Saved', 'Gespeichert'), 2000);
                       }}
                       className="min-h-[44px] px-3 py-1.5 bg-primary text-white text-xs font-bold rounded-xl hover:bg-primary-hover transition-colors cursor-pointer"

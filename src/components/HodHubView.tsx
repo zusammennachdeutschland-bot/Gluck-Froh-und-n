@@ -39,6 +39,7 @@ import { normalizeClassCode, generateUnifiedScheduleImportPrompt } from '../util
 import { formatLocalDate } from '../utils/timeUtils';
 import { buildWhatsAppUrl, whatsAppLinkTarget, openWhatsAppUrl, cleanPhoneNumberForTel } from '../utils/phoneUtils';
 import { inAppConfirm } from '../shared/inAppDialog';
+import { copyText, COPY_FAILED } from '../shared/clipboard';
 
 const QUICK_TEACHER_NOTE_TAGS = [
   { ar: '📝 واجب', en: '📝 Homework', de: '📝 Hausaufgabe', color: 'bg-blue-500/10 text-blue-600 dark:text-blue-400 border-blue-500/20' },
@@ -416,6 +417,10 @@ export const HodHubView: React.FC = () => {
             ...r,
             ...recordData,
             updatedAt: nowTime,
+            // Review21: the modal sends originRevision: 1 even on edit —
+            // spreading it reset the sync revision, so the edit could
+            // lose to a stale copy on the other device.
+            originRevision: nowTime,
             version: (r.version || 1) + 1,
             deleted: false
           } as StaffAttendanceRecord;
@@ -498,6 +503,7 @@ export const HodHubView: React.FC = () => {
           ...r,
           deleted: true,
           updatedAt: nowTime,
+          originRevision: nowTime,
           version: (r.version || 1) + 1
         };
       }
@@ -752,6 +758,12 @@ export const HodHubView: React.FC = () => {
     }
     if (!customStartTime || !customEndTime) {
       triggerToast(_t('يرجى تحديد وقت بدء ونهاية الحصة', 'Please select start and end time', 'Bitte Start- und Endzeit angeben'));
+      return;
+    }
+    // Review21: end <= start saved a session that is never "current"
+    // and exported with a fabricated duration.
+    if (customEndTime <= customStartTime) {
+      triggerToast(_t('وقت نهاية الحصة يجب أن يكون بعد وقت البدء', 'Session end must be after its start', 'Ende muss nach dem Start liegen'));
       return;
     }
 
@@ -1172,9 +1184,12 @@ export const HodHubView: React.FC = () => {
       triggerToast(_t('الرجاء اختيار المعلم أولاً', 'Please select a teacher first', 'Bitte wählen Sie zuerst einen Lehrer aus'));
       return;
     }
-    navigator.clipboard.writeText(generateAIPrompt());
-    setCopiedPrompt(true);
-    setTimeout(() => setCopiedPrompt(false), 2500);
+    // Review21: only claim "copied" after the write resolves.
+    void copyText(generateAIPrompt()).then(ok => {
+      if (!ok) { triggerToast(_t(COPY_FAILED.ar, COPY_FAILED.en, COPY_FAILED.de)); return; }
+      setCopiedPrompt(true);
+      setTimeout(() => setCopiedPrompt(false), 2500);
+    });
   };
 
   const handleValidateImport = () => {
@@ -1196,6 +1211,17 @@ export const HodHubView: React.FC = () => {
     }
 
     let finalTeacherSchedules: any = {};
+
+    // Review21: JSON `null`/array crashed on parsed.schedule; single
+    // scope without a chosen teacher wrote under the '' teacher id.
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      setValidationResult({ isValid: false, errors: [_t('صيغة JSON غير صالحة', 'Invalid JSON format', 'Ungültiges JSON-Format')], warnings, parsedData: null });
+      return;
+    }
+    if (importScope === 'single' && !selectedTeacherForImport) {
+      setValidationResult({ isValid: false, errors: [_t('الرجاء اختيار المعلم أولاً', 'Please select a teacher first', 'Bitte wählen Sie zuerst einen Lehrer aus')], warnings, parsedData: null });
+      return;
+    }
 
     if (importScope === 'single') {
       if (!parsed.schedule || typeof parsed.schedule !== 'object') {
@@ -2236,8 +2262,9 @@ export const HodHubView: React.FC = () => {
     const weekNum = plan.weekNumber || selectedPlanWeekNumber;
     const sec = getSecretaryForGradeBand(plan.gradeBand, schoolSettings, plan.secretaryName, plan.secretaryPhone);
     const text = generateWeeklyPlanMessage(plan, weekNum, sec.name, schoolSettings.hodName);
-    navigator.clipboard.writeText(text);
-    triggerToast(_t('تم نسخ الخطة الأسبوعية بنسق الواتساب 📋', 'Plan copied to clipboard 📋', 'In Zwischenablage kopiert 📋'));
+    void copyText(text).then(ok => triggerToast(ok
+      ? _t('تم نسخ الخطة الأسبوعية بنسق الواتساب 📋', 'Plan copied to clipboard 📋', 'In Zwischenablage kopiert 📋')
+      : _t(COPY_FAILED.ar, COPY_FAILED.en, COPY_FAILED.de)));
   };
 
   const handleSharePlanWhatsApp = (targetPlan: any) => {
@@ -3884,8 +3911,9 @@ export const HodHubView: React.FC = () => {
                 <button
                   onClick={() => {
                     const allTexts = generateAllWeeklyPlansCombinedMessage(currentWeekPlans, selectedPlanWeekNumber);
-                    navigator.clipboard.writeText(allTexts);
-                    triggerToast(_t('تم نسخ كافة خطط الصفوف مجمعة بنسق الواتساب 📋', 'Copied all grades weekly plans 📋', 'Alle Klassen-Pläne kopiert 📋'));
+                    void copyText(allTexts).then(ok => triggerToast(ok
+                      ? _t('تم نسخ كافة خطط الصفوف مجمعة بنسق الواتساب 📋', 'Copied all grades weekly plans 📋', 'Alle Klassen-Pläne kopiert 📋')
+                      : _t(COPY_FAILED.ar, COPY_FAILED.en, COPY_FAILED.de)));
                   }}
                   className="px-2 py-1 bg-surface-hover hover:bg-surface border border-surface-border text-text-main text-[11px] font-bold rounded-lg transition-all cursor-pointer flex items-center gap-1.5"
                 >
@@ -7264,8 +7292,9 @@ export const HodHubView: React.FC = () => {
                         editingPlanRecord.secretaryName,
                         schoolSettings.hodName
                       );
-                      navigator.clipboard.writeText(msg);
-                      triggerToast(_t('تم نسخ النص الألماني المنسق 📋', 'Copied German preview 📋', 'Kopiert 📋'));
+                      void copyText(msg).then(ok => triggerToast(ok
+                        ? _t('تم نسخ النص الألماني المنسق 📋', 'Copied German preview 📋', 'Kopiert 📋')
+                        : _t(COPY_FAILED.ar, COPY_FAILED.en, COPY_FAILED.de)));
                     }}
                     className="text-[11px] text-primary font-bold hover:underline flex items-center gap-1 cursor-pointer"
                   >

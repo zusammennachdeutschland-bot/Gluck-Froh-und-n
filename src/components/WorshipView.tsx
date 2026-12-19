@@ -35,7 +35,7 @@ import {
   getNotificationPermission, requestNotificationPermission,
 } from '../services/notificationService';
 import {
-  RACE_ITEM_NAMES, cairoDateKey, fetchRaceBoard, isFridayKey, loadRaceName,
+  RACE_ITEM_NAMES, canMarkRacePrayer, cairoDateKey, fetchRaceBoard, isFridayKey, loadRaceName,
   loadRacePrevNames, loadRaceStore, mergeRaceBoardIntoStore, patchRaceDay,
   pushRaceBoard, pushRaceBoardMerged, raceBoardDays, raceDayMax,
   raceDayScore, raceMask, racePid,
@@ -369,6 +369,7 @@ export const WorshipView: React.FC = () => {
           store={raceStore}
           applyRacePatch={applyRacePatch}
           todayKey={todayKey}
+          prayerOpts={opts}
         />
       )}
       {section === 'race' && (
@@ -641,9 +642,9 @@ const SettingsSection: React.FC<{ settings: WorshipSettings; quiet: boolean }> =
         التطبيقات ← البرنامج ← الأذونات الخاصة
       </p>
     )}
-    <Row label="المدينة">
+    <Row label="المدينة (الصلاة والطقس)">
       <select
-        aria-label="المدينة"
+        aria-label="المدينة للصلاة والطقس"
         className="min-h-[44px] min-w-0 max-w-full rounded-lg border border-surface-border bg-surface px-2 text-sm"
         value={settings.cityId}
         onChange={(e) => updateWorshipSettings({ cityId: e.target.value })}
@@ -652,6 +653,10 @@ const SettingsSection: React.FC<{ settings: WorshipSettings; quiet: boolean }> =
           <option key={c.id} value={c.id}>{c.nameAr}</option>
         ))}
       </select>
+    </Row>
+    <Row label="أنيميشن الطقس">
+      <Toggle label="أنيميشن الطقس" on={settings.weatherAnimationEnabled}
+        onChange={(v) => updateWorshipSettings({ weatherAnimationEnabled: v })} />
     </Row>
     <Row label="العصر">
       <select
@@ -774,7 +779,8 @@ const DayChecklist: React.FC<{
   store: RaceStore;
   dayKey: string;
   applyRacePatch: (dayKey: string, fn: Parameters<typeof patchRaceDay>[2]) => void;
-}> = ({ store, dayKey, applyRacePatch }) => {
+  prayerOpts: { cityId: string; asrMethod: WorshipSettings['asrMethod'] };
+}> = ({ store, dayKey, applyRacePatch, prayerOpts }) => {
   const day = store[dayKey];
   const fri = isFridayKey(dayKey);
   const itemOn = [
@@ -783,10 +789,24 @@ const DayChecklist: React.FC<{
   ];
   const patch = (fn: Parameters<typeof patchRaceDay>[2]) =>
     applyRacePatch(dayKey, fn);
+  // Review21: today's not-yet-due prayers are not markable (past
+  // days backfill freely). A legacy future mark can only unmark.
+  const notDue = RACE_ITEM_NAMES.map((_, i) =>
+    i < 5 && !itemOn[i] && !canMarkRacePrayer(dayKey, i, new Date(), prayerOpts));
   const toggleItem = (i: number) => {
+    // CrossD: re-check fresh, not the render-time notDue — the tracker
+    // has no tick, so sitting on this page across the prayer time left
+    // the button a dead no-op until some other re-render. Still a true
+    // no-op while not due: no patch, no tombstone, no board push.
+    if (i < 5 && !itemOn[i]
+      && !canMarkRacePrayer(dayKey, i, new Date(), prayerOpts)) return;
     if (i < 5) patch((d) => {
       const p = [...d.p];
-      p[i] = ((p[i] ?? 0) + 1) % 3;
+      if (!canMarkRacePrayer(dayKey, i, new Date(), prayerOpts)) {
+        p[i] = 0; // unmark-only before its time, never mark/cycle
+      } else {
+        p[i] = ((p[i] ?? 0) + 1) % 3;
+      }
       // CrossC P2-2: cycling to 0 tombstones the prayer bit so
       // board merge cannot resurrect the unmark; marking clears.
       const s = p[i] === 0 ? (d.s ?? 0) | (1 << i) : (d.s ?? 0) & ~(1 << i);
@@ -816,10 +836,13 @@ const DayChecklist: React.FC<{
           key={label}
           type="button"
           aria-pressed={itemOn[i]}
+          aria-disabled={notDue[i] || undefined}
+          aria-label={notDue[i] ? `${label} — لسه ما جاش وقتها` : undefined}
           onClick={() => toggleItem(i)}
-          className={`min-h-[44px] px-1.5 py-2 leading-tight rounded-xl border text-xs font-bold cursor-pointer flex flex-col items-center justify-center gap-0.5 active:scale-[0.98] transition-transform ${itemOn[i] ? selectedFill : 'border-surface-border text-text-main'}`}
+          className={`min-h-[44px] px-1.5 py-2 leading-tight rounded-xl border text-xs font-bold cursor-pointer flex flex-col items-center justify-center gap-0.5 active:scale-[0.98] transition-transform ${notDue[i] ? 'opacity-50' : ''} ${itemOn[i] ? selectedFill : 'border-surface-border text-text-main'}`}
         >
           <span>{label}</span>
+          {notDue[i] && <span className="text-[10px]">لسه ما جاش وقتها</span>}
           {i < 5 && (day?.p[i] ?? 0) === 2 && <span className="text-[10px]">متأخرة</span>}
           {i < 5 && (day?.p[i] ?? 0) === 1 && <span className="text-[10px]">في وقتها</span>}
         </button>
@@ -858,7 +881,8 @@ const TrackerSection: React.FC<{
   store: RaceStore;
   applyRacePatch: (dayKey: string, fn: Parameters<typeof patchRaceDay>[2]) => void;
   todayKey: string;
-}> = ({ store, applyRacePatch, todayKey }) => {
+  prayerOpts: { cityId: string; asrMethod: WorshipSettings['asrMethod'] };
+}> = ({ store, applyRacePatch, todayKey, prayerOpts }) => {
   const [selKey, setSelKey] = useState(todayKey);
   // CrossC P3-8: 8 chips = the board push window (raceBoardDays);
   // the oldest pushed day was uncorrectable. No key={todayKey}
@@ -896,7 +920,7 @@ const TrackerSection: React.FC<{
         <span className="text-sm font-black text-text-main">{dateChipLabel(selKey, todayKey)} · </span>
         <span className="text-2xl font-black text-primary">{score} / {max}</span>
       </div>
-      <DayChecklist store={store} dayKey={selKey} applyRacePatch={applyRacePatch} />
+      <DayChecklist store={store} dayKey={selKey} applyRacePatch={applyRacePatch} prayerOpts={prayerOpts} />
     </div>
   );
 };
