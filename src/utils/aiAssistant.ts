@@ -294,15 +294,49 @@ export function applyMemory(memory: MemoryEntry[], kind: 'remember' | 'forget', 
   return [...memory, { text, at: Date.now(), kind: inferMemoryKind(text) }].slice(-120);
 }
 
-/** Stage 3 — deterministic ambiguity check: first names shared by >1 student. */
+/** Arabic spellings of common Latin name parts, so «جودي حسام» matches
+ * "Judy Hossam El-Din" and «كارما أمير» matches "Karma Amir". */
+const NAME_ALIASES: Record<string, string> = {
+  'جودي': 'judy', 'حسام': 'hossam', 'الدين': 'eldin', 'كارما': 'karma',
+  'امير': 'amir', 'محمد': 'mohamed', 'محمود': 'mahmoud', 'سيد': 'sayed',
+  'احمد': 'ahmed', 'علي': 'ali', 'عمر': 'omar', 'يوسف': 'youssef',
+  'مريم': 'mariam', 'فاطمه': 'fatma', 'نور': 'nour', 'ليان': 'layan',
+  'تالين': 'taleen', 'يمني': 'yomna', 'يمنى': 'yomna', 'كندا': 'kinda',
+  'جوليا': 'julia', 'لارا': 'lara', 'ملك': 'malak', 'حلا': 'hala',
+};
+const nameTokens = (t: string): string[] =>
+  norm(t).split(/[^a-z0-9\u0600-\u06FF]+/).filter(Boolean)
+    .map((w) => NAME_ALIASES[w] || w.replace(/-/g, ''));
+
+/**
+ * Stage 3 — deterministic ambiguity check. A shared first name is
+ * ambiguous ONLY when the question does not disambiguate it: saying
+ * the full/distinguishing name («جودي حسام», "Judy Hossam", «كارما
+ * أمير», "Karma Amir") identifies exactly one student, so Boody must
+ * answer directly and never ask "which one?" (2026-12-19).
+ */
 export function ambiguousNamesIn(question: string, s: any): string[] {
-  const q = norm(question);
-  const byFirst = new Map<string, number>();
+  const qTokens = new Set(nameTokens(question));
+  const byFirst = new Map<string, string[][]>();
   (s.students || []).forEach((st: any) => {
-    const first = norm(String(st.name || '').split(' ')[0] || '');
-    if (first.length > 2) byFirst.set(first, (byFirst.get(first) || 0) + 1);
+    const tokens = nameTokens(String(st.name || ''));
+    if (tokens[0] && tokens[0].length > 2) {
+      byFirst.set(tokens[0], [...(byFirst.get(tokens[0]) || []), tokens]);
+    }
   });
-  return [...byFirst.entries()].filter(([first, n]) => n > 1 && q.includes(first)).map(([first]) => first);
+  const ambiguous: string[] = [];
+  for (const [first, group] of byFirst) {
+    if (group.length < 2 || !qTokens.has(first)) continue;
+    // Disambiguated when exactly one student in the group has a
+    // later name part that the question mentions and no other
+    // student in the group shares that part.
+    const identified = group.filter((tokens) =>
+      tokens.slice(1).some((part) =>
+        qTokens.has(part)
+        && group.filter((other) => other.slice(1).includes(part)).length === 1));
+    if (identified.length !== 1) ambiguous.push(first);
+  }
+  return ambiguous;
 }
 
 // ---------------------------------------------------------------- intent
@@ -351,7 +385,7 @@ export function buildAssistantPrompt(question: string, snapshot: any, memory: an
 قواعد صارمة:
 - الأرقام والتواريخ وأيام الأسبوع محسوبة جاهزة في البيانات؛ انسخها حرفيًا ومتحسبش ولا تعدّ بنفسك أبدًا. النهاردة ${context.today} (${context.todayWeekday}) وبكرة ${context.tomorrow} (${context.tomorrowWeekday}).
 - متخترعش أسعار أو أسماء أو مواعيد أو معلومات مش في البيانات؛ لو مش عارف قول مش باين عندي واسأل.
-- لو الاسم ملتبس (أكتر من طالب بنفس الاسم الأول) اسأل يقصد مين قبل أي تنفيذ.
+- لو قال الاسم الكامل أو اسم يميّز طالب واحد (زي «جودي حسام» أو «كارما أمير») فهو معروف بالظبط: جاوب ونفّذ على طول ومتسألش يقصد مين. اسأل بس لو قال الاسم الأول لوحده وفيه أكتر من طالب بنفس الاسم ومش واضح من السياق، وقبل أي تنفيذ.
 - رد بالمصري الطبيعي الواضح، مفيد ومباشر، من غير كلام شرح عن نفسك ومن غير أي مصطلحات تقنية أو أسماء حقول أو إنجليزية برمجية.
 - لما تقترح، اقترح خطوة عملية واحدة محددة تناسب سؤاله، والاقتراحات اللي تحت تكون أسئلة متابعة طبيعية مش مكررة.
 - لو طلب تنفيذ، اقترح إجراء واحد فقط وسيؤكده المعلم قبل التنفيذ؛ ولو قال معلومة تفتكرها اقترح حفظها في الذاكرة.

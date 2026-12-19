@@ -1,5 +1,5 @@
 import React,{useEffect,useMemo,useRef,useState} from 'react';
-import {Send,Check,X,Lightbulb,Copy,Undo2,ImagePlus} from 'lucide-react';
+import {Send,Check,X,Lightbulb,Copy,Undo2,Plus,Camera,Image} from 'lucide-react';
 import {useApp} from '../context/AppContext';
 import {generateAiText,extractLernstudioSetFromImages} from '../services/aiLogicService';
 import {preparePageImagesForExtraction} from '../shared/components/LernstudioAiModal';
@@ -31,7 +31,7 @@ const Character:React.FC<{busy?:boolean}>=({busy})=>(
 export const AiAssistantView:React.FC=()=>{
  const app:any=useApp();const [open,setOpen]=useState(false);
  const [msgs,setMsgs]=useState<any[]>(()=>load(HIST,[]));const [input,setInput]=useState('');const [busy,setBusy]=useState(false);const [pending,setPending]=useState<AssistantAction[]|null>(null);const [log,setLog]=useState<ActionLogEntry[]>(()=>load(LOG,[]));const [memory,setMemory]=useState<MemoryEntry[]>(()=>normalizeMemory(load(MEM,[])));
- const scrollRef=useRef<HTMLDivElement>(null);const fileRef=useRef<HTMLInputElement>(null);
+ const scrollRef=useRef<HTMLDivElement>(null);const fileRef=useRef<HTMLInputElement>(null);const cameraRef=useRef<HTMLInputElement>(null);const [attachOpen,setAttachOpen]=useState(false);
  const [images,setImages]=useState<any[]>([]);const [pendingSet,setPendingSet]=useState<any>(null);const [transfers,setTransfers]=useState<DetectedTransfer[]>([]);const [soul,setSoul]=useState<string>(()=>{try{return localStorage.getItem(SOUL)||DEFAULT_BOODY_SOUL}catch{return DEFAULT_BOODY_SOUL}});const [soulOpen,setSoulOpen]=useState(false);const [soulDraft,setSoulDraft]=useState('');const [memDraft,setMemDraft]=useState('');
  const dueCycles=useMemo(()=>{try{return calculateDuePaymentCycles(app.students||[],app.groups||[],app.lessons||[],app.payments||[])}catch{return[]}},[app.students,app.groups,app.lessons,app.payments]);
  const reloadTransfers=async()=>{try{const list=await localDetectionStore.loadDetected();const pend=list.filter((d:any)=>d.status==='pending');setTransfers(pend);return pend;}catch{return[];}};
@@ -75,6 +75,7 @@ export const AiAssistantView:React.FC=()=>{
   await reloadTransfers();setBusy(false);
   save([...msgs,{role:'assistant',text:'تمام، سجلت '+t.amount+' جنيه دفعة لـ '+[...new Set(names)].join('، ')+' واتعلمت إن المرسل ده بتاعهم.'}]);};
  const dismissTransfer=async(t:DetectedTransfer)=>{await markDetectedDismissed(localDetectionStore,t.id);await reloadTransfers();};
+ const pickImages=async(e:any)=>{const files=Array.from(e.target.files||[]).slice(0,6-images.length);e.target.value='';if(!files.length)return;try{const {inputs,errors}=await preparePageImagesForExtraction(files as File[],images.length+1);setImages([...images,...inputs].slice(0,6));if(errors.length)save([...msgs,{role:'assistant',text:errors.join(' ')}]);}catch{save([...msgs,{role:'assistant',text:'تعذرت قراءة الصور.'}]);}};
  const ask=async(q:string)=>{if((!q.trim()&&!images.length)||busy)return;
   const text=q.trim()||'اعمل مجموعة تعليمية من الصور دي';
   const next=[...msgs,{role:'user',text:images.length?`${text} (📷 ${images.length})`:text}];save(next);setInput('');
@@ -198,8 +199,15 @@ export const AiAssistantView:React.FC=()=>{
     </div>
     {images.length>0&&<div className="shrink-0 flex gap-1 px-2 pt-2 bg-surface">{images.map((im:any,i:number)=><span key={i} className="relative"><img src={im.dataUrl} alt="" className="w-12 h-12 rounded-lg object-cover border border-surface-border"/><button onClick={()=>setImages(images.filter((_:any,j:number)=>j!==i))} aria-label="شيل الصورة" className="absolute -top-1 -start-1 w-5 h-5 rounded-full bg-primary text-white flex items-center justify-center"><X className="w-3 h-3"/></button></span>)}</div>}
     <div className="shrink-0 flex gap-1 p-2 pb-[calc(0.5rem+env(safe-area-inset-bottom,0px))] border-t border-surface-border bg-surface">
-     <input ref={fileRef} type="file" accept="image/jpeg,image/png,image/webp" multiple className="hidden" onChange={async e=>{const files=Array.from(e.target.files||[]).slice(0,6-images.length);e.target.value='';if(!files.length)return;try{const {inputs,errors}=await preparePageImagesForExtraction(files,images.length+1);setImages([...images,...inputs].slice(0,6));if(errors.length)save([...msgs,{role:'assistant',text:errors.join(' ')}]);}catch{save([...msgs,{role:'assistant',text:'تعذرت قراءة الصور.'}]);}}}/>
-     <button onClick={()=>fileRef.current?.click()} aria-label="ارفع صور" title="ارفع صور واعمل منها مجموعة" className="w-11 h-11 shrink-0 rounded-2xl border border-surface-border flex items-center justify-center"><ImagePlus className="w-5 h-5"/></button>
+     <input ref={fileRef} type="file" accept="image/jpeg,image/png,image/webp" multiple className="hidden" onChange={pickImages}/>
+     <input ref={cameraRef} type="file" accept="image/jpeg,image/png,image/webp" capture="environment" className="hidden" onChange={pickImages}/>
+     <span className="relative shrink-0">
+      {attachOpen&&<span className="absolute bottom-full mb-1 start-0 z-10 flex flex-col gap-1 rounded-2xl border border-surface-border bg-surface p-1 shadow-lg">
+       <button onClick={()=>{setAttachOpen(false);cameraRef.current?.click();}} className="h-10 px-3 rounded-xl hover:bg-surface-hover flex items-center gap-2 text-sm font-bold whitespace-nowrap"><Camera className="w-4 h-4"/>كاميرا</button>
+       <button onClick={()=>{setAttachOpen(false);fileRef.current?.click();}} className="h-10 px-3 rounded-xl hover:bg-surface-hover flex items-center gap-2 text-sm font-bold whitespace-nowrap"><Image className="w-4 h-4"/>معرض الصور</button>
+      </span>}
+      <button onClick={()=>setAttachOpen(!attachOpen)} aria-label="ضيف صور" aria-expanded={attachOpen} title="ضيف صور من الكاميرا أو المعرض واعمل منها مجموعة" className="w-11 h-11 rounded-2xl border border-surface-border flex items-center justify-center"><Plus className={`w-5 h-5 transition-transform ${attachOpen?'rotate-45':''}`}/></button>
+     </span>
      <input value={input} onChange={e=>setInput(e.target.value)} onKeyDown={e=>e.key==='Enter'&&ask(input)} placeholder={images.length?'اكتب عنوان المجموعة أو ابعت على طول…':'اسأل أو اطلب أي حاجة…'} className="flex-1 min-w-0 h-11 rounded-2xl bg-background border border-surface-border px-3 text-sm outline-none"/>
      <button onClick={()=>ask(input)} disabled={busy} aria-label="إرسال" className="w-11 h-11 shrink-0 rounded-2xl bg-primary text-white flex items-center justify-center disabled:opacity-50"><Send className="w-5 h-5 -scale-x-100"/></button>
     </div>

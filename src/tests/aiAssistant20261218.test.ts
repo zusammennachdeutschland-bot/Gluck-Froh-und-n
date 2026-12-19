@@ -110,3 +110,18 @@ assert.equal(act({type:'advance_payment',studentId:'s1',amount:0,lessons:4,label
 assert.equal(act({type:'update_payment_plan',studentId:'s1',plan:'8_lessons',bundleSize:8,label:'خطة'}),1);
 assert.ok(buildAssistantPrompt('اعمل نسخة احتياطية',rich,[],[]).includes('backup_now'));
 console.log('aiAssistant missing-capabilities ok');
+// 2026-12-19: full/distinguishing name is NOT ambiguous — answer, don't ask.
+const amb2=buildAssistantSnapshot({students:[{id:'a',name:'Judy Mahmoud'},{id:'b',name:'Judy Hossam El-Din'},{id:'c',name:'Judy Mohamed Sayed'},{id:'d',name:'Karma Amir'},{id:'e',name:'Karma Malika'}]},new Date(2026,11,19));
+assert.equal(ambiguousNamesIn('جودي حسام عندها حصة امتى',amb2).length,0,'Judy Hossam full name not ambiguous');
+assert.equal(ambiguousNamesIn('Judy Hossam next lesson',amb2).length,0);
+assert.equal(ambiguousNamesIn('كارما أمير دفعت؟',amb2).length,0,'Karma Amir full name not ambiguous');
+assert.equal(ambiguousNamesIn('Karma Amir paid?',amb2).length,0);
+assert.equal(ambiguousNamesIn('جودي عندها حصة امتى',amb2).length,1,'bare first name still ambiguous');
+assert.equal(ambiguousNamesIn('كارما دفعت؟',amb2).length,1,'bare Karma still ambiguous');
+assert.ok(buildAssistantPrompt('جودي حسام عندها حصة امتى',amb2,[],[]).includes('متسألش يقصد مين'),'prompt: full name answers directly');
+import {readFileSync as readFs2} from 'node:fs';
+const viewSrc=readFs2(new URL('../components/AiAssistantView.tsx',import.meta.url),'utf8');
+assert.ok(viewSrc.includes('capture="environment"'),'plus menu camera capture');
+assert.ok(viewSrc.includes('كاميرا')&&viewSrc.includes('معرض الصور'),'plus menu camera/gallery choices');
+assert.ok(viewSrc.includes('aria-label="ضيف صور"'),'plus button present');
+console.log('aiAssistant full-name + plus camera/gallery ok');
