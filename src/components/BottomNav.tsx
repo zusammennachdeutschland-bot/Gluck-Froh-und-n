@@ -73,6 +73,14 @@ export const BottomNav: React.FC = () => {
       dock.style.transform =
         `translateY(${(progress * DOCK_COMPACT_DROP_PX).toFixed(2)}px) ` +
         `scale(${dockScaleForProgress(progress).toFixed(4)}) translateZ(0)`;
+      // Boody rides the dock morph (Abdo 2026-12-19): publish how far
+      // the dock's top edge has moved down (drop + height lost to the
+      // bottom-anchored scale) so the static character translates by
+      // exactly that — moving only while the dock shrinks/expands.
+      const topOffset = progress * DOCK_COMPACT_DROP_PX
+        + dock.offsetHeight * (1 - dockScaleForProgress(progress));
+      document.documentElement.style.setProperty(
+        '--gluck-dock-top-offset', `${topOffset.toFixed(2)}px`);
     }
   };
 

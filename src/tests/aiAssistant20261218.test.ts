@@ -125,3 +125,9 @@ assert.ok(viewSrc.includes('capture="environment"'),'plus menu camera capture');
 assert.ok(viewSrc.includes('كاميرا')&&viewSrc.includes('معرض الصور'),'plus menu camera/gallery choices');
 assert.ok(viewSrc.includes('aria-label="ضيف صور"'),'plus button present');
 console.log('aiAssistant full-name + plus camera/gallery ok');
+// 2026-12-19: Boody static — no dancing/bobbing/flap; moves only with dock morph.
+assert.ok(!viewSrc.includes('gluckFloat')&&!viewSrc.includes('gluckFlap'),'no bobbing/flap animation');
+assert.ok(viewSrc.includes('translateY(var(--gluck-dock-top-offset,0px))'),'Boody rides dock morph offset');
+const navSrc=readFs2(new URL('../components/BottomNav.tsx',import.meta.url),'utf8');
+assert.ok(navSrc.includes("setProperty(\n        '--gluck-dock-top-offset'"),'dock publishes top offset per frame');
+console.log('aiAssistant static + dock-ride ok');

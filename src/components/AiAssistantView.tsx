@@ -13,12 +13,11 @@ import {capacitorSmsReader,localDetectionStore,scanTransferMessages,parsePastedS
 import {calculateDuePaymentCycles,freshShareBundleSize} from '../utils/paymentUtils';
 const MEM='gluck_assistant_memory';const SOUL='gluck_assistant_soul';const HIST='gluck_assistant_history';const LOG='gluck_assistant_log';const CACHE='gluck_assistant_cache';
 const load=(k:string,f:any)=>{try{return JSON.parse(localStorage.getItem(k)||'')??f}catch{return f}};
-// Flying character: little winged owl-bot, pure SVG in theme colours, bobbing + wing flap.
+// Static character: little winged owl-bot, pure SVG in theme colours. No bobbing/flap (Abdo 2026-12-19) — it only moves with the dock morph.
 const Character:React.FC<{busy?:boolean}>=({busy})=>(
  <svg viewBox="0 0 64 64" className="w-12 h-12 drop-shadow-lg" aria-hidden="true">
-  <style>{`@keyframes gluckFlap{0%,100%{transform:rotate(0deg)}50%{transform:rotate(-28deg)}}@keyframes gluckFlapR{0%,100%{transform:rotate(0deg)}50%{transform:rotate(28deg)}}.gwL{transform-origin:18px 34px;animation:gluckFlap .7s ease-in-out infinite}.gwR{transform-origin:46px 34px;animation:gluckFlapR .7s ease-in-out infinite}`}</style>
-  <ellipse className="gwL" cx="13" cy="36" rx="10" ry="5" fill="var(--primary)" opacity=".55"/>
-  <ellipse className="gwR" cx="51" cy="36" rx="10" ry="5" fill="var(--primary)" opacity=".55"/>
+  <ellipse cx="13" cy="36" rx="10" ry="5" fill="var(--primary)" opacity=".55"/>
+  <ellipse cx="51" cy="36" rx="10" ry="5" fill="var(--primary)" opacity=".55"/>
   <circle cx="32" cy="32" r="17" fill="var(--primary)"/>
   <circle cx="32" cy="35" r="12.5" fill="var(--color-surface,#fff)"/>
   <circle cx="26.5" cy="31" r="3.4" fill="#1f2937"/><circle cx="37.5" cy="31" r="3.4" fill="#1f2937"/>
@@ -163,10 +162,9 @@ export const AiAssistantView:React.FC=()=>{
   save([...msgs,{role:'assistant',text:`رجعت في: ${e.label}`}]);};
  const chips=['إيه أهم حاجة النهاردة؟','مين دفع؟ اقرأ الرسائل','مين عليه فلوس؟','حضرلي حصة بكرة','إيه اللي ناقص أتابعه؟'];
  return <>
-  <style>{`@keyframes gluckFloat{0%,100%{transform:translateY(0) rotate(-2deg)}50%{transform:translateY(-9px) rotate(2deg)}}`}</style>
   {!open&&<button onClick={()=>setOpen(true)} aria-label="بودي" title="بودي"
-    className="fixed z-40 bottom-24 end-3 w-14 h-14 rounded-full bg-surface/90 backdrop-blur border border-surface-border shadow-xl flex items-center justify-center active:scale-95 transition-transform"
-    style={{animation:'gluckFloat 2.6s ease-in-out infinite'}}>
+    className="fixed z-40 bottom-24 end-3 w-14 h-14 rounded-full bg-surface/90 backdrop-blur border border-surface-border shadow-xl flex items-center justify-center"
+    style={{transform:'translateY(var(--gluck-dock-top-offset,0px))'}}>
     <Character busy={busy}/>
     {brief.length>0&&<span className="absolute -top-0.5 -start-0.5 min-w-5 h-5 px-1 rounded-full bg-primary text-white text-[11px] font-black flex items-center justify-center">{brief.length}</span>}
   </button>}
@@ -174,7 +172,7 @@ export const AiAssistantView:React.FC=()=>{
    <div className="absolute inset-0 bg-black/45" onClick={()=>setOpen(false)}/>
    <div className="relative w-full sm:max-w-lg h-[86dvh] sm:h-[78dvh] bg-background rounded-t-3xl sm:rounded-3xl shadow-2xl flex flex-col overflow-hidden">
     <div className="shrink-0 flex items-center gap-2 px-3 py-2 border-b border-surface-border bg-surface">
-     <span style={{animation:'gluckFloat 2.6s ease-in-out infinite'}} className="inline-flex"><Character busy={busy}/></span>
+     <span className="inline-flex"><Character busy={busy}/></span>
      <div className="flex-1 min-w-0"><p className="font-black text-sm leading-tight">بودي</p><p className="text-[11px] text-text-muted leading-tight">عارف بيانات البرنامج • ذاكرة {memory.length}</p></div>
      <button onClick={()=>{setSoulDraft(soul);setSoulOpen(!soulOpen);}} aria-label="روح بودي وذاكرته" title="روح بودي وذاكرته" className="h-9 px-2 rounded-full border border-surface-border text-xs font-bold">الروح والذاكرة</button><button onClick={()=>setOpen(false)} aria-label="إغلاق" className="w-9 h-9 rounded-full border border-surface-border flex items-center justify-center"><X className="w-4 h-4"/></button>
     </div>
