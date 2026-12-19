@@ -1,9 +1,17 @@
 import React,{useEffect,useMemo,useRef,useState} from 'react';
-import {Send,Check,X,Lightbulb} from 'lucide-react';
+import {Send,Check,X,Lightbulb,Copy,Undo2,ImagePlus} from 'lucide-react';
 import {useApp} from '../context/AppContext';
-import {generateAiText} from '../services/aiLogicService';
-import {buildAssistantSnapshot,buildAssistantPrompt,parseAssistantReply,proactiveBriefing,type AssistantAction} from '../utils/aiAssistant';
-const MEM='gluck_assistant_memory';const HIST='gluck_assistant_history';
+import {generateAiText,extractLernstudioSetFromImages} from '../services/aiLogicService';
+import {preparePageImagesForExtraction} from '../shared/components/LernstudioAiModal';
+import {buildGroupTimeChangeSlots} from '../services/teacherCommandExecutors';
+import {resolveActiveWeeklySessionForLesson} from '../services/zoomSessionStandardizer';
+import {patchZoomMeetingForLessonReschedule} from '../services/zoomService';
+import {isEffectivelyOnlineLesson} from '../utils/lessonUtils';
+import {isMeetGroup} from '../utils/groupPlatformUtils';
+import {buildAssistantSnapshot,buildAssistantPrompt,parseAssistantReply,proactiveBriefing,normalizeMemory,applyMemory,learnFromUserText,localInstantAnswer,assistantCacheKey,isPaymentMessagesQuestion,looksLikePastedTransfer,summarizeDetectedTransfers,DEFAULT_BOODY_SOUL,type AssistantAction,type MemoryEntry,type ActionLogEntry} from '../utils/aiAssistant';
+import {capacitorSmsReader,localDetectionStore,scanTransferMessages,parsePastedSmsTextWithAi,ingestParsedTransfers,learnSenderMapping,markDetectedConfirmed,markDetectedDismissed,recordTransferAllocation,remainingTransferAllocations,confirmRemainderBlock,splitAmountAcrossCycles,suggestTransferAccountId,familyStudentsFor,transferChannelLabel,type DetectedTransfer} from '../services/autoPaymentDetectionService';
+import {calculateDuePaymentCycles,freshShareBundleSize} from '../utils/paymentUtils';
+const MEM='gluck_assistant_memory';const SOUL='gluck_assistant_soul';const HIST='gluck_assistant_history';const LOG='gluck_assistant_log';const CACHE='gluck_assistant_cache';
 const load=(k:string,f:any)=>{try{return JSON.parse(localStorage.getItem(k)||'')??f}catch{return f}};
 // Flying character: little winged owl-bot, pure SVG in theme colours, bobbing + wing flap.
 const Character:React.FC<{busy?:boolean}>=({busy})=>(
@@ -22,26 +30,137 @@ const Character:React.FC<{busy?:boolean}>=({busy})=>(
  </svg>);
 export const AiAssistantView:React.FC=()=>{
  const app:any=useApp();const [open,setOpen]=useState(false);
- const [msgs,setMsgs]=useState<any[]>(()=>load(HIST,[]));const [input,setInput]=useState('');const [busy,setBusy]=useState(false);const [pending,setPending]=useState<AssistantAction|null>(null);const [memory,setMemory]=useState<string[]>(()=>load(MEM,[]));
- const scrollRef=useRef<HTMLDivElement>(null);
- const snapshot=useMemo(()=>buildAssistantSnapshot(app),[app.students,app.groups,app.lessons,app.payments,app.todos]);
- const brief=useMemo(()=>proactiveBriefing(snapshot),[snapshot]);
+ const [msgs,setMsgs]=useState<any[]>(()=>load(HIST,[]));const [input,setInput]=useState('');const [busy,setBusy]=useState(false);const [pending,setPending]=useState<AssistantAction[]|null>(null);const [log,setLog]=useState<ActionLogEntry[]>(()=>load(LOG,[]));const [memory,setMemory]=useState<MemoryEntry[]>(()=>normalizeMemory(load(MEM,[])));
+ const scrollRef=useRef<HTMLDivElement>(null);const fileRef=useRef<HTMLInputElement>(null);
+ const [images,setImages]=useState<any[]>([]);const [pendingSet,setPendingSet]=useState<any>(null);const [transfers,setTransfers]=useState<DetectedTransfer[]>([]);const [soul,setSoul]=useState<string>(()=>{try{return localStorage.getItem(SOUL)||DEFAULT_BOODY_SOUL}catch{return DEFAULT_BOODY_SOUL}});const [soulOpen,setSoulOpen]=useState(false);const [soulDraft,setSoulDraft]=useState('');const [memDraft,setMemDraft]=useState('');
+ const dueCycles=useMemo(()=>{try{return calculateDuePaymentCycles(app.students||[],app.groups||[],app.lessons||[],app.payments||[])}catch{return[]}},[app.students,app.groups,app.lessons,app.payments]);
+ const reloadTransfers=async()=>{try{const list=await localDetectionStore.loadDetected();const pend=list.filter((d:any)=>d.status==='pending');setTransfers(pend);return pend;}catch{return[];}};
+ useEffect(()=>{reloadTransfers();},[open]);
+ const snapshot=useMemo(()=>buildAssistantSnapshot(app),[app.students,app.groups,app.lessons,app.payments,app.todos,app.homeworkAssignments,app.financeAccounts,app.financeTransactions,app.lernstudioSets,app.certificates,app.notifications,app.recentlyDeleted,app.financeRecurring,app.financeInstallments,app.schoolNotes,app.theme,app.language,app.accentColor]);
+ const brief=useMemo(()=>{const b=proactiveBriefing(snapshot);return transfers.length?[`عندك ${transfers.length} تحويل دفع مستني تأكيدك — اسألني «مين دفع؟».`,...b].slice(0,6):b;},[snapshot,transfers.length]);
  useEffect(()=>{const el=scrollRef.current;if(el)el.scrollTop=el.scrollHeight;},[msgs,busy,open,pending]);
  const save=(m:any[])=>{setMsgs(m);try{localStorage.setItem(HIST,JSON.stringify(m.slice(-40)))}catch{}};
- const ask=async(q:string)=>{if(!q.trim()||busy)return;setBusy(true);const next=[...msgs,{role:'user',text:q}];save(next);setInput('');
-  try{const raw=await generateAiText(buildAssistantPrompt(q,snapshot,memory,next));const r=parseAssistantReply(raw,snapshot);
-   save([...next,{role:'assistant',text:r.reply,followUps:r.followUps}]);if(r.action)setPending(r.action);
+
+ const reportTransfers=(base:any[],pend:DetectedTransfer[],prefix:string)=>{
+  if(!pend.length){save([...base,{role:'assistant',text:prefix+'مفيش تحويلات دفع مستنية تأكيد.'}]);return;}
+  const lines=summarizeDetectedTransfers(pend,app.students||[]);
+  save([...base,{role:'assistant',text:prefix+'لقيت '+pend.length+' تحويل مستني تأكيدك:\n'+lines.map((l,i)=>(i+1)+'. '+l.text).join('\n')+'\nالتسجيل مش بيحصل لوحده — أكد من الكروت اللي تحت.'}]);};
+ const scanPayments=async(base:any[])=>{setBusy(true);
+  try{const sum=await scanTransferMessages(capacitorSmsReader,localDetectionStore,app.students||[],dueCycles);
+   const pend=await reloadTransfers();
+   if(!sum.available)save([...base,{role:'assistant',text:'قراءة الرسائل بتشتغل على الموبايل بس. هنا الصق نص رسالة التحويل في الشات وأنا أقرأها، أو افتح المالية واكشف الدفع من هناك.'}]);
+   else if(!sum.permissionGranted)save([...base,{role:'assistant',text:'محتاج إذن قراءة الرسائل عشان أفحص تحويلات الدفع — فعّله من إعدادات التطبيق وبعدين اسألني «مين دفع؟» تاني.'}]);
+   else reportTransfers(base,pend,'فحصت رسائل آخر أسبوع. ');
+  }catch{save([...base,{role:'assistant',text:'تعذر فحص الرسائل، جرب تاني.'}]);}setBusy(false);};
+ const confirmTransfer=async(t:DetectedTransfer)=>{
+  const student=(app.students||[]).find((x:any)=>x.id===t.suggestedStudentId);if(!student)return;
+  const familyIds=new Set(familyStudentsFor(student.id,app.students||[]).map((x:any)=>x.id));
+  const ids=t.matchedCycleIds?.length?t.matchedCycleIds:(t.matchedCycleId?[t.matchedCycleId]:[]);
+  const selected=dueCycles.filter((c:any)=>familyIds.has(c.studentId)&&ids.includes(c.id));
+  if(!selected.length||t.amount<=0)return;
+  const block=confirmRemainderBlock(t,selected);
+  if(block){save([...msgs,{role:'assistant',text:'فيه جزء من التحويل ده اتسجل قبل كده والباقي محتاج مراجعة من كارت كشف الدفع في المالية عشان ما يتسجلش مرتين.'}]);return;}
+  const remaining=remainingTransferAllocations(t,selected);
+  const allocations=splitAmountAcrossCycles(remaining.amountLeft,remaining.cycles);
+  const accountId=suggestTransferAccountId(t,app.financeAccounts||[])||(app.financeAccounts||[])[0]?.id;
+  setBusy(true);let failed=0;const names:string[]=[];
+  for(const {cycle,amountPaid} of allocations){
+   const cs=(app.students||[]).find((x:any)=>x.id===cycle.studentId)||student;
+   const res=await app.markCyclePaymentPaid({studentId:cycle.studentId,studentName:cs.name,groupId:cycle.groupId,groupName:cycle.groupName,amountDue:cycle.amountDue,amountPaid,lessonDates:cycle.lessonDates,lessonIds:cycle.lessonIds,existingPaymentRecordId:cycle.existingPaymentRecordId,bundleSize:freshShareBundleSize(cycle),notes:'تحويل '+transferChannelLabel(t.source)+' — مرجع '+t.reference,accountId:accountId||undefined,paidDate:t.transferDateIso?String(t.transferDateIso).slice(0,10):undefined});
+   if(res?.ok){names.push(cs.nameAr||cs.name);await recordTransferAllocation(localDetectionStore,t.id,{cycleId:cycle.id,studentId:cycle.studentId,amount:amountPaid});}
+   else failed++;}
+  if(failed){await reloadTransfers();save([...msgs,{role:'assistant',text:'تعذر تسجيل بعض الدورات — اللي اتسجل محفوظ ومش هيتكرر، راجع الباقي من المالية.'}]);setBusy(false);return;}
+  await learnSenderMapping(localDetectionStore,t,student.id);
+  await markDetectedConfirmed(localDetectionStore,t.id);
+  await reloadTransfers();setBusy(false);
+  save([...msgs,{role:'assistant',text:'تمام، سجلت '+t.amount+' جنيه دفعة لـ '+[...new Set(names)].join('، ')+' واتعلمت إن المرسل ده بتاعهم.'}]);};
+ const dismissTransfer=async(t:DetectedTransfer)=>{await markDetectedDismissed(localDetectionStore,t.id);await reloadTransfers();};
+ const ask=async(q:string)=>{if((!q.trim()&&!images.length)||busy)return;
+  const text=q.trim()||'اعمل مجموعة تعليمية من الصور دي';
+  const next=[...msgs,{role:'user',text:images.length?`${text} (📷 ${images.length})`:text}];save(next);setInput('');
+  if(images.length){const pages=images.slice(0,6).map((p:any)=>({mimeType:p.mimeType||'image/jpeg',base64Data:p.dataUrl.slice(p.dataUrl.indexOf(',')+1)}));setImages([]);setBusy(true);
+   try{const {draft,warnings}=await extractLernstudioSetFromImages(pages,text,{});
+    const words=(draft.items||[]).slice(0,12).map((i:any)=>`${i.german||i.word||''}${i.arabic?' = '+i.arabic:''}`).filter(Boolean).join('، ');
+    save([...next,{role:'assistant',text:`عملت مسودة مجموعة «${draft.title||'من الصور'}» فيها ${(draft.items||[]).length} عنصر${words?': '+words:''}${warnings?.length?' — '+warnings.join(' '):''}. أحفظها في مجموعاتي؟`}]);
+    setPendingSet(draft);
+   }catch(e:any){save([...next,{role:'assistant',text:e?.message?.includes('quota')||e?.name?.includes('Quota')?'حصة جيميناي المجانية خلصت دلوقتي، جرب بعدين.':'معرفتش أستخرج مجموعة من الصور، اتأكد إنها واضحة وجرب تاني.'}]);}
+   setBusy(false);return;}
+  const learn=learnFromUserText(q);
+  if(learn){const m=applyMemory(memory,learn.kind,learn.text);setMemory(m);try{localStorage.setItem(MEM,JSON.stringify(m))}catch{}
+   save([...next,{role:'assistant',text:learn.kind==='remember'?`حاضر، افتكرت: ${learn.text}`:`تمام، نسيت: ${learn.text}`}]);return;}
+  if(isPaymentMessagesQuestion(q)){await scanPayments(next);return;}
+  if(looksLikePastedTransfer(q)){setBusy(true);try{const r=await parsePastedSmsTextWithAi(q.trim(),{enabled:true});if(r.ok){await ingestParsedTransfers(localDetectionStore,[r.transfer],app.students||[],dueCycles);const pend=await reloadTransfers();reportTransfers(next,pend,'قريت الرسالة. ');}else save([...next,{role:'assistant',text:'النص ده مش باين إنه رسالة تحويل واردة — انسخ الرسالة كاملة وجرب تاني.'}]);}catch{save([...next,{role:'assistant',text:'تعذرت قراءة رسالة التحويل، جرب تاني.'}]);}setBusy(false);return;}
+  const instant=localInstantAnswer(q,snapshot);
+  if(instant){save([...next,{role:'assistant',text:instant}]);return;}
+  const cache=load(CACHE,{});const key=assistantCacheKey(q,snapshot);const hit=cache[key];
+  if(hit&&Date.now()-hit.at<6*3600*1000){save([...next,{role:'assistant',text:hit.reply,followUps:hit.followUps,draft:hit.draft}]);return;}
+  setBusy(true);
+  try{const raw=await generateAiText(buildAssistantPrompt(q,snapshot,memory,next,soul));const r=parseAssistantReply(raw,snapshot);
+   save([...next,{role:'assistant',text:r.reply,followUps:r.followUps,draft:r.draft}]);if(r.actions?.length)setPending(r.actions);
+   if(!r.actions?.length){try{cache[key]={at:Date.now(),reply:r.reply,followUps:r.followUps,draft:r.draft};localStorage.setItem(CACHE,JSON.stringify(Object.fromEntries(Object.entries(cache).slice(-30))))}catch{}}
   }catch(e:any){save([...next,{role:'assistant',text:e?.message?.includes('quota')||e?.name?.includes('Quota')?'حصة جيميناي المجانية خلصت دلوقتي، جرب بعدين.':'معرفتش أوصل لجيميناي، اتأكد من النت وتسجيل الدخول وجرب تاني.'}]);}
   setBusy(false);};
- const execute=()=>{if(!pending)return;const a:any=pending;
-  if(a.type==='navigate'){app.setActiveTab(a.tab);setOpen(false);}
-  if(a.type==='add_todo')app.addTodo(a.text,{dueDate:a.dueDate});
-  if(a.type==='cancel_lesson')app.cancelLesson(a.lessonId);
-  if(a.type==='add_lesson'){const g=app.groups.find((x:any)=>x.id===a.groupId);if(g)app.addLesson({groupId:g.id,groupName:g.name,title:g.name,date:a.date,time:a.time,durationMinutes:g.durationMinutes||60,type:g.type,grade:g.grade,status:'scheduled',paymentStatus:'pending',amountDue:0,amountPaid:0});}
-  if(a.type==='record_payment')app.recordPayment(a.paymentId,a.amount,a.method||'cash');
-  if(a.type==='remember'){const m=[...memory,a.text].slice(-60);setMemory(m);try{localStorage.setItem(MEM,JSON.stringify(m))}catch{}}
-  save([...msgs,{role:'assistant',text:`تمام، نفذت: ${a.label||a.type}`}]);setPending(null);};
- const chips=['إيه أهم حاجة النهاردة؟','مين عليه فلوس؟','حضرلي حصة بكرة','إيه اللي ناقص أتابعه؟'];
+ const pushLog=(e:ActionLogEntry)=>{const n=[e,...log].slice(0,30);setLog(n);try{localStorage.setItem(LOG,JSON.stringify(n))}catch{}};
+ const execute=async()=>{if(!pending)return;const labels:string[]=[];const notes:string[]=[];
+  for(const a of pending as any[]){
+   let undo:ActionLogEntry['undo'];
+   if(a.type==='navigate'){app.setActiveTab(a.tab);setOpen(false);}
+   if(a.type==='add_todo'){const t=app.addTodo(a.text,{dueDate:a.dueDate});if(t?.id)undo={kind:'delete_todo',id:t.id};}
+   if(a.type==='cancel_lesson')app.cancelLesson(a.lessonId);
+   if(a.type==='reschedule_lesson'){const before=app.lessons.find((l:any)=>l.id===a.lessonId);await app.updateLesson(a.lessonId,{date:a.date,time:a.time},before);
+    // Zoom meeting moves with the lesson (same link); Calendar series
+    // reconciles via auto-sync triggers for the group.
+    const g=before&&app.groups.find((x:any)=>x.id===before.groupId);
+    if(before&&g&&isEffectivelyOnlineLesson(before,g)&&!isMeetGroup(g)){
+     const session=resolveActiveWeeklySessionForLesson({group:g,lesson:before,groupWeeklySessions:app.groupWeeklySessions||[]});
+     if(session){const z=await patchZoomMeetingForLessonReschedule({session,newDate:a.date,newTime:a.time,durationMinutes:before.durationMinutes||g.lessonDurationMinutes||60,timezone:session.timezone,originalDate:before.date,originalTime:before.time});
+      if(!z.ok&&!z.skipped)notes.push('تعذّر نقل اجتماع Zoom — الرابط لسه على الميعاد القديم');}}
+    app.refreshCalendarAndDashboard?.();}
+   if(a.type==='change_group_time'){const g=app.groups.find((x:any)=>x.id===a.groupId);if(g)app.updateGroup(g.id,buildGroupTimeChangeSlots(g,a.weekday,a.time,a.moveFromWeekday??null));}
+   if(a.type==='add_student'){const st=app.addStudent({name:a.name,groupId:a.groupId||'',schoolGrade:a.grade,notes:a.notes});if(st?.id)undo={kind:'delete_student',id:st.id};}
+   if(a.type==='add_group'){const EN=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];const days=a.days.map((d:number)=>EN[d]);const per=a.sessionCount===1;const g=app.addGroup({name:a.name,grade:a.grade||'',type:a.groupType||'online',color:'#b91c1c',sessionCount:a.sessionCount||4,monthlyPackagePrice:a.price||0,pricePerSession:per?(a.price||0):undefined,paymentCycle:per?'per_lesson':'monthly',lessonDurationMinutes:60,scheduleDays:days,scheduleTime:a.time,scheduleDayTimes:Object.fromEntries(days.map((d:string)=>[d,a.time])),schedules:days.map((d:string)=>({day:d,time:a.time}))});if(g?.id)undo={kind:'delete_group',id:g.id};}
+   if(a.type==='add_lesson'){const g=app.groups.find((x:any)=>x.id===a.groupId);if(g){const created=app.addLesson({groupId:g.id,groupName:g.name,title:g.name,date:a.date,time:a.time,durationMinutes:g.durationMinutes||60,type:g.type,grade:g.grade,status:'scheduled',paymentStatus:'pending',amountDue:0,amountPaid:0});const id=Array.isArray(created)?created[0]?.id:created?.id;if(id)undo={kind:'delete_lesson',id};}}
+   if(a.type==='record_payment')app.recordPayment(a.paymentId,a.amount,a.method||'cash');
+   if(a.type==='update_student')app.updateStudent(a.studentId,{...(a.name?{name:a.name}:{}) ,...(a.grade?{schoolGrade:a.grade}:{}) ,...(a.notes!==undefined?{notes:a.notes}:{})});
+   if(a.type==='move_student')app.moveStudent(a.studentId,a.groupId);
+   if(a.type==='archive_student')app.archiveStudent(a.studentId);
+   if(a.type==='delete_student')app.deleteStudent(a.studentId);
+   if(a.type==='update_group')app.updateGroup(a.groupId,{...(a.name?{name:a.name}:{}) ,...(a.price!==undefined?{monthlyPackagePrice:a.price}:{}) ,...(a.sessionCount?{sessionCount:a.sessionCount}:{})});
+   if(a.type==='archive_group')app.archiveGroup(a.groupId);
+   if(a.type==='delete_group')app.deleteGroup(a.groupId);
+   if(a.type==='delete_lesson')app.deleteLesson(a.lessonId);
+   if(a.type==='complete_lesson')app.updateLesson(a.lessonId,{status:'completed'});
+   if(a.type==='toggle_todo')app.toggleTodo(a.todoId);
+   if(a.type==='delete_todo')app.deleteTodo(a.todoId);
+   if(a.type==='add_finance')app.addFinanceTransaction({type:a.kind,amount:a.amount,accountId:app.financeAccounts?.[0]?.id||'',date:new Date().toISOString().slice(0,10),note:a.note||'بودي'});
+   if(a.type==='set_appearance'){if(a.theme)app.setTheme(a.theme);if(a.language)app.setLanguage(a.language);if(a.accent)app.setAccentColor(a.accent);}
+   if(a.type==='refresh_data')app.refreshCalendarAndDashboard?.();
+   if(a.type==='sync_now')await app.syncAllPeers?.();
+   if(a.type==='backup_now')await app.performBackup?.();
+   if(a.type==='export_backup')app.exportBackupFile?.();
+   if(a.type==='mark_notifications_read')app.markAllNotificationsRead?.();
+   if(a.type==='restore_item')app.restoreItem(a.itemType,a.itemId);
+   if(a.type==='delete_set')app.deleteLernstudioSet(a.setId);
+   if(a.type==='duplicate_group')app.duplicateGroup(a.groupId);
+   if(a.type==='add_certificate'){const st=app.students.find((x:any)=>x.id===a.studentId);if(st)app.addCertificate({studentId:st.id,studentName:st.name,recipientName:st.certificateName||st.nameEn||st.name,groupId:st.groupId,certificateType:'achievement',language:'ar',template:'classic',title:a.title,description:a.title,issueDate:new Date().toISOString().slice(0,10)});}
+   if(a.type==='add_school_note')app.addSchoolNote({text:a.text,title:a.text.slice(0,60)});
+   if(a.type==='advance_payment'){const st=app.students.find((x:any)=>x.id===a.studentId);const g=st&&app.groups.find((x:any)=>x.id===st.groupId);if(st)app.recordAdvancePayment({studentId:st.id,studentName:st.name,groupId:st.groupId||'',groupName:g?.name||'',numberOfLessons:a.lessons,amount:a.amount,accountId:app.financeAccounts?.[0]?.id});}
+   if(a.type==='exempt_lesson')app.exemptSingleLesson(a.lessonId);
+   if(a.type==='update_payment_plan')app.updateStudentPaymentPlan(a.studentId,a.plan,a.price,a.bundleSize,a.price);
+   if(a.type==='open_lesson'){const l=app.lessons.find((x:any)=>x.id===a.lessonId);if(l){app.openLessonControl(l);setOpen(false);}}
+   if(a.type==='add_finance_account')app.addFinanceAccount({name:a.name,initialBalance:0,balance:0,currency:'EGP'});
+   if(a.type==='remember'||a.type==='forget'){const m=applyMemory(memory,a.type,a.text);setMemory(m);try{localStorage.setItem(MEM,JSON.stringify(m))}catch{}}
+   labels.push(a.label||a.type);pushLog({at:Date.now(),label:a.label||a.type,type:a.type,undo});
+  }
+  save([...msgs,{role:'assistant',text:`تمام، نفذت: ${labels.join('، ')}${notes.length?' — '+notes.join('، '):''}`}]);setPending(null);};
+ const undoLast=()=>{const e=log.find(x=>x.undo);if(!e?.undo)return;
+  if(e.undo.kind==='delete_todo')app.deleteTodo(e.undo.id);
+  if(e.undo.kind==='delete_lesson')app.deleteLesson(e.undo.id);
+  if(e.undo.kind==='delete_student')app.deleteStudent(e.undo.id);
+  if(e.undo.kind==='delete_group')app.deleteGroup(e.undo.id);
+  const n=log.filter(x=>x!==e);setLog(n);try{localStorage.setItem(LOG,JSON.stringify(n))}catch{}
+  save([...msgs,{role:'assistant',text:`رجعت في: ${e.label}`}]);};
+ const chips=['إيه أهم حاجة النهاردة؟','مين دفع؟ اقرأ الرسائل','مين عليه فلوس؟','حضرلي حصة بكرة','إيه اللي ناقص أتابعه؟'];
  return <>
   <style>{`@keyframes gluckFloat{0%,100%{transform:translateY(0) rotate(-2deg)}50%{transform:translateY(-9px) rotate(2deg)}}`}</style>
   {!open&&<button onClick={()=>setOpen(true)} aria-label="بودي" title="بودي"
@@ -56,17 +175,32 @@ export const AiAssistantView:React.FC=()=>{
     <div className="shrink-0 flex items-center gap-2 px-3 py-2 border-b border-surface-border bg-surface">
      <span style={{animation:'gluckFloat 2.6s ease-in-out infinite'}} className="inline-flex"><Character busy={busy}/></span>
      <div className="flex-1 min-w-0"><p className="font-black text-sm leading-tight">بودي</p><p className="text-[11px] text-text-muted leading-tight">عارف بيانات البرنامج • ذاكرة {memory.length}</p></div>
-     <button onClick={()=>setOpen(false)} aria-label="إغلاق" className="w-9 h-9 rounded-full border border-surface-border flex items-center justify-center"><X className="w-4 h-4"/></button>
+     <button onClick={()=>{setSoulDraft(soul);setSoulOpen(!soulOpen);}} aria-label="روح بودي وذاكرته" title="روح بودي وذاكرته" className="h-9 px-2 rounded-full border border-surface-border text-xs font-bold">الروح والذاكرة</button><button onClick={()=>setOpen(false)} aria-label="إغلاق" className="w-9 h-9 rounded-full border border-surface-border flex items-center justify-center"><X className="w-4 h-4"/></button>
     </div>
+    {soulOpen&&<div className="shrink-0 max-h-[45dvh] overflow-y-auto border-b border-surface-border bg-surface px-3 py-2 space-y-2">
+     <p className="text-xs font-black">ملف روح بودي — شخصيته، عدّلها واحفظ</p>
+     <textarea value={soulDraft} onChange={e=>setSoulDraft(e.target.value)} rows={5} className="w-full rounded-xl bg-background border border-surface-border p-2 text-[13px] outline-none"/>
+     <div className="flex gap-1"><button onClick={()=>{const v=soulDraft.trim()||DEFAULT_BOODY_SOUL;setSoul(v);try{localStorage.setItem(SOUL,v)}catch{}save([...msgs,{role:'assistant',text:'تمام، حفظت ملف روحي الجديد وهشتغل بيه من دلوقتي.'}]);}} className="flex-1 h-9 rounded-xl bg-primary text-white text-sm font-bold">احفظ الروح</button><button onClick={()=>setSoulDraft(DEFAULT_BOODY_SOUL)} className="flex-1 h-9 rounded-xl border border-surface-border text-sm font-bold">رجع الافتراضي</button></div>
+     <p className="text-xs font-black">ملف ذاكرة بودي ({memory.length})</p>
+     {memory.length===0&&<p className="text-[12px] text-text-muted">لسه مفيش ذكريات — قولي «افتكر إن…» أو ضيف من هنا.</p>}
+     {memory.map((m,i)=><div key={i} className="flex items-center gap-1 text-[13px]"><span className="flex-1 min-w-0">{m.text}</span><button aria-label="امسح الذكرى" onClick={()=>{const n=memory.filter((_,j)=>j!==i);setMemory(n);try{localStorage.setItem(MEM,JSON.stringify(n))}catch{}}} className="w-7 h-7 shrink-0 rounded-full border border-surface-border flex items-center justify-center"><X className="w-3.5 h-3.5"/></button></div>)}
+     <div className="flex gap-1"><input value={memDraft} onChange={e=>setMemDraft(e.target.value)} placeholder="ضيف ذكرى…" className="flex-1 min-w-0 h-9 rounded-xl bg-background border border-surface-border px-2 text-sm outline-none"/><button onClick={()=>{if(!memDraft.trim())return;const n=applyMemory(memory,'remember',memDraft.trim());setMemory(n);try{localStorage.setItem(MEM,JSON.stringify(n))}catch{}setMemDraft('');}} className="h-9 px-3 rounded-xl bg-primary text-white text-sm font-bold">ضيف</button></div>
+    </div>}
     <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto px-3 py-2 space-y-2">
      {brief.length>0&&<div className="rounded-2xl bg-primary/10 p-2.5 space-y-1">{brief.map((b,i)=><p key={i} className="text-[13px] flex gap-1"><Lightbulb className="w-4 h-4 shrink-0 text-primary"/>{b}</p>)}</div>}
+     {log.length>0&&<div className="flex items-center gap-2 text-[11px] text-text-muted"><span>آخر تنفيذ: {log[0].label}</span>{log.some(x=>x.undo)&&<button onClick={undoLast} className="inline-flex items-center gap-1 text-primary font-bold"><Undo2 className="w-3.5 h-3.5"/>تراجع</button>}</div>}
      <div className="flex flex-wrap gap-1">{chips.map(c=><button key={c} onClick={()=>ask(c)} className="text-xs px-2 py-1 rounded-full bg-surface border border-surface-border">{c}</button>)}</div>
-     {msgs.map((m,i)=><div key={i} className={m.role==='user'?'flex justify-start':'flex justify-end'}><div className={`max-w-[88%] rounded-2xl px-3 py-2 text-sm whitespace-pre-wrap ${m.role==='user'?'bg-primary text-white':'bg-surface border border-surface-border'}`}>{m.text}{m.followUps?.map((f:string)=><button key={f} onClick={()=>ask(f)} className="block mt-1 text-xs text-primary underline text-start">{f}</button>)}</div></div>)}
+     {msgs.map((m,i)=><div key={i} className={m.role==='user'?'flex justify-start':'flex justify-end'}><div className={`max-w-[88%] rounded-2xl px-3 py-2 text-sm whitespace-pre-wrap ${m.role==='user'?'bg-primary text-white':'bg-surface border border-surface-border'}`}>{m.text}{m.draft&&<span className="block mt-2 rounded-xl bg-background border border-surface-border p-2"><b className="block text-xs mb-1">{m.draft.title}</b><span className="whitespace-pre-wrap text-[13px]">{m.draft.text}</span><button onClick={()=>navigator.clipboard?.writeText(m.draft.text)} className="mt-2 h-8 px-3 rounded-lg bg-primary text-white text-xs font-bold inline-flex items-center gap-1"><Copy className="w-3.5 h-3.5"/>انسخ المسودة</button></span>}{m.followUps?.map((f:string)=><button key={f} onClick={()=>ask(f)} className="block mt-1 text-xs text-primary underline text-start">{f}</button>)}</div></div>)}
      {busy&&<p className="text-sm text-text-muted animate-pulse">بيفكر…</p>}
-     {pending&&<div className="rounded-2xl border-2 border-primary p-3 bg-surface"><p className="font-bold text-sm">أنفذ ده؟</p><p className="text-sm">{(pending as any).label||pending.type}</p><div className="flex gap-1 mt-2"><button onClick={execute} className="flex-1 h-9 rounded-xl bg-primary text-white font-bold flex items-center justify-center gap-1"><Check className="w-4 h-4"/>نفذ</button><button onClick={()=>setPending(null)} className="flex-1 h-9 rounded-xl border border-surface-border font-bold flex items-center justify-center gap-1"><X className="w-4 h-4"/>لأ</button></div></div>}
+     {transfers.length>0&&<div className="space-y-1">{summarizeDetectedTransfers(transfers,app.students||[]).map((l,i)=>{const t=transfers[i];return <div key={l.id} className="rounded-2xl border-2 border-primary p-3 bg-surface"><p className="text-sm">{l.text}</p><div className="flex gap-1 mt-2">{l.canConfirm&&<button disabled={busy} onClick={()=>confirmTransfer(t)} className="flex-1 h-9 rounded-xl bg-primary text-white font-bold flex items-center justify-center gap-1 disabled:opacity-50"><Check className="w-4 h-4"/>سجل الدفع</button>}<button disabled={busy} onClick={()=>dismissTransfer(t)} className="flex-1 h-9 rounded-xl border border-surface-border font-bold flex items-center justify-center gap-1 disabled:opacity-50"><X className="w-4 h-4"/>تجاهل</button></div>{!l.canConfirm&&<p className="text-[11px] text-text-muted mt-1">اختيار الطالب أو مراجعة الباقي من كارت كشف الدفع في المالية.</p>}</div>;})}</div>}
+     {pendingSet&&<div className="rounded-2xl border-2 border-primary p-3 bg-surface"><p className="font-bold text-sm">أحفظ مجموعة «{pendingSet.title||'من الصور'}»؟</p><div className="flex gap-1 mt-2"><button onClick={()=>{app.saveLernstudioSet(pendingSet);save([...msgs,{role:'assistant',text:`تمام، حفظت مجموعة «${pendingSet.title||''}» في مجموعاتك.`}]);setPendingSet(null);}} className="flex-1 h-9 rounded-xl bg-primary text-white font-bold flex items-center justify-center gap-1"><Check className="w-4 h-4"/>احفظ</button><button onClick={()=>setPendingSet(null)} className="flex-1 h-9 rounded-xl border border-surface-border font-bold flex items-center justify-center gap-1"><X className="w-4 h-4"/>لأ</button></div></div>}
+     {pending&&<div className="rounded-2xl border-2 border-primary p-3 bg-surface"><p className="font-bold text-sm">أنفذ دول؟</p>{pending.map((a:any,i:number)=><p key={i} className="text-sm">{i+1}. {a.label||a.type}</p>)}<div className="flex gap-1 mt-2"><button onClick={execute} className="flex-1 h-9 rounded-xl bg-primary text-white font-bold flex items-center justify-center gap-1"><Check className="w-4 h-4"/>نفذ</button><button onClick={()=>setPending(null)} className="flex-1 h-9 rounded-xl border border-surface-border font-bold flex items-center justify-center gap-1"><X className="w-4 h-4"/>لأ</button></div></div>}
     </div>
+    {images.length>0&&<div className="shrink-0 flex gap-1 px-2 pt-2 bg-surface">{images.map((im:any,i:number)=><span key={i} className="relative"><img src={im.dataUrl} alt="" className="w-12 h-12 rounded-lg object-cover border border-surface-border"/><button onClick={()=>setImages(images.filter((_:any,j:number)=>j!==i))} aria-label="شيل الصورة" className="absolute -top-1 -start-1 w-5 h-5 rounded-full bg-primary text-white flex items-center justify-center"><X className="w-3 h-3"/></button></span>)}</div>}
     <div className="shrink-0 flex gap-1 p-2 pb-[calc(0.5rem+env(safe-area-inset-bottom,0px))] border-t border-surface-border bg-surface">
-     <input value={input} onChange={e=>setInput(e.target.value)} onKeyDown={e=>e.key==='Enter'&&ask(input)} placeholder="اسأل أو اطلب أي حاجة…" className="flex-1 min-w-0 h-11 rounded-2xl bg-background border border-surface-border px-3 text-sm outline-none"/>
+     <input ref={fileRef} type="file" accept="image/jpeg,image/png,image/webp" multiple className="hidden" onChange={async e=>{const files=Array.from(e.target.files||[]).slice(0,6-images.length);e.target.value='';if(!files.length)return;try{const {inputs,errors}=await preparePageImagesForExtraction(files,images.length+1);setImages([...images,...inputs].slice(0,6));if(errors.length)save([...msgs,{role:'assistant',text:errors.join(' ')}]);}catch{save([...msgs,{role:'assistant',text:'تعذرت قراءة الصور.'}]);}}}/>
+     <button onClick={()=>fileRef.current?.click()} aria-label="ارفع صور" title="ارفع صور واعمل منها مجموعة" className="w-11 h-11 shrink-0 rounded-2xl border border-surface-border flex items-center justify-center"><ImagePlus className="w-5 h-5"/></button>
+     <input value={input} onChange={e=>setInput(e.target.value)} onKeyDown={e=>e.key==='Enter'&&ask(input)} placeholder={images.length?'اكتب عنوان المجموعة أو ابعت على طول…':'اسأل أو اطلب أي حاجة…'} className="flex-1 min-w-0 h-11 rounded-2xl bg-background border border-surface-border px-3 text-sm outline-none"/>
      <button onClick={()=>ask(input)} disabled={busy} aria-label="إرسال" className="w-11 h-11 shrink-0 rounded-2xl bg-primary text-white flex items-center justify-center disabled:opacity-50"><Send className="w-5 h-5 -scale-x-100"/></button>
     </div>
    </div>

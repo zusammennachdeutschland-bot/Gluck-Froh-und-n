@@ -6,6 +6,7 @@ import { StudentProfileModal } from './StudentProfileModal';
 import { GroupProfileModal } from './GroupProfileModal';
 import { Student, Group, Lesson, PaymentRecord } from '../types';
 import { storage } from '../services/storageService';
+import { LESSON_DELETION_AUDIT_KEY, lessonDeletionReasonLabel, LessonDeletionAuditEntry } from '../utils/lessonDeletionAudit';
 import { 
   X, CheckCircle2, AlertTriangle, AlertCircle, ChevronRight, Activity, 
   Video, MapPin, RefreshCw, Trash2, Eye, Database, ShieldCheck, 
@@ -81,6 +82,10 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
   const [migrationRetryBusy, setMigrationRetryBusy] = useState(false);
   const [migrationRetryMsg, setMigrationRetryMsg] = useState<string | null>(null);
   const [migrationRawShown, setMigrationRawShown] = useState<Record<string, string | null>>({});
+  // 2026-12-19: lesson deletion audit — pull-refresh restored 5
+  // standing lessons and the teacher asked why they were deleted.
+  // The audit log existed but had no reader anywhere.
+  const [deletionAudit, setDeletionAudit] = useState<LessonDeletionAuditEntry[]>([]);
 
   // Interactive Modals
   const [viewCategory, setViewCategory] = useState<OrphanCategoryType | null>(null);
@@ -248,6 +253,18 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
     return () => {
       cancelled = true;
     };
+  }, []);
+
+  // Lesson deletion audit: who/what removed each lesson, newest first.
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const raw = await storage.getItem(LESSON_DELETION_AUDIT_KEY);
+        if (!cancelled && Array.isArray(raw)) setDeletionAudit(raw as LessonDeletionAuditEntry[]);
+      } catch {}
+    })();
+    return () => { cancelled = true; };
   }, []);
 
   // N24 (review 2026-12-07): load the failed-migration keys list so the
@@ -1106,6 +1123,43 @@ export const DataHealthCenterModal: React.FC<DataHealthCenterModalProps> = ({ on
                     </div>
                   ))}
                 </div>
+              </div>
+            )}
+          </div>
+
+          {/* SECTION: Lesson deletion audit (2026-12-19) */}
+          <div className="pt-4 border-t border-surface-border space-y-3">
+            <div className="flex items-center gap-2">
+              <Trash2 className="w-4 h-4 text-text-muted" />
+              <h3 className="font-extrabold text-xs uppercase tracking-wider text-text-muted">
+                {_t('سجل حذف الحصص — ليه الحصة اتحذفت؟', 'Lesson deletion log — why was a lesson deleted?', 'Löschprotokoll — warum wurde eine Lektion gelöscht?')}
+              </h3>
+            </div>
+            {deletionAudit.length === 0 ? (
+              <div className="p-2.5 bg-surface-hover/50 rounded-lg text-xs text-text-muted">
+                {_t('مفيش أي حذف مسجل على الجهاز دا لحد دلوقتي. من هنا ورايح كل حذف حصة (تلقائي أو يدوي) هيتسجل هنا بسببه ووقته.', 'No lesson deletion recorded on this device yet. From now on every lesson deletion (automatic or manual) is recorded here with its reason and time.', 'Noch keine Löschung auf diesem Gerät aufgezeichnet. Ab jetzt wird jede Löschung hier mit Grund und Zeit aufgezeichnet.')}
+              </div>
+            ) : (
+              <div className="space-y-1.5">
+                {deletionAudit.slice(0, 30).map((entry, idx) => (
+                  <div key={`${entry.lessonId}-${entry.at}-${idx}`} className="p-2.5 bg-surface-hover/50 rounded-lg text-xs space-y-0.5">
+                    <div className="font-bold text-text-main">
+                      {[entry.groupName || entry.studentName, entry.date, entry.time].filter(Boolean).join(' · ') || entry.lessonId}
+                    </div>
+                    <div className={entry.reason === 'pull-refresh-restored' ? 'text-emerald-600 dark:text-emerald-400 font-semibold' : 'text-rose-600 dark:text-rose-400 font-semibold'}>
+                      {lessonDeletionReasonLabel(entry.reason, language)}
+                    </div>
+                    <div className="text-text-muted">
+                      {entry.at ? new Date(entry.at).toLocaleString() : ''}
+                      {entry.status ? ` · ${entry.status}` : ''}
+                    </div>
+                  </div>
+                ))}
+                {deletionAudit.length > 30 && (
+                  <div className="text-xs text-text-muted">
+                    {_t(`و${deletionAudit.length - 30} سجل أقدم من كده`, `Plus ${deletionAudit.length - 30} older entries`, `Plus ${deletionAudit.length - 30} ältere Einträge`)}
+                  </div>
+                )}
               </div>
             )}
           </div>

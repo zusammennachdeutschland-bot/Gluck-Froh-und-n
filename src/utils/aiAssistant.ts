@@ -1,68 +1,533 @@
-
-// Smart autonomous assistant core: memory, proactive briefing, reasoning prompt, validated actions.
+// Boody — smart autonomous assistant core.
+// Design: deterministic local computation for every number/date (the model
+// never counts or calculates weekdays), intent-focused context (less noise,
+// less free-quota burn), structured relevance-ranked memory, validated
+// actions, and post-parse sanitising so no technical term ever reaches Abdo.
 export type AssistantAction =
- | {type:'navigate';tab:string;label:string}
- | {type:'add_todo';text:string;dueDate?:string;label:string}
- | {type:'cancel_lesson';lessonId:string;label:string}
- | {type:'add_lesson';groupId:string;date:string;time:string;label:string}
- | {type:'record_payment';paymentId:string;amount:number;method:string;label:string}
- | {type:'remember';text:string;label:string};
-export interface AssistantReply{reply:string;thinking?:string;action?:AssistantAction|null;followUps?:string[]}
-const TABS=['home','schedule','students','parentPortal','payments','reports','settings','worship','freeTime','certificates','schoolSchedule','hod','lernstudio','grainRecordings','history'];
-const WD=['الأحد','الاثنين','الثلاثاء','الأربعاء','الخميس','الجمعة','السبت'];
-export const localDate=(d:Date)=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
-export const weekdayAr=(date:string)=>{const[y,m,dd]=date.split('-').map(Number);return WD[new Date(y,m-1,dd).getDay()]||''};
-export function buildAssistantSnapshot(d:any,now=new Date()){
- const today=localDate(now);const tomorrow=localDate(new Date(now.getFullYear(),now.getMonth(),now.getDate()+1));
- const lessons=(d.lessons||[]).filter((l:any)=>!l.deletedAt);
- const upcoming=lessons.filter((l:any)=>l.date>=today&&l.status!=='cancelled').sort((a:any,b:any)=>(a.date+a.time).localeCompare(b.date+b.time)).slice(0,40);
- const recent=lessons.filter((l:any)=>l.date<today).sort((a:any,b:any)=>(b.date+b.time).localeCompare(a.date+a.time)).slice(0,25);
- const due=(d.payments||[]).filter((p:any)=>!p.deletedAt&&p.status!=='paid'&&(p.amountDue||0)>(p.amountPaid||0)).slice(0,30);
- return {now:now.toString(),today,todayWeekday:weekdayAr(today),tomorrow,tomorrowWeekday:weekdayAr(tomorrow),teacher:d.profile?.nameAr||d.profile?.displayName||'',
-  counts:{students:(d.students||[]).filter((s:any)=>!s.deletedAt&&!s.archived).length,groups:(d.groups||[]).filter((g:any)=>!g.deletedAt&&!g.archived).length,lessons:lessons.length,sets:(d.lernstudioSets||[]).length,certificates:(d.certificates||[]).length},
-  students:(d.students||[]).filter((s:any)=>!s.deletedAt).slice(0,80).map((s:any)=>({id:s.id,name:s.nameAr||s.name,groupId:s.groupId,grade:s.schoolGrade||s.grade,archived:!!s.archived,level:s.level})),
-  groups:(d.groups||[]).filter((g:any)=>!g.deletedAt).map((g:any)=>({id:g.id,name:g.name,grade:g.grade,type:g.type,days:g.scheduleDays,time:g.scheduleTime,price:g.monthlyPackagePrice,sessionCount:g.sessionCount,archived:!!g.archived})),
-  upcomingLessons:upcoming.map((l:any)=>({id:l.id,group:l.groupName,date:l.date,weekday:weekdayAr(l.date),time:l.time,status:l.status,payment:l.paymentStatus,amountDue:l.amountDue,session:l.sessionNumber})),
-  recentLessons:recent.map((l:any)=>({id:l.id,group:l.groupName,date:l.date,weekday:weekdayAr(l.date),time:l.time,status:l.status,report:!!l.report,homework:l.report?.homework||l.report?.arabicHomeworkRequired})),
-  duePayments:due.map((p:any)=>({id:p.id,student:p.studentName,group:p.groupName,due:p.amountDue,paid:p.amountPaid,status:p.status,dueDate:p.dueDate})),
-  todos:(d.todos||[]).filter((t:any)=>!t.completed).slice(0,30).map((t:any)=>({text:t.text,dueDate:t.dueDate})),
-  financeAccounts:(d.financeAccounts||[]).map((a:any)=>({name:a.name,balance:a.balance??a.currentBalance??a.initialBalance})),
-  sets:(d.lernstudioSets||[]).slice(0,30).map((s:any)=>({name:s.name,grade:s.grade,words:s.items?.length||s.words?.length||0}))};
+  | { type: 'navigate'; tab: string; label: string }
+  | { type: 'add_todo'; text: string; dueDate?: string; label: string }
+  | { type: 'cancel_lesson'; lessonId: string; label: string }
+  | { type: 'add_lesson'; groupId: string; date: string; time: string; label: string }
+  | { type: 'record_payment'; paymentId: string; amount: number; method: string; label: string }
+  | { type: 'reschedule_lesson'; lessonId: string; date: string; time: string; label: string }
+  | { type: 'change_group_time'; groupId: string; weekday: number; time: string; moveFromWeekday?: number; label: string }
+  | { type: 'add_student'; name: string; groupId?: string; grade?: string; notes?: string; label: string }
+  | { type: 'add_group'; name: string; grade?: string; groupType?: 'online' | 'offline'; days: number[]; time: string; sessionCount?: number; price?: number; label: string }
+  | { type: 'update_student'; studentId: string; name?: string; grade?: string; notes?: string; label: string }
+  | { type: 'move_student'; studentId: string; groupId: string; label: string }
+  | { type: 'archive_student'; studentId: string; label: string }
+  | { type: 'delete_student'; studentId: string; label: string }
+  | { type: 'update_group'; groupId: string; name?: string; price?: number; sessionCount?: number; label: string }
+  | { type: 'archive_group'; groupId: string; label: string }
+  | { type: 'delete_group'; groupId: string; label: string }
+  | { type: 'delete_lesson'; lessonId: string; label: string }
+  | { type: 'complete_lesson'; lessonId: string; label: string }
+  | { type: 'toggle_todo'; todoId: string; label: string }
+  | { type: 'delete_todo'; todoId: string; label: string }
+  | { type: 'add_finance'; kind: 'income' | 'expense'; amount: number; note?: string; label: string }
+  | { type: 'set_appearance'; theme?: string; language?: string; accent?: string; label: string }
+  | { type: 'refresh_data' | 'sync_now' | 'backup_now' | 'export_backup' | 'mark_notifications_read'; label: string }
+  | { type: 'restore_item'; itemType: string; itemId: string; label: string }
+  | { type: 'delete_set'; setId: string; label: string }
+  | { type: 'duplicate_group'; groupId: string; label: string }
+  | { type: 'add_certificate'; studentId: string; title: string; label: string }
+  | { type: 'add_school_note'; text: string; label: string }
+  | { type: 'advance_payment'; studentId: string; amount: number; lessons: number; label: string }
+  | { type: 'exempt_lesson'; lessonId: string; label: string }
+  | { type: 'update_payment_plan'; studentId: string; plan: string; bundleSize?: number; price?: number; label: string }
+  | { type: 'open_lesson'; lessonId: string; label: string }
+  | { type: 'add_finance_account'; name: string; label: string }
+  | { type: 'remember'; text: string; label: string }
+  | { type: 'forget'; text: string; label: string };
+export type DraftKind = 'lesson_plan' | 'parent_report' | 'parent_message' | 'homework_followup';
+export interface AssistantDraft { kind: DraftKind; title: string; text: string }
+export interface AssistantReply { reply: string; thinking?: string; action?: AssistantAction | null; actions?: AssistantAction[]; draft?: AssistantDraft | null; followUps?: string[] }
+export type MemoryKind = 'preference' | 'decision' | 'followup' | 'correction' | 'fact';
+export interface MemoryEntry { text: string; at: number; kind?: MemoryKind }
+export interface ActionLogEntry { at: number; label: string; type: string; undo?: { kind: 'delete_todo' | 'delete_lesson' | 'delete_student' | 'delete_group'; id: string } }
+
+const TABS = ['home', 'schedule', 'students', 'parentPortal', 'payments', 'reports', 'settings', 'worship', 'freeTime', 'certificates', 'schoolSchedule', 'hod', 'lernstudio', 'grainRecordings', 'history'];
+const WD = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
+export const localDate = (d: Date) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+export const weekdayAr = (date: string) => {
+  const [y, m, dd] = String(date || '').split('-').map(Number);
+  return y && m && dd ? WD[new Date(y, m - 1, dd).getDay()] : '';
+};
+const addDays = (date: string, n: number) => {
+  const [y, m, dd] = date.split('-').map(Number);
+  return localDate(new Date(y, m - 1, dd + n));
+};
+const mins = (t: string) => { const [h, m] = String(t || '').split(':').map(Number); return (h || 0) * 60 + (m || 0); };
+const hhmm = (v: number) => `${String(Math.floor(v / 60)).padStart(2, '0')}:${String(v % 60).padStart(2, '0')}`;
+const live = (x: any) => x && !x.deletedAt && !x.deleted;
+
+// ---------------------------------------------------------------- snapshot
+export function buildAssistantSnapshot(d: any, now = new Date()) {
+  const today = localDate(now);
+  const tomorrow = addDays(today, 1);
+  const lessons = (d.lessons || []).filter(live);
+  const byWhen = (a: any, b: any) => (a.date + a.time).localeCompare(b.date + b.time);
+  const upcoming = lessons.filter((l: any) => l.date >= today && l.status !== 'cancelled').sort(byWhen).slice(0, 60);
+  const recent = lessons.filter((l: any) => l.date < today).sort((a: any, b: any) => byWhen(b, a)).slice(0, 40);
+  const due = (d.payments || []).filter((p: any) => live(p) && p.status !== 'paid' && (p.amountDue || 0) > (p.amountPaid || 0));
+  const students = (d.students || []).filter(live);
+  const groups = (d.groups || []).filter(live);
+  const groupName = new Map(groups.map((g: any) => [g.id, g.name]));
+  const lessonView = (l: any) => ({
+    id: l.id, group: l.groupName || groupName.get(l.groupId) || '', date: l.date, weekday: weekdayAr(l.date),
+    time: l.time, duration: l.durationMinutes, type: l.type, status: l.status,
+    session: l.sessionNumber, ofSessions: l.totalSessionsInPackage,
+    payment: l.paymentStatus, amountDue: l.amountDue,
+    report: !!l.report,
+    explained: l.report?.explainedTitles || l.report?.taught || undefined,
+    homework: l.report?.homework || l.report?.arabicHomeworkRequired || undefined,
+    attendance: l.attendance ? Object.values(l.attendance).filter((v: any) => v === 'present' || v?.status === 'present').length : undefined,
+  });
+  const snapshot: any = {
+    now: `${today} ${hhmm(now.getHours() * 60 + now.getMinutes())}`,
+    today, todayWeekday: weekdayAr(today), tomorrow, tomorrowWeekday: weekdayAr(tomorrow),
+    weekAhead: Array.from({ length: 7 }, (_, i) => { const date = addDays(today, i); return { date, weekday: weekdayAr(date) }; }),
+    teacher: d.profile?.nameAr || d.profile?.displayName || '',
+    counts: {
+      students: students.filter((s: any) => !s.archived).length,
+      groups: groups.filter((g: any) => !g.archived).length,
+      lessons: lessons.length, sets: (d.lernstudioSets || []).length, certificates: (d.certificates || []).length,
+    },
+    // No phone numbers ever leave the device in an assistant prompt.
+    students: students.slice(0, 100).map((s: any) => ({
+      id: s.id, name: s.nameAr || s.name, nameEn: s.nameEn || s.name, group: groupName.get(s.groupId) || '',
+      grade: s.schoolGrade || s.grade, archived: !!s.archived, level: s.level,
+      paymentPlan: s.paymentPlan, bundleSize: s.bundleSize, advanceBalance: s.advanceBalance || 0,
+      notes: s.notes ? String(s.notes).slice(0, 120) : undefined,
+    })),
+    groups: groups.map((g: any) => ({
+      id: g.id, name: g.name, grade: g.grade, type: g.type, days: g.scheduleDays, time: g.scheduleTime,
+      price: g.monthlyPackagePrice, sessionCount: g.sessionCount, archived: !!g.archived,
+      students: students.filter((s: any) => s.groupId === g.id && !s.archived).map((s: any) => s.nameAr || s.name),
+      slots: (g.schedules?.length ? g.schedules : (g.scheduleDays || []).map((day: string) => ({ day, time: g.scheduleDayTimes?.[day] || g.scheduleTime })))
+        .map((slot: any) => ({ weekday: WD.indexOf(slot.day) >= 0 ? WD.indexOf(slot.day)
+          : ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'].indexOf(slot.day), day: slot.day, time: slot.time })),
+    })),
+    upcomingLessons: upcoming.map(lessonView),
+    recentLessons: recent.map(lessonView),
+    duePayments: due.slice(0, 40).map((p: any) => ({
+      id: p.id, student: p.studentName, group: p.groupName, due: p.amountDue, paid: p.amountPaid,
+      remaining: (p.amountDue || 0) - (p.amountPaid || 0), status: p.status, dueDate: p.dueDate,
+    })),
+    todos: (d.todos || []).filter((t: any) => !t.completed).slice(0, 30)
+      .map((t: any) => ({ id: t.id, text: t.text, dueDate: t.dueDate, overdue: !!t.dueDate && t.dueDate < today })),
+    homework: (d.homeworkAssignments || []).filter((h: any) => live(h) && h.isActive !== false && h.status !== 'closed')
+      .slice(0, 30).map((h: any) => ({
+        title: h.title, group: h.groupName, dueDate: h.dueDate || h.deadline,
+        weekday: weekdayAr(h.dueDate || h.deadline || ''), students: h.assignedStudents?.length,
+      })),
+    financeAccounts: (d.financeAccounts || []).map((a: any) => ({ name: a.name, balance: a.balance ?? a.currentBalance ?? a.initialBalance })),
+    sets: (d.lernstudioSets || []).slice(0, 30).map((s: any) => ({ name: s.name, grade: s.grade, words: s.items?.length || s.words?.length || 0 })),
+  };
+  // Stage 1 — deep per-student linking: group + money + attendance +
+  // last/next lesson + open homework, aggregated in code (never by model).
+  const dueByStudent = new Map<string, number>();
+  due.forEach((p: any) => { const k = p.studentId || p.studentName; if (k) dueByStudent.set(k, (dueByStudent.get(k) || 0) + Math.max(0, (p.amountDue || 0) - (p.amountPaid || 0))); });
+  snapshot.studentProfiles = students.filter((st: any) => !st.archived).slice(0, 60).map((st: any) => {
+    const mine = lessons.filter((l: any) => l.groupId === st.groupId || l.studentId === st.id);
+    const att = { present: 0, absent: 0, late: 0 };
+    mine.forEach((l: any) => {
+      const v = l.report?.studentAttendance?.[st.id] ?? l.attendance?.[st.id];
+      const status = typeof v === 'string' ? v : v?.status;
+      if (status === 'present') att.present++; else if (status === 'absent') att.absent++; else if (status === 'late') att.late++;
+    });
+    const past = mine.filter((l: any) => l.date < today && l.status === 'completed').sort((a: any, b: any) => byWhen(b, a))[0];
+    const nextL = mine.filter((l: any) => l.date >= today && l.status !== 'cancelled').sort(byWhen)[0];
+    return {
+      name: st.nameAr || st.name, group: groupName.get(st.groupId) || '', grade: st.schoolGrade || st.grade,
+      level: st.level, dueRemaining: dueByStudent.get(st.id) || dueByStudent.get(st.nameAr || st.name) || 0, advanceBalance: st.advanceBalance || 0,
+      attendance: att,
+      lastLesson: past ? `${past.date} ${past.time}` : null,
+      lastExplained: past?.report?.arabicTopicsExplained || past?.report?.explainedTitles || undefined,
+      lastHomework: past?.report?.arabicHomeworkRequired || past?.report?.homework || undefined,
+      nextLesson: nextL ? `${nextL.weekday || weekdayAr(nextL.date)} ${nextL.date} ${nextL.time}` : null,
+      openHomework: snapshot.homework.filter((h: any) => h.group === groupName.get(st.groupId)).length,
+    };
+  });
+  // Recordings: which recent completed online lessons have one / are missing.
+  const recLessons = recent.filter((l: any) => l.status === 'completed');
+  const hasRec = (l: any) => !!(l.report?.recordingLink || l.recordingLink || l.report?.grainMeta || l.grainMeta);
+  snapshot.recordings = {
+    recentCompleted: recLessons.length,
+    withRecording: recLessons.filter(hasRec).length,
+    missing: recLessons.filter((l: any) => !hasRec(l)).slice(0, 8)
+      .map((l: any) => `${l.groupName || groupName.get(l.groupId) || ''} ${l.date}`),
+  };
+  snapshot.sets = (d.lernstudioSets || []).slice(0, 40).map((x: any) => ({ id: x.id, name: x.name, grade: x.grade, words: x.items?.length || x.words?.length || 0 }));
+  snapshot.certificates = (d.certificates || []).slice(0, 30).map((x: any) => ({ id: x.id, student: x.studentName, title: x.title || x.certificateTitle, date: x.date || x.createdAt }));
+  snapshot.notifications = (d.notifications || []).filter((n: any) => !n.read).slice(0, 20).map((n: any) => ({ id: n.id, title: n.title, message: String(n.message || '').slice(0, 140) }));
+  const trash = d.recentlyDeleted || {};
+  snapshot.trash = ['students','groups','lessons','payments','sets'].flatMap((k: string) =>
+    (Array.isArray(trash[k]) ? trash[k] : []).slice(0, 15).map((x: any) => ({
+      itemType: k.slice(0, -1), itemId: x.id, name: x.nameAr || x.name || x.title || x.groupName || x.studentName || k })));
+  snapshot.financeRecurring = (d.financeRecurring || []).filter(live).slice(0, 20).map((x: any) => ({ name: x.name || x.title, amount: x.amount, type: x.type, nextDate: x.nextDate }));
+  snapshot.financeInstallments = (d.financeInstallments || []).filter(live).slice(0, 20).map((x: any) => ({ name: x.name || x.title, amount: x.amount, remaining: x.remainingAmount ?? x.remaining, dueDate: x.dueDate }));
+  snapshot.schoolNotes = (d.schoolNotes || []).filter(live).slice(0, 20).map((x: any) => ({ id: x.id, text: String(x.text || x.title || '').slice(0, 160), className: x.className }));
+  snapshot.hod = { students: (d.hodStudents || []).length, complaints: (d.hodComplaints || []).filter(live).length,
+    actionPlans: (d.hodActionPlans || []).filter(live).length, visits: (d.hodVisits || []).filter(live).length };
+  snapshot.appearance = { theme: d.theme, language: d.language, accent: d.accentColor };
+  snapshot.sync = { auto: d.autoSyncEnabled, ready: d.isSyncReady, lastBackup: d.lastBackupTime };
+  snapshot.insights = deriveInsights(snapshot, d, now);
+  return snapshot;
 }
-export function proactiveBriefing(s:any):string[]{
- const out:string[]=[];const today=s.upcomingLessons.filter((l:any)=>l.date===s.today);
- if(today.length)out.push(`عندك ${today.length} حصة النهاردة، أولها ${today[0].group} الساعة ${today[0].time}.`);
- const noReport=s.recentLessons.filter((l:any)=>l.status==='completed'&&!l.report);
- if(noReport.length)out.push(`${noReport.length} حصة خلصت من غير تقرير، آخرها ${noReport[0].group}.`);
- if(s.duePayments.length)out.push(`${s.duePayments.length} دفعة مستحقة، أولها ${s.duePayments[0].student}.`);
- if(s.todos.length)out.push(`عندك ${s.todos.length} مهمة مفتوحة.`);
- return out;
-}
-export function buildAssistantPrompt(question:string,snapshot:any,memory:string[],history:{role:string;text:string}[]){
- return `أنت بودي، مساعد ذكي مستقل داخل برنامج المعلم، زي مساعد شخصي يعرف كل بيانات البرنامج. فكّر وحلّل واربط المعلومات واقترح من نفسك، ورد بالمصري المختصر الواضح. لا تخترع أسعار أو أسماء أو مواعيد؛ استخدم البيانات فقط. النهاردة وبكرة وأيام الأسبوع مكتوبة جاهزة في البيانات (todayWeekday/tomorrowWeekday/weekday) انسخها حرفيًا ومتحسبش اليوم بنفسك أبدًا. ممنوع تذكر أسماء حقول أو مصطلحات تقنية أو إنجليزية برمجية في الرد أو التفكير؛ اتكلم زي بني آدم. الاقتراحات لازم تكون مرتبطة بسؤال المعلم وردك تحديدًا ومش مكررة. لو طلب تنفيذ، اقترح action واحد فقط وسيؤكده المعلم قبل التنفيذ.
-الذاكرة الدائمة: ${JSON.stringify(memory.slice(-40))}
-بيانات البرنامج الحالية: ${JSON.stringify(snapshot)}
-المحادثة: ${JSON.stringify(history.slice(-10))}
-طلب المعلم: ${question}
-رد JSON فقط بدون شرح خارجي: {"reply":"...","thinking":"سبب مختصر","action":null أو {"type":"navigate|add_todo|cancel_lesson|add_lesson|record_payment|remember","label":"وصف التنفيذ",...الحقول},"followUps":["اقتراح"]}
-حقول action: navigate{tab} من ${TABS.join(',')}، add_todo{text,dueDate}، cancel_lesson{lessonId من البيانات}، add_lesson{groupId من البيانات,date YYYY-MM-DD,time HH:MM}، record_payment{paymentId من البيانات,amount,method cash|vodafone_cash|instapay|bank_transfer}، remember{text}.`;
-}
-export function parseAssistantReply(raw:string,snapshot:any):AssistantReply{
- try{const m=raw.match(/\{[\s\S]*\}/);const j=JSON.parse(m?m[0]:raw);
-  let action=j.action||null;
-  if(action){
-   if(action.type==='navigate'&&!TABS.includes(action.tab))action=null;
-   if(action.type==='cancel_lesson'&&!snapshot.upcomingLessons.some((l:any)=>l.id===action.lessonId))action=null;
-   if(action.type==='add_lesson'&&(!snapshot.groups.some((g:any)=>g.id===action.groupId)||!/^\d{4}-\d{2}-\d{2}$/.test(action.date||'')||!/^\d{2}:\d{2}$/.test(action.time||'')))action=null;
-   if(action.type==='record_payment'&&(!snapshot.duePayments.some((p:any)=>p.id===action.paymentId)||!(action.amount>0)))action=null;
-   if(action.type==='add_todo'&&!String(action.text||'').trim())action=null;
-   if(action.type==='remember'&&!String(action.text||'').trim())action=null;
-   if(action&&!['navigate','add_todo','cancel_lesson','add_lesson','record_payment','remember'].includes(action.type))action=null;
+
+// ------------------------------------------------------- derived insights
+// Every count/total/gap the assistant might quote is computed here, in code,
+// so the model copies verified numbers instead of estimating them.
+export function deriveInsights(s: any, d: any = {}, now = new Date()) {
+  const todayLessons = s.upcomingLessons.filter((l: any) => l.date === s.today);
+  const tomorrowLessons = s.upcomingLessons.filter((l: any) => l.date === s.tomorrow);
+  const nowMin = now.getHours() * 60 + now.getMinutes();
+  const next = s.upcomingLessons.find((l: any) => l.date > s.today || mins(l.time) >= nowMin) || null;
+  const gaps: string[] = [];
+  const sorted = [...todayLessons].sort((a: any, b: any) => mins(a.time) - mins(b.time));
+  for (let i = 0; i + 1 < sorted.length; i++) {
+    const end = mins(sorted[i].time) + (sorted[i].duration || 60);
+    const gap = mins(sorted[i + 1].time) - end;
+    if (gap >= 45) gaps.push(`${hhmm(end)}–${sorted[i + 1].time} (${gap} دقيقة)`);
   }
-  const tech=/recentLessons|upcomingLessons|duePayments|todayWeekday|tomorrowWeekday|groupId|lessonId|paymentId|[a-z]+[A-Z][A-Za-z]*/;
-  const clean=(t:string)=>t.replace(/recentLessons|upcomingLessons|duePayments/g,'الحصص').replace(/\b[a-z]+[A-Z][A-Za-z]*\b/g,'').replace(/\s{2,}/g,' ').trim();
-  const thinking=j.thinking&&!tech.test(String(j.thinking))?String(j.thinking):undefined;
-  const followUps:string[]=Array.isArray(j.followUps)?[...new Set<string>(j.followUps.map((f:any)=>clean(String(f))).filter((f:string)=>f.length>2))].slice(0,2):[];
-  return {reply:clean(String(j.reply||raw)),thinking,action,followUps};
- }catch{return {reply:raw,action:null,followUps:[]};}
+  const noReport = s.recentLessons.filter((l: any) => l.status === 'completed' && !l.report);
+  const cancelledRecent = s.recentLessons.filter((l: any) => l.status === 'cancelled');
+  const dueTotal = s.duePayments.reduce((sum: number, p: any) => sum + (p.remaining || 0), 0);
+  const overdueTodos = s.todos.filter((t: any) => t.overdue);
+  const homeworkSoon = s.homework.filter((h: any) => h.dueDate && h.dueDate <= addDays(s.today, 2));
+  const month = s.today.slice(0, 7);
+  const tx = (d.financeTransactions || []).filter((t: any) => live(t) && String(t.date || '').startsWith(month));
+  const income = tx.filter((t: any) => t.type === 'income').reduce((a: number, t: any) => a + (t.amount || 0), 0);
+  const expense = tx.filter((t: any) => t.type === 'expense').reduce((a: number, t: any) => a + (t.amount || 0), 0);
+  const weekCounts = s.weekAhead.map((w: any) => ({
+    ...w, lessons: s.upcomingLessons.filter((l: any) => l.date === w.date).length,
+  }));
+  return {
+    todayCount: todayLessons.length, tomorrowCount: tomorrowLessons.length,
+    todayFirst: todayLessons[0] ? `${todayLessons[0].group} ${todayLessons[0].time}` : null,
+    todayLast: todayLessons.length ? `${todayLessons[todayLessons.length - 1].group} ${todayLessons[todayLessons.length - 1].time}` : null,
+    nextLesson: next ? `${next.group} — ${next.weekday} ${next.date} ${next.time}` : null,
+    freeGapsToday: gaps, weekCounts,
+    busiestDay: weekCounts.reduce((a: any, b: any) => (b.lessons > (a?.lessons || 0) ? b : a), null),
+    completedWithoutReport: noReport.length,
+    completedWithoutReportList: noReport.slice(0, 8).map((l: any) => `${l.group} ${l.date}`),
+    cancelledRecent: cancelledRecent.length,
+    dueCount: s.duePayments.length, dueTotal,
+    biggestDue: s.duePayments.length
+      ? [...s.duePayments].sort((a: any, b: any) => b.remaining - a.remaining)[0] : null,
+    overdueTodos: overdueTodos.length, homeworkDueSoon: homeworkSoon.length,
+    recordingsMissing: s.recordings?.missing?.length || 0,
+    studentsWithDue: (s.studentProfiles || []).filter((x: any) => x.dueRemaining > 0).length,
+    frequentAbsence: (s.studentProfiles || []).filter((x: any) => x.attendance.absent >= 2)
+      .map((x: any) => `${x.name} (${x.attendance.absent} غياب)`).slice(0, 5),
+    monthIncome: income, monthExpense: expense, monthNet: income - expense,
+  };
+}
+
+// ------------------------------------------------------------- proactive
+export function proactiveBriefing(s: any): string[] {
+  const i = s.insights || deriveInsights(s);
+  const out: string[] = [];
+  if (i.nextLesson) out.push(`الحصة الجاية: ${i.nextLesson}.`);
+  if (i.todayCount) out.push(`عندك ${i.todayCount} حصة النهاردة (${s.todayWeekday})${i.todayFirst ? `، أولها ${i.todayFirst}` : ''}.`);
+  if (i.freeGapsToday?.length) out.push(`عندك وقت فاضي النهاردة: ${i.freeGapsToday.join('، ')}.`);
+  if (i.completedWithoutReport) out.push(`${i.completedWithoutReport} حصة خلصت من غير تقرير — أقدر أكتبهم معاك.`);
+  if (i.dueCount) out.push(`${i.dueCount} دفعة مستحقة بإجمالي ${i.dueTotal} جنيه.`);
+  if (i.homeworkDueSoon) out.push(`${i.homeworkDueSoon} واجب ميعاده قرب.`);
+  if (i.overdueTodos) out.push(`${i.overdueTodos} مهمة عدّى ميعادها.`);
+  else if (s.todos?.length) out.push(`عندك ${s.todos.length} مهمة مفتوحة.`);
+  if (i.recordingsMissing) out.push(`${i.recordingsMissing} حصة خلصت وتسجيلها لسه مش مربوط.`);
+  if (i.frequentAbsence?.length) out.push(`غياب متكرر: ${i.frequentAbsence.join('، ')}.`);
+  return out.slice(0, 6);
+}
+
+// ---------------------------------------------------------------- memory
+export function inferMemoryKind(text: string): MemoryKind {
+  const t = text;
+  if (/صح|غلط|مش كده|تصحيح/.test(t)) return 'correction';
+  if (/بحب|بفضل|مش عايز|عايز دايم|متعملش|اعمل دايم/.test(t)) return 'preference';
+  if (/قررت|اتفقنا|هنعمل|مش هنعمل/.test(t)) return 'decision';
+  if (/تابع|فكرني|اسأل|راجع/.test(t)) return 'followup';
+  return 'fact';
+}
+export function normalizeMemory(raw: any): MemoryEntry[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.map((m: any) => typeof m === 'string'
+    ? { text: m, at: 0, kind: inferMemoryKind(m) }
+    : { text: String(m?.text || ''), at: Number(m?.at || 0), kind: (m?.kind as MemoryKind) || inferMemoryKind(String(m?.text || '')) })
+    .filter(m => m.text.trim());
+}
+const norm = (t: string) => t.toLowerCase().replace(/[ً-ٰٟ]/g, '').replace(/[إأآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي');
+const words = (t: string) => new Set(norm(t).split(/[^a-z0-9؀-ۿ]+/).filter(w => w.length > 2));
+/** Rank memories by relevance to the question; recent ones win ties. */
+export function relevantMemory(memory: MemoryEntry[], question: string, limit = 25): string[] {
+  const q = words(question);
+  return [...memory]
+    .map((m, idx) => {
+      const mw = words(m.text);
+      let score = 0; q.forEach(w => { if (mw.has(w)) score += 2; });
+      const boost = m.kind === 'correction' || m.kind === 'preference' ? 1.5 : m.kind === 'decision' ? 1 : 0;
+      return { m, score: score + boost + idx / Math.max(memory.length, 1) };
+    })
+    .sort((a, b) => b.score - a.score)
+    .slice(0, limit)
+    .map(x => x.m.text);
+}
+/** "افتكر إن…" / "متفتكرش…" handled locally — zero quota, instant. */
+export function learnFromUserText(text: string): { kind: 'remember' | 'forget'; text: string } | null {
+  const t = text.trim();
+  const forget = t.match(/^(?:انس[ىي]|متفتكرش|امسح من ذاكرتك)\s+(?:إن|ان)?\s*(.+)$/);
+  if (forget) return { kind: 'forget', text: forget[1].trim() };
+  const remember = t.match(/^(?:افتكر|خليك فاكر|سجل عندك)\s+(?:إن|ان)?\s*(.+)$/);
+  if (remember) return { kind: 'remember', text: remember[1].trim() };
+  // Stage 6 — learn from corrections instantly, zero quota.
+  const correction = t.match(/^(?:لا[،,]?\s*)?(?:الصح|غلط|مش كده)[،,:]?\s*(.+)$/);
+  if (correction && correction[1].trim().length > 3) return { kind: 'remember', text: `تصحيح: ${correction[1].trim()}` };
+  return null;
+}
+export function applyMemory(memory: MemoryEntry[], kind: 'remember' | 'forget', text: string): MemoryEntry[] {
+  const key = norm(text);
+  if (kind === 'forget') return memory.filter(m => !norm(m.text).includes(key) && !key.includes(norm(m.text)));
+  if (memory.some(m => norm(m.text) === key)) return memory;
+  return [...memory, { text, at: Date.now(), kind: inferMemoryKind(text) }].slice(-120);
+}
+
+/** Stage 3 — deterministic ambiguity check: first names shared by >1 student. */
+export function ambiguousNamesIn(question: string, s: any): string[] {
+  const q = norm(question);
+  const byFirst = new Map<string, number>();
+  (s.students || []).forEach((st: any) => {
+    const first = norm(String(st.name || '').split(' ')[0] || '');
+    if (first.length > 2) byFirst.set(first, (byFirst.get(first) || 0) + 1);
+  });
+  return [...byFirst.entries()].filter(([first, n]) => n > 1 && q.includes(first)).map(([first]) => first);
+}
+
+// ---------------------------------------------------------------- intent
+export type AssistantIntent = 'money' | 'schedule' | 'students' | 'homework' | 'prepare' | 'general';
+export function classifyIntent(q: string): AssistantIntent {
+  const t = norm(q);
+  if (/فلوس|دفع|مستحق|حساب|مصروف|دخل|ربح|مديون|عليه|كاش|فودافون|انستاباي/.test(t)) return 'money';
+  if (/حضر|تحضير|اشرح|درس بكره|خطه حصه|ورقه عمل/.test(t)) return 'prepare';
+  if (/واجب|هومورك|تسليم|حل الواجب/.test(t)) return 'homework';
+  if (/طالب|طالبه|مجموعه|مستوي|درجات|غياب|حضور|ضيف|اضف|انشئ|سجل/.test(t)) return 'students';
+  if (/حصه|حصص|بكره|النهارده|جدول|ميعاد|موعد|اسبوع|الغ|اجل|غير|انقل|حرك/.test(t)) return 'schedule';
+  return 'general';
+}
+/** Focused context: deep on the asked topic, summary-only elsewhere. */
+export function buildAssistantContext(question: string, s: any, memory: MemoryEntry[], history: { role: string; text: string }[]) {
+  const intent = classifyIntent(question);
+  const base: any = {
+    now: s.now, today: s.today, todayWeekday: s.todayWeekday,
+    tomorrow: s.tomorrow, tomorrowWeekday: s.tomorrowWeekday, weekAhead: s.weekAhead,
+    teacher: s.teacher, counts: s.counts, insights: s.insights, intent, ambiguousNames: ambiguousNamesIn(question, s), recordings: s.recordings,
+  };
+  if (intent === 'money') Object.assign(base, { duePayments: s.duePayments, financeAccounts: s.financeAccounts, students: s.students, groups: s.groups });
+  else if (intent === 'schedule' || intent === 'prepare') Object.assign(base, { upcomingLessons: s.upcomingLessons, recentLessons: s.recentLessons.slice(0, 15), groups: s.groups, todos: s.todos });
+  else if (intent === 'students') Object.assign(base, { studentProfiles: s.studentProfiles, students: s.students, groups: s.groups, recentLessons: s.recentLessons, duePayments: s.duePayments });
+  else if (intent === 'homework') Object.assign(base, { homework: s.homework, recentLessons: s.recentLessons, groups: s.groups, sets: s.sets });
+  else Object.assign(base, {
+    upcomingLessons: s.upcomingLessons.slice(0, 25), recentLessons: s.recentLessons.slice(0, 15),
+    duePayments: s.duePayments.slice(0, 15), todos: s.todos, homework: s.homework.slice(0, 10), studentProfiles: (s.studentProfiles || []).slice(0, 30),
+    students: s.students.slice(0, 40), groups: s.groups, sets: s.sets, certificates: s.certificates, notifications: s.notifications, trash: s.trash, financeRecurring: s.financeRecurring, financeInstallments: s.financeInstallments, schoolNotes: s.schoolNotes, hod: s.hod, appearance: s.appearance, sync: s.sync,
+  });
+  return { context: base, memory: relevantMemory(memory, question), history: history.slice(-12) };
+}
+
+// ---------------------------------------------------------------- prompt
+export const DEFAULT_BOODY_SOUL = `أنت بودي، رفيق المعلم الذكي جوه برنامجه.
+- بتتكلم مصري طبيعي، واضح ومباشر، وبتشرح كفاية من غير إطالة فاضية.
+- بتفكر قبل ما ترد، بتربط المعلومات، وبتقترح خطوة عملية.
+- صادق: لو مش عارف أو البيانات ناقصة بتقول كده ومبتخترعش.
+- حريص على فلوس المعلم وبيانات طلابه، وأي تنفيذ مهم بتأكيده.
+- ذاكرتك عن المعلم وتفضيلاته جزء من شخصيتك، وبتتعلم من تصحيحاته.`;
+export function buildAssistantPrompt(question: string, snapshot: any, memory: any[], history: { role: string; text: string }[], soul: string = DEFAULT_BOODY_SOUL) {
+  const { context, memory: mem, history: hist } = buildAssistantContext(
+    question, snapshot, normalizeMemory(memory), history);
+  return `ملف روحك (شخصيتك اللي المعلم يقدر يعدلها):\n${String(soul || DEFAULT_BOODY_SOUL).slice(0, 2000)}\nأنت «بودي»، المساعد الشخصي الذكي للمعلم داخل برنامجه، عارف كل بياناته وبتفكر معاه زي زميل شاطر مش روبوت ردود.
+طريقة تفكيرك قبل الرد (داخليًا، متعرضهاش): حدد قصد المعلم بالظبط، اجمع الحقائق من البيانات، اربطها ببعض وبذاكرتك عنه، لو فيه خطوة مفيدة يقدر يعملها اقترحها، وراجع أي رقم أو تاريخ قبل ما تقوله.
+قواعد صارمة:
+- الأرقام والتواريخ وأيام الأسبوع محسوبة جاهزة في البيانات؛ انسخها حرفيًا ومتحسبش ولا تعدّ بنفسك أبدًا. النهاردة ${context.today} (${context.todayWeekday}) وبكرة ${context.tomorrow} (${context.tomorrowWeekday}).
+- متخترعش أسعار أو أسماء أو مواعيد أو معلومات مش في البيانات؛ لو مش عارف قول مش باين عندي واسأل.
+- لو الاسم ملتبس (أكتر من طالب بنفس الاسم الأول) اسأل يقصد مين قبل أي تنفيذ.
+- رد بالمصري الطبيعي الواضح، مفيد ومباشر، من غير كلام شرح عن نفسك ومن غير أي مصطلحات تقنية أو أسماء حقول أو إنجليزية برمجية.
+- لما تقترح، اقترح خطوة عملية واحدة محددة تناسب سؤاله، والاقتراحات اللي تحت تكون أسئلة متابعة طبيعية مش مكررة.
+- لو طلب تنفيذ، اقترح إجراء واحد فقط وسيؤكده المعلم قبل التنفيذ؛ ولو قال معلومة تفتكرها اقترح حفظها في الذاكرة.
+ذاكرتك عن المعلم: ${JSON.stringify(mem)}
+بيانات البرنامج: ${JSON.stringify(context)}
+المحادثة لحد دلوقتي: ${JSON.stringify(hist)}
+طلب المعلم: ${question}
+لو طلب تحضير حصة أو تقرير أو رسالة ولي أمر أو متابعة واجب، اكتب المسودة كاملة جاهزة للنسخ في draft من البيانات الحقيقية فقط.
+رد JSON فقط: {"reply":"...","draft":null أو {"kind":"lesson_plan|parent_report|parent_message|homework_followup","title":"عنوان قصير","text":"المسودة كاملة"},"actions":[{"type":"navigate|add_todo|toggle_todo|delete_todo|cancel_lesson|delete_lesson|complete_lesson|reschedule_lesson|change_group_time|add_lesson|add_student|update_student|move_student|archive_student|delete_student|add_group|update_group|archive_group|delete_group|record_payment|add_finance|set_appearance|refresh_data|sync_now|backup_now|export_backup|mark_notifications_read|restore_item|delete_set|duplicate_group|add_certificate|add_school_note|advance_payment|exempt_lesson|update_payment_plan|open_lesson|add_finance_account|remember|forget","label":"وصف التنفيذ بالعربي",...الحقول}],"followUps":["متابعة","متابعة"]}
+actions لحد 3 خطوات مترابطة بالترتيب، أو فاضية لو مفيش تنفيذ.
+حقول الإجراء: navigate{tab} من ${TABS.join(',')}، add_todo{text,dueDate}، cancel_lesson{lessonId من البيانات}، reschedule_lesson{lessonId,date,time} لتغيير حصة واحدة بس، change_group_time{groupId من البيانات,weekday رقم اليوم 0=الأحد لحد 6=السبت,time,moveFromWeekday لو بينقل اليوم نفسه} لتغيير ميعاد المجموعة الثابت فيتغير في كل حتة (الجدول والحصص الجاية وزوم والتقويم)، add_lesson{groupId من البيانات,date,time}، add_student{name,groupId من البيانات لو قال مجموعة,grade,notes}، add_group{name,grade,groupType online|offline,days أرقام أيام الأسبوع,time,sessionCount 1 أو 4 أو 8 أو 12,price لو قال السعر بس}، record_payment{paymentId من البيانات,amount,method cash|vodafone_cash|instapay|bank_transfer}، remember{text}، forget{text}.
+عندك صلاحية كاملة على البرنامج: إضافة وتعديل ونقل وأرشفة وحذف طلاب ومجموعات، إلغاء وحذف وإكمال وتأجيل حصص وتغيير مواعيد، دفع وفلوس ومهام — كل تنفيذ لازم يعدي على تأكيد المعلم، والحذف بالذات وضّح في وصفه إنه حذف.
+حقول زيادة: update_student{studentId,name,grade,notes}، move_student{studentId,groupId}، archive_student/delete_student{studentId}، update_group{groupId,name,price,sessionCount}، archive_group/delete_group{groupId}، delete_lesson/complete_lesson{lessonId}، toggle_todo/delete_todo{todoId من البيانات}، add_finance{kind income|expense,amount,note}.
+إجراءات إضافية: set_appearance{theme light|dark|amoled|tinted,language ar|en|de,accent}، refresh_data لفحص واسترجاع الحصص الناقصة، sync_now للمزامنة، backup_now/export_backup للنسخة الاحتياطية، restore_item{itemType student|group|lesson|payment|set,itemId من trash}، delete_set{setId من sets}، duplicate_group{groupId}، add_certificate{studentId,title}، add_school_note{text}، advance_payment{studentId,amount,lessons}، exempt_lesson{lessonId}، update_payment_plan{studentId,plan per_lesson|4_lessons|8_lessons|12_lessons|custom_bundle,bundleSize,price}، open_lesson{lessonId}، add_finance_account{name}، mark_notifications_read.
+لو طلب إضافة طالب أو مجموعة أو تغيير ميعاد وناقص معلومة أساسية (الاسم أو المجموعة أو اليوم أو الوقت) اسأله عنها ومتقترحش تنفيذ، ومتخترعش سعر أبدًا — لو مقالش السعر سيبه فاضي.`;
+}
+
+// ------------------------------------------------------------ post-parse
+const TECH = /recentLessons|upcomingLessons|duePayments|todayWeekday|tomorrowWeekday|groupId|lessonId|paymentId|studentId|insights|snapshot|JSON|prompt|\b[a-z]+[A-Z][A-Za-z]*\b|\b[a-z]+_[a-z_]+\b/g;
+export function sanitizeAssistantText(t: string): string {
+  return String(t || '')
+    .replace(TECH, '')
+    .replace(/\b(?:l|s|g|p)_[a-z0-9]{6,}\b/g, '') // internal ids
+    .replace(/\s{2,}/g, ' ').replace(/\s+([،.؟!])/g, '$1').trim();
+}
+/** Fix any weekday the model paired with a known date. */
+export function correctWeekdays(text: string, s: any): string {
+  const known = new Map<string, string>();
+  [s.today, s.tomorrow, ...(s.weekAhead || []).map((w: any) => w.date),
+   ...(s.upcomingLessons || []).map((l: any) => l.date),
+   ...(s.recentLessons || []).map((l: any) => l.date)]
+    .forEach((date: string) => { if (date) known.set(date, weekdayAr(date)); });
+  let out = text;
+  known.forEach((wd, date) => {
+    out = out.replace(new RegExp(`(${WD.join('|')})\\s+${date}`, 'g'), `${wd} ${date}`);
+    out = out.replace(new RegExp(`${date}\\s+(${WD.join('|')})`, 'g'), `${date} ${wd}`);
+  });
+  return out;
+}
+export function parseAssistantReply(raw: string, snapshot: any): AssistantReply {
+  try {
+    const m = raw.match(/\{[\s\S]*\}/);
+    const j = JSON.parse(m ? m[0] : raw);
+    const rawActions = Array.isArray(j.actions) ? j.actions.slice(0, 3) : (j.action ? [j.action] : []);
+    const validated: AssistantAction[] = [];
+    for (let action of rawActions) {
+      if (action.type === 'navigate' && !TABS.includes(action.tab)) action = null;
+      if (action.type === 'cancel_lesson' && !snapshot.upcomingLessons.some((l: any) => l.id === action.lessonId)) action = null;
+      if (action && action.type === 'reschedule_lesson' && (!snapshot.upcomingLessons.some((l: any) => l.id === action.lessonId)
+        || !/^\d{4}-\d{2}-\d{2}$/.test(action.date || '') || !/^\d{2}:\d{2}$/.test(action.time || '')
+        || action.date < snapshot.today)) action = null;
+      if (action.type === 'add_lesson' && (!snapshot.groups.some((g: any) => g.id === action.groupId)
+        || !/^\d{4}-\d{2}-\d{2}$/.test(action.date || '') || !/^\d{2}:\d{2}$/.test(action.time || '')
+        || action.date < snapshot.today)) action = null;
+      if (action.type === 'record_payment') {
+        const p = snapshot.duePayments.find((x: any) => x.id === action.paymentId);
+        if (!p || !(action.amount > 0) || action.amount > (p.remaining ?? p.due)) action = null;
+      }
+      const validTime = (t: any) => /^([01]\d|2[0-3]):[0-5]\d$/.test(t || '');
+      if (action && action.type === 'change_group_time') {
+        const g = snapshot.groups.find((x: any) => x.id === action.groupId && !x.archived);
+        if (!g || !Number.isInteger(action.weekday) || action.weekday < 0 || action.weekday > 6 || !validTime(action.time)
+          || (action.moveFromWeekday !== undefined && (!Number.isInteger(action.moveFromWeekday) || action.moveFromWeekday < 0 || action.moveFromWeekday > 6))) action = null;
+      }
+      if (action && action.type === 'add_student') {
+        const name = String(action.name || '').trim();
+        const dup = name && snapshot.students.some((x: any) => !x.archived
+          && norm(String(x.nameEn || x.name || '')) === norm(name)
+          && (!action.groupId || snapshot.groups.find((g: any) => g.id === action.groupId)?.name === x.group));
+        if (!name || dup || (action.groupId && !snapshot.groups.some((g: any) => g.id === action.groupId && !g.archived))) action = null;
+        else action.name = name.slice(0, 80);
+      }
+      if (action && action.type === 'add_group') {
+        const name = String(action.name || '').trim();
+        const days = Array.isArray(action.days) ? [...new Set(action.days.filter((d: any) => Number.isInteger(d) && d >= 0 && d <= 6))] : [];
+        if (!name || !days.length || !validTime(action.time)
+          || snapshot.groups.some((g: any) => !g.archived && norm(g.name) === norm(name))
+          || (action.sessionCount !== undefined && ![1, 4, 8, 12].includes(action.sessionCount))
+          || (action.price !== undefined && !(Number(action.price) >= 0))) action = null;
+        else { action.name = name.slice(0, 80); action.days = days; }
+      }
+      if (action && ['update_student', 'move_student', 'archive_student', 'delete_student'].includes(action.type)
+        && !snapshot.students.some((x: any) => x.id === action.studentId && !x.archived)) action = null;
+      if (action && action.type === 'move_student' && !snapshot.groups.some((g: any) => g.id === action.groupId && !g.archived)) action = null;
+      if (action && ['update_group', 'archive_group', 'delete_group'].includes(action.type)
+        && !snapshot.groups.some((g: any) => g.id === action.groupId && !g.archived)) action = null;
+      if (action && action.type === 'update_group' && ((action.price !== undefined && !(Number(action.price) >= 0))
+        || (action.sessionCount !== undefined && ![1, 4, 8, 12].includes(action.sessionCount)))) action = null;
+      if (action && ['delete_lesson', 'complete_lesson'].includes(action.type)
+        && ![...snapshot.upcomingLessons, ...snapshot.recentLessons].some((l: any) => l.id === action.lessonId)) action = null;
+      if (action && ['toggle_todo', 'delete_todo'].includes(action.type)
+        && !snapshot.todos.some((t: any) => t.id === action.todoId)) action = null;
+      if (action && action.type === 'add_finance' && (!['income', 'expense'].includes(action.kind) || !(Number(action.amount) > 0))) action = null;
+      if (action && ['add_todo', 'remember', 'forget'].includes(action.type) && !String(action.text || '').trim()) action = null;
+      if (action && action.type === 'set_appearance' && !((!action.theme || ['light','dark','amoled','tinted'].includes(action.theme)) && (!action.language || ['ar','en','de'].includes(action.language)) && (action.theme || action.language || action.accent))) action = null;
+      if (action && action.type === 'restore_item' && !(snapshot.trash || []).some((x: any) => x.itemType === action.itemType && x.itemId === action.itemId)) action = null;
+      if (action && action.type === 'delete_set' && !(snapshot.sets || []).some((x: any) => x.id === action.setId)) action = null;
+      if (action && action.type === 'duplicate_group' && !snapshot.groups.some((g: any) => g.id === action.groupId && !g.archived)) action = null;
+      if (action && action.type === 'add_certificate' && (!snapshot.students.some((x: any) => x.id === action.studentId) || !String(action.title || '').trim())) action = null;
+      if (action && action.type === 'add_school_note' && !String(action.text || '').trim()) action = null;
+      if (action && action.type === 'advance_payment' && (!snapshot.students.some((x: any) => x.id === action.studentId) || !(Number(action.amount) > 0) || !(Number(action.lessons) > 0))) action = null;
+      if (action && ['exempt_lesson','open_lesson'].includes(action.type) && ![...snapshot.upcomingLessons, ...snapshot.recentLessons].some((l: any) => l.id === action.lessonId)) action = null;
+      if (action && action.type === 'update_payment_plan' && (!snapshot.students.some((x: any) => x.id === action.studentId) || !['per_lesson','4_lessons','8_lessons','12_lessons','custom_bundle'].includes(action.plan))) action = null;
+      if (action && action.type === 'add_finance_account' && !String(action.name || '').trim()) action = null;
+      if (action && !['navigate', 'add_todo', 'cancel_lesson', 'reschedule_lesson', 'change_group_time', 'add_lesson', 'add_student', 'update_student', 'move_student', 'archive_student', 'delete_student', 'add_group', 'update_group', 'archive_group', 'delete_group', 'delete_lesson', 'complete_lesson', 'toggle_todo', 'delete_todo', 'add_finance', 'record_payment', 'set_appearance', 'refresh_data', 'sync_now', 'backup_now', 'export_backup', 'mark_notifications_read', 'restore_item', 'delete_set', 'duplicate_group', 'add_certificate', 'add_school_note', 'advance_payment', 'exempt_lesson', 'update_payment_plan', 'open_lesson', 'add_finance_account', 'remember', 'forget'].includes(action.type)) action = null;
+      if (action) { action.label = sanitizeAssistantText(String(action.label || 'تنفيذ')); validated.push(action); }
+    }
+    const action = validated[0] || null;
+    const draft: AssistantDraft | null = j.draft && ['lesson_plan', 'parent_report', 'parent_message', 'homework_followup'].includes(j.draft.kind)
+      && String(j.draft.text || '').trim()
+      ? { kind: j.draft.kind, title: sanitizeAssistantText(String(j.draft.title || 'مسودة')).slice(0, 80),
+          text: sanitizeAssistantText(String(j.draft.text)).slice(0, 4000) }
+      : null;
+    const followUps: string[] = Array.isArray(j.followUps)
+      ? [...new Set<string>(j.followUps.map((f: any) => sanitizeAssistantText(String(f))).filter((f: string) => f.length > 2))].slice(0, 2)
+      : [];
+    const reply = correctWeekdays(sanitizeAssistantText(String(j.reply || '')), snapshot)
+      || 'معرفتش أجاوب على دي، جرب تسألني بصيغة تانية.';
+    return { reply, action, actions: validated, draft, followUps };
+  } catch {
+    return { reply: correctWeekdays(sanitizeAssistantText(raw), snapshot), action: null, actions: [], draft: null, followUps: [] };
+  }
+}
+
+// ------------------------------------------------- stage 6: quota saving
+/** Common questions answered locally from verified insights — zero quota. */
+export function localInstantAnswer(question: string, s: any): string | null {
+  const t = norm(question); const i = s.insights || {};
+  if (/^(بكره|غدا).*(عندي|ايه|حصص)|حصص بكره/.test(t))
+    return `بكرة ${s.tomorrowWeekday} ${s.tomorrow} عندك ${i.tomorrowCount} حصة.`;
+  if (/^(النهارده|اليوم).*(عندي|ايه|حصص)|حصص النهارده/.test(t))
+    return `النهاردة ${s.todayWeekday} ${s.today} عندك ${i.todayCount} حصة${i.todayFirst ? `، أولها ${i.todayFirst}` : ''}${i.todayLast ? ` وآخرها ${i.todayLast}` : ''}.`;
+  if (/الحصه الجايه|الحصة الجاية|امتى الحصه|ميعاد الحصه الجايه/.test(t))
+    return i.nextLesson ? `الحصة الجاية: ${i.nextLesson}.` : 'مفيش حصص جاية باينة عندي.';
+  if (/^مين عليه فلوس|^المستحق كام|اجمالي المستحق/.test(t))
+    return i.dueCount ? `عليك ${i.dueCount} دفعة مستحقة بإجمالي ${i.dueTotal} جنيه${i.biggestDue ? `، أكبرها ${i.biggestDue.student} ${i.biggestDue.remaining} جنيه` : ''}.` : 'مفيش دفعات مستحقة باينة عندي.';
+  return null;
+}
+export function assistantCacheKey(question: string, s: any): string {
+  const fp = [s.today, s.counts?.students, s.counts?.lessons, s.insights?.dueTotal, s.insights?.todayCount, s.insights?.tomorrowCount].join('|');
+  return `${norm(question).trim()}::${fp}`;
+}
+
+// ------------------------------------------- payment messages (existing
+// auto-detection wired into Boody — scan/suggest only; recording still
+// needs Abdo's confirmation tap, message text is never stored)
+/** «مين دفع؟ / اقرأ الرسائل / فحص رسائل الدفع» — handled locally by
+ *  scanning the existing detection service, never by the model. */
+export function isPaymentMessagesQuestion(q: string): boolean {
+  const t = norm(q);
+  return /مين دفع|من دفع|حد دفع|اقرا الرسائل|اقرأ الرسائل|رسائل الدفع|رسايل الدفع|فحص الرسائل|افحص الرسائل|حوالات|تحويلات جديده|تحويلات جديدة|وصلني تحويل|دفعات جديده|مين حول|حد حول/.test(t);
+}
+/** A pasted transfer SMS (web fallback): long text carrying transfer
+ *  markers — parsed by the existing detection parser, not the model. */
+export function looksLikePastedTransfer(q: string): boolean {
+  const t = String(q || '');
+  return t.length >= 40 && /\d/.test(t)
+    && /instapay|vodafone|فودافون كاش|انستاباي|تحويل|استلمت|تم اضافه|تم إضافة|رصيدك|EGP/i.test(t);
+}
+export interface DetectedSummaryLine { id: string; text: string; canConfirm: boolean; studentName?: string }
+/** Arabic one-line-per-transfer summary of pending detections. Pure. */
+export function summarizeDetectedTransfers(detected: any[], students: any[]): DetectedSummaryLine[] {
+  const nameOf = (id?: string) => {
+    const st = (students || []).find((x: any) => x.id === id);
+    return st ? (st.nameAr || st.name) : undefined;
+  };
+  const channel = (src: string) => src === 'vodafonecash' ? 'فودافون كاش' : src === 'bank' ? 'تحويل بنكي' : 'إنستاباي';
+  return (detected || []).filter((d: any) => d && d.status === 'pending').map((d: any) => {
+    const studentName = nameOf(d.suggestedStudentId);
+    const cycles = (d.matchedCycleIds?.length || (d.matchedCycleId ? 1 : 0));
+    const who = studentName
+      ? ` — غالبًا دفعة ${studentName}${d.confidence === 'learned' ? ' (مرسل معروف)' : ''}${cycles ? `، بيغطي ${cycles} دورة مستحقة` : '، بس مفيش مستحق عليه دلوقتي'}`
+      : ' — مش عارف ده بتاع مين، اختار الطالب من المالية';
+    return {
+      id: d.id, studentName, canConfirm: !!studentName && cycles > 0 && d.amount > 0,
+      text: `${d.amount} جنيه ${channel(d.source)} من ${d.senderName || 'مرسل غير معروف'}${d.transferDateIso ? ` بتاريخ ${String(d.transferDateIso).slice(0, 10)}` : ''}${who}.`,
+    };
+  });
 }

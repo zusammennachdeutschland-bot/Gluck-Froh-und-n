@@ -1633,7 +1633,10 @@ export function mergeEntities<T extends SyncableRecord>(
         l.status === 'scheduled' &&
         (!l.report || Object.keys(l.report).length === 0) &&
         (!l.studentPayments || Object.keys(l.studentPayments).length === 0);
-      if (isUnstartedAutoScheduled && deletedSlotKeys.has(slotKey)) {
+      // 2026-12-19: an explicitly restored / pull-refresh-healed
+      // live row (restoredAt) is teacher intent — a deleted/trash
+      // twin at its slot must not silently drop it in sync merge.
+      if (isUnstartedAutoScheduled && !(l as any).restoredAt && deletedSlotKeys.has(slotKey)) {
         duplicateIdsToRemove.add(l.id);
         continue;
       }

@@ -42,3 +42,37 @@ export function appendLessonDeletionAudit(
   }));
   return [...fresh, ...prev].slice(0, MAX_ENTRIES);
 }
+
+/**
+ * Human labels for every audit reason (2026-12-19: pull-refresh
+ * restored 5 standing lessons and the teacher asked WHY they were
+ * deleted — the audit existed but was invisible and several
+ * deletion paths never wrote to it). Data Health + the heal toast
+ * render these; unknown reasons fall back to the raw code.
+ */
+export const LESSON_DELETION_REASON_LABELS: Record<string, { ar: string; en: string; de: string }> = {
+  'stale-non-slot-sweep': { ar: 'تنظيف تلقائي: حصة قديمة بعد تغيير ميعاد المجموعة', en: 'Automatic cleanup: stale lesson after a group schedule change', de: 'Automatische Bereinigung: veraltete Lektion nach Terminänderung' },
+  'refresh-stale-cleanup': { ar: 'تنظيف تلقائي عند التحديث (سجل قديم بدون تفاصيل)', en: 'Automatic refresh cleanup (legacy entry, no detail)', de: 'Automatische Aktualisierungs-Bereinigung (alter Eintrag)' },
+  'refresh-orphan-group': { ar: 'تنظيف التحديث: مجموعة الحصة مش موجودة', en: 'Refresh cleanup: the lesson group no longer exists', de: 'Aktualisierung: Gruppe der Lektion existiert nicht mehr' },
+  'refresh-orphan-student': { ar: 'تنظيف التحديث: طالب الحصة مش موجود', en: 'Refresh cleanup: the lesson student no longer exists', de: 'Aktualisierung: Schüler der Lektion existiert nicht mehr' },
+  'refresh-name-mismatch': { ar: 'تنظيف التحديث: اسم الطالب مش مطابق لأي طالب', en: 'Refresh cleanup: student name matches no student', de: 'Aktualisierung: Schülername ohne Treffer' },
+  'refresh-stale-non-slot': { ar: 'تنظيف التحديث: حصة مستقبلية خارج مواعيد المجموعة بعد تغيير الميعاد', en: 'Refresh cleanup: future lesson outside the group slots after a schedule change', de: 'Aktualisierung: zukünftige Lektion außerhalb der Gruppentermine' },
+  'refresh-completed-duplicate': { ar: 'تنظيف التحديث: حصة مكررة في يوم اتنفذت حصته خلاص', en: 'Refresh cleanup: duplicate lesson on a day already completed', de: 'Aktualisierung: doppelte Lektion an einem abgeschlossenen Tag' },
+  'purge-tombstone-cascade': { ar: 'علامة حذف نهائي سابقة (من سلة المحذوفات أو جهاز تاني)', en: 'Earlier permanent-deletion marker (trash purge or another device)', de: 'Frühere endgültige Löschmarkierung (Papierkorb oder anderes Gerät)' },
+  'group-schedule-change-sweep': { ar: 'تغيير ميعاد المجموعة: حذف مواعيد الميعاد القديم', en: 'Group schedule change: old-slot lessons removed', de: 'Terminänderung der Gruppe: alte Termine entfernt' },
+  'group-archived-sweep': { ar: 'أرشفة المجموعة: حذف حصصها القادمة', en: 'Group archived: its upcoming lessons removed', de: 'Gruppe archiviert: kommende Lektionen entfernt' },
+  'group-deleted-sweep': { ar: 'حذف المجموعة: حذف حصصها القادمة', en: 'Group deleted: its upcoming lessons removed', de: 'Gruppe gelöscht: kommende Lektionen entfernt' },
+  'biweekly-parity-sweep': { ar: 'تنظيف تلقائي: حصة في أسبوع مخالف لنظام كل أسبوعين', en: 'Automatic cleanup: lesson in the wrong biweekly week', de: 'Automatische Bereinigung: falsche Zweiwochen-Woche' },
+  'biweekly-cleanup': { ar: 'تنظيف يدوي من صحة البيانات: حصص أسبوع مخالف', en: 'Manual Data Health cleanup: wrong-week lessons', de: 'Manuelle Bereinigung: falsche Woche' },
+  'teacher-delete-lesson': { ar: 'حذف يدوي: حذفت الحصة بنفسك', en: 'Manual: you deleted this lesson', de: 'Manuell: Lektion selbst gelöscht' },
+  'teacher-delete-future-lessons': { ar: 'حذف يدوي: حذف الحصص القادمة للمجموعة', en: 'Manual: future group lessons deleted', de: 'Manuell: zukünftige Gruppenlektionen gelöscht' },
+  'teacher-delete-all-lessons': { ar: 'حذف يدوي: حذف كل حصص المجموعة', en: 'Manual: all group lessons deleted', de: 'Manuell: alle Gruppenlektionen gelöscht' },
+  'student-deleted-cleanup': { ar: 'حذف طالب: إلغاء حصصه الفردية القادمة', en: 'Student deleted: upcoming 1:1 lessons cancelled', de: 'Schüler gelöscht: kommende Einzelstunden abgesagt' },
+  'pull-refresh-restored': { ar: 'رجعت بالتحديث بالسحب (كانت مجدولة ومش ظاهرة)', en: 'Restored by pull-to-refresh (scheduled but missing)', de: 'Durch Aktualisieren wiederhergestellt' },
+};
+
+export function lessonDeletionReasonLabel(reason: string, language: string = 'ar'): string {
+  const entry = LESSON_DELETION_REASON_LABELS[reason];
+  if (!entry) return reason;
+  return language === 'de' ? entry.de : language === 'en' ? entry.en : entry.ar;
+}

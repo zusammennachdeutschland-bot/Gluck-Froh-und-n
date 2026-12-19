@@ -809,6 +809,28 @@ export function isReplaceableStaleAutoLesson(
 }
 
 /**
+ * 2026-12-19 (5 standing lessons restored by pull-refresh): does
+ * this lesson sit exactly on one of its group's standing slots
+ * (weekday + time, parity ignored — a standing lesson in the
+ * "wrong" biweekly week is still the group's lesson)? Every
+ * automatic cleanup must keep a future scheduled standing-slot
+ * lesson: the refresh orphan purge deleted such lessons when the
+ * student record was missing/recreated even though the group and
+ * its slot were alive, and the generator then stayed blocked by
+ * the deleted row/trash entry until pull-refresh healed it.
+ */
+export function isStandingSlotLesson(lesson: any, group: any): boolean {
+  if (!lesson || lesson.deleted || !group || group.deleted) return false;
+  if (!lesson.groupId || lesson.groupId !== group.id) return false;
+  const dateStr = normalizeDateToISO(lesson.date) || '';
+  if (!dateStr || !lesson.time) return false;
+  const dayNum = parseLocalDate(dateStr).getDay();
+  return getGroupScheduleSlots(group).some(
+    (sl) => getDayNumber(sl.day) === dayNum && normalizeTime(sl.time) === normalizeTime(lesson.time)
+  );
+}
+
+/**
  * Device bug 2026-12-18 evening (Judy Fri 10:00 lesson deleted):
  * the sync-arrival stale sweep deleted ANY unstarted auto lesson
  * not on the group's standing slot — including a makeup/extra
@@ -836,6 +858,9 @@ export function isSweepableStaleAutoLesson(
   const dateStr = normalizeDateToISO(lesson.date) || '';
   if (!dateStr || dateStr < todayStr) return false;
   if (lessonCarriesTeacherData(lesson)) return false;
+  // Pass11-restored: explicit restore / pull-refresh heal wins over
+  // the stale non-slot sweep, same as a manual makeup.
+  if ((lesson as any).restoredAt) return false;
   if (Number(lesson.totalSessionsInPackage) === 1) return false; // one-off single lesson: never swept
   const slots = getGroupScheduleSlots(group);
   if (slots.length === 0) return false;

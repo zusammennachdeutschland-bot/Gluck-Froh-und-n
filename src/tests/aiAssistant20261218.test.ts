@@ -9,3 +9,104 @@ assert.equal(fri.today,'2026-12-18');assert.equal(fri.todayWeekday,'الجمعة
 const leak=parseAssistantReply(JSON.stringify({reply:'عندك حصص',thinking:'استرجاع من recentLessons',followUps:['عرض جدول حصص النهاردة','عرض جدول حصص النهاردة','متابعة المدفوعات']}),fri);
 assert.equal(leak.thinking,undefined);assert.equal(leak.followUps?.length,2);
 console.log('aiAssistant ok');
+// --- intelligence upgrade 2026-12-19 ---
+import {classifyIntent,buildAssistantContext,relevantMemory,learnFromUserText,applyMemory,normalizeMemory,correctWeekdays,buildAssistantPrompt} from '../utils/aiAssistant';
+const rich=buildAssistantSnapshot({
+ students:[{id:'s1',name:'جودي',groupId:'g1'}],groups:[{id:'g1',name:'Judy'}],
+ lessons:[
+  {id:'l1',groupName:'Judy',date:'2026-12-19',time:'08:00',durationMinutes:60,status:'scheduled'},
+  {id:'l2',groupName:'Judy',date:'2026-12-19',time:'11:00',durationMinutes:60,status:'scheduled'},
+  {id:'l3',groupName:'Judy',date:'2026-12-17',time:'10:00',status:'completed'}],
+ payments:[{id:'p1',studentName:'جودي',amountDue:500,amountPaid:200,status:'pending'}],
+ todos:[{text:'قديمة',dueDate:'2026-12-01'}],
+ homeworkAssignments:[{id:'h1',title:'واجب',groupName:'Judy',dueDate:'2026-12-20',isActive:true}],
+ financeTransactions:[{id:'t1',type:'income',amount:1000,date:'2026-12-05'},{id:'t2',type:'expense',amount:300,date:'2026-12-06'}],
+},new Date(2026,11,19,7,0));
+assert.equal(rich.todayWeekday,'السبت');
+assert.equal(rich.insights.todayCount,2);
+assert.equal(rich.insights.dueTotal,300);
+assert.equal(rich.insights.completedWithoutReport,1);
+assert.equal(rich.insights.monthNet,700);
+assert.ok(rich.insights.freeGapsToday.length===1);
+assert.equal(classifyIntent('مين عليه فلوس؟'),'money');
+assert.equal(classifyIntent('بكرة عندي إيه'),'schedule');
+const ctx=buildAssistantContext('مين عليه فلوس؟',rich,normalizeMemory(['بيحب الشاي','جودي بتدفع فودافون كاش']),[]);
+assert.ok(ctx.context.duePayments&&!ctx.context.upcomingLessons);
+assert.equal(ctx.memory[0],'جودي بتدفع فودافون كاش');
+assert.deepEqual(learnFromUserText('افتكر إن جودي بتتأخر'),{kind:'remember',text:'جودي بتتأخر'});
+let mem=applyMemory([],'remember','جودي بتتأخر');mem=applyMemory(mem,'remember','جودي بتتأخر');
+assert.equal(mem.length,1);mem=applyMemory(mem,'forget','جودي بتتأخر');assert.equal(mem.length,0);
+assert.equal(correctWeekdays('بكرة الجمعة 2026-12-20',rich),'بكرة الأحد 2026-12-20');
+const leak2=parseAssistantReply(JSON.stringify({reply:'شفت recentLessons و lessonId l_abc123456',followUps:[]}),rich);
+assert.ok(!/recentLessons|lessonId|l_abc/.test(leak2.reply));
+assert.equal(parseAssistantReply(JSON.stringify({reply:'تمام',action:{type:'record_payment',paymentId:'p1',amount:9999,label:'دفع'}}),rich).action,null);
+const prompt=buildAssistantPrompt('بكرة عندي إيه',rich,[],[]);
+assert.ok(prompt.includes('السبت')&&prompt.includes('متحسبش'));
+console.log('aiAssistant intelligence ok');
+// --- full plan stages 2026-12-19 ---
+import {localInstantAnswer,assistantCacheKey,ambiguousNamesIn,inferMemoryKind} from '../utils/aiAssistant';
+assert.ok(rich.studentProfiles[0].dueRemaining===300);
+assert.ok(rich.recordings.missing.length>=1);
+assert.equal(inferMemoryKind('تصحيح: جودي 10 بالليل'),'correction');
+assert.equal(learnFromUserText('لا، الصح جودي 10 بالليل')?.kind,'remember');
+assert.ok(localInstantAnswer('بكرة عندي إيه',rich)?.includes('الأحد'));
+assert.ok(localInstantAnswer('مين عليه فلوس؟',rich)?.includes('300'));
+assert.ok(assistantCacheKey('مين عليه فلوس؟',rich).includes('300'));
+const amb=buildAssistantSnapshot({students:[{id:'a',name:'جودي محمود'},{id:'b',name:'جودي حسام'}]},new Date(2026,11,19));
+assert.equal(ambiguousNamesIn('جودي عندها حصة امتى',amb).length,1);
+const plan=parseAssistantReply(JSON.stringify({reply:'جهزت',draft:{kind:'parent_message',title:'رسالة',text:'أهلاً بحضرتك'},actions:[{type:'add_todo',text:'تابع',label:'إضافة مهمة'},{type:'reschedule_lesson',lessonId:'l1',date:'2026-12-20',time:'09:00',label:'تأجيل'}]}),rich);
+assert.equal(plan.draft?.kind,'parent_message');assert.equal(plan.actions?.length,2);
+console.log('aiAssistant full plan ok');
+// --- change times + add students/groups 2026-12-19 ---
+const act=(a:any)=>parseAssistantReply(JSON.stringify({reply:'تمام',actions:[a]}),rich).actions?.length;
+assert.equal(act({type:'change_group_time',groupId:'g1',weekday:5,time:'22:00',label:'نقل جودي'}),1);
+assert.equal(act({type:'change_group_time',groupId:'nope',weekday:5,time:'22:00',label:'x'}),0);
+assert.equal(act({type:'change_group_time',groupId:'g1',weekday:9,time:'22:00',label:'x'}),0);
+assert.equal(act({type:'change_group_time',groupId:'g1',weekday:5,time:'25:00',label:'x'}),0);
+assert.equal(act({type:'add_student',name:'طالب جديد',groupId:'g1',label:'إضافة'}),1);
+assert.equal(act({type:'add_student',name:'',label:'x'}),0);
+assert.equal(act({type:'add_student',name:'طالب',groupId:'nope',label:'x'}),0);
+assert.equal(act({type:'add_group',name:'مجموعة جديدة',days:[5,1],time:'18:00',sessionCount:8,label:'إنشاء'}),1);
+assert.equal(act({type:'add_group',name:'مجموعة',days:[],time:'18:00',label:'x'}),0);
+assert.equal(act({type:'add_group',name:'مجموعة',days:[5],time:'18:00',price:-5,label:'x'}),0);
+assert.ok(buildAssistantPrompt('ضيف طالب',rich,[],[]).includes('change_group_time'));
+console.log('aiAssistant actions ok');
+assert.equal(act({type:'delete_student',studentId:'s1',label:'حذف'}),1);
+assert.equal(act({type:'delete_student',studentId:'fake',label:'x'}),0);
+assert.equal(act({type:'move_student',studentId:'s1',groupId:'g1',label:'نقل'}),1);
+assert.equal(act({type:'archive_group',groupId:'g1',label:'أرشفة'}),1);
+assert.equal(act({type:'add_finance',kind:'expense',amount:50,label:'مصروف'}),1);
+assert.equal(act({type:'add_finance',kind:'expense',amount:-1,label:'x'}),0);
+assert.ok(buildAssistantPrompt('احذف طالب',rich,[],[]).includes('صلاحية كاملة'));
+console.log('aiAssistant full access ok');
+// --- payment messages + soul/memory 2026-12-19 ---
+import {isPaymentMessagesQuestion,looksLikePastedTransfer,summarizeDetectedTransfers,DEFAULT_BOODY_SOUL} from '../utils/aiAssistant';
+assert.equal(isPaymentMessagesQuestion('مين دفع؟ اقرأ الرسائل'),true);
+assert.equal(isPaymentMessagesQuestion('اقرأ الرسائل وقولي مين دفع'),true);
+assert.equal(isPaymentMessagesQuestion('بكرة عندي إيه'),false);
+assert.equal(looksLikePastedTransfer('تم إضافة 800 جنيه إلى محفظة فودافون كاش من رقم 0100 ورصيدك الآن 900'),true);
+assert.equal(looksLikePastedTransfer('مين دفع؟'),false);
+const det=summarizeDetectedTransfers([
+ {id:'instapay:abc',status:'pending',source:'instapay',amount:800,senderName:'أحمد',suggestedStudentId:'s1',confidence:'learned',matchedCycleIds:['c1'],transferDateIso:'2026-12-19'},
+ {id:'vodafonecash:xyz',status:'pending',source:'vodafonecash',amount:300,senderName:'مجهول',confidence:'unknown'},
+ {id:'instapay:done',status:'confirmed',source:'instapay',amount:100,senderName:'x'},
+],[{id:'s1',name:'جودي'}]);
+assert.equal(det.length,2);assert.equal(det[0].canConfirm,true);assert.ok(det[0].text.includes('جودي')&&det[0].text.includes('800'));
+assert.equal(det[1].canConfirm,false);assert.ok(det[1].text.includes('مش عارف'));
+assert.ok(DEFAULT_BOODY_SOUL.includes('بودي'));
+assert.ok(buildAssistantPrompt('مين عليه فلوس؟',rich,[],[],'روح مخصصة للاختبار').includes('روح مخصصة للاختبار'));
+assert.ok(buildAssistantPrompt('مين عليه فلوس؟',rich,[],[]).includes('ملف روحك'));
+console.log('aiAssistant payments+soul ok');
+// --- missing-capabilities audit 2026-12-19 ---
+assert.equal(act({type:'set_appearance',theme:'dark',language:'ar',label:'مظهر'}),1);
+assert.equal(act({type:'set_appearance',theme:'neon',label:'x'}),0);
+assert.equal(act({type:'refresh_data',label:'فحص الحصص'}),1);
+assert.equal(act({type:'sync_now',label:'مزامنة'}),1);
+assert.equal(act({type:'backup_now',label:'نسخة'}),1);
+assert.equal(act({type:'restore_item',itemType:'lesson',itemId:'fake',label:'x'}),0);
+assert.equal(act({type:'add_certificate',studentId:'s1',title:'شهادة تقدير',label:'شهادة'}),1);
+assert.equal(act({type:'advance_payment',studentId:'s1',amount:800,lessons:4,label:'مقدم'}),1);
+assert.equal(act({type:'advance_payment',studentId:'s1',amount:0,lessons:4,label:'x'}),0);
+assert.equal(act({type:'update_payment_plan',studentId:'s1',plan:'8_lessons',bundleSize:8,label:'خطة'}),1);
+assert.ok(buildAssistantPrompt('اعمل نسخة احتياطية',rich,[],[]).includes('backup_now'));
+console.log('aiAssistant missing-capabilities ok');

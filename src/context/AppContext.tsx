@@ -28,7 +28,7 @@ import { captureWipePreservedBackups, restoreWipePreservedBackups, getSanitizeCo
 import { getStudentCyclePricing, calculateEstimatedPastDate, sanitizePaymentLessonDates, allocateAdvancePaymentFifo, buildMovedStudentRecord, recalculatePendingPaymentsForGroupPriceChange, buildCyclePaymentId, cleanInvented200FeesForLesson, convertPaidOnZeroEntriesToPending, formatPaymentLessonDateLabel, linkPaidLessonsToAdvanceCredit, shouldSkipFallbackPaymentMatch, removeStudentPaymentFromLessons, calculateDuePaymentCycles, selectDueCycleForQuickPay, isLessonBeforeStudentJoinedGroup, computeProratedFirstCycleAmountDue, resolveCycleBundleSize, planStartupIncomeReconcile, hasExplicitCustomStudentPlan, shouldRepairPendingRecordBundle, isQuickPayableRecord, resolveMarkCycleRecordScope, freshShareBundleSize } from '../utils/paymentUtils';
 import { compressPageImageFile } from '../shared/lernstudioPageImageStore';
 import { GlobalToast } from '../shared/components/GlobalToast';
-import { getGroupScheduleSlots, getDayNumber, isDateMatchingGroupRecurrence, getAlternatingWeek, buildProjectedSlotTombstones, projectStandingGroupSlotsForDate, syncStudentRecurrenceOnGroupFlip, alignStudentRecurrenceForGroup, findStandingConflictedSlots, normalizeDayToDisplay, isSweepableStaleAutoLesson } from '../utils/scheduleUtils';
+import { getGroupScheduleSlots, getDayNumber, isDateMatchingGroupRecurrence, getAlternatingWeek, buildProjectedSlotTombstones, projectStandingGroupSlotsForDate, syncStudentRecurrenceOnGroupFlip, alignStudentRecurrenceForGroup, findStandingConflictedSlots, normalizeDayToDisplay, isSweepableStaleAutoLesson, isStandingSlotLesson } from '../utils/scheduleUtils';
 import { IMAGE_DECODE_MAX_EDGE_PX, IMAGE_DECODE_MAX_PIXELS, STUDENT_DOCUMENT_IMAGE_MAX_RAW_BYTES, isImageDimensionsTooLargeError, isStudentDocumentImageRawSizeValid } from '../utils/fileImportGuards';
 import { formatLocalDate, formatLocalTimeCompact, normalizeDateToISO, parseLocalDate } from '../utils/timeUtils';
 import { getPrunedLessonIds, addPrunedLessonIds, setPrunedLessonIds, PRUNED_LESSON_IDS_CHANGED_EVENT, executeLessonCleanup, analyzeLessonCleanup, formatLocalDateStr, LAST_CLEANUP_DATE_KEY, PRUNED_LESSONS_BACKUP_KEY, recordLastAutoCleanupSummary, repairFutureAutoLessonTombstones, repairFutureAutoLessonTombstonesFromStorage, isTombstonedLessonStillPrunable } from '../services/lessonCleanupService';
@@ -37,7 +37,7 @@ import { findDuplicateNameInGroup, findMoveDuplicateConflict, hasTrashBatchStamp
 import { filterActiveLessonsList, mergeLessonListsMonotonically, normalizeStudentPaymentsForLesson } from '../services/lessonPersistenceEngine';
 // DIAG-FLIP (temporary): diagnostic logging for the lesson flip-back bug —
 // observation only, zero behavior change. See src/utils/diagFlipLog.ts.
-import { appendLessonDeletionAudit, LESSON_DELETION_AUDIT_KEY } from '../utils/lessonDeletionAudit';
+import { appendLessonDeletionAudit, LESSON_DELETION_AUDIT_KEY, lessonDeletionReasonLabel } from '../utils/lessonDeletionAudit';
 import { findMissingStandingLessons } from '../utils/missingStandingLessons';
 import { diagFlipLog, diagFlipMergeDecisions, diagFlipRefAssign, diagFlipScanDuplicates, diagFlipShortId, diagFlipStorageOp } from '../utils/diagFlipLog';
 import { translations, TranslationKey } from '../i18n/translations';
@@ -4735,6 +4735,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
     const staleLessonIds = new Set<string>();
     const staleLessons: Lesson[] = [];
+    // 2026-12-19: per-branch audit reason (was one generic
+    // 'refresh-stale-cleanup' — the teacher could not tell WHY).
+    const staleReasonById = new Map<string, string>();
+    const markStale = (lesson: Lesson, reason: string) => {
+      staleLessonIds.add(lesson.id);
+      staleLessons.push(lesson);
+      staleReasonById.set(lesson.id, reason);
+    };
 
     // Clean up orphaned, duplicate, and stale lessons, and synchronize denormalized names
     setLessons(prev => {
@@ -4742,18 +4750,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
       return filteredAndDeduplicated
         .filter(lesson => {
+          // 2026-12-19 (5 standing lessons restored by pull-refresh):
+          // a future scheduled lesson ON its live group's standing
+          // slot is never refresh-purged — the student-orphan branch
+          // below deleted such lessons when the student record was
+          // missing/recreated (new id) although group+slot were
+          // alive, and the deleted row/trash entry then blocked the
+          // generator until pull-refresh healed it.
+          const lessonGroup = lesson.groupId ? currentGroupsMap.get(lesson.groupId) : undefined;
+          if (lesson.status === 'scheduled' && !lesson.deleted
+            && (normalizeDateToISO(lesson.date) || '') >= todayStr
+            && isStandingSlotLesson(lesson, lessonGroup)) {
+            return true;
+          }
           // Judy: refresh must never orphan-purge a manual/restored/
           // one-off lesson (group renamed/recreated => new id).
           const refreshProtected = !lesson.isAutoGenerated || (lesson as any).restoredAt || Number(lesson.totalSessionsInPackage) === 1;
           if (!refreshProtected && lesson.groupId && lesson.groupId !== 'quick_group' && !currentGroupIds.has(lesson.groupId)) {
-            staleLessonIds.add(lesson.id);
-            staleLessons.push(lesson);
+            markStale(lesson, 'refresh-orphan-group');
             return false;
           }
           // If student lesson and student no longer exists
           if (!refreshProtected && lesson.studentId && !currentStudentIds.has(lesson.studentId)) {
-            staleLessonIds.add(lesson.id);
-            staleLessons.push(lesson);
+            markStale(lesson, 'refresh-orphan-student');
             return false;
           }
           // H13 (2026-12-06): the name-mismatch purge fires ONLY when the
@@ -4761,8 +4780,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           // live student, the lesson is kept and the stale name is synced
           // in the map step below instead of deleting the lesson.
           if (lesson.studentName && !lesson.isQuickLesson && !currentStudentNames.has(lesson.studentName.toLowerCase()) && !lesson.groupId && !(lesson.studentId && currentStudentIds.has(lesson.studentId))) {
-            staleLessonIds.add(lesson.id);
-            staleLessons.push(lesson);
+            markStale(lesson, 'refresh-name-mismatch');
             return false;
           }
 
@@ -4794,23 +4812,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
                   s => getDayNumber(s.day) === lDayNum && normalizeTime(s.time) === normLessonTime
                 );
                 if (!matchesAnySlot && isSweepableStaleAutoLesson(lesson, targetGroup, todayStr)) {
-                  staleLessonIds.add(lesson.id);
-                  staleLessons.push(lesson);
+                  markStale(lesson, 'refresh-stale-non-slot');
                   return false; // Safely purge stale future session from older schedule
                 }
 
-                // Also purge unstarted scheduled session if group ALREADY completed its session(s) on this date
-                const daySlotsCount = activeSlots.filter(s => getDayNumber(s.day) === lDayNum).length || 1;
+                // Also purge unstarted scheduled session if group ALREADY completed its session(s) on this date.
+                // Pass11-restored: completed lessons count ONLY on a
+                // standing slot that weekday (a completed makeup at
+                // another time must not purge the standing lesson —
+                // same rule as the projector / Army09 #2; a moved
+                // standing lesson still counts via its auto id), and
+                // a scheduled lesson ON a standing slot or explicitly
+                // restored is never purged by this count.
+                const daySlots = activeSlots.filter(s => getDayNumber(s.day) === lDayNum);
+                const daySlotsCount = daySlots.length || 1;
+                const daySlotTimes = new Set(daySlots.map(s => normalizeTime(s.time)));
                 const completedCountOnDate = filteredAndDeduplicated.filter(
                   l => l.groupId === lesson.groupId &&
                        normalizeDateToISO(l.date) === normalizedLessonDate &&
                        !l.deleted &&
-                       (l.status === 'completed' || (l.report && l.report.attendanceStatus))
+                       (l.status === 'completed' || (l.report && l.report.attendanceStatus)) &&
+                       isHandledLessonForSlotTimes(l, daySlotTimes, lesson.groupId, normalizedLessonDate)
                 ).length;
 
-                if (completedCountOnDate >= daySlotsCount) {
-                  staleLessonIds.add(lesson.id);
-                  staleLessons.push(lesson);
+                if (!matchesAnySlot && !(lesson as any).restoredAt && completedCountOnDate >= daySlotsCount) {
+                  markStale(lesson, 'refresh-completed-duplicate');
                   return false; // Safely purge redundant unstarted scheduled session since group already completed session today
                 }
               }
@@ -4880,7 +4906,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         storage.setItem('dl_recently_deleted', next);
         return next;
       });
-      auditAutomaticLessonRemoval(staleLessons, 'refresh-stale-cleanup');
+      for (const reason of new Set(staleReasonById.values())) {
+        auditAutomaticLessonRemoval(staleLessons.filter(l => staleReasonById.get(l.id) === reason), reason);
+      }
       triggerToast(_t(`تم حذف ${staleLessonIds.size} حصة قديمة غير صالحة.`, `Removed ${staleLessonIds.size} stale lesson(s).`, `${staleLessonIds.size} veraltete Lektion(en) entfernt.`));
     }
 
@@ -4898,6 +4926,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
             .filter((e: any) => e?.lessonId && e?.reason !== 'pull-refresh-restored')
             .map((e: any) => String(e.lessonId))
         );
+        // 2026-12-19: WHY were they deleted? Latest audit reason
+        // per lesson id, surfaced in the heal toast below.
+        const deletionReasonById = new Map<string, string>();
+        for (const e of (Array.isArray(auditRaw) ? auditRaw : [])) {
+          if (e?.lessonId && e?.reason && e.reason !== 'pull-refresh-restored'
+            && !deletionReasonById.has(String(e.lessonId))) {
+            deletionReasonById.set(String(e.lessonId), String(e.reason));
+          }
+        }
         const purgedLessonIds = new Set<string>(
           (recentlyDeletedRef.current?.purgedRecords || [])
             .filter((x: any) => x?.id && x?.type === 'lesson').map((x: any) => String(x.id))
@@ -4940,7 +4977,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
                 locationAddress: grp.type === 'offline' ? (grp.address || 'Cairo Center') : undefined,
                 scheduleRecurrence: grp.scheduleRecurrence || 'weekly',
                 biweeklyWeek: getAlternatingWeek(parseLocalDate(m.date)),
-                isAutoGenerated: true, restoredAt: Date.now(),
+                // Pass11-restored: regenerated on the teacher's
+                // explicit pull-refresh = teacher intent. Flag it
+                // manual (like the restore branch above) so every
+                // sweep/cleanup that exempts manual lessons keeps
+                // it; restoredAt stays for the sync purge guard.
+                isAutoGenerated: false, restoredAt: Date.now(),
               } as Lesson);
               next = [...next.filter(l => l.id !== created.id), created];
               healed.push(created);
@@ -4962,10 +5004,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           await storage.setItem(LESSON_DELETION_AUDIT_KEY,
             appendLessonDeletionAudit(existingAudit, healed, 'pull-refresh-restored'));
           const names = [...new Set(healed.map(l => `${l.groupName || ''} ${l.date} ${l.time}`))].slice(0, 3).join('، ');
+          const knownReasons = [...new Set(healed.map(l => deletionReasonById.get(l.id)).filter(Boolean) as string[])];
+          const reasonAr = knownReasons.length
+            ? ` — سبب الحذف المسجل: ${knownReasons.map(r => lessonDeletionReasonLabel(r, 'ar')).join('؛ ')}`
+            : ' — مفيش سجل حذف على الجهاز دا (غالبًا اتحذفت قبل تفعيل السجل أو من جهاز تاني؛ من هنا ورايح كل حذف هيتسجل في صحة البيانات)';
+          const reasonEn = knownReasons.length
+            ? ` — recorded deletion reason: ${knownReasons.map(r => lessonDeletionReasonLabel(r, 'en')).join('; ')}`
+            : ' — no deletion record on this device (deleted before the audit existed or on another device; every deletion is now recorded in Data Health)';
+          const reasonDe = knownReasons.length
+            ? ` — aufgezeichneter Löschgrund: ${knownReasons.map(r => lessonDeletionReasonLabel(r, 'de')).join('; ')}`
+            : ' — kein Löschprotokoll auf diesem Gerät (vor dem Protokoll oder auf anderem Gerät gelöscht; ab jetzt wird jede Löschung in der Datenintegrität aufgezeichnet)';
           triggerToast(_t(
-            `♻️ رجعنا ${healed.length} حصة كانت مجدولة في مجموعتها ومش ظاهرة في الكالندر: ${names}`,
-            `♻️ Restored ${healed.length} scheduled lesson(s) missing from the calendar: ${names}`,
-            `♻️ ${healed.length} geplante Lektion(en) wiederhergestellt: ${names}`));
+            `♻️ رجعنا ${healed.length} حصة كانت مجدولة في مجموعتها ومش ظاهرة في الكالندر: ${names}${reasonAr}`,
+            `♻️ Restored ${healed.length} scheduled lesson(s) missing from the calendar: ${names}${reasonEn}`,
+            `♻️ ${healed.length} geplante Lektion(en) wiederhergestellt: ${names}${reasonDe}`));
         }
       } catch {}
     })();
@@ -5098,6 +5150,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     );
 
     if (deletedItemsForTrash.length > 0) {
+      auditAutomaticLessonRemoval(deletedItemsForTrash.map(d => d.item), 'biweekly-cleanup');
       setRecentlyDeleted(prev => ({
         ...prev,
         lessons: [...deletedItemsForTrash, ...prev.lessons].slice(0, 200)
@@ -5759,8 +5812,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
       if (scheduleChanged) {
         // Mark stale future/today uncompleted lessons of this group as deleted
+        // 2026-12-19: audit this sweep — it deleted lessons with no
+        // trace, so a disappearance after a schedule edit was
+        // indistinguishable from a bug.
+        const scheduleSwept: Lesson[] = [];
         updated = updated.map(l => {
           if (l.groupId !== id || l.deleted) return l;
+          // Pass11-restored: explicit restore survives a schedule edit.
+          if ((l as any).restoredAt) return l;
           if (isHistoricalOrLocked(l)) return l;
           // Pass9 #1: manual lessons (makeups — explicit edits clear
           // isAutoGenerated) survive a schedule edit exactly like
@@ -5770,14 +5829,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           // deleted row so same-id regeneration can replace it.
           if (!l.isAutoGenerated) {
             if (!isPoisonedSeriesRow(l)) return l;
+            scheduleSwept.push(l);
             return wrapDeletion({ ...l, isAutoGenerated: true } as Lesson);
           }
           const dayNum = parseLocalDate(l.date).getDay();
           const normLTime = normalizeTime(l.time);
           const matchesSlot = newSlots.some(s => getDayNumber(s.day) === dayNum && normalizeTime(s.time) === normLTime);
-          if (!matchesSlot) return wrapDeletion(l);
+          if (!matchesSlot) { scheduleSwept.push(l); return wrapDeletion(l); }
           return l;
         });
+        if (scheduleSwept.length > 0) {
+          auditAutomaticLessonRemoval(scheduleSwept, 'group-schedule-change-sweep');
+        }
 
         // Add newly generated lessons. A generated lesson whose
         // deterministic id matches a replaceable deleted/cancelled auto
@@ -6065,6 +6128,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       });
     }
     setGroups(prev => prev.map(g => g.id === id ? wrapDeletion(g) : g));
+    auditAutomaticLessonRemoval(futureLessonsToTrash, 'group-deleted-sweep');
 
     // Soft-delete weekly Zoom sessions belonging to deleted group while preserving ZoomMeetingHistory for historical Grain lookup
     if (groupWeeklySessionsRef.current.some((s) => s.groupId === id && !s.deleted)) {
@@ -6147,13 +6211,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // exemption the schedule-edit/generator sweeps use); locked,
     // manual and past lessons survive archiving.
     const archiveTodayStr = formatLocalDate();
-    updateFullLessonsStorage(all => all.map(l => {
+    const archiveSwept: Lesson[] = [];
+    void updateFullLessonsStorage(all => all.map(l => {
       if (l.groupId === id && l.status === 'scheduled' && !l.deleted
-        && l.isAutoGenerated && !isHistoricalOrLockedLesson(l, archiveTodayStr)) {
+        && l.isAutoGenerated && !(l as any).restoredAt && !isHistoricalOrLockedLesson(l, archiveTodayStr)) {
+        archiveSwept.push(l);
         return wrapDeletion(l);
       }
       return l;
-    }));
+    })).then(() => auditAutomaticLessonRemoval(archiveSwept, 'group-archived-sweep'));
     // Pass12 core #3: archive never touched groupWeeklySessions
     // (unlike deleteGroup/cascadeDeleteGroup), and no normal path
     // reaches reconcile's archived branch for an archived group —
@@ -6563,6 +6629,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     });
     const openRecordIds = new Set(openRecords.map(p => p.id));
     if (lessonsToCancel.length > 0) {
+      auditAutomaticLessonRemoval(lessonsToCancel, 'student-deleted-cleanup');
       const lessonIdsToCancel = new Set(lessonsToCancel.map(l => l.id));
       setRecentlyDeleted(prev => {
         const next = { ...prev, lessons: [...lessonsToCancel.map(item => ({ item, deletedAt: new Date().toISOString() })), ...prev.lessons] };
@@ -8762,6 +8829,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       return Promise.resolve(fullLessonsRef.current || lessons);
     }
     if (targetLesson) {
+      auditAutomaticLessonRemoval([targetLesson], 'teacher-delete-lesson');
       setRecentlyDeleted(prev => {
         const next = {
           ...prev,
@@ -8832,6 +8900,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // group-scoped deletion must never run against it.
     if (!groupId || groupId === 'quick_group') return Promise.resolve([] as Lesson[]);
     const grp = groups.find(g => g.id === groupId);
+    const futureDeleted: Lesson[] = [];
     const updater = (allLessons: Lesson[]) => {
       let updated = allLessons.map(l => {
         if (l.groupId === groupId && !l.deleted) {
@@ -8839,11 +8908,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           const isModifiable = l.status === 'scheduled' && (!l.report || (!l.report.attendanceStatus && !l.report.teacherNotes));
           // S7-5: never delete a paid/completed row here either.
           if (isTarget && isModifiable && !isPaidOrCompletedLesson(l)) {
+            futureDeleted.push(l);
             return wrapDeletion(l);
           }
         }
         return l;
       });
+      auditAutomaticLessonRemoval(futureDeleted, 'teacher-delete-future-lessons');
       // S7-1: tombstone the projected slots (incl. the snapshot's own slot
       // when it was never stored) so the projector cannot resurrect them.
       // Horizon: 2 years from fromDate — beyond that the group schedule
@@ -8879,6 +8950,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // Army09 #1 (P2): see deleteFutureGroupLessons.
     if (!groupId || groupId === 'quick_group') return Promise.resolve([] as Lesson[]);
     const grp = groups.find(g => g.id === groupId);
+    const allDeleted: Lesson[] = [];
     const updater = (allLessons: Lesson[]) => {
       let updated = allLessons.map(l => {
         if (l.groupId === groupId && !l.deleted) {
@@ -8887,14 +8959,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           if (isPaidOrCompletedLesson(l)) return l;
           if (onlyScheduled) {
             if (l.status === 'scheduled' && !l.report) {
+              allDeleted.push(l);
               return wrapDeletion(l);
             }
             return l;
           }
+          allDeleted.push(l);
           return wrapDeletion(l);
         }
         return l;
       });
+      auditAutomaticLessonRemoval(allDeleted, 'teacher-delete-all-lessons');
       // S7-1: tombstone projected slots past and future (1y back, 2y
       // forward) so delete-all does not resurrect from the projector.
       if (grp && !onlyScheduled) {
@@ -10499,6 +10574,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       // Soft-delete stale future scheduled lessons of this group that don't match the new alternating week recurrence
       let cleanedPrev = prev;
       if (targetGroup.scheduleRecurrence && targetGroup.scheduleRecurrence !== 'weekly') {
+        const paritySwept: Lesson[] = [];
         cleanedPrev = prev.map(l => {
           if (l.groupId !== groupId) return l;
           if (l.deleted || l.status !== 'scheduled' || l.date < todayIso) return l;
@@ -10509,13 +10585,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           // price-only group save calls this generator after every
           // save, and an explicit opposite-parity makeup vanished.
           if (!l.isAutoGenerated) return l;
+          // Pass11-restored: explicit restore survives generation.
+          if ((l as any).restoredAt) return l;
           const onSlot = slots.some(sl => getDayNumber(sl.day) === parseLocalDate(normalizeDateToISO(l.date) || l.date).getDay()
             && normalizeTime(sl.time) === normalizeTime(l.time));
           if (!onSlot && !isDateMatchingGroupRecurrence(targetGroup.scheduleRecurrence, l.date)) {
+            paritySwept.push(l);
             return wrapDeletion(l);
           }
           return l;
         });
+        if (paritySwept.length > 0) {
+          auditAutomaticLessonRemoval(paritySwept, 'biweekly-parity-sweep');
+        }
       }
 
       if (newLessons.length === 0) {
@@ -14282,7 +14364,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       ...analysis.futureBloatToPrune.map((l) => l.id)
     ]);
 
-    const res = await executeLessonCleanup(currentLessons, analysis);
+    await executeLessonCleanup(currentLessons, analysis);
 
     // FIX (2026-12-07, quick-complete flip-back race): NEVER write back a
     // lessons list captured before an await. executeLessonCleanup's archive
@@ -14292,23 +14374,37 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // earlier good completion. Prune by id from the FRESH list instead,
     // through the same serialized queue every other lesson writer uses —
     // concurrent completions survive.
-    const remaining = await updateFullLessonsStorage((all) => all.filter((l) => !prunableIds.has(l.id)));
+    // Pass11 cleanup audit: re-validate against the FRESH list —
+    // a lesson restored/completed/paid during the archive await
+    // must not be pruned by its stale id (twin of the quick-complete
+    // race above). Only ids still prunable in a fresh analysis go.
+    let actuallyPrunedIds: string[] = [];
+    const remaining = await updateFullLessonsStorage((all) => {
+      const fresh = analyzeLessonCleanup(all, groups, students, payments, financeTransactions);
+      const stillPrunable = new Set([
+        ...fresh.historicalEligibleToPrune.map((l) => l.id),
+        ...fresh.futureBloatToPrune.map((l) => l.id)
+      ]);
+      actuallyPrunedIds = [...prunableIds].filter((pid) => stillPrunable.has(pid));
+      const drop = new Set(actuallyPrunedIds);
+      return all.filter((l) => !drop.has(l.id));
+    });
 
     // P2-24: the automatic run only archives locally (no external copy).
     // Record what it pruned so the cleanup card can show it and warn that
     // the archive lives on this device only.
-    if (res.prunedCount > 0) {
+    if (actuallyPrunedIds.length > 0) {
       recordLastAutoCleanupSummary({
         date: formatLocalDateStr(new Date()),
-        prunedCount: res.prunedCount,
-        prunedLessonIds: res.prunedLessons.map((l) => l.id),
+        prunedCount: actuallyPrunedIds.length,
+        prunedLessonIds: actuallyPrunedIds,
         archiveKey: PRUNED_LESSONS_BACKUP_KEY
       });
     }
 
     // Notify auto-sync engine of cleanup
     autoSyncEngine.notifyMutation('lessons', 'cleanup_batch');
-    return { prunedCount: res.prunedCount, remainingCount: remaining.length };
+    return { prunedCount: actuallyPrunedIds.length, remainingCount: remaining.length };
   }, [lessons, groups, students, payments, financeTransactions, updateFullLessonsStorage]);
 
   // Automated Daily Maintenance: Rolling 14-day future window & settled historical cleanup (>30 days)
