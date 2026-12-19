@@ -83,7 +83,7 @@ export function buildAssistantSnapshot(d: any, now = new Date()) {
     session: l.sessionNumber, ofSessions: l.totalSessionsInPackage,
     payment: l.paymentStatus, amountDue: l.amountDue,
     report: !!l.report,
-    explained: l.report?.explainedTitles || l.report?.taught || undefined,
+    explained: l.report?.arabicTopicsExplained || l.report?.explainedTitles || l.report?.taught || undefined,
     homework: l.report?.homework || l.report?.arabicHomeworkRequired || undefined,
     attendance: l.attendance ? Object.values(l.attendance).filter((v: any) => v === 'present' || v?.status === 'present').length : undefined,
   });
@@ -447,6 +447,12 @@ export function correctWeekdays(text: string, s: any): string {
     out = out.replace(new RegExp(`(${WD.join('|')})\\s+${date}`, 'g'), `${wd} ${date}`);
     out = out.replace(new RegExp(`${date}\\s+(${WD.join('|')})`, 'g'), `${date} ${wd}`);
   });
+  // Any other ISO date paired with a weekday (e.g. a stale cached reply
+  // saying «بكرة الجمعة 2026-12-19» when that date is a Saturday).
+  out = out.replace(new RegExp(`(${WD.join('|')})\\s+(\\d{4}-\\d{2}-\\d{2})`, 'g'),
+    (_m, _wd, date) => `${weekdayAr(date)} ${date}`);
+  out = out.replace(new RegExp(`(\\d{4}-\\d{2}-\\d{2})\\s+(${WD.join('|')})`, 'g'),
+    (_m, date) => `${date} ${weekdayAr(date)}`);
   return out;
 }
 export function parseAssistantReply(raw: string, snapshot: any, question = ''): AssistantReply {
@@ -564,15 +570,55 @@ export function parseAssistantReply(raw: string, snapshot: any, question = ''): 
 /** Common questions answered locally from verified insights — zero quota. */
 export function localInstantAnswer(question: string, s: any): string | null {
   const t = norm(question); const i = s.insights || {};
-  if (/(بكره|غدا).*(عندي|ايه|حصص)|حصصي? بكره|عندي ايه بكره/.test(t))
-    return `بكرة ${s.tomorrowWeekday} ${s.tomorrow} عندك ${i.tomorrowCount} حصة.`;
-  if (/(النهارده|اليوم).*(عندي|ايه|حصص)|حصصي? النهارده|عندي ايه النهارده/.test(t))
+  // «بكرة» is ALWAYS tomorrow's computed date/weekday (2026-12-19 bug:
+  // a stale/model reply said «بكرة الجمعة 2026-12-19» on Saturday 19th;
+  // correct answer was الأحد 2026-12-20). Never let the model/cache say it.
+  if (/بكره|غدا/.test(t) && !/حضر|تحضير|غير|انقل|اجل|الغ|ضيف|سجل|دفع/.test(t)) {
+    const list = (s.upcomingLessons || []).filter((l: any) => l.date === s.tomorrow);
+    const names = list.slice(0, 4).map((l: any) => `${l.group} ${l.time}`).join('، ');
+    return `بكرة ${s.tomorrowWeekday} ${s.tomorrow} عندك ${i.tomorrowCount} حصة${names ? `، أولها ${names}` : ''}${list.length > 4 ? '…' : ''}.`;
+  }
+  if (/النهارده|اليوم/.test(t) && /عندي|ايه|حصص|جدول/.test(t) && !/حضر|تحضير|غير|انقل|اجل|الغ|ضيف|سجل|دفع/.test(t))
     return `النهاردة ${s.todayWeekday} ${s.today} عندك ${i.todayCount} حصة${i.todayFirst ? `، أولها ${i.todayFirst}` : ''}${i.todayLast ? ` وآخرها ${i.todayLast}` : ''}.`;
   if (/الحصه الجايه|اول حصه|امتى الحصه|ميعاد الحصه الجايه/.test(t))
     return i.nextLesson ? `الحصة الجاية: ${i.nextLesson}.` : 'مفيش حصص جاية باينة عندي.';
   if (/مين عليه فلوس|مين لسه مدفعش|مين مدفعش|المستحق كام|اجمالي المستحق/.test(t))
     return i.dueCount ? `عليك ${i.dueCount} دفعة مستحقة بإجمالي ${i.dueTotal} جنيه${i.biggestDue ? `، أكبرها ${i.biggestDue.student} ${i.biggestDue.remaining} جنيه` : ''}.` : 'مفيش دفعات مستحقة باينة عندي.';
   return null;
+}
+/** A cached reply that calls a date «بكرة»/«النهاردة» other than the real
+ *  tomorrow/today is stale (written on a previous day) — never serve it. */
+export function cachedReplyStale(reply: string, s: any): boolean {
+  const t = String(reply || '');
+  const dates = [...t.matchAll(/\d{4}-\d{2}-\d{2}/g)].map((m) => m[0]);
+  if (/بكرة|بكره/.test(t) && dates.length && !dates.includes(s.tomorrow)) return true;
+  if (/النهاردة|النهارده/.test(t) && dates.length && !dates.includes(s.today)) return true;
+  return false;
+}
+/** «اكتب تقرير آخر حصة» — deterministic draft from the real last completed
+ *  lesson (2026-12-19: the model only described the lesson, no draft).
+ *  Nothing is invented: explained/homework lines appear only if recorded. */
+export function localReportDraft(question: string, s: any): { reply: string; draft: AssistantDraft } | null {
+  const t = norm(question);
+  if (!/تقرير/.test(t) || !/اكتب|اعمل|جهز|اكتبلي|عايز/.test(t)) return null;
+  if (/تقرير.*(فلوس|دفع|مستحق|حساب)/.test(t)) return null;
+  const recent = [...(s.recentLessons || [])].filter((l: any) => l.status === 'completed' || l.report);
+  if (!recent.length) return null;
+  const qTok = new Set(nameTokens(question));
+  const named = recent.find((l: any) => nameTokens(String(l.group || '')).some((x) => qTok.has(x) && x.length > 2));
+  const l = named || recent[0];
+  const explained = Array.isArray(l.explained) ? l.explained.join('، ') : (l.explained || '');
+  const lines = [
+    'أهلاً بحضرتك 🌸',
+    `تقرير حصة ${l.group} — ${l.weekday || weekdayAr(l.date)} ${l.date} الساعة ${l.time}.`,
+    explained ? `اللي اتشرح في الحصة: ${explained}.` : 'الحصة تمت بنجاح.',
+    l.homework ? `الواجب: ${l.homework}.` : 'لم يُذكر واجب في الحصة.',
+    'شكرًا لمتابعتكم 🌸',
+  ];
+  return {
+    reply: `جهزتلك مسودة تقرير آخر حصة (${l.group} — ${l.weekday || weekdayAr(l.date)} ${l.date}) من البيانات المسجلة، راجعها وانسخها من تحت.`,
+    draft: { kind: 'parent_report', title: `تقرير حصة ${l.group}`, text: lines.join('\n') },
+  };
 }
 export function assistantCacheKey(question: string, s: any): string {
   const fp = [s.today, s.counts?.students, s.counts?.lessons, s.insights?.dueTotal, s.insights?.todayCount, s.insights?.tomorrowCount,

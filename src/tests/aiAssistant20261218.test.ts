@@ -150,3 +150,28 @@ assert.equal(assistantCacheKey('عندي ايه؟',rich),assistantCacheKey('عن
 const canon=buildAssistantSnapshot({students:[{id:'s1',name:'جودي'}],dueCycles:[{id:'c1',studentId:'s1',studentName:'جودي',groupName:'G',amountDue:900,status:'due'}],todos:[{id:'t9',text:'محذوفة',deleted:true},{id:'t8',text:'حية'}]},new Date(2026,11,19));
 assert.equal(canon.insights.dueTotal,900);assert.equal(canon.todos.length,1);
 console.log('aiAssistant 48-team ok');
+// --- 2026-12-19 screenshot fixes: briefing pinned, tomorrow date, report draft, clear chat ---
+import {localReportDraft,cachedReplyStale} from '../utils/aiAssistant';
+// Saturday 2026-12-19: «بكرة عندي إيه» must say الأحد 2026-12-20, never الجمعة 2026-12-19.
+const sat=buildAssistantSnapshot({lessons:[
+ {id:'a1',groupName:'Kinda und Judy',date:'2026-12-19',time:'09:00',status:'scheduled'},
+ {id:'a2',groupName:'Cila und Hannah',date:'2026-12-20',time:'11:00',status:'scheduled'},
+ {id:'a3',groupName:'Reem Nabil und Kinda Mohamed Ibrahim',date:'2026-12-17',time:'16:30',status:'completed',
+  report:{arabicTopicsExplained:['Präteritum'],arabicHomeworkRequired:'Test 2 و teste 3'}},
+]},new Date(2026,11,19,8,48));
+assert.equal(sat.today,'2026-12-19');assert.equal(sat.todayWeekday,'السبت');
+assert.equal(sat.tomorrow,'2026-12-20');assert.equal(sat.tomorrowWeekday,'الأحد');
+const tom=localInstantAnswer('بكرة عندي إيه',sat)||'';
+assert.ok(tom.includes('الأحد')&&tom.includes('2026-12-20')&&tom.includes('Cila und Hannah'),tom);
+assert.ok(!tom.includes('الجمعة')&&!tom.includes('2026-12-19'),tom);
+assert.equal(correctWeekdays('بكرة الجمعة 2026-12-19 عندك 12 حصة',sat),'بكرة السبت 2026-12-19 عندك 12 حصة');
+assert.equal(cachedReplyStale('بكرة الجمعة 2026-12-19 عندك 12 حصة',sat),true,'stale cached tomorrow rejected');
+assert.equal(cachedReplyStale('بكرة الأحد 2026-12-20 عندك حصة',sat),false);
+const rd=localReportDraft('اكتب تقرير آخر حصة',sat);
+assert.ok(rd&&rd.draft.kind==='parent_report','report draft produced locally');
+assert.ok(rd!.draft.text.includes('Reem Nabil')&&rd!.draft.text.includes('2026-12-17')&&rd!.draft.text.includes('Test 2'),rd!.draft.text);
+assert.equal(localReportDraft('مين عليه فلوس؟',sat),null);
+assert.ok(viewSrc.includes('ملخص النهاردة')&&viewSrc.includes('briefOpen')&&viewSrc.includes('اخفي الملخص النهاردة'),'briefing collapsible + dismissible, not pinned');
+assert.ok(viewSrc.includes('امسح المحادثة')&&viewSrc.includes('clearChat')&&viewSrc.includes('localStorage.removeItem(HIST)'),'clear chat button');
+assert.ok(viewSrc.includes('localReportDraft(q,snapshot)')&&viewSrc.includes('cachedReplyStale(hit.reply,snapshot)'),'draft + stale-cache wired');
+console.log('aiAssistant briefing/tomorrow/report/clear ok');

@@ -1,5 +1,5 @@
 import React,{useEffect,useMemo,useRef,useState} from 'react';
-import {Send,Check,X,Lightbulb,Copy,Undo2,Plus,Camera,Image} from 'lucide-react';
+import {Send,Check,X,Lightbulb,Copy,Undo2,Plus,Camera,Image,Trash2,ChevronDown} from 'lucide-react';
 import {useApp} from '../context/AppContext';
 import {generateAiText,extractLernstudioSetFromImages} from '../services/aiLogicService';
 import {preparePageImagesForExtraction} from '../shared/components/LernstudioAiModal';
@@ -8,7 +8,7 @@ import {resolveActiveWeeklySessionForLesson} from '../services/zoomSessionStanda
 import {patchZoomMeetingForLessonReschedule} from '../services/zoomService';
 import {isEffectivelyOnlineLesson} from '../utils/lessonUtils';
 import {isMeetGroup} from '../utils/groupPlatformUtils';
-import {buildAssistantSnapshot,buildAssistantPrompt,parseAssistantReply,proactiveBriefing,normalizeMemory,applyMemory,learnFromUserText,localInstantAnswer,assistantCacheKey,isPaymentMessagesQuestion,looksLikePastedTransfer,summarizeDetectedTransfers,DEFAULT_BOODY_SOUL,localDate,type AssistantAction,type MemoryEntry,type ActionLogEntry} from '../utils/aiAssistant';
+import {buildAssistantSnapshot,buildAssistantPrompt,parseAssistantReply,proactiveBriefing,normalizeMemory,applyMemory,learnFromUserText,localInstantAnswer,localReportDraft,cachedReplyStale,correctWeekdays,assistantCacheKey,isPaymentMessagesQuestion,looksLikePastedTransfer,summarizeDetectedTransfers,DEFAULT_BOODY_SOUL,localDate,type AssistantAction,type MemoryEntry,type ActionLogEntry} from '../utils/aiAssistant';
 import {capacitorSmsReader,localDetectionStore,scanTransferMessages,parsePastedSmsTextWithAi,ingestParsedTransfers,learnSenderMapping,markDetectedConfirmed,markDetectedDismissed,recordTransferAllocation,remainingTransferAllocations,confirmRemainderBlock,splitAmountAcrossCycles,suggestTransferAccountId,familyStudentsFor,transferChannelLabel,type DetectedTransfer} from '../services/autoPaymentDetectionService';
 import {calculateDuePaymentCycles,freshShareBundleSize} from '../utils/paymentUtils';
 const MEM='gluck_assistant_memory';const SOUL='gluck_assistant_soul';const HIST='gluck_assistant_history';const LOG='gluck_assistant_log';const CACHE='gluck_assistant_cache';
@@ -32,13 +32,13 @@ export const AiAssistantView:React.FC=()=>{
  const [msgs,setMsgs]=useState<any[]>(()=>load(HIST,[]));const [input,setInput]=useState('');const [busy,setBusy]=useState(false);const [pending,setPending]=useState<AssistantAction[]|null>(null);const [log,setLog]=useState<ActionLogEntry[]>(()=>load(LOG,[]));const [memory,setMemory]=useState<MemoryEntry[]>(()=>normalizeMemory(load(MEM,[])));
  const scrollRef=useRef<HTMLDivElement>(null);const fileRef=useRef<HTMLInputElement>(null);const cameraRef=useRef<HTMLInputElement>(null);const [attachOpen,setAttachOpen]=useState(false);
  const videoRef=useRef<HTMLVideoElement>(null);const streamRef=useRef<MediaStream|null>(null);const [camOpen,setCamOpen]=useState(false);const [camError,setCamError]=useState('');
- const [images,setImages]=useState<any[]>([]);const [pendingSet,setPendingSet]=useState<any>(null);const [transfers,setTransfers]=useState<DetectedTransfer[]>([]);const [soul,setSoul]=useState<string>(()=>{try{return localStorage.getItem(SOUL)||DEFAULT_BOODY_SOUL}catch{return DEFAULT_BOODY_SOUL}});const [soulOpen,setSoulOpen]=useState(false);const [soulDraft,setSoulDraft]=useState('');const [memDraft,setMemDraft]=useState('');
+ const [images,setImages]=useState<any[]>([]);const [pendingSet,setPendingSet]=useState<any>(null);const [transfers,setTransfers]=useState<DetectedTransfer[]>([]);const [soul,setSoul]=useState<string>(()=>{try{return localStorage.getItem(SOUL)||DEFAULT_BOODY_SOUL}catch{return DEFAULT_BOODY_SOUL}});const [briefOpen,setBriefOpen]=useState(()=>load(HIST,[]).length===0);const [briefDay,setBriefDay]=useState<string>(()=>{try{return localStorage.getItem('gluck_assistant_brief_day')||''}catch{return ''}});const [clearAsk,setClearAsk]=useState(false);const [dayTick,setDayTick]=useState(0);const [soulOpen,setSoulOpen]=useState(false);const [soulDraft,setSoulDraft]=useState('');const [memDraft,setMemDraft]=useState('');
  const dueCycles=useMemo(()=>{try{return calculateDuePaymentCycles(app.students||[],app.groups||[],app.lessons||[],app.payments||[])}catch{return[]}},[app.students,app.groups,app.lessons,app.payments]);
  const reloadTransfers=async()=>{try{const list=await localDetectionStore.loadDetected();const pend=list.filter((d:any)=>d.status==='pending');setTransfers(pend);return pend;}catch{return[];}};
- useEffect(()=>{reloadTransfers();},[open]);
- const snapshot=useMemo(()=>buildAssistantSnapshot({...app,dueCycles}),[dueCycles,app.students,app.groups,app.lessons,app.payments,app.todos,app.homeworkAssignments,app.financeAccounts,app.financeTransactions,app.lernstudioSets,app.certificates,app.notifications,app.recentlyDeleted,app.financeRecurring,app.financeInstallments,app.schoolNotes,app.theme,app.language,app.accentColor]);
+ useEffect(()=>{reloadTransfers();if(open)setDayTick(t=>t+1);},[open]);
+ const snapshot=useMemo(()=>buildAssistantSnapshot({...app,dueCycles}),[dueCycles,app.students,app.groups,app.lessons,app.payments,app.todos,app.homeworkAssignments,app.financeAccounts,app.financeTransactions,app.lernstudioSets,app.certificates,app.notifications,app.recentlyDeleted,app.financeRecurring,app.financeInstallments,app.schoolNotes,app.theme,app.language,app.accentColor,dayTick]);
  const brief=useMemo(()=>{const b=proactiveBriefing(snapshot);return transfers.length?[`عندك ${transfers.length} تحويل دفع مستني تأكيدك — اسألني «مين دفع؟».`,...b].slice(0,6):b;},[snapshot,transfers.length]);
- useEffect(()=>{const el=scrollRef.current;if(el)el.scrollTop=el.scrollHeight;},[msgs,busy,open,pending]);
+ useEffect(()=>{const el=scrollRef.current;if(!el)return;const go=()=>{el.scrollTop=el.scrollHeight;};requestAnimationFrame(go);const id=setTimeout(go,80);return ()=>clearTimeout(id);},[msgs,busy,open,pending,briefOpen]);
  const save=(m:any[])=>{setMsgs(m);try{localStorage.setItem(HIST,JSON.stringify(m.slice(-40)))}catch{}};
 
  const reportTransfers=(base:any[],pend:DetectedTransfer[],prefix:string)=>{
@@ -113,10 +113,12 @@ export const AiAssistantView:React.FC=()=>{
    save([...next,{role:'assistant',text:learn.kind==='remember'?`حاضر، افتكرت: ${learn.text}`:`تمام، نسيت: ${learn.text}`}]);return;}
   if(isPaymentMessagesQuestion(q)){await scanPayments(next);return;}
   if(looksLikePastedTransfer(q)){setBusy(true);try{const r=await parsePastedSmsTextWithAi(q.trim(),{enabled:true});if(r.ok){await ingestParsedTransfers(localDetectionStore,[r.transfer],app.students||[],dueCycles);const pend=await reloadTransfers();reportTransfers(next,pend,'قريت الرسالة. ');}else save([...next,{role:'assistant',text:'النص ده مش باين إنه رسالة تحويل واردة — انسخ الرسالة كاملة وجرب تاني.'}]);}catch{save([...next,{role:'assistant',text:'تعذرت قراءة رسالة التحويل، جرب تاني.'}]);}setBusy(false);return;}
+  const reportDraft=localReportDraft(q,snapshot);
+  if(reportDraft){save([...next,{role:'assistant',text:reportDraft.reply,draft:reportDraft.draft}]);return;}
   const instant=localInstantAnswer(q,snapshot);
   if(instant){save([...next,{role:'assistant',text:instant}]);return;}
   const cache=load(CACHE,{});const key=assistantCacheKey(q,snapshot);const hit=cache[key];
-  if(hit&&Date.now()-hit.at<6*3600*1000){save([...next,{role:'assistant',text:hit.reply,followUps:hit.followUps,draft:hit.draft}]);return;}
+  if(hit&&Date.now()-hit.at<6*3600*1000&&!cachedReplyStale(hit.reply,snapshot)){save([...next,{role:'assistant',text:correctWeekdays(hit.reply,snapshot),followUps:hit.followUps,draft:hit.draft}]);return;}
   if(typeof navigator!=='undefined'&&navigator.onLine===false){save([...next,{role:'assistant',text:'إنت أوفلاين دلوقتي — الأسئلة المحلية شغالة، وجرب تاني لما النت يرجع.'}]);return;}
   setBusy(true);
   try{const raw=await generateAiText(buildAssistantPrompt(q,snapshot,memory,next,soul));const r=parseAssistantReply(raw,snapshot,q);
@@ -184,6 +186,7 @@ export const AiAssistantView:React.FC=()=>{
   if(e.undo.kind==='delete_group')app.deleteGroup(e.undo.id);
   const n=log.filter(x=>x!==e);setLog(n);try{localStorage.setItem(LOG,JSON.stringify(n))}catch{}
   save([...msgs,{role:'assistant',text:`رجعت في: ${e.label}`}]);};
+ const clearChat=()=>{setMsgs([]);setPending(null);setPendingSet(null);setClearAsk(false);try{localStorage.removeItem(HIST);localStorage.removeItem(CACHE);}catch{}};
  const chips=['إيه أهم حاجة النهاردة؟','مين دفع؟ اقرأ الرسائل','مين عليه فلوس؟','حضرلي حصة بكرة','إيه اللي ناقص أتابعه؟'];
  return <>
   {!open&&<button onClick={()=>setOpen(true)} aria-label="بودي" title="بودي"
@@ -198,8 +201,9 @@ export const AiAssistantView:React.FC=()=>{
     <div className="shrink-0 flex items-center gap-2 px-3 py-2 border-b border-surface-border bg-surface">
      <span className="inline-flex [&>svg]:w-9 [&>svg]:h-9"><Character busy={busy}/></span>
      <div className="flex-1 min-w-0"><p className="font-black text-sm leading-tight">بودي</p><p className="text-[11px] text-text-muted leading-tight">عارف بيانات البرنامج • ذاكرة {memory.length}</p></div>
-     <button onClick={()=>{setSoulDraft(soul);setSoulOpen(!soulOpen);}} aria-label="روح بودي وذاكرته" title="روح بودي وذاكرته" className="w-11 h-11 rounded-full border border-surface-border flex items-center justify-center"><Lightbulb className="w-5 h-5"/></button><button onClick={()=>setOpen(false)} aria-label="إغلاق" className="w-11 h-11 rounded-full border border-surface-border flex items-center justify-center"><X className="w-4 h-4"/></button>
+     <button onClick={()=>{setSoulDraft(soul);setSoulOpen(!soulOpen);}} aria-label="روح بودي وذاكرته" title="روح بودي وذاكرته" className="w-11 h-11 rounded-full border border-surface-border flex items-center justify-center"><Lightbulb className="w-5 h-5"/></button>{msgs.length>0&&<button onClick={()=>setClearAsk(!clearAsk)} aria-label="امسح المحادثة" title="امسح المحادثة" className="w-11 h-11 rounded-full border border-surface-border flex items-center justify-center"><Trash2 className="w-5 h-5"/></button>}<button onClick={()=>setOpen(false)} aria-label="إغلاق" className="w-11 h-11 rounded-full border border-surface-border flex items-center justify-center"><X className="w-4 h-4"/></button>
     </div>
+    {clearAsk&&<div className="shrink-0 flex items-center gap-1 px-3 py-2 border-b border-surface-border bg-surface"><p className="flex-1 text-sm font-bold">أمسح المحادثة كلها؟ الذاكرة والروح هيفضلوا.</p><button onClick={clearChat} className="min-h-11 px-3 rounded-xl bg-primary text-[var(--primary-fg,#fff)] text-sm font-bold">امسح</button><button onClick={()=>setClearAsk(false)} className="min-h-11 px-3 rounded-xl border border-surface-border text-sm font-bold">لأ</button></div>}
     {camOpen&&<div className="absolute inset-0 z-20 bg-black flex flex-col">
      <div className="flex items-center gap-2 p-2 text-white"><p className="flex-1 text-sm font-bold">صوّر صفحة الكتاب ({images.length}/6)</p>
       <button onClick={stopCamera} aria-label="اقفل الكاميرا" className="w-11 h-11 rounded-full bg-white/15 flex items-center justify-center"><X className="w-5 h-5"/></button></div>
@@ -221,7 +225,13 @@ export const AiAssistantView:React.FC=()=>{
      <div className="flex gap-1"><input value={memDraft} onChange={e=>setMemDraft(e.target.value)} placeholder="ضيف ذكرى…" className="flex-1 min-w-0 h-9 rounded-xl bg-background border border-surface-border px-2 text-sm outline-none"/><button onClick={()=>{if(!memDraft.trim())return;const n=applyMemory(memory,'remember',memDraft.trim());setMemory(n);try{localStorage.setItem(MEM,JSON.stringify(n))}catch{}setMemDraft('');}} className="h-9 px-3 rounded-xl bg-primary text-[var(--primary-fg,#fff)] text-sm font-bold">ضيف</button></div>
     </div>}
     <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto px-3 py-2 space-y-2">
-     {brief.length>0&&<div className="rounded-2xl bg-primary/10 p-2.5 space-y-1">{brief.map((b,i)=><p key={i} className="text-[13px] flex gap-1"><Lightbulb className="w-4 h-4 shrink-0 text-primary"/>{b}</p>)}</div>}
+     {brief.length>0&&briefDay!==snapshot.today&&<div className="rounded-2xl bg-primary/10 px-2.5 py-1.5">
+      <div className="flex items-center gap-1">
+       <button onClick={()=>setBriefOpen(!briefOpen)} aria-expanded={briefOpen} className="flex-1 min-w-0 min-h-9 flex items-center gap-1 text-[13px] font-bold text-start"><Lightbulb className="w-4 h-4 shrink-0 text-primary"/><span className="truncate">ملخص النهاردة ({brief.length})</span><ChevronDown className={`w-4 h-4 shrink-0 transition-transform ${briefOpen?'rotate-180':''}`}/></button>
+       <button onClick={()=>{setBriefDay(snapshot.today);try{localStorage.setItem('gluck_assistant_brief_day',snapshot.today);}catch{}}} aria-label="اخفي الملخص النهاردة" className="w-9 h-9 shrink-0 rounded-full flex items-center justify-center"><X className="w-4 h-4"/></button>
+      </div>
+      {briefOpen&&<div className="space-y-1 pb-1">{brief.map((b,i)=><p key={i} className="text-[13px] flex gap-1"><Lightbulb className="w-4 h-4 shrink-0 text-primary"/>{b}</p>)}</div>}
+     </div>}
      {log.length>0&&<div className="flex items-center gap-2 text-[11px] text-text-muted"><span>آخر تنفيذ: {log[0].label}</span>{log[0]&&<button onClick={undoLast} className="inline-flex items-center gap-1 text-primary font-bold"><Undo2 className="w-3.5 h-3.5"/>تراجع</button>}</div>}
      {msgs.length<3&&<div className="flex flex-wrap gap-1">{chips.map(c=><button key={c} onClick={()=>ask(c)} className="min-h-9 text-xs px-2 py-1 rounded-full bg-surface border border-surface-border">{c}</button>)}</div>}
      {msgs.map((m,i)=><div dir="auto" key={i} className={m.role==='user'?'flex justify-start':'flex justify-end'}><div className={`max-w-[88%] rounded-2xl px-3 py-2 text-sm leading-7 break-words whitespace-pre-wrap [unicode-bidi:plaintext] ${m.role==='user'?'bg-primary text-[var(--primary-fg,#fff)]':'bg-surface border border-surface-border'}`}>{m.text}{m.draft&&<span className="block mt-2 rounded-xl bg-background border border-surface-border p-2"><b className="block text-xs mb-1">{m.draft.title}</b><span className="whitespace-pre-wrap text-[13px]">{m.draft.text}</span><button onClick={()=>navigator.clipboard?.writeText(m.draft.text)} className="mt-2 h-8 px-3 rounded-lg bg-primary text-[var(--primary-fg,#fff)] text-xs font-bold inline-flex items-center gap-1"><Copy className="w-3.5 h-3.5"/>انسخ المسودة</button></span>}{m.followUps?.map((f:string)=><button key={f} onClick={()=>ask(f)} className="block mt-1 text-xs text-primary underline text-start">{f}</button>)}</div></div>)}
