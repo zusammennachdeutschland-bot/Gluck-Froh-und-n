@@ -30,6 +30,7 @@ import {
   Lesson,
   Student
 } from '../types';
+import { dispatchIntegrationSyncChanged } from './integrationSyncState';
 import {
   extractNumericZoomMeetingId,
   normalizeWeekdayIndex,
@@ -334,6 +335,7 @@ export function saveGrainIntegrationMeta(next: Partial<GrainIntegrationMetaState
         capabilities: merged.capabilities
       };
       localStorage.setItem(GRAIN_LOCAL_META_KEY, JSON.stringify(safeToStore));
+      dispatchIntegrationSyncChanged();
     } catch {
       // Ignore storage quota errors
     }
@@ -429,8 +431,9 @@ export function applyGrainRemovedLibraryState(
  * does not re-bump the revision and ping-pong the record back forever.
  * AppContext listens and bumps the settings timestamp + sync revision +
  * the memo version counter. The Grain token/connection store
- * (`glueck_grain_integration_meta_v1`) is intentionally NEVER synced —
- * secrets must not travel over P2P.
+ * (`glueck_grain_integration_meta_v1`) syncs only its non-secret config
+ * via integrationSyncState (2026-12-20) — the token itself must never
+ * travel over P2P.
  */
 export const GRAIN_LIBRARY_CHANGED_EVENT = 'gluck-grain-library-changed';
 
@@ -2543,7 +2546,8 @@ export function sanitizeGrainGroupLearningRecord(raw: any, activeGroups?: Group[
     lessonWeekday,
     recordingStartTime: recStartTime,
     lessonScheduledStartTime,
-    recordingDuration: Math.max(1, Number(raw.recordingDuration) || 60),
+    // Unknown duration stays 0 — never invent 60 (it earned match points).
+    recordingDuration: Number(raw.recordingDuration) > 0 ? Number(raw.recordingDuration) : 0,
     ...(Number.isFinite(Number(raw.lessonScheduledDuration)) && Number(raw.lessonScheduledDuration) > 0
       ? { lessonScheduledDuration: Math.max(15, Number(raw.lessonScheduledDuration)) }
       : {}),
@@ -2739,8 +2743,17 @@ export function recordConfirmedGrainGroupLearning(options: {
     lessonWeekday,
     recordingStartTime: recTime.valid ? recTime.timeHm : lessonScheduledStartTime,
     lessonScheduledStartTime,
-    recordingDuration: recording.durationMinutes || lesson.durationMinutes || 60,
-    lessonScheduledDuration: Math.max(15, Number(lesson.durationMinutes || groupObj?.lessonDurationMinutes || 60)),
+    recordingDuration: recording.durationMinutes > 0 ? recording.durationMinutes : 0,
+    // Only a duration actually stored on the lesson/group is learned;
+    // an unknown lesson duration is omitted, never invented as 60.
+    ...(Number(lesson.durationMinutes || groupObj?.lessonDurationMinutes) > 0
+      ? {
+          lessonScheduledDuration: Math.max(
+            15,
+            Number(lesson.durationMinutes || groupObj?.lessonDurationMinutes)
+          )
+        }
+      : {}),
     scheduleRecurrence: lesson.scheduleRecurrence || groupObj?.scheduleRecurrence || 'weekly',
     normalizedTitle: normalizeNameForComparison(recording.title),
     participantSignatures: (recording.participantNames || [])
@@ -3038,7 +3051,9 @@ export function evaluateGroupLearningBoostForCandidate(options: {
     const durMatched =
       recordingDurationMinutes > 0 &&
       confirmedForGroup.some(
-        (r) => Math.abs((r.recordingDuration || 60) - recordingDurationMinutes) <= 15
+        (r) =>
+          r.recordingDuration > 0 &&
+          Math.abs(r.recordingDuration - recordingDurationMinutes) <= 15
       );
     if (durMatched && boost > 0) {
       boost += 2;
@@ -3667,25 +3682,121 @@ export function evaluateRecordingMatchAgainstLessons(
       ? recTime.minutesOfDay - lessonTime.minutesOfDay
       : Math.round((recTime.epochMs - lessonTime.epochMsLocal) / 60000);
 
-    const lessonDuration = Math.max(15, Number(lesson.durationMinutes || lesson.duration || 60));
-    const isWithinPart2OffsetWindow =
-      signedMinutesFromLessonStart >= part2Config.minGapMinutes &&
-      signedMinutesFromLessonStart <= part2Config.maxGapMinutes;
-
-    const isDateAndTimeAligned =
-      (sameLocalDate || sameUtcDate || epochDiffMinutes <= 180) &&
-      (effectiveTimeDeltaMinutes <= Math.max(75, lessonDuration + 20) || isWithinPart2OffsetWindow);
-
-    // Never assign a recording based on student/participant name or title alone when date/time conflicts!
-    if (!isDateAndTimeAligned) {
-      continue;
-    }
-
     const group = activeGroups.find((g) => g.id === lesson.groupId);
     const groupSessions = weeklySessions.filter((s) => s.groupId === lesson.groupId);
     const matchedActiveSessionBySlot = groupSessions.find(
       (s) => s.weekday === lessonTime.weekday && Math.abs(parseTime(s.startTime || '') - lessonTime.minutesOfDay) <= 30
     );
+
+    // Rescheduled lesson: the Zoom topic / calendar series still carry
+    // the OLD slot, so slot-only session resolution finds nothing at
+    // the lesson's new date/time and the recording went unmatched when
+    // Grain exposed no Zoom ID. Resolve the session by programmatic
+    // identifier independent of slot instead: the calendar UID owner,
+    // a Zoom-history entry whose previous/new topic is exactly this
+    // standardized topic, or the session whose standardizedTitle is
+    // exactly this topic — always the SAME group. The evidence below
+    // additionally requires the recording to align with THIS
+    // (rescheduled) lesson's date/time and passes the cancelled guard.
+    const parsedTopicLabelNorm = parsedStdTopic
+      ? normalizeNameForComparison(
+          `${parsedStdTopic.weekdayName} - ${parsedStdTopic.startTime} - ${parsedStdTopic.groupName}`
+        )
+      : '';
+    const identifierSessionByUid =
+      calendarUidOwner && calendarUidOwner.groupId === lesson.groupId
+        ? calendarUidOwner
+        : undefined;
+    const topicHistoryEntry = parsedStdTopic
+      ? zoomHistory.find(
+          (h) =>
+            h.groupId === lesson.groupId &&
+            (normalizeNameForComparison(h.previousTopic) === parsedTopicLabelNorm ||
+              normalizeNameForComparison(h.newTopic) === parsedTopicLabelNorm)
+        )
+      : undefined;
+    const identifierSessionByTopicHistory = topicHistoryEntry?.sessionId
+      ? groupSessions.find((sess) => sess.id === topicHistoryEntry.sessionId)
+      : undefined;
+    const identifierSessionByTopicTitle = parsedStdTopic
+      ? groupSessions.find(
+          (sess) =>
+            sess.standardizedTitle &&
+            normalizeNameForComparison(sess.standardizedTitle) === parsedTopicLabelNorm
+        )
+      : undefined;
+    const identifierSession =
+      identifierSessionByUid || identifierSessionByTopicHistory || identifierSessionByTopicTitle;
+    // UID and topic naming DIFFERENT sessions of the same group is a
+    // conflict, not reschedule evidence for either one.
+    const topicIdentifierSession = identifierSessionByTopicHistory || identifierSessionByTopicTitle;
+    const identifierSessionConflict = Boolean(
+      identifierSessionByUid &&
+        topicIdentifierSession &&
+        identifierSessionByUid.id !== topicIdentifierSession.id
+    );
+
+    const isWithinPart2OffsetWindow =
+      signedMinutesFromLessonStart >= part2Config.minGapMinutes &&
+      signedMinutesFromLessonStart <= part2Config.maxGapMinutes;
+
+    // Cancelled guard (before any topic/UID evidence): a cancelled
+    // lesson of the same group on the recording's date that starts
+    // strictly closer to the recording than this lesson (within the
+    // cancelled window) owns the identifier evidence — it must never
+    // be lent to this lesson. A cancelled row at the OLD slot on
+    // another date (the reschedule itself) does not block, and this
+    // active lesson wins a tie, mirroring findCancelledLessonForRecording.
+    const cancelledGuardBlocksIdentifierEvidence = (lessons || []).some((l) => {
+      if (!l || l.deleted || l.status !== 'cancelled' || l.groupId !== lesson.groupId) return false;
+      const ct = parseLessonDateTimeMinutes(l.date, l.time);
+      if (!ct.valid || (ct.dateYmd !== recTime.dateYmd && ct.dateYmd !== recTime.utcDateYmd)) return false;
+      const signedFromCancelled =
+        ct.dateYmd === recTime.dateYmd
+          ? recTime.minutesOfDay - ct.minutesOfDay
+          : Math.round((recTime.epochMs - ct.epochMsLocal) / 60000);
+      const withinCancelledWindow =
+        Math.abs(signedFromCancelled) <= 30 ||
+        (signedFromCancelled >= part2Config.minGapMinutes &&
+          signedFromCancelled <= part2Config.maxGapMinutes);
+      return withinCancelledWindow && Math.abs(signedFromCancelled) < effectiveTimeDeltaMinutes;
+    });
+
+    // Identifier evidence for a rescheduled lesson requires same
+    // group (above) + recording aligned with the rescheduled lesson
+    // itself (same date, near its start or its Part-2 offset).
+    const identifierEvidenceAligned =
+      (sameLocalDate || sameUtcDate) &&
+      (effectiveTimeDeltaMinutes <= 30 || isWithinPart2OffsetWindow) &&
+      !cancelledGuardBlocksIdentifierEvidence &&
+      !identifierSessionConflict;
+
+    // Duration: only a duration actually stored on the lesson, its
+    // slot/identifier session, or the group counts. Unknown stays 0:
+    // zero duration points and no widening of the alignment window
+    // (the old fake 60 widened it to 80 and matched a 60m recording).
+    const storedLessonDuration = [
+      lesson.durationMinutes,
+      lesson.duration,
+      matchedActiveSessionBySlot?.durationMinutes,
+      identifierSession?.durationMinutes,
+      group?.lessonDurationMinutes,
+      group?.duration
+    ]
+      .map((v) => Number(v))
+      .find((v) => Number.isFinite(v) && v > 0);
+    const lessonDuration = storedLessonDuration ? Math.max(15, storedLessonDuration) : 0;
+
+    const isDateAndTimeAligned =
+      (sameLocalDate || sameUtcDate || epochDiffMinutes <= 180) &&
+      (effectiveTimeDeltaMinutes <=
+        (lessonDuration > 0 ? Math.max(75, lessonDuration + 20) : 75) ||
+        isWithinPart2OffsetWindow);
+
+    // Never assign a recording based on student/participant name or title alone when date/time conflicts!
+    if (!isDateAndTimeAligned) {
+      continue;
+    }
 
     const rawLessonZoom =
       lesson.zoomMeetingLink ||
@@ -3893,18 +4004,22 @@ export function evaluateRecordingMatchAgainstLessons(
     // 4. Secondary Evidence: Duration consistency (up to 14 points)
     // X-P2-3: only when Grain actually reported a duration. Without one,
     // durationDiff is -1 (no comparison made) and no points are awarded.
-    const durationDiff = hasDuration ? Math.abs(durationMinutes - lessonDuration) : -1;
+    // Unknown lesson duration (0) earns zero duration points, exactly
+    // like an unknown recording duration — no comparison is invented.
+    const durationDiff =
+      hasDuration && lessonDuration > 0 ? Math.abs(durationMinutes - lessonDuration) : -1;
     const isLikelySplitPart =
       hasDuration &&
+      lessonDuration > 0 &&
       (Math.abs(durationMinutes - Math.round(lessonDuration / 2)) <= 15 ||
         (durationMinutes >= 25 && durationMinutes <= 45));
-    if (hasDuration && durationDiff <= 15) {
+    if (hasDuration && lessonDuration > 0 && durationDiff <= 15) {
       score += 14;
       reasons.push(`Duration matches lesson (${durationMinutes}m vs ${lessonDuration}m)`);
     } else if (hasDuration && isLikelySplitPart) {
       score += 12;
       reasons.push(`Duration matches multi-part session segment (${durationMinutes}m of ${lessonDuration}m)`);
-    } else if (hasDuration && durationDiff <= 30) {
+    } else if (hasDuration && lessonDuration > 0 && durationDiff <= 30) {
       score += 6;
       reasons.push(`Duration reasonably close (${durationMinutes}m vs ${lessonDuration}m)`);
     }
@@ -3922,6 +4037,14 @@ export function evaluateRecordingMatchAgainstLessons(
       const topicGroupNorm = normalizeNameForComparison(parsedStdTopic.groupName);
       const exactGroupMatch =
         topicGroupNorm === normGroupName ||
+        // Renamed group: the session's stored standardizedTitle (or a
+        // history topic) naming this exact topic for THIS group is
+        // the same exactness, even though the group name moved on.
+        Boolean(
+          identifierSession &&
+            normalizeNameForComparison(identifierSession.standardizedTitle || '') ===
+              parsedTopicLabelNorm
+        ) ||
         zoomHistory.some(
           (h) =>
             h.groupId === group.id &&
@@ -3944,6 +4067,25 @@ export function evaluateRecordingMatchAgainstLessons(
           (topicMinutes === lessonTime.minutesOfDay || topicMinutes === slotMinutes)
         ) {
           standardizedTopicMatched = true;
+        } else if (
+          // Rescheduled: topic keeps the old slot. It still identifies
+          // this lesson when the session resolved by UID/Zoom-history/
+          // standardizedTitle (same group) is the topic's session and
+          // the recording aligns with the rescheduled lesson (cancelled
+          // guard included in identifierEvidenceAligned). The topic
+          // must name that session exactly — group name alone is not
+          // enough when the slot differs.
+          identifierSession &&
+          identifierEvidenceAligned &&
+          (normalizeNameForComparison(identifierSession.standardizedTitle || '') ===
+            parsedTopicLabelNorm ||
+            Boolean(topicHistoryEntry && topicHistoryEntry.sessionId === identifierSession.id) ||
+            Boolean(identifierSessionByUid && identifierSessionByUid.id === identifierSession.id &&
+              (topicWeekday === identifierSession.weekday &&
+                topicMinutes === parseTime(identifierSession.startTime || ''))))
+        ) {
+          standardizedTopicMatched = true;
+          matchedZoomSession = matchedZoomSession || identifierSession;
         }
       }
     }
@@ -3956,7 +4098,12 @@ export function evaluateRecordingMatchAgainstLessons(
     const matchedCalendarSession =
       cleanRecCalendarUid && matchedActiveSessionBySlot && sessionMatchesCalendarUid(matchedActiveSessionBySlot)
         ? matchedActiveSessionBySlot
-        : undefined;
+        : cleanRecCalendarUid && identifierSessionByUid && identifierEvidenceAligned
+          ? // Rescheduled lesson: the UID owner is this group's session
+            // even though its slot is the old one; same-group +
+            // date/time alignment + cancelled guard already checked.
+            identifierSessionByUid
+          : undefined;
     if (matchedCalendarSession) {
       calendarUidMatched = true;
       matchedZoomSession = matchedZoomSession || matchedCalendarSession;
@@ -4341,10 +4488,11 @@ export function evaluateRecordingMatchAgainstLessons(
               meetCodeStatus: grainMeetCode ? 'verified_match' : 'not_exposed',
               matchedMeetCode: grainMeetCode || undefined,
               durationMinutesRecording: durationMinutes,
-              durationMinutesLesson: sess.durationMinutes || 60,
-              durationDiffMinutes: hasDuration
-                ? Math.abs(durationMinutes - (sess.durationMinutes || 60))
-                : -1,
+              durationMinutesLesson: sess.durationMinutes > 0 ? sess.durationMinutes : 0,
+              durationDiffMinutes:
+                hasDuration && sess.durationMinutes > 0
+                  ? Math.abs(durationMinutes - sess.durationMinutes)
+                  : -1,
               secondaryTitleMatched: true,
               secondaryParticipantsMatchedCount: 0,
               matchedGroupId: grp.id,
@@ -4605,6 +4753,42 @@ export function detectGrainTwoPartRecordingPairs(options: {
     );
   };
 
+  // P1: pairing may promote the LATER recording to automatically_matched
+  // only when its OWN candidate for this lesson is auto-assignable:
+  // >=75, identifier-backed (programmatic tier or teacher-confirmed
+  // learned rule), canAutoAssign, and free of mismatch/conflict/
+  // schedule-change/corrected-away. Timing (+40m after Part 1) alone
+  // never promotes a weak or conflicting match — it stays
+  // needs_confirmation for the teacher.
+  const isAutoAssignableForLesson = (
+    rec: GrainDiscoveredRecording,
+    lessonId: string
+  ): boolean => {
+    if (rec.cancelledLessonId || rec.matchStatus === 'multiple_possible_lessons') return false;
+    if (rec.matchStatus === 'inaccessible' || rec.matchStatus === 'unmatched') return false;
+    if (isAmbiguousForLesson(rec, lessonId)) return false;
+    const own = (Array.isArray(rec.candidates) ? rec.candidates : []).find(
+      (c) => c.lessonId === lessonId
+    );
+    if (!own || own.canAutoAssign !== true || own.confidenceScore < 75) return false;
+    const ev = own.evidence;
+    if (!ev) return false;
+    const identifierBacked =
+      IDENTIFIER_TIERS.has(own.matchTier || '') || Boolean(ev.learnedRecurringRuleId);
+    if (!identifierBacked) return false;
+    if (ev.zoomLinkStatus === 'mismatch' || ev.meetCodeStatus === 'mismatch') return false;
+    if (ev.scheduleChangedRequiresConfirmation) return false;
+    const reasons = [...(ev.reasons || []), ...(rec.matchReasons || [])].join(' ');
+    if (
+      /Conflicting identifiers|different weekly session|corrected and reassigned|schedule changed/i.test(
+        reasons
+      )
+    ) {
+      return false;
+    }
+    return true;
+  };
+
   // Group recordings by candidate/confirmed lessonId
   for (const lesson of activeLessons) {
     // Offline (in-person) lessons have no recording: never pair a Part 2 to them.
@@ -4757,18 +4941,20 @@ export function detectGrainTwoPartRecordingPairs(options: {
 
           const laterAmbiguous = isAmbiguousForLesson(later, lesson.id);
           let nextLaterMatchStatus: GrainMatchStatus = later.matchStatus;
-          if (conflictCheck.ambiguousWithAnotherLesson || laterAmbiguous) {
-            nextLaterMatchStatus = 'needs_confirmation';
-            laterStatuses.delete('automatically_matched');
-            laterStatuses.add('needs_teacher_confirmation');
-          } else if (
+          if (
             later.matchStatus !== 'already_linked' &&
-            !isAmbiguousForLesson(earlier, lesson.id) &&
-            (earlier.matchStatus === 'already_linked' || earlier.matchStatus === 'automatically_matched')
+            isAutoAssignableForLesson(later, lesson.id) &&
+            !conflictCheck.ambiguousWithAnotherLesson
           ) {
             nextLaterMatchStatus = 'automatically_matched';
             laterStatuses.delete('needs_teacher_confirmation');
             laterStatuses.add('automatically_matched');
+          } else if (later.matchStatus !== 'already_linked') {
+            // Weak/conflicting/ambiguous later candidate: pairing is
+            // detected, but promotion is not — teacher confirms.
+            nextLaterMatchStatus = 'needs_confirmation';
+            laterStatuses.delete('automatically_matched');
+            laterStatuses.add('needs_teacher_confirmation');
           }
 
           byId.set(earlier.id, {
@@ -4798,8 +4984,8 @@ export function detectGrainTwoPartRecordingPairs(options: {
             matchReasons: Array.from(
               new Set([
                 ...later.matchReasons,
-                conflictCheck.ambiguousWithAnotherLesson || laterAmbiguous
-                  ? `Potential Part 2 (+${gapMinutes}m after Part 1), but the recording is ambiguous between lessons — teacher confirmation required`
+                nextLaterMatchStatus === 'needs_confirmation'
+                  ? `Potential Part 2 (+${gapMinutes}m after Part 1), but its own match is not auto-assignable (weak, conflicting, or ambiguous) — teacher confirmation required`
                   : `Part 2 detected (+${gapMinutes}m after Part 1 on ${lesson.date})`
               ])
             )
@@ -4823,16 +5009,17 @@ export function detectGrainTwoPartRecordingPairs(options: {
               statuses.add('part2_detected');
               let nextStatus: GrainMatchStatus = rec.matchStatus;
               if (
-                conflictCheck.ambiguousWithAnotherLesson ||
-                isAmbiguousForLesson(rec, lesson.id)
+                rec.matchStatus !== 'already_linked' &&
+                isAutoAssignableForLesson(rec, lesson.id) &&
+                !conflictCheck.ambiguousWithAnotherLesson
               ) {
-                nextStatus = 'needs_confirmation';
-                statuses.delete('automatically_matched');
-                statuses.add('needs_teacher_confirmation');
-              } else if (rec.matchStatus !== 'already_linked') {
                 nextStatus = 'automatically_matched';
                 statuses.delete('needs_teacher_confirmation');
                 statuses.add('automatically_matched');
+              } else if (rec.matchStatus !== 'already_linked') {
+                nextStatus = 'needs_confirmation';
+                statuses.delete('automatically_matched');
+                statuses.add('needs_teacher_confirmation');
               }
               byId.set(rec.id, {
                 ...rec,

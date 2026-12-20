@@ -1,4 +1,5 @@
 import type { GrainEducationalDraft } from '../types';
+import { dexieCacheAvailable, dexieCacheDelete, dexieCacheGet, dexieCachePut } from './dexieCacheDb';
 
 /**
  * Grain AI lesson-card cache (Abdo 2026-12-17): reopening the lesson
@@ -139,9 +140,79 @@ function pruneExpired(nowMs: number): void {
   }
 }
 
+/**
+ * Dexie (IndexedDB) is the primary persisted home since 2026-12-20:
+ * localStorage is essentially full, IndexedDB is not. Hydration stays
+ * synchronous from the legacy localStorage copy (first run after the
+ * switch), then this async pass merges whatever Dexie holds and, once
+ * Dexie confirms it has the entries, drops the localStorage copy to
+ * hand the space back. All best-effort; failures keep the old path.
+ */
+let dexieHydrationPromise: Promise<void> | null = null;
+let dexieHydrationSettled = false;
+// Review 2026-12-20: a clear that lands while the async Dexie read is
+// still in flight must not be undone by that read merging the old
+// entries back (Grain disconnect resurrecting cards). Tombstones skip
+// any Dexie entry cached at or before the clear.
+let clearedAllAtMs = 0;
+const clearedLessonAtMs = new Map<string, number>();
+function isTombstoned(entry: GrainCardCacheEntry): boolean {
+  if (entry.cachedAtMs <= clearedAllAtMs) return true;
+  const lessonClearedAt = clearedLessonAtMs.get(entry.lessonId);
+  return lessonClearedAt !== undefined && entry.cachedAtMs <= lessonClearedAt;
+}
+function hydrateFromDexie(nowMs: number): void {
+  if (dexieHydrationPromise) return;
+  dexieHydrationPromise = (async () => {
+    const stored = await dexieCacheGet<unknown>(GRAIN_CARD_CACHE_STORAGE_KEY);
+    if (Array.isArray(stored)) {
+      for (const item of [...stored].reverse()) {
+        const entry = sanitizeEntry(item, nowMs);
+        if (!entry || isTombstoned(entry)) continue;
+        const existing = memoryCache.get(entry.key);
+        // Dexie is authoritative: a newer Dexie entry beats a stale
+        // legacy localStorage copy that was never removed.
+        if (!existing || entry.cachedAtMs > existing.cachedAtMs) {
+          memoryCache.delete(entry.key);
+          memoryCache.set(entry.key, entry);
+        }
+      }
+      pruneExpired(nowMs);
+      while (memoryCache.size > GRAIN_CARD_CACHE_MAX_ENTRIES) {
+        const oldest = memoryCache.keys().next().value;
+        if (oldest === undefined) break;
+        memoryCache.delete(oldest);
+      }
+    }
+    // Migrate/refresh Dexie from memory, then free the localStorage copy.
+    if (memoryCache.size > 0) {
+      const ok = await dexieCachePut(
+        GRAIN_CARD_CACHE_STORAGE_KEY,
+        [...memoryCache.values()].reverse()
+      );
+      if (ok) {
+        try {
+          getStorage()?.removeItem(GRAIN_CARD_CACHE_STORAGE_KEY);
+        } catch {
+          // Space stays taken; Dexie copy is still authoritative.
+        }
+      }
+    }
+  })().catch(() => {
+    // Cache only: never break the report flow. The stored promise
+    // never rejects, so persist writes chained on it always run.
+  });
+  // Registered before any persist() chain, so chained writes re-run
+  // with the settled flag already set.
+  void dexieHydrationPromise.then(() => {
+    dexieHydrationSettled = true;
+  });
+}
+
 function hydrate(nowMs: number): void {
   if (hydratedFromStorage) return;
   hydratedFromStorage = true;
+  hydrateFromDexie(nowMs);
   const storage = getStorage();
   if (!storage) return;
   try {
@@ -170,6 +241,41 @@ function hydrate(nowMs: number): void {
  * alone serves this session. Never throws, never evicts other keys.
  */
 function persist(): void {
+  // Review 2026-12-20: a put/clear landing before the async Dexie
+  // hydration merge must not overwrite Dexie with a snapshot that is
+  // missing the not-yet-merged entries (that silently dropped every
+  // Dexie-only card). Chain the write after hydration; the snapshot
+  // is taken then, from the merged memory.
+  if (dexieHydrationPromise && !dexieHydrationSettled && dexieCacheAvailable()) {
+    // Interim localStorage copy so the entry survives an immediate
+    // app kill; the chained Dexie write removes it again on success.
+    persistToLocalStorage();
+    void dexieHydrationPromise.then(() => persist());
+    return;
+  }
+  // Dexie first (roomy IndexedDB); localStorage only as fallback when
+  // IndexedDB is unavailable, so the full localStorage stops growing.
+  if (!dexieCacheAvailable()) {
+    persistToLocalStorage();
+    return;
+  }
+  const entriesSnapshot = [...memoryCache.values()].reverse();
+  void dexieCachePut(GRAIN_CARD_CACHE_STORAGE_KEY, entriesSnapshot)
+    .then((ok) => {
+      if (ok) {
+        try {
+          getStorage()?.removeItem(GRAIN_CARD_CACHE_STORAGE_KEY);
+        } catch {
+          // Ignore; Dexie holds the copy now.
+        }
+      } else {
+        persistToLocalStorage();
+      }
+    })
+    .catch(() => persistToLocalStorage());
+}
+
+function persistToLocalStorage(): void {
   const storage = getStorage();
   if (!storage) return;
   let entries = [...memoryCache.values()].reverse();
@@ -300,13 +406,16 @@ export function grainCardCacheEntryToDraft(entry: GrainCardCacheEntry): GrainEdu
 export function clearGrainCardCache(lessonId?: string): void {
   hydrate(Date.now());
   if (lessonId) {
+    clearedLessonAtMs.set(lessonId, Date.now());
     for (const [key, entry] of memoryCache.entries()) {
       if (entry.lessonId === lessonId) memoryCache.delete(key);
     }
     persist();
     return;
   }
+  clearedAllAtMs = Date.now();
   memoryCache.clear();
+  void dexieCacheDelete(GRAIN_CARD_CACHE_STORAGE_KEY).catch(() => false);
   const storage = getStorage();
   try {
     storage?.removeItem(GRAIN_CARD_CACHE_STORAGE_KEY);
@@ -325,4 +434,8 @@ export function getGrainCardCacheSizeForTesting(nowMs: number = Date.now()): num
 export function __resetGrainCardCacheMemoryForTesting(): void {
   memoryCache.clear();
   hydratedFromStorage = false;
+  dexieHydrationPromise = null;
+  dexieHydrationSettled = false;
+  clearedAllAtMs = 0;
+  clearedLessonAtMs.clear();
 }

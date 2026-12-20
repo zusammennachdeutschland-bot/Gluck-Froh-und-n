@@ -89,6 +89,7 @@ import {
   portalStudentDisplayName
 } from '../shared/parentPortalTypes';
 import { isGrainHostUrl, isRecordingHostUrl } from '../shared/recordingMirrors';
+import { maybeStartParentPortalTour } from '../utils/parentPortalTour';
 
 type PortalLang = 'ar' | 'de' | 'en';
 type PortalState =
@@ -1290,6 +1291,16 @@ export const ParentPortalPage: React.FC = () => {
     window.scrollTo(0, 0);
   }, [activeTab]);
 
+  // Driver.js first-visit tour (2026-12-20): once per device, only
+  // after the parent picked a language and the home page is ready.
+  useEffect(() => {
+    if (!lang || state.kind !== 'ready' || activeTab !== 'home') return;
+    const timer = window.setTimeout(() => {
+      void maybeStartParentPortalTour(uiLang);
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [lang, state.kind, activeTab, uiLang]);
+
   const goToTab = (tab: ParentPortalSubPage) => {
     const tok =
       token ||
@@ -1337,6 +1348,9 @@ export const ParentPortalPage: React.FC = () => {
         .pp-head h1 { font-size:15px; font-weight:900; letter-spacing:0; line-height:1.25; margin:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
         .pp-head p { font-size:11.5px; font-weight:600; color:var(--pp-muted); margin:1px 0 0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
         .pp-lswitch { margin-inline-start:auto; display:flex; gap:2px; flex:none; padding:2px; border:1px solid var(--pp-border); border-radius:999px; background:var(--pp-page); }
+        /* Driver.js tour popover in Arabic (class set in parentPortalTour). */
+        .driver-popover.pp-tour-rtl { direction:rtl; text-align:right; font-family:'Alexandria','Cairo',system-ui,sans-serif; }
+        .driver-popover.pp-tour-rtl .driver-popover-close-btn { right:auto; left:0; }
         .pp-lswitch button { min-width:44px; min-height:44px; border:none; background:transparent; color:var(--pp-muted); border-radius:999px; padding:0 8px; font-size:12.5px; font-weight:800; cursor:pointer; font-family:inherit; }
         .pp-lswitch button.on { background:var(--pp-accent); color:var(--pp-on-accent); }
         .pp-palbtn { width:44px; height:44px; flex:none; border-radius:50%; border:none; background:transparent; cursor:pointer; padding:0; display:flex; align-items:center; justify-content:center; }

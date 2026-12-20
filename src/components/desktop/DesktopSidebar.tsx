@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useApp } from '../../context/AppContext';
+import { isRedundantScreenHidden } from '../../utils/boodyFeatureRegistry';
 import { 
   Home, Calendar, Users, Wallet, BarChart2, Settings, 
   History, Award, Clock, Plus, Zap, UserPlus, Layers,
@@ -294,7 +295,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
     settings: { label: t('nav_settings') || _t('الإعدادات', 'Settings', 'Einstellungen'), icon: Settings, badge: pendingUpdate ? '1' : null, attention: !!pendingUpdate },
   };
 
-  const sortedNavItems = navOrder.map(id => ({ id, ...(navItemMap[id] || navItemMap['home']) }));
+  const sortedNavItems = navOrder.filter(id => id !== 'freeTime' || !isRedundantScreenHidden('free_time')).map(id => ({ id, ...(navItemMap[id] || navItemMap['home']) }));
 
   return (
     <>
@@ -471,6 +472,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
         {/* Footer Controls */}
         <div className={`p-3 border-t border-surface-border/60 bg-surface-hover/30 space-y-2 shrink-0 ${isMinimized ? 'flex flex-col items-center' : ''}`}>
           {/* Search button with Ctrl+K shortcut badge */}
+          {!isRedundantScreenHidden('global_search') && (
           <button
             onClick={() => setIsGlobalSearchOpen(true)}
             aria-label={t('search') || _t('بحث', 'Search', 'Suchen')}
@@ -489,6 +491,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
               </kbd>
             )}
           </button>
+          )}
 
           {/* Bottom utility row */}
           <div className={`flex items-center pt-1 ${isMinimized ? 'flex-col gap-2 w-full justify-center' : 'justify-between'}`}>

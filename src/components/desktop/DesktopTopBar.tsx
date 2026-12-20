@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
+import { isRedundantScreenHidden } from '../../utils/boodyFeatureRegistry';
 import { useLocalToast } from '../../shared/useLocalToast';
 import { 
   Search, RefreshCw, Bell, Trash2, Clock, Plus, Zap,
@@ -247,6 +248,7 @@ export const DesktopTopBar: React.FC<DesktopTopBarProps> = () => {
         {/* Right: Quick Global Search + Actions + Tools */}
         <div className="flex items-center gap-1.5 lg:gap-2.5 shrink-0 min-w-0">
           {/* Quick Search Field */}
+          {!isRedundantScreenHidden('global_search') && (
           <button
             onClick={() => setIsGlobalSearchOpen(true)}
             className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-surface-hover/80 dark:bg-surface-border/40 border border-surface-border hover:border-primary/40 text-text-muted text-xs font-medium transition-all cursor-pointer w-36 lg:w-60 xl:w-72 justify-between shrink min-w-0"
@@ -259,6 +261,7 @@ export const DesktopTopBar: React.FC<DesktopTopBarProps> = () => {
               ⌘K
             </kbd>
           </button>
+          )}
 
           {/* Quick Create Buttons */}
           <button

@@ -1,6 +1,7 @@
 import { SyncableRecord, SyncConflictRecord, SyncEntityDiff, TeacherSettingsRecord, DeletedItem, RecentlyDeletedData, PurgedRecordTombstone, Student, Group, Lesson, SchoolNote, NotificationItem } from '../../types';
 import { HybridLogicalClock, globalHlc } from './hlcClock';
 import { mergeDispatchedSentState } from '../../utils/whatsappQueueUtils';
+import { mergeIntegrationSyncState } from '../integrationSyncState';
 
 export interface MergeResult<T extends SyncableRecord> {
   merged: T[];
@@ -2160,6 +2161,12 @@ export function mergeTeacherSettings(
     autoBackupWeekly: baseRecord?.autoBackupWeekly ?? fallbackRecord?.autoBackupWeekly,
     autoBackupMonthly: baseRecord?.autoBackupMonthly ?? fallbackRecord?.autoBackupMonthly,
     autoBackupRetention: baseRecord?.autoBackupRetention ?? fallbackRecord?.autoBackupRetention,
+    // Integration config (Google/Zoom/Grain): per-integration LWW by its
+    // own updatedAt, sanitized whitelist — secrets never enter the delta.
+    integrationSyncState: mergeIntegrationSyncState(
+      local?.integrationSyncState,
+      incoming?.integrationSyncState
+    ),
     mobileBottomNavOrder: mergeNavOrder(baseRecord?.mobileBottomNavOrder, fallbackRecord?.mobileBottomNavOrder),
     sidebarNavOrder: mergeNavOrder(baseRecord?.sidebarNavOrder, fallbackRecord?.sidebarNavOrder),
     activeLessonSessionState: mergedActiveLessonSessionState,

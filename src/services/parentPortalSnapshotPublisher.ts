@@ -70,7 +70,8 @@
 import {
   getDayNumber,
   getProjectedLessonsForRange,
-  getUpcomingGroupSchedule
+  getUpcomingGroupSchedule,
+  isStudentMatchingLessonWeek
 } from '../utils/scheduleUtils';
 import { isLessonEffectivelyPaidForStudent, resolveLessonCycleNumber, getLessonSessionNumber, resolveTaughtTodayTopic, isLessonTopicLeakedFromTeacherNotes } from '../utils/lessonUtils';
 import { applyAdvanceCreditCoverage, calculateDuePaymentCycles, expandPaidLessonIdsToCycles, getStudentCyclePricing, isLessonBeforeStudentJoinedGroup } from '../utils/paymentUtils';
@@ -642,8 +643,15 @@ export function buildParentPortalSnapshotForStudent(
         // #29: normalized date + parsed minutes — a today lesson at
         // "3:00 PM" is upcoming at 09:00, not already past.
         const lessonDate = normalizeDateToISO(l.date) || l.date;
-        return lessonDate > todayStr
-          || (lessonDate === todayStr && parseTime(l.time || '') >= parseTime(nowTime));
+        if (!(lessonDate > todayStr
+          || (lessonDate === todayStr && parseTime(l.time || '') >= parseTime(nowTime)))) return false;
+        // Biweekly off-week: a projected group lesson is not this
+        // student's next lesson. Their own 1:1 lesson and explicit
+        // attendance snapshot membership always count.
+        if (l.studentId === student.id) return true;
+        if (l.report?.studentAttendance?.[student.id] !== undefined
+          || (l as any).attendance?.[student.id] !== undefined) return true;
+        return isStudentMatchingLessonWeek(student.scheduleRecurrence, lessonDate);
       })
       .sort((a, b) => (lessonKey(a) < lessonKey(b) ? -1 : lessonKey(a) > lessonKey(b) ? 1 : 0));
     upcomingList = upcoming as Lesson[];
@@ -667,10 +675,20 @@ export function buildParentPortalSnapshotForStudent(
   if (!nextLesson && group) {
     try {
       const slot = getUpcomingGroupSchedule(group);
-      if (slot) {
+      // Fallback must not reintroduce the off-week lesson the
+      // projected filter removed. Weekly group + biweekly student:
+      // their next lesson is the same slot 7 days later. A biweekly
+      // group slot on the student's opposite parity is not theirs.
+      const slotDate = slot ? (slot.date || nextDateForWeekday(slot.day, slot.time, now)) : null;
+      const groupRecurrence = (group as any).scheduleRecurrence;
+      const shiftedSlotDate = slotDate && !isStudentMatchingLessonWeek(student.scheduleRecurrence, slotDate)
+        && (!groupRecurrence || groupRecurrence === 'weekly')
+        ? (() => { const d = new Date(`${slotDate}T00:00:00`); d.setDate(d.getDate() + 7); return toLocalDateStr(d); })()
+        : slotDate;
+      if (slot && shiftedSlotDate && isStudentMatchingLessonWeek(student.scheduleRecurrence, shiftedSlotDate)) {
         nextLesson = {
           // S7-2: slot.date is recurrence-aware (biweekly off-week = +7d).
-          date: slot.date || nextDateForWeekday(slot.day, slot.time, now),
+          date: shiftedSlotDate,
           time: slot.time,
           // R1-25 (2026-12-06): never emit the pseudo-type 'group' here —
           // the portal used to render nextLesson.type raw, so a parent saw

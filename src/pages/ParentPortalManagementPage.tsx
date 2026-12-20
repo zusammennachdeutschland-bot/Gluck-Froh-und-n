@@ -266,12 +266,15 @@ export const ParentPortalManagementPage: React.FC = () => {
     }
   };
 
+  // Review22 P1: deleted students are not listed (or link-created /
+  // bulk-published) here — cascade-deleted students used to appear
+  // as active with live links.
   const activeStudents = useMemo(
-    () => (students || []).filter((s) => s.status !== 'archived'),
+    () => (students || []).filter((s) => !s.deleted && s.status !== 'archived'),
     [students]
   );
   const archivedStudents = useMemo(
-    () => (students || []).filter((s) => s.status === 'archived'),
+    () => (students || []).filter((s) => !s.deleted && s.status === 'archived'),
     [students]
   );
 
@@ -452,7 +455,8 @@ export const ParentPortalManagementPage: React.FC = () => {
   ): Promise<{ ok: boolean; failReason: string | null }> {
     const student = (students || []).find((st) => st.id === studentId);
     const uid = auth?.currentUser?.uid || '';
-    if (!student || !uid) return { ok: false, failReason: null };
+    // Review22 P1: never publish for a deleted/archived student.
+    if (!student || student.deleted || student.status === 'archived' || !uid) return { ok: false, failReason: null };
     if (!tokenOverride) {
       // Defence (2026-12-03): re-sync the LOCAL token map from the
       // already-loaded docs first — it can be empty for old links even

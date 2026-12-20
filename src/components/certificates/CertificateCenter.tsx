@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { ensureDecorativeFonts } from '../../shared/decorativeFonts';
+import { isRedundantScreenHidden } from '../../utils/boodyFeatureRegistry';
 import { useApp } from '../../context/AppContext';
 import { CertificateRecord, CertificateTypeKey, CertificateLanguage, AICertificateBackground } from '../../types';
 import { CERTIFICATE_TYPES } from '../../data/certificateTypes';
@@ -194,6 +195,7 @@ export const CertificateCenter: React.FC = () => {
 
           {/* Top Quick Actions */}
           <div className="grid grid-cols-2 sm:flex sm:items-center gap-1 sm:gap-1.5 w-full sm:w-auto">
+            {!isRedundantScreenHidden('certificate_background_designer') && (
             <button
               onClick={() => setIsAIDesignerOpen(true)}
               className="min-h-[44px] px-2 sm:px-2.5 py-1 sm:py-1.5 bg-primary hover:bg-primary-hover text-white rounded-lg sm:rounded-xl font-bold text-[10px] sm:text-xs flex items-center justify-center gap-1 sm:gap-1.5 transition-all shadow-2xs cursor-pointer active:scale-95 whitespace-nowrap"
@@ -202,7 +204,9 @@ export const CertificateCenter: React.FC = () => {
               <Palette className="w-3.5 h-3.5 text-white/90 shrink-0" />
               <span className="truncate">{_t('مصمم خلفيات AI', 'AI Backgrounds', 'KI-Hintergründe')}</span>
             </button>
+            )}
 
+            {!isRedundantScreenHidden('name_transliteration') && (
             <button
               onClick={() => setIsAiModalOpen(true)}
               className="min-h-[44px] px-2 sm:px-2.5 py-1 sm:py-1.5 bg-surface dark:bg-background hover:bg-surface-hover text-text-main border border-surface-border dark:border-surface-border rounded-lg sm:rounded-xl font-bold text-[10px] sm:text-xs flex items-center justify-center gap-1 sm:gap-1.5 transition-colors cursor-pointer active:scale-95 whitespace-nowrap"
@@ -211,6 +215,7 @@ export const CertificateCenter: React.FC = () => {
               <Sparkles className="w-3.5 h-3.5 text-primary shrink-0" />
               <span className="truncate">{_t('أسماء الطلاب AI', 'AI Names', 'KI-Namen')}</span>
             </button>
+            )}
 
             <button
               onClick={() => setIsBulkModalOpen(true)}

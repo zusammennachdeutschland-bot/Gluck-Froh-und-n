@@ -116,6 +116,7 @@ import { collectDispatchedSentState, restoreDispatchedSentState, pruneStaleDispa
 import { replaceRestoreCollection } from '../utils/restorePointUtils';
 import { clearAllWidgetData, syncAllWidgetsToNative } from '../services/widgetService';
 import { saveToPhoneSubfolderAndRegister, shareFileNative, getDownloadedFilesRegistry, toDownloadedFileSyncMeta, mergeDownloadedFilesMetadata, saveDownloadedFilesRegistry } from '../services/downloadedFilesService';
+import { collectIntegrationSyncState, applyIntegrationSyncState, INTEGRATION_SYNC_CHANGED_EVENT } from '../services/integrationSyncState';
 import { loadRemovedGrainLibraryIds, addRemovedGrainLibraryIds, loadGrainRemovedLibraryState, applyGrainRemovedLibraryState, GRAIN_LIBRARY_CHANGED_EVENT, loadGrainGroupLearningRecords, saveGrainGroupLearningRecords, sanitizeGrainGroupLearningRecord, loadGrainIntegrationMeta, syncGrainRecordingsIncrementally } from '../services/grainService';
 import { getCachedMirrorProviderLocally, cacheMirrorProviderLocally, MIRROR_PROVIDER_CHANGED_EVENT } from '../shared/mirrorSettings';
 import type { MirrorProvider } from '../shared/mirrorSettings';
@@ -1131,6 +1132,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   const [homeworkDeletedVersion, setHomeworkDeletedVersion] = useState<number>(0);
   const [dispatchedSentVersion, setDispatchedSentVersion] = useState<number>(0);
   const [grainLibraryVersion, setGrainLibraryVersion] = useState<number>(0);
+  const [integrationSyncVersion, setIntegrationSyncVersion] = useState<number>(0);
   const [mirrorProvider, setMirrorProviderState] = useState<MirrorProvider | null>(() =>
     getCachedMirrorProviderLocally()
   );
@@ -1219,8 +1221,59 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     console.warn(`[AppContext] Corrupt stored value for ${key} quarantined; explicit write released the guard.`);
     return true;
   }, [quarantineCorruptKey]);
+  // Review22 P2: durable-write failures were console-only (lessons/
+  // payments sync catches, fire-and-forget persist effects) — with a
+  // full localStorage the teacher kept working on data that never
+  // landed. Central catch: a PERSISTENT Arabic banner (not the 12s
+  // toast) stays until a write succeeds, and the failed write is
+  // retried on the next change (any persist call / lesson / payment
+  // sync), so freeing space + one edit heals it without a restart.
+  const [persistFailureKey, setPersistFailureKey] = useState<string | null>(null);
+  const pendingPersistRetryRef = React.useRef<Map<string, () => Promise<void>>>(new Map());
+  const clearPersistFailure = React.useCallback((key: string) => {
+    if (pendingPersistRetryRef.current.delete(key) && pendingPersistRetryRef.current.size === 0) {
+      setPersistFailureKey(null);
+    }
+  }, []);
+  const reportPersistFailure = React.useCallback((key: string, err: unknown, retry?: () => Promise<void>) => {
+    console.error(`[AppContext] Durable write failed for ${key}:`, err);
+    if (retry) pendingPersistRetryRef.current.set(key, retry);
+    setPersistFailureKey(key);
+  }, []);
+  const retryPendingPersists = React.useCallback((exceptKey?: string) => {
+    for (const [key, retry] of [...pendingPersistRetryRef.current.entries()]) {
+      if (key === exceptKey) continue;
+      // Identity guard: a retry that re-reports its own failure
+      // (audit chain) replaces the pending entry — resolving must
+      // not then clear the fresh failure/banner.
+      void retry().then(() => {
+        if (pendingPersistRetryRef.current.get(key) === retry) clearPersistFailure(key);
+      }).catch(err => {
+        console.error(`[AppContext] Persist retry still failing for ${key}:`, err);
+        setPersistFailureKey(key);
+      });
+    }
+  }, [clearPersistFailure]);
+  // Write + surface: resolves on success (and clears any banner for
+  // the key); on failure records the retry + banner and REJECTS so
+  // callers that await (updateFull*Storage) still see the failure.
+  const persistDurably = React.useCallback(async (key: string, value: any): Promise<void> => {
+    try {
+      await storage.setItem(key, value);
+      clearPersistFailure(key);
+    } catch (err) {
+      reportPersistFailure(key, err, () => storage.setItem(key, value));
+      throw err;
+    }
+  }, [clearPersistFailure, reportPersistFailure]);
   const persistUnlessCorrupt = React.useCallback((key: string, value: any) => {
-    if (!corruptBootKeysRef.current.has(key)) return storage.setItem(key, value);
+    // Any new change retries earlier failed writes first.
+    retryPendingPersists(key);
+    if (!corruptBootKeysRef.current.has(key)) {
+      // Fire-and-forget callers: banner + retry carry the failure,
+      // no unhandled rejection.
+      return persistDurably(key, value).catch(() => {});
+    }
     let serialized = '';
     try { serialized = JSON.stringify(value) ?? ''; } catch { serialized = ''; }
     const bootSnapshot = corruptBootSnapshotRef.current.get(key);
@@ -1235,8 +1288,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     if (serialized === bootSnapshot) return Promise.resolve();
     // Value changed since boot = explicit edit / inbound data: copy
     // the raw bytes aside, lift the guard, and actually persist.
-    return releaseCorruptGuard(key).then(ok => (ok ? storage.setItem(key, value) : Promise.resolve()));
-  }, [quarantineCorruptKey, releaseCorruptGuard]);
+    return releaseCorruptGuard(key).then(ok => (ok ? persistDurably(key, value).catch(() => {}) : Promise.resolve()));
+  }, [persistDurably, quarantineCorruptKey, releaseCorruptGuard, retryPendingPersists]);
   // Finance snapshot auth trigger (N15 fix, 2026-12-07): Firebase Auth
   // restores the session AFTER boot settles, so reading
   // getCurrentHomeworkOwnerUid() once inside the snapshot effect below
@@ -1403,15 +1456,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
   // Judy 2026-12-18: record every automatic lesson removal with its
   // reason so a disappearance is never again untraceable.
-  const auditAutomaticLessonRemoval = useCallback((lessons: any[], reason: string) => {
-    if (!lessons || lessons.length === 0) return;
-    void (async () => {
-      try {
-        const existing = await storage.getItem(LESSON_DELETION_AUDIT_KEY).catch(() => null);
-        await storage.setItem(LESSON_DELETION_AUDIT_KEY, appendLessonDeletionAudit(existing, lessons, reason));
-      } catch {}
-    })();
-  }, []);
+  // Review22 P2: appends were unserialized async read-modify-writes —
+  // a multi-reason sweep (one call per reason) raced itself and lost
+  // entries, silently (empty catch). Serialize on one promise chain;
+  // a failed write surfaces via the persistent save-failure banner
+  // and retries (through the same chain, so order is preserved) on
+  // the next change. The heal awaits this chain before reading the
+  // audit, so deleteLesson's teacher-delete entry always lands
+  // before the refresh heal classifies the slot.
+  const lessonDeletionAuditChainRef = React.useRef<Promise<void>>(Promise.resolve());
+  const auditAutomaticLessonRemoval = useCallback((lessons: any[], reason: string): Promise<void> => {
+    if (!lessons || lessons.length === 0) return lessonDeletionAuditChainRef.current;
+    const job = lessonDeletionAuditChainRef.current.then(async () => {
+      const existing = await storage.getItem(LESSON_DELETION_AUDIT_KEY).catch(() => null);
+      await storage.setItem(LESSON_DELETION_AUDIT_KEY, appendLessonDeletionAudit(existing, lessons, reason));
+      clearPersistFailure(LESSON_DELETION_AUDIT_KEY);
+    });
+    lessonDeletionAuditChainRef.current = job.catch(err => {
+      reportPersistFailure(LESSON_DELETION_AUDIT_KEY, err, () => auditAutomaticLessonRemoval(lessons, reason));
+    });
+    return lessonDeletionAuditChainRef.current;
+  }, [clearPersistFailure, reportPersistFailure]);
 
   const bumpSyncRevision = useCallback(() => {
     const currentState = syncStateRef.current;
@@ -1501,6 +1566,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     const handleGrainLibraryChanged = () => {
       bumpSettingsRecordForLocalChange(() => setGrainLibraryVersion(v => v + 1));
     };
+    const handleIntegrationSyncChanged = () => {
+      bumpSettingsRecordForLocalChange(() => setIntegrationSyncVersion(v => v + 1));
+    };
     const handleMirrorProviderChanged = (evt: Event) => {
       const next = (evt as CustomEvent)?.detail?.provider;
       if (next === 'youtube' || next === 'dailymotion' || next === 'both') {
@@ -1533,6 +1601,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     window.addEventListener('gluck_morning_reminder_sent', handleDispatchedSentChanged);
     window.addEventListener('gluck_payment_reminder_sent', handleDispatchedSentChanged);
     window.addEventListener(GRAIN_LIBRARY_CHANGED_EVENT, handleGrainLibraryChanged);
+    window.addEventListener(INTEGRATION_SYNC_CHANGED_EVENT, handleIntegrationSyncChanged);
     window.addEventListener(MIRROR_PROVIDER_CHANGED_EVENT, handleMirrorProviderChanged);
     return () => {
       window.removeEventListener('gluck-sidebar-nav-updated', handleSidebarUpdated);
@@ -1544,6 +1613,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       window.removeEventListener('gluck_morning_reminder_sent', handleDispatchedSentChanged);
       window.removeEventListener('gluck_payment_reminder_sent', handleDispatchedSentChanged);
       window.removeEventListener(GRAIN_LIBRARY_CHANGED_EVENT, handleGrainLibraryChanged);
+      window.removeEventListener(INTEGRATION_SYNC_CHANGED_EVENT, handleIntegrationSyncChanged);
       window.removeEventListener(MIRROR_PROVIDER_CHANGED_EVENT, handleMirrorProviderChanged);
     };
   }, []);
@@ -2220,7 +2290,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         // DIAG-FLIP (temporary): every ref assignment, with today's lessons.
         diagFlipRefAssign(`storage:${debugLabel || 'update'}`, deduped);
         setLessons(filterActiveLessons(deduped));
-        await storage.setItem('dl_lessons', deduped);
+        await persistDurably('dl_lessons', deduped);
         if (typeof window !== 'undefined') {
           window.dispatchEvent(new CustomEvent('gluck-local-data-mutated'));
         }
@@ -2231,7 +2301,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         reject(err);
       });
     });
-  }, [lessons, students, releaseCorruptGuard]);
+  }, [lessons, persistDurably, students, releaseCorruptGuard]);
 
   const updateFullPaymentsStorage = useCallback(async (updater: (allPayments: PaymentRecord[]) => PaymentRecord[], opts?: { skipPortalRepublish?: boolean; fromBoot?: boolean }): Promise<PaymentRecord[]> => {
     return new Promise<PaymentRecord[]>((resolve, reject) => {
@@ -2261,7 +2331,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
           fullPaymentsRef.current = deduped;
           setPayments(filterActivePayments(deduped));
-          await storage.setItem('dl_payments', deduped);
+          await persistDurably('dl_payments', deduped);
           if (typeof window !== 'undefined') {
             window.dispatchEvent(new CustomEvent('gluck-local-data-mutated'));
           }
@@ -2291,7 +2361,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         reject(err);
       });
     });
-  }, [payments, releaseCorruptGuard]);
+  }, [payments, persistDurably, releaseCorruptGuard]);
 
   // S8-102: serialized like lessons/payments and applied to the freshest
   // list (ref), never the render closure — two overlapping bulk updates
@@ -2310,7 +2380,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           const updated = updater(fullStudentsRef.current || []);
           fullStudentsRef.current = updated;
           setStudents(updated);
-          await storage.setItem('dl_students', updated);
+          await persistDurably('dl_students', updated);
           resolve(updated);
         } catch (e) {
           reject(e);
@@ -2320,7 +2390,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         reject(err);
       });
     });
-  }, [releaseCorruptGuard]);
+  }, [persistDurably, releaseCorruptGuard]);
 
   // One-time startup reconciliation: ensure paid payment records and paid lessons are bidirectionally synchronized per student
   useEffect(() => {
@@ -4063,6 +4133,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     if (!isInitializedRef.current) return;
     function syncLessons() {
       if (!lessons) return;
+      retryPendingPersists('dl_lessons');
       // R20P2-1: boot value stays blocked; a changed value releases
       // the guard (quarantine first) instead of being swallowed.
       if (corruptBootKeysRef.current.has('dl_lessons')) { void persistUnlessCorrupt('dl_lessons', fullLessonsRef.current || lessons); return; }
@@ -4090,7 +4161,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         fullLessonsRef.current = deduped;
         // DIAG-FLIP (temporary): every ref assignment, with today's lessons.
         diagFlipRefAssign('lessons-effect', deduped);
-        await storage.setItem('dl_lessons', deduped);
+        await persistDurably('dl_lessons', deduped);
       }).catch(err => console.error('Lesson sync error:', err));
     }
     syncLessons();
@@ -4100,6 +4171,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     if (!isInitializedRef.current) return;
     function syncPayments() {
       if (!payments) return;
+      retryPendingPersists('dl_payments');
       if (corruptBootKeysRef.current.has('dl_payments')) { void persistUnlessCorrupt('dl_payments', fullPaymentsRef.current || payments); return; } // R20P2-1
       const currentPayments = payments;
       paymentSyncQueue = paymentSyncQueue.then(async () => {
@@ -4127,7 +4199,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         }
 
         fullPaymentsRef.current = deduped;
-        await storage.setItem('dl_payments', deduped);
+        await persistDurably('dl_payments', deduped);
       }).catch(err => console.error('Payment sync error:', err));
     }
     syncPayments();
@@ -4915,26 +4987,33 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
     // Pull-to-refresh heal (Judy 2026-12-18): scan every active
     // group's standing slots in the rolling horizon; a scheduled
-    // lesson missing from calendar/home is restored/regenerated
-    // when the disappearance was automatic (audit/restoredAt/
-    // pre-schedule-change deletion). Deliberate delete/cancel/purge
-    // under the current schedule is never resurrected.
+    // lesson missing from calendar/home is restored only on
+    // automatic-deletion audit evidence (or pre-audit, no
+    // teacher-delete evidence — Judy) and regenerated only on
+    // automatic evidence. Review22 P1: teacher deletes, reschedule
+    // slot tombstones and permanent purges NEVER resurrect here —
+    // deleteLesson itself triggers this refresh, so the audit chain
+    // is awaited first or its teacher-delete entry loses the race.
     void (async () => {
       try {
+        await lessonDeletionAuditChainRef.current.catch(() => {});
         const auditRaw = await storage.getItem(LESSON_DELETION_AUDIT_KEY).catch(() => null);
-        const automaticDeletedIds = new Set<string>(
-          (Array.isArray(auditRaw) ? auditRaw : [])
-            .filter((e: any) => e?.lessonId && e?.reason !== 'pull-refresh-restored')
-            .map((e: any) => String(e.lessonId))
-        );
-        // 2026-12-19: WHY were they deleted? Latest audit reason
-        // per lesson id, surfaced in the heal toast below.
+        // Latest audit reason per lesson id decides (entries are
+        // newest-first): a lesson auto-deleted, restored, then
+        // teacher-deleted is deliberate; the reverse is automatic.
+        // 'pull-refresh-restored' is not a deletion and never decides.
         const deletionReasonById = new Map<string, string>();
         for (const e of (Array.isArray(auditRaw) ? auditRaw : [])) {
           if (e?.lessonId && e?.reason && e.reason !== 'pull-refresh-restored'
             && !deletionReasonById.has(String(e.lessonId))) {
             deletionReasonById.set(String(e.lessonId), String(e.reason));
           }
+        }
+        const automaticDeletedIds = new Set<string>();
+        const teacherDeletedIds = new Set<string>();
+        for (const [lessonId, reason] of deletionReasonById) {
+          if (reason.startsWith('teacher-')) teacherDeletedIds.add(lessonId);
+          else automaticDeletedIds.add(lessonId);
         }
         const purgedLessonIds = new Set<string>(
           (recentlyDeletedRef.current?.purgedRecords || [])
@@ -4943,7 +5022,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         const healed: Lesson[] = [];
         await updateFullLessonsStorage(prev => {
           const missing = findMissingStandingLessons(groups, prev, {
-            today: todayStr, horizonDays: 14, purgedLessonIds, automaticDeletedIds,
+            today: todayStr, horizonDays: 14, purgedLessonIds, automaticDeletedIds, teacherDeletedIds,
           });
           if (!missing.length) return prev;
           let next = [...prev];
@@ -4994,16 +5073,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         if (healed.length) {
           const healedIds = new Set(healed.map(l => l.id));
           setRecentlyDeleted(prevTrash => {
+            // Review22 P1: purge tombstones are NEVER cleared by the
+            // heal (a purged slot is not healed in the first place).
             const nextTrash = { ...prevTrash,
               lessons: prevTrash.lessons.filter(d => !healedIds.has(d.item.id)),
-              purgedRecords: (prevTrash.purgedRecords || []).filter((x: any) => !healedIds.has(x.id)) };
+              purgedRecords: prevTrash.purgedRecords || [] };
             recentlyDeletedRef.current = nextTrash;
             storage.setItem('dl_recently_deleted', nextTrash);
             return nextTrash;
           });
-          const existingAudit = await storage.getItem(LESSON_DELETION_AUDIT_KEY).catch(() => null);
-          await storage.setItem(LESSON_DELETION_AUDIT_KEY,
-            appendLessonDeletionAudit(existingAudit, healed, 'pull-refresh-restored'));
+          await auditAutomaticLessonRemoval(healed, 'pull-refresh-restored');
           const names = [...new Set(healed.map(l => `${l.groupName || ''} ${l.date} ${l.time}`))].slice(0, 3).join('، ');
           const knownReasons = [...new Set(healed.map(l => deletionReasonById.get(l.id)).filter(Boolean) as string[])];
           const reasonAr = knownReasons.length
@@ -5026,7 +5105,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // Trigger visual sync completion feedback
     setTimeout(() => {
     }, 600);
-  }, [filterActiveLessons, groups, students, profile, triggerToast, updateFullLessonsStorage, updateFullPaymentsStorage, wrapDeletion, wrapMutation]);
+  }, [auditAutomaticLessonRemoval, filterActiveLessons, groups, students, profile, triggerToast, updateFullLessonsStorage, updateFullPaymentsStorage, wrapDeletion, wrapMutation]);
 
   const purgeOrphanedRecords = useCallback(async (params: {
     studentIds?: string[];
@@ -5264,6 +5343,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   const updateGroup = useCallback((id: string, updates: Partial<Group>) => {
     const existingGroup = groups.find(g => g.id === id);
     if (!existingGroup) return;
+    // Review22 P3: archived = doesn't exist. Editing an archived (or
+    // deleted) group regenerated its lessons and re-created the
+    // Zoom/Calendar series archive had just torn down. The ONLY
+    // allowed update is an explicit unarchive (status: 'active');
+    // that path becomes active first, so generation/sync below run
+    // for a live group only.
+    const isExplicitUnarchive = updates.status === 'active' && !existingGroup.deleted;
+    if ((existingGroup.deleted || existingGroup.status === 'archived') && !isExplicitUnarchive) {
+      triggerToast(_t('المجموعة مؤرشفة أو محذوفة — أعد تفعيلها أولًا قبل أي تعديل', 'This group is archived/deleted — unarchive it before editing', 'Diese Gruppe ist archiviert/gelöscht – bitte zuerst reaktivieren'));
+      return;
+    }
 
     const isExplicitlyPerLesson = updates.paymentCycle === 'per_lesson' || updates.paymentModel === 'per_session' || (updates.sessionCount !== undefined && updates.sessionCount <= 1);
     const isExplicitlyPackage = updates.paymentCycle === 'monthly' || updates.paymentModel === 'package' || (updates.sessionCount !== undefined && updates.sessionCount > 1);
@@ -6169,8 +6259,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       }
     } catch {}
 
+    // Review22 P2 (Grain/Calendar): the weekly sessions were
+    // soft-deleted above but nothing told Calendar — the recurring
+    // series stayed live for a deleted group.
+    void triggerAutoCalendarSync([id]);
     refreshCalendarAndDashboard();
-  }, [fullLessonsRef, groups, refreshCalendarAndDashboard, students, updateFullLessonsStorage, wrapDeletion, wrapMutation]);
+  }, [fullLessonsRef, groups, refreshCalendarAndDashboard, students, triggerAutoCalendarSync, updateFullLessonsStorage, wrapDeletion, wrapMutation]);
 
   const archiveGroup = useCallback((id: string) => {
     // FIX165-B: re-archiving an already-archived (or deleted/missing)
@@ -6249,8 +6343,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       void revokePortalAccessForArchivedStudent(studentId);
     });
     if (archivedStudentIds.length > 0) requestPortalRepublish();
+    // Review22 P2 (Grain/Calendar): remove the remote Calendar
+    // series for the just-soft-deleted weekly sessions.
+    void triggerAutoCalendarSync([id]);
     refreshCalendarAndDashboard();
-  }, [groups, refreshCalendarAndDashboard, students, updateFullLessonsStorage, wrapDeletion, wrapMutation]);
+  }, [groups, refreshCalendarAndDashboard, students, triggerAutoCalendarSync, updateFullLessonsStorage, wrapDeletion, wrapMutation]);
 
   const cascadeDeleteGroup = useCallback(async (id: string) => {
     const targetGroup = groups.find(g => g.id === id);
@@ -6331,12 +6428,34 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         );
       }
     } catch {}
-    await updateFullStudentsStorage(all => all.map(s => groupStudentIds.has(s.id) ? wrapDeletion(s) : s));
+    // Review22 P1: cascade students were soft-deleted with status
+    // still 'active' and groupId intact — the portal publisher kept
+    // publishing them and their parent links stayed live. Stamp
+    // archived + clear groupId exactly like deleteStudent, then
+    // revoke each link (publisher sweep retries a failed revoke).
+    await updateFullStudentsStorage(all => all.map(s => groupStudentIds.has(s.id)
+      ? stampFieldTimestamps(s, wrapDeletion({
+          ...s,
+          status: 'archived' as const,
+          archivedGroupId: id,
+          archivedWithGroupId: '',
+          archivedWithGroupAt: undefined,
+          groupId: '',
+          updatedAt: Date.now()
+        }))
+      : s));
+    groupStudents.forEach(s => {
+      void revokePortalAccessForArchivedStudent(s.id);
+    });
+    if (groupStudents.length > 0) requestPortalRepublish();
     await updateFullLessonsStorage(all => all.map(l => l.groupId === id ? wrapDeletion(l) : l));
     // H12 (2026-12-06): see the narrowed predicate above — archived
     // ex-members' payment history is NOT wiped.
     await updateFullPaymentsStorage(all => all.map(p => ((p.studentId && groupStudentIds.has(p.studentId)) || (p.groupId === id && !p.studentId)) ? wrapDeletion(p) : p));
     setNotifications(prev => prev.map(n => (n.lessonId && groupLessonIds.has(n.lessonId)) ? wrapDeletion(n) : n));
+    // Review22 P2 (Grain/Calendar): remove the remote Calendar
+    // series for the just-soft-deleted weekly sessions.
+    void triggerAutoCalendarSync([id]);
     refreshCalendarAndDashboard();
   }, [
     fullLessonsRef,
@@ -6344,6 +6463,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     groups,
     refreshCalendarAndDashboard,
     students,
+    triggerAutoCalendarSync,
     updateFullLessonsStorage,
     updateFullPaymentsStorage,
     updateFullStudentsStorage,
@@ -6702,7 +6822,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
     // Review #26 (2026-12-06): deleting archives the student, and an
     // archived student does not exist right now — revoke the portal link.
+    // Review22 P2: a failed revoke was never retried — republish so
+    // the publisher sweep retries it (and deletes the snapshot).
     void revokePortalAccessForArchivedStudent(id);
+    requestPortalRepublish();
   }, [cleanupDeletedStudentData, students, wrapDeletion]);
 
   const deleteStudentsBulk = useCallback((ids: string[]) => {
@@ -6753,6 +6876,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       liveIds.forEach((studentId) => {
         void revokePortalAccessForArchivedStudent(studentId);
       });
+      requestPortalRepublish();
     }
   }, [cleanupDeletedStudentData, students, wrapDeletion]);
 
@@ -6801,6 +6925,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       studentsToDelete.forEach((s) => {
         void revokePortalAccessForArchivedStudent(s.id);
       });
+      requestPortalRepublish();
     }
   }, [cleanupDeletedStudentData, students, wrapDeletion]);
 
@@ -6948,7 +7073,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
     // Review #26 (2026-12-06): an archived student does not exist right
     // now — revoke the portal link (the server 404s the token afterwards).
+    // Review22 P2: republish so a failed revoke is retried by the
+    // publisher sweep instead of leaving the link live forever.
     void revokePortalAccessForArchivedStudent(id);
+    requestPortalRepublish();
   }, [students, wrapMutation]);
 
   // Student documents used to be stored as full uncapped base64 inside
@@ -7904,6 +8032,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         const parentGroupId = (target.item.groupId || '').trim();
         const parentStudentId = (target.item.studentId || '').trim();
         if ((parentGroupId && purgedGroupIds.has(parentGroupId)) || (parentStudentId && purgedStudentIds.has(parentStudentId))) {
+          return;
+        }
+        // Review22 P3: archived = doesn't exist — restoring a lesson
+        // into an archived/deleted (or vanished) group/student put a
+        // live lesson back under a dead parent. Refuse and KEEP the
+        // trash entry so it can restore after the parent returns.
+        const parentGroup = parentGroupId && parentGroupId !== 'quick_group'
+          ? groups.find(g => g.id === parentGroupId) : undefined;
+        const parentStudent = parentStudentId
+          ? students.find(st => st.id === parentStudentId) : undefined;
+        if ((parentGroupId && parentGroupId !== 'quick_group' && (!parentGroup || parentGroup.deleted || parentGroup.status === 'archived'))
+          || (parentStudentId && (!parentStudent || parentStudent.deleted || parentStudent.status === 'archived'))) {
+          triggerToast(_t('لا يمكن استرجاع الحصة — مجموعتها أو طالبها مؤرشف أو محذوف. استرجع المجموعة/الطالب أولًا والحصة هتفضل في سلة المحذوفات', 'Cannot restore this lesson — its group/student is archived or deleted. Restore the group/student first; the lesson stays in the trash', 'Lektion kann nicht wiederhergestellt werden – Gruppe/Schüler archiviert oder gelöscht. Sie bleibt im Papierkorb'));
           return;
         }
         // Pass10 #4: explicit restore clears isAutoGenerated (see
@@ -9350,6 +9491,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       }
     }
 
+    // Review22 (money): normalize the TOP-LEVEL paid-on-0 too — the
+    // per-student entries were converted above, but a report/lesson
+    // stamped paymentStatus 'paid' with amountPaid 0 stayed paid
+    // everywhere the top level is read. 0 is never paid; exempted
+    // keeps its own status. Applied to the stored report, the
+    // lesson row, the student status fallback and the selection.
+    const topLevelAmountPaid = report.amountPaid !== undefined ? report.amountPaid : (targetLesson.amountPaid ?? finalAmountPaid);
+    const rawTopPaymentStatus = report.paymentStatus !== undefined ? report.paymentStatus : (targetLesson.paymentStatus || 'pending');
+    const normalizedTopPaymentStatus = (rawTopPaymentStatus === 'paid' && !(Number(topLevelAmountPaid) > 0) && !isExemptedLesson)
+      ? 'pending' as const
+      : rawTopPaymentStatus;
+    const normalizedReportPaymentStatus = (report.paymentStatus === 'paid' && !(Number(topLevelAmountPaid) > 0) && !isExemptedLesson)
+      ? 'pending' as const
+      : report.paymentStatus;
+    if (reportToStoreFinal.paymentStatus === 'paid' && normalizedTopPaymentStatus === 'pending') {
+      reportToStoreFinal = { ...reportToStoreFinal, paymentStatus: 'pending' as const };
+    }
+
     const reportUpdater = (allLessons: Lesson[]) => {
       let found = false;
       const updatedStudentPayments =
@@ -9370,7 +9529,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
             // topic — the parent portal reads topic as "what was explained".
             // No explanation saved => keep the previous topic (or none).
             topic: report.arabicTopicsExplained || (l as any).topic,
-            paymentStatus: report.paymentStatus !== undefined ? report.paymentStatus : (l.paymentStatus || 'pending'),
+            paymentStatus: normalizedTopPaymentStatus,
             amountPaid: report.amountPaid !== undefined ? report.amountPaid : (l.amountPaid ?? finalAmountPaid),
             recordingLink: report.recordingLink !== undefined ? report.recordingLink : l.recordingLink,
             recordingLink2: report.recordingLink2 !== undefined ? report.recordingLink2 : l.recordingLink2,
@@ -9396,7 +9555,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
                 // topic — the parent portal reads topic as "what was explained".
                 // No explanation saved => keep the previous topic (or none).
                 topic: report.arabicTopicsExplained || (targetLesson as any).topic,
-                paymentStatus: report.paymentStatus !== undefined ? report.paymentStatus : (targetLesson.paymentStatus || 'pending'),
+                paymentStatus: normalizedTopPaymentStatus,
                 amountPaid: report.amountPaid !== undefined ? report.amountPaid : (targetLesson.amountPaid ?? finalAmountPaid),
                 recordingLink: report.recordingLink !== undefined ? report.recordingLink : targetLesson.recordingLink,
                 recordingLink2: report.recordingLink2 !== undefined ? report.recordingLink2 : targetLesson.recordingLink2,
@@ -10070,7 +10229,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         // If it's a group member, only set paid if this student specifically has paid in stPayChoice
         const newStatus = isGroupMember
           ? (stPayChoice?.status || 'pending')
-          : (stPayChoice?.status || report.paymentStatus || s.paymentStatus || 'pending');
+          : (stPayChoice?.status || normalizedReportPaymentStatus || s.paymentStatus || 'pending');
         return wrapMutation({
           ...s,
           paymentStatus: newStatus
@@ -10097,7 +10256,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         status: 'completed',
         sessionNumber: finalSessionNumber,
         totalSessionsInPackage: updatedTotalSessions,
-        paymentStatus: report.paymentStatus !== undefined ? report.paymentStatus : (prev.paymentStatus || 'pending'),
+        paymentStatus: normalizedTopPaymentStatus,
         amountPaid: report.amountPaid !== undefined ? report.amountPaid : (prev.amountPaid ?? finalAmountPaid),
         report
       } : null);
@@ -14720,6 +14879,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       autoBackupWeekly: autoBackupPrefs.weekly,
       autoBackupMonthly: autoBackupPrefs.monthly,
       autoBackupRetention: autoBackupPrefs.retention,
+      // Google/Zoom/Grain non-secret config + disconnect tombstones.
+      integrationSyncState: collectIntegrationSyncState(),
       recentlyDeleted,
       dismissedDashboardLessons: dismissedDashboardLessonIds,
       updatedAt: settingsUpdatedAtRef.current,
@@ -14743,6 +14904,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     homeworkDeletedVersion,
     dispatchedSentVersion,
     grainLibraryVersion,
+    integrationSyncVersion,
     mirrorProvider,
     activeLessonSession,
     recentlyDeleted,
@@ -15081,7 +15243,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
               // DIAG-FLIP (temporary): every ref assignment, with today's lessons.
               diagFlipRefAssign('saveMergedData', deduped);
               try {
-                await storage.setItem('dl_lessons', deduped);
+                await persistDurably('dl_lessons', deduped);
               } catch (saveErr) {
                 // R16-8: a failed durable save must not leave the ref
                 // claiming data the disk does not hold.
@@ -15111,7 +15273,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
             return true;
           });
           fullPaymentsRef.current = deduped;
-          await storage.setItem('dl_payments', deduped);
+          await persistDurably('dl_payments', deduped);
           setPayments(filterActivePayments(deduped));
           break;
         }
@@ -15578,6 +15740,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
             }
             if (Array.isArray(incoming?.grainGroupLearningRecords)) {
               saveGrainGroupLearningRecords(incoming.grainGroupLearningRecords as any);
+            }
+            // Google/Zoom/Grain config from the peer (already LWW-merged
+            // by mergeTeacherSettings; apply is newer-only + sanitized).
+            if (incoming?.integrationSyncState && typeof incoming.integrationSyncState === 'object') {
+              const appliedIntegrations = applyIntegrationSyncState(incoming.integrationSyncState);
+              if (appliedIntegrations.length > 0) setIntegrationSyncVersion(v => v + 1);
             }
             if (incoming?.dismissedDashboardLessons) {
               await storage.setItem('dl_dismissed_dashboard_lessons', incoming.dismissedDashboardLessons);
@@ -16091,6 +16259,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       value={providerValue}
     >
       {children}
+      {persistFailureKey && (
+        <div
+          role="alert"
+          dir="rtl"
+          style={{
+            position: 'fixed', top: 0, left: 0, right: 0, zIndex: 99999,
+            background: '#b91c1c', color: '#fff', padding: '10px 14px',
+            fontSize: 14, fontWeight: 700, textAlign: 'center',
+            boxShadow: '0 2px 12px rgba(0,0,0,0.35)',
+          }}
+        >
+          ⚠️ الحفظ فشل — المساحة مليانة. آخر تغييرات لسه متحفظتش على الجهاز؛ فضّي مساحة واعمل أي تعديل وهيتعاد الحفظ تلقائيًا.
+        </div>
+      )}
       <GlobalToast msg={globalToastMsg} />
     </AppContext.Provider>
   );

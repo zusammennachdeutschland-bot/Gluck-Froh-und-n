@@ -49,6 +49,7 @@ import {
   isFirestoreWriteQuotaExhaustedToday
 } from '../shared/firebaseCloudSync';
 import {
+  deleteParentPortalSnapshot,
   getLocalParentPortalToken,
   hashParentPortalSnapshot,
   listParentPortalTokens,
@@ -234,7 +235,10 @@ export function useParentPortalSnapshotPublisher(): void {
         for (const student of s || []) {
           if (cancelled) return;
           if (!student?.id) continue;
-          if (student.status === 'archived') {
+          // Review22 P1: DELETED students take the same revoke path
+          // as archived — a cascade-deleted student (status was left
+          // 'active') used to keep publishing with a live link.
+          if (student.deleted || student.status === 'archived') {
             // Review #26 (2026-12-06): an archived student does not exist
             // right now — their portal link must be revoked (the server
             // 404s the token), not left live with frozen data. The archive
@@ -246,21 +250,38 @@ export function useParentPortalSnapshotPublisher(): void {
             // forever. Server docs decide; confirmed-clean ids are
             // remembered so this costs no query on later passes.
             if (!archivedCleanRef.current.has(student.id)) {
+              let clean = false;
               if (getLocalParentPortalToken(student.id)) {
-                const ok = await revokePortalAccessForArchivedStudent(student.id, uid);
-                if (ok) archivedCleanRef.current.add(student.id);
+                clean = await revokePortalAccessForArchivedStudent(student.id, uid);
               } else {
                 const docs = await loadServerTokens();
-                if (serverTokensFailed) continue;
+                if (serverTokensFailed) {
+                  // Unreadable server list is not "clean": retry.
+                  anyFailed = true;
+                  noteRetryAt(Date.now() + 60 * 1000);
+                  continue;
+                }
                 const live = docs.some(
                   (d) => d && !d.revoked && getFamilyStudentIds(d).includes(student.id)
                 );
                 if (!live) {
-                  archivedCleanRef.current.add(student.id);
+                  // Review22 P2: no live token does not mean no
+                  // snapshot — a failed snapshot delete during the
+                  // original revoke left the frozen snapshot behind.
+                  // Delete it BEFORE marking clean; failure retries.
+                  clean = await deleteParentPortalSnapshot(student.id);
                 } else {
-                  const ok = await revokePortalAccessForArchivedStudent(student.id, uid);
-                  if (ok) archivedCleanRef.current.add(student.id);
+                  clean = await revokePortalAccessForArchivedStudent(student.id, uid);
                 }
+              }
+              if (clean) {
+                archivedCleanRef.current.add(student.id);
+              } else {
+                // Review22 P2: failed revoke/snapshot-delete arms
+                // the retry chain instead of waiting for the next
+                // unrelated save/cancel.
+                anyFailed = true;
+                noteRetryAt(Date.now() + 60 * 1000);
               }
             }
             continue;

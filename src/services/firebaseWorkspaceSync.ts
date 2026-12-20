@@ -8,6 +8,7 @@ import {
   onSnapshot,
   runTransaction
 } from 'firebase/firestore';
+import { dispatchIntegrationSyncChanged } from './integrationSyncState';
 import { User } from 'firebase/auth';
 import {
   db,
@@ -1113,10 +1114,11 @@ export function computeWorkspaceDelta(
   const nowMs = Date.now();
 
   for (const colKey of ENTITY_COLLECTION_KEYS) {
+    // Teacher-created sets are P2P-only: never delta-uploaded to
+    // Firestore, and no tombstones synthesized for them either.
+    if (colKey === 'lernstudioSets') continue;
     const rawArr: any[] =
-      colKey === 'lernstudioSets'
-        ? filterCustomOrModifiedLernstudioSets(sanitizedData.lernstudioSets || [])
-        : colKey === 'homeworkAssignments' || colKey === 'homeworkSubmissions'
+      colKey === 'homeworkAssignments' || colKey === 'homeworkSubmissions'
         ? (Array.isArray(sanitizedData[colKey]) ? sanitizedData[colKey] : [])
             .filter((rec: any) => rec && (!rec.ownerUid || String(rec.ownerUid).trim() === '' || String(rec.ownerUid).trim() === uid))
             .map((rec: any) => ({ ...rec, ownerUid: uid }))
@@ -1259,6 +1261,7 @@ export function setAutoCloudSyncEnabled(enabled: boolean): void {
   try {
     localStorage.setItem(AUTO_SYNC_KEY, enabled ? 'true' : 'false');
     window.dispatchEvent(new CustomEvent('gluck-cloud-sync-config-changed'));
+    dispatchIntegrationSyncChanged();
   } catch {
     // Ignore
   }
@@ -1371,7 +1374,9 @@ export function partitionBackupPayload(fullData: any, ownerUid?: string): Record
       ...(fullData.activeLessonSessionState !== undefined ? { activeLessonSessionState: fullData.activeLessonSessionState } : {})
     },
     lernstudio_data: {
-      lernstudioSets: filterCustomOrModifiedLernstudioSets(fullData.lernstudioSets || []),
+      // Teacher-created sets sync P2P only — never uploaded to
+      // Firestore (quota + rule). Homework stays (kids' data).
+      lernstudioSets: [],
       homeworkAssignments: filterHomeworkForOwner(fullData.homeworkAssignments || []),
       homeworkSubmissions: filterHomeworkForOwner(fullData.homeworkSubmissions || []),
       pickerNames: fullData.pickerNames || []
@@ -1626,6 +1631,9 @@ export async function executeTransactionalDeltaWrite(
         const mergedDelta = existingDeltaObj
           ? mergeDeltaPayloads(existingDeltaObj, localDeltaObj)
           : mergeDeltaPayloads({}, localDeltaObj);
+        // Sets are P2P-only: a pre-existing delta doc carrying teacher
+        // sets must not be re-uploaded by this write.
+        delete mergedDelta.lernstudioSets;
 
         const mergedPayloadStr = JSON.stringify(mergedDelta);
         if (utf8ByteLength(mergedPayloadStr) > CHUNK_MAX_BYTES) {
@@ -1822,6 +1830,8 @@ export async function uploadWorkspaceToGoogleCloud(
       const prevAppliedOpIds = Array.isArray(nextAcc.appliedOpIds) ? nextAcc.appliedOpIds : [];
       nextAcc.appliedOpIds = Array.from(new Set([...prevAppliedOpIds, opMeta.opId])).slice(-200);
 
+      // Sets are P2P-only: strip any carried in the old accumulator.
+      delete nextAcc.lernstudioSets;
       // Sweep any pre-existing entity arrays in the rolling delta accumulator against current tombstones
       enforcePurgedTombstonesOnWorkspace(nextAcc, accPurged);
 
@@ -2628,27 +2638,12 @@ export async function downloadWorkspaceFromGoogleCloud(options?: {
       updatedAtIso: maxUpdatedAtIso
     };
 
-    // 5. If we loaded from legacy path, migrate to primary UID path now
-    if (isLegacyPath && legacyId && reassembled && !isFirestoreWriteQuotaExhaustedToday()) {
-      const migrationRes = await uploadWorkspaceToGoogleCloud(JSON.stringify(reassembled), {
-        forceFullBaseline: true
-      });
-      if (migrationRes.success) {
-        try {
-          const verifySnap = await getDocs(collection(db, 'user_workspaces', primaryId, 'categories'));
-          if (!verifySnap.empty && verifySnap.size >= WORKSPACE_CATEGORY_KEYS.length) {
-            const legacyDocs = Array.from(rawDocsMap.keys());
-            for (const docId of legacyDocs) {
-              await executeSafeFirestoreWrite(() =>
-                deleteDoc(doc(db, 'user_workspaces', legacyId, 'categories', docId))
-              ).catch(() => {});
-            }
-          }
-        } catch {
-          // Retain legacy data if verification read fails
-        }
-      }
-    }
+    // Legacy-path download returns the reassembled snapshot WITHOUT
+    // re-uploading it: the old migration upload rewrote the whole
+    // workspace (incl. teacher-created sets, which are P2P-only) to
+    // Firestore under the primary path and then deleted the legacy
+    // docs — a read must never become a general Firestore sync.
+    void isLegacyPath;
 
     return {
       hasRemoteData: true,

@@ -250,15 +250,23 @@ html {
      fog. Transform/opacity only; frozen by .wx-static (settings) and
      reduced-motion. */
   .wx-scene-sky { position: absolute; inset: 0; }
-  /* Soft readability scrim so white text survives pale sky corners. */
-  .wx-scene-sky::after { content: ''; position: absolute; inset: 0;
-    background: linear-gradient(180deg, rgba(0,0,0,.14), transparent 46%, rgba(0,0,0,.20)); }
-  .wx-scene-sunny { background: linear-gradient(118deg, color-mix(in srgb, var(--primary) 42%, #ffd9a0) 0%, color-mix(in srgb, var(--primary) 68%, #ffb27a) 38%, var(--primary) 72%, color-mix(in srgb, var(--primary) 72%, #000) 100%); }
-  .wx-scene-day { background: linear-gradient(118deg, color-mix(in srgb, var(--primary) 52%, #fff) 0%, color-mix(in srgb, var(--primary) 76%, #fff) 42%, var(--primary) 78%, color-mix(in srgb, var(--primary) 78%, #000) 100%); }
+  /* Readability scrim so white small text survives the sky corners:
+     strongest at the top row (prayer/weather) and the bottom dates
+     row, light through the empty middle. z-index lifts it over the
+     cloud layers too — the dates sit on white cloud puffs, which
+     washed them out when the scrim stayed under the clouds. */
+  .wx-scene-sky::after { content: ''; position: absolute; inset: 0; z-index: 1;
+    background: linear-gradient(180deg, rgba(0,0,0,.36), rgba(0,0,0,.16) 46%, rgba(0,0,0,.40)); }
+  /* Light scenes keep the theme shade but no longer mix toward white/
+     cream: those pale stops put white text at ~1.6-2.7:1. Every stop
+     now mixes toward a deep slate/amber/black, so with the scrim the
+     worst accent (lime/amber) still reads >= ~5.2:1 at the corners. */
+  .wx-scene-sunny { background: linear-gradient(118deg, color-mix(in srgb, var(--primary) 58%, #b45309) 0%, color-mix(in srgb, var(--primary) 76%, #92400e) 38%, color-mix(in srgb, var(--primary) 92%, #000) 72%, color-mix(in srgb, var(--primary) 72%, #000) 100%); }
+  .wx-scene-day { background: linear-gradient(118deg, color-mix(in srgb, var(--primary) 78%, #334155) 0%, color-mix(in srgb, var(--primary) 86%, #1e293b) 42%, color-mix(in srgb, var(--primary) 92%, #000) 78%, color-mix(in srgb, var(--primary) 78%, #000) 100%); }
   .wx-scene-cloudy { background: linear-gradient(118deg, color-mix(in srgb, var(--primary) 48%, #8b939c) 0%, color-mix(in srgb, var(--primary) 66%, #6b7480) 52%, color-mix(in srgb, var(--primary) 78%, #000) 100%); }
   .wx-scene-rain { background: linear-gradient(118deg, color-mix(in srgb, var(--primary) 52%, #334155) 0%, color-mix(in srgb, var(--primary) 68%, #000) 55%, color-mix(in srgb, var(--primary) 48%, #000) 100%); }
   .wx-scene-night { background: linear-gradient(118deg, color-mix(in srgb, var(--primary) 38%, #000) 0%, color-mix(in srgb, var(--primary) 58%, #000) 55%, color-mix(in srgb, var(--primary) 80%, #000) 100%); }
-  .wx-scene-snow { background: linear-gradient(118deg, color-mix(in srgb, var(--primary) 44%, #dfe9f2) 0%, color-mix(in srgb, var(--primary) 64%, #fff) 48%, color-mix(in srgb, var(--primary) 86%, #000) 100%); }
+  .wx-scene-snow { background: linear-gradient(118deg, color-mix(in srgb, var(--primary) 72%, #64748b) 0%, color-mix(in srgb, var(--primary) 82%, #334155) 48%, color-mix(in srgb, var(--primary) 86%, #000) 100%); }
   /* Dark theme (device 2026-12-19): white/black accents set --primary
      to white in dark, so mixing it toward white turned the whole card
      white with white text. In dark every scene mixes toward black
@@ -404,6 +412,10 @@ html {
       scaleY(calc(1 - var(--gluck-dock-progress, 0) * 0.05));
   }
   .boody-eyelid {
+    /* Eyes follow the pointer: GSAP sets --boody-gaze-* on the root;
+       the independent translate property composes with the blink
+       animation's transform instead of being overridden by it. */
+    translate: var(--boody-gaze-x, 0px) var(--boody-gaze-y, 0px);
     position: absolute; width: 11%; height: 7%;
     background: #141a2e; border-radius: 999px;
     opacity: 0; animation: boodyBlink 4.6s ease-in-out infinite; transform-origin: 50% 50%;
@@ -415,6 +427,7 @@ html {
     box-shadow: 0 0 4px rgba(255, 210, 130, .9);
   }
   .boody-antenna-glow {
+    translate: var(--boody-gaze-x, 0px) var(--boody-gaze-y, 0px);
     position: absolute; width: 22%; height: 22%;
     border-radius: 50%; pointer-events: none;
     background: radial-gradient(circle, color-mix(in srgb, var(--primary) 55%, transparent), transparent 68%);
@@ -424,6 +437,7 @@ html {
      (clap/celebrate/wink/money/check), soft blue-sad on cry, faint in
      sleep. Theme-safe rose, no emoji, transform/opacity only. */
   .boody-blush {
+    translate: var(--boody-gaze-x, 0px) var(--boody-gaze-y, 0px);
     position: absolute; width: 17%; height: 10%; border-radius: 50%;
     pointer-events: none; opacity: 0;
     background: radial-gradient(ellipse at center, rgba(244,114,182,.62), rgba(244,114,182,.22) 55%, transparent 72%);
@@ -469,28 +483,15 @@ html {
   .boody-mood-offline .boody-antenna-glow { animation: none; opacity: .08; }
   .boody-mood-offline { filter: saturate(.55); }
   .boody-mood-thinking .boody-antenna-glow { animation-duration: .7s; }
-  @keyframes boodyTap { 0%,100%{transform:translateY(0) scale(1,1)} 28%{transform:translateY(1px) scale(1.05,.93)} 52%{transform:translateY(-6px) scale(.96,1.06)} 76%{transform:translateY(1px) scale(1.03,.96)} }
-  .boody-mood-tap { animation: boodyTap .42s cubic-bezier(.22,1,.36,1); }
-  @keyframes boodyClap { 0%,100%{transform:translateY(0) scale(1,1)} 16%{transform:translateY(2px) scale(1.06,.92)} 36%{transform:translateY(-6px) scale(.95,1.07) rotate(-2.8deg)} 54%{transform:translateY(2px) scale(1.06,.92)} 74%{transform:translateY(-6px) scale(.95,1.07) rotate(2.8deg)} 90%{transform:translateY(1px) scale(1.03,.96)} }
-  .boody-mood-clap { animation: boodyClap .55s ease-in-out 4; }
-  .boody-hands-mood-clap { animation: boodyHandsClap .55s ease-in-out 4; transform-origin: 50% 92%; }
-  @keyframes boodyHandsClap { 0%,100%{transform:scaleX(1)} 50%{transform:scaleX(.86)} }
-  @keyframes boodyCelebrate { 0%,100%{transform:translateY(0) scale(1,1)} 13%{transform:translateY(3px) scale(1.08,.89)} 32%{transform:translateY(-12px) scale(.94,1.09) rotate(-3.8deg)} 50%{transform:translateY(1px) scale(1.06,.92)} 68%{transform:translateY(-12px) scale(.94,1.09) rotate(3.8deg)} 86%{transform:translateY(2px) scale(1.04,.95)} }
-  .boody-mood-celebrate { animation: boodyCelebrate .85s cubic-bezier(.22,1,.36,1) 4; }
-  @keyframes boodyCry { 0%,100%{transform:translateY(2px) rotate(0) scale(1.01,.99)} 22%{transform:translateY(3px) rotate(-1.8deg) scale(1.02,.98)} 48%{transform:translateY(2px) rotate(.6deg) scale(.995,1.005)} 74%{transform:translateY(3px) rotate(1.8deg) scale(1.02,.98)} }
-  .boody-mood-cry { animation: boodyCry .5s ease-in-out 5; }
-  @keyframes boodyPop { 0%,100%{transform:translateY(0) scale(1,1)} 24%{transform:translateY(1px) scale(1.06,.93)} 48%{transform:translateY(-4px) scale(.96,1.07) rotate(-1.4deg)} 72%{transform:translateY(0) scale(1.03,.97) rotate(.8deg)} }
-  .boody-mood-money, .boody-mood-check, .boody-mood-headphones, .boody-mood-wink { animation: boodyPop .6s cubic-bezier(.22,1,.36,1) 2; }
-  @keyframes boodySurprise { 0%,100%{transform:translateY(2px) scale(1.01,.99)} 26%{transform:translateY(-7px) scale(.95,1.08)} 52%{transform:translateY(1px) scale(1.05,.94)} 76%{transform:translateY(-2px) scale(.99,1.02)} }
-  .boody-mood-surprise, .boody-mood-online-back { animation: boodySurprise .7s cubic-bezier(.22,1,.36,1) 2; }
-  @keyframes boodySpin { from{transform:rotateY(0)} to{transform:rotateY(360deg)} }
-  .boody-mood-theme-spin { animation: boodySpin .9s cubic-bezier(.22,1,.36,1); }
-  @keyframes boodyScratch { 0%,100%{transform:rotate(0) scale(1,1)} 25%{transform:rotate(-3.2deg) translateY(1px) scale(1.02,.98)} 55%{transform:rotate(1deg) translateY(0)} 78%{transform:rotate(2.2deg) scale(.99,1.01)} }
-  .boody-mood-scratch { animation: boodyScratch .65s ease-in-out 3; }
-  @keyframes boodyDizzy { 0%,100%{transform:rotate(0) scale(1,1)} 25%{transform:rotate(-4.2deg) scale(1.02,.98)} 55%{transform:rotate(1.5deg)} 78%{transform:rotate(4.2deg) scale(.99,1.01)} }
-  .boody-mood-dizzy { animation: boodyDizzy .8s ease-in-out 3; }
-  @keyframes boodyPointDown { 0%,100%{transform:translateY(0)} 50%{transform:translateY(3px)} }
-  .boody-mood-update { animation: boodyPointDown 1.1s ease-in-out infinite; }
+  /* Mood ACTING (tap/clap/celebrate/cry/pop/spin/...) is GSAP-only
+     (boodyLiving.ts, body+hands identical transforms). CSS keyframes
+     here double-hopped the body against GSAP while the hands hopped
+     once, tearing them off the dock edge. Static poses above and
+     descendant rules (blush/eyelid/glow) stay CSS. */
+  /* Hands carry .boody-mood for the static poses, but GSAP writes
+     their transform per frame — the .boody-mood transition would
+     smear/lag them behind the body. */
+  .boody-live-hands.boody-mood { transition: none; }
   /* Mood overlays v2: glossy artwork, physics-y motion (Abdo:
      primitive flat icons rejected 2026-12-19). */
   .boody-overlay { position: absolute; pointer-events: none; color: var(--primary); }
@@ -536,6 +537,8 @@ html {
       animation: none; transition: none; transform: none;
     }
     .boody-mood-night .boody-eyelid, .boody-mood-sleep .boody-eyelid { opacity: .85; }
+    /* Mood overlays must not freeze visible without motion. */
+    .boody-overlay { opacity: 0; }
   }
 
   .no-scrollbar {

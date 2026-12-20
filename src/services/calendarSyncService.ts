@@ -10,6 +10,7 @@ import {
   signInWithRedirect
 } from 'firebase/auth';
 import { auth, consumeFirebaseWebRedirectResultOnce } from '../shared/firebaseCloudSync';
+import { dispatchIntegrationSyncChanged } from './integrationSyncState';
 import {
   invokeNativeCancelCalendarAuthorization,
   invokeNativeClearCalendarToken,
@@ -388,6 +389,7 @@ function persistAndEmitConnectionMeta(
   if (typeof window !== 'undefined' && window.localStorage) {
     try {
       window.localStorage.setItem(CALENDAR_CONNECTION_META_STORAGE_KEY, JSON.stringify(safeMeta));
+      dispatchIntegrationSyncChanged();
     } catch {
       // Ignore storage quota errors
     }

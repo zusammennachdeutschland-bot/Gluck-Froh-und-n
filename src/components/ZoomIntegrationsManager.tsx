@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useDialogFocus } from '../shared/useDialogFocus';
+import { isRedundantScreenHidden } from '../utils/boodyFeatureRegistry';
 import { normalizeSearchText } from '../utils/nameUtils';
 import { normalizeTime } from '../utils/lessonUtils';
 import { isMeetGroup } from '../utils/groupPlatformUtils';
@@ -1327,7 +1328,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
   return (
     <div dir={isRtl ? 'rtl' : 'ltr'} className="space-y-3.5">
       {/* Clean 3-Tab Segmented Workspace Navigation */}
-      <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-surface-hover border border-surface-border">
+      <div className={`grid ${isRedundantScreenHidden('zoom_cleanup') ? 'grid-cols-2' : 'grid-cols-3'} gap-1 p-1 rounded-xl bg-surface-hover border border-surface-border`}>
         <button
           type="button"
           onClick={() => setActiveTab('overview')}
@@ -1355,6 +1356,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
           <span className="text-[11px] font-mono tabular-nums opacity-75">{metrics.total}</span>
         </button>
 
+        {!isRedundantScreenHidden('zoom_cleanup') && (
         <button
           type="button"
           onClick={() => setActiveTab('cleanup')}
@@ -1367,6 +1369,7 @@ export const ZoomIntegrationsManager: React.FC = () => {
           <Wrench className="w-3.5 h-3.5 shrink-0" />
           <span className="truncate">{_t('التنظيف', 'Cleanup', 'Bereinigen')}</span>
         </button>
+        )}
       </div>
 
       {/* calendar #8: Zoom series run out after 50 occurrences while
