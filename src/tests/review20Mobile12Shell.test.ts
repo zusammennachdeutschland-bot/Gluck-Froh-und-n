@@ -39,7 +39,7 @@ assert.equal(dockPillGeometry(6, 2).visible, true);
 const header = src('components/Header.tsx');
 assert.ok(!header.includes('drawerCanScrollDown') && !header.includes('ChevronDown'),
   'drawer scroll hint removed');
-assert.ok(header.includes('h-8 flex items-center justify-between'), 'drawer items compact so all fit');
+assert.ok(header.includes('min-h-[44px] flex items-center justify-between'), 'drawer items 44px targets, list scrolls');
 assert.ok(header.includes("aria-current={isActive ? 'page' : undefined}"), 'drawer active item announced');
 // #12 header badge grows instead of spilling at two digits.
 assert.ok(header.includes('min-w-4 h-4 px-1') && header.includes("'99+'"), 'unread badge min-w + cap');

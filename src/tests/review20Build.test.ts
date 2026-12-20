@@ -169,7 +169,7 @@ check('Electron permission logic: camera-only media, clipboard/fullscreen for ap
   );
   const isAllowed = new Function(`${block}; return isAllowedPermission;`)();
   assert.equal(isAllowed('media', { mediaTypes: ['video'] }), true, 'camera allowed');
-  assert.equal(isAllowed('media', { mediaTypes: ['audio'] }), false, 'mic denied');
+  assert.equal(isAllowed('media', { mediaTypes: ['audio'] }), true, 'mic-only allowed (Boody voice)');
   assert.equal(isAllowed('media', { mediaTypes: ['video', 'audio'] }), false, 'camera+mic denied');
   assert.equal(isAllowed('media', {}), false, 'unknown media denied');
   assert.equal(isAllowed('clipboard-read', {}), true);

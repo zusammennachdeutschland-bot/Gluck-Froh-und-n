@@ -196,6 +196,50 @@ export interface ZoomDeletionCheckpointItem {
   attempts: number;
   lastError?: string;
   completedAtIso?: string;
+  /** Glück association captured at preview time. Absent on legacy
+   * operations — backfilled from stored refs at execute time. A
+   * meeting with no association is external/manual: it is KEPT,
+   * never deleted and never blocks cleanup/rebuild. */
+  associatedGroupId?: string;
+  associatedSessionId?: string;
+  associationSource?: 'active_session' | 'history_or_record' | 'unreferenced_external_or_manual';
+}
+
+/** A checkpoint entry the operation planned to delete (associated,
+ * not kept/excluded), or a live associated meeting still to delete. */
+export function isPlannedOrLiveAssociatedDeletion(z: ZoomDeletionCheckpointItem): boolean {
+  if (z.status === 'skipped_kept' || z.status === 'skipped_excluded') return false;
+  if (z.associationSource === 'unreferenced_external_or_manual') return false;
+  if (z.status === 'skipped_live') {
+    // Live blocks only when associated. Legacy entries without
+    // association fields are backfilled before this is consulted;
+    // an entry still unknown here is treated as kept, never deleted.
+    return Boolean(z.associatedGroupId || z.associatedSessionId);
+  }
+  return true;
+}
+
+/**
+ * Meetings still present in Zoom that BLOCK cleanup/rebuild: only
+ * planned deletions that remain (pending/failed/succeeded-but-still-
+ * present) and live associated meetings. Unassociated/external,
+ * teacher-excluded, deliberately kept, newly appeared (not in the
+ * operation), and newly created meetings are kept — not a failure.
+ */
+export function selectBlockingRemainingZoomMeetings<T extends { id: string; isLive?: boolean }>(
+  meetings: T[],
+  zoomDeletions: ZoomDeletionCheckpointItem[],
+  newlyCreatedIds: Set<string> = new Set()
+): T[] {
+  const byId = new Map((zoomDeletions || []).map((z) => [z.meetingId, z]));
+  return (meetings || []).filter((m) => {
+    if (newlyCreatedIds.has(m.id)) return false;
+    const entry = byId.get(m.id);
+    if (!entry) return false; // appeared after preview: kept, not ours to delete
+    if (!isPlannedOrLiveAssociatedDeletion(entry)) return false;
+    if (entry.status === 'skipped_live') return Boolean(m.isLive || entry.isLive);
+    return true;
+  });
 }
 
 export interface CalendarDeletionCheckpointItem {
@@ -983,16 +1027,23 @@ function buildInitialOperationRecord(params: {
       startTime: m.startTime,
       joinUrl: m.joinUrl,
       isLive: m.isLive,
-      // BUG-14: only willDelete meetings become pending deletes. Live ones
-      // stay skipped_live; teacher-excluded ones skipped_excluded; external
-      // /unassociated ones skipped_kept — none of them is ever deleted.
-      status: m.isLive
-        ? 'skipped_live'
-        : m.excludedByUser
-          ? 'skipped_excluded'
-          : m.willDelete
-            ? 'pending'
-            : 'skipped_kept',
+      associatedGroupId: m.associatedGroupId,
+      associatedSessionId: m.associatedSessionId,
+      associationSource: m.associationSource,
+      // BUG-14: only willDelete meetings become pending deletes.
+      // Teacher-excluded ones skipped_excluded and external/unassociated
+      // ones skipped_kept — even when live: they must not be deleted
+      // and must not block. Only a LIVE ASSOCIATED meeting stays
+      // skipped_live (blocking until it ends, then deletable).
+      status: m.excludedByUser
+        ? 'skipped_excluded'
+        : m.associationSource === 'unreferenced_external_or_manual'
+          ? 'skipped_kept'
+          : m.isLive
+            ? 'skipped_live'
+            : m.willDelete
+              ? 'pending'
+              : 'skipped_kept',
       attempts: 0
     })),
     calendarDeletions: params.includeGoogleCalendar
@@ -1238,6 +1289,41 @@ async function executeZoomCalendarCleanupRebuildInner(
     const snapshots = await loadCleanupRecoverySnapshots();
     createdSnapshot = snapshots.find((s) => s.snapshotId === operation!.snapshotId);
 
+    // Legacy operations predate association fields on zoomDeletions:
+    // backfill from stored refs (sessions/records/history/group links
+    // + the snapshot's planned list). A skipped_live entry with no
+    // association anywhere is an external meeting that happened to be
+    // live at preview — kept, never deleted, never blocking.
+    if (operation.zoomDeletions.some((z) => !z.associationSource)) {
+      const { idToSession } = collectHistoricalZoomReferences({
+        sessions: workingSessions,
+        records: workingRecords,
+        history: workingHistory,
+        groups: params.groups
+      });
+      const plannedById = new Map(
+        (createdSnapshot?.zoomMeetingsPlannedForDeletion || []).map((m) => [m.id, m])
+      );
+      operation.zoomDeletions = operation.zoomDeletions.map((z) => {
+        if (z.associationSource) return z;
+        const assoc = idToSession.get(z.meetingId);
+        const planned = plannedById.get(z.meetingId);
+        if (assoc || planned) {
+          return {
+            ...z,
+            associatedGroupId:
+              z.associatedGroupId || assoc?.group?.id || assoc?.session?.groupId || planned?.associatedGroupId,
+            associatedSessionId: z.associatedSessionId || assoc?.session?.id || planned?.associatedSessionId,
+            associationSource: assoc?.source || 'history_or_record'
+          };
+        }
+        if (z.status === 'skipped_live') {
+          return { ...z, associationSource: 'unreferenced_external_or_manual' as const, status: 'skipped_kept' as const };
+        }
+        return z;
+      });
+    }
+
     // Ensure reconciled sessions exist for active groups and stay aligned with checkpointed sessionIds across crashes
     const tz = operation.timezone || DEFAULT_ZOOM_TIMEZONE;
     const recPreview = buildZoomMigrationPreview({
@@ -1290,7 +1376,10 @@ async function executeZoomCalendarCleanupRebuildInner(
         lastError: undefined,
         verification: undefined,
         zoomDeletions: operation.zoomDeletions.map((z) =>
-          z.status === 'failed' || z.status === 'skipped_live'
+          // Only planned deletions and live ASSOCIATED meetings retry;
+          // kept/excluded/unassociated meetings are never deleted.
+          (z.status === 'failed' || z.status === 'skipped_live') &&
+          isPlannedOrLiveAssociatedDeletion(z)
             ? { ...z, status: 'pending', lastError: undefined }
             : z
         ),
@@ -1379,7 +1468,11 @@ async function executeZoomCalendarCleanupRebuildInner(
       );
       // Review20 #4: re-check live status at execution start (not
       // only on retry) — a meeting may have gone live since preview.
-      if (operation.zoomDeletions.some((z) => z.status === 'pending')) {
+      if (
+        operation.zoomDeletions.some(
+          (z) => z.status === 'pending' || (z.status === 'skipped_live' && isPlannedOrLiveAssociatedDeletion(z))
+        )
+      ) {
         const liveCheck = await listAllZoomScheduledMeetings({
           includeLiveCheck: true,
           retryDelayMs
@@ -1403,10 +1496,21 @@ async function executeZoomCalendarCleanupRebuildInner(
           liveIdsNow = new Set(liveCheck.liveMeetingIds);
           operation.zoomDeletions = operation.zoomDeletions.map((z) => {
             const stillLive = liveIdsNow.has(z.meetingId);
+            if (z.status === 'skipped_kept' || z.status === 'skipped_excluded') {
+              // Kept/excluded (incl. unassociated live) never becomes a
+              // delete, live or not, and never blocks.
+              return { ...z, isLive: stillLive };
+            }
             return {
               ...z,
               isLive: stillLive,
-              status: stillLive ? 'skipped_live' : z.status === 'skipped_live' ? 'pending' : z.status
+              status: stillLive
+                ? 'skipped_live'
+                : z.status === 'skipped_live' && isPlannedOrLiveAssociatedDeletion(z)
+                  ? 'pending'
+                  : z.status === 'skipped_live'
+                    ? 'skipped_kept'
+                    : z.status
             };
           });
         }
@@ -1584,17 +1688,14 @@ async function executeZoomCalendarCleanupRebuildInner(
           .map((r) => r.newZoomMeetingId!)
       );
 
-      // BUG-14: deliberately-kept meetings (external/unassociated, or
-      // teacher-excluded) are expected to remain — they are NOT "old meetings"
-      // blocking the rebuild. Live meetings still block (see anyLiveRemaining).
-      const deliberatelyKeptIds = new Set(
-        operation.zoomDeletions
-          .filter((z) => z.status === 'skipped_kept' || z.status === 'skipped_excluded')
-          .map((z) => z.meetingId)
-      );
-
-      let remainingOldMeetings = postCleanupZoomInv.meetings.filter(
-        (m) => !newlyCreatedIdsSoFar.has(m.id) && !deliberatelyKeptIds.has(m.id)
+      // Only planned deletions that remain + live ASSOCIATED meetings
+      // block. Deliberately kept / teacher-excluded / unassociated /
+      // newly appeared meetings are kept — expected to remain, never
+      // a failure and never deleted by this operation.
+      let remainingOldMeetings = selectBlockingRemainingZoomMeetings(
+        postCleanupZoomInv.meetings,
+        operation.zoomDeletions,
+        newlyCreatedIdsSoFar
       );
 
       // One extra cleanup pass for any non-live stragglers (e.g. pagination shift during deletion).
@@ -1651,13 +1752,17 @@ async function executeZoomCalendarCleanupRebuildInner(
           retryDelayMs
         });
         if (secondInv.ok) {
-          remainingOldMeetings = secondInv.meetings.filter(
-            (m) => !newlyCreatedIdsSoFar.has(m.id) && !deliberatelyKeptIds.has(m.id)
+          remainingOldMeetings = selectBlockingRemainingZoomMeetings(
+            secondInv.meetings,
+            operation!.zoomDeletions,
+            newlyCreatedIdsSoFar
           );
         }
       }
 
-      const anyFailedZoomDel = operation.zoomDeletions.some((z) => z.status === 'failed');
+      const anyFailedZoomDel = operation.zoomDeletions.some(
+        (z) => z.status === 'failed' && isPlannedOrLiveAssociatedDeletion(z)
+      );
       const anyLiveRemaining = remainingOldMeetings.some((m) => m.isLive);
 
       if (remainingOldMeetings.length > 0 || anyFailedZoomDel) {
@@ -1670,7 +1775,7 @@ async function executeZoomCalendarCleanupRebuildInner(
         }
         if (remainingOldMeetings.length > 0) {
           issues.push(
-            `${remainingOldMeetings.length} old scheduled Zoom meeting(s) still remain in the account (${remainingIds.join(', ')}). Cleanup cannot be marked complete until all old meetings are deleted.`
+            `${remainingOldMeetings.length} planned-deletion/live-associated Zoom meeting(s) still remain in the account (${remainingIds.join(', ')}). Cleanup cannot be marked complete until those are deleted.`
           );
         }
         if (anyFailedZoomDel) {
@@ -2029,25 +2134,21 @@ async function verifyCleanupAndRebuildOutcome(params: {
   } else {
     remainingZoomMeetingsCount = zoomInv.meetings.length;
     const remoteZoomIdSet = new Set(zoomInv.meetings.map((m) => m.id));
-    // BUG-14: meetings deliberately kept forever (external/unassociated, or
-    // teacher-excluded) are expected to remain — only unexpected leftovers
-    // fail verification. Live meetings are NOT excluded here: a live meeting
-    // remaining means cleanup is genuinely incomplete until it ends.
-    const deliberatelyKeptIds = new Set(
-      operation.zoomDeletions
-        .filter((z) => z.status === 'skipped_kept' || z.status === 'skipped_excluded')
-        .map((z) => z.meetingId)
-    );
-    remainingOldZoomMeetingIds = zoomInv.meetings
-      .map((m) => m.id)
-      .filter((id) => !expectedCreatedIds.has(id) && !deliberatelyKeptIds.has(id));
+    // Only planned deletions that remain + live ASSOCIATED meetings
+    // fail verification. Kept/excluded/unassociated/newly appeared
+    // meetings are expected to remain — kept, not a failure.
+    remainingOldZoomMeetingIds = selectBlockingRemainingZoomMeetings(
+      zoomInv.meetings,
+      operation.zoomDeletions,
+      expectedCreatedIds
+    ).map((m) => m.id);
 
     zeroOldZoomMeetingsRemain = remainingOldZoomMeetingIds.length === 0;
     allRemainingMeetingsCreatedByGluck = zeroOldZoomMeetingsRemain;
 
     if (!zeroOldZoomMeetingsRemain) {
       issues.push(
-        `Final verification found ${remainingOldZoomMeetingIds.length} unexpected/old Zoom meeting(s) still present (${remainingOldZoomMeetingIds.join(', ')}).`
+        `Final verification found ${remainingOldZoomMeetingIds.length} planned-deletion/live-associated Zoom meeting(s) still present (${remainingOldZoomMeetingIds.join(', ')}).`
       );
     }
 

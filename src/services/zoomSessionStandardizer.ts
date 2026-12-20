@@ -143,8 +143,12 @@ export function parseStandardizedZoomTopic(topic?: string | null): {
 } | null {
   const raw = String(topic || '').trim();
   if (!raw) return null;
+  // German weekday names are accepted too (historical app titles, and
+  // the mirrors' standardized-title gate already accepts them) — the
+  // result is normalized to the English weekdayName below, so every
+  // downstream exactness check sees one canonical label.
   const match =
-    /^(Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday)\s*[-–—]\s*(\d{1,2}:\d{2})\s*[-–—]\s*(.+)$/i.exec(raw);
+    /^(Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sonntag|Montag|Dienstag|Mittwoch|Donnerstag|Freitag|Samstag)\s*[-–—]\s*(\d{1,2}:\d{2})\s*[-–—]\s*(.+)$/i.exec(raw);
   if (!match) return null;
   const weekdayIndex = normalizeWeekdayIndex(match[1]);
   if (weekdayIndex < 0) return null;

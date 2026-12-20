@@ -209,7 +209,8 @@ export interface TeacherSettingsRecord extends SyncableRecord {
   grainRemovedLibraryState?: Record<string, { removed: boolean; at: number }>;
   /** S6: Grain group-learning records — merged by id like any other
    * collection. The Grain token/connection store
-   * (glueck_grain_integration_meta_v1) is intentionally NOT synced. */
+   * (glueck_grain_integration_meta_v1) syncs only its non-secret config
+   * via integrationSyncState below; the token itself never syncs. */
   grainGroupLearningRecords?: GrainGroupLearningRecord[];
   theme?: 'light' | 'dark' | 'amoled' | 'tinted';
   accentColor?: AccentColor;
@@ -242,6 +243,49 @@ export interface TeacherSettingsRecord extends SyncableRecord {
   autoBackupWeekly?: boolean;
   autoBackupMonthly?: boolean;
   autoBackupRetention?: number;
+  /**
+   * Integration config sync (2026-12-20): non-secret Google Calendar /
+   * Zoom / Grain connection state + disconnect tombstones, per-integration
+   * LWW by updatedAt (services/integrationSyncState.ts). Credentials and
+   * OAuth tokens NEVER enter this record — it persists and replays.
+   */
+  integrationSyncState?: IntegrationSyncState;
+}
+
+export interface IntegrationSyncState {
+  googleCalendar?: {
+    accountEmail?: string;
+    calendarId?: string;
+    calendarSummary?: string;
+    calendarTimeZone?: string;
+    connected?: boolean;
+    autoCloudSyncEnabled?: boolean;
+    vercelDomain?: string;
+    disconnectedAt?: number;
+    updatedAt: number;
+  };
+  zoom?: {
+    defaultTimezone?: string;
+    connected?: boolean;
+    hasCredentials?: boolean;
+    maskedAccountId?: string;
+    maskedClientId?: string;
+    planType?: 'basic' | 'licensed';
+    hostEmail?: string;
+    disconnectedAt?: number;
+    updatedAt: number;
+  };
+  grain?: {
+    enabled?: boolean;
+    connected?: boolean;
+    hasToken?: boolean;
+    maskedToken?: string;
+    tokenScope?: string;
+    grainUserId?: string;
+    tokenName?: string;
+    disconnectedAt?: number;
+    updatedAt: number;
+  };
 }
 
 /**

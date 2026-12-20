@@ -232,15 +232,18 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
     studentsRef.current = students;
   }, [students]);
 
+  // Archived sets are never assignable as new homework (same rule as
+  // buildSelectableHomeworkSets) — keep them out of every picker list
+  // and fallback below.
   const grammarSets = useMemo(
-    () => sets.filter((s) => isGrammarSet(s) || hasGrammarContent(s)),
+    () => sets.filter((s) => !s.isArchived && (isGrammarSet(s) || hasGrammarContent(s))),
     [sets]
   );
   const vocabSets = useMemo(
-    () => sets.filter((s) => !isVerbGroupSet(s) && !isPureGrammarSet(s)),
+    () => sets.filter((s) => !s.isArchived && !isVerbGroupSet(s) && !isPureGrammarSet(s)),
     [sets]
   );
-  const customVerbGroups = useMemo(() => extractVerbGroupsFromLernstudioSets(sets), [sets]);
+  const customVerbGroups = useMemo(() => extractVerbGroupsFromLernstudioSets(sets.filter((s) => !s.isArchived)), [sets]);
   const allVerbGroups = useMemo<VerbGroupDefinition[]>(
     () =>
       // Review21: B1-only groups are above the A2 cap — not offered.
@@ -263,7 +266,7 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
   );
   const [selectedSetId, setSelectedSetId] = useState(() => {
     if (defaultSet && !isVerbGroupSet(defaultSet)) return defaultSet.id;
-    return vocabSets[0]?.id || grammarSets[0]?.id || sets[0]?.id || '';
+    return vocabSets[0]?.id || grammarSets[0]?.id || sets.find((s) => !s.isArchived)?.id || '';
   });
   const [selectedVerbGroupIds, setSelectedVerbGroupIds] = useState<string[]>(() => {
     if (isVerbGroupSet(defaultSet) && defaultSet?.id) return [defaultSet.id];
@@ -457,16 +460,16 @@ export const LernstudioHomeworkModal: React.FC<Props> = ({
     if (contentSource === 'grammar') {
       return (
         grammarSets.find((s) => s.id === selectedSetId) ||
-        (defaultSet && (isGrammarSet(defaultSet) || hasGrammarContent(defaultSet)) ? defaultSet : null) ||
+        (defaultSet && !defaultSet.isArchived && (isGrammarSet(defaultSet) || hasGrammarContent(defaultSet)) ? defaultSet : null) ||
         grammarSets[0] ||
-        sets[0]
+        sets.find((s) => !s.isArchived)
       );
     }
     return (
       selectableSetsForSource.find((s) => s.id === selectedSetId) ||
-      (!isVerbGroupSet(defaultSet) ? defaultSet : null) ||
+      (defaultSet && !defaultSet.isArchived && !isVerbGroupSet(defaultSet) ? defaultSet : null) ||
       vocabSets[0] ||
-      sets[0]
+      sets.find((s) => !s.isArchived)
     );
   }, [contentSource, grammarSets, vocabSets, selectableSetsForSource, sets, selectedSetId, defaultSet]);
 

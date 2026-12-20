@@ -379,6 +379,36 @@ function rememberNewestBuiltAt(builtAtMs: number | null): void {
 }
 
 /**
+ * An "up to date" verdict is a claim, and only a trustworthy manifest
+ * may make it: shape-valid (version + sha256 checksum), naming the
+ * running version, not a downgrade/stale copy, with a sane builtAt
+ * when present. GitHub is the trusted source (authoritative even
+ * without builtAt); a Vercel manifest must additionally prove
+ * freshness — builtAt at/after the newest-build / running-build
+ * floor. Anything else is "couldn't verify", never "latest": a
+ * stale cached or malformed manifest naming the running version
+ * used to report up-to-date while a newer bundle existed.
+ */
+export function isOtaUpToDateVerdictTrusted(
+  manifest: Partial<OtaManifest> | null | undefined,
+  source: OtaManifestSource,
+  runningVersion: string,
+  knownNewestBuiltAtMs: number | null,
+  runningBuiltAtMs: number | null = null,
+  nowMs: number = Date.now(),
+): boolean {
+  if (!isOtaManifestShapeValid(manifest) || manifest?.version !== runningVersion) return false;
+  if (isOtaDowngrade(manifest, source, knownNewestBuiltAtMs, runningBuiltAtMs)) return false;
+  const builtAtMs = parseOtaBuiltAt(manifest?.builtAt);
+  if (manifest?.builtAt && builtAtMs === null) return false;
+  if (builtAtMs !== null && builtAtMs > nowMs + OTA_BUILT_AT_MAX_FUTURE_MS) return false;
+  if (source === 'github') return true;
+  const floors = [knownNewestBuiltAtMs, runningBuiltAtMs].filter((v): v is number => v !== null);
+  if (!floors.length || builtAtMs === null) return false;
+  return builtAtMs >= Math.max(...floors);
+}
+
+/**
  * Problem 13 (2026-12-14): the publish workflow now uploads a
  * versioned bundle-<sha>.zip first and flips manifest.json last, so a
  * cancelled publish can never leave manifest/bundle mismatched. The
@@ -1004,8 +1034,12 @@ export async function applyPendingOta(): Promise<boolean> {
   // manifest) may be stale or a downgrade — it applies only when a
   // manifest fetched NOW names exactly this version. Offline it stays
   // parked with an honest status instead of installing blind.
-  // Wi-Fi-only covers this validation fetch too (manual tap included).
-  if (!pending.verified && shouldWaitForWifi(readWifiOnlyUpdateSetting(), await getNativeConnectionType())) {
+  // Wi-Fi-only covers this validation fetch too (manual tap included):
+  // on cellular it must not fetch at all (fetchOtaManifest tries up to
+  // 3 sources). An unverified bundle waits for Wi-Fi; a verified one
+  // applies offline, exactly like the offline path below.
+  const wifiOnlyWait = shouldWaitForWifi(readWifiOnlyUpdateSetting(), await getNativeConnectionType());
+  if (!pending.verified && wifiOnlyWait) {
     recordStatus('الحزمة الجاهزة محتاجة تأكيد من النت قبل التطبيق — مستني واي فاي (إعداد الواي فاي فقط شغال)');
     void onWifiConnected(() => { void initOtaUpdates(true); });
     setOtaState({ phase: 'ready', version: pending.version, percent: 100 });
@@ -1013,7 +1047,7 @@ export async function applyPendingOta(): Promise<boolean> {
     return false;
   }
   try {
-    const fetchedRaw = await fetchOtaManifest();
+    const fetchedRaw = wifiOnlyWait ? null : await fetchOtaManifest();
     // A downgrade manifest (older than known-newest / the running
     // bundle, P2-26) proves nothing about freshness: it must not
     // supersede a good parked bundle, and if it names the parked
@@ -1226,7 +1260,9 @@ async function initOtaUpdatesInner(manual = false): Promise<string> {
     // next check. A downgrade manifest now prunes nothing, including
     // when it names the running version (stale cache of an old
     // publish while a newer bundle sits downloaded).
-    const manifestIsDowngrade = isOtaDowngrade(manifest, fetched.source, readKnownNewestBuiltAt(), runningBundleBuiltAtMs());
+    const knownNewestBuiltAtMs = readKnownNewestBuiltAt();
+    const runningBuiltAtMs = runningBundleBuiltAtMs();
+    const manifestIsDowngrade = isOtaDowngrade(manifest, fetched.source, knownNewestBuiltAtMs, runningBuiltAtMs);
     const manifestShapeValid = isOtaManifestShapeValid(manifest);
     // R15-9: judge shape BEFORE pruning on the manifest — a bad-
     // checksum manifest must not delete the healthy ready bundle on
@@ -1240,18 +1276,33 @@ async function initOtaUpdatesInner(manual = false): Promise<string> {
       }
     }
     if (manifest.version === running) {
-      if (!manifestIsDowngrade && fetched.source === 'github' && manifestShapeValid) {
+      // Only a shape-valid, non-downgrade, trusted/fresh manifest may
+      // claim "latest". A stale/malformed copy naming the running
+      // version proves nothing — say couldn't verify, not up-to-date.
+      if (!isOtaUpToDateVerdictTrusted(manifest, fetched.source, running, knownNewestBuiltAtMs, runningBuiltAtMs)) {
+        setOtaState({ phase: 'error', version: running, percent: null });
+        recordStatus('مش قادر أتأكد إن دي أحدث نسخة — بيانات التحديث اللي وصلت قديمة أو غير صالحة، دوس فحص تاني');
+        return 'manifest-error';
+      }
+      if (fetched.source === 'github') {
         rememberNewestBuiltAt(parseOtaBuiltAt(manifest.builtAt));
       }
-    } else if (manifestIsDowngrade) {
-      const parked = getPendingOta();
-      if (manifestShapeValid && parked && isOtaDowngrade({ version: parked.version, builtAt: parked.builtAt ?? undefined }, 'github', readKnownNewestBuiltAt(), runningBundleBuiltAtMs())) {
-        await discardPendingOta(parked, 'اتشالت حزمة تحديث أقدم من أحدث نسخة معروفة — النسخة الحالية هي الأحدث');
-      }
       setOtaState({ phase: 'up-to-date', version: running, percent: null });
-      recordStatus('النسخة الحالية هي الأحدث — اتجاهلت نسخة أقدم من مصدر احتياطي');
-      return 'downgrade-ignored';
-    } else if (fetched.source === 'github' && manifestShapeValid) {
+      recordStatus('النسخة الحالية هي الأحدث');
+      return 'up-to-date';
+    }
+    if (manifestIsDowngrade) {
+      const parked = getPendingOta();
+      if (manifestShapeValid && parked && isOtaDowngrade({ version: parked.version, builtAt: parked.builtAt ?? undefined }, 'github', knownNewestBuiltAtMs, runningBuiltAtMs)) {
+        await discardPendingOta(parked, 'اتشالت حزمة تحديث أقدم من أحدث نسخة معروفة — دوس فحص للتأكد من الأحدث');
+      }
+      // An older manifest from a lagging source does not prove the
+      // running bundle is the newest — couldn't verify, not latest.
+      setOtaState({ phase: 'error', version: running, percent: null });
+      recordStatus('مش قادر أتأكد إن دي أحدث نسخة — وصلت نسخة أقدم من مصدر احتياطي، دوس فحص تاني');
+      return 'manifest-error';
+    }
+    if (fetched.source === 'github' && manifestShapeValid) {
       rememberNewestBuiltAt(parseOtaBuiltAt(manifest.builtAt));
     }
     if (manual && storageGet(FAILED_KEY) === manifest.version) {
@@ -1260,7 +1311,15 @@ async function initOtaUpdatesInner(manual = false): Promise<string> {
       storageSet(ROLLBACK_ATTEMPTS_KEY, null);
       rollbackCountedThisBootFor = null;
     }
-    if (!shouldApplyOta(manifest, running, storageGet(FAILED_KEY))) { setOtaState({ phase: manifest.version === running ? 'up-to-date' : 'error', version: manifest.version ?? null, percent: null }); recordStatus(manifest.version === running ? 'النسخة الحالية هي الأحدث' : 'نسخة التحديث غير صالحة أو فشلت قبل كده'); return 'up-to-date'; }
+    if (!shouldApplyOta(manifest, running, storageGet(FAILED_KEY))) {
+      // Malformed manifest or a version that already failed: neither
+      // is "up to date" — report the error honestly.
+      setOtaState({ phase: 'error', version: manifest.version ?? null, percent: null });
+      recordStatus(manifestShapeValid
+        ? 'نسخة التحديث دي فشلت قبل كده — دوس فحص للمحاولة تاني'
+        : 'مش قادر أتأكد من التحديث — بيانات نسخة التحديث غير صالحة، دوس فحص تاني');
+      return 'manifest-error';
+    }
 
     // A previous apply attempt that rolled back (pending marker set,
     // old version still running) must NOT poison this version forever:

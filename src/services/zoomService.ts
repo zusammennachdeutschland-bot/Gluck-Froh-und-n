@@ -7,6 +7,7 @@ import {
   GrainRecordingMatch
 } from '../types';
 import { auth } from '../shared/firebaseCloudSync';
+import { dispatchIntegrationSyncChanged } from './integrationSyncState';
 import { isAndroidNativePlatform } from '../shared/googleCredentialAuthPlugin';
 import {
   __getZoomNativeTestAdapter,
@@ -352,6 +353,7 @@ export function saveZoomUiMeta(patch: Partial<ZoomUiMetaState>): ZoomUiMetaState
         lastError: next.lastError
       };
       localStorage.setItem(ZOOM_UI_META_STORAGE_KEY, JSON.stringify(safeMeta));
+      dispatchIntegrationSyncChanged();
     } catch {
       // Ignore storage error
     }

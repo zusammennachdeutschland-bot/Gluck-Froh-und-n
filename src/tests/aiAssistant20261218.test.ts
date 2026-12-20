@@ -265,7 +265,7 @@ assert.ok(buildAssistantPrompt('شيل جودي حسام',r21,[],[]).includes('a
 // View wiring: double-tap guard, camera stops on close, images survive a
 // failed extraction, soul/memory edits bust the reply cache, midnight snap.
 assert.ok(viewSrc.includes('busyRef'),'double-tap busy ref');
-assert.ok(viewSrc.includes('stopCamera();setOpen(false)'),'closing stops camera stream');
+assert.ok(viewSrc.includes('const closeChat=()=>{stopCamera();'),'closing stops camera stream');
 assert.ok(viewSrc.indexOf('setImages([]);setPendingSet(draft)')>0,'images cleared only after extraction succeeds');
 assert.ok(viewSrc.includes('dropCache()'),'soul/memory edits drop cached replies');
 assert.ok(viewSrc.includes('snapshot.today===localDate(new Date())'),'midnight-fresh snapshot in ask');
@@ -362,7 +362,7 @@ assert.ok(addParsed.actions?.[0].label.includes('عبد الرحمن مدحت'))
 assert.ok(addParsed.actions?.[0].label.includes('Malek Fawzan'));
 const navOnly=parseAssistantReply(JSON.stringify({reply:'فتحت',actions:[{type:'navigate',tab:'students',label:'x'}]}),malekSnap,'ضيف عبد الرحمن مدحت لجروب مالك صفوان');
 assert.equal(navOnly.actions?.length,0,'mutation never downgrades to navigate');
-const repaired=parseAssistantReply(JSON.stringify({reply:'x',actions:[{type:'navigate',tab:'students',label:'x'},{type:'add_student',name:'عبد الرحمن مدحت',groupId:'Malek Fawzan',grade:'تاسع',label:'x'}]}),malekSnap,'ضيف عبد الرحمن مدحت لجروب مالك صفوان');
+const repaired=parseAssistantReply(JSON.stringify({reply:'x',actions:[{type:'navigate',tab:'students',label:'x'},{type:'add_student',name:'عبد الرحمن مدحت',groupId:'Malek Fawzan',grade:'تاسع',label:'x'}]}),malekSnap,'ضيف عبد الرحمن مدحت تاسع لجروب مالك صفوان');
 assert.equal(repaired.actions?.length,1); assert.equal((repaired.actions?.[0] as any).groupId,'gMF'); assert.equal((repaired.actions?.[0] as any).grade,'Grade 9');
 let clar:any=parseLocalCommand('عايز اضيف طالب لجروب مالك صفوان',malekSnap);
 assert.equal(clar?.kind,'clarify'); assert.ok(clar.reply.includes('اسمه إيه'));
@@ -548,7 +548,7 @@ assert.equal(escaped?.actions?.[0]?.type,'navigate','unrelated command escapes p
 assert.equal(parseAssistantReply(JSON.stringify({reply:'x',actions:[{type:'update_group',groupId:'gM',price:999,label:'x'}]}),full,'غير سعر جروب مالك فوزان').actions?.length,0,'invisible price stripped');
 assert.equal(parseAssistantReply(JSON.stringify({reply:'x',actions:[{type:'update_group',groupId:'gM',price:0,label:'x'}]}),full,'خلي سعر جروب مالك فوزان 0').actions?.length,1,'explicit zero allowed');
 assert.equal(parseAssistantReply(JSON.stringify({reply:'x',actions:[{type:'update_group',groupId:'gM',pricePerSession:0,label:'x'}]}),full,'عدل جروب مالك فوزان').actions?.length,0,'invisible zero wipe rejected');
-const conflict=parseAssistantReply(JSON.stringify({reply:'x',actions:[{type:'cancel_lesson',lessonId:'les3',label:'x'},{type:'delete_lesson',lessonId:'les3',label:'x'}]}),full,'الغي حصة مالك فوزان');
+const conflict=parseAssistantReply(JSON.stringify({reply:'x',actions:[{type:'cancel_lesson',lessonId:'les3',label:'x'},{type:'delete_lesson',lessonId:'les3',label:'x'}]}),full,'الغي وامسح حصة مالك فوزان');
 assert.equal(conflict.actions?.length,1,'same-target conflict drops later');
 assert.ok(conflict.reply.includes('متعارضة'),'conflict reported honestly');
 const modelPhone=parseAssistantReply(JSON.stringify({reply:'x',actions:[{type:'add_student',name:'عمر سامي',groupId:'gM',parentPhone:'01001234567',notes:'سر',label:'x'}]}),full,'ضيف عمر سامي لجروب مالك فوزان');
@@ -675,7 +675,7 @@ assert.equal(act2({type:'record_payment',paymentId:'pJ',amount:100,label:'x'},'�
 assert.equal(act2({type:'advance_payment',studentId:'judyH',amount:800,lessons:4,label:'x'},'سجل دفع مقدم لجودي حسام الدين').actions?.length,0,'8 advance amount grounded');
 assert.equal(act2({type:'add_finance',kind:'expense',amount:50,label:'x'},'سجل مصروف كتب').actions?.length,0,'8 add_finance amount grounded');
 assert.equal(act2({type:'add_finance',kind:'expense',amount:50,label:'x'},'سجل مصروف 50 كتب').actions?.length,1,'8 add_finance amount in question');
-const inventedCount=act2({type:'add_group',name:'مجموعة النور',days:[5],time:'18:00',sessionCount:8,label:'x'},'اعمل جروب مجموعة النور يوم الجمعة الساعة 6');
+const inventedCount=act2({type:'add_group',name:'مجموعة النور',days:[5],time:'18:00',sessionCount:8,label:'x'},'اعمل جروب مجموعة النور يوم الجمعة الساعة 6 المغرب');
 assert.equal((inventedCount.actions?.[0] as any)?.sessionCount,undefined,'8 invented sessionCount stripped');
 const inventedBundle=act2({type:'update_payment_plan',studentId:'judyH',plan:'custom_bundle',bundleSize:8,label:'x'},'غير خطة دفع جودي حسام الدين لباقة مخصصة');
 assert.equal((inventedBundle.actions?.[0] as any)?.bundleSize,undefined,'8 invented bundleSize stripped');
@@ -687,8 +687,8 @@ assert.equal(lrd2('اكتب تقرير آخر حصة',futureDraft),null,'9 draft
 assert.equal(lrd2('اكتب تقرير آخر حصة مالك فوزان',cross2),null,'9 named group mismatch no fallback');
 assert.ok(lrd2('اكتب تقرير آخر حصة جودي حسام',cross2)?.draft.text.includes('Judy Hossam'),'9 جودي حسام exact draft');
 // 10 weekday binding + word numeral
-assert.equal(act2({type:'add_lesson',groupId:'gJ',date:'2026-12-20',time:'09:00',label:'x'},'ضيف حصة جروب جودي حسام الدين يوم الجمعة').actions?.length,0,'10 add_lesson weekday mismatch');
-assert.equal(act2({type:'add_lesson',groupId:'gJ',date:'2026-12-25',time:'09:00',label:'x'},'ضيف حصة جروب جودي حسام الدين يوم الجمعة').actions?.length,1,'10 add_lesson weekday match');
+assert.equal(act2({type:'add_lesson',groupId:'gJ',date:'2026-12-20',time:'09:00',label:'x'},'ضيف حصة جروب جودي حسام الدين يوم الجمعة الساعة 9 الصبح').actions?.length,0,'10 add_lesson weekday mismatch');
+assert.equal(act2({type:'add_lesson',groupId:'gJ',date:'2026-12-25',time:'09:00',label:'x'},'ضيف حصة جروب جودي حسام الدين يوم الجمعة الساعة 9 الصبح').actions?.length,1,'10 add_lesson weekday match');
 assert.equal(act2({type:'add_group',name:'مجموعة النور',days:[5],time:'18:00',label:'x'},'اعمل جروب مجموعة النور يوم السبت الساعة 6').actions?.length,0,'10 add_group weekday mismatch');
 assert.equal(pwc2('يوم الجمعة تسعة الصبح').time,'09:00','10 تسعة الصبح word numeral');
 // 11 portal slot-fill keeps action through re-parse
@@ -742,3 +742,369 @@ assert.ok(cssSrc.includes('93.5%'),'cute double-blink flutter');
 assert.ok(cssSrc.includes('.boody-mood-clap .boody-blush')&&cssSrc.includes('.boody-mood-cry .boody-blush'),'blush happy + sad variants');
 assert.ok(cssSrc.includes('prefers-reduced-motion')&&cssSrc.includes('.boody-blush, .boody-overlay-heart-float'),'reduced motion covers cute layers');
 console.log('boody cute animations ok');
+// GSAP living character (Abdo 2026-12-20: feel alive with me)
+const livingSrc=readFs2(new URL('../components/boodyLiving.ts',import.meta.url),'utf8');
+for(const pin of ["from 'gsap'",'quickTo','pointermove','Double blink','elastic.out','prefers-reduced-motion','boody-live-hands'])
+ assert.ok(livingSrc.includes(pin)||viewSrc.includes(pin),'living boody pin '+pin);
+assert.ok(viewSrc.includes('useBoodyLiving(rootRef,mood,peek')&&viewSrc.includes('className="boody-live '),'living hook wired into Character');
+const pkgSrc=readFs2(new URL('../../package.json',import.meta.url),'utf8');
+assert.ok(pkgSrc.includes('"gsap"'),'gsap dependency declared');
+console.log('boody living gsap ok');
+
+// --- Zod validation gate 2026-12-20 ---
+const aiSrcZod=readFs2(new URL('../utils/aiAssistant.ts',import.meta.url),'utf8');
+assert.ok(aiSrcZod.includes("from 'zod'")&&aiSrcZod.includes('boodyActionSchema')&&aiSrcZod.includes('safeParse'),'zod gate wired');
+assert.ok(pkgSrc.includes('"zod"'),'zod dependency declared');
+assert.equal(act2({type:'record_payment',paymentId:'pJ',amount:'100',label:'x'}).actions?.length,0,'zod string amount rejected');
+assert.equal(act2({type:'change_group_time',groupId:'gJ',weekday:'3',time:'09:00',label:'x'}).actions?.length,0,'zod string weekday rejected');
+assert.equal(act2({type:'add_group',name:'جديدة',days:['1'],time:'10:00',label:'x'}).actions?.length,0,'zod string day rejected');
+assert.equal(act2({type:'nuke_everything',label:'x'}).actions?.length,0,'zod unknown action type rejected');
+assert.equal(act2({type:'add_finance',kind:'expense',amount:-50,label:'x'}).actions?.length,0,'zod negative amount rejected');
+assert.equal(act2({type:'save_lesson_report',lessonId:'lesOff',taught:'Wohnen',performance:{judyH:{level:'excellent',skills:{reading:10}}},label:'x'},'سجل تقرير شرحنا Wohnen مستوى ممتاز').actions?.length,0,'zod report performance extra field rejected');
+const zodSibling=parseAssistantReply(JSON.stringify({reply:'x',actions:[{type:'add_todo',text:42,label:'x'},{type:'add_todo',text:'تابع الواجب',evil:'drop-me'}]}),cross2);
+assert.equal(zodSibling.actions?.length,1,'zod bad sibling dropped, good survives');
+assert.ok(!JSON.stringify(zodSibling.actions).includes('drop-me'),'zod unknown field stripped');
+assert.ok(zodSibling.actions?.[0].label.includes('إضافة مهمة'),'zod missing label still deterministic');
+const zodGrade=act2({type:'add_student',name:'ليان سامي',groupId:'gEmpty',grade:9,label:'x'},'ضيف ليان سامي جريد 9 لجروب مالك فوزان');
+assert.equal((zodGrade.actions?.[0] as any)?.grade,'Grade 9','zod numeric grade normalized');
+assert.equal(parseAssistantReply(JSON.stringify({reply:'x',draft:{kind:'evil',text:'hi'}}),cross2).draft,null,'zod bad draft kind dropped');
+assert.equal(parseAssistantReply(JSON.stringify({reply:'x',draft:{kind:'parent_message',text:42}}),cross2).draft,null,'zod non-string draft text dropped');
+assert.deepEqual(parseAssistantReply(JSON.stringify({reply:'تمام',followUps:[42,'متابعة المدفوعات']}),cross2).followUps,[],'zod non-string followUps dropped');
+console.log('boody zod validation ok');
+
+// --- background tasks + proactive thinking 2026-12-20 ---
+import {normalizeBoodyTasks,parseBoodyTaskRequest,isBoodyTaskListRequest,parseBoodyTaskCancel,addBoodyTask,cancelBoodyTask,formatBoodyTasks,isBoodyQuietTime,shouldRunBoodyBackgroundCheck,boodyBackgroundCheck,boodyTaskFinding} from '../utils/aiAssistant';
+const bgNow=new Date(2026,11,20,10,0);
+assert.equal(parseBoodyTaskRequest('تابع التسجيلات الناقصة',bgNow)?.kind,'follow');
+assert.equal(parseBoodyTaskRequest('راقب مين دفع',bgNow)?.kind,'watch');
+assert.equal(parseBoodyTaskRequest('فكر في تحضير حصة بكرة',bgNow)?.kind,'think');
+const remind=parseBoodyTaskRequest('فكرني بكرة أكلم ولي أمر جودي',bgNow);
+assert.equal(remind?.kind,'remind');assert.ok(remind?.dueAt&&new Date(remind.dueAt).getDate()===21&&new Date(remind.dueAt).getHours()===9,'remind tomorrow 09:00');
+assert.ok(Math.abs((parseBoodyTaskRequest('فكرني بعد ساعتين بالواجب',bgNow)?.dueAt||0)-(bgNow.getTime()+7200e3))<1000,'after two hours');
+assert.equal(parseBoodyTaskRequest('تابع التسجيلات؟',bgNow),null,'question is not a task');
+assert.equal(parseBoodyTaskRequest('متتابعش التسجيلات',bgNow),null,'negation is not a task');
+assert.ok(isBoodyTaskListRequest('إيه مهامك؟'));assert.ok(isBoodyTaskListRequest('وريني المتابعات'));
+let bg=addBoodyTask([],parseBoodyTaskRequest('تابع التسجيلات الناقصة',bgNow)!,bgNow.getTime());
+assert.equal(bg.tasks.length,1);
+assert.ok(addBoodyTask(bg.tasks,parseBoodyTaskRequest('تابع التسجيلات الناقصة',bgNow)!,bgNow.getTime()).duplicate,'duplicate task not stored twice');
+bg=addBoodyTask(bg.tasks,parseBoodyTaskRequest('راقب الفلوس المستحقة',bgNow)!,bgNow.getTime()+1);
+assert.ok(formatBoodyTasks(bg.tasks).includes('2 مهمة'));
+assert.equal(parseBoodyTaskCancel('الغي مهمة 1',bg.tasks)?.text,'التسجيلات الناقصة');
+assert.equal(parseBoodyTaskCancel('الغي متابعة الفلوس',bg.tasks)?.text,'الفلوس المستحقة');
+assert.equal(cancelBoodyTask(bg.tasks,bg.tasks[0].id).length,1);
+assert.equal(parseBoodyTaskCancel('الغي حصة جودي',bg.tasks),null,'lesson cancel is never a task cancel');
+assert.equal(normalizeBoodyTasks([{text:'x',status:'done'},{text:'y',kind:'evil'},{nope:1}]).length,1,'only active valid tasks survive reload');
+assert.equal(normalizeBoodyTasks('garbage').length,0);
+// Quiet hours are Cairo wall-clock (UTC+2 in Dec): 04:00Z=06:00 quiet, 05:00Z=07:00 ok, 20:00Z=22:00 quiet.
+assert.ok(isBoodyQuietTime(new Date('2026-12-20T04:00:00Z')));
+assert.ok(!isBoodyQuietTime(new Date('2026-12-20T05:00:00Z')));
+assert.ok(isBoodyQuietTime(new Date('2026-12-20T20:00:00Z')));
+assert.ok(shouldRunBoodyBackgroundCheck(0));assert.ok(!shouldRunBoodyBackgroundCheck(Date.now()));
+const bgSnap=buildAssistantSnapshot({
+ students:[{id:'s1',name:'جودي',groupId:'g1'}],groups:[{id:'g1',name:'Judy'}],
+ lessons:[{id:'l1',groupName:'Judy',date:'2026-12-18',time:'10:00',status:'completed',type:'online'}],
+ payments:[{id:'p1',studentName:'جودي',amountDue:300,amountPaid:0,status:'pending'}],
+ homeworkAssignments:[{id:'h1',title:'واجب',groupName:'Judy',dueDate:'2026-12-19',isActive:true}],
+},new Date('2026-12-20T08:00:00Z')); // 10:00 Cairo
+const check1=boodyBackgroundCheck(bgSnap,bg.tasks,{now:new Date('2026-12-20T08:00:00Z'),pendingConfirmations:1});
+assert.ok(check1.fresh.some(a=>a.key.startsWith('due:')),'due money alert');
+assert.ok(check1.fresh.some(a=>a.key.startsWith('hw-overdue:')),'overdue homework alert');
+assert.ok(check1.fresh.some(a=>a.key.startsWith('pending:')),'pending confirmation alert');
+assert.ok(check1.tasks.every(t=>t.lastCheckedAt),'tasks stamped as checked');
+assert.ok(check1.tasks.some(t=>t.lastFinding?.includes('تسجيل')||t.lastFinding?.includes('مستحقة')),'watch/follow findings from real data');
+const check2=boodyBackgroundCheck(bgSnap,check1.tasks,{now:new Date('2026-12-20T08:20:00Z'),seenKeys:check1.seenKeys,pendingConfirmations:1});
+assert.equal(check2.fresh.length,0,'nothing changed -> no new alerts');
+const night=boodyBackgroundCheck(bgSnap,bg.tasks,{now:new Date('2026-12-20T21:00:00Z'),seenKeys:[]});
+assert.equal(night.fresh.length,0,'quiet hours suppress fresh alerts');
+assert.equal(night.seenKeys.length,0,'night change stays unseen for the morning');
+assert.ok(boodyTaskFinding(bg.tasks[1],bgSnap)?.includes('300'),'money finding quotes real total, never invented');
+const dueCheck=boodyBackgroundCheck(bgSnap,[{id:'t9',text:'أكلم ولي الأمر',kind:'remind',createdAt:1,dueAt:Date.parse('2026-12-20T07:00:00Z'),status:'active'}],{now:new Date('2026-12-20T08:00:00Z')});
+assert.equal(dueCheck.dueTasks.length,1);assert.ok(dueCheck.fresh.some(a=>a.text.includes('فكرتك')));
+console.log('boody background tasks ok');
+
+// --- internet-connected smartness 2026-12-20 ---
+import {normalizeEgyptianText,isLiveDataQuestion,needsWebKnowledge,WEB_GROUNDING_STATUS,collectLiveProgramData,boodyLiveAnswer,extractBoodyEntities,resolveFollowUpQuestion} from '../utils/aiAssistant';
+// Egyptian normalisation: alef/ya/ta-marbuta, digits, stretched letters.
+assert.equal(normalizeEgyptianText('الإسكندرية ٩٥'),normalizeEgyptianText('الاسكندريه 95'));
+assert.equal(normalizeEgyptianText('جووودي حسام'),'جودي حسام');
+assert.equal(normalizeEgyptianText('مدرسةٌ'),'مدرسه');
+// Live buckets + web honesty (grounding NOT faked).
+assert.equal(isLiveDataQuestion('الجو عامل إيه النهاردة؟'),'weather');
+assert.equal(isLiveDataQuestion('المغرب امتى؟'),'prayer');
+assert.equal(isLiveDataQuestion('المزامنة شغالة؟'),'sync');
+assert.equal(isLiveDataQuestion('افتح مواقيت الصلاة'),null,'navigate is not a live answer');
+assert.equal(isLiveDataQuestion('هات التسجيلات'),null,'fetch command stays an action');
+assert.ok(needsWebKnowledge('سعر الدولار النهاردة كام؟'));
+assert.equal(WEB_GROUNDING_STATUS,'not-enabled-free-tier-unverified');
+const webSnap=buildAssistantSnapshot({},new Date(2026,11,20,19,0));
+assert.ok(localInstantAnswer('إيه آخر الأخبار؟',webSnap)?.includes('مش موصول ببحث ويب'));
+// Snapshot carries live data with asOf; prayer computed, weather honest-null offline cache.
+assert.ok(webSnap.live.asOf&&webSnap.dataAsOf===webSnap.live.asOf);
+assert.ok(webSnap.live.prayer.nextLabelAr&&/^\d{2}:\d{2}$/.test(webSnap.live.prayer.nextTime));
+const prayerAns=localInstantAnswer('الصلاة الجاية إيه؟',webSnap);
+assert.ok(prayerAns?.includes(webSnap.live.prayer.nextLabelAr)&&prayerAns.includes('بعد'));
+assert.ok(localInstantAnswer('المغرب امتى؟',webSnap)?.includes('المغرب النهاردة'));
+// Weather: injected fresh value quoted with age; stale labelled stale.
+const nowMs=Date.now();
+const wSnap=buildAssistantSnapshot({weatherNow:{cityId:'cairo',temperature:21.4,apparentTemperature:20.1,humidity:40,windKmh:12,weatherCode:0,isDay:false,kind:'clear-night',todayMax:25,todayMin:14,fetchedAt:nowMs-5*60000},online:true},new Date(nowMs));
+const wAns=localInstantAnswer('الجو عامل إيه؟',wSnap);
+assert.ok(wAns?.includes('21°')&&wAns.includes('آخر تحديث من 5 دقيقة'),String(wAns));
+const staleSnap=buildAssistantSnapshot({weatherNow:{cityId:'cairo',temperature:21,apparentTemperature:20,humidity:40,windKmh:12,weatherCode:0,isDay:false,kind:'clear-night',todayMax:25,todayMin:14,fetchedAt:nowMs-90*60000},online:false},new Date(nowMs));
+assert.ok(localInstantAnswer('الجو عامل إيه؟',staleSnap)?.includes('أوفلاين'));
+// Async live answer really re-fetches (fake fetch, city coords only in URL).
+let fetchedUrl='';
+const fakeFetch=async(url:any)=>{fetchedUrl=String(url);return{ok:true,json:async()=>({current:{temperature_2m:19,apparent_temperature:18,relative_humidity_2m:50,wind_speed_10m:9,weather_code:2,is_day:0},daily:{temperature_2m_max:[24],temperature_2m_min:[13]}})};};
+const liveAns=await boodyLiveAnswer('الجو عامل إيه؟',webSnap,fakeFetch as any);
+assert.ok(fetchedUrl.startsWith('https://api.open-meteo.com/')&&!fetchedUrl.includes('01'),'only city coords leave the device');
+assert.ok(liveAns?.includes('19°'),String(liveAns));
+// Sync + recordings status from snapshot, honest ages.
+const syncSnap=buildAssistantSnapshot({autoSyncEnabled:true,isSyncReady:true,lastBackupTime:nowMs-2*3600000,lessons:[{id:'lx',groupName:'Judy',date:'2026-12-19',time:'10:00',status:'completed',type:'online'}]},new Date(2026,11,20,19,0));
+assert.ok(localInstantAnswer('المزامنة شغالة؟',syncSnap)?.includes('آخر نسخة احتياطية من 2 ساعة'));
+assert.ok(localInstantAnswer('التسجيلات ناقصة كام؟',syncSnap)?.includes('مش مربوط'));
+// Entities: unique student, group, Arabic-Indic amount, grade, clock.
+const entSnap=buildAssistantSnapshot({students:[{id:'s9',name:'جودي حسام',groupId:'g9'}],groups:[{id:'g9',name:'Judy Hossam'}]},new Date(2026,11,20));
+const ent=extractBoodyEntities('جودي حسام دفعت ٥٠٠ جنيه جريد ٩؟',entSnap);
+assert.equal(ent.student?.name,'جودي حسام');assert.equal(ent.amount,500);assert.equal(ent.grade,'Grade 9');
+assert.equal(extractBoodyEntities('غير ميعاد جروب Judy Hossam للأربع ٩ بليل',entSnap).time,'21:00');
+// Follow-up + correction learning supersedes the stale fact.
+assert.equal(resolveFollowUpQuestion('طب وهي؟',[{role:'user',text:'جودي دفعت؟'}]),'جودي دفعت؟ طب وهي؟');
+assert.equal(resolveFollowUpQuestion('عندي إيه بكرة في الجدول كله؟',[{role:'user',text:'جودي دفعت؟'}]),'عندي إيه بكرة في الجدول كله؟');
+assert.equal(learnFromUserText('قصدي جودي حصتها 10 بالليل')?.kind,'remember');
+let cm=applyMemory([],'remember','جودي حسام حصتها 9 بالليل');
+cm=applyMemory(cm,'remember','تصحيح: جودي حسام حصتها 10 بالليل');
+assert.equal(cm.length,1);assert.ok(cm[0].text.includes('10'));
+assert.equal(classifyIntent('الجو عامل إيه؟'),'live');
+console.log('boody internet smart ok');
+
+// --- Boody verified-findings fix batch 2026-12-20 ---
+import {parseLocalCommand as plc3,isPoliteCommand,scrubPortalUrls} from '../utils/aiAssistant';
+import {readFileSync} from 'node:fs';
+const fx=buildAssistantSnapshot({
+ students:[{id:'sj',name:'جودي حسام',groupId:'gj',schoolGrade:'Grade 5',notes:'ملاحظة قديمة'}],
+ groups:[{id:'gj',name:'Judy Hossam',grade:'Grade 5',type:'online',scheduleDays:['Saturday'],scheduleTime:'09:00',monthlyPackagePrice:600,pricePerSession:150,sessionCount:4}],
+ lessons:[
+  {id:'lSat',groupId:'gj',groupName:'Judy Hossam',date:'2026-12-19',time:'09:00',status:'scheduled'},
+  {id:'lSun',groupId:'gj',groupName:'Judy Hossam',date:'2026-12-20',time:'10:00',status:'scheduled'},
+  {id:'lFri',groupId:'gj',groupName:'Judy Hossam',date:'2026-12-18',time:'09:00',status:'scheduled'},
+  {id:'lThu',groupId:'gj',groupName:'Judy Hossam',date:'2026-12-17',time:'10:00',status:'scheduled'}],
+},new Date(2026,11,19,7,0));
+const fxAct=(a:any,q='')=>parseAssistantReply(JSON.stringify({reply:'x',actions:[a]}),fx,q);
+// P1 cancel/complete honour named weekday+clock; card names the lesson
+assert.equal((plc3('الغي حصة جودي حسام يوم الحد الساعة 10 الصبح',fx) as any)?.actions?.[0]?.lessonId,'lSun','cancel filters weekday+clock');
+assert.equal((plc3('كمل حصة جودي حسام يوم الخميس الساعة 10 الصبح',fx) as any)?.actions?.[0]?.lessonId,'lThu','complete filters weekday+clock');
+assert.equal(fxAct({type:'cancel_lesson',lessonId:'lSat',label:'x'},'الغي حصة جودي حسام يوم الحد الساعة 10 الصبح').actions?.length,0,'model cancel wrong weekday dropped');
+const cancelOk=fxAct({type:'cancel_lesson',lessonId:'lSun',label:'x'},'الغي حصة جودي حسام يوم الحد الساعة 10 الصبح');
+assert.ok(cancelOk.actions?.[0]?.label.includes('الأحد')&&cancelOk.actions?.[0]?.label.includes('2026-12-20')&&cancelOk.actions?.[0]?.label.includes('10:00'),'cancel label weekday+date+time');
+assert.equal(fxAct({type:'delete_lesson',lessonId:'lSat',label:'x'},'امسح حصة جودي حسام يوم الحد').actions?.length,0,'delete weekday guard');
+assert.equal(fxAct({type:'exempt_lesson',lessonId:'lSat',label:'x'},'اعفي حصة جودي حسام يوم الحد').actions?.length,0,'exempt weekday guard');
+assert.equal(fxAct({type:'complete_lesson',lessonId:'lFri',label:'x'},'كمل حصة جودي حسام يوم الخميس الساعة 10 الصبح').actions?.length,0,'complete weekday guard');
+assert.equal(fxAct({type:'reschedule_lesson',lessonId:'lSat',date:'2026-12-21',time:'09:00',label:'x'},'اجل حصة جودي حسام من السبت للحد الساعة 9 الصبح').actions?.length,0,'reschedule target weekday guard');
+const resOk=fxAct({type:'reschedule_lesson',lessonId:'lSat',date:'2026-12-20',time:'09:00',label:'x'},'اجل حصة جودي حسام من السبت للحد الساعة 9 الصبح');
+assert.ok(resOk.actions?.[0]?.label.includes('السبت')&&resOk.actions?.[0]?.label.includes('الأحد'),'reschedule label old+new weekday');
+// P1 portal token never reaches Gemini prompt (soul/memory/history/question)
+const fxPrompt=buildAssistantPrompt('شوف https://x.example/#/parent/SECRETTOKEN123',fx,[{text:'رابط https://x.example/#/parent/SECRETTOKEN123',at:0}],[{role:'user',text:'https://x.example/?token=SECRETTOKEN123'}],'روح https://x.example/#/parent/SECRETTOKEN123');
+assert.ok(!fxPrompt.includes('SECRETTOKEN123'),'portal token scrubbed from whole prompt');
+assert.ok(!scrubPortalUrls('https://x.example/parent/SECRETTOKEN123').includes('SECRETTOKEN123'),'bare /parent/ scrubbed');
+// P1 confirmation card disclosure
+const updSt=fxAct({type:'update_student',studentId:'sj',name:'جودي حسام الدين',grade:'Grade 6',notes:'ملاحظة جديدة',label:'x'},'غير اسم جودي حسام الدين وصفها لجريد 6 وملاحظاتها');
+assert.ok(updSt.actions?.[0]?.label.includes('جودي حسام ← جودي حسام الدين')&&updSt.actions?.[0]?.label.includes('Grade 5 ← Grade 6')&&updSt.actions?.[0]?.label.includes('ملاحظة قديمة ← ملاحظة جديدة'),'update_student old->new bits');
+const addGr=fxAct({type:'add_group',name:'مجموعة النور',grade:'Grade 9',groupType:'offline',days:[5],time:'18:00',label:'x'},'اعمل جروب مجموعة النور يوم الجمعة الساعة 6 المغرب');
+assert.equal((addGr.actions?.[0] as any)?.groupType,undefined,'add_group invented type stripped');
+assert.equal((addGr.actions?.[0] as any)?.grade,undefined,'add_group invented grade stripped');
+assert.ok(addGr.actions?.[0]?.label.includes('الافتراضي أونلاين')&&addGr.actions?.[0]?.label.includes('الافتراضي 4 حصص')&&addGr.actions?.[0]?.label.includes('هيبقى صفر')&&addGr.actions?.[0]?.label.includes('الصف: مش مذكور'),'add_group defaults disclosed');
+const updGr=fxAct({type:'update_group',groupId:'gj',pricePerSession:200,label:'x'},'خلي سعر حصة جروب جودي حسام 200');
+assert.ok(updGr.actions?.[0]?.label.includes('سعر الباقة هيبقى 800'),'update_group bundle effect shown');
+// P2 negation + polite
+for(const q of ['لا تلغي حصة جودي حسام','إياك تلغي حصة جودي حسام','اوعى تلغي حصة جودي حسام'])
+ assert.ok(isNegatedRequest(q),'negation: '+q);
+for(const q of ['مش عايز أتأخر، الغي حصة جودي حسام','الطالب مش عايز يحضر، سجل غيابه','مش عايزك تنسى تبعت رابط جودي حسام'])
+ assert.ok(!isNegatedRequest(q),'subordinate مش عايز not refusal: '+q);
+assert.ok(isPoliteCommand('ممكن تلغي حصة جودي حسام؟')&&!isQuestionOnlyRequest('ممكن تلغي حصة جودي حسام؟')&&isMutationRequest('تقدر تضيف طالب؟')&&isPoliteCommand('عايزك تسجل دفع جودي حسام'),'polite commands are commands');
+assert.ok(isQuestionOnlyRequest('ممكن أعرف مين دفع؟'),'polite info question stays question');
+assert.equal((plc3('ممكن تلغي حصة جودي حسام يوم الحد الساعة 10 الصبح؟',fx) as any)?.actions?.[0]?.lessonId,'lSun','polite cancel executes locally');
+// P2 no navigation downgrade + bulk portal plain can't
+for(const v of ['اجل حصة جودي حسام','اعمل نسخة احتياطية','احفظ تقرير حصة جودي حسام','كمل حصة جودي حسام','بدل ميعاد جروب جودي حسام','زود طالب لجروب جودي حسام'])
+ assert.notEqual((plc3(`افتح الجدول و${v}`,fx) as any)?.actions?.[0]?.type,'navigate','no nav downgrade: '+v);
+const bulk3:any=plc3('اعمل روابط بوابة كل الطلاب',fx);
+assert.equal(bulk3?.actions?.length,0,'bulk portal no navigate');assert.ok(bulk3?.reply.includes('مش هقدر'),'bulk portal plainly says cant');
+// P2 price old vs new
+assert.equal((plc3('خلي سعر جروب Judy Hossam كان 200 خليه 150',fx) as any)?.actions?.[0]?.pricePerSession,150,'price after خليه wins over old');
+assert.equal((plc3('غير سعر جروب Judy Hossam من 200 ل 150',fx) as any)?.actions?.[0]?.pricePerSession,150,'price من..ل wins');
+// P2 add_student model group + grade grounding
+assert.equal(fxAct({type:'add_student',name:'عمر سامي',label:'x'},'ضيف عمر سامي').actions?.length,0,'model add_student without group dropped');
+const invGrade=fxAct({type:'add_student',name:'عمر سامي',groupId:'gj',grade:'Grade 9',label:'x'},'ضيف عمر سامي لجروب جودي حسام');
+assert.equal((invGrade.actions?.[0] as any)?.grade,undefined,'invented grade stripped');
+assert.equal((fxAct({type:'add_student',name:'عمر سامي',groupId:'gj',grade:'Grade 9',label:'x'},'ضيف عمر سامي جريد 9 لجروب جودي حسام').actions?.[0] as any)?.grade,'Grade 9','said grade kept');
+// P2 pending originalQuestion scrubbed before persist
+const pend3:any=plc3('ضيف طالب عمر سامي رقم ولي الأمر 01001234567',fx);
+assert.equal(pend3?.kind,'clarify');assert.ok(!String(pend3.pending.slots.originalQuestion).includes('01001234567'),'pending originalQuestion phone scrubbed');
+// P2/P3 clock + sanitizer + ambiguity
+assert.equal(parseWeekdayClock('الساعة 12 بليل').time,'00:00','12 بليل midnight');
+assert.equal(parseWeekdayClock('الساعة اتناشر بليل').time,'00:00','اتناشر بليل midnight');
+assert.equal(parseWeekdayClock('الساعة 12 الضهر').time,'12:00','12 الضهر noon');
+const san3=sanitizeAssistantText('شوف https://example.com/x?token=abc123secret والطالب l_ab12 وكود abc1234567');
+assert.ok(!san3.includes('abc123secret')&&!san3.includes('l_ab12')&&!san3.includes('abc1234567'),'sanitizer token url + short ids');
+const amb3=buildAssistantSnapshot({students:[{id:'a',name:'جودي حسام',groupId:'g1'},{id:'b',name:'جودي حسام',groupId:'g2'}],groups:[{id:'g1',name:'Kinda und Judy'},{id:'g2',name:'Judy Hossam'}]},new Date(2026,11,19));
+assert.equal(ambiguousNamesIn('جودي حسام عندها حصة امتى',amb3).length,1,'same full name ambiguous alone');
+assert.equal(ambiguousNamesIn('جودي حسام في جروب Kinda und Judy عندها حصة امتى',amb3).length,0,'same full name + group disambiguated');
+// View/CSS pins: canonical stale compare, pending expiry, badge, memory scrub, gradient uid, clap sync, reduced motion
+const view3=readFileSync(new URL('../components/AiAssistantView.tsx',import.meta.url),'utf8');
+const css3=readFileSync(new URL('../index.css',import.meta.url),'utf8');
+assert.ok(view3.includes('canon(a)!==canon(todo[i])'),'stale card canonical payload compare');
+assert.ok(view3.includes('livePending')&&view3.includes('10*60*1000'),'pending in-session expiry in ask');
+assert.ok(view3.includes('bgAlerts.length+transfers.length')&&view3.includes('briefKept'),'badge read/dismiss + new transfer');
+assert.ok(view3.includes("scrubMsgText(memDraft.trim())"),'memory editor scrubbed');
+assert.ok(view3.includes('useId')&&view3.includes('url(#${uid}-'),'unique SVG gradient ids');
+assert.ok(css3.includes('.boody-hands-mood-clap')&&css3.includes('GSAP-only'),'clap hands sync with body (GSAP)');
+assert.ok(css3.includes('.boody-overlay { opacity: 0; }'),'reduced-motion overlays hidden');
+console.log('boody verified-findings fix ok');
+
+// --- wider action set 2026-12-20 (24 new actions) ---
+const wide=buildAssistantSnapshot({
+ students:[{id:'sW',name:'جودي',groupId:'gW'}],groups:[{id:'gW',name:'Judy'}],
+ lessons:[{id:'lToday',groupId:'gW',groupName:'Judy',date:'2026-12-20',time:'20:00',durationMinutes:60,status:'scheduled',type:'online'}],
+ todos:[{id:'todo1',text:'راجع الواجب',dueDate:'2026-12-21'}],
+ financeAccounts:[{id:'acc1',name:'كاش',currentBalance:1000,currency:'EGP'}],
+ financeCategories:[{id:'cat1',name:'مواصلات',type:'expense'}],
+ financeTransactions:[{id:'tx1',type:'expense',amount:200,date:'2026-12-19',note:'بنزين',accountId:'acc1'}],
+ financeRecurring:[{id:'rec1',name:'نت',amount:300,type:'expense',frequency:'monthly',nextDueDate:'2027-01-01'}],
+ financeInstallments:[{id:'inst1',name:'لابتوب',installmentAmount:1000,remainingAmount:5000,status:'active',nextDueDate:'2027-01-01'}],
+ certificates:[{id:'cert1',studentName:'جودي',title:'شهادة تفوق'}],
+ schoolNotes:[{id:'note1',text:'اجتماع بكرة'}],
+ notifications:[{id:'n1',title:'تنبيه',message:'حصة قربت',read:false}],
+ lernstudioSets:[
+  {id:'set1',title:'Wohnen',level:'A1',topic:'السكن',contentOrigin:'teacher_created',items:[{id:'w1',german:'das Haus'}]},
+  {id:'setB',title:'Builtin Set',level:'A1',topic:'x',contentOrigin:'builtin',items:[]}],
+ boodyTasks:[{id:'task1',text:'تابع التسجيلات',kind:'follow',status:'active'}],
+ activeLessonSession:{lessonId:'lToday',groupName:'Judy',isRunning:true},
+ autoSyncEnabled:false,reportLanguage:'ar',
+},new Date(2026,11,20,19,0));
+assert.equal(wide.financeTransactions[0].account,'كاش');
+assert.equal(wide.tasks[0].id,'task1');assert.equal(wide.activeTimer.running,true);
+const actW=(a:any,q:string)=>parseAssistantReply(JSON.stringify({reply:'x',actions:[a]}),wide,q);
+const okW=(a:any,q:string,part='')=>{const r=actW(a,q);assert.equal(r.actions?.length,1,a.type+' accepted');if(part)assert.ok(r.actions[0].label.includes(part),a.type+' label: '+r.actions[0].label);return r;};
+const noW=(a:any,q:string,why:string)=>assert.equal(actW(a,q).actions?.length,0,why);
+okW({type:'update_todo',todoId:'todo1',text:'راجع واجب جودي',dueDate:'2026-12-22',label:'x'},'عدل مهمة راجع الواجب','راجع واجب جودي');
+noW({type:'update_todo',todoId:'fake',text:'x',label:'x'},'عدل المهمة','fake todo rejected');
+okW({type:'add_finance_category',name:'كتب',kind:'expense',label:'x'},'ضيف تصنيف مصروف كتب','كتب');
+noW({type:'add_finance_category',name:'مواصلات',kind:'expense',label:'x'},'ضيف تصنيف مواصلات','duplicate category rejected');
+okW({type:'add_finance_recurring',name:'كهربا',kind:'expense',amount:450,frequency:'monthly',dueDayOfMonth:5,label:'x'},'ضيف مصروف متكرر كهربا 450 جنيه كل شهر','450');
+noW({type:'add_finance_recurring',name:'كهربا',kind:'expense',amount:999,frequency:'monthly',label:'x'},'ضيف مصروف متكرر كهربا','invented recurring amount rejected');
+okW({type:'delete_finance_recurring',recurringId:'rec1',label:'x'},'امسح المتكرر نت','نت');
+okW({type:'add_finance_installment',name:'موبايل',originalAmount:12000,installmentAmount:1000,totalInstallments:12,firstDueDate:'2027-01-05',label:'x'},'ضيف قسط موبايل 12000 على 12 قسط القسط 1000 أول قسط يوم 5','12000');
+noW({type:'add_finance_installment',name:'موبايل',originalAmount:12000,installmentAmount:1000,totalInstallments:12,firstDueDate:'2027-01-05',label:'x'},'ضيف قسط موبايل 12000 القسط 1000','invented installment count rejected');
+noW({type:'add_finance_installment',name:'موبايل',originalAmount:12000,installmentAmount:1000,totalInstallments:12,firstDueDate:'2026-12-01',label:'x'},'ضيف قسط موبايل 12000 على 12 قسط القسط 1000','past first due rejected');
+okW({type:'delete_finance_installment',installmentId:'inst1',label:'x'},'امسح قسط اللابتوب','لابتوب');
+okW({type:'delete_finance_transaction',transactionId:'tx1',label:'x'},'امسح معاملة البنزين','بنزين');
+noW({type:'delete_finance_transaction',transactionId:'fake',label:'x'},'امسح المعاملة','fake transaction rejected');
+okW({type:'update_finance_account',accountId:'acc1',name:'كاش البيت',label:'x'},'غير اسم حساب كاش لكاش البيت','كاش البيت');
+okW({type:'delete_certificate',certificateId:'cert1',label:'x'},'امسح شهادة جودي','شهادة تفوق');
+okW({type:'update_school_note',noteId:'note1',text:'اجتماع الخميس',label:'x'},'عدل ملاحظة المدرسة','اجتماع الخميس');
+okW({type:'delete_school_note',noteId:'note1',label:'x'},'امسح ملاحظة المدرسة','اجتماع بكرة');
+okW({type:'mark_notification_read',notificationId:'n1',label:'x'},'علم الاشعار كمقروء','تنبيه');
+okW({type:'clear_notifications',label:'x'},'امسح الاشعارات','1 إشعار');
+okW({type:'rebuild_notifications',label:'x'},'جدد تنبيهات الحصص');
+okW({type:'verify_backup',label:'x'},'اتحقق من سلامة البيانات');
+okW({type:'start_lesson_timer',lessonId:'lToday',label:'x'},'شغل مؤقت الحصة','Judy');
+okW({type:'lesson_timer',op:'pause',label:'x'},'وقف المؤقت','إيقاف مؤقت');
+noW({type:'lesson_timer',op:'resume',label:'x'},'كمل المؤقت','resume while running rejected');
+okW({type:'add_inspiration',text:'كل يوم خطوة',label:'x'},'ضيف رسالة الهام كل يوم خطوة','كل يوم خطوة');
+okW({type:'set_auto_sync',enabled:true,label:'x'},'شغل المزامنة التلقائية','تشغيل');
+noW({type:'set_auto_sync',enabled:false,label:'x'},'اقفل المزامنة التلقائية','already-off auto-sync rejected');
+okW({type:'add_task',text:'راقب الدفعات المستحقة',kind:'watch',label:'x'},'راقب الدفعات المستحقة','الدفعات');
+noW({type:'add_task',text:'تابع التسجيلات',kind:'follow',label:'x'},'تابع التسجيلات','duplicate task rejected');
+okW({type:'cancel_task',taskId:'task1',label:'x'},'الغي مهمة التسجيلات','تابع التسجيلات');
+okW({type:'complete_task',taskId:'task1',label:'x'},'انهي مهمة التسجيلات');
+okW({type:'duplicate_set',setId:'set1',label:'x'},'كرر مجموعة Wohnen','Wohnen');
+okW({type:'archive_set',setId:'set1',label:'x'},'ارشف مجموعة Wohnen');
+noW({type:'archive_set',setId:'setB',label:'x'},'ارشف المجموعة الأساسية','builtin archive refused');
+okW({type:'duplicate_set',setId:'setB',label:'x'},'انسخ المجموعة الأساسية','أساسية');
+okW({type:'set_appearance',reportLanguage:'de',showAbsentNames:false,label:'x'},'خلي لغة التقارير ألماني واخفي أسماء الغايبين','ألماني');
+// Local deterministic phrasings route to the new actions.
+assert.equal((parseLocalCommand('وقف المؤقت',wide) as any)?.actions?.[0]?.type,'lesson_timer');
+assert.equal((parseLocalCommand('امسح الاشعارات',wide) as any)?.actions?.[0]?.type,'clear_notifications');
+assert.equal((parseLocalCommand('شغل المزامنة التلقائية',wide) as any)?.actions?.[0]?.type,'set_auto_sync');
+assert.equal((parseLocalCommand('اتحقق من النسخة الاحتياطية',wide) as any)?.actions?.[0]?.type,'verify_backup');
+assert.equal((parseLocalCommand('شغل مؤقت الحصة',wide) as any)?.actions?.[0]?.type,'start_lesson_timer');
+// Executor wiring pins for every new branch.
+for(const pin of ['update_todo','add_finance_category','add_finance_recurring','delete_finance_recurring','add_finance_installment','delete_finance_installment','delete_finance_transaction','update_finance_account','delete_certificate','update_school_note','delete_school_note','mark_notification_read','clear_notifications','rebuild_notifications','verify_backup','start_lesson_timer','lesson_timer','add_inspiration','set_auto_sync','add_task','cancel_task','complete_task','duplicate_set','archive_set','setReportLanguage','setShowAbsentNamesInGroupReport','boodyTasks:bgTasksRef.current'])
+ assert.ok(viewSrc.includes(pin),'executor wiring '+pin);
+console.log('boody wider actions ok');
+
+// --- Boody online homework creation 2026-12-20 ---
+okW({type:'create_homework',setId:'set1',groupId:'gW',dueDate:'2026-12-23',label:'x'},'اعمل واجب اونلاين من مجموعة Wohnen لجروب Judy تسليم 2026-12-23','واجب أونلاين');
+okW({type:'create_homework',setId:'set1',studentIds:['sW'],label:'x'},'اعمل واجب من Wohnen لجودي','1 طالب');
+noW({type:'create_homework',setId:'fake',groupId:'gW',label:'x'},'اعمل واجب','fake set rejected');
+noW({type:'create_homework',setId:'set1',label:'x'},'اعمل واجب من Wohnen','no recipients rejected');
+noW({type:'create_homework',setId:'set1',groupId:'gW',dueDate:'2026-12-01',label:'x'},'اعمل واجب تسليم فات','past due rejected');
+assert.ok(viewSrc.includes("teacherCmd('create_homework'"),'homework executor wiring');
+assert.ok(viewSrc.includes('inApp:true'),'homework inApp flag');
+console.log('boody online homework ok');
+
+// --- Boody core review 2026-12-20 (grounding/negation/tasks/memory) ---
+import {scrubPortalUrls as scrub2,parseWeekdayClock as pwc3,resolveFollowUpQuestion as rfu3} from '../utils/aiAssistant';
+const coreSnap=buildAssistantSnapshot({
+ students:[{id:'sj',name:'جودي حسام',groupId:'gj',schoolGrade:'Grade 5',parentPhone:'01001234567'},{id:'sk',name:'كارما أمير',groupId:'gj'}],
+ groups:[{id:'gj',name:'Judy Hossam',scheduleDays:['Saturday'],scheduleTime:'09:00',monthlyPackagePrice:600,pricePerSession:150,sessionCount:4}],
+ lessons:[{id:'l1',groupId:'gj',groupName:'Judy Hossam',date:'2026-12-19',time:'05:00',status:'scheduled',type:'online'}],
+ payments:[{id:'p1',studentId:'sj',studentName:'جودي حسام',amountDue:600,amountPaid:0,status:'pending'}],
+ todos:[{id:'t1',text:'راجع'}],
+ lernstudioSets:[{id:'set1',title:'Wohnen',level:'A1',items:[{id:'w1',german:'Haus'}]},{id:'set2',title:'Essen',level:'A1',items:[{id:'w2',german:'Brot'}]}],
+},new Date(2026,11,19,7,0));
+const coreAct=(a:any,q='')=>parseAssistantReply(JSON.stringify({reply:'x',actions:Array.isArray(a)?a:[a]}),coreSnap,q).actions;
+// Invented grade/count/schedule/method never execute.
+assert.equal(coreAct({type:'update_student',studentId:'sj',grade:'Grade 9',label:'x'},'غير صف جودي حسام')?.length,0,'invented update grade dropped');
+assert.equal(coreAct({type:'advance_payment',studentId:'sj',amount:800,lessons:4,label:'x'},'سجل دفع مقدم 800 لجودي حسام')?.length,0,'invented advance lessons dropped');
+assert.equal(coreAct({type:'advance_payment',studentId:'sj',amount:800,lessons:4,label:'x'},'سجل دفع مقدم 800 لجودي حسام مقابل 4 حصص')?.length,1,'said advance lessons kept');
+assert.equal(coreAct({type:'add_group',name:'مجموعة النور',days:[5],time:'18:00',label:'x'},'اعمل جروب جديد اسمه مجموعة النور')?.length,0,'invented group days/time dropped');
+assert.equal(coreAct({type:'add_lesson',groupId:'gj',date:'2026-12-25',time:'18:00',label:'x'},'ضيف حصة لجروب جودي حسام')?.length,0,'invented lesson date/time dropped');
+assert.equal(coreAct({type:'add_lesson',groupId:'gj',date:'2026-12-19',time:'06:00',label:'x'},'ضيف حصة لجروب جودي حسام النهاردة الساعة 6 الصبح')?.length,0,'past lesson today dropped');
+assert.equal((coreAct({type:'record_payment',paymentId:'p1',amount:600,method:'instapay',label:'x'},'جودي حسام دفعت 600 كاش')?.[0] as any)?.method,'cash','said payment method wins');
+assert.equal(coreAct({type:'add_student',name:'عمر سامي',groupId:'gj',label:'x'},'ضيف طالب لجروب جودي حسام')?.length,0,'invented student name dropped');
+assert.equal(coreAct({type:'update_group',groupId:'gj',pricePerSession:150,label:'x'},'جودي بتحضر 150 دقيقة في جروب جودي حسام')?.length,0,'duration number is not a price');
+// Verb binding: a statement never deletes/exports on a model slip.
+assert.equal(coreAct({type:'delete_student',studentId:'sj',label:'x'},'جودي حسام حضرت النهاردة')?.length,0,'unrelated delete dropped');
+assert.equal(coreAct({type:'export_backup',label:'x'},'جودي حسام حضرت النهاردة')?.length,0,'unrelated export dropped');
+assert.equal(coreAct({type:'delete_student',studentId:'sj',label:'x'},'امسح الطالب')?.length,0,'unnamed delete target dropped');
+assert.ok(isNegatedRequest('مش هضيف طالب'),'future refusal is negation');
+// Report cross-binding: Karma never inherits Judy's absence/level.
+const coreReport:any=coreAct({type:'save_lesson_report',lessonId:'l1',attendance:{sj:'absent',sk:'absent'},performance:{sj:{level:'good'},sk:{level:'excellent'}},label:'x'},'سجل تقرير حصة جودي حسام جودي غابت ومستواها ممتاز')?.[0];
+assert.deepEqual(coreReport?.attendance,{sj:'absent'},'report attendance named only');
+assert.equal(coreReport?.performance,undefined,'report level must match said level+student');
+// Two different sets in one batch both survive.
+assert.equal(coreAct([{type:'add_set_words',setId:'set1',words:[{german:'Tür'}],label:'x'},{type:'add_set_words',setId:'set2',words:[{german:'Milch'}],label:'x'}],'ضيف كلمات للمجموعتين')?.length,2,'different sets not a conflict');
+// Clock: night hours, مساء, last clock wins.
+assert.equal(pwc3('الساعة واحدة بالليل').time,'01:00');
+assert.equal(pwc3('الساعة 2 بالليل').time,'02:00');
+assert.equal(pwc3('الساعة 9 مساء').time,'21:00');
+assert.equal(pwc3('الساعة تسعة الصبح لا الساعة 10 بالليل').time,'22:00','last clock wins');
+assert.equal(pwc3('يوم الاتنين بليل').time,undefined,'weekday name is not a clock');
+// Portal token bare + free-text fields scrubbed.
+assert.ok(!scrub2('الكود AbC3dEf7GhJk تمام').includes('AbC3dEf7GhJk'),'bare portal token scrubbed');
+const coreTodo:any=coreAct({type:'add_todo',text:'ابعت https://x.example/#/parent/AbC3dEf7GhJk لولي الأمر 01001234567',label:'x'},'ضيف مهمة ابعت الرابط')?.[0];
+assert.ok(!JSON.stringify(coreTodo).includes('AbC3dEf7GhJk')&&!JSON.stringify(coreTodo).includes('01001234567'),'todo text/label scrubbed');
+// Memory: bare-name forget is not a wipe; correction command executes.
+let coreMem=applyMemory([{text:'جودي حسام حصتها السبت',at:1},{text:'جودي بتحب الشاي',at:2}] as any,'forget','جودي');
+assert.equal(coreMem.length,2,'bare-name forget keeps memories');
+assert.equal(learnFromUserText('قصدي الغي حصة جودي حسام'),null,'correction command not swallowed as memory');
+assert.ok(!learnFromUserText('افتكر إن رابط جودي https://x.example/#/parent/AbC3dEf7GhJk')?.text.includes('AbC3dEf7GhJk'),'learned memory scrubbed');
+// Tasks: said clock/weekday honoured, ambiguous cancel cancels nothing.
+const coreNow=new Date(2026,11,20,10,0);
+assert.equal(new Date(parseBoodyTaskRequest('فكرني بكرة الساعة 8 بليل أكلم ولي الأمر',coreNow)?.dueAt||0).getHours(),20,'remind clock honoured');
+assert.equal(new Date(parseBoodyTaskRequest('فكرني يوم الجمعة أكلم ولي الأمر',coreNow)?.dueAt||0).getDay(),5,'remind weekday honoured');
+const coreTasks=[{id:'1',text:'تسجيلات جودي',kind:'follow',createdAt:1,status:'active'},{id:'2',text:'تسجيلات كارما',kind:'follow',createdAt:2,status:'active'}] as any;
+assert.equal(parseBoodyTaskCancel('الغي متابعة تسجيلات',coreTasks),null,'ambiguous task cancel guesses nothing');
+assert.equal(parseBoodyTaskCancel('الغي متابعة تسجيلات جودي',coreTasks)?.id,'1','specific task cancel works');
+assert.equal(isBoodyTaskListRequest('اعرض المهام والغي مهمة التسجيلات'),false,'list+cancel is not list-only');
+// Follow-up: short command stands alone; stale pending never fills.
+assert.equal(rfu3('الغي حصة جودي',[{role:'user',text:'مين عليه فلوس؟'}]),'الغي حصة جودي','short command not a follow-up');
+assert.equal(parseLocalCommand('عمر سامي',coreSnap,{kind:'add_student',slots:{groupId:'gj',groupName:'Judy Hossam'},missing:['name'],at:Date.now()-3600e3}),null,'stale pending ignored in core');
+// Negated draft dropped; trailing prose after JSON still parses.
+const negDraft=parseAssistantReply(JSON.stringify({reply:'جهزت',draft:{kind:'parent_report',title:'تقرير',text:'نص'},actions:[]}),coreSnap,'مش عايز تقرير');
+assert.equal(negDraft.draft,null,'negated draft dropped');
+assert.equal(parseAssistantReply('{"reply":"تمام","actions":[{"type":"add_todo","text":"راجع الواجب","label":"x"}]} وده شرح {إضافي}',coreSnap,'ضيف مهمة راجع الواجب').actions?.length,1,'balanced JSON extraction');
+// Wider grounding: recurring frequency, installment date, todo/task due.
+assert.equal(coreAct({type:'add_finance_recurring',name:'كهربا',kind:'expense',amount:450,frequency:'weekly',dueDayOfMonth:5,label:'x'},'ضيف مصروف متكرر كهربا 450 جنيه')?.length,0,'invented recurring frequency dropped');
+assert.equal(coreAct({type:'add_finance_installment',name:'موبايل',originalAmount:12000,installmentAmount:1000,totalInstallments:12,firstDueDate:'2027-02-01',label:'x'},'ضيف قسط موبايل 12000 على 12 قسط القسط 1000')?.length,0,'invented installment date dropped');
+assert.equal((coreAct({type:'add_task',text:'راقب الدفعات',kind:'watch',dueDate:'2026-12-25',label:'x'},'راقب الدفعات')?.[0] as any)?.dueDate,undefined,'invented task due stripped');
+console.log('boody core review ok');

@@ -992,7 +992,7 @@ export interface TeacherCommandPayloads {
   promote_students: { exceptStudentIds?: string[] };
   change_group_time: { groupId: string; weekday: number; time: string };
   record_payment: { studentId: string; amount: number; method?: string; notes?: string };
-  create_homework: { groupId?: string; studentIds?: string[]; setId: string; dueDate?: string; title?: string };
+  create_homework: { groupId?: string; studentIds?: string[]; setId: string; dueDate?: string; title?: string; inApp?: boolean };
   reschedule_lesson: { lessonId: string; newDate: string; newTime?: string };
   cancel_lesson: { lessonId: string; notes?: string };
   add_student: {

@@ -5,6 +5,8 @@ import {
   raceDayScore, raceMask, saveRaceStore, toggleRacePrayer,
   type RaceStore,
 } from '../services/worship/raceTracker';
+import { weatherSceneFor, WEATHER_SCENE_MAX_AGE_MS } from '../components/PrayerHomeCard';
+import type { WeatherNow } from '../services/worship/weather';
 
 let n = 0;
 const check = (name: string, fn: () => void) => {
@@ -107,8 +109,14 @@ check('card: rows are real toggle buttons with pressed state + check', () => {
   assert.match(card, /onClick=\{\(\) => togglePrayed\(p\.name\)\}/);
   assert.match(card, /import \{ Check, ChevronDown \} from 'lucide-react'/);
   assert.match(card, /<Check className="h-4 w-4" strokeWidth=\{3\.5\} \/>/);
-  // v2 sky scene: filled white circle + red check (preview design).
-  assert.match(card, /'border-white bg-white text-red-700'/);
+  // Filled white circle + dark theme-shade check. NOT --primary-fg
+  // (white on most accents = white-on-white, invisible) and not the
+  // old fixed red: 55% primary mixed toward black stays a theme shade
+  // and reads >= ~5.8:1 on white for every preset accent (worst lime;
+  // a white dark-theme primary still gives a mid-grey check).
+  assert.match(card, /'border-white bg-white'/);
+  assert.match(card, /color: 'color-mix\(in srgb, var\(--primary\) 55%, black\)'/);
+  assert.doesNotMatch(card, /text-\[color:var\(--primary-fg/);
   assert.match(card, /'صليتها', 'Prayed', 'Gebetet'/);
   assert.match(card, /prayedState === 2/, 'late state from tracker is shown');
   assert.match(card, /min-h-\[44px\]/, '44px tap target');
@@ -141,6 +149,73 @@ check('card: v2 sky scene, gradients in CSS not TSX hex', () => {
   assert.doesNotMatch(card, /#[0-9a-fA-F]{3,8}\b|emerald|green-|teal-|lime-/i);
   assert.match(card, /data-weather-scene=\{scene\}/);
   assert.match(card, /text-white rounded-\[22px\]/);
+});
+
+// --- stale cached weather must not pick the wrong day/night scene ---------
+check('weather scene: day/night from current Cairo time, cache ages out >1h', () => {
+  const base: WeatherNow = {
+    cityId: 'cairo', temperature: 20, apparentTemperature: 20, humidity: 50,
+    windKmh: 5, weatherCode: 0, isDay: true, kind: 'clear-day',
+    todayMax: 25, todayMin: 15, fetchedAt: 0,
+  };
+  const at = (iso: string, w: Partial<WeatherNow>) => {
+    const now = new Date(iso);
+    return weatherSceneFor({ ...base, fetchedAt: now.getTime() - 10 * 60_000, ...w }, now);
+  };
+  // Fresh clear-day cache read at 20:30 Cairo -> night, not sunny.
+  assert.equal(at('2026-12-20T20:30:00+02:00', {}).scene, 'night');
+  // Fresh clear-night cache read at 10:00 Cairo -> day.
+  assert.equal(at('2026-12-20T10:00:00+02:00', { kind: 'clear-night', isDay: false }).scene, 'day');
+  // Partly-cloudy follows the clock, not the cached isDay flag.
+  assert.equal(at('2026-12-20T21:00:00+02:00', { kind: 'partly-cloudy', isDay: true }).scene, 'night');
+  assert.equal(at('2026-12-20T09:00:00+02:00', { kind: 'partly-cloudy', isDay: false }).scene, 'day');
+  // Afternoon clear still gets the sunny scene.
+  assert.equal(at('2026-12-20T16:00:00+02:00', {}).scene, 'sunny');
+  // Older than 1h: condition no longer drives the scene at all.
+  const now = new Date('2026-12-20T12:00:00+02:00');
+  const stale = weatherSceneFor(
+    { ...base, kind: 'rain', fetchedAt: now.getTime() - WEATHER_SCENE_MAX_AGE_MS - 1 }, now);
+  assert.deepEqual(stale, { scene: 'day', kind: null });
+  const freshRain = weatherSceneFor(
+    { ...base, kind: 'rain', fetchedAt: now.getTime() - WEATHER_SCENE_MAX_AGE_MS + 1 }, now);
+  assert.equal(freshRain.scene, 'rain');
+});
+
+// --- pale sky corners: no white/cream mixes, scrim over clouds ------------
+check('sky: light day/snow/sunny stops darkened, scrim strong + over clouds', () => {
+  const css = readFileSync('src/index.css', 'utf8');
+  for (const scene of ['sunny', 'day', 'snow']) {
+    const line = css.split('\n').find((l) => l.includes(`.wx-scene-${scene} { background:`) && !l.includes('.dark'));
+    assert.ok(line, `${scene} light gradient exists`);
+    assert.doesNotMatch(line!, /#fff\b|#ffd9a0|#ffb27a|#dfe9f2/,
+      `${scene} must not mix toward white/cream (white text was ~1.6-2.7:1)`);
+    assert.match(line!, /color-mix\(in srgb, var\(--primary\)/, `${scene} stays theme-shade`);
+  }
+  assert.match(css, /\.wx-scene-sky::after \{[^}]*z-index: 1;[^}]*rgba\(0,0,0,\.36\)[^}]*rgba\(0,0,0,\.40\)/,
+    'scrim strong at top/bottom rows and above the cloud layers');
+  assert.match(card, /absolute inset-0 z-0 overflow-hidden/,
+    'scene stacking context keeps the scrim under the card text');
+});
+
+// --- race name prefilled exact «بودا», 44px targets, widget corners -------
+check('race name prefilled بودا (editable), nav targets 44px, widget rounded', () => {
+  assert.match(view, /const \[draft, setDraft\] = useState\('بودا'\);/,
+    'join field prefilled with the exact board name, not placeholder-only');
+  assert.match(view, /placeholder="بودا"/);
+  const bottomNav = readFileSync('src/components/BottomNav.tsx', 'utf8');
+  assert.match(bottomNav, /w-full min-h-\[44px\] flex items-center gap-2\.5/,
+    'dock long-press menu items are 44px targets');
+  assert.doesNotMatch(bottomNav, /w-full h-10 flex items-center gap-2\.5/);
+  const header = readFileSync('src/components/Header.tsx', 'utf8');
+  assert.equal((header.match(/w-full min-h-\[44px\] flex items-center justify-between/g) || []).length, 2,
+    'drawer nav rows + trash row are 44px (drawer list scrolls)');
+  assert.doesNotMatch(header, /w-full h-8 flex items-center justify-between/);
+  const widget = readFileSync('android/app/src/main/res/layout/widget_prayer_times.xml', 'utf8');
+  assert.match(widget, /android:background="@drawable\/widget_prayer_bg"/);
+  assert.doesNotMatch(widget, /android:background="#2A0A0A"/, 'no square hardcoded background');
+  const bg = readFileSync('android/app/src/main/res/drawable/widget_prayer_bg.xml', 'utf8');
+  assert.match(bg, /<corners android:radius="16dp" \/>/);
+  assert.match(bg, /<solid android:color="#2A0A0A" \/>/, 'prayer tint preserved');
 });
 
 console.log(`\n${n} checks passed`);

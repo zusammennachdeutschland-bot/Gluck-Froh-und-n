@@ -505,8 +505,9 @@ export async function revokeParentPortalToken(studentId: string): Promise<boolea
     return false;
   }
   removeLocalParentPortalToken(studentId);
-  await deleteParentPortalSnapshot(studentId);
-  return true;
+  // Review22 P2: snapshot-delete failure propagates as ok=false so
+  // the caller/publisher sweep retries instead of claiming clean.
+  return deleteParentPortalSnapshot(studentId);
 }
 
 /**
@@ -554,8 +555,7 @@ export async function revokePortalAccessForArchivedStudent(
       // (revoked, or the doc is gone) — just drop the stale local entry
       // and the frozen snapshot. No server write to attempt.
       removeLocalParentPortalToken(cleanId);
-      await deleteParentPortalSnapshot(cleanId);
-      return true;
+      return deleteParentPortalSnapshot(cleanId);
     }
     let allOk = true;
     for (const tokenDoc of serverDocs) {
@@ -580,8 +580,9 @@ export async function revokePortalAccessForArchivedStudent(
     }
     if (!allOk) return false;
     removeLocalParentPortalToken(cleanId);
-    await deleteParentPortalSnapshot(cleanId);
-    return true;
+    // Review22 P2: a failed snapshot delete is NOT clean — return
+    // false; the publisher's !live branch retries the delete.
+    return deleteParentPortalSnapshot(cleanId);
   } catch {
     return false;
   }
@@ -1202,15 +1203,19 @@ export async function publishParentPortalSnapshot(
   );
 }
 
-/** Delete one student's snapshot doc (used on revoke). */
-export async function deleteParentPortalSnapshot(studentId: string): Promise<void> {
-  if (!studentId) return;
+/** Delete one student's snapshot doc (used on revoke). Review22 P2:
+ * returns false on failure instead of swallowing it — revoke callers
+ * propagate ok=false and the publisher sweep retries the delete. */
+export async function deleteParentPortalSnapshot(studentId: string): Promise<boolean> {
+  if (!studentId) return true;
   try {
     await executeSafeFirestoreWrite(() =>
       deleteDoc(doc(db, 'parent_portal_snapshots', studentId))
     );
+    return true;
   } catch (err) {
     console.warn('Parent portal: could not delete snapshot doc:', err);
+    return false;
   }
 }
 

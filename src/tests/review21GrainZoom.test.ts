@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import {
   evaluateRecordingMatchAgainstLessons,
-  detectGrainTwoPartRecordingPairs
+  detectGrainTwoPartRecordingPairs,
+  sanitizeGrainGroupLearningRecord,
+  evaluateGroupLearningBoostForCandidate
 } from '../services/grainService';
+import { parseStandardizedZoomTopic } from '../services/zoomSessionStandardizer';
 import {
   findTrustedGrainRecordingForLesson,
   findAllPairedGrainRecordings,
@@ -239,5 +242,190 @@ ok('crossC composer neighbours');
 const noCand: any = { ...p1, id: 'nc', candidates: undefined, suggestedLessonId: 'l1', confirmedLessonId: undefined };
 assert.ok(Array.isArray(detectGrainTwoPartRecordingPairs({ recordings: [p1, noCand], lessons: [lesson], groups: [group], students: [] })));
 ok('crossC pairing missing candidates');
+
+
+// --- Review22: German-weekday standardized titles (mirrors already accept) ---
+assert.deepEqual(parseStandardizedZoomTopic('Montag - 17:00 - Group A'), {
+  weekdayIndex: 1, weekdayName: 'Monday', startTime: '17:00', groupName: 'Group A'
+});
+assert.equal(parseStandardizedZoomTopic('Sonntag - 09:30 - Group A')?.weekdayIndex, 0);
+assert.equal(parseStandardizedZoomTopic('Freitag - 25:00 - Group A'), null, 'invalid hour still rejected');
+assert.equal(parseStandardizedZoomTopic('Montag - Group A'), null, 'missing time still nonstandard');
+const germanRes = evaluateRecordingMatchAgainstLessons(
+  { ...rec78, id: 'r-de', title: 'Montag - 17:00 - Group A', startDatetime: '2026-12-07T15:00:00Z', durationSeconds: 2400 },
+  [lesson], [group], [], [], undefined, [], []
+);
+assert.equal(germanRes.matchStatus, 'automatically_matched', 'German-weekday title matches like English');
+ok('german weekday standardized title normalized + matched');
+
+// --- Review22: rescheduled lesson, topic keeps old slot, no Zoom ID ---
+const oldSession: any = {
+  id: 's-old', groupId: 'g1', weekday: 1, weekdayName: 'Monday', startTime: '17:00',
+  durationMinutes: 60, recurrence: 'weekly', standardizedTitle: 'Monday - 17:00 - Group A',
+  timezone: 'Africa/Cairo', calendarEventUid: 'uid-old', meetingSource: 'zoom_api'
+};
+const rescheduledLesson: any = {
+  ...lesson, id: 'l-resched', date: '2026-12-09', time: '19:00' // Wednesday
+};
+const reschedRec: any = {
+  id: 'r-resched', title: 'Monday - 17:00 - Group A',
+  startDatetime: '2026-12-09T17:00:00Z', // Wed 19:00 Africa/Cairo
+  durationSeconds: 2400, recordingUrl: 'https://grain.com/share/recording/r-resched',
+  sourcePlatform: 'zoom', calendarEventUid: 'uid-old'
+};
+const reschedRes = evaluateRecordingMatchAgainstLessons(
+  reschedRec, [rescheduledLesson], [group], [], [], undefined, [oldSession], []
+);
+assert.equal(reschedRes.matchStatus, 'automatically_matched', `rescheduled via UID+topic, got ${reschedRes.matchStatus} ${reschedRes.confidenceScore}`);
+assert.equal(reschedRes.suggestedLessonId, 'l-resched');
+assert.equal(reschedRes.matchedSessionId, 's-old');
+// Topic via Zoom history alone (no UID exposed either).
+const historyRes = evaluateRecordingMatchAgainstLessons(
+  { ...reschedRec, id: 'r-hist', calendarEventUid: undefined },
+  [rescheduledLesson], [group], [], [], undefined, [oldSession],
+  [{ id: 'h1', sessionId: 's-old', groupId: 'g1', previousTopic: 'Monday - 17:00 - Group A' } as any]
+);
+assert.equal(historyRes.matchStatus, 'automatically_matched', 'rescheduled via Zoom-history topic');
+assert.equal(historyRes.suggestedLessonId, 'l-resched');
+// Cancelled guard: a cancelled lesson strictly closer to the recording
+// owns the identifier evidence — it is not lent to the active lesson.
+const cancelledCloser: any = { ...lesson, id: 'l-cancelled', date: '2026-12-09', time: '19:00', status: 'cancelled' };
+const activeLater: any = { ...rescheduledLesson, id: 'l-later', time: '19:20' };
+const guardedRes = evaluateRecordingMatchAgainstLessons(
+  reschedRec, [activeLater, cancelledCloser], [group], [], [], undefined, [oldSession], []
+);
+assert.notEqual(guardedRes.matchStatus, 'automatically_matched', 'cancelled guard blocks topic/UID evidence');
+assert.equal(guardedRes.suggestedLessonId, undefined);
+// Same identifiers, wrong group: never evidence.
+const wrongGroupRes = evaluateRecordingMatchAgainstLessons(
+  reschedRec, [{ ...rescheduledLesson, groupId: 'g2', groupName: 'Group B', title: 'Group B' }],
+  [group, { id: 'g2', name: 'Group B' } as any], [], [], undefined, [oldSession], []
+);
+assert.notEqual(wrongGroupRes.matchStatus, 'automatically_matched');
+ok('rescheduled lesson matched by UID/history topic, cancelled + wrong-group guards');
+
+// --- Review22: unknown duration = 0 points, no window widening ---
+const noDurLesson: any = { ...lesson, durationMinutes: 0, duration: undefined };
+const durRec: any = {
+  id: 'r-dur', title: 'Monday - 17:00 - Group A',
+  startDatetime: '2026-12-07T15:00:00Z', durationSeconds: 3600,
+  recordingUrl: 'https://grain.com/share/recording/r-dur', sourcePlatform: 'zoom'
+};
+const noDurRes = evaluateRecordingMatchAgainstLessons(durRec, [noDurLesson], [group], [], [], undefined, [], []);
+assert.equal(noDurRes.confidenceScore, 90, `64 time + 26 topic, no fake-60 duration points (got ${noDurRes.confidenceScore})`);
+assert.equal(noDurRes.candidates[0].evidence.durationMinutesLesson, 0);
+assert.equal(noDurRes.candidates[0].evidence.durationDiffMinutes, -1);
+// Stored group duration counts (actually stored, not invented).
+const storedDurRes = evaluateRecordingMatchAgainstLessons(
+  durRec, [noDurLesson], [{ ...group, lessonDurationMinutes: 60 }], [], [], undefined, [], []
+);
+assert.equal(storedDurRes.candidates[0].evidence.durationMinutesLesson, 60);
+assert.equal(storedDurRes.candidates[0].evidence.durationDiffMinutes, 0);
+// Window: 78m after start is outside the un-widened 75m window when
+// duration is unknown, inside it only with a stored 60m duration.
+const lateRec: any = { ...durRec, id: 'r-late', startDatetime: '2026-12-07T16:18:00Z' }; // 18:18 Cairo
+assert.equal(
+  evaluateRecordingMatchAgainstLessons(lateRec, [noDurLesson], [group], [], [], undefined, [], []).matchStatus,
+  'unmatched', 'unknown duration does not widen the window'
+);
+assert.notEqual(
+  evaluateRecordingMatchAgainstLessons(lateRec, [noDurLesson], [{ ...group, lessonDurationMinutes: 60 }], [], [], undefined, [], []).matchStatus,
+  'unmatched', 'stored duration widens as before'
+);
+// Learned duration: unknown stays 0 and earns no boost.
+const sanitized = sanitizeGrainGroupLearningRecord({
+  id: 'glr1', grainRecordingId: 'r1', lessonId: 'l1', groupId: 'g1'
+} as any);
+assert.equal(sanitized?.recordingDuration, 0, 'sanitize never invents 60');
+const learnBase: any = {
+  id: 'glr2', grainRecordingId: 'r0', lessonId: 'l0', groupId: 'g1', studentIds: [],
+  recordingDate: '2026-11-30', recordingDayOfWeek: 1, lessonWeekday: 1,
+  recordingStartTime: '17:00', lessonScheduledStartTime: '17:00',
+  normalizedTitle: 'monday 17 00 group a', participantSignatures: [],
+  matchingEvidence: [], teacherConfirmed: true, confirmedAt: '2026-11-30T15:00:00Z',
+  ruleEnabled: true
+};
+const boostArgs = {
+  groupId: 'g1', recordingDayOfWeek: 1, recordingMinutesOfDay: 17 * 60,
+  recordingDurationMinutes: 60, lessonWeekday: 1, lessonMinutesOfDay: 17 * 60,
+  normalizedTitle: 'monday 17 00 group a', normalizedParticipants: [],
+  activeGroups: [group]
+};
+assert.equal(
+  evaluateGroupLearningBoostForCandidate({ ...boostArgs, learningRecords: [{ ...learnBase, recordingDuration: 0 }] }).boostPoints,
+  24, 'unknown learned duration: slot 18 + title 6, no duration +2'
+);
+assert.equal(
+  evaluateGroupLearningBoostForCandidate({ ...boostArgs, learningRecords: [{ ...learnBase, recordingDuration: 60 }] }).boostPoints,
+  26, 'stored learned duration earns the +2'
+);
+ok('unknown duration zero points / no widening; stored duration counts');
+
+// --- Review22 P1: part-2 pairing promotes only auto-assignable later ---
+const cand = (score: number, canAutoAssign: boolean, ev: any = {}) => ({
+  lessonId: 'l1', confidenceScore: score, canAutoAssign, matchTier: 'standardized_topic',
+  evidence: { zoomLinkStatus: 'not_exposed_by_grain', reasons: [], ...ev }
+});
+const mkRec = (id: string, start: string, candidate: any, status = 'suggested_match'): any => ({
+  id, title: 'Monday - 17:00 - Group A', startDatetime: start,
+  recordingUrl: `https://grain.com/${id}`, suggestedLessonId: 'l1',
+  matchStatus: status, candidates: [candidate], workflowStatuses: [], matchReasons: []
+});
+const part1Strong = mkRec('pp1', '2026-12-07T15:00:00Z', cand(95, true), 'automatically_matched');
+const pairWith = (later: any) =>
+  detectGrainTwoPartRecordingPairs({
+    recordings: [part1Strong, later], lessons: [lesson], groups: [group], students: []
+  }).find((r: any) => r.id === later.id) as any;
+
+const weakLater = pairWith(mkRec('pp2-weak', '2026-12-07T15:40:00Z', cand(60, false)));
+assert.equal(weakLater.detectedPartSlot, 'part2');
+assert.equal(weakLater.matchStatus, 'needs_confirmation', 'weak later candidate not promoted by timing');
+assert.ok(weakLater.workflowStatuses.includes('needs_teacher_confirmation'));
+
+const strongLater = pairWith(mkRec('pp2-strong', '2026-12-07T15:40:00Z', cand(90, true), 'strong_match'));
+assert.equal(strongLater.matchStatus, 'automatically_matched', 'auto-assignable later promoted');
+
+const strongAfterWeakEarlier = detectGrainTwoPartRecordingPairs({
+  recordings: [
+    mkRec('pp1-weak', '2026-12-07T15:00:00Z', cand(60, false)),
+    mkRec('pp2-strong2', '2026-12-07T15:40:00Z', cand(90, true), 'strong_match')
+  ],
+  lessons: [lesson], groups: [group], students: []
+}).find((r: any) => r.id === 'pp2-strong2') as any;
+assert.equal(strongAfterWeakEarlier.matchStatus, 'automatically_matched',
+  'promotion rests on the later candidate itself, not the earlier recording');
+
+const conflictLater = pairWith(mkRec('pp2-conflict', '2026-12-07T15:40:00Z',
+  cand(90, true, { zoomLinkStatus: 'mismatch', reasons: ['Conflicting identifiers detected'] }), 'strong_match'));
+assert.equal(conflictLater.matchStatus, 'needs_confirmation', 'conflicting later not promoted');
+
+const schedLater = pairWith(mkRec('pp2-sched', '2026-12-07T15:40:00Z',
+  cand(90, true, { scheduleChangedRequiresConfirmation: true }), 'strong_match'));
+assert.equal(schedLater.matchStatus, 'needs_confirmation', 'schedule-change later not promoted');
+
+const correctedLater = pairWith(mkRec('pp2-corrected', '2026-12-07T15:40:00Z',
+  cand(90, true, { reasons: ['Smart Group Learning: teacher previously corrected and reassigned this time slot to another group'] }), 'strong_match'));
+assert.equal(correctedLater.matchStatus, 'needs_confirmation', 'corrected-away later not promoted');
+
+const noTierLater = pairWith(mkRec('pp2-notier', '2026-12-07T15:40:00Z',
+  { ...cand(90, true), matchTier: 'date_and_session' }, 'strong_match'));
+assert.equal(noTierLater.matchStatus, 'needs_confirmation', 'non-identifier later not promoted');
+
+// Existing confirmed Part 1 in grainMeta: same gate for a lone Part 2.
+const lessonWithPart1: any = {
+  ...lesson,
+  grainMeta: { recordingId: 'pp1', startTimestamp: '2026-12-07T15:00:00Z' }
+};
+const loneWeak = detectGrainTwoPartRecordingPairs({
+  recordings: [mkRec('pp2-lone-weak', '2026-12-07T15:40:00Z', cand(60, false))],
+  lessons: [lessonWithPart1], groups: [group], students: []
+}).find((r: any) => r.id === 'pp2-lone-weak') as any;
+assert.equal(loneWeak.matchStatus, 'needs_confirmation', 'lone weak part2 not promoted by confirmed part1');
+const loneStrong = detectGrainTwoPartRecordingPairs({
+  recordings: [mkRec('pp2-lone-strong', '2026-12-07T15:40:00Z', cand(90, true), 'strong_match')],
+  lessons: [lessonWithPart1], groups: [group], students: []
+}).find((r: any) => r.id === 'pp2-lone-strong') as any;
+assert.equal(loneStrong.matchStatus, 'automatically_matched', 'lone auto-assignable part2 promoted');
+ok('part2 promotion gated on later candidate auto-assignability');
 
 console.log(`review21GrainZoom PASS (${passed} groups)`);

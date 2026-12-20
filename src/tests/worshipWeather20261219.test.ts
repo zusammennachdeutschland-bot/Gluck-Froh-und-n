@@ -64,7 +64,7 @@ check('payload validation rejects implausible data, keeps range', () => {
   assert.equal(good?.todayMax, 20);
   assert.equal(parseWeather({ current: { temperature_2m: 999 } }, 'giza'), null);
   assert.equal(parseWeather(null, 'giza'), null);
-  assert.equal(weatherIsStale(good, 123 + 16 * 60000), true);
+  assert.equal(weatherIsStale(good, 123 + 31 * 60000), true); // 30min cache (small-safe-batch)
   assert.equal(weatherIsStale(good, 123 + 5 * 60000), false);
 });
 

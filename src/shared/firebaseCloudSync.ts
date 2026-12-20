@@ -1,4 +1,5 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
+import { dispatchIntegrationSyncChanged } from '../services/integrationSyncState';
 import {
   getAuth,
   GoogleAuthProvider,
@@ -498,6 +499,7 @@ export function setVercelPublicDomain(domainUrl: string): string {
   if (typeof window !== 'undefined') {
     try {
       localStorage.setItem(VERCEL_DOMAIN_STORAGE_KEY, clean);
+      dispatchIntegrationSyncChanged();
     } catch {
       // Ignore
     }

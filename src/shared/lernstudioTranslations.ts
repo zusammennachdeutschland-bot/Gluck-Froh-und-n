@@ -1570,13 +1570,16 @@ export function buildSelectableHomeworkSets(
   sets: readonly LernstudioSet[],
   contentSource: HomeworkContentSource
 ): LernstudioSet[] {
+  // Archived sets are never assignable as new homework, whatever the
+  // source (they stay readable for old assignments elsewhere).
+  const live = sets.filter((s) => s && !s.isArchived);
   if (contentSource === 'grammar') {
-    return sets.filter((s) => isGrammarSet(s) || hasGrammarContent(s));
+    return live.filter((s) => isGrammarSet(s) || hasGrammarContent(s));
   }
   // Vocab + mixed (the verb-library source shares this list, its dropdown is
   // hidden): every set except pure grammar lessons — i.e. vocab sets plus
   // pure verb-group sets.
-  return sets.filter((s) => !isPureGrammarSet(s) || isVerbGroupSet(s));
+  return live.filter((s) => !isPureGrammarSet(s) || isVerbGroupSet(s));
 }
 
 // Set-picker filters (online homework creation, LernstudioHomeworkModal):

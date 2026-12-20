@@ -30,6 +30,7 @@ import { fileURLToPath } from 'node:url';
 import { buildParentPortalSnapshotForStudent } from '../services/parentPortalSnapshotPublisher';
 import { computeTemplateGameAccuracy, decideTemplateGameEnd, isTemplateGamePassed, TEMPLATE_GAME_PASS_THRESHOLD } from '../shared/components/games/useTemplateGameQuestions';
 import { decideTicTacToeMatchPassed } from '../shared/components/games/LernstudioTicTacToeGame';
+import { decideUltimateTicTacToeMatchPassed } from '../shared/components/games/LernstudioUltimateTicTacToeGame';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 function localDateStr(d: Date): string {
@@ -132,6 +133,53 @@ export function runAuditGamesAttendanceFixesTests(): void {
     false,
     'M32: a draw vs AI never passes'
   );
+
+  // --- Ultimate TicTacToe mirrors the regular game: either PvP side
+  // passes at >= 60% (an O win used to show the victory screen with
+  // passed:false and no fanfare — screen/fanfare/payload disagreed).
+  assert.equal(
+    decideUltimateTicTacToeMatchPassed({ matchWinner: 'O', opponentMode: 'pvp', accuracy: 60 }),
+    true,
+    'Ultimate: O wins in PvP at 60% → pass (fanfare + payload agree with screen)'
+  );
+  assert.equal(
+    decideUltimateTicTacToeMatchPassed({ matchWinner: 'O', opponentMode: 'pvp', accuracy: 59 }),
+    false,
+    'Ultimate: O wins in PvP below 60% → no pass'
+  );
+  assert.equal(
+    decideUltimateTicTacToeMatchPassed({ matchWinner: 'X', opponentMode: 'pvp', accuracy: 60 }),
+    true,
+    'Ultimate: X wins in PvP at 60% → pass'
+  );
+  assert.equal(
+    decideUltimateTicTacToeMatchPassed({ matchWinner: 'O', opponentMode: 'ai', accuracy: 100 }),
+    false,
+    'Ultimate: O wins vs AI even at 100% → no pass'
+  );
+  assert.equal(
+    decideUltimateTicTacToeMatchPassed({ matchWinner: 'X', opponentMode: 'ai', accuracy: 60 }),
+    true,
+    'Ultimate: X wins vs AI at 60% → pass'
+  );
+  assert.equal(
+    decideUltimateTicTacToeMatchPassed({ matchWinner: 'draw', opponentMode: 'pvp', accuracy: 90 }),
+    true,
+    'Ultimate: PvP draw at >=60% passes, mirroring regular TicTacToe'
+  );
+  assert.equal(
+    decideUltimateTicTacToeMatchPassed({ matchWinner: 'draw', opponentMode: 'ai', accuracy: 90 }),
+    false,
+    'Ultimate: draw vs AI never passes'
+  );
+  {
+    // One decision feeds screen + fanfare + payload in the component.
+    const ult = fs.readFileSync('src/shared/components/games/LernstudioUltimateTicTacToeGame.tsx', 'utf8');
+    assert.match(ult, /const matchPassed = decideUltimateTicTacToeMatchPassed\(\{/);
+    assert.match(ult, /setMatchVictory\(matchPassed && sim\.macroOutcome\.winner !== 'draw'\)/);
+    assert.match(ult, /if \(matchPassed\) \{\s*playGameSfx\('fanfare_victory'\)/);
+    assert.match(ult, /passed: matchPassed,/);
+  }
 
   // --- L17 (2026-12-06): GameRunner plays the victory fanfare only on a
   // real pass. No DOM harness exists, so this is a structural pin on the

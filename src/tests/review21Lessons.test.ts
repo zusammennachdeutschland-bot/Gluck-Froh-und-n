@@ -28,7 +28,8 @@ const today = '2026-12-19';
 
 check('missing standing: 12h slot time heals the 17:00 slot, not 05:00', () => {
   const group: any = { id: 'g1', name: 'G1', status: 'active', schedules: [{ day: 'Saturday', time: '5:00 PM' }] };
-  const missing = findMissingStandingLessons([group], [], { today, horizonDays: 0 });
+  // Review22 P1: regeneration needs automatic-deletion evidence.
+  const missing = findMissingStandingLessons([group], [], { today, horizonDays: 0, automaticDeletedIds: new Set(['l_auto_g1_2026-12-19_1700']) });
   assert.equal(missing.length, 1);
   assert.equal(missing[0].time, '17:00');
   assert.equal(missing[0].lessonId, 'l_auto_g1_2026-12-19_1700');
@@ -44,7 +45,8 @@ check('missing standing: deleted cancelled row stays handled, duplicate slots he
   };
   const cancelledDeleted: any = { id: 'lc', groupId: 'g1', date: today, time: '17:00', status: 'cancelled', deleted: true };
   assert.equal(findMissingStandingLessons([group], [cancelledDeleted], { today, horizonDays: 0 }).length, 0);
-  assert.equal(findMissingStandingLessons([group], [], { today, horizonDays: 0 }).length, 1);
+  assert.equal(findMissingStandingLessons([group], [], { today, horizonDays: 0 }).length, 0, 'no evidence: no regenerate');
+  assert.equal(findMissingStandingLessons([group], [], { today, horizonDays: 0, automaticDeletedIds: new Set(['l_auto_g1_2026-12-19_1700']) }).length, 1, 'duplicate slots heal once');
   // Invalid horizon/today never produce NaN dates.
   assert.equal(findMissingStandingLessons([group], [], { today: 'junk', horizonDays: -3 }).length >= 0, true);
 });

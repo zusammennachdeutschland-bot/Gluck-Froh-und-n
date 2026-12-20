@@ -74,6 +74,27 @@ const POSITIONAL_WEIGHTS = [3, 2, 3, 2, 4, 2, 3, 2, 3];
 const STORAGE_KEY = 'gluck_lernstudio_ultimate_xo_v1';
 
 /**
+ * Shared games rule (mirrors decideTicTacToeMatchPassed in the regular
+ * TicTacToe): victory/pass only at >= 60% accuracy, and in PvP EITHER
+ * side's win passes (a PvP draw at >= 60% passes too, win condition
+ * unchanged) — vs AI only an X win passes. One decision feeds the
+ * victory screen, the fanfare and the completion payload, so an O win
+ * in PvP can no longer show the victory screen with passed:false and
+ * no fanfare.
+ */
+export function decideUltimateTicTacToeMatchPassed(args: {
+  matchWinner: Player | 'draw' | null;
+  opponentMode: OpponentMode;
+  accuracy: number;
+}): boolean {
+  return (
+    decideTemplateGameEnd(args.accuracy).passed &&
+    (args.matchWinner === 'X' ||
+      (args.opponentMode === 'pvp' && args.matchWinner !== null))
+  );
+}
+
+/**
  * Pure helper: checks if a 3x3 array has a winner or is a draw
  */
 export function evaluateGrid3x3(
@@ -682,19 +703,22 @@ export const LernstudioUltimateTicTacToeGame: React.FC<Props> = ({
         setMacroWinningLine(sim.macroOutcome.line);
 
         // N20 (third pass): the shared games rule — victory only at >= 60%
-        // accuracy. `passed` is accuracy-gated AND requires an X win, so a
-        // draw never passes; the fanfare/celebration follow the same
-        // decision. P1-1 (re-review 2026-12-01): 0 vocab attempts is 0%
+        // accuracy. `passed` mirrors regular TicTacToe: either PvP side
+        // (or X vs AI) at >= 60%; the victory screen and the
+        // fanfare/celebration follow the same decision, so screen,
+        // fanfare and payload always agree. P1-1 (re-review 2026-12-01): 0 vocab attempts is 0%
         // accuracy, never 100% — a match won without answering any vocab
         // question must not report 100%.
         const attempts = Math.max(1, vocabTotalRef.current);
         const acc = vocabTotalRef.current > 0 ? Math.round((vocabCorrectRef.current / attempts) * 100) : 0;
-        const matchPassed = decideTemplateGameEnd(acc).passed && sim.macroOutcome.winner === 'X';
-        setMatchVictory(
-          decideTemplateGameEnd(acc).showVictory &&
-            (sim.macroOutcome.winner === 'X' ||
-              (opponentMode === 'pvp' && sim.macroOutcome.winner === 'O'))
-        );
+        const matchPassed = decideUltimateTicTacToeMatchPassed({
+          matchWinner: sim.macroOutcome.winner,
+          opponentMode,
+          accuracy: acc,
+        });
+        // Trophy/victory screen on a real pass with an actual winner
+        // (a passing PvP draw keeps the factual result, like regular).
+        setMatchVictory(matchPassed && sim.macroOutcome.winner !== 'draw');
 
         if (sim.macroOutcome.winner === 'X' || sim.macroOutcome.winner === 'O') {
           const w = sim.macroOutcome.winner;

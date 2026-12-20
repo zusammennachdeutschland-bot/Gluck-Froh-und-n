@@ -74,8 +74,9 @@ assert.ok(
   'downgrade prune runs before the verified-ready short-circuit, so the check reaches up-to-date',
 );
 assert.ok(
-  initBody.includes("setOtaState({ phase: manifest.version === running ? 'up-to-date'"),
-  'manifest naming the running version reports up-to-date (no download)',
+  initBody.includes('isOtaUpToDateVerdictTrusted(manifest, fetched.source, running')
+    && initBody.includes("setOtaState({ phase: 'up-to-date', version: running"),
+  'trusted manifest naming the running version reports up-to-date (no download); stale/malformed copies cannot',
 );
 
 // 3. Card clears the stale "old bundle removed" line once the fresh

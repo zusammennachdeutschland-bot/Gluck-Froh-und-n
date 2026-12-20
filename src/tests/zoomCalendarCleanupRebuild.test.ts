@@ -20,6 +20,7 @@ import {
   __setCleanupStorageAdapterForTesting,
   __simulateCleanupProcessDeathForTesting,
   executeZoomCalendarCleanupRebuild,
+  selectBlockingRemainingZoomMeetings,
   loadCleanupRebuildOperation,
   loadCleanupRecoverySnapshots,
   previewZoomCalendarCleanupRebuild
@@ -732,7 +733,9 @@ async function runTests() {
   }
 
   // ==========================================================================
-  // TEST 6: Live meeting skipped & refuses to mark cleanup complete while old meeting remains
+  // TEST 6: Live UNASSOCIATED meeting is kept (never deleted) and does
+  // NOT block cleanup/rebuild; only planned deletions + live
+  // ASSOCIATED meetings block (unit cases at the end of this file).
   // ==========================================================================
   {
     __resetZoomServiceMemoryForTesting();
@@ -772,13 +775,20 @@ async function runTests() {
         zoomState.delete(id);
         return makeFakeResponse(200, { ok: true, deleted: true, zoomMeetingId: id });
       }
+      if (url === '/api/zoom/meetings/create' && method === 'POST') {
+        const body = JSON.parse(String(init?.body || '{}'));
+        const id = String(90000000000 + zoomState.size);
+        const joinUrl = `https://zoom.us/j/${id}`;
+        zoomState.set(id, { id, topic: body.topic, type: 8, join_url: joinUrl });
+        return makeFakeResponse(200, { ok: true, zoomMeetingId: id, joinUrl, topic: body.topic, timezone: body.timezone });
+      }
       return makeFakeResponse(404, {});
     });
 
     const groups = makeTestGroups();
-    // BUG-14: '33300011101' must be an app-associated meeting for this test's
-    // intent (an old meeting that gets deleted while a live one blocks
-    // completion) — unassociated external meetings are now kept, not deleted.
+    // BUG-14: '33300011101' is app-associated (planned deletion);
+    // '33300011102' is live but UNassociated — kept, never deleted,
+    // and (Review22) it must not block cleanup/rebuild.
     const associatedRecords = [
       {
         sessionId: 'seed_sess_1',
@@ -811,15 +821,15 @@ async function runTests() {
       retryDelayMs: 0
     });
 
-    assert.equal(deletedZoomIds.includes('33300011102'), false, 'Live meeting MUST NOT be deleted');
+    assert.equal(deletedZoomIds.includes('33300011102'), false, 'Live unassociated meeting MUST NOT be deleted');
     assert.equal(deletedZoomIds.includes('33300011101'), true);
-    assert.equal(exec.ok, false);
-    assert.notEqual(exec.operation.state, 'completed', 'Must REFUSE to mark completed while live/old meeting remains');
-    assert.equal(exec.operation.state, 'completed_with_errors');
-    assert.equal(exec.operation.obsoleteReferencesCleared, false, 'Must NOT clear obsolete refs before old meetings verified empty');
-    assert.equal(exec.operation.report.verificationPassed, false);
+    assert.equal(zoomState.has('33300011102'), true, 'Live unassociated meeting is kept');
+    assert.equal(exec.ok, true, `kept live meeting must not block, got ${exec.operation.state} ${JSON.stringify(exec.operation.report.remainingProblems)}`);
+    assert.equal(exec.operation.state, 'completed');
+    assert.equal(exec.operation.obsoleteReferencesCleared, true);
+    assert.equal(exec.operation.report.verificationPassed, true);
     passed++;
-    console.log('✓ Test 6: Skips live meetings & refuses to mark complete while an old meeting remains');
+    console.log('✓ Test 6: Live unassociated meeting kept, cleanup/rebuild completes');
   }
 
   // ==========================================================================
@@ -1294,6 +1304,38 @@ async function runTests() {
 
     passed++;
     console.log('✓ Test 9: Clean Only (no rebuild) deletes Zoom & linked Calendar, preserves Grain history & unrelated events, creates 0 meetings');
+  }
+
+  // Review22: blocking set = planned deletions remaining + live
+  // associated only. Unassociated/new/kept/excluded never block.
+  {
+    const entry = (meetingId: string, status: string, extra: any = {}) => ({
+      meetingId, topic: meetingId, type: 8, isRecurring: true, joinUrl: '', isLive: false,
+      status, attempts: 0, ...extra
+    }) as any;
+    const deletions = [
+      entry('planned-pending', 'pending', { associatedGroupId: 'g1', associationSource: 'active_session' }),
+      entry('planned-failed', 'failed', { associatedGroupId: 'g1', associationSource: 'active_session' }),
+      entry('planned-succeeded-remains', 'succeeded', { associatedGroupId: 'g1', associationSource: 'active_session' }),
+      entry('live-associated', 'skipped_live', { isLive: true, associatedGroupId: 'g1', associationSource: 'active_session' }),
+      entry('live-unassociated', 'skipped_kept', { isLive: true, associationSource: 'unreferenced_external_or_manual' }),
+      entry('live-excluded', 'skipped_excluded', { isLive: true, associatedGroupId: 'g1', associationSource: 'active_session' }),
+      entry('kept-external', 'skipped_kept', { associationSource: 'unreferenced_external_or_manual' })
+    ];
+    const meetings = [
+      ...deletions.map((z: any) => ({ id: z.meetingId, isLive: z.isLive })),
+      { id: 'brand-new', isLive: false },
+      { id: 'brand-new-live', isLive: true },
+      { id: 'newly-created', isLive: false }
+    ];
+    const blocking = selectBlockingRemainingZoomMeetings(
+      meetings, deletions, new Set(['newly-created'])
+    ).map((m) => m.id);
+    assert.deepEqual(blocking.sort(), [
+      'live-associated', 'planned-failed', 'planned-pending', 'planned-succeeded-remains'
+    ], 'only planned-remaining + live associated block; unassociated/new/kept/excluded are kept');
+    passed++;
+    console.log('✓ Review22: cleanup blocking set excludes unassociated/new/kept meetings');
   }
 
   // Cleanup test hooks

@@ -85,10 +85,13 @@ assert.equal(missing.length,1,'no-audit standing deletion restored on pull');
 // Cancelled stays handled.
 missing=findMissingStandingLessons([judy22],[{...deletedJudy,deleted:false,status:'cancelled'}],{today,horizonDays:0});
 assert.equal(missing.length,0,'cancelled stays');
-// No row regenerates; deliberate purge blocks; automatic purge regenerates.
-assert.equal(findMissingStandingLessons([judy22],[],{today,horizonDays:0})[0].action,'regenerate');
-assert.equal(findMissingStandingLessons([judy22],[],{today,horizonDays:0,purgedLessonIds:new Set([deletedJudy.id])}).length,1,'purged standing slot regenerates on pull');
-assert.equal(findMissingStandingLessons([judy22],[],{today,horizonDays:0,purgedLessonIds:new Set([deletedJudy.id]),automaticDeletedIds:new Set([deletedJudy.id])}).length,1);
+// Review22 P1: no row regenerates ONLY on automatic-deletion audit
+// evidence; no evidence and permanent purge never resurrect.
+assert.equal(findMissingStandingLessons([judy22],[],{today,horizonDays:0}).length,0,'no row + no evidence: no regenerate');
+assert.equal(findMissingStandingLessons([judy22],[],{today,horizonDays:0,automaticDeletedIds:new Set([deletedJudy.id])})[0].action,'regenerate','automatic evidence regenerates');
+assert.equal(findMissingStandingLessons([judy22],[],{today,horizonDays:0,purgedLessonIds:new Set([deletedJudy.id])}).length,0,'purged standing slot never regenerates');
+assert.equal(findMissingStandingLessons([judy22],[],{today,horizonDays:0,purgedLessonIds:new Set([deletedJudy.id]),automaticDeletedIds:new Set([deletedJudy.id])}).length,0,'purge beats automatic evidence');
+assert.equal(findMissingStandingLessons([judy22],[deletedJudy],{today,horizonDays:0,teacherDeletedIds:new Set([deletedJudy.id])}).length,0,'teacher delete never restores');
 const appSrc=readFileSync(new URL('../context/AppContext.tsx',import.meta.url),'utf8');
 assert.ok(appSrc.includes('findMissingStandingLessons(groups, prev'),'refresh scans standing slots');
 assert.ok(appSrc.includes("'pull-refresh-restored'"),'restore audited');

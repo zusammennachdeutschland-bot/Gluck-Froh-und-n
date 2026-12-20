@@ -80,7 +80,9 @@ import type { LessonCycleOptions, LessonCycleResolution } from '../utils/lessonU
 import { countStudentAttendanceForCertificate } from '../utils/certificateUtils';
 import type { CertificateRecord } from '../types';
 import type { AdvanceFifoAllocationInput, AdvanceFifoAllocationResult, DuePaymentCycle } from '../utils/paymentUtils';
-import type { HomeworkAssignment, HomeworkContentSource, HomeworkQuestionType, HomeworkSubmission } from '../shared/homeworkTypes';
+import { DEFAULT_HOMEWORK_QUESTION_TYPES, GRAMMAR_HOMEWORK_QUESTION_TYPES, VERB_HOMEWORK_QUESTION_TYPES, type HomeworkAssignment, type HomeworkContentSource, type HomeworkQuestionType, type HomeworkSubmission } from '../shared/homeworkTypes';
+import { resolveVerbsFromSelection, verbEntryToLernstudioItem } from '../shared/verbEngine';
+import { getGrammarLessonExercises, stripHeavyGrammarMediaForSync } from '../shared/grammarEngine';
 import type { LernstudioItem, LernstudioSet, LernstudioSetKind } from '../types/lernstudio';
 import type { PendingDispatchMessage } from '../utils/whatsappQueueUtils';
 import { getFamilyStudentIds, type ParentPortalTokenDoc } from '../shared/parentPortalToken';
@@ -1587,18 +1589,27 @@ async function execCreateHomework(
   // deadline = 00:00 on the due day, so the server refused solving on
   // that very day while the teacher's app showed it as open. A deadline
   // is set from the app only, where the teacher sees it.
-  if (payload.dueDate) {
+  // Boody runs INSIDE the app (inApp) — Abdo sees the due date on the
+  // confirmation card, so a deadline he said is honoured (date-only,
+  // local end-of-day, same convention as the homework modal).
+  if (payload.dueDate && !payload.inApp) {
     return fail('الواجب من MCP يُنشأ بدون ميعاد تسليم — حدّد الميعاد من التطبيق إن أردت.');
+  }
+  if (payload.dueDate && !isValidDateStr(payload.dueDate)) {
+    return fail('ميعاد تسليم الواجب غير صحيح — استخدم صيغة YYYY-MM-DD.');
   }
   // G2/G3 — vocab/mixed only: grammar sets need grammarContent +
   // selectedGrammarExerciseIds and verb sets need verbSnapshot +
   // selectedVerbIds, which this command cannot build — without them the
   // player yields a 0-question homework or a plain vocab quiz.
   const contentSource = mapSetKindToContentSource(set.setKind);
-  if (contentSource === 'grammar') {
+  // Grammar/verb homework needs the full snapshot (exercises /
+  // verbSnapshot) the modal builds — Boody (inApp) builds it here;
+  // MCP keeps refusing instead of minting a 0-question homework.
+  if (!payload.inApp && contentSource === 'grammar') {
     return fail(`السيت «${set.title}» سيت قواعد — واجبات القواعد تُنشأ من التطبيق فقط.`);
   }
-  if (contentSource === 'verb') {
+  if (!payload.inApp && contentSource === 'verb') {
     return fail(`السيت «${set.title}» سيت أفعال — واجبات الأفعال تُنشأ من التطبيق فقط.`);
   }
   const { audience, error } = resolveHomeworkAudience(ctx, payload.groupId, payload.studentIds);
@@ -1632,15 +1643,45 @@ async function execCreateHomework(
     }
   }
   const ids = services.createHomeworkIds();
-  const items = Array.isArray(set.items) ? set.items : [];
+  const vocabItems = contentSource === 'grammar' || contentSource === 'verb'
+    ? [] : (Array.isArray(set.items) ? set.items : []);
+  // Verb stage (verb/mixed): resolve the set's verbs, A2 cap like the modal.
+  const verbs = (contentSource === 'verb' || contentSource === 'mixed')
+    ? resolveVerbsFromSelection({ verbIds: (set as any).verbIds || [], groupIds: [set.id] })
+        .filter((v) => v.level === 'A1' || v.level === 'A2')
+    : [];
+  const verbItems = verbs.map((v) => verbEntryToLernstudioItem(v, { compact: verbs.length > 180 }));
+  const items = contentSource === 'verb' ? verbItems : [...vocabItems, ...verbItems];
+  // Grammar stage (grammar/mixed): only the set's real exercises.
+  const grammarExercises = (contentSource === 'grammar' || contentSource === 'mixed')
+    ? getGrammarLessonExercises(set as any) : [];
+  if (contentSource === 'grammar' && grammarExercises.length === 0) {
+    return fail(`السيت «${set.title}» لا يحتوي على تمارين قواعد صالحة — لا يمكن إنشاء واجب بلا أسئلة.`);
+  }
+  if (contentSource === 'verb' && verbs.length === 0) {
+    return fail(`السيت «${set.title}» لا يحتوي على أفعال صالحة — لا يمكن إنشاء واجب بلا أسئلة.`);
+  }
   // A 0-item set would create a 0-question homework, which the app itself
   // refuses to create.
-  if (items.length === 0) {
+  if (items.length === 0 && grammarExercises.length === 0) {
     return fail(`السيت «${set.title}» فارغ — لا يمكن إنشاء واجب بلا أسئلة.`);
   }
-  // G4 — the question count is the app's own total across the default
-  // question types (words × types), not the item count.
-  const totalQ = services.calculateTotalHomeworkQuestions(items.length);
+  const questionTypes = contentSource === 'grammar'
+    ? [...GRAMMAR_HOMEWORK_QUESTION_TYPES]
+    : verbs.length > 0
+      ? [...VERB_HOMEWORK_QUESTION_TYPES, ...(grammarExercises.length ? GRAMMAR_HOMEWORK_QUESTION_TYPES : [])]
+      : [...DEFAULT_HOMEWORK_QUESTION_TYPES, ...(grammarExercises.length ? GRAMMAR_HOMEWORK_QUESTION_TYPES : [])];
+  // G4 — the question count is the app's own total across the question
+  // types, not the item count.
+  const totalQ = services.calculateTotalHomeworkQuestions(
+    vocabItems.length, questionTypes, undefined, verbs.length, grammarExercises.length);
+  if (totalQ === 0) {
+    return fail(`السيت «${set.title}» لا ينتج أسئلة — لا يمكن إنشاء واجب بلا أسئلة.`);
+  }
+  const strippedSet = stripHeavyGrammarMediaForSync(set as any);
+  const grammarSnapshot = grammarExercises.length && strippedSet?.grammarContent
+    ? { ...strippedSet.grammarContent, exercises: JSON.parse(JSON.stringify(grammarExercises)) }
+    : undefined;
   const assignment: HomeworkAssignment & { createdByCommandId?: string } = {
     id: ids.id,
     shortId: ids.shortId,
@@ -1657,9 +1698,22 @@ async function execCreateHomework(
       category: set.category || set.topic || '',
       ...(set.setKind ? { setKind: set.setKind } : {}),
       ...(set.level ? { level: set.level } : {}),
+      ...(verbs.length ? { verbIds: verbs.map((v) => v.id) } : {}),
+      ...(grammarSnapshot ? { grammarContent: grammarSnapshot } : {}),
       items,
     },
     selectedItemIds: items.map((it) => it.id),
+    ...(verbs.length ? {
+      selectedVerbIds: verbs.map((v) => v.id),
+      verbSnapshot: JSON.parse(JSON.stringify(verbs)),
+      verbSubjectPoolMode: 'pronouns_and_names' as const,
+    } : {}),
+    ...(grammarExercises.length ? {
+      selectedGrammarExerciseIds: grammarExercises.map((ex) => ex.id),
+      includeGrammarStudy: true,
+    } : {}),
+    questionTypes,
+    ...(payload.dueDate ? { deadline: payload.dueDate, dueDate: payload.dueDate } : {}),
     allowedGameModes: ['classic_quiz'],
     questionCount: totalQ,
     targetQuestionCount: totalQ,

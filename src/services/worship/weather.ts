@@ -6,11 +6,19 @@
  * current conditions + today's range are requested, every field is
  * range-validated before use, the request times out, and the last
  * good result is cached per city so the card still reads offline.
- * Refresh cadence mirrors er4: every 15 minutes while visible.
+ * Refresh every 30 minutes while visible; attribution shown on
+ * the card (Open-Meteo data, CC BY 4.0).
  */
 import type { EgyptianCity } from './prayerTimes';
 
-export const WEATHER_REFRESH_MS = 15 * 60 * 1000;
+// 30min (was 15): Open-Meteo's free API is non-commercial-use
+// terms; cache hard and attribute (small-safe-batch 2026-12-20).
+export const WEATHER_REFRESH_MS = 30 * 60 * 1000;
+export const OPEN_METEO_ATTRIBUTION = {
+  label: 'Open-Meteo',
+  url: 'https://open-meteo.com/',
+  license: 'CC BY 4.0',
+} as const;
 const CACHE_PREFIX = 'dl_worship_weather_v1_';
 
 export type WeatherKind =

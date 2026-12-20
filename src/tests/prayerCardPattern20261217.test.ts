@@ -98,13 +98,16 @@ check('cloud layers bleed past both edges beyond drift range', () => {
 
 // --- 2026-12-19 dark theme: card turned white with white text
 // (white accent --primary mixed toward white). Dark scenes must mix
-// toward black, and the prayed check must use --primary-fg.
+// toward black, and the prayed check must be a dark theme shade on
+// its white circle (--primary-fg is white on most accents, so the old
+// pin was white-on-white; 55% primary toward black reads on white).
 check('dark scenes mix toward black, never white', () => {
   for (const scene of ['sunny', 'day', 'cloudy', 'rain', 'night', 'snow']) {
     assert.match(css, new RegExp(`\\.dark \\.wx-scene-${scene} \\{[^}]*color-mix\\(in srgb, var\\(--primary\\) [0-9]+%, #`));
     assert.doesNotMatch(css, new RegExp(`\\.dark \\.wx-scene-${scene} \\{[^}]*#fff`));
   }
-  assert.match(home, /text-\[color:var\(--primary-fg,black\)\]/);
+  assert.match(home, /color: 'color-mix\(in srgb, var\(--primary\) 55%, black\)'/);
+  assert.doesNotMatch(home, /text-\[color:var\(--primary-fg/);
   assert.match(css, /\.dark \.wx-cloud-soft \{ opacity: \.38; \}/);
 });
 console.log(`prayerCardPattern20261217 dark+natural: ${n} checks passed`);

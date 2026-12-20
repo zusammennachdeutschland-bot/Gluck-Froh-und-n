@@ -113,7 +113,7 @@ check('visual9 compound first name عبد الرحمن kept whole', () => {
 check('visual15 drawer name dir=auto; compact items, no scroll hint (Abdo 2026-12-18)', () => {
   assert.ok(header.includes('dir="auto" title={profile.displayName'));
   assert.ok(!header.includes('drawerCanScrollDown'));
-  assert.ok(header.includes('h-8 flex items-center justify-between'));
+  assert.ok(header.includes('min-h-[44px] flex items-center justify-between'));
 });
 
 const dock = read('src/components/BottomNav.tsx');
@@ -213,7 +213,7 @@ check('pass2 settings sticky no negative offset; duplicate overview grid gone', 
 });
 check('drawer compact, no chevron scroll cue (Abdo 2026-12-18)', () => {
   assert.ok(!header.includes('ChevronDown'));
-  assert.ok(header.includes('h-8 flex items-center justify-between'));
+  assert.ok(header.includes('min-h-[44px] flex items-center justify-between'));
 });
 const avail = read('src/components/AvailableTodayWidget.tsx');
 check('pass2 لا يوجد column wider, no mono Arabic', () => {

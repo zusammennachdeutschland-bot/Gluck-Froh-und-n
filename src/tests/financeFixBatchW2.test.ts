@@ -294,8 +294,13 @@ check('wiring M20: student deletion cancels future 1:1 lessons and soft-deletes 
   assert.ok(appContext.includes('cleanupDeletedStudentData([id])'), 'deleteStudent calls it');
 });
 
-check('wiring M21: session numbering anchors on the latest lesson, not the count', () => {
-  assert.ok(appContext.includes('sessionSequenceAnchor'), 'latest-lesson anchor');
+check('wiring M21: session numbering per-slot at own date, not count/latest anchor', () => {
+  // Superseded 2026-12-19 (cycleSessionNumberStable20261219): numbering
+  // from the latest far-future lesson (sessionSequenceAnchor) made cycle
+  // numbers move on their own; the generator now numbers each lesson at
+  // its own slot via assignSessionNumberForNewLesson.
+  assert.ok(!appContext.includes('sessionSequenceAnchor'), 'latest-lesson anchor removed by cycle fix');
+  assert.ok(appContext.includes('assignSessionNumberForNewLesson('), 'per-slot numbering wired');
   assert.ok(!appContext.includes('activeGroupLessonsCount'), 'count-based anchor gone');
 });
 

@@ -15,21 +15,40 @@ export interface MissingStandingLesson {
 /**
  * Pull-to-refresh heal (Judy 2026-12-18): a standing group slot in
  * the rolling horizon with NO live lesson on calendar/home.
- * Restore only with evidence the disappearance was automatic
- * (deletion-audit entry, restoredAt stamp, or deletion predating
- * the group's last schedule change). A deliberate teacher
- * delete/cancel/purge under the current schedule stays deleted.
- * No row at all regenerates unless a deliberate purge tombstone
- * (no automatic-audit evidence) covers the deterministic id.
+ *
+ * Review22 P1: the previous version restored/regenerated ANY missing
+ * standing slot, so a deliberate teacher delete (deleteLesson itself
+ * triggers a refresh), a reschedule's __slot_tombstone, and even a
+ * permanent purge all resurrected on the next pull. Now:
+ * - Restore a deleted row ONLY with automatic-deletion audit
+ *   evidence, or pre-audit (no audit entry at all for the row — the
+ *   Judy case: deleted before the audit existed / on another device,
+ *   with NO teacher-delete evidence). A teacher-delete audit entry
+ *   (teacherDeletedIds, latest reason per id) never restores.
+ * - Regenerate a missing row ONLY with automatic-deletion audit
+ *   evidence for the deterministic id. No row + no evidence is not
+ *   proof of an automatic disappearance (deliberate delete + trash
+ *   purge, or generation simply has not reached it) — never invent.
+ * - NEVER heal a slot covered by a __slot_tombstone (the lesson was
+ *   deliberately moved off this slot; restoring duplicates it at the
+ *   old time) or by a purge tombstone (permanent delete is final),
+ *   whatever the audit says.
+ * - A deleted CANCELLED row is a handled slot, never restored.
  */
 export function findMissingStandingLessons(
   groups: any[], lessons: any[],
-  opts: { today?: string; horizonDays?: number; purgedLessonIds?: Set<string>; automaticDeletedIds?: Set<string> } = {}
+  opts: {
+    today?: string; horizonDays?: number;
+    purgedLessonIds?: Set<string>;
+    automaticDeletedIds?: Set<string>;
+    teacherDeletedIds?: Set<string>;
+  } = {}
 ): MissingStandingLesson[] {
   const today = normalizeDateToISO(opts.today || '') || formatLocalDate();
   const horizon = Math.max(0, Math.floor(opts.horizonDays ?? 14) || 0);
   const purged = opts.purgedLessonIds || new Set<string>();
   const autoDeleted = opts.automaticDeletedIds || new Set<string>();
+  const teacherDeleted = opts.teacherDeletedIds || new Set<string>();
   const out: MissingStandingLesson[] = [];
   const bySlot = new Map<string, any[]>();
   for (const l of lessons || []) {
@@ -55,25 +74,46 @@ export function findMissingStandingLessons(
         const rows = bySlot.get(`${group.id}_${date}_${time}`) || [];
         if (rows.some(l => !l.deleted)) continue; // live incl. cancelled/completed: present/handled
         const lessonId = `l_auto_${group.id}_${date}_${time.replace(':', '')}`;
+        // Review22 P1: a slot tombstone means the teacher moved this
+        // occurrence off the slot (updateLesson/Boody reschedule) —
+        // the slot is deliberately empty. The tombstone row itself,
+        // or its purge record, blocks every heal action here.
+        if (rows.some(l => String(l.id || '').endsWith('__slot_tombstone'))) continue;
+        if (purged.has(`${lessonId}__slot_tombstone`)) continue;
+        // Permanent purge is final — never restore or regenerate,
+        // even with automatic-deletion audit evidence.
+        if (purged.has(lessonId)) continue;
+        // Any row at this slot carrying a purge tombstone or a
+        // teacher-delete audit entry makes the whole slot deliberate
+        // — an older duplicate row must not heal around it.
+        if (rows.some(l => purged.has(String(l.id)) || teacherDeleted.has(String(l.id)))) continue;
         // Review21: a deleted CANCELLED row is a handled slot, not a
-        // missing scheduled lesson — restoring it brought back a
-        // cancelled lesson that kept suppressing the slot while the
-        // heal toast claimed a scheduled lesson returned. Prefer a
-        // non-cancelled deleted row when both exist.
-        const deletedRow = rows.find(l => l.deleted && l.status !== 'cancelled');
-        if (!deletedRow && rows.some(l => l.deleted && l.status === 'cancelled')) continue;
-        if (deletedRow) {
-          // Abdo 2026-12-18: pull-refresh returns ANY standing-slot
-          // lesson missing from calendar/home (Judy/Yomna). Pre-audit
-          // automatic deletions look identical to deliberate ones;
-          // classifying them deliberate left Judy missing. Cancelled
-          // rows are live above and stay handled; a deleted standing
-          // lesson restores on explicit pull-refresh.
-          out.push({ group, date, time, action: 'restore', lessonId: deletedRow.id, existing: deletedRow, reason: 'standing-slot-missing' });
+        // missing scheduled lesson. Prefer a non-cancelled deleted
+        // row when both exist; tombstone rows never qualify.
+        const deletedRow = rows.find(l => l.deleted && l.status !== 'cancelled'
+          && !String(l.id || '').endsWith('__slot_tombstone')
+          && !purged.has(String(l.id))
+          && !teacherDeleted.has(String(l.id)));
+        if (!deletedRow) {
+          // Only cancelled / teacher-deleted / purged rows: handled
+          // or deliberate — stay deleted. (A teacher-deleted row
+          // also blocks regeneration under the deterministic id.)
+          if (rows.some(l => l.deleted)) continue;
+          // No row at all: regenerate ONLY on automatic-deletion
+          // audit evidence for this exact slot id, and never when
+          // the latest audit word on it is a teacher delete.
+          if (autoDeleted.has(lessonId) && !teacherDeleted.has(lessonId)) {
+            out.push({ group, date, time, action: 'regenerate', lessonId, reason: 'automatic-deletion-evidence' });
+          }
           continue;
         }
-        // Purged standing slot also regenerates on pull-refresh (above).
-        out.push({ group, date, time, action: 'regenerate', lessonId, reason: purged.has(lessonId) ? 'automatic-purge-evidence' : 'missing-row' });
+        // Restore: automatic-deletion evidence, or pre-audit (the
+        // row has no audit entry either way — Judy). Teacher-delete
+        // evidence was filtered out above.
+        const reason = autoDeleted.has(String(deletedRow.id)) || autoDeleted.has(lessonId)
+          ? 'automatic-deletion-evidence'
+          : 'pre-audit-standing-slot-missing';
+        out.push({ group, date, time, action: 'restore', lessonId: deletedRow.id, existing: deletedRow, reason });
       }
     }
   }

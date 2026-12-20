@@ -22,6 +22,7 @@ import {
   partitionStandardizedMirrorQueue,
   buildNonstandardIgnoredMirrorUpdate,
   applyStandardizedTitleGate,
+  runRemovedMirrorRetractionPass,
   buildPlaylistTitle,
   buildVideoTitle,
   buildVideoDescription,
@@ -693,6 +694,78 @@ async function runGrainYoutubeMirrorTests(): Promise<void> {
     });
     assert.deepEqual(again.queue, []);
     assert.equal(writes.length, writesBefore, 'already-ignored doc is not rewritten every run');
+  }
+
+
+  // --- Review22: provider-independent retraction pass ---
+  {
+    const docs: Record<string, any> = {
+      'rm-dm-only': { removed: true, providers: { dailymotion: { status: 'complete', videoId: 'dmvid1', url: 'https://www.dailymotion.com/video/dmvid1' } } },
+      'rm-yt-only': { removed: true, youtubeVideoId: 'ytvid12345', providers: { youtube: { status: 'complete', videoId: 'ytvid12345' } } },
+      'rm-both': { removed: true, providers: { youtube: { videoId: 'ytvid67890' }, dailymotion: { videoId: 'dmvid2' } } },
+      'rm-clean': { removed: true, providers: {} },
+      'live-one': { providers: { youtube: { videoId: 'ytlive1234' } } }
+    };
+    const deleted: string[] = [];
+    const entriesDeleted: string[] = [];
+    const pass = await runRemovedMirrorRetractionPass({
+      db: null, FieldValue: null,
+      recordings: Object.keys(docs).map((id) => ({ id, title: 'Monday - 17:00 - Group A', part: 1 })),
+      // Both creds exist; selected provider is irrelevant to the pass.
+      youtubeCredsPresent: true, dmCredsPresent: true,
+      getMirrorImpl: async (_db: any, id: string) => docs[id] || null,
+      createYoutubeClientImpl: async () => ({}),
+      deleteYoutubeVideoImpl: async (_yt: any, vid: string) => { deleted.push(`yt:${vid}`); return 'deleted'; },
+      deleteYoutubeEntryImpl: async (_db: any, _fv: any, id: string) => { entriesDeleted.push(`yt:${id}`); },
+      createDmClientImpl: () => ({}),
+      deleteDmVideoImpl: async (_c: any, vid: string) => { deleted.push(`dm:${vid}`); return 'deleted'; },
+      deleteDmEntryImpl: async (_db: any, _fv: any, id: string) => { entriesDeleted.push(`dm:${id}`); }
+    } as any);
+    assert.deepEqual(deleted.sort(), ['dm:dmvid1', 'dm:dmvid2', 'yt:ytvid12345', 'yt:ytvid67890'],
+      'non-selected provider artifacts are retracted too');
+    assert.deepEqual(entriesDeleted.sort(), ['dm:rm-both', 'dm:rm-dm-only', 'yt:rm-both', 'yt:rm-yt-only']);
+    assert.equal(pass.retracted, 4);
+    assert.equal(pass.failed, 0);
+    assert.deepEqual(pass.handledIds.sort(), ['rm-both', 'rm-clean', 'rm-dm-only', 'rm-yt-only'],
+      'removed handled; live recording left to the flows');
+    assert.equal(pass.outcomes['rm-dm-only'], 'removed');
+
+    // Missing creds defer (entry kept for a later run), never delete.
+    const deferredDeleted: string[] = [];
+    const deferredPass = await runRemovedMirrorRetractionPass({
+      db: null, FieldValue: null,
+      recordings: [{ id: 'rm-dm-only', title: 'x', part: 1 }],
+      youtubeCredsPresent: true, dmCredsPresent: false,
+      getMirrorImpl: async () => docs['rm-dm-only'],
+      deleteDmVideoImpl: async () => { deferredDeleted.push('dm'); return 'deleted'; },
+      deleteDmEntryImpl: async () => { deferredDeleted.push('entry'); }
+    } as any);
+    assert.equal(deferredPass.deferred, 1);
+    assert.equal(deferredPass.retracted, 0);
+    assert.deepEqual(deferredDeleted, [], 'no creds = no delete, entry kept');
+
+    // A delete failure counts failed and keeps the entry.
+    const failedEntries: string[] = [];
+    const failedPass = await runRemovedMirrorRetractionPass({
+      db: null, FieldValue: null,
+      recordings: [{ id: 'rm-yt-only', title: 'x', part: 1 }],
+      youtubeCredsPresent: true, dmCredsPresent: false,
+      getMirrorImpl: async () => docs['rm-yt-only'],
+      createYoutubeClientImpl: async () => ({}),
+      deleteYoutubeVideoImpl: async () => { throw new Error('boom'); },
+      deleteYoutubeEntryImpl: async () => { failedEntries.push('yt'); }
+    } as any);
+    assert.equal(failedPass.failed, 1);
+    assert.deepEqual(failedEntries, [], 'failed delete keeps the provider entry for retry');
+
+    // Seed: an OLD removed doc with a DM artifact still re-enters
+    // (retraction needs nothing from Grain).
+    const oldRemoved = selectSeededRecordings(
+      [{ id: 'seed-old-removed', data: { title: 'Monday - 17:00 - Group A', startDatetime: '2026-10-01T15:00:00+02:00', removed: true, providers: { dailymotion: { status: 'complete', videoId: 'dmold1' } } } }] as any,
+      { nowMs: Date.parse('2026-12-20T12:00:00Z') }
+    );
+    assert.deepEqual(oldRemoved.map((r: any) => r.id), ['seed-old-removed'],
+      'old removed-with-artifact doc seeds for retraction despite the 30-day cutoff');
   }
 
   // --- grainMirrorCommon re-exports: same functions, not copies ---

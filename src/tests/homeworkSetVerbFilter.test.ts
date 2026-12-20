@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   buildSelectableHomeworkSets,
   filterAndSortHomeworkSets,
@@ -242,5 +243,61 @@ assert.deepEqual(
   ['vgrp_modalverben', 'vgrp_starke_verben', 'vgrp_alte_verben'],
   'Verb filter must also work from the mixed source'
 );
+
+// Test 10: archived sets are never assignable as new homework, from any
+// source (vocab / grammar / mixed / verb filter), while live sets stay.
+const archivedVocab = makeSet({
+  id: 'set_archived_vocab',
+  title: 'مؤرشفة كلمات',
+  setKind: 'vocab',
+  isArchived: true,
+  items: [{ id: 'it_arch', german: 'Archiv', arabic: 'أرشيف' }],
+  createdAt: '2026-12-01T10:00:00.000Z'
+});
+const archivedGrammar = makeSet({
+  id: 'set_archived_grammar',
+  title: 'مؤرشفة قاعدة',
+  setKind: 'grammar',
+  isArchived: true,
+  grammarContent: { rules: ['Perfekt'] },
+  items: [{ id: 'it_arch_g', german: 'gemacht', arabic: 'عمل' }],
+  createdAt: '2026-12-01T10:00:00.000Z'
+});
+const archivedVerb = makeSet({
+  id: 'vgrp_archived_verben',
+  title: 'أفعال مؤرشفة',
+  setKind: 'verb_group',
+  isArchived: true,
+  verbIds: ['machen'],
+  items: [{ id: 'it_arch_v', german: 'machen', arabic: 'يعمل' }],
+  createdAt: '2026-12-01T10:00:00.000Z'
+});
+const withArchived = [...allSets, archivedVocab, archivedGrammar, archivedVerb];
+for (const source of ['vocab', 'grammar', 'mixed'] as const) {
+  const selectable = ids(buildSelectableHomeworkSets(withArchived, source));
+  assert.ok(!selectable.includes('set_archived_vocab'), `Archived vocab set must not be selectable (${source})`);
+  assert.ok(!selectable.includes('set_archived_grammar'), `Archived grammar set must not be selectable (${source})`);
+  assert.ok(!selectable.includes('vgrp_archived_verben'), `Archived verb set must not be selectable (${source})`);
+}
+assert.ok(
+  !ids(pick(withArchived, 'vocab', '', 'all')).some((id) => id.includes('archived')),
+  'Picker pipeline (search + kind filter) must never surface archived sets'
+);
+assert.ok(ids(buildSelectableHomeworkSets(withArchived, 'vocab')).includes('set_woerter_lektion1'),
+  'Live vocab sets stay selectable');
+assert.ok(ids(buildSelectableHomeworkSets(withArchived, 'grammar')).includes('set_grammatik_akkusativ'),
+  'Live grammar sets stay selectable');
+// Modal grammar/vocab lists carry the same guard (source pin: no DOM harness).
+{
+  const modal = readFileSync('src/shared/components/LernstudioHomeworkModal.tsx', 'utf8');
+  assert.match(modal, /sets\.filter\(\(s\) => !s\.isArchived && \(isGrammarSet\(s\) \|\| hasGrammarContent\(s\)\)\)/,
+    'Modal grammarSets excludes archived');
+  assert.match(modal, /sets\.filter\(\(s\) => !s\.isArchived && !isVerbGroupSet\(s\) && !isPureGrammarSet\(s\)\)/,
+    'Modal vocabSets excludes archived');
+  assert.match(modal, /extractVerbGroupsFromLernstudioSets\(sets\.filter\(\(s\) => !s\.isArchived\)\)/,
+    'Modal custom verb groups exclude archived verb sets');
+  assert.doesNotMatch(modal, /\|\| sets\[0\]/,
+    'Modal fallbacks must not resurrect an archived set via sets[0]');
+}
 
 console.log('✅ All Homework Set Verb Filter Unit Tests Passed Successfully!');
