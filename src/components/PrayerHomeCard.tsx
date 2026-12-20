@@ -103,7 +103,10 @@ export const weatherSceneFor = (
       return { scene: isDayNow ? 'day' : 'night', kind: weather.kind };
     case 'cloudy':
     case 'fog':
-      return { scene: 'cloudy', kind: weather.kind };
+      // Night cloud cover still shows the night sky (crescent + stars
+      // over the drifting clouds) — a flat dark 'cloudy' slab at 21:00
+      // read as a solid block with no sky at all (device 2026-12-20).
+      return { scene: isDayNow ? 'cloudy' : 'night', kind: weather.kind };
     case 'snow':
       return { scene: 'snow', kind: weather.kind };
     default:
@@ -419,17 +422,17 @@ export const PrayerHomeCard: React.FC = () => {
           }
         }}
         dir="rtl"
-        className="relative w-full min-h-[44px] text-start px-4 pt-2 pb-1.5 flex flex-col cursor-pointer select-none [-webkit-touch-callout:none] [text-shadow:0_1px_10px_rgba(0,0,0,.18)]"
+        className="relative w-full min-h-[44px] text-start px-4 pt-1.5 pb-1 flex flex-col cursor-pointer select-none [-webkit-touch-callout:none] [text-shadow:0_1px_10px_rgba(0,0,0,.18)]"
         // Pass4 P3-7: minute-granularity in the label (visual keeps seconds).
         aria-label={`${next.labelAr} · ${formatPrayerTimeAr(next.time)} · ${_t('بعد', 'in', 'in')} ${formatCountdownMinutes(next.msUntil)} · ${_t('صلوات اليوم', 'Prayers today', 'Gebete heute')} ${prayedCount}/5 · ${hijri.formattedAr} · ${gregorian} · ${weatherText} — ${_t('مواقيت الصلاة — دوسة طويلة لصفحة العبادة', 'Prayer times — long-press for worship page', 'Gebetszeiten — lang drücken für Gebetsseite')}`}
         title={_t('دوسة: باقي المواقيت · دوسة طويلة: صفحة العبادة', 'Tap: all prayer times · Long-press: worship page', 'Tippen: alle Gebetszeiten · Lang drücken: Gebetsseite')}
       >
         <span className="flex w-full items-start gap-2">
           <span className="shrink-0 min-w-[92px]">
-            <span className="block text-[19px] font-black leading-tight truncate">
+            <span className="block text-[18px] font-black leading-tight truncate">
               {next.labelAr}
             </span>
-            <span className="block text-[14px] font-semibold tabular-nums">
+            <span className="block text-[14px] font-semibold leading-tight tabular-nums">
               {formatPrayerTimeAr(next.time)}
             </span>
             <span className="mt-0.5 inline-flex items-center gap-1 text-[12.5px] font-bold tabular-nums opacity-95">
@@ -439,7 +442,7 @@ export const PrayerHomeCard: React.FC = () => {
           </span>
           <span aria-hidden="true" className="flex-1 min-w-0" />
           <span dir="ltr" className="shrink-0 text-left">
-            <span className="block text-[32px] font-extralight leading-none tracking-tight tabular-nums">
+            <span className="block text-[28px] font-extralight leading-none tracking-tight tabular-nums">
               {weather ? Math.round(weather.temperature) : '--'}
               <sup className="text-base font-light">°</sup>
             </span>
@@ -451,7 +454,7 @@ export const PrayerHomeCard: React.FC = () => {
             </span>
           </span>
         </span>
-        <span className="mt-1.5 flex w-full items-center justify-between gap-2.5 text-[12px] font-bold text-white [text-shadow:0_1px_6px_rgba(0,0,0,.45)]">
+        <span className="mt-1 flex w-full items-center justify-between gap-2.5 text-[12px] font-bold leading-tight text-white [text-shadow:0_1px_8px_rgba(0,0,0,.65)]">
           <span className="truncate">{gregorian}</span>
           <span className="shrink-0">{hijri.formattedAr}</span>
         </span>

@@ -256,16 +256,16 @@ html {
      cloud layers too — the dates sit on white cloud puffs, which
      washed them out when the scrim stayed under the clouds. */
   .wx-scene-sky::after { content: ''; position: absolute; inset: 0; z-index: 1;
-    background: linear-gradient(180deg, rgba(0,0,0,.36), rgba(0,0,0,.16) 46%, rgba(0,0,0,.40)); }
+    background: linear-gradient(180deg, rgba(0,0,0,.28), rgba(0,0,0,.08) 46%, rgba(0,0,0,.22)); }
   /* Light scenes keep the theme shade but no longer mix toward white/
      cream: those pale stops put white text at ~1.6-2.7:1. Every stop
      now mixes toward a deep slate/amber/black, so with the scrim the
      worst accent (lime/amber) still reads >= ~5.2:1 at the corners. */
   .wx-scene-sunny { background: linear-gradient(118deg, color-mix(in srgb, var(--primary) 58%, #b45309) 0%, color-mix(in srgb, var(--primary) 76%, #92400e) 38%, color-mix(in srgb, var(--primary) 92%, #000) 72%, color-mix(in srgb, var(--primary) 72%, #000) 100%); }
   .wx-scene-day { background: linear-gradient(118deg, color-mix(in srgb, var(--primary) 78%, #334155) 0%, color-mix(in srgb, var(--primary) 86%, #1e293b) 42%, color-mix(in srgb, var(--primary) 92%, #000) 78%, color-mix(in srgb, var(--primary) 78%, #000) 100%); }
-  .wx-scene-cloudy { background: linear-gradient(118deg, color-mix(in srgb, var(--primary) 48%, #8b939c) 0%, color-mix(in srgb, var(--primary) 66%, #6b7480) 52%, color-mix(in srgb, var(--primary) 78%, #000) 100%); }
+  .wx-scene-cloudy { background: linear-gradient(118deg, color-mix(in srgb, var(--primary) 42%, #a7b0b8) 0%, color-mix(in srgb, var(--primary) 62%, #6b7480) 52%, color-mix(in srgb, var(--primary) 78%, #000) 100%); }
   .wx-scene-rain { background: linear-gradient(118deg, color-mix(in srgb, var(--primary) 52%, #334155) 0%, color-mix(in srgb, var(--primary) 68%, #000) 55%, color-mix(in srgb, var(--primary) 48%, #000) 100%); }
-  .wx-scene-night { background: linear-gradient(118deg, color-mix(in srgb, var(--primary) 38%, #000) 0%, color-mix(in srgb, var(--primary) 58%, #000) 55%, color-mix(in srgb, var(--primary) 80%, #000) 100%); }
+  .wx-scene-night { background: linear-gradient(118deg, color-mix(in srgb, var(--primary) 34%, #334155) 0%, color-mix(in srgb, var(--primary) 52%, #000) 55%, color-mix(in srgb, var(--primary) 80%, #000) 100%); }
   .wx-scene-snow { background: linear-gradient(118deg, color-mix(in srgb, var(--primary) 72%, #64748b) 0%, color-mix(in srgb, var(--primary) 82%, #334155) 48%, color-mix(in srgb, var(--primary) 86%, #000) 100%); }
   /* Dark theme (device 2026-12-19): white/black accents set --primary
      to white in dark, so mixing it toward white turned the whole card
@@ -305,14 +305,14 @@ html {
   /* Natural clouds (Abdo 2026-12-19: ellipse layers looked artificial
      and clipped): blurred radial puffs along the bottom only, bleeding
      past both edges, no hard shapes anywhere. */
-  .wx-cloud-soft { position: absolute; left: -48px; right: -48px; bottom: -26px; height: 62px;
+  .wx-cloud-soft { position: absolute; left: -48px; right: -48px; bottom: -18px; height: 72px;
     filter: blur(13px); pointer-events: none;
     background:
-      radial-gradient(ellipse 150px 34px at 12% 78%, rgba(255,255,255,.50), transparent 70%),
-      radial-gradient(ellipse 190px 40px at 38% 88%, rgba(255,255,255,.42), transparent 70%),
-      radial-gradient(ellipse 170px 36px at 66% 80%, rgba(255,255,255,.48), transparent 70%),
-      radial-gradient(ellipse 200px 42px at 92% 90%, rgba(255,255,255,.40), transparent 70%); }
-  .wx-cloud-soft-2 { bottom: -34px; height: 54px; opacity: .75; filter: blur(17px); }
+      radial-gradient(ellipse 160px 38px at 10% 72%, rgba(255,255,255,.80), transparent 70%),
+      radial-gradient(ellipse 190px 40px at 38% 88%, rgba(255,255,255,.38), transparent 70%),
+      radial-gradient(ellipse 170px 36px at 66% 84%, rgba(255,255,255,.42), transparent 70%),
+      radial-gradient(ellipse 210px 44px at 94% 74%, rgba(255,255,255,.78), transparent 70%); }
+  .wx-cloud-soft-2 { bottom: -28px; height: 60px; opacity: .8; filter: blur(17px); }
   .dark .wx-cloud-soft { opacity: .38; }
   .dark .wx-cloud-soft-2 { opacity: .26; }
   @keyframes wxSceneRainFall { from { transform: translateY(0) rotate(14deg); } to { transform: translateY(190px) rotate(14deg); } }

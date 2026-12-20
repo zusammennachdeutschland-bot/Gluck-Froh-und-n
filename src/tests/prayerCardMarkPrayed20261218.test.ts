@@ -169,6 +169,10 @@ check('weather scene: day/night from current Cairo time, cache ages out >1h', ()
   // Partly-cloudy follows the clock, not the cached isDay flag.
   assert.equal(at('2026-12-20T21:00:00+02:00', { kind: 'partly-cloudy', isDay: true }).scene, 'night');
   assert.equal(at('2026-12-20T09:00:00+02:00', { kind: 'partly-cloudy', isDay: false }).scene, 'day');
+  // Cloudy/fog at night: night sky (crescent+stars over clouds), not a
+  // flat dark slab (device 2026-12-20 21:05, card read solid green).
+  assert.equal(at('2026-12-20T21:05:00+02:00', { kind: 'cloudy', isDay: false }).scene, 'night');
+  assert.equal(at('2026-12-20T10:00:00+02:00', { kind: 'cloudy', isDay: true }).scene, 'cloudy');
   // Afternoon clear still gets the sunny scene.
   assert.equal(at('2026-12-20T16:00:00+02:00', {}).scene, 'sunny');
   // Older than 1h: condition no longer drives the scene at all.
@@ -191,8 +195,8 @@ check('sky: light day/snow/sunny stops darkened, scrim strong + over clouds', ()
       `${scene} must not mix toward white/cream (white text was ~1.6-2.7:1)`);
     assert.match(line!, /color-mix\(in srgb, var\(--primary\)/, `${scene} stays theme-shade`);
   }
-  assert.match(css, /\.wx-scene-sky::after \{[^}]*z-index: 1;[^}]*rgba\(0,0,0,\.36\)[^}]*rgba\(0,0,0,\.40\)/,
-    'scrim strong at top/bottom rows and above the cloud layers');
+  assert.match(css, /\.wx-scene-sky::after \{[^}]*z-index: 1;[^}]*rgba\(0,0,0,\.28\)[^}]*rgba\(0,0,0,\.22\)/,
+    'scrim above the cloud layers but light enough that sky/clouds stay visible (2026-12-20 restore)');
   assert.match(card, /absolute inset-0 z-0 overflow-hidden/,
     'scene stacking context keeps the scrim under the card text');
 });

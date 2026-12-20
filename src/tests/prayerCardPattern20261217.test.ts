@@ -59,7 +59,7 @@ check('scene v2: sky gradients live in CSS, card TSX has no hex palette', () => 
 
 check('scene v2: white text on sky, big temp, dates on clouds', () => {
   assert.match(home, /text-white rounded-\[22px\]/);
-  assert.match(home, /text-\[32px\] font-extralight/);
+  assert.match(home, /text-\[28px\] font-extralight/); // shorter card restore 2026-12-20
   assert.match(home, /wx-cloud-layer-1/);
   assert.match(css, /\.wx-orb-sun/);
   assert.match(css, /\.wx-orb-moon::after/);
@@ -92,7 +92,7 @@ check('cloud layers bleed past both edges beyond drift range', () => {
   assert.match(css, /\.wx-cloud-soft \{[^}]*left: -48px; right: -48px/);
   assert.match(css, /filter: blur\(13px\)/);
   assert.doesNotMatch(home, /CLOUD_LAYERS|<ellipse/);
-  assert.match(home, /px-4 pt-2 pb-1\.5/);
+  assert.match(home, /px-4 pt-1\.5 pb-1 /); // shorter card restore 2026-12-20
 });
 
 
