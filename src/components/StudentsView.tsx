@@ -1,4 +1,6 @@
 import React, { useState, useMemo } from 'react';
+import { usePendingSub } from '../utils/pendingSub';
+import { TAB_SUBS } from '../utils/aiAssistant';
 import { useApp } from '../context/AppContext';
 import { Student, Group } from '../types';
 import { COURSE_LEVELS, SCHOOL_GRADES } from '../data/initialData';
@@ -48,6 +50,7 @@ export const StudentsView: React.FC = () => {
   
 
   const [activeSegment, setActiveSegment] = useState<'summary' | 'students' | 'groups' | 'archive'>('summary');
+  usePendingSub('students',(sub)=>setActiveSegment(sub as any),TAB_SUBS.students);
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedGrade, setSelectedGrade] = useState<string>('all');
   const [selectedMode, setSelectedMode] = useState<'all' | 'online' | 'offline'>('all');

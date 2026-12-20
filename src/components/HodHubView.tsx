@@ -1,4 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { usePendingSub } from '../utils/pendingSub';
+import { TAB_SUBS } from '../utils/aiAssistant';
 import { useApp } from '../context/AppContext';
 import { useLocalToast } from '../shared/useLocalToast';
 import { Users, Calendar, BookOpen, FileText, CheckCircle2, AlertTriangle, Clock, Plus, Trash2, Edit3, Send, Sparkles, Printer, Check, X, Shield, FileCheck, Layers, ChevronRight, RefreshCw, RotateCcw, Upload, Phone, MessageCircle, Copy, MapPin, Eye, Target, ClipboardList, Award, BarChart3, Download, Loader2, GraduationCap, Tag, CheckSquare, Square, Pin, Search, MessageSquare, AlertCircle, Bookmark, Coffee, Save } from 'lucide-react';
@@ -80,6 +82,7 @@ export const HodHubView: React.FC = () => {
   const activeDayKeys = getActiveSchoolDayKeys(schoolSettings);
 
   const [activeTab, setActiveTab] = useState<'overview' | 'timetables' | 'stage_managers' | 'plans' | 'term_visit_planner' | 'action_plans' | 'staff' | 'students' | 'complaints'>('overview');
+  usePendingSub('hod',(sub)=>setActiveTab(sub as any),TAB_SUBS.hod);
   const [isFabOpen, setIsFabOpen] = useState(false);
   const { toastMsg, showToast: triggerToast } = useLocalToast(3000); // pass8 P3-2
   const [activeLoadingAction, setActiveLoadingAction] = useState<{ id: string; type: 'download' | 'share' | 'save' } | null>(null);

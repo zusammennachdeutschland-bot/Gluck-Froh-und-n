@@ -73,6 +73,7 @@ import type { AttendanceStatus, FinanceAccount, FinanceTransaction, GradeLevel, 
 import { resolveFinanceAccountId, appendPaymentHistory } from './financeService';
 import type { BulkPublishResult } from '../shared/bulkPublish';
 import { getDayNumber, NUM_TO_SHORT_DAY, weekdayMoveDeltaDays, isDateMatchingGroupRecurrence, projectStandingGroupSlotsForDate, alignStudentRecurrenceForGroup, getGroupScheduleSlots, isPhantomLesson } from '../utils/scheduleUtils';
+import { isStudentMatchingLessonWeek } from '../utils/scheduleUtils';
 import { resolveActiveWeeklySessionForLesson } from '../services/zoomSessionStandardizer';
 import { isMeetGroup } from '../utils/groupPlatformUtils';
 import type { LessonCycleOptions, LessonCycleResolution } from '../utils/lessonUtils';
@@ -4209,14 +4210,19 @@ async function execCancelPendingCommand(
 /* Coverage expansion (audit gaps 1/2/3/5/7, 2026-12-04)              */
 /* ------------------------------------------------------------------ */
 
-/** The lesson's roster: active group members + the single student, if any. */
+/** The lesson's roster: active group members matching the lesson's
+ * recurrence week (biweekly parity) + already-marked students + the
+ * single student, if any — same rule as LessonControlModal. */
 function lessonRoster(ctx: TeacherCommandContext, lesson: Lesson): Student[] {
   const byId = new Map<string, Student>();
+  const marked = lesson.report?.studentAttendance || {};
   for (const s of ctx.students) {
     if (s.deleted || s.status === 'archived') continue;
-    if ((lesson.groupId && s.groupId === lesson.groupId) || (lesson.studentId && s.id === lesson.studentId)) {
-      byId.set(s.id, s);
-    }
+    const member = (lesson.groupId && s.groupId === lesson.groupId) || (lesson.studentId && s.id === lesson.studentId);
+    if (!member) continue;
+    if (marked[s.id] === undefined && lesson.date
+      && !isStudentMatchingLessonWeek(s.scheduleRecurrence, lesson.date)) continue;
+    byId.set(s.id, s);
   }
   return [...byId.values()];
 }
@@ -4235,6 +4241,13 @@ async function execCompleteLesson(
 ): Promise<TeacherCommandResult> {
   const lesson = findLesson(ctx, payload.lessonId);
   if (!lesson) return fail('الحصة غير موجودة.');
+  // Archived guard at the executor layer: archived = doesn't exist,
+  // its lessons never complete/report (and never stamp paid).
+  const lessonGroup = lesson.groupId ? ctx.groups.find((g) => g.id === lesson.groupId) : undefined;
+  const lessonStudent = lesson.studentId ? ctx.students.find((st) => st.id === lesson.studentId) : undefined;
+  if ((lessonGroup && (lessonGroup as any).status === 'archived')
+    || (lessonStudent && lessonStudent.status === 'archived'))
+    return fail('الحصة دي لطالب أو مجموعة مؤرشفة — لا يمكن حفظ تقريرها.');
   if (lesson.status === 'cancelled') return fail('لا يمكن إكمال حصة ملغاة — ألغِ الإلغاء من التطبيق أولاً إن كانت بالخطأ.');
   // Review20 pass3 core #2: a future lesson has not been taught — completing
   // it stamps offline students paid and books Finance income early.
@@ -4282,7 +4295,7 @@ async function execCompleteLesson(
     studentAttendance: fullMap,
     ...(Object.keys(performanceMap).length > 0 ? { studentPerformance: performanceMap } : {}),
     ...(taught ? { teacherNotes: taught, arabicTopicsExplained: taught } : {}),
-    ...(homework ? { homeworkDescription: homework, arabicHomeworkRequired: homework } : {}),
+    ...(homework ? { homeworkDescription: homework, arabicHomeworkRequired: homework, homeworkStatus: 'assigned' as const } : {}),
     ...(payload.recordingLink?.trim() ? { recordingLink: payload.recordingLink.trim() } : {}),
     savedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
   };

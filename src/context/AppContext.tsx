@@ -32,7 +32,7 @@ import { getGroupScheduleSlots, getDayNumber, isDateMatchingGroupRecurrence, get
 import { IMAGE_DECODE_MAX_EDGE_PX, IMAGE_DECODE_MAX_PIXELS, STUDENT_DOCUMENT_IMAGE_MAX_RAW_BYTES, isImageDimensionsTooLargeError, isStudentDocumentImageRawSizeValid } from '../utils/fileImportGuards';
 import { formatLocalDate, formatLocalTimeCompact, normalizeDateToISO, parseLocalDate } from '../utils/timeUtils';
 import { getPrunedLessonIds, addPrunedLessonIds, setPrunedLessonIds, PRUNED_LESSON_IDS_CHANGED_EVENT, executeLessonCleanup, analyzeLessonCleanup, formatLocalDateStr, LAST_CLEANUP_DATE_KEY, PRUNED_LESSONS_BACKUP_KEY, recordLastAutoCleanupSummary, repairFutureAutoLessonTombstones, repairFutureAutoLessonTombstonesFromStorage, isTombstonedLessonStillPrunable } from '../services/lessonCleanupService';
-import { isPendingStatus, areDuplicateLessons, deduplicateLessonList, deduplicateLessonsById, detectLostLessonSave, deduplicatePaymentsList, checkOverlap, checkOverlapIncludingSameGroup, isHistoricalOrLockedLesson, isSurvivingSameGroupLesson, isReplaceableStaleAutoLesson, groupScheduleChangedAt, isHandledLessonForSlotTimes, getGroupCycleInfo, calculateSequentialSessionNumber, resolveLessonCycleNumber, assignSessionNumberForNewLesson, buildGroupCycleAnchorFields, buildPreservedAnchorFieldsForBareStartingChange, compareLessonsChronologically, resequenceScheduledLessonsAfterChange, isGroupPerLesson, resolveDefaultGrade, shouldRetainLessonInActiveWindow, findInvalidBiweeklyAutoLessons, buildLessonSlotSet, buildBlockedLessonSlotSet, makeLessonSlotKey, normalizeTime, stripAbsentStudentGradesFromReport, isEffectivelyOfflineLesson, isSelectableGroup } from '../utils/lessonUtils';
+import { isPendingStatus, areDuplicateLessons, deduplicateLessonList, deduplicateLessonsById, detectLostLessonSave, deduplicatePaymentsList, checkOverlap, checkOverlapIncludingSameGroup, isHistoricalOrLockedLesson, isSurvivingSameGroupLesson, isReplaceableStaleAutoLesson, groupScheduleChangedAt, isHandledLessonForSlotTimes, getGroupCycleInfo, calculateSequentialSessionNumber, resolveLessonCycleNumber, assignSessionNumberForNewLesson, getLessonSessionNumber, buildGroupCycleAnchorFields, buildPreservedAnchorFieldsForBareStartingChange, compareLessonsChronologically, resequenceScheduledLessonsAfterChange, isGroupPerLesson, resolveDefaultGrade, shouldRetainLessonInActiveWindow, findInvalidBiweeklyAutoLessons, buildLessonSlotSet, buildBlockedLessonSlotSet, makeLessonSlotKey, normalizeTime, stripAbsentStudentGradesFromReport, isEffectivelyOfflineLesson, isSelectableGroup } from '../utils/lessonUtils';
 import { findDuplicateNameInGroup, findMoveDuplicateConflict, hasTrashBatchStamp, filterTrashBatch } from '../utils/studentGroupGuards';
 import { filterActiveLessonsList, mergeLessonListsMonotonically, normalizeStudentPaymentsForLesson } from '../services/lessonPersistenceEngine';
 // DIAG-FLIP (temporary): diagnostic logging for the lesson flip-back bug —
@@ -4447,7 +4447,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         if (!isDateMatchingGroupRecurrence(group.scheduleRecurrence, d)) continue;
         const dayNum = d.getDay();
 
-        const matchingSlots = slots.filter(s => getDayNumber(s.day) === dayNum);
+        const matchingSlots = slots.filter(s => getDayNumber(s.day) === dayNum)
+        .sort((a, b) => (normalizeTime(a.time) || '').localeCompare(normalizeTime(b.time) || ''));
         for (const matchingSlot of matchingSlots) {
           const dateStr = formatLocalDate(d);
           const sessionTime = normalizeTime(matchingSlot.time) || matchingSlot.time || '17:00'; // Review21: canonical time/id
@@ -9232,11 +9233,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       students
     });
     const isPerLesson = cycleRes.isPerLesson;
+    // Cycle-number stability (2026-12-19, Abdo: "رقم الحصة بتاعت السايكل
+    // بيتغير"): completing/saving a report keeps the lesson's STORED
+    // number. The chronological resolver (cycleRes) recomputes from the
+    // current list, so a cancel/delete/restore/backdated lesson before
+    // this one — or a pruned history — silently renumbered the lesson
+    // at save time whenever the caller passed no explicit number
+    // (ArabicParentReportModal, SessionHistoryView, StartLessonNow,
+    // MCP). Same stored-first rule as lessonPersistenceEngine; the
+    // resolver is only the fallback inside getLessonSessionNumber for
+    // a lesson with no stored number yet.
+    const storedSessionNumber = getLessonSessionNumber(targetLesson, fullLessonsForCycle, {
+      group: targetGroup,
+      student: targetStudentObj,
+      students
+    });
     const finalSessionNumber = isPerLesson
       ? 1
       : (sessionNumber !== undefined && sessionNumber > 0
           ? sessionNumber
-          : cycleRes.sessionNumber);
+          : storedSessionNumber);
     const updatedTotalSessions = isPerLesson ? 1 : (targetGroup?.sessionCount || packageCount || cycleRes.totalCycleSessions || 4);
 
     // If the teacher explicitly selected a different session number before saving the report,
@@ -9247,7 +9263,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       !isPerLesson &&
       sessionNumber !== undefined &&
       sessionNumber > 0 &&
-      sessionNumber !== cycleRes.sessionNumber
+      // Only an explicit change FROM the stored number re-anchors the
+      // group. Comparing against the chronological recomputation
+      // re-anchored on every save whose stored number legitimately
+      // differed from the recomputation, moving the anchor (and with
+      // it future projected/assigned numbers) without the teacher
+      // touching the number.
+      sessionNumber !== storedSessionNumber
     ) {
       const anchorFields = buildGroupCycleAnchorFields(targetLesson, finalSessionNumber, fullLessonsForCycle, {
         group: targetGroup,
@@ -10484,25 +10506,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       : lessons;
     const activeLessons = sourceLessons.filter(l => !l.deleted && l.status !== 'cancelled');
     const existingSlotSet = buildLessonSlotSet(activeLessons);
-    // M21 (2026-12-06): the session-number anchor is the LATEST lesson's
-    // sessionNumber, not the COUNT of lessons. Counting drifted whenever
-    // lessons were deleted or the cycle restarted: e.g. a group on session
-    // 3 of 4 with only 1 surviving lesson would restart numbering at 2
-    // instead of continuing at 4. With no lessons yet, the anchor is
-    // startingSessionNumber − 1.
-    const groupLessonsSorted = activeLessons
-      .filter(l => l.groupId === groupId)
-      .sort((a, b) => {
-        const dateCmp = (normalizeDateToISO(a.date) || '').localeCompare(normalizeDateToISO(b.date) || '');
-        if (dateCmp !== 0) return dateCmp;
-        const timeCmp = (normalizeTime(a.time) || '').localeCompare(normalizeTime(b.time) || '');
-        if (timeCmp !== 0) return timeCmp;
-        return (a.sessionNumber || 0) - (b.sessionNumber || 0);
-      });
-    const latestGroupLesson = groupLessonsSorted[groupLessonsSorted.length - 1];
-    const sessionSequenceAnchor = latestGroupLesson
-      ? (latestGroupLesson.sessionNumber || 0)
-      : ((targetGroup.startingSessionNumber || 1) - 1);
+    // Cycle-number stability (2026-12-19): each generated lesson is
+    // numbered at ITS OWN slot via assignSessionNumberForNewLesson
+    // (continues from the chronologically previous lesson's stored
+    // number). The old anchor was the LATEST lesson overall — up to
+    // 52 generated weeks out — so filling a near gap (a deleted /
+    // moved / conflict-skipped week) numbered the new lesson as if
+    // it came after the far-future tail, and the sticky resequence
+    // then kept that wrong number forever.
     const isPerLesson = isGroupPerLesson(targetGroup);
     const perSessionPrice = isPerLesson && targetGroup.pricePerSession
       ? targetGroup.pricePerSession
@@ -10532,7 +10543,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       d.setDate(today.getDate() + dayOffset);
       const dayNum = d.getDay();
 
-      const matchingSlots = slots.filter(s => getDayNumber(s.day) === dayNum);
+      const matchingSlots = slots.filter(s => getDayNumber(s.day) === dayNum)
+        .sort((a, b) => (normalizeTime(a.time) || '').localeCompare(normalizeTime(b.time) || ''));
 
       for (const matchingSlot of matchingSlots) {
         // Alternating week check (Week A vs Week B)
@@ -10587,7 +10599,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
               durationMinutes: targetGroup.lessonDurationMinutes || 60,
               type: targetGroup.type,
               grade: targetGroup.grade,
-              sessionNumber: isPerLesson ? 1 : ((((sessionSequenceAnchor + newLessons.length) % (targetGroup.sessionCount || 4)) + 1)),
+              sessionNumber: isPerLesson ? 1 : assignSessionNumberForNewLesson(
+                { id: `l_auto_${targetGroup.id}_${dateStr}_${sessionTime.replace(':', '')}`, groupId: targetGroup.id, groupName: targetGroup.name, date: dateStr, time: sessionTime, status: 'scheduled' } as Lesson,
+                [...sourceLessons, ...newLessons],
+                { group: targetGroup, students }
+              ),
               totalSessionsInPackage: isPerLesson ? 1 : (targetGroup.sessionCount || 4),
               status: 'scheduled',
               paymentStatus: targetGroup.type === 'offline' ? undefined : 'pending',

@@ -37,6 +37,7 @@ const LernstudioView = React.lazy(() => import('./shared/components/LernstudioVi
 const GrainRecordingsLibraryView = React.lazy(() => import('./components/GrainRecordingsLibraryView').then(m => ({ default: m.GrainRecordingsLibraryView })));
 const WorshipView = React.lazy(() => import('./components/WorshipView').then(m => ({ default: m.WorshipView })));
 const AiAssistantView = React.lazy(() => import('./components/AiAssistantView').then(m => ({ default: m.AiAssistantView })));
+const NotificationsModal = React.lazy(() => import('./components/NotificationsModal').then(m => ({ default: m.NotificationsModal })));
 import { SessionHistoryView } from './components/SessionHistoryView';
 import { SettingsView } from './components/SettingsView';
 import { FreeTimeSlotsView } from './components/FreeTimeSlotsView';
@@ -376,6 +377,14 @@ function MainApp() {
   }, [notificationSettings?.masterEnabled]);
 
   const [quickTransactionType, setQuickTransactionType] = useState<'income' | 'expense' | 'transfer' | null>(null);
+  // Global notifications opener (Boody open_modal notifications): the
+  // real notifications modal, not a home-tab landing.
+  const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
+  useEffect(() => {
+    const open = () => setIsNotificationsOpen(true);
+    window.addEventListener('gluck-open-notifications', open);
+    return () => window.removeEventListener('gluck-open-notifications', open);
+  }, []);
   const [pendingLessonId, setPendingLessonId] = useState<string | null>(null);
   const pendingLessonAtRef = useRef(0);
 
@@ -1066,7 +1075,8 @@ function MainApp() {
           </PullToRefresh>
         </div>
 
-        {activeTab === 'home' && <React.Suspense fallback={null}><AiAssistantView /></React.Suspense>}
+        <React.Suspense fallback={null}><AiAssistantView /></React.Suspense>
+        {isNotificationsOpen && <React.Suspense fallback={null}><NotificationsModal onClose={() => setIsNotificationsOpen(false)} /></React.Suspense>}
         {isDesktopLayout ? null : <BottomNav />}
       </div>
 

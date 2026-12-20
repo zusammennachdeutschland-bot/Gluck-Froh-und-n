@@ -3,20 +3,36 @@ import {Send,Check,X,Lightbulb,Copy,Undo2,Plus,Camera,Image,Trash2,ChevronDown} 
 import {useApp} from '../context/AppContext';
 import {generateAiText,extractLernstudioSetFromImages} from '../services/aiLogicService';
 import {preparePageImagesForExtraction} from '../shared/components/LernstudioAiModal';
-import {buildGroupTimeChangeSlots} from '../services/teacherCommandExecutors';
+import {buildGroupTimeChangeSlots,executeTeacherCommand,validateSetWordsInput,findLearningSetDenylistHit} from '../services/teacherCommandExecutors';
 import {resolveActiveWeeklySessionForLesson} from '../services/zoomSessionStandardizer';
 import {patchZoomMeetingForLessonReschedule} from '../services/zoomService';
 import {isEffectivelyOnlineLesson} from '../utils/lessonUtils';
 import {isMeetGroup} from '../utils/groupPlatformUtils';
-import {buildAssistantSnapshot,buildAssistantPrompt,parseAssistantReply,proactiveBriefing,boodyBadgeCount,normalizeMemory,applyMemory,learnFromUserText,localInstantAnswer,localReportDraft,cachedReplyStale,correctWeekdays,assistantCacheKey,isPaymentMessagesQuestion,looksLikePastedTransfer,summarizeDetectedTransfers,DEFAULT_BOODY_SOUL,localDate,type AssistantAction,type MemoryEntry,type ActionLogEntry} from '../utils/aiAssistant';
+import {buildAssistantSnapshot,buildAssistantPrompt,parseAssistantReply,proactiveBriefing,boodyBadgeCount,normalizeMemory,applyMemory,learnFromUserText,localInstantAnswer,localReportDraft,cachedReplyStale,correctWeekdays,assistantCacheKey,isPaymentMessagesQuestion,looksLikePastedTransfer,summarizeDetectedTransfers,DEFAULT_BOODY_SOUL,localDate,parseLocalCommand,isMutationRequest,isNavigateRequest,scrubPhones,sanitizeAssistantText,summarizeGrainFetch,type PendingCommand,type AssistantAction,type MemoryEntry,type ActionLogEntry} from '../utils/aiAssistant';
 import {capacitorSmsReader,localDetectionStore,scanTransferMessages,parsePastedSmsTextWithAi,ingestParsedTransfers,learnSenderMapping,markDetectedConfirmed,markDetectedDismissed,recordTransferAllocation,remainingTransferAllocations,confirmRemainderBlock,splitAmountAcrossCycles,suggestTransferAccountId,familyStudentsFor,transferChannelLabel,type DetectedTransfer} from '../services/autoPaymentDetectionService';
-import {calculateDuePaymentCycles,freshShareBundleSize} from '../utils/paymentUtils';
+import {calculateDuePaymentCycles,freshShareBundleSize,getStudentCyclePricing} from '../utils/paymentUtils';
+import {isStudentMatchingLessonWeek} from '../utils/scheduleUtils';
+import {goToTabWhenPagesClosed} from '../shared/deferredTabSwitch';
+import {auth,getVercelPublicDomain} from '../shared/firebaseCloudSync';
+import {listParentPortalTokens,createParentPortalToken,regenerateParentPortalToken,revokeParentPortalToken,mergeParentPortalTokensIntoFamily,isParentPortalPartialError} from '../shared/parentPortalService';
+import {pickReusableParentPortalToken,isLivePortalTokenDocForStudent,getFamilyStudentIds,findSiblingGroups,buildParentPortalLink} from '../shared/parentPortalToken';
+import {publishParentPortalSnapshotForStudentNow} from '../services/parentPortalSnapshotPublisher';
+import {requestPortalRepublish} from '../shared/portalPublishEvents';
+import {buildWhatsAppUrl,openWhatsAppUrl,formatWhatsAppPhone} from '../utils/phoneUtils';
+import {loadGrainIntegrationMeta,syncGrainRecordingsIncrementally} from '../services/grainService';
+import {hasAnyRecordingMirror} from '../shared/recordingMirrors';
 import {BOODY_ROBOT_IMG,BOODY_PEEK_IMG,BOODY_PEEK_HANDS_IMG} from '../assets/boodyRobot';
 import {boodyCounts,boodyEventMood,boodyAmbientMood,isHardQuestion,BOODY_MOOD_MS,type BoodyMood,type BoodyCounts} from '../utils/boodyAnimations';
 import {getNextPrayer,getHijriDate,cairoMinutesOfDay} from '../services/worship/prayerTimes';
 import {getWorshipSettings} from '../services/worship/worshipSettings';
-const MEM='gluck_assistant_memory';const SOUL='gluck_assistant_soul';const HIST='gluck_assistant_history';const LOG='gluck_assistant_log';const CACHE='gluck_assistant_cache';
+import {getLocalAssignments} from '../shared/homeworkStorageSync';
+import {requestWorshipSection} from '../services/worship/worshipNav';
+const MEM='gluck_assistant_memory';const SOUL='gluck_assistant_soul';const HIST='gluck_assistant_history';const LOG='gluck_assistant_log';const CACHE='gluck_assistant_cache';const PEND='gluck_assistant_pending_command';
 const load=(k:string,f:any)=>{try{return JSON.parse(localStorage.getItem(k)||'')??f}catch{return f}};
+// Phones / portal links / pasted SMS never persist in chat history.
+const scrubMsgText=(t:string)=>scrubPhones(String(t||''))
+ .replace(/https?:\/\/\S*#\/parent\/\S+/gi,'[رابط بوابة محجوب]')
+ .replace(/#\/parent\/[A-Za-z0-9_-]+/g,'[رابط بوابة محجوب]');
 // Character: professional robot illustration, compact tucked pose in
 // the chat header; on mobile he peeks from behind the dock, upper body
 // only, both hands leaning on its top edge (Abdo 2026-12-19). No raised
@@ -69,15 +85,21 @@ const MoodOverlay:React.FC<{mood:BoodyMood;peek?:boolean}>=({mood,peek})=>{
    <text x="24" y="31" textAnchor="middle" fontSize="19" fontWeight="800" fill="#92400e" fontFamily="inherit">$</text>
    <ellipse cx="16" cy="13" rx="8" ry="4.5" fill="#fff" opacity=".65" transform="rotate(-28 16 13)"/>
   </>,style,'boody-overlay-coin');
+ const miniHeart=(id:string,style:React.CSSProperties)=>svg(id,<>
+   <path d="M24 40S9 30.5 6.8 20.8A9.2 9.2 0 0 1 24 12a9.2 9.2 0 0 1 17.2 8.8C39 30.5 24 40 24 40z" fill={`url(#heart-${id})`}/>
+   <ellipse cx="16.5" cy="17.5" rx="4.6" ry="3" fill="#fff" opacity=".75" transform="rotate(-24 16.5 17.5)"/>
+  </>,style,'boody-overlay-heart-float','26%');
  switch(mood){
   case 'cry':return <>{['16%','56%'].map((l,i)=>svg(`cry${i}`,<>
     <path d="M24 4c6 9 11 15 11 22a11 11 0 1 1-22 0c0-7 5-13 11-22z" fill={`url(#tear-cry${i})`} opacity=".95"/>
     <ellipse cx="18.5" cy="27" rx="3.4" ry="6" fill="#fff" opacity=".75" transform="rotate(-14 18.5 27)"/>
    </>,{left:l,top:'40%',animationDelay:`${i*.45}s`},'boody-overlay-tear','30%'))}</>;
   case 'money':return <>{coin('m1',{left:'-4%',top})}{coin('m2',{right:'-4%',top,animationDelay:'.35s'})}
-   {svg('ms',<>{spark(12,14,7,'0s')}{spark(36,10,5,'.4s')}{spark(38,34,6,'.8s')}</>,{left:'27%',top:'-6%'},'boody-overlay-none','46%')}</>;
-  case 'check':return badge('ck',<path d="m15 25 6.5 6.5L34 18" fill="none" stroke="#fff" strokeWidth="5"
-    strokeLinecap="round" strokeLinejoin="round" className="boody-check-draw"/>,{right:'-2%',top});
+   {svg('ms',<>{spark(12,14,7,'0s')}{spark(36,10,5,'.4s')}{spark(38,34,6,'.8s')}</>,{left:'27%',top:'-6%'},'boody-overlay-none','46%')}
+   {miniHeart('mh',{left:'38%',top:'-8%',animationDelay:'.3s'})}</>;
+  case 'check':return <>{badge('ck',<path d="m15 25 6.5 6.5L34 18" fill="none" stroke="#fff" strokeWidth="5"
+    strokeLinecap="round" strokeLinejoin="round" className="boody-check-draw"/>,{right:'-2%',top})}
+   {miniHeart('ch',{left:'-2%',top:'6%',animationDelay:'.2s'})}</>;
   case 'headphones':return svg('hp',<>
     <path d="M8 30v-6a16 16 0 0 1 32 0v6" fill="none" stroke="var(--primary)" strokeWidth="5" strokeLinecap="round"/>
     <rect x="3" y="27" width="10" height="16" rx="5" fill={`url(#bg-hp)`} stroke="rgba(255,255,255,.8)"/>
@@ -100,6 +122,7 @@ const MoodOverlay:React.FC<{mood:BoodyMood;peek?:boolean}>=({mood,peek})=>{
     <circle cx="27" cy="24" r="10" fill="#fff" opacity=".45"/>
     <text x="27" y="30" textAnchor="middle" fontSize="15" fontWeight="800" fill="var(--primary)">Z</text>
     <text x="39" y="14" textAnchor="middle" fontSize="12" fontWeight="800" fill="var(--primary)" opacity=".75">z</text>
+    {spark(8,12,4,'0s','#fde68a')}{spark(14,26,3,'.6s','#fff7d6')}
    </>,{right:'-2%',top},'boody-overlay-float');
   case 'offline':return badge('off',<>
     <path d="M13 21a16 16 0 0 1 22 0M17.5 27a10 10 0 0 1 13 0" fill="none" stroke="#fff" strokeWidth="3.6" strokeLinecap="round" opacity=".9"/>
@@ -107,19 +130,23 @@ const MoodOverlay:React.FC<{mood:BoodyMood;peek?:boolean}>=({mood,peek})=>{
     <path d="m13 37 22-26" stroke="#f43f5e" strokeWidth="4.4" strokeLinecap="round"/></>,{right:'-2%',top});
   case 'update':return badge('up',<path d="M24 13v17m0 0 7.5-7.5M24 30l-7.5-7.5" fill="none" stroke="#fff"
     strokeWidth="5" strokeLinecap="round" strokeLinejoin="round"/>,{right:'-2%',top},'boody-overlay-bob');
-  case 'wink':return svg('wk',<>
+  case 'wink':return <>{svg('wk',<>
     <path d="M24 41S8 31 5.6 20.4A9.6 9.6 0 0 1 24 11a9.6 9.6 0 0 1 18.4 9.4C40 31 24 41 24 41z" fill={`url(#heart-wk)`}/>
     <ellipse cx="16" cy="17" rx="5" ry="3.4" fill="#fff" opacity=".7" transform="rotate(-24 16 17)"/>
-   </>,{right:'-2%',top},'boody-overlay-heart');
+   </>,{right:'-2%',top},'boody-overlay-heart')}
+   {miniHeart('wh1',{left:'-4%',top:'2%',animationDelay:'.15s'})}
+   {miniHeart('wh2',{left:'34%',top:'-10%',animationDelay:'.55s'})}</>;
   case 'scratch':return badge('sc',<>
     <text x="24" y="33" textAnchor="middle" fontSize="26" fontWeight="800" fill="#fff">?</text></>,{right:'-2%',top});
   case 'dizzy':return svg('dz',<>
     <path d="M24 24a3.5 3.5 0 1 1 3.5 3.5 7 7 0 1 1-7-7 11 11 0 1 1 11 11" fill="none"
      stroke="var(--primary)" strokeWidth="3.6" strokeLinecap="round"/>
     {spark(40,8,4,'0s')}{spark(7,38,4,'.5s')}</>,{right:'-2%',top},'boody-overlay-spin-slow');
-  case 'clap':return svg('cp',<>{spark(8,16,6,'0s')}{spark(40,14,7,'.25s')}{spark(24,5,5,'.5s')}
+  case 'clap':return <>{svg('cp',<>{spark(8,16,6,'0s')}{spark(40,14,7,'.25s')}{spark(24,5,5,'.5s')}
     {spark(5,34,4,'.4s','#fff')}{spark(43,34,4,'.15s','#fff')}</>,
-    {left:'24%',top:'-10%'},'boody-overlay-none','52%');
+    {left:'24%',top:'-10%'},'boody-overlay-none','52%')}
+   {miniHeart('clh1',{left:'-4%',top:'0%',animationDelay:'.1s'})}
+   {miniHeart('clh2',{right:'-4%',top:'4%',animationDelay:'.45s'})}</>;
   case 'celebrate':return <>{[
     [4,'#f59e0b',0],[16,'var(--primary)',.15],[28,'#38bdf8',.3],[42,'#f43f5e',.1],
     [56,'#a78bfa',.4],[68,'#34d399',.22],[80,'#ffd95e',.35],[90,'var(--primary)',.05],
@@ -127,7 +154,9 @@ const MoodOverlay:React.FC<{mood:BoodyMood;peek?:boolean}>=({mood,peek})=>{
      className={`boody-overlay boody-confetti-piece ${i%3===0?'boody-confetti-ribbon':i%3===1?'boody-confetti-dot':'boody-confetti-star'}`}
      style={{left:`${l}%`,top:'-4%',background:c as string,animationDelay:`${d}s`}}/>)}
    {svg('cb',<>{spark(10,12,6,'0s')}{spark(38,8,7,'.3s')}{spark(24,20,5,'.6s','#fff')}</>,
-     {left:'26%',top:'-12%'},'boody-overlay-none','48%')}</>;
+     {left:'26%',top:'-12%'},'boody-overlay-none','48%')}
+   {miniHeart('cbh1',{left:'2%',top:'8%',animationDelay:'.25s'})}
+   {miniHeart('cbh2',{right:'2%',top:'2%',animationDelay:'.6s'})}</>;
   case 'thinking':return <>{[0,1,2].map(i=><span key={i} aria-hidden="true"
     className="boody-overlay boody-think-dot" style={{right:`${i*15}%`,top:'-2%',animationDelay:`${i*.22}s`}}/>)}</>;
   default:return null;
@@ -141,6 +170,8 @@ const Character:React.FC<{busy?:boolean;peek?:boolean;float?:boolean;mood?:Boody
    <span aria-hidden="true" className="boody-antenna-glow" style={peek?{left:'27%',top:'1%'}:{left:'35%',top:'0%'}}/>
    <span aria-hidden="true" className="boody-eyelid" style={peek?{left:'34%',top:'38%'}:{left:'38%',top:'31.5%'}}/>
    <span aria-hidden="true" className="boody-eyelid" style={peek?{left:'63%',top:'36.5%'}:{left:'57%',top:'31.5%'}}/>
+   <span aria-hidden="true" className="boody-blush" style={peek?{left:'24%',top:'47%'}:{left:'29%',top:'41%'}}/>
+   <span aria-hidden="true" className="boody-blush" style={peek?{left:'66%',top:'45.5%'}:{left:'60%',top:'41%'}}/>
    <MoodOverlay mood={mood} peek={peek}/>
   </span>
   </span>
@@ -149,7 +180,22 @@ const Character:React.FC<{busy?:boolean;peek?:boolean;float?:boolean;mood?:Boody
  </span>);
 export const AiAssistantView:React.FC=()=>{
  const app:any=useApp();const [open,setOpen]=useState(false);
- const [msgs,setMsgs]=useState<any[]>(()=>load(HIST,[]));const [input,setInput]=useState('');const [busy,setBusy]=useState(false);const [pending,setPending]=useState<AssistantAction[]|null>(null);const [log,setLog]=useState<ActionLogEntry[]>(()=>load(LOG,[]));const [memory,setMemory]=useState<MemoryEntry[]>(()=>normalizeMemory(load(MEM,[])));
+ const [msgs,setMsgs]=useState<any[]>(()=>load(HIST,[]).map((m:any)=>({...m,text:scrubMsgText(m.text||'')})));const [input,setInput]=useState('');const [busy,setBusy]=useState(false);const [pending,setPending]=useState<AssistantAction[]|null>(null);const [pendingCmd,setPendingCmd]=useState<PendingCommand|null>(()=>{const v=load(PEND,null);return v&&Date.now()-(v.at||0)<10*60*1000?v:null});const savePendingCmd=(v:PendingCommand|null)=>{setPendingCmd(v);try{if(v){const {parentPhone,...slots}=v.slots||{};localStorage.setItem(PEND,JSON.stringify({...v,slots,at:Date.now()}));}else localStorage.removeItem(PEND)}catch{}};
+ const [portalNotes,setPortalNotes]=useState<Record<number,string>>({});const pendingAtRef=useRef(0);const lastQuestionRef=useRef('');
+ const setPendingBoth=(v:AssistantAction[]|null)=>{pendingAtRef.current=v?Date.now():0;setPending(v);
+  // Portal card subtitle from server truth (names/consequences only —
+  // the token itself never enters state, chat, history or logs).
+  if(v&&v.some((a:any)=>a.type==='portal_link')){const uid=auth?.currentUser?.uid;
+   if(uid)listParentPortalTokens(uid).then(docs=>{const notes:Record<number,string>={};
+    v.forEach((a:any,i:number)=>{if(a.type!=='portal_link')return;
+     const pick=pickReusableParentPortalToken(docs,a.studentId);
+     const doc=pick?.reuse&&isLivePortalTokenDocForStudent(pick.reuse,a.studentId)?pick.reuse:null;
+     if(!doc){notes[i]='حالة الرابط دلوقتي: مفيش رابط شغال.';return;}
+     const ids=getFamilyStudentIds(doc);
+     const names=ids.map((id:string)=>{const st=(app.students||[]).find((x:any)=>x.id===id);return st?.nameAr||st?.name||'طالب';}).join('، ');
+     notes[i]=ids.length>1?`حالة الرابط دلوقتي: رابط عائلة شغال بيغطي ${names}.`:'حالة الرابط دلوقتي: رابط فردي شغال.';
+    });setPortalNotes(notes);}).catch(()=>setPortalNotes({}));
+  } else setPortalNotes({});};const [log,setLog]=useState<ActionLogEntry[]>(()=>load(LOG,[]));const [memory,setMemory]=useState<MemoryEntry[]>(()=>normalizeMemory(load(MEM,[])));
  const busyRef=useRef(false);const setBusyBoth=(v:boolean)=>{busyRef.current=v;setBusy(v);};
  const scrollRef=useRef<HTMLDivElement>(null);const fileRef=useRef<HTMLInputElement>(null);const cameraRef=useRef<HTMLInputElement>(null);const [attachOpen,setAttachOpen]=useState(false);
  const videoRef=useRef<HTMLVideoElement>(null);const streamRef=useRef<MediaStream|null>(null);const [camOpen,setCamOpen]=useState(false);const [camError,setCamError]=useState('');
@@ -157,7 +203,7 @@ export const AiAssistantView:React.FC=()=>{
  const dueCycles=useMemo(()=>{try{return calculateDuePaymentCycles(app.students||[],app.groups||[],app.lessons||[],app.payments||[])}catch{return[]}},[app.students,app.groups,app.lessons,app.payments]);
  const reloadTransfers=async()=>{try{const list=await localDetectionStore.loadDetected();const pend=list.filter((d:any)=>d.status==='pending');setTransfers(pend);return pend;}catch{return[];}};
  useEffect(()=>{reloadTransfers();if(open)setDayTick(t=>t+1);},[open]);
- const snapshot=useMemo(()=>buildAssistantSnapshot({...app,dueCycles}),[dueCycles,app.students,app.groups,app.lessons,app.payments,app.todos,app.homeworkAssignments,app.financeAccounts,app.financeTransactions,app.lernstudioSets,app.certificates,app.notifications,app.recentlyDeleted,app.financeRecurring,app.financeInstallments,app.schoolNotes,app.theme,app.language,app.accentColor,app.profile,app.hodStudents,app.hodComplaints,app.hodActionPlans,app.hodVisits,app.autoSyncEnabled,app.isSyncReady,app.lastBackupTime,dayTick]);
+ const snapshot=useMemo(()=>buildAssistantSnapshot({...app,dueCycles,activeTab:app.activeTab,homeworkAssignments:getLocalAssignments(),matchingWeek:isStudentMatchingLessonWeek,feeForStudent:(st:any,grp:any)=>getStudentCyclePricing(st,grp).pricePerSession}),[dueCycles,app.students,app.groups,app.lessons,app.payments,app.todos,app.homeworkAssignments,app.financeAccounts,app.financeTransactions,app.lernstudioSets,app.certificates,app.notifications,app.recentlyDeleted,app.financeRecurring,app.financeInstallments,app.schoolNotes,app.theme,app.language,app.accentColor,app.profile,app.hodStudents,app.hodComplaints,app.hodActionPlans,app.hodVisits,app.autoSyncEnabled,app.isSyncReady,app.lastBackupTime,dayTick]);
  const brief=useMemo(()=>{const b=proactiveBriefing(snapshot);return transfers.length?[`عندك ${transfers.length} تحويل دفع مستني تأكيدك — اسألني «مين دفع؟».`,...b].slice(0,6):b;},[snapshot,transfers.length]);
  useEffect(()=>{const el=scrollRef.current;if(!el)return;const go=()=>{el.scrollTop=el.scrollHeight;};requestAnimationFrame(go);const id=setTimeout(go,80);return ()=>clearTimeout(id);},[msgs,busy,open,pending,briefOpen]);
  // --- Boody mood system (28 animations) ---
@@ -226,7 +272,7 @@ export const AiAssistantView:React.FC=()=>{
    hijriMonth:hijri.month,hijriDay:hijri.day,minutesToPrayer,lessonSoon,
    unread,online,idleMs,busy,updateReady});
  },[eventMood,ambientTick,app.lessons,app.notifications,snapshot.today,online,busy,updateReady]);
- const save=(m:any[])=>{const capped=m.slice(-40);setMsgs(capped);try{localStorage.setItem(HIST,JSON.stringify(capped))}catch{}};
+ const save=(m:any[])=>{const capped=m.slice(-40).map((x:any)=>({...x,text:scrubMsgText(x.text||'')}));setMsgs(capped);try{localStorage.setItem(HIST,JSON.stringify(capped))}catch{}};
  const dropCache=()=>{try{localStorage.removeItem(CACHE)}catch{}};
 
  const reportTransfers=(base:any[],pend:DetectedTransfer[],prefix:string)=>{
@@ -288,9 +334,9 @@ export const AiAssistantView:React.FC=()=>{
   }catch{setCamError('تعذرت قراءة الصورة، جرب تاني.');}};
  const ask=async(q:string)=>{if((!q.trim()&&!images.length)||busyRef.current)return;
   // Chat left open across midnight: today/tomorrow must recompute.
-  const snap=snapshot.today===localDate(new Date())?snapshot:buildAssistantSnapshot({...app,dueCycles});
+  const snap=snapshot.today===localDate(new Date())?snapshot:buildAssistantSnapshot({...app,dueCycles,activeTab:app.activeTab,homeworkAssignments:getLocalAssignments(),matchingWeek:isStudentMatchingLessonWeek,feeForStudent:(st:any,grp:any)=>getStudentCyclePricing(st,grp).pricePerSession});
   const text=q.trim()||'اعمل مجموعة تعليمية من الصور دي';
-  const next=[...msgs,{role:'user',text:images.length?`${text} (📷 ${images.length})`:text}];save(next);setInput('');setPending(null);
+  lastQuestionRef.current=q;const next=[...msgs,{role:'user',text:images.length?`${text} (📷 ${images.length})`:text}];save(next);setInput('');setPendingBoth(null);
   if(images.length){const pages=images.slice(0,6).map((p:any)=>({mimeType:p.mimeType||'image/jpeg',base64Data:p.dataUrl.slice(p.dataUrl.indexOf(',')+1)}));setBusyBoth(true);
    try{const {draft,warnings}=await extractLernstudioSetFromImages(pages,text,{});
     const words=(draft.items||[]).slice(0,12).map((i:any)=>`${i.german||i.word||''}${i.arabic?' = '+i.arabic:''}`).filter(Boolean).join('، ');
@@ -299,10 +345,31 @@ export const AiAssistantView:React.FC=()=>{
    }catch(e:any){playMood('dizzy');save([...next,{role:'assistant',text:e?.message?.includes('quota')||e?.name?.includes('Quota')?'حصة جيميناي المجانية خلصت دلوقتي — بتتجدد يوميًا، جرب بعدين أو اسألني سؤال محلي زي «عندي إيه النهاردة؟».':'معرفتش أستخرج مجموعة من الصور، اتأكد إنها واضحة وجرب تاني.'}]);}
    setBusyBoth(false);return;}
   const learn=learnFromUserText(q);
-  if(learn){const m=applyMemory(memory,learn.kind,learn.text);setMemory(m);dropCache();try{localStorage.setItem(MEM,JSON.stringify(m))}catch{}
+  if(learn){const m=applyMemory(memory,learn.kind,scrubMsgText(learn.text));setMemory(m);dropCache();try{localStorage.setItem(MEM,JSON.stringify(m))}catch{}
    save([...next,{role:'assistant',text:learn.kind==='remember'?`حاضر، افتكرت: ${learn.text}`:`تمام، نسيت: ${learn.text}`}]);return;}
   if(isPaymentMessagesQuestion(q)){await scanPayments(next);return;}
   if(looksLikePastedTransfer(q)){setBusyBoth(true);try{const r=await parsePastedSmsTextWithAi(q.trim(),{enabled:true});if(r.ok){await ingestParsedTransfers(localDetectionStore,[r.transfer],app.students||[],dueCycles);const pend=await reloadTransfers();reportTransfers(next,pend,'قريت الرسالة. ');}else save([...next,{role:'assistant',text:'النص ده مش باين إنه رسالة تحويل واردة — انسخ الرسالة كاملة وجرب تاني.'}]);}catch{save([...next,{role:'assistant',text:'تعذرت قراءة رسالة التحويل، جرب تاني.'}]);}setBusyBoth(false);return;}
+  const pendingOriginal=pendingCmd?.slots?.originalQuestion||'';
+  const localCmd=parseLocalCommand(q,snap,pendingCmd); if(pendingCmd&&!localCmd)savePendingCmd(null);
+  if(localCmd){
+    if(localCmd.kind==='clarify'){savePendingCmd(localCmd.pending);save([...next,{role:'assistant',text:localCmd.reply}]);return;}
+    savePendingCmd(null);
+    if(localCmd.actions.length){
+      // Name-only slot-fill follow-up: re-parse against the ORIGINAL
+      // request + answer, or verb binding drops the portal action.
+      const effectiveQ=pendingOriginal?`${pendingOriginal} ${q}`:q;
+      lastQuestionRef.current=effectiveQ;
+      const parsed=parseAssistantReply(JSON.stringify({reply:localCmd.reply,actions:localCmd.actions}),snap,effectiveQ,{local:true});
+      if(!parsed.actions?.length){save([...next,{role:'assistant',text:'معرفتش أنفذ الطلب ده، قولي البيانات الناقصة وأنا أكمل.'}]);return;}
+      // Navigate/open-only local batch: safe + Arabic labels, so it
+      // executes immediately without a confirmation card.
+      const OPEN_ONLY=['navigate','open_modal','open_student','open_group','open_lesson'];
+      if(parsed.actions.every((a:any)=>OPEN_ONLY.includes(a.type))){
+        save([...next,{role:'assistant',text:'تمام، فتحت لك: '+parsed.actions.map((a:any)=>a.label).join('، ')}]);
+        await execute(parsed.actions,next);return;}
+      save([...next,{role:'assistant',text:parsed.reply}]);
+      setPendingBoth(parsed.actions);return;}
+    save([...next,{role:'assistant',text:localCmd.reply}]);return;}
   const reportDraft=localReportDraft(q,snap);
   if(reportDraft){save([...next,{role:'assistant',text:reportDraft.reply,draft:reportDraft.draft}]);return;}
   if(isHardQuestion(q))playMood('scratch');
@@ -314,42 +381,205 @@ export const AiAssistantView:React.FC=()=>{
   if(typeof navigator!=='undefined'&&navigator.onLine===false){save([...next,{role:'assistant',text:'إنت أوفلاين دلوقتي — الأسئلة المحلية شغالة، وجرب تاني لما النت يرجع.'}]);return;}
   setBusyBoth(true);
   try{const raw=await generateAiText(buildAssistantPrompt(q,snap,memory,next,soul));const r=parseAssistantReply(raw,snap,q);
-   save([...next,{role:'assistant',text:r.reply,followUps:r.followUps,draft:r.draft}]);if(r.actions?.length)setPending(r.actions);
-   if(!followUp&&!r.actions?.length){try{cache[key]={at:Date.now(),reply:r.reply,followUps:r.followUps,draft:r.draft};localStorage.setItem(CACHE,JSON.stringify(Object.fromEntries(Object.entries(cache).slice(-30))))}catch{}}
+   save([...next,{role:'assistant',text:r.reply,followUps:r.followUps,draft:r.draft}]);if(r.actions?.length)setPendingBoth(r.actions);
+   if(!followUp&&!r.actions?.length&&!isMutationRequest(q)&&!isNavigateRequest(q)){try{cache[key]={at:Date.now(),reply:r.reply,followUps:r.followUps,draft:r.draft};localStorage.setItem(CACHE,JSON.stringify(Object.fromEntries(Object.entries(cache).slice(-30))))}catch{}}
   }catch(e:any){playMood('dizzy');save([...next,{role:'assistant',text:e?.message?.includes('quota')||e?.name?.includes('Quota')?'حصة جيميناي المجانية خلصت دلوقتي — بتتجدد يوميًا، جرب بعدين أو اسألني سؤال محلي زي «عندي إيه النهاردة؟».':'معرفتش أوصل لجيميناي، اتأكد من النت وتسجيل الدخول وجرب تاني.'}]);}
   setBusyBoth(false);};
- const pushLog=(e:ActionLogEntry)=>{setLog(prev=>{const n=[e,...prev].slice(0,30);try{localStorage.setItem(LOG,JSON.stringify(n))}catch{}return n;});};
- const execute=async()=>{if(!pending||busyRef.current)return;setBusyBoth(true);const labels:string[]=[];const notes:string[]=[];const todo=pending;setPending(null);
+ const pushLog=(e:ActionLogEntry)=>{setLog(prev=>{
+   // Only the latest log entry keeps its undo prev payload (sets can
+   // be 50KB each); older entries keep label/kind only.
+   const stripPrev=(x:ActionLogEntry)=>x.undo?.prev?{...x,undo:{...x.undo,prev:undefined}}:x;
+   const n=[e,...prev.map(stripPrev)].slice(0,30);
+   try{localStorage.setItem(LOG,JSON.stringify(n))}catch{}return n;});};
+ const execPortalLink=async(a:any,notes:string[])=>{
+  const student=(app.students||[]).find((x:any)=>x.id===a.studentId);
+  if(!student)throw new Error('student gone');
+  // Executor-layer archived guard (stale cards included): only
+  // revoke may touch an archived student's portal link.
+  if((student.archived===true||student.status==='archived')&&a.op!=='revoke')
+   throw new Error(`${student.nameAr||student.name} مؤرشف — رابط البوابة مش هيتفتح ولا يتبعت ولا يتعمل له جديد`);
+  const uid=auth?.currentUser?.uid||'';
+  if(!uid)throw new Error('محتاج تسجيل دخول عشان أتعامل مع روابط البوابة');
+  const name=student.nameAr||student.name;
+  const publish=async(token:string)=>{
+   const ok=await publishParentPortalSnapshotForStudentNow(student,(app.groups||[]).find((g:any)=>g.id===student.groupId),
+    app.getFullLessonsSnapshot?app.getFullLessonsSnapshot():(app.lessons||[]),app.groups||[],app.groupWeeklySessions||[],uid,app.payments||[],undefined,token,app.certificates||[]);
+   if(!ok){requestPortalRepublish();notes.push(`رابط ${name} جاهز، بس نشر البيانات اتأجل وهيتعاد تلقائيًا`);}};
+  if(a.op==='create'||a.op==='regenerate'){
+   let token='';let partial='';
+   try{token=a.op==='create'
+     ?await createParentPortalToken(student.id,{studentStatus:student.status})
+     :await regenerateParentPortalToken(student.id,{studentStatus:student.status});}
+   catch(e:any){if(isParentPortalPartialError(e)){token=e.token;partial=e.message;}else throw e;}
+   await publish(token);
+   notes.push(partial||(a.op==='create'?`رابط بوابة ${name} جاهز وبياناته اتنشرت`:`اتجدد رابط بوابة ${name} والقديم وقف`));
+   return;}
+  if(a.op==='revoke'){
+   const ok=await revokeParentPortalToken(student.id);
+   if(!ok)throw new Error(`تعذر إيقاف رابط ${name} — الرابط لسه شغال`);
+   notes.push(`وقف رابط بوابة ${name}`);return;}
+  if(a.op==='merge_family'){
+   const fam=findSiblingGroups(app.students||[]).find((g:any)=>g.students.some((x:any)=>x.id===student.id));
+   if(!fam)throw new Error(`مفيش إخوات لـ ${name} على نفس رقم ولي الأمر عشان أدمجهم`);
+   const ids=fam.students.map((x:any)=>x.id);
+   const tokens=new Map<string,string>();
+   for(const id of ids){const st=(app.students||[]).find((x:any)=>x.id===id);
+    try{tokens.set(id,await createParentPortalToken(id,{studentStatus:st?.status}));}
+    catch(e:any){if(isParentPortalPartialError(e)){tokens.set(id,e.token);notes.push(e.message);}else throw e;}}
+   const keep=tokens.get(student.id)||tokens.get(ids[0])||'';
+   for(const id of ids){const tok=tokens.get(id);if(!tok||tok===keep)continue;
+    try{await mergeParentPortalTokensIntoFamily(keep,tok,ids);}
+    catch(e:any){if(isParentPortalPartialError(e))notes.push(e.message);else throw e;}}
+   requestPortalRepublish();
+   notes.push(`بقوا على رابط عائلة واحد: ${fam.students.map((x:any)=>x.name).join('، ')}`);return;}
+  // status/copy/whatsapp/open: verify against the server first.
+  const docs=await listParentPortalTokens(uid);
+  const pick=pickReusableParentPortalToken(docs,student.id);
+  const doc=pick?.reuse&&isLivePortalTokenDocForStudent(pick.reuse,student.id)?pick.reuse:null;
+  if(a.op==='status'){
+   if(!doc){notes.push(`مفيش رابط بوابة شغال لـ ${name} دلوقتي`);return;}
+   const ids=getFamilyStudentIds(doc);
+   const names=ids.map((id:string)=>{const st=(app.students||[]).find((x:any)=>x.id===id);return st?.nameAr||st?.name||'طالب';}).join('، ');
+   notes.push(ids.length>1?`رابط بوابة ${name} شغال، وهو رابط عائلة بيغطي: ${names}`:`رابط بوابة ${name} شغال (رابط فردي)`);
+   return;}
+  if(!doc)throw new Error(`مفيش رابط بوابة شغال لـ ${name} — اعمل رابط الأول`);
+  const link=buildParentPortalLink(getVercelPublicDomain(),doc.token);
+  if(a.op==='copy'){await navigator.clipboard.writeText(link);notes.push(`اتنسخ رابط بوابة ${name} — الصقه في أي حتة`);return;}
+  if(a.op==='open'){window.open(link,'_blank');notes.push(`فتحت رابط بوابة ${name}`);return;}
+  if(a.op==='whatsapp'){
+   const phone=String(student.parentPhone||'').trim();
+   const formatted=formatWhatsAppPhone(phone);
+   // Never buildWhatsAppUrl with an unformattable phone: that opens
+   // the share picker instead of the parent's chat.
+   if(!/^\d{10,15}$/.test(formatted))throw new Error(`رقم ولي أمر ${name} مش صالح للإرسال واتساب — مش هبعت ومش هفتح اختيار مشاركة`);
+   openWhatsAppUrl(buildWhatsAppUrl(phone,`رابط متابعة ${student.name}: ${link}`));
+   notes.push(`فتحت واتساب ولي أمر ${name} والرابط جاهز للإرسال`);return;}
+ };
+ const execute=async(todoArg?:AssistantAction[],baseMsgs?:any[])=>{
+  const initial=todoArg||pending; if(!initial?.length||busyRef.current)return;
+  const cardAt=pendingAtRef.current; // capture before clearing (clearing zeroes it)
+  setBusyBoth(true);const labels:string[]=[];const notes:string[]=[];setPendingBoth(null);
+  // Confirmation expiry + revalidation against FRESH data, fail-CLOSED:
+  // a stale card never executes on old targets/consequences. Expired
+  // (>10min) or materially changed labels -> show the fresh card and
+  // re-ask; a revalidation error aborts honestly.
+  let todo:any[]=initial as any[];
+  if(!todoArg){
+   const expired=!!cardAt&&Date.now()-cardAt>10*60*1000;
+   let re:any;
+   try{
+    const fresh=buildAssistantSnapshot({...app,dueCycles,activeTab:app.activeTab,homeworkAssignments:getLocalAssignments(),matchingWeek:isStudentMatchingLessonWeek,feeForStudent:(st:any,grp:any)=>getStudentCyclePricing(st,grp).pricePerSession});
+    re=parseAssistantReply(JSON.stringify({reply:'x',actions:todo}),fresh,lastQuestionRef.current,{local:true});
+   }catch{
+    save([...(baseMsgs||msgs),{role:'assistant',text:'معرفتش أراجع كارت التأكيد على البيانات الحالية، فمش هنفذ حاجة قديمة. اطلب الطلب تاني.'}]);
+    setBusyBoth(false);return;
+   }
+   const freshActions=(re.actions||[]) as any[];
+   const labelsChanged=freshActions.length!==todo.length
+     ||freshActions.some((a:any,i:number)=>String(a.label||'')!==String(todo[i]?.label||''));
+   if(expired||labelsChanged){
+    if(freshActions.length){
+     setPendingBoth(freshActions);
+     save([...(baseMsgs||msgs),{role:'assistant',text:expired
+       ?'كارت التأكيد ده قديم (أكتر من ١٠ دقايق)، فراجعته على البيانات الحالية — راجع الكارت الجديد وأكد تاني لو تمام:'
+       :'البيانات اتغيرت من وقت ما الكارت ظهر، فالتنفيذ أو عواقبه اختلفت — راجع الكارت الجديد وأكد تاني لو تمام:'}]);
+    }else{
+     save([...(baseMsgs||msgs),{role:'assistant',text:'البيانات اتغيرت والخطوات دي مبقتش صالحة، فمش هنفذها. اطلب الطلب تاني بالبيانات الحالية.'}]);
+    }
+    setBusyBoth(false);return;
+   }
+   todo=freshActions;
+  }
+  const mustOk=(v:any)=>{if(v===false)throw new Error('rejected');};
+  const teacherCmd=async(type:string,payload:any)=>{
+   const r=await executeTeacherCommand({id:`boody_${Date.now()}_${Math.random().toString(36).slice(2,7)}`,type,payload} as any,{...app,app} as any);
+   if(!r?.ok)throw new Error(r?.message||'تعذر التنفيذ');
+   return r;};
   for(const a of todo as any[]){try{
    let undo:ActionLogEntry['undo'];
-   if(a.type==='navigate'){app.setActiveTab(a.tab);setOpen(false);}
+   if(a.type==='navigate'){
+    // Re-stamp the pending sub when the tab actually lands: a deferred
+    // tab switch (drill-in page open) can outlive the 30s intent.
+    const land=(tab:string)=>{if(a.sub){try{sessionStorage.setItem('gluck_pending_sub',JSON.stringify({tab:a.tab,sub:a.sub,at:Date.now()}))}catch{} if(a.tab==='settings')(window as any).__glueckPendingSettingsCategory=a.sub; if(a.tab==='worship')requestWorshipSection(a.sub); window.dispatchEvent(new CustomEvent('gluck-pending-sub',{detail:{tab:a.tab,sub:a.sub}}));} app.setActiveTab(tab);};
+    goToTabWhenPagesClosed(a.tab,land);setOpen(false);}
+   if(a.type==='open_student'){goToTabWhenPagesClosed('students',app.setActiveTab);app.setGlobalSearchTarget?.({kind:'student',id:a.studentId,nonce:Date.now()});setOpen(false);}
+   if(a.type==='open_group'){goToTabWhenPagesClosed('students',app.setActiveTab);app.setGlobalSearchTarget?.({kind:'group',id:a.groupId,nonce:Date.now()});setOpen(false);}
+   if(a.type==='open_modal'){const m:any={add_student:()=>app.setIsAddStudentModalOpen(true),add_group:()=>app.setIsAddGroupModalOpen(true),add_lesson:()=>app.setIsAddLessonModalOpen(true),add_quick_lesson:()=>app.setIsAddQuickLessonModalOpen(true),start_lesson:()=>app.setIsStartLessonNowModalOpen(true),backup:()=>app.setIsBackupModalOpen(true),search:()=>app.setIsGlobalSearchOpen(true),trash:()=>app.setIsRecentlyDeletedModalOpen(true),notifications:()=>window.dispatchEvent(new CustomEvent('gluck-open-notifications')),sync:()=>{try{sessionStorage.setItem('gluck_pending_sub',JSON.stringify({tab:'settings',sub:'sync',at:Date.now()}))}catch{} (window as any).__glueckPendingSettingsCategory='sync';window.dispatchEvent(new CustomEvent('gluck-pending-sub',{detail:{tab:'settings',sub:'sync'}}));goToTabWhenPagesClosed('settings',app.setActiveTab);},reorder_nav:()=>app.setIsReorderBottomNavOpen(true)}; if(!m[a.modal])throw new Error('modal'); m[a.modal](); setOpen(false);}
+   if(a.type==='unarchive_student'){mustOk(app.updateStudent(a.studentId,{status:'active',archived:false}));notes.push('رابط البوابة القديم مش هيرجع يشتغل — اعمل رابط جديد لو محتاجه');}
+   if(a.type==='unarchive_group')mustOk(app.updateGroup(a.groupId,{status:'active',archived:false}));
    if(a.type==='add_todo'){const t=app.addTodo(a.text,{dueDate:a.dueDate});if(t?.id)undo={kind:'delete_todo',id:t.id};}
-   if(a.type==='cancel_lesson')app.cancelLesson(a.lessonId);
+   if(a.type==='cancel_lesson')mustOk(app.cancelLesson(a.lessonId));
    if(a.type==='reschedule_lesson'){const before=app.lessons.find((l:any)=>l.id===a.lessonId);await app.updateLesson(a.lessonId,{date:a.date,time:a.time},before);
-    // Zoom meeting moves with the lesson (same link); Calendar series
-    // reconciles via auto-sync triggers for the group.
     const g=before&&app.groups.find((x:any)=>x.id===before.groupId);
     if(before&&g&&isEffectivelyOnlineLesson(before,g)&&!isMeetGroup(g)){
      const session=resolveActiveWeeklySessionForLesson({group:g,lesson:before,groupWeeklySessions:app.groupWeeklySessions||[]});
      if(session){const z=await patchZoomMeetingForLessonReschedule({session,newDate:a.date,newTime:a.time,durationMinutes:before.durationMinutes||g.lessonDurationMinutes||60,timezone:session.timezone,originalDate:before.date,originalTime:before.time});
       if(!z.ok&&!z.skipped)notes.push('تعذّر نقل اجتماع Zoom — الرابط لسه على الميعاد القديم');}else notes.push('معرفتش أتأكد إن اجتماع Zoom اتنقل — راجع الرابط');}
     app.refreshCalendarAndDashboard?.();}
-   if(a.type==='change_group_time'){const g=app.groups.find((x:any)=>x.id===a.groupId);if(!g)throw new Error('group gone');app.updateGroup(g.id,buildGroupTimeChangeSlots(g,a.weekday,a.time,a.moveFromWeekday??null));app.refreshCalendarAndDashboard?.();}
-   if(a.type==='add_student'){const st=app.addStudent({name:a.name,groupId:a.groupId||'',schoolGrade:a.grade,notes:a.notes});if(st?.id)undo={kind:'delete_student',id:st.id};}
-   if(a.type==='add_group'){const EN=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];const days=a.days.map((d:number)=>EN[d]);const per=a.sessionCount===1;const g=app.addGroup({name:a.name,grade:a.grade||'',type:a.groupType||'online',color:'#b91c1c',sessionCount:a.sessionCount||4,monthlyPackagePrice:a.price||0,pricePerSession:per?(a.price||0):undefined,paymentCycle:per?'per_lesson':'monthly',lessonDurationMinutes:60,scheduleDays:days,scheduleTime:a.time,scheduleDayTimes:Object.fromEntries(days.map((d:string)=>[d,a.time])),schedules:days.map((d:string)=>({day:d,time:a.time}))});if(g?.id){undo={kind:'delete_group',id:g.id};try{app.generateGroupScheduleLessons?.(g.id,days,a.time,52,Object.fromEntries(days.map((d:string)=>[d,a.time])),g);}catch{}}}
-   if(a.type==='add_lesson'){const g=app.groups.find((x:any)=>x.id===a.groupId);if(!g)throw new Error('group gone');{const created=app.addLesson({groupId:g.id,groupName:g.name,title:g.name,date:a.date,time:a.time,durationMinutes:g.durationMinutes||60,type:g.type,grade:g.grade,status:'scheduled',paymentStatus:'pending',amountDue:0,amountPaid:0});const id=Array.isArray(created)?created[0]?.id:created?.id;if(id)undo={kind:'delete_lesson',id};}}
-   if(a.type==='record_payment')app.recordPayment(a.paymentId,a.amount,a.method||'cash');
-   if(a.type==='update_student')app.updateStudent(a.studentId,{...(a.name?{name:a.name}:{}) ,...(a.grade?{schoolGrade:a.grade}:{}) ,...(a.notes!==undefined?{notes:a.notes}:{})});
-   if(a.type==='move_student')app.moveStudent(a.studentId,a.groupId);
-   if(a.type==='archive_student')app.archiveStudent(a.studentId);
-   if(a.type==='delete_student'){app.deleteStudent(a.studentId);undo={kind:'restore_student',id:a.studentId};}
-   if(a.type==='update_group')app.updateGroup(a.groupId,{...(a.name?{name:a.name}:{}) ,...(a.price!==undefined?{monthlyPackagePrice:a.price}:{}) ,...(a.sessionCount?{sessionCount:a.sessionCount}:{})});
-   if(a.type==='archive_group')app.archiveGroup(a.groupId);
-   if(a.type==='delete_group'){app.deleteGroup(a.groupId);undo={kind:'restore_group',id:a.groupId};}
-   if(a.type==='delete_lesson'){app.deleteLesson(a.lessonId);undo={kind:'restore_lesson',id:a.lessonId};}
-   if(a.type==='complete_lesson')app.updateLesson(a.lessonId,{status:'completed'});
-   if(a.type==='toggle_todo')app.toggleTodo(a.todoId);
-   if(a.type==='delete_todo')app.deleteTodo(a.todoId);
+   if(a.type==='change_group_time'){const g=app.groups.find((x:any)=>x.id===a.groupId);if(!g)throw new Error('group gone');
+    undo={kind:'restore_group_slots',id:g.id,prev:{scheduleDays:g.scheduleDays,scheduleTime:g.scheduleTime,scheduleDayTimes:g.scheduleDayTimes,schedules:g.schedules}};
+    mustOk(app.updateGroup(g.id,buildGroupTimeChangeSlots(g,a.weekday,a.time,a.moveFromWeekday??null)));app.refreshCalendarAndDashboard?.();}
+   if(a.type==='add_student'){const before=new Set((app.students||[]).map((x:any)=>x.id));const st=app.addStudent({name:a.name,certificateName:a.name,groupId:a.groupId||'',grade:a.grade,schoolGrade:a.grade,notes:a.notes,parentPhone:a.parentPhone?('+20'+String(a.parentPhone).replace(/\D/g,'').replace(/^20/,'').replace(/^0/,'')):undefined});if(!st?.id||before.has(st.id))throw new Error('student not created');if(a.groupId&&st.groupId!==a.groupId)notes.push('الطالب اتسجل بس مش باين في الجروب المطلوب — راجع ملفه');undo={kind:'delete_student',id:st.id};}
+   if(a.type==='add_group'){const EN=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];const days=a.days.map((d:number)=>EN[d]);const per=a.sessionCount===1;const g=app.addGroup({name:a.name,grade:a.grade||'',type:a.groupType||'online',color:'#b91c1c',sessionCount:a.sessionCount||4,monthlyPackagePrice:a.price||0,pricePerSession:per?(a.price||0):undefined,paymentCycle:per?'per_lesson':'monthly',lessonDurationMinutes:60,scheduleDays:days,scheduleTime:a.time,scheduleDayTimes:Object.fromEntries(days.map((d:string)=>[d,a.time])),schedules:days.map((d:string)=>({day:d,time:a.time}))});if(!g?.id)throw new Error('group not created');undo={kind:'delete_group',id:g.id};try{app.generateGroupScheduleLessons?.(g.id,days,a.time,52,Object.fromEntries(days.map((d:string)=>[d,a.time])),g);}catch{}}
+   if(a.type==='add_lesson'){const g=app.groups.find((x:any)=>x.id===a.groupId);if(!g)throw new Error('group gone');
+    const fee=g.pricePerSession||(g.monthlyPackagePrice&&g.sessionCount?Math.round(g.monthlyPackagePrice/g.sessionCount):0);
+    const created=app.addLesson({groupId:g.id,groupName:g.name,title:g.name,date:a.date,time:a.time,durationMinutes:g.durationMinutes||60,type:g.type,grade:g.grade,status:'scheduled',paymentStatus:'pending',amountDue:fee,amountPaid:0});const id=Array.isArray(created)?created[0]?.id:created?.id;if(id)undo={kind:'delete_lesson',id};}
+   if(a.type==='record_payment')mustOk(app.recordPayment(a.paymentId,a.amount,a.method||'cash'));
+   if(a.type==='update_student')mustOk(app.updateStudent(a.studentId,{...(a.name?{name:a.name}:{}) ,...(a.grade?{grade:a.grade,schoolGrade:a.grade}:{}) ,...(a.notes!==undefined?{notes:a.notes}:{})}));
+   if(a.type==='move_student')mustOk(app.moveStudent(a.studentId,a.groupId));
+   if(a.type==='archive_student'){mustOk(app.archiveStudent(a.studentId));undo={kind:'unarchive_student',id:a.studentId};}
+   if(a.type==='delete_student'){mustOk(app.deleteStudent(a.studentId));undo={kind:'restore_student',id:a.studentId};}
+   if(a.type==='update_group')mustOk(app.updateGroup(a.groupId,{...(a.name?{name:a.name}:{}) ,...(a.price!==undefined?{monthlyPackagePrice:a.price}:{}) ,...(a.pricePerSession!==undefined?{pricePerSession:a.pricePerSession,monthlyPackagePrice:a.pricePerSession*((app.groups.find((g:any)=>g.id===a.groupId)?.sessionCount)||1)}:{}) ,...(a.sessionCount?{sessionCount:a.sessionCount}:{})}));
+   if(a.type==='archive_group'){mustOk(app.archiveGroup(a.groupId));undo={kind:'unarchive_group',id:a.groupId};}
+   if(a.type==='delete_group'){mustOk(app.deleteGroup(a.groupId));undo={kind:'restore_group',id:a.groupId};}
+   if(a.type==='delete_lesson'){mustOk(app.deleteLesson(a.lessonId));undo={kind:'restore_lesson',id:a.lessonId};}
+   if(a.type==='complete_lesson'||a.type==='save_lesson_report'){
+    const les=(app.lessons||[]).find((l:any)=>l.id===a.lessonId);
+    const lesGroup=les&&(app.groups||[]).find((g:any)=>g.id===les.groupId);
+    const lesStudent=les?.studentId&&(app.students||[]).find((x:any)=>x.id===les.studentId);
+    if((lesGroup&&(lesGroup.archived===true||lesGroup.status==='archived'))
+      ||(lesStudent&&(lesStudent.archived===true||lesStudent.status==='archived')))
+     throw new Error('الحصة دي لطالب أو مجموعة مؤرشفة — مش هحفظ تقريرها');
+    const r=await teacherCmd('complete_lesson',{lessonId:a.lessonId,attendance:a.attendance||{},
+     ...(a.taught?{taught:a.taught}:{}),...(a.homework?{homework:a.homework}:{}),
+     ...(a.performance?{performance:a.performance}:{})});
+    if(r.message)notes.push(sanitizeAssistantText(r.message));}
+   if(a.type==='portal_link')await execPortalLink(a,notes);
+   if(['add_set_words','update_set_word','delete_set_word','update_set'].includes(a.type)){
+    const prev=(app.lernstudioSets||[]).find((x:any)=>x.id===a.setId);
+    if(a.type==='add_set_words'){const v=validateSetWordsInput(a.words);if(v.ok===false)throw new Error(v.reason);}
+    if(a.type==='update_set_word'){const hit=findLearningSetDenylistHit(a.german||'',a.arabic||'');if(hit)throw new Error(`محتوى غير مناسب للأطفال — تم رفض كلمة تحتوي على «${hit}»`);}
+    const {label:_l,type:_t,...payload}=a;
+    const r=await teacherCmd(a.type,payload);
+    if(r.message)notes.push(sanitizeAssistantText(r.message));
+    if(prev){const prevJson=JSON.stringify(prev);
+     if(prevJson.length<=50000){
+      // Expected post-action state, so undo can refuse when the set
+      // changed again after Boody's step (freshness check).
+      const post:any={title:a.type==='update_set'&&a.name?a.name:prev.title,
+       topic:a.type==='update_set'&&a.lesson?a.lesson:prev.topic,
+       count:(prev.items||[]).length+(a.type==='add_set_words'?a.words.length:a.type==='delete_set_word'?-1:0),
+       ids:(prev.items||[]).map((it:any)=>it.id).filter((id:string)=>!(a.type==='delete_set_word'&&id===a.wordId))};
+      if(a.type==='update_set_word'){const it=(prev.items||[]).find((x:any)=>x.id===a.wordId);
+       post.word={id:a.wordId,german:a.german!==undefined?a.german:it?.german,arabic:a.arabic!==undefined?a.arabic:it?.arabic};}
+      undo={kind:'restore_set',id:prev.id,prev:JSON.parse(prevJson),post} as any;
+     }
+     else notes.push('المجموعة كبيرة، فالتراجع المباشر مش متاح للخطوة دي');}}
+   if(a.type==='fetch_grain_recordings'){
+    const meta=loadGrainIntegrationMeta();
+    if(!meta.connected||!meta.enabled)throw new Error('Grain مش متصل أو التكامل مقفول — فعّله من الإعدادات الأول');
+    const result=await syncGrainRecordingsIncrementally({lessons:app.lessons||[],groups:app.groups||[],students:app.students||[],
+     weeklySessions:app.groupWeeklySessions||[],zoomMeetingHistory:app.zoomMeetingHistory||[],onUpdateLesson:app.updateLesson});
+    const lessonsById=Object.fromEntries((app.lessons||[]).map((l:any)=>[l.id,l]));
+    const target=a.lessonId?lessonsById[a.lessonId]:undefined;
+    notes.push(summarizeGrainFetch(result,{targetLesson:target?{...target,group:target.groupName}:undefined,lessonsById}));
+    if(!result.success)throw new Error('grain fetch failed');
+    void (async()=>{try{const matchedIds=result.autoMatchedLessonIds||[];if(!matchedIds.length)return;
+     const ids:string[]=[];for(const rec of result.recordings||[]){const linkedId=(rec as any).confirmedLessonId||(rec as any).suggestedLessonId;
+      if(linkedId&&matchedIds.includes(linkedId)&&(rec as any).id)ids.push((rec as any).id);}
+     if(ids.length&&await hasAnyRecordingMirror(ids))requestPortalRepublish();}catch{}})();}
+   if(a.type==='toggle_todo')mustOk(app.toggleTodo(a.todoId));
+   if(a.type==='delete_todo')mustOk(app.deleteTodo(a.todoId));
    if(a.type==='add_finance')app.addFinanceTransaction({type:a.kind,amount:a.amount,accountId:(app.financeAccounts||[]).find((x:any)=>!x.deletedAt&&(x.currency||'EGP')==='EGP'&&x.type!=='credit')?.id||app.financeAccounts?.[0]?.id||'',date:localDate(new Date()),note:a.note||'بودي'});
    if(a.type==='set_appearance'){if(a.theme)app.setTheme(a.theme);if(a.language)app.setLanguage(a.language);if(a.accent)app.setAccentColor(a.accent);}
    if(a.type==='refresh_data')app.refreshCalendarAndDashboard?.();
@@ -357,22 +587,34 @@ export const AiAssistantView:React.FC=()=>{
    if(a.type==='backup_now'){const r=await app.performBackup?.();if(r===false)notes.push('النسخة الاحتياطية ما اتعملتش');}
    if(a.type==='export_backup')app.exportBackupFile?.();
    if(a.type==='mark_notifications_read')app.markAllNotificationsRead?.();
-   if(a.type==='restore_item')app.restoreItem(a.itemType,a.itemId);
-   if(a.type==='delete_set')app.deleteLernstudioSet(a.setId);
-   if(a.type==='duplicate_group'){const g=app.groups.find((x:any)=>x.id===a.groupId);if(!g)throw new Error('group gone');{const ng=app.addGroup({...g,id:undefined,name:g.name+' (نسخة)',students:[],zoomLink:undefined,meetLink:undefined,whatsAppGroupLink:undefined,calendarEventId:undefined,archived:false});if(ng?.id)undo={kind:'delete_group',id:ng.id};notes.push('النسخة من غير طلاب ولا روابط زوم/واتساب — ضيف الطلاب واعمل رابط جديد');}}
+   if(a.type==='restore_item')mustOk(app.restoreItem(a.itemType,a.itemId));
+   if(a.type==='delete_set')mustOk(app.deleteLernstudioSet(a.setId));
+   if(a.type==='duplicate_group'){const g=app.groups.find((x:any)=>x.id===a.groupId);if(!g)throw new Error('group gone');
+    // Allowlist only — never copy links/ids/students into the duplicate.
+    const ng=app.addGroup({name:g.name+' (نسخة)',grade:g.grade,type:g.type,color:g.color,sessionCount:g.sessionCount,
+     monthlyPackagePrice:g.monthlyPackagePrice,pricePerSession:g.pricePerSession,paymentCycle:g.paymentCycle,
+     lessonDurationMinutes:g.lessonDurationMinutes,scheduleDays:g.scheduleDays,scheduleTime:g.scheduleTime,
+     scheduleDayTimes:g.scheduleDayTimes,schedules:g.schedules,students:[],archived:false});
+    if(!ng?.id)throw new Error('group not created');undo={kind:'delete_group',id:ng.id};
+    notes.push('النسخة من غير طلاب ولا روابط زوم/واتساب — ضيف الطلاب واعمل رابط جديد');}
    if(a.type==='add_certificate'){const st=app.students.find((x:any)=>x.id===a.studentId);if(!st)throw new Error('student gone');app.addCertificate({studentId:st.id,studentName:st.name,recipientName:st.certificateName||st.nameEn||st.name,groupId:st.groupId,certificateType:'achievement',language:'ar',template:'classic',title:a.title,description:a.title,issueDate:localDate(new Date())});}
    if(a.type==='add_school_note')app.addSchoolNote({text:a.text,title:a.text.slice(0,60)});
    if(a.type==='advance_payment'){const st=app.students.find((x:any)=>x.id===a.studentId);const g=st&&app.groups.find((x:any)=>x.id===st.groupId);if(!st)throw new Error('student gone');app.recordAdvancePayment({studentId:st.id,studentName:st.name,groupId:st.groupId||'',groupName:g?.name||'',numberOfLessons:a.lessons,amount:a.amount,accountId:(app.financeAccounts||[]).find((x:any)=>!x.deletedAt&&(x.currency||'EGP')==='EGP')?.id});}
-   if(a.type==='exempt_lesson')app.exemptSingleLesson(a.lessonId);
-   if(a.type==='update_payment_plan')app.updateStudentPaymentPlan(a.studentId,a.plan,a.price,a.bundleSize,a.price);
+   if(a.type==='exempt_lesson')mustOk(app.exemptSingleLesson(a.lessonId));
+   if(a.type==='update_payment_plan')mustOk(app.updateStudentPaymentPlan(a.studentId,a.plan,a.price,a.bundleSize,a.price));
    if(a.type==='open_lesson'){const l=app.lessons.find((x:any)=>x.id===a.lessonId);if(!l)throw new Error('lesson gone');app.openLessonControl(l);setOpen(false);}
    if(a.type==='add_finance_account')app.addFinanceAccount({name:a.name,initialBalance:0,currentBalance:0,currency:'EGP'});
-   if(a.type==='remember'||a.type==='forget'){const m=applyMemory(memory,a.type,a.text);setMemory(m);dropCache();try{localStorage.setItem(MEM,JSON.stringify(m))}catch{}}
-   labels.push(a.label||a.type);pushLog({at:Date.now(),label:a.label||a.type,type:a.type,undo});}catch{notes.push('تعذر تنفيذ: '+(a.label||a.type));}
+   if(a.type==='remember'||a.type==='forget'){const m=applyMemory(memory,a.type,scrubMsgText(a.text));setMemory(m);dropCache();try{localStorage.setItem(MEM,JSON.stringify(m))}catch{}}
+   labels.push((a.label||a.type).split('\n')[0]);pushLog({at:Date.now(),label:(a.label||a.type).split('\n')[0],type:a.type,undo});}
+  catch(e:any){notes.push('تعذر تنفيذ: '+((a.label||a.type).split('\n')[0])+(e?.message&&!/^(student|group|lesson) gone$|^modal$|^rejected$|^grain fetch failed$/.test(e.message)?' — '+sanitizeAssistantText(e.message):''));}
   }
   if(labels.length)playMood('wink');else playMood('dizzy');
-  save([...msgs,{role:'assistant',text:labels.length?`تمام، نفذت: ${labels.join('، ')}${notes.length?' — '+notes.join('، '):''}`:(notes.join('، ')||'معرفتش أنفذ.')} ]);setBusyBoth(false);};
- const undoLast=()=>{const e=log[0];if(!e?.undo){save([...msgs,{role:'assistant',text:'آخر تنفيذ مفيهوش تراجع مباشر — استخدم سلة المحذوفات لو كان حذف.'}]);return;}
+  const summary=labels.length?`تمام، نفذت: ${labels.join('، ')}${notes.length?' — '+notes.join('، '):''}`:(notes.join('، ')||'معرفتش أنفذ.');
+  // Navigation closes the chat — the summary must still be visible.
+  if(todo.some((a:any)=>['navigate','open_modal','open_student','open_group','open_lesson'].includes(a.type)))
+   try{app.triggerToast?.(summary.slice(0,180));}catch{}
+  save([...(baseMsgs||msgs),{role:'assistant',text:summary}]);setBusyBoth(false);};
+ const undoLast=()=>{if(busyRef.current)return;const e=log[0];if(!e?.undo){save([...msgs,{role:'assistant',text:'آخر تنفيذ مفيهوش تراجع مباشر — استخدم سلة المحذوفات لو كان حذف.'}]);return;}
   if(e.undo.kind==='delete_todo')app.deleteTodo(e.undo.id);
   if(e.undo.kind==='delete_lesson')app.deleteLesson(e.undo.id);
   if(e.undo.kind==='delete_student')app.deleteStudent(e.undo.id);
@@ -380,9 +622,22 @@ export const AiAssistantView:React.FC=()=>{
   if(e.undo.kind==='restore_lesson')app.restoreItem('lesson',e.undo.id);
   if(e.undo.kind==='restore_student')app.restoreItem('student',e.undo.id);
   if(e.undo.kind==='restore_group')app.restoreItem('group',e.undo.id);
+  if(e.undo.kind==='restore_set'&&e.undo.prev){
+   const cur=(app.lernstudioSets||[]).find((x:any)=>x.id===e.undo!.id);
+   const post=(e.undo as any).post;
+   const freshOk=!post||(cur&&cur.title===post.title&&(cur.topic||'')===(post.topic||'')
+     &&(cur.items||[]).length===post.count
+     &&post.ids.every((id:string)=>(cur.items||[]).some((it:any)=>it.id===id))
+     &&(!post.word||(()=>{const it=(cur.items||[]).find((x:any)=>x.id===post.word.id);
+        return it&&it.german===post.word.german&&(post.word.arabic===undefined||it.arabic===post.word.arabic);})()));
+   if(!cur||!freshOk){save([...msgs,{role:'assistant',text:'المجموعة اتغيرت بعد تنفيذي، فالتراجع المباشر ممكن يمسح تعديلات أحدث — مش هرجعها، عدّلها يدويًا من مجموعات التعلم.'}]);return;}
+   app.saveLernstudioSet(e.undo.prev as any,{silent:true});}
+  if(e.undo.kind==='unarchive_student')app.updateStudent(e.undo.id,{status:'active',archived:false});
+  if(e.undo.kind==='unarchive_group')app.updateGroup(e.undo.id,{status:'active',archived:false});
+  if(e.undo.kind==='restore_group_slots'&&e.undo.prev){app.updateGroup(e.undo.id,e.undo.prev);app.refreshCalendarAndDashboard?.();}
   const n=log.filter(x=>x!==e);setLog(n);try{localStorage.setItem(LOG,JSON.stringify(n))}catch{}
   save([...msgs,{role:'assistant',text:`رجعت في: ${e.label}`}]);};
- const clearChat=()=>{if(busyRef.current)return;setMsgs([]);setPending(null);setPendingSet(null);setClearAsk(false);try{localStorage.removeItem(HIST);localStorage.removeItem(CACHE);}catch{}};
+ const clearChat=()=>{if(busyRef.current)return;setMsgs([]);setPendingBoth(null);savePendingCmd(null);setPendingSet(null);setClearAsk(false);try{localStorage.removeItem(HIST);localStorage.removeItem(CACHE);}catch{}};
  const chips=['إيه أهم حاجة النهاردة؟','مين دفع؟ اقرأ الرسائل','مين عليه فلوس؟','حضرلي حصة بكرة','إيه اللي ناقص أتابعه؟'];
  return <>
   {!open&&<>
@@ -461,8 +716,8 @@ export const AiAssistantView:React.FC=()=>{
      {msgs.map((m,i)=><div dir="auto" key={i} className={m.role==='user'?'flex justify-start':'flex justify-end'}><div className={`max-w-[88%] rounded-2xl px-3 py-2 text-sm leading-7 break-words whitespace-pre-wrap [unicode-bidi:plaintext] ${m.role==='user'?'bg-primary text-[var(--primary-fg,#fff)]':'bg-surface border border-surface-border'}`}>{m.text}{m.draft&&<span className="block mt-2 rounded-xl bg-background border border-surface-border p-2"><b className="block text-xs mb-1">{m.draft.title}</b><span className="whitespace-pre-wrap text-[13px]">{m.draft.text}</span><button onClick={()=>navigator.clipboard?.writeText(m.draft.text)} className="mt-2 h-8 px-3 rounded-lg bg-primary text-[var(--primary-fg,#fff)] text-xs font-bold inline-flex items-center gap-1"><Copy className="w-3.5 h-3.5"/>انسخ المسودة</button></span>}{m.followUps?.map((f:string)=><button key={f} onClick={()=>ask(f)} className="block mt-1 text-xs text-primary underline text-start">{f}</button>)}</div></div>)}
      {busy&&<p className="text-sm text-text-muted animate-pulse">بيفكر…</p>}
      {transfers.length>0&&<div className="space-y-1">{summarizeDetectedTransfers(transfers,app.students||[]).map((l,i)=>{const t=transfers[i];return <div key={l.id} className="rounded-2xl border-2 border-primary p-3 bg-surface"><p className="text-sm">{l.text}</p><div className="flex gap-1 mt-2">{l.canConfirm&&<button disabled={busy} onClick={()=>confirmTransfer(t)} className="flex-1 min-h-11 rounded-xl bg-primary text-[var(--primary-fg,#fff)] font-bold flex items-center justify-center gap-1 disabled:opacity-50"><Check className="w-4 h-4"/>سجل الدفع</button>}<button disabled={busy} onClick={()=>dismissTransfer(t)} className="flex-1 min-h-11 rounded-xl border border-surface-border font-bold flex items-center justify-center gap-1 disabled:opacity-50"><X className="w-4 h-4"/>تجاهل</button></div>{!l.canConfirm&&<p className="text-[11px] text-text-muted mt-1">اختيار الطالب أو مراجعة الباقي من كارت كشف الدفع في المالية.</p>}</div>;})}</div>}
-     {pendingSet&&<div className="rounded-2xl border-2 border-primary p-3 bg-surface"><p className="font-bold text-sm">أحفظ مجموعة «{pendingSet.title||'من الصور'}»؟</p><div className="flex gap-1 mt-2"><button onClick={()=>{app.saveLernstudioSet(pendingSet);save([...msgs,{role:'assistant',text:`تمام، حفظت مجموعة «${pendingSet.title||''}» في مجموعاتك.`}]);setPendingSet(null);}} className="flex-1 min-h-11 rounded-xl bg-primary text-[var(--primary-fg,#fff)] font-bold flex items-center justify-center gap-1"><Check className="w-4 h-4"/>احفظ</button><button onClick={()=>setPendingSet(null)} className="flex-1 min-h-11 rounded-xl border border-surface-border font-bold flex items-center justify-center gap-1"><X className="w-4 h-4"/>لأ</button></div></div>}
-     {pending&&<div className="rounded-2xl border-2 border-primary p-3 bg-surface"><p className="font-bold text-sm">أنفذ دول؟</p>{pending.map((a:any,i:number)=><p key={i} className="text-sm">{i+1}. {a.label||a.type}</p>)}<div className="flex gap-1 mt-2"><button onClick={execute} className="flex-1 min-h-11 rounded-xl bg-primary text-[var(--primary-fg,#fff)] font-bold flex items-center justify-center gap-1"><Check className="w-4 h-4"/>نفذ</button><button onClick={()=>setPending(null)} className="flex-1 min-h-11 rounded-xl border border-surface-border font-bold flex items-center justify-center gap-1"><X className="w-4 h-4"/>لأ</button></div></div>}
+     {pendingSet&&<div className="rounded-2xl border-2 border-primary p-3 bg-surface"><p className="font-bold text-sm">أحفظ مجموعة «{pendingSet.title||'من الصور'}»؟</p><div className="flex gap-1 mt-2"><button disabled={busy} onClick={()=>{if(busyRef.current)return;setBusyBoth(true);app.saveLernstudioSet(pendingSet);setBusyBoth(false);save([...msgs,{role:'assistant',text:`تمام، حفظت مجموعة «${pendingSet.title||''}» في مجموعاتك.`}]);setPendingSet(null);}} className="flex-1 min-h-11 rounded-xl bg-primary text-[var(--primary-fg,#fff)] font-bold flex items-center justify-center gap-1"><Check className="w-4 h-4"/>احفظ</button><button onClick={()=>setPendingSet(null)} className="flex-1 min-h-11 rounded-xl border border-surface-border font-bold flex items-center justify-center gap-1"><X className="w-4 h-4"/>لأ</button></div></div>}
+     {pending&&<div className="rounded-2xl border-2 border-primary p-3 bg-surface"><p className="font-bold text-sm">أنفذ دول؟</p>{pending.map((a:any,i:number)=><div key={i}><p className="text-sm whitespace-pre-wrap">{i+1}. {a.label||a.type}</p>{portalNotes[i]&&<p className="text-xs text-text-muted whitespace-pre-wrap">{portalNotes[i]}</p>}</div>)}<div className="flex gap-1 mt-2"><button onClick={()=>execute()} className="flex-1 min-h-11 rounded-xl bg-primary text-[var(--primary-fg,#fff)] font-bold flex items-center justify-center gap-1"><Check className="w-4 h-4"/>نفذ</button><button onClick={()=>setPendingBoth(null)} className="flex-1 min-h-11 rounded-xl border border-surface-border font-bold flex items-center justify-center gap-1"><X className="w-4 h-4"/>لأ</button></div></div>}
     </div>
     {images.length>0&&<div className="shrink-0 flex gap-1 px-2 pt-2 bg-surface">{images.map((im:any,i:number)=><span key={i} className="relative"><img src={im.dataUrl} alt="" className="w-12 h-12 rounded-lg object-cover border border-surface-border"/><button onClick={()=>setImages(images.filter((_:any,j:number)=>j!==i))} aria-label="شيل الصورة" className="absolute -top-1 -start-1 w-5 h-5 rounded-full bg-primary text-[var(--primary-fg,#fff)] flex items-center justify-center"><X className="w-3 h-3"/></button></span>)}</div>}
     <div className="shrink-0 flex gap-1 p-2 pb-[calc(0.5rem+env(safe-area-inset-bottom,0px))] border-t border-surface-border bg-surface">

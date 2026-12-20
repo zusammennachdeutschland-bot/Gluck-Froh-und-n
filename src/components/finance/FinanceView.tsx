@@ -1,4 +1,6 @@
 import React, { useState, useEffect } from 'react';
+import { usePendingSub } from '../../utils/pendingSub';
+import { TAB_SUBS } from '../../utils/aiAssistant';
 import { useApp } from '../../context/AppContext';
 import { PieChart, ArrowRightLeft, Landmark, Repeat, CreditCard, Bell, ChevronLeft, FileText, Wallet, Users, TrendingUp } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
@@ -54,6 +56,7 @@ export function financeNotificationExistsForPeriod(
 export const FinanceView: React.FC = () => {
   const { _t, payments, financeRecurring, financeInstallments, financeNotifications, addFinanceNotification, markAllFinanceNotificationsAsRead, updateFinanceAccount, updateFinanceRecurring, addFinanceTransaction, financeAccounts, financeTransactions, students, groups, lessons, globalSearchTarget } = useApp();
   const [activeTab, setActiveTab] = useState<'dashboard' | 'accounts' | 'investments' | 'transactions' | 'student-payments' | 'recurring' | 'installments'>('dashboard');
+  usePendingSub('payments',(sub)=>setActiveTab(sub as any),TAB_SUBS.payments);
 
   // R15-36: a global-search payment result lands on student payments,
   // where FinanceStudentPayments surfaces that payment.

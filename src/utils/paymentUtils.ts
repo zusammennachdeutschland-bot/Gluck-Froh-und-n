@@ -1647,6 +1647,12 @@ export const calculateDuePaymentCycles = (
       /** FIX165: a real settled lesson holding its cycle slot —
        * never billed, never listed in the due notice. */
       isSettled?: boolean;
+      /** Normalized session number inside its cycle (1..cycleLength),
+       * only when the lesson/virtual slot carries an explicit number.
+       * Used to segment history at real cycle boundaries: settled
+       * lessons from a finished package must not fill the current
+       * package's chunk and bill it mid-cycle (Omar 2026-12-19). */
+      sessionNum?: number;
     }
 
     const processedLessons: ProcessedLesson[] = [];
@@ -1698,7 +1704,8 @@ export const calculateDuePaymentCycles = (
       processedLessons.push({
         id: `virtual_${st.id}_sess_${i}`,
         dateLabel: dLabel,
-        isVirtual: true
+        isVirtual: true,
+        sessionNum: cycleLength > 0 ? ((i - 1) % cycleLength) + 1 : i
       });
     }
 
@@ -1719,7 +1726,10 @@ export const calculateDuePaymentCycles = (
         id: l.id,
         dateLabel: `${formatDateDisplay(l.date)} (Session ${l.sessionNumber || 1}/${cycleLength})`,
         isVirtual: settled,
-        isSettled: settled
+        isSettled: settled,
+        sessionNum: l.sessionNumber && l.sessionNumber >= 1 && cycleLength > 0
+          ? ((l.sessionNumber - 1) % cycleLength) + 1
+          : undefined
       });
     });
 
@@ -1746,7 +1756,8 @@ export const calculateDuePaymentCycles = (
           processedLessons.push({
             id: `virtual_${st.id}_sess_${s}`,
             dateLabel: dLabel,
-            isVirtual: true
+            isVirtual: true,
+            sessionNum: ((s - 1) % cycleLength) + 1
           });
         }
       }
@@ -1783,16 +1794,49 @@ export const calculateDuePaymentCycles = (
       ![...(p.lessonIds || []), ...(p.lessonId ? [p.lessonId] : [])].some(id => id && !id.startsWith('virtual_'));
     const unpaidRec = openUnpaidRecsForStudent.find(p => !isFutureCycleCredit(p));
 
-    if (processedLessons.length >= cycleLength) {
-      let remaining = [...processedLessons];
+    // Omar 2026-12-19: segment history at real cycle boundaries. An
+    // explicit session number resetting to 1 starts a new package;
+    // settled lessons from the finished package must not fill the
+    // current package's chunk (2 settled + sessions 1-2 billed 300
+    // of 600 at Session 2/4 under on_completion).
+    const cycleSegments: ProcessedLesson[][] = [];
+    for (const pl of processedLessons) {
+      const seg = cycleSegments[cycleSegments.length - 1];
+      const prev = seg?.[seg.length - 1];
+      if (!seg || (pl.sessionNum === 1 && prev?.sessionNum !== undefined && prev.sessionNum > 1)) {
+        cycleSegments.push([pl]);
+      } else {
+        seg.push(pl);
+      }
+    }
+    const latestSegment = cycleSegments[cycleSegments.length - 1] || [];
+    // Chunks to bill: full chunks from every segment, plus an
+    // incomplete OLD segment (a newer package already started, so
+    // its billable lessons are owed). The incomplete CURRENT segment
+    // never bills here — on_completion waits for the package to end,
+    // and an explicit existing-only invoice surfaces via the
+    // standalone-record path below.
+    const billableChunks: ProcessedLesson[][] = [];
+    cycleSegments.forEach((seg, segIdx) => {
+      let rest = [...seg];
+      while (rest.length >= cycleLength) {
+        billableChunks.push(rest.slice(0, cycleLength));
+        rest = rest.slice(cycleLength);
+      }
+      if (rest.length > 0 && segIdx < cycleSegments.length - 1
+        && rest.some(cl => !cl.isVirtual)) {
+        billableChunks.push(rest);
+      }
+    });
+
+    if (billableChunks.length > 0) {
       let chunkIndex = 0;
       // Review 2026-12-16 P6: future-cycle cash credit larger than one
       // cycle (e.g. taken while no price was recorded) carries its
       // over-cover into the next chunk instead of stranding.
       let futureCreditCarry = 0;
 
-      while (remaining.length >= cycleLength) {
-        const currentChunk = remaining.slice(0, cycleLength);
+      for (const currentChunk of billableChunks) {
         // FIX165: settled slots are never listed in the due notice.
         const lessonDates = currentChunk.filter(cl => !cl.isSettled).map(cl => cl.dateLabel);
         const lessonIds = currentChunk.filter(cl => !cl.isVirtual).map(cl => cl.id);
@@ -1828,7 +1872,11 @@ export const calculateDuePaymentCycles = (
 
         // Only create a cycle if there is at least one actual lesson in it, OR if we need to align with linkedRec
         const actualCount = currentChunk.filter(cl => !cl.isVirtual).length;
-        if (actualCount > 0 || (chunkIndex === 0 && linkedRec)) {
+        // A chunk of settled/virtual slots only owes nothing — an
+        // unlinked partial record for the CURRENT package must not
+        // attach to a finished package's settled chunk and surface
+        // mid-cycle (Omar 2026-12-19).
+        if (actualCount > 0) {
           const proratedGross = chunkIndex === 0
             ? computeProratedFirstCycleAmountDue(amountDue, cycleLength, virtualOffset, actualCount)
             : null;
@@ -1839,9 +1887,10 @@ export const calculateDuePaymentCycles = (
           const settledCount = settledInChunk.length;
           const settledShare = cycleLength > 0
             ? Math.round((amountDue * settledCount / cycleLength) * 100) / 100 : 0;
+          const unsettledCount = currentChunk.filter(cl => !cl.isSettled).length;
           const grossAmountDue = proratedGross !== null
             ? proratedGross
-            : Math.round((amountDue * (cycleLength - settledCount) / cycleLength) * 100) / 100;
+            : Math.round((amountDue * unsettledCount / cycleLength) * 100) / 100;
           // #1: a linked record minted at the FULL package price for a
           // prorated first cycle must not re-inflate the due amount —
           // cap its net at the prorated gross (minus what was already
@@ -1983,7 +2032,6 @@ export const calculateDuePaymentCycles = (
           }
         }
 
-        remaining = remaining.slice(cycleLength);
         chunkIndex++;
       }
     } else if (unpaidRec && unlinkedAdvanceLessons === 0 && stCompletedLessons.length > 0 && !isOpenRecordSettledByLessons(unpaidRec)
@@ -1994,7 +2042,11 @@ export const calculateDuePaymentCycles = (
       });
 
       const recStatusStr = String(unpaidRec.status || '');
-      const isFullCycleCompleted = cycleLength === 1 || stCompletedLessons.length >= cycleLength || maxCompletedSessionNum >= cycleLength;
+      const latestExplicitSession = [...latestSegment].reverse()
+        .find(cl => cl.sessionNum !== undefined)?.sessionNum || 0;
+      const isFullCycleCompleted = cycleLength === 1
+        || latestSegment.length >= cycleLength
+        || latestExplicitSession >= cycleLength;
       // On-completion (default): package money is due only when cycle
       // completes (Taleen 8-lesson cycle) — an early 'due' record
       // minted at report save must not surface mid-package.
@@ -2142,11 +2194,36 @@ export const calculateDuePaymentCycles = (
           return att !== 'absent';
         });
       const recordCycleCompleted = completedRecordLessons.length >= effectiveCycleLength
-        || completedRecordLessons.some(l => (l.sessionNumber || 0) >= effectiveCycleLength);
-      const isFullCycleCompleted = isMovedOldGroupRecord || effectiveCycleLength === 1 || sessNum >= effectiveCycleLength || (p.lessonDates?.length || 0) >= effectiveCycleLength || recordCycleCompleted;
+        || completedRecordLessons.some(l => {
+          const n = Number(l.sessionNumber) || 0;
+          return n >= 1 && ((n - 1) % Math.max(1, effectiveCycleLength)) + 1 >= effectiveCycleLength;
+        });
+      // Omar 2026-12-19: a partial record pre-minted for the whole
+      // package carries all 4 lessonDates (sessions 3-4 still in the
+      // future) — label count / last Session n/m must not prove the
+      // package finished. Only lessonDates already in the past count.
+      const pastLessonDates = (p.lessonDates || []).filter(d => {
+        const m = String(d || '').match(/(\d{4}-\d{2}-\d{2}|\d{1,2}[\/.-]\d{1,2}[\/.-]\d{4})/);
+        const iso = m ? normalizeDateToISO(m[1]) : '';
+        return Boolean(iso) && iso <= todayIsoForRecord;
+      });
+      const lastDateIso = (() => {
+        const m = lastDateStr.match(/(\d{4}-\d{2}-\d{2}|\d{1,2}[\/.-]\d{1,2}[\/.-]\d{4})/);
+        return m ? normalizeDateToISO(m[1]) : '';
+      })();
+      const labelCycleCompleted = pastLessonDates.length >= effectiveCycleLength
+        || (sessNum >= effectiveCycleLength && Boolean(lastDateIso) && lastDateIso <= todayIsoForRecord
+          && completedRecordLessons.length === 0);
+      const isFullCycleCompleted = isMovedOldGroupRecord || effectiveCycleLength === 1 || recordCycleCompleted || labelCycleCompleted;
       const pStatusStr = String(p.status || '');
+      // Teacher explicitly billed the existing lessons only
+      // (mid-cycle choice): a sub-package invoice whose lessons are
+      // all completed is due now, even under on_completion.
+      const isExistingOnlyInvoice = (Number(p.bundleSize) || 0) > 1
+        && (Number(p.bundleSize) || 0) < effectiveCycleLength
+        && completedRecordLessons.length >= (Number(p.bundleSize) || 0);
       const isExplicitlyDue = (pStatusStr === 'due' || pStatusStr === 'overdue' || pStatusStr === 'partial')
-        && (isFullCycleCompleted || !st || resolvePaymentDueTiming(st) === 'upfront');
+        && (isFullCycleCompleted || isExistingOnlyInvoice || !st || resolvePaymentDueTiming(st) === 'upfront');
 
       if (!isFullCycleCompleted && !isExplicitlyDue) {
         return;

@@ -1,4 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { usePendingSub } from '../utils/pendingSub';
+import { TAB_SUBS } from '../utils/aiAssistant';
 import {
   MoonStar, Sunrise, Sunset, BookOpen, Play, Pause, Check, RotateCcw,
   Volume2, Bell, BellOff, ChevronLeft, ChevronRight, Trophy, RefreshCw,
@@ -111,6 +113,7 @@ export const WorshipView: React.FC = () => {
   // Home card intent: tap = prayer times, long-press = worship page
   // (tracker). Consumed once; manual visits default to tracker.
   const [section, setSection] = useState<Section>(() => consumeWorshipSection() ?? 'tracker');
+  usePendingSub('worship',(sub)=>setSection(sub as Section),TAB_SUBS.worship);
   const [settings, setSettings] = useState<WorshipSettings>(getWorshipSettings);
   const [raceStore, setRaceStore] = useState<RaceStore>(() => loadRaceStore());
   const raceStoreRef = useRef(raceStore);

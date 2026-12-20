@@ -1,4 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { usePendingSub } from '../utils/pendingSub';
+import { TAB_SUBS } from '../utils/aiAssistant';
 import { useApp } from '../context/AppContext';
 import { useLocalToast } from '../shared/useLocalToast';
 import { copyText } from '../shared/clipboard';
@@ -169,7 +171,7 @@ export const SettingsView: React.FC = () => {
     try {
       const pending = (window as any).__glueckPendingSettingsCategory;
       delete (window as any).__glueckPendingSettingsCategory;
-      return pending === 'grain' || pending === 'zoom' || pending === 'about' ? pending : null;
+      return ['sync','zoom','repair','profile','school','payment','grain','cloud','messages','contacts','language','notifications','inspiration','downloaded_files','backup','about','danger'].includes(pending) ? pending : null;
     } catch {}
     return null;
   });
@@ -180,6 +182,7 @@ export const SettingsView: React.FC = () => {
   const [integrationTab, setIntegrationTab] = useState<'zoom' | 'grain'>(
     () => (initialPendingCategory === 'grain' ? 'grain' : 'zoom')
   );
+  usePendingSub('settings',(sub)=>{if(sub==='zoom'||sub==='grain'){setActiveCategory('grain' as any);setIntegrationTab(sub);}else setActiveCategory(sub as any);},TAB_SUBS.settings);
   const [searchQuery, setSearchQuery] = useState('');
   const [showClearConfirm, setShowClearConfirm] = useState(false);
   const [isWiping, setIsWiping] = useState(false); // S7-69: before back-step effect (deps TDZ)
