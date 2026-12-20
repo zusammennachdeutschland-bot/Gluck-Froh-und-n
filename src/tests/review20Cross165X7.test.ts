@@ -30,7 +30,7 @@ check('clipboard copied state only after copyText success', () => {
     assert.ok(t.includes('await copyText('), f);
   }
   // the three fixed Settings sites no longer fire-and-forget (payment-details site untouched: finance-adjacent)
-  assert.equal((src('components/SettingsView.tsx').match(/navigator\.clipboard\.writeText/g) || []).length, 1);
+  assert.equal((src('components/SettingsView.tsx').match(/navigator\.clipboard\.writeText/g) || []).length, 0); // payment site migrated too (2026-12-20)
   assert.ok(!src('components/GoogleCloudSyncCard.tsx').includes('navigator.clipboard'));
   assert.ok(!src('components/SetupWizard.tsx').includes('navigator.clipboard'));
 });

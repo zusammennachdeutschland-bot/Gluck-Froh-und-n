@@ -145,7 +145,7 @@ async function main(): Promise<void> {
     const clear: any = {
       ...ambiguous, id: 'grec_p2_clear', matchStatus: 'strong_match',
       candidates: [
-        { lessonId: 'les_r19', confidenceScore: 90, matchTier: 'zoom_meeting_id', canAutoAssign: true }
+        { lessonId: 'les_r19', confidenceScore: 90, matchTier: 'zoom_meeting_id', canAutoAssign: true, evidence: { reasons: [] } }
       ],
       workflowStatuses: []
     };

@@ -42,7 +42,7 @@ assert.deepEqual(splitBottomNavIds(order.slice(0, 5)), {
 // persisted dual-write in context, pill hides off-dock.
 const here = dirname(fileURLToPath(import.meta.url));
 const nav = readFileSync(join(here, '../components/BottomNav.tsx'), 'utf8');
-assert.ok(nav.includes('visibleBottomNavIds(bottomNavOrder || [], bottomNavTabCount)'), 'dock uses chosen count');
+assert.ok(nav.includes("visibleBottomNavIds((bottomNavOrder || []).filter(id => id !== 'freeTime'"), 'dock uses chosen count');
 assert.ok(nav.includes('dockPillGeometry(dockTabs.length, dockTabIds.indexOf(activeTab))'), 'pill hides when active page off-dock');
 assert.ok(!nav.includes('splitBottomNavIds('), 'no two-halves split (odd counts uneven)');
 const modal = readFileSync(join(here, '../components/ReorderBottomNavModal.tsx'), 'utf8');

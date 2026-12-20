@@ -3216,8 +3216,8 @@ check('PP-26.5: every archive path revokes the portal link (source pin)', () => 
   // deleteStudentsByGroup, archiveStudent.
   assert.equal(
     appSrc.split('void revokePortalAccessForArchivedStudent(').length - 1,
-    6,
-    'all six archive paths call revokePortalAccessForArchivedStudent (incl. archiveGroup eighth-pass)'
+    7,
+    'all seven archive paths call revokePortalAccessForArchivedStudent (incl. archiveGroup eighth-pass + Review22 cascade)'
   );
   assert.ok(
     appSrc.includes("if (updates.status === 'archived') {\n      void revokePortalAccessForArchivedStudent(id);"),

@@ -198,7 +198,7 @@ await check('pass11 #3: resequence preserves manual totals by default (8-cycle +
   ];
   const out = resequenceScheduledLessonsAfterChange(lessons, lessons[1], { group: group8, students: [] });
   assert.equal(out.find((l) => l.id === 'mk')!.totalSessionsInPackage, 1, 'makeup package size kept without flag');
-  assert.equal(out.find((l) => l.id === 'a4')!.sessionNumber, 3, 'auto tail still compacts after cancel');
+  assert.equal(out.find((l) => l.id === 'a4')!.sessionNumber, 2, 'auto tail compacts; makeup 3/1 not counted (Review22)');
   assert.equal(out.find((l) => l.id === 'a4')!.totalSessionsInPackage, 8);
 
   // Plain resequence (delete/move/complete shape): manual number

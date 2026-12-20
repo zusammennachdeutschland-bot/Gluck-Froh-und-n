@@ -159,7 +159,7 @@ await check('pass9 #1: manual makeup exempt from BOTH sweeps (updateGroup + gene
   // FIX165-A: manual exempt unless a poisoned series row.
   assert.ok(updateGroup.includes('if (!isPoisonedSeriesRow(l)) return l;'), 'updateGroup sweep exempts manual');
   assert.ok(
-    updateGroup.indexOf('if (!isPoisonedSeriesRow(l)) return l;') < updateGroup.indexOf('if (!matchesSlot) return wrapDeletion(l);'),
+    updateGroup.indexOf('if (!isPoisonedSeriesRow(l)) return l;') < updateGroup.indexOf('if (!matchesSlot) { scheduleSwept.push(l); return wrapDeletion(l); }'),
     'exemption before slot sweep deletion',
   );
   // Generation occupant probe sees the surviving manual makeup.

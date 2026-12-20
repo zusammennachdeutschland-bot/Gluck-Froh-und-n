@@ -3765,11 +3765,31 @@ export function evaluateRecordingMatchAgainstLessons(
     // Identifier evidence for a rescheduled lesson requires same
     // group (above) + recording aligned with the rescheduled lesson
     // itself (same date, near its start or its Part-2 offset).
+    // Integrator cross-review (Review22): if another live lesson of
+    // the group still occupies the identifier session's own slot on
+    // this date, that slot was NOT rescheduled away — its UID/topic
+    // evidence belongs to that lesson, never to this same-day
+    // neighbour (Review13 #28). Reschedule fallback requires the
+    // owner slot to be empty on the recording date.
+    const identifierOwnerSlotOccupiedByOther = Boolean(
+      identifierSession &&
+        activeLessons.some((other) => {
+          if (!other || other.id === lesson.id || other.groupId !== lesson.groupId) return false;
+          const ot = parseLessonDateTimeMinutes(other.date, other.time);
+          return (
+            ot.valid &&
+            ot.dateYmd === lessonTime.dateYmd &&
+            ot.weekday === identifierSession.weekday &&
+            ot.minutesOfDay === parseTime(identifierSession.startTime || '')
+          );
+        })
+    );
     const identifierEvidenceAligned =
       (sameLocalDate || sameUtcDate) &&
       (effectiveTimeDeltaMinutes <= 30 || isWithinPart2OffsetWindow) &&
       !cancelledGuardBlocksIdentifierEvidence &&
-      !identifierSessionConflict;
+      !identifierSessionConflict &&
+      !identifierOwnerSlotOccupiedByOther;
 
     // Duration: only a duration actually stored on the lesson, its
     // slot/identifier session, or the group counts. Unknown stays 0:

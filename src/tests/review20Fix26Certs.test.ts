@@ -81,7 +81,10 @@ check('#5 export temp DOM cleaned in finally', () => {
   assert.equal((weekly.match(/Review20 fix26 #5/g) || []).length, 2, 'both weekly-plan renders finally-cleanup');
   const cert = read('src/utils/certificateExportUtils.ts');
   assert.ok(cert.includes('clearTimeout(timeoutId)'), 'cert render timeout cleared');
-  assert.ok(cert.includes('img.onload = null'), 'cert image handlers cleared');
+  // No <img> element in the render path anymore (2026-12-20): cleanup
+  // is offscreen-root unmount + temp container removal in finally.
+  assert.ok(cert.includes('rootToUnmount.unmount()'), 'cert offscreen root unmounted');
+  assert.ok(cert.includes('document.body.removeChild(tempContainer)'), 'cert temp container removed');
   assert.ok(!cert.includes('setTimeout(() => {\n          try {\n            rootToUnmount'), 'no deferred cert cleanup');
 });
 

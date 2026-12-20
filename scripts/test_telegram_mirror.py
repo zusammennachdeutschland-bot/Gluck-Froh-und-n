@@ -989,13 +989,17 @@ class TestRunner(unittest.IsolatedAsyncioTestCase):
         # 2026-11-20 (and it fails under the old 7-day window once "now"
         # is past 2026-11-27).
         self.assertGreaterEqual(tm.SEED_WINDOW_DAYS, 30)
+        # Relative Friday ~17 days ago (the fixed 2026-11-20 anchor
+        # expired out of the 30-day window on 2026-12-20).
+        friday = datetime.now(timezone.utc).date() - timedelta(days=17)
+        friday -= timedelta(days=(friday.weekday() - 4) % 7)
         store = FakeStore(nour_snapshots())
         store.mirrors["old30"] = {
             "title": "Friday - 15:00 - Nour und Linda",
-            "startDatetime": "2026-11-20T13:00:00Z",
+            "startDatetime": f"{friday.isoformat()}T13:00:00Z",
             "durationSeconds": 2400,
             "providers": {"youtube": {"status": "complete", "url": "https://www.youtube.com/watch?v=xxxxxxxxxxx"}},
-            "updatedAt": "2026-11-21T10:00:00Z",
+            "updatedAt": f"{(friday + timedelta(days=1)).isoformat()}T10:00:00Z",
         }
         gateway = FakeGateway()
         counts = await self._runner(store, gateway, FakeGrain([])).run()
