@@ -1247,6 +1247,12 @@ export function getProjectedLessonsForRange(
       // STORED number. Index-based numbering duplicated a number
       // after a gap (deleted lesson keeps its number, so stored
       // 1,2,4 + projected must be 1, not index-based 4).
+      // Deleted (non-cancelled) group lessons still occupy their
+      // stored number — they are the gap that makes anchor+index
+      // duplicate. Cancelled lessons free theirs, so they don't count.
+      const deletedGrpLessons = basisRaw.filter(l => l && l.deleted && l.status !== 'cancelled'
+        && (l.groupId === grp.id || (!l.groupId && grpNameLower && (l.groupName || '').trim().toLowerCase() === grpNameLower)));
+      const anchorLesson = anchorIndex >= 0 && anchorIndex < grpLessons.length ? grpLessons[anchorIndex] : null;
       let prevStoredNum = 0;
       grpLessons.forEach((l, idx) => {
         const stored = typeof l.sessionNumber === 'number' && Number.isFinite(l.sessionNumber)
@@ -1255,12 +1261,28 @@ export function getProjectedLessonsForRange(
           if (stored >= 1) prevStoredNum = (((stored - 1) % total) + total) % total + 1;
           return;
         }
+        // Review22 P2: prev-stored continuation wins whenever a
+        // stored predecessor exists AND the anchor+index formula
+        // would be wrong — i.e. no anchor, or a deleted lesson
+        // (which keeps its number) sits between the anchor and this
+        // projection, so counting ACTIVE lessons only duplicated
+        // the last active lesson's number. With a valid anchor and
+        // NO deleted gap, the anchor still wins over a stale stored
+        // number (teacher correction, lessonCycleNumbering TEST T);
+        // anchor/index is the fallback with no stored predecessor.
+        const anchorNum = anchorIndex !== -1
+          ? ((((anchorSessionNum - 1 + (idx - anchorIndex)) % total) + total) % total) + 1
+          : null;
+        const deletedGapAfterAnchor = anchorLesson !== null && deletedGrpLessons.some(d =>
+          cmpChrono(d, anchorLesson) > 0 && cmpChrono(d, l) < 0);
+        const usePrevStored = prevStoredNum >= 1
+          && (anchorNum === null || deletedGapAfterAnchor);
         const num = isPerLesson
           ? 1
-          : anchorIndex === -1 && prevStoredNum >= 1
+          : usePrevStored
             ? (prevStoredNum % total) + 1
-            : anchorIndex !== -1
-              ? ((((anchorSessionNum - 1 + (idx - anchorIndex)) % total) + total) % total) + 1
+            : anchorNum !== null
+              ? anchorNum
               : (((startNum - 1 + idx) % total) + 1);
         prevStoredNum = num;
         computedSessionById.set(l.id, { num, total });

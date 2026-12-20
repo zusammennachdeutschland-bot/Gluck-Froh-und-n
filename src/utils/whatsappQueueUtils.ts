@@ -10,6 +10,7 @@ import { appendParentPortalLinkLine, buildParentPortalLink, buildParentPortalLin
 import { getVercelPublicDomain } from '../shared/firebaseCloudSync';
 import { isValidParentPortalTokenFormat } from '../shared/parentPortalToken';
 import { storage } from '../services/storageService';
+import { isStudentMatchingLessonWeek } from './scheduleUtils';
 
 // Review 13 #61: placeholder "no homework" texts must never be sent
 // as homework to solve/prepare.
@@ -2132,8 +2133,16 @@ function collectMorningParentKeys(
       const st = (students || []).find((s) => s.id === ls.studentId && !s.deleted && s.status !== 'archived');
       if (st) lessonStudents = [st];
     } else if (ls.groupId) {
+      // Mirror dispatch expansion: biweekly off-week members get no
+      // morning confirmation, unless explicit attendance snapshot
+      // membership proves they are in THIS lesson.
+      const snapshotIds = new Set([
+        ...Object.keys(ls.report?.studentAttendance || {}),
+        ...Object.keys((ls as any).attendance || {})
+      ]);
       lessonStudents = (students || []).filter(
         (s) => !s.deleted && s.status !== 'archived' && s.groupId === ls.groupId
+          && (snapshotIds.has(s.id) || !ls.date || isStudentMatchingLessonWeek(s.scheduleRecurrence, ls.date))
       );
     } else if (ls.studentName) {
       const st = (students || []).find(

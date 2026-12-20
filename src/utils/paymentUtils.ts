@@ -1253,28 +1253,62 @@ export const calculateDuePaymentCycles = (
     }
   });
 
+  // Paid-on-0 (2026-12-20): a groupless 1-on-1 lesson stamped 'paid'
+  // (top-level, report, or per-student entry) with NO money behind it —
+  // amountPaid 0/absent everywhere — settles nothing: 0 is never paid.
+  // Money evidence is a positive top/report amountPaid or a paid entry
+  // carrying a positive amount. An explicit pending/unpaid entry wins
+  // over any stale paid stamp. Group lessons keep their existing rule
+  // (report-card paid / offline cash may carry no per-lesson amount).
+  const paidEntryAmount = (e: any): number =>
+    Math.max(0, Number(e?.amountPaid ?? e?.amount ?? 0) || 0);
+  const entryStatusOf = (e: any): string | undefined => e?.paymentStatus || e?.status;
+  const explicitEntryFor = (l: Lesson, sid: string): any =>
+    (l.studentPayments as any)?.[sid] ?? (l.report?.studentPayments as any)?.[sid];
+  const isGrouplessPaidOnZero = (l: Lesson, sid: string): boolean => {
+    if (l.groupId || !sid) return false;
+    const entries = [(l.studentPayments as any)?.[sid], (l.report?.studentPayments as any)?.[sid]];
+    if (entryStatusOf(explicitEntryFor(l, sid)) === 'exempted') return false;
+    const paidClaim = l.paymentStatus === 'paid' || l.report?.paymentStatus === 'paid'
+      || entries.some(e => entryStatusOf(e) === 'paid');
+    if (!paidClaim) return false;
+    const hasMoney = (Number(l.amountPaid) || 0) > 0
+      || (Number(l.report?.amountPaid) || 0) > 0
+      || entries.some(e => entryStatusOf(e) === 'paid' && paidEntryAmount(e) > 0);
+    return !hasMoney;
+  };
+  const grouplessPaidBlocked = (l: Lesson, sid: string): boolean => {
+    if (l.groupId || !sid) return false;
+    const explicitStatus = entryStatusOf(explicitEntryFor(l, sid));
+    // Explicit pending/unpaid entry wins over a stale paid stamp/entry.
+    if (explicitStatus && explicitStatus !== 'paid' && explicitStatus !== 'exempted') return true;
+    return isGrouplessPaidOnZero(l, sid);
+  };
+
   // Also collect all lessons that are directly marked as paid or studentPayments paid
   activeLessons.forEach(l => {
+    const addPaidLesson = (stId: string) => {
+      if (!studentPaidLessons.has(stId)) studentPaidLessons.set(stId, new Set<string>());
+      studentPaidLessons.get(stId)!.add(l.id);
+    };
     // 1-on-1 private lesson with explicit studentId (strictly when NOT a group lesson)
-    if (!l.groupId && (l.paymentStatus === 'paid' || l.report?.paymentStatus === 'paid') && l.studentId) {
-      if (!studentPaidLessons.has(l.studentId)) studentPaidLessons.set(l.studentId, new Set<string>());
-      studentPaidLessons.get(l.studentId)!.add(l.id);
+    if (!l.groupId && (l.paymentStatus === 'paid' || l.report?.paymentStatus === 'paid') && l.studentId
+      && !grouplessPaidBlocked(l, l.studentId)) {
+      addPaidLesson(l.studentId);
     }
     // Individual student payments on the lesson
     if (l.studentPayments && typeof l.studentPayments === 'object') {
       Object.entries(l.studentPayments).forEach(([stId, sp]: [string, any]) => {
-        if (sp?.paymentStatus === 'paid' || sp?.status === 'paid') {
-          if (!studentPaidLessons.has(stId)) studentPaidLessons.set(stId, new Set<string>());
-          studentPaidLessons.get(stId)!.add(l.id);
+        if ((sp?.paymentStatus === 'paid' || sp?.status === 'paid') && !grouplessPaidBlocked(l, stId)) {
+          addPaidLesson(stId);
         }
       });
     }
     // Individual student payments in the lesson report
     if (l.report?.studentPayments && typeof l.report.studentPayments === 'object') {
       Object.entries(l.report.studentPayments).forEach(([stId, sp]: [string, any]) => {
-        if (sp?.paymentStatus === 'paid' || sp?.status === 'paid') {
-          if (!studentPaidLessons.has(stId)) studentPaidLessons.set(stId, new Set<string>());
-          studentPaidLessons.get(stId)!.add(l.id);
+        if ((sp?.paymentStatus === 'paid' || sp?.status === 'paid') && !grouplessPaidBlocked(l, stId)) {
+          addPaidLesson(stId);
         }
       });
     }
@@ -1312,6 +1346,9 @@ export const calculateDuePaymentCycles = (
       const att = l.report?.studentAttendance?.[p.studentId] || l.report?.attendanceStatus || 'present';
       if (att === 'absent') return false;
       const grpForLesson = groups.find(g => g.id === (l.groupId || p.groupId));
+      // Paid-on-0: a groupless paid stamp with no money (even offline)
+      // never settles the record — 0 is never paid.
+      if (isGrouplessPaidOnZero(l, p.studentId)) return false;
       if (!isLessonEffectivelyPaidForStudent(l, p.studentId, {
         group: grpForLesson,
         hasPrice: Number(p.amountDue) > 0 || Number(l.amountDue) > 0,
@@ -1368,6 +1405,10 @@ export const calculateDuePaymentCycles = (
       uniqueIds
     };
   };
+
+  // Memoized chronological cycle resolutions (the resolver re-sorts
+  // its scope on every call) for deriving missing session numbers.
+  const cycleResolutionCache = new Map<string, LessonCycleResolution>();
 
   activeStudents.forEach(st => {
     const grp = activeGroups.find(g => g.id === st.groupId || (st.groupId && g.name && g.name.trim().toLowerCase() === st.groupId.trim().toLowerCase()) || (g.name && st.groupId && st.groupId.trim().toLowerCase().includes(g.name.trim().toLowerCase())))
@@ -1432,7 +1473,10 @@ export const calculateDuePaymentCycles = (
       // offline lesson with no entry, or a group lesson whose report was
       // saved paid at top level, is settled and never due. An explicit
       // pending entry (Abdo marked unpaid) still counts as due.
-      if (isLessonEffectivelyPaidForStudent(l, st.id, { group: grp, hasPrice: amountDue > 0 })) {
+      // Paid-on-0 exception: a groupless paid stamp with no money
+      // behind it stays billable (0 is never paid).
+      if (!isGrouplessPaidOnZero(l, st.id)
+        && isLessonEffectivelyPaidForStudent(l, st.id, { group: grp, hasPrice: amountDue > 0 })) {
         settledCompletedLessons.push(l);
         return false;
       }
@@ -1647,11 +1691,12 @@ export const calculateDuePaymentCycles = (
       /** FIX165: a real settled lesson holding its cycle slot —
        * never billed, never listed in the due notice. */
       isSettled?: boolean;
-      /** Normalized session number inside its cycle (1..cycleLength),
-       * only when the lesson/virtual slot carries an explicit number.
-       * Used to segment history at real cycle boundaries: settled
-       * lessons from a finished package must not fill the current
-       * package's chunk and bill it mid-cycle (Omar 2026-12-19). */
+      /** Normalized session number inside its cycle (1..cycleLength):
+       * the explicit stored number, or one derived below for legacy
+       * lessons that lack it. Used to segment history at real cycle
+       * boundaries: settled lessons from a finished package must not
+       * fill the current package's chunk and bill it mid-cycle
+       * (Omar 2026-12-19). */
       sessionNum?: number;
     }
 
@@ -1733,8 +1778,77 @@ export const calculateDuePaymentCycles = (
       });
     });
 
+    // Derive missing session numbers before segmentation (2026-12-20):
+    // legacy lessons without a stored sessionNumber made the Omar
+    // straddle return — settled lessons from the finished package
+    // filled the current package's chunk (no explicit reset to 1 to
+    // split on) and billed it mid-cycle under on_completion, whenever
+    // EITHER side was unnumbered. Derivation, in evidence order:
+    //  1. Propagate from the nearest EXPLICIT number by chronological
+    //     sequence distance (resolveLessonCycleNumber's sequenceIndex
+    //     over the full lesson list, as the portal resolves it — the
+    //     gap counts absent/scheduled scope lessons between the two,
+    //     so an absent session 1 does not shift the rest).
+    //  2. With no explicit anchor at all, the resolver's own number
+    //     (sequence + starting offset when its cycle length differs
+    //     from the pricing bundle — bundleSize != sessionCount stays
+    //     the known pricing partial, segmentation follows the bundle).
+    // An existing-only half-paid cycle (settled 1-2, unpaid 3-4) keeps
+    // its numbers and still bills; only a real reset splits.
+    if (cycleLength > 1 && processedLessons.some(pl => pl.sessionNum === undefined)) {
+      const lessonById = new Map(slotLessons.map(({ l }) => [l.id, l]));
+      const resolutionOf = (pl: ProcessedLesson): LessonCycleResolution | undefined => {
+        const l = lessonById.get(pl.id);
+        if (!l) return undefined;
+        const key = `${st.id}|${grp?.id || ''}|${l.id}`;
+        let res = cycleResolutionCache.get(key);
+        if (!res) {
+          res = resolveLessonCycleNumber(l, activeLessons, { group: grp, student: st });
+          cycleResolutionCache.set(key, res);
+        }
+        return res;
+      };
+      const resolutions = processedLessons.map(pl => resolutionOf(pl));
+      // Virtual slots have no resolver sequence — place them directly
+      // before the first real lesson so anchor distances share one scale.
+      const firstResolvedIdx = resolutions.findIndex(r => r !== undefined);
+      const seqOf = (idx: number): number => resolutions[idx]?.sequenceIndex
+        ?? (firstResolvedIdx >= 0
+          ? resolutions[firstResolvedIdx]!.sequenceIndex - (firstResolvedIdx - idx)
+          : idx);
+      const anchorIdxs = processedLessons
+        .map((pl, idx) => (pl.sessionNum !== undefined ? idx : -1))
+        .filter(idx => idx >= 0);
+      const wrap = (n: number): number => ((n % cycleLength) + cycleLength) % cycleLength + 1;
+      processedLessons.forEach((pl, idx) => {
+        if (pl.sessionNum !== undefined) return;
+        let derived: number;
+        if (anchorIdxs.length > 0) {
+          const anchorIdx = anchorIdxs.reduce((best, cand) =>
+            Math.abs(seqOf(idx) - seqOf(cand)) < Math.abs(seqOf(idx) - seqOf(best)) ? cand : best);
+          derived = wrap(processedLessons[anchorIdx].sessionNum! - 1 + (seqOf(idx) - seqOf(anchorIdx)));
+        } else if (resolutions[idx]) {
+          const res = resolutions[idx]!;
+          derived = res.totalCycleSessions === cycleLength
+            ? wrap(res.sessionNumber - 1)
+            : wrap(startSess - 1 + res.sequenceIndex);
+        } else {
+          derived = wrap(virtualOffset + idx);
+        }
+        pl.sessionNum = derived;
+        pl.dateLabel = pl.dateLabel.replace(/Session \d+\//, `Session ${derived}/`);
+      });
+    }
+
+    // A billable lesson whose DERIVED number ends the cycle counts for
+    // the virtual-fill below exactly like an explicit one.
+    const derivedBillableMaxSessionNum = Math.max(0, ...processedLessons
+      .filter(pl => !pl.isVirtual && !pl.isSettled)
+      .map(pl => pl.sessionNum || 0));
+    const effectiveMaxCompletedSessionNum = Math.max(maxCompletedSessionNum, derivedBillableMaxSessionNum);
+
     // Check if any billable completed lesson has reached the cycle limit or cycle boundary (e.g. session 8 of 8)
-    const reachedCycleBySessionNum = maxCompletedSessionNum > 0 && cycleLength > 1 && (maxCompletedSessionNum >= cycleLength || maxCompletedSessionNum % cycleLength === 0);
+    const reachedCycleBySessionNum = effectiveMaxCompletedSessionNum > 0 && cycleLength > 1 && (effectiveMaxCompletedSessionNum >= cycleLength || effectiveMaxCompletedSessionNum % cycleLength === 0);
 
     // If reachedCycleBySessionNum is true but processedLessons.length < cycleLength (e.g. teacher completed session 8 directly)
     if (reachedCycleBySessionNum && processedLessons.length < cycleLength) {
@@ -1743,7 +1857,7 @@ export const calculateDuePaymentCycles = (
         const match = pl.dateLabel.match(/Session (\d+)\//);
         if (match) existingSessionNums.add(parseInt(match[1], 10));
       });
-      const cycleStart = Math.floor((maxCompletedSessionNum - 1) / cycleLength) * cycleLength + 1;
+      const cycleStart = Math.floor((effectiveMaxCompletedSessionNum - 1) / cycleLength) * cycleLength + 1;
       const cycleEnd = cycleStart + cycleLength - 1;
       for (let s = cycleStart; s <= cycleEnd; s++) {
         if (!existingSessionNums.has(s)) {
@@ -1813,19 +1927,30 @@ export const calculateDuePaymentCycles = (
     // Chunks to bill: full chunks from every segment, plus an
     // incomplete OLD segment (a newer package already started, so
     // its billable lessons are owed). The incomplete CURRENT segment
-    // never bills here — on_completion waits for the package to end,
-    // and an explicit existing-only invoice surfaces via the
-    // standalone-record path below.
-    const billableChunks: ProcessedLesson[][] = [];
+    // bills here only when the cycle actually ended by session number
+    // (e.g. sessions 2-4 done, 1 absent — on_completion is satisfied)
+    // or when the student pays UPFRONT and the cycle has started:
+    // the whole package is due from the first lesson, record or no
+    // record (2026-12-20; the portal already showed it due, Finance
+    // never did when nothing was paid yet). Otherwise on_completion
+    // waits for the package to end, and an explicit existing-only
+    // invoice surfaces via the standalone-record path below.
+    interface BillableChunk { lessons: ProcessedLesson[]; upfrontCurrent: boolean }
+    const billableChunks: BillableChunk[] = [];
     cycleSegments.forEach((seg, segIdx) => {
       let rest = [...seg];
       while (rest.length >= cycleLength) {
-        billableChunks.push(rest.slice(0, cycleLength));
+        billableChunks.push({ lessons: rest.slice(0, cycleLength), upfrontCurrent: false });
         rest = rest.slice(cycleLength);
       }
-      if (rest.length > 0 && segIdx < cycleSegments.length - 1
-        && rest.some(cl => !cl.isVirtual)) {
-        billableChunks.push(rest);
+      if (rest.length > 0 && rest.some(cl => !cl.isVirtual)) {
+        const isLatestSegment = segIdx === cycleSegments.length - 1;
+        const completeByNumber = rest.some(cl => (cl.sessionNum || 0) >= cycleLength);
+        const upfrontCurrent = isLatestSegment && rest.length === seg.length
+          && resolvePaymentDueTiming(st) === 'upfront';
+        if (!isLatestSegment || completeByNumber || upfrontCurrent) {
+          billableChunks.push({ lessons: rest, upfrontCurrent });
+        }
       }
     });
 
@@ -1836,7 +1961,7 @@ export const calculateDuePaymentCycles = (
       // over-cover into the next chunk instead of stranding.
       let futureCreditCarry = 0;
 
-      for (const currentChunk of billableChunks) {
+      for (const { lessons: currentChunk, upfrontCurrent } of billableChunks) {
         // FIX165: settled slots are never listed in the due notice.
         const lessonDates = currentChunk.filter(cl => !cl.isSettled).map(cl => cl.dateLabel);
         const lessonIds = currentChunk.filter(cl => !cl.isVirtual).map(cl => cl.id);
@@ -1877,8 +2002,13 @@ export const calculateDuePaymentCycles = (
         // attach to a finished package's settled chunk and surface
         // mid-cycle (Omar 2026-12-19).
         if (actualCount > 0) {
+          // Upfront current cycle: the WHOLE package is due from the
+          // first lesson — a prorated first cycle (joined mid-package)
+          // prorates to all its real slots, not only the taken ones.
           const proratedGross = chunkIndex === 0
-            ? computeProratedFirstCycleAmountDue(amountDue, cycleLength, virtualOffset, actualCount)
+            ? computeProratedFirstCycleAmountDue(
+              amountDue, cycleLength, virtualOffset,
+              upfrontCurrent ? cycleLength - virtualOffset : actualCount)
             : null;
           // FIX165 (team29 P1): price the chunk by its UNSETTLED
           // slots — settled lessons already paid/exempted/advance-
@@ -1890,7 +2020,9 @@ export const calculateDuePaymentCycles = (
           const unsettledCount = currentChunk.filter(cl => !cl.isSettled).length;
           const grossAmountDue = proratedGross !== null
             ? proratedGross
-            : Math.round((amountDue * unsettledCount / cycleLength) * 100) / 100;
+            : upfrontCurrent
+              ? Math.max(0, Math.round((amountDue - settledShare) * 100) / 100)
+              : Math.round((amountDue * unsettledCount / cycleLength) * 100) / 100;
           // #1: a linked record minted at the FULL package price for a
           // prorated first cycle must not re-inflate the due amount —
           // cap its net at the prorated gross (minus what was already
@@ -2050,8 +2182,16 @@ export const calculateDuePaymentCycles = (
       // On-completion (default): package money is due only when cycle
       // completes (Taleen 8-lesson cycle) — an early 'due' record
       // minted at report save must not surface mid-package.
-      const isExplicitlyDue = (recStatusStr === 'due' || recStatusStr === 'overdue' || recStatusStr === 'partial')
-        && (isFullCycleCompleted || resolvePaymentDueTiming(st) === 'upfront');
+      // Upfront (2026-12-20): once the current cycle has started the
+      // package is due REGARDLESS of the record's status — report
+      // save mints it 'pending' when nothing was paid, and requiring
+      // due|overdue|partial first meant nothing-paid upfront cycles
+      // never surfaced mid-package.
+      const upfrontCycleStarted = resolvePaymentDueTiming(st) === 'upfront'
+        && (billableCompletedLessons.length > 0 || latestSegment.some(cl => !cl.isVirtual));
+      const isExplicitlyDue = upfrontCycleStarted
+        || ((recStatusStr === 'due' || recStatusStr === 'overdue' || recStatusStr === 'partial')
+          && (isFullCycleCompleted || resolvePaymentDueTiming(st) === 'upfront'));
 
       if (isExplicitlyDue || isFullCycleCompleted) {
         // Zero-price record + pricing now set: surface at the cycle
@@ -2222,8 +2362,17 @@ export const calculateDuePaymentCycles = (
       const isExistingOnlyInvoice = (Number(p.bundleSize) || 0) > 1
         && (Number(p.bundleSize) || 0) < effectiveCycleLength
         && completedRecordLessons.length >= (Number(p.bundleSize) || 0);
-      const isExplicitlyDue = (pStatusStr === 'due' || pStatusStr === 'overdue' || pStatusStr === 'partial')
-        && (isFullCycleCompleted || isExistingOnlyInvoice || !st || resolvePaymentDueTiming(st) === 'upfront');
+      // Upfront (2026-12-20): a started cycle is due regardless of
+      // the record's status — report save mints 'pending' when
+      // nothing was paid, so requiring due|overdue|partial first hid
+      // every nothing-paid upfront cycle. Started = a completed
+      // attended lesson on the record, or a lesson date already past.
+      const upfrontCycleStarted = Boolean(st)
+        && resolvePaymentDueTiming(st) === 'upfront'
+        && (completedRecordLessons.length > 0 || pastLessonDates.length > 0);
+      const isExplicitlyDue = upfrontCycleStarted
+        || ((pStatusStr === 'due' || pStatusStr === 'overdue' || pStatusStr === 'partial')
+          && (isFullCycleCompleted || isExistingOnlyInvoice || !st || resolvePaymentDueTiming(st) === 'upfront'));
 
       if (!isFullCycleCompleted && !isExplicitlyDue) {
         return;
@@ -3210,6 +3359,15 @@ export const allocateAdvancePaymentFifo = (
       const realIds = [...(p.lessonIds || []), ...(p.lessonId ? [p.lessonId] : [])]
         .filter(id => id && !id.startsWith('virtual_'));
       if (realIds.length === 0 && (Number(p.advanceAmount) || 0) > 0) return false;
+      // All-cancelled record (2026-12-20): every real lesson cancelled
+      // or deleted bills nothing — FIFO cash must not settle it (the
+      // due computation already excludes it; this path paid it and
+      // shrank the excess advance credit). Unknown ids (pruned
+      // history) are not cancelled evidence.
+      if (realIds.length > 0 && realIds.every(id => {
+        const l = lessons.find(x => x.id === id);
+        return Boolean(l && (l.deleted || l.status === 'cancelled'));
+      })) return false;
       return rem > 0;
     })
     .sort((a, b) => getRecordFifoSortKey(a.p).localeCompare(getRecordFifoSortKey(b.p)));
