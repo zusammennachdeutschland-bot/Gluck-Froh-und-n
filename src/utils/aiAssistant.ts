@@ -137,17 +137,21 @@ export function resolveGroupRef(ref:any, snapshot:any, question=''){
     const toks=new Set(nameTokens(String(ref))); const scored=groups.map((g:any)=>({g,score:nameTokens(g.name).filter((t:string)=>toks.has(t)).length})).filter((x:any)=>x.score>0).sort((a:any,b:any)=>b.score-a.score);
     if(scored.length && (scored.length===1 || scored[0].score>scored[1].score)) return scored[0].g; }
   const q=norm(question); const qToks=new Set(nameTokens(question));
-  const qScored=groups.map((g:any)=>({g,score:nameTokens(g.name).filter((t:string)=>qToks.has(t)).length,total:nameTokens(g.name).length})).filter((x:any)=>x.score>0&&x.score>=Math.min(2,x.total)).sort((a:any,b:any)=>b.score-a.score);
-  if(qScored.length&&(qScored.length===1||qScored[0].score>qScored[1].score))return qScored[0].g;
-  const named=groups.filter((g:any)=>q.includes(norm(g.name)));
-  if(named.length===1) return named[0];
-  const namedStudent=(snapshot.students||[]).filter((st:any)=>!st.archived && [st.name,st.nameEn].some((n:any)=>n && q.includes(norm(String(n)))));
+  // A full student name in the question identifies THEIR group first:
+  // token scoring alone matched «judy» inside «Kinda and Judy» for
+  // «مع جودي محمود» and silently picked the wrong group (2026-12-20).
+  const namedStudent=(snapshot.students||[]).filter((st:any)=>!st.archived && [st.name,st.nameEn].some((n:any)=>n && String(n).trim().split(/\s+/).length>=2 && q.includes(norm(String(n)))));
   const gs=[...new Set(namedStudent.map((st:any)=>st.group).filter(Boolean))];
   if(gs.length===1) return groups.find((g:any)=>g.name===gs[0])||null;
+  if(gs.length>1) return null;
+  const named=groups.filter((g:any)=>q.includes(norm(g.name)));
+  if(named.length===1) return named[0];
+  const qScored=groups.map((g:any)=>({g,score:nameTokens(g.name).filter((t:string)=>qToks.has(t)).length,total:nameTokens(g.name).length})).filter((x:any)=>x.score>0&&x.score>=Math.min(2,x.total)).sort((a:any,b:any)=>b.score-a.score);
+  if(qScored.length&&(qScored.length===1||qScored[0].score>qScored[1].score))return qScored[0].g;
   return null;
 }
-const MUTATION_VERBS=/ضيف|اضف|اضيف|اضافه|دخل|ضم|انشئ|انشاء|سجل|غير|انقل|حرك|الغ|اجل|احذف|امسح|شيل|زود|حط|ارشف|عدل|زامن|نسخه|ثيم|لغه|كمل|خلص|اعمل|نفذ|شهاده|ملاحظه|اعف|قدم|كرر|استرجع|علم|احفظ|بدل|خلي|تقرير|حضور|غياب|غاب|حضر|شرحنا|الواجب|رابط|لينك|بوابه|واتساب|كلمه|سيت|تسجيلات|هات|جيب|اسحب|ابعت|انسخ|اوقف|جدد|ادمج|مؤقت|تايمر|قسط|اقساط|متكرر|تصنيف|اشعارات|الهام|تابع|راقب|فكرني|تحقق|شغل|اقفل|add|create|enroll|register|delete|cancel|change|move/;
-const POLITE_VERB=/^(تلغي|تضيف|تسجل|تغير|تمسح|تحذف|تشيل|تبعت|تجيب|تفتح|تحفظ|تاجل|تكمل|تبدل|تزود|تعمل|تخلي|تنقل|تعدل|تارشف|تجدد|توقف|تنسخ|تدمج|تدخل|تضم|تنشئ|تحرك|تخلص|تزامن|تكرر|تسترجع|تعفي|تقدم|تعلم|تحضر|تروح)/;
+const MUTATION_VERBS=/نبدا حصه|ابدا حصه|حصه سريعه|ضيف|اضف|اضيف|اضافه|دخل|ضم|انشئ|انشاء|سجل|غير|انقل|حرك|الغ|اجل|احذف|امسح|شيل|زود|حط|ارشف|عدل|زامن|نسخه|ثيم|لغه|كمل|خلص|اعمل|نفذ|شهاده|ملاحظه|اعف|قدم|كرر|استرجع|علم|احفظ|بدل|خلي|تقرير|حضور|غياب|غاب|حضر|شرحنا|الواجب|رابط|لينك|بوابه|واتساب|كلمه|سيت|تسجيلات|هات|جيب|اسحب|ابعت|انسخ|اوقف|جدد|ادمج|مؤقت|تايمر|قسط|اقساط|متكرر|تصنيف|اشعارات|الهام|تابع|راقب|فكرني|تحقق|شغل|اقفل|add|create|enroll|register|delete|cancel|change|move/;
+const POLITE_VERB=/^(الغي|امسح|احذف|ضيف|سجل|غير|شيل|ابعت|جيب|افتح|تلغي|تضيف|تسجل|تغير|تمسح|تحذف|تشيل|تبعت|تجيب|تفتح|تحفظ|تاجل|تكمل|تبدل|تزود|تعمل|تخلي|تنقل|تعدل|تارشف|تجدد|توقف|تنسخ|تدمج|تدخل|تضم|تنشئ|تحرك|تخلص|تزامن|تكرر|تسترجع|تعفي|تقدم|تعلم|تحضر|تروح)/;
 /** Polite command («ممكن تلغي…؟» / «تقدر تضيف…؟» / «عايزك تسجل…»)
  * is a command wearing a question mark, never a question-only ask.
  * «ممكن أعرف مين دفع؟» stays a question (أعرف is not a mutation verb). */
@@ -164,7 +168,14 @@ export const isMutationRequest=(q:string)=>{
   if(isQuestionRequest(q)&&!/^(ضيف|اضف|سجل|غير|الغ|احذف|امسح|شيل|ارشف|انقل|احفظ|اعمل|زامن|هات|ابعت|انسخ)/.test(t.trim()))return false;
   return MUTATION_VERBS.test(t)||/(^|\s)دفع(ت|ها|ه)?(\s|$)/.test(t);
 };
-export const isQuestionRequest=(q:string)=>/[؟?]\s*$/.test(String(q||'').trim())||/^(مين|من|ايه|إيه|كام|امتى|فين|ليه|ازاي|هل|عندي ايه|عندك)/.test(norm(q).trim());
+// Egyptian questions often carry NO question mark and the interrogative
+// is not first («مظهرتش ليه في الكالندر» / «ميعادها إمتى» / «في جودي
+// محمود عارفها» — 2026-12-20 screenshot: all three became navigation).
+export const hasInterrogative=(q:string)=>/(^|\s)(ليه|امتي|امتى|فين|ازاي|ازاى|كام|مين|ايه|إيه|هل|عارفها|عارفه|عارفهم|تعرفها|تعرفه|ميعادها|ميعاده|موعدها|موعدة|ظهرت|مظهرتش|مش باينه|مش باينة|مش ظاهره|مش ظاهرة)(\s|$|[؟?،,.])/.test(norm(q))
+  // «دفعت ولا لا / خلصت ولا لسه / اتسلم ولا لا» and hypothetical
+  // «لو لغيت حصة جودي» are questions, never execution cards.
+  ||/ولا (لا|لسه|لسا)(\s|$|[؟?])/.test(norm(q))||/^لو\s/.test(norm(q).trim());
+export const isQuestionRequest=(q:string)=>/[؟?]\s*$/.test(String(q||'').trim())||/^(مين|من|ايه|إيه|كام|امتى|فين|ليه|ازاي|هل|عندي ايه|عندك|ها\s|طب\s)/.test(norm(q).trim())||hasInterrogative(q);
 export const isExplicitOpenRequest=(q:string)=>/(^|\s)(افتح|افتحلي|روح|وديني|خدني|وريني)(\s|$)|\b(open|go to|show)\b/.test(norm(q));
 /** Negation gate (cross-review): «مش عايز أغير…» / «بلاش» / «اوعى» /
  * «متجددش» is a refusal, never a command — every local branch and the
@@ -177,7 +188,12 @@ export const isNegatedRequest=(q:string)=>{
   // Direct negation of a mutation verb («مش عايز ألغي…» /
   // «مش عايزك تجيب…») stays a refusal even with a later clause.
   const clauses=t.split(/[،,.؛;]+|\s+(?:بس|لكن|انما)\s+/).map(s=>s.trim()).filter(Boolean);
-  const laterImperative=clauses.slice(1).some(c=>IMPERATIVE_START.test(c.replace(/^و/,'')));
+  const laterImperative=clauses.slice(1).some(c=>IMPERATIVE_START.test(c.replace(/^و/,''))||/^(عايزين|عايز|عاوز)\s+(نبدا|ابدا|نعمل|اعمل|نضيف|اضيف|نسجل|سجل)/.test(c));
+  // Negation scope is the FIRST clause only: «مش عايز أفتح صفحتها
+  // بس ابدأ حصة ليها» / «لا عايزين نبدأ…» rejects the offer and
+  // commands the alternative — never a full refusal (2026-12-20).
+  if(clauses.length>1&&laterImperative)return false; // «مش عايز ألغيها، أجلها لبكرة»
+  if(/^لا[،,]?\s+(عايزين|عايز|عاوز|عاوزين)\s+(نبدا|ابدا|نعمل|اعمل|نضيف|اضيف|نسجل|سجل|نلغي|الغي)/.test(t))return false;
   const mv=t.match(/مش (?:عايز|عاوز)(ك)?\s+(\S+)/);
   if(mv&&laterImperative){
     const direct=/^(اغير|الغي|اضيف|اضف|امسح|اخلي|اوقف|اجيب|ابعت|اسجل|انقل|اعدل|اشيل|احذف|ارشف|اجدد|اعمل|احفظ|اجل|اكمل|ابدل|ازود|افتح|اروح|تغيير|الغاء|اضافه|حذف|مسح)/.test(mv[2])
@@ -192,18 +208,25 @@ export const isNegatedRequest=(q:string)=>{
     || /(^|\s)مت[\u0600-\u06FF]{2,}ش(\s|$|[،,.؟?])/.test(t)
     || /(^|\s)ما\s+[\u0600-\u06FF]{2,}ش(\s|$)/.test(t);
 };
-const IMPERATIVE_START=/^(ضيف|اضف|اضيف|سجل|غير|الغ|الغي|احذف|امسح|شيل|ارشف|انقل|احفظ|اعمل|زامن|هات|جيب|ابعت|انسخ|افتح|روح|وديني|خدني|وريني|اوقف|وقف|جدد|ادمج|خلي|عدل|اكتب|حضر|اسحب|نزل|حدث|كرر|استرجع|اعف|قدم|زود|حط|دخل|ضم|انشئ|كمل|خلص|اجل|حرك|بدل)/;
+const IMPERATIVE_START=/^(ابدا|نبدا|ضيف|اضف|اضيف|سجل|غير|الغ|الغي|احذف|امسح|شيل|ارشف|انقل|احفظ|اعمل|زامن|هات|جيب|ابعت|انسخ|افتح|روح|وديني|خدني|وريني|اوقف|وقف|جدد|ادمج|خلي|عدل|اكتب|حضر|اسحب|نزل|حدث|كرر|استرجع|اعف|قدم|زود|حط|دخل|ضم|انشئ|كمل|خلص|اجل|حرك|بدل)/;
 /** A question («هل ألغي حصة؟») asks, it does not command: mutating
  * actions are stripped unless the request itself starts imperative. */
 export const isQuestionOnlyRequest=(q:string)=>{
   if(isPoliteCommand(q))return false;
-  const t=norm(q).trim();
+  const t=norm(q).trim().replace(/^ها\s+/,'').replace(/^طب\s+/,'');
+  if(IMPERATIVE_START.test(t))return false;
   if(/^هل(\s|$)/.test(t))return true;
-  return /[؟?]\s*$/.test(String(q||'').trim())&&!IMPERATIVE_START.test(t);
+  // «عايز أبدأ حصة…» is a command, not a question, even though a
+  // later clause may carry an interrogative word.
+  if(/^(لا\s+)?(عايز|عايزين|عاوز|عاوزين)\s+(ابدا|نبدا|اضيف|نضيف|اضف|سجل|نسجل|اعمل|نعمل|الغي|نلغي|اغير|انقل|امسح|احذف|ابعت|اجيب|افتح)/.test(t))return false;
+  return /[؟?]\s*$/.test(String(q||'').trim())||hasInterrogative(q);
 };
 export const isNavigateRequest=(q:string)=>{
   const t=norm(q);
   if(isExplicitOpenRequest(q))return true;
+  // A question is answered from data, never by opening a page
+  // («مظهرتش ليه في الكالندر» is not «افتح الكالندر»).
+  if(isQuestionOnlyRequest(q))return false;
   // صفحة/قسم/اعرض alone are NOT navigation when a mutation verb is
   // present («عدل صفحة الطالب» is an edit, not an open).
   if(MUTATION_VERBS.test(t))return false;
@@ -465,13 +488,16 @@ export function parseWeekdayClock(q: string): { weekday?: number; fromWeekday?: 
     else if (daypart && h === 12) h = 0;
     return h;
   };
-  const clockRe = /(?<!\d)(الساعه\s*)?(\d{1,2})(?!\d)(?::(\d{2}))?\s*(ونص|وربع|الا ربع)?\s*(الصبح|صباحا|الضهر|الظهر|العصر|المغرب|مساءا|مساء|بالليل|بليل|ليلا|في الليل)?/g;
+  const clockRe = /(?<!\d)((?:ال)?ساعه\s*)?(\d{1,2})(?!\d)(?::(\d{2}))?\s*(و\s*نص|و\s*ربع|و\s*تلت|الا ربع|الا خمسه|الا عشره)?\s*(الصبح|صباحا|الضهر|الظهر|العصر|المغرب|مساءا|مساء|بالليل|بليل|ليلا|في الليل)?/g;
   for (const m of t.matchAll(clockRe)) {
     const [, saidHour, hRaw, minRaw, frac, daypart] = m;
     if (!saidHour && !frac && !daypart && !minRaw) continue; // bare number: grade/price/count
     let h = Number(hRaw); let min = minRaw ? Number(minRaw) : 0;
-    if (frac === 'ونص') min = 30; else if (frac === 'وربع') min = 15;
-    else if (frac === 'الا ربع') { min = 45; h = h - 1; }
+    const fr=(frac||'').replace(/\s+/g,'');
+    if (fr === 'ونص') min = 30; else if (fr === 'وربع') min = 15; else if (fr === 'وتلت') min = 20;
+    else if (fr === 'الاربع') { min = 45; h = h - 1; }
+    else if (fr === 'الاخمسه') { min = 55; h = h - 1; }
+    else if (fr === 'الاعشره') { min = 50; h = h - 1; }
     h = applyDaypart(h, daypart);
     if (h >= 0 && h <= 23 && min >= 0 && min <= 59 && (m.index || 0) >= timeAt) {
       time = `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}`; timeAt = m.index || 0;
@@ -480,13 +506,17 @@ export function parseWeekdayClock(q: string): { weekday?: number; fromWeekday?: 
   // Word numerals: «تسعة الصبح» / «الساعة عشرة ونص بليل» (needs ساعة,
   // a fraction or a daypart so «تسعة» alone stays a grade/count).
   const WORD_HOUR: Record<string, number> = { واحده:1, اتنين:2, تلاته:3, اربعه:4, خمسه:5, سته:6, سبعه:7, تمانيه:8, تسعه:9, عشره:10, حداشر:11, اتناشر:12 };
-  const wordClockRe = /(?<=^|\s)(الساعه\s*)?(واحده|اتنين|تلاته|اربعه|خمسه|سته|سبعه|تمانيه|تسعه|عشره|حداشر|اتناشر)\s*(ونص|وربع|الا ربع)?\s*(الصبح|صباحا|الضهر|الظهر|العصر|المغرب|مساءا|مساء|بالليل|بليل|ليلا|في الليل)?/g;
+  const wordClockRe = /(?<=^|\s)((?:ال)?ساعه\s*)?(واحده|اتنين|تلاته|اربعه|خمسه|سته|سبعه|تمانيه|تسعه|عشره|حداشر|اتناشر)\s*(و\s*نص|و\s*ربع|و\s*تلت|الا ربع|الا خمسه|الا عشره)?\s*(الصبح|صباحا|الضهر|الظهر|العصر|المغرب|مساءا|مساء|بالليل|بليل|ليلا|في الليل)?/g;
   for (const m of t.matchAll(wordClockRe)) {
     const [, saidHour, word, frac, daypart] = m;
     if (!saidHour && !frac && !daypart) continue;
+    if (/الا\s*$/.test(t.slice(0, m.index || 0))) continue; // «إلا خمسة» is minutes, not 5 o'clock
     let h = WORD_HOUR[word]; let min = 0;
-    if (frac === 'ونص') min = 30; else if (frac === 'وربع') min = 15;
-    else if (frac === 'الا ربع') { min = 45; h = h - 1; }
+    const fr=(frac||'').replace(/\s+/g,'');
+    if (fr === 'ونص') min = 30; else if (fr === 'وربع') min = 15; else if (fr === 'وتلت') min = 20;
+    else if (fr === 'الاربع') { min = 45; h = h - 1; }
+    else if (fr === 'الاخمسه') { min = 55; h = h - 1; }
+    else if (fr === 'الاعشره') { min = 50; h = h - 1; }
     h = applyDaypart(h, daypart);
     if (h >= 0 && h <= 23 && (m.index || 0) >= timeAt) {
       time = `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}`; timeAt = m.index || 0;
@@ -893,6 +923,7 @@ export function parseBoodyTaskRequest(q: string, now = new Date()): { text: stri
     else if (after) dueAt = /يوم|ايام|أيام/.test(after[2])
       ? atClock(new Date(now.getFullYear(), now.getMonth(), now.getDate() + Number(after[1]))).getTime()
       : now.getTime() + Number(after[1]) * (/ساع/.test(after[2]) ? 3600e3 : 60e3);
+    else if (/بعد بكرة|بعد بكره|بعد غدا/u.test(text)) dueAt = atClock(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 2)).getTime();
     else if (/بكرة|بكره|غدًا|غدا/u.test(text)) dueAt = atClock(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1)).getTime();
     else if (/النهاردة|النهارده|اليوم/u.test(text)) {
       const d = wc.time ? atClock(new Date(now)) : new Date(now.getFullYear(), now.getMonth(), now.getDate(), 21, 0, 0, 0);
@@ -1158,7 +1189,9 @@ const LATIN_VARIANTS: Record<string, string> = {
   yusuf: 'youssef', yousef: 'youssef', husam: 'hossam', eldin: 'eldin',
 };
 const nameTokens = (t: string): string[] =>
-  norm(t).replace(/\bel[-\s]+din\b/g, 'eldin').replace(/\babd[-\s]+el/g, 'abdel')
+  // Arabic punctuation (؟ ، ؛) sits inside \u0600-\u06FF: strip it or
+  // «محمود؟» never alias-matches «mahmoud» (2026-12-20 review).
+  norm(t).replace(/[؟،؛٪]/g, ' ').replace(/\bel[-\s]+din\b/g, 'eldin').replace(/\babd[-\s]+el/g, 'abdel')
     .split(/[^a-z0-9\u0600-\u06FF]+/).filter(Boolean)
     .map((w) => LATIN_VARIANTS[NAME_ALIASES[w] || w] || NAME_ALIASES[w] || w);
 
@@ -1206,7 +1239,10 @@ export function ambiguousNamesIn(question: string, s: any): string[] {
     // are NOT ambiguous: each first-name mention carries its own
     // distinguishing part, so mentions <= identified students.
     const identified = group.filter((e: any) => e.variants.some((v: string[]) =>
-      v[0] === first && v.slice(1).some((part: string) => qTokens.has(part)
+      v[0] === first && v.slice(1).some((part: string) =>
+        // Distinguishing part must FOLLOW the first name («جودي حسام»),
+        // not appear elsewhere («امسح جروب جودي، وحسام هييجي بكرة»).
+        qList.some((tok: string, i: number) => tok === first && rawQ[i + 1] === part)
         && group.filter((o: any) => o.variants.some((ov: string[]) => ov.slice(1).includes(part))).length === 1)));
     // CROSS A: a repeated FULL name («جودي حسام وجودي حسام») is not
     // ambiguous — count only mentions NOT followed by a uniquely
@@ -1368,6 +1404,7 @@ export function buildAssistantPrompt(question: string, snapshot: any, memory: an
 - ممنوع تمامًا تكتب أي معرف داخلي أو كود طويل في الرد.
 - لما تقترح، اقترح خطوة عملية واحدة محددة تناسب سؤاله، والاقتراحات اللي تحت تكون أسئلة متابعة طبيعية مش مكررة.
 - لو طلب تنفيذ، اقترح لحد 3 خطوات مترابطة وسيؤكدها المعلم قبل التنفيذ؛ ولو قال معلومة تفتكرها اقترح حفظها في الذاكرة.
+- السؤال (ليه/إمتى/فين/عارفها/ميعادها، حتى من غير علامة استفهام) إجابته من البيانات في النص، وممنوع navigate/open بديل عن الإجابة؛ الفتح بس لو قال «افتح/وريني» صراحة. وممنوع تقول «سجلت/نفذت» قبل تأكيد الكارت — قبل التأكيد الحاجة لسه ما حصلتش.
 ذاكرتك عن المعلم: ${JSON.stringify(mem)}
 بيانات البرنامج: ${JSON.stringify(context)}
 المحادثة لحد دلوقتي: ${JSON.stringify(hist)}
@@ -1577,14 +1614,17 @@ export function isPlausibleName(name: any, opts?: { allowDigits?: boolean }): bo
  * token, clitics stripped)? A guessed studentId with no name is stripped. */
 const studentNamedInQuestion = (st: any, question: string) => {
   if (!question) return true;
-  const parts = new Set([...nameTokens(String(st?.name || '')), ...nameTokens(String(st?.nameEn || ''))].filter(t => t.length > 2));
-  if (!parts.size) return false;
+  const variants=[nameTokens(String(st?.name||'')),nameTokens(String(st?.nameEn||''))].filter(v=>v.length);
+  if (!variants.length) return false;
   const qToks = nameTokens(question).flatMap(t => {
     const out = [t];
     for (const pre of ['لل', 'و', 'ل', 'ب']) if (t.startsWith(pre) && t.length > pre.length + 2) out.push(NAME_ALIASES[t.slice(pre.length)] || t.slice(pre.length));
     return out;
   });
-  return qToks.some(t => parts.has(t));
+  const qSet=new Set(qToks);
+  // First name or full name only: «امسح محمد» must never reach
+  // Judy Mohamed Sayed through her middle name (audit 2026-12-20).
+  return variants.some(v=>qSet.has(v[0])||v.every(t=>qSet.has(t)));
 };
 /** Portal op <-> verb binding: revoke only الغي/وقف/احذف رابط,
  * regenerate only جدد/غير/بدل رابط, whatsapp ابعت/واتساب, create
@@ -1646,8 +1686,11 @@ const dateGrounded = (date: string, question: string, snapshot: any) => {
   if (!question) return true;
   if (question.includes(date)) return true;
   const t = norm(arabicDigits(question));
+  if (/بعد بكره|بعد غدا/.test(t)) return date === addDays(snapshot.today, 2);
   if (/بكره|غدا/.test(t) && date === snapshot.tomorrow) return true;
   if (/النهارده|اليوم/.test(t) && date === snapshot.today) return true;
+  // «أبدأ حصة لجودي الساعة 9 وربع» starts TODAY unless a day is named.
+  if (/(ابدا|نبدا|ابدي|حصه سريعه)/.test(t) && /حصه/.test(t) && date === snapshot.today) return true;
   const [y, m, d] = date.split('-').map(Number);
   const dm = t.match(/(?:^|\s)(\d{1,2})[\/\-](\d{1,2})(?:[\/\-](\d{2,4}))?(?=\s|$)/);
   if (dm && d === Number(dm[1]) && m === Number(dm[2]) && (!dm[3] || y === Number(dm[3]) || y % 100 === Number(dm[3]))) return true;
@@ -1718,7 +1761,7 @@ const actionVerbOk = (type: string, question: string) => {
   return !re || re.test(norm(question));
 };
 const explicitZero = (question: string) => /صفر|مجاني|ببلاش|(?<![\d٠-٩])0(?![\d٠-٩])/.test(arabicDigits(question || ''));
-export function parseAssistantReply(raw: string, snapshot: any, question = '', opts?: { local?: boolean }): AssistantReply {
+export function parseAssistantReply(raw: string, snapshot: any, question = '', opts?: { local?: boolean; history?: {role:string;text:string}[] }): AssistantReply {
   try {
     const stripped = String(raw || '').replace(/^\s*```(?:json)?\s*/i, '').replace(/\s*```\s*$/, '');
     let j: any;
@@ -1762,6 +1805,9 @@ export function parseAssistantReply(raw: string, snapshot: any, question = '', o
         || (question && parseWeekdayClock(question).time === undefined
           && action.time !== lessonOf(action.lessonId)?.time))) action = null;
       if (action && action.type === 'add_lesson' && (!snapshot.groups.some((g: any) => g.id === action.groupId && !g.archived)
+        // Already on the calendar at that slot: adding again duplicates.
+        || [...(snapshot.upcomingLessons||[]), ...(snapshot.recentLessons||[])].some((l:any)=>
+          l.groupId===action.groupId && l.date===action.date && l.time===action.time && l.status!=='cancelled')
         || !validDateStr(action.date) || !validTimeStr(action.time)
         || action.date < snapshot.today
         || (action.date === snapshot.today && snapshot.now && action.time < String(snapshot.now).slice(11, 16))
@@ -1876,7 +1922,12 @@ export function parseAssistantReply(raw: string, snapshot: any, question = '', o
       if (action && action.type === 'update_student' && action.notes !== undefined)
         action.notes = scrubPortalUrls(scrubPhones(String(action.notes))).slice(0, 200);
       if (action && action.type === 'update_student' && !(action.name || action.grade || action.notes !== undefined || action.level || action.certificateName)) action = null;
-      if (action && action.type === 'delete_lesson' && !lessonOf(action.lessonId)) action = null;
+      // Completed/paid lessons refuse deletion in AppContext — never
+      // put them on a card that would claim «نفذت: حذف حصة» falsely.
+      if (action && action.type === 'delete_lesson' && (!lessonOf(action.lessonId)
+        || lessonOf(action.lessonId).status === 'completed'
+        || lessonOf(action.lessonId).payment === 'paid'
+        || (lessonOf(action.lessonId).amountPaid || 0) > 0)) action = null;
       if (action && action.type === 'complete_lesson') { const le0 = lessonOf(action.lessonId);
         if (!activeLesson(action.lessonId) || (le0 && (le0.date > snapshot.today || (le0.date === snapshot.today && snapshot.now && le0.time > String(snapshot.now).slice(11, 16))))) action = null; }
       if (action && ['toggle_todo', 'delete_todo'].includes(action.type)
@@ -2179,6 +2230,7 @@ export function parseAssistantReply(raw: string, snapshot: any, question = '', o
             const stN = (snapshot.students || []).find((x: any) => x.id === action.studentId);
             if (!stN || !studentNamedInQuestion(stN, question)) action = null;
           }
+          if (action && ['cascade_delete_group','delete_future_group_lessons'].includes(action.op) && (!/(جروب|مجموعه|group)/.test(norm(question)) || (action.op==='cascade_delete_group' && /من الجروب|من المجموعه|تعليميه|(^|\s)حصه(\s|$)/.test(norm(question))))) action = null;
           if (action?.groupId && ['cascade_delete_group','delete_future_group_lessons','generate_group_lessons','bulk_move_students','prepare_parent_reports'].includes(action.op)) {
             const grN = (snapshot.groups || []).find((x: any) => x.id === action.groupId);
             if (!grN || !groupNamedInQuestion(grN, snapshot, question)) action = null;
@@ -2188,17 +2240,24 @@ export function parseAssistantReply(raw: string, snapshot: any, question = '', o
       if (action && question && !actionVerbOk(action.type, question)) action = null;
       if (action && question && ['update_student','move_student','archive_student','delete_student','unarchive_student','add_certificate','advance_payment','update_payment_plan','open_student'].includes(action.type)) {
         const stN = (snapshot.students || []).find((x: any) => x.id === action.studentId);
-        if (!stN || !studentNamedInQuestion(stN, question)) action = null;
+        const histSt = opts?.history ? resolveHistoryStudent(opts.history, snapshot, question) : null;
+        const pronounOk = !!histSt && histSt.id === action.studentId
+          && /(ليها|لها|ليه|له|عندها|عنده|بتاعتها|بتاعته|حصتها|حصته|ميعادها|ميعاده|رابطها|رابطه|ملفها|ملفه|الغيها|اجلها|انها|انه|هي|هو)(\s|$|[،,.؟?])/.test(norm(question));
+        if (!stN || (!studentNamedInQuestion(stN, question) && !pronounOk)) action = null;
       }
       if (action && question && action.type === 'record_payment') {
         const payN = (snapshot.duePayments || []).find((x: any) => x.id === action.paymentId);
         const stN = (snapshot.students || []).find((x: any) => x.id === payN?.studentId);
-        if (!stN || !studentNamedInQuestion(stN, question)) action = null;
+        const histPay = opts?.history ? resolveHistoryStudent(opts.history, snapshot, question) : null;
+        if (!stN || (!studentNamedInQuestion(stN, question) && !(histPay && histPay.id === stN.id && /(انها|انه|ليها|لها|ليه|له|هي|هو)/.test(norm(question))))) action = null;
       }
       if (action && question && action.groupId
         && ['move_student','update_group','archive_group','delete_group','duplicate_group','unarchive_group','open_group','change_group_time','add_lesson','add_student','create_homework'].includes(action.type)) {
         const grN = (snapshot.groups || []).find((x: any) => x.id === action.groupId);
-        if (!grN || !groupNamedInQuestion(grN, snapshot, question)) action = null;
+        const histSt2 = opts?.history ? resolveHistoryStudent(opts.history, snapshot, question) : null;
+        const pronounGroupOk = !!histSt2 && !!grN && histSt2.group === grN.name
+          && /(ليها|لها|ليه|له|عندها|عنده|بتاعتها|بتاعته|حصتها|حصته|ميعادها|ميعاده|رابطها|رابطه|ملفها|ملفه|الغيها|اجلها|انها|انه)(\s|$|[،,.؟?])/.test(norm(question));
+        if (!grN || (!groupNamedInQuestion(grN, snapshot, question) && !pronounGroupOk)) action = null;
       }
       if (action && !(ALL_ACTION_TYPES as readonly string[]).includes(action.type)) action = null;
       if (action && question) {
@@ -2207,7 +2266,14 @@ export function parseAssistantReply(raw: string, snapshot: any, question = '', o
         // clock is the LAST clock named, target weekday follows ل/إلى.
         // «9 الصبح» can never become 21:00 (screenshot failure).
         const parsedWC = parseWeekdayClock(question);
-        if (parsedWC.time && action.time && action.time !== parsedWC.time) action = null;
+        // Evening flip: «9 وربع» said at 21:09 with no daypart is
+        // 21:15 tonight, not a mismatched/invented time.
+        const pmFlip = parsedWC.time && action.time
+          && !/الصبح|صباحا/.test(norm(question))
+          && String(snapshot.now||'').slice(11,16) >= '12:00'
+          && parsedWC.time < '12:00' && parsedWC.time < String(snapshot.now||'').slice(11,16)
+          && action.date === snapshot.today && action.time === hhmm(mins(parsedWC.time) + 720);
+        if (parsedWC.time && action.time && action.time !== parsedWC.time && !pmFlip) action = null;
         if (action && action.type === 'change_group_time' && parsedWC.weekday !== undefined
           && action.weekday !== parsedWC.weekday) action = null;
         // Weekday binding: a named weekday must match the created
@@ -2270,7 +2336,10 @@ export function parseAssistantReply(raw: string, snapshot: any, question = '', o
           }
         }
         // Scope guard: deleting ONE lesson is not deleting the group.
-        if (action && action.type === 'delete_group' && /امسح.*حصه|احذف.*حصه/.test(q) && !/جروب|مجموعه/.test(q)) action = null;
+        if (action && ['delete_group','archive_group'].includes(action.type)
+          && (!/(جروب|مجموعه|group)/.test(q) || /من الجروب|من المجموعه|تعليميه|(^|\s)حصه(\s|$)/.test(q))) action = null;
+        // «شيلها من الجروب» / «امسح حصة جروب X» / «مجموعة تعليمية»
+        // are never whole-group deletion (audit 2026-12-20).
       }
       if (action) {
         const amb = question ? ambiguousNamesIn(question, snapshot) : [];
@@ -2326,7 +2395,10 @@ export function parseAssistantReply(raw: string, snapshot: any, question = '', o
         if(action.type==='set_appearance')label+=` — ${[action.theme,action.language,action.accent].filter(Boolean).join('، ')}`;
         if(action.type==='add_finance'&&action.note)label+=` — ${action.note}`;
         if(action.type==='change_group_time'&&action.moveFromWeekday!==undefined&&action.moveFromWeekday!==action.weekday)label+=` (نقل من ${WD[action.moveFromWeekday]})`;
-        if(['delete_student','delete_group'].includes(action.type))label+=' (حذف نهائي من القوائم، الحصص الجاية هتتأثر)';
+        if(action.type==='delete_group'&&gr){const members=(snapshot.students||[]).filter((x:any)=>!x.archived&&x.group===gr.name);
+          const upcoming=(snapshot.upcomingLessons||[]).filter((x:any)=>x.groupId===gr.id&&x.status!=='cancelled');
+          label+=` — فيه ${members.length} طالب${members.length?` (${members.map((x:any)=>x.name).join('، ')})`:''} و${upcoming.length} حصة جاية هتتأثر. الحذف من القوائم، وتقدر تسترجعه من سلة المحذوفات.`;}
+        else if(action.type==='delete_student')label+=' (حذف من القوائم، الحصص الجاية هتتأثر، وتقدر تسترجعه من سلة المحذوفات)';
         if((action.type==='save_lesson_report'||action.type==='complete_lesson')&&le)label=reportActionLabel(le,action);
         if(action.type==='portal_link'&&st){label=`${PORTAL_OP_AR[action.op]||'رابط بوابة'} ${st.name}`;
           if(action.op==='whatsapp')label+=st.hasParentPhone?' على رقم ولي الأمر المسجل':' — ⚠️ مفيش رقم ولي أمر مسجل، مش هيتبعت';
@@ -2471,6 +2543,34 @@ export function parseAssistantReply(raw: string, snapshot: any, question = '', o
       if(!prev)seenTargets.set(k,a.type);
       return true;
     });
+    // Identical steps in one batch execute once (a repeated
+    // suggestion/model step must not create the lesson twice).
+    const stepSeen=new Set<string>();
+    finalValidated=finalValidated.filter((a:any)=>{
+      const k=a.type==='add_lesson'?`add_lesson:${a.groupId}:${a.date}:${a.time}`
+        :a.type==='add_student'?`add_student:${norm(a.name||'')}:${a.groupId||''}`
+        :a.type==='add_todo'?`add_todo:${norm(a.text||'')}`:null;
+      if(!k)return true;
+      if(stepSeen.has(k)){droppedConflict=true;return false;}
+      stepSeen.add(k);return true;
+    });
+    // delete_group + delete_student of its member in one batch:
+    // keep the first only — one tap must not do both (audit).
+    {
+      const delGroups=new Set(finalValidated.filter((a:any)=>a.type==='delete_group'||(a.type==='app_command'&&a.op==='cascade_delete_group')).map((a:any)=>a.groupId));
+      const delStudents=new Set(finalValidated.filter((a:any)=>a.type==='delete_student').map((a:any)=>a.studentId));
+      if(delGroups.size&&delStudents.size){
+        const groupNames=new Set([...delGroups].map(id=>(snapshot.groups||[]).find((g:any)=>g.id===id)?.name));
+        let keptGroup=false,keptStudent=false;
+        finalValidated=finalValidated.filter((a:any)=>{
+          const isGroupDel=a.type==='delete_group'||(a.type==='app_command'&&a.op==='cascade_delete_group');
+          const isStudentDel=a.type==='delete_student'&&groupNames.has((snapshot.students||[]).find((x:any)=>x.id===a.studentId)?.group);
+          if(isGroupDel){if(keptStudent){droppedConflict=true;return false;}keptGroup=true;}
+          if(isStudentDel){if(keptGroup){droppedConflict=true;return false;}keptStudent=true;}
+          return true;
+        });
+      }
+    }
     // Navigation lands last so mutations execute first.
     finalValidated.sort((a:any,b:any)=>(OPEN_TYPES.includes(a.type)?1:0)-(OPEN_TYPES.includes(b.type)?1:0));
     validated.length=0; validated.push(...finalValidated);
@@ -2484,14 +2584,25 @@ export function parseAssistantReply(raw: string, snapshot: any, question = '', o
       : null;
     const zodFollowUps = boodyFollowUpsSchema.safeParse(j.followUps);
     const followUps: string[] = zodFollowUps.success
-      ? [...new Set<string>(zodFollowUps.data.map(f => sanitizeAssistantText(f)).filter(f => f.length > 2))].slice(0, 2)
+      ? [...new Set<string>(zodFollowUps.data.map(f => sanitizeAssistantText(f)).filter(f => f.length > 2))]
+        // A suggested «تأكيد الحصة» tap re-sent the phrase as a new
+        // command and duplicated/confused the pending card (2026-12-20).
+        // Confirmation is the card's own button, never a follow-up chip.
+        .filter(f => !/^(تاكيد|اكد|نفذ|تمام نفذ)(\s|$)/.test(norm(f)))
+        .slice(0, 2)
       : [];
     let reply = correctWeekdays(sanitizeAssistantText(String(j.reply || '')), snapshot)
       || 'معرفتش أجاوب على دي، جرب تسألني بصيغة تانية.';
     if (validated.length) reply = 'تمام، راجع كارت التأكيد:' + (droppedConflict ? ' (شلت خطوة متعارضة مع خطوة قبلها على نفس الهدف.)' : '');
     else if(question && (isNegatedRequest(question) || isQuestionOnlyRequest(question)) && !draft) {
       if (isNegatedRequest(question)) reply = 'تمام، مش هنفذ حاجة.';
-      // question: keep the model's answer text as-is
+      // A question executed nothing: a model reply claiming «نفذت:
+      // فتح صفحة…» / «سجلت الحصة» is a false success — never show it.
+      else if (/نفذت|فتح صفحة|فتحت صفحة|سجلت حصة|سجلت الحصة|اضفت حصة|أضفت حصة/.test(reply))
+        reply = 'لسه ما نفذتش حاجة في السؤال ده. قولي اسم الطالب أو الجروب وأنا أجاوبك من البيانات على طول.';
+    }
+    else if(question && !draft && /(سجلتها|اتسجلت|عملتها|تم اضافه|تمت اضافه|ظهرت في الكالندر|حطيتها في|نفذت|سجلت حصة|اضفت حصة)/.test(reply)) {
+      reply = 'لسه ما نفذتش حاجة — مفيش كارت تأكيد معتمد للطلب ده. قولي الطلب بالاسم والوقت وأنا أجهز الكارت.';
     }
     else if(question && isMutationRequest(question) && !draft) {
       // Preserve a clarifying question from the model instead of
@@ -2572,7 +2683,40 @@ function resolveStudentMention(q:string,snapshot:any){
   if(identified.length===1)return{student:identified[0],candidates:first};
   return{student:null,candidates:first};
 }
-export function parseLocalCommand(question:string, snapshot:any, pendingIn?:PendingCommand|null): LocalCommandResult {
+/** Last named student in the conversation — pronoun resolution
+ * («ليها» after Judy Mahmoud was identified, 2026-12-20 21:15).
+ * User corrections («مش جودي محمود، جودي حسام») resolve to the LAST
+ * named student; an assistant candidate list naming several students
+ * identifies nobody and is skipped. */
+export function resolveHistoryStudent(history:{role:string;text:string}[]|undefined, snapshot:any, current=''){
+  for(const h of [...(history||[])].reverse()){
+    const text=String(h?.text||''); if(!text||norm(text)===norm(current))continue;
+    const named=(snapshot.students||[]).filter((st:any)=>!st.archived)
+      .map((st:any)=>({st,pos:Math.max(...[st.name,st.nameEn].map((n:any)=>n?norm(text).lastIndexOf(norm(String(n))):-1))}))
+      .filter((x:any)=>x.pos>=0&&[x.st.name,x.st.nameEn].some((n:any)=>n&&String(n).trim().split(/\s+/).length>=2&&norm(text).includes(norm(String(n)))));
+    if(named.length){
+      if(h.role==='assistant'&&named.length>1)continue;
+      return named.sort((a:any,b:any)=>a.pos-b.pos).pop().st;
+    }
+    const r=resolveStudentMention(text,snapshot);
+    if(r.student)return r.student;
+  }
+  return null;
+}
+/** Same-message correction: «مش جودي محمود، جودي حسام الدين…» —
+ * the LAST named student after the negation is the target, never
+ * the negated first one or stale history (audit P0 2026-12-20). */
+export function resolveCorrectionStudent(q:string, snapshot:any){
+  const t=norm(q);
+  if(!/(^|\s)(مش|لا)(\s|,|،)/.test(t))return null;
+  const named=(snapshot.students||[]).filter((st:any)=>!st.archived)
+    .map((st:any)=>({st,pos:Math.max(...[st.name,st.nameEn].map((n:any)=>n?t.lastIndexOf(norm(String(n))):-1))}))
+    .filter((x:any)=>x.pos>=0&&[x.st.name,x.st.nameEn].some((n:any)=>n&&String(n).trim().split(/\s+/).length>=2&&t.includes(norm(String(n)))));
+  if(named.length>=2)return named.sort((a:any,b:any)=>a.pos-b.pos).pop().st;
+  if(named.length===1&&/(مش هي|مش هو|قصدي|اقصد)/.test(t))return named[0].st;
+  return null;
+}
+export function parseLocalCommand(question:string, snapshot:any, pendingIn?:PendingCommand|null, history:{role:string;text:string}[]=[]): LocalCommandResult {
   // Stale slot-fill (>10 min) never fills — parse the new text fresh.
   const pending = pendingIn && pendingIn.at && (Date.now() - pendingIn.at > 10 * 60 * 1000 || pendingIn.at > Date.now() + 5 * 60 * 1000)
     ? null : pendingIn;
@@ -2585,17 +2729,38 @@ export function parseLocalCommand(question:string, snapshot:any, pendingIn?:Pend
     q=q.replace(/^(?:هل\s+)?(?:ممكن|تقدر|تقدري|عايزك|عاوزك|لو سمحت|من فضلك|ياريت|يا ريت)\s+/,'')
       .replace(/^(\S+)/,(w)=>POLITE_MAP[norm(w)]||w).replace(/[؟?]\s*$/,'').trim();
   }
-  const t=norm(q);
+  let t=norm(q);
   // Negation gate first, pending included: «أنا مش عايز اضيف طالب»
   // cancels/refuses, never fills a pending slot or navigates.
   if(isNegatedRequest(q)) return {kind:'actions',actions:[],reply:'تمام، مش هنفذ حاجة.'};
   if(isQuestionOnlyRequest(q)) return null; // model answers; actions stripped there
+  // «لا عايزين نبدأ حصة سريعة ليها…» rejects the page-open offer,
+  // then commands the alternative — strip the rejecting «لا» only.
+  if(/^لا[،,]?\s+(?=(عايزين|عايز|عاوز|عاوزين)\s)/.test(norm(q))){q=q.replace(/^لا[،,]?\s+/,'');t=norm(q);}
+  // «مش عايز أفتح صفحة جودي محمود بس ابدأ حصة ليها 9 ونص»: parse
+  // ONLY the alternative clause; the negated clause rides as history
+  // so its named student still resolves the pronoun.
+  const altM=q.match(/^(.+?)\s+(?:بس|لكن|إنما|انما)\s+(.+)$/)||q.match(/^(.+?)[،,]\s+(.+)$/);
+  if(altM&&/(مش|لا|بلاش)/.test(norm(altM[1]))
+    &&(IMPERATIVE_START.test(norm(altM[2]).replace(/^و/,''))||/^(عايزين|عايز|عاوز)\s+(نبدا|ابدا|نعمل|اعمل|نضيف|اضيف|نسجل|سجل)/.test(norm(altM[2]))))
+    return parseLocalCommand(altM[2],snapshot,pending,[...history,{role:'user',text:altM[1]}]);
+  // Central pronoun/correction resolution feeding EVERY branch:
+  // «الغي حصتها / غير ميعادها / ابعت رابطها / افتح ملفها» after a
+  // named student, and same-message corrections, resolve once here
+  // instead of each branch asking for the name again (audit P0).
+  {
+    const corrStudent=resolveCorrectionStudent(q,snapshot);
+    const namedNow=resolveStudentMention(q,snapshot);
+    const pronounRef=/(ليها|لها|ليه|له|حصتها|حصته|ميعادها|ميعاده|رابطها|رابطه|ملفها|ملفه|الغيها|اجلها|خلصها|انها|انه)(\s|$|[،,.؟?])/.test(t);
+    const target=corrStudent||(!namedNow.student&&pronounRef?resolveHistoryStudent(history,snapshot,q):null);
+    if(target&&!t.includes(norm(target.name))){q=`${q} ${target.name}`;t=norm(q);}
+  }
   if(pending){
     // Unrelated command escapes the pending slot-fill entirely.
     const unrelated=isNavigateRequest(q)||/^(الغ|غير|انقل|سجل|هات|جيب|ابعت|انسخ|زامن|احذف|امسح|شيل|ارشف|افتح|وديني)/.test(t)
       ||/رابط|لينك|تسجيلات|تقرير/.test(t)&&!/^(اسمه|اسمها|لا)/.test(t);
     const correction=/^(لا[،,]?\s*)?(اسمه|اسمها|الاسم|لجروب|لمجموعه|للجروب|للمجموعه|في جروب)/.test(t);
-    if(unrelated&&!correction) return parseLocalCommand(q,snapshot,null);
+    if(unrelated&&!correction) return parseLocalCommand(q,snapshot,null,history);
     if(/^(مين|ايه|إيه|كام|امتى|فين|ليه)/.test(t)) return null;
     if(/^(الغاء|إلغاء|كنسل|خلاص|مش عايز|سيبك|لا)$/.test(t.trim()))
       return {kind:'actions',actions:[],reply:'تمام، لغيت الطلب اللي كنا بنكمله.'};
@@ -2635,6 +2800,63 @@ export function parseLocalCommand(question:string, snapshot:any, pendingIn?:Pend
     }
     return null;
   }
+  // ---- Confirm phrase alone never re-records (2026-12-20) ----
+  // Tapping a suggested «تأكيد الحصة» used to re-run the whole request
+  // and claim success again. The view executes the pending card for
+  // this phrase; with no card pending, say so honestly.
+  if(/^(تاكيد الحصه|تأكيد الحصة|اكد|أكد|اكدها|نفذ|نفذها|نفذ الكارت|تمام نفذ|تمام نفذها|ايوه اعملها|اه اعملها)$/.test(t.trim()))
+    return {kind:'actions',actions:[],reply:'مفيش كارت تأكيد مستني دلوقتي، فمش هسجل حاجة من عندي. قولي الطلب تاني وأنا أجهز الكارت.'};
+  // ---- Start / record a lesson for a named student or group ----
+  // «عايز أبدأ حصة لجودي محمود الساعة 9 وربع» (21:09) = tonight 21:15,
+  // a confirmation card for add_lesson — never a claimed recording and
+  // never the start-lesson modal as a substitute for executing.
+  if(/(ابدا|نبدا|ابدي|سجل|نسجل|ضيف|اضيف|نضيف|اعمل|نعمل|حط)/.test(t)&&/حصه/.test(t)&&!/تقرير|واجب|رابط|لينك/.test(t)){
+    let {student,candidates}=resolveStudentMention(q,snapshot);
+    const corrStartStudent=resolveCorrectionStudent(q,snapshot);
+    if(corrStartStudent){student=corrStartStudent;candidates=[corrStartStudent];}
+    // Pronoun («ليها/له») or ambiguous bare name resolves to the
+    // last named student in the conversation — never ask for a
+    // name/group Abdo already gave (2026-12-20 21:15).
+    const pronoun=/(ليها|لها|ليه|له|عندها|عنده|بتاعتها|بتاعته)(\s|$|[،,.؟?])/.test(t);
+    if(!student&&(pronoun||candidates.length>1)){
+      const histStudent=resolveHistoryStudent(history,snapshot,q);
+      if(histStudent&&(!candidates.length||candidates.some((c:any)=>c.id===histStudent.id))){student=histStudent;candidates=[histStudent];}
+    }
+    const gr=resolveGroupRef('',snapshot,q)
+      ||(student?(snapshot.groups||[]).find((g:any)=>!g.archived&&g.name===student.group):null);
+    const wc=parseWeekdayClock(q);
+    if(candidates.length>1&&!student)
+      return {kind:'actions',actions:[],reply:`تقصد مين فيهم؟ ${candidates.map((c:any)=>c.name).join(' ولا ')}؟ اكتب الاسم الكامل.`};
+    if(gr&&wc.time){
+      let time=wc.time;
+      const nowTime=String(snapshot.now||'').slice(11,16);
+      let date=snapshot.today;
+      if(/بعد بكره|بعد غدا/.test(t))date=addDays(snapshot.today,2);
+      else if(/بكره|غدا/.test(t))date=snapshot.tomorrow;
+      else if(wc.weekday!==undefined){
+        const cur=new Date(snapshot.today+'T12:00:00').getDay();
+        date=addDays(snapshot.today,(wc.weekday-cur+7)%7);
+      }
+      // Evening flip ONLY for today: «9 ونص» at 21:15 = tonight
+      // 21:30; «بكرة 9 ونص» said at night stays 09:30 tomorrow.
+      // Explicit «الصبح» never flips.
+      if(date===snapshot.today&&!/الصبح|صباحا/.test(t)&&nowTime>='12:00'&&time<'12:00'&&time<nowTime)
+        time=hhmm(mins(time)+720);
+      const existing=[...(snapshot.upcomingLessons||[]),...(snapshot.recentLessons||[])]
+        .find((l:any)=>l.groupId===gr.id&&l.date===date&&l.time===time&&l.status!=='cancelled');
+      if(existing)
+        return {kind:'actions',actions:[],reply:`حصة ${gr.name} موجودة أصلًا ${weekdayAr(date)} ${date} الساعة ${time} في الكالندر، فمش هسجلها تاني.`};
+      if(date===snapshot.today&&nowTime&&time<nowTime)
+        return {kind:'actions',actions:[],reply:`الساعة ${time} عدت النهاردة، فمش هسجل حصة في الماضي. قولي ميعاد جاي.`};
+      return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',actions:[{type:'add_lesson',groupId:gr.id,date,time,label:'إضافة حصة'} as any]};
+    }
+    if(gr&&!wc.time)
+      return {kind:'actions',actions:[],reply:`حصة ${student?student.name+' في ':''}${gr.name} الساعة كام؟ قولي الوقت وأنا أجهز كارت التأكيد.`};
+    if(!gr&&pronoun&&!student)
+      return {kind:'actions',actions:[],reply:'حصة مين؟ لسه ما حددناش طالب في المحادثة — اكتب الاسم الكامل والوقت.'};
+    if(!gr&&(student||/ل/.test(t)))
+      return {kind:'actions',actions:[],reply:'حصة مين بالظبط؟ اكتب اسم الطالب أو الجروب الكامل والوقت.'};
+  }
   // ---- Grain fetch (before navigate / sync_now) ----
   if(/(تسجيل|grain)/.test(t)&&/(هات|جيب|اسحب|نزل|حدث|زامن|fetch|sync|جديده|جديدة)/.test(t)){
     const missing=snapshot.recordings?.missingLessons||[];
@@ -2643,7 +2865,8 @@ export function parseLocalCommand(question:string, snapshot:any, pendingIn?:Pend
     return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',actions:[{type:'fetch_grain_recordings',...(hit.length===1?{lessonId:hit[0].id}:{}),label:'جلب تسجيلات Grain'} as any]};
   }
   // ---- Portal link (before navigate / add-student) ----
-  if(/رابط|روابط|لينك|لينكات/.test(t)||(/بوابه/.test(t)&&/ولي|اولياء/.test(t)&&!/افتح|صفحة|صفحه/.test(t))){
+  // «لينك تسجيل/واجب/زوم» is NOT a parent-portal link.
+  if((/رابط|روابط|لينك|لينكات/.test(t)&&!/تسجيل|واجب|زوم|zoom|grain/.test(t))||(/بوابه/.test(t)&&/ولي|اولياء/.test(t)&&!/افتح|صفحة|صفحه/.test(t))){
     if(/كل الطلاب|كل الروابط|الجميع|كلهم/.test(t))
       return {kind:'actions',actions:[],reply:'مش هقدر أعمل روابط بوابة كل الطلاب مرة واحدة من هنا — دي بتتعمل من صفحة بوابة أولياء الأمور، أو قولي اسم طالب واحد وأنا أعمل رابطه.'};
     let op:string|null=null;
@@ -2697,7 +2920,7 @@ export function parseLocalCommand(question:string, snapshot:any, pendingIn?:Pend
       return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',actions:[{type:'change_group_time',groupId:gr.id,weekday:wc.weekday,time:wc.time,...(wc.fromWeekday!==undefined?{moveFromWeekday:wc.fromWeekday}:{}),label:'تغيير ميعاد'} as any]};
   }
   // ---- Cancel / complete next lesson ----
-  if(/(الغ|كنسل|cancel)/.test(t)&&/حصه/.test(t)&&!ambiguousNamesIn(q,snapshot).length){
+  if(/(الغ|كنسل|cancel)/.test(t)&&/حصه|حصتها|حصته|الغيها/.test(t)&&!ambiguousNamesIn(q,snapshot).length){
     const gr=resolveGroupRef('',snapshot,q);
     const {student}=resolveStudentMention(q,snapshot);
     const wc=parseWeekdayClock(q);
@@ -2708,7 +2931,7 @@ export function parseLocalCommand(question:string, snapshot:any, pendingIn?:Pend
     const target=/بكره|غدا/.test(t)?pool.find((l:any)=>l.date===snapshot.tomorrow):/النهارده|اليوم/.test(t)?pool.find((l:any)=>l.date===snapshot.today):pool[0];
     if(target) return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',actions:[{type:'cancel_lesson',lessonId:target.id,label:'إلغاء حصة'} as any]};
   }
-  if(/(خلص|كمل|انهي|complete)/.test(t)&&/حصه/.test(t)&&!/تقرير/.test(t)&&!ambiguousNamesIn(q,snapshot).length){
+  if(/(خلص|كمل|انهي|complete)/.test(t)&&/حصه|حصتها|حصته/.test(t)&&!/تقرير/.test(t)&&!ambiguousNamesIn(q,snapshot).length){
     const gr=resolveGroupRef('',snapshot,q);
     const {student}=resolveStudentMention(q,snapshot);
     const nowTime=String(snapshot.now||'').slice(11,16);
@@ -2934,8 +3157,87 @@ export function resolveFollowUpQuestion(question: string, history: { role: strin
 
 // ------------------------------------------------- stage 6: quota saving
 /** Common questions answered locally from verified insights — zero quota. */
-export function localInstantAnswer(question: string, s: any): string | null {
+export function localInstantAnswer(question: string, s: any, history: { role: string; text: string }[] = [], pendingActions: any[] = []): string | null {
   const t = norm(question); const i = s.insights || {};
+  // ---- Named-student answers from data, never navigation ----
+  // Screenshot 2026-12-20: «مظهرتش ليه في الكالندر» / «في جودي محمود
+  // عارفها» / «ميعادها إمتى» all opened pages. Pronouns (ها/هي) resolve
+  // from the last named student in the conversation history.
+  {
+    const resolveNamed = (text: string) => resolveStudentMention(text, s);
+    let { student, candidates } = resolveNamed(question);
+    const corrStudent = resolveCorrectionStudent(question, s);
+    if (corrStudent) { student = corrStudent; candidates = [corrStudent]; }
+    if (!student) {
+      // Explicit bare shared name («إمتى حصة جودي؟») asks, even with
+      // history — only pronouns inherit silently.
+      const explicitBare = candidates.length > 1
+        && candidates.some((c: any) => [c.name, c.nameEn].some((n: any) => n && t.includes(norm(String(n).split(/\s+/)[0]))))
+        && !/(ليها|لها|ليه|له|ميعادها|ميعاده|حصتها|حصته|عارفها|عارفه)/.test(t);
+      const histStudent = explicitBare ? null : resolveHistoryStudent(history, s, question);
+      if (histStudent && (!candidates.length || candidates.some((c: any) => c.id === histStudent.id))) {
+        student = histStudent; candidates = [histStudent];
+      }
+    }
+    const groupOf = student ? (s.groups || []).find((g: any) => !g.archived && g.name === student.group) : null;
+    const lessonsOf = student ? [...(s.upcomingLessons || []), ...(s.recentLessons || [])]
+      .filter((l: any) => l.status !== 'cancelled'
+        && (l.studentId === student.id || (groupOf && l.groupId === groupOf.id) || l.group === student.group))
+      .sort((a: any, b: any) => (a.date + a.time).localeCompare(b.date + b.time)) : [];
+    const nowTime = String(s.now || '').slice(11, 16);
+    const nextL = lessonsOf.find((l: any) => l.status !== 'completed'
+      && (l.date > s.today || (l.date === s.today && (!nowTime || l.time >= nowTime))));
+    const profile = student ? (s.studentProfiles || []).find((p: any) => p.name === student.name) : null;
+    const slotText = groupOf?.slots?.length
+      ? groupOf.slots.map((sl: any) => `${WD[sl.weekday] || ''} ${sl.time || ''}`.trim()).join('، ') : '';
+    // Why isn't it in the calendar?
+    if (/(مظهرتش|مش باينه|مش ظاهره|مش موجوده|مش في الكالندر|مش في الجدول|ليه.*(كالندر|جدول))/.test(t)) {
+      const pendingLesson = (pendingActions || []).find((a: any) => a.type === 'add_lesson');
+      if (pendingLesson)
+        return `الحصة لسه ما اتسجلتش في الكالندر لأن كارت التأكيد لسه مستني تأكيدك — دوس «نفذ» على الكارت وهتظهر ${weekdayAr(pendingLesson.date)} ${pendingLesson.date} الساعة ${pendingLesson.time}.`;
+      if (student) {
+        const todayL = lessonsOf.find((l: any) => l.date === s.today);
+        if (todayL)
+          return `حصة ${student.name} موجودة في الكالندر النهاردة ${s.today} الساعة ${todayL.time} (${todayL.group}). لو مش باينة عندك حدّث الصفحة، ولو عايز أفتح الجدول قولي «افتح الجدول».`;
+        return `مفيش حصة متسجلة لـ ${student.name} النهاردة في الكالندر${nextL ? `، وأقرب حصة ليها ${nextL.weekday || weekdayAr(nextL.date)} ${nextL.date} الساعة ${nextL.time}` : ''}. غالبًا كارت التأكيد ما اتأكدش، فالحصة ما اتسجلتش أصلًا. قولي «أبدأ حصة ${student.name} الساعة كذا» وأكد الكارت.`;
+      }
+      return 'مش شايف الحصة دي متسجلة في الكالندر. قولي اسم الطالب والوقت وأنا أراجع وأجهز كارت التأكيد.';
+    }
+    // Do you know her/him?
+    if (/(عارفها|عارفه|عارفهم|تعرفها|تعرفه|تعرف|عارف)/.test(t) && !/(ابدا|سجل|ضيف|الغي|غير)/.test(t)) {
+      if (candidates.length > 1 && !student)
+        return `فيه أكتر من طالب بالاسم ده: ${candidates.map((c: any) => c.name).join('، ')}. تقصد مين بالكامل؟`;
+      if (student)
+        return `أيوه، عارف ${student.name}${student.group ? ` في جروب ${student.group}` : ''}${student.grade ? ` (${student.grade})` : ''}${nextL ? `، وحصتها الجاية ${nextL.weekday || weekdayAr(nextL.date)} ${nextL.date} الساعة ${nextL.time}` : slotText ? `، وميعادها الثابت ${slotText}` : ''}.`;
+      if (/(عارفها|عارفه|تعرفها|تعرفه)/.test(t))
+        return 'مش متأكد تقصد مين — قولي الاسم الكامل وأنا أجاوبك من بياناته على طول.';
+    }
+    // When is her/his appointment?
+    if (/(ميعادها|ميعاده|موعدها|امتي حصتها|امتي حصته|حصتها امتي|حصته امتي)/.test(t)
+      || (/امتي/.test(t) && (student || candidates.length > 1) && /حصه|ميعاد/.test(t))) {
+      if (candidates.length > 1 && !student)
+        return `فيه أكتر من طالب بالاسم ده: ${candidates.map((c: any) => c.name).join('، ')}. تقصد مين بالكامل؟`;
+      if (student) {
+        if (nextL) return `ميعاد ${student.name} الجاي: ${nextL.weekday || weekdayAr(nextL.date)} ${nextL.date} الساعة ${nextL.time}${slotText ? `، وميعادها الثابت ${slotText}` : ''}.`;
+        if (profile?.nextLesson) return `ميعاد ${student.name} الجاي: ${profile.nextLesson}.`;
+        if (slotText) return `ميعاد ${student.name} الثابت: ${slotText}، ومفيش حصة جاية متسجلة في الكالندر دلوقتي.`;
+        return `مفيش ميعاد جاي متسجل لـ ${student.name} في الكالندر دلوقتي.`;
+      }
+      return 'ميعاد مين؟ قولي اسم الطالب الكامل وأنا أقولك ميعاده من الجدول.';
+    }
+  if (student && /(دفعت|دفع|عليها فلوس|عليه فلوس|مستحق)/.test(t) && !/(سجل|ضيف|اعمل)/.test(t)) {
+      const mine = (s.duePayments || []).filter((x: any) => x.studentId === student.id);
+      const total = mine.reduce((sum: number, x: any) => sum + (x.remaining || 0), 0);
+      return total > 0
+      ? `${student.name} عليها مستحق ${total} جنيه لسه ما اتدفعش.`
+      : `مفيش مستحق باين على ${student.name} دلوقتي.`;
+  }
+  }
+  if (/^(ها|ها عملت ايه|عملت ايه|ها ظهرت|ظهرت)(\s|$|[؟?])/.test(t)) {
+    if ((pendingActions || []).length)
+      return `لسه مستني تأكيدك على الكارت: ${pendingActions.map((a: any) => a.label || a.type).join('، ')}. دوس «نفذ» على الكارت أو قولي «نفذ»، ولو مش عايزه قولي «الغي الكارت».`;
+    return 'مفيش كارت تأكيد مستني دلوقتي، وآخر حاجة اتنفذت باينة في «آخر تنفيذ» فوق الشات.';
+  }
   // Live-connected answers first — fresh values + honest age, zero quota.
   const liveKind = isLiveDataQuestion(question);
   if (liveKind) {
@@ -2993,7 +3295,7 @@ export function localInstantAnswer(question: string, s: any): string | null {
     });
     return groups.size ? groups : null;
   };
-  if (/بكره|غدا/.test(t) && !/حضر|تحضير|غير|انقل|اجل|الغ|ضيف|سجل|دفع|فلوس|مستحق|مدفعش|واجب/.test(t)) {
+  if (/بكره|غدا/.test(t) && !/بعد بكره|حضر|تحضير|غير|انقل|اجل|الغ|ضيف|سجل|دفع|فلوس|مستحق|مدفعش|واجب|غايب|غياب/.test(t)) {
     const namedGroups = namedForDay();
     const list = (s.upcomingLessons || []).filter((l: any) => l.date === s.tomorrow && !['completed', 'cancelled'].includes(l.status)
       && (!namedGroups || namedGroups.has(l.group)));
@@ -3011,9 +3313,15 @@ export function localInstantAnswer(question: string, s: any): string | null {
   }
   if (/الحصه الجايه|اول حصه|امتى الحصه|ميعاد الحصه الجايه/.test(t))
     return i.nextLesson ? `الحصة الجاية: ${i.nextLesson}.` : 'مفيش حصص جاية باينة عندي.';
-  if (/مين عليه فلوس|مين لسه مدفعش|مين مدفعش|المستحق كام|اجمالي المستحق/.test(t) && !/بكره|غدا/.test(t)) {
+  if (/مين عليه فلوس|مين لسه مدفعش|مين مدفعش|مين دفع ومين|المستحق كام|اجمالي المستحق|كام ليا بره|ليا فلوس عند مين|مين لسه عليه/.test(t) && !/بكره|غدا/.test(t)) {
     if (!i.dueCount) return 'مفيش فلوس مستحقة ليك باينة عندي.';
-    const debtors = [...(s.duePayments || [])].sort((a: any, b: any) => (b.remaining || 0) - (a.remaining || 0))
+    // Names from the SAME canonical due cycles as the count/total —
+    // never mix dueTotals with legacy duePayments names.
+    const canon = (s.dueCyclesDetail || []).length
+      ? [...s.dueCyclesDetail].sort((a: any, b: any) => (b.amountDue || 0) - (a.amountDue || 0))
+        .slice(0, 6).map((x: any) => `${x.student} ${x.amountDue} جنيه`).join('، ')
+      : '';
+    const debtors = canon || [...(s.duePayments || [])].sort((a: any, b: any) => (b.remaining || 0) - (a.remaining || 0))
       .slice(0, 6).map((x: any) => `${x.student} ${x.remaining} جنيه`).join('، ');
     return `ليك ${i.dueCount} دفعة مستحقة بإجمالي ${i.dueTotal} جنيه${debtors ? ` — اللي عليهم: ${debtors}` : ''}.`;
   }
@@ -3100,6 +3408,11 @@ export function assistantCacheKey(question: string, s: any): string {
     (s.todos || []).map((x: any) => `${x.text}|${x.dueDate || ''}`),
     (s.homework || []).map((x: any) => `${x.title}|${x.dueDate || ''}|${x.submitted ?? ''}`),
     (s.notifications || []).length,
+    // Balances/prices/recordings a cached reply could quote, + the
+    // hour (time-relative answers must not live for 6 hours).
+    (s.financeAccounts || []).map((x: any) => `${x.name}${x.balance}`),
+    (s.groups || []).map((x: any) => `${x.name}${x.pricePerSession ?? ''}${x.price ?? ''}`),
+    s.recordings?.missing || [], String(s.now || '').slice(0, 13),
   ]);
   let h = 5381;
   for (let i = 0; i < raw.length; i++) h = ((h << 5) + h + raw.charCodeAt(i)) >>> 0;
@@ -3113,6 +3426,8 @@ export function assistantCacheKey(question: string, s: any): string {
  *  scanning the existing detection service, never by the model. */
 export function isPaymentMessagesQuestion(q: string): boolean {
   const t = norm(q);
+  // «مين دفع ومين مدفعش» asks the due list from data, not an SMS scan.
+  if (/مدفعش|عليه فلوس|المستحق/.test(t)) return false;
   return /مين اللي دفع|مين اللي سدد|مين اللي حول|مين سدد|مين حول|مين دفع|من دفع|حد دفع|اقرا الرسائل|اقرأ الرسائل|شوف الرسائل|راجع الرسائل|رسائل الدفع|رسايل الدفع|فحص الرسائل|افحص الرسائل|تحويلات جديده|تحويلات جديدة|وصلني تحويل|وصل تحويل|دفعات جديده|مين حول فلوس|حد حول فلوس/.test(t);
 }
 /** A pasted transfer SMS (web fallback): long text carrying transfer
