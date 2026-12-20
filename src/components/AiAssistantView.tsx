@@ -651,9 +651,14 @@ export const AiAssistantView:React.FC=()=>{
       Boody at the screen edge left his outer hand floating past
       the dock's rounded corner (Abdo 2026-12-19); +20px more puts
       that hand inside the corner radius. The max() branch covers
-      wide phones/tablets where the dock caps at max-w-lg. */}
+      wide phones/tablets where the dock caps at max-w-lg.
+      No [&>span]:w-full/h-full on this button: the briefing badge is
+      also a direct span child, so that rule stretched the tiny badge
+      over Boody's whole body as a solid theme-colour arch with the
+      count in its centre (device screenshot 2026-12-20). Character
+      already carries w-full h-full itself. */}
   <button onClick={()=>{playMood('tap');setTimeout(()=>{setBriefOpen(true);setOpen(true);},260);}} aria-label="بودي" title="بودي"
-    className="fixed z-[35] bottom-[calc(62px+env(safe-area-inset-bottom,0px))] w-[52px] h-[76px] sm:bottom-24 sm:w-16 sm:h-16 bg-transparent border-0 shadow-none flex items-center justify-center [&>span]:w-full [&>span]:h-full"
+    className="fixed z-[35] bottom-[calc(62px+env(safe-area-inset-bottom,0px))] w-[52px] h-[76px] sm:bottom-24 sm:w-16 sm:h-16 bg-transparent border-0 shadow-none flex items-center justify-center"
     style={{insetInlineEnd:'max(calc(4% + 26px), calc(50% - 218px))',transform:'translate(var(--gluck-dock-edge-x,0px), var(--gluck-dock-top-offset,0px))'}}>
     <Character busy={busy} peek float mood={mood}/>
     <Character busy={busy} float mood={mood}/>
