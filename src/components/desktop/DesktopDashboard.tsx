@@ -1,6 +1,7 @@
 import React from 'react';
 import { InspirationCardWidget } from '../InspirationCardWidget';
 import { PrayerHomeCard } from '../PrayerHomeCard';
+import { UiMountBoundary } from '../BottomNav';
 import { TodaysProgressTimeline } from '../TodaysProgressTimeline';
 import { SmartDailySummaryWidget } from '../SmartDailySummaryWidget';
 import { HomeworkFollowUpWidget } from '../HomeworkFollowUpWidget';
@@ -18,7 +19,7 @@ export const DesktopDashboard: React.FC = () => {
       {/* Primary Column: Today's Timeline, AI Summaries & Tomorrow's Lessons (7 cols) */}
       <div className="lg:col-span-7 space-y-6">
         {/* Next prayer + Hijri date (same card as mobile home) */}
-        <PrayerHomeCard />
+        <UiMountBoundary label="prayer-card-desktop"><PrayerHomeCard /></UiMountBoundary>
 
         {/* Daily Inspiration */}
         <InspirationCardWidget />

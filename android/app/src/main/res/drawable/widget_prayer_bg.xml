@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Prayer widget background: same 16dp rounded shape as widget_bg,
+     keeping the prayer widget's deep-red tint (#2A0A0A was a square
+     hardcoded colour, so the widget showed sharp corners). -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android">
+    <solid android:color="#2A0A0A" />
+    <corners android:radius="16dp" />
+</shape>

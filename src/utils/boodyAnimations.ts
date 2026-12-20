@@ -63,16 +63,16 @@ export interface BoodyCounts {
 const live = (x: any) => x && !x.deletedAt && !x.deleted;
 
 export function boodyCounts(app: any, today: string): BoodyCounts {
-  const lessons = (app?.lessons || []).filter(live);
+  const lessons = (Array.isArray(app?.lessons) ? app.lessons : []).filter(live);
   const todays = lessons.filter((l: any) => l.date === today);
-  const submitted = (app?.homeworkAssignments || []).filter(live).reduce(
+  const submitted = (Array.isArray(app?.homeworkAssignments) ? app.homeworkAssignments : []).filter(live).reduce(
     (n: number, h: any) => n + (h.submissions ? Object.keys(h.submissions).length
       : (h.submittedStudentIds?.length ?? h.completedBy?.length ?? 0)), 0);
   return {
     completedToday: todays.filter((l: any) => l.status === 'completed').length,
     totalToday: todays.filter((l: any) => l.status !== 'cancelled').length,
     cancelledToday: todays.filter((l: any) => l.status === 'cancelled').length,
-    paidRecords: (app?.payments || []).filter((p: any) => live(p) && (p.amountPaid || 0) > 0).length,
+    paidRecords: (Array.isArray(app?.payments) ? app.payments : []).filter((p: any) => live(p) && (p.amountPaid || 0) > 0).length,
     homeworkSubmitted: submitted,
     recordings: lessons.filter((l: any) => l.report?.recordingLink || l.recordingLink || l.report?.grainMeta || l.grainMeta).length,
   };

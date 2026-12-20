@@ -170,7 +170,12 @@ export function createQrMatrix(text: string): boolean[][] {
 }
 
 export function generateQrSvg(text: string, size = 200): string {
-  const matrix = createQrMatrix(text);
+  let matrix: boolean[][];
+  try {
+    matrix = createQrMatrix(text);
+  } catch {
+    return ''; // payload too large for a QR code: no image, no crash
+  }
   const n = matrix.length;
   const cellSize = size / (n + 8);
   const offset = cellSize * 4;

@@ -1090,7 +1090,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
   const [accentColor, setAccentColorState] = useState<AccentColor>(() => {
     const saved = initialData['dl_accent_color'];
-    return saved !== null && saved !== undefined ? saved : 'blue';
+    return typeof saved === 'string' && saved.trim() ? saved : 'blue';
   });
 
   const setAccentColor = useCallback((color: AccentColor) => {
@@ -1116,7 +1116,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
   const [customAiBackgrounds, setCustomAiBackgrounds] = useState<AICertificateBackground[]>(() => {
     const fromInit = initialData['dl_custom_ai_backgrounds'];
-    return Array.isArray(fromInit) ? fromInit : [];
+    return Array.isArray(fromInit) ? fromInit.filter((b: any) => b && typeof b === 'object') : [];
   });
 
   const [pickerNamesVersion, setPickerNamesVersion] = useState<number>(0);
@@ -1143,7 +1143,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
   const [todos, setTodos] = useState<TodoItem[]>(() => {
     const saved = initialData['dl_quick_todos'];
-    const raw: any[] = Array.isArray(saved) ? saved : (Array.isArray(INITIAL_TODOS) ? INITIAL_TODOS : []);
+    const raw: any[] = (Array.isArray(saved) ? saved : (Array.isArray(INITIAL_TODOS) ? INITIAL_TODOS : []))
+      .filter((item: any) => item && typeof item === 'object');
     const seen = new Set<string>();
     return raw.map((item, idx) => {
       const id = item.id || `todo_${Date.now()}_${idx}`;
@@ -1643,9 +1644,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       saved.displayName.trim() !== 'Teacher' &&
       saved.displayName.trim() !== 'أ. أحمد محمود'
     );
-    const isCompleted =
-      (typeof window !== 'undefined' && localStorage.getItem('dl_setup_completed') === 'true') ||
-      hasSavedValidProfile;
+    let setupCompletedFlag = false;
+    try {
+      setupCompletedFlag = typeof window !== 'undefined' && localStorage.getItem('dl_setup_completed') === 'true';
+    } catch { /* restricted storage: fall back to the saved profile */ }
+    const isCompleted = setupCompletedFlag || hasSavedValidProfile;
     if (hasSavedValidProfile && typeof window !== 'undefined') {
       try {
         if (localStorage.getItem('dl_setup_completed') !== 'true') {
@@ -1723,7 +1726,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
   // Unified Report Language State (Shared across all reports & reminder messages)
   const [reportLanguage, setReportLanguageState] = useState<AppLanguage>(() => {
-    const localFallback = typeof window !== 'undefined' ? localStorage.getItem('dl_report_language') : null;
+    let localFallback: string | null = null;
+    try {
+      localFallback = typeof window !== 'undefined' ? localStorage.getItem('dl_report_language') : null;
+    } catch { /* restricted storage: initialData/default decides */ }
     const saved = (initialData['dl_report_language'] || localFallback) as AppLanguage;
     if (saved && ['ar', 'en', 'de'].includes(saved)) return saved;
     return 'ar'; // Default report language is Arabic
@@ -1966,7 +1972,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
     if (Array.isArray(saved) && saved.length > 0) {
       // Filter out old legacy sets ('set_def_') in favor of new massive 300-set children curriculum
-      const nonLegacySaved = saved.filter((s: any) => s && s.id && !s.id.startsWith('set_def_'));
+      const nonLegacySaved = saved.filter((s: any) => s && s.id && !String(s.id).startsWith('set_def_'));
       const existingIds = new Set(nonLegacySaved.map((s: any) => s.id));
       // R20-sync6/data5: a permanently deleted built-in (purge
       // tombstone) must not be re-seeded pristine at boot.
@@ -2553,7 +2559,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     const saved = initialData['dl_certificates'];
     const raw: CertificateRecord[] = Array.isArray(saved) ? saved : [];
     const seen = new Set<string>();
-    return raw.map((item, idx) => {
+    return raw.filter((item: any) => item && typeof item === 'object').map((item, idx) => {
       const id = item.id || `cert_${Date.now()}_${idx}`;
       const migratedItem: CertificateRecord = {
         ...item,
@@ -2574,7 +2580,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     const saved = initialData['hod_german_students'];
     const raw: HodGermanStudent[] = Array.isArray(saved) ? saved : [];
     const seen = new Set<string>();
-    return raw.map((item, idx) => {
+    return raw.filter((item: any) => item && typeof item === 'object').map((item, idx) => {
       const id = item.id || `hod_st_${Date.now()}_${idx}`;
       const migratedItem: HodGermanStudent = {
         ...item,
@@ -2594,7 +2600,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     const saved = initialData['hod_complaints'];
     const raw: Complaint[] = Array.isArray(saved) ? saved : [];
     const seen = new Set<string>();
-    return raw.map((item, idx) => {
+    return raw.filter((item: any) => item && typeof item === 'object').map((item, idx) => {
       const id = item.id || `hod_cmp_${Date.now()}_${idx}`;
       const migratedItem: Complaint = {
         ...item,
@@ -2614,7 +2620,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     const saved = initialData['hod_student_action_plans'];
     const raw: StudentActionPlan[] = Array.isArray(saved) ? saved : [];
     const seen = new Set<string>();
-    return raw.map((item, idx) => {
+    return raw.filter((item: any) => item && typeof item === 'object').map((item, idx) => {
       const id = item.id || `hod_plan_${Date.now()}_${idx}`;
       const migratedItem: StudentActionPlan = {
         ...item,
@@ -2634,7 +2640,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     const saved = initialData['hod_visit_records'];
     const raw: VisitRecord[] = Array.isArray(saved) ? saved : [];
     const seen = new Set<string>();
-    return raw.map((item, idx) => {
+    return raw.filter((item: any) => item && typeof item === 'object').map((item, idx) => {
       const id = item.id || `hod_vst_${Date.now()}_${idx}`;
       const migratedItem: VisitRecord = {
         ...item,
@@ -2720,7 +2726,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     const saved = initialData['dl_school_notes'];
     const raw: SchoolNote[] = Array.isArray(saved) ? saved : [];
     const seen = new Set<string>();
-    return raw.map((item, idx) => {
+    return raw.filter((item: any) => item && typeof item === 'object').map((item, idx) => {
       const id = item.id || `snote_${Date.now()}_${idx}`;
       const migratedItem: SchoolNote = {
         ...item,
@@ -2763,7 +2769,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // Review20 money (army12): migrate stored full account/card
     // numbers to last4 at load; the persist effect writes the
     // sanitized list back after boot.
-    if (Array.isArray(raw)) return raw.map(acc => sanitizeFinanceAccountNumbers(sanitizeFinanceAccountNumber(acc))); // army12 #7: string numerics coerced at load
+    if (Array.isArray(raw)) return raw.filter((acc: any) => acc && typeof acc === 'object').map(acc => sanitizeFinanceAccountNumbers(sanitizeFinanceAccountNumber(acc))); // army12 #7: string numerics coerced at load
     return [];
   });
   const [financeCategories, setFinanceCategories] = useState<FinanceCategory[]>(() => {
@@ -14880,6 +14886,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       autoBackupMonthly: autoBackupPrefs.monthly,
       autoBackupRetention: autoBackupPrefs.retention,
       // Google/Zoom/Grain non-secret config + disconnect tombstones.
+      // collectIntegrationSyncState is non-throwing by contract
+      // (startup-crash guard 2026-12-20): this memo runs during
+      // render, so a throw here would be an ErrorBoundary on launch.
       integrationSyncState: collectIntegrationSyncState(),
       recentlyDeleted,
       dismissedDashboardLessons: dismissedDashboardLessonIds,

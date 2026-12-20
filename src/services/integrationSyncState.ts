@@ -37,11 +37,22 @@ function ls(): Storage | null {
   }
 }
 
-function readJson(key: string): Record<string, any> | null {
-  const store = ls();
-  if (!store) return null;
+function safeGetItem(key: string): string | null {
+  // Startup-crash guard (2026-12-20): collectIntegrationSyncState runs
+  // inside AppContext's teacherSettingsRecord useMemo, i.e. during
+  // render. A throwing localStorage.getItem (restricted WebView /
+  // storage access denied) there took the whole app to the
+  // ErrorBoundary on launch. Every read here is best-effort.
   try {
-    const raw = store.getItem(key);
+    return ls()?.getItem(key) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function readJson(key: string): Record<string, any> | null {
+  try {
+    const raw = safeGetItem(key);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
     return parsed && typeof parsed === 'object' ? parsed : null;
@@ -50,14 +61,33 @@ function readJson(key: string): Record<string, any> | null {
   }
 }
 
-function writeJson(key: string, value: unknown): void {
+function writeJson(key: string, value: unknown): boolean {
   const store = ls();
-  if (!store) return;
+  if (!store) return false;
   try {
     store.setItem(key, JSON.stringify(value));
+    return true;
   } catch {
     // quota — sync state is best-effort, never break the caller
+    return false;
   }
+}
+
+// In-memory copy of the last collected snapshot. His localStorage is
+// essentially full (~5 MB), so the snapshot write routinely fails on
+// quota; without this fallback every collect re-stamped updatedAt=now
+// (settings record changed on every render memo) and every meta save
+// re-dispatched the change event (timestamp+revision bump + rerender)
+// even when nothing changed. The memory copy keeps timestamps stable
+// and the dispatch change-gate honest for the session; the persisted
+// copy is still written whenever it fits.
+let memorySnapshot: IntegrationSyncState | null = null;
+
+function storedSnapshot(): IntegrationSyncState | undefined {
+  const stored = sanitizeIntegrationSyncState(readJson(SNAPSHOT_KEY));
+  // LWW-merge: a quota-failed write leaves the stored copy older than
+  // the memory copy; the newer entry per integration wins either way.
+  return mergeIntegrationSyncState(stored, memorySnapshot ?? undefined);
 }
 
 const str = (v: unknown, max = 320): string | undefined =>
@@ -73,6 +103,14 @@ const masked = (v: unknown): string | undefined => {
 
 /** Strict whitelist sanitizer — the only shape allowed into the delta. */
 export function sanitizeIntegrationSyncState(raw: unknown): IntegrationSyncState | undefined {
+  try {
+    return sanitizeIntegrationSyncStateInner(raw);
+  } catch {
+    return undefined;
+  }
+}
+
+function sanitizeIntegrationSyncStateInner(raw: unknown): IntegrationSyncState | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
   const src = raw as Record<string, any>;
   const out: IntegrationSyncState = {};
@@ -147,8 +185,8 @@ function currentMetaState(): Record<IntegrationKey, Record<string, any> | null> 
   const cal = readJson(CALENDAR_META_KEY);
   const zoom = readJson(ZOOM_META_KEY);
   const grain = readJson(GRAIN_META_KEY);
-  const autoSyncRaw = ls()?.getItem('gluck_google_auto_sync_enabled');
-  const vercelDomain = str(ls()?.getItem('gluck_vercel_public_domain') ?? undefined);
+  const autoSyncRaw = safeGetItem('gluck_google_auto_sync_enabled');
+  const vercelDomain = str(safeGetItem('gluck_vercel_public_domain') ?? undefined);
   return {
     googleCalendar: cal || autoSyncRaw !== null && autoSyncRaw !== undefined || vercelDomain
       ? {
@@ -199,7 +237,17 @@ const sameJson = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.
  * it, and a connected→disconnected flip stamps the tombstone.
  */
 export function collectIntegrationSyncState(now: number = Date.now()): IntegrationSyncState | undefined {
-  const snapshot = sanitizeIntegrationSyncState(readJson(SNAPSHOT_KEY)) || {};
+  try {
+    return collectIntegrationSyncStateInner(now);
+  } catch {
+    // Render-path caller (teacherSettingsRecord memo): never throw
+    // into startup. The last known snapshot is still syncable.
+    return memorySnapshot ?? undefined;
+  }
+}
+
+function collectIntegrationSyncStateInner(now: number): IntegrationSyncState | undefined {
+  const snapshot = storedSnapshot() || {};
   const current = currentMetaState();
   const out: IntegrationSyncState = {};
   let snapshotChanged = false;
@@ -226,6 +274,7 @@ export function collectIntegrationSyncState(now: number = Date.now()): Integrati
     snapshotChanged = true;
   }
   const clean = sanitizeIntegrationSyncState(out);
+  if (clean) memorySnapshot = clean;
   if (snapshotChanged && clean) writeJson(SNAPSHOT_KEY, clean);
   return clean;
 }
@@ -238,6 +287,14 @@ export function collectIntegrationSyncState(now: number = Date.now()): Integrati
  * already bumped; re-bumping here would ping-pong the record).
  */
 export function applyIntegrationSyncState(incomingRaw: unknown): IntegrationKey[] {
+  try {
+    return applyIntegrationSyncStateInner(incomingRaw);
+  } catch {
+    return [];
+  }
+}
+
+function applyIntegrationSyncStateInner(incomingRaw: unknown): IntegrationKey[] {
   const incoming = sanitizeIntegrationSyncState(incomingRaw);
   if (!incoming) return [];
   const local = collectIntegrationSyncState();
@@ -298,7 +355,11 @@ export function applyIntegrationSyncState(incomingRaw: unknown): IntegrationKey[
       });
     }
   }
-  if (applied.length > 0) writeJson(SNAPSHOT_KEY, sanitizeIntegrationSyncState(merged));
+  if (applied.length > 0) {
+    const cleanMerged = sanitizeIntegrationSyncState(merged);
+    if (cleanMerged) memorySnapshot = cleanMerged;
+    writeJson(SNAPSHOT_KEY, cleanMerged);
+  }
   return applied;
 }
 
@@ -307,7 +368,12 @@ export function applyIntegrationSyncState(incomingRaw: unknown): IntegrationKey[
  * actually moved, so routine meta rewrites never bump the sync revision
  * and applying a peer's state never ping-pongs back. */
 export function dispatchIntegrationSyncChanged(): void {
-  const before = readJson(SNAPSHOT_KEY);
+  // Compare against the pre-collect snapshot (memory copy included):
+  // on a quota-full localStorage the persisted snapshot never lands,
+  // so comparing against storage alone re-dispatched on every meta
+  // save forever. collect() refreshes memorySnapshot, so capture
+  // `before` first.
+  const before = storedSnapshot() ?? null;
   const after = collectIntegrationSyncState();
   if (sameJson(before, after ?? null)) return;
   try {

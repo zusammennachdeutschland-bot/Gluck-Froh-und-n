@@ -322,7 +322,7 @@ export const PrayerHomeCard: React.FC = () => {
   }, [dayKey]);
   const city = getCityById(settings.cityId);
   const weatherLabel = weather
-    ? _t(WEATHER_LABELS[weather.kind].ar, WEATHER_LABELS[weather.kind].en, WEATHER_LABELS[weather.kind].de)
+    ? _t(WEATHER_LABELS[weather.kind]?.ar || '', WEATHER_LABELS[weather.kind]?.en || '', WEATHER_LABELS[weather.kind]?.de || '')
     : '';
   const weatherText = weather
     ? `${Math.round(weather.temperature)}° ${weatherLabel} · ${_t(city.nameAr, city.nameEn, city.nameEn)}`
@@ -338,7 +338,7 @@ export const PrayerHomeCard: React.FC = () => {
   const raceDay = loadRaceStore()[raceDayKey];
   // Centre info tried 2026-12-19 and rejected by Abdo the same day —
   // the middle stays empty; prayedCount only feeds the aria-label.
-  const prayedCount = (raceDay?.p ?? []).slice(0, 5).filter((v) => v > 0).length;
+  const prayedCount = (Array.isArray(raceDay?.p) ? raceDay.p : []).slice(0, 5).filter((v) => v > 0).length;
 
   const togglePrayed = (prayerName: string) => {
     // Patch from the freshest store, never a render-stale copy, so rapid

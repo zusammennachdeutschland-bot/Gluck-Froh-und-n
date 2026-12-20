@@ -201,7 +201,7 @@ const Character:React.FC<{busy?:boolean;peek?:boolean;float?:boolean;mood?:Boody
  </span>);};
 export const AiAssistantView:React.FC=()=>{
  const app:any=useApp();const [open,setOpen]=useState(false);
- const [msgs,setMsgs]=useState<any[]>(()=>load(HIST,[]).map((m:any)=>({...m,text:scrubMsgText(m.text||'')})));const [input,setInput]=useState('');const [busy,setBusy]=useState(false);const [pending,setPending]=useState<AssistantAction[]|null>(null);const [pendingCmd,setPendingCmd]=useState<PendingCommand|null>(()=>{const v=load(PEND,null);return v&&Date.now()-(v.at||0)<10*60*1000?v:null});const savePendingCmd=(v:PendingCommand|null)=>{const stamped=v?{...v,at:Date.now()}:null;setPendingCmd(stamped);try{if(stamped){const {parentPhone,...slots}=stamped.slots||{};if(slots.originalQuestion)slots.originalQuestion=scrubMsgText(String(slots.originalQuestion));localStorage.setItem(PEND,JSON.stringify({...stamped,slots}));}else localStorage.removeItem(PEND)}catch{}};
+ const [msgs,setMsgs]=useState<any[]>(()=>{const h=load(HIST,[]);return (Array.isArray(h)?h:[]).filter((m:any)=>m&&typeof m==='object').map((m:any)=>({...m,text:scrubMsgText(m.text||'')}));});const [input,setInput]=useState('');const [busy,setBusy]=useState(false);const [pending,setPending]=useState<AssistantAction[]|null>(null);const [pendingCmd,setPendingCmd]=useState<PendingCommand|null>(()=>{const v=load(PEND,null);return v&&Date.now()-(v.at||0)<10*60*1000?v:null});const savePendingCmd=(v:PendingCommand|null)=>{const stamped=v?{...v,at:Date.now()}:null;setPendingCmd(stamped);try{if(stamped){const {parentPhone,...slots}=stamped.slots||{};if(slots.originalQuestion)slots.originalQuestion=scrubMsgText(String(slots.originalQuestion));localStorage.setItem(PEND,JSON.stringify({...stamped,slots}));}else localStorage.removeItem(PEND)}catch{}};
  const [portalNotes,setPortalNotes]=useState<Record<number,string>>({});const pendingAtRef=useRef(0);const lastQuestionRef=useRef('');
  const setPendingBoth=(v:AssistantAction[]|null)=>{pendingAtRef.current=v?Date.now():0;setPending(v);
   // Portal card subtitle from server truth (names/consequences only —
@@ -216,16 +216,16 @@ export const AiAssistantView:React.FC=()=>{
      const names=ids.map((id:string)=>{const st=(app.students||[]).find((x:any)=>x.id===id);return st?.nameAr||st?.name||'طالب';}).join('، ');
      notes[i]=ids.length>1?`حالة الرابط دلوقتي: رابط عائلة شغال بيغطي ${names}.`:'حالة الرابط دلوقتي: رابط فردي شغال.';
     });setPortalNotes(notes);}).catch(()=>setPortalNotes({}));
-  } else setPortalNotes({});};const [log,setLog]=useState<ActionLogEntry[]>(()=>load(LOG,[]));const [memory,setMemory]=useState<MemoryEntry[]>(()=>normalizeMemory(load(MEM,[])));
+  } else setPortalNotes({});};const [log,setLog]=useState<ActionLogEntry[]>(()=>{const l=load(LOG,[]);return Array.isArray(l)?l.filter((x:any)=>x&&typeof x==='object'):[];});const [memory,setMemory]=useState<MemoryEntry[]>(()=>normalizeMemory(load(MEM,[])));
  const busyRef=useRef(false);const setBusyBoth=(v:boolean)=>{busyRef.current=v;setBusy(v);};
  const scrollRef=useRef<HTMLDivElement>(null);const fileRef=useRef<HTMLInputElement>(null);const cameraRef=useRef<HTMLInputElement>(null);const [attachOpen,setAttachOpen]=useState(false);
  const videoRef=useRef<HTMLVideoElement>(null);const streamRef=useRef<MediaStream|null>(null);const [camOpen,setCamOpen]=useState(false);const [camError,setCamError]=useState('');
  const [recording,setRecording]=useState(false);const [transcribing,setTranscribing]=useState(false);const [voiceReply,setVoiceReply]=useState(()=>{try{return localStorage.getItem('gluck_assistant_voice_reply')==='1'}catch{return false}});const recRef=useRef<any>(null);const recStartingRef=useRef(false);const recDiscardRef=useRef(false);const camStartingRef=useRef(false);const tapTimerRef=useRef<any>(null);const msgsRef=useRef<any[]>(msgs);const micStreamRef=useRef<MediaStream|null>(null);const recTimerRef=useRef<any>(null);const speakNextRef=useRef(false);
- const [images,setImages]=useState<any[]>([]);const [pendingSet,setPendingSet]=useState<any>(null);const [transfers,setTransfers]=useState<DetectedTransfer[]>([]);const [soul,setSoul]=useState<string>(()=>{try{return localStorage.getItem(SOUL)||DEFAULT_BOODY_SOUL}catch{return DEFAULT_BOODY_SOUL}});const [briefOpen,setBriefOpen]=useState(()=>load(HIST,[]).length===0);const [briefKept,setBriefKept]=useState(false);const [briefDay,setBriefDay]=useState<string>(()=>{try{return localStorage.getItem('gluck_assistant_brief_day')||''}catch{return ''}});const [clearAsk,setClearAsk]=useState(false);const [dayTick,setDayTick]=useState(0);const [soulOpen,setSoulOpen]=useState(false);const [sem,setSem]=useState<SemanticState>(()=>semanticState());const [semDeleteAsk,setSemDeleteAsk]=useState(false);useEffect(()=>onSemanticState(setSem),[]);const [soulDraft,setSoulDraft]=useState('');const [memDraft,setMemDraft]=useState('');
+ const [images,setImages]=useState<any[]>([]);const [pendingSet,setPendingSet]=useState<any>(null);const [transfers,setTransfers]=useState<DetectedTransfer[]>([]);const [soul,setSoul]=useState<string>(()=>{try{return localStorage.getItem(SOUL)||DEFAULT_BOODY_SOUL}catch{return DEFAULT_BOODY_SOUL}});const [briefOpen,setBriefOpen]=useState(()=>{const h=load(HIST,[]);return !Array.isArray(h)||h.length===0;});const [briefKept,setBriefKept]=useState(false);const [briefDay,setBriefDay]=useState<string>(()=>{try{return localStorage.getItem('gluck_assistant_brief_day')||''}catch{return ''}});const [clearAsk,setClearAsk]=useState(false);const [dayTick,setDayTick]=useState(0);const [soulOpen,setSoulOpen]=useState(false);const [sem,setSem]=useState<SemanticState>(()=>semanticState());const [semDeleteAsk,setSemDeleteAsk]=useState(false);useEffect(()=>onSemanticState(setSem),[]);const [soulDraft,setSoulDraft]=useState('');const [memDraft,setMemDraft]=useState('');
  const dueCycles=useMemo(()=>{try{return calculateDuePaymentCycles(app.students||[],app.groups||[],app.lessons||[],app.payments||[])}catch{return[]}},[app.students,app.groups,app.lessons,app.payments]);
  const reloadTransfers=async()=>{try{const list=await localDetectionStore.loadDetected();const pend=list.filter((d:any)=>d.status==='pending');setTransfers(pend);return pend;}catch{return[];}};
  useEffect(()=>{reloadTransfers();if(open)setDayTick(t=>t+1);},[open]);
- const snapshot=useMemo(()=>buildAssistantSnapshot({...app,dueCycles,activeTab:app.activeTab,homeworkAssignments:getLocalAssignments(),matchingWeek:isStudentMatchingLessonWeek,feeForStudent:(st:any,grp:any)=>getStudentCyclePricing(st,grp).pricePerSession}),[dueCycles,app.students,app.groups,app.lessons,app.payments,app.todos,app.homeworkAssignments,app.financeAccounts,app.financeTransactions,app.lernstudioSets,app.certificates,app.notifications,app.recentlyDeleted,app.financeRecurring,app.financeInstallments,app.schoolNotes,app.theme,app.language,app.accentColor,app.profile,app.hodStudents,app.hodComplaints,app.hodActionPlans,app.hodVisits,app.autoSyncEnabled,app.isSyncReady,app.lastBackupTime,dayTick]);
+ const snapshot=useMemo(()=>{try{return buildAssistantSnapshot({...app,dueCycles,activeTab:app.activeTab,homeworkAssignments:getLocalAssignments(),matchingWeek:isStudentMatchingLessonWeek,feeForStudent:(st:any,grp:any)=>getStudentCyclePricing(st,grp).pricePerSession});}catch(e){console.error('[boody snapshot]',e);try{return buildAssistantSnapshot({});}catch{return {today:localDate(new Date())};}}},[dueCycles,app.students,app.groups,app.lessons,app.payments,app.todos,app.homeworkAssignments,app.financeAccounts,app.financeTransactions,app.lernstudioSets,app.certificates,app.notifications,app.recentlyDeleted,app.financeRecurring,app.financeInstallments,app.schoolNotes,app.theme,app.language,app.accentColor,app.profile,app.hodStudents,app.hodComplaints,app.hodActionPlans,app.hodVisits,app.autoSyncEnabled,app.isSyncReady,app.lastBackupTime,dayTick]);
  // Background tasks + proactive thinking (2026-12-20): persistent task
  // queue in localStorage, periodic LOCAL check (zero Gemini quota)
  // while the app is open and on return/visibility. Fresh alerts join
@@ -237,12 +237,14 @@ export const AiAssistantView:React.FC=()=>{
  const transfersRef=useRef(transfers);transfersRef.current=transfers;
  const saveBgTasks=(t:BoodyTask[])=>{setBgTasks(t);bgTasksRef.current=t;try{localStorage.setItem(BOODY_TASKS_KEY,JSON.stringify(t))}catch{}};
  const runBgCheck=(force=false)=>{
+  try{
   const st=load(BOODY_BG_STATE_KEY,{at:0,keys:[]});
   if(!force&&!shouldRunBoodyBackgroundCheck(Number(st.at||0)))return;
   const r=boodyBackgroundCheck(snapshotRef.current,bgTasksRef.current,{seenKeys:Array.isArray(st.keys)?st.keys:[],pendingConfirmations:transfersRef.current.length});
   saveBgTasks(r.tasks);
   if(r.fresh.length)setBgAlerts(prev=>[...new Set([...r.fresh.map(a=>a.text),...prev])].slice(0,6));
-  try{localStorage.setItem(BOODY_BG_STATE_KEY,JSON.stringify({at:Date.now(),keys:r.seenKeys}))}catch{}};
+  try{localStorage.setItem(BOODY_BG_STATE_KEY,JSON.stringify({at:Date.now(),keys:r.seenKeys}))}catch{}
+  }catch(e){console.error('[boody bg check]',e);}};
  const runBgCheckRef=useRef(runBgCheck);runBgCheckRef.current=runBgCheck;
  useEffect(()=>{runBgCheckRef.current(true);
   const iv=setInterval(()=>{if(!document.hidden)runBgCheckRef.current();},5*60*1000);
@@ -250,7 +252,7 @@ export const AiAssistantView:React.FC=()=>{
   document.addEventListener('visibilitychange',vis);window.addEventListener('focus',vis);window.addEventListener('online',vis);
   return ()=>{clearInterval(iv);document.removeEventListener('visibilitychange',vis);window.removeEventListener('focus',vis);window.removeEventListener('online',vis);};},[]);
  const dueBgTasks=isBoodyQuietTime()?[]:bgTasks.filter(t=>t.dueAt&&t.dueAt<=Date.now());
- const brief=useMemo(()=>{const b=proactiveBriefing(snapshot);
+ const brief=useMemo(()=>{let b:string[]=[];try{b=proactiveBriefing(snapshot);}catch{/* briefing is decoration on mount */}
   const head=[...(transfers.length?[`عندك ${transfers.length} تحويل دفع مستني تأكيدك — اسألني «مين دفع؟».`]:[]),...bgAlerts,
    ...(bgTasks.length?[`عندي ${bgTasks.length} مهمة بتابعها في الخلفية — اسألني «إيه مهامك؟».`]:[])];
   return [...new Set([...head,...b])].slice(0,6);},[snapshot,transfers.length,bgAlerts,bgTasks.length]);

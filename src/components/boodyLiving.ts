@@ -23,7 +23,11 @@ import type {BoodyMood} from '../utils/boodyAnimations';
 export function useBoodyLiving(root:RefObject<HTMLElement|null>,mood:BoodyMood,peek?:boolean,nonce=0){
  useEffect(()=>{
   const el=root.current;if(!el)return;
-  const mm=gsap.matchMedia();
+  // Living-character animation is decoration: any GSAP/WebView
+  // failure degrades to the static character, never an app crash.
+  let mm:ReturnType<typeof gsap.matchMedia>;
+  try{mm=gsap.matchMedia();}catch{return;}
+  try{
   mm.add('(prefers-reduced-motion: no-preference)',()=>{
    const body=el.querySelector('.boody-live');if(!body)return;
    const wanderEl=el.querySelector('.boody-wander');
@@ -171,6 +175,7 @@ export function useBoodyLiving(root:RefObject<HTMLElement|null>,mood:BoodyMood,p
     el.style.removeProperty('--boody-gaze-x');
     el.style.removeProperty('--boody-gaze-y');};
   });
-  return ()=>mm.revert();
+  }catch{/* static character stays */}
+  return ()=>{try{mm.revert();}catch{/* noop */}};
  },[root,peek,mood,nonce]);
 }

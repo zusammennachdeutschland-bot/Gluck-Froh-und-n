@@ -48,7 +48,7 @@ import { AddFinanceTransactionModal } from './components/finance/modals/AddFinan
 
 import { motion, MotionConfig } from 'motion/react';
 import { fadeRise } from './utils/motionPresets';
-import { BottomNav } from './components/BottomNav';
+import { BottomNav, UiMountBoundary } from './components/BottomNav';
 import { LessonControlModal } from './components/LessonControlModal';
 import { AddLessonModal } from './components/AddLessonModal';
 import { AddQuickLessonModal } from './components/AddQuickLessonModal';
@@ -1028,7 +1028,7 @@ function MainApp() {
               <React.Suspense fallback={<LoadingScreen />}>
                 {activeTab === 'home' && (isDesktopLayout ? <DesktopDashboard /> : (
                   <>
-                    <PrayerHomeCard />
+                    <UiMountBoundary label="prayer-card"><PrayerHomeCard /></UiMountBoundary>
                     <InspirationCardWidget />
                     <SchoolTodayCard />
                     <HomeworkFollowUpWidget />
@@ -1076,9 +1076,9 @@ function MainApp() {
           </PullToRefresh>
         </div>
 
-        <React.Suspense fallback={null}><AiAssistantView /></React.Suspense>
-        {isNotificationsOpen && <React.Suspense fallback={null}><NotificationsModal onClose={() => setIsNotificationsOpen(false)} /></React.Suspense>}
-        {isDesktopLayout ? null : <BottomNav />}
+        <UiMountBoundary label="boody"><React.Suspense fallback={null}><AiAssistantView /></React.Suspense></UiMountBoundary>
+        {isNotificationsOpen && <UiMountBoundary label="notifications"><React.Suspense fallback={null}><NotificationsModal onClose={() => setIsNotificationsOpen(false)} /></React.Suspense></UiMountBoundary>}
+        {isDesktopLayout ? null : <UiMountBoundary label="bottom-nav"><BottomNav /></UiMountBoundary>}
       </div>
 
       {/* ================= SHARED GLOBAL MODALS & DIALOGS ================= */}

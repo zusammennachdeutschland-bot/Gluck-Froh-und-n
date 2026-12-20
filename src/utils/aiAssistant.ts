@@ -230,6 +230,10 @@ const live = (x: any) => x && !x.deletedAt && !x.deleted;
 // `archived` boolean — every archived guard below was dead on real
 // data (the team12 test fabricated archived:true).
 const isArchivedRec = (x: any) => !!x && (x.archived === true || x.status === 'archived');
+// Mount-crash hardening (2026-12-20): a null/primitive entry in any
+// synced collection must never throw while Boody mounts — the
+// snapshot runs on first render, so one bad record killed the app.
+const recs = (v: any): any[] => (Array.isArray(v) ? v.filter((x: any) => x && typeof x === 'object') : []);
 // CROSS A: slot days arrive as 'Friday', 'Fr', 'Freitag', 'الجمعة',
 // 'الإثنين'… — only the first/Arabic-full forms parsed, so a Fr-only
 // group read as slotless and change_group_time ADDED a second slot.
@@ -492,6 +496,13 @@ export function parseWeekdayClock(q: string): { weekday?: number; fromWeekday?: 
 }
 // ---------------------------------------------------------------- snapshot
 export function buildAssistantSnapshot(d: any, now = new Date()) {
+  // Mount-crash hardening: every collection below is .filter/.map-ed
+  // on first render; a non-array (corrupt sync/import shape) becomes
+  // empty instead of throwing Boody — and the whole app — down.
+  d = { ...(d || {}) };
+  for (const k of ['lessons','students','groups','payments','todos','homeworkAssignments','financeAccounts','financeTransactions','financeRecurring','financeInstallments','financeCategories','financeNotifications','lernstudioSets','certificates','notifications','schoolNotes','hodStudents','hodComplaints','hodActionPlans','hodVisits','inspirationMessages','devicePresences','pendingScheduledNotifications']) {
+    if (!Array.isArray(d[k])) d[k] = [];
+  }
   const today = localDate(now);
   const tomorrow = addDays(today, 1);
   const lessons = (d.lessons || []).filter(live);
@@ -535,7 +546,7 @@ export function buildAssistantSnapshot(d: any, now = new Date()) {
       : students.filter((st: any) => live(st) && !isArchivedRec(st) && l.studentId && st.id === l.studentId);
     return pool.filter((st: any) => {
       if (!l.groupId || l.studentId) return true;
-      const joined = String(st.joinedDate || (st.groupHistory || []).find((h: any) => h?.groupId === l.groupId)?.joinedDate || '').slice(0, 10);
+      const joined = String(st.joinedDate || (Array.isArray(st.groupHistory) ? st.groupHistory : []).find((h: any) => h?.groupId === l.groupId)?.joinedDate || '').slice(0, 10);
       return !/^\d{4}-\d{2}-\d{2}$/.test(joined) || !l.date || l.date >= joined;
     }).slice(0, 40).map((st: any) => {
       let fee = 0;
@@ -592,7 +603,7 @@ export function buildAssistantSnapshot(d: any, now = new Date()) {
       id: g.id, name: g.name, grade: g.grade, type: g.type, days: g.scheduleDays, time: g.scheduleTime,
       price: g.monthlyPackagePrice, pricePerSession: g.pricePerSession, sessionCount: g.sessionCount, archived: isArchivedRec(g),
       students: students.filter((s: any) => s.groupId === g.id && !isArchivedRec(s)).map((s: any) => s.nameAr || s.name),
-      slots: (g.schedules?.length ? g.schedules : (g.scheduleDays || []).map((day: string) => ({ day,
+      slots: (Array.isArray(g.schedules) && g.schedules.length ? g.schedules.filter((x: any) => x && typeof x === 'object') : (Array.isArray(g.scheduleDays) ? g.scheduleDays : []).map((day: string) => ({ day,
           time: g.scheduleDayTimes?.[day]
             || Object.entries(g.scheduleDayTimes || {}).find(([k]) => slotWeekday(k) === slotWeekday(day))?.[1]
             || g.scheduleTime })))
@@ -660,11 +671,11 @@ export function buildAssistantSnapshot(d: any, now = new Date()) {
     topic: x.topic, words: x.items?.length || 0,
     // Items ride the snapshot; buildAssistantContext only forwards them
     // for title-matched sets (cap 60) so the prompt stays lean.
-    items: (x.items || []).slice(0, 60).map((it: any) => ({ id: it.id, german: it.german, arabic: it.arabic, article: it.article })),
+    items: recs(x.items).slice(0, 60).map((it: any) => ({ id: it.id, german: it.german, arabic: it.arabic, article: it.article })),
   }));
-  snapshot.certificates = (d.certificates || []).slice(0, 30).map((x: any) => ({ id: x.id, student: x.studentName, title: x.title || x.certificateTitle, date: x.date || x.createdAt }));
-  snapshot.notificationsUnread = (d.notifications || []).filter((n: any) => !n.read).length;
-  snapshot.notifications = (d.notifications || []).filter((n: any) => !n.read).slice(0, 20).map((n: any) => ({ id: n.id, title: scrubPortalUrls(scrubPhones(String(n.title || ''))), message: scrubPortalUrls(scrubPhones(String(n.message || ''))).slice(0, 140) }));
+  snapshot.certificates = recs(d.certificates).slice(0, 30).map((x: any) => ({ id: x.id, student: x.studentName, title: x.title || x.certificateTitle, date: x.date || x.createdAt }));
+  snapshot.notificationsUnread = recs(d.notifications).filter((n: any) => !n.read).length;
+  snapshot.notifications = recs(d.notifications).filter((n: any) => !n.read).slice(0, 20).map((n: any) => ({ id: n.id, title: scrubPortalUrls(scrubPhones(String(n.title || ''))), message: scrubPortalUrls(scrubPhones(String(n.message || ''))).slice(0, 140) }));
   const trash = d.recentlyDeleted || {};
   snapshot.trash = ['students','groups','lessons','payments','sets'].flatMap((k: string) =>
     (Array.isArray(trash[k]) ? trash[k] : []).slice(0, 15).map((x: any) => ({
@@ -673,7 +684,7 @@ export function buildAssistantSnapshot(d: any, now = new Date()) {
   snapshot.financeInstallments = (d.financeInstallments || []).filter(live).slice(0, 20).map((x: any) => ({ id: x.id, name: x.name || x.title, amount: x.installmentAmount ?? x.amount, remaining: x.remainingAmount ?? x.remaining, dueDate: x.nextDueDate || x.dueDate, status: x.status }));
   snapshot.financeCategories = (d.financeCategories || []).filter((x: any) => live(x) && x.isActive !== false).slice(0, 40)
     .map((x: any) => ({ id: x.id, name: x.name, type: x.type }));
-  const accountName = new Map((d.financeAccounts || []).map((a: any) => [a.id, a.name]));
+  const accountName = new Map(recs(d.financeAccounts).map((a: any) => [a.id, a.name]));
   snapshot.financeTransactions = (d.financeTransactions || []).filter(live)
     .sort((a: any, b: any) => String(b.date || '').localeCompare(String(a.date || ''))).slice(0, 20)
     .map((x: any) => ({ id: x.id, type: x.type, amount: x.amount, date: x.date,
@@ -701,7 +712,7 @@ export function buildAssistantSnapshot(d: any, now = new Date()) {
     studentId: c.studentId, student: c.studentName, group: c.groupName, amountDue: c.amountDue })) : [];
   snapshot.financeNotifications = (d.financeNotifications || []).filter(live).slice(0, 20)
     .map((x: any) => ({ id: x.id, title: x.title, read: !!x.read }));
-  snapshot.inspirationMessages = (d.inspirationMessages || []).slice(0, 30)
+  snapshot.inspirationMessages = recs(d.inspirationMessages).slice(0, 30)
     .map((x: any) => ({ id: x.id, text: String(x.text || '').slice(0, 160), favorite: !!x.isFavorite }));
   snapshot.hodRecords = {
     complaints: (d.hodComplaints || []).filter(live).slice(0, 20).map((x: any) => ({ id: x.id, name: x.studentNameAr, gradeClass: x.gradeClass, reason: String(x.reason || '').slice(0, 120) })),
@@ -730,9 +741,9 @@ export function buildAssistantSnapshot(d: any, now = new Date()) {
     alarmEnabled: d.notificationSettings?.alarmModeEnabled, alarmTone: d.notificationSettings?.alarmTone,
     inspiration: d.inspirationSettings, worship: getWorshipSettings(),
   };
-  snapshot.peers = (d.devicePresences || d.syncState?.peers || []).slice(0, 20)
+  snapshot.peers = recs(d.devicePresences || d.syncState?.peers).slice(0, 20)
     .map((x: any) => ({ id: x.peerId || x.id || x.deviceId, name: x.deviceName || x.name || '', online: !!x.online }));
-  snapshot.scheduledNotifications = (d.pendingScheduledNotifications || []).slice(0, 30)
+  snapshot.scheduledNotifications = recs(d.pendingScheduledNotifications).slice(0, 30)
     .map((x: any) => ({ id: x.id, title: scrubPhones(String(x.title || '')).slice(0, 80), at: x.scheduledAt }));
   snapshot.live = collectLiveProgramData(d, now);
   snapshot.dataAsOf = snapshot.live.asOf;

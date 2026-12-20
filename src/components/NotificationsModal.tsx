@@ -8,7 +8,13 @@ interface NotificationsModalProps {
 }
 
 export const NotificationsModal: React.FC<NotificationsModalProps> = ({ onClose }) => {
-  const { notifications, lessons, openLessonControl, markNotificationRead, markAllNotificationsRead, clearAllNotifications, language, t } = useApp();
+  const appCtx = useApp();
+  const { openLessonControl, markNotificationRead, markAllNotificationsRead, clearAllNotifications, language, t } = appCtx;
+  // Mount-crash hardening: a corrupt notifications/lessons shape
+  // renders the empty state instead of throwing the app down.
+  const notifications = (Array.isArray(appCtx.notifications) ? appCtx.notifications : [])
+    .filter((n: any) => n && typeof n === 'object');
+  const lessons = Array.isArray(appCtx.lessons) ? appCtx.lessons : [];
   // Virtuoso auto-height: grow with content, cap so the sheet stays a sheet.
   const [listHeight, setListHeight] = React.useState(160);
 

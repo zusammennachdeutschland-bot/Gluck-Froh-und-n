@@ -12,6 +12,32 @@ import { usePendingUpdateAlert } from '../shared/appUpdateAlert';
 import { initialDockMorphState, nextDockMorphState, anchorDockMorphState, resetDockMorphState, dockScaleForProgress, DOCK_FULL_WIDTH, DOCK_MORPH_SMOOTH_MS, DOCK_COMPACT_DROP_PX } from '../utils/dockMorph';
 import { visibleBottomNavIds, dockPillGeometry } from '../utils/bottomNavTabs';
 
+/**
+ * Crash isolation for always-mounted UI (2026-12-20 device crash:
+ * the whole app showed the root ErrorBoundary on first render).
+ * Boody (lazy chunk + snapshot over real data + GSAP), the prayer
+ * card (adhan-js) and the dock itself must never take the app down:
+ * if one throws while mounting/rendering — including a lazy chunk
+ * that fails to load from a stale OTA bundle — it disappears and
+ * the rest of the app keeps working. Lives here (main bundle, not
+ * a lazy chunk) so it still exists when the chunk it guards fails.
+ */
+export class UiMountBoundary extends React.Component<
+  { children: React.ReactNode; label: string },
+  { failed: boolean }
+> {
+  state = { failed: false };
+  static getDerivedStateFromError(): { failed: boolean } {
+    return { failed: true };
+  }
+  componentDidCatch(error: Error): void {
+    console.error(`[UiMountBoundary:${this.props.label}]`, error);
+  }
+  render(): React.ReactNode {
+    return this.state.failed ? null : this.props.children;
+  }
+}
+
 export const BottomNav: React.FC = () => {
   const { 
     activeTab, 

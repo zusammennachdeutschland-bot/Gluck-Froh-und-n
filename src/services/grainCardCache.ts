@@ -64,7 +64,7 @@ export interface GrainCardCacheEntry {
 
 /** Identity key: same lesson + same recording set, order-independent. */
 export function buildGrainCardCacheKey(lessonId: string, recordingIds: string[]): string {
-  const ids = [...new Set((recordingIds || []).map((id) => String(id || '').trim()).filter(Boolean))].sort();
+  const ids = [...new Set((Array.isArray(recordingIds) ? recordingIds : []).map((id) => String(id || '').trim()).filter(Boolean))].sort();
   return `${String(lessonId || '').trim()}::${ids.join('+')}`;
 }
 
@@ -305,7 +305,7 @@ export function getCachedGrainCard(
   recordingIds: string[],
   nowMs: number = Date.now()
 ): GrainCardCacheEntry | null {
-  if (!lessonId || !recordingIds?.length) return null;
+  if (!lessonId || !Array.isArray(recordingIds) || recordingIds.length === 0) return null;
   hydrate(nowMs);
   pruneExpired(nowMs);
   const key = buildGrainCardCacheKey(lessonId, recordingIds);
@@ -331,7 +331,7 @@ export function putCachedGrainCard(input: {
 }): GrainCardCacheEntry | null {
   const { lessonId, recordingIds, draft } = input;
   const nowMs = input.nowMs ?? Date.now();
-  if (!lessonId || !recordingIds?.length || !draft?.composedSummary) return null;
+  if (!lessonId || !Array.isArray(recordingIds) || recordingIds.length === 0 || !draft?.composedSummary) return null;
   hydrate(nowMs);
   pruneExpired(nowMs);
   const entry = sanitizeEntry(
