@@ -1,5 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { usePendingSub } from '../utils/pendingSub';
+import { isRedundantScreenHidden } from '../utils/boodyFeatureRegistry';
 import { TAB_SUBS } from '../utils/aiAssistant';
 import { useApp } from '../context/AppContext';
 import { Student, Group } from '../types';
@@ -600,6 +601,7 @@ export const StudentsView: React.FC = () => {
             <Plus className="w-4 h-4 shrink-0 text-primary" />
           </button>
 
+          {!isRedundantScreenHidden('ai_import') && (<>
           {/* 3. AI Import (Unified Theme) */}
           <button
             type="button"
@@ -610,7 +612,9 @@ export const StudentsView: React.FC = () => {
           >
             <Bot className="w-4 h-4 shrink-0 text-primary" />
           </button>
+          </>)}
 
+          {!isRedundantScreenHidden('quick_gender') && (<>
           {/* 4. Gender Assign (Unified Theme) */}
           <button
             type="button"
@@ -626,7 +630,9 @@ export const StudentsView: React.FC = () => {
               </span>
             )}
           </button>
+          </>)}
 
+          {!isRedundantScreenHidden('student_phone_sync') && (<>
           {/* 5. Student Phone Sync (Unified Theme) */}
           <button
             type="button"
@@ -637,7 +643,9 @@ export const StudentsView: React.FC = () => {
           >
             <Smartphone className="w-4 h-4 shrink-0 text-primary" />
           </button>
+          </>)}
 
+          {!isRedundantScreenHidden('contacts_unification') && (<>
           {/* 6. Contacts Cleanup (Unified Theme) */}
           <button
             type="button"
@@ -648,6 +656,7 @@ export const StudentsView: React.FC = () => {
           >
             <Sparkles className="w-4 h-4 shrink-0 text-primary" />
           </button>
+          </>)}
 
           {/* 6.5. WhatsApp Dispatch Queue */}
           <button
@@ -671,6 +680,7 @@ export const StudentsView: React.FC = () => {
             <Award className="w-4 h-4 shrink-0 text-primary" />
           </button>
 
+          {!isRedundantScreenHidden('group_analytics') && (<>
           {/* 8. Group Analytics & Reports (Unified Theme) */}
           <button
             type="button"
@@ -681,6 +691,7 @@ export const StudentsView: React.FC = () => {
           >
             <BarChart3 className="w-4 h-4 shrink-0 text-primary" />
           </button>
+          </>)}
 
           {/* 9. Random Student Picker Roulette (Unified Theme) */}
           <button

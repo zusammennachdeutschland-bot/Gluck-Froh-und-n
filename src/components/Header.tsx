@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { useApp } from '../context/AppContext';
+import { isRedundantScreenHidden } from '../utils/boodyFeatureRegistry';
 import { Lesson } from '../types';
 import { formatLocalDate, parseLocalDate } from '../utils/timeUtils';
 import { isPendingStatus, pickAuthoritativeLesson, normalizeTime } from '../utils/lessonUtils';
@@ -523,7 +524,7 @@ export const Header: React.FC = () => {
                       settings: { label: t('nav_settings') || (language === 'ar' ? 'الإعدادات' : language === 'de' ? 'Einstellungen' : 'Settings'), icon: Settings },
                     };
 
-                    const order = bottomNavOrder || Object.keys(drawerItemMap);
+                    const order = (bottomNavOrder || Object.keys(drawerItemMap)).filter(id => id !== 'freeTime' || !isRedundantScreenHidden('free_time'));
 
                     return order.map((id, index) => {
                       const item = drawerItemMap[id];
@@ -540,7 +541,7 @@ export const Header: React.FC = () => {
                             setShowMainMenuDrawer(false);
                           }}
                           aria-current={isActive ? 'page' : undefined}
-                          className={`w-full h-8 flex items-center justify-between gap-2 px-2.5 py-0 rounded-lg text-xs font-bold transition-all cursor-pointer text-start ${
+                          className={`w-full min-h-[44px] flex items-center justify-between gap-2 px-2.5 py-0 rounded-lg text-xs font-bold transition-all cursor-pointer text-start ${
                             isActive
                               ? 'bg-primary text-white shadow-xs'
                               : 'text-text-main hover:bg-surface-hover dark:hover:bg-slate-900'
@@ -572,7 +573,7 @@ export const Header: React.FC = () => {
                     setIsRecentlyDeletedModalOpen(true);
                     setShowMainMenuDrawer(false);
                   }}
-                  className="w-full h-8 flex items-center justify-between px-2.5 py-0 rounded-lg text-xs font-bold text-text-muted hover:text-text-main hover:bg-surface-hover transition-colors cursor-pointer"
+                  className="w-full min-h-[44px] flex items-center justify-between px-2.5 py-0 rounded-lg text-xs font-bold text-text-muted hover:text-text-main hover:bg-surface-hover transition-colors cursor-pointer"
                 >
                   <div className="flex items-center gap-2">
                     <Trash2 className="w-4 h-4 text-blue-500" />

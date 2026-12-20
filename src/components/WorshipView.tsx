@@ -940,7 +940,10 @@ const RaceSection: React.FC<{
   todayKey: string;
 }> = ({ store, adoptRace, todayKey }) => {
   const [name, setName] = useState(() => loadRaceName());
-  const [draft, setDraft] = useState('');
+  // Prefilled with Abdo's exact board name «بودا» (as on Emad's board,
+  // so no duplicate row) — still fully editable before joining; the
+  // placeholder alone left an empty field he had to type into.
+  const [draft, setDraft] = useState('بودا');
   const [board, setBoard] = useState<BoardResponse | null>(null);
   const [offline, setOffline] = useState(false);
   const [busy, setBusy] = useState(false);

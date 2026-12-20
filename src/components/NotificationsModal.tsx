@@ -1,6 +1,7 @@
 import React from 'react';
 import { useApp } from '../context/AppContext';
 import { X, Bell, CheckCheck, Trash2, ArrowRight } from 'lucide-react';
+import { Virtuoso } from 'react-virtuoso';
 
 interface NotificationsModalProps {
   onClose: () => void;
@@ -8,6 +9,8 @@ interface NotificationsModalProps {
 
 export const NotificationsModal: React.FC<NotificationsModalProps> = ({ onClose }) => {
   const { notifications, lessons, openLessonControl, markNotificationRead, markAllNotificationsRead, clearAllNotifications, language, t } = useApp();
+  // Virtuoso auto-height: grow with content, cap so the sheet stays a sheet.
+  const [listHeight, setListHeight] = React.useState(160);
 
   
   return (
@@ -48,52 +51,63 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({ onClose 
           </div>
         )}
 
-        {/* List */}
-        <div className="p-4 space-y-3 overflow-y-auto">
-          {notifications.length === 0 ? (
-            <div className="py-12 flex flex-col items-center justify-center text-center">
-              <Bell className="w-12 h-12 text-slate-300 dark:text-slate-600 mb-3 opacity-50" />
-              <p className="text-sm font-bold text-text-muted">{t('auto_no_new_notifications')}</p>
-            </div>
-          ) : (
-            notifications.map((n) => {
+        {/* List — Virtuoso virtualized (2026-12-20): only visible
+            notifications render, however many accumulate. */}
+        {notifications.length === 0 ? (
+          <div className="p-4 py-12 flex flex-col items-center justify-center text-center">
+            <Bell className="w-12 h-12 text-slate-300 dark:text-slate-600 mb-3 opacity-50" />
+            <p className="text-sm font-bold text-text-muted">{t('auto_no_new_notifications')}</p>
+          </div>
+        ) : (
+          <Virtuoso
+            data={notifications}
+            // Stable keys: a new notification prepended while the sheet
+            // is open must not shift row identity/measurements.
+            computeItemKey={(_index, n) => n.id}
+            totalListHeightChanged={(h) => setListHeight(Math.min(h, 560))}
+            // min-h-0 + maxHeight: on short screens the list shrinks
+            // inside the 85dvh sheet instead of overflowing it.
+            className="min-h-0"
+            style={{ height: listHeight, maxHeight: '100%' }}
+            components={{ Footer: () => <div className="h-4" /> }}
+            itemContent={(_index, n) => {
               const linkedLesson = n.lessonId ? lessons.find(l => l.id === n.lessonId) : null;
               return (
-                <div
-                  key={n.id}
-                  onClick={() => {
-                    markNotificationRead(n.id);
-                    if (linkedLesson) {
-                      openLessonControl(linkedLesson);
-                      onClose();
-                    }
-                  }}
-                  className={`p-3.5 rounded-xl border transition-all cursor-pointer ${
-                    !n.read 
-                       ? 'bg-primary/5 border-primary/20 hover:bg-primary/10' 
-                       : 'bg-surface hover:bg-surface-hover border-surface-border'
-                  }`}
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <h4 className="text-xs font-bold text-text-main flex items-start gap-2">
-                      {!n.read && <span className="w-2 h-2 rounded-full bg-primary shrink-0 mt-1"></span>}
-                      <span>{n.title}</span>
-                    </h4>
-                    <span className="text-[10px] text-text-muted font-mono shrink-0 pt-0.5">{n.time}</span>
-                  </div>
-                  <p className="text-xs text-text-muted mt-1.5 pl-4">{n.message}</p>
-                  
-                  {linkedLesson && (
-                    <div className="mt-3 ml-4 pt-2 border-t border-surface-border/50 flex items-center justify-between text-[10px] font-bold text-primary">
-                      <span className="uppercase tracking-wider">{t('auto_open_lesson')}</span>
-                      <ArrowRight className="w-3.5 h-3.5" />
+                <div className="px-4 pt-3">
+                  <div
+                    onClick={() => {
+                      markNotificationRead(n.id);
+                      if (linkedLesson) {
+                        openLessonControl(linkedLesson);
+                        onClose();
+                      }
+                    }}
+                    className={`p-3.5 rounded-xl border transition-all cursor-pointer ${
+                      !n.read
+                         ? 'bg-primary/5 border-primary/20 hover:bg-primary/10'
+                         : 'bg-surface hover:bg-surface-hover border-surface-border'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <h4 className="text-xs font-bold text-text-main flex items-start gap-2">
+                        {!n.read && <span className="w-2 h-2 rounded-full bg-primary shrink-0 mt-1"></span>}
+                        <span>{n.title}</span>
+                      </h4>
+                      <span className="text-[10px] text-text-muted font-mono shrink-0 pt-0.5">{n.time}</span>
                     </div>
-                  )}
+                    <p className="text-xs text-text-muted mt-1.5 pl-4">{n.message}</p>
+                    {linkedLesson && (
+                      <div className="mt-3 ml-4 pt-2 border-t border-surface-border/50 flex items-center justify-between text-[10px] font-bold text-primary">
+                        <span className="uppercase tracking-wider">{t('auto_open_lesson')}</span>
+                        <ArrowRight className="w-3.5 h-3.5" />
+                      </div>
+                    )}
+                  </div>
                 </div>
               );
-            })
-          )}
-        </div>
+            }}
+          />
+        )}
       </div>
     </div>
   );

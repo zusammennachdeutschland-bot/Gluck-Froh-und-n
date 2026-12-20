@@ -99,18 +99,33 @@ app.use('/api', (_req, res, next) => {
  * local testing is not silently broken. Firestore rules pin the
  * direct-write path unconditionally (isTeacher).
  */
-export function isTeacherPublishAllowed(uid: string): boolean {
-  const teacherUid =
+function teacherUid(): string {
+  return (
     String(process.env.MCP_TEACHER_UID || '').trim() ||
     String(process.env.TEACHER_UID || '').trim() ||
-    'oGDnAuh9HMYRklNcfTmlGpkyT3r1';
+    'oGDnAuh9HMYRklNcfTmlGpkyT3r1'
+  );
+}
+
+/**
+ * Strict teacher identity, enforced in EVERY runtime. The Boody Groq
+ * proxies spend a real (free-tier) quota behind a server secret, so
+ * they must not inherit the publish gate's bare-local-dev leniency:
+ * any self-registered Firebase account reaching a dev/self-hosted
+ * instance with GROQ_API_KEY set could otherwise burn the quota.
+ */
+export function isTeacherUid(uid: string): boolean {
+  return Boolean(uid) && uid === teacherUid();
+}
+
+export function isTeacherPublishAllowed(uid: string): boolean {
   const enforce =
     Boolean(String(process.env.MCP_TEACHER_UID || process.env.TEACHER_UID || '').trim()) ||
     process.env.NODE_ENV === 'production' ||
     process.env.VERCEL === '1' ||
     Boolean(process.env.VERCEL_ENV) ||
     String(process.argv[1] || '').endsWith('server.cjs');
-  return !enforce || uid === teacherUid;
+  return !enforce || isTeacherUid(uid);
 }
 
 /**
@@ -185,7 +200,11 @@ app.use((req, res, next) => {
                     ? checkEarlyIpRateLimit('mcp', ip, 600)
                     : req.path === '/api/tts'
                       ? checkEarlyIpRateLimit('tts', ip, 480)
-                      : null;
+                      : req.path === '/api/boody/groq'
+                        ? checkEarlyIpRateLimit('boody-groq', ip, 60)
+                        : req.path === '/api/boody/transcribe'
+                          ? checkEarlyIpRateLimit('boody-transcribe', ip, 60)
+                        : null;
     if (limited && !limited.allowed) {
       res.setHeader('Retry-After', String(limited.retryAfterSeconds || 60));
       return res.status(429).json({ success: false, error: 'Too many requests. Please wait a minute.' });
@@ -271,13 +290,25 @@ export function isAllowedAppOrigin(origin: string): boolean {
 app.use((req, res, next) => {
   const origin = typeof req.headers?.origin === 'string' ? req.headers.origin.trim() : '';
   const isAllowedOrigin = isAllowedAppOrigin(origin);
+  // Electron serves the app from file://, whose serialized Origin is
+  // the literal 'null' — Boody's Groq/voice proxies were therefore
+  // 403 for every desktop call. Allow 'null' ONLY on those two
+  // teacher-token-authenticated routes (no cookies are involved, and
+  // a sandboxed third-party frame still has no teacher ID token);
+  // every other route keeps rejecting it. Credentials are not echoed
+  // for 'null': ACAO 'null' + credentials would be both invalid and
+  // broader than needed.
+  const isBoodyProxyPath = req.path === '/api/boody/groq' || req.path === '/api/boody/transcribe';
+  const isNullOriginBoody = origin === 'null' && isBoodyProxyPath;
 
-  if (origin && !isAllowedOrigin) {
+  if (origin && !isAllowedOrigin && !isNullOriginBoody) {
     return res.status(403).json({ error: 'Origin is not allowed' });
   }
   if (origin) {
     res.setHeader('Access-Control-Allow-Origin', origin);
-    res.setHeader('Access-Control-Allow-Credentials', 'true');
+    if (!isNullOriginBoody) {
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+    }
     res.setHeader('Vary', 'Origin');
   }
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
@@ -748,6 +779,231 @@ app.get('/api/tts', async (req, res) => {
 });
 
 
+// 3b. Boody Groq proxy (2026-12-20, Abdo: key in Vercel, never GitHub —
+// the repo is public — and never on the device). The GROQ_API_KEY env
+// var exists only on Vercel; this route is Firebase-authenticated,
+// teacher-only, and rate-limited so the free Groq quota cannot be
+// burned by anyone who finds the URL. Model is pinned server-side; the
+// client sends only the prompt. Missing key -> 503 and the client
+// falls back to free Gemini, so shipping this before the secret is set
+// changes nothing for the teacher.
+const boodyGroqRateLimitBuckets = new Map<string, number[]>();
+const BOODY_GROQ_MODEL = 'openai/gpt-oss-120b';
+// Matches the client's GROQ_MAX_PROMPT_CHARS and the prompt builder's
+// own <60k bound: at 48k a legitimate full-data prompt was 413'd
+// before Groq ever saw it, so the heavy brain silently never ran.
+const BOODY_GROQ_MAX_PROMPT_CHARS = 64_000;
+app.post('/api/boody/groq', async (req, res) => {
+  const authHeader = String(req.headers.authorization || '');
+  const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
+  if (!bearerToken) {
+    return res.status(401).json({ error: 'Unauthorized: Firebase Bearer token is required' });
+  }
+  const verification = await verifyFirebaseIdToken(bearerToken);
+  if (!verification.isValid || !verification.payload) {
+    return res.status(401).json({ error: 'Unauthorized: Invalid Firebase ID token' });
+  }
+  if (!isTeacherUid(verification.payload.sub)) {
+    return res.status(403).json({ error: 'Forbidden: teacher account only' });
+  }
+  // Validate + secret check BEFORE consuming rate-limit budget: a
+  // 400/413/503 (incl. the pre-secret period, when every turn falls
+  // back to Gemini) must not burn the teacher's 20/min allowance.
+  const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt : '';
+  if (!prompt.trim()) {
+    return res.status(400).json({ error: 'Missing prompt' });
+  }
+  if (prompt.length > BOODY_GROQ_MAX_PROMPT_CHARS) {
+    return res.status(413).json({ error: 'Prompt too large' });
+  }
+  const apiKey = String(process.env.GROQ_API_KEY || '').trim();
+  if (!apiKey) {
+    return res.status(503).json({ error: 'groq-not-configured' });
+  }
+  const uidRate = checkSlidingWindowLimit(
+    boodyGroqRateLimitBuckets,
+    `boody-groq:${verification.payload.sub}`,
+    20
+  );
+  if (!uidRate.allowed) {
+    res.setHeader('Retry-After', String(uidRate.retryAfterSeconds || 60));
+    return res.status(429).json({ error: 'Too many Boody requests. Please wait a minute.' });
+  }
+  const ipRate = checkSlidingWindowLimit(
+    boodyGroqRateLimitBuckets,
+    `boody-groq-ip:${getHomeworkClientIp(req)}`,
+    40
+  );
+  if (!ipRate.allowed) {
+    res.setHeader('Retry-After', String(ipRate.retryAfterSeconds || 60));
+    return res.status(429).json({ error: 'Too many Boody requests. Please wait a minute.' });
+  }
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 45_000);
+  try {
+    const upstream = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model: BOODY_GROQ_MODEL,
+        messages: [{ role: 'user', content: prompt }],
+        temperature: 0.2,
+        max_completion_tokens: 3072,
+      }),
+      signal: controller.signal,
+    });
+    if (!upstream.ok) {
+      // Sanitized: status only, never the upstream body or the key.
+      return res.status(upstream.status === 429 ? 429 : 502).json({
+        error: upstream.status === 429 ? 'groq-quota' : 'groq-upstream-failed',
+      });
+    }
+    const data: any = await upstream.json().catch(() => null);
+    // A length-truncated reply is unparseable JSON downstream and
+    // would NOT fall back to Gemini (the router only falls back on
+    // failure) — surface it as a failure so Gemini answers instead.
+    if (data?.choices?.[0]?.finish_reason === 'length') {
+      return res.status(502).json({ error: 'groq-truncated' });
+    }
+    const text = String(data?.choices?.[0]?.message?.content || '').trim();
+    if (!text) {
+      return res.status(502).json({ error: 'groq-empty' });
+    }
+    return res.status(200).json({ text, via: 'groq', model: BOODY_GROQ_MODEL });
+  } catch (err: any) {
+    if (err?.name === 'AbortError') {
+      return res.status(504).json({ error: 'groq-upstream-timeout' });
+    }
+    console.error('Boody Groq proxy error:', err?.message || err);
+    return res.status(502).json({ error: 'groq-upstream-failed' });
+  } finally {
+    clearTimeout(timeoutId);
+  }
+});
+
+// 3c. Boody voice ears (2026-12-20, Abdo: Groq Whisper). Same trust
+// shape as the Groq brain proxy above: GROQ_API_KEY only as a Vercel
+// env secret, Firebase-authenticated, teacher-only, rate-limited.
+// The client sends one short mic recording as base64 JSON (2mb small
+// parser caps it; ~60s of opus is ~250KB); the model is pinned
+// server-side to whisper-large-v3-turbo with Arabic forced, so a
+// leaked URL cannot burn the free quota or pick another model.
+// Audio and transcript are never logged or stored. Missing key ->
+// 503 and the client says so honestly (typed chat unaffected).
+const BOODY_WHISPER_MODEL = 'whisper-large-v3-turbo';
+const BOODY_AUDIO_MIME_EXT: Record<string, string> = {
+  'audio/webm': 'webm',
+  'audio/mp4': 'mp4',
+  'audio/ogg': 'ogg',
+  'audio/mpeg': 'mp3',
+  'audio/wav': 'wav',
+  'audio/x-wav': 'wav',
+  'audio/m4a': 'm4a',
+  'audio/x-m4a': 'm4a',
+};
+const BOODY_AUDIO_MAX_BASE64_CHARS = 1_500_000; // ~1.1MB decoded
+app.post('/api/boody/transcribe', async (req, res) => {
+  const authHeader = String(req.headers.authorization || '');
+  const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
+  if (!bearerToken) {
+    return res.status(401).json({ error: 'Unauthorized: Firebase Bearer token is required' });
+  }
+  const verification = await verifyFirebaseIdToken(bearerToken);
+  if (!verification.isValid || !verification.payload) {
+    return res.status(401).json({ error: 'Unauthorized: Invalid Firebase ID token' });
+  }
+  if (!isTeacherUid(verification.payload.sub)) {
+    return res.status(403).json({ error: 'Forbidden: teacher account only' });
+  }
+  // Validate + secret check BEFORE consuming rate-limit budget (same
+  // reasoning as the Groq brain route above).
+  const mimeType = String(req.body?.mimeType || '').split(';')[0].trim().toLowerCase();
+  const ext = BOODY_AUDIO_MIME_EXT[mimeType];
+  const audioBase64 = typeof req.body?.audioBase64 === 'string' ? req.body.audioBase64 : '';
+  if (!ext || !audioBase64) {
+    return res.status(400).json({ error: 'Missing or unsupported audio' });
+  }
+  if (audioBase64.length > BOODY_AUDIO_MAX_BASE64_CHARS) {
+    return res.status(413).json({ error: 'Audio too large' });
+  }
+  // Strict base64: Buffer.from is lenient (mid-string '=' padding or
+  // stray whitespace would silently decode to garbage sent upstream).
+  if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(audioBase64)) {
+    return res.status(400).json({ error: 'Invalid audio encoding' });
+  }
+  const audio = Buffer.from(audioBase64, 'base64');
+  if (audio.length < 1000) {
+    return res.status(400).json({ error: 'Audio too short' });
+  }
+  if (audio.length > 1_200_000) {
+    return res.status(413).json({ error: 'Audio too large' });
+  }
+  const apiKey = String(process.env.GROQ_API_KEY || '').trim();
+  if (!apiKey) {
+    return res.status(503).json({ error: 'groq-not-configured' });
+  }
+  const uidRate = checkSlidingWindowLimit(
+    boodyGroqRateLimitBuckets,
+    `boody-transcribe:${verification.payload.sub}`,
+    20
+  );
+  if (!uidRate.allowed) {
+    res.setHeader('Retry-After', String(uidRate.retryAfterSeconds || 60));
+    return res.status(429).json({ error: 'Too many Boody voice requests. Please wait a minute.' });
+  }
+  const ipRate = checkSlidingWindowLimit(
+    boodyGroqRateLimitBuckets,
+    `boody-transcribe-ip:${getHomeworkClientIp(req)}`,
+    30
+  );
+  if (!ipRate.allowed) {
+    res.setHeader('Retry-After', String(ipRate.retryAfterSeconds || 60));
+    return res.status(429).json({ error: 'Too many Boody voice requests. Please wait a minute.' });
+  }
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 45_000);
+  try {
+    const form = new FormData();
+    form.append('file', new Blob([audio], { type: mimeType }), `boody-voice.${ext}`);
+    form.append('model', BOODY_WHISPER_MODEL);
+    form.append('language', 'ar');
+    form.append('temperature', '0');
+    form.append('response_format', 'json');
+    form.append(
+      'prompt',
+      'محادثة بالعربي المصري مع مساعد مدرس لغة ألمانية. كلام عن طلاب ومجموعات وحصص ومواعيد وفلوس وواجبات.'
+    );
+    const upstream = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${apiKey}` },
+      body: form,
+      signal: controller.signal,
+    });
+    if (!upstream.ok) {
+      // Sanitized: status only, never the upstream body or the key.
+      return res.status(upstream.status === 429 ? 429 : 502).json({
+        error: upstream.status === 429 ? 'groq-quota' : 'groq-upstream-failed',
+      });
+    }
+    const data: any = await upstream.json().catch(() => null);
+    const text = String(data?.text || '').trim();
+    if (!text) {
+      return res.status(502).json({ error: 'transcribe-empty' });
+    }
+    return res.status(200).json({ text, via: 'groq-whisper', model: BOODY_WHISPER_MODEL });
+  } catch (err: any) {
+    if (err?.name === 'AbortError') {
+      return res.status(504).json({ error: 'groq-upstream-timeout' });
+    }
+    console.error('Boody transcribe proxy error:', err?.message || err);
+    return res.status(502).json({ error: 'groq-upstream-failed' });
+  } finally {
+    clearTimeout(timeoutId);
+  }
+});
 
 function resolveServerAudienceMode(hw: any): 'open' | 'group' {
   if (!hw) return 'open';

@@ -65,7 +65,7 @@ import {
 import { playLernstudioSound } from '../utils/lernstudioAudioUtils';
 import { isLikelyFemaleStudent } from '../utils/genderUtils';
 import { resolveStudentReportAttendance, isEffectivelyOnlineLesson, normalizeTime, compareLessonsChronologically } from '../utils/lessonUtils';
-import { getGroupScheduleSlots, getDayNumber, isDateMatchingGroupRecurrence } from '../utils/scheduleUtils';
+import { getGroupScheduleSlots, getDayNumber, isDateMatchingGroupRecurrence, isStudentMatchingLessonWeek } from '../utils/scheduleUtils';
 import { getLocalDateStr, normalizeDateToISO, parseLocalDate } from '../utils/timeUtils';
 import { saveToPhoneSubfolderAndRegister } from '../services/downloadedFilesService';
 import { useSyncedHomeworkData } from '../hooks/useSyncedHomeworkData';
@@ -377,8 +377,13 @@ export const WhatsAppDispatchQueueModal: React.FC<WhatsAppDispatchQueueModalProp
             ...Object.keys(ls.report?.studentAttendance || {}),
             ...Object.keys((ls as any).attendance || {})
           ];
+          // Biweekly off-week members are not in this lesson's queue
+          // (morning/report), unless explicit attendance snapshot
+          // membership above proves they were in THIS lesson.
+          const snapshotIdSet = new Set(snapshotIds);
           const currentMemberIds = (students || [])
-            .filter(s => !s.deleted && s.status !== 'archived' && s.groupId === ls.groupId)
+            .filter(s => !s.deleted && s.status !== 'archived' && s.groupId === ls.groupId
+              && (snapshotIdSet.has(s.id) || !ls.date || isStudentMatchingLessonWeek(s.scheduleRecurrence, ls.date)))
             .map(s => s.id);
           // Pass2 #2: partial snapshot (1 edited student) unions with
           // current membership instead of hiding the rest of the group.

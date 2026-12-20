@@ -277,7 +277,15 @@
          WebView asks for video capture. required=false so devices
          without a camera can still install the app. -->
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- Boody voice (Groq Whisper ears): mic capture via getUserMedia;
+         Capacitor requests RECORD_AUDIO at runtime when the WebView
+         asks for audio capture, same as CAMERA above. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <!-- RECORD_AUDIO implies a microphone feature; required=false so
+         devices without one can still install (voice just degrades
+         to typed chat), mirroring the camera feature above. -->
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
 
     <!-- Contacts Permissions for Smart Contacts Unification -->
     <uses-permission android:name="android.permission.READ_CONTACTS" />

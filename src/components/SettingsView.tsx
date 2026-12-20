@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { usePendingSub } from '../utils/pendingSub';
+import { isRedundantScreenHidden } from '../utils/boodyFeatureRegistry';
 import { TAB_SUBS } from '../utils/aiAssistant';
 import { useApp } from '../context/AppContext';
 import { useLocalToast } from '../shared/useLocalToast';
@@ -787,7 +788,7 @@ export const SettingsView: React.FC = () => {
     return settingsGroups
       .map((grp) => ({
         ...grp,
-        items: settingsItems.filter((item) => item.group === grp.id && matchesSettingsSearch(item, searchQuery))
+        items: settingsItems.filter((item) => item.group === grp.id && matchesSettingsSearch(item, searchQuery) && !(item.id === 'downloaded_files' && isRedundantScreenHidden('downloaded_files')) && !(item.id === 'contacts' && isRedundantScreenHidden('contacts_unification')))
       }))
       .filter((grp) => grp.items.length > 0);
   }, [settingsGroups, settingsItems, searchQuery]);
@@ -1104,7 +1105,7 @@ export const SettingsView: React.FC = () => {
                   ),
                   FolderOpen
                 )}
-                <DownloadedFilesSection />
+                {!isRedundantScreenHidden('downloaded_files') && <DownloadedFilesSection />}
               </div>
             )}
 
@@ -1155,6 +1156,7 @@ export const SettingsView: React.FC = () => {
                   </div>
 
                   <div className="pt-1 flex justify-end">
+                    {!isRedundantScreenHidden('contacts_unification') && (
                     <button
                       type="button"
                       onClick={() => setIsContactsModalOpen(true)}
@@ -1163,6 +1165,7 @@ export const SettingsView: React.FC = () => {
                       <Sparkles className="w-3.5 h-3.5" />
                       <span>{_t('فتح أداة توحيد جهات الاتصال', 'Open Contacts Unifier', 'Werkzeug jetzt öffnen')}</span>
                     </button>
+                    )}
                   </div>
                 </div>
               </div>
@@ -1281,6 +1284,7 @@ export const SettingsView: React.FC = () => {
                       <span>{t('auto_accent_color')}</span>
                     </h3>
 
+                    {!isRedundantScreenHidden('custom_color') && (
                     <button
                       type="button"
                       onClick={() => setIsColorPickerModalOpen(true)}
@@ -1289,6 +1293,7 @@ export const SettingsView: React.FC = () => {
                       <Palette className="w-3.5 h-3.5" />
                       <span>{_t('منتقي الألوان المخصص', 'Custom Color Picker', 'Farbauswahl')}</span>
                     </button>
+                    )}
                   </div>
 
                   {/* Color Family Filter Tabs */}
@@ -2117,6 +2122,7 @@ export const SettingsView: React.FC = () => {
                     {_t('صيانة وفحص البيانات', 'Data Health & Maintenance', 'Datenprüfung & Wartung')}
                   </h3>
 
+                  {!isRedundantScreenHidden('data_health') && (
                   <button
                     type="button"
                     onClick={() => setShowDataHealthCenterModal(true)}
@@ -2125,6 +2131,7 @@ export const SettingsView: React.FC = () => {
                     <ShieldCheck className="w-4 h-4 text-primary" />
                     <span>{t('auto_smart_data_validation_health')}</span>
                   </button>
+                  )}
 
                   <button
                     type="button"

@@ -11,7 +11,7 @@ import { buildPrayerWidgetData } from '../services/worship/worshipSync';
 import { requestWorshipSection } from '../services/worship/worshipNav';
 import {
   WEATHER_LABELS, WEATHER_REFRESH_MS, fetchWeather, readCachedWeather,
-  weatherIsStale, type WeatherKind, type WeatherNow,
+  weatherIsStale, OPEN_METEO_ATTRIBUTION, type WeatherKind, type WeatherNow,
 } from '../services/worship/weather';
 import {
   RACE_PRAYER_INDEX, canMarkRacePrayer, cairoDateKey, loadRaceName, loadRaceStore,
@@ -75,20 +75,32 @@ const cairoHour = (now: Date): number => {
   }
 };
 
-const weatherSceneFor = (
+// A cached reading older than this no longer drives the scene: the
+// condition itself may have changed, so fall back to a plain Cairo
+// day/night sky until the refresh lands (temperature/label still show
+// with their 'last updated' time in the expanded list).
+export const WEATHER_SCENE_MAX_AGE_MS = 60 * 60 * 1000;
+
+export const weatherSceneFor = (
   weather: WeatherNow | null, now: Date,
 ): { scene: WeatherSceneKind; kind: WeatherKind | null } => {
   const hour = cairoHour(now);
-  if (!weather) {
-    return { scene: hour >= 6 && hour < 18 ? 'day' : 'night', kind: null };
+  // Day/night comes from the CURRENT Cairo clock, never from the cached
+  // reading's isDay/kind — a clear-day cache from the afternoon must not
+  // keep a sunny sky (or a clear-night cache a night sky) hours later.
+  const isDayNow = hour >= 6 && hour < 18;
+  if (!weather || now.getTime() - weather.fetchedAt > WEATHER_SCENE_MAX_AGE_MS) {
+    return { scene: isDayNow ? 'day' : 'night', kind: null };
   }
   switch (weather.kind) {
     case 'clear-day':
-      return { scene: hour >= 15 ? 'sunny' : 'day', kind: weather.kind };
     case 'clear-night':
-      return { scene: 'night', kind: weather.kind };
+      return {
+        scene: !isDayNow ? 'night' : hour >= 15 ? 'sunny' : 'day',
+        kind: weather.kind,
+      };
     case 'partly-cloudy':
-      return { scene: weather.isDay ? 'day' : 'night', kind: weather.kind };
+      return { scene: isDayNow ? 'day' : 'night', kind: weather.kind };
     case 'cloudy':
     case 'fog':
       return { scene: 'cloudy', kind: weather.kind };
@@ -108,7 +120,9 @@ const WeatherScene: React.FC<{
   <div
     aria-hidden="true"
     data-weather-scene={scene}
-    className={`pointer-events-none absolute inset-0 overflow-hidden ${animated ? '' : 'wx-static'}`}
+    // z-0: own stacking context, so the sky scrim (z-index 1 inside,
+    // over the clouds) can never paint over the card text after it.
+    className={`pointer-events-none absolute inset-0 z-0 overflow-hidden ${animated ? '' : 'wx-static'}`}
   >
     <div className={`wx-scene-sky wx-scene-${scene}`} />
     {(scene === 'sunny' || scene === 'day') && (
@@ -461,6 +475,14 @@ export const PrayerHomeCard: React.FC = () => {
                   }).format(new Date(weather.fetchedAt))}
                   {weatherFailed ? ` · ${_t('أوفلاين', 'offline', 'offline')}` : ''}
                 </span>
+                <a
+                  href={OPEN_METEO_ATTRIBUTION.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="opacity-80 underline underline-offset-2"
+                >
+                  {_t('الطقس', 'Weather', 'Wetter')}: {OPEN_METEO_ATTRIBUTION.label}
+                </a>
               </>
             )}
           </li>
@@ -514,9 +536,16 @@ export const PrayerHomeCard: React.FC = () => {
                 >
                   <span
                     aria-hidden="true"
+                    // Prayed check: dark theme shade on the white circle.
+                    // --primary-fg is white on most accents (white-on-
+                    // white, invisible); 55% primary toward black reads
+                    // >= ~5.8:1 on white for every preset accent.
+                    style={prayed
+                      ? { color: 'color-mix(in srgb, var(--primary) 55%, black)' }
+                      : undefined}
                     className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full border-2 ${
                       prayed
-                        ? 'border-white bg-white text-[color:var(--primary-fg,black)]'
+                        ? 'border-white bg-white'
                         : 'border-white/60 text-transparent'
                     }`}
                   >

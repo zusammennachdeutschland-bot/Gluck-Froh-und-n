@@ -1,11 +1,13 @@
 import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { ListTodo, ChevronDown, ChevronUp, Plus, X, Check, Circle } from 'lucide-react';
+import { useAutoAnimateList } from '../hooks/useAutoAnimateList';
 
 export const QuickTodoWidget: React.FC = () => {
   const { t, todos, addTodo, deleteTodo, toggleTodo } = useApp();
 
   const [isExpanded, setIsExpanded] = useState(false);
+  const [todoListRef] = useAutoAnimateList<HTMLUListElement>();
   const [newTaskText, setNewTaskText] = useState('');
 
   const handleAddTodo = (e?: React.FormEvent) => {
@@ -120,7 +122,7 @@ export const QuickTodoWidget: React.FC = () => {
               {t('todo_no_tasks') || 'Keine offenen Todos'}
             </div>
           ) : (
-            <ul className="space-y-1 max-h-56 overflow-y-auto pr-0.5">
+            <ul ref={todoListRef} className="space-y-1 max-h-56 overflow-y-auto pr-0.5">
               {(todos || []).map((todo) => (
                 <li
                   key={todo.id}

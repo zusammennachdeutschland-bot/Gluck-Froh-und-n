@@ -434,13 +434,22 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
     return map;
   }, [portalTokenDocs]);
   const portalTokenForStudent = useCallback(
-    (studentId: string): string | null =>
+    (studentId: string): string | null => {
+      // Archived/deleted = portal link revoked (StudentProfileModal
+      // guard): a leftover token in the docs/local map must never be
+      // shown, copied, or inserted into a report send. Creation was
+      // already blocked; this closes display + both send paths, which
+      // all resolve through here.
+      const known = students.find(s => s.id === studentId)
+        || (activeStudent?.id === studentId ? activeStudent : undefined);
+      if (known && (known.deleted || known.status === 'archived')) return null;
       // Local-map fallback must return the TOKEN, not a built link — the
       // link builder below (and the send-time insert) wrap it as a token,
       // so returning a link double-wrapped it into a broken URL whenever
       // the server token docs had not loaded yet.
-      portalTokensByStudent.get(studentId)?.token || getLocalParentPortalToken(studentId),
-    [portalTokensByStudent]
+      return portalTokensByStudent.get(studentId)?.token || getLocalParentPortalToken(studentId);
+    },
+    [portalTokensByStudent, students, activeStudent]
   );
   const portalLinkForStudent = useCallback(
     (studentId: string): string | null => {
@@ -498,7 +507,7 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
     // Review20 pass2 #2: an archived student must never get a fresh
     // portal link from the report (archived = does not exist; the
     // archive sweep revoked their link on purpose).
-    if ((activeStudent as { status?: string }).status === 'archived') {
+    if ((activeStudent as { status?: string }).status === 'archived' || activeStudent.deleted) {
       setPortalLinkError(
         _t('الطالب مؤرشف — رابط البوابة متوقف ولا يمكن إنشاء رابط جديد له.', 'This student is archived — the portal link is stopped and no new link can be created.', 'Dieser Schüler ist archiviert – der Portal-Link ist gestoppt.')
       );
@@ -3598,7 +3607,13 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
                 wa.me URL at send time. This row shows what will actually
                 happen, so the teacher can verify it before sending. */}
             {activeTab === 'individual' ? (
-              activeStudentPortalLink ? (
+              (activeStudent?.deleted || activeStudent?.status === 'archived') ? (
+                <div className="mt-2 bg-amber-50 dark:bg-amber-950/40 border border-amber-400/60 rounded-xl px-2.5 py-2">
+                  <p className="text-[11px] font-bold text-amber-800 dark:text-amber-200">
+                    {_t('الطالب مؤرشف — رابط متابعة ولي الأمر ملغى ولن يُضاف للتقرير.', 'This student is archived — the parent portal link is revoked and will not be added to the report.', 'Dieser Schüler ist archiviert — der Elternportal-Link ist widerrufen und wird dem Bericht nicht angehängt.')}
+                  </p>
+                </div>
+              ) : activeStudentPortalLink ? (
                 <div className="mt-2 flex flex-wrap items-center gap-2 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300/60 dark:border-emerald-700/60 rounded-xl px-2.5 py-2">
                   <span className="text-[11px] font-bold text-emerald-800 dark:text-emerald-200 min-w-0">🔗 {_t('رابط المتابعة سيُضاف عند الإرسال:', 'Follow-up link will be added on send:', 'Folge-Link wird beim Senden angehängt:')}</span>
                   <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 truncate flex-1" dir="ltr" title={activeStudentPortalLink}>{activeStudentPortalLink}</span>

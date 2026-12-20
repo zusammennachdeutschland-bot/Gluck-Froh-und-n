@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useApp } from '../context/AppContext';
+import { isRedundantScreenHidden } from '../utils/boodyFeatureRegistry';
 import { 
   Home, Calendar, Users, Wallet, BarChart2, Settings, 
   History, Clock, Award, BookOpen, Layers, 
@@ -163,6 +164,11 @@ export const BottomNav: React.FC = () => {
       if (raf) cancelAnimationFrame(raf);
       if (morphRafRef.current) cancelAnimationFrame(morphRafRef.current);
       morphRafRef.current = 0;
+      // Dock unmounts on desktop layout: drop the Boody ride vars or
+      // a shrunk-dock offset stays applied to desktop Boody forever.
+      document.documentElement.style.removeProperty('--gluck-dock-top-offset');
+      document.documentElement.style.removeProperty('--gluck-dock-edge-x');
+      document.documentElement.style.removeProperty('--gluck-dock-progress');
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -296,7 +302,7 @@ export const BottomNav: React.FC = () => {
   // the saved order sit in the dock as ONE equal-width row — the old
   // two-halves split made odd counts (5/7) uneven: left tabs narrower
   // than right tabs, icons unevenly spaced, pill geometry inconsistent.
-  const dockTabIds = visibleBottomNavIds(bottomNavOrder || [], bottomNavTabCount);
+  const dockTabIds = visibleBottomNavIds((bottomNavOrder || []).filter(id => id !== 'freeTime' || !isRedundantScreenHidden('free_time')), bottomNavTabCount);
   const dockTabs = dockTabIds.map(id => ({
     id,
     ...(allTabDefs[id] || { label: id, icon: Home })
@@ -396,6 +402,8 @@ export const BottomNav: React.FC = () => {
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
   }, [dockMenuOpen]);
+  // Long-press timer must not fire (setState/vibrate) after unmount.
+  useEffect(() => () => window.clearTimeout(longPressTimerRef.current), []);
   const onLastDockPointerCancel = () => {
     clearLongPress();
     if (longPressFiredRef.current) { setDockMenuOpen(false); setDockMenuHighlight(null); }
@@ -434,7 +442,7 @@ export const BottomNav: React.FC = () => {
                       data-dock-menu-item={tab.id}
                       onClick={() => { setDockMenuOpen(false); setDockMenuHighlight(null); setActiveTab(tab.id as any); }}
                       onPointerEnter={() => setDockMenuHighlight(tab.id)}
-                      className={`w-full h-10 flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs font-bold text-start cursor-pointer transition-colors ${highlighted ? 'bg-primary text-primary-fg' : 'text-text-main hover:bg-surface-hover'}`}
+                      className={`w-full min-h-[44px] flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs font-bold text-start cursor-pointer transition-colors ${highlighted ? 'bg-primary text-primary-fg' : 'text-text-main hover:bg-surface-hover'}`}
                     >
                       <IconComponent className={`w-4 h-4 shrink-0 ${highlighted ? 'text-primary-fg' : 'text-primary'}`} />
                       <span className="truncate">{tab.label}</span>

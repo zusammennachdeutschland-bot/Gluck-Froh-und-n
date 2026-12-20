@@ -46,7 +46,8 @@ import { SchoolScheduleView } from './components/SchoolScheduleView';
 import { BackupModal } from './components/BackupModal';
 import { AddFinanceTransactionModal } from './components/finance/modals/AddFinanceTransactionModal';
 
-import { motion } from 'motion/react';
+import { motion, MotionConfig } from 'motion/react';
+import { fadeRise } from './utils/motionPresets';
 import { BottomNav } from './components/BottomNav';
 import { LessonControlModal } from './components/LessonControlModal';
 import { AddLessonModal } from './components/AddLessonModal';
@@ -1016,9 +1017,9 @@ function MainApp() {
           >
             <motion.div
               key={activeTab}
-              initial={{ opacity: 0, y: 6 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.25, ease: [0.16, 1, 0.3, 1] }}
+              variants={fadeRise}
+              initial="hidden"
+              animate="visible"
               className={isDesktopLayout ? 'max-w-7xl mx-auto w-full space-y-2.5 sm:space-y-3' : 'space-y-2.5 sm:space-y-3 animate-tab-switch'}
             >
               {/* OTA banner on BOTH layouts: wide native screens
@@ -1430,8 +1431,10 @@ export default function App() {
   }
 
   return (
-    <AppProvider initialData={initialData}>
-      <MainApp />
-    </AppProvider>
+    <MotionConfig reducedMotion="user">
+      <AppProvider initialData={initialData}>
+        <MainApp />
+      </AppProvider>
+    </MotionConfig>
   );
 }

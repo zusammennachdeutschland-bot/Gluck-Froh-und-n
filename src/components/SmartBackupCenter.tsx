@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
+import { isRedundantScreenHidden } from '../utils/boodyFeatureRegistry';
 import { 
   Student, Group, Lesson, PaymentRecord, CertificateRecord, NotificationItem,
   FinanceAccount, FinanceCategory, FinanceTransaction, FinanceRecurring, FinanceInstallment,
@@ -2572,8 +2573,15 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
       {/* Google Account Full Cloud Sync Panel */}
       <GoogleCloudSyncCard />
 
-      {/* Smart Data Cleanup & Lesson Optimization */}
-      <SmartDataCleanupCard />
+      {/* Smart Data Cleanup — hidden behind Boody, collapsed fallback */}
+      {isRedundantScreenHidden('smart_data_cleanup') ? (
+        <details className="rounded-xl border border-surface-border bg-surface/60 px-3 py-2">
+          <summary className="cursor-pointer text-xs font-bold text-text-muted min-h-[44px] flex items-center">{_t('تنضيف البيانات (احتياطي)', 'Data cleanup (fallback)', 'Datenbereinigung (Fallback)')}</summary>
+          <SmartDataCleanupCard />
+        </details>
+      ) : (
+        <SmartDataCleanupCard />
+      )}
 
       {/* Action / Tab Bar */}
       <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2">

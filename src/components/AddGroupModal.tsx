@@ -1,5 +1,6 @@
 import React, { useRef, useState } from 'react';
 import { inAppConfirm } from '../shared/inAppDialog';
+import { isRedundantScreenHidden } from '../utils/boodyFeatureRegistry';
 import { useApp } from '../context/AppContext';
 import { GradeLevel, LessonType, PaymentCycle } from '../types';
 import { Users, Bot, Sparkles, Phone, AtSign, X } from 'lucide-react';
@@ -211,6 +212,7 @@ export const AddGroupModal: React.FC<AddGroupModalProps> = ({ onClose }) => {
                 </p>
               </div>
             </div>
+            {!isRedundantScreenHidden('ai_import') && (
             <button
               type="button"
               onClick={() => setIsAiImportOpen(true)}
@@ -218,6 +220,7 @@ export const AddGroupModal: React.FC<AddGroupModalProps> = ({ onClose }) => {
             >
               {t('auto_ai_import')}
             </button>
+            )}
           </div>
 
           {/* One-to-One Student Creation Toggle & Section */}

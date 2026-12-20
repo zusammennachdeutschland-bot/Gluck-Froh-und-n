@@ -1,6 +1,7 @@
 import { checkOverlap, checkOverlapIncludingSameGroup, isEffectivelyOnlineLesson, normalizeTime } from "../utils/lessonUtils";
 import React, { useState, useMemo } from 'react';
 import { useApp } from '../context/AppContext';
+import { isRedundantScreenHidden } from '../utils/boodyFeatureRegistry';
 import { useLocalToast } from '../shared/useLocalToast';
 import { Lesson, Group, Student } from '../types';
 import { parseLocalDate, formatLocalDate, normalizeDateToISO, parseTimeForSort, parseTime, formatTime, icsDateTimeRange } from '../utils/timeUtils';
@@ -791,6 +792,7 @@ export const ScheduleView: React.FC = () => {
 
             {isToolsMenuOpen && (
               <div className="absolute end-0 mt-1.5 w-56 bg-surface border border-surface-border rounded-xl shadow-xl z-30 p-1.5 space-y-1 animate-scale-up">
+                {!isRedundantScreenHidden('export_screens') && (
                 <button
                   onClick={() => {
                     setIsExportMonthlyModalOpen(true);
@@ -804,6 +806,7 @@ export const ScheduleView: React.FC = () => {
                     <div className="text-[10px] text-text-muted font-normal">{_t('لتقويم جوجل وآبل للشهر المختار', 'For Google & Apple Calendar', 'Für Kalender-App')}</div>
                   </div>
                 </button>
+                )}
 
                 <button
                   onClick={() => {

@@ -3,6 +3,7 @@ import { DrillInPageShell } from '../shared/components/DrillInPageShell';
 import { escapeBelongsToOverlayOverPage } from '../shared/backNavigation';
 import { useLocalToast } from '../shared/useLocalToast';
 import { useApp } from '../context/AppContext';
+import { isRedundantScreenHidden } from '../utils/boodyFeatureRegistry';
 import { storage } from '../services/storageService';
 import { Lesson, Student, AttendanceStatus, HomeworkStatus, PaymentStatus, LessonReport, StudentSessionPerformance, GrainLessonMetadata } from '../types';
 import { 
@@ -2036,6 +2037,8 @@ export const LessonControlModal: React.FC = () => {
 
                     {/* Grain Assistant: Zoom Link Verification, Recording Matcher & Educational Drafts — online lessons only: an offline (in-person) lesson has no recording, so never ask for a Zoom link or attempt Grain linking. R1-7: gated on isEffectivelyOnline — a mistyped 'online' lesson of an offline group hides this too. */}
                     {isEffectivelyOnline && (
+                    <details open={!isRedundantScreenHidden('grain_matcher')} className="rounded-xl border border-surface-border bg-surface/60 px-2 py-1">
+                      <summary className="cursor-pointer text-xs font-bold text-text-muted min-h-[44px] flex items-center">{_t('مطابقة التسجيل (احتياطي)', 'Recording matching (fallback)', 'Aufnahme-Zuordnung (Fallback)')}</summary>
                     <GrainLessonMatcherPanel
                       selectedLesson={selectedLesson}
                       lessons={lessons}
@@ -2084,6 +2087,7 @@ export const LessonControlModal: React.FC = () => {
                       }}
                       _t={_t}
                     />
+                    </details>
                     )}
 
                     {/* Subject Taught — manual by default. The ONLY other

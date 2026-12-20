@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { usePendingSub } from '../utils/pendingSub';
+import { isRedundantScreenHidden } from '../utils/boodyFeatureRegistry';
 import { TAB_SUBS } from '../utils/aiAssistant';
 import { useApp } from '../context/AppContext';
 import { useLocalToast } from '../shared/useLocalToast';
@@ -3034,6 +3035,7 @@ export const HodHubView: React.FC = () => {
                 <Clock className="w-3.5 h-3.5" />
                 <span>{_t('إضافة حصة بتوقيت مخصص', 'Add Custom Session', 'Spezielle Stunde')}</span>
               </button>
+              {!isRedundantScreenHidden('export_screens') && (
               <button
                 type="button"
                 onClick={() => setIsExportModalOpen(true)}
@@ -3042,6 +3044,7 @@ export const HodHubView: React.FC = () => {
                 <Printer className="w-3.5 h-3.5" />
                 <span>{_t('طباعة / تصدير', 'Print / Export', 'Drucken / Export')}</span>
               </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -4150,6 +4153,7 @@ export const HodHubView: React.FC = () => {
                     <FileText className="w-3.5 h-3.5 shrink-0 text-amber-500" />
                     <span className="truncate">{_t('تقرير الانضباط', 'Discipline Report', 'Disziplin')}</span>
                   </button>
+                  {!isRedundantScreenHidden('export_screens') && (
                   <button
                     onClick={() => {
                       setBulkExportTeacherId(undefined);
@@ -4161,6 +4165,7 @@ export const HodHubView: React.FC = () => {
                     <Download className="w-3.5 h-3.5 shrink-0 text-indigo-600 dark:text-indigo-400" />
                     <span className="truncate">{_t('تصدير الزيارات مجمعة', 'Bulk Visits Export', 'Sammeldruck')}</span>
                   </button>
+                  )}
                   <button
                     onClick={() => {
                       setObsInitialTeacherId(undefined);

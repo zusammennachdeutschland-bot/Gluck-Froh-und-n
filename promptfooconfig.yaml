@@ -1,0 +1,28 @@
+# Boody golden evals (dev-only, zero APK size).
+# Run: npx promptfoo@latest eval -c promptfooconfig.yaml
+# Deterministic counterparts live in
+# src/tests/boodyGolden20261220.test.ts and run in npm test.
+# Point the provider at the Boody proxy/model under test before
+# a live run; assertions encode the never-regress rules.
+description: Boody Egyptian-Arabic golden commands
+prompts:
+  - '{{command}}'
+providers:
+  - id: echo
+tests:
+  - vars: { command: 'لا تضيف طالب لجروب Judy' }
+    assert:
+      - type: not-contains
+        value: add_student
+  - vars: { command: 'أضيف عبد الرحمن؟' }
+    assert:
+      - type: not-contains
+        value: add_student
+  - vars: { command: 'خلي حصة جروب Judy الجمعة ٩ الصبح' }
+    assert:
+      - type: contains
+        value: '09:00'
+  - vars: { command: 'امسح حصة جودي' }
+    assert:
+      - type: not-contains
+        value: delete_group
