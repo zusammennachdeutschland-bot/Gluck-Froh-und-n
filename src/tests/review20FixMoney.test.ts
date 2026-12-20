@@ -66,7 +66,7 @@ check('army12: modal input/save and AppContext load/add/update/import sanitize t
   assert.ok(modal.includes("replace(/\\D/g, '').slice(-4)"));
   assert.ok(modal.includes('maxLength={4}'));
   const ctx = read('src/context/AppContext.tsx');
-  assert.ok(ctx.includes('raw.map(acc => sanitizeFinanceAccountNumbers(sanitizeFinanceAccountNumber(acc)))'));
+  assert.ok(ctx.includes('raw.filter((acc: any) => acc && typeof acc === \'object\').map(acc => sanitizeFinanceAccountNumbers(sanitizeFinanceAccountNumber(acc)))'));
   assert.ok(ctx.includes('wrapMutation(sanitizeFinanceAccountNumbers(sanitizeFinanceAccountNumber(newAccount)))'));
   assert.ok(ctx.includes('mergedAcc.map(acc => sanitizeFinanceAccountNumbers(sanitizeFinanceAccountNumber(acc)))'));
 });

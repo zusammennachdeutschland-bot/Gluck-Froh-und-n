@@ -84,7 +84,7 @@ check('S8-14 repair stops without emergency backup; S8-15 single tree', () => {
   has(app, "window.matchMedia('(min-width: 768px)')", 'matchMedia tree choice');
   // Review20: single tree via ternaries, not dual conditional trees.
   has(app, '{isDesktopLayout ? <DesktopSidebar /> : <Header />}', 'mobile/desktop conditional');
-  has(app, '{isDesktopLayout ? null : <BottomNav />}', 'dock mobile only');
+  has(app, '{isDesktopLayout ? null : <UiMountBoundary label="bottom-nav"><BottomNav /></UiMountBoundary>}', 'dock mobile only');
   lacks(app, 'md:hidden max-w-lg', 'no CSS-hidden mobile tree');
   lacks(app, 'hidden md:flex h-[100dvh]', 'no CSS-hidden desktop tree');
 });
