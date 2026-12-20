@@ -2,7 +2,6 @@ import React, { useState, useMemo } from 'react';
 import { useApp } from '../context/AppContext';
 import {
   analyzeLessonCleanup,
-  executeLessonCleanup,
   exportPrunedLessonsBackupJson,
   exportArchiveLessonsBackupJson,
   getLastAutoCleanupSummary,
@@ -37,7 +36,6 @@ export const SmartDataCleanupCard: React.FC<Props> = ({ className = '', onCleanu
     students,
     payments,
     financeTransactions,
-    setLessons,
     executeSmartLessonCleanup,
     language
   } = useApp();
@@ -116,16 +114,18 @@ export const SmartDataCleanupCard: React.FC<Props> = ({ className = '', onCleanu
       ];
       exportPrunedLessonsBackupJson(allPrunable);
 
-      // 2. Execute cleanup (strictly Archive -> Tombstone -> Delete with rollback)
-      const res = await executeLessonCleanup(lessons, analysis, async (cleanedLessons) => {
-        const { storage } = await import('../services/storageService');
-        await storage.setItem('dl_lessons', cleanedLessons);
-        const ok = await storage.verifyDurableReadBackValue('dl_lessons', cleanedLessons);
-        if (!ok) {
-          throw new Error('Failed to verify persisted cleaned lessons.');
-        }
-      });
-      setLessons(res.cleanedLessons);
+      // 2. Execute through the shared smart cleanup (full-storage
+      // analysis, archive -> tombstone -> fresh-list prune with
+      // revalidation). Pass11 cleanup audit: this card used to run
+      // executeLessonCleanup on the RAM `lessons` window and write
+      // the result straight over dl_lessons — truncating full
+      // storage to the active window and erasing any lesson saved
+      // during the archive await.
+      const res = await executeSmartLessonCleanup();
+      if (res.prunedCount === 0) {
+        inAppToast(isRtl ? 'التنظيف موقوف: لم تُحذف أي حصة (تحقق مالي أو لا حصص زائدة في التخزين الكامل).' : 'Bereinigung gestoppt: keine Lektion entfernt.');
+        return;
+      }
 
       setCleanupMessage(
         // M15 (review 2026-12-06): the old message claimed the backup was

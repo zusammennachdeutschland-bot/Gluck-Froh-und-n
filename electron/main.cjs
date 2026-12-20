@@ -728,11 +728,12 @@ function createWindow() {
   const isAllowedPermission = (permission, details) => {
     if (!ALLOWED_PERMISSIONS.has(permission)) return false;
     if (permission === 'media') {
-      // Camera only: a request that includes audio is denied outright
-      // rather than silently granting the microphone too.
+      // Camera (video-only, set import) or microphone (audio-only,
+      // Boody voice): a mixed request is denied outright rather than
+      // silently granting both devices at once.
       const types = details && details.mediaTypes;
       if (!Array.isArray(types) || types.length === 0) return false;
-      return types.includes('video') && !types.includes('audio');
+      return types.length === 1 && (types[0] === 'video' || types[0] === 'audio');
     }
     return true;
   };

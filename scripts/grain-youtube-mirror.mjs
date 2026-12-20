@@ -218,6 +218,10 @@ import {
   readMirrorSettings,
   writeMirrorSettingsPlayerId,
   runDailymotionFlow,
+  createDmClient,
+  deleteDmVideo,
+  deleteDmProviderEntry,
+  resolveDmVideoIdFromMirror,
   isCompleteDmMirror,
   parseDmDailyBudgets,
   parseDmProcessTimeoutMs,
@@ -649,7 +653,14 @@ export function selectSeededRecordings(
     const data = entry?.data && typeof entry.data === 'object' ? entry.data : null;
     if (!data) continue;
     const startMs = Date.parse(String(data.startDatetime || ''));
-    if (!Number.isFinite(startMs) || startMs < cutoffMs) continue;
+    // A removed doc with a YouTube/Dailymotion artifact re-enters
+    // regardless of age: retraction deletes the provider video and
+    // needs nothing from Grain, so the 30-day retention cutoff must
+    // not strand the artifact on the non-selected provider forever.
+    const removedWithYtDmArtifact =
+      isRemovedMirrorDoc(data) &&
+      Boolean(resolveYoutubeVideoIdFromMirror(data) || resolveDmVideoIdFromMirror(data));
+    if (!removedWithYtDmArtifact && (!Number.isFinite(startMs) || startMs < cutoffMs)) continue;
     if (isRemovedMirrorDoc(data)) {
       if (!hasMirrorProviderArtifact(data)) continue;
     } else if (
@@ -883,6 +894,126 @@ export function resolveYoutubeVideoIdFromMirror(mirror) {
   const flat = mirror?.youtubeVideoId;
   if (typeof flat === 'string' && flat) return flat;
   return '';
+}
+
+/**
+ * Provider-independent retraction pass. A removed recording's artifact
+ * on the NON-selected provider was never retracted: the selected
+ * provider's flow deleted only its own entry (or skipped the queue
+ * entirely via the start-date floor / explicit-request filtering),
+ * and the other flow never ran. This pass runs before provider
+ * dispatch, over the whole queue (48h list + seed + explicit
+ * requests, title-gate survivors included — removed-with-artifact
+ * nonstandard titles stay queued for exactly this), and retracts
+ * EVERY YouTube/Dailymotion artifact a removed doc holds whenever
+ * that provider's creds exist, regardless of the selected provider.
+ * Missing creds defer that artifact (seed re-queues it next run);
+ * a delete failure counts failed and keeps the entry for retry.
+ * Returns { retracted, deferred, failed, outcomes, handledIds } —
+ * handledIds are removed recordings the flows must not reprocess.
+ * Deps are injectable for tests; defaults are the real clients.
+ */
+export async function runRemovedMirrorRetractionPass({
+  db,
+  FieldValue,
+  recordings,
+  youtubeCredsPresent = false,
+  dmCredsPresent = false,
+  getMirrorImpl = getMirror,
+  createYoutubeClientImpl = createYouTubeClient,
+  deleteYoutubeVideoImpl = deleteYouTubeVideo,
+  deleteYoutubeEntryImpl = deleteYoutubeProviderEntry,
+  createDmClientImpl = () =>
+    createDmClient({
+      clientId: process.env.DM_CLIENT_ID,
+      clientSecret: process.env.DM_CLIENT_SECRET
+    }),
+  deleteDmVideoImpl = deleteDmVideo,
+  deleteDmEntryImpl = deleteDmProviderEntry
+} = {}) {
+  let retracted = 0;
+  let deferred = 0;
+  let failed = 0;
+  const outcomes = {};
+  const handledIds = [];
+  let youtube = null;
+  let dmClient = null;
+
+  for (const rec of recordings || []) {
+    let mirror;
+    try {
+      mirror = await getMirrorImpl(db, rec.id);
+    } catch (err) {
+      // A mirror-read failure must not kill the run; the selected
+      // flow re-reads and surfaces it per recording as before.
+      log(`WARNING: retraction pass could not read mirror for ${rec.id} (${sanitizeLogText(err?.message || String(err))}) — leaving it to the provider flow`);
+      continue;
+    }
+    if (!isRemovedMirrorDoc(mirror)) continue;
+    handledIds.push(rec.id);
+
+    const ytVideoId = resolveYoutubeVideoIdFromMirror(mirror);
+    const dmVideoId = resolveDmVideoIdFromMirror(mirror);
+    const ytUrlOnly =
+      !ytVideoId && typeof mirror?.providers?.youtube?.url === 'string' && !!mirror.providers.youtube.url;
+    const dmUrlOnly =
+      !dmVideoId && typeof mirror?.providers?.dailymotion?.url === 'string' && !!mirror.providers.dailymotion.url;
+    let recFailed = false;
+    let recDeferred = false;
+
+    if (ytVideoId || ytUrlOnly) {
+      if (!youtubeCredsPresent) {
+        recDeferred = true;
+        log(`Deferring retraction of ${rec.id} — removed, YouTube artifact present but YouTube creds missing`);
+      } else if (ytUrlOnly) {
+        recDeferred = true;
+        log(`Deferring retraction of ${rec.id} — removed, YouTube entry has a URL but no video id to delete`);
+      } else {
+        try {
+          if (!youtube) youtube = await createYoutubeClientImpl();
+          const outcome = await deleteYoutubeVideoImpl(youtube, ytVideoId);
+          await deleteYoutubeEntryImpl(db, FieldValue, rec.id);
+          log(`Retracting ${rec.id} ("${rec.title}" part ${rec.part}) — removed from the library; YouTube video ${outcome}`);
+        } catch (err) {
+          recFailed = true;
+          log(`Failed retracting YouTube artifact for ${rec.id}: ${sanitizeLogText(err?.message || String(err))} — entry kept, next run retries`);
+        }
+      }
+    }
+    if (dmVideoId || dmUrlOnly) {
+      if (!dmCredsPresent) {
+        recDeferred = true;
+        log(`Deferring retraction of ${rec.id} — removed, Dailymotion artifact present but Dailymotion creds missing`);
+      } else if (dmUrlOnly) {
+        recDeferred = true;
+        log(`Deferring retraction of ${rec.id} — removed, Dailymotion entry has a URL but no video id to delete`);
+      } else {
+        try {
+          if (!dmClient) dmClient = createDmClientImpl();
+          const outcome = await deleteDmVideoImpl(dmClient, dmVideoId);
+          await deleteDmEntryImpl(db, FieldValue, rec.id);
+          log(`Retracting ${rec.id} ("${rec.title}" part ${rec.part}) — removed from the library; Dailymotion video ${outcome}`);
+        } catch (err) {
+          recFailed = true;
+          log(`Failed retracting Dailymotion artifact for ${rec.id}: ${sanitizeLogText(err?.message || String(err))} — entry kept, next run retries`);
+        }
+      }
+    }
+
+    if (recFailed) {
+      failed++;
+      outcomes[rec.id] = 'failed';
+    } else if (recDeferred) {
+      deferred++;
+      outcomes[rec.id] = 'deferred';
+    } else {
+      // Fully retracted (or no YT/DM artifact at all — Telegram, if
+      // any, is the Telegram runner's own retraction).
+      retracted++;
+      outcomes[rec.id] = 'removed';
+    }
+  }
+  return { retracted, deferred, failed, outcomes, handledIds };
 }
 
 // ---------------------------------------------------------------------------
@@ -1871,6 +2002,45 @@ async function main() {
     totals.failed += s.failed;
     totals.retracted += s.retracted || 0;
   };
+
+  // Provider-independent retraction: removed docs' YouTube AND
+  // Dailymotion artifacts are deleted whenever creds exist, even
+  // when that provider is not selected (and before the YouTube
+  // start-date floor can skip them). Handled recordings leave the
+  // queue so neither flow reprocesses or double-counts them.
+  const retraction = await runRemovedMirrorRetractionPass({
+    db,
+    FieldValue,
+    recordings: withParts,
+    youtubeCredsPresent: ytCredsPresent,
+    dmCredsPresent
+  });
+  if (retraction.handledIds.length > 0) {
+    const handled = new Set(retraction.handledIds);
+    withParts = withParts.filter((rec) => !handled.has(rec.id));
+    totals.retracted += retraction.retracted;
+    totals.deferred += retraction.deferred;
+    totals.failed += retraction.failed;
+    log(`Retraction pass: ${retraction.retracted} removed recording(s) retracted, ` +
+      `${retraction.deferred} deferred (missing creds), ${retraction.failed} failed`);
+    // An explicit upload request for a removed recording is settled
+    // by the retraction outcome, whichever provider is selected.
+    for (const id of youtubeRequestIds.filter((rid) => handled.has(rid))) {
+      const outcome = retraction.outcomes[id];
+      try {
+        if (outcome === 'removed') {
+          await markYoutubeUploadRequestDone(db, FieldValue, id, outcome);
+        } else if (outcome === 'failed') {
+          const reqRec = requestedRecordings.find((r) => r.id === id);
+          await recordYoutubeUploadRequestAttempt(db, FieldValue, id, (reqRec?.attempts || 0) + 1);
+        }
+      } catch (err) {
+        log(`WARNING: could not settle YouTube upload request for removed ${id} (${sanitizeLogText(err?.message || String(err))}) — next run will re-check`);
+      }
+    }
+    youtubeRequestIds = youtubeRequestIds.filter((id) => !handled.has(id));
+    requestedRecordings = requestedRecordings.filter((rec) => !handled.has(rec.id));
+  }
 
   // Explicit requests force the YouTube flow for the requested
   // recordings only; the rest of the queue follows the Settings

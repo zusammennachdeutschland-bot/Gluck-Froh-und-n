@@ -6,7 +6,7 @@
     android:orientation="vertical"
     android:gravity="center"
     android:padding="12dp"
-    android:background="#2A0A0A"
+    android:background="@drawable/widget_prayer_bg"
     android:contentDescription="@string/widget_name_prayer_times">
 
     <TextView

@@ -1376,7 +1376,9 @@ async function runAll16GapFixTests() {
     // (3) Visible tabs from the current (possibly user-reordered) order:
     // optional count (2026-12-12, default 8) in ONE equal-width row via
     // visibleBottomNavIds — the two-halves split made odd counts uneven.
-    assert.ok(navSrc.includes('visibleBottomNavIds(bottomNavOrder || [], bottomNavTabCount)'), 'visible tabs by chosen count');
+    // 2026-12-20 hidden-redundant-screens: free_time is filtered out of
+    // the order first when that redundant screen is hidden.
+    assert.ok(navSrc.includes("visibleBottomNavIds((bottomNavOrder || []).filter(id => id !== 'freeTime'"), 'visible tabs by chosen count');
     assert.ok(!navSrc.includes('splitBottomNavIds'), 'no two-halves split');
     assert.ok(!navSrc.includes('slice(0, 3)'), 'no old left slice(0, 3)');
     assert.ok(!navSrc.includes('slice(3, 6)'), 'no old right slice(3, 6)');
