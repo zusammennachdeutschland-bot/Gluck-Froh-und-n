@@ -1,11 +1,47 @@
 
-import React, { useState, useMemo } from 'react';
+import React, { useRef, useState, useMemo } from 'react';
 import { ArrowLeftRight, X, Save, Search, ChevronRight, Tag, Clock } from 'lucide-react';
 import { useApp } from '../../../context/AppContext';
 import { FinanceCategory, FinanceTransaction } from '../../../types';
 import { formatLocalDate } from '../../../utils/timeUtils';
-import { canSaveFinanceTransactionForm, resolveFinanceAccountId, isCrossCurrencyTransfer, isValidFinanceTransactionInput, investmentCapitalEventAffectsMintedReturns } from '../../../services/financeService';
+import { canSaveFinanceTransactionForm, parseFinanceTransactionAmount, resolveFinanceAccountId, isCrossCurrencyTransfer, isValidFinanceTransactionInput, investmentCapitalEventAffectsMintedReturns } from '../../../services/financeService';
 import { inAppConfirm } from '../../../shared/inAppDialog';
+
+// Review23 round21: variant stored tokens / flag spellings / boolean
+// money must read as canonical (boolean is not 1 EGP).
+const TOK35: Record<string, string> = { 'مدفوع': 'paid', 'معلق': 'pending', 'جزئي': 'partial', 'معفي': 'exempted', 'معفى': 'exempted', 'إعفاء': 'exemption', 'غير مدفوع': 'not_paid', 'مكتملة': 'completed', 'مكتمل': 'completed', 'ملغاة': 'cancelled', 'ملغية': 'cancelled', 'مجدولة': 'scheduled', 'جارية': 'in_progress', 'حاضر': 'present', 'غائب': 'absent', 'متأخر': 'late', 'أونلاين': 'online', 'اونلاين': 'online', 'حضوري': 'offline', 'محذوف': 'deleted', 'مؤرشف': 'archived', 'مصروف': 'expense', 'مصروفات': 'expense', 'دخل': 'income', 'تحويل': 'transfer', 'نقدي': 'cash', 'كاش': 'cash', 'بنك': 'bank', 'محفظة': 'wallet', 'استثمار': 'investment', 'شهري': 'monthly', 'أسبوعي': 'weekly', 'سنوي': 'yearly', 'يومي': 'daily', 'باقة': 'package', 'بالحصة': 'per_lesson', canceled: 'cancelled' };
+const normTok21 = (v: unknown): string => { const t = typeof v === 'string' ? v.trim().toLowerCase() : ''; return TOK35[t] || t; }; // R35 Arabic/synonym tokens
+const boolish21 = (v: unknown): boolean => v === true || v === 1
+  || (typeof v === 'string' && ['true', 'yes', 'on', 'y', '1', 'نعم'].includes(v.trim().toLowerCase()));
+const stamp21 = (v: unknown): boolean => (typeof v === 'number' && Number.isFinite(v) && v > 0)
+  || (typeof v === 'string' && v.trim() !== '' && !['0', 'false', 'null', 'no', 'لا'].includes(v.trim().toLowerCase()));
+// R32: ONE gone-row reading — raw/boolish .deleted alone hid live
+// deleted:'false' rows and let isDeleted/deletedAt/archivedAt/
+// Arabic-status tombstones bill, count and export.
+const isGone21 = (x: any): boolean => !!x && (boolish21(x.deleted) || boolish21(x.isDeleted)
+  || stamp21(x.deletedAt) || stamp21(x.archivedAt)
+  || ['deleted', 'archived', 'محذوف', 'مؤرشف'].includes(normTok21(x.status))
+  || boolish21(x.archived) || boolish21(x.isArchived));
+const isArchived21 = (x: any): boolean => !!x
+  && (['archived', 'مؤرشف'].includes(normTok21(x.status)) || boolish21(x.archived) || boolish21(x.isArchived) || stamp21(x.archivedAt));
+const isActive21 = (v: unknown): boolean =>
+  !(v === false || v === 0
+    || (typeof v === 'string' && ['false', 'no', 'off', 'n', '0'].includes(v.trim().toLowerCase())));
+const money21 = (v: unknown): number => {
+  // R32: Arabic-Indic/grouped/currency money is real; boolean is 0.
+  if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+  if (typeof v !== 'string') return 0;
+  const t = v.replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+    .replace(/٬/g, ',').replace(/٫/g, '.').replace(/[\s\u00a0\u202f]/g, '')
+    .replace(/(EGP|LE|جنيه|ج\.?م\.?)/gi, '');
+  if (!t) return 0;
+  const norm = /^[-+]?\d{1,3}(,\d{3})+(\.\d+)?$/.test(t) ? t.replace(/,/g, '')
+    : /^[-+]?\d+,\d{1,2}$/.test(t) ? t.replace(',', '.') : t.replace(/,/g, '');
+  const n = Number(norm);
+  return Number.isFinite(n) ? n : 0;
+};
+
 
 interface Props {
   type: 'income' | 'expense' | 'transfer' | 'adjustment';
@@ -19,9 +55,9 @@ export const AddFinanceTransactionModal: React.FC<Props> = ({ type, onClose, edi
   const { financeAccounts, financeCategories, financeTransactions, addFinanceTransaction, updateFinanceTransaction, _t, language } = useApp();
   
 
-  const [amount, setAmount] = useState(editingTx ? String(editingTx.amount) : '');
+  const [amount, setAmount] = useState(editingTx && typeof editingTx.amount !== 'boolean' ? String(money21(editingTx.amount)) : '');
   const [categoryId, setCategoryId] = useState(editingTx?.categoryId || '');
-  const activeAccounts = useMemo(() => financeAccounts.filter(a => !a.deleted && (a.isActive !== false || a.id === editingTx?.accountId || a.id === editingTx?.toAccountId)), [financeAccounts]); // #2: inactive accounts take no new operations
+  const activeAccounts = useMemo(() => financeAccounts.filter(a => !isGone21(a) && (isActive21(a.isActive) || a.id === editingTx?.accountId || a.id === editingTx?.toAccountId)), [financeAccounts]); // #2: inactive accounts take no new operations
   // N33 (third-pass 2026-12-07): default to the DEFAULT cash account via
   // resolveFinanceAccountId (M22 semantics) — never the first account in
   // the list, which may be a bank or investment account.
@@ -52,16 +88,21 @@ export const AddFinanceTransactionModal: React.FC<Props> = ({ type, onClose, edi
 
   // Build category tree
   const relevantCategories = useMemo(() => 
-    financeCategories.filter(c => c.type === type && !c.deleted && c.isActive !== false),
+    financeCategories.filter(c => normTok21(c.type) === normTok21(type) && !isGone21(c) && isActive21(c.isActive)),
   [financeCategories, type]);
 
-  const parents = useMemo(() => relevantCategories.filter(c => !c.parentId), [relevantCategories]);
+  // Team14: an orphan subcategory (parent deleted/deactivated)
+  // surfaces as a top-level row — it was invisible in the picker
+  // except via search, unlike the category manager.
+  const parents = useMemo(() => relevantCategories.filter(
+    c => !c.parentId || !relevantCategories.some(p => p.id === c.parentId)
+  ), [relevantCategories]);
   const getSubcategories = (parentId: string) => relevantCategories.filter(c => c.parentId === parentId);
 
   // Recent categories for quick selection
   const recentCategories = useMemo(() => {
     const recentTx = financeTransactions
-      .filter(tx => !tx.deleted && tx.type === type && tx.categoryId)
+      .filter(tx => !isGone21(tx) && normTok21(tx.type) === normTok21(type) && tx.categoryId)
       .sort((a, b) => b.updatedAt - a.updatedAt);
     
     const uniqueIds = Array.from(new Set(recentTx.map(tx => tx.categoryId)));
@@ -76,10 +117,22 @@ export const AddFinanceTransactionModal: React.FC<Props> = ({ type, onClose, edi
   }, [categorySearch, relevantCategories]);
 
   const [saveError, setSaveError] = useState<string | null>(null);
+  const savingRef = useRef(false);
 
   const handleSave = async () => {
+    if (savingRef.current) return;
     // Review17 #18: an adjustment is signed and category-less — the
     // old positive-amount + category demands made it unsavable.
+    // Team14: editing a tx whose category was deleted/deactivated/
+    // retyped showed 'Select Category' yet saved the stale id.
+    const categoryUsable = type === 'transfer' || type === 'adjustment'
+      || relevantCategories.some(c => c.id === categoryId)
+      || (editingTx && categoryId === editingTx.categoryId
+        && financeCategories.some(c => c.id === categoryId && !isGone21(c) && normTok21(c.type) === normTok21(type)));
+    if (!categoryUsable) {
+      setSaveError(_t('اختر تصنيفاً صالحاً قبل الحفظ', 'Choose a valid category before saving', 'Bitte eine gültige Kategorie wählen'));
+      return;
+    }
     if (!canSaveFinanceTransactionForm({
       type, amount, categoryId, accountId, toAccountId,
       crossCurrency: type === 'transfer' && isCrossCurrencyTransfer(
@@ -121,11 +174,12 @@ export const AddFinanceTransactionModal: React.FC<Props> = ({ type, onClose, edi
       activeAccounts.find(a => a.id === toAccountId)
     )) return;
 
+    savingRef.current = true;
     // M28 (2026-12-06): editing a manual transaction updates it in place
     // (amount/category/account/date/note) instead of adding a duplicate.
     if (editingTx) {
       updateFinanceTransaction(editingTx.id, {
-        amount: parseFloat(amount),
+        amount: parseFinanceTransactionAmount(amount),
         categoryId: type !== 'transfer' && type !== 'adjustment' ? categoryId : (editingTx.categoryId || ''),
         accountId,
         toAccountId: type === 'transfer' ? toAccountId : undefined,
@@ -137,7 +191,7 @@ export const AddFinanceTransactionModal: React.FC<Props> = ({ type, onClose, edi
     }
 
     addFinanceTransaction({
-      amount: parseFloat(amount),
+      amount: parseFinanceTransactionAmount(amount),
       type,
       categoryId: type !== 'transfer' ? categoryId : '',
       accountId,
@@ -313,8 +367,8 @@ export const AddFinanceTransactionModal: React.FC<Props> = ({ type, onClose, edi
             <div className="p-3.5 sm:p-4 space-y-3.5 sm:space-y-4 overflow-y-auto">
               <div>
                 <label htmlFor="fld-addfinancetransactionmodal-1" className="block text-xs font-bold text-text-muted mb-1.5">{_t('المبلغ', 'Amount', 'Betrag')}</label>
-                <input id="fld-addfinancetransactionmodal-1" 
-                  type="number" 
+                <input id="fld-addfinancetransactionmodal-1"
+                  type="text" inputMode="decimal"
                   value={amount} 
                   onChange={e => setAmount(e.target.value)} 
                   placeholder="0.00"

@@ -14,9 +14,19 @@ import {
   isPlausiblePhoneNumber,
   ContactAuditItem
 } from '../utils/contactsStandardizer';
+import { isLiveActiveRecord } from '../utils/studentGroupGuards'; // Round33
 import { isWhatsAppUsername } from '../utils/phoneUtils';
 import { storage } from './storageService';
 import { saveToPhoneSubfolderAndRegister } from './downloadedFilesService';
+
+// Round26: synced/imported status spellings (' Cancelled ', ' Archived ')
+// classify like the canonical token, as lessons-domain normToken does.
+// Round30: separator spellings ('needs-update', 'in progress') and US
+// 'canceled' canonicalize like backupEngine does for imported rows.
+const normStatusTok = (v: unknown): string => {
+  const t = typeof v === 'string' ? v.trim().toLowerCase().replace(/[\s-]+/g, '_').replace(/^_+|_+$/g, '') : '';
+  return t === 'canceled' ? 'cancelled' : t;
+};
 
 export interface RawDeviceContact {
   id: string;
@@ -58,13 +68,38 @@ const ContactsManager = registerPlugin<any>('ContactsManager');
  * Legacy boolean fields are still honoured if a plugin ever sends them.
  */
 export function parseContactsPermissionResult(res: any): { granted: boolean; read: boolean; write: boolean } {
+  // Round15: a legacy plugin answering only {read:true, write:true}
+  // read as permanently denied.
   const granted =
-    res?.contacts === 'granted' || res?.granted === true;
+    res?.contacts === 'granted' || res?.granted === true
+    || (res?.read === true && res?.write === true);
   return {
     granted,
     read: granted || res?.read === true,
     write: granted || res?.write === true
   };
+}
+
+/** Round15: native/synced junk (numbers, objects) in text fields. */
+function contactText(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number' || typeof value === 'bigint') return String(value);
+  return '';
+}
+
+function safePhoneNumbers(contact: any): Array<{ number: string; normalizedNumber?: string }> {
+  if (!contact || typeof contact !== 'object' || !Array.isArray(contact.phoneNumbers)) return [];
+  return contact.phoneNumbers.filter(
+    (entry: any) => entry && typeof entry === 'object' && typeof entry.number === 'string',
+  );
+}
+
+function safeProgress(
+  onProgress: ((current: number, total: number, contactName: string) => void) | undefined,
+  current: number, total: number, name: string,
+): void {
+  // Round15: a throwing progress callback aborted the whole batch.
+  try { onProgress?.(current, total, name); } catch { /* progress is cosmetic */ }
 }
 
 // In-memory web simulation storage to allow live updates during browser testing
@@ -78,8 +113,8 @@ let simulatedWebContacts: RawDeviceContact[] | null = null;
  * (The native plugin applies the same rule on-device.)
  */
 export function mergeContactNote(existing: string | undefined | null, suggested: string | undefined | null): string {
-  const current = (existing || '').trim();
-  const addition = (suggested || '').trim();
+  const current = contactText(existing).trim();
+  const addition = contactText(suggested).trim();
   if (!addition) return current;
   if (!current) return addition;
   if (current.includes(addition)) return current;
@@ -167,9 +202,13 @@ export const contactsSyncService = {
     const picked = await (navigator as any).contacts.select(props, opts);
     if (!picked || !Array.isArray(picked)) return [];
 
-    const imported: RawDeviceContact[] = picked.map((c: any, idx: number) => {
-      const displayName = Array.isArray(c.name) ? c.name[0] : (c.name || 'بدون اسم');
-      const tels = Array.isArray(c.tel) ? c.tel : (c.tel ? [c.tel] : []);
+    const imported: RawDeviceContact[] = picked
+      .filter((c: any) => c && typeof c === 'object')
+      .map((c: any, idx: number) => {
+      const rawName = Array.isArray(c.name) ? c.name[0] : c.name;
+      const displayName = contactText(rawName).trim() || 'بدون اسم';
+      const tels = (Array.isArray(c.tel) ? c.tel : (c.tel ? [c.tel] : []))
+        .filter((t: unknown) => typeof t === 'string' && t.trim());
       return {
         id: `web_picked_${Date.now()}_${idx}`,
         displayName,
@@ -194,7 +233,15 @@ export const contactsSyncService = {
     if (this.isNativeAndroid()) {
       try {
         const res = await ContactsManager.getContacts();
-        return (res?.contacts || []) as RawDeviceContact[];
+        // Round15: a malformed native reply is "cannot read", not
+        // "phone book is empty" — returning [] made createContact
+        // blind-create duplicates and crashed runAudit downstream.
+        if (!Array.isArray(res?.contacts)) {
+          throw new Error('Native contacts reply was malformed');
+        }
+        return res.contacts.filter(
+          (c: any) => c && typeof c === 'object',
+        ) as RawDeviceContact[];
       } catch (e) {
         console.error('Error fetching native contacts:', e);
         throw e;
@@ -213,17 +260,18 @@ export const contactsSyncService = {
    */
   generateSimulatedContacts(students: Student[]): RawDeviceContact[] {
     const list: RawDeviceContact[] = [];
-    const active = students.filter(s => !s.deleted && s.status !== 'archived');
+    const active = (Array.isArray(students) ? students : [])
+      .filter(s => s && typeof s === 'object' && isLiveActiveRecord(s)); // Round11 legacy flag
 
     // Create realistic sample contacts
     active.forEach((s, idx) => {
-      if (!s.parentPhone) return;
+      if (typeof s.parentPhone !== 'string' || !s.parentPhone) return;
       const cleanPhone = s.parentPhone.trim();
       let displayName = `ماما ${s.name}`;
 
       // Mark some as already standardized for testing
       if (idx === 0 && s.certificateName) {
-        displayName = `${s.certificateName}'s Mom - Klasse ${s.grade.replace(/Grade\s+/i, '')}`;
+        displayName = `${s.certificateName}'s Mom - Klasse ${contactText(s.grade).replace(/Grade\s+/i, '')}`;
       } else if (idx === 1) {
         displayName = `أم ${s.name} درس ألماني`;
       } else if (idx === 2) {
@@ -243,7 +291,7 @@ export const contactsSyncService = {
     });
 
     // Add a duplicate contact for the first phone number to test duplicate detection
-    if (active.length > 0 && active[0].parentPhone) {
+    if (active.length > 0 && typeof active[0].parentPhone === 'string' && active[0].parentPhone) {
       list.push({
         id: 'sim_duplicate_1',
         rawContactId: 'raw_dup_1',
@@ -272,7 +320,8 @@ export const contactsSyncService = {
     // Review21: dedupe by id — the same student twice became fake
     // "siblings" in the standardized name.
     const seenStudentIds = new Set<string>();
-    const activeStudents = students.filter(s => !s.deleted && s.status !== 'archived'
+    const activeStudents = (Array.isArray(students) ? students : [])
+      .filter(s => s && typeof s === 'object' && isLiveActiveRecord(s) // Round11 legacy flag
       && (!s.id || (seenStudentIds.has(s.id) ? false : (seenStudentIds.add(s.id), true))));
     const rawContacts = await this.fetchRawContacts(activeStudents);
 
@@ -280,7 +329,7 @@ export const contactsSyncService = {
     const studentPhoneMap = new Map<string, Student[]>();
     const invalidPhoneStudents: Student[] = [];
     activeStudents.forEach(s => {
-      const phone = s.parentPhone?.trim();
+      const phone = typeof s.parentPhone === 'string' ? s.parentPhone.trim() : '';
       // P3-7: a WhatsApp username is not a phone number — never offer
       // to create a phone contact / VCF card with '@name' as the number
       // (auditRosterContacts already filtered these).
@@ -299,7 +348,7 @@ export const contactsSyncService = {
     // 2. Count contact occurrences per phone key to detect phone-level duplicates
     const phoneContactCountMap = new Map<string, RawDeviceContact[]>();
     rawContacts.forEach(contact => {
-      (contact.phoneNumbers || []).forEach(p => {
+      safePhoneNumbers(contact).forEach(p => {
         const key = getPhoneMatchKey(p.number);
         if (!key) return;
         const list = phoneContactCountMap.get(key) || [];
@@ -322,7 +371,7 @@ export const contactsSyncService = {
       // AMBIGUOUS (renaming it to one family would mislabel the
       // other), never sibling-merged.
       const matches: Array<{ key: string; phone: string; students: Student[] }> = [];
-      for (const p of contact.phoneNumbers || []) {
+      for (const p of safePhoneNumbers(contact)) {
         const key = getPhoneMatchKey(p.number);
         if (key && studentPhoneMap.has(key) && !matches.some(m => m.key === key)) {
           matches.push({ key, phone: p.number, students: studentPhoneMap.get(key)! });
@@ -341,7 +390,7 @@ export const contactsSyncService = {
         // matches the current proposal. A stored "was updated" id
         // alone used to win forever — failed renames never retried
         // and a Klasse promotion / added sibling never re-proposed.
-        const isStandardized = isContactAlreadyStandardized(contact.displayName, proposal.standardizedName);
+        const isStandardized = isContactAlreadyStandardized(contactText(contact.displayName), proposal.standardizedName);
         const isReadOnly = Boolean(contact.isReadOnly);
         const isGoogle = Boolean(contact.isGoogleAccount);
 
@@ -387,7 +436,7 @@ export const contactsSyncService = {
           id: isMultiFamilyContact ? `${contact.id}::${matchedKey}` : contact.id,
           contactId: contact.id,
           rawContactId: contact.rawContactId,
-          currentName: contact.displayName || '(بدون اسم)',
+          currentName: contactText(contact.displayName) || '(بدون اسم)',
           proposedName: proposal.standardizedName,
           suggestedNote: proposal.suggestedNote,
           phone: primaryPhone,
@@ -470,8 +519,10 @@ export const contactsSyncService = {
     // submitted twice with conflicting proposals is skipped whole
     // (last-one-wins was the old behaviour); an exact duplicate is
     // applied once.
+    const safeItems = Array.isArray(itemsToUpdate) ? itemsToUpdate : [];
     const proposalsByContact = new Map<string, Set<string>>();
-    for (const item of itemsToUpdate) {
+    for (const item of safeItems) {
+      if (!item || typeof item !== 'object') continue;
       const cid = item.contactId || item.id;
       const set = proposalsByContact.get(cid) || new Set<string>();
       set.add(item.proposedName);
@@ -479,9 +530,14 @@ export const contactsSyncService = {
     }
     const seenContacts = new Set<string>();
     const queue: ContactAuditItem[] = [];
-    for (const item of itemsToUpdate) {
+    for (const item of safeItems) {
+      if (!item || typeof item !== 'object') {
+        failedCount++;
+        errors.push('تم تخطي عنصر جهة اتصال غير صالح');
+        continue;
+      }
       const cid = item.contactId || item.id;
-      if (!item.proposedName?.trim()) {
+      if (typeof item.proposedName !== 'string' || !item.proposedName.trim()) {
         failedCount++;
         failedItems.push(item);
         errors.push(`تم تخطي "${item.currentName}": الاسم المقترح فارغ`);
@@ -510,9 +566,7 @@ export const contactsSyncService = {
     const total = queue.length;
     for (let i = 0; i < total; i++) {
       const item = queue[i];
-      if (onProgress) {
-        onProgress(i + 1, total, item.proposedName);
-      }
+      safeProgress(onProgress, i + 1, total, item.proposedName);
       try {
         if (this.isNativeAndroid()) {
           await ContactsManager.updateContactName({
@@ -571,7 +625,8 @@ export const contactsSyncService = {
     },
     opts?: { existingContacts?: RawDeviceContact[] }
   ): Promise<{ success: boolean; existed?: boolean; error?: string }> {
-    if (!contact.displayName?.trim() || !contact.phoneNumber?.trim()) {
+    if (!contact || typeof contact.displayName !== 'string' || !contact.displayName.trim()
+      || typeof contact.phoneNumber !== 'string' || !contact.phoneNumber.trim()) {
       return { success: false, error: 'Name and phone number are required' };
     }
     // Review21: never create a phone contact for a username/garbage.
@@ -601,11 +656,12 @@ export const contactsSyncService = {
       }
     }
     const existing = key
-      ? existingContacts.find(c => (c.phoneNumbers || []).some(p => getPhoneMatchKey(p.number) === key))
+      ? (Array.isArray(existingContacts) ? existingContacts : [])
+        .find(c => safePhoneNumbers(c).some(p => getPhoneMatchKey(p.number) === key))
       : undefined;
     if (existing) {
       const distinctKeys = new Set(
-        (existing.phoneNumbers || []).map(p => getPhoneMatchKey(p.number)).filter(Boolean)
+        safePhoneNumbers(existing).map(p => getPhoneMatchKey(p.number)).filter(Boolean)
       );
       if (distinctKeys.size > 1) {
         return { success: true, existed: true };
@@ -615,7 +671,7 @@ export const contactsSyncService = {
           await ContactsManager.updateContactName({
             contactId: existing.id,
             newDisplayName: contact.displayName.trim(),
-            note: contact.note?.trim()
+            note: contactText(contact.note).trim() || undefined
           });
         } else {
           existing.displayName = contact.displayName.trim();
@@ -633,7 +689,7 @@ export const contactsSyncService = {
         await ContactsManager.createContact({
           displayName: contact.displayName.trim(),
           phoneNumber: contact.phoneNumber.trim(),
-          note: contact.note?.trim()
+          note: contactText(contact.note).trim() || undefined
         });
         return { success: true, existed: false };
       } catch (e: any) {
@@ -653,7 +709,7 @@ export const contactsSyncService = {
           number: contact.phoneNumber.trim(),
           normalizedNumber: normalizeEgyptianPhone(contact.phoneNumber)
         }],
-        note: contact.note?.trim(),
+        note: contactText(contact.note).trim() || undefined,
         isGoogleAccount: true,
         isReadOnly: false
       });
@@ -673,7 +729,8 @@ export const contactsSyncService = {
     contacts: Array<{ displayName: string; phoneNumber: string; note?: string }>,
     onProgress?: (current: number, total: number, contactName: string) => void
   ): Promise<{ createdCount: number; failedCount: number; errors: string[] }> {
-    const total = contacts.length;
+    const safeContacts = Array.isArray(contacts) ? contacts : [];
+    const total = safeContacts.length;
     let createdCount = 0;
     let failedCount = 0;
     const errors: string[] = [];
@@ -689,7 +746,7 @@ export const contactsSyncService = {
       };
     }
     const existingKeys = new Set<string>();
-    existingContacts.forEach(c => (c.phoneNumbers || []).forEach(p => {
+    existingContacts.forEach(c => safePhoneNumbers(c).forEach(p => {
       const k = getPhoneMatchKey(p.number);
       if (k) existingKeys.add(k);
     }));
@@ -697,11 +754,12 @@ export const contactsSyncService = {
     const seenBatchKeys = new Set<string>();
     const toInsert: typeof contacts = [];
     for (let i = 0; i < total; i++) {
-      const c = contacts[i];
-      if (onProgress) onProgress(i + 1, total, c.displayName);
-      if (!c.displayName?.trim() || !isPlausiblePhoneNumber(c.phoneNumber)) {
+      const c = safeContacts[i];
+      safeProgress(onProgress, i + 1, total, contactText(c?.displayName));
+      if (!c || typeof c.displayName !== 'string' || !c.displayName.trim()
+        || typeof c.phoneNumber !== 'string' || !isPlausiblePhoneNumber(c.phoneNumber)) {
         failedCount++;
-        errors.push(`خطأ في حفظ "${c.displayName}": اسم فارغ أو رقم هاتف غير صالح`);
+        errors.push(`خطأ في حفظ "${contactText(c?.displayName)}": اسم فارغ أو رقم هاتف غير صالح`);
         continue;
       }
       const key = getPhoneMatchKey(c.phoneNumber);
@@ -729,10 +787,17 @@ export const contactsSyncService = {
     if (this.isNativeAndroid()) {
       try {
         const res = await ContactsManager.batchCreateContacts({ contacts: toInsert });
+        // Round15: clamp native counts — a malformed reply reported
+        // negative / more-created-than-sent totals to the teacher.
+        const clampCount = (v: unknown): number => Number.isFinite(Number(v))
+          ? Math.min(Math.max(Math.floor(Number(v)), 0), toInsert.length)
+          : 0;
         return {
-          createdCount: createdCount + (Number(res?.createdCount) || 0),
-          failedCount: failedCount + (Number(res?.failedCount) || 0),
-          errors: [...errors, ...(Array.isArray(res?.errors) ? res.errors : [])]
+          createdCount: createdCount + clampCount(res?.createdCount),
+          failedCount: failedCount + clampCount(res?.failedCount),
+          errors: [...errors, ...(Array.isArray(res?.errors)
+            ? res.errors.filter((e: unknown) => typeof e === 'string')
+            : [])]
         };
       } catch (e: any) {
         // Fallback to loop if batch plugin call fails.
@@ -803,15 +868,18 @@ export const contactsSyncService = {
       .replace(/\r\n|\r|\n/g, '\\n')
       .replace(/;/g, '\\;')
       .replace(/,/g, '\\,');
-    const cards = contacts.map(c => {
+    const cards = (Array.isArray(contacts) ? contacts : [])
+      .filter(c => c && typeof c === 'object'
+        && contactText(c.displayName).trim() && contactText(c.phoneNumber).trim())
+      .map(c => {
       const lines = [
         'BEGIN:VCARD',
         'VERSION:3.0',
-        `FN:${esc(c.displayName.trim())}`,
-        `TEL;TYPE=CELL:${esc(c.phoneNumber.trim())}`
+        `FN:${esc(contactText(c.displayName).trim())}`,
+        `TEL;TYPE=CELL:${esc(contactText(c.phoneNumber).trim())}`
       ];
-      if (c.note?.trim()) {
-        lines.push(`NOTE:${esc(c.note.trim())}`);
+      if (contactText(c.note).trim()) {
+        lines.push(`NOTE:${esc(contactText(c.note).trim())}`);
       }
       lines.push('END:VCARD');
       return lines.join('\r\n');
@@ -866,10 +934,15 @@ export const contactsSyncService = {
     // in by id so just-created students the caller's list may not
     // contain yet are still audited.
     const mergedById = new Map<string, Student>();
-    for (const s of allStudents || []) mergedById.set(s.id, s);
-    for (const s of rosterStudents) mergedById.set(s.id, s);
+    for (const s of Array.isArray(allStudents) ? allStudents : []) {
+      if (s && typeof s === 'object' && s.id) mergedById.set(s.id, s);
+    }
+    const safeRoster = Array.isArray(rosterStudents) ? rosterStudents : [];
+    for (const s of safeRoster) {
+      if (s && typeof s === 'object' && s.id) mergedById.set(s.id, s);
+    }
     const fullAudit = await this.runAudit([...mergedById.values()]);
-    const validStudents = rosterStudents.filter(s => s.parentPhone && !s.deleted && s.status !== 'archived' && s.parentContactType !== 'username' && !isWhatsAppUsername(s.parentPhone) && isPlausiblePhoneNumber(s.parentPhone));
+    const validStudents = safeRoster.filter(s => s && typeof s.parentPhone === 'string' && s.parentPhone && isLiveActiveRecord(s) && s.parentContactType !== 'username' && !isWhatsAppUsername(s.parentPhone) && isPlausiblePhoneNumber(s.parentPhone));
     const studentPhoneKeys = new Set(validStudents.map(s => getPhoneMatchKey(s.parentPhone)));
     const rosterByKey = new Map<string, Student>();
     for (const s of validStudents) {

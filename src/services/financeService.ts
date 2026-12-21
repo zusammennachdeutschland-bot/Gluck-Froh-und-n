@@ -1,6 +1,65 @@
 import { FinanceAccount, FinanceCategory, FinanceInstallment, FinanceRecurring, FinanceTransaction, PaymentRecord } from '../types';
-import { advanceDueDateByFrequency, formatLocalDate, normalizeDateToISO } from '../utils/timeUtils';
+import { advanceDueDateByFrequency, formatLocalDate, normalizeDateToISO, parseHumanNumber } from '../utils/timeUtils';
+import { normalizeDigits } from '../utils/phoneUtils';
 import { v4 as uuidv4 } from 'uuid';
+
+/**
+ * Review23 round13: ONE strict amount parser for the transaction
+ * form guard and the booked amount. parseFloat read "1,000" as 1
+ * (booking one pound for a thousand), could not read Arabic-digit
+ * amounts at all, and accepted "100abc" as 100. Thousands separators
+ * (comma/space/Arabic) and Arabic digits parse; trailing junk is NaN.
+ */
+export const parseFinanceTransactionAmount = (raw: unknown): number => {
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : NaN;
+  if (typeof raw !== 'string') return NaN;
+  const t = normalizeDigits(raw).trim().replace(/٫/g, '.').replace(/٬/g, ',');
+  if (!/^[+-]?(\d[\d\s.,]*|[.,]\d+)([eE][+-]?\d+)?$/.test(t)) return NaN;
+  const num = parseHumanNumber(t);
+  return Number.isFinite(num) ? num : NaN;
+};
+
+// Review23 round14: stored status/type tokens arrive capitalised or
+// padded from sync/import ("Income", "Credit", " Completed ").
+const normToken = (v: unknown): string =>
+  typeof v === 'string' ? v.trim().toLowerCase() : '';
+
+// Review23 round21: a boolean is not 1 EGP / one installment / a 1%
+// rate. Stored money/count fields read through these strict readers
+// (grouped/Arabic-digit strings still parse, like transaction amounts).
+const moneyNum = (v: unknown): number => {
+  const n = parseFinanceTransactionAmount(v);
+  return Number.isFinite(n) ? n : 0;
+};
+const countNum = (v: unknown): number => { // R32 Arabic/grouped counts
+  const n = parseFinanceTransactionAmount(v);
+  return Number.isFinite(n) ? n : 0;
+};
+// isActive flag spellings from sync/import ('false'/0/no/off) are
+// suspended exactly like boolean false; undefined stays active.
+const isActiveFlag = (v: unknown): boolean =>
+  !(v === false || v === 0
+    || (typeof v === 'string' && ['false', 'no', 'off', 'n', '0'].includes(v.trim().toLowerCase())));
+const boolishFlag = (v: unknown): boolean =>
+  v === true || v === 1
+  || (typeof v === 'string' && ['true', 'yes', 'on', 'y', '1', 'نعم'].includes(v.trim().toLowerCase()));
+
+/**
+ * R23R24: ONE deleted reading for finance/payment records. Live
+ * sync rows bypass backup sanitize, so deleted:'false' (truthy)
+ * zeroed signed amounts and suspended bills, while
+ * isDeleted/deletedAt/status:'deleted' still moved money.
+ * deleted:'false' is live; every tombstone spelling is absent.
+ */
+const stampFlag = (v: unknown): boolean =>
+  (typeof v === 'number' && Number.isFinite(v) && v > 0)
+  || (typeof v === 'string' && v.trim() !== ''
+    && !['0', 'false', 'null', 'no', 'لا'].includes(v.trim().toLowerCase()));
+export const isDeletedFinanceRecord = (x: any): boolean => !!x
+  && (boolishFlag(x.deleted) || boolishFlag(x.isDeleted)
+    || boolishFlag(x.archived) || boolishFlag(x.isArchived) // R32 archived = gone
+    || stampFlag(x.deletedAt) || stampFlag(x.archivedAt)
+    || ['deleted', 'archived', 'محذوف', 'مؤرشف'].includes(normToken(x.status)));
 
 /**
  * S8-57/S8-134 (eighth review): THE signed effect of one transaction on
@@ -15,19 +74,26 @@ export const getSignedTransactionAmount = (
   accountId: string,
   accountType?: string
 ): number => {
-  if (!tx || tx.deleted) return 0;
-  const amount = Number(tx.amount) || 0; // army12 #7: string amounts must add, never concatenate
-  const mirror = accountType === 'credit' ? -1 : 1;
-  if (tx.type === 'income' || tx.type === 'investment_return') {
+  if (!tx || isDeletedFinanceRecord(tx)) return 0;
+  // army12 #7: string amounts must add, never concatenate.
+  // Review23 round3: an Infinity amount poisoned every balance.
+  // Round14: a "1,000"/Arabic-digit stored amount read 0 and a
+  // boolean booked 1 — the strict form parser is the reader too;
+  // capitalised type/accountType read 0 / never mirrored.
+  const amountRaw = parseFinanceTransactionAmount(tx.amount);
+  const amount = Number.isFinite(amountRaw) ? amountRaw : 0;
+  const mirror = normToken(accountType) === 'credit' ? -1 : 1;
+  const txType = normToken(tx.type);
+  if (txType === 'income' || txType === 'investment_return') {
     return tx.accountId === accountId ? mirror * amount : 0;
   }
-  if (tx.type === 'expense') {
+  if (txType === 'expense') {
     return tx.accountId === accountId ? -mirror * amount : 0;
   }
-  if (tx.type === 'adjustment') {
+  if (txType === 'adjustment') {
     return tx.accountId === accountId ? amount : 0;
   }
-  if (tx.type === 'transfer') {
+  if (txType === 'transfer') {
     let effect = 0;
     if (tx.accountId === accountId) effect -= mirror * amount;
     if (tx.toAccountId === accountId) effect += mirror * amount;
@@ -46,12 +112,19 @@ export const getSignedTransactionAmount = (
 export const cumulativeContributionsAsOf = (
   contributions: { date: string; amount: number }[],
   asOfDateStr: string
-): number => (contributions || []).reduce(
-  (sum, c) => (c && c.date && c.date.substring(0, 10) <= asOfDateStr
-    ? sum + (Number(c.amount) || 0)
-    : sum),
-  0
-);
+): number => {
+  // Review23 round3: variant contribution/as-of dates ("05.01.2027")
+  // compared lexicographically and counted future capital early.
+  const asOfIso = normalizeDateToISO(String(asOfDateStr || '')) || asOfDateStr;
+  return (contributions || []).reduce(
+    (sum, c) => {
+      const iso = c?.date ? normalizeDateToISO(String(c.date)) : '';
+      const amt = moneyNum(c?.amount);
+      return iso && iso <= asOfIso && Number.isFinite(amt) ? sum + amt : sum;
+    },
+    0
+  );
+};
 
 /**
  * Pure, deterministic calculation of an account's financial balance based on the ledger.
@@ -86,8 +159,8 @@ export const computeAccountBalance = (
   // with every signed amount (1000 + 500 -> 1000500). Coerce here as
   // defence in depth, whatever path the record arrived by.
   const initial = account.initialBalance !== undefined && account.initialBalance !== null
-    ? (Number(account.initialBalance) || 0)
-    : (Number(account.openingBalance) || 0);
+    ? moneyNum(account.initialBalance)
+    : moneyNum(account.openingBalance);
 
   let balance = initial;
 
@@ -101,8 +174,17 @@ export const computeAccountBalance = (
   // contribution/return. Two devices generating the same period before
   // syncing must count once in the balance even if both records survive.
   const seenPeriodKeys = new Set<string>();
+  // Review23 round6: duplicate transaction rows (same id, sync echo)
+  // double-counted the balance — gains dedupe by id (round5), the
+  // ledger did not. First live row wins.
+  const seenTxIds = new Set<string>();
   for (const tx of transactions) {
-    if (tx && !tx.deleted && tx.investmentPeriodKey) {
+    if (tx && !isDeletedFinanceRecord(tx) && tx.id) {
+      const txId = String(tx.id).trim(); // R23R24 padded sync id is same row
+      if (seenTxIds.has(txId)) continue;
+      seenTxIds.add(txId);
+    }
+    if (tx && !isDeletedFinanceRecord(tx) && tx.investmentPeriodKey) {
       if (seenPeriodKeys.has(tx.investmentPeriodKey)) continue;
       seenPeriodKeys.add(tx.investmentPeriodKey);
     }
@@ -170,7 +252,7 @@ export const resolveFinanceAccountId = (
   // explicit choice nor as the default/first-live fallback. Its
   // balance still exists and lists/totals still show it; only new
   // money movement resolves elsewhere.
-  const live = (accounts || []).filter(a => a && !a.deleted && a.isActive !== false);
+  const live = (accounts || []).filter(a => a && !isDeletedFinanceRecord(a) && isActiveFlag(a.isActive));
   if (requestedId && live.some(a => a.id === requestedId)) return requestedId;
   if (live.some(a => a.id === defaultId)) return defaultId;
   // Army12 #2: with the default gone (legacy/synced deletion — deleting
@@ -185,8 +267,8 @@ export const resolveFinanceAccountId = (
     .map((a, index) => ({ a, index }))
     .sort((x, y) => String(x.a.createdAt || '').localeCompare(String(y.a.createdAt || '')) || y.index - x.index)
     .map(x => x.a);
-  const fallback = oldestFirst.find(a => a.type === 'cash')
-    || oldestFirst.find(a => a.type !== 'credit' && a.type !== 'investment')
+  const fallback = oldestFirst.find(a => normToken(a.type) === 'cash')
+    || oldestFirst.find(a => normToken(a.type) !== 'credit' && normToken(a.type) !== 'investment')
     || oldestFirst[0];
   return fallback?.id || defaultId;
 };
@@ -201,7 +283,7 @@ export const resolveFinanceAccountId = (
 export const canDeleteFinanceAccount = (
   accountId: string | undefined | null,
   defaultId = DEFAULT_FINANCE_ACCOUNT_ID
-): boolean => !!accountId && accountId !== defaultId;
+): boolean => !!accountId && String(accountId).trim() !== String(defaultId).trim();
 
 /**
  * Army12 #2: make sure the default account exists AND is live before
@@ -219,10 +301,32 @@ export const ensureLiveDefaultFinanceAccount = (
   const list = accounts || [];
   const existing = list.find(a => a && a.id === defaultAccount.id);
   if (!existing) return [...list, { ...defaultAccount }];
-  if (!existing.deleted && existing.isActive !== false) return list;
-  return list.map(a => (a.id === defaultAccount.id
-    ? { ...a, deleted: false, isActive: true }
-    : a));
+  // Review23 round13: duplicate default rows (sync echo) both came
+  // back live and double-counted the default balance in totals.
+  // Exactly one live default: the first row, resurrected if needed;
+  // later duplicates stay deleted.
+  let seenDefault = false;
+  let changed = false;
+  const next = list.map(a => {
+    if (!a || a.id !== defaultAccount.id) return a;
+    if (seenDefault) {
+      if ((a as any).deleted !== true || isActiveFlag(a.isActive)) changed = true;
+      return { ...a, deleted: true, isActive: false };
+    }
+    seenDefault = true;
+    // R23R24: a variant tombstone (isDeleted/deletedAt/status) is
+    // still deleted — resurrecting must clear every spelling or
+    // money posts into an account no total shows.
+    if (!isDeletedFinanceRecord(a) && isActiveFlag(a.isActive)) return a;
+    changed = true;
+    return {
+      ...a, deleted: false, isActive: true,
+      isDeleted: false, deletedAt: undefined,
+      archived: false, isArchived: false, archivedAt: undefined, // R32 clear every spelling
+      ...(['deleted', 'archived', 'محذوف', 'مؤرشف'].includes(normToken((a as any).status)) ? { status: undefined } : {}),
+    } as typeof a;
+  });
+  return changed ? next : list;
 };
 
 /**
@@ -255,19 +359,19 @@ export const financeAccountTypeCurrencyLock = (
   groups: Array<{ defaultFinanceAccountId?: string; deleted?: boolean; status?: string }> = []
 ): FinanceAccountTypeCurrencyLock => {
   const groupCount = (groups || []).filter(
-    g => g && !g.deleted && g.status !== 'archived' && accountId && g.defaultFinanceAccountId === accountId
+    g => g && !isDeletedFinanceRecord(g) && accountId && String(g.defaultFinanceAccountId || '').trim() === String(accountId).trim() // R32 gone/padded
   ).length;
   const recurringCount = (recurring || []).filter(
-    r => r && !r.deleted && r.isActive !== false && r.accountId === accountId
+    r => r && !isDeletedFinanceRecord(r) && isActiveFlag(r.isActive) && r.accountId === accountId
   ).length;
   const installmentCount = (installments || []).filter(
-    i => i && !i.deleted && i.status !== 'completed' && i.accountId === accountId
+    i => i && !isDeletedFinanceRecord(i) && normToken(i.status) !== 'completed' && i.accountId === accountId // round16
   ).length;
   if (accountId && accountId === defaultId) {
     return { locked: true, reason: 'default', recurringCount, installmentCount, groupCount };
   }
   const hasTransactions = (transactions || []).some(
-    tx => tx && !tx.deleted && (tx.accountId === accountId || tx.toAccountId === accountId)
+    tx => tx && !isDeletedFinanceRecord(tx) && (tx.accountId === accountId || tx.toAccountId === accountId)
   );
   if (hasTransactions) return { locked: true, reason: 'transactions', recurringCount, installmentCount, groupCount };
   if (recurringCount + installmentCount > 0) {
@@ -300,12 +404,17 @@ export const sanitizeFinanceAccountNumbers = <T extends Record<string, any>>(acc
   for (const field of FINANCE_ACCOUNT_NUMERIC_FIELDS) {
     const value = next[field];
     if (value === undefined || value === null) continue;
-    const num = typeof value === 'number' ? value : Number(value);
+    // Review23 round13: Arabic-digit / comma-grouped string balances
+    // ("١٠٠٠" / "1,000") Number()-parsed to NaN and were zeroed; a
+    // boolean became 1. Human-number parse for strings only.
+    const num = typeof value === 'number' ? value
+      : typeof value === 'string' ? parseHumanNumber(value) : NaN;
     const clean = Number.isFinite(num) ? num : undefined;
     if (clean !== value) { next[field] = clean; changed = true; }
   }
   if (next.currentBalance !== undefined && typeof next.currentBalance !== 'number') {
-    const num = Number(next.currentBalance);
+    const num = typeof next.currentBalance === 'string'
+      ? parseHumanNumber(next.currentBalance) : NaN;
     next.currentBalance = Number.isFinite(num) ? num : 0;
     changed = true;
   } else if (typeof next.currentBalance === 'number' && !Number.isFinite(next.currentBalance)) {
@@ -325,8 +434,8 @@ export const isInvestmentPeriodDue = (
   periodDateStr: string | undefined | null,
   todayStr: string
 ): boolean => {
-  const iso = normalizeDateToISO(String(periodDateStr || '').substring(0, 10));
-  return !!iso && iso <= todayStr;
+  const iso = normalizeDateToISO(String(periodDateStr || ''));
+  return !!iso && iso <= (normalizeDateToISO(String(todayStr || '')) || todayStr);
 };
 
 /**
@@ -344,7 +453,7 @@ export const resolveFinanceTransactionAccountId = (
   defaultId = 'acc_main_cash'
 ): string => {
   if (tx?.accountId && isBalanceAdjustmentTransaction(tx)
-    && (accounts || []).some(a => a && a.id === tx.accountId && !a.deleted)) {
+    && (accounts || []).some(a => a && a.id === tx.accountId && !isDeletedFinanceRecord(a))) {
     return tx.accountId;
   }
   return resolveFinanceAccountId(tx?.accountId, accounts, defaultId);
@@ -363,7 +472,7 @@ export const resolveGroupDefaultFinanceAccountId = (
   accounts: FinanceAccount[],
   defaultId = 'acc_main_cash'
 ): string => {
-  const live = (accounts || []).filter(a => a && !a.deleted && a.isActive !== false);
+  const live = (accounts || []).filter(a => a && !isDeletedFinanceRecord(a) && isActiveFlag(a.isActive));
   if (groupDefaultId && live.some(a => a.id === groupDefaultId)) return groupDefaultId;
   return resolveFinanceAccountId(undefined, accounts, defaultId);
 };
@@ -377,7 +486,9 @@ export const resolveGroupDefaultFinanceAccountId = (
  * was entered (it cannot be a full card number). Pure.
  */
 export const accountNumberLast4 = (value: unknown): string | undefined => {
-  const digits = String(value ?? '').replace(/\D/g, '');
+  // Review23 round13: Arabic-Indic digits are digits — \D stripped
+  // them, so an Arabic-typed account number lost its last4 entirely.
+  const digits = normalizeDigits(String(value ?? '')).replace(/\D/g, '');
   if (!digits) return undefined;
   return digits.length > 4 ? digits.slice(-4) : digits;
 };
@@ -429,9 +540,11 @@ export const resolveTransactionDisplayAmount = (
 ): number => {
   if (!tx) return 0;
   if (accountId) return getSignedTransactionAmount(tx, accountId, accountType);
-  const amount = Number(tx.amount) || 0;
-  if (tx.type === 'income' || tx.type === 'investment_return') return Math.abs(amount);
-  if (tx.type === 'expense') return -Math.abs(amount);
+  const amountRaw = parseFinanceTransactionAmount(tx.amount);
+  const amount = Number.isFinite(amountRaw) ? amountRaw : 0;
+  const txType = normToken(tx.type);
+  if (txType === 'income' || txType === 'investment_return') return Math.abs(amount);
+  if (txType === 'expense') return -Math.abs(amount);
   return amount;
 };
 
@@ -442,6 +555,7 @@ export const resolveTransactionDisplayAmount = (
  * could never save. Income/expense still need amount > 0 + category;
  * a transfer needs two different accounts and one currency.
  */
+
 export const canSaveFinanceTransactionForm = (form: {
   type: string;
   amount: string;
@@ -450,11 +564,12 @@ export const canSaveFinanceTransactionForm = (form: {
   toAccountId?: string;
   crossCurrency?: boolean;
 }): boolean => {
-  const amount = parseFloat(form.amount);
+  const amount = parseFinanceTransactionAmount(form.amount);
   if (!form.accountId || !Number.isFinite(amount)) return false;
-  if (form.type === 'adjustment') return amount !== 0;
+  const formType = normToken(form.type);
+  if (formType === 'adjustment') return amount !== 0;
   if (!(amount > 0)) return false;
-  if (form.type === 'transfer') {
+  if (formType === 'transfer') {
     return Boolean(form.toAccountId) && form.toAccountId !== form.accountId && !form.crossCurrency;
   }
   return Boolean(form.categoryId);
@@ -473,9 +588,90 @@ export const resolveRecurringCategoryId = (
   type: 'income' | 'expense',
   currentId?: string
 ): string => {
-  const live = (categories || []).filter(c => c && !c.deleted && c.type === type);
-  if (currentId && live.some(c => c.id === currentId)) return currentId;
-  return live[0]?.id || '';
+  // Review23 round15: capitalised category type hid it from the picker.
+  const sameType = (categories || []).filter(c => c && !isDeletedFinanceRecord(c) && normToken(c.type) === normToken(type));
+  // Team14 2026-12-21: a deactivated category must never be AUTO-picked
+  // for a new/switched bill (the transaction picker already hides
+  // inactive categories), but a bill already carrying it keeps it on
+  // an unrelated edit instead of silently switching category.
+  if (currentId && sameType.some(c => c.id === currentId)) return currentId;
+  return sameType.find(c => isActiveFlag(c.isActive))?.id || '';
+};
+
+/**
+ * Team14 2026-12-21: ONE active rule for recurring bills. `isActive`
+ * is optional and legacy/synced bills may not carry it — summary,
+ * dashboard and widget already read undefined as active
+ * (`isActive !== false`), while due-check/pay/status read it as
+ * inactive, so such a bill counted in the monthly total yet could
+ * never be paid or notified. Undefined = active everywhere. Pure.
+ */
+export const isFinanceRecurringActive = (
+  rec: { isActive?: boolean; deleted?: boolean } | null | undefined
+): boolean => !!rec && !isDeletedFinanceRecord(rec) && isActiveFlag(rec.isActive); // R23R24
+
+/** Team14: legacy bills may carry no type — every pay path already
+ * defaults them to expense, so totals must too. Pure. */
+export const financeRecurringType = (
+  rec: { type?: string } | null | undefined
+): 'income' | 'expense' => (normToken(rec?.type) === 'income' ? 'income' : 'expense');
+
+/**
+ * Team14: a bill whose next period falls after its endDate has
+ * ENDED — it must not notify, count as upcoming/monthly, or be
+ * payable for a period outside its range (auto-register already
+ * honoured endDate; manual pay/due/dashboard did not). Pure.
+ */
+export const isFinanceRecurringEnded = (
+  rec: { nextDueDate?: string; startDate?: string; endDate?: string } | null | undefined
+): boolean => {
+  if (!rec?.endDate) return false;
+  const end = normalizeDateToISO(String(rec.endDate));
+  const due = normalizeDateToISO(String(rec.nextDueDate || rec.startDate || ''));
+  return !!end && !!due && due > end;
+};
+
+/**
+ * Team14: category-tree guard. The manager offered orphan
+ * subcategories as parents and let a parent with subcategories be
+ * reparented — both create a third level that no list/picker renders
+ * (one subcategory level only), so categories silently vanished.
+ * Pure.
+ */
+export const financeCategoryParentBlockReason = (
+  categories: FinanceCategory[],
+  editingId: string | null | undefined,
+  parentId: string | null | undefined,
+  type: 'income' | 'expense' | 'transfer'
+): 'self' | 'parent-missing' | 'parent-type-mismatch' | 'parent-is-subcategory' | 'has-subcategories' | null => {
+  if (!parentId) return null;
+  if (editingId && parentId === editingId) return 'self';
+  const live = (categories || []).filter(c => c && !isDeletedFinanceRecord(c));
+  const parent = live.find(c => c.id === parentId);
+  if (!parent) return 'parent-missing';
+  if (normToken(parent.type) !== normToken(type)) return 'parent-type-mismatch'; // round15
+  if (parent.parentId) return 'parent-is-subcategory';
+  if (editingId && live.some(c => c.parentId === editingId)) return 'has-subcategories';
+  return null;
+};
+
+/** Team14: duplicate category name within same type+parent (trimmed,
+ * case-insensitive) — duplicates made picker rows indistinguishable
+ * and split category totals. Pure. */
+export const isDuplicateFinanceCategoryName = (
+  categories: FinanceCategory[],
+  candidate: { name: string; type: string; parentId?: string; excludeId?: string }
+): boolean => {
+  // Review23 round15: capitalised type / double-spaced name let a
+  // duplicate category through.
+  const normName = (v: unknown) => String(v || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  const name = normName(candidate?.name);
+  if (!name) return false;
+  return (categories || []).some(c => c && !isDeletedFinanceRecord(c)
+    && c.id !== candidate.excludeId
+    && normToken(c.type) === normToken(candidate.type)
+    && (c.parentId || '') === (candidate.parentId || '')
+    && normName(c.name) === name);
 };
 
 /**
@@ -498,16 +694,21 @@ export const resolveInstallmentNextDueDateAfterEdit = (
   reactivated = false
 ): string => {
   if (!existing) return firstDueDate;
-  if (existing.status === 'completed' && !reactivated) return existing.nextDueDate || firstDueDate;
+  if (normToken(existing.status) === 'completed' && !reactivated) return existing.nextDueDate || firstDueDate; // round16
   if (!reactivated && firstDueDate === existing.firstDueDate && frequency === existing.frequency) {
     return existing.nextDueDate || firstDueDate;
   }
-  let next = firstDueDate;
-  const anchorDay = /^\d{4}-\d{2}-\d{2}/.test(firstDueDate)
-    ? parseInt(firstDueDate.substring(8, 10), 10) || undefined
-    : undefined;
-  const paid = Math.max(0, Math.floor(Number(existing.paidInstallments) || 0));
-  for (let i = 0; i < paid; i++) {
+  // Review23 round3: a variant firstDueDate lost its anchor day; a
+  // corrupt paidInstallments (1e9) looped the edit save forever; an
+  // unparseable first date must stay '' instead of re-anchoring on
+  // today inside advanceDueDateByFrequency's empty-base fallback.
+  const firstIso = normalizeDateToISO(String(firstDueDate || ''));
+  if (!firstIso) return '';
+  let next = firstIso;
+  const anchorDay = parseInt(firstIso.substring(8, 10), 10) || undefined;
+  const paidRaw = Math.floor(countNum(existing.paidInstallments));
+  const paid = Math.min(12000, Math.max(0, Number.isFinite(paidRaw) ? paidRaw : 0));
+  for (let i = 0; i < paid && next; i++) {
     next = advanceDueDateByFrequency(next, frequency, anchorDay);
   }
   return next;
@@ -537,15 +738,15 @@ export const getFinanceAccountDeletionImpact = (
   recurring: FinanceRecurring[] = [],
   installments: FinanceInstallment[] = []
 ): FinanceAccountDeletionImpact => {
-  const balance = Number(account?.currentBalance) || 0;
+  const balance = moneyNum(account?.currentBalance);
   const transactionCount = (transactions || []).filter(
-    tx => tx && !tx.deleted && (tx.accountId === account?.id || tx.toAccountId === account?.id)
+    tx => tx && !isDeletedFinanceRecord(tx) && (tx.accountId === account?.id || tx.toAccountId === account?.id)
   ).length;
   const recurringCount = (recurring || []).filter(
-    r => r && !r.deleted && r.isActive !== false && r.accountId === account?.id
+    r => r && !isDeletedFinanceRecord(r) && isActiveFlag(r.isActive) && r.accountId === account?.id
   ).length;
   const installmentCount = (installments || []).filter(
-    i => i && !i.deleted && i.status !== 'completed' && i.accountId === account?.id
+    i => i && !isDeletedFinanceRecord(i) && normToken(i.status) !== 'completed' && i.accountId === account?.id // round16
   ).length;
   return {
     balance,
@@ -561,10 +762,12 @@ export const getFinanceAccountDeletionImpact = (
  * commitment. Yearly plans used to contribute 0 to the monthly total.
  */
 export const monthlyCommitmentForInstallment = (frequency: string, installmentAmount: number): number => {
-  const amt = Math.max(0, Number(installmentAmount) || 0);
-  if (frequency === 'weekly') return amt * 4;
-  if (frequency === 'yearly') return Math.round((amt / 12) * 100) / 100;
-  if (frequency === 'daily') return amt * 30;
+  const amt = Math.max(0, moneyNum(installmentAmount));
+  // Review23 round15: capitalised Weekly/Yearly/Daily read as monthly.
+  const freq = normToken(frequency);
+  if (freq === 'weekly') return amt * 4;
+  if (freq === 'yearly') return Math.round((amt / 12) * 100) / 100;
+  if (freq === 'daily') return amt * 30;
   return amt; // monthly (and legacy unknown frequencies read as monthly)
 };
 
@@ -581,7 +784,7 @@ export const monthlyCommitmentForInstallment = (frequency: string, installmentAm
 export const isBalanceAdjustmentTransaction = (
   tx: { type?: string; note?: string; balanceAdjustment?: boolean } | null | undefined
 ): boolean => {
-  if (!tx || tx.type !== 'adjustment') return false;
+  if (!tx || normToken(tx.type) !== 'adjustment') return false;
   if (tx.balanceAdjustment === true) return true;
   const note = String(tx.note || '');
   return note.startsWith('تسوية رصيد')
@@ -592,8 +795,11 @@ export const isBalanceAdjustmentTransaction = (
 /** Review18 #2: initialCapital after applying a signed capital delta
  * (adjustment created +diff, deleted -amount, edited new-old). Never
  * below zero — capital cannot be negative. Pure. */
-export const investmentCapitalAfterDelta = (capital: number, delta: number): number =>
-  Math.max(0, Math.round(((Number(capital) || 0) + (Number(delta) || 0)) * 100) / 100);
+export const investmentCapitalAfterDelta = (capital: number, delta: number): number => {
+  const cap = moneyNum(capital);
+  const del = moneyNum(delta);
+  return Math.max(0, Math.round((cap + del) * 100) / 100);
+};
 
 /**
  * Review19 #1/#2: an investment account's capital base. `initialCapital`
@@ -607,10 +813,13 @@ export const investmentCapitalBase = (
   account: { initialCapital?: number; initialBalance?: number } | null | undefined
 ): number => {
   if (!account) return 0;
-  if (account.initialCapital !== undefined && account.initialCapital !== null) {
-    return Math.max(0, Number(account.initialCapital) || 0);
+  // Review23 round13: an Infinity capital minted returns on Infinity.
+  const capitalRaw = parseFinanceTransactionAmount(account.initialCapital);
+  if (account.initialCapital !== undefined && account.initialCapital !== null
+    && Number.isFinite(capitalRaw)) {
+    return Math.max(0, capitalRaw);
   }
-  return Math.max(0, Number(account.initialBalance) || 0);
+  return Math.max(0, moneyNum(account.initialBalance));
 };
 
 /**
@@ -628,11 +837,16 @@ export const resolveInvestmentCapitalEdit = (
   enteredCapital: number
 ): { initialCapital: number; initialBalance: number } => {
   const currentCapital = investmentCapitalBase(existing);
-  const nextCapital = Math.max(0, Math.round((Number(enteredCapital) || 0) * 100) / 100);
+  // Review23 round13: a non-finite entered capital keeps the current
+  // capital instead of writing Infinity into the account.
+  const enteredRaw = parseFinanceTransactionAmount(enteredCapital);
+  const nextCapital = Number.isFinite(enteredRaw)
+    ? Math.max(0, Math.round(enteredRaw * 100) / 100)
+    : currentCapital;
   const delta = Math.round((nextCapital - currentCapital) * 100) / 100;
   return {
     initialCapital: nextCapital,
-    initialBalance: Math.round(((Number(existing?.initialBalance) || 0) + delta) * 100) / 100,
+    initialBalance: Math.round((moneyNum(existing?.initialBalance) + delta) * 100) / 100,
   };
 };
 
@@ -645,7 +859,7 @@ export const resolveInvestmentCapitalEdit = (
  * stays blocked instead of linking a phantom. Pure.
  */
 export const defaultNewFinanceAccountId = (accounts: FinanceAccount[]): string => {
-  const live = (accounts || []).filter(a => a && !a.deleted && a.isActive !== false);
+  const live = (accounts || []).filter(a => a && !isDeletedFinanceRecord(a) && isActiveFlag(a.isActive));
   if (live.length === 0) return '';
   return resolveFinanceAccountId(undefined, accounts);
 };
@@ -667,9 +881,11 @@ export const investmentReturnPeriodFraction = (
   triggerDateStr: string,
   accrualStartStr: string | undefined | null
 ): number => {
-  if (frequency !== 'monthly' && frequency !== 'yearly') return 1;
-  const triggerIso = normalizeDateToISO(String(triggerDateStr || '').substring(0, 10));
-  const startIso = normalizeDateToISO(String(accrualStartStr || '').substring(0, 10));
+  // Review23 round15: capitalised Monthly minted a full-period return.
+  const freq = normToken(frequency);
+  if (freq !== 'monthly' && freq !== 'yearly') return 1;
+  const triggerIso = normalizeDateToISO(String(triggerDateStr || ''));
+  const startIso = normalizeDateToISO(String(accrualStartStr || ''));
   if (!triggerIso || !startIso) return 1;
   const toUtc = (iso: string) => Date.UTC(
     Number(iso.substring(0, 4)), Number(iso.substring(5, 7)) - 1, Number(iso.substring(8, 10))
@@ -677,7 +893,7 @@ export const investmentReturnPeriodFraction = (
   const trigger = toUtc(triggerIso);
   const year = Number(triggerIso.substring(0, 4));
   const month = Number(triggerIso.substring(5, 7));
-  const periodStart = frequency === 'yearly'
+  const periodStart = freq === 'yearly'
     ? Date.UTC(year - 1, 0, 1)
     : Date.UTC(year, month - 2, 1);
   const periodDays = Math.round((trigger - periodStart) / 86400000);
@@ -706,10 +922,10 @@ export const financeCategoryDeletionBlockers = (
 ): string[] => {
   const blockers: string[] = [];
   if (!categoryId) return blockers;
-  if ((refs.transactions || []).some(tx => tx && !tx.deleted && tx.categoryId === categoryId)) blockers.push('transactions');
-  if ((refs.recurring || []).some(r => r && !r.deleted && r.categoryId === categoryId)) blockers.push('recurring');
-  if ((refs.installments || []).some(i => i && !i.deleted && i.categoryId === categoryId)) blockers.push('installments');
-  if ((refs.categories || []).some(c => c && !c.deleted && c.parentId === categoryId)) blockers.push('subcategories');
+  if ((refs.transactions || []).some(tx => tx && !isDeletedFinanceRecord(tx) && tx.categoryId === categoryId)) blockers.push('transactions');
+  if ((refs.recurring || []).some(r => r && !isDeletedFinanceRecord(r) && r.categoryId === categoryId)) blockers.push('recurring');
+  if ((refs.installments || []).some(i => i && !isDeletedFinanceRecord(i) && i.categoryId === categoryId)) blockers.push('installments');
+  if ((refs.categories || []).some(c => c && !isDeletedFinanceRecord(c) && c.parentId === categoryId)) blockers.push('subcategories');
   return blockers;
 };
 
@@ -725,9 +941,10 @@ export const sumAccountBalancesByCurrency = (
 ): { currency: string; total: number }[] => {
   const byCurrency = new Map<string, number>();
   for (const acc of accounts || []) {
-    if (!acc || acc.deleted) continue;
-    const currency = (acc.currency || 'EGP').toUpperCase();
-    byCurrency.set(currency, Math.round(((byCurrency.get(currency) || 0) + (Number(valueOf(acc)) || 0)) * 100) / 100);
+    if (!acc || isDeletedFinanceRecord(acc)) continue;
+    const currency = String(acc.currency || 'EGP').trim().toUpperCase() || 'EGP';
+    const v = moneyNum(valueOf(acc));
+    byCurrency.set(currency, Math.round(((byCurrency.get(currency) || 0) + v) * 100) / 100);
   }
   return [...byCurrency.entries()]
     .map(([currency, total]) => ({ currency, total }))
@@ -735,11 +952,16 @@ export const sumAccountBalancesByCurrency = (
 };
 
 /** #4: a transfer between different currencies has no honest 1:1 amount. */
+const normalizeCurrencyCode = (currency?: string | null): string =>
+  String(currency || 'EGP').trim().toUpperCase() || 'EGP';
+
 export const isCrossCurrencyTransfer = (
   from: { currency?: string } | undefined | null,
   to: { currency?: string } | undefined | null
 ): boolean => !!from && !!to
-  && (from.currency || 'EGP').toUpperCase() !== (to.currency || 'EGP').toUpperCase();
+  // Review23 round13: a whitespace currency normalized to '' and
+  // read as cross-currency against EGP, blocking the transfer.
+  && normalizeCurrencyCode(from.currency) !== normalizeCurrencyCode(to.currency);
 
 /**
  * FIX165 (team04 P3): a transaction whose account no longer exists is
@@ -754,7 +976,7 @@ export const isKnownAccountTransaction = (
   accounts: FinanceAccount[] | undefined | null
 ): boolean => {
   if (!accounts || accounts.length === 0) return true;
-  return Boolean(tx?.accountId) && accounts.some(a => a && a.id === tx.accountId);
+  return Boolean(tx?.accountId) && accounts.some(a => a && String(a.id).trim() === String(tx.accountId).trim()); // R23R24
 };
 
 /** #4: currency of the account a transaction belongs to (EGP when unknown). */
@@ -772,8 +994,8 @@ export const accountCurrencyOf = (
   accountId: string | undefined | null,
   accounts: FinanceAccount[]
 ): string => {
-  const acc = (accounts || []).find(a => a && a.id === accountId);
-  return (acc?.currency || 'EGP').toUpperCase();
+  const acc = (accounts || []).find(a => a && String(a.id).trim() === String(accountId || '').trim()); // R23R24
+  return normalizeCurrencyCode(acc?.currency);
 };
 
 /**
@@ -787,8 +1009,9 @@ export const groupAmountsByCurrency = (
   const byCurrency = new Map<string, number>();
   for (const entry of entries || []) {
     if (!entry) continue;
-    const currency = (entry.currency || 'EGP').toUpperCase();
-    byCurrency.set(currency, Math.round(((byCurrency.get(currency) || 0) + (Number(entry.amount) || 0)) * 100) / 100);
+    const currency = String(entry.currency || 'EGP').trim().toUpperCase() || 'EGP';
+    const v = moneyNum(entry.amount);
+    byCurrency.set(currency, Math.round(((byCurrency.get(currency) || 0) + v) * 100) / 100);
   }
   return [...byCurrency.entries()]
     .map(([currency, total]) => ({ currency, total }))
@@ -812,15 +1035,17 @@ export const investmentCapitalEvents = (
   // on two devices, both rows surviving sync) count ONCE here too —
   // the balance already deduped them, but the return base counted a
   // duplicated contribution twice and compounded on phantom capital.
-  .filter(tx => tx && !tx.deleted && tx.date && (
-    tx.type === 'income' || tx.type === 'expense' || tx.type === 'transfer'
-    || (tx.type === 'adjustment' && tx.note === 'Recurring Contribution')
+  .filter(tx => tx && !isDeletedFinanceRecord(tx) && tx.date && (
+    normToken(tx.type) === 'income' || normToken(tx.type) === 'expense' || normToken(tx.type) === 'transfer'
+    || (normToken(tx.type) === 'adjustment' && tx.note === 'Recurring Contribution')
   ))
   .map(tx => ({
-    date: String(tx.date).substring(0, 10),
+    // Review23 round3: a variant/zoned tx date kept its raw prefix,
+    // so the return base weighted the capital from the wrong day.
+    date: normalizeDateToISO(String(tx.date)),
     amount: getSignedTransactionAmount(tx, accountId),
   }))
-  .filter(event => event.amount !== 0);
+  .filter(event => event.amount !== 0 && !!event.date);
 
 /**
  * Review20 money F2: average-daily capital base for a monthly/yearly
@@ -842,11 +1067,12 @@ export const investmentPeriodReturnBase = (args: {
   reinvestedReturns?: number;
   accrualStartStr?: string | null;
 }): number => {
-  const triggerIso = normalizeDateToISO(String(args.triggerDateStr || '').substring(0, 10));
-  if (!triggerIso || (args.frequency !== 'monthly' && args.frequency !== 'yearly')) {
-    return Math.max(0, (Number(args.capitalBase) || 0)
+  const triggerIso = normalizeDateToISO(String(args.triggerDateStr || ''));
+  const freq = normToken(args.frequency); // round15: capitalised Monthly used full base
+  if (!triggerIso || (freq !== 'monthly' && freq !== 'yearly')) {
+    return Math.max(0, moneyNum(args.capitalBase)
       + cumulativeContributionsAsOf(args.events || [], triggerIso || '9999-12-31')
-      + (Number(args.reinvestedReturns) || 0));
+      + moneyNum(args.reinvestedReturns));
   }
   const toUtc = (iso: string) => Date.UTC(
     Number(iso.substring(0, 4)), Number(iso.substring(5, 7)) - 1, Number(iso.substring(8, 10))
@@ -854,12 +1080,12 @@ export const investmentPeriodReturnBase = (args: {
   const trigger = toUtc(triggerIso);
   const year = Number(triggerIso.substring(0, 4));
   const month = Number(triggerIso.substring(5, 7));
-  const periodStart = args.frequency === 'yearly'
+  const periodStart = freq === 'yearly'
     ? Date.UTC(year - 1, 0, 1)
     : Date.UTC(year, month - 2, 1);
   const periodDays = Math.round((trigger - periodStart) / 86400000);
   if (periodDays <= 0) return 0;
-  const accrualIso = normalizeDateToISO(String(args.accrualStartStr || '').substring(0, 10));
+  const accrualIso = normalizeDateToISO(String(args.accrualStartStr || ''));
   const capitalFrom = accrualIso ? Math.max(periodStart, toUtc(accrualIso)) : periodStart;
   // Segments: [fromMs, balanceDeltaAtFrom]. The opening capital joins
   // at capitalFrom; events before the period are already present at
@@ -869,11 +1095,11 @@ export const investmentPeriodReturnBase = (args: {
     if (ms >= trigger) return;
     deltas.set(ms, (deltas.get(ms) || 0) + amount);
   };
-  addDelta(capitalFrom, (Number(args.capitalBase) || 0) + (Number(args.reinvestedReturns) || 0));
+  addDelta(capitalFrom, moneyNum(args.capitalBase) + moneyNum(args.reinvestedReturns));
   for (const event of args.events || []) {
-    const iso = normalizeDateToISO(String(event?.date || '').substring(0, 10));
+    const iso = normalizeDateToISO(String(event?.date || ''));
     if (!iso) continue;
-    addDelta(Math.max(periodStart, capitalFrom, toUtc(iso)), Number(event.amount) || 0);
+    addDelta(Math.max(periodStart, capitalFrom, toUtc(iso)), moneyNum(event.amount));
   }
   const points = [...deltas.keys()].sort((a, b) => a - b);
   let balance = 0;
@@ -913,10 +1139,10 @@ export const resolveInvestmentEligibilityReset = (
   todayStr: string
 ): { lastCompoundedDate?: string; investmentAccrualStartDate?: string; nextContributionDate?: string } => {
   const reset: { lastCompoundedDate?: string; investmentAccrualStartDate?: string; nextContributionDate?: string } = {};
-  const wasReturnEligible = !!existing && existing.type === 'investment'
-    && existing.isActive !== false && (Number(existing.annualInterestRate) || 0) > 0;
-  const isReturnEligible = next.type === 'investment'
-    && next.isActive !== false && (Number(next.annualInterestRate) || 0) > 0;
+  const wasReturnEligible = !!existing && normToken(existing.type) === 'investment'
+    && isActiveFlag(existing.isActive) && moneyNum(existing.annualInterestRate) > 0;
+  const isReturnEligible = normToken(next.type) === 'investment'
+    && isActiveFlag(next.isActive) && moneyNum(next.annualInterestRate) > 0;
   // FIX165 (team29 P2): changing the compounding frequency while
   // eligible re-minted the already-compounded part of the period at
   // the new frequency (daily through 15 Jan -> monthly minted a full
@@ -925,18 +1151,24 @@ export const resolveInvestmentEligibilityReset = (
   // from the change date. An absent frequency reads as the modal's
   // 'daily' default, so legacy records saved unchanged keep catch-up.
   const frequencyChanged = wasReturnEligible && isReturnEligible
-    && (existing?.compoundingFrequency || 'daily') !== (next.compoundingFrequency || 'daily');
+    && (normToken(existing?.compoundingFrequency) || 'daily') !== (normToken(next.compoundingFrequency) || 'daily');
   if (isReturnEligible && (!wasReturnEligible || frequencyChanged)) {
-    reset.lastCompoundedDate = todayStr;
-    reset.investmentAccrualStartDate = todayStr;
+    // Review23 round4: variant todayStr written raw into both stamps
+    // (the contribution branch below already normalized).
+    const todayIso = normalizeDateToISO(String(todayStr || '')) || todayStr;
+    reset.lastCompoundedDate = todayIso;
+    reset.investmentAccrualStartDate = todayIso;
   }
-  const wasContributionEligible = !!existing && existing.type === 'investment'
-    && existing.isActive !== false && (Number(existing.recurringContributionAmount) || 0) > 0;
-  const isContributionEligible = next.type === 'investment'
-    && next.isActive !== false && (Number(next.recurringContributionAmount) || 0) > 0;
+  const wasContributionEligible = !!existing && normToken(existing.type) === 'investment'
+    && isActiveFlag(existing.isActive) && moneyNum(existing.recurringContributionAmount) > 0;
+  const isContributionEligible = normToken(next.type) === 'investment'
+    && isActiveFlag(next.isActive) && moneyNum(next.recurringContributionAmount) > 0;
   if (isContributionEligible && !wasContributionEligible) {
-    const wanted = String(next.nextContributionDate || '').substring(0, 10);
-    reset.nextContributionDate = wanted && wanted > todayStr ? wanted : todayStr;
+    // Review23 round3: a variant wanted date compared raw against
+    // ISO today and could reset the schedule into the past/future.
+    const wanted = normalizeDateToISO(String(next.nextContributionDate || ''));
+    const todayIso = normalizeDateToISO(String(todayStr || '')) || todayStr;
+    reset.nextContributionDate = wanted && wanted > todayIso ? wanted : todayIso;
   }
   return reset;
 };
@@ -966,15 +1198,19 @@ export const invalidFinanceAccountMoneyField = (form: {
   nextContributionDate?: string;
 }): 'creditLimit' | 'annualInterestRate' | 'recurringContributionAmount'
   | 'initialBalance' | 'nextContributionDate' | null => {
-  if (form.type === 'credit' && (Number(form.creditLimit) || 0) < 0) return 'creditLimit';
-  if (form.type === 'investment' && (Number(form.annualInterestRate) || 0) < 0) return 'annualInterestRate';
-  if (form.type === 'investment' && form.initialBalance !== undefined
-    && (Number(form.initialBalance) || 0) < 0) return 'initialBalance';
-  if (form.type === 'investment' && form.recurringContributionEnabled
-    && !((Number(form.recurringContributionAmount) || 0) > 0)) return 'recurringContributionAmount';
-  if (form.type === 'investment' && form.recurringContributionEnabled
+  // Team14: Infinity (typed 1e999) passed every `< 0` check and was
+  // silently sanitized to 0/undefined on save — block it by name.
+  if (normToken(form.type) === 'credit' && form.creditLimit !== undefined
+    && (!Number.isFinite(parseFinanceTransactionAmount(form.creditLimit)) || moneyNum(form.creditLimit) < 0)) return 'creditLimit';
+  if (normToken(form.type) === 'investment' && form.annualInterestRate !== undefined
+    && (!Number.isFinite(parseFinanceTransactionAmount(form.annualInterestRate)) || moneyNum(form.annualInterestRate) < 0)) return 'annualInterestRate';
+  if (normToken(form.type) === 'investment' && form.initialBalance !== undefined
+    && (!Number.isFinite(parseFinanceTransactionAmount(form.initialBalance)) || moneyNum(form.initialBalance) < 0)) return 'initialBalance';
+  if (normToken(form.type) === 'investment' && form.recurringContributionEnabled
+    && !(Number.isFinite(parseFinanceTransactionAmount(form.recurringContributionAmount)) && moneyNum(form.recurringContributionAmount) > 0)) return 'recurringContributionAmount';
+  if (normToken(form.type) === 'investment' && form.recurringContributionEnabled
     && form.nextContributionDate !== undefined
-    && !normalizeDateToISO(String(form.nextContributionDate || '').substring(0, 10))) {
+    && !normalizeDateToISO(String(form.nextContributionDate || ''))) {
     return 'nextContributionDate';
   }
   return null;
@@ -991,9 +1227,12 @@ export const investmentCapitalEventAffectsMintedReturns = (
   account: { type?: string; lastCompoundedDate?: string } | null | undefined,
   dateStr: string | undefined | null
 ): boolean => {
-  if (!account || account.type !== 'investment' || !account.lastCompoundedDate) return false;
-  const date = String(dateStr || '').substring(0, 10);
-  return !!date && date <= String(account.lastCompoundedDate).substring(0, 10);
+  if (!account || normToken(account.type) !== 'investment' || !account.lastCompoundedDate) return false;
+  // Review23 round3: variant dates compared raw — a backdated event
+  // inside a minted period slipped past the warning.
+  const date = normalizeDateToISO(String(dateStr || ''));
+  const last = normalizeDateToISO(String(account.lastCompoundedDate));
+  return !!date && !!last && date <= last;
 };
 
 /**
@@ -1003,7 +1242,7 @@ export const investmentCapitalEventAffectsMintedReturns = (
  */
 export const installmentStatusForRemaining = (
   remainingAmount: number
-): 'active' | 'completed' => (Number(remainingAmount) || 0) > 0 ? 'active' : 'completed';
+): 'active' | 'completed' => moneyNum(remainingAmount) > 0 ? 'active' : 'completed';
 
 export const calculateAccountPerformance = (
   accountId: string,
@@ -1018,7 +1257,7 @@ export const calculateAccountPerformance = (
   const monthPrefix = `${cairoNow.getFullYear()}-${String(cairoNow.getMonth() + 1).padStart(2, '0')}`;
 
   const accountTxs = dedupeInvestmentPeriodTransactions(transactions).filter(
-    tx => !tx.deleted && (tx.accountId === accountId || tx.toAccountId === accountId)
+    tx => !isDeletedFinanceRecord(tx) && (tx.accountId === accountId || tx.toAccountId === accountId)
   ); // R20-finance3
 
   let todayChange = 0;
@@ -1027,9 +1266,12 @@ export const calculateAccountPerformance = (
   for (const tx of accountTxs) {
     if (!tx.date) continue;
     
-    // Parse using string prefixes (safe, avoids timezone shift bugs)
-    const isToday = tx.date.startsWith(todayPrefix);
-    const isThisMonth = tx.date.startsWith(monthPrefix);
+    // Review23 round3: variant/zoned tx dates never matched the ISO
+    // prefixes — today's/month's change silently dropped them
+    // (calculateTodaysIncome already normalized; this did not).
+    const txIso = normalizeDateToISO(String(tx.date));
+    const isToday = txIso === todayPrefix;
+    const isThisMonth = txIso.startsWith(monthPrefix);
     
     // N9-F12: one sign rule — route the per-account effect through
     // getSignedTransactionAmount (G5 credit mirroring). A transfer TO a
@@ -1056,8 +1298,17 @@ export const calculateAccountPerformance = (
  * callers' own deleted checks keep working; first live row wins. */
 export const dedupeInvestmentPeriodTransactions = (transactions: FinanceTransaction[]): FinanceTransaction[] => {
   const seen = new Set<string>();
+  // Review23 round6: same-id duplicate rows double-counted today's
+  // income / account performance through this helper too.
+  const seenIds = new Set<string>();
   return (transactions || []).filter(tx => {
-    if (!tx || tx.deleted || !tx.investmentPeriodKey) return true;
+    if (!tx || isDeletedFinanceRecord(tx)) return true;
+    if (tx.id) {
+      const txId = String(tx.id).trim(); // R23R24 padded sync id is same row
+      if (seenIds.has(txId)) return false;
+      seenIds.add(txId);
+    }
+    if (!tx.investmentPeriodKey) return true;
     if (seen.has(tx.investmentPeriodKey)) return false;
     seen.add(tx.investmentPeriodKey);
     return true;
@@ -1069,7 +1320,7 @@ export const dedupeInvestmentPeriodTransactions = (transactions: FinanceTransact
  * first paidDate. History entries {date, amount} record each actual
  * collection; legacy records seed from their prior paid amount/date. */
 export interface PaymentHistoryEntry { date: string; amount: number }
-const roundMoney2 = (v: number): number => Math.round((Number(v) || 0) * 100) / 100;
+const roundMoney2 = (v: number): number => Math.round(moneyNum(v) * 100) / 100;
 /** R20P2-2: reconcile a collection history to the record's actual
  * collected total. History drifted from amountPaid after refunds /
  * reductions / legacy partials with no paidDate, so gains counted
@@ -1085,8 +1336,8 @@ export const reconcilePaymentHistoryEntries = (
   const total = Math.max(0, roundMoney2(totalCollected));
   if (total <= 0) return [];
   const clean: PaymentHistoryEntry[] = (Array.isArray(entries) ? entries : [])
-    .filter((h: any) => h && typeof h.date === 'string' && h.date && Number(h.amount) > 0)
-    .map((h: any) => ({ date: String(h.date).substring(0, 10), amount: roundMoney2(Number(h.amount)) }))
+    .filter((h: any) => h && typeof h.date === 'string' && h.date && moneyNum(h.amount) > 0)
+    .map((h: any) => ({ date: normalizeDateToISO(String(h.date)) || String(h.date).substring(0, 10), amount: roundMoney2(h.amount) })) // Review23r2: zoned/DD.MM history dates
     .filter(h => h.amount > 0);
   let sum = roundMoney2(clean.reduce((acc, e) => acc + e.amount, 0));
   if (sum > total) {
@@ -1102,7 +1353,7 @@ export const reconcilePaymentHistoryEntries = (
   }
   if (sum < total) {
     const shortfall = roundMoney2(total - sum);
-    const seedDate = (fallbackDate && String(fallbackDate).substring(0, 10)) || clean[0]?.date || '';
+    const seedDate = (fallbackDate && (normalizeDateToISO(String(fallbackDate)) || String(fallbackDate).substring(0, 10))) || clean[0]?.date || '';
     if (seedDate) {
       const idx = clean.findIndex(e => e.date === seedDate);
       if (idx >= 0) clean[idx] = { ...clean[idx], amount: roundMoney2(clean[idx].amount + shortfall) };
@@ -1119,13 +1370,24 @@ export const appendPaymentHistory = (
   delta: number,
   date: string
 ): PaymentHistoryEntry[] => {
-  const fallback = String((record as any)?.paidDate || (record as any)?.dueDate || (record as any)?.createdAt || date || '').substring(0, 10);
+  const fallbackRaw = String((record as any)?.paidDate || (record as any)?.dueDate || (record as any)?.createdAt || date || '');
+  const fallback = normalizeDateToISO(fallbackRaw) || fallbackRaw.substring(0, 10);
   // Reconcile what was collected BEFORE this delta to prevPaid first:
   // a legacy partial without paidDate seeds on due/created date, and
   // a stale over-long history (unrecorded refund) is trimmed — the
   // delta then lands on a history that sums to prevPaid + delta.
+  // Review23 round6: non-finite prevPaid/delta minted Infinity
+  // history entries that poisoned gains.
+  prevPaid = moneyNum(prevPaid);
+  delta = moneyNum(delta);
   const history = reconcilePaymentHistoryEntries((record as any)?.paymentHistory, prevPaid, fallback);
-  if (delta > 0 && date) history.push({ date: date.substring(0, 10), amount: roundMoney2(delta) });
+  // Team7 2026-12-21: a dateless delta vanished from history, so
+  // gains under-counted the collection. Seed it on the fallback date.
+  if (delta > 0) {
+    const seed = (date && (normalizeDateToISO(date) || date.substring(0, 10))) || fallback;
+    if (seed) history.push({ date: seed, amount: roundMoney2(delta) });
+    else return reconcilePaymentHistoryEntries(history, Math.max(0, roundMoney2(prevPaid + delta)), fallback);
+  }
   if (delta < 0) return reconcilePaymentHistoryEntries(history, Math.max(0, roundMoney2(prevPaid + delta)), fallback);
   return history;
 };
@@ -1136,7 +1398,16 @@ export const calculateTodaysIncome = (transactions: FinanceTransaction[], accoun
   const todayPrefix = `${cairoNow.getFullYear()}-${String(cairoNow.getMonth() + 1).padStart(2, '0')}-${String(cairoNow.getDate()).padStart(2, '0')}`;
 
   let todayIncome = 0;
+  // R30: duplicate transaction rows (same padded id, sync echo)
+  // double-counted today's income — the balance dedupes by id,
+  // this headline did not.
+  const seenTxIds = new Set<string>();
   for (const tx of dedupeInvestmentPeriodTransactions(transactions)) { // R20-finance3
+    if (tx && !isDeletedFinanceRecord(tx) && String(tx.id ?? '').trim()) {
+      const txId = String(tx.id).trim();
+      if (seenTxIds.has(txId)) continue;
+      seenTxIds.add(txId);
+    }
     // R20P2-9: an orphan transaction (no account, or an account that
     // no longer exists) is ghost income — it appears in no balance,
     // so it must not inflate the headline either.
@@ -1145,10 +1416,13 @@ export const calculateTodaysIncome = (transactions: FinanceTransaction[], accoun
     // #4: with accounts known, only EGP income counts toward the EGP
     // headline — a USD account's income is not pounds.
     if (accounts && transactionCurrency(tx, accounts) !== 'EGP') continue;
-    if (!tx.deleted && tx.date && tx.date.startsWith(todayPrefix)) {
-      if (tx.type === 'income' || tx.type === 'investment_return') {
+    // Team14: a zoned ISO date (2026-12-20T23:30:00Z = 21 Dec Cairo)
+    // must bucket on its Cairo calendar day, not its UTC prefix.
+    if (!isDeletedFinanceRecord(tx) && tx.date && normalizeDateToISO(String(tx.date)) === todayPrefix) {
+      if (normToken(tx.type) === 'income' || normToken(tx.type) === 'investment_return') {
         // FIX165 (team04 P3): string amounts must add, never concatenate.
-        todayIncome += Number(tx.amount) || 0;
+        const amt = parseFinanceTransactionAmount(tx.amount);
+        todayIncome += Number.isFinite(amt) ? amt : 0;
       }
     }
   }
@@ -1164,18 +1438,28 @@ export const shouldSettlePendingCycleRecord = (
   record: PaymentRecord,
   paidCycle: { studentId: string; groupId?: string; lessonIds?: string[]; lessonDates?: string[] }
 ): boolean => {
-  if (record.studentId !== paidCycle.studentId) return false;
-  const st = String(record.status || '');
+  // R30: padded student/lesson ids never settled the pending
+  // record (debt stayed after payment); a deleted record settled.
+  if (!record || isDeletedFinanceRecord(record)) return false;
+  if (String(record.studentId ?? '').trim() !== String(paidCycle.studentId ?? '').trim()
+    || !String(record.studentId ?? '').trim()) return false;
+  const st = normToken(record.status); // round15: capitalised Pending never settled
   if (st !== 'not_yet' && st !== 'pending' && st !== 'unpaid') return false;
 
   const targetIds = new Set(
-    (paidCycle.lessonIds || []).filter(id => typeof id === 'string' && !id.startsWith('virtual_'))
+    (Array.isArray(paidCycle.lessonIds) ? paidCycle.lessonIds : [])
+      .map(id => String(id ?? '').trim())
+      .filter(id => id && !id.startsWith('virtual_'))
   );
   if (targetIds.size === 0) return false;
 
   const recordRealIds = [
-    ...((record.lessonIds || []).filter(id => typeof id === 'string' && !id.startsWith('virtual_'))),
-    ...(record.lessonId && !record.lessonId.startsWith('virtual_') ? [record.lessonId] : [])
+    ...((Array.isArray(record.lessonIds) ? record.lessonIds : [])
+      .map(id => String(id ?? '').trim())
+      .filter(id => id && !id.startsWith('virtual_'))),
+    ...(String(record.lessonId ?? '').trim()
+      && !String(record.lessonId).trim().startsWith('virtual_')
+      ? [String(record.lessonId).trim()] : [])
   ];
   if (recordRealIds.length === 0) return false;
 
@@ -1193,7 +1477,44 @@ export const recomputeInstallmentRemainingAmount = (
   downPayment: number,
   paidInstallments: number,
   installmentAmount: number
-): number => Math.max(0, Math.round(((Number(originalAmount) || 0) - (Number(downPayment) || 0) - (Number(paidInstallments) || 0) * (Number(installmentAmount) || 0)) * 100) / 100);
+): number => {
+  // Team7 2026-12-21: negative down-payment/paid-count/installment
+  // inflated the remainder above the original amount.
+  const original = Math.max(0, moneyNum(originalAmount));
+  const down = Math.min(original, Math.max(0, moneyNum(downPayment)));
+  const paidCount = Math.max(0, countNum(paidInstallments));
+  const per = Math.max(0, moneyNum(installmentAmount));
+  return Math.max(0, Math.round((original - down - paidCount * per) * 100) / 100);
+};
+
+/**
+ * The remainder every installment surface must read: the stored
+ * remainingAmount when recorded (clamped/rounded — a stored negative
+ * or sub-cent remainder kept a settled plan 'active' and payable for
+ * 0), otherwise recomputed WITH the down payment. The inline
+ * fallbacks in FinanceInstallments/Dashboard/View omitted the down
+ * payment, so a legacy plan with no remainingAmount billed the down
+ * payment a second time. Pure.
+ */
+export const resolveInstallmentRemainingAmount = (
+  inst: Pick<FinanceInstallment, 'remainingAmount' | 'originalAmount' | 'downPayment' | 'paidInstallments' | 'installmentAmount'>
+): number => {
+  if (inst && inst.remainingAmount !== undefined && inst.remainingAmount !== null
+    && (typeof inst.remainingAmount === 'number' || typeof inst.remainingAmount === 'string')) {
+    const stored = Math.max(0, Math.round(moneyNum(inst.remainingAmount) * 100) / 100);
+    // B1 2026-12-21: a stale/synced stored remainder above the plan
+    // total (original - down) billed money that never existed.
+    const original = Math.max(0, moneyNum(inst.originalAmount));
+    if (original > 0) {
+      const cap = Math.max(0, Math.round((original - Math.min(original, Math.max(0, moneyNum(inst.downPayment)))) * 100) / 100);
+      return Math.min(stored, cap);
+    }
+    return stored;
+  }
+  return recomputeInstallmentRemainingAmount(
+    inst?.originalAmount, inst?.downPayment, inst?.paidInstallments, inst?.installmentAmount
+  );
+};
 
 /**
  * F16 (fourth-pass 2026-12-07): what one installment payment books. The
@@ -1209,7 +1530,10 @@ export const investmentPeriodKeyFor = (
   accountId: string,
   kind: 'contribution' | 'return',
   dateStr: string
-): string => `${accountId}:${kind}:${String(dateStr || '').substring(0, 10)}`;
+  // Review23 round3: the same period day in variant format
+  // ("21.12.2026" vs "2026-12-21") minted two different keys, so
+  // dedupe missed and the period generated twice.
+): string => `${accountId}:${kind}:${normalizeDateToISO(String(dateStr || '')) || String(dateStr || '').substring(0, 10)}`;
 
 /** Review16 #1: the already-generated tx for a period, if any. Legacy
  * records carry no key, so fall back to account+type+note+date. Pure. */
@@ -1220,13 +1544,13 @@ export const findInvestmentPeriodTx = (
   dateStr: string
 ): FinanceTransaction | undefined => {
   const key = investmentPeriodKeyFor(accountId, kind, dateStr);
-  const day = String(dateStr || '').substring(0, 10);
-  return (transactions || []).find(tx => tx && !tx.deleted && tx.accountId === accountId && (
+  const day = normalizeDateToISO(String(dateStr || '')) || String(dateStr || '').substring(0, 10);
+  return (transactions || []).find(tx => tx && !isDeletedFinanceRecord(tx) && tx.accountId === accountId && (
     tx.investmentPeriodKey === key ||
-    (!tx.investmentPeriodKey && String(tx.date || '').substring(0, 10) === day && (
+    (!tx.investmentPeriodKey && normalizeDateToISO(String(tx.date || '')) === day && (
       kind === 'return'
-        ? tx.type === 'investment_return'
-        : tx.type === 'adjustment' && tx.note === 'Recurring Contribution'
+        ? normToken(tx.type) === 'investment_return'
+        : normToken(tx.type) === 'adjustment' && tx.note === 'Recurring Contribution'
     ))
   ));
 };
@@ -1236,7 +1560,11 @@ export const findInvestmentPeriodTx = (
 export const sortTransactionsByDateDesc = <T extends { date?: string; createdAt?: string }>(
   transactions: T[]
 ): T[] => [...(transactions || [])].sort((a, b) => {
-  const byDate = String(b?.date || '').substring(0, 10).localeCompare(String(a?.date || '').substring(0, 10));
+  // Review23 round3: variant/zoned dates sorted by raw prefix — a
+  // December variant row sank below November ISO rows.
+  const dayOf = (t?: { date?: string }) =>
+    normalizeDateToISO(String(t?.date || '')) || String(t?.date || '').substring(0, 10);
+  const byDate = dayOf(b).localeCompare(dayOf(a));
   if (byDate !== 0) return byDate;
   return String(b?.createdAt || '').localeCompare(String(a?.createdAt || ''));
 });
@@ -1249,10 +1577,15 @@ export const resolveInstallmentStatusAfterEdit = (
   paidInstallments: number,
   totalInstallments: number,
   remainingAmount: number
-): 'active' | 'completed' =>
-  (Number(totalInstallments) || 0) <= (Number(paidInstallments) || 0) || (Number(remainingAmount) || 0) <= 0
+): 'active' | 'completed' => {
+  // Team7 2026-12-21: remaining debt is never 'completed' — count
+  // edited to 0 (or below paid) hid a live remainder with no pay
+  // button, contradicting installmentStatusForRemaining.
+  if (moneyNum(remainingAmount) > 0) return 'active';
+  return countNum(totalInstallments) <= countNum(paidInstallments)
     ? 'completed'
     : 'active';
+};
 
 /** Review16 #26: a transaction save is valid only with a real calendar
  * date and LIVE account(s) — editing a tx whose account was deleted
@@ -1268,7 +1601,10 @@ export const isValidFinanceTransactionInput = (
   if (parsed.getFullYear() !== Number(m[1]) || parsed.getMonth() !== Number(m[2]) - 1 || parsed.getDate() !== Number(m[3])) return false;
   const live = new Set(liveAccountIds || []);
   if (!input.accountId || !live.has(input.accountId)) return false;
-  if (input.type === 'transfer' && (!input.toAccountId || !live.has(input.toAccountId))) return false;
+  // Review23 round13: the shared guard let a self-transfer through
+  // (only the modal blocked it separately).
+  if (normToken(input.type) === 'transfer' && (!input.toAccountId || !live.has(input.toAccountId)
+    || input.toAccountId === input.accountId)) return false;
   return true;
 };
 
@@ -1277,8 +1613,12 @@ export const installmentBookAmount = (
   remainingAmount: number,
   isLast: boolean
 ): number => {
-  const rem = Math.max(0, Number(remainingAmount) || 0);
-  const per = Math.max(0, Number(installmentAmount) || 0);
+  const rem = Math.max(0, moneyNum(remainingAmount));
+  const per = Math.max(0, moneyNum(installmentAmount));
+  // Team14: a legacy plan with installmentAmount 0/negative and debt
+  // left booked 0 per tap while paidInstallments kept rising and the
+  // remainder never moved — settle the remainder instead.
+  if (per <= 0) return Math.round(rem * 100) / 100;
   return Math.round((isLast ? rem : Math.min(per, rem)) * 100) / 100;
 };
 
@@ -1296,8 +1636,24 @@ export const calculateStudentDueBannerTotals = (
   dueCycles: { id: string; studentId?: string; existingPaymentRecordId?: string; amountDue?: number; lessonIds?: string[] }[],
   payments: PaymentRecord[]
 ): { totalStudentsNeedingPayment: number; totalAmountDueFromStudents: number } => {
-  const safeCycles = Array.isArray(dueCycles) ? dueCycles : [];
-  const safePayments = Array.isArray(payments) ? payments : [];
+  // Review23 round8: duplicate rows (same id, sync echo) counted
+  // twice in the banner when they carried no lesson ids to prorate
+  // by — gains (round5), the ledger (round6) and unpaid singles
+  // already dedupe by id; the banner did not. First live row wins.
+  const seenBannerCycleIds = new Set<string>();
+  const safeCycles = (Array.isArray(dueCycles) ? dueCycles : []).filter(cycle => {
+    if (!cycle?.id) return Boolean(cycle);
+    if (seenBannerCycleIds.has(cycle.id)) return false;
+    seenBannerCycleIds.add(cycle.id);
+    return true;
+  });
+  const seenBannerPaymentIds = new Set<string>();
+  const safePayments = (Array.isArray(payments) ? payments : []).filter(p => {
+    if (!p || isDeletedFinanceRecord(p) || !p.id) return true;
+    if (seenBannerPaymentIds.has(p.id)) return false;
+    seenBannerPaymentIds.add(p.id);
+    return true;
+  });
 
   const coveredRecordIds = new Set<string>();
   for (const cycle of safeCycles) {
@@ -1321,8 +1677,8 @@ export const calculateStudentDueBannerTotals = (
     ids.forEach(id => coveredLessonsByStudent.get(studentId)!.add(id));
   };
   for (const p of safePayments) {
-    if (!p || p.deleted) continue;
-    if (p.status === 'paid' || p.status === 'exempted' || p.paymentType === 'exemption') {
+    if (!p || isDeletedFinanceRecord(p)) continue;
+    if (normToken(p.status) === 'paid' || normToken(p.status) === 'exempted' || normToken(p.paymentType) === 'exemption') { // round16
       coverLessons(p.studentId, realIdsOf(p));
     }
   }
@@ -1356,14 +1712,23 @@ export const calculateStudentDueBannerTotals = (
     const share = proratedShare(
       sid,
       (cycle.lessonIds || []).filter(id => id && !id.startsWith('virtual_')),
-      Math.max(0, Number(cycle.amountDue) || 0)
+      Math.max(0, moneyNum(cycle.amountDue))
     );
     cycleTotal += share;
     if (share > 0) positiveCycleStudentIds.push(sid || `cycle:${cycle.id}`);
   }
 
+  // B1 2026-12-21: negative/non-finite paid or discount (corrupt or
+  // synced rows) must never inflate debt above the gross amountDue.
+  const bannerNet = (p: PaymentRecord): number => {
+    const legacyRec = p as PaymentRecord & { amount?: number; paidAmount?: number };
+    const due = Math.max(0, moneyNum(legacyRec.amountDue ?? legacyRec.amount));
+    const paid = Math.max(0, moneyNum(legacyRec.amountPaid ?? legacyRec.paidAmount));
+    const discount = Math.max(0, moneyNum(legacyRec.discountAmount));
+    return Math.max(0, Math.round((due - paid - discount) * 100) / 100);
+  };
   const standalonePendingList = safePayments.filter(p => {
-    const st = String(p.status || '');
+    const st = normToken(p.status); // round16
     // F18 (fourth-pass 2026-12-07): the live open statuses are 'due',
     // 'overdue', 'pending' and 'not_yet' — 'not_paid' is a status nothing
     // writes. A record in one of those states that no due cycle covers
@@ -1371,16 +1736,14 @@ export const calculateStudentDueBannerTotals = (
     // rows.) Only records with a positive net remainder count — a 0-due
     // pending record (fee not set) owes nothing and must not inflate the
     // student count.
-    if (p.deleted || !OPEN_BANNER_STATUSES.has(st) || coveredRecordIds.has(p.id)) return false;
-    if (p.paymentType === 'advance_payment' || p.paymentType === 'exemption') return false;
+    if (isDeletedFinanceRecord(p) || !OPEN_BANNER_STATUSES.has(st) || coveredRecordIds.has(p.id)) return false;
+    if (normToken(p.paymentType) === 'advance_payment' || normToken(p.paymentType) === 'exemption') return false; // round16
     const realIds = realIdsOf(p);
     // Advance-remainder credit for a future cycle is not a debt yet.
-    if ((st === 'not_yet' || st === 'pending') && realIds.length === 0 && (p.lessonDates || []).length === 0 && (Number(p.amountPaid) || 0) > 0) return false;
+    if ((st === 'not_yet' || st === 'pending') && realIds.length === 0 && (p.lessonDates || []).length === 0 && moneyNum(p.amountPaid) > 0) return false;
     const covered = p.studentId ? coveredLessonsByStudent.get(p.studentId) : undefined;
     if (realIds.length > 0 && covered && realIds.every(id => covered.has(id))) return false;
-    const legacyRec = p as PaymentRecord & { amount?: number; paidAmount?: number };
-    const net = Math.max(0, Math.round(((Number(legacyRec.amountDue ?? legacyRec.amount ?? 0) || 0) - (Number(legacyRec.amountPaid ?? legacyRec.paidAmount ?? 0) || 0) - (Number(legacyRec.discountAmount ?? 0) || 0)) * 100) / 100);
-    return net > 0;
+    return bannerNet(p) > 0;
   });
 
   // Duplicate/partially-overlapping pending records: each contributes
@@ -1389,11 +1752,7 @@ export const calculateStudentDueBannerTotals = (
   const dedupedStandalonePendingList: PaymentRecord[] = [];
   let pendingTotal = 0;
   for (const p of standalonePendingList) {
-    const legacyRec = p as PaymentRecord & { amount?: number; paidAmount?: number };
-    const due = Number(legacyRec.amountDue ?? legacyRec.amount ?? 0) || 0;
-    const paid = Number(legacyRec.amountPaid ?? legacyRec.paidAmount ?? 0) || 0;
-    const discount = Number(legacyRec.discountAmount ?? 0) || 0;
-    const computed = Math.max(0, Math.round((due - paid - discount) * 100) / 100);
+    const computed = bannerNet(p);
     const share = proratedShare(p.studentId, realIdsOf(p), computed);
     if (share <= 0) continue;
     dedupedStandalonePendingList.push(p);
@@ -1440,11 +1799,14 @@ export const applyFullPaymentsUpdate = (
  */
 export const splitPaymentAcrossLessons = (amountPaid: number, count: number): number[] => {
   const round2 = (v: number) => Math.round(v * 100) / 100;
-  const safeTotal = round2(Number(amountPaid) || 0);
-  if (!Number.isFinite(count) || count <= 1) {
+  // Review23 round3: an Infinity total split into Infinity/NaN
+  // shares; a corrupt huge count built a billion-entry array.
+  const safeTotal = round2(moneyNum(amountPaid));
+  const countRaw = countNum(count);
+  if (!Number.isFinite(countRaw) || countRaw <= 1) {
     return [safeTotal];
   }
-  const n = Math.floor(count);
+  const n = Math.min(10000, Math.floor(countRaw));
   const isIntegerTotal = Number.isInteger(safeTotal);
   const baseShare = isIntegerTotal
     ? Math.floor(safeTotal / n)
@@ -1479,19 +1841,45 @@ export const computeStudentPaymentGains = (
   weeklyTotal: number;
   monthlyTotal: number;
 } => {
-  const collected = (payments || []).filter(p =>
-    p && !p.deleted
+  todayStr = normalizeDateToISO(todayStr) || todayStr;
+  // Review23 round5: duplicate payment rows (same id, sync overlap)
+  // double-counted daily/weekly/monthly gains — every other money
+  // surface dedupes by id (deduplicatePaymentsList at ingress, the
+  // banner by lesson ids). First row wins, like the lesson dedupe.
+  const seenPaymentIds = new Set<string>();
+  const collected = (payments || []).filter(p => {
+    if (p && p.id) {
+      const pid = String(p.id).trim(); // R23R24 padded sync id is same row
+      if (seenPaymentIds.has(pid)) return false;
+      seenPaymentIds.add(pid);
+    }
+    return p && !isDeletedFinanceRecord(p)
     // Review21: cash collected on a due/overdue/unpaid record is a
     // partial collection mislabelled by status — it counts like
-    // 'partial'. pending/not_yet stay out (future-cycle credit).
-    && (p.status === 'paid' || p.status === 'partial' || p.status === 'due'
-      || String(p.status || '') === 'overdue' || String(p.status || '') === 'unpaid'
-      || p.status === 'not_paid')
-    && p.paymentType !== 'exemption' && p.paymentType !== 'refund'
-    && (Number(p.amountPaid) || 0) > 0
-  );
+    // 'partial'. pending/not_yet stay out (future-cycle credit) —
+    // EXCEPT the orphan advance-remainder shape (Review23 round7):
+    // pending, advanceAmount > 0, no lessons. That record IS cash
+    // already received (the sub-lesson remainder of an advance, or
+    // the whole excess when no price is recorded yet); excluding it
+    // made gains total less than the cash taken that day, while the
+    // sibling advance record from the same payment counted. A plain
+    // pending debt record (lessons attached / no advanceAmount)
+    // still stays out, so no debt duplicate double-counts.
+    && (normToken(p.status) === 'paid' || normToken(p.status) === 'partial' || normToken(p.status) === 'due' // round16
+      || normToken(p.status) === 'overdue' || normToken(p.status) === 'unpaid'
+      || normToken(p.status) === 'not_paid'
+      || (normToken(p.status) === 'pending' && moneyNum((p as any).advanceAmount) > 0
+        && ![...(p.lessonIds || []), ...(p.lessonId ? [p.lessonId] : [])]
+          .some(id => id && !String(id).startsWith('virtual_'))))
+    && normToken(p.paymentType) !== 'exemption' && normToken(p.paymentType) !== 'refund' // round16
+    // Review23 round4: Infinity amountPaid made daily/weekly/monthly
+    // gains Infinity (round3 guarded the banner/balance surfaces).
+    && moneyNum(p.amountPaid) > 0;
+  });
   const dateOf = (p: PaymentRecord): string =>
-    normalizeDateToISO(String(p.paidDate || p.dueDate || '').substring(0, 10)) || '';
+    // Review23r2: substring(0,10) before normalize dropped the zone of a
+    // zoned ISO paidDate — a Cairo-evening collection bucketed a day early.
+    normalizeDateToISO(String(p.paidDate || p.dueDate || '')) || '';
   // R20-finance2: bucket each collection on ITS day when history
   // exists; legacy records keep the single-paidDate behaviour.
   const entriesOf = (p: PaymentRecord): PaymentHistoryEntry[] => {
@@ -1499,10 +1887,10 @@ export const computeStudentPaymentGains = (
     // amountPaid so a drifted history cannot inflate/deflate gains.
     const h = (p as any).paymentHistory;
     const normalized = (Array.isArray(h) ? h : [])
-      .filter((e: any) => e && Number(e.amount) > 0 && normalizeDateToISO(String(e.date || '').substring(0, 10)))
-      .map((e: any) => ({ date: normalizeDateToISO(String(e.date).substring(0, 10)), amount: Number(e.amount) }));
-    const reconciled = reconcilePaymentHistoryEntries(normalized, Number(p.amountPaid) || 0, dateOf(p));
-    return reconciled.length > 0 ? reconciled : [{ date: dateOf(p), amount: Number(p.amountPaid) || 0 }];
+      .filter((e: any) => e && moneyNum(e.amount) > 0 && normalizeDateToISO(String(e.date || '')))
+      .map((e: any) => ({ date: normalizeDateToISO(String(e.date)), amount: moneyNum(e.amount) }));
+    const reconciled = reconcilePaymentHistoryEntries(normalized, moneyNum(p.amountPaid), dateOf(p));
+    return reconciled.length > 0 ? reconciled : [{ date: dateOf(p), amount: moneyNum(p.amountPaid) }];
   };
   const inDaily = (p: PaymentRecord) => entriesOf(p).some(e => e.date === todayStr);
   const inWeekly = (p: PaymentRecord) => entriesOf(p).some(e => {

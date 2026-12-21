@@ -3,9 +3,45 @@ import { useApp } from '../../context/AppContext';
 import { Plus, Repeat, CalendarCheck, CheckCircle2, MoreVertical, Edit2, Trash2, CalendarDays, Wallet, AlertCircle, TrendingUp, TrendingDown, Bell } from 'lucide-react';
 import { FinanceRecurring as FinanceRecurringType } from '../../types';
 import { AddFinanceRecurringModal } from './modals/AddFinanceRecurringModal';
-import { parseLocalDate, formatLocalDate, fmtDate, fmtDateTime } from '../../utils/timeUtils';
-import { calendarDayDiff, resolveFinanceAccountId, accountCurrencyOf, groupAmountsByCurrency } from '../../services/financeService';
+import { parseLocalDate, formatLocalDate, fmtDate, fmtDateTime, normalizeDateToISO } from '../../utils/timeUtils';
+import { calendarDayDiff, resolveFinanceAccountId, accountCurrencyOf, groupAmountsByCurrency, isFinanceRecurringActive, financeRecurringType, isFinanceRecurringEnded } from '../../services/financeService';
 import { inAppConfirm } from '../../shared/inAppDialog';
+
+// Review23 round21: variant stored tokens / flag spellings / boolean
+// money must read as canonical (boolean is not 1 EGP).
+const TOK35: Record<string, string> = { 'مدفوع': 'paid', 'معلق': 'pending', 'جزئي': 'partial', 'معفي': 'exempted', 'معفى': 'exempted', 'إعفاء': 'exemption', 'غير مدفوع': 'not_paid', 'مكتملة': 'completed', 'مكتمل': 'completed', 'ملغاة': 'cancelled', 'ملغية': 'cancelled', 'مجدولة': 'scheduled', 'جارية': 'in_progress', 'حاضر': 'present', 'غائب': 'absent', 'متأخر': 'late', 'أونلاين': 'online', 'اونلاين': 'online', 'حضوري': 'offline', 'محذوف': 'deleted', 'مؤرشف': 'archived', 'مصروف': 'expense', 'مصروفات': 'expense', 'دخل': 'income', 'تحويل': 'transfer', 'نقدي': 'cash', 'كاش': 'cash', 'بنك': 'bank', 'محفظة': 'wallet', 'استثمار': 'investment', 'شهري': 'monthly', 'أسبوعي': 'weekly', 'سنوي': 'yearly', 'يومي': 'daily', 'باقة': 'package', 'بالحصة': 'per_lesson', canceled: 'cancelled' };
+const normTok21 = (v: unknown): string => { const t = typeof v === 'string' ? v.trim().toLowerCase() : ''; return TOK35[t] || t; }; // R35 Arabic/synonym tokens
+const boolish21 = (v: unknown): boolean => v === true || v === 1
+  || (typeof v === 'string' && ['true', 'yes', 'on', 'y', '1', 'نعم'].includes(v.trim().toLowerCase()));
+const stamp21 = (v: unknown): boolean => (typeof v === 'number' && Number.isFinite(v) && v > 0)
+  || (typeof v === 'string' && v.trim() !== '' && !['0', 'false', 'null', 'no', 'لا'].includes(v.trim().toLowerCase()));
+// R32: ONE gone-row reading — raw/boolish .deleted alone hid live
+// deleted:'false' rows and let isDeleted/deletedAt/archivedAt/
+// Arabic-status tombstones bill, count and export.
+const isGone21 = (x: any): boolean => !!x && (boolish21(x.deleted) || boolish21(x.isDeleted)
+  || stamp21(x.deletedAt) || stamp21(x.archivedAt)
+  || ['deleted', 'archived', 'محذوف', 'مؤرشف'].includes(normTok21(x.status))
+  || boolish21(x.archived) || boolish21(x.isArchived));
+const isArchived21 = (x: any): boolean => !!x
+  && (['archived', 'مؤرشف'].includes(normTok21(x.status)) || boolish21(x.archived) || boolish21(x.isArchived) || stamp21(x.archivedAt));
+const isActive21 = (v: unknown): boolean =>
+  !(v === false || v === 0
+    || (typeof v === 'string' && ['false', 'no', 'off', 'n', '0'].includes(v.trim().toLowerCase())));
+const money21 = (v: unknown): number => {
+  // R32: Arabic-Indic/grouped/currency money is real; boolean is 0.
+  if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+  if (typeof v !== 'string') return 0;
+  const t = v.replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+    .replace(/٬/g, ',').replace(/٫/g, '.').replace(/[\s\u00a0\u202f]/g, '')
+    .replace(/(EGP|LE|جنيه|ج\.?م\.?)/gi, '');
+  if (!t) return 0;
+  const norm = /^[-+]?\d{1,3}(,\d{3})+(\.\d+)?$/.test(t) ? t.replace(/,/g, '')
+    : /^[-+]?\d+,\d{1,2}$/.test(t) ? t.replace(',', '.') : t.replace(/,/g, '');
+  const n = Number(norm);
+  return Number.isFinite(n) ? n : 0;
+};
+
 
 export interface RecurringCatchUpResult {
   /** First due date after today (the schedule's new nextDueDate). */
@@ -35,24 +71,42 @@ export const computeRecurringCatchUp = (
   anchorDay?: number
 ): RecurringCatchUpResult => {
   const baseDate = parseLocalDate(baseDueStr);
+  // Team14: an unparseable base/today used to mint 'NaN-NaN-NaN' as
+  // nextDueDate, permanently breaking the schedule. Keep the base.
+  // Review23 round5: keeping a JUNK base ("junk") persisted it as the
+  // bill's nextDueDate on manual pay — the schedule stayed broken
+  // forever. A variant base normalizes to ISO; junk becomes '' (no
+  // due date, the not-yet-due shape every reader handles). A junk
+  // today keeps the normalized base untouched.
+  const baseIso = normalizeDateToISO(String(baseDueStr || '')) || '';
+  if (Number.isNaN(baseDate.getTime()) || Number.isNaN(parseLocalDate(todayStr).getTime())) {
+    return { nextDueDate: baseIso, lastDueDate: baseIso, skippedPeriods: [] };
+  }
   const dayOfMonth = anchorDay && anchorDay >= 1 && anchorDay <= 31
     ? Math.floor(anchorDay)
     : baseDate.getDate();
   const todayMidnight = parseLocalDate(todayStr);
 
+  const freq21 = normTok21(frequency);
   const advanceOnce = (d: Date): Date => {
     const next = new Date(d);
-    if (frequency === 'daily') {
+    if (freq21 === 'daily') {
       next.setDate(next.getDate() + 1);
-    } else if (frequency === 'monthly') {
+    } else if (freq21 === 'monthly' || (freq21 !== 'weekly' && freq21 !== 'yearly')) {
+      // Integrator: dropped the redundant !== 'daily' (daily handled
+      // above; TS2367 no-overlap). Unknown legacy values still land
+      // in this monthly branch.
+      // R2-B 2026-12-21: an unknown/legacy frequency fell into the
+      // daily else-branch below, minting a skipped period (debt) for
+      // EVERY day overdue. Monthly is the legacy default elsewhere.
       const targetMonth = next.getMonth() + 1;
       const targetYear = next.getFullYear() + Math.floor(targetMonth / 12);
       const month = ((targetMonth % 12) + 12) % 12;
       const lastDay = new Date(targetYear, month + 1, 0).getDate();
       return new Date(targetYear, month, Math.min(dayOfMonth, lastDay));
-    } else if (frequency === 'weekly') {
+    } else if (freq21 === 'weekly') {
       next.setDate(next.getDate() + 7);
-    } else if (frequency === 'yearly') {
+    } else if (freq21 === 'yearly') {
       // F17 (fourth-pass 2026-12-07): clamp Feb 29 to Feb 28 in non-leap
       // years, anchored on the base day-of-month like the monthly branch
       // — bare setFullYear drifted the bill to Mar 1 forever.
@@ -70,26 +124,39 @@ export const computeRecurringCatchUp = (
   // the base date. The old loop only stepped past today, so an early
   // payment left nextDueDate unchanged and the bill came due again
   // on the same date as if never paid.
-  if (baseDate > todayMidnight) {
+  // Review23 round3: compare CALENDAR dates, not instants — daily/
+  // weekly setDate steps drift an hour across Egypt's DST change
+  // (midnight -> 01:00), so a nextDue of "today 01:00" compared
+  // greater than today-midnight and the catch-up stopped a day
+  // early, re-billing today as the next due date.
+  const todayIso = formatLocalDate(todayMidnight);
+  if (formatLocalDate(baseDate) > todayIso) {
     return { nextDueDate: formatLocalDate(advanceOnce(baseDate)), lastDueDate: formatLocalDate(baseDate), skippedPeriods: [] };
   }
 
   const overdueDates: string[] = [];
   let nextDue = new Date(baseDate);
   let steps = 0;
-  while (nextDue <= todayMidnight && steps < 1200) {
+  // Team14: the 1200 cap silently forgave every period past it (a
+  // daily bill ~3.3 years overdue) and reported a wrong lastDueDate.
+  // 12000 steps covers 32 years daily; each step is trivial date math.
+  while (formatLocalDate(nextDue) <= todayIso && steps < 12000) {
     overdueDates.push(formatLocalDate(nextDue));
     nextDue = advanceOnce(nextDue);
     steps++;
   }
-  if (nextDue <= todayMidnight) {
+  if (formatLocalDate(nextDue) <= todayIso) {
     nextDue = advanceOnce(todayMidnight);
   }
 
   return {
     nextDueDate: formatLocalDate(nextDue),
     lastDueDate: overdueDates[overdueDates.length - 1] || formatLocalDate(baseDate),
-    skippedPeriods: overdueDates.slice(0, -1).map(dueDate => ({ dueDate, amount }))
+    // R2-B: a corrupt amount stored NaN/negative skipped debt.
+    skippedPeriods: overdueDates.slice(0, -1).map(dueDate => ({
+      dueDate,
+      amount: Math.max(0, money21(amount)),
+    }))
   };
 };
 
@@ -105,17 +172,24 @@ export const computeRecurringCatchUp = (
 export const skippedPeriodsTotal = (
   rec: Pick<FinanceRecurringType, 'skippedPeriods'>
 ): number => Math.round(((rec?.skippedPeriods || []).reduce(
-  (sum, sp) => sum + (Number(sp?.amount) || 0), 0
+  // Review23 round3: a corrupt negative/Infinity skipped amount
+  // dragged the owed total below zero / to Infinity.
+  (sum, sp) => sum + Math.max(0, money21(sp?.amount)), 0
 )) * 100) / 100;
 
 export const isRecurringDue = (
-  rec: Pick<FinanceRecurringType, 'isActive' | 'nextDueDate' | 'startDate' | 'deleted'>,
+  rec: Pick<FinanceRecurringType, 'isActive' | 'nextDueDate' | 'startDate' | 'deleted' | 'endDate'>,
   todayStr: string
 ): boolean => {
-  if (!rec || rec.deleted || !rec.isActive) return false;
-  const dueStr = (rec.nextDueDate || rec.startDate || '').substring(0, 10);
+  // Team14: undefined isActive = active (one rule everywhere), and a
+  // period after endDate never comes due.
+  if (!isFinanceRecurringActive(rec) || isFinanceRecurringEnded(rec)) return false;
+  // Review23 round3: a variant stored due date ("28.11.2026") compared
+  // lexicographically against ISO today — overdue bills never came
+  // due, future ones ("05.01.2027") came due immediately.
+  const dueStr = normalizeDateToISO(String(rec.nextDueDate || rec.startDate || ''));
   if (!dueStr) return false;
-  return dueStr <= todayStr;
+  return dueStr <= (normalizeDateToISO(todayStr) || todayStr);
 };
 
 export const FinanceRecurring: React.FC = () => {
@@ -131,14 +205,15 @@ export const FinanceRecurring: React.FC = () => {
   // M40 (2026-12-06): double-tap guard — ids being paid right now.
   const payingRef = useRef(new Set<string>());
 
-  const activeRecurring = financeRecurring.filter(r => !r.deleted);
+  const activeRecurring = financeRecurring.filter(r => !isGone21(r));
 
   const handleMarkPaid = (rec: FinanceRecurringType) => {
     // M40 (2026-12-06): never pay an inactive recurring bill, and never
     // double-pay from a double tap. The freshest record is read from
     // state — the card's prop can be stale.
     const freshest = financeRecurring.find(r => r.id === rec.id) || rec;
-    if (!freshest.isActive) return;
+    if (!isFinanceRecurringActive(freshest) || isFinanceRecurringEnded(freshest)) return;
+    if (!(money21(freshest.amount) > 0)) return;
     if (payingRef.current.has(rec.id)) return;
     payingRef.current.add(rec.id);
     setTimeout(() => payingRef.current.delete(rec.id), 1500);
@@ -151,16 +226,18 @@ export const FinanceRecurring: React.FC = () => {
     if (!accId) return;
 
     const todayStr = formatLocalDate();
+    // Team14: book the FRESHEST terms — the card prop can predate an
+    // edit of amount/type/category/name made while the panel was open.
     addFinanceTransaction({
-      type: rec.type || 'expense',
-      amount: rec.amount,
+      type: financeRecurringType(freshest),
+      amount: money21(freshest.amount),
       accountId: accId,
-      categoryId: rec.categoryId,
+      categoryId: freshest.categoryId,
       date: todayStr,
       // N30 (third-pass 2026-12-07): real system marker — the transaction
       // list must not offer edit/delete on this tx.
       relatedRecurringId: rec.id,
-      note: rec.name + ' - ' + _t('دفع متكرر', 'Recurring Payment', 'Wiederkehrende Zahlung')
+      note: freshest.name + ' - ' + _t('دفع متكرر', 'Recurring Payment', 'Wiederkehrende Zahlung')
     });
 
     // Determine next due date based on frequency using local calendar math.
@@ -178,7 +255,7 @@ export const FinanceRecurring: React.FC = () => {
     const anchorDay = freshest.dueDayOfMonth && freshest.dueDayOfMonth >= 1 && freshest.dueDayOfMonth <= 31
       ? Math.floor(freshest.dueDayOfMonth)
       : parseLocalDate(baseDueStr).getDate();
-    const { nextDueDate, skippedPeriods } = computeRecurringCatchUp(baseDueStr, todayStr, rec.frequency, rec.amount, anchorDay);
+    const { nextDueDate, skippedPeriods } = computeRecurringCatchUp(baseDueStr, todayStr, freshest.frequency, money21(freshest.amount), anchorDay);
 
     updateFinanceRecurring(rec.id, {
       lastPaidDate: todayStr,
@@ -199,7 +276,13 @@ export const FinanceRecurring: React.FC = () => {
   // (resolved like handleMarkPaid) and drop it from the list.
   const handlePaySkippedPeriod = (rec: FinanceRecurringType) => {
     const freshest = financeRecurring.find(r => r.id === rec.id) || rec;
-    const skipped = [...(freshest.skippedPeriods || [])].sort((a, b) => String(a.dueDate).localeCompare(String(b.dueDate)));
+    if (isGone21(freshest)) return; // R32
+    // Review23 round5: variant dueDates sorted lexicographically —
+    // "01.12.2026" read older than "2026-11-01", so the wrong period
+    // was settled first. Chronological, like every other date sort.
+    const skipped = [...(freshest.skippedPeriods || [])].sort((a, b) =>
+      (normalizeDateToISO(String(a.dueDate || '')) || String(a.dueDate || ''))
+        .localeCompare(normalizeDateToISO(String(b.dueDate || '')) || String(b.dueDate || '')));
     if (skipped.length === 0) return;
     if (payingRef.current.has(rec.id)) return;
     payingRef.current.add(rec.id);
@@ -207,10 +290,12 @@ export const FinanceRecurring: React.FC = () => {
     const accId = resolveFinanceAccountId(freshest.accountId, financeAccounts);
     if (!accId) return;
     const oldest = skipped[0];
-    const amount = Number(oldest.amount) || 0;
-    if (!(amount > 0)) return;
+    const amount = money21(oldest.amount);
+    // Review23 round5: Infinity > 0 passed and booked an infinite
+    // transaction (skippedPeriodsTotal already guarded its sum).
+    if (!(amount > 0) || !Number.isFinite(amount)) return;
     addFinanceTransaction({
-      type: freshest.type || 'expense',
+      type: financeRecurringType(freshest),
       amount,
       accountId: accId,
       categoryId: freshest.categoryId,
@@ -222,7 +307,7 @@ export const FinanceRecurring: React.FC = () => {
   };
 
   const getStatus = (rec: FinanceRecurringType) => {
-    if (!rec.isActive) return 'inactive';
+    if (!isFinanceRecurringActive(rec) || isFinanceRecurringEnded(rec)) return 'inactive';
     if (!rec.nextDueDate) return 'upcoming';
     
     // Review17 #17: exact calendar-day diff in every timezone.
@@ -252,10 +337,10 @@ export const FinanceRecurring: React.FC = () => {
     let overdue = 0;
 
     activeRecurring.forEach(rec => {
-      if (rec.type === 'expense' && rec.isActive !== false) {
+      if (financeRecurringType(rec) === 'expense' && isFinanceRecurringActive(rec) && !isFinanceRecurringEnded(rec)) {
         monthlyEntries.push({
           currency: accountCurrencyOf(rec.accountId, financeAccounts),
-          amount: calculateMonthlyEquivalent(rec.amount, rec.frequency)
+          amount: calculateMonthlyEquivalent(money21(rec.amount), rec.frequency)
         });
       }
       const status = getStatus(rec);
@@ -350,7 +435,7 @@ export const FinanceRecurring: React.FC = () => {
         <div className="grid grid-cols-3 gap-2 mt-2.5 pt-2.5 border-t border-surface-border text-center">
           <div>
             <span className="text-[10px] text-text-muted block font-medium">{_t('نشط', 'Active', 'Aktive')}</span>
-            <p className="font-black text-xs sm:text-sm text-text-main mt-0.5">{activeRecurring.filter(r => r.isActive !== false).length}</p>
+            <p className="font-black text-xs sm:text-sm text-text-main mt-0.5">{activeRecurring.filter(r => isFinanceRecurringActive(r) && !isFinanceRecurringEnded(r)).length}</p>
           </div>
           <div>
             <span className="text-[10px] text-text-muted block font-medium">{_t('استحقاق قريب', 'Due Soon', 'Bald fällig')}</span>
@@ -396,8 +481,8 @@ export const FinanceRecurring: React.FC = () => {
                 </div>
                 
                 <div className="flex items-center justify-between sm:justify-end gap-2">
-                  <p className={`font-black text-sm sm:text-base font-sans ${rec.type === 'income' ? 'text-emerald-500' : 'text-text-main'}`}>
-                    {rec.type === 'income' ? '+' : ''}{rec.amount.toLocaleString('en-US')} {accountCurrencyOf(rec.accountId, financeAccounts)}
+                  <p className={`font-black text-sm sm:text-base font-sans ${financeRecurringType(rec) === 'income' ? 'text-emerald-500' : 'text-text-main'}`}>
+                    {financeRecurringType(rec) === 'income' ? '+' : ''}{(money21(rec.amount)).toLocaleString('en-US')} {accountCurrencyOf(rec.accountId, financeAccounts)}
                   </p>
                   <div>
                     {getStatusBadge(status, diffDays)}
@@ -444,7 +529,13 @@ export const FinanceRecurring: React.FC = () => {
                   </button>
                   <button 
                     onClick={async () => {
-                      if (await inAppConfirm(_t('تأكيد حذف هذه المعاملة؟', 'Confirm deletion?', 'Löschen bestätigen?'))) {
+                      // Team14: deleting a bill with unpaid skipped
+                      // periods erases that debt — name it first.
+                      const skippedTotal = skippedPeriodsTotal(rec);
+                      const message = skippedTotal > 0
+                        ? _t(`عليها فترات متأخرة غير مدفوعة بقيمة ${skippedTotal.toLocaleString('en-US')} ${accountCurrencyOf(rec.accountId, financeAccounts)} — حذفها سيمسح هذا الدين من التتبع. تأكيد الحذف؟`, `It has unpaid skipped periods totalling ${skippedTotal.toLocaleString('en-US')} ${accountCurrencyOf(rec.accountId, financeAccounts)} — deleting removes that debt from tracking. Confirm deletion?`, `Unbezahlte Zeiträume über ${skippedTotal.toLocaleString('en-US')} ${accountCurrencyOf(rec.accountId, financeAccounts)} werden mitgelöscht. Löschen bestätigen?`)
+                        : _t('تأكيد حذف هذه المعاملة؟', 'Confirm deletion?', 'Löschen bestätigen?');
+                      if (await inAppConfirm(message)) {
                         deleteFinanceRecurring(rec.id);
                       }
                     }}
@@ -469,7 +560,7 @@ export const FinanceRecurring: React.FC = () => {
                 <div className="absolute inset-0 bg-surface/95 backdrop-blur-sm rounded-xl p-3 flex flex-col justify-center overflow-y-auto overscroll-contain border border-primary/30 z-10 animate-in fade-in zoom-in-95">
                   <h4 className="font-bold text-center text-text-main text-xs mb-2">
                     {_t('تأكيد دفع الفاتورة', 'Confirm Bill Payment', 'Zahlung bestätigen')}
-                    <span className="block text-sm text-primary font-black mt-0.5 font-sans">{rec.amount.toLocaleString('en-US')} {accountCurrencyOf(rec.accountId, financeAccounts)}</span>
+                    <span className="block text-sm text-primary font-black mt-0.5 font-sans">{(money21(rec.amount)).toLocaleString('en-US')} {accountCurrencyOf(rec.accountId, financeAccounts)}</span>
                   </h4>
                   <div className="mb-2 max-w-xs mx-auto w-full">
                     <label className="block text-[10px] text-text-muted mb-0.5">{_t('حساب الدفع', 'Account', 'Konto')}</label>
@@ -478,7 +569,7 @@ export const FinanceRecurring: React.FC = () => {
                       onChange={e => setSelectedAccountId(e.target.value)}
                       className="w-full min-h-11 px-2 py-1 bg-surface border border-surface-border rounded-lg text-xs font-bold focus:ring-1 focus:ring-primary outline-none"
                     >
-                      {financeAccounts.filter(a => !a.deleted && (a.isActive !== false || a.id === rec.accountId)).map(acc => (
+                      {financeAccounts.filter(a => !isGone21(a) && (isActive21(a.isActive) || a.id === rec.accountId)).map(acc => (
                         <option key={acc.id} value={acc.id}>{acc.name} ({acc.currentBalance.toLocaleString('en-US')} {acc.currency})</option>
                       ))}
                     </select>

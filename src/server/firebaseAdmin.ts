@@ -11,7 +11,11 @@ import { getFirestore, Firestore } from 'firebase-admin/firestore';
 import { FIREBASE_CONFIG } from '../shared/firebaseConfig.js';
 import { DEFAULT_LERNSTUDIO_SETS } from '../data/defaultLernstudioSets.js';
 import crypto from 'crypto';
-import { isValidParentPortalTokenFormat } from '../shared/parentPortalToken.js';
+import {
+  isValidParentPortalTokenFormat,
+  normalizeParentPortalTokenDoc,
+  normalizePortalStudentIds
+} from '../shared/parentPortalToken.js';
 import type { ParentPortalTokenDoc } from '../shared/parentPortalToken.js';
 import type { ParentPortalSnapshotDoc } from '../shared/parentPortalTypes.js';
 import { sanitizeShortLinkAssignmentSnapshot } from '../shared/shortLinkSanitizer.js';
@@ -29,6 +33,18 @@ export function isBuiltinCurriculumSetId(setId: string): boolean {
     clean.startsWith('set_def_') ||
     BUILTIN_CURRICULUM_SET_MAP.has(clean)
   );
+}
+
+/**
+ * Review23: attemptSecret is the credential that overwrites an
+ * in-progress submission — compare it in constant time (hash both
+ * sides first), never with !== prefix timing.
+ */
+export function attemptSecretEquals(presented: string, expected: string): boolean {
+  if (!presented || !expected) return false;
+  const a = crypto.createHash('sha256').update(presented, 'utf8').digest();
+  const b = crypto.createHash('sha256').update(expected, 'utf8').digest();
+  return crypto.timingSafeEqual(a, b);
 }
 
 /** Review14 #31: a doc id containing '/' becomes a subcollection path in
@@ -1493,22 +1509,11 @@ export async function getParentPortalToken(token: string): Promise<{
   if (raw.revoked === true) {
     return { status: 'revoked', token: cleanToken };
   }
-  const doc: ParentPortalTokenDoc = {
-    token: String(raw.token || cleanToken),
-    studentId: String(raw.studentId || ''),
-    ownerUid: String(raw.ownerUid || ''),
-    createdAt: String(raw.createdAt || ''),
-    revoked: raw.revoked === true,
-    lastSnapshotAt: typeof raw.lastSnapshotAt === 'string' ? raw.lastSnapshotAt : null,
-    ...(Array.isArray(raw.studentIds) && raw.studentIds.length > 0
-      ? {
-          studentIds: raw.studentIds
-            .filter((id: any) => typeof id === 'string' && id.trim())
-            .map((id: string) => String(id))
-        }
-      : {})
-  };
-  if (!doc.studentId || !doc.ownerUid) {
+  // Team30 #23: one normalization client+server (trimmed ids,
+  // primary first, strict fields) — untrimmed studentIds no longer
+  // reach the family-membership check.
+  const doc = normalizeParentPortalTokenDoc({ ...raw, token: cleanToken });
+  if (!doc) {
     return { status: 'not_found', token: cleanToken };
   }
   return { status: 'resolved', token: cleanToken, doc };
@@ -1562,12 +1567,10 @@ function portalTokenMetadataFromDocs(docs: any[]): PortalTokenMetadata[] {
     .map((d: any) => d.data() || {})
     .filter((raw: any) => typeof raw.studentId === 'string' && raw.studentId.trim())
     .map((raw: any) => ({
-      studentId: String(raw.studentId),
+      studentId: String(raw.studentId).trim(),
       ...(Array.isArray(raw.studentIds) && raw.studentIds.length > 0
         ? {
-            studentIds: raw.studentIds
-              .filter((id: any) => typeof id === 'string' && id.trim())
-              .map((id: string) => String(id))
+            studentIds: normalizePortalStudentIds(raw.studentIds)
           }
         : {}),
       ownerUid: String(raw.ownerUid || ''),
@@ -2854,7 +2857,7 @@ export async function saveAuthoritativeSubmission(
   }
 
   const assignmentOwnerUid = String(parentAssignment.ownerUid || '').trim();
-  if (!assignmentOwnerUid || parentAssignment.deleted === true || parentAssignment.isActive === false || parentAssignment.status === 'closed') {
+  if (!assignmentOwnerUid || parentAssignment.deleted === true || parentAssignment.revoked === true || parentAssignment.isActive === false || parentAssignment.status === 'closed' || parentAssignment.status === 'deleted') {
     const err: any = new Error('Assignment is unavailable or has no valid teacher owner');
     err.status = 403;
     throw err;
@@ -3354,7 +3357,10 @@ export async function saveAuthoritativeSubmission(
       // 3. Verify attemptSecret
       if (
         existing.attemptSecret &&
-        String(cleaned.attemptSecret || '').trim() !== String(existing.attemptSecret).trim()
+        !attemptSecretEquals(
+          String(cleaned.attemptSecret || '').trim(),
+          String(existing.attemptSecret).trim()
+        )
       ) {
         const err: any = new Error('Forbidden: Invalid attemptSecret for existing submission');
         err.status = 403;

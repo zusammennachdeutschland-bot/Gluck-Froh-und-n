@@ -151,6 +151,7 @@ export const GoldenOlympicTemplate: React.FC<TemplateProps> = ({ certificate }) 
         <div className="text-end">
           <CertificateTeacherSignature
             teacherName={teacherName}
+            signatureUrl={certificate.signatureUrl}
             isRtl={isRtl}
             lang={certificate.language}
             color="#854d0e"

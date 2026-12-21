@@ -16,7 +16,7 @@
  * typed text — confirmation card + Zod unchanged.
  */
 import { auth } from '../shared/firebaseCloudSync';
-import { groqProxyUrl, GROQ_TRANSCRIBE_PATH, GroqError } from './groqService';
+import { groqProxyUrl, GROQ_TRANSCRIBE_PATH, GroqError, readBoundedProxyJson, cancelProxyBody } from './groqService';
 
 // Under the Vercel function's 60s maxDuration (proxy upstream cap is
 // 45s), so the client gets the proxy's honest error, not a bare abort.
@@ -74,12 +74,16 @@ export async function transcribeBoodyAudio(
       },
       body: JSON.stringify({
         audioBase64: await blobToBase64(blob),
-        mimeType: (blob.type || 'audio/webm').split(';')[0],
+        mimeType: (blob.type || 'audio/webm').split(';')[0].trim().toLowerCase(),
       }),
+      credentials: 'omit',
+      redirect: 'error',
+      cache: 'no-store',
       ...(controller ? { signal: controller.signal } : {}),
     });
-    if (!res.ok) throw new GroqError(res.status, `transcribe-proxy-${res.status}`);
-    const data: any = await res.json();
+    if (!res.ok) { cancelProxyBody(res); throw new GroqError(res.status, `transcribe-proxy-${res.status}`); }
+    // A transcript of <=60s speech is a few KB; 64KB is generous.
+    const data: any = await readBoundedProxyJson(res, 64 * 1024);
     const text = String(data?.text || '').trim();
     if (!text) throw new GroqError(res.status, 'transcribe-empty');
     return text;
@@ -92,11 +96,14 @@ export async function transcribeBoodyAudio(
  *  dropping markdown/emoji noise the voice would read aloud. */
 export function splitSpeechSentences(text: string): string[] {
   const clean = String(text || '')
+    // Never read a URL/token aloud letter by letter (round-2).
+    .replace(/https?:\/\/\S+/gi, ' الرابط ')
     .replace(/[*_`#>]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
   if (!clean) return [];
-  const parts = clean.match(/[^.!؟?…\n]+[.!؟?…]*/g) || [clean];
+  // Decimal point (200.5) is not a sentence stop.
+  const parts = clean.replace(/(\d)\.(\d)/g, '$1٫$2').match(/[^.!؟?…\n]+[.!؟?…]*/g) || [clean];
   // Device TTS cuts long utterances off mid-sentence (Chrome ~15s,
   // Android similar), so chunk any long sentence at word boundaries.
   const chunks: string[] = [];

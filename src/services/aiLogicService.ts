@@ -866,7 +866,12 @@ export async function extractLernstudioSetFromImages(
   context: AiExtractionContext = {},
   opts: { model?: GenerativeModel; timeoutMs?: number } = {}
 ): Promise<AiExtractionResult> {
-  const cleanPages = (pages || []).slice(0, 6).filter((p) => p && p.base64Data && p.base64Data.trim());
+  // Team32: filter before slicing (an empty first entry used to eat
+  // a slot), and remember overflow so it can be warned about below
+  // instead of silently dropping pages past the sixth.
+  const usablePages = (pages || []).filter((p) => p && p.base64Data && p.base64Data.trim());
+  const cleanPages = usablePages.slice(0, 6);
+  const droppedPageCount = usablePages.length - cleanPages.length;
   if (cleanPages.length === 0) {
     throw new AiLogicParseError();
   }
@@ -949,6 +954,11 @@ export async function extractLernstudioSetFromImages(
   }
 
   const warnings: string[] = [...(parsed.warnings || [])];
+  if (droppedPageCount > 0) {
+    warnings.push(
+      `الاستخراج بياخد أول 6 صور بس — آخر ${droppedPageCount} صورة ما اتبعتتش للنموذج. اعملهم في مجموعة تانية لو محتاجهم.`
+    );
+  }
   const hasItems = Boolean(parsed.data.items?.length);
   const hasGrammar = Boolean(
     parsed.data.grammarContent &&
@@ -1009,7 +1019,21 @@ export async function extractLernstudioSetFromImages(
       contentOrigin: 'teacher_created',
       hasArticles: parsed.data.hasArticles,
       sentenceBuilderSupported: parsed.data.sentenceBuilderSupported,
-      ...(context.teacherName?.trim() ? { createdByTeacherName: context.teacherName.trim() } : {}),
+      // Team32: keep what the validator kept (paste-import already
+      // does) — category/translations/linkage and the model's
+      // teacher name used to die in this constructor.
+      ...(parsed.data.category ? { category: parsed.data.category } : {}),
+      ...(parsed.data.titleTranslations ? { titleTranslations: parsed.data.titleTranslations } : {}),
+      ...(parsed.data.topicTranslations ? { topicTranslations: parsed.data.topicTranslations } : {}),
+      ...(parsed.data.descriptionTranslations
+        ? { descriptionTranslations: parsed.data.descriptionTranslations }
+        : {}),
+      ...(parsed.data.basedOnBuiltinGroupId
+        ? { basedOnBuiltinGroupId: parsed.data.basedOnBuiltinGroupId }
+        : {}),
+      ...(context.teacherName?.trim() || parsed.data.createdByTeacherName?.trim()
+        ? { createdByTeacherName: context.teacherName?.trim() || parsed.data.createdByTeacherName?.trim() }
+        : {}),
       description: parsed.data.description || undefined,
       items: parsed.data.items || [],
       customExercises: parsed.data.customExercises,

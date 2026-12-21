@@ -53,7 +53,9 @@ import {
   getLocalParentPortalToken,
   hashParentPortalSnapshot,
   listParentPortalTokens,
+  parentPortalSnapshotExists,
   publishParentPortalSnapshot,
+  removeLocalParentPortalToken,
   revokePortalAccessForArchivedStudent,
   setLocalParentPortalToken
 } from '../shared/parentPortalService';
@@ -85,7 +87,12 @@ export function useParentPortalSnapshotPublisher(): void {
   // (no live token doc) — the sweep no longer gates on the local map,
   // and this set keeps it from re-querying for them on every pass.
   // Cleared when the student is seen active again (restore+re-archive).
-  const archivedCleanRef = useRef<Set<string>>(new Set());
+  // Team30 #15: clean marks EXPIRE (30 min) — a link created on
+  // another device for an already-clean archived student is swept
+  // again instead of skipped for the whole session.
+  const archivedCleanRef = useRef<Map<string, number>>(new Map());
+  // Team30 #16: snapshot-existence verification stamps per student.
+  const verifiedSnapshotRef = useRef<Map<string, number>>(new Map());
   const dataRef = useRef({ students, groups, lessons, groupWeeklySessions, payments, certificates, getFullLessonsSnapshot });
   dataRef.current = { students, groups, lessons, groupWeeklySessions, payments, certificates, getFullLessonsSnapshot };
 
@@ -162,10 +169,11 @@ export function useParentPortalSnapshotPublisher(): void {
         // written back into the local map, so the next pass needs no query.
         let serverTokens: ParentPortalTokenDoc[] | null = null;
         let serverTokensFailed = false;
-        const loadServerTokens = async (): Promise<ParentPortalTokenDoc[]> => {
-          if (serverTokens) return serverTokens;
+        const loadServerTokens = async (force = false): Promise<ParentPortalTokenDoc[]> => {
+          if (serverTokens && !force) return serverTokens;
           try {
-            serverTokens = await listParentPortalTokens(uid);
+            serverTokens = await listParentPortalTokens(uid, { activeOnly: true });
+            serverTokensFailed = false;
           } catch {
             // A failed read is NOT "no tokens": the archived sweep must
             // not mark a student clean on it (retry next pass).
@@ -189,6 +197,27 @@ export function useParentPortalSnapshotPublisher(): void {
         // RAM. getFullLessonsSnapshot() reads fullLessonsRef (dl_lessons mirror).
         const fullLessons = getFull ? getFull() : (l || []);
         const groupsById = new Map((g || []).map((gr) => [gr.id, gr]));
+        // Team30 #17: prune the published-hash map to students who
+        // still exist (deleted/archived entries grew it forever on a
+        // full localStorage) and persist ONCE per pass, not per
+        // publish. hashesDirty is flushed at the end of the pass.
+        let hashesDirty = false;
+        const rosterIds = new Set((s || []).map((st) => st?.id).filter(Boolean));
+        for (const id of [...publishedHashesRef.current.keys()]) {
+          if (!rosterIds.has(id)) {
+            publishedHashesRef.current.delete(id);
+            verifiedSnapshotRef.current.delete(id);
+            hashesDirty = true;
+          }
+        }
+        const persistHashesOnce = () => {
+          if (!hashesDirty) return;
+          hashesDirty = false;
+          safeLocalStorageSetItem(
+            PARENT_PORTAL_PUBLISHED_HASHES_KEY,
+            JSON.stringify(Object.fromEntries(publishedHashesRef.current))
+          );
+        };
         // P7 (fifth-pass review 2026-12-07): mirrors are prefetched PER
         // STUDENT inside the loop below (loadStudentSnapshotMirrors,
         // <=20 reads each) — NOT one shared prefetch for the whole pass.
@@ -233,12 +262,18 @@ export function useParentPortalSnapshotPublisher(): void {
           if (!earliestRetryAt || at < earliestRetryAt) earliestRetryAt = at;
         };
         for (const student of s || []) {
-          if (cancelled) return;
+          // Team30 #13: one student's build/mirror/publish error must
+          // not abort the whole pass for every later student.
+          try {
+          if (cancelled) { persistHashesOnce(); return; }
           if (!student?.id) continue;
           // Review22 P1: DELETED students take the same revoke path
           // as archived — a cascade-deleted student (status was left
           // 'active') used to keep publishing with a live link.
-          if (student.deleted || student.status === 'archived') {
+          // Round-6: legacy archived:true (status left 'active') is
+          // archived too — Boody/sibling logic already treated it so,
+          // but this sweep published its snapshot and kept the link live.
+          if (student.deleted || student.status === 'archived' || (student as any).archived === true) {
             // Review #26 (2026-12-06): an archived student does not exist
             // right now — their portal link must be revoked (the server
             // 404s the token), not left live with frozen data. The archive
@@ -249,6 +284,20 @@ export function useParentPortalSnapshotPublisher(): void {
             // link is still live, and the old gate skipped the sweep
             // forever. Server docs decide; confirmed-clean ids are
             // remembered so this costs no query on later passes.
+            // Round-3: a confirmed-clean mark is stale when a NEW link
+            // was created after a restore and the student re-archived
+            // with no publish pass in between (the active sighting that
+            // clears the mark never happened) — a local token entry
+            // proves a link exists again, so sweep instead of skipping
+            // and leaving that new link live for an archived student.
+            // Team30 #15: expired clean mark re-verifies on this pass.
+            const cleanAt = archivedCleanRef.current.get(student.id) || 0;
+            if (cleanAt && Date.now() - cleanAt > 30 * 60 * 1000) {
+              archivedCleanRef.current.delete(student.id);
+            }
+            if (archivedCleanRef.current.has(student.id) && getLocalParentPortalToken(student.id)) {
+              archivedCleanRef.current.delete(student.id);
+            }
             if (!archivedCleanRef.current.has(student.id)) {
               let clean = false;
               if (getLocalParentPortalToken(student.id)) {
@@ -275,7 +324,9 @@ export function useParentPortalSnapshotPublisher(): void {
                 }
               }
               if (clean) {
-                archivedCleanRef.current.add(student.id);
+                archivedCleanRef.current.set(student.id, Date.now());
+                if (publishedHashesRef.current.delete(student.id)) hashesDirty = true;
+                verifiedSnapshotRef.current.delete(student.id);
               } else {
                 // Review22 P2: failed revoke/snapshot-delete arms
                 // the retry chain instead of waiting for the next
@@ -300,6 +351,22 @@ export function useParentPortalSnapshotPublisher(): void {
             }
           }
           if (!token) continue; // genuinely no portal link yet
+          // Team30 #12: when server docs are already loaded this
+          // pass, never publish under a local token they show dead/
+          // removed — evict it and use the live pick, or skip with
+          // no retry (the entry is gone, retrying cannot heal it).
+          if (serverTokens && !serverTokensFailed) {
+            const liveDoc = serverTokens.find(
+              (d) => d && !d.revoked && d.token === token && getFamilyStudentIds(d).includes(student.id)
+            );
+            if (!liveDoc) {
+              removeLocalParentPortalToken(student.id);
+              const pick = pickReusableParentPortalToken(serverTokens, student.id);
+              if (!pick) continue;
+              token = pick.reuse.token;
+              setLocalParentPortalToken(student.id, token);
+            }
+          }
           const retryAt = retryAfterRef.current.get(student.id) || 0;
           if (Date.now() < retryAt) {
             // Still inside the cooldown: skip the publish, but ARM a
@@ -334,43 +401,104 @@ export function useParentPortalSnapshotPublisher(): void {
           // token, which the rules bind the snapshot to).
           snapshot.portalToken = token;
           const hash = hashParentPortalSnapshot(snapshot);
-          if (publishedHashesRef.current.get(student.id) === hash) continue; // unchanged
+          if (publishedHashesRef.current.get(student.id) === hash) {
+            // Team30 #16: unchanged content, but the snapshot doc may
+            // have been deleted server-side — the persisted hash then
+            // skipped re-creating it forever (empty portal). Verify
+            // existence at most once per student per 6h.
+            const verifiedAt = verifiedSnapshotRef.current.get(student.id) || 0;
+            if (Date.now() - verifiedAt < 6 * 60 * 60 * 1000) continue;
+            let exists = true;
+            try {
+              exists = await parentPortalSnapshotExists(student.id);
+            } catch {
+              continue; // unreadable is not missing — next pass retries
+            }
+            if (exists) {
+              verifiedSnapshotRef.current.set(student.id, Date.now());
+              continue;
+            }
+            // Missing: fall through and re-publish the same content.
+          }
+          // Team30 #3: re-read CURRENT student state immediately
+          // before writing — archiving/deleting mid-pass (revoke +
+          // snapshot delete) must not be followed by this stale pass
+          // re-creating the snapshot.
+          const currentStudent = (dataRef.current.students || []).find(
+            (st) => st?.id === student.id
+          );
+          if (!currentStudent || currentStudent.deleted || currentStudent.status === 'archived' || (currentStudent as any).archived === true) {
+            continue;
+          }
+          const currentLocalToken = getLocalParentPortalToken(student.id);
+          if (currentLocalToken && currentLocalToken !== token) continue;
           const ok = await publishParentPortalSnapshot(snapshot, undefined, token);
-          if (cancelled) return;
+          if (cancelled) { persistHashesOnce(); return; }
           if (ok) {
             publishedHashesRef.current.set(student.id, hash);
-            // F33: persist on each successful publish (quota-safe writer,
-            // same one the token map uses) so the dedupe survives a reload.
-            safeLocalStorageSetItem(
-              PARENT_PORTAL_PUBLISHED_HASHES_KEY,
-              JSON.stringify(Object.fromEntries(publishedHashesRef.current))
-            );
+            hashesDirty = true;
+            verifiedSnapshotRef.current.set(student.id, Date.now());
             retryAfterRef.current.delete(student.id);
           } else {
-            // Keep dirty; retry once after a 60s cooldown (one-shot timer,
-            // not an interval — the retry chain only lives while something
-            // is still dirty).
+            // Team30 #12: validate the token against FRESH server
+            // docs before arming a retry — a revoked/removed token
+            // retries every 60s forever and is never evicted.
+            let tokenDead = false;
+            try {
+              const freshDocs = await loadServerTokens(true);
+              if (!serverTokensFailed) {
+                tokenDead = !freshDocs.some(
+                  (d) => d && !d.revoked && d.token === token && getFamilyStudentIds(d).includes(student.id)
+                );
+              }
+            } catch {
+              tokenDead = false;
+            }
+            if (tokenDead) {
+              if (getLocalParentPortalToken(student.id) === token) {
+                removeLocalParentPortalToken(student.id);
+              }
+              retryAfterRef.current.delete(student.id);
+              continue;
+            }
+            // Keep dirty; retry once after a 60s cooldown.
             anyFailed = true;
             const failRetryAt = Date.now() + 60 * 1000;
             retryAfterRef.current.set(student.id, failRetryAt);
             noteRetryAt(failRetryAt);
           }
+          } catch (err) {
+            // Team30 #13: mark this student failed, keep going.
+            console.warn('Parent portal: publish pass student failed:', student?.id, err);
+            anyFailed = true;
+            if (student?.id) {
+              const failRetryAt = Date.now() + 60 * 1000;
+              retryAfterRef.current.set(student.id, failRetryAt);
+              noteRetryAt(failRetryAt);
+            }
+          }
         }
+        persistHashesOnce();
         if ((anyFailed || earliestRetryAt > 0) && !cancelled) {
           scheduleRetry(Math.max(0, earliestRetryAt - Date.now()));
         }
         // Nothing left to retry (e.g. a debounced pass healed the failed
         // student) — drop a stale retry timer instead of running a
-        // no-op pass when it fires.
-        if (retryAfterRef.current.size === 0) clearRetryTimer();
+        // no-op pass when it fires. Round-4: an archived-sweep failure
+        // arms earliestRetryAt WITHOUT a retryAfter entry, so the old
+        // size-only check cleared the retry it had just scheduled and
+        // the archived link stayed live until the next save/cancel.
+        if (!anyFailed && earliestRetryAt === 0 && retryAfterRef.current.size === 0) clearRetryTimer();
       } finally {
         passActive = false;
-        if (cancelAfterPass) {
-          cancelled = true;
-          passQueued = false;
-        } else if (passQueued && !cancelled) {
+        // Team30 #14: a queued follow-up (incl. the unmount flush)
+        // runs BEFORE cancelling — the old order cleared passQueued
+        // on cancelAfterPass and the flushed publish never ran.
+        if (passQueued && !cancelled) {
           passQueued = false;
           void runPublishPass();
+        } else if (cancelAfterPass) {
+          cancelled = true;
         }
       }
     };

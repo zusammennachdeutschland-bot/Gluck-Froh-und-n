@@ -1,9 +1,45 @@
-import React, { useState, useEffect } from 'react';
+import React, { useRef, useState, useEffect } from 'react';
 import { useApp } from '../../../context/AppContext';
 import { X, Save, CreditCard, Bell } from 'lucide-react';
 import { FinanceInstallment } from '../../../types';
-import { formatLocalDate } from '../../../utils/timeUtils';
+import { formatLocalDate, normalizeDateToISO } from '../../../utils/timeUtils';
 import { defaultNewFinanceAccountId, resolveInstallmentStatusAfterEdit, recomputeInstallmentRemainingAmount, resolveInstallmentNextDueDateAfterEdit } from '../../../services/financeService';
+
+// Review23 round21: variant stored tokens / flag spellings / boolean
+// money must read as canonical (boolean is not 1 EGP).
+const TOK35: Record<string, string> = { 'مدفوع': 'paid', 'معلق': 'pending', 'جزئي': 'partial', 'معفي': 'exempted', 'معفى': 'exempted', 'إعفاء': 'exemption', 'غير مدفوع': 'not_paid', 'مكتملة': 'completed', 'مكتمل': 'completed', 'ملغاة': 'cancelled', 'ملغية': 'cancelled', 'مجدولة': 'scheduled', 'جارية': 'in_progress', 'حاضر': 'present', 'غائب': 'absent', 'متأخر': 'late', 'أونلاين': 'online', 'اونلاين': 'online', 'حضوري': 'offline', 'محذوف': 'deleted', 'مؤرشف': 'archived', 'مصروف': 'expense', 'مصروفات': 'expense', 'دخل': 'income', 'تحويل': 'transfer', 'نقدي': 'cash', 'كاش': 'cash', 'بنك': 'bank', 'محفظة': 'wallet', 'استثمار': 'investment', 'شهري': 'monthly', 'أسبوعي': 'weekly', 'سنوي': 'yearly', 'يومي': 'daily', 'باقة': 'package', 'بالحصة': 'per_lesson', canceled: 'cancelled' };
+const normTok21 = (v: unknown): string => { const t = typeof v === 'string' ? v.trim().toLowerCase() : ''; return TOK35[t] || t; }; // R35 Arabic/synonym tokens
+const boolish21 = (v: unknown): boolean => v === true || v === 1
+  || (typeof v === 'string' && ['true', 'yes', 'on', 'y', '1', 'نعم'].includes(v.trim().toLowerCase()));
+const stamp21 = (v: unknown): boolean => (typeof v === 'number' && Number.isFinite(v) && v > 0)
+  || (typeof v === 'string' && v.trim() !== '' && !['0', 'false', 'null', 'no', 'لا'].includes(v.trim().toLowerCase()));
+// R32: ONE gone-row reading — raw/boolish .deleted alone hid live
+// deleted:'false' rows and let isDeleted/deletedAt/archivedAt/
+// Arabic-status tombstones bill, count and export.
+const isGone21 = (x: any): boolean => !!x && (boolish21(x.deleted) || boolish21(x.isDeleted)
+  || stamp21(x.deletedAt) || stamp21(x.archivedAt)
+  || ['deleted', 'archived', 'محذوف', 'مؤرشف'].includes(normTok21(x.status))
+  || boolish21(x.archived) || boolish21(x.isArchived));
+const isArchived21 = (x: any): boolean => !!x
+  && (['archived', 'مؤرشف'].includes(normTok21(x.status)) || boolish21(x.archived) || boolish21(x.isArchived) || stamp21(x.archivedAt));
+const isActive21 = (v: unknown): boolean =>
+  !(v === false || v === 0
+    || (typeof v === 'string' && ['false', 'no', 'off', 'n', '0'].includes(v.trim().toLowerCase())));
+const money21 = (v: unknown): number => {
+  // R32: Arabic-Indic/grouped/currency money is real; boolean is 0.
+  if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+  if (typeof v !== 'string') return 0;
+  const t = v.replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+    .replace(/٬/g, ',').replace(/٫/g, '.').replace(/[\s\u00a0\u202f]/g, '')
+    .replace(/(EGP|LE|جنيه|ج\.?م\.?)/gi, '');
+  if (!t) return 0;
+  const norm = /^[-+]?\d{1,3}(,\d{3})+(\.\d+)?$/.test(t) ? t.replace(/,/g, '')
+    : /^[-+]?\d+,\d{1,2}$/.test(t) ? t.replace(',', '.') : t.replace(/,/g, '');
+  const n = Number(norm);
+  return Number.isFinite(n) ? n : 0;
+};
+
 
 /**
  * Review20 #11: save blockers the amount-mismatch prompt must not wave
@@ -18,10 +54,16 @@ export function installmentSaveBlockReason(
   downPayment: number,
   firstDueDate: string
 ): 'down-exceeds-original' | 'missing-first-due-date' | null {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test((firstDueDate || '').trim())) {
-    return 'missing-first-due-date';
-  }
-  if (downPayment > originalAmount) return 'down-exceeds-original';
+  // Team14: 2026-02-31 matched the regex and saved a due date that
+  // does not exist; non-finite amounts passed the > 0 checks.
+  // Round21: a variant stored first-due date ("21.12.2026") is a real
+  // date; a boolean amount is no amount (never 1).
+  const dateStr = normalizeDateToISO(String(firstDueDate || '')) || '';
+  if (!dateStr) return 'missing-first-due-date';
+  const orig = money21(originalAmount);
+  const down = money21(downPayment);
+  if (!(orig > 0) || down < 0) return 'down-exceeds-original';
+  if (down > orig) return 'down-exceeds-original';
   return null;
 }
 
@@ -34,7 +76,7 @@ export const AddFinanceInstallmentModal: React.FC<AddFinanceInstallmentModalProp
   const { _t, addFinanceInstallment, updateFinanceInstallment, addFinanceTransaction, financeCategories, financeAccounts } = useApp();
 
   const [name, setName] = useState(existingInstallment?.name || '');
-  const [categoryId, setCategoryId] = useState(existingInstallment?.categoryId || (financeCategories.find(c => c.type === 'expense' && !c.deleted)?.id || ''));
+  const [categoryId, setCategoryId] = useState(existingInstallment?.categoryId || (financeCategories.find(c => normTok21(c.type) === 'expense' && !isGone21(c) && isActive21(c.isActive))?.id || '')); // Team14: never preselect a deactivated category
   // Review19 #36: a NEW plan preselects only a live account — never a
   // suspended one the select does not list.
   const [accountId, setAccountId] = useState(existingInstallment?.accountId || defaultNewFinanceAccountId(financeAccounts));
@@ -44,14 +86,15 @@ export const AddFinanceInstallmentModal: React.FC<AddFinanceInstallmentModalProp
   const [totalInstallments, setTotalInstallments] = useState(existingInstallment?.totalInstallments?.toString() || '12');
   const [installmentAmount, setInstallmentAmount] = useState(existingInstallment?.installmentAmount?.toString() || '');
   
-  const [frequency, setFrequency] = useState(existingInstallment?.frequency || 'monthly');
-  const [firstDueDate, setFirstDueDate] = useState(existingInstallment?.firstDueDate || formatLocalDate());
+  const [frequency, setFrequency] = useState(normTok21(existingInstallment?.frequency) || 'monthly');
+  const [firstDueDate, setFirstDueDate] = useState(normalizeDateToISO(String(existingInstallment?.firstDueDate || '')) || formatLocalDate());
   
   const [notes, setNotes] = useState(existingInstallment?.notes || '');
-  const [notificationsEnabled, setNotificationsEnabled] = useState(existingInstallment?.notificationsEnabled !== false);
+  const [notificationsEnabled, setNotificationsEnabled] = useState(isActive21(existingInstallment?.notificationsEnabled));
   // F16 (fourth-pass 2026-12-07): installment × count mismatch warning.
   const [amountWarning, setAmountWarning] = useState<null | { expected: number; remaining: number }>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const savingRef = useRef(false);
 
   // Auto-calculate installment amount if left empty
   useEffect(() => {
@@ -69,9 +112,10 @@ export const AddFinanceInstallmentModal: React.FC<AddFinanceInstallmentModalProp
   // Review19 #36: the saved account must be one the select offers
   // (live, or the plan's own existing account on edit).
   const accountSelectable = financeAccounts.some(a =>
-    a.id === accountId && !a.deleted && (a.isActive !== false || a.id === existingInstallment?.accountId));
+    a.id === accountId && !isGone21(a) && (isActive21(a.isActive) || a.id === existingInstallment?.accountId));
 
   const handleSave = () => {
+    if (savingRef.current) return;
     if (!name.trim() || !originalAmount || !totalInstallments || !installmentAmount || !categoryId || !accountId || !accountSelectable) return;
 
     const orig = parseFloat(originalAmount);
@@ -80,7 +124,7 @@ export const AddFinanceInstallmentModal: React.FC<AddFinanceInstallmentModalProp
     const instAmt = parseFloat(installmentAmount);
     // S8-134: reject non-positive amounts/count and a negative down
     // payment — they invert balances and remaining-amount math.
-    if (!(orig > 0) || !(instAmt > 0) || !(count >= 1) || !(down >= 0)) return;
+    if (!Number.isFinite(orig) || !Number.isFinite(instAmt) || !Number.isFinite(down) || !(orig > 0) || !(instAmt > 0) || !(count >= 1) || !(down >= 0)) return;
     // Review20 #11: down > principal / no first-due date never save.
     const blockReason = installmentSaveBlockReason(orig, down, firstDueDate);
     if (blockReason) {
@@ -91,11 +135,11 @@ export const AddFinanceInstallmentModal: React.FC<AddFinanceInstallmentModalProp
     }
     // Review16 #4: fewer installments than already paid is impossible
     // history — block instead of leaving a dead active plan.
-    if (existingInstallment && count < (existingInstallment.paidInstallments || 0)) {
+    if (existingInstallment && count < (money21(existingInstallment.paidInstallments))) {
       setSaveError(_t(
-        `عدد الأقساط لا يمكن أن يكون أقل من المدفوع بالفعل (${existingInstallment.paidInstallments || 0})`,
-        `Installment count cannot be less than already paid (${existingInstallment.paidInstallments || 0})`,
-        `Die Ratenanzahl kann nicht kleiner als die bereits bezahlten Raten sein (${existingInstallment.paidInstallments || 0})`
+        `عدد الأقساط لا يمكن أن يكون أقل من المدفوع بالفعل (${money21(existingInstallment.paidInstallments)})`,
+        `Installment count cannot be less than already paid (${money21(existingInstallment.paidInstallments)})`,
+        `Die Ratenanzahl kann nicht kleiner als die bereits bezahlten Raten sein (${money21(existingInstallment.paidInstallments)})`
       ));
       return;
     }
@@ -113,8 +157,9 @@ export const AddFinanceInstallmentModal: React.FC<AddFinanceInstallmentModalProp
   };
 
   const doSave = (orig: number, down: number, count: number, instAmt: number, remaining: number) => {
+    if (savingRef.current) return;
     // S8-134: same guard on the save-anyway path. #36: account too.
-    if (!(orig > 0) || !(instAmt > 0) || !(count >= 1) || !(down >= 0) || !accountSelectable) return;
+    if (!Number.isFinite(orig) || !Number.isFinite(instAmt) || !Number.isFinite(down) || !(orig > 0) || !(instAmt > 0) || !(count >= 1) || !(down >= 0) || !accountSelectable) return;
     // Review20 #11: save-anyway must not bypass these either.
     const blockReason = installmentSaveBlockReason(orig, down, firstDueDate);
     if (blockReason) {
@@ -124,17 +169,19 @@ export const AddFinanceInstallmentModal: React.FC<AddFinanceInstallmentModalProp
         : _t('اختر تاريخ أول استحقاق قبل الحفظ', 'Pick the first due date before saving', 'Bitte das erste Fälligkeitsdatum wählen'));
       return;
     }
+    savingRef.current = true;
     if (existingInstallment) {
       // Review16 #4: count == paid (or nothing remaining) completes the
       // plan; raising the count above paid reactivates it. The modal
       // save-anyway path bypasses handleSave, so re-check here too.
-      if (count < (existingInstallment.paidInstallments || 0)) {
+      if (count < (money21(existingInstallment.paidInstallments))) {
+        savingRef.current = false;
         setSaveError(_t('عدد الأقساط أقل من المدفوع بالفعل', 'Installment count is less than already paid', 'Ratenanzahl kleiner als bereits bezahlt'));
         return;
       }
-      const remainingAfterEdit = recomputeInstallmentRemainingAmount(orig, down, existingInstallment.paidInstallments || 0, instAmt);
+      const remainingAfterEdit = recomputeInstallmentRemainingAmount(orig, down, money21(existingInstallment.paidInstallments), instAmt);
       updateFinanceInstallment(existingInstallment.id, {
-        name,
+        name: name.trim(),
         categoryId,
         accountId,
         originalAmount: orig,
@@ -146,7 +193,7 @@ export const AddFinanceInstallmentModal: React.FC<AddFinanceInstallmentModalProp
         // real debt under a completed status, hidden from every
         // status-filtered surface.
         status: remainingAfterEdit > 0 ? 'active'
-          : resolveInstallmentStatusAfterEdit(existingInstallment.paidInstallments || 0, count, remainingAfterEdit),
+          : resolveInstallmentStatusAfterEdit(money21(existingInstallment.paidInstallments), count, remainingAfterEdit),
         frequency,
         firstDueDate,
         // Review17 #20: re-anchoring firstDueDate/frequency must move
@@ -154,14 +201,14 @@ export const AddFinanceInstallmentModal: React.FC<AddFinanceInstallmentModalProp
         // Review21: reactivating a completed plan moves it too.
         nextDueDate: resolveInstallmentNextDueDateAfterEdit(
           existingInstallment, firstDueDate, frequency,
-          existingInstallment.status === 'completed' && remainingAfterEdit > 0
+          normTok21(existingInstallment.status) === 'completed' && remainingAfterEdit > 0
         ),
         notes,
         notificationsEnabled
       });
       // Review16 #3 (edit path): changing the down payment books the
       // delta — extra down payment is an expense, a reduced one refunds.
-      const downDelta = Math.round((down - (existingInstallment.downPayment || 0)) * 100) / 100;
+      const downDelta = Math.round((down - (money21(existingInstallment.downPayment))) * 100) / 100;
       if (downDelta !== 0) {
         addFinanceTransaction({
           type: downDelta > 0 ? 'expense' : 'income',
@@ -175,7 +222,7 @@ export const AddFinanceInstallmentModal: React.FC<AddFinanceInstallmentModalProp
       }
     } else {
       const created = addFinanceInstallment({
-        name,
+        name: name.trim(),
         categoryId,
         accountId,
         originalAmount: orig,
@@ -213,8 +260,8 @@ export const AddFinanceInstallmentModal: React.FC<AddFinanceInstallmentModalProp
     onClose();
   };
 
-  const filteredCategories = financeCategories.filter(c => !c.deleted && c.type === 'expense');
-  const activeAccounts = financeAccounts.filter(a => !a.deleted && (a.isActive !== false || a.id === existingInstallment?.accountId)); // #2: inactive accounts take no new operations
+  const filteredCategories = financeCategories.filter(c => !isGone21(c) && normTok21(c.type) === 'expense' && (isActive21(c.isActive) || c.id === categoryId)); // Team14
+  const activeAccounts = financeAccounts.filter(a => !isGone21(a) && (isActive21(a.isActive) || a.id === existingInstallment?.accountId)); // #2: inactive accounts take no new operations
 
   return (
     <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-2 sm:p-4">
@@ -325,7 +372,8 @@ export const AddFinanceInstallmentModal: React.FC<AddFinanceInstallmentModalProp
                 onChange={e => setFrequency(e.target.value as any)}
                 className="w-full min-w-0 min-h-11 px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-sm focus:ring-1 focus:ring-primary outline-none"
               >
-                <option value="weekly">{_t('أسبوعياً', 'Weekly', 'Wöchentlich')}</option>
+                <option value="daily">{_t('يومياً', 'Daily', 'Täglich')}</option>
+              <option value="weekly">{_t('أسبوعياً', 'Weekly', 'Wöchentlich')}</option>
                 <option value="monthly">{_t('شهرياً', 'Monthly', 'Monatlich')}</option>
                 <option value="yearly">{_t('سنوياً', 'Yearly', 'Jährlich')}</option>
               </select>

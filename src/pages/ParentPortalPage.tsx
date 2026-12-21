@@ -65,8 +65,11 @@ import { fetchHomeworkApi, getVercelPublicDomain } from '../shared/firebaseCloud
 import {
   extractParentPortalSubPage,
   extractParentPortalTokenFromLocation,
+  familyChoiceStorageKey,
   type ParentPortalSubPage
 } from '../shared/parentPortalToken';
+
+export { familyChoiceStorageKey };
 import { buildShortHomeworkShareUrl } from '../shared/homeworkStorageSync';
 import {
   dedupePortalHomeworkText,
@@ -101,7 +104,7 @@ type PortalState =
   | { kind: 'ready'; dto: ParentPortalDto };
 
 const LANG_STORAGE_KEY = 'parent-portal-lang';
-const FAMILY_CHOICE_KEY = 'parent-portal-family-choice';
+
 
 // --- Parent accent picker (2026-11-29, Abdo: same colors as the teacher
 // app, offered on the first-visit language screen) ---
@@ -1121,6 +1124,21 @@ export const ParentPortalPage: React.FC = () => {
     // A fresh resolve (new link / switched child) clears the B6 "I paid"
     // confirmation — it belongs to the previous child/visit.
     setPaidState('idle');
+    // Team30 #22: terminal/transient failure states clear per-family
+    // state — switch-child must not reopen the picker for a dead
+    // token, and a remembered choice for a removed child is dropped.
+    const clearFamilyState = (dropRemembered: boolean) => {
+      setFamilyStudents(null);
+      currentStudentIdRef.current = null;
+      courseGuestKeyRef.current = null;
+      if (dropRemembered) {
+        try {
+          window.sessionStorage.removeItem(familyChoiceStorageKey(tok));
+        } catch {
+          // Ignore storage failures.
+        }
+      }
+    };
     try {
       const res = await fetchHomeworkApi('/api/parent/resolve', {
         method: 'POST',
@@ -1129,10 +1147,12 @@ export const ParentPortalPage: React.FC = () => {
       });
       if (lastTokenRef.current !== tok || resolveSeqRef.current !== seq) return; // superseded
       if (res.status === 404) {
+        clearFamilyState(true);
         setState({ kind: 'not_found' });
         return;
       }
       if (res.status === 429) {
+        clearFamilyState(false);
         setState({
           kind: 'error',
           message: T[loadSavedLang() || 'ar'].tooMany
@@ -1140,6 +1160,7 @@ export const ParentPortalPage: React.FC = () => {
         return;
       }
       if (!res.ok) {
+        clearFamilyState(false);
         setState({
           kind: 'error',
           message: T[loadSavedLang() || 'ar'].errorGeneric
@@ -1154,6 +1175,7 @@ export const ParentPortalPage: React.FC = () => {
         // Review20 army18: drop malformed/duplicate picker entries.
         const list = normalizeParentPortalFamilyList(data.students);
         if (list.length === 0) {
+          clearFamilyState(true);
           setState({ kind: 'no_snapshot' });
           return;
         }
@@ -1162,7 +1184,7 @@ export const ParentPortalPage: React.FC = () => {
           // Remembered choice (this browser): skip the picker.
           let remembered: string | null = null;
           try {
-            remembered = window.sessionStorage.getItem(`${FAMILY_CHOICE_KEY}:${tok}`);
+            remembered = window.sessionStorage.getItem(familyChoiceStorageKey(tok));
           } catch {
             remembered = null;
           }
@@ -1170,6 +1192,14 @@ export const ParentPortalPage: React.FC = () => {
             currentStudentIdRef.current = remembered;
             void resolve(remembered);
             return;
+          }
+          if (remembered) {
+            // Remembered child was removed from the family link.
+            try {
+              window.sessionStorage.removeItem(familyChoiceStorageKey(tok));
+            } catch {
+              // Ignore storage failures.
+            }
           }
         }
         setState({ kind: 'pick_child', students: list });
@@ -1180,6 +1210,7 @@ export const ParentPortalPage: React.FC = () => {
       // the course guest key must never echo the raw token.
       const dto = normalizeParentPortalDto(data, tok);
       if (!dto) {
+        clearFamilyState(false);
         setState({ kind: 'no_snapshot' });
         return;
       }
@@ -1187,7 +1218,7 @@ export const ParentPortalPage: React.FC = () => {
       courseGuestKeyRef.current = dto.courseGuestKey || null;
       if (studentId) {
         try {
-          window.sessionStorage.setItem(`${FAMILY_CHOICE_KEY}:${tok}`, studentId);
+          window.sessionStorage.setItem(familyChoiceStorageKey(tok), studentId);
         } catch {
           // Ignore storage failures.
         }
@@ -1195,6 +1226,7 @@ export const ParentPortalPage: React.FC = () => {
       setState({ kind: 'ready', dto });
     } catch (err) {
       if (resolveSeqRef.current !== seq) return; // superseded child/link
+      clearFamilyState(false);
       setState({
         kind: 'error',
         message:
@@ -1212,7 +1244,7 @@ export const ParentPortalPage: React.FC = () => {
     const tok = lastTokenRef.current;
     if (tok) {
       try {
-        window.sessionStorage.removeItem(`${FAMILY_CHOICE_KEY}:${tok}`);
+        window.sessionStorage.removeItem(familyChoiceStorageKey(tok));
       } catch {
         // Ignore storage failures.
       }

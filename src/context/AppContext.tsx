@@ -20,7 +20,7 @@ import { maybeScheduleFinanceSnapshot } from '../services/financeSnapshotAuthTri
 import { 
   clearActiveLessonNotification, getPendingScheduledNotifications, 
   cancelScheduledNotification, cancelAllScheduledNotifications, rebuildAllNotificationSchedules,
-  sendSystemNotification, scheduleSnoozedLessonAlarm, cancelDeliveredLessonNotifications
+  sendSystemNotification, scheduleSnoozedLessonAlarm, cancelDeliveredLessonNotifications, getCairoNowParts
 } from '../services/notificationService';
 import { App as CapacitorApp } from '@capacitor/app';
 import { storage, recordStoragePersistenceFailure } from '../services/storageService';
@@ -30,10 +30,10 @@ import { compressPageImageFile } from '../shared/lernstudioPageImageStore';
 import { GlobalToast } from '../shared/components/GlobalToast';
 import { getGroupScheduleSlots, getDayNumber, isDateMatchingGroupRecurrence, getAlternatingWeek, buildProjectedSlotTombstones, projectStandingGroupSlotsForDate, syncStudentRecurrenceOnGroupFlip, alignStudentRecurrenceForGroup, findStandingConflictedSlots, normalizeDayToDisplay, isSweepableStaleAutoLesson, isStandingSlotLesson } from '../utils/scheduleUtils';
 import { IMAGE_DECODE_MAX_EDGE_PX, IMAGE_DECODE_MAX_PIXELS, STUDENT_DOCUMENT_IMAGE_MAX_RAW_BYTES, isImageDimensionsTooLargeError, isStudentDocumentImageRawSizeValid } from '../utils/fileImportGuards';
-import { formatLocalDate, formatLocalTimeCompact, normalizeDateToISO, parseLocalDate } from '../utils/timeUtils';
+import { formatLocalDate, formatLocalTimeCompact, normalizeDateToISO, parseLocalDate, parseTime, isValidTimeString } from '../utils/timeUtils';
 import { getPrunedLessonIds, addPrunedLessonIds, setPrunedLessonIds, PRUNED_LESSON_IDS_CHANGED_EVENT, executeLessonCleanup, analyzeLessonCleanup, formatLocalDateStr, LAST_CLEANUP_DATE_KEY, PRUNED_LESSONS_BACKUP_KEY, recordLastAutoCleanupSummary, repairFutureAutoLessonTombstones, repairFutureAutoLessonTombstonesFromStorage, isTombstonedLessonStillPrunable } from '../services/lessonCleanupService';
 import { isPendingStatus, areDuplicateLessons, deduplicateLessonList, deduplicateLessonsById, detectLostLessonSave, deduplicatePaymentsList, checkOverlap, checkOverlapIncludingSameGroup, isHistoricalOrLockedLesson, isSurvivingSameGroupLesson, isReplaceableStaleAutoLesson, groupScheduleChangedAt, isHandledLessonForSlotTimes, getGroupCycleInfo, calculateSequentialSessionNumber, resolveLessonCycleNumber, assignSessionNumberForNewLesson, getLessonSessionNumber, buildGroupCycleAnchorFields, buildPreservedAnchorFieldsForBareStartingChange, compareLessonsChronologically, resequenceScheduledLessonsAfterChange, isGroupPerLesson, resolveDefaultGrade, shouldRetainLessonInActiveWindow, findInvalidBiweeklyAutoLessons, buildLessonSlotSet, buildBlockedLessonSlotSet, makeLessonSlotKey, normalizeTime, stripAbsentStudentGradesFromReport, isEffectivelyOfflineLesson, isSelectableGroup } from '../utils/lessonUtils';
-import { findDuplicateNameInGroup, findMoveDuplicateConflict, hasTrashBatchStamp, filterTrashBatch } from '../utils/studentGroupGuards';
+import { findDuplicateNameInGroup, findMoveDuplicateConflict, hasTrashBatchStamp, filterTrashBatch, selectGroupArchiveRestoreBatch, normalizeStudentNameForGuard } from '../utils/studentGroupGuards';
 import { filterActiveLessonsList, mergeLessonListsMonotonically, normalizeStudentPaymentsForLesson } from '../services/lessonPersistenceEngine';
 // DIAG-FLIP (temporary): diagnostic logging for the lesson flip-back bug —
 // observation only, zero behavior change. See src/utils/diagFlipLog.ts.
@@ -54,7 +54,8 @@ import {
   mergeDismissedDashboardLessons,
   enforcePurgedTombstonesOnWorkspace,
   isExplicitlyRestoredAfterPurge,
-  stampFieldTimestamps
+  stampFieldTimestamps,
+  parseTimestampMs
 } from '../services/sync/mergeEngine';
 import { SyncDataSource, runSyncMergeExclusive } from '../services/sync/syncOrchestrator';
 import { calculatePendingOutbox } from '../services/sync/deltaBuilder';
@@ -70,7 +71,10 @@ import { syncEventQueue } from '../services/sync/syncEventQueue';
 import { applyRestoreSyncSafeguards } from '../services/sync/backupSafetyService';
 import { clearFirestoreLocalCacheForWipe, getActiveCloudUser, subscribeTeacherAuth } from '../shared/firebaseCloudSync';
 import { requestPortalRepublish } from '../shared/portalPublishEvents';
-import { revokePortalAccessForArchivedStudent } from '../shared/parentPortalService';
+import {
+  revokePortalAccessForArchivedStudent,
+  revokePortalAccessForArchivedStudents
+} from '../shared/parentPortalService';
 import {
   collectLessonGrainRecordingIds,
   hasAnyRecordingMirror
@@ -113,6 +117,10 @@ import { Capacitor } from '@capacitor/core';
 import { Filesystem, Directory, Encoding } from '@capacitor/filesystem';
 import { validateAndSanitizeBackupPayload, hasBackupSection, MAX_BACKUP_FILE_SIZE_BYTES, isBackupFileSizeValid, checkBackupPayloadSize, sweepPurgedIdsFromReplace, isLernstudioSetPristine, capInlineAvatars } from '../utils/backupEngine';
 import { collectDispatchedSentState, restoreDispatchedSentState, pruneStaleDispatchedSentState } from '../utils/whatsappQueueUtils';
+import {
+  collectBackupLocalState, restoreBackupLocalState,
+  captureBackupLocalStateExact, restoreBackupLocalStateExact
+} from '../services/backupLocalState';
 import { replaceRestoreCollection } from '../utils/restorePointUtils';
 import { clearAllWidgetData, syncAllWidgetsToNative } from '../services/widgetService';
 import { saveToPhoneSubfolderAndRegister, shareFileNative, getDownloadedFilesRegistry, toDownloadedFileSyncMeta, mergeDownloadedFilesMetadata, saveDownloadedFilesRegistry } from '../services/downloadedFilesService';
@@ -120,7 +128,7 @@ import { collectIntegrationSyncState, applyIntegrationSyncState, INTEGRATION_SYN
 import { loadRemovedGrainLibraryIds, addRemovedGrainLibraryIds, loadGrainRemovedLibraryState, applyGrainRemovedLibraryState, GRAIN_LIBRARY_CHANGED_EVENT, loadGrainGroupLearningRecords, saveGrainGroupLearningRecords, sanitizeGrainGroupLearningRecord, loadGrainIntegrationMeta, syncGrainRecordingsIncrementally } from '../services/grainService';
 import { getCachedMirrorProviderLocally, cacheMirrorProviderLocally, MIRROR_PROVIDER_CHANGED_EVENT } from '../shared/mirrorSettings';
 import type { MirrorProvider } from '../shared/mirrorSettings';
-import { loadLernstudioGameResults, mergeLernstudioGameResults, LERNSTUDIO_GAME_RESULTS_STORAGE_KEY } from '../shared/lernstudioGameResults';
+import { loadLernstudioGameResults, mergeLernstudioGameResults, sanitizeLernstudioGameResult, LERNSTUDIO_GAME_RESULTS_STORAGE_KEY } from '../shared/lernstudioGameResults';
 import { DEFAULT_AUTO_BACKUP_PREFS, type AutoBackupPrefs } from '../types';
 import { clampBottomNavTabCount, BOTTOM_NAV_TAB_COUNT_DEFAULT, BOTTOM_NAV_TAB_COUNT_KEY } from '../utils/bottomNavTabs';
 import { loadZoomUiMeta, sanitizeZoomRecordForStorage, persistZoomWorkspaceDurably, autoSyncPendingZoomSessions, mergeAutoSyncRowsPreservingNewerLocal, ZoomPersistenceVerificationResult } from '../services/zoomService';
@@ -128,6 +136,27 @@ import { isMeetGroup } from '../utils/groupPlatformUtils';
 import { DEFAULT_ZOOM_TIMEZONE, reconcileGroupWeeklySessions, resolveActiveMeetingLinkForLesson } from '../services/zoomSessionStandardizer';
 import { syncSessionsToGoogleCalendar, verifyOrSilentlyReauthorizeGoogleCalendar, getGoogleCalendarConnectionState } from '../services/calendarSyncService';
 import { hasArabicText, toEnglishGroupName, englishizeGroupNames, normalizeSearchText } from '../utils/nameUtils';
+
+// Review23 Round11: legacy archived:true with status 'active'/unset
+// is archived = does not exist, exactly like status:'archived'.
+// Every archived-ness check in this file goes through this helper;
+// archive/restore writes set/clear BOTH markers (normalizeArchivedUpdate
+// at the updateStudent/updateGroup choke points, explicit archived
+// true/false at the direct writes) so the two never drift apart again.
+const isArchivedRecord = (x: any): boolean => !!x && (x['status'] === 'archived' || x.archived === true);
+const normalizeArchivedUpdate = (updates: any, existing: any): any => {
+  if (!updates || typeof updates !== 'object') return updates;
+  if (updates.status === 'archived' || (updates.status === undefined && updates.archived === true)) {
+    return { ...updates, status: 'archived', archived: true };
+  }
+  if (updates.status === 'active' || (updates.status === undefined && updates.archived === false && isArchivedRecord(existing))) {
+    return { ...updates, status: 'active', archived: false };
+  }
+  if (updates.status === undefined && updates.archived === false) {
+    return { ...updates, archived: false };
+  }
+  return updates;
+};
 
 // Standing rule (2026-12-21): every group name is English. This wraps
 // englishizeGroupNames for every groups ingress in this file: Arabic
@@ -154,12 +183,12 @@ const englishizeGroupsPreservingOriginal = (
   const allChanges = [...changes];
   if (candidateId) {
     const candidate = converted.find(g => g.id === candidateId);
-    const candidateInactive = !candidate || candidate.deleted === true || candidate.status === 'archived';
+    const candidateInactive = !candidate || candidate.deleted === true || isArchivedRecord(candidate);
     if (candidate && !candidateInactive && !hasArabicText(candidate.name)) {
       const nameKey = (n: string) => normalizeSearchText(n).replace(/\s+/g, ' ').trim();
       const taken = new Set(
         converted
-          .filter(g => g.id !== candidateId && !g.deleted && g.status !== 'archived')
+          .filter(g => g.id !== candidateId && !g.deleted && !isArchivedRecord(g))
           .map(g => nameKey(g.name))
       );
       if (taken.has(nameKey(candidate.name))) {
@@ -1809,8 +1838,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   // recordLernstudioGameResult dispatches after every recorded game.
   const [lernstudioGameResults, setLernstudioGameResults] = useState<LernstudioGameResult[]>(() => {
     const saved = initialData[LERNSTUDIO_GAME_RESULTS_STORAGE_KEY];
+    // Team33 #2: boot entries obey the same invariants as recorded ones.
     return Array.isArray(saved)
-      ? saved.filter((r: any) => r && typeof r.id === 'string' && typeof r.setId === 'string')
+      ? saved
+          .map((r: any) => sanitizeLernstudioGameResult(r))
+          .filter((r: any) => r !== null)
       : [];
   });
   const lernstudioGameResultsRef = useRef<LernstudioGameResult[]>(lernstudioGameResults);
@@ -3178,7 +3210,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     }
     if (!loadZoomUiMeta().connected) return;
     const groupsToSync = (targetGroups && targetGroups.length > 0 ? targetGroups : groups)
-      .filter((g) => g && !g.deleted && g.type === 'online' && g.status !== 'archived' && !isMeetGroup(g));
+      .filter((g) => g && !g.deleted && g.type === 'online' && !isArchivedRecord(g) && !isMeetGroup(g));
     if (groupsToSync.length === 0) return;
     zoomAutoSyncInFlightRef.current = true;
     // FIX165-A: snapshot row ids at start so the merge below can
@@ -4400,9 +4432,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       return;
     }
 
-    const todayStr = formatLocalDate();
+    // R2-F (Team37 partial): Cairo day, not device day; automatic
+    // inspiration is proactive — never in quiet hours 21:30-06:30
+    // Cairo, and 'before_first_lesson' only before today's first
+    // scheduled lesson actually starts (it fired at any app load,
+    // including after the lessons / at night). No lastShown mark is
+    // written when suppressed, so it can still show in the morning.
+    const cairoNow = getCairoNowParts();
+    const todayStr = cairoNow.dateStr;
 
     if (triggerType !== 'manual') {
+      if (cairoNow.minutes < 390 || cairoNow.minutes >= 1290) return;
       // Check if already shown today
       if (inspirationSettings.lastShownDate === todayStr) {
         // If already shown today and displayMethod includes in_app card, load the active card if not dismissed
@@ -4417,9 +4457,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
       // Check specific frequency rules
       if (inspirationSettings.frequency === 'before_first_lesson' && triggerType !== 'before_lesson') {
-        const todaysLessons = lessons.filter(l => l.date === todayStr && l.status !== 'cancelled');
-        if (todaysLessons.length === 0) {
-          return; // No lessons today yet
+        const firstStart = lessons
+          .filter(l => l && !l.deleted && l.date === todayStr && l.status === 'scheduled' && isValidTimeString(String(l.time || '').trim()))
+          .reduce((min, l) => Math.min(min, parseTime(l.time)), Infinity);
+        if (!Number.isFinite(firstStart) || cairoNow.minutes >= firstStart) {
+          return; // No lesson today, or the first one already started
         }
       }
     }
@@ -4483,17 +4525,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
     const checkUpcomingLessonsAlerts = () => {
       if (typeof document !== 'undefined' && document.hidden) return;
-      const now = new Date();
-      const todayStr = formatLocalDate(now);
-      const nowMins = now.getHours() * 60 + now.getMinutes();
+      // R2-F (Team37 partial): lesson wall times are Cairo; the device
+      // zone + raw split(':') parse rang hours off abroad and read
+      // "5:00 PM" as 05:00. Master/category off must also write no
+      // claim and no in-app notification (OS ring was already gated).
+      if (notificationSettings.masterEnabled === false
+        || notificationSettings.lessonReminder?.enabled === false) return;
+      const { dateStr: todayStr, minutes: nowMins } = getCairoNowParts();
 
       lessons.forEach((lesson) => {
         if (lesson.deleted || lesson.date !== todayStr || lesson.status !== 'scheduled') return;
+        if (!isValidTimeString(String(lesson.time || '').trim())) return;
 
-        const timeParts = lesson.time.split(':').map(n => parseInt(n, 10));
-        if (timeParts.length < 2 || isNaN(timeParts[0]) || isNaN(timeParts[1])) return;
-
-        const lessonMins = timeParts[0] * 60 + timeParts[1];
+        const lessonMins = parseTime(lesson.time);
         const diffMins = lessonMins - nowMins;
 
         const slotKey = lesson.groupId || lesson.studentId || lesson.id;
@@ -4528,7 +4572,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
             : `Lesson "${studentOrGroupName}" starts ${diffMins === 0 ? 'now' : `in ${diffMins} mins`} at ${lesson.time}!`;
 
           // Avoid duplicate OS notification on native when scheduled LocalNotifications are already active (#10)
-          const nativeScheduledActive = Capacitor.isNativePlatform() && notificationSettings.masterEnabled && notificationSettings.lessonReminder.enabled;
+          const nativeScheduledActive = Capacitor.isNativePlatform() && notificationSettings.masterEnabled && notificationSettings.lessonReminder?.enabled;
 
           if (profile.enableLessonAlerts !== false) {
             addAppNotification(titleText, bodyText, 'reminder', {
@@ -4548,7 +4592,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     checkUpcomingLessonsAlerts();
     const interval = setInterval(checkUpcomingLessonsAlerts, 20000);
     return () => clearInterval(interval);
-  }, [lessons, profile.enableLessonAlerts, profile.enableBrowserPush, notifiedLessonAlerts, notificationSettings.masterEnabled, notificationSettings.lessonReminder.enabled, language, bumpSettingsTimestamp, bumpSyncRevision]);
+  }, [lessons, profile.enableLessonAlerts, profile.enableBrowserPush, notifiedLessonAlerts, notificationSettings.masterEnabled, notificationSettings.lessonReminder?.enabled, language, bumpSettingsTimestamp, bumpSyncRevision]);
 
   // Review20 pass7 core #1: conflict-skip surfacing dedupe — the
   // rolling generator re-runs on every groups change, so the same
@@ -4612,7 +4656,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     );
 
     groups.forEach(group => {
-      if (group.deleted || group.status === 'archived') return;
+      if (group.deleted || isArchivedRecord(group)) return;
       const slots = getGroupScheduleSlots(group);
       if (slots.length === 0) return;
 
@@ -4635,6 +4679,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         for (const matchingSlot of matchingSlots) {
           const dateStr = formatLocalDate(d);
           const sessionTime = normalizeTime(matchingSlot.time) || matchingSlot.time || '17:00'; // Review21: canonical time/id
+          // Team09: a corrupt slot time materialized rolling lessons
+          // at '25:00'/'abc' (projector already skips these).
+          if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(sessionTime)) continue;
           const slotKey = makeLessonSlotKey(group.id, dateStr, sessionTime);
           const autoLessonId = `l_auto_${group.id}_${dateStr}_${sessionTime.replace(':', '')}`;
 
@@ -5382,7 +5429,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // up front (known students via the students state) and keep the
     // Arabic original on the record; the toast below names both.
     const arabicGroupName = typeof groupData.name === 'string' && hasArabicText(groupData.name) ? groupData.name : null;
-    const englishGroupName = arabicGroupName ? toEnglishGroupName(arabicGroupName, students) : groupData.name;
+    // Team11 2026-12-21: creation was the one ingress without the
+    // collision guard rename/duplicate/restore already had — an
+    // Arabic name converting onto a live English group created two
+    // indistinguishable groups. Run the candidate through the same
+    // englishize pass so it suffixes " (2)" instead. An explicitly
+    // English duplicate name is left as typed (same as rename).
+    const englishGroupName = arabicGroupName
+      ? (englishizeGroupsPreservingOriginal(
+          [...groups, { ...groupData, id: '__new_group_candidate__', name: arabicGroupName, deleted: false } as Group],
+          students,
+          '__new_group_candidate__'
+        ).groups.find(g => g.id === '__new_group_candidate__')?.name || toEnglishGroupName(arabicGroupName, students))
+      : groupData.name;
     const isPerLesson = groupData.paymentCycle === 'per_lesson' || groupData.paymentModel === 'per_session';
     const effectivePrice = isPerLesson
       ? (groupData.pricePerSession ?? groupData.monthlyPackagePrice ?? 0)
@@ -5394,10 +5453,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       ...(arabicGroupName ? { originalArabicName: arabicGroupName } : {}),
       paymentCycle: isPerLesson ? 'per_lesson' : (groupData.paymentCycle || 'monthly'),
       paymentModel: isPerLesson ? 'per_session' : (groupData.paymentModel || 'package'),
-      sessionCount: isPerLesson ? 1 : (groupData.sessionCount || 4),
-      startingSessionNumber: isPerLesson ? 1 : (groupData.startingSessionNumber || 1),
+      // DiscoveryA: choke-point integer clamps — fractional/huge
+      // counts from any caller broke cycle numbering downstream.
+      sessionCount: isPerLesson ? 1 : Math.min(100, Math.max(2, Math.floor(Number(groupData.sessionCount)) || 4)),
+      startingSessionNumber: isPerLesson ? 1 : Math.min(
+        Math.min(100, Math.max(2, Math.floor(Number(groupData.sessionCount)) || 4)),
+        Math.max(1, Math.floor(Number(groupData.startingSessionNumber)) || 1)
+      ),
       pricePerSession: isPerLesson ? effectivePrice : groupData.pricePerSession,
       monthlyPackagePrice: isPerLesson ? effectivePrice : (groupData.monthlyPackagePrice || 0),
+      // Round11: creation writes both archived markers together.
+      ...(isArchivedRecord(groupData) ? { status: 'archived' as const, archived: true } : { archived: false }),
     };
 
     const newGroup: Group = wrapMutation({
@@ -5467,6 +5533,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       ...targetGroup,
       id: candidateId,
       name: `${targetGroup.name} (Kopie)`,
+      // Team11 2026-12-21: duplicating an archived/deleted group
+      // copied deleted/status/archivedBatchAt + the member-id list,
+      // so the "copy" was born invisible (or archived with a stale
+      // restore batch) while claiming the source's students. A copy
+      // is a new live group with no members yet.
+      deleted: false,
+      status: 'active',
+      archived: false,
+      archivedBatchAt: undefined,
+      students: [],
       ...(arabicGroupName ? { originalArabicName: arabicGroupName } : {}),
     } as Group;
     const { groups: englishized } = englishizeGroupsPreservingOriginal([...groups, candidate], students, candidateId);
@@ -5492,6 +5568,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   const updateGroup = useCallback((id: string, updates: Partial<Group>) => {
     const existingGroup = groups.find(g => g.id === id);
     if (!existingGroup) return;
+    // Round11: flag-only archive/restore intents land as a real
+    // status transition and both markers are written together.
+    updates = normalizeArchivedUpdate(updates, existingGroup);
     // Standing rule: group names are English — an Arabic rename is
     // converted BEFORE every downstream check (archived guard, slot
     // diff, lesson sync, Zoom/Calendar titles all see the English
@@ -5531,7 +5610,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // that path becomes active first, so generation/sync below run
     // for a live group only.
     const isExplicitUnarchive = updates.status === 'active' && !existingGroup.deleted;
-    if ((existingGroup.deleted || existingGroup.status === 'archived') && !isExplicitUnarchive) {
+    if ((existingGroup.deleted || isArchivedRecord(existingGroup)) && !isExplicitUnarchive) {
       triggerToast(_t('المجموعة مؤرشفة أو محذوفة — أعد تفعيلها أولًا قبل أي تعديل', 'This group is archived/deleted — unarchive it before editing', 'Diese Gruppe ist archiviert/gelöscht – bitte zuerst reaktivieren'));
       return;
     }
@@ -5764,6 +5843,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     const mergedGroup: Group = {
       ...existingGroup,
       ...effectiveUpdates,
+      // Team11 2026-12-21: unarchiving clears the archive batch
+      // stamp at the choke point (Boody/MCP unarchive never passed
+      // archivedBatchAt: undefined, leaving a stale stamp a later
+      // restore could match against).
+      ...(isArchivedRecord(existingGroup) && effectiveUpdates.status === 'active'
+        ? { archivedBatchAt: undefined }
+        : {}),
+      // Round11: the flag follows the status transition both ways.
+      ...(effectiveUpdates.status !== undefined
+        ? { archived: effectiveUpdates.status === 'archived' }
+        : {}),
       id,
       paymentCycle: isPerLesson ? 'per_lesson' : 'monthly',
       paymentModel: isPerLesson ? 'per_session' : 'package',
@@ -5905,6 +5995,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         for (const matchingSlot of matchingSlots) {
           const dateStr = formatLocalDate(d);
           const sessionTime = normalizeTime(matchingSlot.time) || matchingSlot.time || '17:00'; // Review21: canonical time/id
+          if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(sessionTime)) continue; // Team09: corrupt slot time
           const slotKey = makeLessonSlotKey(id, dateStr, sessionTime);
           const autoLessonId = `l_auto_${updatedGroup.id}_${dateStr}_${sessionTime.replace(':', '')}`;
 
@@ -6017,6 +6108,65 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       ? groupsRef.current.map(g => (g.id === id ? updatedGroup : g))
       : [...groupsRef.current, updatedGroup];
     setGroups(prev => prev.map(g => (g.id === id ? updatedGroup : g)));
+
+    // Team11 2026-12-21: unarchive restores the archive batch HERE,
+    // at the choke point. Only StudentsView's restore button did
+    // this; Boody unarchive_group / undo-of-archive / MCP status
+    // flip revived an EMPTY group and stranded its students
+    // archived with no group-restore path left. Same rules as
+    // StudentsView: only the stamped batch, duplicate-name members
+    // stay archived (named in the warning toast below).
+    let groupRestoreRevokeInFlight = false;
+    if (isArchivedRecord(existingGroup) && updates.status === 'active' && !existingGroup.deleted) {
+      const batch = selectGroupArchiveRestoreBatch(students, existingGroup);
+      const restoreIds = new Set<string>();
+      const batchNames = new Set<string>();
+      const skippedNames: string[] = [];
+      for (const s of batch) {
+        const key = normalizeStudentNameForGuard(s.name);
+        const collides = key && (batchNames.has(key) ||
+          findDuplicateNameInGroup(students, s.name, id, new Set(batch.map(x => x.id))));
+        if (collides) { skippedNames.push(s.name); continue; }
+        if (key) batchNames.add(key);
+        restoreIds.add(s.id);
+      }
+      if (restoreIds.size > 0) {
+        setStudents(prev => {
+          const next = prev.map(s => {
+            if (!restoreIds.has(s.id) || s.deleted || !isArchivedRecord(s)) return s;
+            const alignment = alignStudentRecurrenceForGroup(s.scheduleRecurrence, updatedGroup.scheduleRecurrence);
+            return stampFieldTimestamps(s, wrapMutation({
+              ...s,
+              status: 'active' as const,
+              archived: false,
+              groupId: id,
+              archivedGroupId: '',
+              archivedWithGroupId: '',
+              archivedWithGroupAt: undefined,
+              ...(alignment.aligned ? { scheduleRecurrence: alignment.recurrence } : {}),
+              updatedAt: Date.now()
+            } as Student));
+          });
+          storage.setItem('dl_students', next);
+          return next;
+        });
+        autoSyncEngine.notifyMutation('students', id);
+        // Team30 #4: restore must not revive a surviving portal
+        // link (failed archive revoke) — detach/revoke it now; a
+        // fresh link is created on demand.
+        groupRestoreRevokeInFlight = restoreIds.size > 0;
+        void revokePortalAccessForArchivedStudents([...restoreIds]).then(() =>
+          requestPortalRepublish()
+        );
+      }
+      if (batch.length > 0) {
+        updateGroupWarnings.push(_t(
+          `تمت استعادة المجموعة و${restoreIds.size} طالب${skippedNames.length ? ` — لم يُستعد ${skippedNames.join('، ')} (اسم مكرر في المجموعة)` : ''}`,
+          `Group and ${restoreIds.size} student(s) restored${skippedNames.length ? ` — ${skippedNames.join(', ')} not restored (duplicate name in group)` : ''}`,
+          `Gruppe und ${restoreIds.size} Schüler wiederhergestellt${skippedNames.length ? ` — ${skippedNames.join(', ')} nicht wiederhergestellt (doppelter Name)` : ''}`
+        ));
+      }
+    }
 
     // 2. Synchronize lessons atomically against full storage (eliminates RAM-window vs storage split-brain)
     const updatedPerSessionPrice = isPerLesson
@@ -6200,7 +6350,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // the write itself happens in the setStudents map below (custom
     // payment plans included — recurrence is not a payment field).
     if (recurrenceChanged) {
-      const groupStudentsNow = students.filter(s => s.groupId === id && !s.deleted && s.status !== 'archived');
+      const groupStudentsNow = students.filter(s => s.groupId === id && !s.deleted && !isArchivedRecord(s));
       const followed = groupStudentsNow.filter(s =>
         syncStudentRecurrenceOnGroupFlip(s.scheduleRecurrence, existingGroup.scheduleRecurrence, updatedGroup.scheduleRecurrence).followed
       );
@@ -6356,7 +6506,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // Portal auto-update (2026-12-04): a group edit (price / schedule /
     // sessionCount / cycle anchor) changes the snapshot's payment block
     // and next-lesson slot for every student in the group.
-    requestPortalRepublish();
+    // Team30 #4: on group restore the revoke-chained republish covers
+    // this; publishing now could revive a surviving old link.
+    if (!groupRestoreRevokeInFlight) requestPortalRepublish();
     // Review20 pass7: honest surfacing for the guards above (duration
     // kept, conflicting weeks skipped, recurrence followed/stranded)
     // — one toast naming everything, never a silent partial edit.
@@ -6383,6 +6535,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
   const deleteGroup = useCallback(async (id: string) => {
     const targetGroup = groups.find(g => g.id === id);
+    // Team11 2026-12-21: missing/already-deleted = no-op (same guard
+    // archiveGroup/deleteStudent already had). Re-deleting minted a
+    // duplicate trash entry and re-swept lessons/students; deleting
+    // a missing id still unlinked students and deleted lessons
+    // pointing at it. An ARCHIVED group may still be deleted.
+    if (!targetGroup || targetGroup.deleted) return;
     // H12 (2026-12-06): the future lessons soft-deleted below are also
     // trashed (they were wiped silently), and the students unlinked below
     // are recorded on the group trash entry so restore re-links them.
@@ -6454,11 +6612,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // batch students (their archivedWithGroupAt kept the old stamp,
     // so group restore revived 0 of them).
     const targetGroup = groups.find(g => g.id === id);
-    if (!targetGroup || targetGroup.deleted || targetGroup.status === 'archived') return;
+    if (!targetGroup || targetGroup.deleted || isArchivedRecord(targetGroup)) return;
     // S8-13: archiving the group archives its students — revoke each
     // portal link immediately (same rule as archiveStudent), instead of
     // leaving live links until the publisher sweep happens to run.
-    const archivedStudentIds = students.filter(s => s.groupId === id && !s.deleted && s.status !== 'archived').map(s => s.id);
+    const archivedStudentIds = students.filter(s => s.groupId === id && !s.deleted && !isArchivedRecord(s)).map(s => s.id);
     // Review20 pass11 P2-2: stamp the batch this archive takes, so
     // restoring the group revives only these students — never one
     // archived individually before (individual archive clears the stamp).
@@ -6467,13 +6625,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // the sync merge can tell the archive apart from a stale active
     // snapshot — without the stamp a concurrent peer edit resurrects
     // the archived group/students (see mergeEngine archived guard).
-    setGroups(prev => prev.map(g => g.id === id && !g.deleted && g.status !== 'archived' ? stampFieldTimestamps(g, wrapMutation({ ...g, status: 'archived', archivedBatchAt } as Group)) : g));
+    setGroups(prev => prev.map(g => g.id === id && !g.deleted && !isArchivedRecord(g) ? stampFieldTimestamps(g, wrapMutation({ ...g, status: 'archived', archived: true, archivedBatchAt } as Group)) : g));
     setStudents(prev => {
       const next = prev.map(s => {
-        if (s.groupId === id && !s.deleted && s.status !== 'archived') {
+        if (s.groupId === id && !s.deleted && !isArchivedRecord(s)) {
           return stampFieldTimestamps(s, wrapMutation({
             ...s,
             status: 'archived',
+            archived: true,
             archivedGroupId: id,
             archivedWithGroupId: id,
             archivedWithGroupAt: archivedBatchAt,
@@ -6521,9 +6680,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       storage.setItem('glueck_group_weekly_sessions_v1', nextSessions);
       autoSyncEngine.notifyMutation('groupWeeklySessions', id);
     }
-    archivedStudentIds.forEach(studentId => {
-      void revokePortalAccessForArchivedStudent(studentId);
-    });
+    // Team30 #1/#28: one token list for the batch, transactional
+    // per doc — parallel per-student revokes raced on family docs.
+    void revokePortalAccessForArchivedStudents(archivedStudentIds);
     if (archivedStudentIds.length > 0) requestPortalRepublish();
     // Review22 P2 (Grain/Calendar): remove the remote Calendar
     // series for the just-soft-deleted weekly sessions.
@@ -6533,9 +6692,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
   const cascadeDeleteGroup = useCallback(async (id: string) => {
     const targetGroup = groups.find(g => g.id === id);
+    // Team11 2026-12-21: missing/already-deleted = no-op — a second
+    // cascade minted duplicate trash entries and re-wiped payments
+    // recorded after the first cascade.
+    if (!targetGroup || targetGroup.deleted) return;
     // Archived = doesn't exist: ex-members are not cascade victims
     // (their payment history already survived by the H12 narrowing).
-    const groupStudents = students.filter(s => s.groupId === id && !s.deleted && s.status !== 'archived');
+    const groupStudents = students.filter(s => s.groupId === id && !s.deleted && !isArchivedRecord(s));
     const groupStudentIds = new Set(groupStudents.map(s => s.id));
     // Review20 pass11 P2-4: `lessons` is the 60/365-day active window;
     // the wipe below runs over full storage. Trash/count/notify from
@@ -6619,6 +6782,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       ? stampFieldTimestamps(s, wrapDeletion({
           ...s,
           status: 'archived' as const,
+          archived: true,
           archivedGroupId: id,
           archivedWithGroupId: '',
           archivedWithGroupAt: undefined,
@@ -6626,9 +6790,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           updatedAt: Date.now()
         }))
       : s));
-    groupStudents.forEach(s => {
-      void revokePortalAccessForArchivedStudent(s.id);
-    });
+    void revokePortalAccessForArchivedStudents(groupStudents.map(s => s.id));
     if (groupStudents.length > 0) requestPortalRepublish();
     await updateFullLessonsStorage(all => all.map(l => l.groupId === id ? wrapDeletion(l) : l));
     // H12 (2026-12-06): see the narrowed predicate above — archived
@@ -6654,7 +6816,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
   // Student operations (Note: Pricing is automatically inherited from assigned group!)
   const addStudent = useCallback((studentData: Omit<Student, 'id' | 'documents' | 'joinedDate'>, opts?: { silent?: boolean }): Student => {
-    const normalizedInputName = (studentData.name || '').trim().toLowerCase();
     // H14 (2026-12-06): the duplicate-name guard is scoped to the TARGET
     // GROUP. The old global match returned a same-name student from
     // another group, so adding "Omar" to group B silently enrolled group
@@ -6667,21 +6828,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       ? ((groupsRef.current.length > 0 ? groupsRef.current : groups)
           .find(g => g.id === studentData.groupId || (g.name && g.name.trim().toLowerCase() === studentData.groupId!.trim().toLowerCase())))
       : undefined;
-    const assignedGroupId = assignedGroup?.id || '';
-    const existingDuplicate = normalizedInputName
-      ? students.find(s => !s.deleted && (s.name || '').trim().toLowerCase() === normalizedInputName && (s.groupId || '') === assignedGroupId)
-      : undefined;
+    // DiscoveryA: an archived/deleted group does not exist — enrol
+    // ungrouped rather than into an invisible group (modal guarded
+    // this, MCP/import did not).
+    const liveAssignedGroup = assignedGroup && !assignedGroup.deleted && !isArchivedRecord(assignedGroup)
+      ? assignedGroup : undefined;
+    const assignedGroupId = liveAssignedGroup?.id || '';
+    // DiscoveryA: shared guard — Arabic-respelled duplicates collide,
+    // archived students never block/return as the "added" student.
+    const existingDuplicate = findDuplicateNameInGroup(students, studentData.name, assignedGroupId);
     if (existingDuplicate) {
       return existingDuplicate;
     }
 
-    const isGrpPerLesson = assignedGroup ? isGroupPerLesson(assignedGroup) : false;
+    const isGrpPerLesson = liveAssignedGroup ? isGroupPerLesson(liveAssignedGroup) : false;
     const paymentPlan = isGrpPerLesson 
       ? 'per_lesson' 
-      : (studentData.paymentPlan || (assignedGroup?.sessionCount === 8 ? '8_lessons' : assignedGroup?.sessionCount === 12 ? '12_lessons' : (assignedGroup?.sessionCount === 4 ? '4_lessons' : undefined)));
-    const bundleSize = isGrpPerLesson ? 1 : (studentData.bundleSize || assignedGroup?.sessionCount);
-    const pricePerLesson = studentData.pricePerLesson || (assignedGroup ? (isGrpPerLesson ? (assignedGroup.pricePerSession || assignedGroup.monthlyPackagePrice) : Math.round((assignedGroup.monthlyPackagePrice || 0) / (assignedGroup.sessionCount || 4))) : undefined);
-    const monthlyFee = studentData.monthlyFee || assignedGroup?.monthlyPackagePrice;
+      : (studentData.paymentPlan || (liveAssignedGroup?.sessionCount === 8 ? '8_lessons' : liveAssignedGroup?.sessionCount === 12 ? '12_lessons' : (liveAssignedGroup?.sessionCount === 4 ? '4_lessons' : undefined)));
+    const bundleSize = isGrpPerLesson ? 1 : (studentData.bundleSize || liveAssignedGroup?.sessionCount);
+    const pricePerLesson = studentData.pricePerLesson || (liveAssignedGroup ? (isGrpPerLesson ? (liveAssignedGroup.pricePerSession || liveAssignedGroup.monthlyPackagePrice) : Math.round((liveAssignedGroup.monthlyPackagePrice || 0) / (liveAssignedGroup.sessionCount || 4))) : undefined);
+    const monthlyFee = studentData.monthlyFee || liveAssignedGroup?.monthlyPackagePrice;
 
     // Pass8 #3: recurrence is inherited from / aligned to the
     // assigned group at enrolment, whatever the entry path (MCP
@@ -6690,15 +6856,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // existing group with the imported block's label). An opposite
     // biweekly label strands the student invisible in every lesson;
     // a weekly label in a biweekly group mislabels the rhythm.
-    const recurrenceAlignment = assignedGroup
-      ? alignStudentRecurrenceForGroup(studentData.scheduleRecurrence, assignedGroup.scheduleRecurrence)
+    const recurrenceAlignment = liveAssignedGroup
+      ? alignStudentRecurrenceForGroup(studentData.scheduleRecurrence, liveAssignedGroup.scheduleRecurrence)
       : null;
     const newStudent: Student = wrapMutation({
       ...studentData,
       ...(recurrenceAlignment ? { scheduleRecurrence: recurrenceAlignment.recurrence } : {}),
       // S8-12: store the resolved group ID, not the group NAME the caller
       // may have passed in studentData.groupId.
-      groupId: assignedGroupId,
+      groupId: isArchivedRecord(studentData) ? '' : assignedGroupId,
+      // Round11: creation writes both archived markers together;
+      // an archived student is never linked into a group.
+      ...(isArchivedRecord(studentData)
+        ? { status: 'archived' as const, archived: true, archivedGroupId: assignedGroupId }
+        : { archived: false }),
       paymentPlan,
       bundleSize,
       pricePerLesson,
@@ -6711,7 +6882,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       // H14: the in-store guard matches the scoped check above — same name
       // in a different group must not block the add (and must not silently
       // drop the new student while the caller keeps the returned id).
-      if (normalizedInputName && prev.some(s => !s.deleted && (s.name || '').trim().toLowerCase() === normalizedInputName && (s.groupId || '') === (newStudent.groupId || ''))) {
+      if (findDuplicateNameInGroup(prev, newStudent.name, newStudent.groupId || '')) {
         return prev;
       }
       return [...prev, newStudent];
@@ -6723,11 +6894,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         `Added student "${newStudent.name}" ✓ — find them in their group`,
         `Schüler "${newStudent.name}" hinzugefügt ✓ — in seiner Gruppe zu finden`
       );
-      triggerToast(recurrenceAlignment?.aligned && assignedGroup
+      triggerToast(recurrenceAlignment?.aligned && liveAssignedGroup
         ? `${addedMsg} — ${_t(
-            `تم ضبط نظام حضوره ليتوافق مع نظام مجموعة ${assignedGroup.name} حتى يظهر في حصصها وتقاريرها`,
-            `attendance rhythm aligned to ${assignedGroup.name} so they appear in its lessons and reports`,
-            `Teilnahme-Rhythmus an ${assignedGroup.name} angepasst, damit er in Lektionen und Berichten erscheint`
+            `تم ضبط نظام حضوره ليتوافق مع نظام مجموعة ${liveAssignedGroup.name} حتى يظهر في حصصها وتقاريرها`,
+            `attendance rhythm aligned to ${liveAssignedGroup.name} so they appear in its lessons and reports`,
+            `Teilnahme-Rhythmus an ${liveAssignedGroup.name} angepasst, damit er in Lektionen und Berichten erscheint`
           )}`
         : addedMsg);
     }
@@ -6736,6 +6907,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
   const updateStudent = useCallback((id: string, updates: Partial<Student>, opts?: { duplicateScopeGroupId?: string }) => {
     const existingStudent = students.find(s => s.id === id);
+    // DiscoveryA: updating a nonexistent student returned true and
+    // notified/republished — callers showed "saved" for nothing.
+    if (!existingStudent) return false;
+    // Round11: flag-only archive/restore intents land as a real
+    // status transition and both markers are written together.
+    updates = normalizeArchivedUpdate(updates, existingStudent);
+    // Team11 2026-12-21: unarchive without an explicit groupId
+    // re-links the former group when it is still live. Only
+    // StudentsView's restore button passed groupId; Boody
+    // unarchive_student / undo-of-archive restored the student
+    // ungrouped and the active-branch below cleared archivedGroupId,
+    // losing the link for good. An explicit groupId (including '')
+    // is respected exactly as passed.
+    if (isArchivedRecord(existingStudent) && updates.status === 'active' && updates.groupId === undefined) {
+      const formerGroupId = (existingStudent as any).archivedGroupId || '';
+      const formerGroup = formerGroupId
+        ? (groupsRef.current.length > 0 ? groupsRef.current : groups).find(g => g.id === formerGroupId)
+        : undefined;
+      updates = { ...updates, groupId: isSelectableGroup(formerGroup) ? formerGroupId : '' };
+    }
     const oldName = existingStudent?.name;
     // Pass8 #3: restore-after-flip. An archived student (groupId '')
     // does not follow a group recurrence flip while archived, and
@@ -6746,7 +6937,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     let restoreAlignment: { recurrence: Student['scheduleRecurrence']; groupName: string } | null = null;
     if (
       existingStudent &&
-      existingStudent.status === 'archived' &&
+      isArchivedRecord(existingStudent) &&
       updates.status === 'active'
     ) {
       const targetGroupId = updates.groupId !== undefined ? updates.groupId : ((existingStudent as any).archivedGroupId || '');
@@ -6771,7 +6962,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // change neither name, group nor status are not vetoed by a
     // pre-existing duplicate. A veto returns false + toasts, so callers
     // never show a success toast for a dropped edit.
-    const resultingStatus = updates.status ?? existingStudent?.status;
+    const resultingStatus = updates.status ?? (isArchivedRecord(existingStudent) ? 'archived' : existingStudent?.status);
     const resultingGroupId = resultingStatus === 'archived'
       ? ''
       : (opts?.duplicateScopeGroupId !== undefined
@@ -6781,7 +6972,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       opts?.duplicateScopeGroupId !== undefined ||
       (updates.name !== undefined && updates.name.trim().toLowerCase() !== (existingStudent?.name || '').trim().toLowerCase()) ||
       (updates.groupId !== undefined && (updates.groupId || '') !== (existingStudent?.groupId || '')) ||
-      (existingStudent?.status === 'archived' && updates.status === 'active');
+      (isArchivedRecord(existingStudent) && updates.status === 'active');
     if (existingStudent && resultingStatus !== 'archived' && nameOrGroupOrRestoreChanged) {
       const duplicate = findDuplicateNameInGroup(
         students,
@@ -6799,6 +6990,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       }
     }
 
+    // Team30 #4: archived->active restore revokes any surviving
+    // portal token (failed archive revoke / created while archived)
+    // so the old link never revives; republish after it lands.
+    // (Archive path already requests republish at the end of
+    // updateStudent, arming the sweep retry on a failed revoke.)
+    const restoreRevokeInFlight =
+      isArchivedRecord(existingStudent) && updates.status === 'active';
+    if (restoreRevokeInFlight) {
+      void revokePortalAccessForArchivedStudent(id).then(() =>
+        requestPortalRepublish()
+      );
+    }
     setStudents(prev => {
       if (existingStudent && resultingStatus !== 'archived' && nameOrGroupOrRestoreChanged &&
         findDuplicateNameInGroup(prev, updates.name ?? existingStudent.name, resultingGroupId, new Set([id]))) {
@@ -6811,21 +7014,37 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
             nextUpdates.scheduleRecurrence = restoreAlignment.recurrence;
           }
           if (nextUpdates.status === 'archived') {
+            (nextUpdates as any).archived = true;
             if (!nextUpdates.archivedGroupId && (s.groupId || (s as any).archivedGroupId)) {
               nextUpdates.archivedGroupId = s.groupId || (s as any).archivedGroupId;
             }
             nextUpdates.groupId = '';
-            // Individual archive (P2-2): not part of any group batch.
-            nextUpdates.archivedWithGroupId = '';
-            nextUpdates.archivedWithGroupAt = undefined;
+            if (isArchivedRecord(s) && nextUpdates.archivedWithGroupId === undefined) {
+              // Round11: re-saving an already-archived student (incl.
+              // legacy flag-only, normalized above) is not a fresh
+              // individual archive — keep the group-restore batch.
+              nextUpdates.archivedWithGroupId = (s as any).archivedWithGroupId || '';
+              nextUpdates.archivedWithGroupAt = (s as any).archivedWithGroupAt;
+            } else if (nextUpdates.archivedWithGroupId === undefined) {
+              // Individual archive (P2-2): not part of any group batch.
+              nextUpdates.archivedWithGroupId = '';
+              nextUpdates.archivedWithGroupAt = undefined;
+            }
           } else if (nextUpdates.status === 'active') {
+            (nextUpdates as any).archived = false;
             nextUpdates.archivedGroupId = '';
             nextUpdates.archivedWithGroupId = '';
             nextUpdates.archivedWithGroupAt = undefined;
-          } else if (s.status === 'archived' && nextUpdates.groupId) {
-            // Archived => groupId '' invariant: never link an archived
-            // student into a group without restoring them.
-            nextUpdates.archivedGroupId = nextUpdates.archivedGroupId || nextUpdates.groupId;
+          } else if (isArchivedRecord(s)) {
+            // Round11: any other edit of an archived student keeps
+            // both markers and the archived => groupId '' invariant:
+            // never link an archived student into a group without
+            // restoring them.
+            nextUpdates.status = 'archived';
+            (nextUpdates as any).archived = true;
+            if (nextUpdates.groupId) {
+              nextUpdates.archivedGroupId = nextUpdates.archivedGroupId || nextUpdates.groupId;
+            }
             nextUpdates.groupId = '';
           }
           // F12 (fourth pass): stamp per-field timestamps on every
@@ -6909,7 +7128,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // and cycle blocks. Covers promote_students too (it calls
     // updateStudent per student — the hook's ~5s debounce collapses the
     // batch into one pass, hash-dedupe writes only changed students).
-    requestPortalRepublish();
+    // Team30 #4: on restore, the republish chained after the revoke
+    // above covers this — publishing now could resurrect the old link
+    // before the revoke lands.
+    if (!restoreRevokeInFlight) requestPortalRepublish();
     return true;
   }, [_t, groups, students, triggerToast, updateFullLessonsStorage, updateFullPaymentsStorage, wrapMutation]);
 
@@ -6965,6 +7187,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
   const deleteStudent = useCallback((id: string) => {
     const targetStudent = students.find(s => s.id === id);
+    // DiscoveryA: like bulk delete, a missing/deleted/archived
+    // student is a no-op — re-deleting minted duplicate trash
+    // entries and re-ran cleanup/revoke for a student already gone.
+    if (!targetStudent || targetStudent.deleted || isArchivedRecord(targetStudent)) return;
     if (targetStudent) {
       setRecentlyDeleted(prev => {
         const next = {
@@ -6984,6 +7210,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           return stampFieldTimestamps(s, wrapDeletion({
             ...s,
             status: 'archived' as const,
+            archived: true,
             archivedGroupId: s.groupId || (s as any).archivedGroupId || '',
             archivedWithGroupId: '',
             archivedWithGroupAt: undefined,
@@ -7012,7 +7239,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
   const deleteStudentsBulk = useCallback((ids: string[]) => {
     const idSet = new Set(ids);
-    const studentsToDelete = students.filter(s => idSet.has(s.id) && !s.deleted && s.status !== 'archived'); // P3-11 stale selection
+    const studentsToDelete = students.filter(s => idSet.has(s.id) && !s.deleted && !isArchivedRecord(s)); // P3-11 stale selection
     const liveIds = studentsToDelete.map(s => s.id);
     const liveIdSet = new Set(liveIds);
     if (studentsToDelete.length > 0) {
@@ -7035,6 +7262,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
             return stampFieldTimestamps(s, wrapDeletion({
               ...s,
               status: 'archived' as const,
+              archived: true,
               archivedGroupId: s.groupId || (s as any).archivedGroupId || '',
               archivedWithGroupId: '',
               archivedWithGroupAt: undefined,
@@ -7055,15 +7283,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       cleanupDeletedStudentData(liveIds);
       // Review #26 (2026-12-06): bulk delete archives these students —
       // revoke each portal link (see deleteStudent).
-      liveIds.forEach((studentId) => {
-        void revokePortalAccessForArchivedStudent(studentId);
-      });
+      void revokePortalAccessForArchivedStudents(liveIds);
       requestPortalRepublish();
     }
   }, [cleanupDeletedStudentData, students, wrapDeletion]);
 
   const deleteStudentsByGroup = useCallback((groupId: string) => {
-    const studentsToDelete = students.filter(s => s.groupId === groupId && !s.deleted);
+    // DiscoveryA: archived students still linked to the group were
+    // re-deleted (duplicate trash), and the map below re-stamped
+    // already-deleted rows too.
+    const studentsToDelete = students.filter(s => s.groupId === groupId && !s.deleted && !isArchivedRecord(s));
+    const deleteIdSet = new Set(studentsToDelete.map(s => s.id));
     if (studentsToDelete.length > 0) {
       setRecentlyDeleted(prev => {
         const next = {
@@ -7079,11 +7309,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       });
       setStudents(prev => {
         const next = prev.map(s => {
-          if (s.groupId === groupId) {
+          if (deleteIdSet.has(s.id)) {
             // F12: stamp the archive status (see deleteStudent).
             return stampFieldTimestamps(s, wrapDeletion({
               ...s,
               status: 'archived' as const,
+              archived: true,
               archivedGroupId: groupId,
               archivedWithGroupId: '',
               archivedWithGroupAt: undefined,
@@ -7104,9 +7335,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       cleanupDeletedStudentData(studentsToDelete.map(s => s.id));
       // Review #26 (2026-12-06): deleting a group archives its students —
       // revoke each portal link (see deleteStudent).
-      studentsToDelete.forEach((s) => {
-        void revokePortalAccessForArchivedStudent(s.id);
-      });
+      void revokePortalAccessForArchivedStudents(studentsToDelete.map(s => s.id));
       requestPortalRepublish();
     }
   }, [cleanupDeletedStudentData, students, wrapDeletion]);
@@ -7120,7 +7349,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // (archived => groupId '' invariant), and refuse creating a
     // duplicate name in the target group.
     const studentToMove = students.find(s => s.id === studentId);
-    if (!studentToMove || studentToMove.deleted || studentToMove.status === 'archived') {
+    if (!studentToMove || studentToMove.deleted || isArchivedRecord(studentToMove)) {
       triggerToast(_t('لا يمكن نقل طالب مؤرشف أو محذوف — استعده أولاً', 'An archived/deleted student cannot be moved — restore them first', 'Archivierter/gelöschter Schüler kann nicht verschoben werden'));
       return false;
     }
@@ -7180,7 +7409,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // P3-11: a stale selection must not move archived/deleted students.
     const liveIds = studentIds.filter(id => {
       const st = students.find(s => s.id === id);
-      return st && !st.deleted && st.status !== 'archived';
+      return st && !st.deleted && !isArchivedRecord(st);
     });
     if (liveIds.length === 0) return false;
     const bulkConflict = findMoveDuplicateConflict(students, liveIds, newGroupId || '');
@@ -7229,16 +7458,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // cleared archivedWithGroupId/At, silently detaching the student
     // from their group-archive restore batch.
     const targetStudent = students.find(s => s.id === id);
-    if (!targetStudent || targetStudent.deleted || targetStudent.status === 'archived') return;
+    if (!targetStudent || targetStudent.deleted) return;
+    if (isArchivedRecord(targetStudent)) {
+      // Round11: already archived (incl. legacy flag-only) — never
+      // re-archive (that cleared the group-restore batch), but the
+      // portal link must still be revoked / the sweep armed.
+      void revokePortalAccessForArchivedStudent(id);
+      requestPortalRepublish();
+      return;
+    }
     setStudents(prev => {
       const next = prev.map(s => {
-        if (s.id === id && !s.deleted && s.status !== 'archived') {
+        if (s.id === id && !s.deleted && !isArchivedRecord(s)) {
           // F12 (fourth pass): stamp _fieldUpdatedAt.status on the
           // archive (see archiveGroup) — a concurrent peer edit must
           // not resurrect the archived student on merge.
           return stampFieldTimestamps(s, wrapMutation({
             ...s,
             status: 'archived',
+            archived: true,
             archivedGroupId: s.groupId || (s as any).archivedGroupId || '',
             archivedWithGroupId: '',
             archivedWithGroupAt: undefined,
@@ -7724,7 +7962,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       const target = (prev || []).find(tx => tx.id === id);
       const nextTxs = (prev || []).map(tx => {
         if (tx.id === id) {
-          return wrapMutation({ ...tx, ...updates, updatedAt: Date.now(), version: (tx.version || 1) + 1 });
+          // R2-B 2026-12-21 (Team14 partial): the update ingress
+          // accepted a deleted/unknown account id (ghost money in no
+          // balance) and a NaN/negative amount (income booked
+          // backwards). Resolve accounts like addFinanceTransaction;
+          // an unusable new amount keeps the stored one. A balance
+          // adjustment's amount stays signed (its convention).
+          const merged = { ...tx, ...updates };
+          if (updates.amount !== undefined) {
+            const n = Number(updates.amount);
+            const usable = Number.isFinite(n)
+              && (isBalanceAdjustmentTransaction(merged) ? n !== 0 : n > 0);
+            merged.amount = usable ? n : tx.amount;
+          }
+          if (updates.accountId !== undefined) {
+            merged.accountId = resolveFinanceTransactionAccountId(
+              merged, financeAccounts, DEFAULT_FINANCE_ACCOUNT.id);
+          }
+          if (updates.toAccountId) {
+            merged.toAccountId = resolveFinanceAccountId(
+              updates.toAccountId, financeAccounts, DEFAULT_FINANCE_ACCOUNT.id);
+          }
+          return wrapMutation({ ...merged, updatedAt: Date.now(), version: (tx.version || 1) + 1 });
         }
         return tx;
       });
@@ -7759,7 +8018,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
       return nextTxs;
     });
-  }, []);
+  }, [DEFAULT_FINANCE_ACCOUNT, financeAccounts]);
 
   const deleteFinanceTransaction = useCallback((id: string) => {
     setFinanceTransactions(prev => {
@@ -7927,7 +8186,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // student restore (single, group-linked, re-linked) against the
     // live/restored group and name it, like the archived restore.
     const alignRestoredStudent = (student: any, group: Group | undefined) => {
-      if (!group || student.status === 'archived') return { student, aligned: false };
+      if (!group || isArchivedRecord(student)) return { student, aligned: false };
       const alignment = alignStudentRecurrenceForGroup(student.scheduleRecurrence, group.scheduleRecurrence);
       return alignment.aligned
         ? { student: { ...student, scheduleRecurrence: alignment.recurrence }, aligned: true }
@@ -7959,10 +8218,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         // on an archived student, and never create a duplicate name in
         // the target group — a colliding restore is refused and the
         // trash entry kept.
-        const restoreIntoGroupId = target.item.status !== 'archived' && isSelectableGroup(liveGroup)
+        const restoreIntoGroupId = !isArchivedRecord(target.item) && isSelectableGroup(liveGroup)
           ? target.item.groupId
           : '';
-        if (target.item.status !== 'archived') {
+        if (!isArchivedRecord(target.item)) {
           const duplicate = findDuplicateNameInGroup(students, target.item.name, restoreIntoGroupId, new Set([targetId]));
           if (duplicate) {
             triggerToast(_t(
@@ -7976,8 +8235,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         const restoredItem = {
           ...target.item,
           deleted: false,
+          // Round11: trash restore writes both markers together —
+          // a legacy flag-only student restores AS archived (groupId
+          // '' below), a live one clears the flag.
+          ...(isArchivedRecord(target.item)
+            ? { status: 'archived' as const, archived: true }
+            : { archived: false }),
           groupId: restoreIntoGroupId,
-          archivedGroupId: target.item.status === 'archived'
+          archivedGroupId: isArchivedRecord(target.item)
             ? (target.item.archivedGroupId || target.item.groupId || '')
             : (restoreIntoGroupId ? '' : (target.item.groupId || target.item.archivedGroupId || '')),
           archivedWithGroupId: '',
@@ -8005,6 +8270,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           return next;
         });
         autoSyncEngine.notifyMutation('students', targetId);
+        // Team30 #4: trash restore must not revive a surviving link.
+        void revokePortalAccessForArchivedStudent(targetId).then(() =>
+          requestPortalRepublish()
+        );
       }
     } else if (type === 'group') {
       const target = recentlyDeleted.groups.find(d => d.item.id === targetId);
@@ -8014,7 +8283,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           // name (deleted before the rule, or trashed on a peer) —
           // englishize the restored candidate against the live groups
           // (conversion + collision suffix) before it re-enters state.
-          const restoredCandidate = { ...target.item, deleted: false } as Group;
+          const restoredCandidate = {
+            ...target.item,
+            deleted: false,
+            // Round11: both markers together (see student restore).
+            ...(isArchivedRecord(target.item)
+              ? { status: 'archived' as const, archived: true }
+              : { archived: false }),
+          } as Group;
           const { groups: englishized } = englishizeGroupsPreservingOriginal(
             [...prev.filter(g => g.id !== targetId), restoredCandidate],
             students,
@@ -8048,7 +8324,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         const skippedDuplicateNames: string[] = [];
         const acceptedNames = new Set<string>();
         for (const d of batchStudents) {
-          if (d.item.status !== 'archived') {
+          if (!isArchivedRecord(d.item)) {
             const key = (d.item.name || '').trim().toLowerCase();
             const duplicate = key && (acceptedNames.has(key) ||
               findDuplicateNameInGroup(students, d.item.name, targetId, new Set(batchStudents.map(x => x.item.id))));
@@ -8068,9 +8344,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           ));
         }
         const linkedStudentIds = new Set(linkedStudents.map(d => d.item.id));
-        const restoreBatchStudent = (item: any) => item.status === 'archived'
-          ? { ...item, groupId: '', archivedGroupId: targetId, archivedWithGroupId: '', archivedWithGroupAt: undefined, deleted: false }
-          : { ...item, groupId: targetId, archivedGroupId: '', archivedWithGroupId: '', archivedWithGroupAt: undefined, deleted: false };
+        const restoreBatchStudent = (item: any) => isArchivedRecord(item)
+          ? { ...item, status: 'archived', archived: true, groupId: '', archivedGroupId: targetId, archivedWithGroupId: '', archivedWithGroupAt: undefined, deleted: false }
+          : { ...item, archived: false, groupId: targetId, archivedGroupId: '', archivedWithGroupId: '', archivedWithGroupAt: undefined, deleted: false };
         const restoredGroupForAlign = { ...target.item, deleted: false } as Group;
         const groupRestoreAlignedNames: string[] = [];
         if (linkedStudents.length > 0) {
@@ -8090,6 +8366,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
             ];
           });
           autoSyncEngine.notifyMutation('students', targetId);
+          // Team30 #4: restored batch must not revive surviving links.
+          void revokePortalAccessForArchivedStudents(
+            linkedStudents.map(d => d.item.id)
+          ).then(() => requestPortalRepublish());
         }
 
         // H12 (2026-12-06): plain deleteGroup unlinks live students without
@@ -8104,7 +8384,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         const relinkNames = new Set<string>();
         for (const id of relinkCandidateIds) {
           const st = students.find(s => s.id === id);
-          if (!st || st.deleted || st.status === 'archived' || (st.groupId || '') !== '') continue;
+          if (!st || st.deleted || isArchivedRecord(st) || (st.groupId || '') !== '') continue;
           const key = (st.name || '').trim().toLowerCase();
           if (key && (relinkNames.has(key) ||
             findDuplicateNameInGroup(students, st.name, targetId, new Set(relinkCandidateIds)))) continue;
@@ -8113,12 +8393,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         }
         if (relinkIds.size > 0) {
           students.forEach(s => {
-            if (relinkIds.has(s.id) && !s.deleted && s.status !== 'archived' && (s.groupId || '') === ''
+            if (relinkIds.has(s.id) && !s.deleted && !isArchivedRecord(s) && (s.groupId || '') === ''
               && alignRestoredStudent(s, restoredGroupForAlign).aligned) {
               groupRestoreAlignedNames.push(s.name);
             }
           });
-          setStudents(prev => prev.map(s => relinkIds.has(s.id) && !s.deleted && s.status !== 'archived' && (s.groupId || '') === ''
+          setStudents(prev => prev.map(s => relinkIds.has(s.id) && !s.deleted && !isArchivedRecord(s) && (s.groupId || '') === ''
             ? wrapMutation(alignRestoredStudent({ ...s, groupId: targetId }, restoredGroupForAlign).student as Student)
             : s));
           autoSyncEngine.notifyMutation('students', targetId);
@@ -8236,8 +8516,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           ? groups.find(g => g.id === parentGroupId) : undefined;
         const parentStudent = parentStudentId
           ? students.find(st => st.id === parentStudentId) : undefined;
-        if ((parentGroupId && parentGroupId !== 'quick_group' && (!parentGroup || parentGroup.deleted || parentGroup.status === 'archived'))
-          || (parentStudentId && (!parentStudent || parentStudent.deleted || parentStudent.status === 'archived'))) {
+        if ((parentGroupId && parentGroupId !== 'quick_group' && (!parentGroup || parentGroup.deleted || isArchivedRecord(parentGroup)))
+          || (parentStudentId && (!parentStudent || parentStudent.deleted || isArchivedRecord(parentStudent)))) {
           triggerToast(_t('لا يمكن استرجاع الحصة — مجموعتها أو طالبها مؤرشف أو محذوف. استرجع المجموعة/الطالب أولًا والحصة هتفضل في سلة المحذوفات', 'Cannot restore this lesson — its group/student is archived or deleted. Restore the group/student first; the lesson stays in the trash', 'Lektion kann nicht wiederhergestellt werden – Gruppe/Schüler archiviert oder gelöscht. Sie bleibt im Papierkorb'));
           return;
         }
@@ -8256,7 +8536,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
             group: grp,
             student: st,
             students,
-            wrapMutation
+            wrapMutation,
+            // Team10 2026-12-21: a replacement lesson added while this
+            // one was deleted may have taken its number (assign treats
+            // deleted rows as out of scope). The resequence guard
+            // shifts the tail up ONLY in that duplicate case; a plain
+            // restore (next lesson holds the successor) is untouched.
+            // A restored CANCELLED lesson goes through the guarded
+            // cancel-compaction path instead.
+            uncancelShiftUp: restoredLessonItem.status !== 'cancelled'
           });
         };
 
@@ -8371,7 +8659,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     for (const p of mergedPurged) {
       if (p && p.id && p.type === 'lesson') {
         const pid = p.id.trim();
-        const t = Math.max(Date.parse(p.purgedAt || '') || 0, typeof p.updatedAt === 'number' ? p.updatedAt : 0);
+        // Round2-D: raw Date.parse let a future purgedAt outrank a
+        // genuine restore forever; parseTimestampMs guards skew.
+        const t = Math.max(parseTimestampMs(p.purgedAt), parseTimestampMs(p.updatedAt));
         lessonPurgedTimeById.set(pid, Math.max(lessonPurgedTimeById.get(pid) || 0, t));
       }
     }
@@ -8780,13 +9070,37 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     const groupMissing = Boolean(lessonData.groupId && lessonData.groupId !== 'quick_group' && !targetGroup);
     const studentMissing = Boolean(lessonData.studentId && !lessonStudent);
     if (groupMissing || studentMissing
-      || (targetGroup && targetGroup.status === 'archived')
-      || (lessonStudent && (lessonStudent.deleted || lessonStudent.status === 'archived'))) {
+      || (targetGroup && isArchivedRecord(targetGroup))
+      || (lessonStudent && (lessonStudent.deleted || isArchivedRecord(lessonStudent)))) {
       if (!opts?.silent) {
         triggerToast(_t('المجموعة أو الطالب مؤرشف — الحصة لم تُحفظ. استرجعهم الأول لو عايز تضيف حصة.', 'The group or student is archived — the lesson was not saved. Restore them first to add a lesson.', 'Gruppe oder Schüler ist archiviert – Lektion nicht gespeichert.'));
       }
       return [];
     }
+    // DiscoveryA: this choke point trusted date/time/duration/repeat
+    // from every caller (stale draft, MCP, Boody). An invalid date
+    // saved as 'NaN-NaN-NaN' with a success toast and no calendar
+    // entry; a corrupt repeatWeeks could mint thousands of lessons.
+    const safeDate = normalizeDateToISO(String(lessonData.date || ''));
+    const safeTime = normalizeTime(String(lessonData.time || ''));
+    if (!safeDate || !/^\d{2}:\d{2}$/.test(safeTime)) {
+      if (!opts?.silent) {
+        triggerToast(_t('تاريخ أو وقت الحصة غير صالح — الحصة لم تُحفظ.', 'Invalid lesson date or time — the lesson was not saved.', 'Ungültiges Datum oder ungültige Zeit – Lektion nicht gespeichert.'));
+      }
+      return [];
+    }
+    const rawDuration = Number(lessonData.durationMinutes);
+    lessonData = {
+      ...lessonData,
+      date: safeDate,
+      time: safeTime,
+      durationMinutes: Number.isFinite(rawDuration) && rawDuration > 0
+        ? Math.min(600, Math.max(1, Math.round(rawDuration)))
+        : (targetGroup?.lessonDurationMinutes || 60),
+    };
+    repeatWeeks = Number.isFinite(repeatWeeks)
+      ? Math.min(52, Math.max(1, Math.floor(repeatWeeks)))
+      : 1;
     const allLessonsSource = fullLessonsRef.current.length > 0 ? fullLessonsRef.current : lessons;
     const activeLessons = allLessonsSource.filter(l => !l.deleted && l.status !== 'cancelled');
     const groupLessons = activeLessons.filter(l => l.groupId === lessonData.groupId);
@@ -8963,9 +9277,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           previousTime = l.time;
           previousGroupId = l.groupId;
           previousGroupName = l.groupName;
+          // Team10 replacement: a completed lesson cannot be
+          // cancelled through the generic update either (cancelLesson
+          // choke point already refuses) — strip the status flip so
+          // report/payment/numbering stay as taught.
+          const effectiveUpdates = l.status === 'completed' && sanitizedUpdates.status === 'cancelled'
+            ? { ...sanitizedUpdates, status: undefined } : sanitizedUpdates;
           const nextRaw = {
             ...l,
-            ...sanitizedUpdates,
+            ...effectiveUpdates,
             ...(isExplicitFieldEditFor(l) ? { isAutoGenerated: false } : {})
           } as Lesson;
           const mutated = stampFieldTimestamps(l, wrapMutation(nextRaw));
@@ -8986,9 +9306,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           previousTime = base.time;
           previousGroupId = base.groupId;
           previousGroupName = base.groupName;
+          const effectiveUpdates = base.status === 'completed' && sanitizedUpdates.status === 'cancelled'
+            ? { ...sanitizedUpdates, status: undefined } : sanitizedUpdates;
           const nextRaw = {
             ...base,
-            ...sanitizedUpdates,
+            ...effectiveUpdates,
             ...(isExplicitFieldEditFor(base) ? { isAutoGenerated: false } : {})
           } as Lesson;
           const mutated = stampFieldTimestamps(base, wrapMutation(nextRaw));
@@ -8997,9 +9319,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         }
       }
 
+      // Team10 replacement: completed->cancelled was stripped above.
+      const effectiveStatusUpdate = previousStatus === 'completed' && updates.status === 'cancelled'
+        ? undefined : updates.status;
       const requiresResequence =
-        updates.status === 'cancelled' ||
-        (previousStatus === 'cancelled' && Boolean(updates.status)) ||
+        effectiveStatusUpdate === 'cancelled' ||
+        (previousStatus === 'cancelled' && Boolean(effectiveStatusUpdate)) ||
         dateChanged(previousDate) ||
         timeChanged(previousTime) ||
         updates.groupId !== undefined ||
@@ -9033,9 +9358,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       if (requiresResequence && targetItem) {
         if (updates.groupId !== undefined && previousGroupId && updates.groupId !== previousGroupId) {
           const prevGrp = groups.find(g => g.id === previousGroupId || (previousGroupName && g.name === previousGroupName));
+          // Team10 replacement: cancel+group-move frees the number
+          // in the OLD group (compact there from the original slot);
+          // the new group never consumed it. Plain active move
+          // stays sticky as before.
+          const cancelGroupMovePivot = previousStatus !== 'cancelled'
+            && effectiveStatusUpdate === 'cancelled' && targetItem
+            ? { ...targetItem, groupId: previousGroupId, groupName: previousGroupName, date: previousDate || targetItem.date, time: previousTime || targetItem.time }
+            : null;
           updated = resequenceScheduledLessonsAfterChange(
             updated,
-            { groupId: previousGroupId, groupName: prevGrp?.name || previousGroupName },
+            cancelGroupMovePivot || { groupId: previousGroupId, groupName: prevGrp?.name || previousGroupName },
             {
               group: prevGrp,
               students,
@@ -9053,13 +9386,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         // CANCEL COMPACTION inverse (2026-12-11): re-activating a cancelled
         // lesson (un-cancel) takes its old number back and shifts the tail
         // back UP by one. A plain reschedule / group move never passes this.
-        const isUncancel = previousStatus === 'cancelled' && Boolean(updates.status) && updates.status !== 'cancelled';
-        updated = resequenceScheduledLessonsAfterChange(updated, targetItem, {
+        const isUncancel = previousStatus === 'cancelled' && Boolean(effectiveStatusUpdate) && effectiveStatusUpdate !== 'cancelled';
+        // Team10 2026-12-21: cancel+move in one update — compaction
+        // runs from the ORIGINAL slot (where the number was freed),
+        // not the moved row's new position, or the lessons between
+        // the two slots keep a gap and the tail duplicates a number.
+        const isCancelMove = previousStatus !== 'cancelled' && effectiveStatusUpdate === 'cancelled'
+          && (dateChanged(previousDate) || timeChanged(previousTime)) && Boolean(previousDate);
+        const resequencePivot = isCancelMove
+          ? { ...targetItem, date: previousDate!, time: previousTime || targetItem.time }
+          : targetItem;
+        updated = resequenceScheduledLessonsAfterChange(updated, resequencePivot, {
           group: grp,
           student: st,
           students,
           wrapMutation,
-          uncancelShiftUp: isUncancel
+          uncancelShiftUp: isUncancel,
+          // Team10 replacement: already-cancelled lesson rescheduled
+          // / re-cancelled / moved, or cancel+group-move seen from
+          // the new group — number already freed, never re-compact
+          // from the new slot (corrupted the tail: f1 -> f3).
+          suppressCancelCompaction: (previousStatus === 'cancelled'
+            && (!effectiveStatusUpdate || effectiveStatusUpdate === 'cancelled'))
+            || (previousStatus !== 'cancelled' && effectiveStatusUpdate === 'cancelled'
+              && updates.groupId !== undefined && Boolean(previousGroupId)
+              && updates.groupId !== previousGroupId)
         });
       }
 
@@ -9623,7 +9974,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     const today = formatLocalDate();
 
     const groupSts = targetLesson.groupId 
-      ? students.filter(s => !s.deleted && s.status !== 'archived' && s.groupId === targetLesson.groupId)
+      ? students.filter(s => !s.deleted && !isArchivedRecord(s) && s.groupId === targetLesson.groupId)
       : [];
 
     // Offline auto-paid / report-card paid registers in Finance
@@ -10414,7 +10765,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
     // Update students payment status in state
     setStudents(prev => prev.map(s => {
-      if (s.deleted || s.status === 'archived') return s;
+      if (s.deleted || isArchivedRecord(s)) return s;
       const isGroupMember = targetLesson.groupId && s.groupId === targetLesson.groupId;
       const isIndividual = targetLesson.studentId ? s.id === targetLesson.studentId : (!!targetLesson.studentName && s.name === targetLesson.studentName);
 
@@ -10531,10 +10882,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   }, [deleteFinanceTransaction, financeTransactions, updateFinanceTransaction]);
 
   const cancelLesson = useCallback((lessonId: string, notes?: string, lessonSnapshot?: Lesson) => {
-    void syncEventQueue.enqueue('session_cancelled', { lessonId, notes, timestamp: Date.now() })
-      .then(ev => { if (!ev.durable) triggerToast(_t('⚠ حدث إلغاء الحصة لسه متحفظش على الجهاز — هيتعاد حفظه تلقائياً، متقفليش البرنامج دلوقتي.', '⚠ The cancellation sync event is not saved on this device yet — it will retry automatically; keep the app open.')); })
-      .catch(() => {}); // R20P2-6
-
     // F-P1-5(c): snapshot the lesson BEFORE it is sealed as cancelled, so
     // its paid share can be reversed from the payment records and Finance
     // below. (The lesson updater itself runs async in the storage queue.)
@@ -10547,6 +10894,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       // nothing and had no twin to prepend), while cancelling from
       // inside the modal worked via selectedLesson.
       || (lessonSnapshot?.id === lessonId ? lessonSnapshot : null);
+    // Team10 2026-12-21: choke-point guard (UI/executor already hide
+    // or refuse these, direct Boody/quick-cancel callers did not).
+    // Re-cancelling stripped the report again and re-ran payment
+    // reversal; cancelling a COMPLETED lesson wiped its grades and
+    // reversed its payment; cancelling a DELETED row reversed money
+    // for a lesson already in the trash. The stored row decides —
+    // a stale scheduled snapshot cannot cancel a completed lesson.
+    if (cancelTarget && (cancelTarget.deleted
+      || cancelTarget.status === 'cancelled'
+      || cancelTarget.status === 'completed')) {
+      return;
+    }
+    void syncEventQueue.enqueue('session_cancelled', { lessonId, notes, timestamp: Date.now() })
+      .then(ev => { if (!ev.durable) triggerToast(_t('⚠ حدث إلغاء الحصة لسه متحفظش على الجهاز — هيتعاد حفظه تلقائياً، متقفليش البرنامج دلوقتي.', '⚠ The cancellation sync event is not saved on this device yet — it will retry automatically; keep the app open.')); })
+      .catch(() => {}); // R20P2-6
     // Per payment record containing this lesson: how much of the record's
     // collected money belongs to this lesson, and whether the record covers
     // only this lesson (then the debt dies with it).
@@ -10829,7 +11191,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   const generateGroupScheduleLessons = useCallback((groupId: string, days: string[], defaultTime: string, numWeeks: number = 52, customDayTimes?: Record<string, string>, groupOverride?: Group) => {
     const rawTargetGroup = groupOverride || groups.find(g => g.id === groupId && !g.deleted);
     // Review21: archived = doesn't exist — never generate its lessons.
-    if (!rawTargetGroup || rawTargetGroup.status === 'archived') return;
+    if (!rawTargetGroup || isArchivedRecord(rawTargetGroup)) return;
     // Review20 pass7 core #4: never generate at a duration extension
     // updateGroup just refused for overlap (the caller passes the
     // un-reverted override right after the edit).
@@ -10891,7 +11253,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       return rows;
     };
 
-    for (let dayOffset = 0; dayOffset < numWeeks * 7; dayOffset++) {
+    // Team09: cap the generation horizon (Boody weeks was unbounded —
+    // a huge value froze the app materializing years of lessons).
+    const cappedNumWeeks = Math.min(104, Math.max(0, Math.floor(numWeeks) || 0));
+    for (let dayOffset = 0; dayOffset < cappedNumWeeks * 7; dayOffset++) {
       const d = new Date();
       d.setDate(today.getDate() + dayOffset);
       const dayNum = d.getDay();
@@ -10907,6 +11272,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
         const dateStr = formatLocalDate(d);
         const sessionTime = normalizeTime(matchingSlot.time || defaultTime) || matchingSlot.time || defaultTime || '17:00'; // Review21
+        if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(sessionTime)) continue; // Team09: corrupt slot time
         const slotKey = makeLessonSlotKey(groupId, dateStr, sessionTime);
 
         if (!existingSlotSet.has(slotKey)) {
@@ -11727,7 +12093,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           const isGroupLesson = Boolean(l.groupId);
           let allGroupStudentsPaid = false;
           if (isGroupLesson) {
-            const groupSts = students.filter(s => s.groupId === l.groupId && !s.deleted && s.status !== 'archived');
+            const groupSts = students.filter(s => s.groupId === l.groupId && !s.deleted && !isArchivedRecord(s));
             allGroupStudentsPaid = groupSts.length > 0 && groupSts.every(gst => {
               const sp = updatedStudentPayments[gst.id];
               return sp?.paymentStatus === 'paid' || (sp as any)?.status === 'paid'
@@ -12025,7 +12391,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
           const isGroupLesson = Boolean(l.groupId);
           let allGroupStudentsPaid = false;
           if (isGroupLesson) {
-            const groupSts = students.filter(s => s.groupId === l.groupId && !s.deleted && s.status !== 'archived');
+            const groupSts = students.filter(s => s.groupId === l.groupId && !s.deleted && !isArchivedRecord(s));
             allGroupStudentsPaid = groupSts.length > 0 && groupSts.every(gst => {
               const sp = updatedStudentPayments[gst.id];
               return sp?.paymentStatus === 'paid' || (sp as any)?.status === 'paid'
@@ -12110,7 +12476,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         if (data.lessonIds.includes(l.id)) {
           const groupStudentIds = l.groupId
             ? students
-              .filter(st => !st.deleted && st.status !== 'archived' && st.groupId === l.groupId)
+              .filter(st => !st.deleted && !isArchivedRecord(st) && st.groupId === l.groupId)
               .map(st => st.id)
             : [];
           return wrapMutation(applyCycleExemptionToLesson(l, data.studentId, groupStudentIds));
@@ -12264,7 +12630,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
             }
           };
           const groupStudentIds = students
-            .filter(st => !st.deleted && st.status !== 'archived' && st.groupId === l.groupId)
+            .filter(st => !st.deleted && !isArchivedRecord(st) && st.groupId === l.groupId)
             .map(st => st.id);
           return wrapMutation({
             ...l,
@@ -12794,7 +13160,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
         const isGroupLesson = Boolean(l.groupId);
         const groupStudentIds = isGroupLesson
-          ? students.filter(s => s.groupId === l.groupId && !s.deleted && s.status !== 'archived').map(s => s.id)
+          ? students.filter(s => s.groupId === l.groupId && !s.deleted && !isArchivedRecord(s)).map(s => s.id)
           : [];
         // F-P1-5(b): the overall status is recomputed from the per-student
         // entries that remain — never from the stale l.paymentStatus, so
@@ -13228,7 +13594,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       profile,
       schoolSettings: profile.schoolSettings,
       groups,
-      students,
+      // Team25: performBackup (auto snapshots + dl_local_backup_data)
+      // carried uncapped inline avatars — the snapshot could exceed
+      // the 25MB restore cap and be listed yet unrestorable. Same
+      // export budget exportBackupFile already applies.
+      students: capInlineAvatars(students),
       lessons: fullLessonsRef.current.length > 0 ? fullLessonsRef.current : lessons,
       payments: fullPaymentsRef.current.length > 0 ? fullPaymentsRef.current : payments,
       prunedLessonIds: prunedIds.length > 0 ? prunedIds : Array.from(getPrunedLessonIds()),
@@ -13270,6 +13640,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       // payment-reminder "sent" markers — without them a restore (or a
       // new device) re-offers every already-sent report as unsent.
       dispatchedSentState: collectDispatchedSentState(),
+      localState: collectBackupLocalState(),
       activeLessonSessionState: {
         session: activeLessonSession || null,
         updatedAt: activeLessonSessionUpdatedAtRef.current || activeLessonSession?.updatedAt || 0
@@ -13380,7 +13751,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     await storage.clear();
     await restoreWipePreservedBackups(preserved);
     await storage.flushPendingWrites();
-    localStorage.removeItem('dl_setup_completed');
+    // Team24: bare removeItem mid-wipe — a blocked localStorage threw
+    // here and skipped the widget/notification clears below, leaving
+    // children's names/phones on the home screen after a "wipe".
+    try { localStorage.removeItem('dl_setup_completed'); } catch { /* storage.clear already wiped it */ }
+    // Team24: auxiliary IndexedDBs (Lernstudio page images, Quran
+    // cache) survived every wipe; delete them too, logged honestly.
+    try {
+      const { deleteAuxiliaryIndexedDbs } = await import('../services/dexieCacheDb');
+      const auxFailed = await deleteAuxiliaryIndexedDbs();
+      if (auxFailed.length > 0) {
+        console.error('Auxiliary IndexedDB wipe incomplete (may remain on device):', auxFailed);
+      }
+    } catch (auxErr) {
+      console.error('Auxiliary IndexedDB wipe failed:', auxErr);
+    }
 
     // M16: Capacitor Preferences is a separate store (Android
     // SharedPreferences) — storage.clear() does not touch it, so the
@@ -13535,6 +13920,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       // half-restored mix serving getLocalAssignments().
       homeworkAssignments: [...getLocalAssignments()],
       homeworkSubmissions: [...getLocalSubmissions()],
+      // Team25: worship/Boody localState is written during import
+      // outside tracked storage writes — capture exact pre-values
+      // (null = absent) or rollback leaves the restored mix.
+      localState: captureBackupLocalStateExact(),
     };
     let preGrainLearning: any[] | null = null;
     const rollbackImport = async () => {
@@ -13603,6 +13992,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       } catch {}
       try { setPrunedLessonIds(preImport.prunedIds); } catch {}
       if (preGrainLearning) { try { await saveGrainGroupLearningRecords(preGrainLearning as any[]); } catch {} }
+      try { restoreBackupLocalStateExact(preImport.localState); } catch {}
       try { await storage.flushPendingWrites(); } catch {}
     };
     try {
@@ -13709,6 +14099,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       if (hasBackupSection(parsed, 'dispatchedSentState') && (data as any).dispatchedSentState) {
         const restoredSentKeys = restoreDispatchedSentState((data as any).dispatchedSentState);
         for (const restoredKey of restoredSentKeys) writtenStorageKeys.add(restoredKey);
+      }
+      // Discovery D 2026-12-21: worship + Boody soul/memory/tasks ride
+      // the backup (whitelist in backupLocalState; backup-only, not sync).
+      if (hasBackupSection(parsed, 'localState') && (data as any).localState) {
+        for (const k of restoreBackupLocalState((data as any).localState)) writtenStorageKeys.add(k);
       }
 
       // FIX165-E (07-2): partial backups carry Availability /
@@ -14596,6 +14991,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       // payment-reminder "sent" markers — without them a file export
       // restored on a new device re-offers every sent report as unsent.
       dispatchedSentState: collectDispatchedSentState(),
+      // Team25: the file export omitted worship/Boody state that
+      // performBackup carries — the off-device copy was poorer.
+      localState: collectBackupLocalState(),
       syncQueue: [],
     };
     // R20P2-8 + pass4 core #1: never export a backup import would
@@ -14632,7 +15030,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // F9 (fourth-pass review 2026-12-07): date-only names collide when two
     // backups are saved the same day — the second overwrites the first on
     // disk while both registry entries still point at the same path.
-    const fileName = `znd_backup_${formatLocalDate()}_${formatLocalTimeCompact()}.json`;
+    // Team25: millis — two exports in the same second overwrote.
+    const fileName = `znd_backup_${formatLocalDate()}_${formatLocalTimeCompact()}-${String(new Date().getMilliseconds()).padStart(3, '0')}.json`;
 
     const reg = await saveToPhoneSubfolderAndRegister({
       title: `نسخة احتياطية شاملة للبرنامج (${formatLocalDate()})`,
@@ -14713,43 +15112,62 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   ]);
 
   const verifyBackupIntegrity = useCallback((): BackupIntegrityReport => {
-    const quickLessonsCount = lessons.filter(l => l.isQuickLesson || l.groupId === 'quick_group').length;
+    // Team25: this used to check only duplicate student/lesson ids
+    // in the windowed state, then claim Google Backup verification
+    // and zero missing references without checking either. Check
+    // the FULL collections: duplicate/missing ids everywhere and
+    // orphan references, and report only what was actually checked.
+    const fullLessons = fullLessonsRef.current.length > 0 ? fullLessonsRef.current : lessons;
+    const fullPayments = fullPaymentsRef.current.length > 0 ? fullPaymentsRef.current : payments;
+    const quickLessonsCount = fullLessons.filter(l => l.isQuickLesson || l.groupId === 'quick_group').length;
     const messages: string[] = [];
 
-    // Check student IDs uniqueness
-    const studentIds = students.map(s => s.id);
-    const uniqueStudentIds = new Set(studentIds);
-    if (studentIds.length !== uniqueStudentIds.size) {
-      messages.push('⚠️ Doppelte Schüler-IDs entdeckt');
-    }
+    const checkIds = (label: string, rows: { id?: unknown }[]) => {
+      const ids = rows.map(r => (typeof r?.id === 'string' ? r.id.trim() : ''));
+      const missing = ids.filter(id => !id).length;
+      const dupes = ids.length - new Set(ids.filter(Boolean)).size;
+      if (missing > 0) messages.push(`⚠️ ${missing} ${label} ohne ID entdeckt`);
+      if (dupes > 0) messages.push(`⚠️ ${dupes} doppelte ${label}-IDs entdeckt`);
+    };
+    checkIds('Schüler', students);
+    checkIds('Gruppen', groups);
+    checkIds('Lektionen', fullLessons);
+    checkIds('Zahlungen', fullPayments);
 
-    // Check lesson IDs uniqueness
-    const lessonIds = lessons.map(l => l.id);
-    const uniqueLessonIds = new Set(lessonIds);
-    if (lessonIds.length !== uniqueLessonIds.size) {
-      messages.push('⚠️ Doppelte Lektions-IDs entdeckt');
-    }
+    const groupIds = new Set(groups.map(g => g.id));
+    const studentIds = new Set(students.map(st => st.id));
+    const orphanStudents = students.filter(st => st.groupId && !groupIds.has(st.groupId)).length;
+    if (orphanStudents > 0) messages.push(`⚠️ ${orphanStudents} Schüler mit fehlender Gruppe`);
+    const orphanLessons = fullLessons.filter(l =>
+      l.groupId && l.groupId !== 'quick_group' && !l.isQuickLesson && !groupIds.has(l.groupId)).length;
+    if (orphanLessons > 0) messages.push(`⚠️ ${orphanLessons} Lektionen mit fehlender Gruppe`);
+    const orphanPayments = fullPayments.filter(pay =>
+      (pay.studentId && !studentIds.has(pay.studentId)) ||
+      (pay.groupId && !groupIds.has(pay.groupId))).length;
+    if (orphanPayments > 0) messages.push(`⚠️ ${orphanPayments} Zahlungen mit fehlender Referenz`);
 
     if (messages.length === 0) {
-      messages.push('✓ Alle Datensätze sind lokal und in Google Backup verifiziert.');
-      messages.push('✓ Keine Duplikate, keine fehlenden Referenzen.');
-      messages.push('✓ Quick Lessons, Berichte und Zahlungen synchronisiert.');
+      messages.push('✓ Keine doppelten IDs in Schülern, Gruppen, Lektionen und Zahlungen.');
+      messages.push('✓ Keine fehlenden Gruppen-/Schüler-Referenzen gefunden.');
+      messages.push(lastBackupTime
+        ? `✓ Letzte lokale Sicherung: ${lastBackupTime}`
+        : '⚠️ Noch keine lokale Sicherung aufgezeichnet.');
     }
 
     return {
       timestamp: new Date().toISOString(),
       isValid: !messages.some(m => m.includes('⚠️')),
-      totalRecords: groups.length + students.length + lessons.length + payments.length + notifications.length,
+      totalRecords: groups.length + students.length + fullLessons.length + fullPayments.length + notifications.length,
       details: {
         groupsCount: groups.length,
         studentsCount: students.length,
-        lessonsCount: lessons.length,
-        paymentsCount: payments.length,
+        lessonsCount: fullLessons.length,
+        paymentsCount: fullPayments.length,
         quickLessonsCount
       },
       messages
     };
-  }, [groups, lessons, notifications, payments, students]);
+  }, [groups, lessons, notifications, payments, students, lastBackupTime]);
 
   const executeSmartLessonCleanup = useCallback(async (forceFull = false): Promise<{ prunedCount: number; remainingCount: number }> => {
     const currentLessons = fullLessonsRef.current || lessons || [];
@@ -14785,7 +15203,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       ...analysis.futureBloatToPrune.map((l) => l.id)
     ]);
 
-    await executeLessonCleanup(currentLessons, analysis);
+    await executeLessonCleanup(currentLessons, analysis, undefined, { groups, students, payments, financeTransactions }); // Team40: fresh revalidation inside the service too
 
     // FIX (2026-12-07, quick-complete flip-back race): NEVER write back a
     // lessons list captured before an await. executeLessonCleanup's archive
@@ -14832,7 +15250,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   useEffect(() => {
     if (!isInitializedRef.current || !lessons || lessons.length === 0) return;
     const todayStr = formatLocalDateStr(new Date());
-    const lastCleanDate = localStorage.getItem(LAST_CLEANUP_DATE_KEY);
+    // Team24: bare getItem — blocked localStorage threw in this
+    // effect on every lessons change and daily cleanup never ran.
+    let lastCleanDate: string | null = null;
+    try { lastCleanDate = localStorage.getItem(LAST_CLEANUP_DATE_KEY); } catch { lastCleanDate = null; }
     if (lastCleanDate !== todayStr) {
       const timer = setTimeout(() => {
         executeSmartLessonCleanup(false).catch(err => console.warn('Daily auto-cleanup error:', err));

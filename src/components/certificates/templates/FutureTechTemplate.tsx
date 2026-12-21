@@ -150,6 +150,7 @@ export const FutureTechTemplate: React.FC<TemplateProps> = ({ certificate }) => 
         <div className="text-end">
           <CertificateTeacherSignature
             teacherName={teacherName}
+            signatureUrl={certificate.signatureUrl}
             isRtl={isRtl}
             lang={certificate.language}
             color="#38bdf8"

@@ -6,7 +6,7 @@ import { PieChart, ArrowRightLeft, Landmark, Repeat, CreditCard, Bell, ChevronLe
 import { motion, AnimatePresence } from 'motion/react';
 import { calculateDuePaymentCycles } from '../../utils/paymentUtils';
 import { formatLocalDate, normalizeDateToISO, parseLocalDate } from '../../utils/timeUtils';
-import { cumulativeContributionsAsOf, investmentCapitalBase, investmentCapitalEvents, resolveFinanceAccountId, investmentPeriodKeyFor, findInvestmentPeriodTx, investmentPeriodReturnBase, isInvestmentPeriodDue } from '../../services/financeService';
+import { cumulativeContributionsAsOf, investmentCapitalBase, investmentCapitalEvents, resolveFinanceAccountId, investmentPeriodKeyFor, findInvestmentPeriodTx, investmentPeriodReturnBase, isInvestmentPeriodDue, resolveInstallmentRemainingAmount } from '../../services/financeService';
 
 import { FinanceDashboard } from './FinanceDashboard';
 import { FinanceAccounts } from './FinanceAccounts';
@@ -15,6 +15,42 @@ import { FinanceRecurring, isRecurringDue, computeRecurringCatchUp } from './Fin
 import { FinanceInstallments } from './FinanceInstallments';
 import { FinanceStudentPayments } from './FinanceStudentPayments';
 import { FinanceInvestmentsView } from './investments/FinanceInvestmentsView';
+
+// Review23 round21: variant stored tokens / flag spellings / boolean
+// money must read as canonical (boolean is not 1 EGP).
+const TOK35: Record<string, string> = { 'مدفوع': 'paid', 'معلق': 'pending', 'جزئي': 'partial', 'معفي': 'exempted', 'معفى': 'exempted', 'إعفاء': 'exemption', 'غير مدفوع': 'not_paid', 'مكتملة': 'completed', 'مكتمل': 'completed', 'ملغاة': 'cancelled', 'ملغية': 'cancelled', 'مجدولة': 'scheduled', 'جارية': 'in_progress', 'حاضر': 'present', 'غائب': 'absent', 'متأخر': 'late', 'أونلاين': 'online', 'اونلاين': 'online', 'حضوري': 'offline', 'محذوف': 'deleted', 'مؤرشف': 'archived', 'مصروف': 'expense', 'مصروفات': 'expense', 'دخل': 'income', 'تحويل': 'transfer', 'نقدي': 'cash', 'كاش': 'cash', 'بنك': 'bank', 'محفظة': 'wallet', 'استثمار': 'investment', 'شهري': 'monthly', 'أسبوعي': 'weekly', 'سنوي': 'yearly', 'يومي': 'daily', 'باقة': 'package', 'بالحصة': 'per_lesson', canceled: 'cancelled' };
+const normTok21 = (v: unknown): string => { const t = typeof v === 'string' ? v.trim().toLowerCase() : ''; return TOK35[t] || t; }; // R35 Arabic/synonym tokens
+const boolish21 = (v: unknown): boolean => v === true || v === 1
+  || (typeof v === 'string' && ['true', 'yes', 'on', 'y', '1', 'نعم'].includes(v.trim().toLowerCase()));
+const stamp21 = (v: unknown): boolean => (typeof v === 'number' && Number.isFinite(v) && v > 0)
+  || (typeof v === 'string' && v.trim() !== '' && !['0', 'false', 'null', 'no', 'لا'].includes(v.trim().toLowerCase()));
+// R32: ONE gone-row reading — raw/boolish .deleted alone hid live
+// deleted:'false' rows and let isDeleted/deletedAt/archivedAt/
+// Arabic-status tombstones bill, count and export.
+const isGone21 = (x: any): boolean => !!x && (boolish21(x.deleted) || boolish21(x.isDeleted)
+  || stamp21(x.deletedAt) || stamp21(x.archivedAt)
+  || ['deleted', 'archived', 'محذوف', 'مؤرشف'].includes(normTok21(x.status))
+  || boolish21(x.archived) || boolish21(x.isArchived));
+const isArchived21 = (x: any): boolean => !!x
+  && (['archived', 'مؤرشف'].includes(normTok21(x.status)) || boolish21(x.archived) || boolish21(x.isArchived) || stamp21(x.archivedAt));
+const isActive21 = (v: unknown): boolean =>
+  !(v === false || v === 0
+    || (typeof v === 'string' && ['false', 'no', 'off', 'n', '0'].includes(v.trim().toLowerCase())));
+const money21 = (v: unknown): number => {
+  // R32: Arabic-Indic/grouped/currency money is real; boolean is 0.
+  if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+  if (typeof v !== 'string') return 0;
+  const t = v.replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+    .replace(/٬/g, ',').replace(/٫/g, '.').replace(/[\s\u00a0\u202f]/g, '')
+    .replace(/(EGP|LE|جنيه|ج\.?م\.?)/gi, '');
+  if (!t) return 0;
+  const norm = /^[-+]?\d{1,3}(,\d{3})+(\.\d+)?$/.test(t) ? t.replace(/,/g, '')
+    : /^[-+]?\d+,\d{1,2}$/.test(t) ? t.replace(',', '.') : t.replace(/,/g, '');
+  const n = Number(norm);
+  return Number.isFinite(n) ? n : 0;
+};
+
 
 // M39 (2026-12-06): cap on investment catch-up transactions minted per
 // mount, shared across all accounts and both loops. A stale account (e.g.
@@ -33,8 +69,11 @@ export function isInstallmentDueOnOrBefore(
   todayStr: string
 ): boolean {
   if (!dueDateStr) return false;
-  const iso = normalizeDateToISO(String(dueDateStr).substring(0, 10)) || String(dueDateStr).substring(0, 10);
-  return /^\d{4}-\d{2}-\d{2}$/.test(iso) && iso <= todayStr;
+  // Review23 round3: substring dropped a zoned dueDate's zone
+  // (Cairo-evening instant bucketed a day early); variant today too.
+  const iso = normalizeDateToISO(String(dueDateStr)) || '';
+  const todayIso = normalizeDateToISO(todayStr) || todayStr;
+  return /^\d{4}-\d{2}-\d{2}$/.test(iso) && iso <= todayIso;
 }
 
 /**
@@ -48,8 +87,13 @@ export function financeNotificationExistsForPeriod(
   relatedId: string,
   periodDueDateStr: string
 ): boolean {
+  // Review23 round5: a stored variant dueDate ("01.12.2026") never
+  // matched the normalized period key — the same period notified
+  // again on every Finance mount.
+  const periodIso = normalizeDateToISO(String(periodDueDateStr || '')) || periodDueDateStr;
   return (notifications || []).some(n =>
-    n && !n.deleted && n.relatedId === relatedId && n.dueDate === periodDueDateStr
+    n && !isGone21(n) && n.relatedId === relatedId
+    && (normalizeDateToISO(String(n.dueDate || '')) || n.dueDate) === periodIso
   );
 }
 
@@ -64,25 +108,24 @@ export const FinanceView: React.FC = () => {
     if (globalSearchTarget?.kind === 'payment') setActiveTab('student-payments');
   }, [globalSearchTarget]);
 
-  const pendingPayments = payments.filter(p => p.status === 'not_paid' || p.status === 'partial');
+  const pendingPayments = payments.filter(p => normTok21(p.status) === 'not_paid' || normTok21(p.status) === 'partial');
   
   const dueCycles = calculateDuePaymentCycles(students, groups, lessons, payments);
   // Review20 money P1: a 0-amount cycle (unresolved historical price)
   // is a pricing problem, not a collectable due — it must not inflate
   // the badge count.
-  const dueCount = dueCycles.filter(c => (Number(c.amountDue) || 0) > 0).length;
+  const dueCount = dueCycles.filter(c => money21(c.amountDue) > 0).length;
 
   // S8-133: active bills of EVERY frequency whose nextDueDate has
   // arrived (isRecurringDue) — not monthly-only by lastPaidDate.
   const dueRecurring = financeRecurring.filter(rec => isRecurringDue(rec, formatLocalDate()));
 
-  const dueInstallments = financeInstallments.filter(inst => !inst.deleted).filter(inst => {
+  const dueInstallments = financeInstallments.filter(inst => !isGone21(inst)).filter(inst => {
     // Review 15 #2: notifications switched off means off.
-    if (inst.notificationsEnabled === false) return false;
+    if (!isActive21(inst.notificationsEnabled)) return false;
     // Review 15 #3: remaining debt is due even under a stale
     // 'completed' status / paid count already at the total.
-    const remaining = inst.remainingAmount
-      ?? Math.max(0, (inst.originalAmount || 0) - (inst.paidInstallments || 0) * (inst.installmentAmount || 0));
+    const remaining = resolveInstallmentRemainingAmount(inst);
     if (remaining <= 0) return false;
     const dueDateStr = inst.nextDueDate || inst.firstDueDate || (inst as any).startDate;
     // Review20 #13: calendar-date due check (no UTC-midnight early alert).
@@ -100,12 +143,12 @@ export const FinanceView: React.FC = () => {
   const sessionMintedRef = React.useRef(0);
   useEffect(() => {
     const signature = financeAccounts
-      .filter(a => !a.deleted && a.type === 'investment')
-      .map(a => [a.id, a.isActive !== false, a.annualInterestRate || 0, a.compoundingFrequency || '',
-        a.recurringContributionAmount || 0, a.recurringContributionFrequency || '',
+      .filter(a => !isGone21(a) && normTok21(a.type) === 'investment')
+      .map(a => [a.id, isActive21(a.isActive), money21(a.annualInterestRate), a.compoundingFrequency || '',
+        money21(a.recurringContributionAmount), a.recurringContributionFrequency || '',
         a.nextContributionDate || '', a.lastCompoundedDate || '', a.investmentAccrualStartDate || '',
-        investmentCapitalBase(a), a.totalContributions || 0, a.accumulatedReturns || 0,
-        a.reinvestReturns !== false].join(':'))
+        investmentCapitalBase(a), money21(a.totalContributions), money21(a.accumulatedReturns),
+        isActive21(a.reinvestReturns)].join(':'))
       .join('|');
     if (signature === processedInvestmentsSignatureRef.current) return;
     processedInvestmentsSignatureRef.current = signature;
@@ -125,21 +168,21 @@ export const FinanceView: React.FC = () => {
     // gap is never minted retroactively when they become eligible
     // again — including reactivation arriving by sync, which no modal
     // on this device stamped. Only writes when a marker is stale.
-    financeAccounts.filter(a => !a.deleted && a.type === 'investment').forEach(acc => {
+    financeAccounts.filter(a => !isGone21(a) && normTok21(a.type) === 'investment').forEach(acc => {
       const updates: any = {};
-      const returnIneligible = acc.isActive === false || !((acc.annualInterestRate || 0) > 0);
+      const returnIneligible = !isActive21(acc.isActive) || !((money21(acc.annualInterestRate)) > 0);
       if (returnIneligible && acc.lastCompoundedDate && acc.lastCompoundedDate < todayStr) {
         updates.lastCompoundedDate = todayStr;
         updates.investmentAccrualStartDate = todayStr;
       }
-      const contributionIneligible = acc.isActive === false || !((acc.recurringContributionAmount || 0) > 0);
+      const contributionIneligible = !isActive21(acc.isActive) || !((money21(acc.recurringContributionAmount)) > 0);
       if (contributionIneligible && acc.nextContributionDate && acc.nextContributionDate < todayStr) {
         updates.nextContributionDate = todayStr;
       }
       if (Object.keys(updates).length > 0) updateFinanceAccount(acc.id, updates);
     });
 
-    financeAccounts.filter(a => !a.deleted && a.isActive !== false && a.type === 'investment').forEach(acc => { // #2: inactive = no new operations
+    financeAccounts.filter(a => !isGone21(a) && isActive21(a.isActive) && normTok21(a.type) === 'investment').forEach(acc => { // #2: inactive = no new operations
       let needsUpdate = false;
       const updates: any = {};
       // S8-62: dated contribution evidence for the return base —
@@ -154,14 +197,14 @@ export const FinanceView: React.FC = () => {
 
       // Process recurring contributions
       // Review20 money F4: a legacy negative/zero contribution never mints.
-      if ((acc.recurringContributionAmount || 0) > 0 && acc.nextContributionDate) {
+      if ((money21(acc.recurringContributionAmount)) > 0 && acc.nextContributionDate) {
         let nextDate = parseLocalDate(acc.nextContributionDate);
         // F17 (fourth-pass 2026-12-07): anchor on the original
         // contribution day (the advanceOnce pattern in FinanceRecurring)
         // so a clamped February still leads back to the 31st in March.
         const contributionDay = nextDate.getDate();
         // Army12 #7: Number() — a restored string total concatenated.
-        let newContributions = Number(acc.totalContributions) || 0;
+        let newContributions = money21(acc.totalContributions);
         
         while (isInvestmentPeriodDue(formatLocalDate(nextDate), todayStr) && catchupMinted < mintCap) {
           // Review16 #1: write the dedupe key + deterministic id, and
@@ -174,7 +217,7 @@ export const FinanceView: React.FC = () => {
             addFinanceTransaction({
               id: `ftx_inv_${periodKey.replace(/[^A-Za-z0-9_-]/g, '_')}`,
               accountId: acc.id,
-              amount: acc.recurringContributionAmount,
+              amount: money21(acc.recurringContributionAmount),
               type: 'adjustment',
               note: 'Recurring Contribution',
               investmentPeriodKey: periodKey,
@@ -183,19 +226,19 @@ export const FinanceView: React.FC = () => {
               date: periodDate
             });
             catchupMinted++;
-            contributionEvents.push({ date: periodDate, amount: acc.recurringContributionAmount });
+            contributionEvents.push({ date: periodDate, amount: money21(acc.recurringContributionAmount) });
             // Army12 #5: ONLY a period minted in this pass adds to
             // totalContributions. The old code also added periods
             // that already had a transaction — rewinding
             // nextContributionDate over minted periods inflated the
             // total (and shrank displayed capital) with no new money.
-            newContributions += Number(acc.recurringContributionAmount) || 0;
+            newContributions += money21(acc.recurringContributionAmount);
           }
           
           // Advance date
-          if (acc.recurringContributionFrequency === 'daily') nextDate.setDate(nextDate.getDate() + 1);
-          else if (acc.recurringContributionFrequency === 'weekly') nextDate.setDate(nextDate.getDate() + 7);
-          else if (acc.recurringContributionFrequency === 'monthly') {
+          if (normTok21(acc.recurringContributionFrequency) === 'daily') nextDate.setDate(nextDate.getDate() + 1);
+          else if (normTok21(acc.recurringContributionFrequency) === 'weekly') nextDate.setDate(nextDate.getDate() + 7);
+          else if (normTok21(acc.recurringContributionFrequency) === 'monthly') {
             // F17: clamp to the target month's last day — bare setMonth
             // overflowed Jan 31 to Mar 3, so February was never minted
             // and the schedule drifted to the 3rd forever.
@@ -217,19 +260,19 @@ export const FinanceView: React.FC = () => {
       }
       
       // Return Generation
-      const rate = acc.annualInterestRate || 0;
+      const rate = money21(acc.annualInterestRate);
       if (rate > 0 && acc.compoundingFrequency) {
         // If already compounded today, skip
         if (acc.lastCompoundedDate === todayStr) {
           // no-op
         } else {
           let lastDate = parseLocalDate(
-            (acc.lastCompoundedDate || acc.createdAt || todayStr).substring(0, 10)
+            normalizeDateToISO(String(acc.lastCompoundedDate || acc.createdAt || todayStr)) || todayStr
           );
           // Start from next day
           lastDate.setDate(lastDate.getDate() + 1);
           
-          let newReturns = Number(acc.accumulatedReturns) || 0; // army12 #7
+          let newReturns = money21(acc.accumulatedReturns); // army12 #7
           let returnsNeedsUpdate = false;
           // M39: the last date whose compounding was actually evaluated.
           // When the cap stops the loop mid-way, the resume marker is this
@@ -242,16 +285,16 @@ export const FinanceView: React.FC = () => {
             let returnRate = 0;
             let shouldCalculate = false;
             
-            if (acc.compoundingFrequency === 'daily') {
+            if (normTok21(acc.compoundingFrequency) === 'daily') {
               returnRate = (rate / 100) / 365;
               shouldCalculate = true;
-            } else if (acc.compoundingFrequency === 'monthly' && lastDate.getDate() === 1) {
+            } else if (normTok21(acc.compoundingFrequency) === 'monthly' && lastDate.getDate() === 1) {
               // Review20 money F2: the full monthly rate applies to the
               // TIME-WEIGHTED base below (average daily capital), which
               // subsumes the Review18 #3 creation-date fraction.
               returnRate = (rate / 100) / 12;
               shouldCalculate = true;
-            } else if (acc.compoundingFrequency === 'yearly' && lastDate.getMonth() === 0 && lastDate.getDate() === 1) {
+            } else if (normTok21(acc.compoundingFrequency) === 'yearly' && lastDate.getMonth() === 0 && lastDate.getDate() === 1) {
               returnRate = rate / 100;
               shouldCalculate = true;
             }
@@ -276,8 +319,8 @@ export const FinanceView: React.FC = () => {
               // FIX165 (team29 P3): undefined reinvestReturns = ON,
               // matching the modal toggle and the signature above —
               // legacy accounts silently never compounded.
-              const baseCapital = acc.compoundingFrequency === 'daily'
-                ? Math.max(0, acc.reinvestReturns !== false
+              const baseCapital = normTok21(acc.compoundingFrequency) === 'daily'
+                ? Math.max(0, isActive21(acc.reinvestReturns)
                   ? investmentCapitalBase(acc) + contributionsAsOf + newReturns
                   : investmentCapitalBase(acc) + contributionsAsOf)
                 : investmentPeriodReturnBase({
@@ -285,7 +328,7 @@ export const FinanceView: React.FC = () => {
                   triggerDateStr: formatLocalDate(lastDate),
                   capitalBase: investmentCapitalBase(acc),
                   events: contributionEvents,
-                  reinvestedReturns: acc.reinvestReturns !== false ? newReturns : 0,
+                  reinvestedReturns: isActive21(acc.reinvestReturns) ? newReturns : 0,
                   accrualStartStr: accrualStart,
                 });
                 
@@ -354,17 +397,25 @@ export const FinanceView: React.FC = () => {
   // same transaction + catch-up semantics as the manual Pay button
   // (most recent period settles, earlier missed periods are recorded
   // as skipped, nextDueDate advances so it can never register twice).
-  const hasAutoRegisteredRef = React.useRef(false);
+  // Team14: NOT once-per-mount — bills arriving by sync after mount,
+  // or created/edited to due+auto while Finance stays open, never
+  // registered until remount. Processed keys (id+period+version)
+  // keep each due period registering exactly once per mount.
+  const autoRegisteredKeysRef = React.useRef(new Set<string>());
   useEffect(() => {
-    if (hasAutoRegisteredRef.current) return;
-    hasAutoRegisteredRef.current = true;
     const today = formatLocalDate();
     financeRecurring
-      .filter(rec => rec.autoGenerateTransaction && isRecurringDue(rec, today) && (rec.amount || 0) > 0)
+      .filter(rec => boolish21(rec.autoGenerateTransaction) && isRecurringDue(rec, today) && money21(rec.amount) > 0)
       .forEach(rec => {
-        const baseDueStr = (rec.nextDueDate || rec.startDate || today).substring(0, 10);
+        const key = `${rec.id}:${rec.nextDueDate || rec.startDate || ''}:${rec.updatedAt || ''}`;
+        if (autoRegisteredKeysRef.current.has(key)) return;
+        autoRegisteredKeysRef.current.add(key);
+        // Review23 round3: variant stored dates ("28.11.2026") broke
+        // the end-date compare and the anchor-day slice below.
+        const baseDueStr = normalizeDateToISO(String(rec.nextDueDate || rec.startDate || today)) || today;
+        const endIso = rec.endDate ? normalizeDateToISO(String(rec.endDate)) : '';
         // A period after the bill's end date never auto-registers.
-        if (rec.endDate && baseDueStr > rec.endDate.substring(0, 10)) return;
+        if (endIso && baseDueStr > endIso) return;
         const anchorDay = rec.dueDayOfMonth && rec.dueDayOfMonth >= 1 && rec.dueDayOfMonth <= 31
           ? Math.floor(rec.dueDayOfMonth)
           : parseInt(baseDueStr.substring(8, 10), 10) || undefined;
@@ -374,14 +425,14 @@ export const FinanceView: React.FC = () => {
         // abandoned the final in-range period forever (no transaction, no
         // reminder). Settling as of endDate registers that final period,
         // records earlier ones skipped, and advances nextDueDate past end.
-        const endDateStr = rec.endDate ? rec.endDate.substring(0, 10) : null;
+        const endDateStr = endIso || null;
         const catchUpThrough = endDateStr && endDateStr < today ? endDateStr : today;
         const { nextDueDate, lastDueDate, skippedPeriods } =
-          computeRecurringCatchUp(baseDueStr, catchUpThrough, rec.frequency, rec.amount, anchorDay);
+          computeRecurringCatchUp(baseDueStr, catchUpThrough, rec.frequency, money21(rec.amount), anchorDay);
         if (endDateStr && lastDueDate > endDateStr) return;
         addFinanceTransaction({
-          type: rec.type || 'expense',
-          amount: rec.amount,
+          type: (normTok21(rec.type) || 'expense') as typeof rec.type,
+          amount: money21(rec.amount),
           accountId: resolveFinanceAccountId(rec.accountId, financeAccounts),
           categoryId: rec.categoryId,
           date: lastDueDate,
@@ -400,28 +451,33 @@ export const FinanceView: React.FC = () => {
   }, [financeRecurring, financeAccounts, addFinanceTransaction, updateFinanceRecurring]);
 
   // Auto-generate notifications
-  const hasCheckedNotificationsRef = React.useRef(false);
+  // Team14: same once-per-mount trap for notifications — due items
+  // arriving by sync / edited due while mounted never notified.
+  const notifiedKeysRef = React.useRef(new Set<string>());
   useEffect(() => {
-    if (hasCheckedNotificationsRef.current) return;
-    hasCheckedNotificationsRef.current = true;
     const today = formatLocalDate();
     
     // Check due recurring — #2: notifications off means off, and an
     // auto-registering bill settles itself (no reminder for it).
     dueRecurring
-      .filter(rec => rec.notificationsEnabled !== false && !rec.autoGenerateTransaction)
+      .filter(rec => isActive21(rec.notificationsEnabled) && !boolish21(rec.autoGenerateTransaction))
       .forEach(rec => {
       // S8-133: one notification per DUE PERIOD. Review20 #13: EVERY
       // frequency dedupes on the period's exact due date and stamps
       // that date — the old monthly current-month key let a late
       // January bill notified on 1 Feb suppress February's alert.
-      const recDueStr = (rec.nextDueDate || rec.startDate || today).substring(0, 10);
+      const recDueStr = normalizeDateToISO(String(rec.nextDueDate || rec.startDate || today)) || today; // Review23r3: variant due date dedupe/stamp
+      const key = `rec:${rec.id}:${recDueStr}`;
+      if (notifiedKeysRef.current.has(key)) return;
+      notifiedKeysRef.current.add(key);
       const existing = financeNotificationExistsForPeriod(financeNotifications, rec.id, recDueStr);
       if (!existing) {
         addFinanceNotification({
           title: 'Payment Due Today',
           message: rec.name,
-          amount: rec.amount,
+          // Review23 round5: a corrupt Infinity/negative bill amount
+          // stamped the notification (auto-register already guards).
+          amount: Math.max(0, money21(rec.amount)),
           priority: 'critical',
           read: false,
           relatedId: rec.id,
@@ -435,7 +491,10 @@ export const FinanceView: React.FC = () => {
     // installment period's own due date, not the current month, so a
     // late-notified period cannot suppress the next period's alert.
     dueInstallments.forEach(inst => {
-      const instDueStr = (inst.nextDueDate || inst.firstDueDate || (inst as any).startDate || today).substring(0, 10);
+      const instDueStr = normalizeDateToISO(String(inst.nextDueDate || inst.firstDueDate || (inst as any).startDate || today)) || today; // Review23r3
+      const key = `inst:${inst.id}:${instDueStr}`;
+      if (notifiedKeysRef.current.has(key)) return;
+      notifiedKeysRef.current.add(key);
       const existing = financeNotificationExistsForPeriod(financeNotifications, inst.id, instDueStr);
       if (!existing) {
         addFinanceNotification({
@@ -443,7 +502,9 @@ export const FinanceView: React.FC = () => {
           message: inst.name,
           // #24: monthlyAmount is never written — the installment's
           // own amount (capped at the remainder) is the due amount.
-          amount: Math.min(inst.installmentAmount || 0, inst.remainingAmount ?? (inst.installmentAmount || 0)),
+          amount: (money21(inst.installmentAmount)) > 0
+            ? Math.min(money21(inst.installmentAmount), resolveInstallmentRemainingAmount(inst))
+            : resolveInstallmentRemainingAmount(inst),
           priority: 'warning',
           read: false,
           relatedId: inst.id,
@@ -454,7 +515,7 @@ export const FinanceView: React.FC = () => {
     });
   }, [dueRecurring, dueInstallments, financeNotifications, addFinanceNotification]);
 
-  const unreadCount = financeNotifications.filter(n => !n.read && !n.deleted).length;
+  const unreadCount = financeNotifications.filter(n => !boolish21(n.read) && !isGone21(n)).length;
 
   const tabs = [
     { id: 'dashboard', label: _t('نظرة', 'Overview', 'Übersicht'), icon: PieChart },

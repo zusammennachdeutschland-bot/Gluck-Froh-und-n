@@ -40,6 +40,7 @@ import {
   AndroidApkSigningInfo,
   AndroidAuthDiagnostic
 } from '../shared/firebaseCloudSync';
+import { isDeletedRecord } from '../utils/studentGroupGuards'; // Round33
 import { DEFAULT_LERNSTUDIO_SETS } from '../data/defaultLernstudioSets';
 import {
   mergeEntities,
@@ -112,15 +113,18 @@ export function verifyWorkspaceOwnership(
   }
 
   if (docData) {
+    // Review23 round6: non-string owner fields from a poisoned doc
+    // crashed .trim() instead of failing ownership closed.
+    const docOwnerEmail = typeof docData.ownerEmail === 'string' ? docData.ownerEmail : '';
     if (docData.ownerUid && docData.ownerUid !== current.uid) {
-      const docEmail = (docData.ownerEmail || '').trim().toLowerCase();
+      const docEmail = docOwnerEmail.trim().toLowerCase();
       const userEmail = (current.email || '').trim().toLowerCase();
       if (!docEmail || !userEmail || docEmail !== userEmail) {
         return false;
       }
     }
-    if (docData.ownerEmail && current.email) {
-      const docEmail = docData.ownerEmail.trim().toLowerCase();
+    if (docOwnerEmail && current.email) {
+      const docEmail = docOwnerEmail.trim().toLowerCase();
       const userEmail = current.email.trim().toLowerCase();
       if (docEmail !== userEmail) {
         return false;
@@ -203,8 +207,10 @@ export function nextDeviceOperationMetadata(
   if (typeof window !== 'undefined') {
     try {
       const stored = parseInt(localStorage.getItem(storageKey) || '0', 10);
-      if (!isNaN(stored) && stored > currentSeq) {
-        currentSeq = stored;
+      // Review23 round6: a huge stored seq (1e21) lost precision so
+      // +1 never advanced and opIds repeated; cap at safe range.
+      if (Number.isSafeInteger(stored) && stored > currentSeq) {
+        currentSeq = Math.min(stored, Number.MAX_SAFE_INTEGER - 1);
       }
     } catch {
       // Ignore storage access errors
@@ -220,12 +226,15 @@ export function nextDeviceOperationMetadata(
     }
   }
   const rand = Math.random().toString(36).substring(2, 8);
-  const opId = `op_${safeDev}_${nextSeq}_${nowMs.toString(36)}_${rand}`;
+  // Review23 round6: NaN/future nowMs stamped opId/timestampMs verbatim.
+  const safeNowMs = Number.isFinite(nowMs) && nowMs > 0
+    ? Math.min(Math.floor(nowMs), Date.now() + 5 * 60 * 1000) : Date.now();
+  const opId = `op_${safeDev}_${nextSeq}_${safeNowMs.toString(36)}_${rand}`;
   return {
     opId,
     opSeq: nextSeq,
     deviceId,
-    timestampMs: nowMs
+    timestampMs: safeNowMs
   };
 }
 
@@ -531,9 +540,11 @@ for (const s of DEFAULT_LERNSTUDIO_SETS) {
 }
 
 /**
- * Strictly filters sets so built-in sets (DEFAULT_LERNSTUDIO_SETS) are NEVER uploaded.
- * Only custom teacher-created sets (!BUILTIN_LERNSTUDIO_MAP.has(id)) are synced.
- * Also preserves tombstones for custom sets when deleted: true.
+ * Filters built-in sets out of a set list. NOTE: teacher-created sets
+ * are P2P-only and are NOT uploaded to Firestore workspace sync at
+ * all any more (partitionBackupPayload/computeWorkspaceDelta skip
+ * them) — this helper only identifies the custom subset; it is not
+ * an upload list.
  */
 export function filterCustomOrModifiedLernstudioSets(sets: any[]): any[] {
   if (!Array.isArray(sets)) return [];
@@ -552,6 +563,33 @@ export function filterCustomOrModifiedLernstudioSets(sets: any[]): any[] {
  * On download/restore, preserves all bundled DEFAULT_LERNSTUDIO_SETS
  * and layers custom sets (and updates) on top.
  */
+/**
+ * Review22 partial guard (2026-12-21): teacher-created sets that an
+ * OLD build already wrote into Firestore workspace categories/deltas
+ * are NOT deleted live (that is Abdo's explicit call, and a cloud
+ * copy might be the only copy) — but they must never come BACK in
+ * through a download either: importing them resurrects sets deleted
+ * since (P2P tombstones never reached Firestore) and overwrites
+ * newer P2P state with a stale cloud copy. So every cloud-read path
+ * strips non-builtin sets and REPORTS how many were ignored
+ * (`_legacyFirestoreTeacherSetsIgnored` on the snapshot), while the
+ * Firestore documents themselves stay untouched. Local/P2P sets are
+ * unaffected: the import layer merges local custom sets with the
+ * (now builtin-only) incoming list. Builtin-id entries pass through
+ * (mergeWithBuiltinLernstudioSets re-seeds pristine defaults).
+ */
+export function stripLegacyFirestoreTeacherSets(sets: any[]): {
+  kept: any[];
+  ignoredTeacherSets: number;
+} {
+  const incoming = Array.isArray(sets) ? sets : [];
+  const kept = incoming.filter((s) => s && s.id && BUILTIN_LERNSTUDIO_MAP.has(s.id));
+  const ignoredTeacherSets = incoming.filter(
+    (s) => s && s.id && !BUILTIN_LERNSTUDIO_MAP.has(s.id) && !isDeletedRecord(s)
+  ).length;
+  return { kept, ignoredTeacherSets };
+}
+
 export function mergeWithBuiltinLernstudioSets(customSets: any[]): any[] {
   const incoming = Array.isArray(customSets) ? customSets : [];
   const byId = new Map<string, any>();
@@ -599,7 +637,7 @@ function mergeSharedLernstudioSets(localSets: any[], sharedSets: any[]): any[] {
     if (!set || !set.id || BUILTIN_LERNSTUDIO_MAP.has(set.id)) continue;
     byId.set(String(set.id), set);
   }
-  return Array.from(byId.values()).filter((set) => !set.deleted);
+  return Array.from(byId.values()).filter((set) => !isDeletedRecord(set));
 }
 
 async function writeSharedLernstudioSetChanges(_changedSets: any[]): Promise<void> {
@@ -1228,6 +1266,9 @@ export interface CloudSyncSummary {
   paymentsCount: number;
   financeTransactionsCount: number;
   lernstudioSetsCount: number;
+  /** Old Firestore teacher sets seen on download and ignored (not
+   * imported, not deleted live) — see stripLegacyFirestoreTeacherSets. */
+  legacyFirestoreTeacherSetsIgnored?: number;
   hodRecordsCount: number;
   updatedAtIso: string | null;
 }
@@ -1303,14 +1344,17 @@ export function utf8ByteLength(str: string): number {
  */
 export function splitStringIntoChunks(str: string, maxBytes: number): string[] {
   if (!str) return ['{}'];
-  if (utf8ByteLength(str) <= maxBytes) return [str];
+  // Review23 round6: NaN/<=0 maxBytes never split (comparisons
+  // false) and one oversized chunk broke the Firestore doc limit.
+  const cap = Number.isFinite(maxBytes) && maxBytes >= 4 ? Math.floor(maxBytes) : CHUNK_MAX_BYTES;
+  if (utf8ByteLength(str) <= cap) return [str];
   const chunks: string[] = [];
   let current = '';
   let currentBytes = 0;
   for (const ch of str) {
     const cp = ch.codePointAt(0) || 0;
     const chBytes = cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
-    if (currentBytes + chBytes > maxBytes && current) {
+    if (currentBytes + chBytes > cap && current) {
       chunks.push(current);
       current = '';
       currentBytes = 0;
@@ -2187,6 +2231,18 @@ export function applyDeltaOnWorkspace(baseObj: any, deltaObj: any): any {
 
   // 3. Process entity collections with centralized purge tombstone protection
   for (const colKey of ENTITY_COLLECTION_KEYS) {
+    // Teacher sets are P2P-only: an old Firestore delta carrying them
+    // must not merge them back in (see stripLegacyFirestoreTeacherSets).
+    // Count them on the snapshot so the ignore is reported, not silent.
+    if (colKey === 'lernstudioSets') {
+      const ignored = stripLegacyFirestoreTeacherSets(deltaObj[colKey] || [])
+        .ignoredTeacherSets;
+      if (ignored > 0) {
+        baseObj._legacyFirestoreTeacherSetsIgnored =
+          (Number(baseObj._legacyFirestoreTeacherSetsIgnored) || 0) + ignored;
+      }
+      continue;
+    }
     const incomingItems = deltaObj[colKey];
     const existingItems = Array.isArray(baseObj[colKey]) ? baseObj[colKey] : [];
     if (Array.isArray(incomingItems) && incomingItems.length > 0) {
@@ -2417,8 +2473,16 @@ export function reassembleWorkspaceSnapshot(
   // 5. Enforce reverse-direction tombstones and cascade integrity across the entire reassembled snapshot
   enforcePurgedTombstonesOnWorkspace(reassembled, activePurged);
 
-  // 6. Re-attach built-in Lernstudio sets so the full 297+ curriculum is preserved locally
-  reassembled.lernstudioSets = mergeWithBuiltinLernstudioSets(reassembled.lernstudioSets || []);
+  // 6. Re-attach built-in Lernstudio sets so the full 297+ curriculum is preserved locally.
+  // Old Firestore teacher sets are stripped + counted, never imported
+  // and never deleted live (stripLegacyFirestoreTeacherSets).
+  const strippedSets = stripLegacyFirestoreTeacherSets(reassembled.lernstudioSets || []);
+  if (strippedSets.ignoredTeacherSets > 0) {
+    reassembled._legacyFirestoreTeacherSetsIgnored =
+      (Number(reassembled._legacyFirestoreTeacherSetsIgnored) || 0)
+      + strippedSets.ignoredTeacherSets;
+  }
+  reassembled.lernstudioSets = mergeWithBuiltinLernstudioSets(strippedSets.kept);
 
   const flatDeferredIds = Object.values(deferredEntityIds).flat();
   return {
@@ -2599,7 +2663,15 @@ export async function downloadWorkspaceFromGoogleCloud(options?: {
         error: 'النسخة السحابية ناقصة (أجزاء منها مش موجودة) — مش هعرضها كنسخة صالحة. جرّب تاني لما النت/الحد اليومي يسمح.'
       };
     }
-    reassembled.lernstudioSets = mergeWithBuiltinLernstudioSets(reassembled.lernstudioSets || []);
+    // Belt over reassemble's strip: never let a teacher set ride the
+    // download snapshot into import, whatever path produced it.
+    const strippedDownloadSets = stripLegacyFirestoreTeacherSets(reassembled.lernstudioSets || []);
+    if (strippedDownloadSets.ignoredTeacherSets > 0) {
+      reassembled._legacyFirestoreTeacherSetsIgnored =
+        (Number(reassembled._legacyFirestoreTeacherSetsIgnored) || 0)
+        + strippedDownloadSets.ignoredTeacherSets;
+    }
+    reassembled.lernstudioSets = mergeWithBuiltinLernstudioSets(strippedDownloadSets.kept);
 
     // Attach downloaded revision tokens and workspaceId inside the snapshot envelope
     // so downstream import coordinators can acknowledge the exact revisions ONLY after durable import succeeds.
@@ -2607,19 +2679,19 @@ export async function downloadWorkspaceFromGoogleCloud(options?: {
     reassembled._cloudWorkspaceId = primaryId;
 
     const activeStudents = Array.isArray(reassembled.students)
-      ? reassembled.students.filter((s: any) => s && !s.deleted)
+      ? reassembled.students.filter((s: any) => s && !isDeletedRecord(s))
       : [];
     const activeGroups = Array.isArray(reassembled.groups)
-      ? reassembled.groups.filter((g: any) => g && !g.deleted)
+      ? reassembled.groups.filter((g: any) => g && !isDeletedRecord(g))
       : [];
     const activeLessons = Array.isArray(reassembled.lessons)
-      ? reassembled.lessons.filter((l: any) => l && !l.deleted)
+      ? reassembled.lessons.filter((l: any) => l && !isDeletedRecord(l))
       : [];
     const activePayments = Array.isArray(reassembled.payments)
-      ? reassembled.payments.filter((p: any) => p && !p.deleted)
+      ? reassembled.payments.filter((p: any) => p && !isDeletedRecord(p))
       : [];
     const activeFinanceTx = Array.isArray(reassembled.financeTransactions)
-      ? reassembled.financeTransactions.filter((t: any) => t && !t.deleted)
+      ? reassembled.financeTransactions.filter((t: any) => t && !isDeletedRecord(t))
       : [];
 
     const summary: CloudSyncSummary = {
@@ -2631,6 +2703,8 @@ export async function downloadWorkspaceFromGoogleCloud(options?: {
       lernstudioSetsCount: Array.isArray(reassembled.lernstudioSets)
         ? reassembled.lernstudioSets.length
         : 0,
+      legacyFirestoreTeacherSetsIgnored:
+        Number(reassembled._legacyFirestoreTeacherSetsIgnored) || 0,
       hodRecordsCount:
         (Array.isArray(reassembled.hodStudents) ? reassembled.hodStudents.length : 0) +
         (Array.isArray(reassembled.hodComplaints) ? reassembled.hodComplaints.length : 0) +

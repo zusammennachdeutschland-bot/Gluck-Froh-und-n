@@ -156,6 +156,7 @@ export const IslamicHeritageTemplate: React.FC<TemplateProps> = ({ certificate }
         <div className="text-end">
           <CertificateTeacherSignature
             teacherName={teacherName}
+            signatureUrl={certificate.signatureUrl}
             isRtl={isRtl}
             lang={certificate.language}
             color="#fef08a"

@@ -1474,11 +1474,23 @@ export const PRIMARY_CERTIFICATE_TEMPLATES: TemplateConfig[] = [
 export const CERTIFICATE_TYPES = Object.values(CERTIFICATE_TYPES_CONFIG);
 
 export function getCertificateDefaultText(typeKey: CertificateTypeKey, lang: CertificateLanguage = 'de') {
-  const config = CERTIFICATE_TYPES_CONFIG[typeKey] || CERTIFICATE_TYPES_CONFIG.achievement;
+  // R23 R19: '__proto__'/'constructor' resolved through the prototype
+  // chain (truthy, no titles -> crash); a padded/cased stored type or
+  // lang missed its config; '__proto__' lang returned an object title.
+  const cleanType = typeof typeKey === 'string' ? typeKey.trim().toLowerCase() : '';
+  const config = Object.prototype.hasOwnProperty.call(CERTIFICATE_TYPES_CONFIG, cleanType)
+    ? CERTIFICATE_TYPES_CONFIG[cleanType as CertificateTypeKey]
+    : CERTIFICATE_TYPES_CONFIG.achievement;
+  const cleanLang = typeof lang === 'string' ? lang.trim().toLowerCase() : 'de';
+  const pick = (record: Record<CertificateLanguage, string>): string =>
+    Object.prototype.hasOwnProperty.call(record, cleanLang) &&
+    typeof record[cleanLang as CertificateLanguage] === 'string'
+      ? record[cleanLang as CertificateLanguage]
+      : record.de;
   return {
-    title: config.titles[lang] || config.titles.de,
-    subtitle: config.subtitles[lang] || config.subtitles.de,
-    description: config.descriptions[lang] || config.descriptions.de,
-    badgeText: config.defaultBadgeText[lang] || config.defaultBadgeText.de
+    title: pick(config.titles),
+    subtitle: pick(config.subtitles),
+    description: pick(config.descriptions),
+    badgeText: pick(config.defaultBadgeText)
   };
 }

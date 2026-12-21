@@ -40,10 +40,30 @@ export function hasAnyWorkspaceData(jsonStr: string | null): boolean {
     const raw = JSON.parse(jsonStr);
     if (!raw || typeof raw !== 'object') return false;
 
-    // Support both root-level backup properties and nested `data` properties
-    const p = (raw.data && typeof raw.data === 'object' && raw.data !== null)
-      ? { ...raw.data, ...raw }
-      : raw;
+    if (Array.isArray(raw)) return false;
+    // Support both root-level backup properties and nested `data`
+    // properties. Round15: an EMPTY root collection (or null) must
+    // not erase non-empty nested data — {students:[], data:{students:
+    // [...]}} read as an empty workspace.
+    const nested = (raw.data && typeof raw.data === 'object' && !Array.isArray(raw.data))
+      ? raw.data
+      : null;
+    const p: Record<string, any> = nested ? { ...nested } : { ...raw };
+    if (nested) {
+      for (const [key, value] of Object.entries(raw)) {
+        if (key === 'data') continue;
+        const nestedValue = nested[key];
+        const rootEmpty = value === null || value === undefined
+          || (Array.isArray(value) && value.length === 0
+            && Array.isArray(nestedValue) && nestedValue.length > 0);
+        if (!rootEmpty) p[key] = value;
+      }
+    }
+    // A collection of junk ([null, '', 0]) is not workspace data.
+    const hasMeaningfulItem = (value: unknown): boolean => Array.isArray(value)
+      && value.some((item) => (item !== null && typeof item === 'object')
+        || (typeof item === 'string' && item.trim().length > 0)
+        || (typeof item === 'number' && Number.isFinite(item) && item !== 0));
 
     // 1. Check array collections
     const collectionKeys = [
@@ -74,7 +94,7 @@ export function hasAnyWorkspaceData(jsonStr: string | null): boolean {
     ];
 
     for (const key of collectionKeys) {
-      if (Array.isArray(p[key]) && p[key].length > 0) {
+      if (hasMeaningfulItem(p[key])) {
         return true;
       }
     }
@@ -95,7 +115,7 @@ export function hasAnyWorkspaceData(jsonStr: string | null): boolean {
     // 3. Check Custom Lernstudio Sets created by teacher
     if (Array.isArray(p.lernstudioSets)) {
       const hasCustomSet = p.lernstudioSets.some(
-        (s: any) => s && s.id && !BUILTIN_LERNSTUDIO_MAP.has(s.id)
+        (s: any) => s && typeof s.id === 'string' && s.id && !BUILTIN_LERNSTUDIO_MAP.has(s.id)
       );
       if (hasCustomSet) return true;
     }
@@ -110,11 +130,12 @@ export function hasAnyWorkspaceData(jsonStr: string | null): boolean {
 
     // 5. Check teacher profile customization
     if (p.profile && typeof p.profile === 'object') {
+      const profileText = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
       if (
-        (p.profile.name && p.profile.name !== 'معلم Glück' && p.profile.name !== 'المعلم') ||
-        p.profile.phone ||
-        p.profile.email ||
-        p.profile.avatarUrl
+        (profileText(p.profile.name) && profileText(p.profile.name) !== 'معلم Glück' && profileText(p.profile.name) !== 'المعلم') ||
+        profileText(p.profile.phone) ||
+        profileText(p.profile.email) ||
+        profileText(p.profile.avatarUrl)
       ) {
         return true;
       }
@@ -124,8 +145,8 @@ export function hasAnyWorkspaceData(jsonStr: string | null): boolean {
     const sch = p.schoolSettings || p.profile?.schoolSettings;
     if (sch && typeof sch === 'object') {
       if (
-        (sch.name && sch.name !== 'Glück Deutsch' && sch.name !== 'مدرستنا') ||
-        (Array.isArray(sch.stages) && sch.stages.length > 0)
+        (typeof sch.name === 'string' && sch.name.trim() && sch.name.trim() !== 'Glück Deutsch' && sch.name.trim() !== 'مدرستنا') ||
+        hasMeaningfulItem(sch.stages)
       ) {
         return true;
       }
@@ -224,13 +245,62 @@ export const PENDING_REMOTE_QUEUE_KEY_PREFIX = 'gluck_cloud_pending_remote_queue
 export const MAX_PENDING_REMOTE_QUEUE_ITEMS = 20;
 export const MAX_PENDING_REMOTE_ITEM_BYTES = 5 * 1024 * 1024;
 
+function utf8ByteLength(value: string): number {
+  try { return new TextEncoder().encode(value).length; } catch { return value.length; }
+}
+
+/** Plain string-valued token map, or undefined for junk/empty. */
+function sanitizeDocTokens(value: unknown): Record<string, string> | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const out: Record<string, string> = {};
+  for (const [key, token] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof token === 'string' && token) out[key] = token;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function copyQueueItem(item: PendingRemoteQueueItem): PendingRemoteQueueItem {
+  return { ...item, docTokens: item.docTokens ? { ...item.docTokens } : undefined };
+}
+
+/**
+ * Round15: persisted queue rows are untrusted (older builds, partial
+ * writes) — normalize id/attemptCount/enqueuedAtMs/docTokens. Size
+ * is NOT filtered here: a >5MB pending snapshot must survive restart
+ * (RA-16 zero-loss), the cap only gates the durable-enqueue entry.
+ */
+function normalizePendingRemoteQueue(parsed: unknown): PendingRemoteQueueItem[] {
+  if (!Array.isArray(parsed)) return [];
+  const out: PendingRemoteQueueItem[] = [];
+  parsed.forEach((item: any, index: number) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return;
+    if (typeof item.remoteJsonStr !== 'string' || item.remoteJsonStr.length === 0) return;
+    out.push({
+      id: typeof item.id === 'string' && item.id ? item.id : `rem_loaded_${index}`,
+      remoteJsonStr: item.remoteJsonStr,
+      docTokens: sanitizeDocTokens(item.docTokens),
+      enqueuedAtMs: Number.isFinite(item.enqueuedAtMs) ? item.enqueuedAtMs : 0,
+      attemptCount: Number.isFinite(item.attemptCount)
+        ? Math.max(0, Math.floor(item.attemptCount))
+        : 0,
+    });
+  });
+  return out;
+}
+
 /** Drop superseded snapshots: keep only the newest item per doc-token set, newest-first order preserved, capped at MAX. */
 function trimPendingRemoteQueue(queue: PendingRemoteQueueItem[]): PendingRemoteQueueItem[] {
   const seen = new Set<string>();
   const deduped: PendingRemoteQueueItem[] = [];
   for (let i = queue.length - 1; i >= 0; i--) {
     const item = queue[i];
-    const tokenKey = item.docTokens ? JSON.stringify(Object.entries(item.docTokens).sort()) : `id:${item.id}`;
+    // Round15: EMPTY/junk docTokens ({}) keyed every snapshot as
+    // '[]', so distinct revisions deduped down to the newest only.
+    const tokens = sanitizeDocTokens(item.docTokens);
+    let tokenKey = `id:${item.id}`;
+    if (tokens) {
+      try { tokenKey = JSON.stringify(Object.entries(tokens).sort()); } catch { /* keep id key */ }
+    }
     if (seen.has(tokenKey)) continue; // an older full snapshot for the same docs
     seen.add(tokenKey);
     deduped.unshift(item);
@@ -242,7 +312,7 @@ export function loadDurablePendingRemoteQueue(uid: string): PendingRemoteQueueIt
   if (!uid) return [];
   const inMem = inMemoryDurablePendingQueueByUid.get(uid);
   if (inMem && Array.isArray(inMem)) {
-    return inMem.map((item) => ({ ...item }));
+    return inMem.map(copyQueueItem);
   }
 
   const key = `${PENDING_REMOTE_QUEUE_KEY_PREFIX}${uid}`;
@@ -250,16 +320,9 @@ export function loadDurablePendingRemoteQueue(uid: string): PendingRemoteQueueIt
   if (!raw) return [];
   try {
     const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
-    if (!Array.isArray(parsed)) return [];
-    const valid = parsed.filter(
-      (item: any) =>
-        item &&
-        typeof item === 'object' &&
-        typeof item.remoteJsonStr === 'string' &&
-        item.remoteJsonStr.length > 0
-    );
+    const valid = normalizePendingRemoteQueue(parsed);
     inMemoryDurablePendingQueueByUid.set(uid, valid);
-    return valid.map((item: any) => ({ ...item }));
+    return valid.map(copyQueueItem);
   } catch {
     return [];
   }
@@ -299,19 +362,9 @@ export async function loadDurablePendingRemoteQueueAsync(
     }
 
     const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
-    if (!Array.isArray(parsed)) {
-      inMemoryDurablePendingQueueByUid.set(uid, []);
-      return [];
-    }
-    const filtered: PendingRemoteQueueItem[] = parsed.filter(
-      (item: any) =>
-        item &&
-        typeof item === 'object' &&
-        typeof item.remoteJsonStr === 'string' &&
-        item.remoteJsonStr.length > 0
-    );
+    const filtered = normalizePendingRemoteQueue(parsed);
     inMemoryDurablePendingQueueByUid.set(uid, filtered);
-    return filtered.map((item) => ({ ...item }));
+    return filtered.map(copyQueueItem);
   } catch (err) {
     console.warn(`[loadDurablePendingRemoteQueueAsync] Failed to load queue for ${key}:`, err);
     return loadDurablePendingRemoteQueue(uid);
@@ -368,7 +421,7 @@ async function executeSaveDurablePendingRemoteQueue(
     } else {
       inMemoryDurablePendingQueueByUid.set(
         uid,
-        safeQueue.map((item) => ({ ...item }))
+        safeQueue.map(copyQueueItem)
       );
       inMemoryDurableStorageFallback.set(key, JSON.stringify(safeQueue));
     }
@@ -419,15 +472,18 @@ export async function enqueueDurablePendingRemoteItem(
   remoteJsonStr: string,
   docTokens?: Record<string, string>
 ): Promise<PendingRemoteQueueItem | null> {
-  if (!uid || !remoteJsonStr) return null;
-  if (remoteJsonStr.length > MAX_PENDING_REMOTE_ITEM_BYTES) {
+  if (!uid || typeof remoteJsonStr !== 'string' || !remoteJsonStr) return null;
+  // Round15: the cap is BYTES — an Arabic snapshot is ~2 bytes per
+  // UTF-16 unit, so .length let ~10MB through a 5MB cap.
+  const byteLength = utf8ByteLength(remoteJsonStr);
+  if (byteLength > MAX_PENDING_REMOTE_ITEM_BYTES) {
     console.warn(
-      `[enqueueDurablePendingRemoteItem] Dropping oversize snapshot (${(remoteJsonStr.length / 1024 / 1024).toFixed(1)} MB > ${(MAX_PENDING_REMOTE_ITEM_BYTES / 1024 / 1024).toFixed(0)} MB cap) for ${uid}`
+      `[enqueueDurablePendingRemoteItem] Dropping oversize snapshot (${(byteLength / 1024 / 1024).toFixed(1)} MB > ${(MAX_PENDING_REMOTE_ITEM_BYTES / 1024 / 1024).toFixed(0)} MB cap) for ${uid}`
     );
     return null;
   }
   const extracted = extractDocTokensFromBackupJson(remoteJsonStr);
-  const effectiveTokens = docTokens || extracted.docTokens;
+  const effectiveTokens = sanitizeDocTokens(docTokens) || sanitizeDocTokens(extracted.docTokens);
 
   const inMem = inMemoryDurablePendingQueueByUid.get(uid);
   let queue = inMem ? [...inMem] : await loadDurablePendingRemoteQueueAsync(uid);
@@ -563,9 +619,17 @@ export function createSerializedSyncCoordinator(
   options: SerializedSyncCoordinatorOptions
 ): SerializedSyncCoordinator {
   const uid = options.uid || '';
-  const initialRetryDelayMs = options.initialRetryDelayMs ?? 1000;
-  const maxRetryDelayMs = options.maxRetryDelayMs ?? 15000;
-  const maxAutoRetries = options.maxAutoRetries ?? 5;
+  // Round15: NaN/Infinity retry options spun the retry timer
+  // (setTimeout overflow / attemptCount > NaN is always false).
+  const initialRetryDelayMs = Number.isFinite(options.initialRetryDelayMs)
+    ? Math.min(Math.max(options.initialRetryDelayMs as number, 0), 60 * 1000)
+    : 1000;
+  const maxRetryDelayMs = Number.isFinite(options.maxRetryDelayMs)
+    ? Math.min(Math.max(options.maxRetryDelayMs as number, initialRetryDelayMs), 5 * 60 * 1000)
+    : 15000;
+  const maxAutoRetries = Number.isFinite(options.maxAutoRetries)
+    ? Math.min(Math.max(Math.floor(options.maxAutoRetries as number), 0), 20)
+    : 5;
   const autoRetryEnabled = options.autoRetryEnabled ?? true;
 
   let isRunning = false;
@@ -729,9 +793,12 @@ export function createSerializedSyncCoordinator(
       remoteJsonStr: string,
       docTokens?: Record<string, string>
     ): Promise<boolean> {
-      if (isDisposed || !remoteJsonStr) return false;
+      if (isDisposed || typeof remoteJsonStr !== 'string' || !remoteJsonStr) return false;
+      // NOTE: no size cap here by design (RA-16): a >5MB workspace
+      // snapshot must queue durably in IndexedDB and drain, unlike
+      // the SetupWizard durable-enqueue entry which caps at 5MB.
       const extracted = extractDocTokensFromBackupJson(remoteJsonStr);
-      const effectiveTokens = docTokens || extracted.docTokens;
+      const effectiveTokens = sanitizeDocTokens(docTokens) || sanitizeDocTokens(extracted.docTokens);
 
       // Coalesce identical consecutive payloads in the pending queue while preserving distinct revisions in order
       const lastQueued =
@@ -809,7 +876,7 @@ export function createSerializedSyncCoordinator(
       return pendingRemoteQueue.length;
     },
     getPendingRemoteItems(): PendingRemoteQueueItem[] {
-      return pendingRemoteQueue.map((item) => ({ ...item }));
+      return pendingRemoteQueue.map(copyQueueItem);
     },
     hasPendingLocal(): boolean {
       return pendingLocalPush;

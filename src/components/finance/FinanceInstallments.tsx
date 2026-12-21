@@ -3,9 +3,45 @@ import { useApp } from '../../context/AppContext';
 import { Plus, CreditCard, CalendarDays, Wallet, AlertCircle, CheckCircle2, MoreVertical, Edit2, Trash2, Bell, Landmark, ShieldCheck } from 'lucide-react';
 import { FinanceInstallment } from '../../types';
 import { AddFinanceInstallmentModal } from './modals/AddFinanceInstallmentModal';
-import { formatLocalDate, advanceDueDateByFrequency, fmtDate, fmtDateTime } from '../../utils/timeUtils';
-import { calendarDayDiff, resolveFinanceAccountId, installmentBookAmount, monthlyCommitmentForInstallment, accountCurrencyOf, groupAmountsByCurrency } from '../../services/financeService';
+import { formatLocalDate, advanceDueDateByFrequency, fmtDate, fmtDateTime, normalizeDateToISO } from '../../utils/timeUtils';
+import { calendarDayDiff, resolveFinanceAccountId, installmentBookAmount, monthlyCommitmentForInstallment, accountCurrencyOf, groupAmountsByCurrency, resolveInstallmentRemainingAmount } from '../../services/financeService';
 import { inAppConfirm } from '../../shared/inAppDialog';
+
+// Review23 round21: variant stored tokens / flag spellings / boolean
+// money must read as canonical (boolean is not 1 EGP).
+const TOK35: Record<string, string> = { 'مدفوع': 'paid', 'معلق': 'pending', 'جزئي': 'partial', 'معفي': 'exempted', 'معفى': 'exempted', 'إعفاء': 'exemption', 'غير مدفوع': 'not_paid', 'مكتملة': 'completed', 'مكتمل': 'completed', 'ملغاة': 'cancelled', 'ملغية': 'cancelled', 'مجدولة': 'scheduled', 'جارية': 'in_progress', 'حاضر': 'present', 'غائب': 'absent', 'متأخر': 'late', 'أونلاين': 'online', 'اونلاين': 'online', 'حضوري': 'offline', 'محذوف': 'deleted', 'مؤرشف': 'archived', 'مصروف': 'expense', 'مصروفات': 'expense', 'دخل': 'income', 'تحويل': 'transfer', 'نقدي': 'cash', 'كاش': 'cash', 'بنك': 'bank', 'محفظة': 'wallet', 'استثمار': 'investment', 'شهري': 'monthly', 'أسبوعي': 'weekly', 'سنوي': 'yearly', 'يومي': 'daily', 'باقة': 'package', 'بالحصة': 'per_lesson', canceled: 'cancelled' };
+const normTok21 = (v: unknown): string => { const t = typeof v === 'string' ? v.trim().toLowerCase() : ''; return TOK35[t] || t; }; // R35 Arabic/synonym tokens
+const boolish21 = (v: unknown): boolean => v === true || v === 1
+  || (typeof v === 'string' && ['true', 'yes', 'on', 'y', '1', 'نعم'].includes(v.trim().toLowerCase()));
+const stamp21 = (v: unknown): boolean => (typeof v === 'number' && Number.isFinite(v) && v > 0)
+  || (typeof v === 'string' && v.trim() !== '' && !['0', 'false', 'null', 'no', 'لا'].includes(v.trim().toLowerCase()));
+// R32: ONE gone-row reading — raw/boolish .deleted alone hid live
+// deleted:'false' rows and let isDeleted/deletedAt/archivedAt/
+// Arabic-status tombstones bill, count and export.
+const isGone21 = (x: any): boolean => !!x && (boolish21(x.deleted) || boolish21(x.isDeleted)
+  || stamp21(x.deletedAt) || stamp21(x.archivedAt)
+  || ['deleted', 'archived', 'محذوف', 'مؤرشف'].includes(normTok21(x.status))
+  || boolish21(x.archived) || boolish21(x.isArchived));
+const isArchived21 = (x: any): boolean => !!x
+  && (['archived', 'مؤرشف'].includes(normTok21(x.status)) || boolish21(x.archived) || boolish21(x.isArchived) || stamp21(x.archivedAt));
+const isActive21 = (v: unknown): boolean =>
+  !(v === false || v === 0
+    || (typeof v === 'string' && ['false', 'no', 'off', 'n', '0'].includes(v.trim().toLowerCase())));
+const money21 = (v: unknown): number => {
+  // R32: Arabic-Indic/grouped/currency money is real; boolean is 0.
+  if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+  if (typeof v !== 'string') return 0;
+  const t = v.replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+    .replace(/٬/g, ',').replace(/٫/g, '.').replace(/[\s\u00a0\u202f]/g, '')
+    .replace(/(EGP|LE|جنيه|ج\.?م\.?)/gi, '');
+  if (!t) return 0;
+  const norm = /^[-+]?\d{1,3}(,\d{3})+(\.\d+)?$/.test(t) ? t.replace(/,/g, '')
+    : /^[-+]?\d+,\d{1,2}$/.test(t) ? t.replace(',', '.') : t.replace(/,/g, '');
+  const n = Number(norm);
+  return Number.isFinite(n) ? n : 0;
+};
+
 
 export const FinanceInstallments: React.FC = () => {
   const { 
@@ -20,20 +56,19 @@ export const FinanceInstallments: React.FC = () => {
   // M40 (2026-12-06): double-tap guard — ids being paid right now.
   const payingRef = useRef(new Set<string>());
 
-  const activeInstallments = financeInstallments.filter(i => !i.deleted);
+  const activeInstallments = financeInstallments.filter(i => !isGone21(i));
 
   const handleMarkPaid = (inst: FinanceInstallment) => {
     // M40 (2026-12-06): read the freshest record from state — the card's
     // prop can be stale, and a completed plan must never be paid again.
     const freshest = financeInstallments.find(i => i.id === inst.id) || inst;
-    const totalCount = freshest.totalInstallments || 1;
-    const freshPaid = freshest.paidInstallments || 0;
+    const totalCount = money21(freshest.totalInstallments) || 1;
+    const freshPaid = money21(freshest.paidInstallments);
     // Review 15 #3: remaining debt decides payability, not the stored
     // status/count — a completed plan edited up (remaining > 0, paid
     // already = total) must still be payable; a plan with nothing
     // left never is.
-    const freshRemaining = freshest.remainingAmount
-      ?? Math.max(0, (freshest.originalAmount || 0) - freshPaid * (freshest.installmentAmount || 0));
+    const freshRemaining = resolveInstallmentRemainingAmount(freshest);
     if (freshRemaining <= 0) return;
     // M40: double-tap guard — two taps within 1.5s must not record the
     // same instalment twice.
@@ -48,9 +83,9 @@ export const FinanceInstallments: React.FC = () => {
     const accId = resolveFinanceAccountId(selectedAccountId || freshest.accountId, financeAccounts);
     if (!accId) return;
 
-    const instAmt = freshest.installmentAmount || 0;
+    const instAmt = money21(freshest.installmentAmount);
     const paidCount = freshPaid;
-    const remAmt = freshest.remainingAmount ?? Math.max(0, (freshest.originalAmount || 0) - paidCount * instAmt);
+    const remAmt = freshRemaining;
     const nextPaid = paidCount + 1;
     // F16 (fourth-pass 2026-12-07): the last installment settles the exact
     // remainder — never more (2 × 600 on a 1000 plan overpaid 200) and
@@ -64,26 +99,29 @@ export const FinanceInstallments: React.FC = () => {
         type: 'expense',
         amount: bookAmt,
         accountId: accId,
-        categoryId: inst.categoryId,
+        categoryId: freshest.categoryId,
         date: todayStr,
         // N30 (third-pass 2026-12-07): real system marker — the transaction
         // list must not offer edit/delete on this tx.
         relatedInstallmentId: freshest.id,
-        note: inst.name + ' - ' + _t('قسط رقم', 'Installment #', 'Rate Nr.') + ' ' + (paidCount + 1)
+        note: freshest.name + ' - ' + _t('قسط رقم', 'Installment #', 'Rate Nr.') + ' ' + (paidCount + 1)
       });
     }
 
-    const remaining = Math.max(0, remAmt - bookAmt);
+    const remaining = Math.max(0, Math.round((remAmt - bookAmt) * 100) / 100);
     const newStatus = remaining === 0 ? 'completed' : 'active'; // #3: debt left = still active
     
     let nextDue = freshest.nextDueDate || freshest.firstDueDate || todayStr;
     if (newStatus === 'active') {
       // #7: anchor on the first due day so a Jan-31 plan returns to the
       // 31st after February instead of sticking to the 28th.
-      const anchorDay = freshest.firstDueDate && /^\d{4}-\d{2}-\d{2}/.test(freshest.firstDueDate)
-        ? parseInt(freshest.firstDueDate.substring(8, 10), 10) || undefined
+      // Review23 round3: a variant firstDueDate ("31.01.2026") lost
+      // its anchor day, so the plan stuck to Feb's clamped 28th.
+      const anchorIso = normalizeDateToISO(String(freshest.firstDueDate || ''));
+      const anchorDay = anchorIso
+        ? parseInt(anchorIso.substring(8, 10), 10) || undefined
         : undefined;
-      nextDue = advanceDueDateByFrequency(nextDue, inst.frequency, anchorDay);
+      nextDue = advanceDueDateByFrequency(nextDue, freshest.frequency, anchorDay);
     }
 
     updateFinanceInstallment(inst.id, {
@@ -101,8 +139,7 @@ export const FinanceInstallments: React.FC = () => {
   const getStatus = (inst: FinanceInstallment) => {
     // #3: 'completed' only when nothing is left — legacy plans edited
     // up before the status fix carry remaining > 0 under 'completed'.
-    const rem = inst.remainingAmount
-      ?? Math.max(0, (inst.originalAmount || 0) - (inst.paidInstallments || 0) * (inst.installmentAmount || 0));
+    const rem = resolveInstallmentRemainingAmount(inst);
     if (rem <= 0) return 'completed';
     const dueDateStr = inst.nextDueDate || inst.firstDueDate;
     if (!dueDateStr) return 'active';
@@ -125,8 +162,8 @@ export const FinanceInstallments: React.FC = () => {
     let dueSoonCount = 0;
 
     activeInstallments.forEach(inst => {
-      const instAmt = inst.installmentAmount || 0;
-      const remAmt = inst.remainingAmount ?? Math.max(0, (inst.originalAmount || 0) - (inst.paidInstallments || 0) * instAmt);
+      const instAmt = money21(inst.installmentAmount);
+      const remAmt = resolveInstallmentRemainingAmount(inst);
       if (remAmt <= 0) return;
       const currency = accountCurrencyOf(inst.accountId, financeAccounts);
       remainingEntries.push({ currency, amount: remAmt });
@@ -221,11 +258,11 @@ export const FinanceInstallments: React.FC = () => {
            return 0;
         }).map(inst => {
           const status = getStatus(inst);
-          const origAmt = inst.originalAmount || 0;
-          const instAmt = inst.installmentAmount || 0;
-          const paidCount = inst.paidInstallments || 0;
-          const totalCount = inst.totalInstallments || 1;
-          const remAmt = inst.remainingAmount ?? Math.max(0, origAmt - paidCount * instAmt);
+          const origAmt = money21(inst.originalAmount);
+          const instAmt = money21(inst.installmentAmount);
+          const paidCount = money21(inst.paidInstallments);
+          const totalCount = money21(inst.totalInstallments) || 1;
+          const remAmt = resolveInstallmentRemainingAmount(inst);
           const paidAmt = Math.max(0, origAmt - remAmt);
 
           const progress = totalCount > 0 ? Math.min(100, Math.max(0, Math.round((paidCount / totalCount) * 100))) : 0;
@@ -245,7 +282,7 @@ export const FinanceInstallments: React.FC = () => {
                   <div>
                     <h4 className="font-bold text-xs sm:text-sm text-text-main flex items-center gap-1.5">
                       {inst.name}
-                      {inst.notificationsEnabled && status !== 'completed' && <Bell className="w-3 h-3 text-primary opacity-80" />}
+                      {isActive21(inst.notificationsEnabled) && status !== 'completed' && <Bell className="w-3 h-3 text-primary opacity-80" />}
                     </h4>
                     <p className="text-[10px] text-text-muted font-mono">
                       {paidCount} / {totalCount} {_t('أقساط مسددة', 'paid', 'bezahlt')} • {accountCurrencyOf(inst.accountId, financeAccounts)}
@@ -327,7 +364,12 @@ export const FinanceInstallments: React.FC = () => {
                   </button>
                   <button 
                     onClick={async () => {
-                      if (await inAppConfirm(_t('تأكيد حذف هذا القسط؟', 'Confirm deletion?', 'Löschen bestätigen?'))) {
+                      // Team14: deleting a plan with debt left erases
+                      // it from tracking — name the remainder first.
+                      const message = remAmt > 0
+                        ? _t(`المتبقي على هذا القسط ${remAmt.toLocaleString('en-US')} ${accountCurrencyOf(inst.accountId, financeAccounts)} — حذفه سيمسح هذا الدين من التتبع. تأكيد الحذف؟`, `This plan still has ${remAmt.toLocaleString('en-US')} ${accountCurrencyOf(inst.accountId, financeAccounts)} remaining — deleting removes that debt from tracking. Confirm deletion?`, `Restbetrag ${remAmt.toLocaleString('en-US')} ${accountCurrencyOf(inst.accountId, financeAccounts)} wird mitgelöscht. Löschen bestätigen?`)
+                        : _t('تأكيد حذف هذا القسط؟', 'Confirm deletion?', 'Löschen bestätigen?');
+                      if (await inAppConfirm(message)) {
                         deleteFinanceInstallment(inst.id);
                       }
                     }}
@@ -364,7 +406,7 @@ export const FinanceInstallments: React.FC = () => {
                       onChange={e => setSelectedAccountId(e.target.value)}
                       className="w-full min-h-11 px-2 py-1 bg-surface border border-surface-border rounded-lg text-xs font-bold focus:ring-1 focus:ring-primary outline-none"
                     >
-                      {financeAccounts.filter(a => !a.deleted && (a.isActive !== false || a.id === inst.accountId)).map(acc => (
+                      {financeAccounts.filter(a => !isGone21(a) && (isActive21(a.isActive) || a.id === inst.accountId)).map(acc => (
                         <option key={acc.id} value={acc.id}>{acc.name} ({acc.currentBalance.toLocaleString('en-US')} {acc.currency})</option>
                       ))}
                     </select>

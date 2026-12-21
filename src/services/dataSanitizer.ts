@@ -21,7 +21,7 @@ import {
   INITIAL_INSPIRATION_SETTINGS,
   INITIAL_INSPIRATION_MESSAGES
 } from '../data/initialData';
-import { isDateMatchingGroupRecurrence, getAlternatingWeek } from '../utils/scheduleUtils';
+import { isDateMatchingGroupRecurrence, getAlternatingWeek, normalizeScheduleRecurrence } from '../utils/scheduleUtils';
 import { formatLocalDate, normalizeDateToISO, parseHumanNumber } from '../utils/timeUtils';
 
 export const ZOOM_STORAGE_KEYS = [
@@ -177,9 +177,11 @@ export function sanitizeInitialData(rawData: Record<string, any>): Record<string
     .filter(l => l && typeof l === 'object')
     .map((l, idx) => {
       const grp = groupsMap.get(l.groupId || '');
-      const rec = (grp?.scheduleRecurrence && grp.scheduleRecurrence !== 'weekly')
-        ? grp.scheduleRecurrence
-        : (l.scheduleRecurrence || 'weekly');
+      // Round27: variant spellings propagated onto every lesson.
+      const grpRec = normalizeScheduleRecurrence(grp?.scheduleRecurrence);
+      const rec = (grpRec && grpRec !== 'weekly')
+        ? grpRec
+        : (normalizeScheduleRecurrence(l.scheduleRecurrence) || 'weekly');
       return {
         ...l,
         // R20-data12: group ids are stringified above; a numeric
@@ -235,20 +237,47 @@ export function sanitizeInitialData(rawData: Record<string, any>): Record<string
 
   // 8. Recently Deleted
   const rawRecentlyDeleted = ensureObject<RecentlyDeletedData>('dl_recently_deleted', { students: [], groups: [], lessons: [] });
+  // Team40: validate trash entries — corrupt entries (no item / no id)
+  // crashed the trash modal and duplicate ids rendered duplicate
+  // rows; numeric ids are stringified like everywhere else instead
+  // of being dropped (a dropped purge tombstone resurrects).
+  const sanitizeTrashBucket = (bucket: unknown): any[] => {
+    if (!Array.isArray(bucket)) return [];
+    const seen = new Set<string>();
+    const out: any[] = [];
+    for (const entry of bucket) {
+      if (!entry || typeof entry !== 'object') continue;
+      const item = (entry as any).item;
+      if (!item || typeof item !== 'object') continue;
+      if (item.id === null || item.id === undefined || String(item.id) === '') continue;
+      const id = String(item.id);
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const deletedAtRaw = (entry as any).deletedAt;
+      const deletedAt = typeof deletedAtRaw === 'string' && !Number.isNaN(Date.parse(deletedAtRaw))
+        ? deletedAtRaw
+        : new Date(0).toISOString();
+      out.push({ ...entry, item: { ...item, id }, deletedAt });
+    }
+    return out;
+  };
   sanitized['dl_recently_deleted'] = {
-    students: Array.isArray(rawRecentlyDeleted.students) ? rawRecentlyDeleted.students : [],
-    groups: Array.isArray(rawRecentlyDeleted.groups) ? rawRecentlyDeleted.groups : [],
-    lessons: Array.isArray(rawRecentlyDeleted.lessons) ? rawRecentlyDeleted.lessons : [],
+    students: sanitizeTrashBucket(rawRecentlyDeleted.students),
+    groups: sanitizeTrashBucket(rawRecentlyDeleted.groups),
+    lessons: sanitizeTrashBucket(rawRecentlyDeleted.lessons),
     // P0-1: preserve purge tombstones — dropping purgedRecords here made every
     // permanently deleted item come back from the peer after a restart.
+    // Team40: numeric-id tombstones are kept (stringified), not dropped.
     purgedRecords: Array.isArray(rawRecentlyDeleted.purgedRecords)
-      ? rawRecentlyDeleted.purgedRecords.filter((p: any) => p && typeof p === 'object' && typeof p.id === 'string')
+      ? rawRecentlyDeleted.purgedRecords
+          .filter((p: any) => p && typeof p === 'object' && p.id !== null && p.id !== undefined && String(p.id) !== '')
+          .map((p: any) => ({ ...p, id: String(p.id) }))
       : [],
     // R20-data1: payments/sets buckets were dropped here (and the boot
     // persist then made the loss permanent) — cascade-deleted payments
     // and trashed learning sets vanished on every restart.
-    payments: Array.isArray((rawRecentlyDeleted as any).payments) ? (rawRecentlyDeleted as any).payments : [],
-    sets: Array.isArray((rawRecentlyDeleted as any).sets) ? (rawRecentlyDeleted as any).sets : []
+    payments: sanitizeTrashBucket((rawRecentlyDeleted as any).payments),
+    sets: sanitizeTrashBucket((rawRecentlyDeleted as any).sets)
   };
 
   // 8b. Lernstudio Sets
@@ -307,8 +336,15 @@ export function sanitizeInitialData(rawData: Record<string, any>): Record<string
   sanitized['dl_inspiration_messages'] = rawInspMsgs.filter(m => m && typeof m === 'object');
 
   // 12. Dismissed Dashboard Lessons
-  sanitized['dl_dismissed_dashboard_lessons'] = ensureArray<string>('dl_dismissed_dashboard_lessons', [])
-    .filter(id => typeof id === 'string');
+  // Review23 round12: numeric dismissed ids were dropped (the
+  // dismissed lesson resurfaced) while every other id in this
+  // sanitizer is stringified. Stringify + dedupe, drop empties.
+  sanitized['dl_dismissed_dashboard_lessons'] = Array.from(new Set(
+    ensureArray<any>('dl_dismissed_dashboard_lessons', [])
+      .filter(id => (typeof id === 'string' && id !== '')
+        || (typeof id === 'number' && Number.isFinite(id)))
+      .map(id => String(id))
+  ));
 
   // 13. Notified Lesson Alerts
   const rawAlerts = ensureObject<Record<string, boolean>>('dl_notified_lesson_alerts', {});
@@ -368,9 +404,12 @@ export function sanitizeInitialData(rawData: Record<string, any>): Record<string
   return sanitized;
 }
 
-export async function clearAllLocalDataAndReset(): Promise<{
+export async function clearAllLocalDataAndReset(
+  options?: { allowWithoutBackup?: boolean }
+): Promise<{
   backupSaved: boolean;
   backupTimestamp: string | null;
+  wiped: boolean;
 }> {
   // 1. Take a fallback snapshot BEFORE clearing. H5 (review 2026-12-06):
   // the old code wrote all 5 collections into ONE localStorage value
@@ -382,6 +421,15 @@ export async function clearAllLocalDataAndReset(): Promise<{
   // below writes one IndexedDB key per collection and reports honestly
   // whether anything was actually saved.
   const backup = await saveEmergencyBackup();
+
+  // Team40: never wipe on a failed/partial emergency backup unless
+  // the caller already disclosed that to the user and got explicit
+  // consent for a no-backup erase (ErrorBoundary). The old code
+  // wiped regardless and reported backupSaved only after reload.
+  if (!backup.saved && !options?.allowWithoutBackup) {
+    console.error('Wipe aborted: emergency backup was not saved.', backup.failedKeys);
+    return { backupSaved: false, backupTimestamp: backup.timestamp, wiped: false };
+  }
 
   // 1b. Capture EVERY on-device backup BEFORE the wipe (N1, review
   // 2026-12-07): the old code only captured the emergency backups, so
@@ -408,17 +456,19 @@ export async function clearAllLocalDataAndReset(): Promise<{
     // before they reach disk).
     await storage.flushPendingWrites();
     window.location.reload();
+    return { backupSaved: backup.saved, backupTimestamp: backup.timestamp, wiped: true };
   } catch (err) {
     console.error('Failed to reset local data:', err);
     // A failed wipe may already have destroyed the on-device backups;
-    // put the pre-wipe capture back before reloading either way.
+    // put the pre-wipe capture back. Team40: do NOT reload after a
+    // possibly half-completed wipe — the caller reports the failure
+    // and the preserved backups stay restorable.
     try {
       await restoreWipePreservedBackups(preserved);
       await storage.flushPendingWrites();
     } catch {}
-    window.location.reload();
+    return { backupSaved: backup.saved, backupTimestamp: backup.timestamp, wiped: false };
   }
-  return { backupSaved: backup.saved, backupTimestamp: backup.timestamp };
 }
 
 // ---------------------------------------------------------------------------
@@ -472,6 +522,10 @@ export interface EmergencyBackupInfo {
   createdAt: string;
   /** Live storage keys that were snapshotted. */
   keys: string[];
+  /** Team40: collections that were EMPTY at backup time. Recorded so
+   * restoring clears them instead of resurrecting records deleted
+   * before the backup. */
+  emptyKeys?: string[];
   /** Legacy single-blob localStorage backup (pre-H5 format). */
   legacy?: boolean;
 }
@@ -488,21 +542,32 @@ export function emergencyBackupStorageKey(timestamp: string, liveKey: string): s
  * the full list only when the index has no entry for this timestamp
  * (e.g. a backup whose index write failed).
  */
-async function emergencyBackupSavedKeys(timestamp: string): Promise<string[]> {
+async function emergencyBackupSavedKeys(timestamp: string): Promise<{ savedKeys: string[]; emptyKeys: string[] }> {
   try {
     const index = await listEmergencyBackups();
     const entry = index.find((e) => e && e.timestamp === timestamp);
-    if (entry && Array.isArray(entry.keys) && entry.keys.length > 0) {
-      return [...entry.keys];
+    if (entry && Array.isArray(entry.keys) && (entry.keys.length > 0 || (entry.emptyKeys?.length || 0) > 0)) {
+      return { savedKeys: [...entry.keys], emptyKeys: [...(entry.emptyKeys || [])] };
     }
   } catch {}
-  return [...EMERGENCY_BACKUP_KEYS];
+  return { savedKeys: [...EMERGENCY_BACKUP_KEYS], emptyKeys: [] };
 }
 
 function isLegacyEmergencyBackupKey(key: string): boolean {
   // Legacy blobs are exactly `dl_emergency_backup_<digits>` (no second
   // underscore segment); the new per-key entries have `_<liveKey>` after it.
   return /^dl_emergency_backup_\d+$/.test(key);
+}
+
+// Review23 round12: an absurd digit timestamp (e.g. 20 digits)
+// made Number(ts) Infinity and new Date(...).toISOString() throw
+// RangeError, wiping the WHOLE backup list. Only plausible
+// epoch-ms timestamps (up to 2100; small legacy values still
+// attempt a restore and report their missing keys) are backups.
+function isPlausibleEmergencyTimestamp(ts: string): boolean {
+  if (!/^\d+$/.test(ts)) return false;
+  const n = Number(ts);
+  return Number.isSafeInteger(n) && n > 0 && n <= 4102444800000;
 }
 
 function parseEmergencyBackupTimestamp(key: string): string | null {
@@ -519,21 +584,42 @@ export async function saveEmergencyBackup(): Promise<{
   saved: boolean;
   timestamp: string | null;
   savedKeys: string[];
+  emptyKeys: string[];
   failedKeys: string[];
   /** False when the index write failed — the backup is then unlistable. */
   indexSaved: boolean;
 }> {
-  const timestamp = String(Date.now());
+  // Team25: two saves in the same millisecond shared one timestamp
+  // (and one set of per-key entries) — pruning one deleted the
+  // other's data while it stayed listed. Step past existing entries.
+  let timestampMs = Date.now();
+  try {
+    const existing = await listEmergencyBackups();
+    const taken = new Set(existing.map((e) => e.timestamp));
+    while (taken.has(String(timestampMs))) timestampMs++;
+  } catch {}
+  const timestamp = String(timestampMs);
   const savedKeys: string[] = [];
+  const emptyKeys: string[] = [];
   const failedKeys: string[] = [];
   for (const liveKey of EMERGENCY_BACKUP_KEYS) {
     try {
       const value = await storage.getItem(liveKey);
       if (value === null || value === undefined) {
-        // Nothing stored for this collection — nothing to snapshot.
+        // Team40: record the empty collection — restoring this
+        // backup must CLEAR it, or records deleted before the
+        // backup come back on a device where it exists.
+        emptyKeys.push(liveKey);
         continue;
       }
       await storage.setItem(emergencyBackupStorageKey(timestamp, liveKey), value);
+      // Team25: verified save — this backup gates wipe/repair, so
+      // a write that did not land counts as failed, not saved.
+      const stored = await storage.getItem(emergencyBackupStorageKey(timestamp, liveKey));
+      if (JSON.stringify(stored) !== JSON.stringify(value)) {
+        failedKeys.push(liveKey);
+        continue;
+      }
       savedKeys.push(liveKey);
     } catch (err) {
       console.error(`Failed to write emergency backup for key ${liveKey}:`, err);
@@ -545,13 +631,14 @@ export async function saveEmergencyBackup(): Promise<{
   // never list (it reads only the index). The backup is only "saved" when
   // the index landed too.
   let indexSaved = false;
-  if (savedKeys.length > 0) {
+  if (savedKeys.length > 0 || emptyKeys.length > 0) {
     try {
       const index = await listEmergencyBackups();
       index.unshift({
         timestamp,
         createdAt: new Date(Number(timestamp)).toISOString(),
-        keys: savedKeys
+        keys: savedKeys,
+        emptyKeys
       });
       const kept = index.slice(0, 5);
       // N25: the index keeps only the 5 newest entries, but the per-key
@@ -576,8 +663,8 @@ export async function saveEmergencyBackup(): Promise<{
   // repair/wipe on `saved`, and proceeding on a snapshot missing a
   // collection makes that collection unrecoverable. Any failed key
   // (or a failed index) means not saved; failedKeys names them.
-  const saved = savedKeys.length > 0 && failedKeys.length === 0 && indexSaved;
-  return { saved, timestamp: saved ? timestamp : null, savedKeys, failedKeys, indexSaved };
+  const saved = (savedKeys.length > 0 || emptyKeys.length > 0) && failedKeys.length === 0 && indexSaved;
+  return { saved, timestamp: saved ? timestamp : null, savedKeys, emptyKeys, failedKeys, indexSaved };
 }
 
 /** Emergency backups on this device, newest first (index + legacy blobs). */
@@ -586,8 +673,29 @@ export async function listEmergencyBackups(): Promise<EmergencyBackupInfo[]> {
   try {
     const index = await storage.getItem<EmergencyBackupInfo[]>(EMERGENCY_BACKUP_INDEX_KEY);
     if (Array.isArray(index)) {
+      const seenTimestamps = new Set<string>();
       for (const entry of index) {
-        if (entry && typeof entry.timestamp === 'string') out.push(entry);
+        // Team25: entries were trusted verbatim — non-digit or
+        // duplicate timestamps (shared data keys) and foreign /
+        // non-array keys reached restore and the UI as-is.
+        if (!entry || typeof entry.timestamp !== 'string' ||
+            !isPlausibleEmergencyTimestamp(entry.timestamp)
+            || seenTimestamps.has(entry.timestamp)) continue;
+        seenTimestamps.add(entry.timestamp);
+        const whitelist = new Set<string>(EMERGENCY_BACKUP_KEYS as readonly string[]);
+        out.push({
+          timestamp: entry.timestamp,
+          createdAt: typeof entry.createdAt === 'string' && entry.createdAt
+            ? entry.createdAt
+            : new Date(Number(entry.timestamp)).toISOString(),
+          keys: Array.isArray(entry.keys)
+            ? entry.keys.filter((k) => typeof k === 'string' && whitelist.has(k))
+            : [],
+          ...(Array.isArray(entry.emptyKeys)
+            ? { emptyKeys: entry.emptyKeys.filter((k) => typeof k === 'string' && whitelist.has(k)) }
+            : {}),
+          ...(entry.legacy ? { legacy: true } : {})
+        });
       }
     }
   } catch {}
@@ -599,11 +707,13 @@ export async function listEmergencyBackups(): Promise<EmergencyBackupInfo[]> {
         const key = window.localStorage.key(i);
         if (!key || !isLegacyEmergencyBackupKey(key)) continue;
         const ts = parseEmergencyBackupTimestamp(key);
-        if (!ts || out.some((e) => e.timestamp === ts)) continue;
+        if (!ts || !isPlausibleEmergencyTimestamp(ts)
+          || out.some((e) => e.timestamp === ts)) continue;
         let keys: string[] = [];
         try {
           const parsed = JSON.parse(window.localStorage.getItem(key) || '{}');
-          keys = Object.keys(parsed || {});
+          keys = Object.keys(parsed || {}).filter((k) =>
+            (EMERGENCY_BACKUP_KEYS as readonly string[]).includes(k));
         } catch {}
         out.push({
           timestamp: ts,
@@ -625,12 +735,22 @@ export async function listEmergencyBackups(): Promise<EmergencyBackupInfo[]> {
  * missing (a backup whose keys are all missing restores nothing).
  */
 export async function restoreEmergencyBackup(timestamp: string): Promise<{
+  /** True only for a COMPLETE restore (Team40: a partial restore no
+   * longer reports restored:true — see `complete`/`missingKeys`). */
   restored: boolean;
+  complete: boolean;
   restoredKeys: string[];
+  /** Collections cleared because they were empty at backup time. */
+  clearedKeys: string[];
   missingKeys: string[];
 }> {
   const restoredKeys: string[] = [];
+  const clearedKeys: string[] = [];
   const missingKeys: string[] = [];
+  // Team25: the timestamp becomes part of every storage key read.
+  if (!isPlausibleEmergencyTimestamp(String(timestamp))) {
+    return { restored: false, complete: false, restoredKeys, clearedKeys, missingKeys: ['invalid-timestamp'] };
+  }
 
   // Legacy single-blob format: one JSON object keyed by live key.
   let legacyPayload: Record<string, any> | null = null;
@@ -641,17 +761,33 @@ export async function restoreEmergencyBackup(timestamp: string): Promise<{
     }
   } catch {}
 
-  const candidateKeys =
-    legacyPayload && typeof legacyPayload === 'object'
-      ? Object.keys(legacyPayload)
-      : await emergencyBackupSavedKeys(timestamp);
+  // Team40: candidate keys are whitelisted against
+  // EMERGENCY_BACKUP_KEYS — a blob/index naming e.g.
+  // dl_recently_deleted is in the list, but dl_pruned_lesson_ids or
+  // any other live key must never be overwritten by a backup payload.
+  const whitelist = new Set<string>(EMERGENCY_BACKUP_KEYS as readonly string[]);
+  let candidateKeys: string[];
+  let emptyKeys: string[] = [];
+  if (legacyPayload && typeof legacyPayload === 'object') {
+    candidateKeys = Object.keys(legacyPayload).filter((k) => whitelist.has(k));
+    for (const k of Object.keys(legacyPayload)) {
+      if (!whitelist.has(k)) missingKeys.push(k);
+    }
+  } else {
+    const info = await emergencyBackupSavedKeys(timestamp);
+    candidateKeys = info.savedKeys.filter((k) => whitelist.has(k));
+    emptyKeys = info.emptyKeys.filter((k) => whitelist.has(k));
+    for (const k of [...info.savedKeys, ...info.emptyKeys]) {
+      if (!whitelist.has(k)) missingKeys.push(k);
+    }
+  }
 
   // R13-17: pre-read EVERY backup value (and the live value it would
   // overwrite) before writing anything. The old loop wrote key by key,
   // so a failure mid-restore left live data half-overwritten with no
   // way back. Now a write failure rolls the already-written keys back
   // to their pre-restore values (the caller also takes a restore point).
-  const toWrite: Array<{ liveKey: string; value: unknown; prior: unknown }> = [];
+  const toWrite: Array<{ liveKey: string; value: unknown; prior: unknown; clear?: boolean }> = [];
   for (const liveKey of candidateKeys) {
     try {
       let value: unknown = null;
@@ -667,10 +803,74 @@ export async function restoreEmergencyBackup(timestamp: string): Promise<{
         missingKeys.push(liveKey);
         continue;
       }
+      // Team25: shape-check before overwriting live data — a
+      // corrupt dl_students='garbage' value was written verbatim
+      // and the reload after restore booted on it.
+      const objectKeys = new Set(['dl_profile', 'dl_recently_deleted']);
+      const shapeOk = objectKeys.has(liveKey)
+        ? !!value && typeof value === 'object' && !Array.isArray(value)
+        : Array.isArray(value);
+      if (!shapeOk) {
+        missingKeys.push(liveKey);
+        continue;
+      }
       const prior = await storage.getItem(liveKey);
+      // Team40: restoring dl_recently_deleted must not roll back
+      // purge tombstones / trash recorded AFTER the backup — union
+      // them, or a deliberate delete resurrects via the restore.
+      if (liveKey === 'dl_recently_deleted' && value && typeof value === 'object'
+        && prior && typeof prior === 'object') {
+        const backupTrash: any = value;
+        const liveTrash: any = prior;
+        const unionBucket = (a: any, b: any) => {
+          const seen = new Set<string>();
+          const out: any[] = [];
+          for (const e of [...(Array.isArray(a) ? a : []), ...(Array.isArray(b) ? b : [])]) {
+            const id = e?.item?.id !== undefined ? String(e.item.id) : null;
+            if (id && seen.has(id)) continue;
+            if (id) seen.add(id);
+            out.push(e);
+          }
+          return out;
+        };
+        const purgedSeen = new Set<string>();
+        const purgedRecords: any[] = [];
+        for (const rec of [...(backupTrash.purgedRecords || []), ...(liveTrash.purgedRecords || [])]) {
+          if (!rec || rec.id === undefined) continue;
+          const k = `${rec.type}:${String(rec.id)}`;
+          if (purgedSeen.has(k)) continue;
+          purgedSeen.add(k);
+          purgedRecords.push(rec);
+        }
+        value = {
+          ...backupTrash,
+          students: unionBucket(backupTrash.students, liveTrash.students),
+          groups: unionBucket(backupTrash.groups, liveTrash.groups),
+          lessons: unionBucket(backupTrash.lessons, liveTrash.lessons),
+          payments: unionBucket(backupTrash.payments, liveTrash.payments),
+          sets: unionBucket(backupTrash.sets, liveTrash.sets),
+          purgedRecords
+        };
+      }
       toWrite.push({ liveKey, value, prior });
     } catch (err) {
       console.error(`Failed to read emergency backup key ${liveKey}:`, err);
+      missingKeys.push(liveKey);
+    }
+  }
+  // Team40: collections empty at backup time are cleared (with the
+  // same pre-read prior for rollback), never left to resurrect.
+  // Review23 round12: a corrupt index naming one key in BOTH keys
+  // and emptyKeys restored it and then cleared it, reporting
+  // complete. A collection with saved data is never also cleared.
+  const candidateKeySet = new Set(candidateKeys);
+  for (const liveKey of emptyKeys) {
+    if (candidateKeySet.has(liveKey)) continue;
+    try {
+      const prior = await storage.getItem(liveKey);
+      toWrite.push({ liveKey, value: null, prior, clear: true });
+    } catch (err) {
+      console.error(`Failed to read live key ${liveKey} before emergency clear:`, err);
       missingKeys.push(liveKey);
     }
   }
@@ -678,9 +878,14 @@ export async function restoreEmergencyBackup(timestamp: string): Promise<{
   const written: typeof toWrite = [];
   for (const entry of toWrite) {
     try {
-      await storage.setItem(entry.liveKey, entry.value);
+      if (entry.clear) {
+        await storage.removeItem(entry.liveKey);
+        clearedKeys.push(entry.liveKey);
+      } else {
+        await storage.setItem(entry.liveKey, entry.value);
+        restoredKeys.push(entry.liveKey);
+      }
       written.push(entry);
-      restoredKeys.push(entry.liveKey);
     } catch (err) {
       console.error(`Failed to restore emergency backup key ${entry.liveKey}:`, err);
       missingKeys.push(entry.liveKey);
@@ -697,6 +902,7 @@ export async function restoreEmergencyBackup(timestamp: string): Promise<{
         }
       }
       restoredKeys.length = 0;
+      clearedKeys.length = 0;
       break;
     }
   }
@@ -707,7 +913,8 @@ export async function restoreEmergencyBackup(timestamp: string): Promise<{
     await storage.flushPendingWrites();
   } catch {}
 
-  return { restored: restoredKeys.length > 0, restoredKeys, missingKeys };
+  const complete = missingKeys.length === 0 && (restoredKeys.length > 0 || clearedKeys.length > 0);
+  return { restored: complete, complete, restoredKeys, clearedKeys, missingKeys };
 }
 
 export interface CapturedEmergencyBackups {
@@ -786,6 +993,12 @@ export const WIPE_PRESERVED_STORAGE_KEYS = [
   'dl_local_backup_data',
   'dl_auto_backup_history_snapshots',
   'dl_restore_point_snapshot',
+  // Team25: without the last-auto-backup marker, the first boot
+  // after a wipe ran the daily backup over the EMPTY workspace and
+  // overwrote today's good snapshot (and dl_local_backup_data via
+  // performBackup) before the teacher could restore.
+  'dl_last_auto_backup_date',
+  'dl_last_backup_time',
   // N26 (review 2026-12-07): pruned-lesson tombstones — losing them lets
   // pruned lessons resurrect via sync after a wipe. Both spellings: the
   // storage-service key and the legacy localStorage key.
@@ -820,7 +1033,8 @@ export async function captureWipePreservedBackups(): Promise<CapturedWipePreserv
       typeof rawIndex === 'string' ? JSON.parse(rawIndex) : rawIndex;
     if (Array.isArray(metas)) {
       for (const meta of metas) {
-        if (!meta || typeof meta.date !== 'string') continue;
+        // Team25: date becomes a storage key — YYYY-MM-DD only.
+        if (!meta || typeof meta.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(meta.date)) continue;
         const snapKey = `${WIPE_AUTO_BACKUP_SNAPSHOT_KEY_PREFIX}${meta.date}`;
         try {
           const value = await storage.getItem(snapKey);

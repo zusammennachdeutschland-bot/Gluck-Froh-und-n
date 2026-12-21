@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from 'react';
-import { fmtDate } from '../../utils/timeUtils';
+import { fmtDate, normalizeDateToISO } from '../../utils/timeUtils'; // R23R24
 import { useApp } from '../../context/AppContext';
 import { 
   Edit3, Plus, Target, Users, ArrowRightLeft, TrendingUp, TrendingDown, 
@@ -14,10 +14,107 @@ import { AddFinanceTransactionModal } from './modals/AddFinanceTransactionModal'
 import { BalanceAdjustmentModal } from './modals/BalanceAdjustmentModal';
 import { FinanceAccount } from '../../types';
 import { FinanceCategoryManagerModal } from './modals/FinanceCategoryManagerModal';
-import { calculateTodaysIncome, calculateStudentDueBannerTotals, calendarDayDiff, getSignedTransactionAmount, investmentCapitalBase, resolveTransactionDisplayAmount, sumAccountBalancesByCurrency, transactionCurrency, isKnownAccountTransaction, accountCurrencyOf, groupAmountsByCurrency, sortTransactionsByDateDesc } from '../../services/financeService';
+import { calculateTodaysIncome, calculateStudentDueBannerTotals, calendarDayDiff, getSignedTransactionAmount, investmentCapitalBase, resolveTransactionDisplayAmount, sumAccountBalancesByCurrency, transactionCurrency, isKnownAccountTransaction, accountCurrencyOf, groupAmountsByCurrency, sortTransactionsByDateDesc, resolveInstallmentRemainingAmount, isFinanceRecurringActive, financeRecurringType, isFinanceRecurringEnded, installmentBookAmount, isDeletedFinanceRecord } from '../../services/financeService'; // R23R24
 import { calculateDuePaymentCycles, calculateMonthlyIncomeForecast } from '../../utils/paymentUtils';
 import { BankCard } from './BankCard';
 import { dedupeInvestmentPeriodTransactions } from './FinanceAccounts';
+
+// Review23 round21: variant stored tokens / flag spellings / boolean
+// money must read as canonical (boolean is not 1 EGP).
+const TOK35: Record<string, string> = { 'مدفوع': 'paid', 'معلق': 'pending', 'جزئي': 'partial', 'معفي': 'exempted', 'معفى': 'exempted', 'إعفاء': 'exemption', 'غير مدفوع': 'not_paid', 'مكتملة': 'completed', 'مكتمل': 'completed', 'ملغاة': 'cancelled', 'ملغية': 'cancelled', 'مجدولة': 'scheduled', 'جارية': 'in_progress', 'حاضر': 'present', 'غائب': 'absent', 'متأخر': 'late', 'أونلاين': 'online', 'اونلاين': 'online', 'حضوري': 'offline', 'محذوف': 'deleted', 'مؤرشف': 'archived', 'مصروف': 'expense', 'مصروفات': 'expense', 'دخل': 'income', 'تحويل': 'transfer', 'نقدي': 'cash', 'كاش': 'cash', 'بنك': 'bank', 'محفظة': 'wallet', 'استثمار': 'investment', 'شهري': 'monthly', 'أسبوعي': 'weekly', 'سنوي': 'yearly', 'يومي': 'daily', 'باقة': 'package', 'بالحصة': 'per_lesson', canceled: 'cancelled' };
+const normTok21 = (v: unknown): string => { const t = typeof v === 'string' ? v.trim().toLowerCase() : ''; return TOK35[t] || t; }; // R35 Arabic/synonym tokens
+const boolish21 = (v: unknown): boolean => v === true || v === 1
+  || (typeof v === 'string' && ['true', 'yes', 'on', 'y', '1', 'نعم'].includes(v.trim().toLowerCase()));
+const stamp21 = (v: unknown): boolean => (typeof v === 'number' && Number.isFinite(v) && v > 0)
+  || (typeof v === 'string' && v.trim() !== '' && !['0', 'false', 'null', 'no', 'لا'].includes(v.trim().toLowerCase()));
+// R32: ONE gone-row reading — raw/boolish .deleted alone hid live
+// deleted:'false' rows and let isDeleted/deletedAt/archivedAt/
+// Arabic-status tombstones bill, count and export.
+const isGone21 = (x: any): boolean => !!x && (boolish21(x.deleted) || boolish21(x.isDeleted)
+  || stamp21(x.deletedAt) || stamp21(x.archivedAt)
+  || ['deleted', 'archived', 'محذوف', 'مؤرشف'].includes(normTok21(x.status))
+  || boolish21(x.archived) || boolish21(x.isArchived));
+const isArchived21 = (x: any): boolean => !!x
+  && (['archived', 'مؤرشف'].includes(normTok21(x.status)) || boolish21(x.archived) || boolish21(x.isArchived) || stamp21(x.archivedAt));
+const isActive21 = (v: unknown): boolean =>
+  !(v === false || v === 0
+    || (typeof v === 'string' && ['false', 'no', 'off', 'n', '0'].includes(v.trim().toLowerCase())));
+const money21 = (v: unknown): number => {
+  // R32: Arabic-Indic/grouped/currency money is real; boolean is 0.
+  if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+  if (typeof v !== 'string') return 0;
+  const t = v.replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+    .replace(/٬/g, ',').replace(/٫/g, '.').replace(/[\s\u00a0\u202f]/g, '')
+    .replace(/(EGP|LE|جنيه|ج\.?م\.?)/gi, '');
+  if (!t) return 0;
+  const norm = /^[-+]?\d{1,3}(,\d{3})+(\.\d+)?$/.test(t) ? t.replace(/,/g, '')
+    : /^[-+]?\d+,\d{1,2}$/.test(t) ? t.replace(',', '.') : t.replace(/,/g, '');
+  const n = Number(norm);
+  return Number.isFinite(n) ? n : 0;
+};
+
+
+/**
+ * R23R23: typed monthly goal. parseFloat('30,000') saved a 30 EGP
+ * goal and Arabic digits saved nothing. Grouped/Arabic input reads
+ * as typed; empty/0 clears (0); junk/negative/Infinity is null —
+ * keep the old goal, never invent one.
+ */
+export function resolveMonthlyGoalInput(raw: unknown): number | null {
+  if (typeof raw !== 'string' && typeof raw !== 'number') return null;
+  let t = String(raw)
+    .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+    .replace(/٫/g, '.').trim();
+  if (!t) return 0;
+  if (/^\d{1,3}(,\d{3})+(\.\d+)?$/.test(t)) t = t.replace(/,/g, '');
+  else if (/^\d+,\d{1,2}$/.test(t)) t = t.replace(',', '.');
+  if (!/^\d+(\.\d+)?$/.test(t)) return null;
+  const val = Number(t);
+  return Number.isFinite(val) ? val : null;
+}
+
+
+/**
+ * R23R24: the Cairo calendar month a finance transaction belongs
+ * to, 'YYYY-MM' or ''. The old YYYY-MM prefix shortcut counted
+ * invalid dates ('2026-12-99', '2026-123') and zoned timestamps on
+ * their UTC month, variant dates (01/12/2026, Arabic digits) took
+ * a second rule, and a non-string date crashed .startsWith.
+ * One normalizer (normalizeDateToISO) decides every spelling.
+ */
+export function financeTxMonthKey(tx: { date?: unknown } | null | undefined): string {
+  if (!tx || typeof tx.date !== 'string') return '';
+  const iso = normalizeDateToISO(tx.date);
+  return iso ? iso.slice(0, 7) : '';
+}
+
+/**
+ * R23R24: EGP headline transactions for one month — live rows
+ * only (every tombstone spelling out, deleted:'false' in),
+ * known-account only (FIX165 ghost money), duplicate sync rows
+ * (same trimmed id) once. Shared by this-month and the chart so
+ * the two can never bucket a variant date differently.
+ */
+export function selectFinanceMonthTransactions(
+  transactions: any[], accounts: any[], year: number, monthIndex: number,
+): any[] {
+  const key = `${year}-${String(monthIndex + 1).padStart(2, '0')}`;
+  const seenIds = new Set<string>();
+  return (transactions || []).filter(tx => {
+    if (!tx || isDeletedFinanceRecord(tx)) return false;
+    if (!isKnownAccountTransaction(tx, accounts)) return false;
+    if (transactionCurrency(tx, accounts) !== 'EGP') return false;
+    if (financeTxMonthKey(tx) !== key) return false;
+    if (tx.id) {
+      const id = String(tx.id).trim();
+      if (seenIds.has(id)) return false;
+      seenIds.add(id);
+    }
+    return true;
+  });
+}
 
 interface FinanceDashboardProps {
   onNavigateTab?: (tab: 'dashboard' | 'accounts' | 'investments' | 'transactions' | 'student-payments' | 'recurring' | 'installments') => void;
@@ -46,7 +143,6 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
   const now = useMemo(() => new Date(), []);
   const currentMonth = now.getMonth();
   const currentYear = now.getFullYear();
-  const currentMonthPrefix = `${currentYear}-${String(currentMonth + 1).padStart(2, '0')}`;
 
   // --------------------------------------------------------------------------
   // 0. STUDENT PAYMENTS DUE CALCULATION (FOR CONDITIONAL SHORTCUT)
@@ -82,71 +178,60 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
   // --------------------------------------------------------------------------
   // FINANCIAL CALCULATIONS (THIS MONTH)
   // --------------------------------------------------------------------------
-  const thisMonthTransactions = useMemo(() => {
-    return financeTransactions.filter(tx => {
-      if (tx.deleted) return false;
-      // FIX165 (team04 P3): orphan-account txs are ghost money (in no
-      // balance) — exclude like calculateTodaysIncome (R20P2-9).
-      if (!isKnownAccountTransaction(tx, financeAccounts)) return false;
-      // #4: headline sums are EGP — other currencies never fold in 1:1.
-      if (transactionCurrency(tx, financeAccounts) !== 'EGP') return false;
-      if (!tx.date) return false;
-      if (tx.date.startsWith(currentMonthPrefix)) return true;
-      const txDate = new Date(tx.date);
-      return !isNaN(txDate.getTime()) && txDate.getMonth() === currentMonth && txDate.getFullYear() === currentYear;
-    });
-  }, [financeTransactions, financeAccounts, currentMonthPrefix, currentMonth, currentYear]);
+  const thisMonthTransactions = useMemo(
+    () => selectFinanceMonthTransactions(financeTransactions, financeAccounts, currentYear, currentMonth),
+    [financeTransactions, financeAccounts, currentMonth, currentYear]); // R23R24
 
   const incomeThisMonth = useMemo(() => {
     // Review20 #3: a return minted on two devices before sync counts
     // once here, exactly as it does in the account balance.
     return dedupeInvestmentPeriodTransactions(thisMonthTransactions)
-      .filter(tx => tx.type === 'income' || tx.type === 'investment_return')
-      .reduce((acc, tx) => acc + (Number(tx.amount) || 0), 0);
+      .filter(tx => normTok21(tx.type) === 'income' || normTok21(tx.type) === 'investment_return')
+      .reduce((acc, tx) => acc + (money21(tx.amount)), 0);
   }, [thisMonthTransactions]);
 
   const expensesThisMonth = useMemo(() => {
     return thisMonthTransactions
-      .filter(tx => tx.type === 'expense')
-      .reduce((acc, tx) => acc + (Number(tx.amount) || 0), 0);
+      .filter(tx => normTok21(tx.type) === 'expense')
+      .reduce((acc, tx) => acc + (money21(tx.amount)), 0);
   }, [thisMonthTransactions]);
 
   const netThisMonth = incomeThisMonth - expensesThisMonth;
   // L19 (2026-12-06): no invented goal — when the teacher never set one,
   // there is no goal (0) and no fake progress percent. The old fallback
   // made an unset goal look like a thirty-thousand EGP target.
-  const currentGoal = profile.monthlyIncomeGoal || 0;
+  const currentGoal = money21(profile.monthlyIncomeGoal);
   const progressPercent = currentGoal > 0 ? Math.min(100, Math.round((incomeThisMonth / currentGoal) * 100)) : 0;
   const todaysIncome = calculateTodaysIncome(financeTransactions, financeAccounts);
 
-  const activeAccounts = financeAccounts.filter(a => !a.deleted);
+  const activeAccounts = financeAccounts.filter(a => !isDeletedFinanceRecord(a)); // R23R24
 
   // #4: headline totals are EGP only; other currencies total
   // separately (no invented FX rate) and list under the headline.
-  const isEgp = (acc: FinanceAccount) => (acc.currency || 'EGP').toUpperCase() === 'EGP';
+  const isEgp = (acc: FinanceAccount) => String(acc.currency || 'EGP').trim().toUpperCase() === 'EGP';
   const accountAssetValue = (acc: FinanceAccount): number => {
-    if (acc.type === 'credit') return 0;
-    if (acc.type === 'investment') {
-      const current = typeof acc.currentBalance === 'number' ? acc.currentBalance : null;
+    if (normTok21(acc.type) === 'credit') return 0;
+    if (normTok21(acc.type) === 'investment') {
+      const current = acc.currentBalance !== undefined && acc.currentBalance !== null && typeof acc.currentBalance !== 'boolean' ? money21(acc.currentBalance) : null;
       if (current !== null) return current;
       return investmentCapitalBase(acc) // Review19 #2: recorded 0 stays 0
-        + (acc.totalContributions || 0) + (acc.accumulatedReturns || 0);
+        + (money21(acc.totalContributions)) + (money21(acc.accumulatedReturns));
     }
-    return acc.currentBalance || 0;
+    return money21(acc.currentBalance);
   };
   const egpAccounts = activeAccounts.filter(isEgp);
   const totalCardsBalance = egpAccounts.reduce((sum, acc) => {
-    if (acc.type === 'credit') return sum;
-    return sum + (acc.currentBalance || 0);
+    if (normTok21(acc.type) === 'credit') return sum;
+    return sum + (money21(acc.currentBalance));
   }, 0);
   const totalAssets = egpAccounts.reduce((sum, acc) => sum + accountAssetValue(acc), 0);
   const totalDebt = egpAccounts
-    .filter(a => a.type === 'credit')
-    .reduce((sum, acc) => sum + (acc.currentBalance || 0), 0);
+    .filter(a => normTok21(a.type) === 'credit')
+    .reduce((sum, acc) => sum + (money21(acc.currentBalance)), 0);
   const netWorth = totalAssets - totalDebt;
   const otherCurrencyNet = sumAccountBalancesByCurrency(
     activeAccounts.filter(acc => !isEgp(acc)),
-    acc => acc.type === 'credit' ? -(acc.currentBalance || 0) : accountAssetValue(acc)
+    acc => normTok21(acc.type) === 'credit' ? -(money21(acc.currentBalance)) : accountAssetValue(acc)
   ).filter(entry => entry.total !== 0);
 
   // Upcoming Obligations (Bills & Installments due within next 7 days)
@@ -162,18 +247,21 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
     const upcomingEntries: { currency: string; amount: number }[] = [];
     const overdueEntries: { currency: string; amount: number }[] = [];
 
-    financeInstallments.filter(i => !i.deleted).forEach(inst => {
+    financeInstallments.filter(i => !isDeletedFinanceRecord(i)).forEach(inst => {
       // #3: remaining debt counts even under a stale 'completed'.
-      const remaining = inst.remainingAmount
-        ?? Math.max(0, (inst.originalAmount || 0) - (inst.paidInstallments || 0) * (inst.installmentAmount || 0));
+      const remaining = resolveInstallmentRemainingAmount(inst);
       if (remaining <= 0) return;
-      if (inst.nextDueDate) {
+      const dueDateStr = inst.nextDueDate || inst.firstDueDate;
+      if (dueDateStr) {
         // Review17 #17: calendar-day diff — UTC/local midnight mixing
         // pushed a due date exactly 7 days out to diff 8.
-        const diff = calendarDayDiff(inst.nextDueDate) ?? Number.POSITIVE_INFINITY;
+        const diff = calendarDayDiff(dueDateStr) ?? Number.POSITIVE_INFINITY;
         // F16: next due is the smaller final remainder when remaining
         // (incl. the derived fallback above) is under one installment.
-        const nextDue = Math.min(inst.installmentAmount || 0, remaining);
+        // Team14: book-amount helper — a 0-amount legacy plan dues
+        // its remainder, not 0.
+        const nextDue = installmentBookAmount(money21(inst.installmentAmount), remaining,
+          (money21(inst.paidInstallments)) + 1 >= (money21(inst.totalInstallments) || 1));
         const entry = { currency: accountCurrencyOf(inst.accountId, financeAccounts), amount: nextDue };
         if (diff >= 0 && diff <= 7) {
           count++;
@@ -185,10 +273,13 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
       }
     });
 
-    financeRecurring.filter(r => !r.deleted && r.isActive !== false && r.type === 'expense').forEach(rec => {
-      if (rec.nextDueDate) {
-        const diff = calendarDayDiff(rec.nextDueDate) ?? Number.POSITIVE_INFINITY;
-        const entry = { currency: accountCurrencyOf(rec.accountId, financeAccounts), amount: rec.amount };
+    // Team14: typeless legacy bills are expenses (pay path defaults
+    // them so); ended bills (next period past endDate) are not due.
+    financeRecurring.filter(r => isFinanceRecurringActive(r) && financeRecurringType(r) === 'expense' && !isFinanceRecurringEnded(r)).forEach(rec => {
+      const dueDateStr = rec.nextDueDate || rec.startDate;
+      if (dueDateStr) {
+        const diff = calendarDayDiff(dueDateStr) ?? Number.POSITIVE_INFINITY;
+        const entry = { currency: accountCurrencyOf(rec.accountId, financeAccounts), amount: money21(rec.amount) };
         if (diff >= 0 && diff <= 7) {
           count++;
           upcomingEntries.push(entry);
@@ -232,24 +323,16 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
         `${monthNamesDe[m]}`
       );
 
-      const monthTxs = financeTransactions.filter(tx => {
-        if (tx.deleted) return false;
-        if (!isKnownAccountTransaction(tx, financeAccounts)) return false; // FIX165 ghost money
-        if (transactionCurrency(tx, financeAccounts) !== 'EGP') return false; // #4
-        if (!tx.date) return false;
-        if (tx.date.startsWith(prefix)) return true;
-        const txD = new Date(tx.date);
-        return !isNaN(txD.getTime()) && txD.getMonth() === m && txD.getFullYear() === y;
-      });
+      const monthTxs = selectFinanceMonthTransactions(financeTransactions, financeAccounts, y, m); // R23R24
 
       // Review20 #3: period-key duplicates count once (see above).
       const income = dedupeInvestmentPeriodTransactions(monthTxs)
-        .filter(tx => tx.type === 'income' || tx.type === 'investment_return')
-        .reduce((sum, tx) => sum + (Number(tx.amount) || 0), 0);
+        .filter(tx => normTok21(tx.type) === 'income' || normTok21(tx.type) === 'investment_return')
+        .reduce((sum, tx) => sum + (money21(tx.amount)), 0);
 
       const expense = monthTxs
-        .filter(tx => tx.type === 'expense')
-        .reduce((sum, tx) => sum + (Number(tx.amount) || 0), 0);
+        .filter(tx => normTok21(tx.type) === 'expense')
+        .reduce((sum, tx) => sum + (money21(tx.amount)), 0);
 
       result.push({
         key: prefix,
@@ -271,9 +354,9 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
   // Top Expense Categories This Month
   const categoryExpenses = useMemo(() => {
     const map: Record<string, number> = {};
-    thisMonthTransactions.filter(t => t.type === 'expense').forEach(tx => {
+    thisMonthTransactions.filter(t => normTok21(t.type) === 'expense').forEach(tx => {
       const catId = tx.categoryId || 'uncategorized';
-      map[catId] = (map[catId] || 0) + (Number(tx.amount) || 0);
+      map[catId] = (map[catId] || 0) + (money21(tx.amount));
     });
     return Object.entries(map).map(([catId, amount]) => {
       const cat = financeCategories.find(c => c.id === catId);
@@ -288,17 +371,18 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
   }, [thisMonthTransactions, financeCategories, expensesThisMonth, _t]);
 
   const handleSaveGoal = () => {
-    const val = parseFloat(goalInput);
-    if (!isNaN(val) && val > 0) {
-      updateProfile({ monthlyIncomeGoal: val });
-    }
+    // Team14: Infinity saved as a goal; clearing the field must
+    // clear the goal instead of silently keeping the old one.
+    // R23R23: grouped/Arabic-digit input reads as typed.
+    const val = resolveMonthlyGoalInput(goalInput);
+    if (val !== null) updateProfile({ monthlyIncomeGoal: val });
     setIsEditingGoal(false);
   };
 
-  const accountTxs = sortTransactionsByDateDesc(financeTransactions.filter(tx => !tx.deleted && (tx.accountId === viewingTxsAccountId || tx.toAccountId === viewingTxsAccountId)));
+  const accountTxs = sortTransactionsByDateDesc(financeTransactions.filter(tx => !isDeletedFinanceRecord(tx) && (String(tx.accountId || '').trim() === String(viewingTxsAccountId || '').trim() || String(tx.toAccountId || '').trim() === String(viewingTxsAccountId || '').trim())));
   // Review16 #27: "recent" means newest by DATE — raw array order is
   // insertion/sync order, so a backdated or synced tx displaced newer ones.
-  const recentTxs = sortTransactionsByDateDesc(financeTransactions.filter(tx => !tx.deleted)).slice(0, 5);
+  const recentTxs = sortTransactionsByDateDesc(financeTransactions.filter(tx => !isDeletedFinanceRecord(tx))).slice(0, 5);
 
   // Custom Chart Tooltip
   const CustomChartTooltip = ({ active, payload, label }: any) => {
@@ -354,7 +438,7 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
                 <p className="text-xs text-text-muted">{fmtDate(tx.date)}</p>
               </div>
               <span className={`text-sm font-black font-sans ${signed >= 0 ? 'text-emerald-500' : 'text-rose-500'}`}>
-                {signed > 0 ? '+' : ''}{signed.toLocaleString('en-US')} {(account?.currency || 'EGP').toUpperCase()}
+                {signed > 0 ? '+' : ''}{signed.toLocaleString('en-US')} {String(account?.currency || 'EGP').trim().toUpperCase()}
               </span>
             </div>
             );
@@ -679,7 +763,7 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
                   {_t('إجمالي الدخل الشهري', 'Total Monthly Income', 'Gesamteinnahmen')}
                 </h4>
                 <p className="text-[10px] text-text-muted">
-                  {thisMonthTransactions.filter(t => t.type === 'income' || t.type === 'investment_return').length} {_t('عمليات إيداع', 'records', 'Einnahmen')}
+                  {thisMonthTransactions.filter(t => normTok21(t.type) === 'income' || normTok21(t.type) === 'investment_return').length} {_t('عمليات إيداع', 'records', 'Einnahmen')}
                   {todaysIncome > 0 && ` • ${_t('اليوم', 'Today', 'Heute')}: +${todaysIncome.toLocaleString('en-US')} EGP`}
                 </p>
               </div>
@@ -703,7 +787,7 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
                   {_t('إجمالي المصروفات الشهرية', 'Total Monthly Expenses', 'Gesamtausgaben')}
                 </h4>
                 <p className="text-[10px] text-text-muted">
-                  {thisMonthTransactions.filter(t => t.type === 'expense').length} {_t('عملية صرف', 'records', 'Ausgaben')}
+                  {thisMonthTransactions.filter(t => normTok21(t.type) === 'expense').length} {_t('عملية صرف', 'records', 'Ausgaben')}
                 </p>
               </div>
             </div>
@@ -1019,8 +1103,8 @@ export const FinanceDashboard: React.FC<FinanceDashboardProps> = ({ onNavigateTa
               const acc = financeAccounts.find(a => a.id === tx.accountId);
               // Review17 #21: an adjustment keeps its own sign.
               const displayAmount = resolveTransactionDisplayAmount(tx);
-              const isIncome = tx.type !== 'transfer' && displayAmount > 0;
-              const isExpense = tx.type !== 'transfer' && displayAmount < 0;
+              const isIncome = normTok21(tx.type) !== 'transfer' && displayAmount > 0;
+              const isExpense = normTok21(tx.type) !== 'transfer' && displayAmount < 0;
               return (
                 <div key={tx.id} className="p-2 sm:p-2.5 flex items-center justify-between hover:bg-surface-hover/30 transition-colors">
                   <div className="flex items-center gap-2.5 min-w-0">

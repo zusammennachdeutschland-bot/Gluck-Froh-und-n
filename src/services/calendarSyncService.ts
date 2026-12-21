@@ -18,6 +18,7 @@ import {
   invokeNativeRevokeCalendarAccess,
   isAndroidNativePlatform
 } from '../shared/googleCredentialAuthPlugin';
+import { isDeletedRecord } from '../utils/studentGroupGuards'; // Round33
 import { GroupWeeklySession } from '../types';
 import {
   DEFAULT_ZOOM_TIMEZONE,
@@ -26,10 +27,25 @@ import {
   computeFutureSeriesStartWallTime,
   deriveDeterministicGoogleEventId,
   generateStableCalendarUid,
+  isOfflineWeeklySession,
+  normalize24HourTime,
+  normalizeCanonicalZoomJoinUrl,
+  normalizeWeekdayIndex,
   toRRuleByDay
 } from './zoomSessionStandardizer';
 import { escapeIcsText, foldIcsLine } from '../utils/exportUtils';
 import { AFRICA_CAIRO_VTIMEZONE_LINES } from '../utils/schoolScheduleIcsUtils';
+
+// Round26: synced/imported status spellings (' Cancelled ', ' Archived ')
+// classify like the canonical token, as lessons-domain normToken does.
+// Round30: separator spellings ('needs-update', 'in progress') and US
+// 'canceled' canonicalize like backupEngine does for imported rows.
+const normStatusTok = (v: unknown): string => {
+  const t = typeof v === 'string' ? v.trim().toLowerCase().replace(/[\s-]+/g, '_').replace(/^_+|_+$/g, '') : '';
+  return t === 'canceled' ? 'cancelled' : t;
+};
+// Round27: variant recurrence repeated weekly in RRULE.
+const isBiweeklyTok = (v: unknown): boolean => { const r = normStatusTok(v); return r === 'biweekly_a' || r === 'biweekly_b'; };
 
 export interface CalendarSyncPreviewItem {
   sessionId: string;
@@ -319,7 +335,16 @@ function readPersistedConnectionMeta(): Omit<GoogleCalendarConnectionState, 'has
     // CRITICAL: Persisted metadata is NEVER proof of an active OAuth access token.
     // After app restart / process death, a previously connected state MUST downgrade
     // to 'needs_verification' until a live in-memory token is freshly obtained & verified.
-    let hydratedStatus: GoogleCalendarConnectionStatus = parsed.status || 'disconnected';
+    // Round30: padded/cased/separator status spellings (' Connected ',
+    // 'needs-verification') canonicalize before the downgrade gate —
+    // exact compare let ' Connected ' skip needs_verification entirely.
+    const rawStatus = normStatusTok(parsed.status);
+    let hydratedStatus: GoogleCalendarConnectionStatus =
+      (['disconnected', 'connecting', 'verifying', 'needs_verification',
+        'reconnect_required', 'connected', 'cancelled', 'expired', 'error',
+        'pending_redirect'] as const).includes(rawStatus as any)
+        ? (rawStatus as GoogleCalendarConnectionStatus)
+        : 'disconnected';
     if (
       hydratedStatus === 'connected' ||
       hydratedStatus === 'connecting' ||
@@ -337,7 +362,9 @@ function readPersistedConnectionMeta(): Omit<GoogleCalendarConnectionState, 'has
       calendarSummary: typeof parsed.calendarSummary === 'string' ? parsed.calendarSummary : undefined,
       calendarTimeZone: typeof parsed.calendarTimeZone === 'string' ? parsed.calendarTimeZone : undefined,
       calendarAccessRole: typeof parsed.calendarAccessRole === 'string' ? parsed.calendarAccessRole : undefined,
-      scopeVerified: hydratedStatus === 'needs_verification' ? Boolean(parsed.scopeVerified) : false,
+      scopeVerified: hydratedStatus === 'needs_verification'
+        ? (parsed.scopeVerified === true || normStatusTok(parsed.scopeVerified) === 'true') // Round30 'false' string
+        : false,
       readVerified: false,
       writeVerified: false,
       platform,
@@ -2118,7 +2145,14 @@ export function handleCalendarOAuthDeepLinkCallback(rawUrl: string): CalendarDee
   // Deduplicate callback handling using safe non-secret key (never store tokens/codes)
   const rawStatus = (parsed.searchParams.get('status') || '').toLowerCase();
   const rawError = (parsed.searchParams.get('error') || '').toLowerCase();
-  const safeNonce = parsed.searchParams.get('state') ? `state_len_${parsed.searchParams.get('state')!.length}` : 'no_state';
+  // Review23 round6: dedupe keyed on state LENGTH only — every
+  // genuine re-auth callback in the same session (same fixed-length
+  // nonce) read as a duplicate of the first and was ignored. Hash
+  // the state (never store it) so distinct callbacks differ.
+  const rawState = parsed.searchParams.get('state') || '';
+  let stateHash = 5381;
+  for (let i = 0; i < rawState.length; i++) stateHash = ((stateHash << 5) + stateHash + rawState.charCodeAt(i)) | 0;
+  const safeNonce = rawState ? `state_${rawState.length}_${stateHash}` : 'no_state';
   const dedupeKey = `${scheme}://${normalizedRoute}?status=${rawStatus}&error=${rawError}&nonce=${safeNonce}`;
 
   if (handledCalendarDeepLinkKeys.has(dedupeKey)) {
@@ -2294,13 +2328,93 @@ export function buildVTimezoneLines(timeZone: string, referenceDate: Date = new 
   }
 }
 
+/**
+ * Team29 2026-12-21: corrupt/synced session shapes must never merge,
+ * move, or crash calendar sync. One normalization set shared by the
+ * ICS export, the sync preview, the Google sync itself, and cleanup
+ * matching, so every surface agrees on identity/day/time/zone.
+ */
+function cleanStoredCalendarEventId(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() ? value.trim() : undefined;
+}
+
+function cleanCalendarSessionId(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function resolveCalendarTimezone(value: unknown): string {
+  const tz = typeof value === 'string' ? value.trim() : '';
+  if (!tz) return DEFAULT_ZOOM_TIMEZONE;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: tz });
+    return tz;
+  } catch {
+    return DEFAULT_ZOOM_TIMEZONE;
+  }
+}
+
+function resolveCalendarDurationMinutes(value: unknown): number {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return 60;
+  return Math.min(720, Math.max(15, Math.round(n)));
+}
+
+function resolveCalendarWeekday(session: GroupWeeklySession): number {
+  const byNumber = normalizeWeekdayIndex(session?.weekday as any);
+  if (byNumber >= 0) return byNumber;
+  return normalizeWeekdayIndex(session?.weekdayName as any);
+}
+
+function normalizeCalendarStartTime(value: unknown): string {
+  // Arabic-Indic / Persian digits ("٩:٣٠ م") are a real stored shape;
+  // normalize24HourTime only reads ASCII digits and would have
+  // invented 17:00 (now: failed validation) for a 21:30 lesson.
+  const ascii = String(value ?? '')
+    .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)));
+  return normalize24HourTime(ascii, '');
+}
+
+function cleanCalendarText(value: unknown): string {
+  if (typeof value === 'string') return value.trim();
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  return '';
+}
+
+/** A deleted session may still own a remote event even when the
+ * stored event id was lost (crash between POST and persist): any
+ * status past never-synced means a remote event may exist. */
+function deletedSessionMayHaveRemoteEvent(session: GroupWeeklySession): boolean {
+  return Boolean(
+    cleanStoredCalendarEventId(session?.googleCalendarEventId) ||
+      normStatusTok(session?.calendarSyncStatus) === 'synced' ||
+      normStatusTok(session?.calendarSyncStatus) === 'needs_update' ||
+      normStatusTok(session?.calendarSyncStatus) === 'error'
+  );
+}
+
 export function generateSessionsIcsContent(
   sessions: GroupWeeklySession[],
   options: { calendarName?: string; referenceDate?: Date } = {}
 ): string {
-  const activeSessions = (sessions || []).filter((s) => s && !s.deleted);
-  const calName = escapeIcsText(options.calendarName || 'Glück Weekly Zoom Sessions');
-  const refDate = options.referenceDate || new Date();
+  // Team29: a session without a usable id/day/time/title cannot be
+  // exported honestly — id-less sessions shared one UID and merged
+  // on import, an invalid time was invented as 17:00, and a numeric
+  // locationAddress crashed the whole export. Skip only those.
+  const activeSessions = (sessions || []).filter(
+    (s) =>
+      s &&
+      !isDeletedRecord(s) &&
+      cleanCalendarSessionId(s.id) &&
+      resolveCalendarWeekday(s) >= 0 &&
+      normalizeCalendarStartTime(s.startTime) &&
+      cleanCalendarText(s.standardizedTitle)
+  );
+  const calName = escapeIcsText(typeof options.calendarName === 'string' && options.calendarName ? options.calendarName : 'Glück Weekly Zoom Sessions');
+  // Review23 round6: an invalid referenceDate threw RangeError from
+  // toISOString and killed the whole export.
+  const refDate = options.referenceDate && Number.isFinite(options.referenceDate.getTime())
+    ? options.referenceDate : new Date();
   const dtStamp = formatIcsUtcStamp(refDate);
 
   const lines: string[] = [
@@ -2312,50 +2426,82 @@ export function generateSessionsIcsContent(
     foldIcsLine(`X-WR-CALNAME:${calName}`),
     // army21 P3-6: one VTIMEZONE per distinct session timezone —
     // non-Cairo TZIDs were previously undefined in the file.
-    ...[...new Set(activeSessions.map((s) => s.timezone || DEFAULT_ZOOM_TIMEZONE))]
+    ...[...new Set(activeSessions.map((s) => resolveCalendarTimezone(s.timezone)))]
       .flatMap((tz) => buildVTimezoneLines(tz, refDate))
   ];
 
+  const seenIcsUids = new Set<string>();
   for (const s of activeSessions) {
-    const uid = s.calendarEventUid || generateStableCalendarUid(s.id);
-    const tz = s.timezone || DEFAULT_ZOOM_TIMEZONE;
+    // Review23 round6: CR/LF in a synced UID/join URL injected raw
+    // ICS lines (fake events/properties) into the exported file;
+    // duplicate session rows exported the same UID twice.
+    // Review23 R22: UID went out with only CR/LF stripped — U+2028/
+    // U+2029/NEL (line breaks to strict parsers, R17's escapeIcsText
+    // fix) and unescaped ; , \\ in a synced calendarEventUid could
+    // inject properties / corrupt the TEXT value. Escape like every
+    // other TEXT field; normal gluck-session UIDs are unchanged.
+    const uid = escapeIcsText(
+      cleanCalendarText(s.calendarEventUid) || generateStableCalendarUid(cleanCalendarSessionId(s.id))
+    ).trim();
+    // Round24: duplicate rows of the SAME session id with variant
+    // UID spellings exported the lesson twice (dedupe was UID-only).
+    const sessionIdKey = cleanCalendarSessionId(s.id);
+    if (!uid || seenIcsUids.has(uid) || seenIcsUids.has(`session:${sessionIdKey}`)) continue;
+    seenIcsUids.add(uid);
+    seenIcsUids.add(`session:${sessionIdKey}`);
+    const tz = resolveCalendarTimezone(s.timezone);
+    const weekday = resolveCalendarWeekday(s);
+    // Team E 2026-12-21: normalize like every other consumer — a raw
+    // "9:30 PM" / "٩:٣٠ م"-style stored startTime made formatIcsLocalDateTime
+    // emit NaN DTSTART/DTEND and the whole .ics import failed.
+    const startHm = normalizeCalendarStartTime(s.startTime);
     const { dateYmd } = computeSessionSeriesStartWallTime({
-      weekday: s.weekday, startTime: s.startTime, timezone: tz, recurrence: s.recurrence, createdAt: (s as any).createdAt
+      weekday, startTime: startHm, timezone: tz, recurrence: s.recurrence, createdAt: (s as any).createdAt
     });
-    const duration = Math.max(15, Number(s.durationMinutes) || 60);
-    const dtStart = formatIcsLocalDateTime(dateYmd, s.startTime, 0);
-    const dtEnd = formatIcsLocalDateTime(dateYmd, s.startTime, duration);
-    const byDay = toRRuleByDay(s.weekday);
-    const interval = s.recurrence === 'biweekly_a' || s.recurrence === 'biweekly_b' ? 2 : 1;
-    const isOffline = s.sessionMode === 'offline';
-    const joinUrl = isOffline ? '' : (s.zoomJoinUrl || '');
-    const locationAddress = isOffline ? (s.locationAddress || '').trim() : '';
+    const duration = resolveCalendarDurationMinutes(s.durationMinutes);
+    const dtStart = formatIcsLocalDateTime(dateYmd, startHm, 0);
+    const dtEnd = formatIcsLocalDateTime(dateYmd, startHm, duration);
+    const byDay = toRRuleByDay(weekday);
+    const interval = isBiweeklyTok(s.recurrence) ? 2 : 1;
+    // Round24: synced ' Offline ' spelling exported Zoom link+passcode.
+    const isOffline = isOfflineWeeklySession(s);
+    // Round9: the raw stored join URL entered LOCATION/URL/DESCRIPTION
+    // verbatim — a synced evil-host or zak-carrying link was exported
+    // into the .ics. Only the canonical Zoom join URL is exported.
+    const joinUrl = isOffline ? ''
+      : normalizeCanonicalZoomJoinUrl(cleanCalendarText(s.zoomJoinUrl)).canonicalUrl || '';
+    const locationAddress = isOffline ? cleanCalendarText(s.locationAddress) : '';
+    const title = cleanCalendarText(s.standardizedTitle);
 
     const descriptionLines = isOffline
       ? [
           `Glück Weekly In-Person Session`,
-          `Group: ${s.groupNameSnapshot}`,
-          `Session ID: ${s.sessionCode}`,
-          `Standardized Title: ${s.standardizedTitle}`,
+          `Group: ${cleanCalendarText(s.groupNameSnapshot)}`,
+          `Session ID: ${cleanCalendarText(s.sessionCode)}`,
+          `Standardized Title: ${title}`,
           locationAddress ? `Location: ${locationAddress}` : 'Location: In-Person',
           `Timezone: ${tz}`
         ].filter(Boolean)
       : [
-          `Group: ${s.groupNameSnapshot}`,
-          `Session ID: ${s.sessionCode}`,
-          `Standardized Title: ${s.standardizedTitle}`,
+          `Group: ${cleanCalendarText(s.groupNameSnapshot)}`,
+          `Session ID: ${cleanCalendarText(s.sessionCode)}`,
+          `Standardized Title: ${title}`,
           joinUrl ? `Zoom Link: ${joinUrl}` : 'Zoom Link: Pending sync',
-          s.zoomMeetingId ? `Zoom Meeting ID: ${s.zoomMeetingId}` : '',
-          s.zoomPasscode ? `Passcode: ${s.zoomPasscode}` : '',
+          cleanCalendarText(s.zoomMeetingId) ? `Zoom Meeting ID: ${cleanCalendarText(s.zoomMeetingId)}` : '',
+          cleanCalendarText(s.zoomPasscode) ? `Passcode: ${cleanCalendarText(s.zoomPasscode)}` : '',
           `Timezone: ${tz}`
         ].filter(Boolean);
 
     lines.push('BEGIN:VEVENT');
     lines.push(foldIcsLine(`UID:${uid}`));
     lines.push(`DTSTAMP:${dtStamp}`);
-    lines.push(foldIcsLine(`SUMMARY:${escapeIcsText(s.standardizedTitle)}`));
-    lines.push(foldIcsLine(`DTSTART;TZID=${tz}:${dtStart}`));
-    lines.push(foldIcsLine(`DTEND;TZID=${tz}:${dtEnd}`));
+    lines.push(foldIcsLine(`SUMMARY:${escapeIcsText(title)}`));
+    // Review23 R22: Intl accepts offset zones ("+02:00"); unquoted in
+    // a parameter, its colon ended the param and broke DTSTART.
+    // RFC 5545: param values containing : ; , must be quoted.
+    const tzidParam = /[:;,]/.test(tz) ? `"${tz}"` : tz;
+    lines.push(foldIcsLine(`DTSTART;TZID=${tzidParam}:${dtStart}`));
+    lines.push(foldIcsLine(`DTEND;TZID=${tzidParam}:${dtEnd}`));
     lines.push(`RRULE:FREQ=WEEKLY;INTERVAL=${interval};BYDAY=${byDay}`);
     if (isOffline && locationAddress) {
       lines.push(foldIcsLine(`LOCATION:${escapeIcsText(locationAddress)}`));
@@ -2367,11 +2513,13 @@ export function generateSessionsIcsContent(
     // Broad-build #5 sibling: NaN updatedAt/version must not emit SEQUENCE:NaN.
     const seqUpdatedAt = Number((s as any).updatedAt || 0);
     const seqVersion = Number(s.version || 1);
-    lines.push(`SEQUENCE:${Math.max(Number.isFinite(seqUpdatedAt) ? Math.floor(seqUpdatedAt / 1000) : 0, Number.isFinite(seqVersion) ? seqVersion - 1 : 0, 0)}`);
+    // Review23 round6: fractional version emitted SEQUENCE:0.5 and a
+    // huge updatedAt overflowed the RFC 5545 integer range.
+    lines.push(`SEQUENCE:${Math.min(2147483647, Math.max(Number.isFinite(seqUpdatedAt) ? Math.floor(seqUpdatedAt / 1000) : 0, Number.isFinite(seqVersion) ? Math.floor(seqVersion) - 1 : 0, 0))}`);
     lines.push('STATUS:CONFIRMED');
     lines.push('BEGIN:VALARM');
     lines.push('ACTION:DISPLAY');
-    lines.push(foldIcsLine(`DESCRIPTION:Upcoming class: ${escapeIcsText(s.standardizedTitle)}`));
+    lines.push(foldIcsLine(`DESCRIPTION:Upcoming class: ${escapeIcsText(title)}`));
     lines.push('TRIGGER:-PT15M');
     lines.push('END:VALARM');
     lines.push('END:VEVENT');
@@ -2418,55 +2566,59 @@ export function buildGoogleCalendarSyncPreview(
   const forceUpdateSynced = Boolean(options.forceUpdateSynced);
   const includeDeletedCleanup = Boolean(options.includeDeletedCleanup);
 
-  const active = (sessions || []).filter((s) => s && !s.deleted);
+  const active = (sessions || []).filter((s) => s && !isDeletedRecord(s));
+  // Team29: whitespace-only stored ids read as synced forever, and a
+  // deleted copy sharing an active session's id/event must never
+  // preview (or perform) deleting the live event.
+  const activeSessionIds = new Set(active.map((s) => cleanCalendarSessionId(s.id)).filter(Boolean));
+  const activeStoredEventIds = new Set(
+    active.map((s) => cleanStoredCalendarEventId(s.googleCalendarEventId)).filter(Boolean) as string[]
+  );
+  const toPreviewItem = (
+    s: GroupWeeklySession,
+    action: CalendarSyncPreviewItem['action']
+  ): CalendarSyncPreviewItem => ({
+    sessionId: s.id,
+    sessionCode: s.sessionCode,
+    standardizedTitle: s.standardizedTitle,
+    calendarEventUid:
+      cleanCalendarText(s.calendarEventUid) || generateStableCalendarUid(cleanCalendarSessionId(s.id)),
+    deterministicGoogleEventId: deriveDeterministicGoogleEventId(cleanCalendarSessionId(s.id)),
+    googleCalendarEventId: cleanStoredCalendarEventId(s.googleCalendarEventId),
+    googleCalendarIcalUid: s.googleCalendarIcalUid,
+    weekdayName: s.weekdayName,
+    startTime: s.startTime,
+    durationMinutes: resolveCalendarDurationMinutes(s.durationMinutes),
+    timezone: resolveCalendarTimezone(s.timezone),
+    recurrence: s.recurrence,
+    sessionMode: isOfflineWeeklySession(s) ? 'offline' : 'online',
+    locationAddress: s.locationAddress,
+    zoomJoinUrl: s.zoomJoinUrl,
+    action
+  });
   const activeItems: CalendarSyncPreviewItem[] = active.map((s) => {
-    const uid = s.calendarEventUid || generateStableCalendarUid(s.id);
-    const deterministicGoogleEventId = deriveDeterministicGoogleEventId(s.id);
     let action: CalendarSyncPreviewItem['action'] = 'create';
-    if (s.googleCalendarEventId) {
-      action = s.calendarSyncStatus === 'synced' && !forceUpdateSynced ? 'skip_synced' : 'update';
+    if (cleanStoredCalendarEventId(s.googleCalendarEventId)) {
+      action = normStatusTok(s.calendarSyncStatus) === 'synced' && !forceUpdateSynced ? 'skip_synced' : 'update';
     }
-    return {
-      sessionId: s.id,
-      sessionCode: s.sessionCode,
-      standardizedTitle: s.standardizedTitle,
-      calendarEventUid: uid,
-      deterministicGoogleEventId,
-      googleCalendarEventId: s.googleCalendarEventId,
-      googleCalendarIcalUid: s.googleCalendarIcalUid,
-      weekdayName: s.weekdayName,
-      startTime: s.startTime,
-      durationMinutes: s.durationMinutes,
-      timezone: s.timezone || DEFAULT_ZOOM_TIMEZONE,
-      recurrence: s.recurrence,
-      sessionMode: s.sessionMode === 'offline' ? 'offline' : 'online',
-      locationAddress: s.locationAddress,
-      zoomJoinUrl: s.zoomJoinUrl,
-      action
-    };
+    return toPreviewItem(s, action);
   });
 
   const deleteItems: CalendarSyncPreviewItem[] = includeDeletedCleanup
     ? (sessions || [])
-        .filter((s) => s && s.deleted && Boolean(s.googleCalendarEventId))
-        .map((s) => ({
-          sessionId: s.id,
-          sessionCode: s.sessionCode,
-          standardizedTitle: s.standardizedTitle,
-          calendarEventUid: s.calendarEventUid || generateStableCalendarUid(s.id),
-          deterministicGoogleEventId: deriveDeterministicGoogleEventId(s.id),
-          googleCalendarEventId: s.googleCalendarEventId,
-          googleCalendarIcalUid: s.googleCalendarIcalUid,
-          weekdayName: s.weekdayName,
-          startTime: s.startTime,
-          durationMinutes: s.durationMinutes,
-          timezone: s.timezone || DEFAULT_ZOOM_TIMEZONE,
-          recurrence: s.recurrence,
-          sessionMode: s.sessionMode === 'offline' ? 'offline' : 'online',
-          locationAddress: s.locationAddress,
-          zoomJoinUrl: s.zoomJoinUrl,
-          action: 'delete' as const
-        }))
+        .filter(
+          (s) =>
+            s &&
+            isDeletedRecord(s) &&
+            cleanCalendarSessionId(s.id) &&
+            !activeSessionIds.has(cleanCalendarSessionId(s.id)) &&
+            deletedSessionMayHaveRemoteEvent(s) &&
+            !(
+              cleanStoredCalendarEventId(s.googleCalendarEventId) &&
+              activeStoredEventIds.has(cleanStoredCalendarEventId(s.googleCalendarEventId)!)
+            )
+        )
+        .map((s) => toPreviewItem(s, 'delete'))
     : [];
 
   const items = [...activeItems, ...deleteItems];
@@ -2507,9 +2659,12 @@ async function fetchCalendarWithRetry(params: {
   maxRetries?: number;
   baseDelayMs?: number;
 }): Promise<{ res: Response; classified403?: ReturnType<typeof classifyGoogleCalendar403Error> }> {
-  const maxRetries = Math.max(0, Math.min(4, params.maxRetries ?? 3));
+  // Team29: NaN bounds silently disabled retries/pagination guards.
+  const maxRetries = Number.isFinite(params.maxRetries)
+    ? Math.max(0, Math.min(4, Math.floor(params.maxRetries as number)))
+    : 3;
   const baseDelayMs =
-    typeof params.baseDelayMs === 'number'
+    typeof params.baseDelayMs === 'number' && Number.isFinite(params.baseDelayMs)
       ? Math.max(0, params.baseDelayMs)
       : customCalendarFetchForTesting
       ? 0
@@ -2626,6 +2781,8 @@ async function resolveExistingGoogleEventId(params: {
   // rest were never cleaned).
   const propFilter = encodeURIComponent(`gluckSessionId=${params.sessionId}`);
   const matches: any[] = [];
+  const seenMatchIds = new Set<string>();
+  const seenPageTokens = new Set<string>();
   let pageToken = '';
   for (let page = 0; page < 20; page++) {
     const propUrl = `https://www.googleapis.com/calendar/v3/calendars/${params.calendarId}/events?privateExtendedProperty=${propFilter}&showDeleted=true&maxResults=250${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`;
@@ -2641,12 +2798,20 @@ async function resolveExistingGoogleEventId(params: {
     const json = await propRes.json();
     const items = Array.isArray(json?.items) ? json.items : [];
     for (const item of items) {
-      if (item?.id && item.extendedProperties?.private?.gluckSessionId === params.sessionId) {
+      // Team29: a repeating page token re-listed the same events 20x
+      // and duplicate cleanup then DELETEd the same id 20 times.
+      if (
+        item?.id &&
+        !seenMatchIds.has(String(item.id)) &&
+        item.extendedProperties?.private?.gluckSessionId === params.sessionId
+      ) {
+        seenMatchIds.add(String(item.id));
         matches.push(item);
       }
     }
     pageToken = typeof json?.nextPageToken === 'string' ? json.nextPageToken.trim() : '';
-    if (!pageToken) break;
+    if (!pageToken || seenPageTokens.has(pageToken)) break;
+    seenPageTokens.add(pageToken);
   }
   if (matches.length > 0) {
     const active = matches.filter((m) => m.status !== 'cancelled');
@@ -2708,8 +2873,11 @@ export function isCalendarSeriesUnchanged(args: {
 }): boolean {
   const existing = args.existing;
   const rawStart = String(existing?.start?.dateTime || '');
-  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(rawStart);
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?/.exec(rawStart);
   if (!m) return false;
+  // Team29: a series starting at :45 seconds is not the HH:mm series;
+  // omitting start from the PATCH would keep it off-minute forever.
+  if (m[6] && m[6] !== '00') return false;
   const existingTz = String(existing?.start?.timeZone || '').trim();
   if (!existingTz || existingTz !== args.timezone) return false;
   const recLines: string[] = Array.isArray(existing?.recurrence) ? existing.recurrence : [];
@@ -2721,28 +2889,39 @@ export function isCalendarSeriesUnchanged(args: {
   // Review21: exactly one RRULE and an exact BYDAY token — the old
   // substring check passed BYDAY=MO,TU (extra day) as unchanged, and
   // a second RRULE line survived the omitted-recurrence PATCH.
+  // Team29: RFC 5545 defaults — INTERVAL absent means 1 and BYDAY
+  // absent means the DTSTART weekday (verified below); treating
+  // either as changed re-anchored the series on every sync and
+  // resurrected deleted/moved past occurrences. Case-insensitive:
+  // imported series may carry a lowercase rrule.
   const rruleLines = recLines.filter((r) => /^RRULE:/i.test(r));
   const recMatch =
     rruleLines.length === 1 &&
     // CrossC: an RDATE line adds extra occurrences the omitted-recurrence
     // PATCH would keep — that series is not unchanged either.
     !recLines.some((r) => /^RDATE[;:]/i.test(r)) &&
-    rruleLines.some(
-      (r) =>
-        /FREQ=WEEKLY(;|$)/.test(r) &&
-        new RegExp(`INTERVAL=${args.interval}(;|$)`).test(r) &&
-        new RegExp(`(^|;)BYDAY=${args.byDay}(;|$)`).test(r) &&
-        !/(^|;)UNTIL=/.test(r) &&
-        !/(^|;)COUNT=/.test(r) &&
+    rruleLines.some((rawRule) => {
+      const r = rawRule.toUpperCase();
+      const intervalMatch = /(?:^|[;:])INTERVAL=(\d+)(?:;|$)/.exec(r);
+      const byDayMatch = /(?:^|[;:])BYDAY=([^;]+)(?:;|$)/.exec(r);
+      return (
+        /(?:^|[;:])FREQ=WEEKLY(?:;|$)/.test(r) &&
+        (intervalMatch ? Number(intervalMatch[1]) === args.interval : args.interval === 1) &&
+        (byDayMatch ? byDayMatch[1] === args.byDay : true) &&
+        !/(?:^|[;:])UNTIL=/.test(r) &&
+        !/(?:^|[;:])COUNT=/.test(r) &&
         // CrossC: BYHOUR/BYMINUTE/BYSETPOS/... move or multiply the
         // occurrences even with the right DTSTART/BYDAY.
-        !/(^|;)BY(HOUR|MINUTE|SECOND|SETPOS|MONTH|MONTHDAY|YEARDAY|WEEKNO)=/.test(r)
-    );
+        !/(?:^|[;:])BY(HOUR|MINUTE|SECOND|SETPOS|MONTH|MONTHDAY|YEARDAY|WEEKNO|EASTER)=/.test(r)
+      );
+    });
   if (!recMatch) return false;
   const weekday = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12)).getUTCDay();
   const timeHm = `${m[4]}:${m[5]}`;
-  const sessionTime = String(args.startTime || '').padStart(5, '0');
-  if (weekday !== args.weekday || timeHm !== sessionTime) return false;
+  // Team29: a stored 12h startTime ("9:30 PM") never equalled the
+  // remote HH:mm, so every sync re-anchored the series.
+  const sessionTime = normalizeCalendarStartTime(args.startTime);
+  if (!sessionTime || weekday !== args.weekday || timeHm !== sessionTime) return false;
   if (args.interval > 1) {
     // Phase: existing DTSTART and the desired future anchor must lie
     // on the same interval-week lattice.
@@ -2773,16 +2952,39 @@ export async function syncSessionsToGoogleCalendar(params: {
   const calendarId = encodeURIComponent(params.calendarId || 'primary');
   const workingSessions = [...(params.allSessions || [])];
 
+  // Team29: identity guards shared by targets and deleted cleanup.
+  // A deleted copy of a still-active session id, or a deleted record
+  // pointing at an active session's event, must never delete the
+  // live event; a stored event id shared by two active sessions is
+  // trusted for neither (lookup re-derives each session's own event).
+  const activeSessions = workingSessions.filter((s) => s && !isDeletedRecord(s));
+  const activeSessionIds = new Set(activeSessions.map((s) => cleanCalendarSessionId(s.id)).filter(Boolean));
+  const activeStoredEventIds = new Set(
+    activeSessions.map((s) => cleanStoredCalendarEventId(s.googleCalendarEventId)).filter(Boolean) as string[]
+  );
+  const storedEventIdUseCount = new Map<string, number>();
+  for (const s of activeSessions) {
+    const storedId = cleanStoredCalendarEventId(s.googleCalendarEventId);
+    if (storedId) storedEventIdUseCount.set(storedId, (storedEventIdUseCount.get(storedId) || 0) + 1);
+  }
+
   const targets = workingSessions.filter((s) => {
-    if (!s || s.deleted) return false;
+    if (!s || isDeletedRecord(s)) return false;
     if (params.targetSessionIds && !params.targetSessionIds.has(s.id)) return false;
-    if (!params.forceUpdateSynced && s.googleCalendarEventId && s.calendarSyncStatus === 'synced') {
+    if (
+      !params.forceUpdateSynced &&
+      cleanStoredCalendarEventId(s.googleCalendarEventId) &&
+      normStatusTok(s.calendarSyncStatus) === 'synced'
+    ) {
       return false;
     }
     return true;
   });
 
-  // Clean up remote Google Calendar events for soft-deleted/archived Glück sessions that still carry an event ID
+  // Clean up remote Google Calendar events for soft-deleted/archived
+  // Glück sessions. Team29: also when the stored event id was lost
+  // after a successful create (status past never-synced) — the
+  // deterministic/property lookup in the delete loop finds it.
   const shouldRemoveDeleted =
     typeof params.removeDeletedSessions === 'boolean'
       ? params.removeDeletedSessions
@@ -2790,7 +2992,11 @@ export async function syncSessionsToGoogleCalendar(params: {
 
   const deletedTargets = shouldRemoveDeleted
     ? workingSessions.filter((s) => {
-        if (!s || !s.deleted || !s.googleCalendarEventId) return false;
+        if (!s || !isDeletedRecord(s) || !cleanCalendarSessionId(s.id)) return false;
+        if (activeSessionIds.has(cleanCalendarSessionId(s.id))) return false;
+        if (!deletedSessionMayHaveRemoteEvent(s)) return false;
+        const storedId = cleanStoredCalendarEventId(s.googleCalendarEventId);
+        if (storedId && activeStoredEventIds.has(storedId)) return false;
         if (params.targetSessionIds && !params.targetSessionIds.has(s.id)) return false;
         return true;
       })
@@ -2805,17 +3011,35 @@ export async function syncSessionsToGoogleCalendar(params: {
   // Review20 #29: skipped = in-scope sessions skipped as already
   // synced only; out-of-scope sessions are not "skipped" work.
   const alreadySyncedCount = workingSessions.filter((s) =>
-    s && !s.deleted &&
+    s && !isDeletedRecord(s) &&
     (!params.targetSessionIds || params.targetSessionIds.has(s.id)) &&
-    !params.forceUpdateSynced && s.googleCalendarEventId && s.calendarSyncStatus === 'synced'
+    !params.forceUpdateSynced &&
+    cleanStoredCalendarEventId(s.googleCalendarEventId) &&
+    normStatusTok(s.calendarSyncStatus) === 'synced'
   ).length;
   let skippedCount = alreadySyncedCount;
   let failedCount = 0;
+  // Team29: a targeted id that does not exist is a failure, never a
+  // silent success (Boody reported "synced" for a missing session).
+  const missingTargetIds = params.targetSessionIds
+    ? [...params.targetSessionIds].filter(
+        (id) => !workingSessions.some((s) => s && s.id === id)
+      )
+    : [];
   let authExpired = false;
   let scopeInsufficient = false;
   let rateLimited = false;
   let fatalErrorCode: string | undefined;
   const errors: Array<{ sessionId: string; title: string; error: string; status?: number; code?: string }> = [];
+  for (const missingId of missingTargetIds) {
+    failedCount++;
+    errors.push({
+      sessionId: missingId,
+      title: missingId,
+      error: 'Session not found; nothing was synced to Google Calendar.',
+      code: 'SESSION_NOT_FOUND'
+    });
+  }
 
   const throwClassified403 = (classified: ReturnType<typeof classifyGoogleCalendar403Error>) => {
     throw Object.assign(new Error(classified.error), {
@@ -2824,40 +3048,89 @@ export async function syncSessionsToGoogleCalendar(params: {
     });
   };
 
+  const seenTargetSessionIds = new Set<string>();
   for (let i = 0; i < targets.length; i++) {
     const session = targets[i];
-    params.onProgress?.(completedWorkItems, totalWorkItems, session.standardizedTitle);
+    params.onProgress?.(completedWorkItems, totalWorkItems, cleanCalendarText(session.standardizedTitle));
 
     // Gentle pacing between rapid multi-session writes to stay comfortably below Google per-second burst quotas
     if (i > 0 && !customCalendarFetchForTesting) {
       await sleepCalendarMs(120);
     }
 
-    const uid = session.calendarEventUid || generateStableCalendarUid(session.id);
-    const deterministicEventId = deriveDeterministicGoogleEventId(session.id);
-    const tz = session.timezone || DEFAULT_ZOOM_TIMEZONE;
+    // Team29: validate identity/schedule before any remote call.
+    // Id-less sessions merged into one deterministic event, a string
+    // weekday anchored Monday with a Wednesday BYDAY, an invalid
+    // time was invented as 17:00, a duplicate id ping-ponged the
+    // same event between two records, and a numeric locationAddress
+    // crashed the whole sync. Fail only the corrupt session.
+    const sessionId = cleanCalendarSessionId(session.id);
+    const weekday = resolveCalendarWeekday(session);
+    const startTimeHm = normalizeCalendarStartTime(session.startTime);
+    const sessionTitle = cleanCalendarText(session.standardizedTitle);
+    const validationError = !sessionId
+      ? 'Session has no id; refusing to sync it into a shared Google Calendar event.'
+      : seenTargetSessionIds.has(sessionId)
+        ? 'Duplicate session id; refusing to sync the same Google Calendar event twice.'
+        : weekday < 0
+          ? 'Session weekday is invalid; refusing to guess a day for Google Calendar.'
+          : !startTimeHm
+            ? 'Session start time is invalid; refusing to invent a time for Google Calendar.'
+            : !sessionTitle
+              ? 'Session title is missing; refusing to create a blank Google Calendar event.'
+              : '';
+    if (sessionId) seenTargetSessionIds.add(sessionId);
+    if (validationError) {
+      failedCount++;
+      completedWorkItems++;
+      errors.push({
+        sessionId: sessionId || String(session.id ?? ''),
+        title: sessionTitle || sessionId || 'Session',
+        error: validationError,
+        code: 'INVALID_SESSION'
+      });
+      const failIdx = workingSessions.indexOf(session);
+      if (failIdx >= 0) {
+        workingSessions[failIdx] = {
+          ...workingSessions[failIdx],
+          calendarSyncStatus: 'error',
+          calendarSyncError: validationError,
+          updatedAt: Date.now()
+        };
+      }
+      continue;
+    }
+
+    const uid = cleanCalendarText(session.calendarEventUid) || generateStableCalendarUid(sessionId);
+    const deterministicEventId = deriveDeterministicGoogleEventId(sessionId);
+    const tz = resolveCalendarTimezone(session.timezone);
+    const durationMinutes = resolveCalendarDurationMinutes(session.durationMinutes);
     // Pass2 #6: new/changed series anchor at the next FUTURE
     // occurrence; an existing unchanged series keeps its remote
     // DTSTART (see runPatch) so past occurrences are never rewritten
     // or resurrected.
     const { startTimeIsoLocal } = computeFutureSeriesStartWallTime({
-      weekday: session.weekday,
-      startTime: session.startTime,
+      weekday,
+      startTime: startTimeHm,
       timezone: tz,
       recurrence: session.recurrence
     }, params.referenceDate || new Date());
-    const endTimeIsoLocal = addMinutesToIsoWallClock(startTimeIsoLocal, Math.max(15, Number(session.durationMinutes) || 60));
-    const byDay = toRRuleByDay(session.weekday);
-    const interval = session.recurrence === 'biweekly_a' || session.recurrence === 'biweekly_b' ? 2 : 1;
-    const isOffline = session.sessionMode === 'offline';
-    const joinUrl = isOffline ? '' : (session.zoomJoinUrl || '');
-    const locationAddress = isOffline ? (session.locationAddress || '').trim() : '';
+    const endTimeIsoLocal = addMinutesToIsoWallClock(startTimeIsoLocal, durationMinutes);
+    const byDay = toRRuleByDay(weekday);
+    const interval = isBiweeklyTok(session.recurrence) ? 2 : 1;
+    const isOffline = isOfflineWeeklySession(session);
+    const joinUrl = isOffline ? '' : cleanCalendarText(session.zoomJoinUrl);
+    const locationAddress = isOffline ? cleanCalendarText(session.locationAddress) : '';
+    const sessionCode = cleanCalendarText(session.sessionCode);
+    const groupName = cleanCalendarText(session.groupNameSnapshot);
+    const zoomMeetingId = cleanCalendarText(session.zoomMeetingId);
+    const zoomPasscode = cleanCalendarText(session.zoomPasscode);
 
     const description = isOffline
       ? [
           `Glück Weekly In-Person Session`,
-          `Session ID: ${session.sessionCode}`,
-          `Group: ${session.groupNameSnapshot}`,
+          `Session ID: ${sessionCode}`,
+          `Group: ${groupName}`,
           locationAddress ? `Location: ${locationAddress}` : 'Location: In-Person',
           `Schedule UID: ${uid}`
         ]
@@ -2865,11 +3138,11 @@ export async function syncSessionsToGoogleCalendar(params: {
           .join('\n')
       : [
           `Glück Weekly Online Session`,
-          `Session ID: ${session.sessionCode}`,
-          `Group: ${session.groupNameSnapshot}`,
+          `Session ID: ${sessionCode}`,
+          `Group: ${groupName}`,
           joinUrl ? `Zoom Link: ${joinUrl}` : 'Zoom Link: Not yet generated',
-          session.zoomMeetingId ? `Zoom Meeting ID: ${session.zoomMeetingId}` : '',
-          session.zoomPasscode ? `Passcode: ${session.zoomPasscode}` : '',
+          zoomMeetingId ? `Zoom Meeting ID: ${zoomMeetingId}` : '',
+          zoomPasscode ? `Passcode: ${zoomPasscode}` : '',
           `Schedule UID: ${uid}`
         ]
           .filter(Boolean)
@@ -2877,7 +3150,7 @@ export async function syncSessionsToGoogleCalendar(params: {
 
     // Mutable event resource fields (NEVER include iCalUID on insert or patch)
     const mutableEventBody = {
-      summary: session.standardizedTitle,
+      summary: sessionTitle,
       location: isOffline ? locationAddress : joinUrl || '',
       description,
       start: {
@@ -2891,12 +3164,12 @@ export async function syncSessionsToGoogleCalendar(params: {
       recurrence: [`RRULE:FREQ=WEEKLY;INTERVAL=${interval};BYDAY=${byDay}`],
       extendedProperties: {
         private: {
-          gluckSessionId: session.id,
-          gluckSessionCode: session.sessionCode,
-          gluckGroupId: session.groupId,
+          gluckSessionId: sessionId,
+          gluckSessionCode: sessionCode,
+          gluckGroupId: cleanCalendarText(session.groupId),
           gluckCalendarUid: uid,
           gluckSessionMode: isOffline ? 'offline' : 'online',
-          ...(!isOffline && session.zoomMeetingId ? { zoomMeetingId: session.zoomMeetingId } : {})
+          ...(!isOffline && zoomMeetingId ? { zoomMeetingId } : {})
         }
       }
     };
@@ -2905,10 +3178,15 @@ export async function syncSessionsToGoogleCalendar(params: {
       const idx = workingSessions.findIndex((s) => s.id === session.id);
       if (idx >= 0) {
         const returnedId = String(savedEvent?.id || fallbackEventId);
+        // Team29: keep the old iCalUID only for the same event; when
+        // sync landed on a different event and the response carried
+        // no iCalUID, the stored one belonged to the old event.
         const returnedIcalUid =
           typeof savedEvent?.iCalUID === 'string' && savedEvent.iCalUID.trim()
             ? savedEvent.iCalUID.trim()
-            : workingSessions[idx].googleCalendarIcalUid;
+            : returnedId === cleanStoredCalendarEventId(workingSessions[idx].googleCalendarEventId)
+              ? workingSessions[idx].googleCalendarIcalUid
+              : undefined;
         const isoNow = new Date(nowMs).toISOString();
         workingSessions[idx] = {
           ...workingSessions[idx],
@@ -2932,49 +3210,76 @@ export async function syncSessionsToGoogleCalendar(params: {
       // past exception (deleted/moved occurrence) stays as the teacher
       // left it. Only a real schedule change re-anchors (future).
       let patchBody: Record<string, unknown> = { ...mutableEventBody, status: 'confirmed' };
-      try {
-        const getRes = await fetchCalendarWithRetry({
-          fetchFn,
-          url: patchUrl,
-          init: { method: 'GET', headers: { Authorization: `Bearer ${params.accessToken}`, Accept: 'application/json' } },
-          baseDelayMs: params.retryDelayMs
-        });
-        if (getRes.res.ok) {
-          const existing = await getRes.res.json().catch(() => null);
-          if (
-            isCalendarSeriesUnchanged({
-              existing,
-              weekday: session.weekday,
-              startTime: session.startTime,
-              interval,
-              byDay,
-              timezone: tz,
-              desiredStartIsoLocal: startTimeIsoLocal
-            })
-          ) {
-            const rawStart = String(existing?.start?.dateTime || '');
-            const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(rawStart)!;
-            const timeHm = `${m[4]}:${m[5]}`;
-            const { start, end, recurrence, ...rest } = mutableEventBody as any;
-            void start; void recurrence;
-            // Omit start/recurrence entirely: Google keeps the
-            // original DTSTART and past exceptions. Send end only
-            // when the duration actually changed.
-            const origStartIso = `${m[1]}-${m[2]}-${m[3]}T${timeHm}:00`;
-            const desiredEnd = addMinutesToIsoWallClock(origStartIso, Math.max(15, Number(session.durationMinutes) || 60));
-            const existingEnd = String(existing?.end?.dateTime || '').slice(0, 19);
-            const existingEndTz = String(existing?.end?.timeZone || '').trim();
-            patchBody = {
-              ...rest,
-              ...(existingEnd && (existingEnd !== desiredEnd || existingEndTz !== tz)
-                ? { end: { dateTime: desiredEnd, timeZone: tz } }
-                : {}),
-              status: 'confirmed'
-            };
-            void end;
-          }
+      // Team29: the pre-PATCH read is also the ownership check. A
+      // stored/deterministic id pointing at another session's event
+      // was PATCHed over (and this session's real event then deleted
+      // as a "duplicate"). A failed read no longer falls through to a
+      // blind future-anchored PATCH either: 401/403 surface to the
+      // caller's existing handling, anything else fails this
+      // session instead of resurrecting past exceptions.
+      const getRes = await fetchCalendarWithRetry({
+        fetchFn,
+        url: patchUrl,
+        init: { method: 'GET', headers: { Authorization: `Bearer ${params.accessToken}`, Accept: 'application/json' } },
+        baseDelayMs: params.retryDelayMs
+      });
+      if (!getRes.res.ok && getRes.res.status !== 404 && getRes.res.status !== 410) {
+        if (getRes.res.status === 401 || getRes.res.status === 403) {
+          return getRes;
         }
-      } catch { /* GET failed: fall through to the future-anchored PATCH */ }
+        throw Object.assign(
+          new Error(`Google Calendar event read returned HTTP ${getRes.res.status}; refusing to patch blind.`),
+          { status: getRes.res.status }
+        );
+      }
+      // 404/410 on the read: still PATCH — the write is the verdict
+      // (a list-visible event whose GET 404s must be updated, not
+      // duplicated by a fresh POST; a truly gone event PATCH-404s
+      // into the caller's lookup/create recovery).
+      const existing = getRes.res.ok ? await getRes.res.json().catch(() => null) : null;
+      const existingOwnerId = cleanCalendarText(existing?.extendedProperties?.private?.gluckSessionId);
+      if (existingOwnerId && existingOwnerId !== sessionId) {
+        throw Object.assign(
+          new Error(
+            'Google Calendar event belongs to a different Glück session; refusing to overwrite it. Reconnect or clear the stored calendar event id.'
+          ),
+          { status: 409, code: 'CALENDAR_EVENT_OWNED_BY_OTHER_SESSION' }
+        );
+      }
+      if (
+        isCalendarSeriesUnchanged({
+          existing,
+          weekday,
+          startTime: startTimeHm,
+          interval,
+          byDay,
+          timezone: tz,
+          desiredStartIsoLocal: startTimeIsoLocal
+        })
+      ) {
+        const rawStart = String(existing?.start?.dateTime || '');
+        const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(rawStart)!;
+        const timeHm = `${m[4]}:${m[5]}`;
+        const { start, end, recurrence, ...rest } = mutableEventBody as any;
+        void start; void recurrence;
+        // Omit start/recurrence entirely: Google keeps the
+        // original DTSTART and past exceptions. Send end only
+        // when the duration actually changed (Team29: a missing
+        // remote end also needs sending, or the duration never
+        // lands while sync reports success).
+        const origStartIso = `${m[1]}-${m[2]}-${m[3]}T${timeHm}:00`;
+        const desiredEnd = addMinutesToIsoWallClock(origStartIso, durationMinutes);
+        const existingEnd = String(existing?.end?.dateTime || '').slice(0, 19);
+        const existingEndTz = String(existing?.end?.timeZone || '').trim();
+        patchBody = {
+          ...rest,
+          ...(!existingEnd || existingEnd !== desiredEnd || existingEndTz !== tz
+            ? { end: { dateTime: desiredEnd, timeZone: tz } }
+            : {}),
+          status: 'confirmed'
+        };
+        void end;
+      }
       return fetchCalendarWithRetry({
         fetchFn,
         url: patchUrl,
@@ -3005,7 +3310,15 @@ export async function syncSessionsToGoogleCalendar(params: {
     };
 
     try {
-      let existingEventId = session.googleCalendarEventId;
+      // Team29: a stored id shared with another active session is
+      // trusted for neither — the lookup below re-derives this
+      // session's own event instead of patching the shared one and
+      // deleting the real one as a duplicate.
+      const storedEventId = cleanStoredCalendarEventId(session.googleCalendarEventId);
+      let existingEventId =
+        storedEventId && (storedEventIdUseCount.get(storedEventId) || 0) <= 1
+          ? storedEventId
+          : undefined;
 
       if (!existingEventId) {
         const lookup = await resolveExistingGoogleEventId({
@@ -3013,7 +3326,7 @@ export async function syncSessionsToGoogleCalendar(params: {
           calendarId,
           accessToken: params.accessToken,
           deterministicEventId,
-          sessionId: session.id,
+          sessionId,
           retryDelayMs: params.retryDelayMs
         });
         if (lookup.authExpired) {
@@ -3042,7 +3355,7 @@ export async function syncSessionsToGoogleCalendar(params: {
           calendarId,
           accessToken: params.accessToken,
           deterministicEventId,
-          sessionId: session.id,
+          sessionId,
           retryDelayMs: params.retryDelayMs
         });
         if (lookup.authExpired) {
@@ -3110,7 +3423,7 @@ export async function syncSessionsToGoogleCalendar(params: {
             calendarId,
             accessToken: params.accessToken,
             deterministicEventId,
-            sessionId: session.id,
+            sessionId,
             retryDelayMs: params.retryDelayMs
           });
           if (fallbackLookup.authExpired) {
@@ -3196,7 +3509,7 @@ export async function syncSessionsToGoogleCalendar(params: {
           calendarId,
           accessToken: params.accessToken,
           deterministicEventId,
-          sessionId: session.id,
+          sessionId,
           retryDelayMs: params.retryDelayMs
         });
         if (conflictLookup.authExpired) {
@@ -3288,10 +3601,13 @@ export async function syncSessionsToGoogleCalendar(params: {
       completedWorkItems++;
       const classified403: ReturnType<typeof classifyGoogleCalendar403Error> | undefined = err?.classified403;
       const errMsg = sanitizeDiagnosticText(err?.message) || 'Calendar sync failed.';
-      const errCode = classified403?.code || (err?.status ? `HTTP_${err.status}` : undefined);
+      const errCode =
+        classified403?.code ||
+        (typeof err?.code === 'string' ? err.code : undefined) ||
+        (err?.status ? `HTTP_${err.status}` : undefined);
       errors.push({
-        sessionId: session.id,
-        title: session.standardizedTitle,
+        sessionId,
+        title: sessionTitle,
         error: errMsg,
         ...(typeof err?.status === 'number' ? { status: err.status } : {}),
         ...(errCode ? { code: errCode } : {})
@@ -3369,8 +3685,13 @@ export async function syncSessionsToGoogleCalendar(params: {
         break;
       }
       if (err?.status === 429) {
+        // Team29: retries already backed off; continuing hammered
+        // every remaining session into the same rate limit (36 calls
+        // for 3 sessions) and marked them all error. Stop here —
+        // unattempted sessions count as skipped, not failed.
         rateLimited = true;
         fatalErrorCode = 'HTTP_429';
+        break;
       }
     }
   }
@@ -3379,47 +3700,122 @@ export async function syncSessionsToGoogleCalendar(params: {
   if (!authExpired && !scopeInsufficient && !fatalErrorCode && deletedTargets.length > 0) {
     for (let j = 0; j < deletedTargets.length; j++) {
       const delSession = deletedTargets[j];
-      const targetEventId = delSession.googleCalendarEventId;
-      if (!targetEventId) continue;
+      const delSessionId = cleanCalendarSessionId(delSession.id);
+      const storedEventId = cleanStoredCalendarEventId(delSession.googleCalendarEventId);
 
-      params.onProgress?.(completedWorkItems, totalWorkItems, `Removing deleted: ${delSession.standardizedTitle}`);
+      params.onProgress?.(
+        completedWorkItems,
+        totalWorkItems,
+        `Removing deleted: ${cleanCalendarText(delSession.standardizedTitle)}`
+      );
       if (j > 0 && !customCalendarFetchForTesting) {
         await sleepCalendarMs(120);
       }
-
-      const delRes = await deleteGoogleCalendarEventForCleanup({
-        eventId: targetEventId,
-        accessToken: params.accessToken,
-        calendarId: params.calendarId,
-        retryDelayMs: params.retryDelayMs ?? (customCalendarFetchForTesting ? 0 : 450)
-      });
       completedWorkItems++;
 
-      if (delRes.ok && delRes.deleted) {
-        // army21 P3-3: duplicates of a deleted session (same
-        // gluckSessionId, different event id) stayed live forever.
-        try {
-          const dupLookup = await resolveExistingGoogleEventId({
-            fetchFn,
-            calendarId,
-            accessToken: params.accessToken,
-            deterministicEventId: deriveDeterministicGoogleEventId(delSession.id),
-            sessionId: delSession.id,
-            retryDelayMs: params.retryDelayMs
-          });
-          const dupIds = [
-            ...(dupLookup.duplicateEventIds || []),
-            ...(dupLookup.eventId && dupLookup.eventId !== targetEventId ? [dupLookup.eventId] : [])
-          ].filter((id, idx, arr) => id && id !== targetEventId && arr.indexOf(id) === idx);
-          for (const dupId of dupIds) {
-            await deleteGoogleCalendarEventForCleanup({
-              eventId: dupId,
-              accessToken: params.accessToken,
-              calendarId: params.calendarId,
-              retryDelayMs: params.retryDelayMs ?? (customCalendarFetchForTesting ? 0 : 450)
-            }).catch(() => null);
+      // Team29: resolve what this deleted session actually owns
+      // first (deterministic id + gluckSessionId property). This
+      // finds the orphan when the stored id was lost, covers
+      // duplicates (army21 P3-3), and stops a corrupt stored id from
+      // deleting another session's live event.
+      let idsToDelete: string[] = [];
+      let lookupFailure: { error: string; status?: number; authExpired?: boolean; permissionDenied?: boolean; rateLimited?: boolean } | null = null;
+      try {
+        const lookup = await resolveExistingGoogleEventId({
+          fetchFn,
+          calendarId,
+          accessToken: params.accessToken,
+          deterministicEventId: deriveDeterministicGoogleEventId(delSessionId),
+          sessionId: delSessionId,
+          retryDelayMs: params.retryDelayMs
+        });
+        if (lookup.authExpired) {
+          lookupFailure = { error: 'Google Calendar authorization expired (401). Please reconnect.', status: 401, authExpired: true };
+        } else if (lookup.classified403) {
+          lookupFailure = {
+            error: lookup.classified403.error,
+            status: 403,
+            permissionDenied: lookup.classified403.permissionDenied,
+            rateLimited: lookup.classified403.code === 'CALENDAR_QUOTA_EXCEEDED'
+          };
+        } else {
+          idsToDelete = [
+            ...(lookup.eventId ? [lookup.eventId] : []),
+            ...(lookup.duplicateEventIds || [])
+          ].filter((id, idx, arr) => id && arr.indexOf(id) === idx);
+          if (storedEventId && !idsToDelete.includes(storedEventId)) {
+            // Stored id was not owner-verified by the lookup: read it
+            // before deleting. Foreign-owned -> preserve it; gone ->
+            // nothing to do; ours or legacy unowned -> delete.
+            const storedUrl = `https://www.googleapis.com/calendar/v3/calendars/${calendarId}/events/${encodeURIComponent(storedEventId)}`;
+            const storedRes = await fetchCalendarWithRetry({
+              fetchFn,
+              url: storedUrl,
+              init: { method: 'GET', headers: { Authorization: `Bearer ${params.accessToken}`, Accept: 'application/json' } },
+              baseDelayMs: params.retryDelayMs
+            });
+            if (storedRes.res.ok) {
+              const storedEvent = await storedRes.res.json().catch(() => null);
+              const storedOwner = cleanCalendarText(
+                storedEvent?.extendedProperties?.private?.gluckSessionId
+              );
+              if (!storedOwner || storedOwner === delSessionId) {
+                idsToDelete.push(storedEventId);
+              }
+            } else if (storedRes.res.status === 401) {
+              lookupFailure = { error: 'Google Calendar authorization expired (401). Please reconnect.', status: 401, authExpired: true };
+            } else if (storedRes.res.status === 403) {
+              lookupFailure = {
+                error: storedRes.classified403?.error || 'Google Calendar read permission was denied (403).',
+                status: 403,
+                permissionDenied: storedRes.classified403?.permissionDenied,
+                rateLimited: storedRes.classified403?.code === 'CALENDAR_QUOTA_EXCEEDED'
+              };
+            } else if (storedRes.res.status === 404 || storedRes.res.status === 410) {
+              // Read says gone; still DELETE so the removal is
+              // verified by the delete path itself (alreadyDeleted).
+              idsToDelete.push(storedEventId);
+            } else {
+              lookupFailure = {
+                error: `Unable to verify deleted Calendar event ownership (HTTP ${storedRes.res.status}).`,
+                status: storedRes.res.status,
+                rateLimited: storedRes.res.status === 429
+              };
+            }
           }
-        } catch { /* duplicate cleanup is best-effort after the main delete */ }
+        }
+      } catch (err: any) {
+        lookupFailure = {
+          error: sanitizeDiagnosticText(err?.message) || 'Failed to look up deleted Calendar event.',
+          ...(typeof err?.status === 'number' ? { status: err.status } : {}),
+          authExpired: err?.status === 401,
+          rateLimited: err?.status === 429
+        };
+      }
+
+      let deleteFailure: typeof lookupFailure = lookupFailure;
+      if (!deleteFailure) {
+        for (const eventIdToDelete of idsToDelete) {
+          const delRes = await deleteGoogleCalendarEventForCleanup({
+            eventId: eventIdToDelete,
+            accessToken: params.accessToken,
+            calendarId: params.calendarId,
+            retryDelayMs: params.retryDelayMs ?? (customCalendarFetchForTesting ? 0 : 450)
+          });
+          if (!delRes.ok || !isDeletedRecord(delRes)) {
+            deleteFailure = {
+              error: delRes.error || `Failed to remove deleted Calendar event (${delRes.status}).`,
+              status: delRes.status,
+              authExpired: delRes.authExpired,
+              permissionDenied: delRes.permissionDenied,
+              rateLimited: delRes.rateLimited
+            };
+            break;
+          }
+        }
+      }
+
+      if (!deleteFailure) {
         const idx = workingSessions.findIndex((s) => s.id === delSession.id);
         if (idx >= 0) {
           workingSessions[idx] = {
@@ -3434,25 +3830,25 @@ export async function syncSessionsToGoogleCalendar(params: {
         deletedCount++;
       } else {
         failedCount++;
-        const delErr = delRes.error || `Failed to remove deleted Calendar event (${delRes.status}).`;
         errors.push({
-          sessionId: delSession.id,
-          title: delSession.standardizedTitle,
-          error: delErr,
-          ...(typeof delRes.status === 'number' ? { status: delRes.status } : {})
+          sessionId: delSessionId,
+          title: cleanCalendarText(delSession.standardizedTitle),
+          error: deleteFailure.error,
+          ...(typeof deleteFailure.status === 'number' ? { status: deleteFailure.status } : {})
         });
-        if (delRes.authExpired) {
+        if (deleteFailure.authExpired) {
           authExpired = true;
           fatalErrorCode = 'HTTP_401';
           break;
         }
-        if (delRes.permissionDenied) {
+        if (deleteFailure.permissionDenied) {
           scopeInsufficient = true;
           fatalErrorCode = 'HTTP_403_WRITE_DENIED';
           break;
         }
-        if (delRes.rateLimited) {
+        if (deleteFailure.rateLimited) {
           rateLimited = true;
+          fatalErrorCode = deleteFailure.status === 429 ? 'HTTP_429' : fatalErrorCode;
           break;
         }
       }
@@ -3464,7 +3860,8 @@ export async function syncSessionsToGoogleCalendar(params: {
   const accounted = createdCount + updatedCount + deletedCount + failedCount + skippedCount;
   // Capture before the loop (alreadySyncedCount): recomputing here
   // double-counts sessions this run just synced (integrator fix).
-  const totalConsidered = targets.length + deletedTargets.length + alreadySyncedCount;
+  const totalConsidered =
+    targets.length + deletedTargets.length + alreadySyncedCount + missingTargetIds.length;
   if (accounted < totalConsidered) skippedCount += totalConsidered - accounted;
 
   params.onProgress?.(totalWorkItems, totalWorkItems, '');
@@ -3502,6 +3899,9 @@ export async function syncSingleSessionToGoogleCalendar(params: {
     accessToken: params.accessToken,
     calendarId: params.calendarId,
     forceUpdateSynced: params.forceUpdateSynced,
+    // Team29: syncing one deleted session removes its remote event
+    // instead of silently reporting success.
+    removeDeletedSessions: true,
     referenceDate: params.referenceDate
   });
 }
@@ -3585,12 +3985,26 @@ function sleepCalendarMs(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+// Team29: endsWith('zoom.us') also matched evilzoom.us — a personal
+// event linking a lookalike host with a deleted meeting id in the
+// path was matched for deletion. Real Zoom hosts only, incl.
+// zoom.com (normalizeCanonicalZoomJoinUrl already accepts it).
+function isZoomHostForMatching(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/\.$/, '');
+  return (
+    host === 'zoom.us' ||
+    host.endsWith('.zoom.us') ||
+    host === 'zoom.com' ||
+    host.endsWith('.zoom.com')
+  );
+}
+
 function normalizeZoomUrlForMatching(rawUrl: string): string {
   try {
     const u = new URL(rawUrl.trim());
-    const host = u.hostname.toLowerCase();
-    if (!host.endsWith('zoom.us')) return '';
-    // Normalize path & lowercase host; strip ephemeral tracking/hash but preserve meeting path (/j/<id> or /wc/join/<id> or /s/<id>)
+    const host = u.hostname.toLowerCase().replace(/\.$/, '');
+    if (!isZoomHostForMatching(host)) return '';
+    // Normalize path & lowercase host; strip ephemeral tracking/hash but preserve meeting path (/j/<id> or /wc/join/<id> or /s/<id> or /my/<name>)
     const cleanPath = u.pathname.replace(/\/+$/, '');
     const pwd = u.searchParams.get('pwd');
     return `${u.protocol}//${host}${cleanPath}${pwd ? `?pwd=${pwd}` : ''}`;
@@ -3602,7 +4016,7 @@ function normalizeZoomUrlForMatching(rawUrl: string): string {
 function normalizeZoomUrlPathKey(rawUrl: string): string {
   try {
     const u = new URL(rawUrl.trim());
-    if (!u.hostname.toLowerCase().endsWith('zoom.us')) return '';
+    if (!isZoomHostForMatching(u.hostname)) return '';
     return u.pathname.replace(/\/+$/, '').toLowerCase();
   } catch {
     return '';
@@ -3615,8 +4029,16 @@ function extractZoomReferencesFromText(texts: string[]): {
 } {
   const idSet = new Set<string>();
   const urlSet = new Set<string>();
-  const urlRegex = /https?:\/\/[a-z0-9.-]*zoom\.us\/(?:j|wc\/join|s|w)\/[0-9]{8,15}(?:\?[^\s<>"')\]}]+)?/gi;
-  const pathIdRegex = /zoom\.us\/(?:j|wc\/join|s|w)\/([0-9]{8,15})/gi;
+  // Team29: host labels must end at a real zoom.us/zoom.com host
+  // (evilzoom.us extracted a deleted id), and personal /my/<name>
+  // join links extract too so an exact target/historical URL match
+  // can clean them instead of orphaning them forever.
+  const urlRegex =
+    /https?:\/\/(?:[a-z0-9-]+\.)*zoom\.(?:us|com)\/(?:(?:j|wc\/join|s|w|my)\/[A-Za-z0-9._~-]+|wc\/[0-9]{8,15}\/join)(?:\?[^\s<>"')\]}]+)?/gi;
+  const pathIdRegex =
+    /(?:^|[^a-z0-9.-])(?:[a-z0-9-]+\.)*zoom\.(?:us|com)\/(?:j|wc\/join|s|w)\/([0-9]{8,15})/gi;
+  const webClientPathIdRegex =
+    /(?:^|[^a-z0-9.-])(?:[a-z0-9-]+\.)*zoom\.(?:us|com)\/wc\/([0-9]{8,15})\/join/gi;
   const explicitIdRegex = /(?:zoom\s+meeting\s+id|meeting\s+id)\s*[:#]\s*([0-9][0-9\s-]{7,18}[0-9])/gi;
 
   for (const text of texts) {
@@ -3630,6 +4052,11 @@ function extractZoomReferencesFromText(texts: string[]): {
     }
     pathIdRegex.lastIndex = 0;
     while ((m = pathIdRegex.exec(text)) !== null) {
+      const digits = m[1].replace(/[^0-9]/g, '');
+      if (digits.length >= 8 && digits.length <= 15) idSet.add(digits);
+    }
+    webClientPathIdRegex.lastIndex = 0;
+    while ((m = webClientPathIdRegex.exec(text)) !== null) {
       const digits = m[1].replace(/[^0-9]/g, '');
       if (digits.length >= 8 && digits.length <= 15) idSet.add(digits);
     }
@@ -3669,6 +4096,9 @@ function parseGoogleCalendarCleanupEvent(raw: any): GoogleCalendarCleanupEvent |
   }
 
   const textsToInspect = [
+    // Team29: a Zoom link/id only in the title was invisible to
+    // matching (neither cleaned nor flagged ambiguous).
+    typeof raw.summary === 'string' ? raw.summary : '',
     typeof raw.location === 'string' ? raw.location : '',
     typeof raw.description === 'string' ? raw.description : '',
     typeof raw.hangoutLink === 'string' ? raw.hangoutLink : '',
@@ -3678,7 +4108,7 @@ function parseGoogleCalendarCleanupEvent(raw: any): GoogleCalendarCleanupEvent |
   const { meetingIds, normalizedUrls } = extractZoomReferencesFromText(textsToInspect);
   if (privateExtendedProperties.zoomMeetingId) {
     const propDigits = privateExtendedProperties.zoomMeetingId.replace(/[^0-9]/g, '');
-    if (propDigits.length >= 8 && !meetingIds.includes(propDigits)) {
+    if (propDigits.length >= 8 && propDigits.length <= 15 && !meetingIds.includes(propDigits)) {
       meetingIds.push(propDigits);
     }
   }
@@ -3716,9 +4146,18 @@ export async function listPrimaryGoogleCalendarEventsForCleanup(params: {
 }): Promise<CalendarListCleanupEventsResult> {
   const fetchFn = (...args: Parameters<typeof fetch>) => (customCalendarFetchForTesting || fetch)(...args);
   const calendarId = encodeURIComponent(params.calendarId || 'primary');
-  const maxPages = Math.max(1, Math.min(100, params.maxPages ?? 50));
-  const maxRetries = Math.max(0, Math.min(4, params.maxRetries ?? 3));
-  const baseDelayMs = Math.max(0, params.retryDelayMs ?? 450);
+  // Team29: NaN maxPages returned ok:true with zero events — a
+  // partial/empty inventory treated as complete.
+  const maxPages = Number.isFinite(params.maxPages)
+    ? Math.max(1, Math.min(100, Math.floor(params.maxPages as number)))
+    : 50;
+  const maxRetries = Number.isFinite(params.maxRetries)
+    ? Math.max(0, Math.min(4, Math.floor(params.maxRetries as number)))
+    : 3;
+  const baseDelayMs =
+    typeof params.retryDelayMs === 'number' && Number.isFinite(params.retryDelayMs)
+      ? Math.max(0, params.retryDelayMs)
+      : 450;
 
   const byId = new Map<string, GoogleCalendarCleanupEvent>();
   const seenTokens = new Set<string>();
@@ -3888,17 +4327,32 @@ export function matchGoogleCalendarEventsToZoomCleanup(params: {
   const sessionZoomIdToSessionId = new Map<string, string>();
 
   for (const s of params.sessions || []) {
-    if (!s || !s.id) continue;
-    knownSessionById.set(s.id, s);
-    if (s.googleCalendarEventId) {
-      storedEventIdToSessionId.set(s.googleCalendarEventId.trim(), s.id);
+    const sessionId = cleanCalendarSessionId(s?.id);
+    if (!s || !sessionId) continue;
+    knownSessionById.set(sessionId, s);
+    const storedEventId = cleanStoredCalendarEventId(s.googleCalendarEventId);
+    if (storedEventId && !storedEventIdToSessionId.has(storedEventId)) {
+      storedEventIdToSessionId.set(storedEventId, sessionId);
     }
-    deterministicEventIdToSessionId.set(deriveDeterministicGoogleEventId(s.id), s.id);
+    deterministicEventIdToSessionId.set(deriveDeterministicGoogleEventId(sessionId), sessionId);
     if (s.zoomMeetingId) {
-      const clean = s.zoomMeetingId.replace(/[^0-9]/g, '');
-      if (clean.length >= 8) sessionZoomIdToSessionId.set(clean, s.id);
+      const clean = String(s.zoomMeetingId).replace(/[^0-9]/g, '');
+      if (clean.length >= 8 && clean.length <= 15) sessionZoomIdToSessionId.set(clean, sessionId);
     }
   }
+
+  // Team29: target/historical/live Zoom ids may arrive formatted
+  // ("123 4567 8901"); extracted ids are bare digits, so an
+  // unnormalized set silently matched nothing — including the live
+  // guard, which then failed to protect a live meeting's event.
+  const normalizeZoomIdSet = (ids?: Set<string>): Set<string> =>
+    new Set(
+      [...(ids || [])]
+        .map((id) => String(id || '').replace(/[^0-9]/g, ''))
+        .filter((id) => id.length >= 8 && id.length <= 15)
+    );
+  const targetZoomMeetingIds = normalizeZoomIdSet(params.targetZoomMeetingIds);
+  const historicalZoomMeetingIds = normalizeZoomIdSet(params.historicalZoomMeetingIds);
 
   const normalizedTargetUrls = new Set<string>();
   const targetUrlPathKeys = new Set<string>();
@@ -3918,14 +4372,48 @@ export function matchGoogleCalendarEventsToZoomCleanup(params: {
     if (pk) histUrlPathKeys.add(pk);
   }
 
-  const liveZoomIds = params.liveZoomMeetingIds || new Set<string>();
+  const liveZoomIds = normalizeZoomIdSet(params.liveZoomMeetingIds);
+  const storedCalendarEventIds = new Set(
+    [...(params.storedCalendarEventIds || [])]
+      .map((id) => cleanStoredCalendarEventId(id))
+      .filter(Boolean) as string[]
+  );
   const matchedToDelete: CalendarCleanupEventDecision[] = [];
   const ambiguousEvents: CalendarCleanupEventDecision[] = [];
   let untouchedEventsCount = 0;
 
+  // Team29: duplicate event records matched (and were deleted)
+  // twice; first record per event id wins.
+  const uniqueCalendarEvents: GoogleCalendarCleanupEvent[] = [];
+  const seenCalendarEventIds = new Set<string>();
   for (const evt of params.calendarEvents || []) {
-    // Skip recurring exception instances whose master series is handled directly (deleting master deletes series)
+    if (!evt || !evt.id || seenCalendarEventIds.has(evt.id)) continue;
+    seenCalendarEventIds.add(evt.id);
+    uniqueCalendarEvents.push(evt);
+  }
+
+  for (const evt of uniqueCalendarEvents) {
     const isRecurringSeries = Boolean(evt.recurrence && evt.recurrence.length > 0);
+    // Team29: recurring exception instances (moved occurrences) were
+    // matched for deletion despite the master-series comment — when
+    // the master had already been updated to a new Zoom link, this
+    // deleted a live occurrence. The master is handled directly;
+    // an orphan exception is flagged for manual review instead.
+    if (evt.recurringEventId) {
+      ambiguousEvents.push({
+        eventId: evt.id,
+        summary: evt.summary,
+        startDateTime: evt.startDateTime,
+        isRecurringSeries,
+        matched: false,
+        ambiguous: true,
+        signals: [],
+        matchedZoomMeetingIds: evt.extractedZoomMeetingIds,
+        reason: 'Recurring exception instance; its master series is handled directly, left untouched.'
+      });
+      untouchedEventsCount++;
+      continue;
+    }
     const signals: CalendarCleanupMatchSignal[] = [];
     const matchedZoomIds = new Set<string>();
     let matchedSessionId: string | undefined;
@@ -3955,13 +4443,13 @@ export function matchGoogleCalendarEventsToZoomCleanup(params: {
       (propSid ? knownSessionById.get(propSid) : undefined) ||
       (storedEventIdToSessionId.has(evt.id) ? knownSessionById.get(storedEventIdToSessionId.get(evt.id)!) : undefined) ||
       (deterministicEventIdToSessionId.has(evt.id) ? knownSessionById.get(deterministicEventIdToSessionId.get(evt.id)!) : undefined);
-    if (eventPropMode === 'offline' || matchedKnownSession?.sessionMode === 'offline') {
+    if (String(eventPropMode || '').trim().toLowerCase() === 'offline' || isOfflineWeeklySession(matchedKnownSession)) {
       untouchedEventsCount++;
       continue;
     }
 
     // Signal 1: Stored Google Calendar event ID on Glück session or snapshot
-    if (storedEventIdToSessionId.has(evt.id) || params.storedCalendarEventIds?.has(evt.id)) {
+    if (storedEventIdToSessionId.has(evt.id) || storedCalendarEventIds.has(evt.id)) {
       signals.push('stored_google_calendar_event_id');
       matchedSessionId = matchedSessionId || storedEventIdToSessionId.get(evt.id);
     }
@@ -3981,7 +4469,7 @@ export function matchGoogleCalendarEventsToZoomCleanup(params: {
 
     // Signal 4: Deleted Zoom meeting ID present in event
     for (const zid of evt.extractedZoomMeetingIds) {
-      if (params.targetZoomMeetingIds.has(zid)) {
+      if (targetZoomMeetingIds.has(zid)) {
         if (!signals.includes('deleted_zoom_meeting_id')) signals.push('deleted_zoom_meeting_id');
         matchedZoomIds.add(zid);
         matchedSessionId = matchedSessionId || sessionZoomIdToSessionId.get(zid);
@@ -3998,7 +4486,7 @@ export function matchGoogleCalendarEventsToZoomCleanup(params: {
 
     // Signal 6: Stored session/history Zoom ID or historical URL mapping
     for (const zid of evt.extractedZoomMeetingIds) {
-      if (params.historicalZoomMeetingIds?.has(zid) || sessionZoomIdToSessionId.has(zid)) {
+      if (historicalZoomMeetingIds.has(zid) || sessionZoomIdToSessionId.has(zid)) {
         if (!signals.includes('stored_session_or_history_zoom_mapping')) {
           signals.push('stored_session_or_history_zoom_mapping');
         }
@@ -4049,7 +4537,7 @@ export function matchGoogleCalendarEventsToZoomCleanup(params: {
   }
 
   return {
-    totalEventsScanned: (params.calendarEvents || []).length,
+    totalEventsScanned: uniqueCalendarEvents.length,
     matchedToDelete,
     untouchedEventsCount,
     ambiguousEvents
@@ -4079,8 +4567,13 @@ export async function deleteGoogleCalendarEventForCleanup(params: {
     return { ok: false, status: 400, eventId: '', deleted: false, error: 'Missing Google Calendar eventId.' };
   }
 
-  const maxRetries = Math.max(0, Math.min(4, params.maxRetries ?? 3));
-  const baseDelayMs = Math.max(0, params.retryDelayMs ?? 450);
+  const maxRetries = Number.isFinite(params.maxRetries)
+    ? Math.max(0, Math.min(4, Math.floor(params.maxRetries as number)))
+    : 3;
+  const baseDelayMs =
+    typeof params.retryDelayMs === 'number' && Number.isFinite(params.retryDelayMs)
+      ? Math.max(0, params.retryDelayMs)
+      : 450;
   const url = `https://www.googleapis.com/calendar/v3/calendars/${calendarId}/events/${encodeURIComponent(eventId)}`;
 
   let currentToken = params.accessToken;

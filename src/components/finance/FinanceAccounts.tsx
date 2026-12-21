@@ -11,8 +11,44 @@ import { BankCard } from './BankCard';
 import { AddFinanceAccountModal } from './modals/AddFinanceAccountModal';
 import { BalanceAdjustmentModal } from './modals/BalanceAdjustmentModal';
 import { AddFinanceTransactionModal } from './modals/AddFinanceTransactionModal';
-import { calculateAccountPerformance, canDeleteFinanceAccount, getFinanceAccountDeletionImpact, investmentCapitalBase, resolveTransactionDisplayAmount, sumAccountBalancesByCurrency } from '../../services/financeService';
+import { calculateAccountPerformance, canDeleteFinanceAccount, getFinanceAccountDeletionImpact, investmentCapitalBase, resolveTransactionDisplayAmount, sumAccountBalancesByCurrency, sortTransactionsByDateDesc, isDeletedFinanceRecord } from '../../services/financeService'; // R23R24
 import { inAppConfirm } from '../../shared/inAppDialog';
+
+// Review23 round21: variant stored tokens / flag spellings / boolean
+// money must read as canonical (boolean is not 1 EGP).
+const TOK35: Record<string, string> = { 'مدفوع': 'paid', 'معلق': 'pending', 'جزئي': 'partial', 'معفي': 'exempted', 'معفى': 'exempted', 'إعفاء': 'exemption', 'غير مدفوع': 'not_paid', 'مكتملة': 'completed', 'مكتمل': 'completed', 'ملغاة': 'cancelled', 'ملغية': 'cancelled', 'مجدولة': 'scheduled', 'جارية': 'in_progress', 'حاضر': 'present', 'غائب': 'absent', 'متأخر': 'late', 'أونلاين': 'online', 'اونلاين': 'online', 'حضوري': 'offline', 'محذوف': 'deleted', 'مؤرشف': 'archived', 'مصروف': 'expense', 'مصروفات': 'expense', 'دخل': 'income', 'تحويل': 'transfer', 'نقدي': 'cash', 'كاش': 'cash', 'بنك': 'bank', 'محفظة': 'wallet', 'استثمار': 'investment', 'شهري': 'monthly', 'أسبوعي': 'weekly', 'سنوي': 'yearly', 'يومي': 'daily', 'باقة': 'package', 'بالحصة': 'per_lesson', canceled: 'cancelled' };
+const normTok21 = (v: unknown): string => { const t = typeof v === 'string' ? v.trim().toLowerCase() : ''; return TOK35[t] || t; }; // R35 Arabic/synonym tokens
+const boolish21 = (v: unknown): boolean => v === true || v === 1
+  || (typeof v === 'string' && ['true', 'yes', 'on', 'y', '1', 'نعم'].includes(v.trim().toLowerCase()));
+const stamp21 = (v: unknown): boolean => (typeof v === 'number' && Number.isFinite(v) && v > 0)
+  || (typeof v === 'string' && v.trim() !== '' && !['0', 'false', 'null', 'no', 'لا'].includes(v.trim().toLowerCase()));
+// R32: ONE gone-row reading — raw/boolish .deleted alone hid live
+// deleted:'false' rows and let isDeleted/deletedAt/archivedAt/
+// Arabic-status tombstones bill, count and export.
+const isGone21 = (x: any): boolean => !!x && (boolish21(x.deleted) || boolish21(x.isDeleted)
+  || stamp21(x.deletedAt) || stamp21(x.archivedAt)
+  || ['deleted', 'archived', 'محذوف', 'مؤرشف'].includes(normTok21(x.status))
+  || boolish21(x.archived) || boolish21(x.isArchived));
+const isArchived21 = (x: any): boolean => !!x
+  && (['archived', 'مؤرشف'].includes(normTok21(x.status)) || boolish21(x.archived) || boolish21(x.isArchived) || stamp21(x.archivedAt));
+const isActive21 = (v: unknown): boolean =>
+  !(v === false || v === 0
+    || (typeof v === 'string' && ['false', 'no', 'off', 'n', '0'].includes(v.trim().toLowerCase())));
+const money21 = (v: unknown): number => {
+  // R32: Arabic-Indic/grouped/currency money is real; boolean is 0.
+  if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+  if (typeof v !== 'string') return 0;
+  const t = v.replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+    .replace(/٬/g, ',').replace(/٫/g, '.').replace(/[\s\u00a0\u202f]/g, '')
+    .replace(/(EGP|LE|جنيه|ج\.?م\.?)/gi, '');
+  if (!t) return 0;
+  const norm = /^[-+]?\d{1,3}(,\d{3})+(\.\d+)?$/.test(t) ? t.replace(/,/g, '')
+    : /^[-+]?\d+,\d{1,2}$/.test(t) ? t.replace(',', '.') : t.replace(/,/g, '');
+  const n = Number(norm);
+  return Number.isFinite(n) ? n : 0;
+};
+
 
 /**
  * Review20 #3: one investmentPeriodKey = ONE generated contribution /
@@ -22,12 +58,21 @@ import { inAppConfirm } from '../../shared/inAppDialog';
  * income headline disagree by the duplicate. First record wins;
  * keyless rows always pass. Pure.
  */
-export function dedupeInvestmentPeriodTransactions<T extends { investmentPeriodKey?: string; deleted?: boolean }>(
+export function dedupeInvestmentPeriodTransactions<T extends { id?: string; investmentPeriodKey?: string; deleted?: boolean }>(
   transactions: T[]
 ): T[] {
   const seen = new Set<string>();
+  const seenIds = new Set<string>();
   return (transactions || []).filter(tx => {
-    if (!tx || tx.deleted || !tx.investmentPeriodKey) return Boolean(tx) && !tx.deleted;
+    // R23R24: every tombstone spelling drops; deleted:'false' lives
+    // and dedupes by trimmed id like the financeService twin.
+    if (!tx || isDeletedFinanceRecord(tx)) return false;
+    if (tx.id) {
+      const txId = String(tx.id).trim();
+      if (seenIds.has(txId)) return false;
+      seenIds.add(txId);
+    }
+    if (!tx.investmentPeriodKey) return true;
     if (seen.has(tx.investmentPeriodKey)) return false;
     seen.add(tx.investmentPeriodKey);
     return true;
@@ -46,26 +91,29 @@ export function computeFinanceAccountStats(
   transactions: FinanceTransaction[],
   accountId: string
 ): { income: number; expense: number; count: number } {
-  const txs = (transactions || []).filter(tx => tx && !tx.deleted && (tx.accountId === accountId || tx.toAccountId === accountId));
+  const txs = (transactions || []).filter(tx => tx && !isDeletedFinanceRecord(tx) && (String(tx.accountId || '').trim() === String(accountId || '').trim() || String(tx.toAccountId || '').trim() === String(accountId || '').trim())); // R23R24
+  const sameAccount = (id: unknown) => String(id || '').trim() === String(accountId || '').trim(); // R23R24
   const isSelfTransfer = (tx: FinanceTransaction) =>
-    tx.type === 'transfer' && tx.accountId === accountId && tx.toAccountId === accountId;
+    normTok21(tx.type) === 'transfer' && sameAccount(tx.accountId) && sameAccount(tx.toAccountId);
   let income = 0;
   let expense = 0;
-  for (const tx of dedupeInvestmentPeriodTransactions(txs)) {
-    const amount = Number(tx.amount) || 0;
-    if (tx.type === 'income' || tx.type === 'investment_return') {
-      if (tx.accountId === accountId) income += amount;
-    } else if (tx.type === 'expense') {
-      if (tx.accountId === accountId) expense += amount;
-    } else if (tx.type === 'adjustment') {
-      if (tx.accountId !== accountId) continue;
+  const deduped = dedupeInvestmentPeriodTransactions(txs);
+  for (const tx of deduped) {
+    const amount = money21(tx.amount);
+    if (normTok21(tx.type) === 'income' || normTok21(tx.type) === 'investment_return') {
+      if (sameAccount(tx.accountId)) income += amount;
+    } else if (normTok21(tx.type) === 'expense') {
+      if (sameAccount(tx.accountId)) expense += amount;
+    } else if (normTok21(tx.type) === 'adjustment') {
+      if (!sameAccount(tx.accountId)) continue;
       if (amount >= 0) income += amount; else expense += -amount;
-    } else if (tx.type === 'transfer' && !isSelfTransfer(tx)) {
-      if (tx.toAccountId === accountId) income += amount;
-      if (tx.accountId === accountId) expense += amount;
+    } else if (normTok21(tx.type) === 'transfer' && !isSelfTransfer(tx)) {
+      if (sameAccount(tx.toAccountId)) income += amount;
+      if (sameAccount(tx.accountId)) expense += amount;
     }
   }
-  return { income, expense, count: txs.length };
+  // Team14: count matches the deduped rows the sums actually used.
+  return { income, expense, count: deduped.length };
 }
 
 export const FinanceAccounts: React.FC = () => {
@@ -77,40 +125,40 @@ export const FinanceAccounts: React.FC = () => {
   const [txModalType, setTxModalType] = useState<'income' | 'expense' | 'transfer' | null>(null);
   const [selectedAccountId, setSelectedAccountId] = useState<string | null>(null);
 
-  const activeAccounts = financeAccounts.filter(a => !a.deleted);
+  const activeAccounts = financeAccounts.filter(a => !isDeletedFinanceRecord(a)); // R23R24
   // #4: headline totals are EGP only; other currencies list separately.
-  const egpAccounts = activeAccounts.filter(a => (a.currency || 'EGP').toUpperCase() === 'EGP');
+  const egpAccounts = activeAccounts.filter(a => String(a.currency || 'EGP').trim().toUpperCase() === 'EGP');
   const otherCurrencyNet = sumAccountBalancesByCurrency(
-    activeAccounts.filter(a => (a.currency || 'EGP').toUpperCase() !== 'EGP'),
-    acc => acc.type === 'credit' ? -(acc.currentBalance || 0) : (acc.currentBalance || 0)
+    activeAccounts.filter(a => String(a.currency || 'EGP').trim().toUpperCase() !== 'EGP'),
+    acc => normTok21(acc.type) === 'credit' ? -(money21(acc.currentBalance)) : (money21(acc.currentBalance))
   ).filter(entry => entry.total !== 0);
 
   // Financial calculations
   const totalAssets = egpAccounts.reduce((sum, acc) => {
-    if (acc.type === 'credit') return sum; // don't count credit limit as asset
-    if (acc.type === 'investment') {
-      const current = typeof acc.currentBalance === 'number' ? acc.currentBalance : null;
+    if (normTok21(acc.type) === 'credit') return sum; // don't count credit limit as asset
+    if (normTok21(acc.type) === 'investment') {
+      const current = acc.currentBalance !== undefined && acc.currentBalance !== null && typeof acc.currentBalance !== 'boolean' ? money21(acc.currentBalance) : null;
       if (current !== null) return sum + current;
       const init = investmentCapitalBase(acc); // Review19 #2
-      const contrib = acc.totalContributions || 0;
-      const ret = acc.accumulatedReturns || 0;
+      const contrib = money21(acc.totalContributions);
+      const ret = money21(acc.accumulatedReturns);
       return sum + (init + contrib + ret);
     }
-    return sum + (acc.currentBalance || 0);
+    return sum + (money21(acc.currentBalance));
   }, 0);
 
   const totalCreditDebt = egpAccounts
-    .filter(a => a.type === 'credit')
-    .reduce((sum, acc) => sum + (acc.currentBalance || 0), 0);
+    .filter(a => normTok21(a.type) === 'credit')
+    .reduce((sum, acc) => sum + (money21(acc.currentBalance)), 0);
 
   const totalTraditionalInvestments = egpAccounts
-    .filter(a => a.type === 'investment')
+    .filter(a => normTok21(a.type) === 'investment')
     .reduce((sum, acc) => {
-      const current = typeof acc.currentBalance === 'number' ? acc.currentBalance : null;
+      const current = acc.currentBalance !== undefined && acc.currentBalance !== null && typeof acc.currentBalance !== 'boolean' ? money21(acc.currentBalance) : null;
       if (current !== null) return sum + current;
       const init = investmentCapitalBase(acc); // Review19 #2
-      const contrib = acc.totalContributions || 0;
-      const ret = acc.accumulatedReturns || 0;
+      const contrib = money21(acc.totalContributions);
+      const ret = money21(acc.accumulatedReturns);
       return sum + (init + contrib + ret);
     }, 0);
 
@@ -121,9 +169,8 @@ export const FinanceAccounts: React.FC = () => {
 
   // Transactions for selected account
   const selectedAccountTxs = selectedAccountId 
-    ? financeTransactions
-        .filter(tx => !tx.deleted && (tx.accountId === selectedAccountId || tx.toAccountId === selectedAccountId))
-        .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime() || b.createdAt.localeCompare(a.createdAt))
+    ? sortTransactionsByDateDesc(financeTransactions
+        .filter(tx => !isGone21(tx) && (tx.accountId === selectedAccountId || tx.toAccountId === selectedAccountId)))
     : [];
 
   // Review20 #10/#3: shared pure stats — investment returns and signed
@@ -262,10 +309,10 @@ export const FinanceAccounts: React.FC = () => {
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-surface-border">
             <div className="flex items-center gap-2.5">
               <div className="w-9 h-9 rounded-lg bg-surface-hover text-primary flex items-center justify-center font-bold shrink-0 border border-surface-border">
-                {selectedAccount.type === 'bank' ? <Landmark className="w-4 h-4" /> :
-                 selectedAccount.type === 'wallet' ? <Wallet className="w-4 h-4" /> :
-                 selectedAccount.type === 'credit' ? <CreditCard className="w-4 h-4" /> :
-                 selectedAccount.type === 'investment' ? <TrendingUp className="w-4 h-4" /> :
+                {normTok21(selectedAccount.type) === 'bank' ? <Landmark className="w-4 h-4" /> :
+                 normTok21(selectedAccount.type) === 'wallet' ? <Wallet className="w-4 h-4" /> :
+                 normTok21(selectedAccount.type) === 'credit' ? <CreditCard className="w-4 h-4" /> :
+                 normTok21(selectedAccount.type) === 'investment' ? <TrendingUp className="w-4 h-4" /> :
                  <Banknote className="w-4 h-4" />}
               </div>
               <div>
@@ -280,9 +327,9 @@ export const FinanceAccounts: React.FC = () => {
                 <p className="text-[11px] text-text-muted mt-0.5">
                   {_t('الرصيد:', 'Balance:', 'Saldo:')}{' '}
                   <span className="font-black text-text-main">
-                    {selectedAccount.currentBalance.toLocaleString('en-US')} {selectedAccount.currency}
+                    {(money21(selectedAccount.currentBalance)).toLocaleString('en-US')} {selectedAccount.currency || 'EGP'}
                   </span>
-                  {selectedAccount.accountNumber && ` • •••• ${selectedAccount.accountNumber.slice(-4)}`}
+                  {selectedAccount.accountNumber && ` • •••• ${String(selectedAccount.accountNumber).slice(-4)}`}
                 </p>
               </div>
             </div>
@@ -366,14 +413,14 @@ export const FinanceAccounts: React.FC = () => {
           </div>
 
           {/* Investment Stats if investment */}
-          {selectedAccount.type === 'investment' && (
+          {normTok21(selectedAccount.type) === 'investment' && (
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 py-2 border-b border-surface-border text-center">
               <div>
                 <span className="block text-[10px] text-text-muted uppercase">{_t('رأس المال', 'Capital', 'Kapital')}</span>
                 <span className="font-black text-xs text-text-main">
                   {(
                     selectedAccount.currentBalance !== undefined && selectedAccount.accumulatedReturns !== undefined
-                      ? Math.max(0, Math.round((selectedAccount.currentBalance - (selectedAccount.totalContributions || 0) - (selectedAccount.accumulatedReturns || 0)) * 100) / 100)
+                      ? Math.max(0, Math.round((selectedAccount.currentBalance - (money21(selectedAccount.totalContributions)) - (money21(selectedAccount.accumulatedReturns))) * 100) / 100)
                       : investmentCapitalBase(selectedAccount)
                   ).toLocaleString('en-US')} {selectedAccount.currency}
                 </span>
@@ -381,19 +428,19 @@ export const FinanceAccounts: React.FC = () => {
               <div>
                 <span className="block text-[10px] text-text-muted uppercase">{_t('المساهمات', 'Contributions', 'Beiträge')}</span>
                 <span className="font-black text-xs text-text-main">
-                  {(selectedAccount.totalContributions || 0).toLocaleString('en-US')} {selectedAccount.currency}
+                  {(money21(selectedAccount.totalContributions)).toLocaleString('en-US')} {selectedAccount.currency}
                 </span>
               </div>
               <div>
                 <span className="block text-[10px] text-text-muted uppercase">{_t('الأرباح', 'Returns', 'Gewinne')}</span>
                 <span className="font-black text-xs text-emerald-500">
-                  +{(selectedAccount.accumulatedReturns || 0).toLocaleString('en-US')} {selectedAccount.currency}
+                  +{(money21(selectedAccount.accumulatedReturns)).toLocaleString('en-US')} {selectedAccount.currency}
                 </span>
               </div>
               <div>
                 <span className="block text-[10px] text-text-muted uppercase">{_t('العائد السنوي', 'Annual Return', 'Rendite')}</span>
                 <span className="font-black text-xs text-emerald-500">
-                  {selectedAccount.annualInterestRate || 0}% / YR
+                  {money21(selectedAccount.annualInterestRate)}% / YR
                 </span>
               </div>
             </div>
@@ -429,7 +476,7 @@ export const FinanceAccounts: React.FC = () => {
                         </p>
                         <p className="text-[10px] text-text-muted">
                           {fmtDate(tx.date)}
-                          {tx.type === 'transfer' && ` • ${_t('تحويل', 'Transfer', 'Überweisung')}`}
+                          {normTok21(tx.type) === 'transfer' && ` • ${_t('تحويل', 'Transfer', 'Überweisung')}`}
                         </p>
                       </div>
                     </div>

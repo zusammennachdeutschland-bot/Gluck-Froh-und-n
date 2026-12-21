@@ -2,6 +2,16 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { storage } from '../services/storageService';
 import { SyncStateMetadata } from '../types';
 
+export type DlSyncStatus = 'online' | 'syncing' | 'offline' | 'error';
+
+/** Round16: a junk persisted status must never leak into the badge. */
+export function resolveDlSyncStatus(isOnline: boolean, storedStatus: unknown): DlSyncStatus {
+  if (!isOnline) return 'offline';
+  return storedStatus === 'syncing' || storedStatus === 'error' || storedStatus === 'offline'
+    ? storedStatus
+    : 'online';
+}
+
 export function useDlSyncState() {
   const [syncState, setSyncState] = useState<SyncStateMetadata | null>(null);
   const [isOnline, setIsOnline] = useState<boolean>(
@@ -75,9 +85,7 @@ export function useDlSyncState() {
   }, [reloadSyncState]);
 
   // Determine effective sync status pulling from dl_sync_state
-  const effectiveStatus: 'online' | 'syncing' | 'offline' | 'error' = !isOnline
-    ? 'offline'
-    : (syncState?.status || 'online');
+  const effectiveStatus = resolveDlSyncStatus(isOnline, syncState?.status);
 
   return {
     syncState,

@@ -1,9 +1,45 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { useApp } from '../../../context/AppContext';
 import { X, Save, Repeat, Bell, Wallet } from 'lucide-react';
 import { FinanceRecurring } from '../../../types';
-import { formatLocalDate } from '../../../utils/timeUtils';
+import { formatLocalDate, normalizeDateToISO } from '../../../utils/timeUtils';
 import { defaultNewFinanceAccountId, resolveRecurringCategoryId } from '../../../services/financeService';
+
+// Review23 round21: variant stored tokens / flag spellings / boolean
+// money must read as canonical (boolean is not 1 EGP).
+const TOK35: Record<string, string> = { 'مدفوع': 'paid', 'معلق': 'pending', 'جزئي': 'partial', 'معفي': 'exempted', 'معفى': 'exempted', 'إعفاء': 'exemption', 'غير مدفوع': 'not_paid', 'مكتملة': 'completed', 'مكتمل': 'completed', 'ملغاة': 'cancelled', 'ملغية': 'cancelled', 'مجدولة': 'scheduled', 'جارية': 'in_progress', 'حاضر': 'present', 'غائب': 'absent', 'متأخر': 'late', 'أونلاين': 'online', 'اونلاين': 'online', 'حضوري': 'offline', 'محذوف': 'deleted', 'مؤرشف': 'archived', 'مصروف': 'expense', 'مصروفات': 'expense', 'دخل': 'income', 'تحويل': 'transfer', 'نقدي': 'cash', 'كاش': 'cash', 'بنك': 'bank', 'محفظة': 'wallet', 'استثمار': 'investment', 'شهري': 'monthly', 'أسبوعي': 'weekly', 'سنوي': 'yearly', 'يومي': 'daily', 'باقة': 'package', 'بالحصة': 'per_lesson', canceled: 'cancelled' };
+const normTok21 = (v: unknown): string => { const t = typeof v === 'string' ? v.trim().toLowerCase() : ''; return TOK35[t] || t; }; // R35 Arabic/synonym tokens
+const boolish21 = (v: unknown): boolean => v === true || v === 1
+  || (typeof v === 'string' && ['true', 'yes', 'on', 'y', '1', 'نعم'].includes(v.trim().toLowerCase()));
+const stamp21 = (v: unknown): boolean => (typeof v === 'number' && Number.isFinite(v) && v > 0)
+  || (typeof v === 'string' && v.trim() !== '' && !['0', 'false', 'null', 'no', 'لا'].includes(v.trim().toLowerCase()));
+// R32: ONE gone-row reading — raw/boolish .deleted alone hid live
+// deleted:'false' rows and let isDeleted/deletedAt/archivedAt/
+// Arabic-status tombstones bill, count and export.
+const isGone21 = (x: any): boolean => !!x && (boolish21(x.deleted) || boolish21(x.isDeleted)
+  || stamp21(x.deletedAt) || stamp21(x.archivedAt)
+  || ['deleted', 'archived', 'محذوف', 'مؤرشف'].includes(normTok21(x.status))
+  || boolish21(x.archived) || boolish21(x.isArchived));
+const isArchived21 = (x: any): boolean => !!x
+  && (['archived', 'مؤرشف'].includes(normTok21(x.status)) || boolish21(x.archived) || boolish21(x.isArchived) || stamp21(x.archivedAt));
+const isActive21 = (v: unknown): boolean =>
+  !(v === false || v === 0
+    || (typeof v === 'string' && ['false', 'no', 'off', 'n', '0'].includes(v.trim().toLowerCase())));
+const money21 = (v: unknown): number => {
+  // R32: Arabic-Indic/grouped/currency money is real; boolean is 0.
+  if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+  if (typeof v !== 'string') return 0;
+  const t = v.replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+    .replace(/٬/g, ',').replace(/٫/g, '.').replace(/[\s\u00a0\u202f]/g, '')
+    .replace(/(EGP|LE|جنيه|ج\.?م\.?)/gi, '');
+  if (!t) return 0;
+  const norm = /^[-+]?\d{1,3}(,\d{3})+(\.\d+)?$/.test(t) ? t.replace(/,/g, '')
+    : /^[-+]?\d+,\d{1,2}$/.test(t) ? t.replace(',', '.') : t.replace(/,/g, '');
+  const n = Number(norm);
+  return Number.isFinite(n) ? n : 0;
+};
+
 
 interface AddFinanceRecurringModalProps {
   onClose: () => void;
@@ -14,13 +50,13 @@ export const AddFinanceRecurringModal: React.FC<AddFinanceRecurringModalProps> =
   const { _t, addFinanceRecurring, updateFinanceRecurring, financeCategories, financeAccounts } = useApp();
 
   const [name, setName] = useState(existingRecurring?.name || '');
-  const [type, setType] = useState<FinanceRecurring['type']>(existingRecurring?.type || 'expense');
-  const [amount, setAmount] = useState(existingRecurring?.amount?.toString() || '');
+  const [type, setType] = useState<FinanceRecurring['type']>((normTok21(existingRecurring?.type) || 'expense') as FinanceRecurring['type']);
+  const [amount, setAmount] = useState((existingRecurring?.amount !== undefined && typeof existingRecurring?.amount !== 'boolean' ? String(money21(existingRecurring?.amount)) : ''));
   // Review17 #19: a stored category of the WRONG type (legacy income
   // carrying an expense category) resolves to a same-type one instead
   // of silently persisting through every save.
   const [categoryId, setCategoryId] = useState(() =>
-    resolveRecurringCategoryId(financeCategories, existingRecurring?.type || 'expense', existingRecurring?.categoryId));
+    resolveRecurringCategoryId(financeCategories, (normTok21(existingRecurring?.type) || 'expense') as FinanceRecurring['type'], existingRecurring?.categoryId));
   // Review19 #36: a NEW bill preselects only a live account — never a
   // suspended one the select does not list.
   const [accountId, setAccountId] = useState(existingRecurring?.accountId || defaultNewFinanceAccountId(financeAccounts));
@@ -28,20 +64,38 @@ export const AddFinanceRecurringModal: React.FC<AddFinanceRecurringModalProps> =
   const [startDate, setStartDate] = useState(existingRecurring?.startDate || formatLocalDate());
   const [nextDueDate, setNextDueDate] = useState(existingRecurring?.nextDueDate || formatLocalDate());
   const [endDate, setEndDate] = useState(existingRecurring?.endDate || '');
-  const [autoGenerateTransaction, setAutoGenerateTransaction] = useState(existingRecurring?.autoGenerateTransaction || false);
-  const [notificationsEnabled, setNotificationsEnabled] = useState(existingRecurring?.notificationsEnabled !== false);
+  const [autoGenerateTransaction, setAutoGenerateTransaction] = useState(boolish21(existingRecurring?.autoGenerateTransaction));
+  const [notificationsEnabled, setNotificationsEnabled] = useState(isActive21(existingRecurring?.notificationsEnabled));
+  // Team14: an inactive bill had NO way back — no toggle anywhere.
+  const [isActive, setIsActive] = useState(isActive21(existingRecurring?.isActive));
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const savingRef = useRef(false);
 
   const handleSave = () => {
+    if (savingRef.current) return;
     // S8-134: amount must be a positive number — a negative recurring
     // expense/income inverts every balance it touches.
+    // Team14: Infinity (1e999) is not a positive amount either, and
+    // cleared/invalid dates saved a bill no due surface could see.
     const parsedAmount = parseFloat(amount);
+    const validDate = (v: string) => {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
+      const d = new Date(`${v}T00:00:00Z`);
+      return !Number.isNaN(d.getTime()) && d.toISOString().substring(0, 10) === v;
+    };
+    if (!validDate(startDate) || !validDate(nextDueDate) || (endDate && (!validDate(endDate) || endDate < startDate))) {
+      setSaveError(_t('تحقق من التواريخ — تاريخ الانتهاء لا يمكن أن يكون قبل تاريخ البدء', 'Check the dates — the end date cannot be before the start date', 'Bitte Daten prüfen — Enddatum darf nicht vor dem Startdatum liegen'));
+      return;
+    }
+    setSaveError(null);
     // Review17 #19: never save a category whose type differs from the
     // recurring's type, whatever state holds.
     const saveCategoryId = resolveRecurringCategoryId(financeCategories, type, categoryId);
     // Review19 #36: the saved account must be one the select offers.
     const accountSelectable = financeAccounts.some(a =>
-      a.id === accountId && !a.deleted && (a.isActive !== false || a.id === existingRecurring?.accountId));
-    if (!name.trim() || !(parsedAmount > 0) || !saveCategoryId || !accountId || !accountSelectable) return;
+      a.id === accountId && !isGone21(a) && (isActive21(a.isActive) || a.id === existingRecurring?.accountId));
+    if (!name.trim() || !Number.isFinite(parsedAmount) || !(parsedAmount > 0) || !saveCategoryId || !accountId || !accountSelectable) return;
+    savingRef.current = true;
 
     // Review 2026-12-16 (#7): record the intended due day so paying a
     // Jan-31 bill through February returns to the 31st in March. Only
@@ -50,13 +104,14 @@ export const AddFinanceRecurringModal: React.FC<AddFinanceRecurringModalProps> =
     const anchorSource = nextDueDate || startDate || '';
     const dueDayOfMonth = existingRecurring && nextDueDate === (existingRecurring.nextDueDate || '')
       ? existingRecurring.dueDayOfMonth
-      : (/^\d{4}-\d{2}-\d{2}/.test(anchorSource)
-        ? parseInt(anchorSource.substring(8, 10), 10) || undefined
+      : (normalizeDateToISO(anchorSource)
+        ? parseInt(normalizeDateToISO(anchorSource).substring(8, 10), 10) || undefined
         : undefined);
 
     if (existingRecurring) {
       updateFinanceRecurring(existingRecurring.id, {
-        name,
+        name: name.trim(),
+        isActive,
         type,
         amount: parsedAmount,
         categoryId: saveCategoryId,
@@ -71,7 +126,7 @@ export const AddFinanceRecurringModal: React.FC<AddFinanceRecurringModalProps> =
       });
     } else {
       addFinanceRecurring({
-        name,
+        name: name.trim(),
         type,
         amount: parsedAmount,
         categoryId: saveCategoryId,
@@ -83,14 +138,14 @@ export const AddFinanceRecurringModal: React.FC<AddFinanceRecurringModalProps> =
         endDate: endDate || undefined,
         autoGenerateTransaction,
         notificationsEnabled,
-        isActive: true
+        isActive
       });
     }
     onClose();
   };
 
-  const filteredCategories = financeCategories.filter(c => !c.deleted && c.type === type);
-  const activeAccounts = financeAccounts.filter(a => !a.deleted && (a.isActive !== false || a.id === existingRecurring?.accountId)); // #2: inactive accounts take no new operations
+  const filteredCategories = financeCategories.filter(c => !isGone21(c) && normTok21(c.type) === normTok21(type) && (isActive21(c.isActive) || c.id === categoryId)); // Team14: deactivated categories are not offered
+  const activeAccounts = financeAccounts.filter(a => !isGone21(a) && (isActive21(a.isActive) || a.id === existingRecurring?.accountId)); // #2: inactive accounts take no new operations
 
   return (
     <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-2 sm:p-4">
@@ -212,6 +267,28 @@ export const AddFinanceRecurringModal: React.FC<AddFinanceRecurringModalProps> =
             </div>
           </div>
 
+          {/* Team14: endDate existed in state/type/auto-register but
+              had no input — it could never be set or cleared. */}
+          <div>
+            <label htmlFor="fld-addfinancerecurringmodal-end" className="block text-xs font-bold text-text-muted mb-1.5">{_t('تاريخ الانتهاء (اختياري)', 'End Date (Optional)', 'Enddatum (optional)')}</label>
+            <input id="fld-addfinancerecurringmodal-end"
+              type="date"
+              value={endDate}
+              onChange={e => setEndDate(e.target.value)}
+              className="w-full min-w-0 min-h-11 px-3 py-2 bg-surface-hover border border-surface-border rounded-xl text-sm focus:ring-1 focus:ring-primary outline-none"
+            />
+          </div>
+
+          <label className="flex items-center justify-between cursor-pointer p-4 bg-surface-hover rounded-xl border border-surface-border">
+            <span className="text-sm font-bold text-text-main">{_t('نشطة', 'Active', 'Aktiv')}</span>
+            <input
+              type="checkbox"
+              checked={isActive}
+              onChange={e => setIsActive(e.target.checked)}
+              className="w-5 h-5 accent-primary"
+            />
+          </label>
+
           <div className="space-y-2 mt-4 p-4 bg-surface-hover rounded-xl border border-surface-border">
             <label className="flex items-center justify-between cursor-pointer">
               <span className="text-sm font-bold text-text-main flex items-center gap-2">
@@ -251,9 +328,12 @@ export const AddFinanceRecurringModal: React.FC<AddFinanceRecurringModalProps> =
         </div>
 
         <div className="p-4 border-t border-surface-border">
-          <button 
+          {saveError && (
+            <p className="text-xs font-bold text-rose-600 dark:text-rose-400 bg-rose-500/10 border border-rose-500/20 rounded-xl px-3 py-2 mb-3">{saveError}</p>
+          )}
+          <button
             onClick={handleSave}
-            disabled={!name.trim() || !(parseFloat(amount) > 0) || !categoryId || !accountId}
+            disabled={!name.trim() || !Number.isFinite(parseFloat(amount)) || !(parseFloat(amount) > 0) || !categoryId || !accountId}
             className="w-full py-3 bg-primary hover:bg-primary-hover text-white rounded-xl font-bold flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
           >
             <Save className="w-5 h-5" />

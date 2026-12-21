@@ -11,7 +11,35 @@ import { SyncCenterModal } from '../sync/SyncCenterModal';
 import { SyncHeaderButton } from '../sync/SyncHeaderButton';
 import { pairWithPeer } from '../../services/sync/syncClient';
 import { motion } from 'motion/react';
-import { formatLocalDate } from '../../utils/timeUtils';
+import { formatLocalDate, normalizeDateToISO } from '../../utils/timeUtils';
+import { normalizeTime } from '../../utils/lessonUtils';
+import { isDeletedRecord, isArchivedRecord } from '../../utils/studentGroupGuards';
+
+// R23R25: variant cancelled/completed and deleted lessons alerted
+// as starting soon, while a real lesson with variant date/time
+// ('21/12/2026', '9:30 PM', Arabic digits) never alerted.
+export function findUrgentUpcomingLesson<T extends Record<string, any>>(
+  lessons: T[] | null | undefined,
+  todayStr: string,
+  currentMins: number,
+): T | undefined {
+  const today = normalizeDateToISO(todayStr) || todayStr;
+  let best: T | undefined;
+  let bestDiff = Infinity;
+  for (const l of lessons || []) {
+    if (!l || isDeletedRecord(l) || isArchivedRecord(l)) continue; // R35 archived alerted
+    const rawStatus35 = typeof l.status === 'string' ? l.status.trim().toLowerCase() : '';
+    const status = ({ 'ملغاة': 'cancelled', 'ملغية': 'cancelled', 'مكتملة': 'completed', canceled: 'cancelled' } as Record<string, string>)[rawStatus35] || rawStatus35; // R35 Arabic cancelled/completed alerted
+    if (status === 'completed' || status === 'cancelled') continue;
+    if ((normalizeDateToISO(typeof l.date === 'string' ? l.date : '') || '') !== today) continue;
+    const time = normalizeTime(typeof l.time === 'string' ? l.time : '');
+    if (!time) continue;
+    const [h, m] = time.split(':').map(Number);
+    const diff = h * 60 + m - currentMins;
+    if (diff >= 0 && diff <= 35 && diff < bestDiff) { best = l; bestDiff = diff; }
+  }
+  return best;
+}
 
 interface DesktopTopBarProps {
   onOpenSyncModal?: () => void;
@@ -93,7 +121,9 @@ export const DesktopTopBar: React.FC<DesktopTopBarProps> = () => {
     targetDeviceId: string,
     pairingPin: string
   ) => {
-    if (!syncState) return;
+    // Team21: a silent return resolved as success — the wizard
+    // showed "paired" and closed with nothing paired.
+    if (!syncState) throw new Error('Sync is not initialized yet. Reopen the app and try pairing again.');
     const localDevice = { deviceId: syncState.localDeviceId, deviceName: syncState.localDeviceName };
     const res = await pairWithPeer(targetDeviceId, pairingPin, localDevice);
     if (!res.ok || !res.peer) {
@@ -169,18 +199,8 @@ export const DesktopTopBar: React.FC<DesktopTopBarProps> = () => {
 
   // Soonest upcoming lesson within 35 mins (not storage order).
   const urgent30MinLesson = React.useMemo(() => {
-    const todayStr = formatLocalDate();
     const now = new Date(nowTick);
-    const currentMins = now.getHours() * 60 + now.getMinutes();
-    let best: (typeof lessons)[number] | undefined;
-    let bestDiff = Infinity;
-    for (const l of lessons) {
-      if (l.date !== todayStr || l.status === 'completed' || l.status === 'cancelled') continue;
-      const [h, m] = (l.time || '00:00').split(':').map(Number);
-      const diff = h * 60 + m - currentMins;
-      if (diff >= 0 && diff <= 35 && diff < bestDiff) { best = l; bestDiff = diff; }
-    }
-    return best;
+    return findUrgentUpcomingLesson(lessons, formatLocalDate(), now.getHours() * 60 + now.getMinutes());
   }, [lessons, nowTick]);
 
   // Current formatted Date

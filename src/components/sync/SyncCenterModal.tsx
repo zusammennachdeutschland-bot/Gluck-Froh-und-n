@@ -149,8 +149,12 @@ export const SyncCenterModal: React.FC<SyncCenterModalProps> = ({
 
     const st = getLocalHostStatus();
     setHostStatus(st);
-    // Only initialize host when signalling isn't connected yet (never regenerate an active PIN on tab switch/modal open)
-    if (!st.brokerConnected && onStartHosting) {
+    // Initialize host when signalling isn't connected yet OR the
+    // pairing PIN is dead (expired / listener lost on reconnect) —
+    // opening Sync Center must always leave a live code to read,
+    // never a "tap New Code" chore. startLocalServer reuses a
+    // still-valid PIN, so an active code is never regenerated here.
+    if ((!st.brokerConnected || !st.pin) && onStartHosting) {
       try {
         const started = await onStartHosting();
         setHostStatus(started);
@@ -209,6 +213,18 @@ export const SyncCenterModal: React.FC<SyncCenterModalProps> = ({
             'سجّل الدخول بنفس حساب Google على الجهازين لاكتشافهما تلقائياً.',
             'Sign in with the same Google account on both devices for auto-discovery.',
             'Melden Sie sich auf beiden Geräten mit demselben Google-Konto an.'
+          )
+        );
+      } else if (res.roomStatus === 'connecting' || res.roomStatus === 'error' || res.roomStatus === 'idle') {
+        // Team21: discovery itself is not up yet — saying "no
+        // device appeared" blamed the other device for a local
+        // room that never joined.
+        setDiscoveryFeedback(null);
+        setDiscoveryError(
+          _t(
+            'البحث عن الأجهزة لسه بيتصل — استنى لحظة واضغط بحث تاني.',
+            'Device discovery is still connecting — wait a moment and tap Search again.',
+            'Gerätesuche verbindet noch — kurz warten und erneut suchen.'
           )
         );
       } else if (res.discoveredCount > 0) {

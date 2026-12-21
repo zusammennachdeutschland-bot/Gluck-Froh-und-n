@@ -1,10 +1,46 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { useApp } from '../../../context/AppContext';
 import { X, Save, Landmark, CreditCard, Wallet, Banknote, TrendingUp, RefreshCw, Palette, Building2, Check } from 'lucide-react';
 import { FinanceAccount } from '../../../types';
 import { BankCard, CARD_THEMES, getDefaultThemeForType } from '../BankCard';
 import { formatLocalDate } from '../../../utils/timeUtils';
-import { accountNumberLast4, invalidFinanceAccountMoneyField, investmentCapitalBase, resolveInvestmentCapitalEdit, resolveInvestmentEligibilityReset, financeAccountTypeCurrencyLock } from '../../../services/financeService';
+import { accountNumberLast4, invalidFinanceAccountMoneyField, investmentCapitalBase, resolveInvestmentCapitalEdit, resolveInvestmentEligibilityReset, financeAccountTypeCurrencyLock, DEFAULT_FINANCE_ACCOUNT_ID } from '../../../services/financeService';
+
+// Review23 round21: variant stored tokens / flag spellings / boolean
+// money must read as canonical (boolean is not 1 EGP).
+const TOK35: Record<string, string> = { 'مدفوع': 'paid', 'معلق': 'pending', 'جزئي': 'partial', 'معفي': 'exempted', 'معفى': 'exempted', 'إعفاء': 'exemption', 'غير مدفوع': 'not_paid', 'مكتملة': 'completed', 'مكتمل': 'completed', 'ملغاة': 'cancelled', 'ملغية': 'cancelled', 'مجدولة': 'scheduled', 'جارية': 'in_progress', 'حاضر': 'present', 'غائب': 'absent', 'متأخر': 'late', 'أونلاين': 'online', 'اونلاين': 'online', 'حضوري': 'offline', 'محذوف': 'deleted', 'مؤرشف': 'archived', 'مصروف': 'expense', 'مصروفات': 'expense', 'دخل': 'income', 'تحويل': 'transfer', 'نقدي': 'cash', 'كاش': 'cash', 'بنك': 'bank', 'محفظة': 'wallet', 'استثمار': 'investment', 'شهري': 'monthly', 'أسبوعي': 'weekly', 'سنوي': 'yearly', 'يومي': 'daily', 'باقة': 'package', 'بالحصة': 'per_lesson', canceled: 'cancelled' };
+const normTok21 = (v: unknown): string => { const t = typeof v === 'string' ? v.trim().toLowerCase() : ''; return TOK35[t] || t; }; // R35 Arabic/synonym tokens
+const boolish21 = (v: unknown): boolean => v === true || v === 1
+  || (typeof v === 'string' && ['true', 'yes', 'on', 'y', '1', 'نعم'].includes(v.trim().toLowerCase()));
+const stamp21 = (v: unknown): boolean => (typeof v === 'number' && Number.isFinite(v) && v > 0)
+  || (typeof v === 'string' && v.trim() !== '' && !['0', 'false', 'null', 'no', 'لا'].includes(v.trim().toLowerCase()));
+// R32: ONE gone-row reading — raw/boolish .deleted alone hid live
+// deleted:'false' rows and let isDeleted/deletedAt/archivedAt/
+// Arabic-status tombstones bill, count and export.
+const isGone21 = (x: any): boolean => !!x && (boolish21(x.deleted) || boolish21(x.isDeleted)
+  || stamp21(x.deletedAt) || stamp21(x.archivedAt)
+  || ['deleted', 'archived', 'محذوف', 'مؤرشف'].includes(normTok21(x.status))
+  || boolish21(x.archived) || boolish21(x.isArchived));
+const isArchived21 = (x: any): boolean => !!x
+  && (['archived', 'مؤرشف'].includes(normTok21(x.status)) || boolish21(x.archived) || boolish21(x.isArchived) || stamp21(x.archivedAt));
+const isActive21 = (v: unknown): boolean =>
+  !(v === false || v === 0
+    || (typeof v === 'string' && ['false', 'no', 'off', 'n', '0'].includes(v.trim().toLowerCase())));
+const money21 = (v: unknown): number => {
+  // R32: Arabic-Indic/grouped/currency money is real; boolean is 0.
+  if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+  if (typeof v !== 'string') return 0;
+  const t = v.replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+    .replace(/٬/g, ',').replace(/٫/g, '.').replace(/[\s\u00a0\u202f]/g, '')
+    .replace(/(EGP|LE|جنيه|ج\.?م\.?)/gi, '');
+  if (!t) return 0;
+  const norm = /^[-+]?\d{1,3}(,\d{3})+(\.\d+)?$/.test(t) ? t.replace(/,/g, '')
+    : /^[-+]?\d+,\d{1,2}$/.test(t) ? t.replace(',', '.') : t.replace(/,/g, '');
+  const n = Number(norm);
+  return Number.isFinite(n) ? n : 0;
+};
+
 
 interface AddFinanceAccountModalProps {
   onClose: () => void;
@@ -16,10 +52,10 @@ export const AddFinanceAccountModal: React.FC<AddFinanceAccountModalProps> = ({ 
   const { _t, addFinanceAccount, updateFinanceAccount, financeTransactions, financeRecurring, financeInstallments, groups } = useApp();
   
   const [name, setName] = useState(existingAccount?.name || '');
-  const [type, setType] = useState<FinanceAccount['type']>(existingAccount?.type || defaultType || 'bank');
-  const [currency, setCurrency] = useState(existingAccount?.currency || 'EGP');
+  const [type, setType] = useState<FinanceAccount['type']>((normTok21(existingAccount?.type) || normTok21(defaultType) || 'bank') as FinanceAccount['type']);
+  const [currency, setCurrency] = useState(String(existingAccount?.currency || 'EGP').trim().toUpperCase() || 'EGP');
   const [bankName, setBankName] = useState(existingAccount?.bankName || '');
-  const [color, setColor] = useState<string>(existingAccount?.color || getDefaultThemeForType(existingAccount?.type || defaultType || 'bank'));
+  const [color, setColor] = useState<string>(existingAccount?.color || getDefaultThemeForType((normTok21(existingAccount?.type) || normTok21(defaultType) || 'bank') as FinanceAccount['type']));
   
   // Standard fields
   // Review19 #1: for an existing investment account the field is the
@@ -32,23 +68,23 @@ export const AddFinanceAccountModal: React.FC<AddFinanceAccountModalProps> = ({ 
   // mislabelled as current (and in the live card preview). Save keeps
   // the stored initialBalance untouched on edit, so this is display.
   const [initialBalance, setInitialBalance] = useState(
-    existingAccount?.type === 'investment'
+    normTok21(existingAccount?.type) === 'investment'
       ? investmentCapitalBase(existingAccount).toString()
-      : (existingAccount ? existingAccount.currentBalance.toString() : '')
+      : (existingAccount ? String(money21(existingAccount.currentBalance)) : '')
   );
   // Review20 money (army12): only the last 4 digits are ever kept —
   // seed/display/save all reduce to last4, never the full number.
   const [accountNumber, setAccountNumber] = useState(accountNumberLast4(existingAccount?.accountNumber) || '');
   const [moneyError, setMoneyError] = useState<string | null>(null);
-  const [creditLimit, setCreditLimit] = useState(existingAccount?.creditLimit?.toString() || '');
-  const [isActive, setIsActive] = useState(existingAccount?.isActive !== false);
+  const [creditLimit, setCreditLimit] = useState((existingAccount?.creditLimit !== undefined && typeof existingAccount?.creditLimit !== 'boolean' ? String(money21(existingAccount?.creditLimit)) : ''));
+  const [isActive, setIsActive] = useState(isActive21(existingAccount?.isActive));
 
   // Investment-specific fields
-  const [annualReturnRate, setAnnualReturnRate] = useState(existingAccount?.annualInterestRate?.toString() || '');
+  const [annualReturnRate, setAnnualReturnRate] = useState((existingAccount?.annualInterestRate !== undefined && typeof existingAccount?.annualInterestRate !== 'boolean' ? String(money21(existingAccount?.annualInterestRate)) : ''));
   const [compoundingFrequency, setCompoundingFrequency] = useState<'daily' | 'monthly' | 'yearly'>(existingAccount?.compoundingFrequency || 'daily');
-  const [reinvestReturns, setReinvestReturns] = useState(existingAccount?.reinvestReturns !== false);
+  const [reinvestReturns, setReinvestReturns] = useState(isActive21(existingAccount?.reinvestReturns));
   const [recurringContributionEnabled, setRecurringContributionEnabled] = useState(!!existingAccount?.recurringContributionAmount);
-  const [recurringContributionAmount, setRecurringContributionAmount] = useState(existingAccount?.recurringContributionAmount?.toString() || '');
+  const [recurringContributionAmount, setRecurringContributionAmount] = useState((existingAccount?.recurringContributionAmount !== undefined && typeof existingAccount?.recurringContributionAmount !== 'boolean' ? String(money21(existingAccount?.recurringContributionAmount)) : ''));
   const [recurringContributionFrequency, setRecurringContributionFrequency] = useState<'daily' | 'weekly' | 'monthly'>(existingAccount?.recurringContributionFrequency || 'monthly');
   const [nextContributionDate, setNextContributionDate] = useState(existingAccount?.nextContributionDate || formatLocalDate());
 
@@ -72,8 +108,9 @@ export const AddFinanceAccountModal: React.FC<AddFinanceAccountModalProps> = ({ 
     }
   };
 
+  const savingRef = useRef(false);
   const handleSave = () => {
-    if (!name.trim()) return;
+    if (!name.trim() || savingRef.current) return;
     
     const balanceNum = parseFloat(initialBalance) || 0;
     const limitNum = parseFloat(creditLimit) || 0;
@@ -103,7 +140,15 @@ export const AddFinanceAccountModal: React.FC<AddFinanceAccountModalProps> = ({ 
               : _t('الحد الائتماني لا يمكن أن يكون سالباً', 'Credit limit cannot be negative', 'Das Kreditlimit darf nicht negativ sein'));
       return;
     }
+    // Team14: Infinity opening balance (1e999) silently sanitized to
+    // 0 on save for non-investment accounts.
+    if (!Number.isFinite(balanceNum) || !Number.isFinite(limitNum)
+      || !Number.isFinite(returnRateNum) || !Number.isFinite(recAmountNum)) {
+      setMoneyError(_t('تحقق من الأرقام المدخلة', 'Check the numbers entered', 'Bitte die eingegebenen Zahlen prüfen'));
+      return;
+    }
     setMoneyError(null);
+    savingRef.current = true;
 
     const baseData = {
       name: name.trim(),
@@ -112,7 +157,9 @@ export const AddFinanceAccountModal: React.FC<AddFinanceAccountModalProps> = ({ 
       bankName: bankName.trim() || undefined,
       color,
       accountNumber: accountNumberLast4(accountNumber),
-      isActive
+      // Team14: the default cash account cannot be suspended — every
+      // default-routed payment lands there and would resurrect it.
+      isActive: existingAccount?.id === DEFAULT_FINANCE_ACCOUNT_ID ? true : isActive
     };
 
     // Review20 money I1: becoming eligible (reactivation, rate
@@ -520,11 +567,12 @@ export const AddFinanceAccountModal: React.FC<AddFinanceAccountModalProps> = ({ 
 
           {existingAccount && (
             <label className="flex items-center gap-3 p-3 bg-surface-hover/60 border border-surface-border rounded-xl cursor-pointer">
-              <input 
-                type="checkbox" 
-                checked={isActive} 
+              <input
+                type="checkbox"
+                checked={existingAccount.id === DEFAULT_FINANCE_ACCOUNT_ID ? true : isActive}
+                disabled={existingAccount.id === DEFAULT_FINANCE_ACCOUNT_ID}
                 onChange={e => setIsActive(e.target.checked)}
-                className="w-5 h-5 accent-primary rounded" 
+                className="w-5 h-5 accent-primary rounded"
               />
               <span className="text-xs font-bold text-text-main">{_t('الحساب نشط ويظهر في العمليات المالية', 'Active Account', 'Aktives Konto')}</span>
             </label>

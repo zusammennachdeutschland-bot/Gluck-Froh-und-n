@@ -5,7 +5,43 @@ import { Plus, ArrowDownLeft, ArrowUpRight, ArrowLeftRight, Landmark, Search, Fi
 import { AddFinanceTransactionModal } from './modals/AddFinanceTransactionModal';
 import { FinanceTransaction } from '../../types';
 import { inAppConfirm } from '../../shared/inAppDialog';
-import { transactionCurrency, resolveTransactionDisplayAmount, investmentCapitalEventAffectsMintedReturns } from '../../services/financeService';
+import { transactionCurrency, resolveTransactionDisplayAmount, investmentCapitalEventAffectsMintedReturns, sortTransactionsByDateDesc } from '../../services/financeService';
+
+// Review23 round21: variant stored tokens / flag spellings / boolean
+// money must read as canonical (boolean is not 1 EGP).
+const TOK35: Record<string, string> = { 'مدفوع': 'paid', 'معلق': 'pending', 'جزئي': 'partial', 'معفي': 'exempted', 'معفى': 'exempted', 'إعفاء': 'exemption', 'غير مدفوع': 'not_paid', 'مكتملة': 'completed', 'مكتمل': 'completed', 'ملغاة': 'cancelled', 'ملغية': 'cancelled', 'مجدولة': 'scheduled', 'جارية': 'in_progress', 'حاضر': 'present', 'غائب': 'absent', 'متأخر': 'late', 'أونلاين': 'online', 'اونلاين': 'online', 'حضوري': 'offline', 'محذوف': 'deleted', 'مؤرشف': 'archived', 'مصروف': 'expense', 'مصروفات': 'expense', 'دخل': 'income', 'تحويل': 'transfer', 'نقدي': 'cash', 'كاش': 'cash', 'بنك': 'bank', 'محفظة': 'wallet', 'استثمار': 'investment', 'شهري': 'monthly', 'أسبوعي': 'weekly', 'سنوي': 'yearly', 'يومي': 'daily', 'باقة': 'package', 'بالحصة': 'per_lesson', canceled: 'cancelled' };
+const normTok21 = (v: unknown): string => { const t = typeof v === 'string' ? v.trim().toLowerCase() : ''; return TOK35[t] || t; }; // R35 Arabic/synonym tokens
+const boolish21 = (v: unknown): boolean => v === true || v === 1
+  || (typeof v === 'string' && ['true', 'yes', 'on', 'y', '1', 'نعم'].includes(v.trim().toLowerCase()));
+const stamp21 = (v: unknown): boolean => (typeof v === 'number' && Number.isFinite(v) && v > 0)
+  || (typeof v === 'string' && v.trim() !== '' && !['0', 'false', 'null', 'no', 'لا'].includes(v.trim().toLowerCase()));
+// R32: ONE gone-row reading — raw/boolish .deleted alone hid live
+// deleted:'false' rows and let isDeleted/deletedAt/archivedAt/
+// Arabic-status tombstones bill, count and export.
+const isGone21 = (x: any): boolean => !!x && (boolish21(x.deleted) || boolish21(x.isDeleted)
+  || stamp21(x.deletedAt) || stamp21(x.archivedAt)
+  || ['deleted', 'archived', 'محذوف', 'مؤرشف'].includes(normTok21(x.status))
+  || boolish21(x.archived) || boolish21(x.isArchived));
+const isArchived21 = (x: any): boolean => !!x
+  && (['archived', 'مؤرشف'].includes(normTok21(x.status)) || boolish21(x.archived) || boolish21(x.isArchived) || stamp21(x.archivedAt));
+const isActive21 = (v: unknown): boolean =>
+  !(v === false || v === 0
+    || (typeof v === 'string' && ['false', 'no', 'off', 'n', '0'].includes(v.trim().toLowerCase())));
+const money21 = (v: unknown): number => {
+  // R32: Arabic-Indic/grouped/currency money is real; boolean is 0.
+  if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+  if (typeof v !== 'string') return 0;
+  const t = v.replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+    .replace(/٬/g, ',').replace(/٫/g, '.').replace(/[\s\u00a0\u202f]/g, '')
+    .replace(/(EGP|LE|جنيه|ج\.?م\.?)/gi, '');
+  if (!t) return 0;
+  const norm = /^[-+]?\d{1,3}(,\d{3})+(\.\d+)?$/.test(t) ? t.replace(/,/g, '')
+    : /^[-+]?\d+,\d{1,2}$/.test(t) ? t.replace(',', '.') : t.replace(/,/g, '');
+  const n = Number(norm);
+  return Number.isFinite(n) ? n : 0;
+};
+
 
 // N30 (third-pass 2026-12-07): system transactions carry a real marker
 // field (relatedInstallmentId / relatedRecurringId) instead of being
@@ -14,7 +50,7 @@ import { transactionCurrency, resolveTransactionDisplayAmount, investmentCapital
 // their schedules. The 'Recurring Contribution' note check stays for
 // legacy investment-contribution txs, which have no marker field.
 export const isManualFinanceTransaction = (tx: FinanceTransaction): boolean =>
-  !tx.relatedPaymentId && !tx.relatedInstallmentId && !tx.relatedRecurringId && !tx.investmentPeriodKey && tx.type !== 'investment_return' && tx.note !== 'Recurring Contribution';
+  !tx.relatedPaymentId && !tx.relatedInstallmentId && !tx.relatedRecurringId && !tx.investmentPeriodKey && normTok21(tx.type) !== 'investment_return' && String(tx.note || '').trim() !== 'Recurring Contribution';
 
 export const FinanceTransactions: React.FC = () => {
   const { _t, financeTransactions, financeAccounts, financeCategories, deleteFinanceTransaction } = useApp();
@@ -36,20 +72,25 @@ export const FinanceTransactions: React.FC = () => {
     return financeAccounts.find(a => a.id === id)?.name || _t('حساب محذوف', 'Deleted Account', 'Gelöschtes Konto');
   };
 
-  const filteredTxs = financeTransactions
-    .filter(tx => !tx.deleted)
+  // Team14: shared date sort (legacy rows without createdAt crashed
+  // the inline comparator) and search covers category, destination
+  // account and amount, not only note/source account.
+  const filteredTxs = sortTransactionsByDateDesc(financeTransactions
+    .filter(tx => !isGone21(tx))
     .filter(tx => {
-      if (filterType !== 'all' && tx.type !== filterType) return false;
+      if (filterType !== 'all' && normTok21(tx.type) !== normTok21(filterType)) return false;
       if (filterAccountId !== 'all' && tx.accountId !== filterAccountId && tx.toAccountId !== filterAccountId) return false;
       if (searchTerm.trim()) {
-        const query = searchTerm.toLowerCase();
-        const noteMatch = (tx.note || '').toLowerCase().includes(query);
-        const accMatch = getAccountName(tx.accountId).toLowerCase().includes(query);
-        return noteMatch || accMatch;
+        const query = searchTerm.trim().toLowerCase();
+        const categoryName = financeCategories.find(c => c.id === tx.categoryId)?.name || '';
+        return (tx.note || '').toLowerCase().includes(query)
+          || getAccountName(tx.accountId).toLowerCase().includes(query)
+          || (tx.toAccountId ? getAccountName(tx.toAccountId).toLowerCase().includes(query) : false)
+          || categoryName.toLowerCase().includes(query)
+          || String(Math.abs(money21(tx.amount))).includes(query);
       }
       return true;
-    })
-    .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime() || b.createdAt.localeCompare(a.createdAt));
+    }));
 
   return (
     <div className="space-y-3 pb-8 animate-in fade-in">
@@ -101,6 +142,8 @@ export const FinanceTransactions: React.FC = () => {
             <option value="income">{_t('دخل', 'Income', 'Einkommen')}</option>
             <option value="expense">{_t('مصروف', 'Expense', 'Ausgabe')}</option>
             <option value="transfer">{_t('تحويل', 'Transfer', 'Überweisung')}</option>
+            <option value="adjustment">{_t('تسوية', 'Adjustment', 'Anpassung')}</option>
+            <option value="investment_return">{_t('عائد استثمار', 'Investment Return', 'Rendite')}</option>
           </select>
           <select
             value={filterAccountId}
@@ -108,7 +151,7 @@ export const FinanceTransactions: React.FC = () => {
             className="h-11 px-2 bg-surface-hover border border-surface-border rounded-lg text-xs font-bold text-text-main outline-none focus-visible:ring-2 focus-visible:ring-primary max-w-[130px] cursor-pointer min-w-0"
           >
             <option value="all">{_t('كل الحسابات', 'All Accounts', 'Alle Konten')}</option>
-            {financeAccounts.filter(a => !a.deleted).map(acc => (
+            {financeAccounts.filter(a => !isGone21(a)).map(acc => (
               <option key={acc.id} value={acc.id}>{acc.name}</option>
             ))}
           </select>
@@ -127,8 +170,8 @@ export const FinanceTransactions: React.FC = () => {
             {filteredTxs.map(tx => {
               // Review17 #21: an adjustment keeps its own sign/color.
               const displayAmount = resolveTransactionDisplayAmount(tx);
-              const isPositive = tx.type !== 'transfer' && displayAmount > 0;
-              const isNegative = tx.type !== 'transfer' && displayAmount < 0;
+              const isPositive = normTok21(tx.type) !== 'transfer' && displayAmount > 0;
+              const isNegative = normTok21(tx.type) !== 'transfer' && displayAmount < 0;
               return (
               <div key={tx.id} className="p-2.5 sm:p-3 flex items-center justify-between hover:bg-surface-hover/30 transition-colors">
                 <div className="flex items-center gap-2.5 min-w-0">
@@ -142,13 +185,13 @@ export const FinanceTransactions: React.FC = () => {
                   <div className="min-w-0">
                     <h4 className="font-bold text-text-main text-xs truncate">
                       {tx.note || (
-                        tx.type === 'income' ? _t('إيداع / دخل', 'Income', 'Einkommen') :
-                        tx.type === 'expense' ? _t('سحب / مصروف', 'Expense', 'Ausgabe') :
+                        normTok21(tx.type) === 'income' ? _t('إيداع / دخل', 'Income', 'Einkommen') :
+                        normTok21(tx.type) === 'expense' ? _t('سحب / مصروف', 'Expense', 'Ausgabe') :
                         _t('تحويل حسابات', 'Transfer', 'Überweisung')
                       )}
                     </h4>
                     <p className="text-[10px] text-text-muted mt-0.5">
-                      {tx.type === 'transfer' 
+                      {normTok21(tx.type) === 'transfer' 
                         ? `${getAccountName(tx.accountId)} ➔ ${getAccountName(tx.toAccountId!)}`
                         : getAccountName(tx.accountId)}
                       {' • '}
@@ -223,7 +266,7 @@ export const FinanceTransactions: React.FC = () => {
       {editingTx && (
         <AddFinanceTransactionModal
           onClose={() => setEditingTx(null)}
-          type={editingTx.type as 'income' | 'expense' | 'transfer' | 'adjustment'}
+          type={(normTok21(editingTx.type) || 'expense') as 'income' | 'expense' | 'transfer' | 'adjustment'}
           editingTx={editingTx}
         />
       )}

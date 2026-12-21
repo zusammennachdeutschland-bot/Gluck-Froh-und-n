@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
 import { PaymentRecord, Student, Group, Lesson } from '../../types';
-import { getStudentCyclePricing, calculateDuePaymentCycles, DuePaymentCycle, applyAdvanceCreditCoverage, calculateEstimatedPastDate, getRealPricePerSession, isLessonBeforeStudentJoinedGroup, ESTIMATED_LESSON_DATE_MARKER, freshShareBundleSize, whatsappNoticeLessonCount, whatsappNoticeLessonDates } from '../../utils/paymentUtils';
+import { getStudentCyclePricing, calculateDuePaymentCycles, DuePaymentCycle, applyAdvanceCreditCoverage, calculateEstimatedPastDate, extractLessonLabelIsoDate, getRealPricePerSession, isLessonBeforeStudentJoinedGroup, ESTIMATED_LESSON_DATE_MARKER, freshShareBundleSize, whatsappNoticeLessonCount, whatsappNoticeLessonDates, isGrouplessPaidOnZeroLesson } from '../../utils/paymentUtils';
 import { computeStudentPaymentGains, resolveFinanceAccountId, resolveGroupDefaultFinanceAccountId } from '../../services/financeService';
 import { isLessonEffectivelyPaidForStudent } from '../../utils/lessonUtils';
 import { getAdvanceBadgeInfo, isDueCycleOverdue, selectUnpaidSingleLessons, summarizeDueCyclesForBanner } from '../../utils/moneyUi20261215';
@@ -22,6 +22,42 @@ import { AutoPaymentDetectionCard } from './AutoPaymentDetectionCard';
 import { saveToPhoneSubfolderAndRegister } from '../../services/downloadedFilesService';
 import { releaseDeferredSingleton } from '../../shared/deferredTabSwitch';
 
+// Review23 round21: variant stored tokens / flag spellings / boolean
+// money must read as canonical (boolean is not 1 EGP).
+const TOK35: Record<string, string> = { 'مدفوع': 'paid', 'معلق': 'pending', 'جزئي': 'partial', 'معفي': 'exempted', 'معفى': 'exempted', 'إعفاء': 'exemption', 'غير مدفوع': 'not_paid', 'مكتملة': 'completed', 'مكتمل': 'completed', 'ملغاة': 'cancelled', 'ملغية': 'cancelled', 'مجدولة': 'scheduled', 'جارية': 'in_progress', 'حاضر': 'present', 'غائب': 'absent', 'متأخر': 'late', 'أونلاين': 'online', 'اونلاين': 'online', 'حضوري': 'offline', 'محذوف': 'deleted', 'مؤرشف': 'archived', 'مصروف': 'expense', 'مصروفات': 'expense', 'دخل': 'income', 'تحويل': 'transfer', 'نقدي': 'cash', 'كاش': 'cash', 'بنك': 'bank', 'محفظة': 'wallet', 'استثمار': 'investment', 'شهري': 'monthly', 'أسبوعي': 'weekly', 'سنوي': 'yearly', 'يومي': 'daily', 'باقة': 'package', 'بالحصة': 'per_lesson', canceled: 'cancelled' };
+const normTok21 = (v: unknown): string => { const t = typeof v === 'string' ? v.trim().toLowerCase() : ''; return TOK35[t] || t; }; // R35 Arabic/synonym tokens
+const boolish21 = (v: unknown): boolean => v === true || v === 1
+  || (typeof v === 'string' && ['true', 'yes', 'on', 'y', '1', 'نعم'].includes(v.trim().toLowerCase()));
+const stamp21 = (v: unknown): boolean => (typeof v === 'number' && Number.isFinite(v) && v > 0)
+  || (typeof v === 'string' && v.trim() !== '' && !['0', 'false', 'null', 'no', 'لا'].includes(v.trim().toLowerCase()));
+// R32: ONE gone-row reading — raw/boolish .deleted alone hid live
+// deleted:'false' rows and let isDeleted/deletedAt/archivedAt/
+// Arabic-status tombstones bill, count and export.
+const isGone21 = (x: any): boolean => !!x && (boolish21(x.deleted) || boolish21(x.isDeleted)
+  || stamp21(x.deletedAt) || stamp21(x.archivedAt)
+  || ['deleted', 'archived', 'محذوف', 'مؤرشف'].includes(normTok21(x.status))
+  || boolish21(x.archived) || boolish21(x.isArchived));
+const isArchived21 = (x: any): boolean => !!x
+  && (['archived', 'مؤرشف'].includes(normTok21(x.status)) || boolish21(x.archived) || boolish21(x.isArchived) || stamp21(x.archivedAt));
+const isActive21 = (v: unknown): boolean =>
+  !(v === false || v === 0
+    || (typeof v === 'string' && ['false', 'no', 'off', 'n', '0'].includes(v.trim().toLowerCase())));
+const money21 = (v: unknown): number => {
+  // R32: Arabic-Indic/grouped/currency money is real; boolean is 0.
+  if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+  if (typeof v !== 'string') return 0;
+  const t = v.replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+    .replace(/٬/g, ',').replace(/٫/g, '.').replace(/[\s\u00a0\u202f]/g, '')
+    .replace(/(EGP|LE|جنيه|ج\.?م\.?)/gi, '');
+  if (!t) return 0;
+  const norm = /^[-+]?\d{1,3}(,\d{3})+(\.\d+)?$/.test(t) ? t.replace(/,/g, '')
+    : /^[-+]?\d+,\d{1,2}$/.test(t) ? t.replace(',', '.') : t.replace(/,/g, '');
+  const n = Number(norm);
+  return Number.isFinite(n) ? n : 0;
+};
+
+
 export const FinanceStudentPayments: React.FC = () => {
   const { 
     students, groups, lessons, payments, profile, 
@@ -33,11 +69,11 @@ export const FinanceStudentPayments: React.FC = () => {
 
   const [selectedGroupForProfile, setSelectedGroupForProfile] = useState<Group | null>(null);
   const openStudentGroup = (studentId?: string, groupId?: string, groupName?: string) => {
-    const foundGrp = groups.find(g => 
-      (groupId && g.id === groupId) || 
+    const foundGrp = groups.find(g => g && !isGone21(g) && !isArchived21(g) && (
+      (groupId && g.id === groupId) ||
       (studentId && g.students?.includes(studentId)) ||
       (groupName && g.name === groupName)
-    );
+    ));
     if (foundGrp) {
       setSelectedGroupForProfile(foundGrp);
     }
@@ -51,9 +87,9 @@ export const FinanceStudentPayments: React.FC = () => {
   // student so the payment itself is on screen.
   useEffect(() => {
     if (globalSearchTarget?.kind !== 'payment') return;
-    const payment = payments.find((pay) => pay.id === globalSearchTarget.id && !pay.deleted);
+    const payment = payments.find((pay) => pay.id === globalSearchTarget.id && !isGone21(pay));
     if (payment) {
-      setActiveTab(payment.status === 'paid' ? 'history' : payment.status === 'partial' ? 'in_progress' : 'cycles');
+      setActiveTab(normTok21(payment.status) === 'paid' ? 'history' : normTok21(payment.status) === 'partial' ? 'in_progress' : 'cycles');
       setSelectedGroupId('all');
       setHistoryAccountId('all');
       setSearchTerm(payment.studentName || payment.groupName || '');
@@ -115,7 +151,7 @@ export const FinanceStudentPayments: React.FC = () => {
       // N9-F3: default to the DEFAULT cash account (M22), never the first
       // account in the list — the first live account may be a bank or
       // investment account, and cycle payments would land there.
-      if (financeAccounts.some(a => !a.deleted)) {
+      if (financeAccounts.some(a => !isGone21(a))) {
         setSelectedAccountId(resolveFinanceAccountId(undefined, financeAccounts));
       }
     }
@@ -123,14 +159,19 @@ export const FinanceStudentPayments: React.FC = () => {
 
   // Helper to determine the target account for a cycle or lesson card
   const getCardAccountId = (itemId: string, groupId?: string) => {
-    if (cardAccountMap[itemId]) return cardAccountMap[itemId];
+    // Round21: a card/selected account that was since deleted or
+    // suspended must not receive the money invisibly (the select
+    // lists live accounts only, so it displayed one and booked another).
+    const liveAccount = (id?: string) => !!id
+      && financeAccounts.some(a => a.id === id && !isGone21(a) && isActive21(a.isActive));
+    if (liveAccount(cardAccountMap[itemId])) return cardAccountMap[itemId];
     if (groupId) {
       const grp = groups.find(g => g.id === groupId);
       // Review20 money F1: a suspended group default must not be the
       // card's account (the select lists live accounts only, so it
       // displayed one account and booked another).
       if (grp?.defaultFinanceAccountId
-        && financeAccounts.some(a => a.id === grp.defaultFinanceAccountId && !a.deleted && a.isActive !== false)) {
+        && financeAccounts.some(a => a.id === grp.defaultFinanceAccountId && !isGone21(a) && isActive21(a.isActive))) {
         return grp.defaultFinanceAccountId;
       }
       if (grp?.defaultFinanceAccountId) {
@@ -139,7 +180,7 @@ export const FinanceStudentPayments: React.FC = () => {
     }
     // N9-F3: no explicit selection/group default → the DEFAULT cash
     // account (M22), never the first account in the list.
-    return selectedAccountId || resolveFinanceAccountId(undefined, financeAccounts);
+    return liveAccount(selectedAccountId) ? selectedAccountId : resolveFinanceAccountId(undefined, financeAccounts);
   };
 
   // Gains Summary Modal State
@@ -170,35 +211,39 @@ export const FinanceStudentPayments: React.FC = () => {
   const todayStr = formatLocalDate();
 
   // Helper to format YYYY-MM-DD -> DD/MM/YYYY
+  // Review23 round3: variant stored dates mangled ("21-12-2026" ->
+  // "2026/12/21", zoned ISO -> "21T23:30:00.000Z/12/2026").
   const formatDateDisplay = (dateStr: string) => {
     if (!dateStr) return '';
-    const parts = dateStr.split('-');
-    if (parts.length === 3) {
-      return `${parts[2]}/${parts[1]}/${parts[0]}`;
-    }
-    return dateStr;
+    const iso = normalizeDateToISO(String(dateStr));
+    if (!iso) return dateStr;
+    const parts = iso.split('-');
+    return `${parts[2]}/${parts[1]}/${parts[0]}`;
   };
 
   // Helper to extract clean date DD/MM/YYYY
   const extractCleanDate = (dateInput?: string | string[]) => {
     const list = Array.isArray(dateInput) ? dateInput : (dateInput ? [dateInput] : []);
-    // Find the latest valid entry containing real date digits (DD/MM/YYYY or YYYY-MM-DD)
-    const validWithDigits = [...list].reverse().find(d => /\d{2}\/\d{2}\/\d{4}|\d{4}-\d{2}-\d{2}/.test(d));
+    // Find the latest valid entry containing real date digits.
+    // Review23 round3: DD.MM.YYYY / DD-MM-YYYY labels matched
+    // nothing and the card showed TODAY as the cycle date.
+    // Review23 round4: Arabic-Indic digit labels extracted nothing.
+    const dateIn = (d: string) => extractLessonLabelIsoDate(d);
+    const validWithDigits = [...list].reverse().find(d => dateIn(d));
     if (validWithDigits) {
       // R1-21: an estimated date keeps its marker — never show it as a
       // bare real date on the cycle card.
       const estimatedSuffix = validWithDigits.includes(ESTIMATED_LESSON_DATE_MARKER) ? ESTIMATED_LESSON_DATE_MARKER : '';
-      const match = validWithDigits.match(/\d{2}\/\d{2}\/\d{4}/);
-      if (match) return match[0] + estimatedSuffix;
-      const isoMatch = validWithDigits.match(/\d{4}-\d{2}-\d{2}/);
-      if (isoMatch) return formatDateDisplay(isoMatch[0]) + estimatedSuffix;
+      return formatDateDisplay(dateIn(validWithDigits)) + estimatedSuffix;
     }
     return formatDateDisplay(todayStr);
   };
 
   const formatLessonDateChip = (dateStr: string, baseDueDate?: string, bundleSize: number = 4) => {
     if (!dateStr) return '';
-    if (/\d{2}\/\d{2}\/\d{4}/.test(dateStr)) {
+    // Review23 round3: a real DD.MM.YYYY/ISO label was replaced by
+    // an estimated walk-back date (sanitizePaymentLessonDates twin).
+    if (extractLessonLabelIsoDate(dateStr)) { // round4: incl. Arabic digits
       return dateStr;
     }
     const match = dateStr.match(/Session (\d+)\/(\d+)/i);
@@ -215,18 +260,20 @@ export const FinanceStudentPayments: React.FC = () => {
 
   const handleSingleLessonWhatsApp = (lesson: Lesson) => {
     // P7: never send a payment notice for a cancelled lesson.
-    if (lesson.status === 'cancelled') return;
+    if (normTok21(lesson.status) === 'cancelled') return;
     const student = students.find(s => Boolean(lesson.studentId) && s.id === lesson.studentId);
+    if (student && (isGone21(student) || isArchived21(student))) return; // archived = does not exist
     const phone = student?.parentPhone || student?.studentPhone || '';
     // X-P1-7 (extended P2-3, re-review 2026-12-01): never ask a parent for
     // an invented amount. A lesson with no recorded price blocks here,
     // like marking it paid does (BUG-09) — and a price of 0 IS "no price",
     // so it blocks too instead of sending a "0 جنيه" notice.
-    if (lesson.amountDue === undefined || lesson.amountDue === null || lesson.amountDue <= 0) {
+    if (money21(lesson.amountDue) <= 0) {
       triggerToast(_t('لا يوجد سعر مسجّل لهذه الحصة — أدخل السعر قبل إرسال إشعار الدفع', 'This lesson has no price recorded — enter its price before sending a payment notice', 'Für diese Stunde ist kein Preis hinterlegt – bitte zuerst den Preis eintragen.'));
       return;
     }
-    const due = Math.max(0, lesson.amountDue - (lesson.amountPaid || 0));
+    const due = Math.max(0, money21(lesson.amountDue) - money21(lesson.amountPaid));
+    if (due <= 0) return; // already settled — no payment notice
     const dummyCycle: DuePaymentCycle = {
       id: `lesson_${lesson.id}`,
       studentId: lesson.studentId || student?.id || '',
@@ -278,9 +325,21 @@ export const FinanceStudentPayments: React.FC = () => {
     // S8-58 (eighth review): same live-record filters as the due cycles
     // (calculateDuePaymentCycles) — archived/deleted students, deleted
     // lessons and deleted payments never enter an in-progress cycle.
-    const activeStudents = students.filter(st => !st.deleted && st.status !== 'archived');
-    const activeLessons = lessons.filter(l => !l.deleted);
-    const activePayments = payments.filter(p => !p.deleted);
+    // Round21: duplicate rows (sync echo) billed the same student /
+    // lesson twice in-progress; first live row wins.
+    const dedupeById21 = <T extends { id?: string }>(rows: T[]): T[] => {
+      const seen = new Set<string>();
+      return rows.filter(r => {
+        const id = typeof r?.id === 'string' ? r.id.trim() : r?.id == null ? '' : String(r.id).trim(); // R32 padded dup
+        if (!id) return Boolean(r);
+        if (seen.has(id)) return false;
+        seen.add(id);
+        return true;
+      });
+    };
+    const activeStudents = dedupeById21(students.filter(st => st && !isGone21(st) && !isArchived21(st)));
+    const activeLessons = dedupeById21(lessons.filter(l => l && !isGone21(l)));
+    const activePayments = dedupeById21(payments.filter(p => p && !isGone21(p)));
 
     // Map studentId -> Set of billed lesson IDs for fast lookup
     const studentBilledLessons = new Map<string, Set<string>>();
@@ -293,11 +352,13 @@ export const FinanceStudentPayments: React.FC = () => {
       if (p.lessonDates && Array.isArray(p.lessonDates)) {
         p.lessonDates.forEach(dStr => {
           if (!dStr || typeof dStr !== 'string') return;
-          const match = dStr.match(/(\d{2}\/\d{2}\/\d{4}|\d{4}-\d{2}-\d{2})/);
-          if (match) {
-            const dateNormalized = normalizeDateToISO(match[1]);
-            const matchedLessons = activeLessons.filter(l => 
-              l.date === dateNormalized && 
+          // Review23 round4: slash-only regex missed DD.MM/DD-MM/
+          // Arabic-digit labels — billed lessons re-entered the
+          // in-progress cycle here while due cycles excluded them.
+          const dateNormalized = extractLessonLabelIsoDate(dStr);
+          if (dateNormalized) {
+            const matchedLessons = activeLessons.filter(l =>
+              normalizeDateToISO(l.date || '') === dateNormalized && 
               ((p.studentId && (l.studentId === p.studentId || l.studentName === p.studentName)) || (p.groupId && l.groupId === p.groupId))
             );
             matchedLessons.forEach(ml => {
@@ -321,6 +382,8 @@ export const FinanceStudentPayments: React.FC = () => {
     activeStudents.forEach(st => {
       // Find assigned group
       const grp = groups.find(g => g.id === st.groupId || (st.groupId && g.name && g.name.trim().toLowerCase() === st.groupId.trim().toLowerCase()));
+      // Archived/deleted group = does not exist: no in-progress cycle.
+      if (grp && (isGone21(grp) || isArchived21(grp))) return;
 
       // Determine cycle length (N) and package price (P) using canonical pricing utility
       const { cycleLength, amountDue } = getStudentCyclePricing(st, grp);
@@ -328,12 +391,15 @@ export const FinanceStudentPayments: React.FC = () => {
 
       // Collect all completed attended lessons for this student that have NOT been billed yet (neither paid nor unpaid)
       const stCompletedLessons = activeLessons.filter(l => {
-        if (l.status !== 'completed') return false;
+        if (normTok21(l.status) !== 'completed') return false;
         // Review19 #4: a future-dated "completed" lesson has not
         // happened — same exclusion as calculateDuePaymentCycles.
         const lessonIso = normalizeDateToISO(l.date || '');
         if (lessonIso && lessonIso > todayStr) return false;
-        if (l.paymentStatus === 'exempted') return false;
+        // A stale top-level 'exempted' stamp does not settle a student
+        // with an explicit unpaid entry (due-cycle parity below).
+        if (normTok21(l.paymentStatus) === 'exempted'
+          && isLessonEffectivelyPaidForStudent(l, st.id, { group: grp, hasPrice: amountDue > 0 })) return false;
         // S8-58: due-cycle matching — a group lesson belongs via its
         // group (or an explicit studentId inside that group); the NAME
         // only identifies a groupless 1:1 lesson with no studentId.
@@ -350,14 +416,16 @@ export const FinanceStudentPayments: React.FC = () => {
 
         // Attendance check
         const att = l.report?.studentAttendance?.[st.id] || l.report?.attendanceStatus || 'present';
-        if (att === 'absent') return false;
+        if (normTok21(att) === 'absent') return false;
 
         // Check if this lesson ID has already been billed
         if (billedIds.has(l.id)) return false;
 
         // Exclude effectively paid lessons (offline auto-paid / report-card
-        // paid), same rule as the due-cycles derivation.
-        if (isLessonEffectivelyPaidForStudent(l, st.id, { group: grp, hasPrice: amountDue > 0 })) return false;
+        // paid), same rule as the due-cycles derivation — except a
+        // groupless paid-on-0 stamp, which settles nothing.
+        if (!isGrouplessPaidOnZeroLesson(l, st.id)
+          && isLessonEffectivelyPaidForStudent(l, st.id, { group: grp, hasPrice: amountDue > 0 })) return false;
 
         return true;
       });
@@ -365,7 +433,7 @@ export const FinanceStudentPayments: React.FC = () => {
       // Sort chronologically
       stCompletedLessons.sort((a, b) => a.date.localeCompare(b.date));
 
-      const hasUnpaidRec = activePayments.some(p => p.studentId === st.id && p.status !== 'paid');
+      const hasUnpaidRec = activePayments.some(p => p.studentId === st.id && normTok21(p.status) !== 'paid');
 
       // Determine if we need to apply starting session number offset
       // Review19 #4: mirror calculateDuePaymentCycles — only a paid
@@ -375,11 +443,11 @@ export const FinanceStudentPayments: React.FC = () => {
       // as a due cycle AND a billable in-progress cycle (double bill).
       const prorateGroupId = grp?.id || st.groupId || '';
       const hasPaidPayments = activePayments.some(p =>
-        p.studentId === st.id && p.status === 'paid'
-        && p.paymentType !== 'advance_payment' && p.paymentType !== 'exemption'
-        && (Number(p.amountPaid) || 0) > 0
+        p.studentId === st.id && normTok21(p.status) === 'paid'
+        && normTok21(p.paymentType) !== 'advance_payment' && normTok21(p.paymentType) !== 'exemption'
+        && (money21(p.amountPaid)) > 0
         && (prorateGroupId ? p.groupId === prorateGroupId : !p.groupId));
-      const startSess = grp?.startingSessionNumber || 1;
+      const startSess = money21(grp?.startingSessionNumber) || 1;
       // Review 2026-12-14: cap the virtual offset inside the cycle
       // (same bound as calculateDuePaymentCycles) — a starting session
       // beyond the cycle length must not invent a whole extra cycle.
@@ -414,16 +482,16 @@ export const FinanceStudentPayments: React.FC = () => {
       const earliestBillableIso = normalizeDateToISO(billableLessons[0]?.date || '') || null;
       const findVirtualSlotDate = (sessionNum: number, beforeIso: string | null): string | null => {
         const matched = activeLessons.find(l => {
-          if (!l || (l as any).deleted || l.status !== 'completed') return false;
-          if (l.sessionNumber !== sessionNum) return false;
+          if (!l || isGone21(l) || normTok21(l.status) !== 'completed') return false; // R32
+          if (money21(l.sessionNumber) !== sessionNum) return false;
           const inScope = grp?.id || st.groupId
             ? l.groupId === (grp?.id || st.groupId)
             : (!l.groupId && l.studentId === st.id);
           if (!inScope) return false;
           if (billableLessonIds.has(l.id) || billedIds.has(l.id)) return false;
-          if (l.paymentStatus === 'exempted') return false;
+          if (normTok21(l.paymentStatus) === 'exempted') return false;
           const att = l.report?.studentAttendance?.[st.id] || l.report?.attendanceStatus || 'present';
-          if (att === 'absent') return false;
+          if (normTok21(att) === 'absent') return false;
           if (isLessonBeforeStudentJoinedGroup(l, st, grp?.id)) return false;
           const lessonIso = normalizeDateToISO(l.date || '') || '';
           if (!lessonIso || (latestBillableIso && lessonIso > latestBillableIso)) return false;
@@ -434,7 +502,7 @@ export const FinanceStudentPayments: React.FC = () => {
       };
 
       const totalCompletedCount = billableLessons.length + virtualOffset;
-      const maxCompletedSessionNum = Math.max(0, ...billableLessons.map(l => l.sessionNumber || 0));
+      const maxCompletedSessionNum = Math.max(0, ...billableLessons.map(l => money21(l.sessionNumber)));
       const reachedCycleBySessionNum = maxCompletedSessionNum > 0 && cycleLength > 1 && (maxCompletedSessionNum >= cycleLength || maxCompletedSessionNum % cycleLength === 0);
       const isCycleFinished = totalCompletedCount >= cycleLength || reachedCycleBySessionNum;
 
@@ -449,7 +517,7 @@ export const FinanceStudentPayments: React.FC = () => {
           );
         }
         billableLessons.forEach(l => {
-          lessonDates.push(`${formatDateDisplay(l.date)} (Session ${l.sessionNumber || 1}/${cycleLength})`);
+          lessonDates.push(`${formatDateDisplay(l.date)} (Session ${money21(l.sessionNumber) || 1}/${cycleLength})`);
         });
 
         // If teacher set session number higher, fill missing offline sessions
@@ -494,7 +562,7 @@ export const FinanceStudentPayments: React.FC = () => {
           lessonIds,
           // Review19 #11: real completed lessons only (no virtual slots).
           completedLessonDates: billableLessons.map(l =>
-            `${formatDateDisplay(l.date)} (Session ${l.sessionNumber || 1}/${cycleLength})`),
+            `${formatDateDisplay(l.date)} (Session ${money21(l.sessionNumber) || 1}/${cycleLength})`),
           status: 'not_yet',
           parentPhone: st.parentPhone || st.studentPhone || '',
         });
@@ -517,8 +585,16 @@ export const FinanceStudentPayments: React.FC = () => {
 
   // Paid Payment History
   const paidHistory = useMemo(() => {
+    const seenPaidIds = new Set<string>();
     return payments
-      .filter(p => p.status === 'paid' && !p.deleted) // Fix165-L: deleted paid must not reappear in History
+      .filter(p => {
+        if (!p || normTok21(p.status) !== 'paid' || isGone21(p)) return false; // Fix165-L
+        if (p.id) {
+          if (seenPaidIds.has(p.id)) return false; // round21 duplicate row once
+          seenPaidIds.add(p.id);
+        }
+        return true;
+      })
       .filter(p => {
         const sTerm = normalizeSearchText(searchTerm); // Fix165-L
         const matchesSearch = !sTerm ||
@@ -527,7 +603,7 @@ export const FinanceStudentPayments: React.FC = () => {
         const matchesGroup = selectedGroupId === 'all' || p.groupId === selectedGroupId;
         return matchesSearch && matchesGroup;
       })
-      .sort((a, b) => (b.paidDate || b.dueDate || '').localeCompare(a.paidDate || a.dueDate || ''));
+      .sort((a, b) => (normalizeDateToISO(String(b.paidDate || b.dueDate || '')) || '').localeCompare(normalizeDateToISO(String(a.paidDate || a.dueDate || '')) || ''));
   }, [payments, searchTerm, selectedGroupId]);
 
   // Total Due Calculation (item.amountDue from calculateDuePaymentCycles already reflects net remaining due after paid & discount).
@@ -645,7 +721,7 @@ export const FinanceStudentPayments: React.FC = () => {
         const res = await handleMarkPaid(item);
         if (res.ok) {
           succeeded += 1;
-          succeededTotal += item.amountDue || 0;
+          succeededTotal += money21(item.amountDue);
         } else {
           failed += 1;
         }
@@ -682,7 +758,7 @@ export const FinanceStudentPayments: React.FC = () => {
       triggerToast(_t('لا يمكن تعليم هذه الدورة مدفوعة — سعر بعض حصصها غير معروف والمبلغ المعروض ناقص. سجّل السعر أولاً.', 'Cannot mark this cycle paid — some lesson fees are unknown and the shown amount is incomplete. Record the price first.', 'Dieser Zyklus kann nicht bezahlt werden – einige Preise sind unbekannt und der Betrag ist unvollständig.'));
       return Promise.resolve({ ok: false, error: 'pricing-review' });
     }
-    if ((item.amountDue ?? 0) <= 0) {
+    if (money21(item.amountDue) <= 0) {
       triggerToast(_t('لا يمكن تعليم الدورة مدفوعة — لا يوجد سعر مسجّل لها. أدخل السعر أولاً.', 'Cannot mark this cycle paid — it has no price recorded. Enter the price first.', 'Dieser Zyklus kann nicht als bezahlt markiert werden – es ist kein Preis hinterlegt. Bitte zuerst den Preis eintragen.'));
       return Promise.resolve({ ok: false, error: 'no-price' });
     }
@@ -694,8 +770,8 @@ export const FinanceStudentPayments: React.FC = () => {
       studentName: item.studentName,
       groupId: item.groupId,
       groupName: item.groupName,
-      amountDue: item.amountDue,
-      amountPaid: item.amountDue,
+      amountDue: money21(item.amountDue),
+      amountPaid: money21(item.amountDue),
       lessonDates: item.lessonDates,
       lessonIds: item.lessonIds,
       existingPaymentRecordId: item.existingPaymentRecordId,
@@ -714,13 +790,15 @@ export const FinanceStudentPayments: React.FC = () => {
   // "no price", so it blocks too instead of marking paid for 0.
   const handleMarkSingleLessonPaid = (lesson: Lesson) => {
     // P7: a cancelled lesson is never payable.
-    if (lesson.status === 'cancelled') return;
-    if (lesson.amountDue === undefined || lesson.amountDue === null || lesson.amountDue <= 0) {
+    if (normTok21(lesson.status) === 'cancelled') return;
+    if (money21(lesson.amountDue) <= 0) {
       triggerToast(_t('لا يوجد سعر مسجّل لهذه الحصة — أدخل السعر قبل تعليمها مدفوعة', 'This lesson has no price recorded — enter its price before marking it paid', 'Für diese Stunde ist kein Preis hinterlegt – bitte zuerst den Preis eintragen.'));
       return;
     }
+    const owner = students.find(s => Boolean(lesson.studentId) && s.id === lesson.studentId);
+    if (owner && (isGone21(owner) || isArchived21(owner))) return;
     const targetAccId = getCardAccountId(`lesson_${lesson.id}`, lesson.groupId);
-    const due = lesson.amountDue;
+    const due = money21(lesson.amountDue);
     updateLessonPaymentStatus(lesson.id, 'paid', due, targetAccId);
     /* confetti removed */
   };
@@ -731,7 +809,7 @@ export const FinanceStudentPayments: React.FC = () => {
       studentName: item.studentName,
       groupId: item.groupId,
       groupName: item.groupName,
-      amountDue: item.amountDue,
+      amountDue: money21(item.amountDue),
       lessonDates: item.lessonDates,
       lessonIds: item.lessonIds,
       existingPaymentRecordId: item.existingPaymentRecordId,
@@ -741,7 +819,7 @@ export const FinanceStudentPayments: React.FC = () => {
 
   // Open Advance Payment Modal
   const openAdvanceModal = (targetStudentId?: string) => {
-    const activeSts = students.filter(s => !s.deleted && s.status !== 'archived');
+    const activeSts = students.filter(s => !isGone21(s) && !isArchived21(s));
     const stId = targetStudentId || (activeSts.length > 0 ? activeSts[0].id : '');
     setAdvanceStudentId(stId);
     setAdvanceLessonsCount(4);
@@ -785,8 +863,9 @@ export const FinanceStudentPayments: React.FC = () => {
     // S8-60: a zero/negative advance is not a payment — never confirm it.
     if (!(advanceCustomAmount > 0)) return;
     const targetStudent = students.find(s => s.id === advanceStudentId);
-    if (!targetStudent) return;
+    if (!targetStudent || isGone21(targetStudent) || isArchived21(targetStudent)) return;
     const grp = groups.find(g => g.id === targetStudent.groupId);
+    if (grp && (isGone21(grp) || isArchived21(grp))) return;
 
     recordAdvancePayment({
       studentId: targetStudent.id,
@@ -795,7 +874,7 @@ export const FinanceStudentPayments: React.FC = () => {
       groupName: grp?.name || 'مجموعة عامة',
       numberOfLessons: advanceLessonsCount,
       amount: advanceCustomAmount,
-      accountId: advanceAccountId || selectedAccountId,
+      accountId: resolveFinanceAccountId(advanceAccountId || selectedAccountId, financeAccounts),
       notes: advanceNotes
     });
 
@@ -859,16 +938,16 @@ export const FinanceStudentPayments: React.FC = () => {
 
     if (lang === 'en') {
       const enG = getTimeBasedGreeting('en', { recipientName: 'Dear Parent' });
-      return `${enG}\n\nNotice of ${isSingle ? 'Lesson Payment Due' : 'Course Cycle Completion & Payment Due'} 📚\n\nStudent: ${studentDisplayName}\n${item.groupName ? `Group: ${item.groupName}${recTagEn}\n` : ''}Amount Due: ${item.amountDue} ${currency} (${noticeLessonCount} lesson${noticeLessonCount > 1 ? 's' : ''})\n\nCompleted Lesson Dates:\n${datesFormatted}\n\nThank you for your cooperation!`;
+      return `${enG}\n\nNotice of ${isSingle ? 'Lesson Payment Due' : 'Course Cycle Completion & Payment Due'} 📚\n\nStudent: ${studentDisplayName}\n${item.groupName ? `Group: ${item.groupName}${recTagEn}\n` : ''}Amount Due: ${money21(item.amountDue)} ${currency} (${noticeLessonCount} lesson${noticeLessonCount > 1 ? 's' : ''})\n\nCompleted Lesson Dates:\n${datesFormatted}\n\nThank you for your cooperation!`;
     }
 
     if (lang === 'de') {
       const deG = getTimeBasedGreeting('de', { recipientName: 'Sehr geehrte Eltern' });
-      return `${deG}\n\nBenachrichtigung über ${isSingle ? 'Lektionsfälligkeit' : 'Kurssitzungsabschluss & Fälligkeit'} 📚\n\nSchüler/in: ${studentDisplayName}\n${item.groupName ? `Gruppe: ${item.groupName}${recTagDe}\n` : ''}Fälliger Betrag: ${item.amountDue} ${currency} (${noticeLessonCount} Lektion${noticeLessonCount > 1 ? 'en' : ''})\n\nAbgeschlossene Termine:\n${datesFormatted}\n\nVielen Dank für Ihre Zusammenarbeit!`;
+      return `${deG}\n\nBenachrichtigung über ${isSingle ? 'Lektionsfälligkeit' : 'Kurssitzungsabschluss & Fälligkeit'} 📚\n\nSchüler/in: ${studentDisplayName}\n${item.groupName ? `Gruppe: ${item.groupName}${recTagDe}\n` : ''}Fälliger Betrag: ${money21(item.amountDue)} ${currency} (${noticeLessonCount} Lektion${noticeLessonCount > 1 ? 'en' : ''})\n\nAbgeschlossene Termine:\n${datesFormatted}\n\nVielen Dank für Ihre Zusammenarbeit!`;
     }
 
     const arG = getTimeBasedGreeting('ar', { style: 'egyptian' });
-    return `${arG}\n\nإشعار ${isSingle ? 'استحقاق سداد الحصة الدراسية' : 'اكتمال الدورة الدراسية واستحقاق السداد'} 📚\n\nالطالب/ة: ${studentDisplayName}\n${item.groupName ? `المجموعة: ${item.groupName}${recTagAr}\n` : ''}المبلغ المستحق: ${item.amountDue} ${currency} (${noticeLessonCount > 1 ? `عدد ${noticeLessonCount} حصص` : 'حصة واحدة'})\n\nتاريخ الحصص المكتملة:\n${datesFormatted}\n\nشاكرين ومقدرين حسن تعاونكم معنا للتسديد.`;
+    return `${arG}\n\nإشعار ${isSingle ? 'استحقاق سداد الحصة الدراسية' : 'اكتمال الدورة الدراسية واستحقاق السداد'} 📚\n\nالطالب/ة: ${studentDisplayName}\n${item.groupName ? `المجموعة: ${item.groupName}${recTagAr}\n` : ''}المبلغ المستحق: ${money21(item.amountDue)} ${currency} (${noticeLessonCount > 1 ? `عدد ${noticeLessonCount} حصص` : 'حصة واحدة'})\n\nتاريخ الحصص المكتملة:\n${datesFormatted}\n\nشاكرين ومقدرين حسن تعاونكم معنا للتسديد.`;
   };
 
   const handleCopyMessage = async (msg: string) => {
@@ -1009,7 +1088,7 @@ export const FinanceStudentPayments: React.FC = () => {
             title={_t('تصفية حسب المجموعة', 'Filter by group', 'Nach Gruppe filtern')}
           >
             <option value="all">{_t('كل المجموعات', 'All Groups', 'Alle')}</option>
-            {groups.map((g) => (
+            {groups.filter(g => g && !isGone21(g) && !isArchived21(g)).map((g) => (
               <option key={g.id} value={g.id}>
                 {g.name}
               </option>
@@ -1026,9 +1105,9 @@ export const FinanceStudentPayments: React.FC = () => {
             title={_t('تصفية حسب الخزينة', 'Filter by account', 'Nach Konto filtern')}
           >
             <option value="all">{_t('كل الحسابات', 'All Accounts', 'Alle Konten')}</option>
-            {financeAccounts.filter((a) => !a.deleted && a.isActive !== false).map((acc) => (
+            {financeAccounts.filter((a) => !isGone21(a) && isActive21(a.isActive)).map((acc) => (
               <option key={acc.id} value={acc.id}>
-                {acc.type === 'cash' ? '💵 ' : acc.type === 'wallet' ? '📱 ' : acc.type === 'bank' ? '🏦 ' : '💳 '}
+                {normTok21(acc.type) === 'cash' ? '💵 ' : normTok21(acc.type) === 'wallet' ? '📱 ' : normTok21(acc.type) === 'bank' ? '🏦 ' : '💳 '}
                 {acc.name}
               </option>
             ))}
@@ -1041,9 +1120,9 @@ export const FinanceStudentPayments: React.FC = () => {
               className="h-11 px-1.5 bg-background border border-surface-border rounded-lg text-[11px] font-bold text-text-main focus:outline-none focus:ring-1 focus:ring-primary cursor-pointer max-w-[90px] xs:max-w-[115px] sm:max-w-[150px] truncate"
               title={_t('الحساب الافتراضي للتحصيل', 'Default collection account', 'Standard-Konto')}
             >
-              {financeAccounts.filter((a) => !a.deleted && a.isActive !== false).map((acc) => (
+              {financeAccounts.filter((a) => !isGone21(a) && isActive21(a.isActive)).map((acc) => (
                 <option key={acc.id} value={acc.id}>
-                  {acc.type === 'cash' ? '💵 ' : acc.type === 'wallet' ? '📱 ' : acc.type === 'bank' ? '🏦 ' : '💳 '}
+                  {normTok21(acc.type) === 'cash' ? '💵 ' : normTok21(acc.type) === 'wallet' ? '📱 ' : normTok21(acc.type) === 'bank' ? '🏦 ' : '💳 '}
                   {acc.name}
                 </option>
               ))}
@@ -1164,7 +1243,7 @@ export const FinanceStudentPayments: React.FC = () => {
                       </div>
                       <div className="text-right shrink-0">
                         <span className="text-base sm:text-lg font-black text-primary font-mono leading-none">
-                          {item.amountDue}
+                          {money21(item.amountDue)}
                         </span>
                         <span className="text-[10.5px] font-bold text-text-muted ml-1">
                           {currency}
@@ -1193,9 +1272,9 @@ export const FinanceStudentPayments: React.FC = () => {
                               className="h-9 pl-1.5 pr-4 bg-surface-hover/80 hover:bg-surface-hover border border-surface-border rounded-lg text-[10.5px] font-bold text-text-muted hover:text-text-main appearance-none cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-primary transition-colors max-w-[130px] truncate"
                               title={_t('تغيير حساب الإيداع', 'Change deposit account', 'Konto ändern')}
                             >
-                              {financeAccounts.filter(a => !a.deleted && a.isActive !== false).map(acc => (
+                              {financeAccounts.filter(a => !isGone21(a) && isActive21(a.isActive)).map(acc => (
                                 <option key={acc.id} value={acc.id}>
-                                  {acc.type === 'cash' ? '💵' : acc.type === 'wallet' ? '📱' : acc.type === 'bank' ? '🏦' : '💳'} {acc.name}
+                                  {normTok21(acc.type) === 'cash' ? '💵' : normTok21(acc.type) === 'wallet' ? '📱' : normTok21(acc.type) === 'bank' ? '🏦' : '💳'} {acc.name}
                                 </option>
                               ))}
                             </select>
@@ -1329,8 +1408,8 @@ export const FinanceStudentPayments: React.FC = () => {
                 // X-P1-7: no recorded price → no invented 200; the card shows '—'
                 // (the due filter already keeps unpriced lessons out — this is
                 // defence in depth, so no path can render a made-up amount).
-                const due = typeof lesson.amountDue === 'number' ? lesson.amountDue : null;
-                const paid = lesson.amountPaid || 0;
+                const due = lesson.amountDue !== undefined && lesson.amountDue !== null && typeof lesson.amountDue !== 'boolean' && money21(lesson.amountDue) > 0 ? money21(lesson.amountDue) : null;
+                const paid = money21(lesson.amountPaid);
                 const remaining = due === null ? null : Math.max(0, due - paid);
                 const cardKey = `lesson_${lesson.id}`;
                 const targetAccountId = getCardAccountId(cardKey, lesson.groupId);
@@ -1396,9 +1475,9 @@ export const FinanceStudentPayments: React.FC = () => {
                               className="h-9 pl-1.5 pr-4 bg-surface-hover/80 hover:bg-surface-hover border border-surface-border rounded-lg text-[10.5px] font-bold text-text-muted hover:text-text-main appearance-none cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-primary transition-colors max-w-[130px] truncate"
                               title={_t('تغيير حساب الإيداع', 'Change deposit account', 'Konto ändern')}
                             >
-                              {financeAccounts.filter(a => !a.deleted && a.isActive !== false).map(acc => (
+                              {financeAccounts.filter(a => !isGone21(a) && isActive21(a.isActive)).map(acc => (
                                 <option key={acc.id} value={acc.id}>
-                                  {acc.type === 'cash' ? '💵' : acc.type === 'wallet' ? '📱' : acc.type === 'bank' ? '🏦' : '💳'} {acc.name}
+                                  {normTok21(acc.type) === 'cash' ? '💵' : normTok21(acc.type) === 'wallet' ? '📱' : normTok21(acc.type) === 'bank' ? '🏦' : '💳'} {acc.name}
                                 </option>
                               ))}
                             </select>
@@ -1542,7 +1621,7 @@ export const FinanceStudentPayments: React.FC = () => {
                       </div>
                       <div className="text-right shrink-0">
                         <span className="text-base sm:text-lg font-black text-primary font-mono leading-none">
-                          {item.amountDue}
+                          {money21(item.amountDue)}
                         </span>
                         <span className="text-[10.5px] font-bold text-text-muted ml-1">
                           {currency}
@@ -1574,7 +1653,7 @@ export const FinanceStudentPayments: React.FC = () => {
                       onClick={() => {
                         setProrateModalItem(item);
                         setProrateScope('existing');
-                        setCustomProrateAmount(item.amountDue);
+                        setCustomProrateAmount(money21(item.amountDue));
                         setProrateAccountId(getCardAccountId(item.id, item.groupId));
                       }}
                       className="w-full h-[42px] bg-primary-soft text-primary hover:bg-primary/20 active:scale-95 transition-all text-xs font-black rounded-xl border border-primary-border flex items-center justify-center gap-1.5 cursor-pointer"
@@ -1632,7 +1711,7 @@ export const FinanceStudentPayments: React.FC = () => {
                             {p.studentName}
                           </button>
                           <div className="flex items-center gap-1 min-w-0">
-                            {p.paymentType === 'advance_payment' && (
+                            {normTok21(p.paymentType) === 'advance_payment' && (
                               <span className="shrink-0 text-[10px] font-bold px-2 py-0.5 rounded-md bg-primary-soft text-primary border border-primary-border flex items-center gap-1">
                                 <Coins className="w-3 h-3 text-primary" />
                                 <span>{_t('سداد مقدم', 'Advance', 'Voraus')} ({p.bundleSize || 1} {_t('حصص', 'lessons', 'Lekt.')})</span>
@@ -1676,7 +1755,7 @@ export const FinanceStudentPayments: React.FC = () => {
                         </span>
                         <span className="text-sm font-black text-primary font-mono flex items-center gap-1">
                           <Check className="w-3.5 h-3.5 stroke-[3]" />
-                          <span>{p.amountPaid} {currency}</span>
+                          <span>{money21(p.amountPaid)} {currency}</span>
                         </span>
                       </div>
                     </div>
@@ -2015,7 +2094,7 @@ export const FinanceStudentPayments: React.FC = () => {
                         <div className="text-[10px] text-text-muted/70 mt-0.5">{p.groupName} • {p.paidDate || p.dueDate}</div>
                       </div>
                       <div className="font-black font-mono text-primary text-sm">
-                        +{p.amountPaid || 0} {currency}
+                        +{money21(p.amountPaid)} {currency}
                       </div>
                     </div>
                   ))
@@ -2091,9 +2170,9 @@ export const FinanceStudentPayments: React.FC = () => {
                     onChange={(e) => setProrateAccountId(e.target.value)}
                     className="w-full px-3 py-2.5 bg-background border border-surface-border rounded-xl text-xs font-bold text-text-main focus:outline-none focus:ring-2 focus:ring-primary cursor-pointer"
                   >
-                    {financeAccounts.filter(a => !a.deleted && a.isActive !== false).map(acc => (
+                    {financeAccounts.filter(a => !isGone21(a) && isActive21(a.isActive)).map(acc => (
                       <option key={acc.id} value={acc.id}>
-                        {acc.type === 'cash' ? '💵 ' : acc.type === 'wallet' ? '📱 ' : acc.type === 'bank' ? '🏦 ' : '💳 '}
+                        {normTok21(acc.type) === 'cash' ? '💵 ' : normTok21(acc.type) === 'wallet' ? '📱 ' : normTok21(acc.type) === 'bank' ? '🏦 ' : '💳 '}
                         {acc.name} ({acc.currentBalance.toLocaleString('en-US')} {acc.currency || currency})
                       </option>
                     ))}
@@ -2109,14 +2188,14 @@ export const FinanceStudentPayments: React.FC = () => {
                   type="button"
                   onClick={() => {
                     setProrateScope('existing');
-                    setCustomProrateAmount(prorateModalItem.amountDue);
+                    setCustomProrateAmount(money21(prorateModalItem.amountDue));
                   }}
                   className={`py-2 px-2 rounded-xl text-[11px] font-black border transition-all cursor-pointer ${prorateScope === 'existing' ? 'bg-primary text-white border-primary' : 'bg-surface-hover text-text-muted border-surface-border hover:text-text-main'}`}
                 >
                   {_t(
-                    `الحصص المنتهية فقط (${prorateModalItem.lessonIds.length} من ${prorateModalItem.cycleLength}) — ${prorateModalItem.amountDue} ${currency}`,
-                    `Lessons done only (${prorateModalItem.lessonIds.length} of ${prorateModalItem.cycleLength}) — ${prorateModalItem.amountDue} ${currency}`,
-                    `Nur erledigte Stunden (${prorateModalItem.lessonIds.length} von ${prorateModalItem.cycleLength}) — ${prorateModalItem.amountDue} ${currency}`
+                    `الحصص المنتهية فقط (${prorateModalItem.lessonIds.length} من ${prorateModalItem.cycleLength}) — ${money21(prorateModalItem.amountDue)} ${currency}`,
+                    `Lessons done only (${prorateModalItem.lessonIds.length} of ${prorateModalItem.cycleLength}) — ${money21(prorateModalItem.amountDue)} ${currency}`,
+                    `Nur erledigte Stunden (${prorateModalItem.lessonIds.length} von ${prorateModalItem.cycleLength}) — ${money21(prorateModalItem.amountDue)} ${currency}`
                   )}
                 </button>
                 <button
@@ -2125,15 +2204,15 @@ export const FinanceStudentPayments: React.FC = () => {
                     setProrateScope('whole');
                     setCustomProrateAmount(
                       prorateModalItem.originalAmountDue
-                      || Math.round(prorateModalItem.amountDue * prorateModalItem.cycleLength / Math.max(1, prorateModalItem.lessonIds.length))
+                      || Math.round(money21(prorateModalItem.amountDue) * money21(prorateModalItem.cycleLength) / Math.max(1, prorateModalItem.lessonIds.length))
                     );
                   }}
                   className={`py-2 px-2 rounded-xl text-[11px] font-black border transition-all cursor-pointer ${prorateScope === 'whole' ? 'bg-primary text-white border-primary' : 'bg-surface-hover text-text-muted border-surface-border hover:text-text-main'}`}
                 >
                   {_t(
-                    `الدورة كاملة (${prorateModalItem.cycleLength} حصص) — ${prorateModalItem.originalAmountDue || Math.round(prorateModalItem.amountDue * prorateModalItem.cycleLength / Math.max(1, prorateModalItem.lessonIds.length))} ${currency}`,
-                    `Whole cycle (${prorateModalItem.cycleLength} lessons) — ${prorateModalItem.originalAmountDue || Math.round(prorateModalItem.amountDue * prorateModalItem.cycleLength / Math.max(1, prorateModalItem.lessonIds.length))} ${currency}`,
-                    `Ganzer Zyklus (${prorateModalItem.cycleLength} Stunden) — ${prorateModalItem.originalAmountDue || Math.round(prorateModalItem.amountDue * prorateModalItem.cycleLength / Math.max(1, prorateModalItem.lessonIds.length))} ${currency}`
+                    `الدورة كاملة (${prorateModalItem.cycleLength} حصص) — ${money21(prorateModalItem.originalAmountDue) || Math.round(money21(prorateModalItem.amountDue) * money21(prorateModalItem.cycleLength) / Math.max(1, prorateModalItem.lessonIds.length))} ${currency}`,
+                    `Whole cycle (${prorateModalItem.cycleLength} lessons) — ${money21(prorateModalItem.originalAmountDue) || Math.round(money21(prorateModalItem.amountDue) * money21(prorateModalItem.cycleLength) / Math.max(1, prorateModalItem.lessonIds.length))} ${currency}`,
+                    `Ganzer Zyklus (${prorateModalItem.cycleLength} Stunden) — ${money21(prorateModalItem.originalAmountDue) || Math.round(money21(prorateModalItem.amountDue) * money21(prorateModalItem.cycleLength) / Math.max(1, prorateModalItem.lessonIds.length))} ${currency}`
                   )}
                 </button>
               </div>
@@ -2279,7 +2358,7 @@ export const FinanceStudentPayments: React.FC = () => {
                   onChange={(e) => handleSelectAdvanceStudent(e.target.value)}
                   className="w-full px-3 py-2 bg-background border border-surface-border rounded-xl text-xs font-bold text-text-main focus:outline-none focus:ring-2 focus:ring-primary cursor-pointer"
                 >
-                  {students.filter(s => !s.deleted && s.status !== 'archived').map(st => {
+                  {students.filter(s => !isGone21(s) && !isArchived21(s)).map(st => {
                     const grp = groups.find(g => g.id === st.groupId);
                     return (
                       <option key={st.id} value={st.id}>
@@ -2401,9 +2480,9 @@ export const FinanceStudentPayments: React.FC = () => {
                     onChange={(e) => setAdvanceAccountId(e.target.value)}
                     className="w-full px-3 py-2 bg-background border border-surface-border rounded-xl text-xs font-bold text-text-main focus:outline-none focus:ring-2 focus:ring-primary cursor-pointer"
                   >
-                    {financeAccounts.filter(a => !a.deleted && a.isActive !== false).map(acc => (
+                    {financeAccounts.filter(a => !isGone21(a) && isActive21(a.isActive)).map(acc => (
                       <option key={acc.id} value={acc.id}>
-                        {acc.type === 'cash' ? '💵 ' : acc.type === 'wallet' ? '📱 ' : acc.type === 'bank' ? '🏦 ' : '💳 '}
+                        {normTok21(acc.type) === 'cash' ? '💵 ' : normTok21(acc.type) === 'wallet' ? '📱 ' : normTok21(acc.type) === 'bank' ? '🏦 ' : '💳 '}
                         {acc.name} ({acc.currentBalance.toLocaleString('en-US')} {acc.currency || currency})
                       </option>
                     ))}
@@ -2513,7 +2592,7 @@ export const FinanceStudentPayments: React.FC = () => {
               <div className="flex justify-between items-center">
                 <span className="text-text-muted">{_t('المبلغ الذي سيتم إسقاطه:', 'Waived Amount:', 'Erlassener Betrag:')}</span>
                 <span className="font-black text-primary font-mono">
-                  {exemptModalCycle?.amountDue || exemptModalLesson?.amountDue || 0} {currency}
+                  {exemptModalCycle?.amountDue || money21(exemptModalLesson?.amountDue)} {currency}
                 </span>
               </div>
               {exemptModalCycle && exemptModalCycle.lessonDates.length > 0 && (

@@ -31,6 +31,10 @@ export const HOMEWORK_CACHE_STALE_AFTER_MS = 60_000;
  * HOMEWORK_CACHE_STALE_AFTER_MS. `lastRefreshMs = 0` (never synced) is stale.
  */
 export function isHomeworkCacheStale(lastRefreshMs: number, nowMs: number = Date.now()): boolean {
+  // Round16: NaN/Infinity/far-future stamps (clock skew, poisoned
+  // storage) made the cache "fresh" forever and suppressed every pull.
+  if (!Number.isFinite(lastRefreshMs) || !Number.isFinite(nowMs)) return true;
+  if (lastRefreshMs - nowMs > HOMEWORK_CACHE_STALE_AFTER_MS) return true;
   return nowMs - lastRefreshMs > HOMEWORK_CACHE_STALE_AFTER_MS;
 }
 
@@ -46,6 +50,8 @@ export function shouldPollHomeworkNow(
   documentHidden = false
 ): boolean {
   if (documentHidden) return false;
+  if (!Number.isFinite(lastRefreshMs) || !Number.isFinite(nowMs)) return true;
+  if (lastRefreshMs - nowMs > HOMEWORK_CACHE_STALE_AFTER_MS) return true;
   return nowMs - lastRefreshMs >= HOMEWORK_MODAL_POLL_MIN_STALE_MS;
 }
 

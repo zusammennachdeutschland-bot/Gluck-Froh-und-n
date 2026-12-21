@@ -3,6 +3,42 @@ import { Landmark, Banknote, Wallet, CreditCard, TrendingUp, Wifi, ArrowUpRight 
 import { FinanceAccount } from '../../types';
 import { investmentCapitalBase } from '../../services/financeService';
 
+// Review23 round21: variant stored tokens / flag spellings / boolean
+// money must read as canonical (boolean is not 1 EGP).
+const TOK35: Record<string, string> = { 'مدفوع': 'paid', 'معلق': 'pending', 'جزئي': 'partial', 'معفي': 'exempted', 'معفى': 'exempted', 'إعفاء': 'exemption', 'غير مدفوع': 'not_paid', 'مكتملة': 'completed', 'مكتمل': 'completed', 'ملغاة': 'cancelled', 'ملغية': 'cancelled', 'مجدولة': 'scheduled', 'جارية': 'in_progress', 'حاضر': 'present', 'غائب': 'absent', 'متأخر': 'late', 'أونلاين': 'online', 'اونلاين': 'online', 'حضوري': 'offline', 'محذوف': 'deleted', 'مؤرشف': 'archived', 'مصروف': 'expense', 'مصروفات': 'expense', 'دخل': 'income', 'تحويل': 'transfer', 'نقدي': 'cash', 'كاش': 'cash', 'بنك': 'bank', 'محفظة': 'wallet', 'استثمار': 'investment', 'شهري': 'monthly', 'أسبوعي': 'weekly', 'سنوي': 'yearly', 'يومي': 'daily', 'باقة': 'package', 'بالحصة': 'per_lesson', canceled: 'cancelled' };
+const normTok21 = (v: unknown): string => { const t = typeof v === 'string' ? v.trim().toLowerCase() : ''; return TOK35[t] || t; }; // R35 Arabic/synonym tokens
+const boolish21 = (v: unknown): boolean => v === true || v === 1
+  || (typeof v === 'string' && ['true', 'yes', 'on', 'y', '1', 'نعم'].includes(v.trim().toLowerCase()));
+const stamp21 = (v: unknown): boolean => (typeof v === 'number' && Number.isFinite(v) && v > 0)
+  || (typeof v === 'string' && v.trim() !== '' && !['0', 'false', 'null', 'no', 'لا'].includes(v.trim().toLowerCase()));
+// R32: ONE gone-row reading — raw/boolish .deleted alone hid live
+// deleted:'false' rows and let isDeleted/deletedAt/archivedAt/
+// Arabic-status tombstones bill, count and export.
+const isGone21 = (x: any): boolean => !!x && (boolish21(x.deleted) || boolish21(x.isDeleted)
+  || stamp21(x.deletedAt) || stamp21(x.archivedAt)
+  || ['deleted', 'archived', 'محذوف', 'مؤرشف'].includes(normTok21(x.status))
+  || boolish21(x.archived) || boolish21(x.isArchived));
+const isArchived21 = (x: any): boolean => !!x
+  && (['archived', 'مؤرشف'].includes(normTok21(x.status)) || boolish21(x.archived) || boolish21(x.isArchived) || stamp21(x.archivedAt));
+const isActive21 = (v: unknown): boolean =>
+  !(v === false || v === 0
+    || (typeof v === 'string' && ['false', 'no', 'off', 'n', '0'].includes(v.trim().toLowerCase())));
+const money21 = (v: unknown): number => {
+  // R32: Arabic-Indic/grouped/currency money is real; boolean is 0.
+  if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+  if (typeof v !== 'string') return 0;
+  const t = v.replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+    .replace(/٬/g, ',').replace(/٫/g, '.').replace(/[\s\u00a0\u202f]/g, '')
+    .replace(/(EGP|LE|جنيه|ج\.?م\.?)/gi, '');
+  if (!t) return 0;
+  const norm = /^[-+]?\d{1,3}(,\d{3})+(\.\d+)?$/.test(t) ? t.replace(/,/g, '')
+    : /^[-+]?\d+,\d{1,2}$/.test(t) ? t.replace(',', '.') : t.replace(/,/g, '');
+  const n = Number(norm);
+  return Number.isFinite(n) ? n : 0;
+};
+
+
 export interface CardTheme {
   id: string;
   name: string;
@@ -118,7 +154,7 @@ export const CARD_THEMES: Record<string, CardTheme> = {
 };
 
 export const getDefaultThemeForType = (type: FinanceAccount['type']): string => {
-  switch (type) {
+  switch (normTok21(type)) {
     case 'bank': return 'blue';
     case 'cash': return 'emerald';
     case 'wallet': return 'purple';
@@ -149,14 +185,14 @@ export const BankCard: React.FC<BankCardProps> = ({
   actionButtonLabel,
   onActionButtonClick
 }) => {
-  const themeKey = account.color && CARD_THEMES[account.color] 
-    ? account.color 
+  const themeKey = account.color && CARD_THEMES[normTok21(account.color)] 
+    ? normTok21(account.color) 
     : getDefaultThemeForType(account.type || 'cash');
   
   const theme = CARD_THEMES[themeKey] || CARD_THEMES.blue;
 
   const getTypeLabel = (type?: string) => {
-    switch (type) {
+    switch (normTok21(type)) {
       case 'bank': return 'DEBIT';
       case 'credit': return 'CREDIT';
       case 'wallet': return 'E-WALLET';
@@ -167,7 +203,7 @@ export const BankCard: React.FC<BankCardProps> = ({
   };
 
   const getTypeIcon = (type?: string) => {
-    switch (type) {
+    switch (normTok21(type)) {
       case 'bank': return <Landmark className="w-3.5 h-3.5" />;
       case 'cash': return <Banknote className="w-3.5 h-3.5" />;
       case 'wallet': return <Wallet className="w-3.5 h-3.5" />;
@@ -185,19 +221,19 @@ export const BankCard: React.FC<BankCardProps> = ({
     return `••••  ••••  ••••  ${last4}`;
   };
 
-  const isCredit = account.type === 'credit';
-  const isInvestment = account.type === 'investment';
-  const availableCredit = isCredit && account.creditLimit ? Math.max(0, account.creditLimit - (account.currentBalance || 0)) : null;
+  const isCredit = normTok21(account.type) === 'credit';
+  const isInvestment = normTok21(account.type) === 'investment';
+  const availableCredit = isCredit && money21(account.creditLimit) > 0 ? Math.max(0, money21(account.creditLimit) - money21(account.currentBalance)) : null;
 
   // Investment values
   // Review19 #2: a recorded capital of 0 is real — never fall back.
   const initialCapital = investmentCapitalBase(account);
-  const contributions = account.totalContributions || 0;
-  const returns = account.accumulatedReturns || 0;
+  const contributions = money21(account.totalContributions);
+  const returns = money21(account.accumulatedReturns);
   // Always prioritize authoritative currentBalance if defined, otherwise fallback to component sum
-  const totalValue = typeof account.currentBalance === 'number' 
-    ? account.currentBalance 
-    : (isInvestment ? (initialCapital + contributions + returns) : (account.initialBalance || 0));
+  const totalValue = account.currentBalance !== undefined && account.currentBalance !== null && typeof account.currentBalance !== 'boolean'
+    ? money21(account.currentBalance)
+    : (isInvestment ? (initialCapital + contributions + returns) : (money21(account.initialBalance)));
 
   return (
     <div

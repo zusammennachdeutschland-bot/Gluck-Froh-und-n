@@ -115,7 +115,7 @@ export const KidsTemplate: React.FC<TemplateProps> = ({ certificate }) => {
 
         <div className="flex flex-col items-center text-center min-w-[100px] sm:min-w-[140px]">
           <div className="h-7 sm:h-9 flex items-end justify-center px-2 pb-0.5 text-indigo-900">
-            <CertificateTeacherSignature name={teacherName} isRtl={isRtl} />
+            <CertificateTeacherSignature name={teacherName} isRtl={isRtl} signatureUrl={certificate.signatureUrl} />
           </div>
           <div className="w-28 sm:w-36 h-[2px] bg-indigo-300 my-1 rounded-full" />
           <span className={`text-[9px] sm:text-xs text-slate-500 uppercase ${isRtl ? 'tracking-normal font-bold' : 'font-bold'}`}>

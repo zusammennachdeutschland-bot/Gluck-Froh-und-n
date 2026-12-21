@@ -12,12 +12,50 @@ import { SyncHeaderButton } from '../sync/SyncHeaderButton';
 import { SyncCenterModal } from '../sync/SyncCenterModal';
 import { pairWithPeer } from '../../services/sync/syncClient';
 import { calculateDuePaymentCycles } from '../../utils/paymentUtils';
-import { formatLocalDate } from '../../utils/timeUtils';
+import { formatLocalDate, normalizeDateToISO } from '../../utils/timeUtils';
 import { TeacherCrestLogo } from '../../shared/components/TeacherCrestLogo';
 import { usePendingUpdateAlert } from '../../shared/appUpdateAlert';
 
 interface DesktopSidebarProps {
   onOpenSyncModal?: () => void;
+}
+
+// R32: raw .deleted/status/archived reads hid live deleted:'false'
+// rows and counted isDeleted/archivedAt/Arabic-status tombstones.
+const flag32 = (v: unknown): boolean => v === true || v === 1
+  || (typeof v === 'string' && ['true', 'yes', 'on', 'y', '1', 'نعم'].includes(v.trim().toLowerCase()));
+const stamp32 = (v: unknown): boolean => (typeof v === 'number' && Number.isFinite(v) && v > 0)
+  || (typeof v === 'string' && v.trim() !== '' && !['0', 'false', 'null', 'no', 'لا'].includes(v.trim().toLowerCase()));
+const isGone32 = (x: any): boolean => !!x && (flag32(x.deleted) || flag32(x.isDeleted)
+  || stamp32(x.deletedAt) || stamp32(x.archivedAt)
+  || ['deleted', 'archived', 'محذوف', 'مؤرشف'].includes(typeof x.status === 'string' ? x.status.trim().toLowerCase() : '')
+  || flag32(x.archived) || flag32(x.isArchived));
+const countLive32 = (rows: any[]): number => {
+  const seen = new Set<string>(); let count = 0;
+  for (const r of rows || []) {
+    if (!r || isGone32(r)) continue;
+    const id = typeof r.id === 'string' ? r.id.trim() : r.id == null ? '' : String(r.id).trim();
+    if (id) { if (seen.has(id)) continue; seen.add(id); }
+    count++;
+  }
+  return count;
+};
+
+// R35: badge counted ملغاة/archived/deleted/duplicates and missed
+// variant dates ('21/12/2026') via raw date/status compares.
+export function countScheduleBadgeLessons(lessons: any[], todayStr: string): number {
+  const today = normalizeDateToISO(todayStr) || todayStr;
+  const seen = new Set<string>(); let count = 0;
+  for (const l of lessons || []) {
+    if (!l || isGone32(l)) continue;
+    const status = typeof l.status === 'string' ? l.status.trim().toLowerCase() : '';
+    if (status === 'cancelled' || status === 'canceled' || status === 'ملغاة' || status === 'ملغية') continue;
+    if ((normalizeDateToISO(typeof l.date === 'string' ? l.date : '') || '') !== today) continue;
+    const id = typeof l.id === 'string' ? l.id.trim() : l.id == null ? '' : String(l.id).trim();
+    if (id) { if (seen.has(id)) continue; seen.add(id); }
+    count++;
+  }
+  return count;
 }
 
 export const ALL_NAV_IDS = [
@@ -156,8 +194,8 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
 
   const unreadCount = notifications.filter(n => !n.read).length;
   const deletedCount = recentlyDeleted.students.length + recentlyDeleted.groups.length + recentlyDeleted.lessons.length;
-  const activeStudentsCount = students.filter(s => s.status !== 'archived').length;
-  const activeGroupsCount = groups.filter(g => g.status !== 'archived').length;
+  const activeStudentsCount = countLive32(students); // R32
+  const activeGroupsCount = countLive32(groups); // R32
 
   // Memoized like BottomNav: full due-cycle computation on every
   // context render (toasts/sync/timers) stuttered the always-mounted
@@ -217,7 +255,9 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
     targetDeviceId: string,
     pairingPin: string
   ) => {
-    if (!syncState) return;
+    // Team21: a silent return resolved as success — the wizard
+    // showed "paired" and closed with nothing paired.
+    if (!syncState) throw new Error('Sync is not initialized yet. Reopen the app and try pairing again.');
     const localDevice = { deviceId: syncState.localDeviceId, deviceName: syncState.localDeviceName };
     const res = await pairWithPeer(targetDeviceId, pairingPin, localDevice);
     if (!res.ok || !res.peer) {
@@ -279,7 +319,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({ onOpenSyncModal 
 
   const navItemMap: Record<string, { label: string; icon: React.ElementType; badge: any; attention?: boolean }> = {
     home: { label: t('nav_home') || _t('الرئيسية', 'Home', 'Startseite'), icon: Home, badge: null },
-    schedule: { label: t('nav_schedule') || _t('المواعيد', 'Schedule', 'Termine'), icon: Calendar, badge: lessons.filter(l => l.date === formatLocalDate() && l.status !== 'cancelled').length || null },
+    schedule: { label: t('nav_schedule') || _t('المواعيد', 'Schedule', 'Termine'), icon: Calendar, badge: countScheduleBadgeLessons(lessons, formatLocalDate()) || null },
     students: { label: t('nav_students') || _t('الطلاب', 'Students', 'Schüler'), icon: Users, badge: `${activeStudentsCount}` },
     parentPortal: { label: _t('بوابة أولياء الأمور', 'Parent Portal', 'Elternportal'), icon: ShieldCheck, badge: null },
     payments: { label: t('nav_payments') || _t('المالية', 'Payments', 'Zahlungen'), icon: Wallet, badge: unreadDueCount > 0 ? `${unreadDueCount}` : null, attention: unreadDueCount > 0 },

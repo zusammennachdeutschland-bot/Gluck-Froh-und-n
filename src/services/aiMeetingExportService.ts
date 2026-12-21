@@ -15,9 +15,19 @@ import {
 import { formatLocalDate, normalizeDateToISO, parseLocalDate } from '../utils/timeUtils';
 import {
   DEFAULT_ZOOM_TIMEZONE,
+  normalizeModeToken,
   resolveActiveWeeklySessionForLesson,
   resolveActiveZoomLinkForLesson
 } from './zoomSessionStandardizer';
+
+// Round26: synced/imported status spellings (' Cancelled ', ' Archived ')
+// classify like the canonical token, as lessons-domain normToken does.
+// Round30: separator spellings ('needs-update', 'in progress') and US
+// 'canceled' canonicalize like backupEngine does for imported rows.
+const normStatusTok = (v: unknown): string => {
+  const t = typeof v === 'string' ? v.trim().toLowerCase().replace(/[\s-]+/g, '_').replace(/^_+|_+$/g, '') : '';
+  return t === 'canceled' ? 'cancelled' : t;
+};
 
 export interface AiExportedOriginalSchedule {
   weekday: string;
@@ -175,18 +185,18 @@ export function buildAllMeetingsExportForAi(params: BuildAiMeetingsExportParams)
   const hostEmail = nonEmptyOrNull(params.zoomHostEmail);
 
   const allGroups = Array.isArray(params.groups) ? params.groups : [];
-  const activeGroups = allGroups.filter((g) => g && !g.deleted && g.status !== 'archived');
+  const activeGroups = allGroups.filter((g) => g && !g.deleted && normStatusTok(g.status) !== 'archived' && (g as any).archived !== true); // Round10
   const groupsById = new Map<string, Group>(activeGroups.map((g) => [g.id, g]));
 
   const allLessons = Array.isArray(params.lessons) ? params.lessons : [];
   // Review20 fix26 #4: archived students are gone from the export —
   // filtering only deleted left archived names in every meeting.
   const allStudents = Array.isArray(params.students)
-    ? params.students.filter((s) => s && !s.deleted && s.status !== 'archived')
+    ? params.students.filter((s) => s && !s.deleted && normStatusTok(s.status) !== 'archived' && (s as any).archived !== true)
     : [];
   const inactiveStudentIds = new Set(
     (Array.isArray(params.students) ? params.students : [])
-      .filter((s) => s && (s.deleted || s.status === 'archived'))
+      .filter((s) => s && (s.deleted || normStatusTok(s.status) === 'archived' || (s as any).archived === true))
       .map((s) => s.id)
   );
   const weeklySessions = Array.isArray(params.groupWeeklySessions)
@@ -196,7 +206,7 @@ export function buildAllMeetingsExportForAi(params: BuildAiMeetingsExportParams)
   const recordsBySessionId = new Map<string, ZoomMeetingRecord>();
   const recordsByMeetingId = new Map<string, ZoomMeetingRecord>();
   for (const rec of zoomRecords) {
-    if (!rec || rec.status === 'deleted' || rec.status === 'replaced' || rec.status === 'superseded') continue;
+    if (!rec || normStatusTok(rec.status) === 'deleted' || normStatusTok(rec.status) === 'replaced' || normStatusTok(rec.status) === 'superseded') continue;
     if (rec.sessionId && !recordsBySessionId.has(rec.sessionId)) {
       recordsBySessionId.set(rec.sessionId, rec);
     }
@@ -252,12 +262,12 @@ export function buildAllMeetingsExportForAi(params: BuildAiMeetingsExportParams)
     if (lesson.groupId && lesson.groupId !== 'quick_group' && !groupsById.has(lesson.groupId)) {
       return false;
     }
-    if (!includeCancelled && lesson.status === 'cancelled') return false;
-    if (!includeCompleted && lesson.status === 'completed') return false;
+    if (!includeCancelled && normStatusTok(lesson.status) === 'cancelled') return false;
+    if (!includeCompleted && normStatusTok(lesson.status) === 'completed') return false;
 
     const grp = lesson.groupId ? groupsById.get(lesson.groupId) : undefined;
     const effectiveType: 'online' | 'offline' =
-      lesson.type === 'offline' || (!lesson.type && grp?.type === 'offline') ? 'offline' : 'online';
+      normalizeModeToken(lesson.type) === 'offline' || (!normalizeModeToken(lesson.type) && normalizeModeToken(grp?.type) === 'offline') ? 'offline' : 'online';
     if (!includeOffline && effectiveType === 'offline') return false;
 
     return true;
@@ -303,7 +313,7 @@ export function buildAllMeetingsExportForAi(params: BuildAiMeetingsExportParams)
     const isoDate = normalizeDateToISO(lesson.date) || lesson.date.trim();
     const grp = lesson.groupId ? groupsById.get(lesson.groupId) : undefined;
     const effectiveType: 'online' | 'offline' =
-      lesson.type === 'offline' || (!lesson.type && grp?.type === 'offline') ? 'offline' : 'online';
+      normalizeModeToken(lesson.type) === 'offline' || (!normalizeModeToken(lesson.type) && normalizeModeToken(grp?.type) === 'offline') ? 'offline' : 'online';
 
     const startTime = normalizeTimeHHMM(lesson.time);
     const rawDuration = Number(lesson.durationMinutes || grp?.lessonDurationMinutes || 0);

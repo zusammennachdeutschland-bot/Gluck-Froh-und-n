@@ -14,7 +14,7 @@
  * marking a cycle paid by hand. Amount 0 can never be confirmed.
  */
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DrillInPageShell } from '../../shared/components/DrillInPageShell';
 import {
   ScanSearch, Check, X, Trash2, AlertTriangle, ShieldCheck,
@@ -22,6 +22,8 @@ import {
 } from 'lucide-react';
 import type { FinanceAccount, Student } from '../../types';
 import { freshShareBundleSize, type DuePaymentCycle } from '../../utils/paymentUtils';
+import { normalizeDateToISO } from '../../utils/timeUtils';
+
 import {
   capacitorSmsReader,
   clearAllSenderMappings,
@@ -48,6 +50,41 @@ import {
   type SenderPaymentMapping,
 } from '../../services/autoPaymentDetectionService';
 
+// Review23 round21: variant stored tokens / flag spellings / boolean
+// money must read as canonical (boolean is not 1 EGP).
+const TOK35: Record<string, string> = { 'مدفوع': 'paid', 'معلق': 'pending', 'جزئي': 'partial', 'معفي': 'exempted', 'معفى': 'exempted', 'إعفاء': 'exemption', 'غير مدفوع': 'not_paid', 'مكتملة': 'completed', 'مكتمل': 'completed', 'ملغاة': 'cancelled', 'ملغية': 'cancelled', 'مجدولة': 'scheduled', 'جارية': 'in_progress', 'حاضر': 'present', 'غائب': 'absent', 'متأخر': 'late', 'أونلاين': 'online', 'اونلاين': 'online', 'حضوري': 'offline', 'محذوف': 'deleted', 'مؤرشف': 'archived', 'مصروف': 'expense', 'مصروفات': 'expense', 'دخل': 'income', 'تحويل': 'transfer', 'نقدي': 'cash', 'كاش': 'cash', 'بنك': 'bank', 'محفظة': 'wallet', 'استثمار': 'investment', 'شهري': 'monthly', 'أسبوعي': 'weekly', 'سنوي': 'yearly', 'يومي': 'daily', 'باقة': 'package', 'بالحصة': 'per_lesson', canceled: 'cancelled' };
+const normTok21 = (v: unknown): string => { const t = typeof v === 'string' ? v.trim().toLowerCase() : ''; return TOK35[t] || t; }; // R35 Arabic/synonym tokens
+const boolish21 = (v: unknown): boolean => v === true || v === 1
+  || (typeof v === 'string' && ['true', 'yes', 'on', 'y', '1', 'نعم'].includes(v.trim().toLowerCase()));
+const stamp21 = (v: unknown): boolean => (typeof v === 'number' && Number.isFinite(v) && v > 0)
+  || (typeof v === 'string' && v.trim() !== '' && !['0', 'false', 'null', 'no', 'لا'].includes(v.trim().toLowerCase()));
+// R32: ONE gone-row reading — raw/boolish .deleted alone hid live
+// deleted:'false' rows and let isDeleted/deletedAt/archivedAt/
+// Arabic-status tombstones bill, count and export.
+const isGone21 = (x: any): boolean => !!x && (boolish21(x.deleted) || boolish21(x.isDeleted)
+  || stamp21(x.deletedAt) || stamp21(x.archivedAt)
+  || ['deleted', 'archived', 'محذوف', 'مؤرشف'].includes(normTok21(x.status))
+  || boolish21(x.archived) || boolish21(x.isArchived));
+const isArchived21 = (x: any): boolean => !!x
+  && (['archived', 'مؤرشف'].includes(normTok21(x.status)) || boolish21(x.archived) || boolish21(x.isArchived) || stamp21(x.archivedAt));
+const isActive21 = (v: unknown): boolean =>
+  !(v === false || v === 0
+    || (typeof v === 'string' && ['false', 'no', 'off', 'n', '0'].includes(v.trim().toLowerCase())));
+const money21 = (v: unknown): number => {
+  // R32: Arabic-Indic/grouped/currency money is real; boolean is 0.
+  if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+  if (typeof v !== 'string') return 0;
+  const t = v.replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+    .replace(/٬/g, ',').replace(/٫/g, '.').replace(/[\s\u00a0\u202f]/g, '')
+    .replace(/(EGP|LE|جنيه|ج\.?م\.?)/gi, '');
+  if (!t) return 0;
+  const norm = /^[-+]?\d{1,3}(,\d{3})+(\.\d+)?$/.test(t) ? t.replace(/,/g, '')
+    : /^[-+]?\d+,\d{1,2}$/.test(t) ? t.replace(',', '.') : t.replace(/,/g, '');
+  const n = Number(norm);
+  return Number.isFinite(n) ? n : 0;
+};
+
 /**
  * Review18 #4: money from this transfer that was recorded vs still
  * unrecorded after a partial confirm (one cycle recorded, the next
@@ -58,9 +95,9 @@ export function partiallyRecordedRemaining(
   transfer: Pick<DetectedTransfer, 'amount' | 'recordedAllocations'>
 ): { recorded: number; remaining: number } {
   const recorded = Math.round(
-    (transfer.recordedAllocations || []).reduce((sum, r) => sum + (Number(r.amount) || 0), 0) * 100
+    (transfer.recordedAllocations || []).reduce((sum, r) => sum + (money21(r.amount)), 0) * 100
   ) / 100;
-  const remaining = Math.max(0, Math.round(((Number(transfer.amount) || 0) - recorded) * 100) / 100);
+  const remaining = Math.max(0, Math.round(((money21(transfer.amount)) - recorded) * 100) / 100);
   return { recorded, remaining };
 }
 
@@ -75,9 +112,16 @@ export function confirmableCyclesForDayFilter<T extends { id: string }>(
   visible: T[],
   day: string
 ): T[] {
-  if (!day) return selected;
+  const seen = new Set<string>();
+  const unique = (selected || []).filter((c) => {
+    if (!c?.id) return Boolean(c);
+    if (seen.has(c.id)) return false;
+    seen.add(c.id);
+    return true;
+  });
+  if (!day) return unique;
   const visibleIds = new Set((visible || []).map((c) => c.id));
-  return (selected || []).filter((c) => visibleIds.has(c.id));
+  return unique.filter((c) => visibleIds.has(c.id));
 }
 
 export interface AutoPaymentDetectionCardProps {
@@ -132,6 +176,11 @@ export const AutoPaymentDetectionCard: React.FC<AutoPaymentDetectionCardProps> =
   // second, warned tap — the first only arms it.
   const [dismissArmedRef, setDismissArmedRef] = useState<string | null>(null);
   const [confirmingRef, setConfirmingRef] = useState<string | null>(null);
+  // Team15: SYNCHRONOUS in-flight guard. The disabled button reads
+  // React state, which updates async — two rapid taps both entered
+  // handleConfirm before the re-render and recorded the transfer
+  // twice. This ref flips in the same tick as the first tap.
+  const recordingRef = useRef<Set<string>>(new Set());
   const [learningRef, setLearningRef] = useState<string | null>(null);
   // Per-card teacher choices (student + covered cycles), seeded from the suggestion.
   const [chosenStudent, setChosenStudent] = useState<Record<string, string>>({});
@@ -147,8 +196,8 @@ export const AutoPaymentDetectionCard: React.FC<AutoPaymentDetectionCardProps> =
   // account the card shows.
   const liveAccounts = useMemo(
     () => (financeAccounts || []).filter((a) =>
-      a && !a.deleted && a.isActive !== false
-      && (a.currency || 'EGP').toUpperCase() === 'EGP'),
+      a && !isGone21(a) && isActive21(a.isActive)
+      && String(a.currency || 'EGP').trim().toUpperCase() === 'EGP'),
     [financeAccounts]
   );
   const accountFor = (transfer: DetectedTransfer): string => {
@@ -160,7 +209,7 @@ export const AutoPaymentDetectionCard: React.FC<AutoPaymentDetectionCardProps> =
   };
 
   const activeStudents = useMemo(
-    () => (students || []).filter((s) => s && !s.deleted && s.status !== 'archived'),
+    () => (students || []).filter((s) => s && !isGone21(s) && !isArchived21(s)),
     [students]
   );
 
@@ -174,10 +223,10 @@ export const AutoPaymentDetectionCard: React.FC<AutoPaymentDetectionCardProps> =
   }, [reload]);
 
   const pending = useMemo(
-    () => detected.filter((d) => d.status === 'pending'),
+    () => detected.filter((d) => normTok21(d.status) === 'pending'),
     [detected]
   );
-  const unknownCount = pending.filter((d) => d.confidence === 'unknown').length;
+  const unknownCount = pending.filter((d) => normTok21(d.confidence) === 'unknown').length;
 
   const studentFor = (transfer: DetectedTransfer): string =>
     chosenStudent[transfer.id] ?? transfer.suggestedStudentId ?? '';
@@ -193,7 +242,7 @@ export const AutoPaymentDetectionCard: React.FC<AutoPaymentDetectionCardProps> =
   const coverageFor = (transfer: DetectedTransfer): CycleCoverage => {
     const studentId = studentFor(transfer);
     if (!studentId) return { kind: 'none', cycles: [], total: 0, leftover: 0 };
-    return findCycleCoverage(transfer.amount, familyCyclesFor(studentId));
+    return findCycleCoverage(money21(transfer.amount), familyCyclesFor(studentId));
   };
 
   /** Cycles the teacher picked for this transfer (default: the suggested coverage). */
@@ -214,7 +263,7 @@ export const AutoPaymentDetectionCard: React.FC<AutoPaymentDetectionCardProps> =
   };
 
   const selectedTotalFor = (transfer: DetectedTransfer): number =>
-    selectedCyclesFor(transfer).reduce((sum, c) => sum + (Number(c.amountDue) || 0), 0);
+    selectedCyclesFor(transfer).reduce((sum, c) => sum + (money21(c.amountDue)), 0);
 
   const handleScan = async () => {
     setScanning(true);
@@ -302,6 +351,16 @@ export const AutoPaymentDetectionCard: React.FC<AutoPaymentDetectionCardProps> =
   // cycle, the transfer amount split across them oldest first. If any
   // call fails, nothing is marked confirmed and the card stays pending.
   const handleConfirm = async (transfer: DetectedTransfer) => {
+    if (recordingRef.current.has(transfer.id)) return;
+    recordingRef.current.add(transfer.id);
+    try {
+      await confirmTransferOnce(transfer);
+    } finally {
+      recordingRef.current.delete(transfer.id);
+    }
+  };
+
+  const confirmTransferOnce = async (transfer: DetectedTransfer) => {
     const studentId = studentFor(transfer);
     // Review19 #3: confirm records only the selected cycles the day
     // filter currently SHOWS — never a hidden one.
@@ -335,7 +394,7 @@ export const AutoPaymentDetectionCard: React.FC<AutoPaymentDetectionCardProps> =
     }
     // Defence in depth: a 0 amount never records (ingest already rejects it).
     for (const cycle of selected) {
-      if (transfer.amount <= 0 || cycle.amountDue <= 0) return;
+      if (money21(transfer.amount) <= 0 || money21(cycle.amountDue) <= 0) return; // round21 boolean is no money
     }
     const student = activeStudents.find((s) => s.id === studentId);
     if (!student) return;
@@ -367,7 +426,7 @@ export const AutoPaymentDetectionCard: React.FC<AutoPaymentDetectionCardProps> =
     }
     const allocations = splitAmountAcrossCycles(remaining.amountLeft, remaining.cycles);
     const coveredTotal = allocations.reduce((sum, a) => sum + a.amountPaid, 0)
-      + (transfer.recordedAllocations || []).reduce((sum, r) => sum + (Number(r.amount) || 0), 0);
+      + (transfer.recordedAllocations || []).reduce((sum, r) => sum + (money21(r.amount)), 0);
     if (coveredTotal <= 0) return;
     setConfirmingRef(transfer.id);
     try {
@@ -380,7 +439,7 @@ export const AutoPaymentDetectionCard: React.FC<AutoPaymentDetectionCardProps> =
           studentName: cycleStudent.name,
           groupId: cycle.groupId,
           groupName: cycle.groupName,
-          amountDue: cycle.amountDue,
+          amountDue: money21(cycle.amountDue),
           amountPaid,
           lessonDates: cycle.lessonDates,
           lessonIds: cycle.lessonIds,
@@ -390,7 +449,9 @@ export const AutoPaymentDetectionCard: React.FC<AutoPaymentDetectionCardProps> =
           // Review17 #3/#4: land in the picked account (bank/wallet,
           // not default cash) on the transfer's own date.
           accountId: accountFor(transfer) || undefined,
-          paidDate: transfer.transferDateIso ? transfer.transferDateIso.substring(0, 10) : undefined,
+          // Review23r3: substring bucketed a Cairo-evening transfer
+          // on its UTC day — paidDate is the Cairo calendar day.
+          paidDate: transfer.transferDateIso ? (normalizeDateToISO(transfer.transferDateIso) || undefined) : undefined,
         });
         if (res.ok) {
           paidNames.push(cycleStudent.name);
@@ -420,6 +481,19 @@ export const AutoPaymentDetectionCard: React.FC<AutoPaymentDetectionCardProps> =
         `Recorded ${coveredTotal} EGP as a payment for ${names}.`,
         `${coveredTotal} EGP als Zahlung für ${names} erfasst.`
       ));
+    } catch (e) {
+      // Team15: a throw AFTER a cycle was recorded (allocation
+      // persist / learn / mark-confirmed on full storage) used to
+      // escape unhandled — no toast, card still pending, and a
+      // blind retry could re-record. Surface it and reload so the
+      // recorded allocations show before any retry.
+      console.warn('Auto-payment confirm failed:', e);
+      await reload().catch(() => undefined);
+      triggerToast(_t(
+        'حدث خطأ أثناء التسجيل — راجع البطاقة قبل إعادة المحاولة، ما سُجِّل محفوظ ولن يتكرر.',
+        'Something failed while recording — review the card before retrying; what was recorded is saved and will not repeat.',
+        'Fehler beim Erfassen – bitte Karte vor erneutem Versuch prüfen; Erfasstes bleibt gespeichert.'
+      ));
     } finally {
       setConfirmingRef(null);
     }
@@ -430,6 +504,7 @@ export const AutoPaymentDetectionCard: React.FC<AutoPaymentDetectionCardProps> =
   // learned so the NEXT transfer auto-fills the student. The card still
   // shows, with only this button (plus dismiss).
   const handleLearn = async (transfer: DetectedTransfer) => {
+    if (recordingRef.current.has(transfer.id)) return;
     const studentId = studentFor(transfer);
     if (!studentId) return;
     const student = activeStudents.find((s) => s.id === studentId);
@@ -449,6 +524,9 @@ export const AutoPaymentDetectionCard: React.FC<AutoPaymentDetectionCardProps> =
   };
 
   const handleDismiss = async (transfer: DetectedTransfer) => {
+    // Team15: dismissing mid-recording raced mark-confirmed and
+    // could hide a card whose payment was just recorded.
+    if (recordingRef.current.has(transfer.id)) return;
     // Review18 #4: part recorded + part not — the first tap warns
     // with the exact unrecorded remainder instead of hiding the card
     // (and the missing money) forever. Only the second tap dismisses.
@@ -614,12 +692,12 @@ export const AutoPaymentDetectionCard: React.FC<AutoPaymentDetectionCardProps> =
             const rawSelected = selectedCyclesFor(transfer);
             const selected = confirmableCyclesForDayFilter(rawSelected, familyCycles, day);
             const hiddenSelectedCount = rawSelected.length - selected.length;
-            const selectedTotal = selected.reduce((sum, c) => sum + (Number(c.amountDue) || 0), 0);
+            const selectedTotal = selected.reduce((sum, c) => sum + (money21(c.amountDue)), 0);
             const hasDueCycles = familyAll.length > 0;
             // Confirm stays possible for a partial amount (old behaviour:
             // one cycle selected, amount < its due → partial payment).
             // Review19 #7: and only into a shown eligible account.
-            const canConfirm = Boolean(studentId && selected.length > 0 && transfer.amount > 0
+            const canConfirm = Boolean(studentId && selected.length > 0 && money21(transfer.amount) > 0
               && !selected.some((c) => c.needsPricingReview)
               && (financeAccounts === undefined || accountFor(transfer)));
             const studentOptions = day
@@ -681,16 +759,16 @@ export const AutoPaymentDetectionCard: React.FC<AutoPaymentDetectionCardProps> =
                   </div>
                   <span
                     className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full shrink-0 ${
-                      transfer.confidence === 'learned'
+                      normTok21(transfer.confidence) === 'learned'
                         ? 'bg-emerald-500/15 text-emerald-600'
-                        : transfer.confidence === 'suggested'
+                        : normTok21(transfer.confidence) === 'suggested'
                           ? 'bg-sky-500/15 text-sky-600'
                           : 'bg-amber-500/15 text-amber-600'
                     }`}
                   >
-                    {transfer.confidence === 'learned'
+                    {normTok21(transfer.confidence) === 'learned'
                       ? _t('معروف ✓', 'Known ✓', 'Bekannt ✓')
-                      : transfer.confidence === 'suggested'
+                      : normTok21(transfer.confidence) === 'suggested'
                         ? _t('مقترح', 'Suggested', 'Vorgeschlagen')
                         : _t('غير معروف', 'Unknown', 'Unbekannt')}
                   </span>
@@ -926,7 +1004,8 @@ export const AutoPaymentDetectionCard: React.FC<AutoPaymentDetectionCardProps> =
                   <button
                     type="button"
                     onClick={() => void handleDismiss(transfer)}
-                    className="h-8 px-3 rounded-lg border border-surface-border text-[11px] font-bold flex items-center gap-1 hover:bg-surface-hover"
+                    disabled={confirmingRef === transfer.id}
+                    className="h-8 px-3 rounded-lg border border-surface-border text-[11px] font-bold flex items-center gap-1 hover:bg-surface-hover disabled:opacity-50"
                   >
                     <X className="w-3.5 h-3.5" />
                     {dismissArmedRef === transfer.id

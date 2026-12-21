@@ -4,6 +4,8 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import {
+  extractBearerToken,
+  hasQueryCredential,
   isStrictLoopbackRequest,
   isTeacherProxyAllowed,
   isTrustedPreviewSessionRequest,
@@ -25,6 +27,9 @@ import {
 export function isValidIanaTimezone(tz: unknown): boolean {
   const clean = typeof tz === 'string' ? tz.trim() : '';
   if (!clean || clean.length > 64) return false;
+  // Round23: Intl also accepts raw UTC offsets ('+02:00'), which are
+  // not IANA names and Zoom's timezone field rejects them upstream.
+  if (/^[+-]\d/.test(clean)) return false;
   try {
     new Intl.DateTimeFormat('en-US', { timeZone: clean });
     return true;
@@ -132,10 +137,12 @@ export function __setZoomMapCapsForTesting(caps: {
   vault?: number;
   cachedTokens?: number;
 }): void {
-  if (caps.rateBuckets !== undefined) zoomRateBucketMaxKeys = Math.max(1, caps.rateBuckets);
-  if (caps.sessions !== undefined) zoomSessionMaxEntries = Math.max(1, caps.sessions);
-  if (caps.vault !== undefined) zoomVaultMaxEntries = Math.max(1, caps.vault);
-  if (caps.cachedTokens !== undefined) zoomCachedTokenMaxEntries = Math.max(1, caps.cachedTokens);
+  const saneCap = (n: number, fallback: number) =>
+    Number.isFinite(n) && n > 0 ? Math.max(1, Math.floor(n)) : fallback;
+  if (caps.rateBuckets !== undefined) zoomRateBucketMaxKeys = saneCap(caps.rateBuckets, PROXY_RATE_BUCKET_MAX_KEYS);
+  if (caps.sessions !== undefined) zoomSessionMaxEntries = saneCap(caps.sessions, PROXY_SESSION_MAX_ENTRIES);
+  if (caps.vault !== undefined) zoomVaultMaxEntries = saneCap(caps.vault, PROXY_VAULT_MAX_ENTRIES);
+  if (caps.cachedTokens !== undefined) zoomCachedTokenMaxEntries = saneCap(caps.cachedTokens, ZOOM_CACHED_TOKEN_MAX_ENTRIES);
 }
 
 /** Test hook: current Zoom in-memory map sizes. */
@@ -539,7 +546,7 @@ async function resolveAuthenticatedZoomUser(
   req: Request,
   verifyFirebaseIdToken: VerifyFirebaseIdTokenFn
 ): Promise<{ authenticated: boolean; uid?: string; status?: number; error?: string }> {
-  if (req.query?.clientSecret !== undefined || req.query?.access_token !== undefined) {
+  if (hasQueryCredential(req.query)) {
     return {
       authenticated: false,
       status: 400,
@@ -550,9 +557,8 @@ async function resolveAuthenticatedZoomUser(
   const authHeader = String(req.headers.authorization || '').trim();
   const requestedOwnerUid = String(req.headers['x-owner-uid'] || req.body?.ownerUid || '').trim();
 
-  if (authHeader.startsWith('Bearer ')) {
-    const idToken = authHeader.slice(7).trim();
-    if (!idToken) return { authenticated: false, status: 401, error: 'Empty Bearer token' };
+  const idToken = extractBearerToken(authHeader);
+  if (idToken) {
     const verification = await verifyFirebaseIdToken(idToken);
     if (!verification.isValid || !verification.payload?.sub) {
       return { authenticated: false, status: 401, error: verification.error || 'Invalid Firebase ID token' };
@@ -692,6 +698,17 @@ async function performZoomFetch(
   }
 }
 
+/** Review23 round5: expires_in was only floored, never capped —
+ * Infinity (JSON 1e999) or a huge finite value cached the access
+ * token effectively forever (the prune predicate never fired and a
+ * revoked token kept replaying until a 401 forced refresh). Zoom
+ * S2S tokens live ~1h; clamp to [120s, 2h], default 1h. */
+export function parseZoomTokenExpiresInSec(raw: unknown): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return 3600;
+  return Math.min(7200, Math.max(120, Math.floor(n)));
+}
+
 async function getZoomAccessTokenForUid(
   uid: string,
   creds: ZoomServerCredentialsPayload,
@@ -737,7 +754,7 @@ async function getZoomAccessTokenForUid(
   try {
     const parsed = JSON.parse(res.bodyText);
     const accessToken = String(parsed.access_token || '').trim();
-    const expiresInSec = Math.max(120, Number(parsed.expires_in) || 3600);
+    const expiresInSec = parseZoomTokenExpiresInSec(parsed.expires_in);
     if (!accessToken) {
       return { ok: false, status: 502, error: 'Zoom OAuth response omitted access_token.' };
     }
