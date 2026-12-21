@@ -447,7 +447,7 @@ export function matchImportGroupsToExisting(
     // Review19 #29: never add imported students to an archived/deleted
     // group — they would vanish from the active group views with no
     // expected lessons.
-    if (!g || g.deleted || g.status === 'archived') continue;
+    if (!g || g.deleted || g.status === 'archived' || (g as any).archived === true) continue; // R23 R11 legacy flag
     const key = normalizeGroupNameForMatch(g.name);
     if (!key) continue;
     // Review21: two live groups with the same name — guessing the
@@ -457,10 +457,12 @@ export function matchImportGroupsToExisting(
     else byName.set(key, g.id);
   }
   ambiguous.forEach(k => byName.delete(k));
-  return (parsedGroups || []).map((parsedGroup) => ({
-    parsedGroup,
-    existingGroupId: byName.get(normalizeGroupNameForMatch(parsedGroup.group.name)) || null
-  }));
+  return (Array.isArray(parsedGroups) ? parsedGroups : [])
+    .filter((parsedGroup) => parsedGroup && parsedGroup.group)
+    .map((parsedGroup) => ({
+      parsedGroup,
+      existingGroupId: byName.get(normalizeGroupNameForMatch(parsedGroup.group.name)) || null
+    }));
 }
 
 /**

@@ -22,7 +22,9 @@ export interface ColorShade {
 
 /** Fix165-L: localized shade name (was English-only in every UI language). */
 export function localizedShadeName(shade: ColorShade, language: string): string {
-  return language === 'ar' ? shade.nameAr : language === 'de' ? shade.nameDe : shade.name;
+  const lang = (typeof language === 'string' ? language : '')
+    .trim().toLowerCase().split(/[-_]/)[0];
+  return lang === 'ar' ? shade.nameAr : lang === 'de' ? shade.nameDe : shade.name;
 }
 
 export interface ColorFamily {
@@ -36,7 +38,10 @@ export interface ColorFamily {
 
 // Convert HEX string (#RRGGBB or #RGB) to RGB object
 export function hexToRgb(hexStr: string): RGB {
-  let hex = hexStr.trim().replace(/^#/, '');
+  // R18: junk-typed hex crashed; #RRGGBBAA fell back to blue.
+  let hex = (typeof hexStr === 'string' ? hexStr : '').trim().replace(/^#/, '');
+  if (hex.length === 8) hex = hex.slice(0, 6);
+  if (hex.length === 4) hex = hex.slice(0, 3);
   if (hex.length === 3) {
     hex = hex.split('').map(c => c + c).join('');
   }
@@ -53,16 +58,18 @@ export function hexToRgb(hexStr: string): RGB {
 
 // Convert RGB object to HEX string (#RRGGBB)
 export function rgbToHex(r: number, g: number, b: number): string {
-  const clamp = (n: number) => Math.max(0, Math.min(255, Math.round(n)));
+  const clamp = (n: number) => Number.isFinite(n)
+    ? Math.max(0, Math.min(255, Math.round(n))) : 0;
   const toHex = (n: number) => clamp(n).toString(16).padStart(2, '0');
   return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
 }
 
 // Convert HSV (h: 0-360, s: 0-100, v: 0-100) to RGB
 export function hsvToRgb(h: number, s: number, v: number): RGB {
-  const sNorm = Math.max(0, Math.min(100, s)) / 100;
-  const vNorm = Math.max(0, Math.min(100, v)) / 100;
-  const hNorm = ((h % 360) + 360) % 360;
+  const finiteOr0 = (n: number) => (Number.isFinite(n) ? n : 0);
+  const sNorm = Math.max(0, Math.min(100, finiteOr0(s))) / 100;
+  const vNorm = Math.max(0, Math.min(100, finiteOr0(v))) / 100;
+  const hNorm = ((finiteOr0(h) % 360) + 360) % 360;
 
   const c = vNorm * sNorm;
   const x = c * (1 - Math.abs(((hNorm / 60) % 2) - 1));
@@ -92,9 +99,11 @@ export function hsvToRgb(h: number, s: number, v: number): RGB {
 
 // Convert RGB (0-255) to HSV
 export function rgbToHsv(r: number, g: number, b: number): HSV {
-  const rNorm = r / 255;
-  const gNorm = g / 255;
-  const bNorm = b / 255;
+  const clamp255 = (n: number) => Number.isFinite(n)
+    ? Math.max(0, Math.min(255, n)) : 0;
+  const rNorm = clamp255(r) / 255;
+  const gNorm = clamp255(g) / 255;
+  const bNorm = clamp255(b) / 255;
 
   const max = Math.max(rNorm, gNorm, bNorm);
   const min = Math.min(rNorm, gNorm, bNorm);

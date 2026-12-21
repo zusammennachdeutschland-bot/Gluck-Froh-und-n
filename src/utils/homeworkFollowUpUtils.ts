@@ -13,6 +13,35 @@ import { compareLessonsChronologically, normalizeName } from './lessonUtils';
 
 export type HomeworkTrackingMode = 'normal' | 'online';
 
+// R23 R21: synced/legacy variant tokens (' Archived ', deleted:'false',
+// status:' Completed ') bypassed every strict === gate below — an
+// archived group still got follow-ups, a cancelled lesson counted as
+// previous homework, a completed submission read as not started.
+const normToken = (v: unknown): string => (typeof v === 'string' ? v.trim().toLowerCase() : '');
+// R23 R30: archived:'yes'/'on'/1 and isArchived/deletedAt tombstones
+// still got follow-ups; numeric ids never matched their string twin;
+// homeworkFollowUpSentAt:'false' suppressed a real follow-up.
+const flagTrue = (v: unknown): boolean =>
+  v === true || v === 1 || ['true', 'yes', 'on', '1'].includes(normToken(v));
+const hasStamp = (v: unknown): boolean =>
+  typeof v === 'number' ? v > 0
+  : typeof v === 'string'
+    ? !['', 'false', 'no', 'off', '0', 'null', 'undefined'].includes(normToken(v))
+    : Boolean(v);
+const isGoneEntity = (e: any): boolean =>
+  Boolean(e) && (flagTrue(e.deleted) || flagTrue(e.archived)
+    || flagTrue(e.isDeleted) || flagTrue(e.isArchived)
+    || hasStamp(e.deletedAt) || hasStamp(e.archivedAt)
+    || ['archived', 'deleted'].includes(normToken(e.status)));
+const lessonStatus = (l: any): string => normToken(l?.status).replace(/[\s-]+/g, '_');
+const isLessonGone = (l: any): boolean =>
+  !l || isGoneEntity(l) || ['cancelled', 'canceled'].includes(lessonStatus(l));
+const trimId = (v: unknown): string =>
+  typeof v === 'string' ? v.trim()
+  : typeof v === 'number' && Number.isFinite(v) ? String(v) : '';
+const followUpSent = (l: any): boolean => hasStamp(l?.homeworkFollowUpSentAt);
+
+
 export interface PendingFollowUp {
   scopeType?: 'group' | 'student';
   groupId: string;
@@ -33,17 +62,25 @@ export interface PendingFollowUp {
 
 export function getPendingHomeworkFollowUps(lessons: Lesson[], groups: Group[], now: Date = new Date()): PendingFollowUp[] {
   const pending: PendingFollowUp[] = [];
+  if (!(now instanceof Date) || !Number.isFinite(now.getTime())) now = new Date();
+  const safeLessons = Array.isArray(lessons) ? lessons : [];
   const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const seenGroupIds = new Set<string>();
 
-  for (const group of groups) {
-    if (!group || group.deleted || group.status === 'archived') continue;
-    const groupLessons = lessons.filter(
-      (l) => l && !l.deleted && l.status !== 'cancelled' && l.groupId === group.id
+  for (const group of Array.isArray(groups) ? groups : []) {
+    if (!group || isGoneEntity(group)) continue;
+    // R23 R9: a duplicated group row duplicated the follow-up item.
+    if (trimId(group.id)) {
+      if (seenGroupIds.has(trimId(group.id))) continue;
+      seenGroupIds.add(trimId(group.id));
+    }
+    const groupLessons = safeLessons.filter(
+      (l) => l && !isLessonGone(l) && trimId(l.groupId) === trimId(group.id)
     );
 
     // 1. Find the latest completed lesson
     const completedLessons = groupLessons
-      .filter((l) => l.status === 'completed')
+      .filter((l) => lessonStatus(l) === 'completed')
       .sort((a, b) => compareLessonsChronologically(b, a));
 
     if (completedLessons.length === 0) continue;
@@ -51,14 +88,20 @@ export function getPendingHomeworkFollowUps(lessons: Lesson[], groups: Group[], 
     const latestCompleted = completedLessons[0];
 
     // If follow-up was already sent or marked done, skip
-    if (latestCompleted.homeworkFollowUpSentAt) continue;
+    if (followUpSent(latestCompleted)) continue;
 
     // 2. Find the next scheduled lesson
     const upcomingLessons = groupLessons
-      .filter((l) => l.status !== 'completed' && l.status !== 'cancelled')
+      .filter((l) => lessonStatus(l) !== 'completed' && lessonStatus(l) !== 'cancelled')
       .filter((l) => {
         const lDate = parseLocalDate(l.date);
-        return lDate >= todayStart;
+        if (lDate < todayStart) return false;
+        // F1: today's already-started lesson must not shadow the next
+        // future lesson — the follow-up window is anchored to the
+        // first lesson that has not started yet.
+        const start = new Date(lDate);
+        start.setMinutes(parseTime(l.time || '00:00'), 0, 0);
+        return start > now;
       })
       .sort((a, b) => compareLessonsChronologically(a, b));
 
@@ -129,8 +172,8 @@ export function buildOnlineAwareHomeworkFollowUps(params: {
 
   const todayStr = formatLocalDate(now);
   const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const activeStudents = (students || []).filter((s) => s && !s.deleted && s.status !== 'archived');
-  const activeGroups = (groups || []).filter((g) => g && !g.deleted && g.status !== 'archived');
+  const activeStudents = (students || []).filter((s) => s && !isGoneEntity(s));
+  const activeGroups = (groups || []).filter((g) => g && !isGoneEntity(g));
 
   const resultsByKey = new Map<string, PendingFollowUp>();
 
@@ -149,7 +192,9 @@ export function buildOnlineAwareHomeworkFollowUps(params: {
         ? evaluateOnlineHomeworkFollowUp(
             linkInfo.assignment,
             submissions,
-            activeStudents,
+            // F1: FULL roster — active-only hid archived snapshot
+            // members from getHomeworkFollowUpRoster's gone-filter.
+            students,
             item.latestCompletedLesson
           )
         : null;
@@ -173,16 +218,15 @@ export function buildOnlineAwareHomeworkFollowUps(params: {
       .filter(
         (l) =>
           l &&
-          !l.deleted &&
-          l.status !== 'cancelled' &&
-          l.groupId === group.id &&
-          (l.status === 'completed' || (Boolean(l.report) && (!l.date || l.date <= todayStr)))
+          !isLessonGone(l) &&
+          trimId(l.groupId) === trimId(group.id) &&
+          (lessonStatus(l) === 'completed' || (Boolean(l.report) && (!l.date || l.date <= todayStr)))
       )
       .sort((a, b) => compareLessonsChronologically(b, a));
 
     const latestPrev = eligiblePrev[0];
-    if (!latestPrev || latestPrev.homeworkFollowUpSentAt) continue;
-    if (!latestPrev.report?.onlineHomeworkAssignmentId?.trim()) continue;
+    if (!latestPrev || followUpSent(latestPrev)) continue;
+    if (!trimId(latestPrev.report?.onlineHomeworkAssignmentId)) continue;
 
     const linkInfo = resolveLinkedOnlineHomeworkForLesson(latestPrev, assignments, {
       currentOwnerUid,
@@ -194,18 +238,24 @@ export function buildOnlineAwareHomeworkFollowUps(params: {
 
     const summary =
       linkInfo.assignment && linkInfo.status !== 'unauthorized' && linkInfo.status !== 'deleted'
-        ? evaluateOnlineHomeworkFollowUp(linkInfo.assignment, submissions, activeStudents, latestPrev)
+        ? evaluateOnlineHomeworkFollowUp(linkInfo.assignment, submissions, students, latestPrev)
         : null;
 
     const upcomingLessons = (lessons || [])
       .filter(
         (l) =>
           l &&
-          !l.deleted &&
-          l.status !== 'completed' &&
-          l.status !== 'cancelled' &&
-          l.groupId === group.id &&
-          l.date >= todayStr
+          !isLessonGone(l) &&
+          lessonStatus(l) !== 'completed' &&
+          trimId(l.groupId) === trimId(group.id) &&
+          l.date >= todayStr &&
+          // R23 R9: today's already-started lesson was reported as the
+          // "next" lesson (section 1 already excluded it).
+          (() => {
+            const start = parseLocalDate(l.date);
+            start.setMinutes(parseTime(l.time || '00:00'), 0, 0);
+            return start > now;
+          })()
       )
       .sort((a, b) => compareLessonsChronologically(a, b));
 
@@ -236,32 +286,36 @@ export function buildOnlineAwareHomeworkFollowUps(params: {
     .filter(
       (l) =>
         l &&
-        !l.deleted &&
-        l.status !== 'cancelled' &&
-        (!l.groupId || l.groupId === 'quick_group') &&
-        (l.status === 'completed' || (Boolean(l.report) && (!l.date || l.date <= todayStr)))
+        !isLessonGone(l) &&
+        (!trimId(l.groupId) || normToken(l.groupId) === 'quick_group') &&
+        (lessonStatus(l) === 'completed' || (Boolean(l.report) && (!l.date || l.date <= todayStr)))
     )
     .sort((a, b) => compareLessonsChronologically(b, a));
 
   const seenPrivateKeys = new Set<string>();
   for (const lesson of privateLessonsWithOnlineHw) {
-    const matchedStudent = activeStudents.find(
-      (s) =>
-        (lesson.studentId && s.id === lesson.studentId) ||
-        (lesson.studentName && normalizeName(s.name) === normalizeName(lesson.studentName))
-    );
+    // Team7: a lesson carrying a studentId matches by ID only. The old
+    // name fallback resurrected an archived/deleted student's lesson
+    // under an active namesake (archived = does not exist) and skipped
+    // the explicit-deleted guard below. Name matching is only for
+    // legacy lessons with no studentId at all.
+    const matchedStudent = lesson.studentId
+      ? activeStudents.find((s) => trimId(s.id) === trimId(lesson.studentId))
+      : activeStudents.find(
+          (s) => lesson.studentName && normalizeName(s.name) === normalizeName(lesson.studentName)
+        );
     const scopeId = matchedStudent?.id || lesson.studentId || normalizeName(lesson.studentName) || lesson.id;
     const scopeKey = `student::${scopeId}`;
     if (seenPrivateKeys.has(scopeKey)) continue;
     seenPrivateKeys.add(scopeKey);
 
-    if (lesson.homeworkFollowUpSentAt) continue;
-    if (!lesson.report?.onlineHomeworkAssignmentId?.trim()) continue;
+    if (followUpSent(lesson)) continue;
+    if (!trimId(lesson.report?.onlineHomeworkAssignmentId)) continue;
 
     // Ensure student hasn't been deleted/archived if known
     if (lesson.studentId && !matchedStudent) {
       const explicitDeleted = (students || []).some(
-        (s) => s.id === lesson.studentId && (s.deleted || s.status === 'archived')
+        (s) => trimId(s.id) === trimId(lesson.studentId) && isGoneEntity(s)
       );
       if (explicitDeleted) continue;
     }
@@ -276,21 +330,28 @@ export function buildOnlineAwareHomeworkFollowUps(params: {
 
     const summary =
       linkInfo.assignment && linkInfo.status !== 'unauthorized' && linkInfo.status !== 'deleted'
-        ? evaluateOnlineHomeworkFollowUp(linkInfo.assignment, submissions, activeStudents, lesson)
+        ? evaluateOnlineHomeworkFollowUp(linkInfo.assignment, submissions, students, lesson)
         : null;
 
     const upcomingPrivate = (lessons || [])
       .filter(
         (l) =>
           l &&
-          !l.deleted &&
-          l.status !== 'completed' &&
-          l.status !== 'cancelled' &&
-          (!l.groupId || l.groupId === 'quick_group') &&
+          !isLessonGone(l) &&
+          lessonStatus(l) !== 'completed' &&
+          (!trimId(l.groupId) || normToken(l.groupId) === 'quick_group') &&
           l.date >= todayStr &&
+          (() => {
+            const start = parseLocalDate(l.date);
+            start.setMinutes(parseTime(l.time || '00:00'), 0, 0);
+            return start > now;
+          })() &&
           ((matchedStudent?.id && l.studentId === matchedStudent.id) ||
             (lesson.studentId && l.studentId === lesson.studentId) ||
-            (lesson.studentName && normalizeName(l.studentName) === normalizeName(lesson.studentName)))
+            (!lesson.studentId &&
+              !l.studentId &&
+              lesson.studentName &&
+              normalizeName(l.studentName) === normalizeName(lesson.studentName)))
       )
       .sort((a, b) => compareLessonsChronologically(a, b));
 
@@ -351,10 +412,16 @@ function readDismissedFollowUpIds(): Set<string> {
     // CROSS165-X4: a far-future stamp (clock skew/corrupt storage)
     // never aged out and hid the follow-up forever.
     const horizon = Date.now() + 24 * 60 * 60 * 1000;
+    // R30: a numeric-string stamp / padded key read as not
+    // dismissed and the follow-up reappeared after dismissal.
     return new Set(
       Object.entries(parsed)
-        .filter(([, at]) => typeof at === 'number' && at >= cutoff && at <= horizon)
-        .map(([id]) => id)
+        .filter(([, at]) => {
+          const ms = typeof at === 'number' ? at
+            : (typeof at === 'string' && /^\d+(\.\d+)?$/.test(at.trim()) ? Number(at) : NaN);
+          return Number.isFinite(ms) && ms >= cutoff && ms <= horizon;
+        })
+        .map(([id]) => id.trim())
     );
   } catch {
     return new Set();
@@ -373,7 +440,9 @@ export function markHomeworkFollowUpDismissed(assignmentId: string): void {
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
       const horizon = Date.now() + 24 * 60 * 60 * 1000;
       for (const [k, at] of Object.entries(parsed)) {
-        if (typeof at === 'number' && at >= cutoff && at <= horizon) next[k] = at;
+        const ms = typeof at === 'number' ? at
+          : (typeof at === 'string' && /^\d+(\.\d+)?$/.test(at.trim()) ? Number(at) : NaN);
+        if (Number.isFinite(ms) && ms >= cutoff && ms <= horizon) next[k.trim()] = ms;
       }
     }
     next[id] = Date.now();
@@ -425,13 +494,12 @@ export function buildSeparatedHomeworkTrackingLists(params: {
     now = new Date()
   } = params;
 
-  const activeGroups = (groups || []).filter((g) => g && !g.deleted && g.status !== 'archived');
-  const activeStudents = (students || []).filter((s) => s && !s.deleted && s.status !== 'archived');
+  const activeGroups = (groups || []).filter((g) => g && !isGoneEntity(g));
 
   // 1. Normal Homework: regular/offline homework items only (exclude lessons whose follow-up is an online homework assignment)
   const rawTraditional = getPendingHomeworkFollowUps(lessons, activeGroups, now);
   const normalFollowUps: PendingFollowUp[] = rawTraditional
-    .filter((item) => !item.latestCompletedLesson?.report?.onlineHomeworkAssignmentId?.trim())
+    .filter((item) => !trimId(item.latestCompletedLesson?.report?.onlineHomeworkAssignmentId))
     .map((item) => ({
       ...item,
       scopeType: 'group',
@@ -464,7 +532,7 @@ export function buildSeparatedHomeworkTrackingLists(params: {
     // Closed assignments need no follow-up; >8-day assignments are
     // hidden from follow-up lists (Abdo 2026-12-10) — the widget
     // badge must count what the list actually shows.
-    if (linkedAssignment?.status === 'closed') continue;
+    if (['closed', 'deleted', 'archived', 'revoked'].includes(normToken(linkedAssignment?.status))) continue;
     if (linkedAssignment && !isHomeworkAssignmentWithinFollowUpWindow(linkedAssignment, now.getTime())) {
       continue;
     }
@@ -496,16 +564,16 @@ export function buildSeparatedHomeworkTrackingLists(params: {
   const todayStr = formatLocalDate(now);
 
   for (const hw of assignments || []) {
-    if (!hw || !hw.id || (hw as any).deleted || hw.status === 'deleted' || hw.status === 'closed') continue;
+    if (!hw || !trimId(hw.id) || isGoneEntity(hw) || ['closed', 'revoked'].includes(normToken(hw.status))) continue;
     // Review20 army19: >8-day assignments are hidden from follow-up
     // lists; counting them kept the widget badge alive forever.
     if (!isHomeworkAssignmentWithinFollowUpWindow(hw, now.getTime())) continue;
     // An assignment for an archived/deleted group is not a live
     // follow-up (it used to fall through as a nameless student item).
     if (
-      hw.groupId &&
-      hw.groupId !== 'all' &&
-      (groups || []).some((g) => g && g.id === hw.groupId && (g.deleted || g.status === 'archived'))
+      trimId(hw.groupId) &&
+      normToken(hw.groupId) !== 'all' &&
+      (groups || []).some((g) => g && trimId(g.id) === trimId(hw.groupId) && isGoneEntity(g))
     ) {
       continue;
     }
@@ -529,32 +597,40 @@ export function buildSeparatedHomeworkTrackingLists(params: {
     seenAssignmentIds.add(safeId);
 
     const matchedGroup =
-      hw.groupId && hw.groupId !== 'all'
-        ? activeGroups.find((g) => g.id === hw.groupId) || null
+      trimId(hw.groupId) && normToken(hw.groupId) !== 'all'
+        ? activeGroups.find((g) => trimId(g.id) === trimId(hw.groupId)) || null
         : null;
 
     // Look for any recent lesson referencing this assignment or group for attendance context
+    // Team7: never borrow attendance context from an archived/deleted
+    // student's lesson (archived = does not exist) — the standalone
+    // assignment still lists, with a synthetic lesson instead.
     const linkedLesson =
       (lessons || [])
         .filter(
           (l) =>
             l &&
-            !l.deleted &&
-            l.status !== 'cancelled' &&
+            !isLessonGone(l) &&
+            !(
+              l.studentId &&
+              (students || []).some(
+                (st) => trimId(st.id) === trimId(l.studentId) && isGoneEntity(st)
+              )
+            ) &&
             (l.report?.onlineHomeworkAssignmentId === hw.id ||
               sanitizeDocId(l.report?.onlineHomeworkAssignmentId || '') === safeId)
         )
         .sort((a, b) => compareLessonsChronologically(b, a))[0] || null;
 
     // Skip if that linked lesson was already marked follow-up done
-    if (linkedLesson?.homeworkFollowUpSentAt) {
+    if (followUpSent(linkedLesson)) {
       continue;
     }
 
     const summary = evaluateOnlineHomeworkFollowUp(
       hw,
       submissions,
-      activeStudents,
+      students,
       linkedLesson
     );
 
@@ -564,7 +640,7 @@ export function buildSeparatedHomeworkTrackingLists(params: {
         groupId: matchedGroup?.id || hw.groupId || 'quick_group',
         groupName: matchedGroup?.name || hw.groupName || hw.title,
         title: hw.title,
-        date: (hw.createdAt || '').slice(0, 10) || todayStr,
+        date: (typeof hw.createdAt === 'string' ? hw.createdAt : '').slice(0, 10) || todayStr,
         time: '00:00',
         durationMinutes: 60,
         status: 'completed',
@@ -613,7 +689,7 @@ export function getHomeworkTrackingItemsByMode(
   mode: HomeworkTrackingMode
 ): PendingFollowUp[] {
   const { normalFollowUps, onlineFollowUps } = buildSeparatedHomeworkTrackingLists(params);
-  return mode === 'online' ? onlineFollowUps : normalFollowUps;
+  return normToken(mode) === 'online' ? onlineFollowUps : normalFollowUps;
 }
 
 // Abdo (2026-12-10): homework follow-up list hides assignments older
@@ -626,9 +702,27 @@ export function isHomeworkAssignmentWithinFollowUpWindow(
   assignment: { createdAt?: unknown } | null | undefined,
   nowMs: number = Date.now()
 ): boolean {
-  const createdAt = assignment?.createdAt;
-  if (typeof createdAt !== 'string' || !createdAt) return true;
-  const createdMs = Date.parse(createdAt);
+  // R30: epoch-ms / epoch-string / Firestore {seconds} createdAt
+  // read as "no date" and the item never aged out of the list;
+  // a NaN now hid every assignment. Missing/invalid stays visible.
+  if (!Number.isFinite(nowMs)) nowMs = Date.now();
+  const createdAt: any = assignment?.createdAt;
+  let createdMs = NaN;
+  if (typeof createdAt === 'number' && Number.isFinite(createdAt) && createdAt > 0) {
+    createdMs = createdAt < 1e12 ? createdAt * 1000 : createdAt;
+  } else if (typeof createdAt === 'string' && createdAt.trim()) {
+    const t = createdAt.trim();
+    createdMs = /^\d+(\.\d+)?$/.test(t)
+      ? (Number(t) < 1e12 ? Number(t) * 1000 : Number(t))
+      : Date.parse(t);
+  } else if (createdAt && typeof createdAt === 'object') {
+    const seconds = Number(createdAt.seconds ?? createdAt._seconds);
+    if (Number.isFinite(seconds) && seconds > 0) createdMs = seconds * 1000;
+    else if (typeof createdAt.toDate === 'function') {
+      const d = createdAt.toDate();
+      if (d instanceof Date) createdMs = d.getTime();
+    }
+  }
   if (!Number.isFinite(createdMs)) return true;
   // Review21: a far-future createdAt (clock skew / corrupt record)
   // kept the item in the follow-up list until 8 days AFTER that

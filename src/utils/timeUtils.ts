@@ -12,7 +12,9 @@ import { normalizeDigits } from './phoneUtils';
  */
 export const parseTime = (time: string): number => {
   if (!time) return 0;
-  const normalized = normalizeDigits(String(time).trim());
+  // Review23 round15: fullwidth colon ("17：30") validated/normalized
+  // everywhere else but parseTime dropped its minutes (17:00).
+  const normalized = normalizeDigits(String(time).trim()).replace(/：/g, ':');
   // Review 2026-12-16 (#16): the app itself writes the long Arabic forms
   // "مساءً" / "صباحاً" (LessonReminderModal, SmartDailySummaryWidget) —
   // the old suffix list only knew ص/م, so "3:00 مساءً" fell into the
@@ -39,22 +41,61 @@ export const parseTime = (time: string): number => {
   return Math.min(23, h) * 60 + m;
 };
 
+/**
+ * Review23 round3: is this a real clock time parseTime can honour?
+ * parseTime CLAMPS corrupt input ("25:00" -> 23:00, "17:99" -> 17:59,
+ * "13:00 PM" -> 13:00) — fine for sorting, but a surface that BLOCKS
+ * free time / announces a current group must skip a corrupt slot
+ * entirely (round2 fixed the schedule projector; booked-slot and
+ * group-filter surfaces still clamped). 12-hour forms need 1-12,
+ * 24-hour forms 0-23, minutes 0-59. Hour-only ("17", "5 PM") counts.
+ */
+export const isValidTimeString = (time?: string | null): boolean => {
+  if (!time || typeof time !== 'string') return false;
+  const normalized = normalizeDigits(time.trim()).replace(/：/g, ':');
+  const match = normalized.match(/^(\d{1,2})(?::(\d{1,2}))?(?::(\d{1,2}))?\s*(مساءً|مساءا|مساء|صباحاً|صباحا|صباح|am|pm|a\.m\.|p\.m\.|ص\.?|م\.?)?$/i);
+  if (!match) return false;
+  const h = parseInt(match[1], 10);
+  const m = match[2] === undefined ? 0 : parseInt(match[2], 10);
+  const s = match[3] === undefined ? 0 : parseInt(match[3], 10);
+  if (m > 59 || s > 59) return false;
+  // Review23 round4: "0:30 AM"/"٠:٣٠ ص" is 00:30 everywhere else
+  // (normalizeTime, parseTime, schedule mirror) but read invalid
+  // here, so its booked slot blocked nothing and its group was
+  // never current. "0 PM" stays invalid, as in normalizeTime.
+  if (match[4]) {
+    const period = match[4].toLowerCase();
+    const isAm = period.startsWith('a') || period.startsWith('ص');
+    return h <= 12 && (h >= 1 || isAm);
+  }
+  return h <= 23;
+};
+
 /** R20-data7: parse a human numeric string — Arabic-Indic digits,
  * thousands separators ('1,500' / '1.500' / '1 500'), currency words
  * ('1500 EGP' / '١٥٠٠ جنيه'), Arabic decimal mark. Returns NaN when
  * there is no number at all. Shared by backup sanitize + AI import. */
 export function parseHumanNumber(val: unknown): number {
-  if (typeof val === 'number') return val;
+  if (typeof val === 'number') return Number.isFinite(val) ? val : NaN;
   if (typeof val !== 'string') return NaN;
   let t = normalizeDigits(val).trim().replace(/٫/g, '.').replace(/٬/g, ',');
   t = t.replace(/(EGP|LE|جنيه|ج\.?م\.?|pounds?)/gi, '').trim();
+  // R2-B 2026-12-21: space thousands ('1 500' / '1 200 000' /
+  // '1 500,50') read as just the first group (1) — the lazy match
+  // below stopped at the space, so an imported/sanitized payment
+  // amount silently shrank to its leading digits. Collapse a space
+  // that precedes a 3-digit thousands group before matching.
+  t = t.replace(/(?<=\d)[\s\u00a0\u202f]+(?=\d{3}(?:[.,]\d+)?(?:\s|$|[^\d]))/g, '');
   // R20P2-4: sign may be spaced ('- 500'), scientific notation is a
   // real number ('1e3' = 1000, not 1).
-  const m = t.match(/([+-]?)\s*(\d[\d.,\s]*?)(?:[eE]([+-]?\d+))?(?![\d.,])/);
+  // Review23 round3: a leading-decimal amount (".5" / "٫٥") read as 5 —
+  // the match must include the decimal mark before the first digit.
+  const m = t.match(/([+-]?)\s*((?:\d[\d.,\s]*?|[.,]\d+))(?:[eE]([+-]?\d+))?(?![\d.,])/);
   if (!m) return NaN;
   const sign = m[1] === '-' ? -1 : 1;
   let n = m[2].replace(/\s/g, '').replace(/[.,]+$/, '');
   if (!n) return NaN;
+  if (/^[.,]/.test(n)) n = `0.${n.slice(1).replace(/[.,]/g, '')}`;
   const hasDot = n.includes('.');
   const hasComma = n.includes(',');
   if (hasDot && hasComma) {
@@ -73,17 +114,28 @@ export function parseHumanNumber(val: unknown): number {
   const parsed = Number(n);
   if (!Number.isFinite(parsed)) return NaN;
   const exp = m[3] ? Number(m[3]) : 0;
-  return sign * parsed * Math.pow(10, exp);
+  // Review23 round3: "1e999" overflowed to Infinity and sailed past
+  // every finite check downstream (amounts, balances).
+  const result = sign * parsed * Math.pow(10, exp);
+  return Number.isFinite(result) ? result : NaN;
 }
 
 export const formatTime = (minutes: number): string => {
-  const h = Math.floor(minutes / 60);
-  const m = Math.floor(minutes % 60);
+  // Review23 round3: NaN/Infinity/negative minutes rendered
+  // "NaN:NaN" / "-1:-30" into slot labels. Past-midnight ends
+  // (>1440 -> "25:00") stay as-is; only unusable values clamp.
+  const safe = Number.isFinite(minutes) ? Math.max(0, minutes) : 0;
+  const h = Math.floor(safe / 60);
+  const m = Math.floor(safe % 60);
   return `${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}`;
 };
 
 export const formatTimeDisplay = (time: string, language: string): string => {
   if (!time) return '';
+  // Review23 round5: a corrupt stored time displayed as an invented
+  // clock time ("25:00" -> 11:00 PM, "abc" -> 12:00 AM) in parent
+  // messages, widgets and delete confirmations. No time, no label.
+  if (!isValidTimeString(time)) return '';
   // #29: go through parseTime so a stored 12-hour string ("3:00 PM")
   // displays as 3 PM, not 3 AM.
   const totalMinutes = parseTime(time);
@@ -108,11 +160,22 @@ export const icsDateTimeRange = (
   durationMinutes: number
 ): { startDT: string; endDT: string } => {
   const base = parseLocalDate(normalizeDateToISO(dateStr) || dateStr);
-  const startMin = parseTime(timeStr || '17:00');
+  // Review23 round3: an unparseable date exported "0NaNNaNNaNTNaNNaN00"
+  // into the .ics, a corrupt time ("25:00") clamped to 23:00, and a
+  // negative duration ended the event before it started.
+  if (Number.isNaN(base.getTime())) return { startDT: '', endDT: '' };
+  // Review23 round5: a corrupt/missing time exported at an invented
+  // 17:00 with alarms — the teacher's calendar rang for a lesson at
+  // a time nobody set. Empty pair; both exporters skip it, exactly
+  // like a dateless lesson.
+  if (!isValidTimeString(timeStr)) return { startDT: '', endDT: '' };
+  const startMin = parseTime(timeStr as string);
+  const duration = Number.isFinite(durationMinutes) && durationMinutes > 0
+    ? Math.min(1440, durationMinutes) : 60;
   const fmt = (d: Date) =>
     `${String(d.getFullYear()).padStart(4, '0')}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}T${String(d.getHours()).padStart(2, '0')}${String(d.getMinutes()).padStart(2, '0')}00`;
   const start = new Date(base.getFullYear(), base.getMonth(), base.getDate(), 0, startMin);
-  const end = new Date(base.getFullYear(), base.getMonth(), base.getDate(), 0, startMin + (durationMinutes || 60));
+  const end = new Date(base.getFullYear(), base.getMonth(), base.getDate(), 0, startMin + duration);
   return { startDT: fmt(start), endDT: fmt(end) };
 };
 
@@ -186,7 +249,9 @@ export const normalizeDateToISO = (dateStr: string): string => {
   }
 
   const dmMatch = normalized.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:$|[T\s])/);
-  const isoMatch = normalized.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:$|[T\s])/);
+  // Round11: year-first slash/dot ("2026/12/21", "2026.12.21") only
+  // parsed via the engine Date fallback below — explicit, validated.
+  const isoMatch = normalized.match(/^(\d{4})[./-](\d{1,2})[./-](\d{1,2})(?:$|[T\s])/);
   const match = dmMatch
     ? { year: Number(dmMatch[3]), month: Number(dmMatch[2]), day: Number(dmMatch[1]) }
     : isoMatch
@@ -232,6 +297,9 @@ export const parseLocalDate = (dateStr: string): Date => {
  * Prevents toISOString() UTC backward/forward day shifts.
  */
 export const formatLocalDate = (date: Date = new Date()): string => {
+  // Review23 round5: an invalid Date stamped "NaN-NaN-NaN" as a
+  // stored date. '' is the honest no-date every caller handles.
+  if (!(date instanceof Date) || Number.isNaN(date.getTime())) return '';
   const y = date.getFullYear();
   const m = String(date.getMonth() + 1).padStart(2, '0');
   const d = String(date.getDate()).padStart(2, '0');
@@ -253,6 +321,24 @@ export const formatLocalTimeCompact = (date: Date = new Date()): string => {
 };
 
 export const getLocalDateStr = formatLocalDate;
+
+/**
+ * Review23 round5: 'YYYY-MM-DD' in Africa/Cairo for an instant.
+ * Lesson/money day words ("النهاردة"/"بكرة") and due checks read the
+ * DEVICE-local day, so a phone abroad (or a PC in another zone)
+ * told parents tomorrow's lesson was today. Cairo is the lesson
+ * timezone everywhere else (notifications, quiet hours, ICS TZID).
+ */
+export const getCairoDateStr = (date: Date = new Date()): string => {
+  const safe = date instanceof Date && !Number.isNaN(date.getTime()) ? date : new Date();
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit',
+    }).format(safe);
+  } catch {
+    return formatLocalDate(safe);
+  }
+};
 
 /**
  * R15-37: format an ISO timestamp as 'YYYY-MM-DD HH:mm' in Africa/Cairo.
@@ -289,19 +375,36 @@ export const getBookedSlotsForDate = (dateStr: string, lessons: Lesson[], groups
   // Army09 #3: soft-deleted lessons and lessons of archived/deleted
   // groups must not block free time. Quick/group-less lessons still do.
   const archivedGroupIds = new Set(
-    (groups || []).filter(g => g.deleted || g.status === 'archived').map(g => g.id)
+    (groups || []).filter(g => g.deleted || (String(g.status || '').trim().toLowerCase() === 'archived' || (g as any).archived === true)).map(g => g.id)
   );
+  const targetIso = normalizeDateToISO(dateStr);
+  const prevDay = parseLocalDate(targetIso);
+  prevDay.setDate(prevDay.getDate() - 1);
+  const prevIso = Number.isNaN(prevDay.getTime()) ? '' : formatLocalDate(prevDay);
   lessons.filter(l =>
     !l.deleted &&
-    l.status !== 'cancelled' &&
+    String(l.status || '').trim().toLowerCase() !== 'cancelled' && // round15: capitalised cancelled blocked free time
     !(l.groupId && l.groupId !== 'quick_group' && archivedGroupIds.has(l.groupId)) &&
-    normalizeDateToISO(l.date) === normalizeDateToISO(dateStr)
+    (normalizeDateToISO(l.date) === targetIso || normalizeDateToISO(l.date) === prevIso)
   ).forEach(l => {
-    const startMin = parseTime(l.time);
-    const duration = Number(l.durationMinutes || (l as any).duration || 60);
-    if (!Number.isFinite(startMin) || !Number.isFinite(duration) || duration <= 0) return;
+    // Team09: a corrupt time ("abc"/"25:00") parsed as 00:00/23:00 and
+    // blocked free time at a slot no lesson occupies.
+    // Review23 round3: the digit-start guard still let "25:00"/"17:99"
+    // through to parseTime's clamp (23:00 / 17:59 blocked).
+    if (!isValidTimeString(l.time)) return;
+    const rawStart = parseTime(l.time);
+    const startMin = normalizeDateToISO(l.date) === prevIso ? rawStart - 1440 : rawStart;
+    // Review23 round5: same duration rule as checkOverlap — a corrupt
+    // non-positive/Infinity duration blocked NOTHING (free-time then
+    // offered the lesson's own slot for double-booking) and a huge
+    // one ended at "1683:40". Fall back to the standard hour, cap 720.
+    const durationRaw = Number(l.durationMinutes || (l as any).duration || 60);
+    const duration = Number.isFinite(durationRaw) && durationRaw > 0 ? Math.min(720, durationRaw) : 60;
+    if (!Number.isFinite(startMin)) return;
     const endMin = startMin + duration;
-    slots.push({ start: l.time, end: formatTime(endMin), startMin, endMin });
+    // Yesterday's lesson only blocks today where it spills past midnight.
+    if (endMin <= 0) return;
+    slots.push({ start: formatTime(Math.max(0, startMin)), end: formatTime(endMin), startMin, endMin });
   });
 
   // Merge overlapping slots
@@ -376,9 +479,12 @@ export const getFreePeriodsForDate = (
   profile?: TeacherProfile | null
 ): TimeSlot[] => {
   const dayIndex = getDayOfWeekIndex(dateStr) as keyof WeeklyWorkingHours;
-  const hours = weeklyWorkingHours[dayIndex];
+  const hours = weeklyWorkingHours?.[dayIndex];
   if (!hours || hours.isOff) return [];
-  
+  // Review23 round3: corrupt working hours clamped into a phantom
+  // free window ("17:99" end offered free time until 17:59).
+  if (!isValidTimeString(hours.startTime) || !isValidTimeString(hours.endTime)) return [];
+
   let workStartMin = parseTime(hours.startTime);
   const workEndMin = parseTime(hours.endTime);
 
@@ -422,18 +528,26 @@ export const getFreePeriodsForDate = (
 /** Army09 #6: drop/clip free periods that are already past today, so
  * "available today" never counts morning hours at 20:00. */
 export const clipFreePeriodsFrom = (periods: TimeSlot[], fromMin: number): TimeSlot[] =>
-  (periods || [])
-    .filter(p => p && p.endMin > fromMin)
-    .map(p => p.startMin >= fromMin
-      ? p
-      : { start: formatTime(fromMin), end: p.end, startMin: fromMin, endMin: p.endMin });
+  // Review23 round3: a NaN fromMin dropped every period (endMin > NaN
+  // is false) — "available today" read empty, not unclipped.
+  // Review23 round5: the filter kept them but the map still clipped
+  // to startMin NaN / start "00:00". Non-finite = truly unclipped.
+  !Number.isFinite(fromMin)
+    ? (periods || []).filter(Boolean)
+    : (periods || [])
+        .filter(p => p && p.endMin > fromMin)
+        .map(p => p.startMin >= fromMin
+          ? p
+          : { start: formatTime(fromMin), end: p.end, startMin: fromMin, endMin: p.endMin });
 
 export const parseTimeForSort = (time?: string): number => {
   if (!time || typeof time !== 'string') return 0;
   // R15-38/R17-12: delegate to parseTime so PM / Arabic-numeral / ص-م
   // forms sort by real time of day, not by their raw 12-hour digits
   // ("5:00 PM" must not sort as 05:00). Non-time strings sort first.
-  if (!/^\d/.test(normalizeDigits(time.trim()))) return 0;
+  // Review23 round3: corrupt digit times ("25:00") sorted at their
+  // clamped 23:00, after every real evening lesson.
+  if (!isValidTimeString(time)) return 0;
   return parseTime(time);
 };
 
@@ -448,20 +562,31 @@ export const advanceDueDateByFrequency = (
   anchorDay?: number
 ): string => {
   const baseDate = parseLocalDate(baseDateStr || formatLocalDate());
+  // Review23 round3: an unparseable base advanced to "NaN-NaN-NaN",
+  // which then persisted as a plan's nextDueDate. '' = no usable date
+  // (callers already treat a missing due date as not-yet-due).
+  if (Number.isNaN(baseDate.getTime())) return '';
   const nextDue = new Date(baseDate.getTime());
   const dayOfMonth = anchorDay && anchorDay >= 1 && anchorDay <= 31
     ? Math.floor(anchorDay)
     : baseDate.getDate();
 
-  if (frequency === 'daily') {
+  // Review23 round15: capitalised Weekly/Yearly advanced monthly.
+  const freq = typeof frequency === 'string' ? frequency.trim().toLowerCase() : '';
+  if (freq === 'daily') {
     nextDue.setDate(nextDue.getDate() + 1);
-  } else if (frequency === 'weekly') {
+  } else if (freq === 'weekly') {
     nextDue.setDate(nextDue.getDate() + 7);
-  } else if (frequency === 'yearly') {
+  } else if (freq === 'yearly') {
     const targetYear = nextDue.getFullYear() + 1;
     const lastDay = new Date(targetYear, nextDue.getMonth() + 1, 0).getDate();
     return formatLocalDate(new Date(targetYear, nextDue.getMonth(), Math.min(dayOfMonth, lastDay)));
-  } else if (frequency === 'monthly') {
+  } else {
+    // R2-B 2026-12-21: an unknown/legacy frequency ('biweekly',
+    // 'quarterly', junk from import) returned the SAME date, so an
+    // installment's nextDueDate never advanced and it stayed due
+    // forever. Monthly is the legacy default everywhere else
+    // (monthlyCommitmentForInstallment) — advance monthly.
     const targetMonth = nextDue.getMonth() + 1;
     const targetYear = nextDue.getFullYear() + Math.floor(targetMonth / 12);
     const month = ((targetMonth % 12) + 12) % 12;
@@ -475,7 +600,11 @@ export const advanceDueDateByFrequency = (
 
 export const getBookableSlots = (freePeriods: TimeSlot[], slotDurationMinutes: number): TimeSlot[] => {
   const bookable: TimeSlot[] = [];
-  for (const period of freePeriods) {
+  // Review23 round3: a 0/negative/NaN duration (corrupt draft) looped
+  // forever building slots — the add-lesson modal froze solid.
+  if (!Number.isFinite(slotDurationMinutes) || slotDurationMinutes <= 0) return bookable;
+  for (const period of freePeriods || []) {
+    if (!period || !Number.isFinite(period.startMin) || !Number.isFinite(period.endMin)) continue;
     let currentMin = period.startMin;
     while (currentMin + slotDurationMinutes <= period.endMin) {
       bookable.push({
@@ -495,7 +624,9 @@ export const getBookableSlots = (freePeriods: TimeSlot[], slotDurationMinutes: n
  * For example: 14:15 -> "14:00", 14:35 -> "15:00", 23:45 -> "00:00".
  */
 export const getNearestHourTime = (date: Date = new Date()): string => {
-  const d = new Date(date);
+  // Review23 round5: an invalid Date seeded the quick-lesson time
+  // field with "NaN:NaN". Fall back to now, like cairoDateStr.
+  const d = new Date(date instanceof Date && !Number.isNaN(date.getTime()) ? date : new Date());
   const minutes = d.getMinutes();
   if (minutes >= 30) {
     d.setHours(d.getHours() + 1);
@@ -523,7 +654,12 @@ export const fmtDate = (
   language?: string,
   options?: Intl.DateTimeFormatOptions,
 ): string => {
-  const d = value instanceof Date ? value : new Date(value);
+  // Review23 round3: a stored variant date ("21.12.2026" / "21/12/2026")
+  // is Invalid Date to `new Date()` and rendered raw, bypassing the
+  // app-language format; a date-only ISO string parsed as UTC midnight
+  // and shifted a day west of UTC. Normalize first, parse local.
+  const iso = typeof value === 'string' ? normalizeDateToISO(value) : '';
+  const d = value instanceof Date ? value : iso ? parseLocalDate(iso) : new Date(value);
   if (Number.isNaN(d.getTime())) return String(value ?? '');
   return d.toLocaleDateString(localeForLanguage(language), options);
 };
@@ -533,7 +669,9 @@ export const fmtDateTime = (
   language?: string,
   options?: Intl.DateTimeFormatOptions,
 ): string => {
-  const d = value instanceof Date ? value : new Date(value);
+  const iso = typeof value === 'string' && !/\d{1,2}:\d{2}/.test(value)
+    ? normalizeDateToISO(value) : '';
+  const d = value instanceof Date ? value : iso ? parseLocalDate(iso) : new Date(value);
   if (Number.isNaN(d.getTime())) return String(value ?? '');
   return d.toLocaleString(localeForLanguage(language), options);
 };

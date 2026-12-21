@@ -104,7 +104,12 @@ const TOUR_TEXT: Record<
 
 export function buildPortalTourSteps(lang: PortalTourLang): PortalTourStep[] {
   // Copy: callers must never mutate the shared step definitions.
-  return (TOUR_TEXT[lang] || TOUR_TEXT.en).steps.map((step) => ({ ...step }));
+  // R23 R13: own keys only — 'constructor'/'__proto__' resolved
+  // through the prototype chain and crashed on .steps.map.
+  const text = Object.prototype.hasOwnProperty.call(TOUR_TEXT, lang)
+    ? TOUR_TEXT[lang]
+    : TOUR_TEXT.en;
+  return text.steps.map((step) => ({ ...step }));
 }
 
 type TourStorage = Pick<Storage, 'getItem' | 'setItem'>;
@@ -152,7 +157,9 @@ export async function maybeStartParentPortalTour(lang: PortalTourLang): Promise<
   if (typeof document === 'undefined' || tourStartedThisSession || hasSeenPortalTour()) {
     return false;
   }
-  const text = TOUR_TEXT[lang] || TOUR_TEXT.en;
+  const text = Object.prototype.hasOwnProperty.call(TOUR_TEXT, lang)
+    ? TOUR_TEXT[lang]
+    : TOUR_TEXT.en;
   const steps = text.steps.filter((step) => document.querySelector(step.element));
   if (steps.length === 0) return false;
   tourStartedThisSession = true;

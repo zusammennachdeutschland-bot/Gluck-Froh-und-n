@@ -49,9 +49,22 @@ export interface OnlineHomeworkValidationOptions {
   cachedTitle?: string;
 }
 
+
+// R23 R21: synced/legacy variant tokens (' Archived ', deleted:'false',
+// status:' Completed ') bypassed every strict === gate below.
+const normToken = (v: unknown): string => (typeof v === 'string' ? v.trim().toLowerCase() : '');
+const flagTrue = (v: unknown): boolean => v === true || normToken(v) === 'true';
+const isGoneEntity = (e: any): boolean =>
+  Boolean(e) && (flagTrue(e.deleted) || flagTrue(e.archived) || ['archived', 'deleted'].includes(normToken(e.status)));
+const lessonStatus = (l: any): string => normToken(l?.status);
+const isLessonGone = (l: any): boolean =>
+  !l || flagTrue(l.deleted) || flagTrue(l.archived) || ['cancelled', 'archived', 'deleted'].includes(lessonStatus(l));
+const trimId = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
+
 function isAssignmentCloudCreatePending(hw: Partial<HomeworkAssignment> | null | undefined): boolean {
   if (!hw) return false;
-  return hw.cloudSynced === false && Boolean((hw as any).cloudCreatePending);
+  const notSynced = hw.cloudSynced === false || normToken((hw as any).cloudSynced) === 'false';
+  return notSynced && flagTrue((hw as any).cloudCreatePending);
 }
 
 /**
@@ -127,10 +140,10 @@ export function isOnlineHomeworkValid(
   const cleanHwGroup = (assignment.groupId || '').trim();
   if (
     cleanLessonGroup &&
-    cleanLessonGroup !== 'quick_group' &&
+    normToken(cleanLessonGroup) !== 'quick_group' &&
     mode === 'group' &&
     cleanHwGroup &&
-    cleanHwGroup !== 'all' &&
+    normToken(cleanHwGroup) !== 'all' &&
     cleanHwGroup !== cleanLessonGroup
   ) {
     return {
@@ -150,8 +163,8 @@ export function isOnlineHomeworkValid(
 
   // 3. Deletion tombstone checks
   const isDeleted = Boolean(
-    assignment.deleted ||
-      assignment.status === 'deleted' ||
+    flagTrue(assignment.deleted) ||
+      normToken(assignment.status) === 'deleted' ||
       deletedIds?.has(hwId) ||
       deletedIds?.has(safeId) ||
       (!ignoreBrowserLocalFlags && isAssignmentDeletedLocally(hwId, cleanRecordUid || cleanCurrentUid || null))
@@ -175,9 +188,10 @@ export function isOnlineHomeworkValid(
 
   // 4. Revoked short ID check
   const isRevoked = Boolean(
-    rawShortId &&
-      (revokedShortIds?.has(rawShortId) ||
-        (!ignoreBrowserLocalFlags && isShortIdRevokedLocally(rawShortId)))
+    flagTrue((assignment as any).revoked) ||
+      (rawShortId &&
+        (revokedShortIds?.has(rawShortId) ||
+          (!ignoreBrowserLocalFlags && isShortIdRevokedLocally(rawShortId))))
   );
   if (isRevoked) {
     return {
@@ -416,8 +430,7 @@ export function findLatestEligiblePreviousLesson(
 
   const candidates = allLessons.filter((l) => {
     if (!l || !l.id) return false;
-    if (l.deleted) return false;
-    if (l.status === 'cancelled') return false;
+    if (isLessonGone(l)) return false;
     if (excluded.has(l.id)) return false;
 
     // Strict target isolation
@@ -463,7 +476,7 @@ export function findLatestEligiblePreviousLesson(
     }
 
     if (requireCompletedOrReported) {
-      const isDoneOrReported = l.status === 'completed' || Boolean(l.report);
+      const isDoneOrReported = lessonStatus(l) === 'completed' || Boolean(l.report);
       if (!isDoneOrReported) return false;
     }
 
@@ -524,17 +537,24 @@ function isStudentAbsentInLesson(
 ): boolean {
   if (!lesson?.report) return false;
   const attMap = lesson.report.studentAttendance;
-  if (studentId && attMap && attMap[studentId]) {
-    return attMap[studentId] === 'absent';
-  }
+  // R23 R21: padded attendance keys / ' Absent ' values read as present.
+  const attValue = (key: unknown): string => {
+    if (!attMap || typeof attMap !== 'object') return '';
+    const want = trimId(key);
+    for (const [k, v] of Object.entries(attMap)) {
+      if (trimId(k) === want) return normToken(v);
+    }
+    return '';
+  };
+  if (studentId && attValue(studentId)) return attValue(studentId) === 'absent';
   if (isSingleStudentContext) {
-    if (attMap?.['single']) return attMap['single'] === 'absent';
-    if (lesson.studentId && attMap?.[lesson.studentId]) return attMap[lesson.studentId] === 'absent';
-    if (lesson.report.attendanceStatus) return lesson.report.attendanceStatus === 'absent';
+    if (attValue('single')) return attValue('single') === 'absent';
+    if (lesson.studentId && attValue(lesson.studentId)) return attValue(lesson.studentId) === 'absent';
+    if (lesson.report.attendanceStatus) return normToken(lesson.report.attendanceStatus) === 'absent';
   }
   if (!isSingleStudentContext && studentName && lesson.studentName) {
     if (normalizeName(studentName) === normalizeName(lesson.studentName) && lesson.report.attendanceStatus) {
-      return lesson.report.attendanceStatus === 'absent';
+      return normToken(lesson.report.attendanceStatus) === 'absent';
     }
   }
   return false;
@@ -550,7 +570,7 @@ function normalizeAccuracy(sub: Partial<HomeworkSubmission> | null | undefined):
 
 function isSubmissionCompleted(sub: Partial<HomeworkSubmission> | null | undefined): boolean {
   if (!sub) return false;
-  return sub.status === 'completed' || (!sub.status && Boolean(sub.completedAt));
+  return normToken(sub.status) === 'completed' || (!normToken(sub.status) && Boolean(sub.completedAt));
 }
 
 /**
@@ -672,18 +692,52 @@ export function evaluateOnlineHomeworkFollowUp(
   } else {
     // Open mode: could be attached to a private student lesson OR a group lesson
     const isLessonPrivate = Boolean(
-      previousLesson && (!previousLesson.groupId || previousLesson.groupId === 'quick_group')
+      previousLesson && (!trimId(previousLesson.groupId) || normToken(previousLesson.groupId) === 'quick_group')
     );
 
     if (isLessonPrivate && previousLesson) {
+      // F1: id-carrying lesson matches by id ONLY (an archived
+      // student's lesson must not resurrect under an active namesake),
+      // and archived/deleted students never count as tracked.
       const targetSt = rosterStudents.find(
         (s) =>
           s &&
-          !s.deleted &&
-          ((previousLesson.studentId && s.id === previousLesson.studentId) ||
-            (previousLesson.studentName &&
-              normalizeName(s.name) === normalizeName(previousLesson.studentName)))
+          !isGoneEntity(s) &&
+          (previousLesson.studentId
+            ? s.id === previousLesson.studentId
+            : Boolean(
+                previousLesson.studentName &&
+                  normalizeName(s.name) === normalizeName(previousLesson.studentName)
+              ))
       );
+      if (
+        previousLesson.studentId &&
+        rosterStudents.some(
+          (s) =>
+            s &&
+            trimId(s.id) === trimId(previousLesson.studentId) &&
+            isGoneEntity(s)
+        )
+      ) {
+        // Archived = does not exist: no tracked student for this lesson.
+        return {
+          assignmentId: hwId,
+          totalTrackedCount: 0,
+          absentCount: 0,
+          solvedCount: 0,
+          inProgressCount: 0,
+          notStartedCount: 0,
+          needsFollowUpCount: 0,
+          averageAccuracy: null,
+          completionRate: 0,
+          studentResults: [],
+          solvedStudents: [],
+          notSolvedStudents: [],
+          inProgressStudents: [],
+          absentStudents: [],
+          followUpStudents: []
+        };
+      }
       const stId = targetSt?.id || previousLesson.studentId || 'private_student';
       const stName = targetSt?.name || previousLesson.studentName || previousLesson.quickStudentName || 'الطالب';
       const stNameNorm = normalizeName(stName);
@@ -755,10 +809,10 @@ export function evaluateOnlineHomeworkFollowUp(
             null
           : null
       });
-    } else if (previousLesson?.groupId && previousLesson.groupId !== 'quick_group') {
+    } else if (trimId(previousLesson?.groupId) && normToken(previousLesson?.groupId) !== 'quick_group') {
       // Open assignment attached to a group lesson: track active students in that exact group safely
       const groupRoster = rosterStudents.filter(
-        (s) => s && !s.deleted && s.status !== 'archived' && s.groupId === previousLesson.groupId
+        (s) => s && !isGoneEntity(s) && trimId(s.groupId) === trimId(previousLesson.groupId)
       );
       const nameCounts = new Map<string, number>();
       groupRoster.forEach((st) => {
@@ -972,6 +1026,8 @@ export function resolveStudentPersonalOnlineHomeworkResult(
   options: { currentOwnerUid?: string | null; deletedIds?: Set<string> } = {}
 ): StudentPersonalOnlineHomeworkResult | null {
   if (!assignment || !assignment.id || !student) return null;
+  // F1: archived/deleted student = does not exist, never a report row.
+  if (isGoneEntity(student)) return null;
 
   const hwId = assignment.id;
   const safeHwId = sanitizeDocId(hwId);
@@ -982,8 +1038,8 @@ export function resolveStudentPersonalOnlineHomeworkResult(
   }
 
   const isDeleted = Boolean(
-    assignment.deleted ||
-      assignment.status === 'deleted' ||
+    flagTrue(assignment.deleted) ||
+      normToken(assignment.status) === 'deleted' ||
       options.deletedIds?.has(hwId) ||
       options.deletedIds?.has(safeHwId)
   );
@@ -1014,10 +1070,10 @@ export function resolveStudentPersonalOnlineHomeworkResult(
   if (
     mode === 'group' &&
     hwGroupId &&
-    hwGroupId !== 'all' &&
-    student.groupId &&
-    student.groupId !== 'quick_group' &&
-    student.groupId !== hwGroupId
+    normToken(hwGroupId) !== 'all' &&
+    trimId(student.groupId) &&
+    normToken(student.groupId) !== 'quick_group' &&
+    trimId(student.groupId) !== hwGroupId
   ) {
     return null;
   }
@@ -1035,6 +1091,9 @@ export function resolveStudentPersonalOnlineHomeworkResult(
     }
     if (!s.studentId && stNameNorm) {
       if (mode === 'group' && s.groupId && stId) {
+        // F1: a same-named submission from ANOTHER group is not this
+        // student's result (cross-group score leak).
+        if (hwGroupId && s.groupId.trim() !== hwGroupId) return false;
         return normalizeName(s.studentName) === stNameNorm;
       }
       if (!s.participantId || mode === 'open') {
@@ -1060,7 +1119,7 @@ export function resolveStudentPersonalOnlineHomeworkResult(
       new Date(a.updatedAt || a.completedAt || a.startedAt || 0).getTime()
   );
 
-  const isSingleLesson = !previousLesson?.groupId || previousLesson.groupId === 'quick_group';
+  const isSingleLesson = !trimId(previousLesson?.groupId) || normToken(previousLesson?.groupId) === 'quick_group';
   const wasAbsent = isStudentAbsentInLesson(student.id, student.name, previousLesson, isSingleLesson);
   const completedAttempts = studentSubs.filter(isSubmissionCompleted);
   const inProgressAttempts = studentSubs.filter((s) => !isSubmissionCompleted(s));
@@ -1278,12 +1337,11 @@ export function buildSmartDailySummaryHomeworkInsights(params: {
     ignoreBrowserLocalFlags
   } = params;
 
-  const activeStudents = (students || []).filter((s) => s && !s.deleted && s.status !== 'archived');
-  const activeGroups = (groups || []).filter((g) => g && !g.deleted && g.status !== 'archived');
+  const activeGroups = (groups || []).filter((g) => g && !isGoneEntity(g));
 
   // 1. Today's lessons that need a session report
   const lessonsNeedingReport = (todaysLessons || []).filter((l) => {
-    if (!l || l.deleted || l.status === 'cancelled') return false;
+    if (!l || isLessonGone(l)) return false;
     const hasMeaningfulReport = Boolean(
       l.report &&
         (l.report.savedAt ||
@@ -1311,8 +1369,8 @@ export function buildSmartDailySummaryHomeworkInsights(params: {
   }
 
   for (const l of todaysLessons || []) {
-    if (!l || l.deleted || l.status === 'cancelled') continue;
-    const isGrp = Boolean(l.groupId && l.groupId !== 'quick_group');
+    if (!l || isLessonGone(l)) continue;
+    const isGrp = Boolean(trimId(l.groupId) && normToken(l.groupId) !== 'quick_group');
     const key = isGrp
       ? `group::${l.groupId}`
       : l.studentId
@@ -1338,9 +1396,8 @@ export function buildSmartDailySummaryHomeworkInsights(params: {
     .filter(
       (l) =>
         l &&
-        !l.deleted &&
-        l.status !== 'cancelled' &&
-        (!l.groupId || l.groupId === 'quick_group') &&
+        !isLessonGone(l) &&
+        (!trimId(l.groupId) || normToken(l.groupId) === 'quick_group') &&
         Boolean(l.report?.onlineHomeworkAssignmentId?.trim())
     )
     .sort((a, b) => compareLessonsChronologically(b, a));
@@ -1415,7 +1472,7 @@ export function buildSmartDailySummaryHomeworkInsights(params: {
     const evalSummary = evaluateOnlineHomeworkFollowUp(
       linkInfo.assignment,
       submissions,
-      activeStudents,
+      students,
       lesson
     );
 

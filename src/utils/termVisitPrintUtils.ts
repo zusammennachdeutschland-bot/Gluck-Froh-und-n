@@ -29,7 +29,11 @@ export interface WeekItemData {
  */
 export function parseWeekNumFromKey(weekKey: string): number | null {
   if (!weekKey) return null;
-  const match = weekKey.match(/\d+/);
+  // R23R8: Arabic-Indic digits (الأسبوع ٤١) never matched \d.
+  const western = String(weekKey)
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x660))
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x6f0));
+  const match = western.match(/\d+/);
   return match ? parseInt(match[0], 10) : null;
 }
 
@@ -56,7 +60,11 @@ export function extractWeeksFromVisits(
       curr.setHours(12, 0, 0, 0);
       // Align curr to Sunday
       curr.setDate(curr.getDate() - curr.getDay());
-      while (formatLocalDate(curr) <= endIso) {
+      // R23R8: a corrupt/absurd term range (0001→9999) built
+      // ~520k week entries and hung the export. A school term is
+      // well under 5 years of weeks.
+      let weekGuard = 0;
+      while (formatLocalDate(curr) <= endIso && weekGuard++ < 260) {
         const startOfYear = new Date(curr.getFullYear(), 0, 1);
         const dayOfYear = Math.round(
           (Date.UTC(curr.getFullYear(), curr.getMonth(), curr.getDate()) - Date.UTC(curr.getFullYear(), 0, 1)) / 86400000

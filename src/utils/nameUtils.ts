@@ -293,7 +293,46 @@ const GROUP_WORD_MAP: Record<string, string> = {
   'أوفلاين': 'Offline',
   'اوفلاين': 'Offline',
   'حضوري': 'Offline',
-  'الحضوري': 'Offline'
+  'الحضوري': 'Offline',
+  // Team11 2026-12-21: grade ordinals + lesson keywords the letter
+  // fallback mangled (الصف الخامس -> "Grade Alkhams", حصص -> "Hss").
+  'الأول': '1', 'الاول': '1', 'أول': '1', 'اول': '1',
+  'الثاني': '2', 'ثاني': '2',
+  'الثالث': '3', 'ثالث': '3',
+  'الرابع': '4', 'رابع': '4',
+  'الخامس': '5', 'خامس': '5',
+  'السادس': '6', 'سادس': '6',
+  'السابع': '7', 'سابع': '7',
+  'الثامن': '8', 'ثامن': '8',
+  'التاسع': '9', 'تاسع': '9',
+  'العاشر': '10', 'عاشر': '10',
+  'حصص': 'Lessons',
+  'حصة': 'Lesson',
+  'حصه': 'Lesson',
+  'دروس': 'Lessons',
+  'درس': 'Lesson',
+  'كورس': 'Course',
+  'الكورس': 'Course',
+  // R2-B 2026-12-21: weekday/stage words in group names fell to
+  // letter transliteration (حصة السبت -> "Lesson Alsbt",
+  // الصف الثالث الإعدادي -> "Grade 3 Aleadady").
+  'السبت': 'Saturday', 'سبت': 'Saturday',
+  'الأحد': 'Sunday', 'الاحد': 'Sunday', 'أحد': 'Sunday', 'احد': 'Sunday',
+  'الإثنين': 'Monday', 'الاثنين': 'Monday', 'الاتنين': 'Monday', 'الأتنين': 'Monday',
+  'الثلاثاء': 'Tuesday', 'ثلاثاء': 'Tuesday',
+  'الأربعاء': 'Wednesday', 'الاربعاء': 'Wednesday', 'أربعاء': 'Wednesday',
+  'الخميس': 'Thursday', 'خميس': 'Thursday',
+  'الجمعة': 'Friday', 'الجمعه': 'Friday', 'جمعة': 'Friday',
+  'يوم': 'Day',
+  'ابتدائي': 'Primary', 'الإبتدائي': 'Primary', 'الابتدائي': 'Primary',
+  'إعدادي': 'Prep', 'الإعدادي': 'Prep', 'الاعدادي': 'Prep', 'اعدادي': 'Prep',
+  'ثانوي': 'Secondary', 'الثانوي': 'Secondary',
+  'أولى': '1', 'اولى': '1', 'الأولى': '1',
+  'ثانية': '2', 'تانية': '2', 'الثانية': '2',
+  'ثالثة': '3', 'الثالثة': '3',
+  'رابعة': '4', 'الرابعة': '4',
+  'خامسة': '5', 'الخامسة': '5',
+  'سادسة': '6', 'السادسة': '6'
 };
 
 /** Built-in multi-word phrases, longest first at match time. The exact
@@ -305,7 +344,9 @@ const GROUP_PHRASE_MAP: Record<string, string> = {
   'أون لاين': 'Online',
   'اون لاين': 'Online',
   'أوف لاين': 'Offline',
-  'اوف لاين': 'Offline'
+  'اوف لاين': 'Offline',
+  'الحادي عشر': '11',
+  'الثاني عشر': '12'
 };
 
 interface GroupPhraseMapping {
@@ -470,7 +511,7 @@ export function englishizeGroupNames<T extends { id: string; name: string; delet
 ): { groups: T[]; changes: Array<{ id: string; from: string; to: string }> } {
   const list = groups || [];
   const mappings = buildGroupPhraseMappings(students);
-  const isInactive = (g: T) => g.deleted === true || g.status === 'archived' || g.status === 'deleted';
+  const isInactive = (g: T) => g.deleted === true || g.status === 'archived' || g.status === 'deleted' || (g as any).archived === true; // R23 R11
   const nameKey = (n: string) => normalizeSearchText(n).replace(/\s+/g, ' ').trim();
 
   const taken = new Set<string>();
@@ -548,8 +589,9 @@ export function normalizePhoneSearchDigits(text?: string | null): string {
 export function matchesSearchTokens(fields: Array<string | null | undefined>, query?: string | null): boolean {
   const words = normalizeSearchText(query).split(/\s+/).filter(Boolean);
   if (words.length === 0) return true;
-  const hay = fields.map(f => normalizeSearchText(f));
-  const phoneHay = fields.map(f => normalizePhoneSearchDigits(f)).filter(Boolean);
+  const safeFields = Array.isArray(fields) ? fields : [];
+  const hay = safeFields.map(f => normalizeSearchText(f));
+  const phoneHay = safeFields.map(f => normalizePhoneSearchDigits(f)).filter(Boolean);
   return words.every(w => {
     if (hay.some(h => h.includes(w))) return true;
     const digits = normalizePhoneSearchDigits(w);
@@ -561,7 +603,7 @@ export function normalizeStudentNameForUniqueness(name?: string | null): string 
   return normalizeSearchText(name).replace(/\s+/g, ' ').trim();
 }
 
-export function findDuplicateStudentByName<T extends { id: string; name?: string; deleted?: boolean }>(
+export function findDuplicateStudentByName<T extends { id: string; name?: string; deleted?: boolean; status?: string }>(
   students: T[],
   candidateName: string,
   excludeStudentId?: string
@@ -572,6 +614,8 @@ export function findDuplicateStudentByName<T extends { id: string; name?: string
     s =>
       s &&
       !s.deleted &&
+      s.status !== 'archived' &&
+      (s as any).archived !== true && // R23 R11 legacy flag
       s.id !== excludeStudentId &&
       normalizeStudentNameForUniqueness(s.name) === normalizedTarget
   );

@@ -1,10 +1,89 @@
 import { Student, Group, Lesson, PaymentRecord, PaymentStatus, ScheduleRecurrence } from '../types';
-import { areDuplicateLessons, compareLessonsChronologically, doesLessonMatchScope, isEffectivelyOfflineLesson, isGroupPerLesson, isLessonEffectivelyPaidForStudent, resolveLessonCycleNumber } from './lessonUtils';
+import { areDuplicateLessons, compareLessonsChronologically, doesLessonMatchScope, isEffectivelyOfflineLesson, isGroupPerLesson, isLessonEffectivelyPaidForStudent, normalizeTime, resolveLessonCycleNumber } from './lessonUtils';
 import type { LessonCycleResolution } from './lessonUtils';
-import { resolveStudentWhatsAppContact } from './phoneUtils';
-import { normalizeDateToISO, formatLocalDate } from './timeUtils';
-import { alignStudentRecurrenceForGroup, isDateMatchingGroupRecurrence } from './scheduleUtils';
+import { normalizeDigits, resolveStudentWhatsAppContact } from './phoneUtils';
+import { normalizeDateToISO, formatLocalDate, parseHumanNumber } from './timeUtils';
+import { alignStudentRecurrenceForGroup, getDayNumber, isDateMatchingGroupRecurrence } from './scheduleUtils';
 import { resolvePaymentDueTiming } from '../shared/paymentDueTiming';
+import { isArchivedRecord, isDeletedRecord, isLiveActiveRecord } from './studentGroupGuards';
+
+/** Review23 round4: ONE lesson-label date extractor. Slash-only
+ * regexes at the due-cycle/un-pay surfaces missed DD.MM.YYYY,
+ * DD-MM-YYYY and Arabic-Indic labels ("٠١.١٢.٢٠٢٦") that round3
+ * taught the overdue/signature surfaces — a paid cycle re-billed in
+ * full and un-pay left the lesson paid. Returns ISO or ''. */
+export const extractLessonLabelIsoDate = (label: unknown): string => {
+  const match = normalizeDigits(String(label || ''))
+    // Round11: year-first slash/dot labels ("2026/12/21", "2026.12.21")
+    // extracted nothing though normalizeDateToISO reads them.
+    .match(/(\d{4}[./-]\d{1,2}[./-]\d{1,2}|\d{1,2}[./-]\d{1,2}[./-]\d{4})/);
+  return match ? normalizeDateToISO(match[1]) : '';
+};
+
+// Round11: a recorded price/fee stored as a string ("400", legacy
+// import/sync) is the same recorded money getStudentCyclePricing
+// already honours via Number() — typeof-number guards elsewhere
+// called it "missing"/0, dropping reminders and re-pricing history.
+// Booleans/objects are not money; non-finite/negative read as none.
+const recordedMoney = (v: unknown): number => {
+  // Round26: grouped/Arabic-digit recorded money ('1,000', '٥٠٠')
+  // read as missing/0 via Number() — a priced group warned as
+  // unpriced and its cycle priced at 0. parseHumanNumber reads
+  // every recorded form; boolean/missing stays 0, never invented.
+  const n = parseHumanNumber(v);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+};
+const recordedPaidMoney = (v: unknown): number => recordedMoney(v);
+// Round28: the same recorded-form reading for counts (bundleSize,
+// cycleLength, session numbers) and signed finance amounts —
+// Number('٤')/Number('1,600') read as 0/NaN while Number(true)
+// invented 1 across advance-credit, prorate, startup reconcile,
+// the due-cycle entry, forecast/reports and FIFO.
+const recordedCount = (v: unknown): number => {
+  const n = Math.floor(parseHumanNumber(v));
+  return Number.isFinite(n) && n > 0 ? n : 0;
+};
+const signedMoney = (v: unknown): number => {
+  const n = parseHumanNumber(v);
+  return Number.isFinite(n) ? n : 0;
+};
+const boolishFlag = (v: unknown): boolean => v === true || v === 1
+  || (typeof v === 'string' && ['true', 'yes', 'on', 'y', '1', 'نعم'].includes(v.trim().toLowerCase())); // R33
+const trimId = (v: unknown): string => typeof v === 'string' ? v.trim()
+  : (typeof v === 'number' && Number.isFinite(v) ? String(v) : '');
+const realLessonIds = (ids?: unknown): string[] => [...new Set(
+  (Array.isArray(ids) ? ids : []).map(trimId).filter(id => id && !id.startsWith('virtual_')))];
+const entryForStudent = (map: any, studentId: string): any => {
+  if (!map || typeof map !== 'object') return undefined;
+  if (map[studentId] !== undefined) return map[studentId];
+  const key = Object.keys(map).find(k => k.trim() === trimId(studentId));
+  return key ? map[key] : undefined;
+};
+// Review23 round15: stored status/type tokens arrive capitalised or
+// padded (" Paid ", "Advance_Payment") — raw compares re-billed them.
+// R33: Arabic recorded tokens are the same state (مدفوع paid,
+// معفي exempted, مكتملة completed, ملغاة cancelled — a مدفوع record
+// re-billed and a ملغاة lesson kept owing), and space/hyphen
+// spellings equal the underscored canonical (advance payment,
+// custom bundle, per-lesson, not yet).
+const AR_TOKEN33: Record<string, string> = {
+  'مدفوع': 'paid', 'مدفوعة': 'paid', 'تم_الدفع': 'paid',
+  'غير_مدفوع': 'not_paid', 'معفي': 'exempted', 'معفى': 'exempted', 'معفية': 'exempted',
+  'إعفاء': 'exemption', 'اعفاء': 'exemption', 'مقدم': 'advance_payment', 'دفع_مقدم': 'advance_payment',
+  'جزئي': 'partial', 'جزئيا': 'partial', 'معلق': 'pending', 'قيد_الانتظار': 'pending',
+  'لم_يحن_بعد': 'not_yet', 'ليس_بعد': 'not_yet',
+  'مكتملة': 'completed', 'مكتمل': 'completed', 'تمت': 'completed',
+  'ملغاة': 'cancelled', 'ملغية': 'cancelled', 'ملغي': 'cancelled',
+  'مجدولة': 'scheduled', 'مجدول': 'scheduled', 'قيد_التنفيذ': 'in_progress',
+  'حاضر': 'present', 'حاضرة': 'present', 'غائب': 'absent', 'غائبة': 'absent',
+  'متأخر': 'late', 'متأخرة': 'late', 'مؤرشف': 'archived', 'محذوف': 'deleted',
+  'نشط': 'active', 'نشطة': 'active',
+};
+const normToken = (v: unknown): string => {
+  if (typeof v !== 'string') return '';
+  const t = v.trim().toLowerCase().replace(/[\s-]+/g, '_');
+  return AR_TOKEN33[t] || t;
+};
 
 export interface CyclePricingResult {
   cycleLength: number;
@@ -35,6 +114,12 @@ export interface DuePaymentCycle {
   existingPaymentRecordId?: string;
   needsPricingReview?: boolean;
   pricingReviewReason?: string;
+  /** Sparse-unnumbered guard: segmentation itself is ambiguous (see
+   * calculateDuePaymentCycles). Distinct from an unknown-fee review
+   * so parent-facing surfaces can withhold the amount entirely —
+   * an unknown fee at least bounds the debt, an ambiguous cycle
+   * boundary may mean nothing is due yet at all. */
+  needsSessionNumberReview?: boolean;
 }
 
 export interface UnresolvedHistoricalLessonDebt {
@@ -67,20 +152,26 @@ export const advanceCreditCapacity = (
   p: { bundleSize?: number | null; advanceAmount?: number | null; amountPaid?: number | null },
   pricing?: { amountDue: number; cycleLength: number } | null
 ): number => {
-  const bundle = Number(p?.bundleSize) || 0;
+  // Review23 round3: a fractional/Infinity bundleSize returned a
+  // fractional/infinite lesson capacity; Infinity cash likewise.
+  const bundle = recordedCount(p?.bundleSize);
   if (bundle > 0) return bundle;
-  if (!pricing || !(pricing.amountDue > 0) || !(pricing.cycleLength > 0)) return 0;
-  const cash = Number(p?.advanceAmount) || Number(p?.amountPaid) || 0;
-  return Math.max(0, Math.floor((cash + 0.0001) / (pricing.amountDue / pricing.cycleLength)));
+  const price = recordedMoney(pricing?.amountDue);
+  const cycleLength = recordedCount(pricing?.cycleLength);
+  if (!(price > 0) || cycleLength <= 0) return 0;
+  const cash = recordedMoney(p?.advanceAmount) || recordedMoney(p?.amountPaid);
+  return Math.max(0, Math.floor((cash + 0.0001) / (price / cycleLength)));
 };
 
 export const formatDateDisplay = (dateStr: string) => {
   if (!dateStr) return '';
-  const parts = dateStr.split('-');
-  if (parts.length === 3) {
-    return `${parts[2]}/${parts[1]}/${parts[0]}`;
-  }
-  return dateStr;
+  // Review23 round3: variant stored dates mangled — "21-12-2026"
+  // rendered "2026/12/21", a zoned ISO rendered
+  // "21T23:30:00.000Z/12/2026" into parent-facing labels.
+  const iso = normalizeDateToISO(String(dateStr));
+  if (!iso) return dateStr;
+  const parts = iso.split('-');
+  return `${parts[2]}/${parts[1]}/${parts[0]}`;
 };
 
 /**
@@ -100,16 +191,16 @@ export const computeProratedFirstCycleAmountDue = (
   virtualOffset: number,
   actualLessonCount: number
 ): number | null => {
-  const size = Math.floor(Number(bundleSize) || 0);
-  const offset = Math.floor(Number(virtualOffset) || 0);
+  const size = recordedCount(bundleSize);
+  const offset = recordedCount(virtualOffset);
   // No recorded package price (0 = fee not set): never re-price a
   // record to 0 — the caller keeps its existing amount.
-  if (!(Number(bundlePrice) > 0) || size <= 1 || offset <= 0 || offset >= size) return null;
-  const actual = Math.min(
-    Math.max(0, Math.floor(Number(actualLessonCount) || 0)),
-    size - offset
-  );
-  return Math.round(((Number(bundlePrice) || 0) / size) * actual);
+  // Review23 round14: Infinity/boolean price minted an infinite /
+  // 1-pound prorated due — recordedMoney is the price reader.
+  const price = recordedMoney(bundlePrice);
+  if (!(price > 0) || !Number.isFinite(size) || size <= 1 || offset <= 0 || offset >= size) return null;
+  const actual = Math.min(recordedCount(actualLessonCount), size - offset);
+  return Math.round((price / size) * actual);
 };
 
 /**
@@ -135,20 +226,22 @@ export const resolveCycleBundleSize = (
   },
   fallback?: number | null
 ): number => {
-  const explicit = Math.floor(Number(input?.bundleSize ?? input?.cycleLength) || 0);
+  // Review23 round14: an Infinity/boolean explicit bundle settled
+  // every cycle / shrank it to 1; duplicate ids inflated coverage;
+  // an Arabic-digit Session label read as no denominator.
+  const explicit = recordedCount(input?.bundleSize) || recordedCount(input?.cycleLength);
   if (explicit >= 1) return explicit;
   let denominator = 0;
   for (const label of input?.lessonDates || []) {
-    const m = typeof label === 'string' ? label.match(/Session\s+\d+\s*\/\s*(\d+)/i) : null;
+    const m = typeof label === 'string' ? normalizeDigits(label).match(/Session\s+\d+\s*\/\s*(\d+)/i) : null;
     if (m) denominator = Math.max(denominator, parseInt(m[1], 10) || 0);
   }
   if (denominator >= 1) return denominator;
-  const dateCount = (input?.lessonDates || []).filter(Boolean).length;
-  const idCount = (input?.lessonIds || []).filter(id => id && !String(id).startsWith('virtual_')).length;
+  const dateCount = new Set((input?.lessonDates || []).map(d => typeof d === 'string' ? d.trim() : '').filter(Boolean)).size;
+  const idCount = realLessonIds(input?.lessonIds).length;
   const covered = Math.max(dateCount, idCount);
   if (covered >= 1) return covered;
-  const fb = Math.floor(Number(fallback) || 0);
-  return Math.max(1, fb);
+  return Math.max(1, recordedCount(fallback));
 };
 
 
@@ -183,12 +276,12 @@ export const planStartupIncomeReconcile = (
 ): StartupIncomeReconcileItem[] => {
   const round = (n: number) => Math.round(n * 100) / 100;
   const realIds = (p: PaymentRecord): string[] =>
-    [...new Set([...(p.lessonIds || []), ...(p.lessonId ? [p.lessonId] : [])]
-      .filter((id) => id && !String(id).startsWith('virtual_')))];
+    realLessonIds([...(p.lessonIds || []), ...(p.lessonId ? [p.lessonId] : [])]);
   const live = (payments || []).filter(
-    (p) => p && !p.deleted && p.status !== 'exempted' && p.paymentType !== 'exemption'
+    (p) => p && !isDeletedRecord(p) && normToken(p.status) !== 'exempted' && normToken(p.paymentType) !== 'exemption'
   );
-  const collected = live.filter((p) => (Number(p.amountPaid) || 0) > 0);
+  // Review23 round4: Infinity amountPaid planned an Infinity startup tx.
+  const collected = live.filter((p) => recordedMoney(p.amountPaid) > 0);
   // Duplicate billing: same student, lesson set subset of another
   // collected record's set, collected no more than that record — its
   // amountPaid is the same lessons billed twice, not new cash. The
@@ -197,15 +290,15 @@ export const planStartupIncomeReconcile = (
     const ids = realIds(p);
     if (ids.length === 0) return false;
     return collected.some((other) => {
-      if (other === p || other.studentId !== p.studentId) return false;
+      if (other === p || trimId(other.studentId) !== trimId(p.studentId)) return false;
       const otherIds = realIds(other);
       if (otherIds.length < ids.length) return false;
       if (!ids.every((id) => otherIds.includes(id))) return false;
-      if ((Number(other.amountPaid) || 0) < (Number(p.amountPaid) || 0)) return false;
+      if (recordedMoney(other.amountPaid) < recordedMoney(p.amountPaid)) return false;
       // Identical sets: keep exactly one (first by id) as the keeper.
       if (otherIds.length === ids.length
-        && (Number(other.amountPaid) || 0) === (Number(p.amountPaid) || 0)) {
-        return other.id < p.id;
+        && recordedMoney(other.amountPaid) === recordedMoney(p.amountPaid)) {
+        return trimId(other.id) < trimId(p.id);
       }
       return true;
     });
@@ -214,7 +307,7 @@ export const planStartupIncomeReconcile = (
 
   const byStudent = new Map<string, PaymentRecord[]>();
   counted.forEach((p) => {
-    const key = p.studentId || p.studentName || '';
+    const key = trimId(p.studentId) || trimId(p.studentName);
     if (!byStudent.has(key)) byStudent.set(key, []);
     byStudent.get(key)!.push(p);
   });
@@ -223,32 +316,36 @@ export const planStartupIncomeReconcile = (
   // counts toward the collected total.
   const recordStudentById = new Map<string, string>();
   (payments || []).forEach((p) => {
-    if (p?.id) recordStudentById.set(p.id, p.studentId || p.studentName || '');
+    if (trimId(p?.id)) recordStudentById.set(trimId(p.id), trimId(p.studentId) || trimId(p.studentName));
   });
   const bookedByStudent = new Map<string, number>();
   const linkedRecordIds = new Set<string>();
   (transactions || []).forEach((tx) => {
-    if (!tx || tx.deleted || tx.type !== 'income') return;
-    if (tx.relatedPaymentId) linkedRecordIds.add(tx.relatedPaymentId);
-    const key = (tx.relatedPaymentId && recordStudentById.get(tx.relatedPaymentId))
-      || (tx.categoryId === 'cat_student_fees' ? tx.relatedStudentId : undefined);
+    if (!tx || isDeletedRecord(tx) || normToken(tx.type) !== 'income') return;
+    if (trimId(tx.relatedPaymentId)) linkedRecordIds.add(trimId(tx.relatedPaymentId));
+    const key = (trimId(tx.relatedPaymentId) && recordStudentById.get(trimId(tx.relatedPaymentId)))
+      || (normToken(tx.categoryId) === 'cat_student_fees' ? trimId(tx.relatedStudentId) : '');
     if (!key) return;
-    bookedByStudent.set(key, round((bookedByStudent.get(key) || 0) + (Number(tx.amount) || 0)));
+    bookedByStudent.set(key, round((bookedByStudent.get(key) || 0) + signedMoney(tx.amount)));
   });
 
   const plan: StartupIncomeReconcileItem[] = [];
   byStudent.forEach((records, key) => {
-    const collectedTotal = round(records.reduce((sum, p) => sum + (Number(p.amountPaid) || 0), 0));
+    const collectedTotal = round(records.reduce((sum, p) => sum + recordedMoney(p.amountPaid), 0));
     let shortfall = round(collectedTotal - (bookedByStudent.get(key) || 0));
     if (shortfall <= 0) return;
     const candidates = records
-      .filter((p) => !linkedRecordIds.has(p.id))
+      .filter((p) => !linkedRecordIds.has(trimId(p.id)))
+      // Review23 round4: raw paidDate order put a December DD.MM.YYYY
+      // record before a November ISO one — the startup tx landed on
+      // the wrong (newer) record.
       .sort((a, b) =>
-        String(a.paidDate || a.createdAt || '').localeCompare(String(b.paidDate || b.createdAt || ''))
-        || a.id.localeCompare(b.id));
+        (normalizeDateToISO(a.paidDate || a.createdAt || '') || '9999-99-99')
+          .localeCompare(normalizeDateToISO(b.paidDate || b.createdAt || '') || '9999-99-99')
+        || trimId(a.id).localeCompare(trimId(b.id)));
     for (const p of candidates) {
       if (shortfall <= 0) break;
-      const amount = Math.min(Number(p.amountPaid) || 0, shortfall);
+      const amount = Math.min(recordedMoney(p.amountPaid), shortfall);
       if (amount <= 0) continue;
       plan.push({ payment: p, amount: round(amount) });
       shortfall = round(shortfall - amount);
@@ -272,10 +369,10 @@ export const hasExplicitCustomStudentPlan = (
   targetBundleSize: number
 ): boolean => {
   if (!student) return false;
-  if ((Number(student.customBundlePrice) || 0) > 0) return true;
-  if (student.paymentPlan === 'custom_bundle') return true;
-  if (student.paymentPlan && student.paymentPlan !== targetPlan) return true;
-  if (student.bundleSize && student.bundleSize !== targetBundleSize) return true;
+  if (recordedMoney(student.customBundlePrice) > 0) return true; // round16: boolean is not a price
+  if (normToken(student.paymentPlan) === 'custom_bundle') return true;
+  if (normToken(student.paymentPlan) && normToken(student.paymentPlan) !== normToken(targetPlan)) return true; // round16
+  if (recordedCount(student.bundleSize) > 0 && recordedCount(student.bundleSize) !== recordedCount(targetBundleSize)) return true;
   return false;
 };
 
@@ -299,20 +396,21 @@ export const shouldRepairPendingRecordBundle = (
     studentHasCustomPlan?: boolean;
   }
 ): boolean => {
-  if (!record || record.deleted) return false;
-  if (target.studentHasCustomPlan) return false;
-  const realIds = [...new Set([...(record.lessonIds || []), ...(record.lessonId ? [record.lessonId] : [])]
-    .filter((id) => id && !String(id).startsWith('virtual_')))];
+  if (!record || isDeletedRecord(record)) return false;
+  if (boolishFlag(target.studentHasCustomPlan)) return false;
+  const realIds = realLessonIds([...(record.lessonIds || []), ...(record.lessonId ? [record.lessonId] : [])]);
+  const price = recordedMoney(target.price);
   if (target.isPerLesson) {
     // One-lesson record in a per-lesson group: label repair only.
     return realIds.length <= 1
-      && (Number(record.amountDue) || 0) <= Math.max(0, target.price)
-      && ((record.bundleSize || 0) !== 1
-        || (record.lessonDates || []).some((d) => !String(d).includes('Session 1/1')));
+      && recordedMoney(record.amountDue) <= price
+      && (recordedCount(record.bundleSize) !== 1
+        || (record.lessonDates || []).some((d) => !normalizeDigits(String(d ?? '')).includes('Session 1/1')));
   }
-  if (record.bundleSize && record.bundleSize > 0) return false;
-  return realIds.length >= target.sessionCount
-    || (target.price > 0 && (Number(record.amountDue) || 0) >= target.price);
+  if (recordedCount(record.bundleSize) > 0) return false;
+  const sessionCount = recordedCount(target.sessionCount);
+  return (sessionCount > 0 && realIds.length >= sessionCount)
+    || (price > 0 && recordedMoney(record.amountDue) >= price);
 };
 
 /**
@@ -322,10 +420,10 @@ export const shouldRepairPendingRecordBundle = (
  * record used to block every later quick payment for the student.
  */
 export const isQuickPayableRecord = (p: PaymentRecord): boolean => {
-  if (!p || p.deleted) return false;
-  if (p.status === 'paid' || p.status === 'exempted') return false;
-  if (p.paymentType === 'exemption' || p.paymentType === 'advance_payment') return false;
-  if (!((Number(p.amountDue) || 0) > 0)) return false;
+  if (!p || isDeletedRecord(p)) return false;
+  if (normToken(p.status) === 'paid' || normToken(p.status) === 'exempted') return false;
+  if (normToken(p.paymentType) === 'exemption' || normToken(p.paymentType) === 'advance_payment') return false;
+  if (!(recordedMoney(p.amountDue) > 0)) return false;
   return getPaymentRecordNetRemaining(p) > 0;
 };
 
@@ -348,21 +446,19 @@ export const resolveMarkCycleRecordScope = (
   record: PaymentRecord,
   data: { amountDue: number; lessonIds?: string[] | null; bundleSize?: number | null }
 ): { effectiveAmountDue: number; bundleSize?: number; scopeChanged: boolean; shrink: boolean } => {
-  const recordDue = Number(record.amountDue) || 0;
-  const prevPaid = record.status !== 'paid' ? (Number(record.amountPaid) || 0) : 0;
-  const discount = Number(record.discountAmount) || 0;
-  const impliedGross = Math.round((prevPaid + discount + (Number(data.amountDue) || 0)) * 100) / 100;
-  const realIds = (ids?: string[] | null): string[] =>
-    [...new Set((ids || []).filter((id) => id && !String(id).startsWith('virtual_')))];
-  const recordIds = realIds([...(record.lessonIds || []), ...(record.lessonId ? [record.lessonId] : [])]);
-  const dataIds = realIds(data.lessonIds);
-  const explicitBundle = Math.floor(Number(data.bundleSize) || 0);
+  const recordDue = recordedMoney(record.amountDue);
+  const prevPaid = normToken(record.status) !== 'paid' ? recordedMoney(record.amountPaid) : 0; // round15
+  const discount = recordedMoney(record.discountAmount);
+  const impliedGross = Math.round((prevPaid + discount + recordedMoney(data.amountDue)) * 100) / 100;
+  const recordIds = realLessonIds([...(record.lessonIds || []), ...(record.lessonId ? [record.lessonId] : [])]);
+  const dataIds = realLessonIds(data.lessonIds);
+  const explicitBundle = recordedCount(data.bundleSize);
   const strictSubset = dataIds.length > 0 && dataIds.length < recordIds.length
     && dataIds.every((id) => recordIds.includes(id));
   const strictSuperset = recordIds.length > 0 && dataIds.length > recordIds.length
     && recordIds.every((id) => dataIds.includes(id));
   const explicitBundleDiffers = explicitBundle >= 1
-    && explicitBundle !== (Number(record.bundleSize) || 0);
+    && explicitBundle !== recordedCount(record.bundleSize);
   const scopeChanged = strictSubset || strictSuperset
     || (recordIds.length === 0 && dataIds.length > 0 && impliedGross !== recordDue)
     || explicitBundleDiffers;
@@ -395,12 +491,13 @@ export const freshShareBundleSize = (item: {
   lessonIds?: string[];
   cycleLength?: number;
 }): number | undefined => {
-  const ids = (item.lessonIds || []).filter((id) => id && !String(id).startsWith('virtual_'));
+  // Review23 round15: duplicate ids inflated the shrink bundle size.
+  const ids = realLessonIds(item.lessonIds);
   if (ids.length === 0) return undefined;
-  const original = Number(item.originalAmountDue) || 0;
+  const original = recordedMoney(item.originalAmountDue);
   if (original <= 0) return undefined;
-  const accounted = (Number(item.amountDue) || 0)
-    + (Number(item.amountPaid) || 0) + (Number(item.discountAmount) || 0);
+  const accounted = recordedMoney(item.amountDue)
+    + recordedMoney(item.amountPaid) + recordedMoney(item.discountAmount);
   if (accounted < original - 0.005) return ids.length;
   // FIX165: a settled-share item (part of the cycle already
   // paid/exempted/advance-covered, only the fresh lessons listed)
@@ -408,8 +505,8 @@ export const freshShareBundleSize = (item: {
   // to the fresh lessons, or paying it leaves the settled share
   // demanded again. A full-scope item lists every cycle lesson; a
   // virtual-fill item has paid nothing yet.
-  if ((Number(item.amountPaid) || 0) > 0
-    && (Number(item.cycleLength) || 0) > ids.length) return ids.length;
+  if (recordedMoney(item.amountPaid) > 0
+    && recordedCount(item.cycleLength) > ids.length) return ids.length;
   return undefined;
 };
 
@@ -443,29 +540,36 @@ export const calculateEstimatedPastDate = (
   scheduleDays?: string[],
   scheduleRecurrence?: ScheduleRecurrence
 ): string => {
+  // Review23 round3: a variant base date ("21.12.2025") split on '-'
+  // into one part and silently re-anchored the estimate on TODAY;
+  // short/German/Arabic schedule days ("Mo"/"Montag"/"الإثنين")
+  // never matched the English-only day-name list, so the walk fell
+  // back to 3.5-day steps and estimated the wrong weekday.
+  const baseIso = normalizeDateToISO(String(baseDateStr || ''));
+  targetSessionNum = recordedCount(targetSessionNum);
+  currentSessionNum = recordedCount(currentSessionNum);
+  if (!targetSessionNum || !currentSessionNum) return baseIso || baseDateStr;
   if (targetSessionNum === currentSessionNum) {
-    return baseDateStr;
+    return baseIso || baseDateStr;
   }
-  
-  const baseParts = (baseDateStr || '').split('-');
-  const baseDate = baseParts.length === 3 
-    ? new Date(parseInt(baseParts[0], 10), parseInt(baseParts[1], 10) - 1, parseInt(baseParts[2], 10))
-    : new Date();
+  if (!baseIso) return baseDateStr;
+  const baseParts = baseIso.split('-');
+  const baseDate = new Date(parseInt(baseParts[0], 10), parseInt(baseParts[1], 10) - 1, parseInt(baseParts[2], 10));
 
   const sessionsDiff = currentSessionNum - targetSessionNum;
-  if (sessionsDiff <= 0) return baseDateStr;
+  if (!(sessionsDiff > 0) || !Number.isFinite(sessionsDiff)) return baseIso;
 
-  const dayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-  const validScheduleDays = (scheduleDays || []).map(d => d.toLowerCase());
+  const validWeekdays = new Set(
+    (scheduleDays || []).map(d => getDayNumber(String(d ?? ''))).filter(n => n >= 0)
+  );
 
-  if (validScheduleDays.length > 0) {
+  if (validWeekdays.size > 0) {
     let foundCount = 0;
     const cursor = new Date(baseDate.getTime());
     for (let dayOffset = 1; dayOffset <= 240; dayOffset++) {
       cursor.setDate(cursor.getDate() - 1);
-      const dayName = dayNames[cursor.getDay()].toLowerCase();
-      if (validScheduleDays.includes(dayName)) {
-        if (scheduleRecurrence && scheduleRecurrence !== 'weekly' && !isDateMatchingGroupRecurrence(scheduleRecurrence, cursor)) {
+      if (validWeekdays.has(cursor.getDay())) {
+        if (normToken(scheduleRecurrence) && normToken(scheduleRecurrence) !== 'weekly' && !isDateMatchingGroupRecurrence(scheduleRecurrence, cursor)) {
           continue;
         }
         foundCount++;
@@ -480,7 +584,7 @@ export const calculateEstimatedPastDate = (
   }
 
   // Fallback: step backwards by ~3.5 days (or 7 days if biweekly)
-  const isBiweekly = scheduleRecurrence && scheduleRecurrence !== 'weekly';
+  const isBiweekly = normToken(scheduleRecurrence) && normToken(scheduleRecurrence) !== 'weekly';
   const daysToSubtract = Math.max(1, Math.round(sessionsDiff * (isBiweekly ? 7 : 3.5)));
   const targetDate = new Date(baseDate.getTime() - daysToSubtract * 24 * 60 * 60 * 1000);
   const y = targetDate.getFullYear();
@@ -504,7 +608,7 @@ export function formatPaymentLessonDateLabel(
   bundleSize: number,
   isEstimated: boolean
 ): string {
-  return `${formatDateDisplay(dateIso)} (Session ${sessionNum}/${bundleSize})${isEstimated ? ESTIMATED_LESSON_DATE_MARKER : ''}`;
+  return `${formatDateDisplay(dateIso)} (Session ${recordedCount(sessionNum)}/${recordedCount(bundleSize)})${isEstimated ? ESTIMATED_LESSON_DATE_MARKER : ''}`;
 }
 
 /**
@@ -520,13 +624,18 @@ export const sanitizePaymentLessonDates = (
 ): string[] => {
   if (!lessonDates || lessonDates.length === 0) return [];
   return lessonDates.map(item => {
-    if (/\d{2}\/\d{2}\/\d{4}/.test(item)) {
+    if (typeof item !== 'string') return item;
+    // Review23 round3: a REAL date in DD.MM.YYYY / ISO / DD-MM-YYYY
+    // form failed the DD/MM-only test and was replaced by an
+    // estimated walk-back date — the parent notice then claimed a
+    // lesson date that never happened.
+    if (extractLessonLabelIsoDate(item)) { // round4: incl. Arabic-digit labels
       return item;
     }
-    const match = item.match(/Session (\d+)\/(\d+)/i);
+    const match = normalizeDigits(item).match(/Session\s*(\d+)\s*\/\s*(\d+)/i);
     if (match) {
       const sessNum = parseInt(match[1], 10);
-      const totalSess = bundleSize || parseInt(match[2], 10) || 1;
+      const totalSess = recordedCount(bundleSize) || parseInt(match[2], 10) || 1;
       const pastDate = calculateEstimatedPastDate(baseDateStr, sessNum, totalSess, scheduleDays, scheduleRecurrence);
       // R1-21: this date is estimated, never a real lesson's date.
       return formatPaymentLessonDateLabel(pastDate, sessNum, totalSess, true);
@@ -547,50 +656,57 @@ export const sanitizePaymentLessonDates = (
 export const whatsappNoticeLessonDates = (
   cycle: Pick<DuePaymentCycle, 'lessonDates' | 'completedLessonDates'>
 ): string[] => {
-  if (cycle.completedLessonDates && cycle.completedLessonDates.length > 0) {
-    return [...cycle.completedLessonDates];
-  }
-  return (cycle.lessonDates || []).filter(d =>
+  // Review23 round14: completed dates bypassed the placeholder
+  // filter and dedupe — the parent notice listed an estimated
+  // "prior session" date and the same lesson twice.
+  const real = (labels?: string[]): string[] => [...new Set((labels || []).filter(d =>
     typeof d === 'string'
     && !d.includes(ESTIMATED_LESSON_DATE_MARKER.trim())
     && !d.includes('حصة سابقة')
     && !/prior session/i.test(d)
-  );
+  ))];
+  const completed = real(cycle.completedLessonDates);
+  if (completed.length > 0) return completed;
+  return real(cycle.lessonDates);
 };
 
 export const whatsappNoticeLessonCount = (
   cycle: Pick<DuePaymentCycle, 'lessonDates' | 'lessonIds' | 'completedLessonDates' | 'cycleLength'>
 ): number => {
-  const realIds = (cycle.lessonIds || []).filter(id => id && !id.startsWith('virtual_'));
-  if (cycle.completedLessonDates && cycle.completedLessonDates.length > 0) {
-    return cycle.completedLessonDates.length;
+  const realIds = realLessonIds(cycle.lessonIds);
+  const completedCount = whatsappNoticeLessonDates(cycle).length;
+  if (cycle.completedLessonDates && cycle.completedLessonDates.length > 0 && completedCount > 0) {
+    return completedCount;
   }
   if (realIds.length > 0) return realIds.length;
   const dates = whatsappNoticeLessonDates(cycle);
   if (dates.length > 0) return dates.length;
-  return Math.max(1, Math.floor(Number(cycle.cycleLength) || 1));
+  return Math.max(1, recordedCount(cycle.cycleLength));
 };
 
 export const doesLessonIncludeMovedStudent = (lesson: Lesson, student: Student): boolean => {
   if (!lesson || !student) return false;
-  if (lesson.studentId && lesson.studentId === student.id) return true;
-  if (!lesson.studentId && lesson.studentName && lesson.studentName === student.name) return true;
-  if (lesson.studentPayments && Object.prototype.hasOwnProperty.call(lesson.studentPayments, student.id)) return true;
-  if (lesson.report?.studentPayments && Object.prototype.hasOwnProperty.call(lesson.report.studentPayments, student.id)) return true;
-  if (lesson.report?.studentAttendance && Object.prototype.hasOwnProperty.call(lesson.report.studentAttendance, student.id)) return true;
-  if (lesson.report?.studentHomeworkDone && Object.prototype.hasOwnProperty.call(lesson.report.studentHomeworkDone, student.id)) return true;
-  if (lesson.report?.studentDictationGrade && Object.prototype.hasOwnProperty.call(lesson.report.studentDictationGrade, student.id)) return true;
-  if (lesson.report?.studentExamGrade && Object.prototype.hasOwnProperty.call(lesson.report.studentExamGrade, student.id)) return true;
-  if (lesson.report?.studentNotes && Object.prototype.hasOwnProperty.call(lesson.report.studentNotes, student.id)) return true;
-  if (lesson.report?.studentPerformance && Object.prototype.hasOwnProperty.call(lesson.report.studentPerformance, student.id)) return true;
-  if (lesson.report?.studentScores && Object.prototype.hasOwnProperty.call(lesson.report.studentScores, student.id)) return true;
-  if (lesson.attendance && Object.prototype.hasOwnProperty.call(lesson.attendance, student.id)) return true;
+  const sid = trimId(student.id);
+  const hasKey = (map: any): boolean => !!map && typeof map === 'object'
+    && Object.keys(map).some(k => k.trim() === sid);
+  if (trimId(lesson.studentId) && trimId(lesson.studentId) === sid) return true;
+  if (!trimId(lesson.studentId) && lesson.studentName && lesson.studentName === student.name) return true;
+  if (hasKey(lesson.studentPayments)) return true;
+  if (hasKey(lesson.report?.studentPayments)) return true;
+  if (hasKey(lesson.report?.studentAttendance)) return true;
+  if (hasKey(lesson.report?.studentHomeworkDone)) return true;
+  if (hasKey(lesson.report?.studentDictationGrade)) return true;
+  if (hasKey(lesson.report?.studentExamGrade)) return true;
+  if (hasKey(lesson.report?.studentNotes)) return true;
+  if (hasKey(lesson.report?.studentPerformance)) return true;
+  if (hasKey(lesson.report?.studentScores)) return true;
+  if (hasKey(lesson.attendance)) return true;
 
-  if (lesson.groupId) {
+  if (trimId(lesson.groupId)) {
     const lessonIso = normalizeDateToISO(lesson.date);
     // Prefer groupHistory when present so post-move lessons in the old group (after leftDate) are never billed to the moved student
     if (Array.isArray(student.groupHistory)) {
-      const histEntries = student.groupHistory.filter(h => h && h.groupId === lesson.groupId);
+      const histEntries = student.groupHistory.filter(h => h && trimId(h.groupId) === trimId(lesson.groupId));
       if (histEntries.length > 0) {
         return histEntries.some(histEntry => {
           const leftIso = histEntry.leftDate ? normalizeDateToISO(histEntry.leftDate) : '';
@@ -601,10 +717,10 @@ export const doesLessonIncludeMovedStudent = (lesson: Lesson, student: Student):
         });
       }
     }
-    if (Array.isArray(student.previousGroupIds) && student.previousGroupIds.includes(lesson.groupId)) {
+    if (Array.isArray(student.previousGroupIds) && student.previousGroupIds.some(g => trimId(g) === trimId(lesson.groupId))) {
       return true;
     }
-    if (student.archivedGroupId && student.archivedGroupId === lesson.groupId) {
+    if (trimId(student.archivedGroupId) && trimId(student.archivedGroupId) === trimId(lesson.groupId)) {
       return true;
     }
   }
@@ -624,14 +740,21 @@ export const getStudentGroupJoinedIso = (
   groupId?: string | null,
   currentGroupId?: string | null
 ): string => {
-  if (!student || !groupId) return '';
-  const resolvedCurrent = currentGroupId || student.groupId;
-  if (groupId === resolvedCurrent && student.joinedDate) {
-    return normalizeDateToISO(student.joinedDate);
+  if (!student || !trimId(groupId)) return '';
+  const resolvedCurrent = trimId(currentGroupId) || trimId(student.groupId);
+  if (trimId(groupId) === resolvedCurrent && student.joinedDate) {
+    const joined = normalizeDateToISO(student.joinedDate);
+    if (joined) return joined;
+    // Review23 round14: a corrupt stored joinedDate returned ''
+    // (fail-open billing) although groupHistory knew the join date.
   }
   if (Array.isArray(student.groupHistory)) {
-    const hist = student.groupHistory.find(h => h && h.groupId === groupId && h.joinedDate);
-    if (hist?.joinedDate) return normalizeDateToISO(hist.joinedDate);
+    for (const hist of student.groupHistory) {
+      if (hist && trimId(hist.groupId) === trimId(groupId) && hist.joinedDate) {
+        const joined = normalizeDateToISO(hist.joinedDate);
+        if (joined) return joined;
+      }
+    }
   }
   return '';
 };
@@ -646,7 +769,7 @@ export const isLessonBeforeStudentJoinedGroup = (
   student: Student,
   currentGroupId?: string | null
 ): boolean => {
-  if (!lesson || !student || !lesson.groupId || lesson.studentId) return false;
+  if (!lesson || !student || !trimId(lesson.groupId) || trimId(lesson.studentId)) return false;
   const lessonIso = normalizeDateToISO(lesson.date || '');
   if (!lessonIso) return false;
   const joinedIso = getStudentGroupJoinedIso(student, lesson.groupId, currentGroupId);
@@ -665,7 +788,7 @@ export const buildMovedStudentRecord = (
   newGroup: Group | undefined,
   moveDateStr?: string
 ): Student => {
-  const newGroupId = newGroup?.id ?? '';
+  const newGroupId = trimId(newGroup?.id);
   const oldGroupId = (student.groupId || '').trim();
   const moveDate = normalizeDateToISO(moveDateStr || formatLocalDate()) || formatLocalDate();
 
@@ -673,7 +796,7 @@ export const buildMovedStudentRecord = (
   let nextPreviousGroupIds = Array.isArray(student.previousGroupIds) ? [...student.previousGroupIds] : [];
 
   if (oldGroupId && oldGroupId !== newGroupId) {
-    if (!nextPreviousGroupIds.includes(oldGroupId)) {
+    if (!nextPreviousGroupIds.some(g => trimId(g) === oldGroupId)) {
       nextPreviousGroupIds.push(oldGroupId);
     }
 
@@ -684,13 +807,13 @@ export const buildMovedStudentRecord = (
 
     const hasExplicitOldGroupPricing = Boolean(
       oldGroup && (
-        (typeof oldGroup.monthlyPackagePrice === 'number' && oldGroup.monthlyPackagePrice > 0) ||
-        (typeof oldGroup.pricePerSession === 'number' && oldGroup.pricePerSession > 0)
+        recordedMoney(oldGroup.monthlyPackagePrice) > 0 ||
+        recordedMoney(oldGroup.pricePerSession) > 0
       )
     );
     const hasExplicitStudentPricing = Boolean(
-      (student.paymentPlan === 'custom_bundle' && typeof student.customBundlePrice === 'number' && student.customBundlePrice > 0) ||
-      (typeof student.pricePerLesson === 'number' && student.pricePerLesson > 0)
+      (normToken(student.paymentPlan) === 'custom_bundle' && recordedMoney(student.customBundlePrice) > 0) ||
+      recordedMoney(student.pricePerLesson) > 0
     );
 
     if (hasExplicitOldGroupPricing || hasExplicitStudentPricing) {
@@ -700,11 +823,15 @@ export const buildMovedStudentRecord = (
       pricePerSession = bundleSize > 0 ? (amountDue / bundleSize) : pricing.pricePerSession;
     }
 
-    const existingIdx = nextGroupHistory.findIndex(h => h && h.groupId === oldGroupId && (!h.leftDate || h.leftDate === moveDate));
+    const existingIdx = nextGroupHistory.findIndex(h => h && trimId(h.groupId) === oldGroupId && (!h.leftDate || normalizeDateToISO(h.leftDate) === moveDate));
     const entry = {
       groupId: oldGroupId,
       groupName: oldGroup?.name,
-      joinedDate: student.joinedDate ? normalizeDateToISO(student.joinedDate) : undefined,
+      // Review23 round3: spreading joinedDate:undefined over an
+      // existing history entry erased its recorded join date, so
+      // pre-join lessons of the old group billed again.
+      ...(student.joinedDate && normalizeDateToISO(student.joinedDate)
+        ? { joinedDate: normalizeDateToISO(student.joinedDate) } : {}),
       leftDate: moveDate,
       ...(typeof pricePerSession === 'number' && pricePerSession > 0 ? { pricePerSession } : {}),
       ...(typeof bundleSize === 'number' && bundleSize > 0 ? { bundleSize } : {}),
@@ -764,45 +891,45 @@ export const corroboratedPerLessonFee = (
   lessonGroup?: Group
 ): number | null => {
   if (student && lesson.groupId && Array.isArray(student.groupHistory)) {
-    const hist = student.groupHistory.find((h: any) => h && h.groupId === lesson.groupId);
+    const hist = student.groupHistory.find((h: any) => h && trimId(h.groupId) === trimId(lesson.groupId));
     if (hist) {
-      if (typeof hist.amountDue === 'number' && hist.amountDue > 0 && typeof hist.bundleSize === 'number' && hist.bundleSize > 0) {
-        return hist.amountDue / hist.bundleSize;
+      if (recordedMoney(hist.amountDue) > 0 && recordedCount(hist.bundleSize) > 0) {
+        return recordedMoney(hist.amountDue) / recordedCount(hist.bundleSize);
       }
-      if (typeof hist.pricePerSession === 'number' && hist.pricePerSession > 0) {
-        return hist.pricePerSession;
+      if (recordedMoney(hist.pricePerSession) > 0) {
+        return recordedMoney(hist.pricePerSession);
       }
     }
   }
   if (lessonGroup) {
     const isPerLesson = isGroupPerLesson(lessonGroup);
-    if (isPerLesson && typeof lessonGroup.pricePerSession === 'number' && lessonGroup.pricePerSession > 0) {
-      return lessonGroup.pricePerSession;
+    if (isPerLesson && recordedMoney(lessonGroup.pricePerSession) > 0) {
+      return recordedMoney(lessonGroup.pricePerSession);
     }
-    if (typeof lessonGroup.monthlyPackagePrice === 'number' && lessonGroup.monthlyPackagePrice > 0) {
-      const count = Math.max(1, lessonGroup.sessionCount || lesson.totalSessionsInPackage || 4);
-      return lessonGroup.monthlyPackagePrice / count;
+    if (recordedMoney(lessonGroup.monthlyPackagePrice) > 0) {
+      const count = recordedCount(lessonGroup.sessionCount) || recordedCount(lesson.totalSessionsInPackage) || 4;
+      return recordedMoney(lessonGroup.monthlyPackagePrice) / count;
     }
-    if (typeof lessonGroup.pricePerSession === 'number' && lessonGroup.pricePerSession > 0) {
-      return lessonGroup.pricePerSession;
+    if (recordedMoney(lessonGroup.pricePerSession) > 0) {
+      return recordedMoney(lessonGroup.pricePerSession);
     }
     // Per-lesson group: the student's own per-lesson price is the fallback
     // getStudentCyclePricing uses when the group sets no price.
-    if (isPerLesson && student && typeof student.pricePerLesson === 'number' && student.pricePerLesson > 0) {
-      return student.pricePerLesson;
+    if (isPerLesson && student && recordedMoney(student.pricePerLesson) > 0) {
+      return recordedMoney(student.pricePerLesson);
     }
     // A custom-bundle override beats the group price (getStudentCyclePricing).
-    if (student && student.paymentPlan === 'custom_bundle' && typeof student.customBundlePrice === 'number' && student.customBundlePrice > 0) {
-      return student.customBundlePrice / Math.max(1, student.bundleSize || lessonGroup.sessionCount || 4);
+    if (student && normToken(student.paymentPlan) === 'custom_bundle' && recordedMoney(student.customBundlePrice) > 0) {
+      return recordedMoney(student.customBundlePrice) / (recordedCount(student.bundleSize) || recordedCount(lessonGroup.sessionCount) || 4);
     }
     return null;
   }
   if (student) {
-    if (typeof student.pricePerLesson === 'number' && student.pricePerLesson > 0) {
-      return student.pricePerLesson;
+    if (recordedMoney(student.pricePerLesson) > 0) {
+      return recordedMoney(student.pricePerLesson);
     }
-    if (typeof student.customBundlePrice === 'number' && student.customBundlePrice > 0) {
-      return student.customBundlePrice / Math.max(1, student.bundleSize || 4);
+    if (recordedMoney(student.customBundlePrice) > 0) {
+      return recordedMoney(student.customBundlePrice) / (recordedCount(student.bundleSize) || 4);
     }
   }
   return null;
@@ -831,8 +958,8 @@ export const isInventedStored200Fee = (
   student: Student | undefined,
   lessonGroup?: Group
 ): boolean => {
-  if (amountDue !== INVENTED_FALLBACK_FEE) return false;
-  if (typeof amountPaid === 'number' && amountPaid > 0) return false;
+  if (recordedMoney(amountDue) !== INVENTED_FALLBACK_FEE) return false;
+  if (recordedPaidMoney(amountPaid) > 0) return false;
   return corroboratedPerLessonFee(lesson, student, lessonGroup) === null;
 };
 
@@ -862,17 +989,20 @@ export const convertPaidOnZeroEntriesToPending = (
   let next: Record<string, any> | undefined;
   for (const [stId, entry] of Object.entries(map)) {
     if (!entry || typeof entry !== 'object') continue;
-    const status = (entry as any).paymentStatus ?? (entry as any).status;
+    const status = normToken((entry as any).paymentStatus) || normToken((entry as any).status);
     if (status !== 'paid') continue;
-    const money = Number((entry as any).amountPaid ?? (entry as any).amount ?? 0);
-    const price = Number((entry as any).amountDue ?? 0);
+    const money = recordedMoney((entry as any).amountPaid) || recordedMoney((entry as any).amount);
+    const price = recordedMoney((entry as any).amountDue);
     if (money <= 0 && price <= 0) {
       if (!next) next = { ...map };
       const flipped: Record<string, any> = { ...(entry as any) };
-      // Flip whichever status key the shape carries — never leave the two
+      // Flip BOTH status keys when present — never leave the two
       // keys disagreeing (readers check either one first).
+      // Review23 round3: an entry carrying both keys kept
+      // status:'paid' after conversion.
       if ('paymentStatus' in flipped) flipped.paymentStatus = 'pending';
-      else flipped.status = 'pending';
+      if ('status' in flipped) flipped.status = 'pending';
+      if (!('paymentStatus' in flipped) && !('status' in flipped)) flipped.status = 'pending';
       if ('amountPaid' in flipped) flipped.amountPaid = 0;
       if ('amount' in flipped) flipped.amount = 0;
       next[stId] = flipped;
@@ -888,46 +1018,48 @@ export const resolveHistoricalLessonFeeForStudent = (
   lessonGroup?: Group
 ): { fee: number | null; reason?: string } => {
   const sp = lesson.studentPayments?.[student.id];
-  if (sp && typeof sp.amountDue === 'number' && sp.amountDue > 0 && !isInventedStored200Fee(sp.amountDue, sp.amountPaid, lesson, student, lessonGroup)) {
-    const paidOnSp = typeof sp.amountPaid === 'number' ? sp.amountPaid : 0;
-    return { fee: Math.max(0, sp.amountDue - paidOnSp) };
+  if (sp && recordedMoney(sp.amountDue) > 0 && !isInventedStored200Fee(sp.amountDue, sp.amountPaid, lesson, student, lessonGroup)) {
+    return { fee: Math.max(0, recordedMoney(sp.amountDue) - recordedPaidMoney(sp.amountPaid)) };
   }
   const repSp = (lesson.report?.studentPayments?.[student.id] as any);
-  if (repSp && typeof repSp.amountDue === 'number' && repSp.amountDue > 0) {
-    const paidOnRep = typeof repSp.amountPaid === 'number' ? repSp.amountPaid : (typeof repSp.amount === 'number' && repSp.status === 'paid' ? repSp.amount : 0);
+  if (repSp && recordedMoney(repSp.amountDue) > 0) {
+    const paidOnRep = recordedPaidMoney(repSp.amountPaid) || (normToken(repSp.status) === 'paid' || normToken(repSp.paymentStatus) === 'paid' ? recordedPaidMoney(repSp.amount) : 0);
     if (!isInventedStored200Fee(repSp.amountDue, paidOnRep, lesson, student, lessonGroup)) {
-      return { fee: Math.max(0, repSp.amountDue - paidOnRep) };
+      return { fee: Math.max(0, recordedMoney(repSp.amountDue) - paidOnRep) };
     }
   }
 
   // Check if student groupHistory recorded the historical package or per-session price for this old group
   if (lesson.groupId && Array.isArray(student.groupHistory)) {
-    const hist = student.groupHistory.find((h: any) => h && h.groupId === lesson.groupId);
+    const hist = student.groupHistory.find((h: any) => h && trimId(h.groupId) === trimId(lesson.groupId));
     if (hist) {
-      if (typeof hist.amountDue === 'number' && hist.amountDue > 0 && typeof hist.bundleSize === 'number' && hist.bundleSize > 0) {
-        return { fee: hist.amountDue / hist.bundleSize };
+      if (recordedMoney(hist.amountDue) > 0 && recordedCount(hist.bundleSize) > 0) {
+        return { fee: recordedMoney(hist.amountDue) / recordedCount(hist.bundleSize) };
       }
-      if (typeof hist.pricePerSession === 'number' && hist.pricePerSession > 0) {
-        return { fee: hist.pricePerSession };
+      if (recordedMoney(hist.pricePerSession) > 0) {
+        return { fee: recordedMoney(hist.pricePerSession) };
       }
     }
   }
 
-  if (typeof lesson.amountDue === 'number' && lesson.amountDue > 0 && !isInventedStored200Fee(lesson.amountDue, 0, lesson, student, lessonGroup)) {
-    return { fee: lesson.amountDue };
+  // Review23 round3: the invented-200 test was fed amountPaid 0, so
+  // a lesson actually PAID at 200 read as invented and its fee
+  // resolved to null (unbillable / pricing review).
+  if (recordedMoney(lesson.amountDue) > 0 && !isInventedStored200Fee(lesson.amountDue, lesson.amountPaid, lesson, student, lessonGroup)) {
+    return { fee: recordedMoney(lesson.amountDue) };
   }
 
   if (lessonGroup) {
     const isPerLesson = isGroupPerLesson(lessonGroup);
-    if (isPerLesson && typeof lessonGroup.pricePerSession === 'number' && lessonGroup.pricePerSession > 0) {
-      return { fee: lessonGroup.pricePerSession };
+    if (isPerLesson && recordedMoney(lessonGroup.pricePerSession) > 0) {
+      return { fee: recordedMoney(lessonGroup.pricePerSession) };
     }
-    if (typeof lessonGroup.monthlyPackagePrice === 'number' && lessonGroup.monthlyPackagePrice > 0) {
-      const count = Math.max(1, lessonGroup.sessionCount || lesson.totalSessionsInPackage || 4);
-      return { fee: lessonGroup.monthlyPackagePrice / count };
+    if (recordedMoney(lessonGroup.monthlyPackagePrice) > 0) {
+      const count = recordedCount(lessonGroup.sessionCount) || recordedCount(lesson.totalSessionsInPackage) || 4;
+      return { fee: recordedMoney(lessonGroup.monthlyPackagePrice) / count };
     }
-    if (typeof lessonGroup.pricePerSession === 'number' && lessonGroup.pricePerSession > 0) {
-      return { fee: lessonGroup.pricePerSession };
+    if (recordedMoney(lessonGroup.pricePerSession) > 0) {
+      return { fee: recordedMoney(lessonGroup.pricePerSession) };
     }
   }
 
@@ -953,7 +1085,7 @@ export const cleanInvented200FeesForLesson = (
   groups: Group[]
 ): { lesson: Lesson; cleanedEntries: number } => {
   const lessonGroup = groups.find(
-    (g) => g && (g.id === lesson.groupId || (g.name && lesson.groupId && g.name.trim().toLowerCase() === String(lesson.groupId).trim().toLowerCase()))
+    (g) => g && (trimId(g.id) === trimId(lesson.groupId) || (g.name && trimId(lesson.groupId) && g.name.trim().toLowerCase() === trimId(lesson.groupId).toLowerCase()))
   );
   // P2-16 (review round 3): a lesson whose group is GONE (deleted and
   // purged, so it is not in the groups array at all) has no price on
@@ -977,20 +1109,20 @@ export const cleanInvented200FeesForLesson = (
     let changed: Record<string, any> | undefined;
     for (const [stId, entry] of Object.entries(map)) {
       if (!entry || typeof entry !== 'object') continue;
-      const st = students.find((s) => s.id === stId);
+      const st = students.find((s) => trimId(s.id) === stId.trim());
       // Two stored shapes: canonical { paymentStatus, amountPaid, amountDue }
       // and the report map's { status, amount } — in the report shape the
       // fee sits in `amount` while the entry is unpaid.
-      const isPaidShape = (entry as any).paymentStatus === 'paid' || (entry as any).status === 'paid';
-      const amountDue = typeof (entry as any).amountDue === 'number'
-        ? (entry as any).amountDue
-        : (!isPaidShape && typeof (entry as any).amount === 'number' ? (entry as any).amount : undefined);
-      const amountPaid = typeof (entry as any).amountPaid === 'number'
-        ? (entry as any).amountPaid
-        : (isPaidShape && typeof (entry as any).amount === 'number' ? (entry as any).amount : 0);
+      const isPaidShape = normToken((entry as any).paymentStatus) === 'paid' || normToken((entry as any).status) === 'paid';
+      const amountDue = (entry as any).amountDue !== undefined
+        ? recordedMoney((entry as any).amountDue) || undefined
+        : (!isPaidShape ? recordedMoney((entry as any).amount) || undefined : undefined);
+      const amountPaid = (entry as any).amountPaid !== undefined
+        ? recordedPaidMoney((entry as any).amountPaid)
+        : (isPaidShape ? recordedPaidMoney((entry as any).amount) : 0);
       if (!isInventedStored200Fee(amountDue, amountPaid, lesson, st, lessonGroup)) continue;
       if (!changed) changed = { ...map };
-      changed[stId] = typeof (entry as any).amountDue === 'number'
+      changed[stId] = (entry as any).amountDue !== undefined
         ? { ...(entry as any), amountDue: 0 }
         : { ...(entry as any), amount: 0 };
       cleanedEntries += 1;
@@ -1006,18 +1138,18 @@ export const cleanInvented200FeesForLesson = (
   }
 
   let nextAmountDue = lesson.amountDue;
-  if (lesson.amountDue === INVENTED_FALLBACK_FEE) {
+  if (recordedMoney(lesson.amountDue) === INVENTED_FALLBACK_FEE) {
     // The lesson's own fee: corroborate against its student (private) or
     // any student with an entry — a group price yielding 200 keeps it —
     // and against a PAID 200 entry: real money recorded against this fee
     // means the fee was real enough to collect, whatever stamped it.
-    const lessonStudent = students.find((s) => s.id === lesson.studentId);
+    const lessonStudent = students.find((s) => trimId(s.id) === trimId(lesson.studentId));
     const hasPaid200 = (map: Record<string, any> | undefined | null): boolean => {
       if (!map || typeof map !== 'object') return false;
       return Object.values(map).some((e: any) => {
         if (!e || typeof e !== 'object') return false;
-        const paid = e.paymentStatus === 'paid' || e.status === 'paid';
-        const paidAmount = typeof e.amountPaid === 'number' ? e.amountPaid : (typeof e.amount === 'number' ? e.amount : 0);
+        const paid = normToken(e.paymentStatus) === 'paid' || normToken(e.status) === 'paid';
+        const paidAmount = recordedPaidMoney(e.amountPaid) || recordedPaidMoney(e.amount);
         return paid && paidAmount === INVENTED_FALLBACK_FEE;
       });
     };
@@ -1027,7 +1159,7 @@ export const cleanInvented200FeesForLesson = (
       hasPaid200(lesson.report?.studentPayments as any) ||
       (lesson.studentPayments
         ? Object.keys(lesson.studentPayments).some((stId) => {
-            const st = students.find((s) => s.id === stId);
+            const st = students.find((s) => trimId(s.id) === stId.trim());
             return corroboratedPerLessonFee(lesson, st, lessonGroup) !== null;
           })
         : false);
@@ -1074,7 +1206,7 @@ export function expandPaidLessonIdsToCycles(args: {
 }): Set<string> {
   const out = new Set<string>(args.paidLessonIds);
   const lessons = args.lessons || [];
-  const lessonsById = new Map(lessons.map((l) => [l.id, l]));
+  const lessonsById = new Map(lessons.filter(Boolean).map((l) => [trimId(l.id), l]));
   // Memoized: resolveLessonCycleNumber re-sorts its scope list on every call.
   const resolutionById = new Map<string, LessonCycleResolution>();
   const resolve = (lesson: Lesson): LessonCycleResolution => {
@@ -1101,48 +1233,57 @@ export function expandPaidLessonIdsToCycles(args: {
   const fullCyclePrice = getStudentCyclePricing(args.student, args.group ?? undefined).amountDue;
   const bundleRecords = (args.payments || []).filter(
     (p) =>
-      !p.deleted &&
-      p.studentId === args.student.id &&
-      p.status === 'paid' &&
-      p.paymentType !== 'exemption' &&
-      p.paymentType !== 'advance_payment' &&
-      (p.bundleSize || 0) > 1
+      p && !isDeletedRecord(p) &&
+      trimId(p.studentId) === trimId(args.student.id) &&
+      // Round17: variant tokens (" Paid ") settle like canonical.
+      normToken(p.status) === 'paid' &&
+      normToken(p.paymentType) !== 'exemption' &&
+      normToken(p.paymentType) !== 'advance_payment' &&
+      recordedCount(p.bundleSize) > 1
   );
   for (const record of bundleRecords) {
-    const recordLessonIds = [...new Set([...(record.lessonIds || []), ...(record.lessonId ? [record.lessonId] : [])])];
+    const recordLessonIds = realLessonIds([...(record.lessonIds || []), ...(record.lessonId ? [record.lessonId] : [])]);
     // Review 2026-12-16 (#3): expansion is capped at bundleSize lessons
     // per cycle. Cancelling a paid lesson reverses its share and
     // shrinks bundleSize (4 -> 3, record lists 3); the replacement
     // lesson taking the freed number must stay billable, not be waived
     // by whole-cycle expansion. A prepaid bundle listing fewer lessons
     // than bundleSize still expands up to bundleSize.
-    const cap = Math.max(0, Math.floor(Number(record.bundleSize) || 0));
+    const cap = recordedCount(record.bundleSize);
     const settledByCycle = new Map<number, Set<string>>();
+    // B2: the cap is per RECORD across every cycle it anchors in —
+    // per-cycle caps let a 4-lesson record anchored 2+2 in two
+    // cycles settle all 8 lessons.
+    let settledTotal = 0;
     const anchors: { lesson: Lesson; cycleIndex: number }[] = [];
     for (const lessonId of recordLessonIds) {
       const lesson = lessonsById.get(lessonId);
       if (!lesson) continue;
       const res = resolve(lesson);
       if (res.isPerLesson || res.isExcluded || res.cycleIndex < 0) continue;
-      const billedWholeCycle = (record.bundleSize || 0) >= res.totalCycleSessions
-        || (fullCyclePrice > 0 && (Number(record.amountDue) || 0) >= fullCyclePrice);
+      const billedWholeCycle = recordedCount(record.bundleSize) >= res.totalCycleSessions
+        || (fullCyclePrice > 0 && recordedMoney(record.amountDue) >= fullCyclePrice);
       if (!billedWholeCycle) continue; // R13 P2 gate + R14 #3 cap below
       anchors.push({ lesson, cycleIndex: res.cycleIndex });
       if (!settledByCycle.has(res.cycleIndex)) settledByCycle.set(res.cycleIndex, new Set());
-      settledByCycle.get(res.cycleIndex)!.add(lessonId);
+      if (!settledByCycle.get(res.cycleIndex)!.has(lessonId)) {
+        settledByCycle.get(res.cycleIndex)!.add(lessonId);
+        settledTotal += 1;
+      }
     }
     for (const { lesson, cycleIndex } of anchors) {
       const settled = settledByCycle.get(cycleIndex)!;
-      if (settled.size >= cap) continue;
+      if (settledTotal >= cap) break;
       const candidates = lessons
-        .filter(candidate => !candidate.deleted && candidate.status !== 'cancelled' && !settled.has(candidate.id)
+        .filter(candidate => candidate && !isDeletedRecord(candidate) && normToken(candidate.status) !== 'cancelled' && !settled.has(trimId(candidate.id))
           && doesLessonMatchScope(candidate, lesson, { group: args.group ?? undefined, student: args.student }))
         .sort(compareLessonsChronologically); // Fix165-L: 12h/non-padded times must not decide settled cap
       for (const candidate of candidates) {
-        if (settled.size >= cap) break;
+        if (settledTotal >= cap) break;
         const candRes = resolve(candidate);
         if (!candRes.isPerLesson && !candRes.isExcluded && candRes.cycleIndex === cycleIndex) {
-          settled.add(candidate.id);
+          settled.add(trimId(candidate.id));
+          settledTotal += 1;
           out.add(candidate.id);
         }
       }
@@ -1150,6 +1291,39 @@ export function expandPaidLessonIdsToCycles(args: {
   }
   return out;
 }
+
+/**
+ * Paid-on-0 (2026-12-20, shared 2026-12-21): a groupless 1-on-1 lesson
+ * stamped 'paid' (top-level, report, or per-student entry) with NO money
+ * behind it — amountPaid 0/absent everywhere — settles nothing: 0 is
+ * never paid. Money evidence is a positive top/report amountPaid or a
+ * paid entry carrying a positive amount. Group lessons keep their
+ * existing rule (report-card paid / offline cash may carry no
+ * per-lesson amount). Every surface that reads a paid stamp on a
+ * groupless lesson must consult this, not only calculateDuePaymentCycles
+ * — the single-lesson list, in-progress list and portal fallback hid
+ * such lessons as settled while Finance billed them. Pure.
+ */
+export const isGrouplessPaidOnZeroLesson = (lesson: Lesson, studentId: string): boolean => {
+  if (!lesson || trimId(lesson.groupId) || !trimId(studentId)) return false;
+  // Round17: variant tokens (" Paid ") claim like canonical.
+  const entryStatusOf = (e: any): string | undefined =>
+    normToken(e?.paymentStatus) || normToken(e?.status) || undefined;
+  const entries = [
+    (lesson.studentPayments as any)?.[studentId],
+    (lesson.report?.studentPayments as any)?.[studentId],
+  ];
+  const explicit = entries[0] ?? entries[1];
+  if (entryStatusOf(explicit) === 'exempted') return false;
+  const paidClaim = normToken(lesson.paymentStatus) === 'paid' || normToken(lesson.report?.paymentStatus) === 'paid'
+    || entries.some(e => entryStatusOf(e) === 'paid');
+  if (!paidClaim) return false;
+  const hasMoney = recordedMoney(lesson.amountPaid) > 0
+    || recordedMoney(lesson.report?.amountPaid) > 0
+    || entries.some(e => entryStatusOf(e) === 'paid'
+      && (recordedMoney(e?.amountPaid) || recordedMoney(e?.amount)) > 0);
+  return !hasMoney;
+};
 
 /**
  * N9-F2: which due cycle the one-tap "اتدفع" settles for a student with no
@@ -1166,15 +1340,19 @@ export const selectDueCycleForQuickPay = (
   currentGroupId: string
 ): DuePaymentCycle | undefined => {
   const billable = (cycles || []).filter(c =>
-    c && (Number(c.amountDue) || 0) > 0 &&
+    // A needsPricingReview amount excludes lessons whose fee is
+    // unknown — one-tap settling it at that incomplete sum erases
+    // the unknown fee (manual Finance / SMS paths already block it).
+    // Review23 round14: an Infinity amount was one-tap payable.
+    c && !boolishFlag(c.needsPricingReview) && recordedMoney(c.amountDue) > 0 &&
     (c.lessonIds || []).some(id => id && !String(id).startsWith('virtual_'))
   );
   if (billable.length === 0) return undefined;
   const currentGroup = currentGroupId
-    ? billable.filter(c => c.groupId === currentGroupId)
+    ? billable.filter(c => String(c.groupId || '').trim() === String(currentGroupId).trim())
     : [];
   const pool = currentGroup.length > 0 ? currentGroup : billable;
-  return pool.find(c => c.status === 'due') || pool[0];
+  return pool.find(c => String(c.status || '').trim().toLowerCase() === 'due') || pool[0];
 };
 
 export const calculateDuePaymentCycles = (
@@ -1186,10 +1364,163 @@ export const calculateDuePaymentCycles = (
   const list: DuePaymentCycle[] = [];
   const unresolvedDebts: UnresolvedHistoricalLessonDebt[] = [];
 
-  const activeStudents = students.filter(s => !s.deleted && s.status !== 'archived');
-  const activeGroups = groups.filter(g => !g.deleted && g.status !== 'archived');
-  const activeLessons = lessons.filter(l => !l.deleted);
-  const activePayments = payments.filter(p => !p.deleted);
+  // R2-B 2026-12-21: a null/corrupt entry (or a non-array collection
+  // from sync/import) crashed this — and BottomNav calls it, so the
+  // whole shell went down, not just Finance. Only real rows count.
+  const rows = <T,>(v: T[] | null | undefined): T[] =>
+    (Array.isArray(v) ? v.filter(Boolean) : []);
+  // Review23 round17: stored status/type tokens arrive capitalised
+  // or padded (" Completed ", " Paid ", " Cancelled ") from
+  // import/sync. Rounds15-16 normalised the neighbouring surfaces,
+  // but this core compared raw tokens throughout (and in helpers it
+  // feeds: expandPaidLessonIdsToCycles, isGrouplessPaidOnZeroLesson,
+  // resolvePaymentDueTiming) — completed lessons never billed, paid
+  // records re-billed, cancelled lessons were not prorated out.
+  // Normalise token fields ONCE on copies at entry (inputs
+  // untouched; canonical rows keep their identity, so the common
+  // path allocates nothing) and every downstream compare/helper
+  // sees the canonical token.
+  const normCopy = <T extends object>(obj: T, keys: string[]): T => {
+    let out = obj;
+    for (const k of keys) {
+      const v = (obj as any)[k];
+      if (typeof v === 'string' && normToken(v) !== v) {
+        if (out === obj) out = { ...obj };
+        (out as any)[k] = normToken(v);
+      }
+    }
+    return out;
+  };
+  // Round28: the same entry normalisation for variant flags and
+  // recorded-form money/counts — deleted:'false' lessons/records
+  // were filtered out as deleted, isDeleted/deletedAt/archived:'true'
+  // rows billed as live, and grouped/Arabic record money read as 0
+  // (boolean as an invented 1) in saneMoney below.
+  const setField = <T extends object>(obj: T, key: string, value: any): T => {
+    if ((obj as any)[key] === value) return obj;
+    return { ...obj, [key]: value };
+  };
+  const normFlags = <T extends object>(obj: T): T => {
+    let out = obj;
+    const gone = isDeletedRecord(obj);
+    if (gone && (obj as any).deleted !== true) out = setField(out, 'deleted', true);
+    if (!gone && (obj as any).deleted && (obj as any).deleted !== false) out = setField(out, 'deleted', false);
+    const arch = isArchivedRecord(obj); // R32 archivedAt/Arabic status too
+    if (arch && (obj as any).archived !== true) out = setField(out, 'archived', true);
+    if (!arch && (obj as any).archived && (obj as any).archived !== false) out = setField(out, 'archived', false);
+    return out;
+  };
+  const normIds = <T extends object>(obj: T, keys: string[]): T => {
+    let out = obj;
+    for (const k of keys) {
+      const v = (obj as any)[k];
+      if (typeof v === 'string' && v.trim() !== v) out = setField(out, k, v.trim());
+    }
+    return out;
+  };
+  const normMoneyFields = <T extends object>(obj: T, keys: string[]): T => {
+    let out = obj;
+    for (const k of keys) {
+      if ((obj as any)[k] !== undefined) out = setField(out, k, recordedMoney((obj as any)[k]));
+    }
+    return out;
+  };
+  const normCountFields = <T extends object>(obj: T, keys: string[]): T => {
+    let out = obj;
+    for (const k of keys) {
+      if ((obj as any)[k] !== undefined) out = setField(out, k, recordedCount((obj as any)[k]) || undefined);
+    }
+    return out;
+  };
+  const normEntryMap = (map: any): any => {
+    if (!map || typeof map !== 'object') return map;
+    let out = map;
+    for (const [id, entry] of Object.entries(map)) {
+      const key = id.trim();
+      let normed: any = entry;
+      if (entry && typeof entry === 'object') {
+        normed = normCopy(entry as object, ['status', 'paymentStatus']);
+        normed = normMoneyFields(normed, ['amountPaid', 'amount', 'amountDue', 'discountAmount']);
+        normed = normIds(normed, ['studentId']);
+      } else if (typeof entry === 'string' && normToken(entry) !== entry) {
+        // Attendance maps store the token directly under the id.
+        normed = normToken(entry);
+      }
+      if (key !== id || normed !== entry) {
+        if (out === map) out = { ...map };
+        if (key !== id) delete out[id];
+        out[key] = normed;
+      }
+    }
+    return out;
+  };
+  const normLesson = (l: Lesson): Lesson => {
+    let out: any = normCopy(l, ['status', 'paymentStatus', 'type']);
+    out = normFlags(normIds(out, ['id', 'groupId', 'studentId']));
+    out = normMoneyFields(out, ['amountDue', 'amountPaid']);
+    out = normCountFields(out, ['sessionNumber', 'totalSessionsInPackage']);
+    const studentPayments = normEntryMap((l as any).studentPayments);
+    const attendance = normEntryMap((l as any).attendance);
+    let report = (l as any).report;
+    if (report && typeof report === 'object') {
+      report = normCopy(report, ['status', 'paymentStatus', 'attendanceStatus']);
+      report = normMoneyFields(report, ['amountDue', 'amountPaid']);
+      const reportPayments = normEntryMap(report.studentPayments);
+      const studentAttendance = normEntryMap(report.studentAttendance);
+      if (reportPayments !== report.studentPayments || studentAttendance !== report.studentAttendance) {
+        report = { ...report, studentPayments: reportPayments, studentAttendance };
+      }
+    }
+    if (studentPayments !== (l as any).studentPayments
+      || attendance !== (l as any).attendance
+      || report !== (l as any).report) {
+      out = { ...out, studentPayments, attendance, report } as Lesson;
+    }
+    return out;
+  };
+  // Shadow the params: downstream lookups read the raw collections.
+  students = rows(students).map(s => normCountFields(
+    normMoneyFields(normFlags(normIds(
+      normCopy(s, ['status', 'paymentPlan', 'paymentDueTiming']), ['id', 'groupId'])),
+      ['customBundlePrice', 'pricePerLesson']),
+    ['bundleSize', 'startingSessionNumber']));
+  groups = rows(groups).map(g => normCountFields(
+    normMoneyFields(normFlags(normIds(
+      normCopy(g, ['status', 'type', 'paymentCycle', 'paymentModel', 'paymentType', 'billingType', 'paymentPlan']), ['id'])),
+      ['monthlyPackagePrice', 'pricePerSession']),
+    ['sessionCount']));
+  lessons = rows(lessons).map(normLesson);
+  payments = rows(payments).map(p => {
+    let out: any = normFlags(normIds(
+      normCopy(p, ['status', 'paymentType']), ['id', 'studentId', 'groupId', 'lessonId']));
+    out = normCountFields(out, ['bundleSize']);
+    if (Array.isArray(out.lessonIds)
+      && out.lessonIds.some((id: any) => typeof id !== 'string' || id.trim() !== id)) {
+      out = setField(out, 'lessonIds', out.lessonIds.map((id: any) => trimId(id)).filter(Boolean));
+    }
+    return out;
+  });
+  const activeStudents = students.filter(s => isLiveActiveRecord(s));
+  const activeGroups = groups.filter(g => isLiveActiveRecord(g));
+  const activeLessons = lessons.filter(l => !isDeletedRecord(l));
+  // Team13 2026-12-21: corrupt money on a record must never invent or
+  // hide debt. A negative amountPaid/discount inflated the due amount
+  // ABOVE the recorded gross (600 record, -100 paid, -50 discount →
+  // 750 due); Infinity amountDue surfaced as an infinite due, an
+  // Infinity amountPaid hid the whole cycle, and a numeric-string
+  // amountDue ('600', legacy import) read as 0 and hid it too.
+  // Sanitize copies (inputs untouched): recorded numeric strings keep
+  // their recorded value, non-finite/negative money reads as 0.
+  const saneMoney = recordedMoney;
+  const activePayments = payments.filter(p => !isDeletedRecord(p)).map(p => ({
+    ...p,
+    amountDue: saneMoney(p.amountDue),
+    amountPaid: saneMoney(p.amountPaid),
+    discountAmount: saneMoney(p.discountAmount),
+    bundleSize: recordedCount(p.bundleSize) || undefined,
+    ...((p as any).advanceAmount !== undefined
+      ? { advanceAmount: saneMoney((p as any).advanceAmount) } : {}),
+  }));
 
   // Map studentId -> Set of paid or exempted lesson IDs for fast lookup
   const studentPaidLessons = new Map<string, Set<string>>();
@@ -1215,11 +1546,10 @@ export const calculateDuePaymentCycles = (
     if (ids.length === 0 && p.lessonDates && Array.isArray(p.lessonDates)) {
       p.lessonDates.forEach(dStr => {
         if (!dStr || typeof dStr !== 'string') return;
-        const match = dStr.match(/(\d{1,2}\/\d{1,2}\/\d{4}|\d{4}-\d{1,2}-\d{1,2})/);
-        if (match) {
-          const dateNormalized = normalizeDateToISO(match[1]);
-          const matchedLessons = activeLessons.filter(l => 
-            l.date === dateNormalized && 
+        const dateNormalized = extractLessonLabelIsoDate(dStr);
+        if (dateNormalized) {
+          const matchedLessons = activeLessons.filter(l =>
+            normalizeDateToISO(l.date || '') === dateNormalized && 
             ((p.studentId && (l.studentId === p.studentId || l.studentName === p.studentName)) || (p.groupId && l.groupId === p.groupId))
           );
           matchedLessons.forEach(ml => {
@@ -1260,23 +1590,10 @@ export const calculateDuePaymentCycles = (
   // carrying a positive amount. An explicit pending/unpaid entry wins
   // over any stale paid stamp. Group lessons keep their existing rule
   // (report-card paid / offline cash may carry no per-lesson amount).
-  const paidEntryAmount = (e: any): number =>
-    Math.max(0, Number(e?.amountPaid ?? e?.amount ?? 0) || 0);
   const entryStatusOf = (e: any): string | undefined => e?.paymentStatus || e?.status;
   const explicitEntryFor = (l: Lesson, sid: string): any =>
     (l.studentPayments as any)?.[sid] ?? (l.report?.studentPayments as any)?.[sid];
-  const isGrouplessPaidOnZero = (l: Lesson, sid: string): boolean => {
-    if (l.groupId || !sid) return false;
-    const entries = [(l.studentPayments as any)?.[sid], (l.report?.studentPayments as any)?.[sid]];
-    if (entryStatusOf(explicitEntryFor(l, sid)) === 'exempted') return false;
-    const paidClaim = l.paymentStatus === 'paid' || l.report?.paymentStatus === 'paid'
-      || entries.some(e => entryStatusOf(e) === 'paid');
-    if (!paidClaim) return false;
-    const hasMoney = (Number(l.amountPaid) || 0) > 0
-      || (Number(l.report?.amountPaid) || 0) > 0
-      || entries.some(e => entryStatusOf(e) === 'paid' && paidEntryAmount(e) > 0);
-    return !hasMoney;
-  };
+  const isGrouplessPaidOnZero = isGrouplessPaidOnZeroLesson;
   const grouplessPaidBlocked = (l: Lesson, sid: string): boolean => {
     if (l.groupId || !sid) return false;
     const explicitStatus = entryStatusOf(explicitEntryFor(l, sid));
@@ -1320,9 +1637,9 @@ export const calculateDuePaymentCycles = (
   // appear due for the full bundle price in Finance, the due banner and
   // the dispatch queue.
   const getNetPaymentRecordBalance = (p: PaymentRecord): number => {
-    const gross = typeof p.amountDue === 'number' && p.amountDue > 0 ? p.amountDue : 0;
-    const paid = Number(p.amountPaid || 0);
-    const discount = Number(p.discountAmount || 0);
+    const gross = recordedMoney(p.amountDue);
+    const paid = recordedPaidMoney(p.amountPaid);
+    const discount = recordedPaidMoney(p.discountAmount);
     return Math.max(0, Math.round((gross - paid - discount) * 100) / 100);
   };
 
@@ -1351,18 +1668,18 @@ export const calculateDuePaymentCycles = (
       if (isGrouplessPaidOnZero(l, p.studentId)) return false;
       if (!isLessonEffectivelyPaidForStudent(l, p.studentId, {
         group: grpForLesson,
-        hasPrice: Number(p.amountDue) > 0 || Number(l.amountDue) > 0,
+        hasPrice: recordedMoney(p.amountDue) > 0 || recordedMoney(l.amountDue) > 0,
       })) return false;
       if (isEffectivelyOfflineLesson(l, grpForLesson)) {
         // Cash collected on the spot settles this lesson's share of the
         // record: its slice of the gross, or the whole net for 1 lesson.
-        paidEvidence += ids.length === 1 ? net : (Number(p.amountDue) || 0) / Math.max(1, p.bundleSize || ids.length);
+        paidEvidence += ids.length === 1 ? net : recordedMoney(p.amountDue) / Math.max(1, recordedCount(p.bundleSize) || ids.length);
       } else {
         const entry: any = l.studentPayments?.[p.studentId] || l.report?.studentPayments?.[p.studentId];
-        const entryAmount = Number(entry?.amountPaid ?? entry?.amount ?? 0) || 0;
+        const entryAmount = recordedMoney(entry?.amountPaid) || recordedMoney(entry?.amount);
         paidEvidence += entryAmount > 0
           ? entryAmount
-          : (ids.length === 1 ? Number(l.amountPaid ?? l.report?.amountPaid ?? 0) || 0 : 0);
+          : (ids.length === 1 ? (recordedMoney(l.amountPaid) || recordedMoney(l.report?.amountPaid)) : 0);
       }
     }
     return paidEvidence + 0.005 >= net;
@@ -1387,8 +1704,17 @@ export const calculateDuePaymentCycles = (
     return uniqueIds.every(id => {
       const l = activeLessons.find(x => x.id === id)
         || lessons.find(x => x.id === id);
-      return Boolean(l && (l.deleted || l.status === 'cancelled'));
+      return Boolean(l && (isDeletedRecord(l) || normToken(l.status) === 'cancelled'));
     });
+  };
+
+  // B2: a known cancelled/deleted lesson on a record bills nothing —
+  // partially-cancelled records prorate to their real lessons only
+  // (all-cancelled already returned above). Unknown ids are not
+  // cancelled evidence (pruned history keeps its share).
+  const isRecordLessonCancelledOrDeleted = (id: string): boolean => {
+    const l = activeLessons.find(x => x.id === id) || lessons.find(x => x.id === id);
+    return Boolean(l && (isDeletedRecord(l) || normToken(l.status) === 'cancelled'));
   };
 
   const freshLessonShare = (
@@ -1458,12 +1784,13 @@ export const calculateDuePaymentCycles = (
       const att = l.report?.studentAttendance?.[st.id] || l.report?.attendanceStatus || 'present';
       if (att === 'absent') return false;
 
-      if (l.paymentStatus === 'exempted') {
-        // Settled slot only when the effective rule agrees (an
-        // explicit pending entry beats a stale top-level exempted).
-        if (isLessonEffectivelyPaidForStudent(l, st.id, { group: grp, hasPrice: amountDue > 0 })) {
-          settledCompletedLessons.push(l);
-        }
+      if (l.paymentStatus === 'exempted'
+        && isLessonEffectivelyPaidForStudent(l, st.id, { group: grp, hasPrice: amountDue > 0 })) {
+        // Settled slot only when the effective rule agrees. B2: an
+        // explicit pending entry beats a stale top-level exempted —
+        // that lesson is BILLABLE (singles/report parity), it must
+        // not vanish from the cycle entirely.
+        settledCompletedLessons.push(l);
         return false;
       }
       if (paidIds.has(l.id)) { settledCompletedLessons.push(l); return false; }
@@ -1490,7 +1817,9 @@ export const calculateDuePaymentCycles = (
     const rawOldGroupCompletedLessons = activeLessons.filter(l => {
       if (l.status !== 'completed') return false;
       if (isFutureDatedLesson(l)) return false; // #1: not happened yet
-      if (l.paymentStatus === 'exempted') return false;
+      // B2: no blanket exempted drop — the effective check below
+      // excludes a real exemption and keeps an explicit-unpaid
+      // lesson whose top-level exempted stamp is stale.
       if (!l.groupId || l.groupId === currentGroupId) return false;
       if (paidIds.has(l.id) || billedPendingSet.has(l.id)) return false;
 
@@ -1502,7 +1831,7 @@ export const calculateDuePaymentCycles = (
       const oldGrpForLesson = groups.find(g => g.id === l.groupId);
       if (isLessonEffectivelyPaidForStudent(l, st.id, {
         group: oldGrpForLesson,
-        hasPrice: Number(l.amountDue) > 0 || getStudentCyclePricing(st, oldGrpForLesson).amountDue > 0,
+        hasPrice: recordedMoney(l.amountDue) > 0 || getStudentCyclePricing(st, oldGrpForLesson).amountDue > 0,
       })) return false;
 
       return true;
@@ -1598,20 +1927,35 @@ export const calculateDuePaymentCycles = (
       p.studentId === st.id && isAdvanceCreditPaymentRecord(p)
     );
     interface AdvanceBucket { capacity: number; startIso: string; created: string; groupId: string }
+    // B2: a linked lesson ID consumes ONE credit — duplicates within
+    // a record or across advance records (badge P2-13 parity) must
+    // not shrink capacity again. Earliest purchase claims it first.
+    const seenAdvanceLinkedIds = new Set<string>();
     const advanceBuckets: AdvanceBucket[] = advancePayments
-      .map(p => ({
+      .slice()
+      .sort((a, b) =>
+        (normalizeDateToISO(a.paidDate || a.createdAt || '') || '9999-99-99')
+          .localeCompare(normalizeDateToISO(b.paidDate || b.createdAt || '') || '9999-99-99')
+        || String(a.createdAt || a.paidDate || '').localeCompare(String(b.createdAt || b.paidDate || '')))
+      .map(p => {
+        let linkedHere = 0;
+        (p.lessonIds || []).forEach(id => {
+          if (!id || id.startsWith('virtual_') || seenAdvanceLinkedIds.has(id)) return;
+          seenAdvanceLinkedIds.add(id);
+          linkedHere += 1;
+        });
+        return {
         // Review 2026-12-16 P6 (heal): an advance taken while no price
         // was recorded was minted bundleSize:0 and discounted nothing
         // forever. Once a price exists, its cash buys whole lessons at
         // that price — derive the capacity instead of stranding it.
-        capacity: Math.max(0, advanceCreditCapacity(p, { amountDue, cycleLength })
-          - (p.lessonIds || []).filter(id => id && !id.startsWith('virtual_')).length),
+        capacity: Math.max(0, advanceCreditCapacity(p, { amountDue, cycleLength }) - linkedHere),
         startIso: normalizeDateToISO(p.paidDate || p.createdAt || '') || '9999-99-99',
         created: p.createdAt || p.paidDate || '',
-        groupId: p.groupId || ''
-      }))
-      .filter(b => b.capacity > 0)
-      .sort((a, b) => a.startIso.localeCompare(b.startIso) || a.created.localeCompare(b.created));
+        groupId: trimId(p.groupId)
+        };
+      })
+      .filter(b => b.capacity > 0);
     const bucketCovers = (b: AdvanceBucket, lesson: Lesson, coveringCreated?: string): boolean => {
       if (b.capacity <= 0) return false;
       const lessonIso = normalizeDateToISO(lesson.date || '') || '';
@@ -1638,14 +1982,14 @@ export const calculateDuePaymentCycles = (
         .sort(compareLessonsChronologically);
       for (const lesson of legacyLessons) {
         const covering = activePayments.find(p =>
-          p && !p.deleted && p.studentId === st.id && p.status === 'paid' &&
+          p && !isDeletedRecord(p) && p.studentId === st.id && normToken(p.status) === 'paid' &&
           p.paymentType !== 'advance_payment' && p.paymentType !== 'exemption' &&
           ((p.lessonIds || []).includes(lesson.id) || p.lessonId === lesson.id)
         );
         if (!covering) {
           const exemptCover = activePayments.find(p =>
-            p && !p.deleted && p.studentId === st.id &&
-            (p.status === 'exempted' || p.paymentType === 'exemption') &&
+            p && !isDeletedRecord(p) && p.studentId === st.id &&
+            (normToken(p.status) === 'exempted' || normToken(p.paymentType) === 'exemption') &&
             ((p.lessonIds || []).includes(lesson.id) || p.lessonId === lesson.id)
           );
           if (exemptCover) continue;
@@ -1676,10 +2020,16 @@ export const calculateDuePaymentCycles = (
     const hasPaidPayments = activePayments.some(p =>
       p.studentId === st.id && p.status === 'paid' &&
       p.paymentType !== 'advance_payment' && p.paymentType !== 'exemption' &&
-      (Number(p.amountPaid) || 0) > 0 &&
+      recordedMoney(p.amountPaid) > 0 &&
       (prorateGroupId ? p.groupId === prorateGroupId : !p.groupId)
     );
-    const startSess = grp?.startingSessionNumber || 1;
+    // Team13: a corrupt startingSessionNumber (fractional, or beyond
+    // the cycle) prorated/split the first cycle wrongly (start 5 of 4
+    // billed two separate 150 dues with duplicate labels). Only a
+    // whole session inside the cycle is a real mid-package start.
+    const startSessRaw = recordedCount((grp as any)?.startingSessionNumber);
+    const startSess = startSessRaw >= 1 && startSessRaw <= Math.max(1, cycleLength)
+      ? startSessRaw : 1;
     const virtualOffset = !hasPaidPayments && startSess > 1 && cycleLength > 1
       ? Math.min(startSess - 1, cycleLength - 1)
       : 0;
@@ -1698,6 +2048,9 @@ export const calculateDuePaymentCycles = (
        * fill the current package's chunk and bill it mid-cycle
        * (Omar 2026-12-19). */
       sessionNum?: number;
+      /** True when sessionNum was DERIVED (legacy unnumbered lesson),
+       * not stored — feeds the sparse-unnumbered guard below. */
+      derivedSessionNum?: boolean;
     }
 
     const processedLessons: ProcessedLesson[] = [];
@@ -1721,7 +2074,7 @@ export const calculateDuePaymentCycles = (
     const findVirtualSlotDate = (sessionNum: number, beforeIso: string | null): string | null => {
       const latestIso = normalizeDateToISO(latestLessonDate) || '';
       const matched = (activeLessons || []).find(l => {
-        if (!l || l.deleted || l.status !== 'completed') return false;
+        if (!l || isDeletedRecord(l) || normToken(l.status) !== 'completed') return false;
         if (l.sessionNumber !== sessionNum) return false;
         const inScope = grp?.id || st.groupId
           ? l.groupId === (grp?.id || st.groupId)
@@ -1795,6 +2148,20 @@ export const calculateDuePaymentCycles = (
     //     the known pricing partial, segmentation follows the bundle).
     // An existing-only half-paid cycle (settled 1-2, unpaid 3-4) keeps
     // its numbers and still bills; only a real reset splits.
+    //
+    // Sparse-unnumbered guard (Review22 partial, 2026-12-21): when NO
+    // lesson carries an explicit number, there is no starting/anchor
+    // evidence, and the scope sequence is contiguous from zero (no
+    // absent/scheduled history proving position), derivation simply
+    // numbers the visible lessons 1..N. A settled+unpaid chunk then
+    // is genuinely ambiguous: settled 3-4 + new-cycle 1-2 (nothing
+    // due yet under on_completion) is indistinguishable from a
+    // half-paid 1-4 (300 due). Pricing that either way is Abdo's
+    // decision, not ours — so such a chunk is flagged
+    // needsPricingReview (existing mechanism: shown with its reason,
+    // never payable/bulk-paid/SMS-matched/parent-noticed) until the
+    // lessons get real session numbers. Amount math is unchanged.
+    let sparseUnnumberedAmbiguous = false;
     if (cycleLength > 1 && processedLessons.some(pl => pl.sessionNum === undefined)) {
       const lessonById = new Map(slotLessons.map(({ l }) => [l.id, l]));
       const resolutionOf = (pl: ProcessedLesson): LessonCycleResolution | undefined => {
@@ -1819,6 +2186,14 @@ export const calculateDuePaymentCycles = (
       const anchorIdxs = processedLessons
         .map((pl, idx) => (pl.sessionNum !== undefined ? idx : -1))
         .filter(idx => idx >= 0);
+      const realResolutions = resolutions.filter(
+        (r): r is LessonCycleResolution => r !== undefined);
+      const sequenceContiguousFromZero = realResolutions.length > 0
+        && realResolutions.every((r, i) => r.sequenceIndex === i);
+      sparseUnnumberedAmbiguous = anchorIdxs.length === 0
+        && startSess <= 1
+        && !(grp as any)?.cycleAnchorSessionNumber
+        && sequenceContiguousFromZero;
       const wrap = (n: number): number => ((n % cycleLength) + cycleLength) % cycleLength + 1;
       processedLessons.forEach((pl, idx) => {
         if (pl.sessionNum !== undefined) return;
@@ -1836,6 +2211,7 @@ export const calculateDuePaymentCycles = (
           derived = wrap(virtualOffset + idx);
         }
         pl.sessionNum = derived;
+        pl.derivedSessionNum = true;
         pl.dateLabel = pl.dateLabel.replace(/Session \d+\//, `Session ${derived}/`);
       });
     }
@@ -1903,7 +2279,7 @@ export const calculateDuePaymentCycles = (
     // for a FUTURE cycle (see allocateAdvancePaymentFifo) — it links
     // to the next full chunk below, never surfaces as due on its own.
     const isFutureCycleCredit = (p: PaymentRecord): boolean =>
-      ['pending', 'not_yet'].includes(String(p.status || '')) && (Number(p.amountPaid) || 0) > 0 &&
+      ['pending', 'not_yet'].includes(normToken(p.status)) && recordedMoney(p.amountPaid) > 0 &&
       (p.lessonDates || []).length === 0 &&
       ![...(p.lessonIds || []), ...(p.lessonId ? [p.lessonId] : [])].some(id => id && !id.startsWith('virtual_'));
     const unpaidRec = openUnpaidRecsForStudent.find(p => !isFutureCycleCredit(p));
@@ -1960,6 +2336,21 @@ export const calculateDuePaymentCycles = (
       // cycle (e.g. taken while no price was recorded) carries its
       // over-cover into the next chunk instead of stranding.
       let futureCreditCarry = 0;
+      // B2: lessons already billed by a record matched to an earlier
+      // chunk (one record spanning two cycles / several per-lesson
+      // singles) must not bill again at this chunk's gross; and a
+      // chunk split across two records bills each record's own scope
+      // (the other record surfaces standalone) instead of scaling the
+      // first record's price over both halves.
+      const claimedByMatchedRecordIds = new Set<string>();
+      const billableUniverseIds: string[] = [];
+      const labelByLessonId = new Map<string, string>();
+      billableChunks.forEach(({ lessons: chunk }) => chunk.forEach(cl => {
+        if (!cl.isVirtual && !labelByLessonId.has(cl.id)) {
+          labelByLessonId.set(cl.id, cl.dateLabel);
+          billableUniverseIds.push(cl.id);
+        }
+      }));
 
       for (const { lessons: currentChunk, upfrontCurrent } of billableChunks) {
         // FIX165: settled slots are never listed in the due notice.
@@ -1989,11 +2380,34 @@ export const calculateDuePaymentCycles = (
               ].filter(id => id && !id.startsWith('virtual_'));
               return recIds.length === 0;
             })
-            .sort((a, b) => (Number(b.amountPaid) || 0) - (Number(a.amountPaid) || 0))[0];
+            .sort((a, b) => recordedMoney(b.amountPaid) - recordedMoney(a.amountPaid))[0];
         }
         if (linkedRec) {
           matchedOpenRecIds.add(linkedRec.id);
         }
+        const linkedRecIds = linkedRec
+          ? [...new Set([...(linkedRec.lessonIds || []), ...(linkedRec.lessonId ? [linkedRec.lessonId] : [])]
+            .filter(id => id && !id.startsWith('virtual_')))]
+          : [];
+        const otherOpenRecIds = new Set<string>();
+        openUnpaidRecsForStudent.forEach(p => {
+          if (p.id === linkedRec?.id || matchedOpenRecIds.has(p.id)) return;
+          [...(p.lessonIds || []), ...(p.lessonId ? [p.lessonId] : [])]
+            .filter(id => id && !id.startsWith('virtual_'))
+            .forEach(id => otherOpenRecIds.add(id));
+        });
+        const claimedInChunk = lessonIds.filter(id => claimedByMatchedRecordIds.has(id));
+        const othersCoverChunk = lessonIds.filter(id =>
+          otherOpenRecIds.has(id) && !linkedRecIds.includes(id)
+          && !claimedByMatchedRecordIds.has(id));
+        const billedLessonIds = (lessonIds.length > 0 && claimedInChunk.length === lessonIds.length)
+          ? []
+          : othersCoverChunk.length > 0
+            ? lessonIds.filter(id => linkedRecIds.includes(id))
+            : linkedRecIds.some(id => !lessonIds.includes(id) && billableUniverseIds.includes(id))
+              ? billableUniverseIds.filter(id =>
+                  linkedRecIds.includes(id) && !claimedByMatchedRecordIds.has(id))
+              : lessonIds.filter(id => !claimedByMatchedRecordIds.has(id));
 
         // Only create a cycle if there is at least one actual lesson in it, OR if we need to align with linkedRec
         const actualCount = currentChunk.filter(cl => !cl.isVirtual).length;
@@ -2018,11 +2432,17 @@ export const calculateDuePaymentCycles = (
           const settledShare = cycleLength > 0
             ? Math.round((amountDue * settledCount / cycleLength) * 100) / 100 : 0;
           const unsettledCount = currentChunk.filter(cl => !cl.isSettled).length;
+          // B2: claimed lessons (billed by an earlier chunk's record)
+          // leave this chunk's gross when no record here scopes them.
+          const claimedShare = cycleLength > 0
+            ? Math.round((amountDue * claimedInChunk.length / cycleLength) * 100) / 100 : 0;
           const grossAmountDue = proratedGross !== null
             ? proratedGross
             : upfrontCurrent
-              ? Math.max(0, Math.round((amountDue - settledShare) * 100) / 100)
-              : Math.round((amountDue * unsettledCount / cycleLength) * 100) / 100;
+              ? Math.max(0, Math.round((amountDue - settledShare
+                  - (linkedRec ? 0 : claimedShare)) * 100) / 100)
+              : Math.round((amountDue * Math.max(0, unsettledCount
+                  - (linkedRec ? 0 : claimedInChunk.length)) / cycleLength) * 100) / 100;
           // #1: a linked record minted at the FULL package price for a
           // prorated first cycle must not re-inflate the due amount —
           // cap its net at the prorated gross (minus what was already
@@ -2038,31 +2458,32 @@ export const calculateDuePaymentCycles = (
           // gross to the full cycle proportionally (its own recorded
           // per-lesson price), never above the cycle gross evidence:
           // a record already carrying the full price keeps its net.
-          const linkedBundle = Number(linkedRec?.bundleSize) || 0;
-          const linkedRecIds = linkedRec
-            ? [...new Set([...(linkedRec.lessonIds || []), ...(linkedRec.lessonId ? [linkedRec.lessonId] : [])]
-              .filter(id => id && !id.startsWith('virtual_')))]
-            : [];
+          const linkedBundle = recordedCount(linkedRec?.bundleSize);
           // Scaling applies only when the chunk holds real lessons
           // BEYOND the invoice (lessons 3–4 landed after a 1–2
           // invoice). An invoice for exactly the chunk's real lessons
           // (fresh share, earlier lessons paid elsewhere) keeps its net.
-          const chunkHasLessonsBeyondInvoice = lessonIds.some(id => !linkedRecIds.includes(id));
+          // B2: lessons another open record already bills, or an
+          // earlier chunk's record claimed, are not "beyond" — scaling
+          // over them re-priced the other record's half at this price.
+          const chunkHasLessonsBeyondInvoice = lessonIds.some(id =>
+            !linkedRecIds.includes(id) && !otherOpenRecIds.has(id)
+            && !claimedByMatchedRecordIds.has(id));
           const isHalfCycleInvoice = Boolean(linkedRec)
             && linkedBundle > 0 && linkedBundle < cycleLength
-            && (Number(linkedRec!.amountDue) || 0) > 0
-            && (Number(linkedRec!.amountDue) || 0) < grossAmountDue + settledShare
+            && recordedMoney(linkedRec!.amountDue) > 0
+            && recordedMoney(linkedRec!.amountDue) < grossAmountDue + settledShare
             && chunkHasLessonsBeyondInvoice;
           const scaledLinkedGross = isHalfCycleInvoice
-            ? Math.round(((Number(linkedRec!.amountDue) || 0) * cycleLength / linkedBundle) * 100) / 100
+            ? Math.round((recordedMoney(linkedRec!.amountDue) * cycleLength / linkedBundle) * 100) / 100
             : 0;
           let netAmountDue = linkedRec
-            ? ((Number(linkedRec.amountDue) || 0) <= 0
-              ? Math.max(0, Math.round((grossAmountDue - (Number(linkedRec.amountPaid) || 0) - (Number(linkedRec.discountAmount) || 0)) * 100) / 100)
-              : proratedGross !== null && (Number(linkedRec.amountDue) || 0) > proratedGross
-                ? Math.max(0, Math.round((proratedGross - (Number(linkedRec.amountPaid) || 0) - (Number(linkedRec.discountAmount) || 0)) * 100) / 100)
+            ? (recordedMoney(linkedRec.amountDue) <= 0
+              ? Math.max(0, Math.round((grossAmountDue - recordedMoney(linkedRec.amountPaid) - recordedMoney(linkedRec.discountAmount)) * 100) / 100)
+              : proratedGross !== null && recordedMoney(linkedRec.amountDue) > proratedGross
+                ? Math.max(0, Math.round((proratedGross - recordedMoney(linkedRec.amountPaid) - recordedMoney(linkedRec.discountAmount)) * 100) / 100)
                 : isHalfCycleInvoice
-                  ? Math.max(0, Math.round((scaledLinkedGross - (Number(linkedRec.amountPaid) || 0) - (Number(linkedRec.discountAmount) || 0)) * 100) / 100)
+                  ? Math.max(0, Math.round((scaledLinkedGross - recordedMoney(linkedRec.amountPaid) - recordedMoney(linkedRec.discountAmount)) * 100) / 100)
                   : getNetPaymentRecordBalance(linkedRec))
             : grossAmountDue;
           // Review 2026-12-16 (13th) P4: lessons of the linked record
@@ -2073,13 +2494,31 @@ export const calculateDuePaymentCycles = (
           // covered lesson still owes the rest of the cycle.
           if (linkedRec && linkedRecIds.length > 0) {
             const coveredSet = studentPaidByRecordLessons.get(st.id) || new Set<string>();
-            const coveredCount = linkedRecIds.filter(id => coveredSet.has(id)).length;
+            // B2: cancelled/deleted lessons on the record deduct like
+            // covered ones; the per-lesson share divides by the
+            // RECORD's bundle (a fresh-share 2-lesson invoice deducts
+            // half its gross per covered lesson, not a quarter), or
+            // by the cycle for a scaled half invoice.
+            const coveredCount = linkedRecIds.filter(id =>
+              coveredSet.has(id) || isRecordLessonCancelledOrDeleted(id)).length;
             if (coveredCount > 0) {
               const effectiveGross = isHalfCycleInvoice
                 ? scaledLinkedGross
-                : ((Number(linkedRec.amountDue) || 0) > 0 ? Number(linkedRec.amountDue) : grossAmountDue);
+                : (recordedMoney(linkedRec.amountDue) > 0 ? recordedMoney(linkedRec.amountDue) : grossAmountDue);
+              const shareDivisor = isHalfCycleInvoice
+                ? cycleLength
+                : (linkedBundle > 0 ? linkedBundle : cycleLength);
               netAmountDue = Math.max(0, Math.round(
-                (netAmountDue - coveredCount * effectiveGross / cycleLength) * 100) / 100);
+                (netAmountDue - coveredCount * effectiveGross / shareDivisor) * 100) / 100);
+            }
+            // B2: this record also bills lessons an earlier chunk's
+            // record already claimed — prorate to its fresh share.
+            const claimedOnRecord = linkedRecIds.filter(id =>
+              claimedByMatchedRecordIds.has(id)).length;
+            if (claimedOnRecord > 0 && claimedOnRecord < linkedRecIds.length) {
+              netAmountDue = Math.round(
+                (netAmountDue * (linkedRecIds.length - claimedOnRecord)
+                  / linkedRecIds.length) * 100) / 100;
             }
           }
           // FIX165: settled slots NOT on the linked record (paid
@@ -2093,7 +2532,7 @@ export const calculateDuePaymentCycles = (
           // record carrying the full cycle price. A fresh-share
           // invoice for exactly the unsettled lessons already nets
           // to those lessons alone — deducting again halves it.
-          const linkedAmountDue = Number(linkedRec?.amountDue) || 0;
+          const linkedAmountDue = recordedMoney(linkedRec?.amountDue);
           const recordSpansSettledSlots = isHalfCycleInvoice
             || (linkedBundle >= cycleLength && linkedAmountDue > grossAmountDue)
             || linkedAmountDue >= grossAmountDue + settledShare;
@@ -2104,9 +2543,12 @@ export const calculateDuePaymentCycles = (
             if (settledNotInRecord > 0) {
               const effectiveGross = isHalfCycleInvoice
                 ? scaledLinkedGross
-                : Number(linkedRec.amountDue) || 0;
+                : recordedMoney(linkedRec.amountDue);
+              const shareDivisor = isHalfCycleInvoice
+                ? cycleLength
+                : (linkedBundle > 0 ? linkedBundle : cycleLength);
               netAmountDue = Math.max(0, Math.round(
-                (netAmountDue - settledNotInRecord * effectiveGross / cycleLength) * 100) / 100);
+                (netAmountDue - settledNotInRecord * effectiveGross / shareDivisor) * 100) / 100);
             }
           }
           // P6 carry: apply a previous chunk's credit over-cover, then
@@ -2119,14 +2561,20 @@ export const calculateDuePaymentCycles = (
             futureCreditCarry = Math.round((futureCreditCarry - appliedCarry) * 100) / 100;
           }
           if (linkedRec && isFutureCycleCredit(linkedRec)) {
-            const overCover = (Number(linkedRec.amountPaid) || 0)
-              + (Number(linkedRec.discountAmount) || 0) - grossAmountDue;
+            const overCover = recordedMoney(linkedRec.amountPaid)
+              + recordedMoney(linkedRec.discountAmount) - grossAmountDue;
             if (overCover > 0) {
               futureCreditCarry = Math.round((futureCreditCarry + overCover) * 100) / 100;
             }
           }
 
-          if (netAmountDue > 0) {
+          if (netAmountDue > 0 && billedLessonIds.length > 0) {
+            // Sparse-unnumbered guard: only the settled+unpaid
+            // straddle shape is ambiguous (all-unpaid owes the full
+            // cycle either way; all-settled owes nothing).
+            const unnumberedReview = sparseUnnumberedAmbiguous
+              && settledCount > 0
+              && currentChunk.some(cl => cl.derivedSessionNum && !cl.isSettled);
             list.push({
               id: linkedRec?.id ? linkedRec.id : `due_cycle_${st.id}_${currentChunk.find(cl => !cl.isVirtual)?.id || Date.now()}_chunk_${chunkIndex}`,
               studentId: st.id,
@@ -2139,19 +2587,25 @@ export const calculateDuePaymentCycles = (
               // the settled share) + discount, so portal fee/paid/due
               // add up instead of demanding the settled half again.
               originalAmountDue: settledCount > 0
-                ? Math.round((netAmountDue + (Number(linkedRec?.amountPaid) || 0)
+                ? Math.round((netAmountDue + recordedMoney(linkedRec?.amountPaid)
                     + settledShare + carryApplied
-                    + (Number(linkedRec?.discountAmount) || 0)) * 100) / 100
+                    + recordedMoney(linkedRec?.discountAmount)) * 100) / 100
                 : isHalfCycleInvoice
                   ? scaledLinkedGross
-                  : linkedRec && (Number(linkedRec.amountDue) || 0) > 0 ? linkedRec.amountDue : grossAmountDue,
-              amountPaid: Math.round(((Number(linkedRec?.amountPaid) || 0)
+                  : linkedRec && recordedMoney(linkedRec.amountDue) > 0 ? linkedRec.amountDue : grossAmountDue,
+              amountPaid: Math.round((recordedMoney(linkedRec?.amountPaid)
                 + settledShare + carryApplied) * 100) / 100,
               discountAmount: linkedRec?.discountAmount || 0,
-              lessonDates,
-              lessonIds,
+              // B2: list exactly the lessons this amount bills (split
+              // record scope / spanning record / unclaimed remainder);
+              // the untouched chunk keeps its virtual labels too.
+              lessonDates: billedLessonIds.length === lessonIds.length
+                  && billedLessonIds.every((id, idx) => id === lessonIds[idx])
+                ? lessonDates
+                : billedLessonIds.map(id => labelByLessonId.get(id) || id),
+              lessonIds: billedLessonIds,
               // Review19 #11: real lessons only, for parent notices.
-              completedLessonDates: currentChunk.filter(cl => !cl.isVirtual).map(cl => cl.dateLabel),
+              completedLessonDates: billedLessonIds.map(id => labelByLessonId.get(id) || id),
               // Review 2026-12-14 (#11): a full chunk is a COMPLETE
               // cycle — 'due' whether or not an open record backs it.
               // The old linkedRec -> 'not_yet' made the monthly income
@@ -2159,10 +2613,16 @@ export const calculateDuePaymentCycles = (
               // a payment record.
               status: 'due',
               parentPhone: resolveStudentWhatsAppContact(st).contact || '',
-              existingPaymentRecordId: linkedRec?.id
+              existingPaymentRecordId: linkedRec?.id,
+              ...(unnumberedReview ? {
+                needsPricingReview: true,
+                needsSessionNumberReview: true,
+                pricingReviewReason: 'حصص من غير رقم جلسة — مش واضح دي آخر الباقة القديمة ولا أول الجديدة؛ رقّم الحصص الأول عشان المبلغ يبقى مؤكد',
+              } : {})
             });
           }
         }
+        linkedRecIds.forEach(id => claimedByMatchedRecordIds.add(id));
 
         chunkIndex++;
       }
@@ -2189,18 +2649,30 @@ export const calculateDuePaymentCycles = (
       // never surfaced mid-package.
       const upfrontCycleStarted = resolvePaymentDueTiming(st) === 'upfront'
         && (billableCompletedLessons.length > 0 || latestSegment.some(cl => !cl.isVirtual));
-      const isExplicitlyDue = upfrontCycleStarted
+      // B2: a sub-package invoice whose lessons are all completed is
+      // the teacher's explicit existing-only choice — due now even
+      // while its status is still 'pending' (an auto-minted
+      // mid-package record carries the full bundle, not a sub-bundle).
+      const unpaidRecIds = [...new Set([...(unpaidRec.lessonIds || []),
+        ...(unpaidRec.lessonId ? [unpaidRec.lessonId] : [])]
+        .filter(id => id && !id.startsWith('virtual_')))];
+      const completedIdsForRec = new Set(stCompletedLessons.map(l => l.id));
+      const isExistingOnlyInvoice = recordedCount(unpaidRec.bundleSize) > 1
+        && recordedCount(unpaidRec.bundleSize) < cycleLength
+        && unpaidRecIds.length >= recordedCount(unpaidRec.bundleSize)
+        && unpaidRecIds.every(id => completedIdsForRec.has(id));
+      const isExplicitlyDue = upfrontCycleStarted || isExistingOnlyInvoice
         || ((recStatusStr === 'due' || recStatusStr === 'overdue' || recStatusStr === 'partial')
           && (isFullCycleCompleted || resolvePaymentDueTiming(st) === 'upfront'));
 
       if (isExplicitlyDue || isFullCycleCompleted) {
         // Zero-price record + pricing now set: surface at the cycle
         // gross (prorated first cycle when applicable), not 0 forever.
-        const zeroPriceGross = (Number(unpaidRec.amountDue) || 0) <= 0
+        const zeroPriceGross = recordedMoney(unpaidRec.amountDue) <= 0
           ? (computeProratedFirstCycleAmountDue(amountDue, cycleLength, virtualOffset, stCompletedLessons.length) ?? amountDue)
           : 0;
         const rawNetDue = zeroPriceGross > 0
-          ? Math.max(0, Math.round((zeroPriceGross - (Number(unpaidRec.amountPaid) || 0) - (Number(unpaidRec.discountAmount) || 0)) * 100) / 100)
+          ? Math.max(0, Math.round((zeroPriceGross - recordedMoney(unpaidRec.amountPaid) - recordedMoney(unpaidRec.discountAmount)) * 100) / 100)
           : getNetPaymentRecordBalance(unpaidRec);
         // P2-18: a recorded-gross record partially covered by a
         // paid/exempted record (or an already-listed cycle for this
@@ -2211,9 +2683,12 @@ export const calculateDuePaymentCycles = (
         list.forEach(item => {
           if (item.studentId === st.id) (item.lessonIds || []).forEach(id => coveredForRec.add(id));
         });
+        // B2: cancelled/deleted lessons on the record bill nothing.
+        [...(unpaidRec.lessonIds || []), ...(unpaidRec.lessonId ? [unpaidRec.lessonId] : [])]
+          .forEach(id => { if (id && isRecordLessonCancelledOrDeleted(id)) coveredForRec.add(id); });
         const recIds = [...(unpaidRec.lessonIds || []), ...(unpaidRec.lessonId ? [unpaidRec.lessonId] : [])];
         const share = zeroPriceGross > 0
-          ? { amount: rawNetDue, freshIds: [...new Set(recIds.filter(id => id && !id.startsWith('virtual_')))], uniqueIds: [] as string[] }
+          ? { amount: rawNetDue, freshIds: [...new Set(recIds.filter(id => id && !id.startsWith('virtual_') && !isRecordLessonCancelledOrDeleted(id)))], uniqueIds: [] as string[] }
           : freshLessonShare(rawNetDue, recIds, coveredForRec);
         const netDue = share.amount;
         if (netDue > 0) {
@@ -2225,7 +2700,7 @@ export const calculateDuePaymentCycles = (
             groupName: grp?.name || unpaidRec.groupName || 'Gruppe',
             cycleLength: unpaidRec.bundleSize || cycleLength,
             amountDue: netDue,
-            originalAmountDue: (Number(unpaidRec.amountDue) || 0) > 0 ? unpaidRec.amountDue : zeroPriceGross,
+            originalAmountDue: recordedMoney(unpaidRec.amountDue) > 0 ? unpaidRec.amountDue : zeroPriceGross,
             amountPaid: unpaidRec.amountPaid || 0,
             discountAmount: unpaidRec.discountAmount || 0,
             lessonDates: (unpaidRec.lessonDates || []).length === (unpaidRec.lessonIds || []).length && share.freshIds.length > 0
@@ -2275,6 +2750,11 @@ export const calculateDuePaymentCycles = (
         ...((p.studentId && studentPaidByRecordLessons.get(p.studentId)) || [])
       ]);
       const uniqueLessonIds = [...new Set(pLessonIds)];
+      // B2: known cancelled/deleted lessons on the record are not
+      // fresh debt — the share prorates to the real lessons only.
+      uniqueLessonIds.forEach(id => {
+        if (isRecordLessonCancelledOrDeleted(id)) coveredForStudent.add(id);
+      });
       if (allRecordLessonsCancelled(uniqueLessonIds)) return;
       const freshLessonIds = uniqueLessonIds.filter(id => !coveredForStudent.has(id));
       if (uniqueLessonIds.length > 0 && freshLessonIds.length === 0) return;
@@ -2283,9 +2763,13 @@ export const calculateDuePaymentCycles = (
       const st = students.find(s => s.id === p.studentId);
       // Tenth review P2: an archived/deleted student's standalone
       // record is not due and must not generate payment reminders.
-      if (st && (st.deleted || st.status === 'archived')) return;
+      if (st && !isLiveActiveRecord(st)) return;
+      // B2: a purged (ghost) student's record is not due either when
+      // a student list is known — Reports already excludes it; the
+      // due list/banner/reminders resurrected it forever.
+      if (students.length > 0 && !st) return;
       // Advance-remainder credit for a future cycle: not a debt.
-      if (['pending', 'not_yet'].includes(String(p.status || '')) && (Number(p.amountPaid) || 0) > 0 && pLessonIds.length === 0 && (p.lessonDates || []).length === 0) return;
+      if (['pending', 'not_yet'].includes(normToken(p.status)) && recordedMoney(p.amountPaid) > 0 && pLessonIds.length === 0 && (p.lessonDates || []).length === 0) return;
       const isMovedOldGroupRecord = Boolean(st && p.groupId && st.groupId && p.groupId !== st.groupId);
       const grp = groups.find(g => g.id === (p.groupId || st?.groupId) || (g.name && p.groupId && g.name.trim().toLowerCase() === p.groupId.trim().toLowerCase()) || (p.groupName && g.name && g.name.trim().toLowerCase() === p.groupName.trim().toLowerCase()));
       const isGrpPerLesson = grp ? isGroupPerLesson(grp) : false;
@@ -2299,7 +2783,7 @@ export const calculateDuePaymentCycles = (
       // still owes nothing. Tenth review P2: once a price IS recorded, a
       // zero-price record must surface at that recorded price instead of
       // suppressing its cycle forever.
-      const recordedGross = typeof p.amountDue === 'number' && p.amountDue > 0 ? p.amountDue : 0;
+      const recordedGross = recordedMoney(p.amountDue);
       const grossAmountDue = recordedGross > 0
         ? recordedGross
         : (pricing && pricing.amountDue > 0
@@ -2309,7 +2793,7 @@ export const calculateDuePaymentCycles = (
           : 0);
       const effectiveAmountDue = recordedGross > 0
         ? getNetPaymentRecordBalance(p)
-        : Math.max(0, Math.round((grossAmountDue - (Number(p.amountPaid) || 0) - (Number(p.discountAmount) || 0)) * 100) / 100);
+        : Math.max(0, Math.round((grossAmountDue - recordedMoney(p.amountPaid) - recordedMoney(p.discountAmount)) * 100) / 100);
       if (effectiveAmountDue <= 0) return;
 
       const lastDateStr = (p.lessonDates && p.lessonDates.length > 0) ? p.lessonDates[p.lessonDates.length - 1] : '';
@@ -2335,7 +2819,7 @@ export const calculateDuePaymentCycles = (
         });
       const recordCycleCompleted = completedRecordLessons.length >= effectiveCycleLength
         || completedRecordLessons.some(l => {
-          const n = Number(l.sessionNumber) || 0;
+          const n = recordedCount(l.sessionNumber);
           return n >= 1 && ((n - 1) % Math.max(1, effectiveCycleLength)) + 1 >= effectiveCycleLength;
         });
       // Omar 2026-12-19: a partial record pre-minted for the whole
@@ -2343,14 +2827,10 @@ export const calculateDuePaymentCycles = (
       // future) — label count / last Session n/m must not prove the
       // package finished. Only lessonDates already in the past count.
       const pastLessonDates = (p.lessonDates || []).filter(d => {
-        const m = String(d || '').match(/(\d{4}-\d{2}-\d{2}|\d{1,2}[\/.-]\d{1,2}[\/.-]\d{4})/);
-        const iso = m ? normalizeDateToISO(m[1]) : '';
+        const iso = extractLessonLabelIsoDate(d);
         return Boolean(iso) && iso <= todayIsoForRecord;
       });
-      const lastDateIso = (() => {
-        const m = lastDateStr.match(/(\d{4}-\d{2}-\d{2}|\d{1,2}[\/.-]\d{1,2}[\/.-]\d{4})/);
-        return m ? normalizeDateToISO(m[1]) : '';
-      })();
+      const lastDateIso = extractLessonLabelIsoDate(lastDateStr);
       const labelCycleCompleted = pastLessonDates.length >= effectiveCycleLength
         || (sessNum >= effectiveCycleLength && Boolean(lastDateIso) && lastDateIso <= todayIsoForRecord
           && completedRecordLessons.length === 0);
@@ -2359,9 +2839,9 @@ export const calculateDuePaymentCycles = (
       // Teacher explicitly billed the existing lessons only
       // (mid-cycle choice): a sub-package invoice whose lessons are
       // all completed is due now, even under on_completion.
-      const isExistingOnlyInvoice = (Number(p.bundleSize) || 0) > 1
-        && (Number(p.bundleSize) || 0) < effectiveCycleLength
-        && completedRecordLessons.length >= (Number(p.bundleSize) || 0);
+      const isExistingOnlyInvoice = recordedCount(p.bundleSize) > 1
+        && recordedCount(p.bundleSize) < effectiveCycleLength
+        && completedRecordLessons.length >= recordedCount(p.bundleSize);
       // Upfront (2026-12-20): a started cycle is due regardless of
       // the record's status — report save mints 'pending' when
       // nothing was paid, so requiring due|overdue|partial first hid
@@ -2374,7 +2854,9 @@ export const calculateDuePaymentCycles = (
         || ((pStatusStr === 'due' || pStatusStr === 'overdue' || pStatusStr === 'partial')
           && (isFullCycleCompleted || isExistingOnlyInvoice || !st || resolvePaymentDueTiming(st) === 'upfront'));
 
-      if (!isFullCycleCompleted && !isExplicitlyDue) {
+      // B2: existing-only sub-package invoice (all its lessons
+      // completed) is due by explicit choice, pending status or not.
+      if (!isFullCycleCompleted && !isExplicitlyDue && !isExistingOnlyInvoice) {
         return;
       }
 
@@ -2462,11 +2944,12 @@ export const calculateDuePaymentCycles = (
 /** Explicit recorded student price (custom bundle or per-lesson). */
 export const hasExplicitStudentPrice = (student?: Student | null): boolean => {
   if (!student) return false;
+  // Round12: recordedMoney — a string-recorded custom price is the
+  // same explicit price pricing honours; typeof guards dropped the
+  // due reminder for exactly those students.
   return (
-    (student.paymentPlan === 'custom_bundle' &&
-      typeof student.customBundlePrice === 'number' &&
-      student.customBundlePrice > 0) ||
-    (typeof student.pricePerLesson === 'number' && student.pricePerLesson > 0)
+    (normToken(student.paymentPlan) === 'custom_bundle' && recordedMoney(student.customBundlePrice) > 0) ||
+    recordedMoney(student.pricePerLesson) > 0
   );
 };
 
@@ -2477,9 +2960,9 @@ export const getDuePaymentReminders = (
   payments: PaymentRecord[]
 ): DuePaymentCycle[] => {
   return calculateDuePaymentCycles(students, groups, lessons, payments).filter((cycle) => {
-    if (!(cycle.amountDue > 0)) return false;
-    if (cycle.needsPricingReview) return false;
-    const grp = (groups || []).find((g) => g.id === cycle.groupId);
+    if (!(recordedMoney(cycle.amountDue) > 0)) return false;
+    if (boolishFlag(cycle.needsPricingReview)) return false;
+    const grp = (groups || []).find((g) => trimId(g?.id) === trimId(cycle.groupId));
     if (grp && isGroupMissingPricing(grp)) {
       // P2-9 (review 2026-12-15): an unpriced GROUP must not drop a
       // cycle priced from the student's own recorded custom/per-lesson
@@ -2488,7 +2971,7 @@ export const getDuePaymentReminders = (
       // unpriced cycle (amount 0 above, or no explicit price/record)
       // still drops. Core fix: MCP teacherCommandExecutors imports
       // this function, so the UI-only exception never reached it.
-      const student = (students || []).find((st) => st.id === cycle.studentId);
+      const student = (students || []).find((st) => trimId(st?.id) === trimId(cycle.studentId));
       if (!hasExplicitStudentPrice(student) && !cycle.existingPaymentRecordId) return false;
     }
     return true;
@@ -2512,28 +2995,13 @@ export interface MonthlyIncomeForecast {
  */
 const parseCycleLessonDate = (label: string): Date | null => {
   if (!label || typeof label !== 'string') return null;
-  const match = label.match(/(\d{1,2}\/\d{1,2}\/\d{4}|\d{4}-\d{1,2}-\d{1,2})/);
-  if (!match) return null;
-  const raw = match[1];
-  let year: number;
-  let month: number;
-  let day: number;
-  if (raw.includes('/')) {
-    const parts = raw.split('/');
-    day = parseInt(parts[0], 10);
-    month = parseInt(parts[1], 10);
-    year = parseInt(parts[2], 10);
-  } else {
-    const parts = raw.split('-');
-    year = parseInt(parts[0], 10);
-    month = parseInt(parts[1], 10);
-    day = parseInt(parts[2], 10);
-  }
-  if (!year || !month || !day || month < 1 || month > 12 || day < 1 || day > 31) return null;
-  const date = new Date(year, month - 1, day);
-  // Reject overflowed dates (e.g. 31/02 normalises to March).
-  if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) return null;
-  return date;
+  // Review23 round3: DD.MM.YYYY / DD-MM-YYYY labels extracted
+  // nothing, so the forecast bucketed that cycle into the CURRENT
+  // month instead of the month it completed.
+  const iso = extractLessonLabelIsoDate(label); // round4: incl. Arabic-digit labels
+  if (!iso) return null;
+  const [year, month, day] = iso.split('-').map(Number);
+  return new Date(year, month - 1, day);
 };
 
 /**
@@ -2554,19 +3022,33 @@ export const calculateMonthlyIncomeForecast = (
   dueCycles: DuePaymentCycle[],
   now: Date = new Date()
 ): MonthlyIncomeForecast[] => {
-  const safeCycles = Array.isArray(dueCycles) ? dueCycles : [];
+  // Review23 round8: duplicate due-cycle rows (same id, sync echo)
+  // doubled the forecast month total.
+  const seenForecastCycleIds = new Set<string>();
+  const safeCycles = (Array.isArray(dueCycles) ? dueCycles : []).filter(cycle => {
+    if (!trimId(cycle?.id)) return Boolean(cycle);
+    if (seenForecastCycleIds.has(trimId(cycle.id))) return false;
+    seenForecastCycleIds.add(trimId(cycle.id));
+    return true;
+  });
   const byMonth = new Map<string, { year: number; month: number; totalAmount: number; cycleCount: number; studentIds: Set<string> }>();
 
   safeCycles.forEach((cycle) => {
-    if (!cycle || cycle.status !== 'due') return;
+    if (!cycle || normToken(cycle.status) !== 'due') return; // round16
     // Review20 money P1: an incomplete needsPricingReview amount is
     // not expected income — its real price is still unknown.
-    if (cycle.needsPricingReview) return;
-    const amount = Number(cycle.amountDue) || 0;
+    if (boolishFlag(cycle.needsPricingReview)) return;
+    const amount = recordedMoney(cycle.amountDue);
     if (!(amount > 0)) return;
 
     let latest: Date | null = null;
-    (cycle.lessonDates || []).forEach((label) => {
+    // B2: bucket by the REAL completed lessons — record lessonDates
+    // may still carry future session labels (pre-minted package),
+    // which pushed due-now money into a future forecast month.
+    const dateLabels = cycle.completedLessonDates?.length
+      ? cycle.completedLessonDates
+      : (cycle.lessonDates || []);
+    dateLabels.forEach((label) => {
       const parsed = parseCycleLessonDate(label);
       if (parsed && (!latest || parsed.getTime() > latest.getTime())) latest = parsed;
     });
@@ -2581,7 +3063,7 @@ export const calculateMonthlyIncomeForecast = (
     const entry = byMonth.get(monthKey)!;
     entry.totalAmount += amount;
     entry.cycleCount += 1;
-    if (cycle.studentId) entry.studentIds.add(cycle.studentId);
+    if (trimId(cycle.studentId)) entry.studentIds.add(trimId(cycle.studentId));
   });
 
   return [...byMonth.entries()]
@@ -2633,14 +3115,46 @@ export const getStudentCyclePricing = (
   student: Student,
   group?: Group
 ): CyclePricingResult => {
+  // Team13 2026-12-21: corrupt recorded pricing must read as "no
+  // price" (0), never as a negative/Infinity amount, and a corrupt
+  // cycle length (negative/fractional bundleSize or sessionCount)
+  // must not produce a negative/fractional cycleLength that breaks
+  // chunking downstream. Valid recorded values pass through exact.
+  // Round12: booleans/objects are not recorded pricing — Number(true)
+  // priced a cycle at an invented 1/session (recordedMoney rule).
+  const sanePrice = (v: unknown): number => {
+    // Round27: grouped/Arabic-digit recorded prices ('1,000',
+    // '٢٥٠') priced the cycle at 0 via Number() while every other
+    // recorded-money reader honoured them.
+    const n = parseHumanNumber(v);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  };
+  const saneLength = (v: unknown): number | undefined => {
+    const n = Math.floor(parseHumanNumber(v));
+    return Number.isFinite(n) && n >= 1 ? n : undefined;
+  };
+  student = {
+    ...student,
+    bundleSize: saneLength(student.bundleSize),
+    customBundlePrice: sanePrice(student.customBundlePrice),
+    pricePerLesson: sanePrice(student.pricePerLesson),
+  };
+  if (group) {
+    group = {
+      ...group,
+      monthlyPackagePrice: sanePrice(group.monthlyPackagePrice),
+      pricePerSession: sanePrice(group.pricePerSession),
+      sessionCount: saneLength(group.sessionCount),
+    } as Group;
+  }
   // 1. Group settings take precedence whenever a student belongs to a group
   // UNLESS the student has an explicit custom bundle override with a custom price
   const isGroupPerLessonFlag = group ? isGroupPerLesson(group) : false;
-  const isStudentExplicitPerLesson = student.paymentPlan === 'per_lesson' || student.bundleSize === 1;
+  const isStudentExplicitPerLesson = normToken(student.paymentPlan) === 'per_lesson' || student.bundleSize === 1;
 
   if (group) {
     const hasExplicitStudentCustomOverride = 
-      student.paymentPlan === 'custom_bundle' &&
+      normToken(student.paymentPlan) === 'custom_bundle' &&
       student.customBundlePrice !== undefined && 
       student.customBundlePrice !== null && 
       student.customBundlePrice > 0;
@@ -2654,7 +3168,7 @@ export const getStudentCyclePricing = (
 
     // Student package size >1 (e.g. Taleen 8) wins over per-lesson
     // heuristics unless explicitly per-lesson plan.
-    if (student.paymentPlan !== 'per_lesson' && (student.bundleSize || 0) > 1) {
+    if (normToken(student.paymentPlan) !== 'per_lesson' && (student.bundleSize || 0) > 1) {
       const cycleLength = student.bundleSize!;
       const amountDue = group.monthlyPackagePrice || (group.pricePerSession ? group.pricePerSession * cycleLength : 0);
       return { cycleLength, amountDue, pricePerSession: Math.round(amountDue / cycleLength), isCustomOverride: false };
@@ -2674,11 +3188,11 @@ export const getStudentCyclePricing = (
 
   // 2. Individual student without group assignment
   if (
-    student.paymentPlan === 'per_lesson' || 
+    normToken(student.paymentPlan) === 'per_lesson' || 
     student.bundleSize === 1 ||
-    (student.groupId && (student.groupId.includes('بالحصة') || student.groupId.toLowerCase().includes('per_lesson'))) ||
-    (student.name && (student.name.includes('بالحصة') || student.name.toLowerCase().includes('per_lesson'))) ||
-    (student.notes && (student.notes.includes('بالحصة') || student.notes.toLowerCase().includes('per_lesson')))
+    (typeof student.groupId === 'string' && (student.groupId.includes('بالحصة') || student.groupId.toLowerCase().includes('per_lesson'))) ||
+    (typeof student.name === 'string' && (student.name.includes('بالحصة') || student.name.toLowerCase().includes('per_lesson'))) ||
+    (typeof student.notes === 'string' && (student.notes.includes('بالحصة') || student.notes.toLowerCase().includes('per_lesson')))
   ) {
     const cycleLength = 1;
     const pricePerSession = student.pricePerLesson || 0;
@@ -2686,7 +3200,7 @@ export const getStudentCyclePricing = (
     return { cycleLength, amountDue, pricePerSession, isCustomOverride: true };
   }
 
-  const hasExplicitCustomBundle = student.paymentPlan === 'custom_bundle' || 
+  const hasExplicitCustomBundle = normToken(student.paymentPlan) === 'custom_bundle' || 
                                   (student.customBundlePrice !== undefined && student.customBundlePrice !== null && student.customBundlePrice > 0);
 
   if (hasExplicitCustomBundle) {
@@ -2698,11 +3212,11 @@ export const getStudentCyclePricing = (
 
   // Individual student fallback
   const plan = student.paymentPlan || (student.bundleSize === 8 ? '8_lessons' : student.bundleSize === 12 ? '12_lessons' : '4_lessons');
-  const isPerLesson = (plan as string) === 'per_lesson';
+  const isPerLesson = normToken(plan as string) === 'per_lesson'; // round16
   const cycleLength = isPerLesson ? 1 : (student.bundleSize || (
-    plan === '4_lessons' ? 4 : 
-    plan === '8_lessons' ? 8 : 
-    plan === '12_lessons' ? 12 : 4
+    normToken(plan as string) === '4_lessons' ? 4 : 
+    normToken(plan as string) === '8_lessons' ? 8 : 
+    normToken(plan as string) === '12_lessons' ? 12 : 4
   ));
   const pricePerSession = student.pricePerLesson || 0;
   const amountDue = isPerLesson ? pricePerSession : (
@@ -2726,8 +3240,8 @@ export const isGroupMissingPricing = (
   group?: Partial<Group> | null
 ): boolean => {
   if (!group) return false;
-  const hasPackage = typeof group.monthlyPackagePrice === 'number' && group.monthlyPackagePrice > 0;
-  const hasPerLesson = typeof group.pricePerSession === 'number' && group.pricePerSession > 0;
+  const hasPackage = recordedMoney(group.monthlyPackagePrice) > 0;
+  const hasPerLesson = recordedMoney(group.pricePerSession) > 0;
   return !hasPackage && !hasPerLesson;
 };
 
@@ -2743,48 +3257,15 @@ export const getRealPricePerSession = (
   group?: Group | null
 ): number | null => {
   if (!student && !group) return null;
-  // Explicit student custom-bundle override (same precedence as pricing).
-  if (
-    student?.paymentPlan === 'custom_bundle' &&
-    typeof student.customBundlePrice === 'number' &&
-    student.customBundlePrice > 0
-  ) {
-    const cycleLength = student.bundleSize || group?.sessionCount || 4;
-    return Math.round(student.customBundlePrice / (cycleLength || 1));
-  }
-  if (group) {
-    if (isGroupPerLesson(group)) {
-      if (typeof group.pricePerSession === 'number' && group.pricePerSession > 0) {
-        return group.pricePerSession;
-      }
-      if (typeof group.monthlyPackagePrice === 'number' && group.monthlyPackagePrice > 0) {
-        if (group.sessionCount && group.sessionCount > 1) {
-          return Math.round(group.monthlyPackagePrice / group.sessionCount);
-        }
-        return group.monthlyPackagePrice;
-      }
-      if (typeof student?.pricePerLesson === 'number' && student.pricePerLesson > 0) {
-        return student.pricePerLesson;
-      }
-      return null;
-    }
-    // Package cycle: one session's slice of the recorded package price.
-    const cycleLength = Math.max(2, group.sessionCount || 4);
-    if (typeof group.monthlyPackagePrice === 'number' && group.monthlyPackagePrice > 0) {
-      return Math.round(group.monthlyPackagePrice / cycleLength);
-    }
-    if (typeof group.pricePerSession === 'number' && group.pricePerSession > 0) {
-      return group.pricePerSession;
-    }
-    return null;
-  }
-  if (typeof student?.pricePerLesson === 'number' && student.pricePerLesson > 0) {
-    return student.pricePerLesson;
-  }
-  if (typeof student?.customBundlePrice === 'number' && student.customBundlePrice > 0) {
-    return Math.round(student.customBundlePrice / (student.bundleSize || 4));
-  }
-  return null;
+  // Review23 round3: delegate to the ONE pricing source. The copied
+  // branches here had drifted: a student on an 8-lesson bundle inside
+  // a 4-session group priced at 100/session in Finance but 200 here
+  // (group sessionCount, not the student's bundle), and an explicit
+  // per-lesson student inside a package group likewise diverged.
+  const pricing = getStudentCyclePricing((student || {}) as Student, group || undefined);
+  return Number.isFinite(pricing.pricePerSession) && pricing.pricePerSession > 0
+    ? pricing.pricePerSession
+    : null;
 };
 
 /**
@@ -2796,10 +3277,16 @@ export const getRealPricePerSession = (
  * unpaid total by money already collected or forgiven.
  */
 export const getPaymentRecordNetRemaining = (p: PaymentRecord): number => {
-  if (!p || p.deleted) return 0;
-  const gross = typeof p.amountDue === 'number' && p.amountDue > 0 ? p.amountDue : 0;
-  const paid = Number(p.amountPaid || 0);
-  const discount = Number(p.discountAmount || 0);
+  if (!p || isDeletedRecord(p)) return 0;
+  const gross = recordedMoney(p.amountDue);
+  // Team7 2026-12-21: negative/non-finite paid or discount (corrupt
+  // import, refund written as negative) inflated the net ABOVE gross.
+  // Round27: grouped/Arabic paid/discount read as 0 via Number(),
+  // inflating the net still owed; boolean stays 0 (round16).
+  const paidRaw = parseHumanNumber(p.amountPaid);
+  const discountRaw = parseHumanNumber(p.discountAmount);
+  const paid = Number.isFinite(paidRaw) ? Math.max(0, paidRaw) : 0;
+  const discount = Number.isFinite(discountRaw) ? Math.max(0, discountRaw) : 0;
   return Math.max(0, Math.round((gross - paid - discount) * 100) / 100);
 };
 
@@ -2809,10 +3296,14 @@ export const getPaymentRecordNetRemaining = (p: PaymentRecord): number => {
  * due and must not inflate the reports' remaining total.
  */
 export const isPaymentRecordDueBy = (p: PaymentRecord, todayStr: string): boolean => {
-  if (!p || p.deleted || p.status === 'paid' || p.status === 'exempted') return false;
-  if (String(p.status || '') === 'not_yet') return false;
-  const due = String(p.dueDate || '').substring(0, 10);
-  return !due || due <= todayStr;
+  if (!p || isDeletedRecord(p) || normToken(p.status) === 'paid' || normToken(p.status) === 'exempted') return false; // round16
+  if (normToken(p.status) === 'not_yet') return false;
+  // Team7 2026-12-21: legacy records carry DD/MM/YYYY dueDates;
+  // lexicographic compare read 28/11/2026 as after 2026-12-21.
+  // Review23 round3: substring(0,10) dropped a zoned dueDate's zone,
+  // and a variant todayStr compared raw against the normalized due.
+  const due = normalizeDateToISO(String(p.dueDate || '')) || '';
+  return !due || due <= (normalizeDateToISO(String(todayStr || '')) || todayStr);
 };
 
 /**
@@ -2831,42 +3322,55 @@ export const getReportUnpaidContributions = (
   todayStr: string
 ): { record: PaymentRecord; amount: number }[] => {
   const liveStudentIds = new Set(
-    (students || []).filter(st => st && !st.deleted && st.status !== 'archived').map(st => st.id)
+    (students || []).filter(st => isLiveActiveRecord(st)).map(st => trimId(st.id))
   );
-  const realIdsOf = (p: PaymentRecord): string[] => [...new Set([
-    ...((p.lessonIds || []).filter(id => id && !id.startsWith('virtual_'))),
-    ...(p.lessonId && !p.lessonId.startsWith('virtual_') ? [p.lessonId] : []),
-  ])];
+  const realIdsOf = (p: PaymentRecord): string[] =>
+    realLessonIds([...(p.lessonIds || []), ...(p.lessonId ? [p.lessonId] : [])]);
   const coveredByStudent = new Map<string, Set<string>>();
   const cover = (studentId: string | undefined, ids: string[]) => {
-    if (!studentId || ids.length === 0) return;
-    if (!coveredByStudent.has(studentId)) coveredByStudent.set(studentId, new Set());
-    ids.forEach(id => coveredByStudent.get(studentId)!.add(id));
+    const key = trimId(studentId);
+    if (!key || ids.length === 0) return;
+    if (!coveredByStudent.has(key)) coveredByStudent.set(key, new Set());
+    ids.forEach(id => coveredByStudent.get(key)!.add(id));
   };
-  for (const p of payments || []) {
-    if (!p || p.deleted) continue;
-    if (p.status === 'paid' || p.status === 'exempted' || p.paymentType === 'exemption') {
+  // Review23 round9: duplicate payment rows (same id, sync echo)
+  // with no lesson ids to prorate by counted twice in Reports
+  // unpaid — banner/forecast/FIFO dedupe by id (round8), this did
+  // not. First live row wins.
+  const seenReportPaymentIds = new Set<string>();
+  const safePayments = (payments || []).filter(p => {
+    if (!p || isDeletedRecord(p) || !trimId(p.id)) return true;
+    if (seenReportPaymentIds.has(trimId(p.id))) return false;
+    seenReportPaymentIds.add(trimId(p.id));
+    return true;
+  });
+  for (const p of safePayments) {
+    if (!p || isDeletedRecord(p)) continue;
+    if (normToken(p.status) === 'paid' || normToken(p.status) === 'exempted' || normToken(p.paymentType) === 'exemption') { // round16
       cover(p.studentId, realIdsOf(p));
     }
   }
   const contributions: { record: PaymentRecord; amount: number }[] = [];
-  for (const p of payments || []) {
+  for (const p of safePayments) {
     if (!p || !isPaymentRecordDueBy(p, todayStr)) continue;
-    if (p.paymentType === 'advance_payment' || p.paymentType === 'exemption') continue;
+    if (normToken(p.paymentType) === 'advance_payment' || normToken(p.paymentType) === 'exemption') continue; // round16
     // Archived/deleted/ghost student: Finance and reminders exclude
     // them; Reports must not resurrect their debt. (Only judged when
     // a student list is known.)
-    if (liveStudentIds.size > 0 && (!p.studentId || !liveStudentIds.has(p.studentId))) continue;
+    // Team7 2026-12-21: judge by whether a student list was GIVEN,
+    // not by how many are live — when every student was archived the
+    // live set was empty and their debt resurrected in Reports.
+    if (Array.isArray(students) && students.length > 0 && (!trimId(p.studentId) || !liveStudentIds.has(trimId(p.studentId)))) continue;
     const ids = realIdsOf(p);
     // Future-cycle advance remainder: pending cash with no lessons.
-    if (['pending', 'not_yet'].includes(String(p.status || ''))
-      && (Number(p.amountPaid) || 0) > 0 && ids.length === 0
+    if (['pending', 'not_yet'].includes(normToken(p.status))
+      && recordedMoney(p.amountPaid) > 0 && ids.length === 0
       && (p.lessonDates || []).length === 0) continue;
     const net = getPaymentRecordNetRemaining(p);
     if (net <= 0) continue;
     let amount = net;
-    if (ids.length > 0 && p.studentId) {
-      const covered = coveredByStudent.get(p.studentId);
+    if (ids.length > 0 && trimId(p.studentId)) {
+      const covered = coveredByStudent.get(trimId(p.studentId));
       const fresh = covered ? ids.filter(id => !covered.has(id)) : ids;
       if (fresh.length === 0) continue;
       amount = Math.round((net * fresh.length / ids.length) * 100) / 100;
@@ -2878,20 +3382,15 @@ export const getReportUnpaidContributions = (
 };
 
 export const isAdvanceCreditPaymentRecord = (p: PaymentRecord): boolean => {
-  if (!p || p.deleted || p.status !== 'paid') return false;
-  if (p.paymentType === 'advance_payment') return true;
-  const hasRealLessonIds = Boolean(
-    (p.lessonId && !p.lessonId.startsWith('virtual_')) ||
-    (Array.isArray(p.lessonIds) && p.lessonIds.some(id => id && !id.startsWith('virtual_')))
-  );
-  if (p.paymentType || hasRealLessonIds) return false;
-  return Boolean(
-    p.bundleSize &&
-    p.bundleSize > 0 &&
-    p.notes?.includes('مقدم') &&
-    !p.notes?.includes('تسوية') &&
-    !p.notes?.includes('التسوية')
-  );
+  if (!p || isDeletedRecord(p) || normToken(p.status) !== 'paid') return false; // round16
+  if (normToken(p.paymentType) === 'advance_payment') return true;
+  const hasRealLessonIds = realLessonIds([...(p.lessonIds || []), ...(p.lessonId ? [p.lessonId] : [])]).length > 0;
+  if (normToken(p.paymentType) || hasRealLessonIds) return false;
+  const notes = typeof p.notes === 'string' ? p.notes : '';
+  return recordedCount(p.bundleSize) > 0
+    && notes.includes('مقدم')
+    && !notes.includes('تسوية')
+    && !notes.includes('التسوية');
 };
 
 /**
@@ -2911,28 +3410,51 @@ export const linkPaidLessonsToAdvanceCredit = (
   lessons: Lesson[],
   wrapMutationFn: <T>(item: T) => T = (x) => x
 ): PaymentRecord[] => {
-  const realIds = [...new Set((lessonIds || []).filter(id => id && !id.startsWith('virtual_')))];
+  const realIds = realLessonIds(lessonIds);
   if (realIds.length === 0) return payments;
   const lessonById = new Map<string, Lesson>();
-  (lessons || []).forEach(l => { if (l && l.id) lessonById.set(l.id, l); });
+  (lessons || []).forEach(l => { if (l && trimId(l.id)) lessonById.set(trimId(l.id), l); });
+  // Review23 round8: a duplicate advance row (same id) took a
+  // second lesson and overwrote the first link in the updates map,
+  // so the first paid lesson never consumed credit.
+  const seenLinkAdvanceIds = new Set<string>();
   const advanceRecs = payments
-    .filter(p => p && p.studentId === studentId && isAdvanceCreditPaymentRecord(p))
+    .filter(p => {
+      if (!p || trimId(p.studentId) !== trimId(studentId) || !isAdvanceCreditPaymentRecord(p)) return false;
+      if (trimId(p.id)) {
+        if (seenLinkAdvanceIds.has(trimId(p.id))) return false;
+        seenLinkAdvanceIds.add(trimId(p.id));
+      }
+      return true;
+    })
     .slice()
-    .sort((a, b) => String(a.paidDate || a.createdAt || '').localeCompare(String(b.paidDate || b.createdAt || '')));
+    // Review23 round4: raw order consumed the NEWER December
+    // DD.MM.YYYY advance before the older November ISO one.
+    .sort((a, b) =>
+      (normalizeDateToISO(a.paidDate || a.createdAt || '') || '9999-99-99')
+        .localeCompare(normalizeDateToISO(b.paidDate || b.createdAt || '') || '9999-99-99'));
   if (advanceRecs.length === 0) return payments;
   // A lesson already linked to any advance record of this student is
   // already consumed — never link it twice.
   const alreadyLinked = new Set<string>();
-  advanceRecs.forEach(p => (p.lessonIds || []).forEach(id => { if (id && !id.startsWith('virtual_')) alreadyLinked.add(id); }));
+  advanceRecs.forEach(p => realLessonIds(p.lessonIds).forEach(id => alreadyLinked.add(id)));
   const unlinkedIds = realIds.filter(id => !alreadyLinked.has(id));
   if (unlinkedIds.length === 0) return payments;
 
   let remaining = [...unlinkedIds];
   const updates = new Map<string, string[]>();
+  // B2: a linked ID consumes one credit across records too —
+  // duplicates (within/across) must not shrink capacity again.
+  const seenLinkedAcrossAdvances = new Set<string>();
   for (const adv of advanceRecs) {
+    let linkedCount = 0;
+    realLessonIds(adv.lessonIds).forEach(id => {
+      if (seenLinkedAcrossAdvances.has(id)) return;
+      seenLinkedAcrossAdvances.add(id);
+      linkedCount += 1;
+    });
     if (remaining.length === 0) break;
-    const linkedCount = (adv.lessonIds || []).filter(id => id && !id.startsWith('virtual_')).length;
-    const capacity = Math.max(0, (Number(adv.bundleSize) || 0) - linkedCount);
+    const capacity = Math.max(0, recordedCount(adv.bundleSize) - linkedCount);
     if (capacity <= 0) continue;
     const advStart = normalizeDateToISO(adv.paidDate || adv.createdAt || '') || '';
     const take: string[] = [];
@@ -2941,11 +3463,24 @@ export const linkPaidLessonsToAdvanceCredit = (
       if (take.length >= capacity) { still.push(id); continue; }
       const lesson = lessonById.get(id);
       if (!lesson) { still.push(id); continue; }
+      // B2: cancelled/deleted, absent and exempted lessons consume
+      // no credit; no date evidence (lesson or advance) is left
+      // unlinked rather than guessed, as documented above.
+      if (isDeletedRecord(lesson) || normToken(lesson.status) === 'cancelled') { still.push(id); continue; }
+      const att = entryForStudent(lesson.report?.studentAttendance, studentId)
+        || lesson.report?.attendanceStatus || 'present';
+      if (normToken(att) === 'absent') { still.push(id); continue; }
+      const entry: any = entryForStudent(lesson.studentPayments, studentId)
+        || entryForStudent(lesson.report?.studentPayments, studentId);
+      if (normToken(lesson.paymentStatus) === 'exempted' || normToken(lesson.report?.paymentStatus) === 'exempted'
+        || normToken(entry?.paymentStatus) === 'exempted' || normToken(entry?.status) === 'exempted') {
+        still.push(id); continue;
+      }
       const lessonIso = normalizeDateToISO(lesson.date || '') || '';
-      if (advStart && lessonIso && lessonIso < advStart) { still.push(id); continue; }
+      if (!advStart || !lessonIso || lessonIso < advStart) { still.push(id); continue; }
       // Group scope: another named group's lesson never consumes this
       // advance (a solo lesson may).
-      if (adv.groupId && lesson.groupId && adv.groupId !== lesson.groupId) { still.push(id); continue; }
+      if (trimId(adv.groupId) && trimId(lesson.groupId) && trimId(adv.groupId) !== trimId(lesson.groupId)) { still.push(id); continue; }
       take.push(id);
     }
     if (take.length > 0) updates.set(adv.id, [...(adv.lessonIds || []), ...take]);
@@ -2971,20 +3506,27 @@ export const getStudentAdvanceLessonCredits = (
   // due engine/portal already spent that cash on lessons.
   pricing?: { amountDue: number; cycleLength: number } | null
 ): { totalAdvanceLessons: number; usedLessons: number; remainingAdvanceLessons: number } => {
-  const activePayments = (payments || []).filter(p =>
-    p &&
-    !p.deleted &&
-    (p.studentId === studentId || (!!studentName && p.studentName === studentName)) &&
-    p.status === 'paid'
-  );
+  // Review23 round8: duplicate payment rows (same id, sync echo)
+  // doubled the advance capacity — gains/ledger/unpaid-singles
+  // dedupe by id (rounds 5/6), the credit badge did not.
+  const seenCreditPaymentIds = new Set<string>();
+  const activePayments = (payments || []).filter(p => {
+    if (!p || isDeletedRecord(p)) return false;
+    if (trimId(p.id)) {
+      if (seenCreditPaymentIds.has(trimId(p.id))) return false;
+      seenCreditPaymentIds.add(trimId(p.id));
+    }
+    return (trimId(p.studentId) === trimId(studentId) || (!!studentName && p.studentName === studentName)) &&
+      normToken(p.status) === 'paid';
+  });
   // P2-13 (review 2026-12-15): earliest advance first, so a lesson ID
   // linked on several records is assigned to the FIRST of them.
   const advancePayments = activePayments
     .filter(isAdvanceCreditPaymentRecord)
     .slice()
     .sort((a, b) =>
-      String(normalizeDateToISO(a.paidDate || a.createdAt || '') || a.paidDate || a.createdAt || '')
-        .localeCompare(String(normalizeDateToISO(b.paidDate || b.createdAt || '') || b.paidDate || b.createdAt || '')) ||
+      (normalizeDateToISO(a.paidDate || a.createdAt || '') || '9999-99-99')
+        .localeCompare(normalizeDateToISO(b.paidDate || b.createdAt || '') || '9999-99-99') ||
       String(a.createdAt || '').localeCompare(String(b.createdAt || ''))
     );
 
@@ -2996,7 +3538,7 @@ export const getStudentAdvanceLessonCredits = (
 
   const lessonById = new Map<string, Lesson>();
   (lessons || []).forEach(l => {
-    if (l && l.id && !lessonById.has(l.id)) lessonById.set(l.id, l);
+    if (l && trimId(l.id) && !lessonById.has(trimId(l.id))) lessonById.set(trimId(l.id), l);
   });
   // A group lesson from before the student joined that group consumes
   // no credit (needs the student record; without it join dates are
@@ -3009,11 +3551,9 @@ export const getStudentAdvanceLessonCredits = (
   // Exclude lessons that are already paid by regular (non-advance) paid invoices or direct lesson payment
   const regularPaidLessonIds = new Set<string>();
   activePayments.forEach(p => {
-    if (p.paymentType === 'advance_payment') return;
-    if (p.lessonId && !p.lessonId.startsWith('virtual_')) regularPaidLessonIds.add(p.lessonId);
-    (p.lessonIds || []).forEach(id => {
-      if (id && !id.startsWith('virtual_')) regularPaidLessonIds.add(id);
-    });
+    if (normToken(p.paymentType) === 'advance_payment') return;
+    realLessonIds([...(p.lessonIds || []), ...(p.lessonId ? [p.lessonId] : [])])
+      .forEach(id => regularPaidLessonIds.add(id));
   });
 
   // N9-F8: group lessons carry no studentId, so they never counted as
@@ -3023,7 +3563,7 @@ export const getStudentAdvanceLessonCredits = (
   // calculateDuePaymentCycles applies. The advance group ids are hoisted
   // out of the per-lesson filter.
   const advanceGroupIds = new Set(
-    advancePayments.map(p => p.groupId).filter((g): g is string => Boolean(g))
+    advancePayments.map(p => trimId(p.groupId)).filter(Boolean)
   );
 
   // N11 (third-pass 2026-12-07): lessons already linked onto an advance
@@ -3036,15 +3576,15 @@ export const getStudentAdvanceLessonCredits = (
   const linkedSeen = new Set<string>();
   const buckets = advancePayments.map(p => {
     let linkedHere = 0;
-    (p.lessonIds || []).forEach(id => {
-      if (!id || id.startsWith('virtual_') || linkedSeen.has(id)) return;
+    realLessonIds(p.lessonIds).forEach(id => {
+      if (linkedSeen.has(id)) return;
       linkedSeen.add(id);
       if (!isPreJoin(id)) linkedHere += 1;
     });
     return {
       capacity: Math.max(0, advanceCreditCapacity(p, pricing) - linkedHere),
       startIso: normalizeDateToISO(p.paidDate || p.createdAt || '') || '9999-99-99',
-      groupId: p.groupId || ''
+      groupId: trimId(p.groupId)
     };
   });
   const linkedAdvanceLessonCount = advancePayments.reduce(
@@ -3058,29 +3598,38 @@ export const getStudentAdvanceLessonCredits = (
   // consumes credit.
   const seenLessonIds = new Set<string>();
   const completedLessons = (lessons || []).filter(l => {
-    if (!l || !l.id || seenLessonIds.has(l.id)) return false;
-    seenLessonIds.add(l.id);
-    if (l.deleted) return false;
-    if (l.status !== 'completed') return false;
-    if (l.paymentStatus === 'exempted') return false;
-    if (regularPaidLessonIds.has(l.id) || linkedSeen.has(l.id)) return false;
+    if (!l || !trimId(l.id) || seenLessonIds.has(trimId(l.id))) return false;
+    seenLessonIds.add(trimId(l.id));
+    if (isDeletedRecord(l)) return false;
+    if (normToken(l.status) !== 'completed') return false;
+    if (normToken(l.paymentStatus) === 'exempted' || normToken(l.report?.paymentStatus) === 'exempted') return false;
+    // B2: a future-dated completed lesson has not happened — the due
+    // engine excludes it, so it consumes no credit yet; a per-student
+    // exempted entry likewise consumes none (top-level stamp only
+    // was checked, so an exempted student in a group lesson ate it).
+    const lessonIso = normalizeDateToISO(l.date || '');
+    if (lessonIso && lessonIso > formatLocalDate()) return false;
+    const exemptEntry: any = entryForStudent(l.studentPayments, studentId)
+      || entryForStudent(l.report?.studentPayments, studentId);
+    if (normToken(exemptEntry?.paymentStatus) === 'exempted' || normToken(exemptEntry?.status) === 'exempted') return false;
+    if (regularPaidLessonIds.has(trimId(l.id)) || linkedSeen.has(trimId(l.id))) return false;
     if (student && isLessonBeforeStudentJoinedGroup(l, student)) return false;
-    const sp = l.studentPayments?.[studentId];
-    const repSp = l.report?.studentPayments?.[studentId] as any;
+    const sp = entryForStudent(l.studentPayments, studentId);
+    const repSp = entryForStudent(l.report?.studentPayments, studentId) as any;
     if (
-      sp?.paymentStatus === 'paid' ||
+      normToken(sp?.paymentStatus) === 'paid' ||
       (sp as any)?.status === 'paid' ||
-      repSp?.paymentStatus === 'paid' ||
-      repSp?.status === 'paid' ||
-      (!l.groupId && (l.paymentStatus === 'paid' || l.report?.paymentStatus === 'paid'))
+      normToken(repSp?.paymentStatus) === 'paid' ||
+      normToken(repSp?.status) === 'paid' ||
+      (!trimId(l.groupId) && (normToken(l.paymentStatus) === 'paid' || normToken(l.report?.paymentStatus) === 'paid'))
     ) {
       return false;
     }
-    const isOwnSoloLesson = l.studentId === studentId || (!!studentName && l.studentName === studentName);
-    const isOwnGroupLesson = Boolean(l.groupId) && advanceGroupIds.has(l.groupId);
+    const isOwnSoloLesson = trimId(l.studentId) === trimId(studentId) || (!!studentName && l.studentName === studentName);
+    const isOwnGroupLesson = Boolean(trimId(l.groupId)) && advanceGroupIds.has(trimId(l.groupId));
     if (!isOwnSoloLesson && !isOwnGroupLesson) return false;
-    const att = l.report?.studentAttendance?.[studentId] || l.report?.attendanceStatus || 'present';
-    if (att === 'absent') return false;
+    const att = entryForStudent(l.report?.studentAttendance, studentId) || l.report?.attendanceStatus || 'present';
+    if (normToken(att) === 'absent') return false;
     return true;
   });
 
@@ -3088,7 +3637,7 @@ export const getStudentAdvanceLessonCredits = (
   for (const l of [...completedLessons].sort(compareLessonsChronologically)) {
     const iso = normalizeDateToISO(l.date || '') || '';
     const bucket = buckets.find(b => b.capacity > 0 && iso && iso >= b.startIso &&
-      !(b.groupId && l.groupId && b.groupId !== l.groupId));
+      !(b.groupId && trimId(l.groupId) && b.groupId !== trimId(l.groupId)));
     if (bucket) { bucket.capacity--; consumedUnlinked++; }
   }
   const usedLessons = Math.min(totalAdvanceLessons, linkedAdvanceLessonCount + consumedUnlinked);
@@ -3120,34 +3669,57 @@ export const applyAdvanceCreditCoverage = (
   // at that price, exactly as calculateDuePaymentCycles derives it.
   pricing?: { amountDue: number; cycleLength: number }
 ): Lesson[] => {
-  const activePayments = (payments || []).filter(p => p && !p.deleted);
+  // Review23 round8: duplicate payment rows (same id, sync echo)
+  // doubled every bucket's capacity, so one prepaid lesson covered
+  // two billable lessons. First live row wins, as in gains/ledger.
+  const seenCoveragePaymentIds = new Set<string>();
+  const activePayments = (payments || []).filter(p => {
+    if (!p || isDeletedRecord(p)) return false;
+    if (trimId(p.id)) {
+      if (seenCoveragePaymentIds.has(trimId(p.id))) return false;
+      seenCoveragePaymentIds.add(trimId(p.id));
+    }
+    return true;
+  });
   const advancePayments = activePayments.filter(p =>
-    p.studentId === studentId && isAdvanceCreditPaymentRecord(p)
+    trimId(p.studentId) === trimId(studentId) && isAdvanceCreditPaymentRecord(p)
   );
   if (advancePayments.length === 0) return candidateLessons;
   const advanceLinkedIds = new Set<string>();
-  advancePayments.forEach(p => (p.lessonIds || []).forEach(id => {
-    if (id && !id.startsWith('virtual_')) advanceLinkedIds.add(id);
-  }));
+  advancePayments.forEach(p => realLessonIds(p.lessonIds).forEach(id => advanceLinkedIds.add(id)));
   // Per-record buckets (tenth review P2): credit covers only lessons
   // on/after THAT advance's purchase, in THAT advance's group — never
   // pooled by the earliest purchase across groups.
   interface Bucket { capacity: number; startIso: string; created: string; groupId: string }
+  // B2: duplicate linked IDs (within/across advances) consume one
+  // credit total — earliest purchase claims the link first.
+  const seenCoverageLinkedIds = new Set<string>();
   const buckets: Bucket[] = advancePayments
-    .map(p => ({
-      capacity: Math.max(0, advanceCreditCapacity(p, pricing)
-        - (p.lessonIds || []).filter(id => id && !id.startsWith('virtual_')).length),
-      startIso: normalizeDateToISO(p.paidDate || p.createdAt || '') || '9999-99-99',
-      created: p.createdAt || p.paidDate || '',
-      groupId: p.groupId || ''
-    }))
-    .filter(b => b.capacity > 0)
-    .sort((a, b) => a.startIso.localeCompare(b.startIso) || a.created.localeCompare(b.created));
+    .slice()
+    .sort((a, b) =>
+      (normalizeDateToISO(a.paidDate || a.createdAt || '') || '9999-99-99')
+        .localeCompare(normalizeDateToISO(b.paidDate || b.createdAt || '') || '9999-99-99')
+      || String(a.createdAt || a.paidDate || '').localeCompare(String(b.createdAt || b.paidDate || '')))
+    .map(p => {
+      let linkedHere = 0;
+      realLessonIds(p.lessonIds).forEach(id => {
+        if (seenCoverageLinkedIds.has(id)) return;
+        seenCoverageLinkedIds.add(id);
+        linkedHere += 1;
+      });
+      return {
+        capacity: Math.max(0, advanceCreditCapacity(p, pricing) - linkedHere),
+        startIso: normalizeDateToISO(p.paidDate || p.createdAt || '') || '9999-99-99',
+        created: p.createdAt || p.paidDate || '',
+        groupId: trimId(p.groupId)
+      };
+    })
+    .filter(b => b.capacity > 0);
   if (buckets.length === 0) return candidateLessons;
   const consume = (lesson: Lesson, coveringCreated?: string): boolean => {
     const iso = normalizeDateToISO(lesson.date || '') || '';
     const bucket = buckets.find(b => b.capacity > 0 && iso && iso >= b.startIso &&
-      !(b.groupId && lesson.groupId && b.groupId !== lesson.groupId) &&
+      !(b.groupId && trimId(lesson.groupId) && b.groupId !== trimId(lesson.groupId)) &&
       !(coveringCreated !== undefined && b.created && coveringCreated < b.created));
     if (!bucket) return false;
     bucket.capacity--;
@@ -3159,51 +3731,69 @@ export const applyAdvanceCreditCoverage = (
   // the candidate list — consumed one credit. A covering record created
   // before the advance does not consume (billed before credit existed);
   // exempted lessons never consume.
-  const candidateIds = new Set(candidateLessons.map(l => l.id));
+  const candidateIds = new Set(candidateLessons.map(l => trimId(l?.id)).filter(Boolean));
+  const candidateSet = new Set<Lesson>(candidateLessons);
   const lessonById = new Map<string, Lesson>();
-  (allLessons || []).forEach(l => { if (l && l.id) lessonById.set(l.id, l); });
+  (allLessons || []).forEach(l => { if (l && trimId(l.id)) lessonById.set(trimId(l.id), l); });
   const consumedIds = new Set<string>();
   const legacy: { lesson: Lesson; coveringCreated?: string }[] = [];
   activePayments.forEach(p => {
-    if (p.studentId !== studentId || p.status !== 'paid') return;
-    if (p.paymentType === 'advance_payment' || p.paymentType === 'exemption') return;
-    [...(p.lessonIds || []), ...(p.lessonId ? [p.lessonId] : [])]
-      .filter(id => id && !id.startsWith('virtual_'))
+    if (trimId(p.studentId) !== trimId(studentId) || normToken(p.status) !== 'paid') return;
+    if (normToken(p.paymentType) === 'advance_payment' || normToken(p.paymentType) === 'exemption') return;
+    realLessonIds([...(p.lessonIds || []), ...(p.lessonId ? [p.lessonId] : [])])
       .forEach(id => {
         if (candidateIds.has(id) || advanceLinkedIds.has(id) || consumedIds.has(id)) return;
         const lesson = lessonById.get(id);
-        if (!lesson || lesson.deleted || lesson.status !== 'completed') return;
-        if (lesson.paymentStatus === 'exempted') return;
+        if (!lesson || isDeletedRecord(lesson) || normToken(lesson.status) !== 'completed') return;
+        if (normToken(lesson.paymentStatus) === 'exempted') return;
         consumedIds.add(id);
         legacy.push({ lesson, coveringCreated: p.createdAt || p.paidDate || '' });
       });
   });
   // Lesson-level paid entries with no covering record (due-cycle parity).
   (allLessons || []).forEach(l => {
-    if (!l || l.deleted || l.status !== 'completed' || candidateIds.has(l.id)) return;
-    if (advanceLinkedIds.has(l.id) || consumedIds.has(l.id)) return;
-    const entry: any = l.studentPayments?.[studentId] || l.report?.studentPayments?.[studentId];
-    const entryPaid = entry?.paymentStatus === 'paid' || entry?.status === 'paid';
-    const soloPaid = !l.groupId && l.studentId === studentId &&
-      (l.paymentStatus === 'paid' || l.report?.paymentStatus === 'paid');
+    if (!l || isDeletedRecord(l) || normToken(l.status) !== 'completed' || candidateSet.has(l)
+      || (trimId(l.id) && candidateIds.has(trimId(l.id)))) return;
+    if (advanceLinkedIds.has(trimId(l.id)) || consumedIds.has(trimId(l.id))) return;
+    const entry: any = entryForStudent(l.studentPayments, studentId) || entryForStudent(l.report?.studentPayments, studentId);
+    const entryPaid = normToken(entry?.paymentStatus) === 'paid' || normToken(entry?.status) === 'paid';
+    const soloPaid = !trimId(l.groupId) && trimId(l.studentId) === trimId(studentId) &&
+      (normToken(l.paymentStatus) === 'paid' || normToken(l.report?.paymentStatus) === 'paid');
     if (!entryPaid && !soloPaid) return;
-    if (entry?.paymentStatus === 'exempted' || entry?.status === 'exempted') return;
-    consumedIds.add(l.id);
+    if (normToken(entry?.paymentStatus) === 'exempted' || normToken(entry?.status) === 'exempted') return;
+    if (trimId(l.id)) consumedIds.add(trimId(l.id));
     legacy.push({ lesson: l });
   });
   // Allocate chronologically across legacy-paid and candidate lessons
   // together, so a later legacy lesson cannot steal an earlier
   // candidate's credit.
-  const coveredCandidateIds = new Set<string>();
+  // Review23 round8: covered candidates keyed by id — one credit
+  // covering an id-less candidate added `undefined` and hid EVERY
+  // id-less candidate. Identity, not id.
+  const coveredCandidates = new Set<Lesson>();
+  // B2: an exempted lesson is not billable and consumes no credit —
+  // it must not steal the credit from the billable lesson after it
+  // (per-student entry included, not only the top-level stamp).
+  const isExemptedForStudent = (lesson: Lesson): boolean => {
+    const entry: any = entryForStudent(lesson.studentPayments, studentId)
+      || entryForStudent(lesson.report?.studentPayments, studentId);
+    return normToken(lesson.paymentStatus) === 'exempted'
+      || normToken(lesson.report?.paymentStatus) === 'exempted'
+      || normToken(entry?.paymentStatus) === 'exempted' || normToken(entry?.status) === 'exempted';
+  };
   [
     ...legacy.map(x => ({ ...x, candidate: false })),
     ...candidateLessons.map(lesson => ({ lesson, coveringCreated: undefined as string | undefined, candidate: true }))
   ]
     .sort((a, b) => compareLessonsChronologically(a.lesson, b.lesson))
     .forEach(({ lesson, coveringCreated, candidate }) => {
-      if (consume(lesson, coveringCreated) && candidate) coveredCandidateIds.add(lesson.id);
+      if (isExemptedForStudent(lesson)) {
+        if (candidate) coveredCandidates.add(lesson);
+        return;
+      }
+      if (consume(lesson, coveringCreated) && candidate) coveredCandidates.add(lesson);
     });
-  return candidateLessons.filter(l => !coveredCandidateIds.has(l.id));
+  return candidateLessons.filter(l => !coveredCandidates.has(l));
 };
 
 export interface AdvanceFifoAllocationInput {
@@ -3243,8 +3833,9 @@ export const allocateAdvancePaymentFifo = (
   lessons: Lesson[],
   wrapMutationFn: <T>(item: T) => T = (x) => x
 ): AdvanceFifoAllocationResult => {
-  const today = input.todayStr || formatLocalDate();
-  const safeTotalAmount = Math.max(0, Math.round((Number(input.amount) || 0) * 100) / 100);
+  // Review23 round4: a variant todayStr was WRITTEN as paidDate/dueDate.
+  const today = normalizeDateToISO(String(input.todayStr || '')) || formatLocalDate();
+  const safeTotalAmount = Math.round(recordedMoney(input.amount) * 100) / 100;
   // S8-60 (eighth review): a zero/negative "advance" is no payment at
   // all — it must not materialize due cycles into debt records, flip
   // any status, or create credit. Return the payments untouched.
@@ -3259,8 +3850,8 @@ export const allocateAdvancePaymentFifo = (
       primaryPaymentRecordId: input.paymentId || ''
     };
   }
-  const student = students.find(s => s.id === input.studentId);
-  const group = groups.find(g => g.id === (input.groupId || student?.groupId));
+  const student = (students || []).find(s => s && trimId(s.id) === trimId(input.studentId));
+  const group = (groups || []).find(g => g && trimId(g.id) === (trimId(input.groupId) || trimId(student?.groupId)));
   // H7 (2026-12-06): advance credit is bought with MONEY at the RECORDED
   // per-lesson price — never by count. The old unit price (amount /
   // requestedLessons) let a small payment for N lessons credit all N
@@ -3271,20 +3862,24 @@ export const allocateAdvancePaymentFifo = (
   const effectiveAdvanceUnitPrice = student ? (getRealPricePerSession(student, group) ?? 0) : 0;
 
   // Materialize any due cycles that don't yet have an explicit PaymentRecord in currentPayments
+  // A needsPricingReview cycle's amount excludes lessons whose fee is
+  // unknown — materializing and FIFO-settling it at that incomplete
+  // sum erases the unknown fee. Its cash stays excess advance credit
+  // until the price is recorded (manual Finance / SMS block it too).
   const currentDueCycles = calculateDuePaymentCycles(students, groups, lessons, currentPayments)
-    .filter(c => c.studentId === input.studentId && (c.amountDue || 0) > 0);
+    .filter(c => trimId(c.studentId) === trimId(input.studentId) && !boolishFlag(c.needsPricingReview) && recordedMoney(c.amountDue) > 0);
 
   let workingPayments = [...currentPayments];
-  const existingRecordIds = new Set(workingPayments.map(p => p.id));
+  const existingRecordIds = new Set(workingPayments.map(p => trimId(p?.id)));
 
   currentDueCycles.forEach((cycle, idx) => {
-    if (!cycle.existingPaymentRecordId || !existingRecordIds.has(cycle.existingPaymentRecordId)) {
+    if (!trimId(cycle.existingPaymentRecordId) || !existingRecordIds.has(trimId(cycle.existingPaymentRecordId))) {
       // Determine earliest lesson date for deterministic FIFO sorting
       const cycleLessons = lessons
-        .filter(l => cycle.lessonIds.includes(l.id))
+        .filter(l => l && cycle.lessonIds.map(trimId).includes(trimId(l.id)))
         .sort(compareLessonsChronologically);
-      const earliestDate = cycleLessons[0]?.date || today;
-      const matId = cycle.existingPaymentRecordId || `pay_due_${input.studentId}_${cycleLessons[0]?.id || idx}_${Date.now()}`;
+      const earliestDate = normalizeDateToISO(cycleLessons[0]?.date || '') || today; // round4: variant lesson date written raw
+      const matId = trimId(cycle.existingPaymentRecordId) || `pay_due_${input.studentId}_${cycleLessons[0]?.id || idx}_${Date.now()}`;
       if (!existingRecordIds.has(matId)) {
         existingRecordIds.add(matId);
         workingPayments.push(wrapMutationFn({
@@ -3319,24 +3914,19 @@ export const allocateAdvancePaymentFifo = (
   // under-allocate and leave debt unsettled. The allocation loop below
   // recomputes remainingBalance from the same formula on every write, so
   // the stored value is re-derived, never trusted.
-  const getRecordRemainingDebt = (p: PaymentRecord): number => {
-    const gross = Number(p.amountDue || 0);
-    const paid = Number(p.amountPaid || 0);
-    const discount = Number(p.discountAmount || 0);
-    return Math.max(0, Math.round((gross - paid - discount) * 100) / 100);
-  };
+  // Team7 2026-12-21: same clamped net as every other surface —
+  // negative paid/discount let FIFO allocate above the gross.
+  const getRecordRemainingDebt = (p: PaymentRecord): number =>
+    getPaymentRecordNetRemaining(p);
 
   const getRecordFifoSortKey = (p: PaymentRecord): string => {
-    const realLessonIds = [
-      ...(p.lessonIds || []),
-      ...(p.lessonId ? [p.lessonId] : [])
-    ].filter(id => id && !id.startsWith('virtual_'));
-    if (realLessonIds.length > 0) {
-      const matched = lessons
-        .filter(l => realLessonIds.includes(l.id))
+    const fifoIds = realLessonIds([...(p.lessonIds || []), ...(p.lessonId ? [p.lessonId] : [])]);
+    if (fifoIds.length > 0) {
+      const matched = (lessons || [])
+        .filter(l => l && fifoIds.includes(trimId(l.id)))
         .sort(compareLessonsChronologically);
       if (matched.length > 0) {
-        return `${normalizeDateToISO(matched[0].date) || '9999-99-99'}_${matched[0].time || '00:00'}_${p.id}`;
+        return `${normalizeDateToISO(matched[0].date) || '9999-99-99'}_${normalizeTime(matched[0].time) || '00:00'}_${p.id}`; // round4: '5 PM' sorted after 17:30 raw
       }
     }
     const isoDue = normalizeDateToISO(p.dueDate || '') || '9999-99-99';
@@ -3346,9 +3936,9 @@ export const allocateAdvancePaymentFifo = (
   const debtIndices = workingPayments
     .map((p, idx) => ({ p, idx, rem: getRecordRemainingDebt(p) }))
     .filter(({ p, rem }) => {
-      if (!p || p.deleted || p.studentId !== input.studentId) return false;
-      const st = String(p.status || '');
-      if (st === 'paid' || st === 'exempted' || p.paymentType === 'exemption' || p.paymentType === 'advance_payment') {
+      if (!p || isDeletedRecord(p) || trimId(p.studentId) !== trimId(input.studentId)) return false;
+      const st = normToken(p.status);
+      if (st === 'paid' || st === 'exempted' || normToken(p.paymentType) === 'exemption' || normToken(p.paymentType) === 'advance_payment') {
         return false;
       }
       // Review 2026-12-15 P1-6: an orphan advance-remainder record
@@ -3356,21 +3946,24 @@ export const allocateAdvancePaymentFifo = (
       // credit, not a debt. Allocating FIFO cash to it flipped it
       // 'paid' with no lessons and the completed cycle then billed
       // in full again (double billing).
-      const realIds = [...(p.lessonIds || []), ...(p.lessonId ? [p.lessonId] : [])]
-        .filter(id => id && !id.startsWith('virtual_'));
-      if (realIds.length === 0 && (Number(p.advanceAmount) || 0) > 0) return false;
+      const realIds = realLessonIds([...(p.lessonIds || []), ...(p.lessonId ? [p.lessonId] : [])]);
+      if (realIds.length === 0 && recordedMoney(p.advanceAmount) > 0) return false;
       // All-cancelled record (2026-12-20): every real lesson cancelled
       // or deleted bills nothing — FIFO cash must not settle it (the
       // due computation already excludes it; this path paid it and
       // shrank the excess advance credit). Unknown ids (pruned
       // history) are not cancelled evidence.
       if (realIds.length > 0 && realIds.every(id => {
-        const l = lessons.find(x => x.id === id);
-        return Boolean(l && (l.deleted || l.status === 'cancelled'));
+        const l = (lessons || []).find(x => x && trimId(x.id) === id);
+        return Boolean(l && (isDeletedRecord(l) || normToken(l.status) === 'cancelled'));
       })) return false;
       return rem > 0;
     })
-    .sort((a, b) => getRecordFifoSortKey(a.p).localeCompare(getRecordFifoSortKey(b.p)));
+    .sort((a, b) => getRecordFifoSortKey(a.p).localeCompare(getRecordFifoSortKey(b.p)))
+    // Review23 round8: duplicate debt rows (same id, no lesson ids
+    // to prorate by) each took FIFO cash — one debt settled twice
+    // and the excess advance credit shrank by the duplicate.
+    .filter(({ p }, _i, arr) => !trimId(p.id) || arr.findIndex(x => trimId(x.p.id) === trimId(p.id)) === _i);
 
   // Review21: overlapping/duplicate open records are ONE debt. Two
   // pending records billing the same lessons (or lessons already paid/
@@ -3382,10 +3975,9 @@ export const allocateAdvancePaymentFifo = (
   // lesson ids carry no overlap evidence and keep their full debt.
   const fifoCoveredLessonIds = new Set<string>();
   workingPayments.forEach(p => {
-    if (!p || p.deleted || p.studentId !== input.studentId) return;
-    if (p.status === 'paid' || p.status === 'exempted' || p.paymentType === 'exemption') {
-      [...(p.lessonIds || []), ...(p.lessonId ? [p.lessonId] : [])]
-        .filter(id => id && !id.startsWith('virtual_'))
+    if (!p || isDeletedRecord(p) || trimId(p.studentId) !== trimId(input.studentId)) return;
+    if (normToken(p.status) === 'paid' || normToken(p.status) === 'exempted' || normToken(p.paymentType) === 'exemption') {
+      realLessonIds([...(p.lessonIds || []), ...(p.lessonId ? [p.lessonId] : [])])
         .forEach(id => fifoCoveredLessonIds.add(id));
     }
   });
@@ -3394,13 +3986,19 @@ export const allocateAdvancePaymentFifo = (
   // pending record took the full advance while the partial record's
   // collected cash double-billed the same cycle (excess never credited).
   const capOrder = [...debtIndices].sort((a, b) =>
-    ((Number(b.p.amountPaid) || 0) + (Number(b.p.discountAmount) || 0))
-    - ((Number(a.p.amountPaid) || 0) + (Number(a.p.discountAmount) || 0)));
+    (recordedMoney(b.p.amountPaid) + recordedMoney(b.p.discountAmount))
+    - (recordedMoney(a.p.amountPaid) + recordedMoney(a.p.discountAmount)));
   for (const item of capOrder) {
-    const realIds = [...new Set([...(item.p.lessonIds || []), ...(item.p.lessonId ? [item.p.lessonId] : [])]
-      .filter(id => id && !id.startsWith('virtual_')))];
+    const realIds = realLessonIds([...(item.p.lessonIds || []), ...(item.p.lessonId ? [item.p.lessonId] : [])]);
     if (realIds.length === 0) continue;
-    const freshIds = realIds.filter(id => !fifoCoveredLessonIds.has(id));
+    // B2: known cancelled/deleted lessons are not fresh debt — FIFO
+    // cash must not allocate to their share (all-cancelled records
+    // already excluded above; partially-cancelled prorate here).
+    const freshIds = realIds.filter(id => !fifoCoveredLessonIds.has(id)
+      && !(() => {
+        const l = (lessons || []).find(x => x && trimId(x.id) === id);
+        return Boolean(l && (isDeletedRecord(l) || normToken(l.status) === 'cancelled'));
+      })());
     if (freshIds.length < realIds.length) {
       item.rem = Math.round((item.rem * freshIds.length / realIds.length) * 100) / 100;
     }
@@ -3422,10 +4020,10 @@ export const allocateAdvancePaymentFifo = (
     remainingToAllocate = Math.max(0, Math.round((remainingToAllocate - applyAmount) * 100) / 100);
     allocatedToDebtAmount = Math.round((allocatedToDebtAmount + applyAmount) * 100) / 100;
 
-    const prevPaid = Number(p.amountPaid || 0);
-    const discount = Number(p.discountAmount || 0);
+    const prevPaid = recordedMoney(p.amountPaid);
+    const discount = recordedMoney(p.discountAmount);
     const newPaid = Math.round((prevPaid + applyAmount) * 100) / 100;
-    const newRem = Math.max(0, Math.round((Number(p.amountDue || 0) - discount - newPaid) * 100) / 100);
+    const newRem = Math.max(0, Math.round((recordedMoney(p.amountDue) - discount - newPaid) * 100) / 100);
     const isNowFullyPaid = newRem === 0;
 
     if (!firstTouchedPaymentId) {
@@ -3433,18 +4031,54 @@ export const allocateAdvancePaymentFifo = (
     }
 
     if (isNowFullyPaid) {
-      const realIds = [
-        ...(p.lessonIds || []),
-        ...(p.lessonId ? [p.lessonId] : [])
-      ].filter(id => id && !id.startsWith('virtual_'));
+      const realIds = realLessonIds([...(p.lessonIds || []), ...(p.lessonId ? [p.lessonId] : [])]);
       realIds.forEach(id => {
+        const l = (lessons || []).find(x => x && trimId(x.id) === id);
+        if (l && (isDeletedRecord(l) || normToken(l.status) === 'cancelled')) return;
         if (!fullySettledLessonIds.includes(id)) fullySettledLessonIds.push(id);
       });
     }
 
+    // Review23 round7: FIFO cash must land in paymentHistory on the
+    // collection day like every other collection path
+    // (appendPaymentHistory). Without it, a partial FIFO settlement
+    // of an already-partial record kept the old paidDate and gains
+    // seeded today's cash onto that old day (daily total read 0).
+    // Prior history is reconciled to prevPaid first (trim drift from
+    // the newest, seed a legacy shortfall on the old paid/due date)
+    // so the entries sum to newPaid exactly.
+    const fifoHistory = (() => {
+      const round2 = (v: number) => Math.round(v * 100) / 100;
+      const prevTotal = Math.max(0, round2(Number.isFinite(prevPaid) ? prevPaid : 0));
+      const entries = (Array.isArray((p as any).paymentHistory) ? (p as any).paymentHistory : [])
+        .filter((e: any) => e && recordedMoney(e.amount) > 0
+          && normalizeDateToISO(String(e.date || '')))
+        .map((e: any) => ({ date: normalizeDateToISO(String(e.date)), amount: round2(recordedMoney(e.amount)) }));
+      let sum = round2(entries.reduce((s: number, e: any) => s + e.amount, 0));
+      if (sum > prevTotal) {
+        let excess = round2(sum - prevTotal);
+        for (let i = entries.length - 1; i >= 0 && excess > 0; i--) {
+          const cut = Math.min(entries[i].amount, excess);
+          entries[i] = { ...entries[i], amount: round2(entries[i].amount - cut) };
+          excess = round2(excess - cut);
+        }
+        sum = round2(entries.reduce((s: number, e: any) => s + e.amount, 0));
+      }
+      const kept = entries.filter((e: any) => e.amount > 0);
+      if (sum < prevTotal) {
+        const fallback = normalizeDateToISO(String(p.paidDate || p.dueDate || '')) || today;
+        const idx = kept.findIndex((e: any) => e.date === fallback);
+        if (idx >= 0) kept[idx] = { ...kept[idx], amount: round2(kept[idx].amount + prevTotal - sum) };
+        else kept.unshift({ date: fallback, amount: round2(prevTotal - sum) });
+      }
+      kept.push({ date: today, amount: round2(applyAmount) });
+      return kept;
+    })();
+
     workingPayments[item.idx] = wrapMutationFn({
       ...p,
       amountPaid: newPaid,
+      paymentHistory: fifoHistory,
       remainingBalance: newRem,
       status: isNowFullyPaid ? 'paid' : 'partial',
       paidDate: isNowFullyPaid ? today : (p.paidDate || today),
@@ -3501,6 +4135,10 @@ export const allocateAdvancePaymentFifo = (
         remainingBalance: Math.max(0, Math.round((pricingForRemainder.amountDue - remainderCash) * 100) / 100),
         dueDate: today,
         paidDate: today,
+        // Review23 round7: stamp the collection day — when this
+        // remainder later settles a cycle, gains must keep the cash
+        // on the day it was received, not the settle day.
+        paymentHistory: [{ date: today, amount: remainderCash }],
         status: 'pending',
         paymentType: pricingForRemainder.cycleLength > 1 ? 'package_bundle' : 'lesson_fee',
         bundleSize: pricingForRemainder.cycleLength,
@@ -3531,6 +4169,7 @@ export const allocateAdvancePaymentFifo = (
       remainingBalance: 0,
       dueDate: today,
       paidDate: today,
+      paymentHistory: [{ date: today, amount: advanceCash }],
       status: 'paid',
       paymentType: 'advance_payment',
       bundleSize: excessAdvanceLessons,
@@ -3578,11 +4217,11 @@ export const shouldSkipFallbackPaymentMatch = (
   incomingAmount: number,
   recordAmountDue: number
 ): boolean => {
-  const rec = new Set((recordLessonIds || []).filter(id => id && !id.startsWith('virtual_')));
-  const tgt = new Set((targetLessonIds || []).filter(id => id && !id.startsWith('virtual_')));
+  const rec = new Set(realLessonIds(recordLessonIds));
+  const tgt = new Set(realLessonIds(targetLessonIds));
   if (rec.size === 0 || rec.size >= tgt.size) return false;
   const isStrictSubset = [...rec].every(id => tgt.has(id));
-  return isStrictSubset && (Number(incomingAmount) || 0) > (Number(recordAmountDue) || 0);
+  return isStrictSubset && recordedMoney(incomingAmount) > recordedMoney(recordAmountDue);
 };
 
 /**
@@ -3603,27 +4242,31 @@ export const removeStudentPaymentFromLessons = (
   lessons: Lesson[],
   opts: { studentId: string; groupId?: string; lessonIds?: string[]; lessonDates?: string[] }
 ): Lesson[] => {
-  const targetIds = new Set((opts.lessonIds || []).filter(id => id && !id.startsWith('virtual_')));
+  const targetIds = new Set(realLessonIds(opts.lessonIds));
   const targetDates = new Set<string>();
   if (targetIds.size === 0) {
     (opts.lessonDates || []).forEach(dStr => {
       if (!dStr || typeof dStr !== 'string') return;
-      const match = dStr.match(/(\d{1,2}\/\d{1,2}\/\d{4}|\d{4}-\d{1,2}-\d{1,2})/);
-      if (match) targetDates.add(normalizeDateToISO(match[1]));
+      const iso = extractLessonLabelIsoDate(dStr);
+      if (iso) targetDates.add(iso);
     });
   }
-  const isSettledEntry = (sp: any): boolean =>
-    sp?.paymentStatus === 'paid' || sp?.status === 'paid' ||
-    sp?.paymentStatus === 'partial' || sp?.status === 'partial';
+  const isSettledEntry = (sp: any): boolean => // round19: variant tokens settle too
+    normToken(sp?.paymentStatus) === 'paid' || normToken(sp?.status) === 'paid' ||
+    normToken(sp?.paymentStatus) === 'partial' || normToken(sp?.status) === 'partial';
   return lessons.map(l => {
-    const matchesId = targetIds.has(l.id);
+    const matchesId = targetIds.has(trimId(l.id));
     const matchesDate = targetIds.size === 0 && targetDates.size > 0 &&
-      (l.studentId === opts.studentId || (Boolean(opts.groupId) && l.groupId === opts.groupId)) &&
+      (trimId(l.studentId) === trimId(opts.studentId) || (Boolean(trimId(opts.groupId)) && trimId(l.groupId) === trimId(opts.groupId))) &&
       targetDates.has(normalizeDateToISO(l.date || ''));
     if (!matchesId && !matchesDate) return l;
-    const entry: any = (l.studentPayments as any)?.[opts.studentId]
-      || (l.report?.studentPayments as any)?.[opts.studentId];
-    if (!isSettledEntry(entry)) return l;
+    const topEntry: any = entryForStudent(l.studentPayments, opts.studentId);
+    const reportEntry: any = entryForStudent(l.report?.studentPayments, opts.studentId);
+    // Team7 2026-12-21: mirror divergence — a settled entry living
+    // only in report.studentPayments (top map pending/absent) used to
+    // survive un-pay, so the report kept showing paid everywhere.
+    const entry: any = isSettledEntry(topEntry) ? topEntry : reportEntry;
+    if (!isSettledEntry(topEntry) && !isSettledEntry(reportEntry)) return l;
     // R20-finance1: un-pay/refund IS the explicit unpaid mark. Deleting
     // the entry erased it and the offline-paid-by-rule fallback hid
     // the reopened debt everywhere. Write an explicit pending entry
@@ -3639,18 +4282,20 @@ export const removeStudentPaymentFromLessons = (
       explicitUnpaid: true,
     };
     const strip = (entries: Record<string, any> | undefined): Record<string, any> | undefined => {
-      if (!entries || !entries[opts.studentId]) return entries;
-      return { ...entries, [opts.studentId]: { ...pendingEntry, ...(entries[opts.studentId]?.amountDue !== undefined ? { amountDue: entries[opts.studentId].amountDue } : {}) } };
+      if (!entries) return entries;
+      const key = Object.keys(entries).find(k => k.trim() === trimId(opts.studentId));
+      if (!key) return entries;
+      return { ...entries, [key]: { ...pendingEntry, ...(entries[key]?.amountDue !== undefined ? { amountDue: entries[key].amountDue } : {}) } };
     };
     const nextStudentPayments = strip(l.studentPayments as any);
     const nextReportStudentPayments = l.report ? strip(l.report.studentPayments as any) : undefined;
     // The report map mirrors the top-level map — count each student once.
     const sourceEntries = (nextStudentPayments ?? nextReportStudentPayments ?? {}) as Record<string, any>;
-    const totalPaid = Math.round(Object.values(sourceEntries).reduce((sum: number, sp: any) => sum + (Number(sp?.amountPaid ?? sp?.amount ?? 0) || 0), 0) * 100) / 100;
-    const anySettled = Object.values(sourceEntries).some((sp: any) =>
-      sp?.paymentStatus === 'paid' || sp?.status === 'paid' ||
-      sp?.paymentStatus === 'partial' || sp?.status === 'partial' ||
-      sp?.paymentStatus === 'exempted' || sp?.status === 'exempted');
+    const totalPaid = Math.round(Object.values(sourceEntries).reduce((sum: number, sp: any) => sum + (recordedMoney(sp?.amountPaid) || recordedMoney(sp?.amount)), 0) * 100) / 100;
+    const anySettled = Object.values(sourceEntries).some((sp: any) => // round19
+      normToken(sp?.paymentStatus) === 'paid' || normToken(sp?.status) === 'paid' ||
+      normToken(sp?.paymentStatus) === 'partial' || normToken(sp?.status) === 'partial' ||
+      normToken(sp?.paymentStatus) === 'exempted' || normToken(sp?.status) === 'exempted');
     const overallStatus: PaymentStatus = (totalPaid > 0 || anySettled) ? 'partial' : 'pending';
     return {
       ...l,
@@ -3675,13 +4320,25 @@ export const recalculatePendingPaymentsForGroupPriceChange = (
   targetBundle: number,
   wrapMutationFn: <T>(item: T) => T = (x) => x
 ): { updatedPayments: PaymentRecord[]; changed: boolean } => {
+  // Team7 2026-12-21: bundle 0 divided into Infinity amountDue and a
+  // negative/NaN price minted negative/NaN debt. Zero price is a real
+  // teacher choice and still reprices (to 0, never due).
+  const price = signedMoney(effectivePrice);
+  const bundleTarget = recordedCount(targetBundle);
+  if (typeof effectivePrice === 'boolean' || !Number.isFinite(parseHumanNumber(effectivePrice)) || price < 0
+    || bundleTarget < 1) {
+    return { updatedPayments: payments, changed: false };
+  }
+  effectivePrice = price;
+  targetBundle = bundleTarget;
   let changed = false;
   const updatedPayments = payments.map(p => {
-    if (p.deleted || p.status === 'paid' || p.status === 'exempted' || p.paymentType === 'exemption' || p.paymentType === 'advance_payment') {
+    if (!p || isDeletedRecord(p) || normToken(p.status) === 'paid' || normToken(p.status) === 'exempted' || normToken(p.paymentType) === 'exemption' || normToken(p.paymentType) === 'advance_payment') { // round19: settled/advance variant never repriced
       return p;
     }
-    const matchesGroup = p.groupId === groupId && (!p.studentId || groupStudentIds.has(p.studentId));
-    const studentBelongsToGroup = Boolean(p.studentId && groupStudentIds.has(p.studentId) && (!p.groupId || p.groupId === groupId));
+    const studentIds = new Set([...(groupStudentIds || [])].map(trimId));
+    const matchesGroup = trimId(p.groupId) === trimId(groupId) && (!trimId(p.studentId) || studentIds.has(trimId(p.studentId)));
+    const studentBelongsToGroup = Boolean(trimId(p.studentId) && studentIds.has(trimId(p.studentId)) && (!trimId(p.groupId) || trimId(p.groupId) === trimId(groupId)));
     if (!matchesGroup && !studentBelongsToGroup) return p;
 
     // F6 (fourth-pass 2026-12-07): only a record that covers a FULL
@@ -3691,20 +4348,19 @@ export const recalculatePendingPaymentsForGroupPriceChange = (
     // for two lessons — and its `Session n/m` labels stay as they are.
     // A record with no usable lesson ids cannot be shown to cover a full
     // bundle, so it is left untouched too.
-    const recordRealIds = Array.from(new Set([
-      ...(p.lessonIds || []),
-      ...(p.lessonId ? [p.lessonId] : [])
-    ].filter(id => id && !id.startsWith('virtual_'))));
+    const recordRealIds = realLessonIds([...(p.lessonIds || []), ...(p.lessonId ? [p.lessonId] : [])]);
     if (recordRealIds.length < targetBundle) {
       return p;
     }
 
     changed = true;
     const updatedDates = (p.lessonDates || []).map(d =>
-      d.replace(/Session (\d+)\/(\d+)/g, `Session $1/${targetBundle}`)
+      typeof d === 'string'
+        ? normalizeDigits(d).replace(/Session\s*(\d+)\s*\/\s*(\d+)/g, `Session $1/${targetBundle}`)
+        : d
     );
-    const paid = Number(p.amountPaid || 0);
-    const discount = Number(p.discountAmount || 0);
+    const paid = recordedMoney(p.amountPaid);
+    const discount = recordedMoney(p.discountAmount);
     // Review 2026-12-15 P2-10: a record covering TWO cycles (8 lessons
     // at bundle 4) reprices to two packages — the old code set it to
     // ONE package price and erased half the debt.
@@ -3715,7 +4371,7 @@ export const recalculatePendingPaymentsForGroupPriceChange = (
         ? 'paid'
         : paid > 0
           ? 'partial'
-          : p.status;
+          : (normToken(p.status) || p.status) as PaymentRecord['status']; // round19
 
     return wrapMutationFn({
       ...p,

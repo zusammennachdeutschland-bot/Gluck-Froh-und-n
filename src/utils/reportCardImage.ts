@@ -46,12 +46,20 @@ export function buildReportCardData(input: {
   // came from Grain wrongly anyway, and the pills overflowed the card
   // edge (three long pills laid right-to-left from x=880 ran past the
   // white card's left edge). The `words` input was removed entirely.
-  const total = input.totalCount ?? 0;
-  const hwTotal = input.homeworkTotalCount ?? 0;
+  // R23 R13: counts are parent-facing — clamp to [0, total] and treat
+  // NaN/Infinity as 0, never print '5 / 3', '175%' or 'NaN%'.
+  const count = (v: unknown): number =>
+    typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.floor(v)) : 0;
+  const total = count(input.totalCount);
+  const hwTotal = count(input.homeworkTotalCount);
+  const present = Math.min(total, count(input.presentCount));
+  const hwDone = Math.min(hwTotal, count(input.homeworkDoneCount));
   const score = typeof input.averageScore10 === 'number' && Number.isFinite(input.averageScore10)
     ? Math.max(0, Math.min(10, input.averageScore10))
     : null;
-  const ratedCount = typeof input.ratedSkillCount === 'number' ? input.ratedSkillCount : null;
+  const ratedCount = typeof input.ratedSkillCount === 'number' && Number.isFinite(input.ratedSkillCount)
+    ? input.ratedSkillCount
+    : input.ratedSkillCount == null ? null : 0;
   const stars = score === null || (ratedCount !== null && ratedCount < MIN_RATED_SKILLS_FOR_STARS)
     ? 0
     : Math.max(1, Math.min(5, Math.round(score / 2)));
@@ -64,9 +72,9 @@ export function buildReportCardData(input: {
     modeLabel: input.isOnline ? 'أونلاين' : 'حضوري',
     topic: clean(input.topic),
     homework: clean(input.homework),
-    attendanceLabel: total > 0 ? `${input.presentCount ?? 0} / ${total}` : '',
+    attendanceLabel: total > 0 ? `${present} / ${total}` : '',
     homeworkPctLabel: hwTotal > 0
-      ? `${Math.round(((input.homeworkDoneCount ?? 0) / hwTotal) * 100)}%`
+      ? `${Math.round((hwDone / hwTotal) * 100)}%`
       : '',
     stars,
     ratingLabel: stars >= 5 ? 'ممتاز' : stars === 4 ? 'جيد جداً' : stars === 3 ? 'جيد' : stars > 0 ? 'يحتاج متابعة' : '',
@@ -220,7 +228,7 @@ export function buildReportCardSvg(data: ReportCardData, logoDataUrl?: string, f
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" font-family="${REPORT_CARD_FONT_FAMILY}">${fontCss ? `<style>${fontCss}</style>` : ''}
 <rect width="${W}" height="${H}" fill="#0b1026"/>
 <rect x="26" y="26" width="${W - 52}" height="${H - 52}" rx="44" fill="none" stroke="#c9a227" stroke-width="3"/>
-${logoDataUrl ? `<clipPath id="logoClip"><circle cx="880" cy="170" r="108"/></clipPath><image href="${logoDataUrl}" x="772" y="62" width="216" height="216" clip-path="url(#logoClip)"/><circle cx="880" cy="170" r="108" fill="none" stroke="#c9a227" stroke-width="4"/>` : ''}
+${logoDataUrl ? `<clipPath id="logoClip"><circle cx="880" cy="170" r="108"/></clipPath><image href="${logoDataUrl}" x="772" y="62" width="216" height="216" clip-path="url(#logoClip)"/><circle cx="880" cy="170" r="108" fill="none" stroke="#c9a227" stroke-width="4"/>` : `<circle cx="880" cy="170" r="108" fill="#162032" stroke="#c9a227" stroke-width="4"/><text x="880" y="196" text-anchor="middle" font-size="72" font-weight="800" fill="#f3d078">H·A</text>`}
 <text x="730" y="168" text-anchor="end" font-size="88" font-weight="800" fill="#ffffff">تقرير الحصة</text>
 <text x="730" y="228" text-anchor="end" font-size="34" letter-spacing="4" fill="#e7c65a">HERR ABDUL-RAHMAN</text>
 <line x1="330" y1="256" x2="730" y2="256" stroke="#c9a227" stroke-width="3"/><circle cx="330" cy="256" r="8" fill="#e11d48"/>
@@ -310,7 +318,7 @@ export async function renderReportCardPng(data: ReportCardData): Promise<string>
         reader.readAsDataURL(blob);
       });
     }
-  } catch { /* logo optional */ }
+  } catch { /* Team34: crest fallback medallion renders instead — branding always shows */ }
   try { await document.fonts?.load("700 40px Cairo"); } catch { /* embedded css below */ }
   const fontCss = await loadReportCardFontCss();
   const svg = buildReportCardSvg(data, logoDataUrl || undefined, fontCss || undefined);

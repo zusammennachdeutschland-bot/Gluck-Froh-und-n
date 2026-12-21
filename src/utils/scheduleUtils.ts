@@ -1,31 +1,136 @@
 import { Group, GroupScheduleSlot, GroupWeeklySession, Lesson, ScheduleRecurrence, Student } from '../types';
-import { parseLocalDate, formatLocalDate, normalizeDateToISO } from './timeUtils';
+import { parseLocalDate, formatLocalDate, normalizeDateToISO, parseHumanNumber } from './timeUtils';
 import { resolveActiveMeetingLinkForLesson } from '../services/zoomSessionStandardizer';
 import { getGroupMeetingLink, isMeetGroup } from './groupPlatformUtils';
 
 const normalizeTime = (t?: string): string => {
   if (!t || typeof t !== 'string') return '';
-  const clean = t.trim().toUpperCase();
-  const match = clean.match(/^(\d{1,2}):(\d{1,2})(?::\d{1,2})?\s*(AM|PM|ص|م)?$/i);
-  if (!match) return clean;
+  // Discovery 2026-12-21: mirror lessonUtils.normalizeTime — Arabic-Indic /
+  // Eastern digits and صباح/مساء period words ("٥:٠٠ م") used to pass through
+  // raw here, so slot keys, projected ids and upcoming-slot times disagreed
+  // with every lessonUtils-normalized key for the same slot.
+  const clean = t.trim()
+    .replace(/[٠-٩]/g, d => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/[۰-۹]/g, d => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+    .replace(/：/g, ':')
+    .replace(/\s*(صباحاً|صباحا|صباح)\s*$/i, ' am')
+    .replace(/\s*(مساءً|مساءا|مساء)\s*$/i, ' pm')
+    .toUpperCase();
+  // Review23 round3: hour-only forms ("5 PM" / "17") mirror
+  // lessonUtils.normalizeTime instead of passing through raw.
+  const match = clean.match(/^(\d{1,2})(?::(\d{1,2}))?(?::\d{1,2})?\s*(A\.?M\.?|P\.?M\.?|ص|م)?$/i);
+  if (!match) return ''; // Review23 round4: junk time mirror — see lessonUtils.normalizeTime
   let hours = parseInt(match[1], 10);
-  const mins = parseInt(match[2], 10);
+  const mins = parseInt(match[2] || '0', 10);
   const ampm = match[3];
-  if (ampm === 'PM' || ampm === 'م') {
+  // Team09: mirror lessonUtils.normalizeTime rejection — "13:00 PM"
+  // read as 13:00 and "25:00" as a slot here while every lessonUtils
+  // key called them invalid, so projector/generator disagreed.
+  if (mins > 59) return '';
+  const period = (ampm || '').replace(/\./g, '');
+  // "0:30 AM" is 00:30; "0:30 PM" is not a time (lessonUtils mirror).
+  if (ampm ? (hours > 12 || (hours < 1 && period !== 'AM' && period !== 'ص')) : hours > 23) return '';
+  if (period === 'PM' || period === 'م') {
     if (hours < 12) hours += 12;
-  } else if (ampm === 'AM' || ampm === 'ص') {
+  } else if (period === 'AM' || period === 'ص') {
     if (hours === 12) hours = 0;
   }
   return `${String(hours).padStart(2, '0')}:${String(mins).padStart(2, '0')}`;
 };
 
+// Review23 round2: a corrupt slot time ("abc", "17:99", "25:00") is not
+// midnight and not a lesson — every schedule surface below must skip it
+// instead of inventing a 00:00 conflict / announcing it as the next slot /
+// projecting a lesson at an impossible time (round1 fixed checkOverlap).
+// Review23 round18: capitalised/padded stored tokens (import/sync)
+// must read as their canonical value on the phantom/projection/
+// upcoming surfaces below.
+// R34: Arabic recorded tokens are the same state in the projector/
+// phantom/teacher-data core too (مجدولة phantom escaped hiding,
+// مدفوع prepaid looked like prunable bloat).
+const AR34: Record<string, string> = {
+  'مجدولة': 'scheduled', 'مجدول': 'scheduled', 'مكتملة': 'completed',
+  'مكتمل': 'completed', 'ملغاة': 'cancelled', 'ملغية': 'cancelled',
+  'قيد_التنفيذ': 'in_progress', 'مدفوع': 'paid', 'مدفوعة': 'paid',
+  'معفي': 'exempted', 'معفى': 'exempted', 'جزئي': 'partial',
+  'معلق': 'pending', 'مؤرشف': 'archived', 'محذوف': 'deleted',
+  'أونلاين': 'online', 'اونلاين': 'online', 'حضوري': 'offline',
+  'بالحصة': 'per_lesson', 'نشط': 'active',
+};
+const normToken = (v: unknown): string => {
+  if (typeof v !== 'string') return '';
+  const t = v.trim().toLowerCase().replace(/[\s-]+/g, '_');
+  return AR34[t] || t;
+};
+// Review23 round21: archived flag spellings ('true'/1/yes, isArchived)
+// are archived exactly like boolean true (backupEngine canonical).
+const boolishFlag = (v: unknown): boolean =>
+  v === true || v === 1
+  || (typeof v === 'string' && ['true', 'yes', 'on', 'y', '1', 'نعم'].includes(v.trim().toLowerCase())); // R34
+const isArchivedRec = (x: any): boolean =>
+  !!x && (normToken(x.status) === 'archived' || boolishFlag(x.archived) || boolishFlag(x.isArchived));
+// R31: ONE gone-record predicate mirroring lessonUtils.isGoneLessonRow
+// (cannot import it — lessonUtils imports this file). Raw .deleted
+// reads here hid live deleted:'false' lessons/groups from the
+// projector and let isDeleted/deletedAt tombstones project/heal.
+const goneStamp = (v: unknown): boolean =>
+  (typeof v === 'number' && Number.isFinite(v) && v > 0)
+  || (typeof v === 'string' && v.trim() !== ''
+    && !['0', 'false', 'null', 'no', 'لا'].includes(v.trim().toLowerCase())); // R34 'لا' stamp is no stamp
+const isGoneRec = (x: any): boolean => !!x && (
+  boolishFlag(x.deleted) || boolishFlag(x.isDeleted) || isArchivedRec(x)
+  || ['deleted', 'محذوف', 'مؤرشف'].includes(normToken(x.status))
+  || goneStamp(x.deletedAt) || goneStamp(x.archivedAt));
+const trimId = (v: unknown): string => typeof v === 'string' ? v.trim()
+  : (typeof v === 'number' && Number.isFinite(v) ? String(v) : '');
+const stampNum = (v: unknown): number => {
+  let n = NaN;
+  if (typeof v === 'number') n = v;
+  else if (typeof v === 'string' && v.trim()) {
+    const parsed = parseHumanNumber(v);
+    n = Number.isFinite(parsed) && /^[\d\s.,+\-٠-٩۰-۹]+$/.test(v.trim()) ? parsed : Date.parse(v);
+  } else if (v && typeof v === 'object') {
+    const sec = (v as any).seconds ?? (v as any)._seconds;
+    if (typeof sec === 'number' || typeof sec === 'string') n = parseHumanNumber(sec);
+  }
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  const ms = n >= 1e9 && n < 1e11 ? n * 1000 : n;
+  return ms > Date.now() + 86400000 ? 0 : ms; // R34 future-stamp poison
+};
+const moneyNum = (v: unknown): number => {
+  const n = parseHumanNumber(v); // R31 grouped/Arabic/boolean money
+  return Number.isFinite(n) && n > 0 ? n : 0;
+};
+const countNum = (v: unknown): number => {
+  if (typeof v !== 'number' && typeof v !== 'string') return 0;
+  const n = Math.floor(parseHumanNumber(v)); // R31 Arabic counts
+  return Number.isFinite(n) && n >= 1 ? n : 0;
+};
+
+const validSlotTimeMins = (t?: string): number | null => {
+  const norm = normalizeTime(t || '');
+  const m = norm.match(/^([01]\d|2[0-3]):([0-5]\d)$/);
+  return m ? Number(m[1]) * 60 + Number(m[2]) : null;
+};
+
+// Review23 round14: a capitalised/padded stored recurrence
+// ("Biweekly_A") matched EVERY week, labelled blank, and never
+// followed a group flip. One normaliser for every recurrence read;
+// unknown values stay unknown (''), never silently weekly here.
+export const normalizeScheduleRecurrence = (
+  recurrence: unknown
+): ScheduleRecurrence | '' => {
+  const r = typeof recurrence === 'string' ? recurrence.trim().toLowerCase() : '';
+  return r === 'weekly' || r === 'biweekly_a' || r === 'biweekly_b' ? r : '';
+};
+
 export const DAY_NAME_TO_NUM: Record<string, number> = {
   'so': 0, 'sonntag': 0, 'sun': 0, 'sunday': 0, 'الأحد': 0, 'الاحد': 0, '0': 0,
-  'mo': 1, 'montag': 1, 'mon': 1, 'monday': 1, 'الإثنين': 1, 'الاثنين': 1, '1': 1,
-  'di': 2, 'dienstag': 2, 'tue': 2, 'tuesday': 2, 'الثلاثاء': 2, '2': 2,
+  'mo': 1, 'montag': 1, 'mon': 1, 'monday': 1, 'الإثنين': 1, 'الاثنين': 1, 'الاتنين': 1, 'الأتنين': 1, '1': 1,
+  'di': 2, 'dienstag': 2, 'tue': 2, 'tues': 2, 'tuesday': 2, 'الثلاثاء': 2, '2': 2,
   'mi': 3, 'mittwoch': 3, 'wed': 3, 'wednesday': 3, 'الأربعاء': 3, 'الاربعاء': 3, '3': 3,
-  'do': 4, 'donnerstag': 4, 'thu': 4, 'thursday': 4, 'الخميس': 4, '4': 4,
-  'fr': 5, 'freitag': 5, 'fri': 5, 'friday': 5, 'الجمعة': 5, '5': 5,
+  'do': 4, 'donnerstag': 4, 'thu': 4, 'thur': 4, 'thurs': 4, 'thursday': 4, 'الخميس': 4, '4': 4,
+  'fr': 5, 'freitag': 5, 'fri': 5, 'friday': 5, 'الجمعة': 5, 'الجمعه': 5, '5': 5,
   'sa': 6, 'samstag': 6, 'sat': 6, 'saturday': 6, 'السبت': 6, '6': 6,
 };
 
@@ -76,18 +181,24 @@ export function biweeklyStartsThisWeek(
   recurrence: ScheduleRecurrence | undefined,
   dateInput: Date | string = new Date()
 ): boolean {
-  if (!recurrence || recurrence === 'weekly') return true;
-  return isDateMatchingGroupRecurrence(recurrence, dateInput);
+  const rec = normalizeScheduleRecurrence(recurrence);
+  if (!rec || rec === 'weekly') return true;
+  return isDateMatchingGroupRecurrence(rec, dateInput);
 }
 
 export function isDateMatchingGroupRecurrence(
   recurrence: ScheduleRecurrence | undefined,
   dateInput: Date | string
 ): boolean {
-  if (!recurrence || recurrence === 'weekly') return true;
-  const currentWeek = getAlternatingWeek(dateInput);
-  if (recurrence === 'biweekly_a') return currentWeek === 'A';
-  if (recurrence === 'biweekly_b') return currentWeek === 'B';
+  const rec = normalizeScheduleRecurrence(recurrence);
+  if (!rec || rec === 'weekly') return true;
+  // Team09: an unparseable date is in NEITHER alternating week —
+  // NaN parity read as 'B', so biweekly_b matched garbage dates.
+  const parsed = typeof dateInput === 'string' ? parseLocalDate(dateInput) : dateInput;
+  if (!parsed || Number.isNaN(parsed.getTime())) return false;
+  const currentWeek = getAlternatingWeek(parsed);
+  if (rec === 'biweekly_a') return currentWeek === 'A';
+  if (rec === 'biweekly_b') return currentWeek === 'B';
   return true;
 }
 
@@ -112,7 +223,8 @@ export function weekdayMoveDeltaDays(
   toWeekday: number,
   recurrence: ScheduleRecurrence | undefined
 ): number {
-  if (recurrence !== 'biweekly_a' && recurrence !== 'biweekly_b') return toWeekday - fromWeekday;
+  const rec = normalizeScheduleRecurrence(recurrence);
+  if (rec !== 'biweekly_a' && rec !== 'biweekly_b') return toWeekday - fromWeekday;
   const mondayOffset = (weekday: number) => (weekday + 6) % 7; // Mon=0 .. Sun=6
   return mondayOffset(toWeekday) - mondayOffset(fromWeekday);
 }
@@ -127,10 +239,13 @@ export function isStudentMatchingLessonWeek(
   studentRecurrence: ScheduleRecurrence | undefined,
   dateInput: Date | string
 ): boolean {
-  if (!studentRecurrence || studentRecurrence === 'weekly') return true;
-  const currentWeek = getAlternatingWeek(dateInput);
-  if (studentRecurrence === 'biweekly_a') return currentWeek === 'A';
-  if (studentRecurrence === 'biweekly_b') return currentWeek === 'B';
+  const rec = normalizeScheduleRecurrence(studentRecurrence);
+  if (!rec || rec === 'weekly') return true;
+  const parsed = typeof dateInput === 'string' ? parseLocalDate(dateInput) : dateInput;
+  if (!parsed || Number.isNaN(parsed.getTime())) return false;
+  const currentWeek = getAlternatingWeek(parsed);
+  if (rec === 'biweekly_a') return currentWeek === 'A';
+  if (rec === 'biweekly_b') return currentWeek === 'B';
   return true;
 }
 
@@ -161,9 +276,9 @@ export function syncStudentRecurrenceOnGroupFlip(
   oldGroupRecurrence: ScheduleRecurrence | undefined,
   newGroupRecurrence: ScheduleRecurrence | undefined
 ): { recurrence: ScheduleRecurrence; followed: boolean; stranded: boolean } {
-  const student = studentRecurrence || 'weekly';
-  const oldGroup = oldGroupRecurrence || 'weekly';
-  const newGroup = newGroupRecurrence || 'weekly';
+  const student = normalizeScheduleRecurrence(studentRecurrence) || 'weekly';
+  const oldGroup = normalizeScheduleRecurrence(oldGroupRecurrence) || 'weekly';
+  const newGroup = normalizeScheduleRecurrence(newGroupRecurrence) || 'weekly';
   if (student === oldGroup && oldGroup !== newGroup) {
     return { recurrence: newGroup, followed: true, stranded: false };
   }
@@ -177,8 +292,8 @@ export function alignStudentRecurrenceForGroup(
   studentRecurrence: ScheduleRecurrence | undefined,
   groupRecurrence: ScheduleRecurrence | undefined
 ): { recurrence: ScheduleRecurrence; aligned: boolean } {
-  const student = studentRecurrence || 'weekly';
-  const group = groupRecurrence || 'weekly';
+  const student = normalizeScheduleRecurrence(studentRecurrence) || 'weekly';
+  const group = normalizeScheduleRecurrence(groupRecurrence) || 'weekly';
   if ((group === 'biweekly_a' || group === 'biweekly_b') && student !== group) {
     return { recurrence: group, aligned: true };
   }
@@ -209,22 +324,41 @@ export function projectStandingGroupSlotsForDate(
   const date = parseLocalDate(isoDate);
   if (Number.isNaN(date.getTime())) return [];
   const weekday = date.getDay();
+  const groupsByIdForTombstone = new Map((groups || []).map(g => [g?.id, g]));
   const explicitSlotKeys = new Set<string>();
   for (const l of options?.explicitLessons || []) {
     if (!l || !l.groupId || !l.date || !l.time) continue;
     const lDate = normalizeDateToISO(l.date) || l.date;
     if (lDate !== isoDate) continue;
+    // Discovery 2026-12-21: a stale deleted/cancelled AUTO tombstone whose
+    // deletion PREDATES the group's last schedule change does not suppress
+    // the projector (getProjectedLessonsForRange) — it must not suppress
+    // this overlap probe either, or a new lesson double-books the standing
+    // slot the calendar shows. Deliberate deletions still suppress.
+    if (isReplaceableStaleAutoLesson(l, groupScheduleChangedAt(groupsByIdForTombstone.get(l.groupId)))) continue;
     explicitSlotKeys.add(`${l.groupId}_${normalizeTime(l.time) || l.time}`);
   }
   const projected: Lesson[] = [];
+  const seenGroupIds = new Set<string>();
   for (const group of groups || []) {
-    if (!group || group.deleted || group.status === 'archived') continue;
+    if (!group || isGoneRec(group)) continue; // R31
+    // Review23 round3: duplicate group rows projected the same slot
+    // twice into the overlap probe (missingStandingLessons dedupes).
+    if (group.id) {
+      if (seenGroupIds.has(String(group.id))) continue;
+      seenGroupIds.add(String(group.id));
+    }
     if (options?.excludeGroupId && group.id === options.excludeGroupId) continue;
     if (!isDateMatchingGroupRecurrence(group.scheduleRecurrence, date)) continue;
+    const seenSlotTimes = new Set<string>();
     for (const slot of getGroupScheduleSlots(group)) {
       if (getDayNumber(slot.day) !== weekday) continue;
-      const time = slot.time || group.scheduleTime || '17:00';
-      if (explicitSlotKeys.has(`${group.id}_${normalizeTime(time) || time}`)) continue;
+      const time = normalizeTime(slot.time || group.scheduleTime || '17:00') || slot.time || group.scheduleTime || '17:00';
+      if (validSlotTimeMins(time) === null) continue;
+      // Duplicate standing slots (same day+time listed twice) project once.
+      if (seenSlotTimes.has(time)) continue;
+      seenSlotTimes.add(time);
+      if (explicitSlotKeys.has(`${group.id}_${time}`)) continue;
       projected.push({
         id: `l_projected_${group.id}_${isoDate}_${time.replace(':', '')}`,
         groupId: group.id,
@@ -232,13 +366,15 @@ export function projectStandingGroupSlotsForDate(
         title: `${group.name} Lektion`,
         date: isoDate,
         time,
-        durationMinutes: group.lessonDurationMinutes || 60,
-        type: group.type,
+        durationMinutes: countNum(group.lessonDurationMinutes) > 0
+          ? Math.min(720, countNum(group.lessonDurationMinutes)) : 60, // R31
+        type: (normToken(group.type) || group.type) as Lesson['type'],
         grade: group.grade,
         sessionNumber: 1,
-        totalSessionsInPackage: group.sessionCount || 4,
+        totalSessionsInPackage: countNum(group.sessionCount) > 0
+          ? countNum(group.sessionCount) : 4, // R31 Arabic/boolean count
         status: 'scheduled',
-        scheduleRecurrence: group.scheduleRecurrence || 'weekly',
+        scheduleRecurrence: normalizeScheduleRecurrence(group.scheduleRecurrence) || 'weekly',
         biweeklyWeek: getAlternatingWeek(date),
         isAutoGenerated: true,
       } as Lesson);
@@ -254,13 +390,14 @@ export function getRecurrenceLabel(
   recurrence: ScheduleRecurrence | undefined,
   lang: 'ar' | 'en' | 'de' = 'ar'
 ): string {
-  if (!recurrence || recurrence === 'weekly') {
+  const rec = normalizeScheduleRecurrence(recurrence);
+  if (!rec || rec === 'weekly') {
     return lang === 'ar' ? 'أسبوعي' : lang === 'de' ? 'Wöchentlich' : 'Weekly';
   }
-  if (recurrence === 'biweekly_a') {
+  if (rec === 'biweekly_a') {
     return lang === 'ar' ? 'أسبوع وأسبوع (أ)' : lang === 'de' ? 'Alle 2 Wochen (A)' : 'Bi-weekly (A)';
   }
-  if (recurrence === 'biweekly_b') {
+  if (rec === 'biweekly_b') {
     return lang === 'ar' ? 'أسبوع وأسبوع (ب)' : lang === 'de' ? 'Alle 2 Wochen (B)' : 'Bi-weekly (B)';
   }
   return '';
@@ -274,8 +411,14 @@ export function getCurrentAlternatingWeek(): 'A' | 'B' {
 }
 
 export function getDayNumber(dayName: string): number {
-  if (!dayName) return -1;
-  const normalized = dayName.trim().toLowerCase();
+  // Team09: corrupt sync/import rows carry numeric/null days — never throw.
+  if (dayName === null || dayName === undefined || dayName === '') return -1;
+  // Review23 round3: dotted abbreviations ("Mon." / "Di.") and the
+  // Arabic "يوم الاثنين" form read as unknown days, so the group's
+  // slot silently never projected.
+  const normalized = String(dayName).trim().toLowerCase()
+    .replace(/\.+$/, '')
+    .replace(/^يوم\s+/, '');
   return DAY_NAME_TO_NUM[normalized] !== undefined ? DAY_NAME_TO_NUM[normalized] : -1;
 }
 
@@ -287,7 +430,7 @@ export function normalizeDayToShortKey(dayName: string): string {
   if (num !== -1) {
     return NUM_TO_SHORT_DAY[num];
   }
-  return dayName.trim();
+  return String(dayName ?? '').trim();
 }
 
 /**
@@ -313,30 +456,74 @@ export function getGroupScheduleSlots(group: Partial<Group>): GroupScheduleSlot[
   const slots: GroupScheduleSlot[] = [];
   const defaultTime = group.scheduleTime || '17:00';
 
-  const rawSchedules = (group.schedules && group.schedules.length > 0)
-    ? group.schedules
-    : (Array.isArray((group as any).scheduleSlots) && (group as any).scheduleSlots.length > 0)
-      ? ((group as any).scheduleSlots as GroupScheduleSlot[])
+  // Team09: corrupt schedule shapes (string/object schedules, null or
+  // day-less entries, numeric days from sync/import) crashed EVERY
+  // calendar/home/generator surface via this one function. Only real
+  // arrays with a usable day survive; a numeric day 0-6 still maps.
+  // R2-B 2026-12-21: an UNKNOWN day ('Funday', numeric 7/2.5/-1)
+  // survived as a slot — it blocked the scheduleDays fallback, never
+  // projected, and displayed raw ('Funday @ 25:00'). Only a day that
+  // resolves to a weekday is usable.
+  const usableSlot = (s: any) => Boolean(s && typeof s === 'object'
+    && (typeof s.day === 'string' || typeof s.day === 'number')
+    && getDayNumber(s.day as any) >= 0);
+  const rawSchedules = (Array.isArray(group.schedules) && group.schedules.some(usableSlot))
+    ? group.schedules.filter(usableSlot)
+    : (Array.isArray((group as any).scheduleSlots) && (group as any).scheduleSlots.some(usableSlot))
+      ? ((group as any).scheduleSlots as GroupScheduleSlot[]).filter(usableSlot)
       : null;
+
+  // Review23 round14: the same slot listed twice in two time formats
+  // ("17:00" / "5:00 PM", "Mo" / "Monday") returned two slots.
+  const seenSlotKeys = new Set<string>();
+  const pushSlot = (day: string, time: string) => {
+    const key = `${day}_${normalizeTime(time) || time}`;
+    if (seenSlotKeys.has(key)) return;
+    seenSlotKeys.add(key);
+    slots.push({ day, time });
+  };
 
   if (rawSchedules && rawSchedules.length > 0) {
     rawSchedules.forEach((s) => {
-      const shortKey = normalizeDayToShortKey(s.day);
-      slots.push({
-        day: shortKey,
-        time: s.time || defaultTime
-      });
+      const shortKey = normalizeDayToShortKey(s.day as any);
+      // R2-B: a corrupt slot time ('abc'/'25:00') overrode a valid
+      // group scheduleTime, so the slot never projected although the
+      // group carries a real time. Fall back to the default when it
+      // is itself valid; both corrupt stays corrupt (skipped later).
+      const rawTime = (typeof s.time === 'string' && s.time) || defaultTime;
+      // Only an EXPLICITLY stored valid scheduleTime rescues a
+      // corrupt slot time — the invented '17:00' default must not
+      // materialize a lesson the group never scheduled.
+      const explicitTime = group.scheduleTime && validSlotTimeMins(group.scheduleTime) !== null
+        ? group.scheduleTime : null;
+      pushSlot(shortKey, validSlotTimeMins(rawTime) !== null ? rawTime : (explicitTime || rawTime));
     });
     return slots;
   }
 
-  const days = group.scheduleDays || [];
-  const dayTimes = group.scheduleDayTimes || {};
+  const days = (Array.isArray(group.scheduleDays) ? group.scheduleDays : [])
+    .filter((d: any) => (typeof d === 'string' || typeof d === 'number')
+      && getDayNumber(d as any) >= 0);
+  const dayTimes = (group.scheduleDayTimes && typeof group.scheduleDayTimes === 'object')
+    ? group.scheduleDayTimes : {};
+  // Review23 round14: dayTimes keyed by a full/variant day name
+  // ("Monday") was missed when scheduleDays carried the short key
+  // ("Mo") — the slot silently fell back to the group time.
+  const dayTimeByShortKey = new Map<string, string>();
+  for (const [k, v] of Object.entries(dayTimes)) {
+    const short = normalizeDayToShortKey(k);
+    if (getDayNumber(short) >= 0 && typeof v === 'string' && v && !dayTimeByShortKey.has(short)) {
+      dayTimeByShortKey.set(short, v);
+    }
+  }
 
   days.forEach((day) => {
-    const shortKey = normalizeDayToShortKey(day);
-    const time = dayTimes[shortKey] || dayTimes[day] || defaultTime;
-    slots.push({ day: shortKey, time });
+    const shortKey = normalizeDayToShortKey(day as any);
+    const rawTime = dayTimes[shortKey] || dayTimes[day as any] || dayTimeByShortKey.get(shortKey) || defaultTime;
+    const explicitTime = group.scheduleTime && validSlotTimeMins(group.scheduleTime) !== null
+      ? group.scheduleTime : null;
+    const time = validSlotTimeMins(rawTime) !== null ? rawTime : (explicitTime || rawTime);
+    pushSlot(shortKey, time);
   });
 
   return slots;
@@ -369,18 +556,43 @@ export function findStandingConflictedSlots(
   group: Partial<Group> & { id?: string },
   allGroups: Array<Partial<Group> & { id?: string }> | null | undefined
 ): StandingConflictedSlot[] {
-  if (!group || group.deleted || group.status === 'archived') return [];
+  if (!group || isGoneRec(group)) return []; // R31
   const recurrenceMeets = (a?: string, b?: string) => {
     const ra = a || 'weekly';
     const rb = b || 'weekly';
     return ra === 'weekly' || rb === 'weekly' || ra === rb;
   };
-  const toMins = (t?: string) => {
-    const parts = normalizeTime(t || '').split(':').map(Number);
-    return (parts[0] || 0) * 60 + (parts[1] || 0);
+  // Team09: minute-of-week interval overlap, so a 23:30 lesson
+  // spilling past midnight collides with the next day's 00:15 slot
+  // (same-weekday-only comparison missed it and both series were
+  // created). An occupant shifted by a whole week sits in the
+  // opposite alternating week, so its parity flips for the meet test
+  // (Sun 23:30 week A spills into Mon week B).
+  const flipRecurrence = (r?: string) =>
+    r === 'biweekly_a' ? 'biweekly_b' : r === 'biweekly_b' ? 'biweekly_a' : r;
+  const slotsOverlap = (
+    candWeekday: number, candStart: number, candDur: number, candRec: string | undefined,
+    occWeekday: number, occStart: number, occDur: number, occRec?: string
+  ) => {
+    // Monday-start coordinates: parity flips at the Monday boundary
+    // (getAlternatingWeek), so Sunday is the END of its week.
+    const mondayOffset = (weekday: number) => (weekday + 6) % 7;
+    const candAbs = mondayOffset(candWeekday) * 1440 + candStart;
+    const occAbs = mondayOffset(occWeekday) * 1440 + occStart;
+    for (const shift of [0, -10080, 10080]) {
+      const occRecShifted = shift === 0 ? occRec : flipRecurrence(occRec);
+      if (!recurrenceMeets(candRec, occRecShifted)) continue;
+      const o = occAbs + shift;
+      if (candAbs < o + occDur && o < candAbs + candDur) return true;
+    }
+    return false;
   };
-  const durationOf = (g: Partial<Group>) =>
-    Math.max(15, Number(g.lessonDurationMinutes || (g as any).duration || 60));
+  const toMins = (t?: string) => validSlotTimeMins(t);
+  const durationOf = (g: Partial<Group>) => {
+    const d = Number(g.lessonDurationMinutes || (g as any).duration || 60);
+    // Team09: cap a corrupt duration — 100000 minutes conflicted every slot.
+    return Math.min(720, Math.max(15, Number.isFinite(d) ? d : 60));
+  };
   const conflicted: StandingConflictedSlot[] = [];
   const ownSlots = getGroupScheduleSlots(group);
   // Pass12 core #1: indices of slots already deferred in this pass
@@ -396,7 +608,7 @@ export function findStandingConflictedSlots(
     const weekday = getDayNumber(slot.day);
     if (weekday < 0) continue;
     const start = toMins(slot.time);
-    const end = start + durationOf(group);
+    if (start === null) continue;
     // Pass11 core #5: the group's OWN two overlapping standing
     // slots were never deferred — Zoom/Calendar series were
     // created for both while lesson generation (same-group
@@ -406,10 +618,12 @@ export function findStandingConflictedSlots(
     // them), and deferring by weekday+time key would defer both.
     const ownHit = ownSlots.slice(0, slotIdx).find((s, earlierIdx) => {
       if (deferredSlotIdx.has(earlierIdx)) return false;
-      if (getDayNumber(s.day) !== weekday) return false;
+      const oWeekday = getDayNumber(s.day);
+      if (oWeekday < 0) return false;
       const oStart = toMins(s.time);
-      if (oStart === start) return false;
-      return start < oStart + durationOf(group) && oStart < end;
+      if (oStart === null || (oWeekday === weekday && oStart === start)) return false;
+      return slotsOverlap(weekday, start, durationOf(group), group.scheduleRecurrence,
+        oWeekday, oStart, durationOf(group), group.scheduleRecurrence);
     });
     if (ownHit) {
       deferredSlotIdx.add(slotIdx);
@@ -425,12 +639,13 @@ export function findStandingConflictedSlots(
     }
     for (const other of allGroups || []) {
       if (!other || !other.id || other.id === group.id) continue;
-      if (other.deleted || other.status === 'archived') continue;
-      if (!recurrenceMeets(group.scheduleRecurrence, other.scheduleRecurrence)) continue;
+      if (isGoneRec(other)) continue; // R31
       const hit = getGroupScheduleSlots(other).find((s) => {
-        if (getDayNumber(s.day) !== weekday) return false;
+        const oWeekday = getDayNumber(s.day);
+        if (oWeekday < 0) return false;
         const oStart = toMins(s.time);
-        return start < oStart + durationOf(other) && oStart < end;
+        return oStart !== null && slotsOverlap(weekday, start, durationOf(group),
+          group.scheduleRecurrence, oWeekday, oStart, durationOf(other), other.scheduleRecurrence);
       });
       if (hit) {
         deferredSlotIdx.add(slotIdx);
@@ -454,7 +669,21 @@ export function findStandingConflictedSlots(
  * e.g., "السبت @ 15:00 | الأربعاء @ 19:00"
  */
 export function formatGroupScheduleDisplay(group: Partial<Group>, lang: 'ar' | 'en' | 'de' = 'ar'): string {
-  const slots = getGroupScheduleSlots(group);
+  // Review23 round3: duplicate standing slots displayed twice, and
+  // the same time in two stored forms ("5:00 PM" vs "17:00") read
+  // as two different times. Dedupe on normalized day+time.
+  const seenSlotKeys = new Set<string>();
+  const slots = getGroupScheduleSlots(group)
+    .map(s => ({ ...s, time: normalizeTime(s.time) || s.time }))
+    // R2-B: a corrupt time displayed raw ('Monday @ abc'); a slot
+    // with no real time is not a schedule to announce.
+    .filter(s => validSlotTimeMins(s.time) !== null)
+    .filter(s => {
+      const key = `${getDayNumber(s.day)}_${s.time}`;
+      if (seenSlotKeys.has(key)) return false;
+      seenSlotKeys.add(key);
+      return true;
+    });
   if (slots.length === 0) {
     return lang === 'ar' ? 'بدون مواعيد محددة' : 'No schedule set';
   }
@@ -482,6 +711,9 @@ export function getUpcomingGroupSchedule(
   group: Partial<Group>,
   now: Date = new Date()
 ): { day: string; time: string; dayDisplay: string; date: string } | null {
+  // Archived/deleted group does not exist — never announce its next slot
+  // (portal fallback / reminder fallback read this).
+  if (!group || isGoneRec(group)) return null; // R31
   const slots = getGroupScheduleSlots(group);
   if (slots.length === 0) return null;
 
@@ -497,12 +729,13 @@ export function getUpcomingGroupSchedule(
       const slotDayNum = getDayNumber(slot.day);
       if (slotDayNum === -1 || slotDayNum !== d.getDay()) continue;
       const norm = normalizeTime(slot.time) || slot.time;
-      const [h, m] = norm.split(':').map((x) => parseInt(x || '0', 10));
-      if (offset === 0 && h * 60 + m <= nowMinutes) continue;
+      const slotMins = validSlotTimeMins(norm);
+      if (slotMins === null) continue;
+      if (offset === 0 && slotMins <= nowMinutes) continue;
       const dateStr = formatLocalDate(d);
       const sortKey = `${dateStr}T${norm}`;
       if (!best || sortKey < best.sortKey) {
-        best = { day: slot.day, time: slot.time, dayDisplay: NUM_TO_ARABIC_DAY[slotDayNum], date: dateStr, sortKey };
+        best = { day: slot.day, time: norm, dayDisplay: NUM_TO_ARABIC_DAY[slotDayNum], date: dateStr, sortKey };
       }
     }
     if (best && offset > 0) break;
@@ -518,6 +751,9 @@ export function getUpcomingGroupSchedule(
  */
 export function addMonthsClamped(dateStr: string, months: number): string {
   const d = parseLocalDate(dateStr);
+  // Review23 round3: an unparseable date / NaN month shift returned
+  // "NaN-NaN-NaN" into stored due dates.
+  if (Number.isNaN(d.getTime()) || !Number.isFinite(months)) return '';
   const day = d.getDate();
   const target = new Date(d.getFullYear(), d.getMonth() + months, 1);
   const lastDay = new Date(target.getFullYear(), target.getMonth() + 1, 0).getDate();
@@ -541,9 +777,9 @@ export function resolveReminderSchedule(
       const dayNum = d.getDay();
       return {
         day: NUM_TO_SHORT_DAY[dayNum],
-        time: lesson.time || (group ? getUpcomingGroupSchedule(group, now)?.time : undefined) || '17:00',
+        time: (validSlotTimeMins(lesson.time) !== null ? normalizeTime(lesson.time) : undefined) || (group ? getUpcomingGroupSchedule(group, now)?.time : undefined) || '17:00',
         dayDisplay: NUM_TO_ARABIC_DAY[dayNum],
-        date: lesson.date,
+        date: normalizeDateToISO(lesson.date) || lesson.date,
       };
     }
   }
@@ -557,13 +793,42 @@ export function resolveReminderSchedule(
 export function pickUpcomingGroupLesson(
   lessons: Lesson[],
   groupId: string,
-  todayStr: string
+  todayStr: string,
+  now?: Date
 ): Lesson | null {
+  // Discovery 2026-12-21: raw string compare let a past DD.MM.YYYY lesson
+  // ("31.12.2019" >= "2026-12-21" lexicographically) pose as the next lesson.
+  const todayIso = normalizeDateToISO(todayStr) || todayStr;
+  // Review23 round7: date-only "today or later" picked today's lesson
+  // hours after its slot ended (still 'scheduled' because it was
+  // never completed) as the NEXT lesson — the reminder announced a
+  // past time today instead of the following lesson. When the caller
+  // passes now, a today lesson whose slot (start + duration) has
+  // ended is past; one still inside its slot stays pickable, and a
+  // corrupt time cannot prove the slot ended, so it stays.
+  const nowMins = now && Number.isFinite(now.getTime())
+    ? now.getHours() * 60 + now.getMinutes() : null;
   const candidates = (lessons || [])
-    .filter(l => l && !l.deleted && l.groupId === groupId
-      && (l.status === 'scheduled' || l.status === 'in_progress')
-      && l.date && l.date >= todayStr)
-    .sort((a, b) => `${a.date}T${normalizeTime(a.time) || a.time || ''}`.localeCompare(`${b.date}T${normalizeTime(b.time) || b.time || ''}`));
+    .filter(l => l && !isGoneRec(l) && trimId(l.groupId) === trimId(groupId) // R31
+      && (normToken(l.status) === 'scheduled' || normToken(l.status) === 'in_progress')
+      // Review23 round3: an unparseable date ("junk" >= ISO today
+      // lexicographically) posed as upcoming; a corrupt time
+      // normalized to '' and sorted before every real lesson that
+      // day, so the reminder announced the phantom slot.
+      && l.date && normalizeDateToISO(l.date) && normalizeDateToISO(l.date) >= todayIso
+      && !(nowMins !== null && normalizeDateToISO(l.date) === todayIso
+        && validSlotTimeMins(l.time) !== null
+        && nowMins >= validSlotTimeMins(l.time)!
+          + (Number.isFinite(Number(l.durationMinutes)) && Number(l.durationMinutes) > 0
+            ? Math.min(720, Number(l.durationMinutes)) : 60)))
+    .sort((a, b) => {
+      const keyOf = (l: Lesson) => {
+        const t = normalizeTime(l.time);
+        const valid = /^([01]\d|2[0-3]):[0-5]\d$/.test(t);
+        return `${normalizeDateToISO(l.date)}T${valid ? t : '99:99'}`;
+      };
+      return keyOf(a).localeCompare(keyOf(b));
+    });
   return candidates[0] || null;
 }
 
@@ -580,15 +845,27 @@ export function buildProjectedSlotTombstones(
 ): Lesson[] {
   const slots = getGroupScheduleSlots(group);
   if (slots.length === 0) return [];
+  // Review23 round2: raw compare against a DD.MM.YYYY end date was true
+  // for ~73 years (3811 tombstones); normalize both ends, refuse
+  // invalid/reversed ranges, and cap the walk at 10 years.
+  const fromIso = normalizeDateToISO(fromDateStr);
+  const toIso = normalizeDateToISO(toDateStr);
+  if (!fromIso || !toIso || fromIso > toIso) return [];
   const tombstones: Lesson[] = [];
-  const cursor = parseLocalDate(fromDateStr);
+  const cursor = parseLocalDate(fromIso);
   cursor.setHours(12, 0, 0, 0);
-  while (!Number.isNaN(cursor.getTime()) && formatLocalDate(cursor) <= toDateStr) {
+  let guardDays = 0;
+  while (!Number.isNaN(cursor.getTime()) && formatLocalDate(cursor) <= toIso && guardDays++ <= 3660) {
     const dateStr = formatLocalDate(cursor);
     if (isDateMatchingGroupRecurrence(group.scheduleRecurrence, cursor)) {
+      const seenTombstoneIds = new Set(tombstones.map(t => t.id));
       for (const slot of slots) {
         if (getDayNumber(slot.day) !== cursor.getDay()) continue;
-        const sessionTime = slot.time || group.scheduleTime || '17:00';
+        const sessionTime = normalizeTime(slot.time || group.scheduleTime || '17:00') || slot.time || group.scheduleTime || '17:00';
+        if (validSlotTimeMins(sessionTime) === null) continue;
+        // Duplicate standing slots tombstone once (same deterministic id).
+        if (seenTombstoneIds.has(`l_auto_${group.id}_${dateStr}_${sessionTime.replace(':', '')}`)) continue;
+        seenTombstoneIds.add(`l_auto_${group.id}_${dateStr}_${sessionTime.replace(':', '')}`);
         tombstones.push({
           id: `l_auto_${group.id}_${dateStr}_${sessionTime.replace(':', '')}`,
           groupId: group.id,
@@ -596,16 +873,16 @@ export function buildProjectedSlotTombstones(
           title: `${group.name || ''} Lektion`,
           date: dateStr,
           time: sessionTime,
-          durationMinutes: group.lessonDurationMinutes || 60,
+          durationMinutes: countNum(group.lessonDurationMinutes) > 0 ? countNum(group.lessonDurationMinutes) : 60,
           type: group.type || 'online',
           grade: group.grade,
           sessionNumber: 1,
-          totalSessionsInPackage: group.sessionCount || 4,
+          totalSessionsInPackage: countNum(group.sessionCount) > 0 ? countNum(group.sessionCount) : 4,
           status: 'scheduled',
           paymentStatus: 'pending',
           amountDue: 0,
           amountPaid: 0,
-          scheduleRecurrence: group.scheduleRecurrence || 'weekly',
+          scheduleRecurrence: normalizeScheduleRecurrence(group.scheduleRecurrence) || 'weekly',
           isAutoGenerated: true,
           deleted: true,
         } as Lesson);
@@ -670,9 +947,9 @@ export function lessonCarriesTeacherData(lesson: any): boolean {
   if (!lesson || typeof lesson !== 'object') return true;
   const isDefaultStudentPaymentEntry = (entry: any): boolean => {
     if (!entry || typeof entry !== 'object') return !entry;
-    const status = entry.status ?? entry.paymentStatus;
-    if (status !== undefined && status !== 'pending' && status !== 'not_paid' && status !== 'due') return false;
-    if (Number(entry.amount || 0) > 0 || Number(entry.amountPaid || 0) > 0) return false;
+    const status = normToken(entry.status ?? entry.paymentStatus); // R34 Arabic
+    if (status && status !== 'pending' && status !== 'not_paid' && status !== 'due') return false;
+    if (moneyNum(entry.amount) > 0 || moneyNum(entry.amountPaid) > 0) return false; // R34 Arabic/boolean
     return Object.keys(entry).every((k) =>
       k === 'status' || k === 'paymentStatus' || k === 'amount' || k === 'amountPaid' || k === 'amountDue');
   };
@@ -681,10 +958,14 @@ export function lessonCarriesTeacherData(lesson: any): boolean {
       && Object.values(v).some((entry) => !isDefaultStudentPaymentEntry(entry)));
   const report = lesson.report;
   if (report && typeof report === 'object') {
-    if (report.paymentStatus === 'paid' || report.paymentStatus === 'exempted' || report.paymentStatus === 'partial') return true;
+    if (normToken(report.paymentStatus) === 'paid' || normToken(report.paymentStatus) === 'exempted' || normToken(report.paymentStatus) === 'partial') return true;
     if (report.homeworkStatus && report.homeworkStatus !== 'assigned') return true;
-    if (typeof report.amountPaid === 'number' && report.amountPaid > 0) return true;
-    if (typeof report.participationScore === 'number' && report.participationScore > 0) return true;
+    // Round12: string-recorded paid/score is teacher data too (the
+    // studentPayments entries above already read via Number);
+    // typeof guards let the sweep delete a paid/scored lesson.
+    const recordedPositive = (v: any) => moneyNum(v) > 0; // R34 Arabic money
+    if (recordedPositive(report.amountPaid)) return true;
+    if (recordedPositive(report.participationScore)) return true;
     const REPORT_DEFAULT_KEYS = new Set([
       'paymentStatus', 'homeworkStatus', 'amountPaid', 'participationScore',
       'savedAt', 'zoomMeetingLink', 'grainMeta',
@@ -725,8 +1006,8 @@ export function lessonCarriesTeacherData(lesson: any): boolean {
     return true;
   }
   if (lesson.offlinePaymentAction) return true;
-  if (lesson.paymentStatus === 'paid' || lesson.paymentStatus === 'exempted' || lesson.paymentStatus === 'partial') return true;
-  if (lesson.amountPaid && lesson.amountPaid > 0) return true;
+  if (normToken(lesson.paymentStatus) === 'paid' || normToken(lesson.paymentStatus) === 'exempted' || normToken(lesson.paymentStatus) === 'partial') return true;
+  if (moneyNum(lesson.amountPaid) > 0) return true; // R34 Arabic/boolean
   return false;
 }
 
@@ -748,7 +1029,7 @@ export function isPhantomLesson(
   students?: Student[] | null,
   groups?: Group[] | null,
 ): boolean {
-  if (!lesson || lesson.deleted || lesson.status !== 'scheduled') return false;
+  if (!lesson || isGoneRec(lesson) || normToken(lesson.status) !== 'scheduled') return false; // R31
   const unstarted =
     (!lesson.report ||
       (!lesson.report.attendanceStatus &&
@@ -756,28 +1037,28 @@ export function isPhantomLesson(
         !lesson.report.homeworkTitle &&
         lesson.report.quizScore === undefined)) &&
     (!lesson.studentPayments || Object.keys(lesson.studentPayments).length === 0) &&
-    (!lesson.amountPaid || lesson.amountPaid === 0);
+    moneyNum(lesson.amountPaid) === 0; // R31
   if (!unstarted) return false;
-  if (students && lesson.studentId) {
-    const st = students.find((s) => s && s.id === lesson.studentId);
-    if (st && (st.deleted || st.status === 'archived')) {
-      if (!lesson.groupId || lesson.groupId === 'quick_group') return true;
+  if (students && trimId(lesson.studentId)) {
+    const st = students.find((s) => s && trimId(s.id) === trimId(lesson.studentId));
+    if (st && isGoneRec(st)) { // R31
+      if (!trimId(lesson.groupId) || trimId(lesson.groupId) === 'quick_group') return true;
       // CROSS165-X1: archiveStudent clears the student's groupId but
       // the lesson keeps studentId+groupId — a 1:1 lesson inside its
       // own group escaped the quick_group test on every surface. It
       // is a phantom when no OTHER active student remains in the
       // group; a group lesson with active classmates stays real.
       const hasActiveClassmate = students.some(
-        (s) => s && s.id !== lesson.studentId && s.groupId === lesson.groupId && !s.deleted && s.status !== 'archived',
+        (s) => s && trimId(s.id) !== trimId(lesson.studentId) && trimId(s.groupId) === trimId(lesson.groupId) && !isGoneRec(s), // R31
       );
       if (!hasActiveClassmate) return true;
     }
   }
-  if (groups && lesson.groupId && lesson.groupId !== 'quick_group') {
-    const grp = groups.find((g) => g && g.id === lesson.groupId);
+  if (groups && trimId(lesson.groupId) && trimId(lesson.groupId) !== 'quick_group') {
+    const grp = groups.find((g) => g && trimId(g.id) === trimId(lesson.groupId));
     // Unknown group never hides a lesson (partial-list callers);
     // only a group known to be archived/deleted does.
-    if (grp && (grp.deleted || grp.status === 'archived')) return true;
+    if (grp && isGoneRec(grp)) return true; // R31
   }
   return false;
 }
@@ -800,11 +1081,11 @@ export function isReplaceableStaleAutoLesson(
   scheduleChangedAt?: number,
   options?: { explicitScheduleMove?: boolean }
 ): boolean {
-  if (!lesson || !lesson.isAutoGenerated) return false;
-  if (!lesson.deleted && lesson.status !== 'cancelled') return false;
+  if (!lesson || !boolishFlag(lesson.isAutoGenerated)) return false; // R31 'false' auto
+  if (!isGoneRec(lesson) && normToken(lesson.status) !== 'cancelled') return false; // R31
   if (lessonCarriesTeacherData(lesson)) return false;
   if (options?.explicitScheduleMove) return true;
-  const deletedAtMs = Number(lesson.updatedAt || 0);
+  const deletedAtMs = stampNum(lesson.updatedAt); // R31 stamp shapes
   return Boolean(scheduleChangedAt && scheduleChangedAt > deletedAtMs);
 }
 
@@ -820,8 +1101,8 @@ export function isReplaceableStaleAutoLesson(
  * the deleted row/trash entry until pull-refresh healed it.
  */
 export function isStandingSlotLesson(lesson: any, group: any): boolean {
-  if (!lesson || lesson.deleted || !group || group.deleted) return false;
-  if (!lesson.groupId || lesson.groupId !== group.id) return false;
+  if (!lesson || isGoneRec(lesson) || !group || isGoneRec(group)) return false; // R31
+  if (!trimId(lesson.groupId) || trimId(lesson.groupId) !== trimId(group.id)) return false;
   const dateStr = normalizeDateToISO(lesson.date) || '';
   if (!dateStr || !lesson.time) return false;
   const dayNum = parseLocalDate(dateStr).getDay();
@@ -852,16 +1133,19 @@ export function isSweepableStaleAutoLesson(
   group: any,
   todayStr: string
 ): boolean {
-  if (!lesson || lesson.deleted || !lesson.isAutoGenerated) return false;
-  if (lesson.status !== 'scheduled' || !lesson.groupId) return false;
-  if (!group || group.deleted || group.status === 'archived') return false;
+  if (!lesson || isGoneRec(lesson) || !boolishFlag(lesson.isAutoGenerated)) return false; // R31
+  if (normToken(lesson.status) !== 'scheduled' || !trimId(lesson.groupId)) return false;
+  if (!group || isGoneRec(group)) return false; // R31
   const dateStr = normalizeDateToISO(lesson.date) || '';
-  if (!dateStr || dateStr < todayStr) return false;
+  // Review23 round3: raw todayStr compare — a junk/variant today
+  // could judge a future lesson sweepable. Unknown today: never sweep.
+  const todayIso = normalizeDateToISO(todayStr) || '';
+  if (!dateStr || !todayIso || dateStr < todayIso) return false;
   if (lessonCarriesTeacherData(lesson)) return false;
   // Pass11-restored: explicit restore / pull-refresh heal wins over
   // the stale non-slot sweep, same as a manual makeup.
-  if ((lesson as any).restoredAt) return false;
-  if (Number(lesson.totalSessionsInPackage) === 1) return false; // one-off single lesson: never swept
+  if (goneStamp((lesson as any).restoredAt)) return false; // R31
+  if (countNum(lesson.totalSessionsInPackage) === 1) return false; // one-off single lesson: never swept R31
   const slots = getGroupScheduleSlots(group);
   if (slots.length === 0) return false;
   const dayNum = parseLocalDate(dateStr).getDay();
@@ -870,7 +1154,7 @@ export function isSweepableStaleAutoLesson(
   );
   if (matchesSlot) return false; // standing slot: parity never deletes it
   // Moved-lesson guard: deterministic id must embed THIS date/time.
-  const autoPrefix = `l_auto_${lesson.groupId}_${dateStr}_`;
+  const autoPrefix = `l_auto_${trimId(lesson.groupId)}_${dateStr}_`;
   if (typeof lesson.id !== 'string' || !lesson.id.startsWith(autoPrefix)) return false;
   const hhmm = lesson.id.slice(autoPrefix.length);
   if (!/^\d{3,4}$/.test(hhmm)) return false;
@@ -878,7 +1162,7 @@ export function isSweepableStaleAutoLesson(
   if (idTime !== normalizeTime(lesson.time)) return false;
   // Positive schedule-move evidence, after the row was written.
   const scheduleChangedAt = groupScheduleChangedAt(group);
-  const lessonWrittenAt = Number(lesson.updatedAt || lesson.createdAt || 0);
+  const lessonWrittenAt = stampNum(lesson.updatedAt) || stampNum(lesson.createdAt); // R31
   return Boolean(scheduleChangedAt && lessonWrittenAt && scheduleChangedAt > lessonWrittenAt);
 }
 
@@ -896,19 +1180,19 @@ export function getProjectedLessonsForRange(
   groupWeeklySessions?: GroupWeeklySession[],
   numberingBasisLessons?: Lesson[]
 ): Lesson[] {
-  const activeGroups = (groups || []).filter(g => !g.deleted && g.status !== 'archived');
-  const activeGroupIds = new Set(activeGroups.map(g => g.id));
-  const groupsById = new Map<string, Group>(activeGroups.map(g => [g.id, g]));
+  const activeGroups = (groups || []).filter(g => g && !isGoneRec(g)); // R31
+  const activeGroupIds = new Set(activeGroups.map(g => trimId(g.id)));
+  const groupsById = new Map<string, Group>(activeGroups.map(g => [trimId(g.id), g]));
 
   const explicit = (explicitLessons || []).filter(l => {
-    if (l.deleted) return false;
-    if (l.groupId && l.groupId !== 'quick_group' && !activeGroupIds.has(l.groupId)) return false;
+    if (!l || isGoneRec(l)) return false; // R31
+    if (trimId(l.groupId) && trimId(l.groupId) !== 'quick_group' && !activeGroupIds.has(trimId(l.groupId))) return false;
 
     // One-off/manual lessons are explicit teacher intent: never hide
     // them for alternating-week parity (Judy Fri 10:00 one-off).
     if (!l.isAutoGenerated) return true;
     // Filter out unstarted scheduled lessons that don't match the active group's alternating recurrence
-    if (l.groupId && l.status === 'scheduled') {
+    if (l.groupId && normToken(l.status) === 'scheduled') {
       const grp = groupsById.get(l.groupId);
       const effectiveRecurrence = (grp?.scheduleRecurrence && grp.scheduleRecurrence !== 'weekly')
         ? grp.scheduleRecurrence
@@ -917,7 +1201,7 @@ export function getProjectedLessonsForRange(
         const hasEngagement = Boolean(
           l.report?.attendanceStatus ||
           l.report?.teacherNotes ||
-          (l.amountPaid && l.amountPaid > 0) ||
+          moneyNum(l.amountPaid) > 0 ||
           (l.studentPayments && Object.keys(l.studentPayments).length > 0)
         );
         const lDateIso = normalizeDateToISO(l.date) || l.date;
@@ -943,10 +1227,10 @@ export function getProjectedLessonsForRange(
     ? [...(explicitLessons || []), ...numberingBasisLessons]
     : (explicitLessons || []);
   suppressionSource.forEach(l => {
-    if (l.groupId && l.date && l.time) {
-      const normDate = normalizeDateToISO(l.date) || l.date.trim();
-      const normTime = normalizeTime(l.time) || l.time.trim();
-      const key = `${l.groupId}_${normDate}_${normTime}`;
+    if (trimId(l.groupId) && l.date && l.time) {
+      const normDate = normalizeDateToISO(l.date) || String(l.date).trim();
+      const normTime = normalizeTime(l.time) || String(l.time).trim();
+      const key = `${trimId(l.groupId)}_${normDate}_${normTime}`;
       // Device bug 2026-12-18 belt-and-braces (cross-fix P2-1: the
       // ONE shared predicate, same as the generators): a deleted/
       // cancelled AUTO row with no teacher data whose deletion
@@ -956,30 +1240,30 @@ export function getProjectedLessonsForRange(
       // heal even before a live row materializes. A deliberate
       // deletion, or one followed only by a non-schedule group edit,
       // still suppresses.
-      const grpForTombstone = groupsById.get(l.groupId);
+      const grpForTombstone = groupsById.get(trimId(l.groupId));
       const isStaleTombstone = isReplaceableStaleAutoLesson(
         l, groupScheduleChangedAt(grpForTombstone));
       if (isStaleTombstone) {
         // fall through: no suppression, no explicit key
-      } else if (l.deleted) {
+      } else if (isGoneRec(l)) { // R31
         deletedKeys.add(key);
-      } else if (l.status === 'cancelled') {
+      } else if (normToken(l.status) === 'cancelled') {
         cancelledKeys.add(key);
         explicitKeys.add(key);
       } else {
-        const grp = groupsById.get(l.groupId);
+        const grp = groupsById.get(trimId(l.groupId));
         const effectiveRecurrence = (grp?.scheduleRecurrence && grp.scheduleRecurrence !== 'weekly')
           ? grp.scheduleRecurrence
           : (l.scheduleRecurrence || 'weekly');
         const hasEngagement = Boolean(
           l.report?.attendanceStatus ||
           l.report?.teacherNotes ||
-          (l.amountPaid && l.amountPaid > 0) ||
+          moneyNum(l.amountPaid) > 0 ||
           (l.studentPayments && Object.keys(l.studentPayments).length > 0)
         );
         if (
           effectiveRecurrence === 'weekly' ||
-          l.status !== 'scheduled' ||
+          normToken(l.status) !== 'scheduled' ||
           hasEngagement ||
           isDateMatchingGroupRecurrence(effectiveRecurrence, normDate)
         ) {
@@ -1002,8 +1286,15 @@ export function getProjectedLessonsForRange(
 
   const projected: Lesson[] = [];
 
-  const normalizedEndDateStr = normalizeDateToISO(endDateStr) || endDateStr;
+  let normalizedEndDateStr = normalizeDateToISO(endDateStr) || endDateStr;
   const startD = parseLocalDate(startDateStr);
+  // Team09: bound the projection walk (a corrupt/huge range froze the
+  // calendar projecting a century of lessons). Callers ask for at
+  // most a year; five years is generous headroom.
+  if (!Number.isNaN(startD.getTime())) {
+    const maxEnd = new Date(startD.getFullYear(), startD.getMonth(), startD.getDate() + 366 * 5);
+    if (normalizedEndDateStr > formatLocalDate(maxEnd)) normalizedEndDateStr = formatLocalDate(maxEnd);
+  }
   startD.setHours(12, 0, 0, 0);
   const endD = parseLocalDate(normalizedEndDateStr);
   endD.setHours(12, 0, 0, 0);
@@ -1045,7 +1336,7 @@ export function getProjectedLessonsForRange(
         return false;
       });
       const hasCompletedOnDate = onSlotLessons.some(
-        l => l.status === 'completed' || l.status === 'cancelled' || (l.report && l.report.attendanceStatus)
+        l => normToken(l.status) === 'completed' || normToken(l.status) === 'cancelled' || (l.report && l.report.attendanceStatus)
       );
 
       // If group already held / completed / cancelled its session on this date, do not project redundant unstarted sessions on the same date!
@@ -1055,17 +1346,20 @@ export function getProjectedLessonsForRange(
       }
 
       for (const slot of matchingSlots) {
-        const sessionTime = slot.time || group.scheduleTime || '17:00';
-        const normSessionTime = normalizeTime(sessionTime) || sessionTime.trim();
+        const sessionTime = normalizeTime(slot.time || group.scheduleTime || '17:00') || slot.time || group.scheduleTime || '17:00';
+        if (validSlotTimeMins(sessionTime) === null) continue;
+        const normSessionTime = sessionTime;
         const key = `${group.id}_${dateStr}_${normSessionTime}`;
 
         if (!explicitKeys.has(key) && !deletedKeys.has(key) && !cancelledKeys.has(key)) {
-          const isPerLesson = group.paymentCycle === 'per_lesson' || group.paymentModel === 'per_session';
-          const perSessionPrice = isPerLesson && group.pricePerSession
-            ? group.pricePerSession
+          const isPerLesson = normToken(group.paymentCycle) === 'per_lesson' || normToken(group.paymentModel) === 'per_session';
+          const perSessionPrice = isPerLesson && moneyNum(group.pricePerSession) > 0
+            ? moneyNum(group.pricePerSession)
             // Review 2026-12-15 P3-39: default bundle is 4 everywhere
             // else — dividing by 8 halved the projected price.
-            : Math.round((group.monthlyPackagePrice || 0) / (group.sessionCount || 4));
+            // Round21: boolean price/sessionCount is no price / no
+            // bundle — never a 1 EGP projected amountDue.
+            : Math.round(moneyNum(group.monthlyPackagePrice) / (countNum(group.sessionCount) > 0 ? countNum(group.sessionCount) : 4));
 
           const projectedWeekday = cursor.getDay();
           const resolvedSessionLink = Array.isArray(groupWeeklySessions)
@@ -1085,23 +1379,23 @@ export function getProjectedLessonsForRange(
             title: `${group.name} Lektion`,
             date: dateStr,
             time: sessionTime,
-            durationMinutes: group.lessonDurationMinutes || 60,
-            type: group.type,
+            durationMinutes: countNum(group.lessonDurationMinutes) > 0 ? countNum(group.lessonDurationMinutes) : 60,
+            type: (normToken(group.type) || group.type) as Lesson['type'],
             grade: group.grade,
             sessionNumber: 1,
-            totalSessionsInPackage: group.sessionCount || 4,
+            totalSessionsInPackage: countNum(group.sessionCount) > 0 ? countNum(group.sessionCount) : 4,
             status: 'scheduled',
-            paymentStatus: group.type === 'offline' ? undefined : 'pending',
+            paymentStatus: normToken(group.type) === 'offline' ? undefined : 'pending',
             amountDue: perSessionPrice,
             amountPaid: 0,
             meetingLink:
-              group.type === 'online'
+              normToken(group.type) === 'online'
                 ? Array.isArray(groupWeeklySessions)
                   ? resolvedSessionLink || undefined
                   : getGroupMeetingLink(group) || (isMeetGroup(group) ? undefined : defaultZoomLink)
                 : undefined,
-            locationAddress: group.type === 'offline' ? (group.address || 'Cairo Center') : undefined,
-            scheduleRecurrence: group.scheduleRecurrence || 'weekly',
+            locationAddress: normToken(group.type) === 'offline' ? (group.address || 'Cairo Center') : undefined,
+            scheduleRecurrence: normalizeScheduleRecurrence(group.scheduleRecurrence) || 'weekly',
             biweeklyWeek: getAlternatingWeek(cursor)
           } as Lesson);
         }
@@ -1114,31 +1408,34 @@ export function getProjectedLessonsForRange(
   // plus the live regenerated lesson, same deterministic l_auto id) must
   // resolve to the LIVE row regardless of order — first-wins kept the
   // cancelled twin and today's moved lesson vanished from home/calendar.
-  const liveRank = (l: Lesson) => (l.deleted ? 0 : l.status === 'cancelled' ? 1 : 2);
+  const liveRank = (l: Lesson) => (isGoneRec(l) ? 0 : normToken(l.status) === 'cancelled' ? 1 : 2); // R31
   const bestById = new Map<string, Lesson>();
-  for (const l of explicit) {
-    const prev = bestById.get(l.id);
+  explicit.forEach((l, idx) => {
+    // Review23 round6: id-less rows all keyed `undefined` and
+    // collapsed into one lesson across the whole range.
+    const key = trimId(l.id) ? `id:${trimId(l.id)}` : `noid:${idx}`;
+    const prev = bestById.get(key);
     if (!prev || liveRank(l) > liveRank(prev)
-      || (liveRank(l) === liveRank(prev) && Number(l.updatedAt || 0) > Number(prev.updatedAt || 0))) {
-      bestById.set(l.id, l);
+      || (liveRank(l) === liveRank(prev) && stampNum(l.updatedAt) > stampNum(prev.updatedAt))) { // R31
+      bestById.set(key, l);
     }
-  }
+  });
   const combined = [...bestById.values(), ...projected];
   const projectedIdSet = new Set(projected.map(p => p.id));
   const seenIds = new Set<string>();
-  const uniqueLessons: Lesson[] = [];
+  let uniqueLessons: Lesson[] = [];
   for (const l of combined) {
-    if (!seenIds.has(l.id)) {
-      seenIds.add(l.id);
+    if (!l.id || !seenIds.has(l.id)) {
+      if (l.id) seenIds.add(l.id);
       const grp = groupsById.get(l.groupId || '');
       const rec = (grp?.scheduleRecurrence && grp.scheduleRecurrence !== 'weekly')
         ? grp.scheduleRecurrence
         : (l.scheduleRecurrence || 'weekly');
       let effectiveMeetingLink = l.meetingLink;
       if (
-        (l.type === 'online' || grp?.type === 'online') &&
-        l.status !== 'completed' &&
-        l.status !== 'cancelled' &&
+        (normToken(l.type) === 'online' || normToken(grp?.type) === 'online') &&
+        normToken(l.status) !== 'completed' &&
+        normToken(l.status) !== 'cancelled' &&
         l.groupId
       ) {
         if (Array.isArray(groupWeeklySessions)) {
@@ -1157,6 +1454,12 @@ export function getProjectedLessonsForRange(
       }
       const nextLesson: Lesson = {
         ...l,
+        // Discovery 2026-12-21: explicit rows keep their stored format
+        // ("19.12.2026", "5:00 PM") — calendar day/week/month filters compare
+        // against ISO dates, so the lesson vanished from its own day.
+        // Normalize on the way out (stored record untouched).
+        date: normalizeDateToISO(l.date) || l.date,
+        time: normalizeTime(l.time) || l.time,
         scheduleRecurrence: rec,
         biweeklyWeek: l.biweeklyWeek || (l.date ? getAlternatingWeek(l.date) : undefined)
       };
@@ -1164,14 +1467,66 @@ export function getProjectedLessonsForRange(
         nextLesson.meetingLink = effectiveMeetingLink;
       } else if (
         Array.isArray(groupWeeklySessions) &&
-        (l.type === 'online' || grp?.type === 'online') &&
-        l.status !== 'completed' &&
-        l.status !== 'cancelled'
+        (normToken(l.type) === 'online' || normToken(grp?.type) === 'online') &&
+        normToken(l.status) !== 'completed' &&
+        normToken(l.status) !== 'cancelled'
       ) {
         delete nextLesson.meetingLink;
       }
       uniqueLessons.push(nextLesson);
     }
+  }
+
+  // Discovery A4 2026-12-21: same-slot explicit twins with DIFFERENT ids
+  // (sync duplicates, or a lesson re-created at a cancelled slot) both
+  // survived here, so Calendar day/week/month showed two cards for one
+  // slot while Home (getLessonsForDate) and dashboard range collapsed
+  // them to one. One group slot = one row, same winner rules as Home:
+  // explicit live beats cancelled, a synthetic projection never
+  // resurrects a cancelled slot, completed > in_progress >
+  // pending_action > scheduled. Quick/group-less lessons key by id —
+  // two quick lessons at the same time are two real lessons.
+  {
+    const statusRank = (l: Lesson) =>
+      normToken(l.status) === 'completed' ? 50
+        : normToken(l.status) === 'in_progress' ? 40
+          : normToken(l.status) === 'pending_action' ? 30
+            : normToken(l.status) === 'cancelled' ? 10 : 20;
+    const richness = (l: Lesson) =>
+      (l.report ? 2 : 0) + ((l.amountPaid || 0) > 0 ? 1 : 0)
+      + (l.studentPayments && Object.keys(l.studentPayments).length > 0 ? 1 : 0);
+    const slotWinner = (existing: Lesson, candidate: Lesson): Lesson => {
+      if ((normToken(existing.status) === 'cancelled') !== (normToken(candidate.status) === 'cancelled')) {
+        const live = normToken(existing.status) === 'cancelled' ? candidate : existing;
+        const cancelled = live === candidate ? existing : candidate;
+        return projectedIdSet.has(live.id) ? cancelled : live;
+      }
+      if (statusRank(candidate) !== statusRank(existing)) {
+        return statusRank(candidate) > statusRank(existing) ? candidate : existing;
+      }
+      if (richness(candidate) !== richness(existing)) {
+        return richness(candidate) > richness(existing) ? candidate : existing;
+      }
+      return Number(candidate.updatedAt || 0) > Number(existing.updatedAt || 0)
+        ? candidate : existing;
+    };
+    const bySlot = new Map<string, Lesson>();
+    const order: string[] = [];
+    for (const l of uniqueLessons) {
+      const key = l.groupId && l.groupId !== 'quick_group'
+        ? `${l.groupId}_${normalizeDateToISO(l.date) || l.date}_${normalizeTime(l.time) || l.time || '00:00'}`
+        : l.id
+          ? `id:${l.id}`
+          : `slot:${normalizeDateToISO(l.date) || l.date}_${normalizeTime(l.time) || l.time || '00:00'}_${l.studentId || l.studentName || ''}`;
+      const existing = bySlot.get(key);
+      if (!existing) {
+        bySlot.set(key, l);
+        order.push(key);
+      } else {
+        bySlot.set(key, slotWinner(existing, l));
+      }
+    }
+    uniqueLessons = order.map((key) => bySlot.get(key)!);
   }
 
   // Assign accurate sequential session numbers to newly projected lessons using the authoritative full basis
@@ -1181,13 +1536,13 @@ export function getProjectedLessonsForRange(
       : explicit;
     const basisById = new Map<string, Lesson>();
     for (const l of basisRaw) {
-      if (l && l.id && !l.deleted && l.status !== 'cancelled') {
-        basisById.set(l.id, l);
+      if (l && trimId(l.id) && !isGoneRec(l) && normToken(l.status) !== 'cancelled') { // R31
+        basisById.set(trimId(l.id), l);
       }
     }
     for (const l of uniqueLessons) {
-      if (l && l.id && !l.deleted && l.status !== 'cancelled' && !basisById.has(l.id)) {
-        basisById.set(l.id, l);
+      if (l && trimId(l.id) && !isGoneRec(l) && normToken(l.status) !== 'cancelled' && !basisById.has(trimId(l.id))) {
+        basisById.set(trimId(l.id), l);
       }
     }
     const allActiveBasis = Array.from(basisById.values());
@@ -1201,8 +1556,10 @@ export function getProjectedLessonsForRange(
       return t.trim();
     };
     const cmpChrono = (a: Partial<Lesson>, b: Partial<Lesson>) => {
-      const kA = `${(a.date || '').trim()}T${normalizeTimeLocal(a.time)}`;
-      const kB = `${(b.date || '').trim()}T${normalizeTimeLocal(b.time)}`;
+      // Review23 round2: basis rows keep stored formats (DD.MM.YYYY /
+      // 5:00 PM) — raw keys ordered projected numbering wrong.
+      const kA = `${normalizeDateToISO(a.date || '') || (a.date || '').trim()}T${normalizeTime(a.time) || normalizeTimeLocal(a.time)}`;
+      const kB = `${normalizeDateToISO(b.date || '') || (b.date || '').trim()}T${normalizeTime(b.time) || normalizeTimeLocal(b.time)}`;
       if (kA !== kB) return kA.localeCompare(kB);
       return String(a.id || '').localeCompare(String(b.id || ''));
     };
@@ -1210,30 +1567,29 @@ export function getProjectedLessonsForRange(
     const computedSessionById = new Map<string, { num: number; total: number }>();
     activeGroups.forEach(grp => {
       const isPerLesson = Boolean(
-        grp.paymentCycle === 'per_lesson' ||
-        grp.paymentModel === 'per_session' ||
-        (grp.sessionCount !== undefined && grp.sessionCount <= 1)
-      );
-      const total = isPerLesson ? 1 : (grp.sessionCount && grp.sessionCount > 1 ? grp.sessionCount : 4);
-      const grpNameLower = (grp.name || '').trim().toLowerCase();
+        normToken(grp.paymentCycle).replace(/[\s-]+/g, '_') === 'per_lesson' ||
+        normToken(grp.paymentModel).replace(/[\s-]+/g, '_') === 'per_session' ||
+        countNum(grp.sessionCount) === 1
+      ); // R31 variant cycle/count
+      const total = isPerLesson ? 1 : (countNum(grp.sessionCount) > 1 ? countNum(grp.sessionCount) : 4);
+      const grpNameLower = String(grp.name || '').trim().toLowerCase();
       const grpLessons = allActiveBasis
-        .filter(l => l.groupId === grp.id || (!l.groupId && grpNameLower && (l.groupName || '').trim().toLowerCase() === grpNameLower))
+        .filter(l => trimId(l.groupId) === trimId(grp.id) || (!trimId(l.groupId) && grpNameLower && String(l.groupName || '').trim().toLowerCase() === grpNameLower))
         .sort(cmpChrono);
       if (grpLessons.length === 0) return;
 
       const hasValidAnchor = Boolean(
         !isPerLesson &&
-        grp.cycleAnchorSessionNumber &&
-        grp.cycleAnchorSessionNumber >= 1 &&
+        countNum(grp.cycleAnchorSessionNumber) >= 1 &&
         (grp.cycleAnchorLessonId || grp.cycleAnchorDate)
-      );
+      ); // R31
       let anchorIndex = -1;
       const anchorSessionNum = hasValidAnchor
-        ? Math.min(total, Math.max(1, Math.floor(grp.cycleAnchorSessionNumber!)))
+        ? Math.min(total, Math.max(1, countNum(grp.cycleAnchorSessionNumber)))
         : 1;
       if (hasValidAnchor) {
         if (grp.cycleAnchorLessonId) {
-          anchorIndex = grpLessons.findIndex(l => l.id === grp.cycleAnchorLessonId);
+          anchorIndex = grpLessons.findIndex(l => trimId(l.id) === trimId(grp.cycleAnchorLessonId));
         }
         if (anchorIndex === -1 && grp.cycleAnchorDate) {
           const probe = { id: grp.cycleAnchorLessonId || '', date: grp.cycleAnchorDate, time: grp.cycleAnchorTime || '00:00' };
@@ -1241,7 +1597,7 @@ export function getProjectedLessonsForRange(
           anchorIndex = firstAtOrAfter === -1 ? grpLessons.length : firstAtOrAfter;
         }
       }
-      const startNum = Math.min(total, Math.max(1, grp.startingSessionNumber || 1));
+      const startNum = Math.min(total, Math.max(1, countNum(grp.startingSessionNumber) || 1)); // R31
 
       // Review 2026-12-15 P3-39: continue from the previous lesson's
       // STORED number. Index-based numbering duplicated a number
@@ -1250,13 +1606,12 @@ export function getProjectedLessonsForRange(
       // Deleted (non-cancelled) group lessons still occupy their
       // stored number — they are the gap that makes anchor+index
       // duplicate. Cancelled lessons free theirs, so they don't count.
-      const deletedGrpLessons = basisRaw.filter(l => l && l.deleted && l.status !== 'cancelled'
-        && (l.groupId === grp.id || (!l.groupId && grpNameLower && (l.groupName || '').trim().toLowerCase() === grpNameLower)));
+      const deletedGrpLessons = basisRaw.filter(l => l && isGoneRec(l) && normToken(l.status) !== 'cancelled' // R31
+        && (trimId(l.groupId) === trimId(grp.id) || (!trimId(l.groupId) && grpNameLower && String(l.groupName || '').trim().toLowerCase() === grpNameLower)));
       const anchorLesson = anchorIndex >= 0 && anchorIndex < grpLessons.length ? grpLessons[anchorIndex] : null;
       let prevStoredNum = 0;
       grpLessons.forEach((l, idx) => {
-        const stored = typeof l.sessionNumber === 'number' && Number.isFinite(l.sessionNumber)
-          ? Math.floor(l.sessionNumber) : 0;
+        const stored = countNum(l.sessionNumber); // R31 Arabic stored number
         if (!projectedIdSet.has(l.id)) {
           if (stored >= 1) prevStoredNum = (((stored - 1) % total) + total) % total + 1;
           return;

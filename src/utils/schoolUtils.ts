@@ -1,4 +1,42 @@
 import { SchoolSettings, SchoolPeriodSettings, SchoolPeriodRecord, TeacherProfile, CustomTimedSession } from '../types';
+import { normalizeDigits } from './phoneUtils';
+
+// R23R16: synced/imported supervision state in legacy spellings —
+// Arabic/Persian-digit day keys ('١'), period numbers ('٣') and
+// string booleans (active:'false') landed where no consumer looks
+// (backup restore learned these in R13-R15; the sync ingress here
+// never did).
+const DAY_NAME_TO_KEY: Record<string, string> = {
+  sun: '0', sunday: '0', so: '0', sonntag: '0', 'الأحد': '0', 'الاحد': '0',
+  mon: '1', monday: '1', mo: '1', montag: '1', 'الاثنين': '1', 'الإثنين': '1', 'الأثنين': '1',
+  tue: '2', tues: '2', tuesday: '2', di: '2', dienstag: '2', 'الثلاثاء': '2',
+  wed: '3', wednesday: '3', mi: '3', mittwoch: '3', 'الأربعاء': '3', 'الاربعاء': '3',
+  thu: '4', thur: '4', thurs: '4', thursday: '4', do: '4', donnerstag: '4', 'الخميس': '4',
+  fri: '5', friday: '5', fr: '5', freitag: '5', 'الجمعة': '5', 'الجمعه': '5',
+  sat: '6', saturday: '6', sa: '6', samstag: '6', 'السبت': '6',
+};
+const normDayKey = (v: unknown): string => {
+  const s = typeof v === 'number' && Number.isInteger(v) ? String(v)
+    : (typeof v === 'string' ? normalizeDigits(v.trim()) : '');
+  // R23R17: legacy Sunday=7 dropped from synced presence/schedule.
+  if (s === '7') return '0';
+  if (/^[0-6]$/.test(s)) return s;
+  // R23R19: name-keyed synced days ('Mon', 'Mon.', 'الجمعه', 'Di')
+  // were dropped whole at this ingress.
+  return DAY_NAME_TO_KEY[s.toLowerCase().replace(/\.$/, '')] || '';
+};
+const normPeriodNumber = (v: unknown): number => {
+  const n = typeof v === 'number' ? v
+    : (typeof v === 'string' && /[\u0660-\u0669\u06F0-\u06F9]/.test(v)
+      ? Number(normalizeDigits(v.trim())) : NaN);
+  return Number.isFinite(n) ? Math.max(0, Math.min(16, Math.round(n))) : 0;
+};
+const normBool = (v: unknown, fallback: boolean): boolean => {
+  if (typeof v === 'boolean') return v;
+  // R23R17: 'True' / ' FALSE ' variants.
+  const t = typeof v === 'string' ? v.trim().toLowerCase() : '';
+  return t === 'true' ? true : (t === 'false' ? false : fallback);
+};
 
 export const DEFAULT_SCHOOL_SETTINGS: SchoolSettings = {
   presence: {
@@ -42,29 +80,105 @@ export function getSchoolSettings(profile: TeacherProfile | null | undefined): S
     };
   }
   
-  const scheduleObj = { ...DEFAULT_SCHOOL_SETTINGS.schedule, ...profile.schoolSettings.schedule };
-  
+  // Review23 R6: a synced/imported profile with a non-object
+  // schedule (or non-array day rows) crashed getSchoolSettings on
+  // .map — every school screen reads settings through here.
+  const rawSchedule = profile.schoolSettings.schedule;
+  const scheduleObj: Record<string, any> = { ...DEFAULT_SCHOOL_SETTINGS.schedule };
+  if (rawSchedule && typeof rawSchedule === 'object' && !Array.isArray(rawSchedule)) {
+    for (const [rawKey, rows] of Object.entries(rawSchedule)
+      .sort(([a], [b]) => Number(normalizeDigits(b.trim()) === '7')
+        - Number(normalizeDigits(a.trim()) === '7'))) {
+      const dayKey = normDayKey(rawKey); // R23R16: Arabic-digit day keys
+      if (dayKey) scheduleObj[dayKey] = rows;
+    }
+  }
+
   // Ensure stable IDs and source metadata are present for each record
   const migratedSchedule: Record<string, SchoolPeriodRecord[]> = {};
   for (const dayKey of Object.keys(scheduleObj)) {
-    migratedSchedule[dayKey] = (scheduleObj[dayKey] || []).map(record => ({
-      ...record,
-      id: record.id || `school_${dayKey}_${record.periodNumber}`,
-      source: record.source || 'school_schedule'
-    }));
+    migratedSchedule[dayKey] = (Array.isArray(scheduleObj[dayKey])
+      ? scheduleObj[dayKey] : [])
+      // R23R8: a truthy non-object row ('junk') spread into
+      // {0:'j',1:'u',…} with a minted duplicate id.
+      .filter((record: any) => record && typeof record === 'object' && !Array.isArray(record))
+      .map((record: any) => {
+        // R23R16: Arabic-digit periodNumber ('٣') never matched the
+        // strict-equality period lookups.
+        const periodNumber = typeof record.periodNumber === 'number'
+          ? record.periodNumber : normPeriodNumber(record.periodNumber);
+        return {
+          ...record,
+          periodNumber,
+          id: record.id || `school_${dayKey}_${periodNumber}`,
+          source: record.source || 'school_schedule'
+        };
+      });
   }
+
+  // R23R8: corrupt non-object presence/periodSettings spread into
+  // index keys ({...'corrupt'}) and every school screen read garbage
+  // times/counts instead of the defaults.
+  const isPlainObj = (v: any) => !!v && typeof v === 'object' && !Array.isArray(v);
+  const rawPresence = isPlainObj(profile.schoolSettings.presence)
+    ? profile.schoolSettings.presence : {};
+  const presence: Record<string, any> = { ...DEFAULT_SCHOOL_SETTINGS.presence };
+  for (const [rawKey, day] of Object.entries(rawPresence)
+    .sort(([a], [b]) => Number(normalizeDigits(b.trim()) === '7')
+      - Number(normalizeDigits(a.trim()) === '7'))) {
+    const dayKey = normDayKey(rawKey); // R23R16
+    if (!dayKey || !isPlainObj(day)) continue;
+    presence[dayKey] = {
+      ...presence[dayKey], ...day,
+      // R23R16: active:'false' is a day off, not a working day.
+      active: normBool((day as any).active, presence[dayKey]?.active ?? false),
+    };
+  }
+  const rawPeriod: Record<string, any> = isPlainObj(profile.schoolSettings.periodSettings)
+    ? profile.schoolSettings.periodSettings : {};
+
+  // R23R18: a synced raw currentTerm ('٢' / 'T2' / 'semester 2')
+  // matched no term filter (backup restore canonicalizes via
+  // normalizeTermValue; the sync ingress never did).
+  const rawTerm = (profile.schoolSettings as any).currentTerm;
+  const termText = typeof rawTerm === 'string' ? normalizeDigits(rawTerm.trim()) : '';
+  const termWord = termText.match(/^(?:term|semester)\s+(one|two|three)$/i);
+  const currentTerm = /^[123]$/.test(termText) ? `Term ${termText}`
+    // R23R19: term-2 / term_2 / T-2 / term 02 / 02 / "Term Two".
+    : (/^(?:t|semester|term)[-_\s]*0?([123])$/i.test(termText)
+      ? `Term ${termText.match(/([123])$/)![1]}`
+      : (/^0([123])$/.test(termText) ? `Term ${termText[1]}`
+        : (termWord
+          ? `Term ${({ one: 1, two: 2, three: 3 } as Record<string, number>)[termWord[1].toLowerCase()]}`
+          : (/الثالث|التالت/.test(termText) ? 'Term 3'
+            : (/الثاني|التاني/.test(termText) ? 'Term 2'
+              : (/الأول|الاول/.test(termText) ? 'Term 1' : rawTerm))))));
 
   // Merge to ensure no missing keys
   return {
     ...profile.schoolSettings,
-    presence: { ...DEFAULT_SCHOOL_SETTINGS.presence, ...profile.schoolSettings.presence },
-    periodSettings: { 
-      ...DEFAULT_SCHOOL_SETTINGS.periodSettings, 
-      ...profile.schoolSettings.periodSettings,
-      customDurations: profile.schoolSettings.periodSettings?.customDurations || {}
+    ...(currentTerm !== undefined ? { currentTerm } : {}),
+    presence,
+    periodSettings: {
+      ...DEFAULT_SCHOOL_SETTINGS.periodSettings,
+      ...rawPeriod,
+      // R23R16: Arabic-digit custom-duration keys/values.
+      customDurations: isPlainObj(rawPeriod.customDurations)
+        ? Object.fromEntries(Object.entries(rawPeriod.customDurations)
+            .map(([k, v]: [string, any]) => [
+              normalizeDigits(k.trim()),
+              typeof v === 'string' && /[\u0660-\u0669\u06F0-\u06F9]/.test(v)
+                ? Number(normalizeDigits(v.trim())) : v,
+            ]))
+        : {}
     },
     schedule: migratedSchedule,
-    customTimedSessions: profile.schoolSettings.customTimedSessions || []
+    customTimedSessions: Array.isArray(profile.schoolSettings.customTimedSessions)
+      ? profile.schoolSettings.customTimedSessions
+          .filter((cs: any) => cs && typeof cs === 'object' && !Array.isArray(cs))
+          // R23R16: Arabic/numeric dayKey never matched day lookups.
+          .map((cs: any) => ({ ...cs, dayKey: normDayKey(cs.dayKey) || cs.dayKey }))
+      : []
   };
 }
 
@@ -73,9 +187,28 @@ export function getSchoolSettings(profile: TeacherProfile | null | undefined): S
  */
 export function parseTimeToMinutes(timeStr: string): number {
   if (!timeStr) return 0;
-  const parts = String(timeStr).split(':');
-  const hours = Math.max(0, Math.min(23, parseInt(parts[0], 10) || 0));
+  // R23R11: Arabic/Persian digits and AM/PM/ص/م markers parsed as
+  // midnight/morning — a synced custom session at '٢:٣٠ م' sorted and
+  // matched periods as 00:30. Same variants ICS export accepts.
+  const raw = String(timeStr).trim()
+    .replace(/[٠-٩]/g, (c) => String(c.charCodeAt(0) - 0x660))
+    .replace(/[۰-۹]/g, (c) => String(c.charCodeAt(0) - 0x6f0));
+  // R23R16: German dot notation ('7.30') parsed as 07:00.
+  const m = raw.match(/^(\d{1,2})[:.](\d{1,2})/);
+  const parts = m ? [m[1], m[2]] : raw.split(':');
+  let hours = Math.max(0, Math.min(23, parseInt(parts[0], 10) || 0));
   const minutes = Math.max(0, Math.min(59, parseInt(parts[1], 10) || 0));
+  // R23R17: German markers (nachmittags/abends/morgens/vormittags).
+  // R23R18: ظهراً/عصراً/ليلاً/فجراً and mittags/nachts too.
+  // R23R19: 'p.m' without the trailing dot, and Egyptian
+  // colloquial day-parts (المغرب/العشا/الضهر/الصبح/منتصف الليل).
+  const isMidnight = /منتصف الليل|نص الليل/.test(raw);
+  const isPm = !isMidnight && (/\bPM\b|\bp\.m\.?/i.test(raw) || /(?:^|[\s:\d])م(?=$|[\s.])/.test(raw) || /مساء|ظهر|ضهر|عصر|ليل|مغرب|عشا/.test(raw)
+    || /\b(nachmittags|abends|mittags|nachts)\b/i.test(raw));
+  const isAm = isMidnight || /\bAM\b|\ba\.m\.?/i.test(raw) || /(?:^|[\s:\d])ص(?=$|[\s.])/.test(raw) || /صباح|صبح|فجر/.test(raw)
+    || /\b(morgens|vormittags)\b/i.test(raw);
+  if (isPm && hours < 12) hours += 12;
+  if (isAm && hours === 12) hours = 0;
   return hours * 60 + minutes;
 }
 
@@ -106,16 +239,39 @@ export function calculatePeriodsTimings(periodSettings: SchoolPeriodSettings): C
   const { periodsCount = 7, firstPeriodStart = '08:00', defaultDuration = 45, customDurations = {} } = periodSettings;
   const list: CalculatedPeriod[] = [];
   
-  let currentMinutes = parseTimeToMinutes(firstPeriodStart || '08:00');
-  const fallbackDuration = Number(defaultDuration) > 0 ? Number(defaultDuration) : 45;
-  const count = Math.max(1, Math.min(16, Number(periodsCount) || 7));
-  
+  // R23R19: a junk / out-of-range start became midnight / 23:00
+  // instead of the 08:00 default.
+  const startText = typeof firstPeriodStart === 'string'
+    ? normalizeDigits(firstPeriodStart.trim()) : '';
+  const startMatch = startText.match(/^(\d{1,2})[:.](\d{1,2})/);
+  const startValid = !!startMatch && Number(startMatch[2]) <= 59
+    && (/(?:\b[ap]m\b|\b[ap]\.m\.?|مساء|ظهر|ضهر|عصر|ليل|مغرب|عشا|صباح|صبح|فجر)/i.test(startText)
+      ? Number(startMatch[1]) >= 1 && Number(startMatch[1]) <= 12
+      : Number(startMatch[1]) <= 23);
+  let currentMinutes = startValid ? parseTimeToMinutes(startText) : 8 * 60;
+  // R23R11: Infinity passed >0 and clamped to 240m periods; a
+  // fractional duration drifted every later period off whole minutes.
+  // R23R16: Arabic/Persian-digit count/duration spellings ('٩'/'٥٠')
+  // and custom-duration keys/values from a synced profile.
+  const numOf = (v: unknown): number => typeof v === 'string'
+    && /[\u0660-\u0669\u06F0-\u06F9]/.test(v)
+    ? Number(normalizeDigits(v.trim())) : Number(v as any);
+  const fallbackDuration = Number.isFinite(numOf(defaultDuration)) && numOf(defaultDuration) > 0
+    ? Math.max(1, Math.round(numOf(defaultDuration))) : 45; // R23R19: 0.4 -> 0m periods
+  const count = Math.max(1, Math.min(16, numOf(periodsCount) || 7));
+
   for (let i = 1; i <= count; i++) {
-    // Check both number and string keys (e.g., 1 and "1")
-    const rawVal = customDurations ? (customDurations[i] ?? (customDurations as any)[String(i)]) : undefined;
-    const parsedVal = rawVal !== undefined && rawVal !== null && !isNaN(Number(rawVal)) ? Number(rawVal) : null;
-    const isCustom = parsedVal !== null && parsedVal > 0;
-    const duration = Math.min(240, isCustom ? parsedVal : fallbackDuration); // clamp typo durations
+    // Check number, string and Arabic-digit keys (1, "1", "١")
+    const arabicKey = String(i).replace(/\d/g, (d) => String.fromCharCode(0x660 + Number(d)));
+    // R23R17: Persian-digit key ('۱') too — only Arabic was checked.
+    const persianKey = String(i).replace(/\d/g, (d) => String.fromCharCode(0x6f0 + Number(d)));
+    const rawVal = customDurations
+      ? (customDurations[i] ?? (customDurations as any)[String(i)]
+        ?? (customDurations as any)[arabicKey]
+        ?? (customDurations as any)[persianKey]) : undefined;
+    const parsedVal = rawVal !== undefined && rawVal !== null && !isNaN(numOf(rawVal)) ? numOf(rawVal) : null;
+    const isCustom = parsedVal !== null && Number.isFinite(parsedVal) && parsedVal > 0;
+    const duration = Math.max(1, Math.min(240, Math.round(isCustom && parsedVal !== null ? parsedVal : fallbackDuration))); // clamp typo durations; R23R19 min 1m
     
     const startTimeStr = formatMinutesToTime(currentMinutes);
     const endTimeStr = formatMinutesToTime(currentMinutes + duration);
@@ -227,8 +383,22 @@ export function getActiveSchoolDayKeys(
   settings?: { presence?: Record<string, { active?: boolean } | undefined> } | null
 ): string[] {
   const days = ['0', '1', '2', '3', '4', '5', '6'].filter(key => {
-    const presence = settings?.presence?.[key];
-    return presence ? !!presence.active : Number(key) <= 4;
+    // R23R16: Arabic-digit presence keys and active:'false' strings.
+    // R23R17: Persian-digit keys and legacy Sunday=7 too.
+    const arabicKey = String.fromCharCode(0x660 + Number(key));
+    const persianKey = String.fromCharCode(0x6f0 + Number(key));
+    const nameKeys = Object.keys(DAY_NAME_TO_KEY).filter((n) => DAY_NAME_TO_KEY[n] === key);
+    const presence = settings?.presence?.[key]
+      ?? (settings?.presence as any)?.[arabicKey]
+      ?? (settings?.presence as any)?.[persianKey]
+      // R23R19: name-keyed presence ('Mon') ignored.
+      ?? nameKeys.map((n) => (settings?.presence as any)?.[n]).find((v) => v !== undefined)
+      ?? (key === '0'
+        ? ((settings?.presence as any)?.['7']
+          ?? (settings?.presence as any)?.['٧']
+          ?? (settings?.presence as any)?.['۷'])
+        : undefined);
+    return presence ? normBool(presence.active, false) : Number(key) <= 4;
   });
   return days.length > 0 ? days : ['0', '1', '2', '3', '4'];
 }
@@ -239,8 +409,11 @@ export function getActiveSchoolDayKeys(
  * clipped bottom). Each offset shifts the same image up by one page.
  */
 export function pdfImageSliceOffsets(imageHeightMm: number, pageHeightMm: number): number[] {
-  if (!(imageHeightMm > 0) || !(pageHeightMm > 0)) return [0];
-  const pages = Math.max(1, Math.ceil((imageHeightMm - 0.5) / pageHeightMm));
+  // Review23 R6: Infinity height passed >0 and Array.from threw
+  // RangeError; cap pages at a sane export bound.
+  if (!Number.isFinite(imageHeightMm) || !Number.isFinite(pageHeightMm)
+    || imageHeightMm <= 0 || pageHeightMm <= 0) return [0];
+  const pages = Math.min(200, Math.max(1, Math.ceil((imageHeightMm - 0.5) / pageHeightMm)));
   return Array.from({ length: pages }, (_, i) => (i === 0 ? 0 : -i * pageHeightMm));
 }
 
@@ -259,7 +432,7 @@ export function getCustomSessionsForPeriod(
   if (!customSessions || customSessions.length === 0) return [];
 
   return customSessions.filter(cs => {
-    if (cs.dayKey !== dayKey) return false;
+    if ((normDayKey(cs.dayKey) || cs.dayKey) !== (normDayKey(dayKey) || dayKey)) return false; // R23R19 name dayKey
     if (!customSessionBelongsToTeacher(cs, teacherId, knownTeacherIds, hodIdentity)) return false;
     const matchedPeriod = findMatchingPeriodNumber(cs.startTime, cs.endTime, periods);
     return matchedPeriod === periodNumber;
@@ -280,7 +453,7 @@ export function getUnmatchedCustomSessions(
   if (!customSessions || customSessions.length === 0) return [];
 
   return customSessions.filter(cs => {
-    if (cs.dayKey !== dayKey) return false;
+    if ((normDayKey(cs.dayKey) || cs.dayKey) !== (normDayKey(dayKey) || dayKey)) return false; // R23R19 name dayKey
     if (!customSessionBelongsToTeacher(cs, teacherId, knownTeacherIds, hodIdentity)) return false;
     const matchedPeriod = findMatchingPeriodNumber(cs.startTime, cs.endTime, periods);
     return matchedPeriod === null;
@@ -348,7 +521,7 @@ export function getMergedDayScheduleItems(
 
   // 2. Add custom timed sessions for this day
   const filteredCustoms = (customSessions || []).filter(cs => {
-    if (cs.dayKey !== dayKey) return false;
+    if ((normDayKey(cs.dayKey) || cs.dayKey) !== (normDayKey(dayKey) || dayKey)) return false; // R23R19
     if (!customSessionBelongsToTeacher(cs, teacherId, knownTeacherIds, hodIdentity)) return false;
     return true;
   });
@@ -449,8 +622,38 @@ export function syncCustomSessionMirrors(
   return { schedule: nextSchedule, teacherSchedules: nextTeacherSchedules };
 }
 
-const isValidClockTime = (v: any): boolean =>
-  typeof v === 'string' && /^([01]?\d|2[0-3]):[0-5]\d$/.test(v.trim());
+// R23R16: legacy import times ('7:5', '٨:٠٠', '2:30 PM', German
+// '7.30') failed the strict HH:MM gate and dropped the row/mirror.
+// Normalize the variants backup restore already accepts (R11/R16);
+// genuinely invalid values (25:99) still fail.
+const normalizeClockTime = (v: any): string | undefined => {
+  if (typeof v !== 'string') return undefined;
+  const t = normalizeDigits(v.trim());
+  // R23R18: German + ظهراً/عصراً/ليلاً/فجراً markers (this parser
+  // never learned the R17 German ones either).
+  const m = t.match(/^(\d{1,2})[:.](\d{1,2})(?:\s*(?:Uhr\s*)?(AM|PM|A\.M\.?|P\.M\.?|بعد الضهر|بعد الظهر|منتصف الليل|نص الليل|صباحًا|صباحاً|صباحا|الصبح|مساءً|مساءاً|مساء|ظهراً|ظهرا|الضهر|عصراً|عصرا|ليلاً|ليلا|فجراً|فجرا|المغرب|مغرباً|العشاء|العشا|ص|م|nachmittags|abends|morgens|vormittags|mittags|nachts)?)?\.?$/i); // R23R19
+  if (!m) return undefined;
+  let hh = Number(m[1]);
+  const mm = Number(m[2]);
+  if (mm > 59) return undefined;
+  const marker = (m[3] || '').toLowerCase();
+  const isMidnight = marker.includes('منتصف الليل') || marker.includes('نص الليل');
+  const isPm = !isMidnight && (marker.startsWith('p') || marker === 'م' || marker.startsWith('مساء')
+    || marker.includes('ظهر') || marker.includes('ضهر') || marker.startsWith('عصر') || marker.startsWith('ليل')
+    || marker.includes('مغرب') || marker.includes('عشا')
+    || marker === 'nachmittags' || marker === 'abends'
+    || marker === 'mittags' || marker === 'nachts');
+  const isAm = isMidnight || marker.startsWith('a') || marker === 'ص' || marker.startsWith('صباح')
+    || marker.includes('صبح') || marker.startsWith('فجر')
+    || marker === 'morgens' || marker === 'vormittags';
+  if (isPm || isAm) {
+    if (hh < 1 || hh > 12) return undefined;
+    if (isPm && hh < 12) hh += 12;
+    if (isAm && hh === 12) hh = 0;
+  } else if (hh > 23) return undefined;
+  return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+};
+const isValidClockTime = (v: any): boolean => normalizeClockTime(v) !== undefined;
 
 /**
  * Cross-fix P3-6: whitelist + type-check imported row fields. The old
@@ -470,9 +673,11 @@ function sanitizeImportedScheduleRow(row: any, periodNumber: number, dayKey: str
   const sessionType = str(row.sessionType, 80); if (sessionType) clean.sessionType = sessionType;
   const teacherId = str(row.teacherId, 120); if (teacherId) clean.teacherId = teacherId;
   const teacherName = str(row.teacherName); if (teacherName) clean.teacherName = teacherName;
-  if (row.isCustomTime === true) clean.isCustomTime = true;
-  if (isValidClockTime(row.startTime)) clean.startTime = row.startTime.trim();
-  if (isValidClockTime(row.endTime)) clean.endTime = row.endTime.trim();
+  if (normBool(row.isCustomTime, false)) clean.isCustomTime = true; // R23R16 'true'
+  const startTime = normalizeClockTime(row.startTime);
+  if (startTime) clean.startTime = startTime;
+  const endTime = normalizeClockTime(row.endTime);
+  if (endTime) clean.endTime = endTime;
   return clean;
 }
 
@@ -495,20 +700,23 @@ export function sanitizeImportedTeacherSchedules(
   Object.entries(raw).forEach(([teacherId, rawSched]: [string, any]) => {
     if (!rawSched || typeof rawSched !== 'object' || Array.isArray(rawSched)) { dropped++; return; }
     const normDaySched: Record<string, any[]> = {};
-    Object.entries(rawSched).forEach(([dayKey, periods]: [string, any]) => {
-      if (!/^[0-6]$/.test(dayKey) || !Array.isArray(periods)) { dropped++; return; }
+    Object.entries(rawSched).forEach(([rawDayKey, periods]: [string, any]) => {
+      const dayKey = normDayKey(rawDayKey); // R23R16: Arabic-digit day keys
+      if (!dayKey || !Array.isArray(periods)) { dropped++; return; }
       const seen = new Set<number>();
       const rows: any[] = [];
       periods.forEach((row: any) => {
         if (!row || typeof row !== 'object' || Array.isArray(row)) { dropped++; return; }
-        const periodNumber = Math.floor(Number(row.periodNumber));
+        // R23R16: Arabic-digit periodNumber ('٣') dropped the row.
+        const periodNumber = Math.floor(typeof row.periodNumber === 'string'
+          ? Number(normalizeDigits(row.periodNumber.trim())) : Number(row.periodNumber));
         // Cross-fix P3-6: periodNumber:0 is the custom-session mirror
         // record syncCustomSessionMirrors writes — dropping it lost
         // every custom session on re-import. Keep 0 ONLY for
         // mirror-shaped rows (custom-time flag/source + valid times);
         // a bare 0 is still invalid. Mirrors dedupe by id, not period.
         const isCustomMirror = periodNumber === 0
-          && (row.isCustomTime === true || row.source === 'custom_timed_session')
+          && (normBool(row.isCustomTime, false) || row.source === 'custom_timed_session')
           && isValidClockTime(row.startTime) && isValidClockTime(row.endTime);
         if (!Number.isFinite(periodNumber) || periodNumber > maxPeriod
           || (periodNumber < 1 && !isCustomMirror)) { dropped++; return; }
@@ -518,9 +726,15 @@ export function sanitizeImportedTeacherSchedules(
         } else if (row.id && rows.some(r => r.id === row.id)) { dropped++; return; }
         rows.push(sanitizeImportedScheduleRow(row, periodNumber, dayKey));
       });
-      normDaySched[dayKey] = rows.sort((a, b) => (a.periodNumber || 99) - (b.periodNumber || 99));
+      normDaySched[dayKey] = [...(normDaySched[dayKey] || []), ...rows]
+        .sort((a, b) => (a.periodNumber || 99) - (b.periodNumber || 99));
     });
-    schedules[teacherId] = normDaySched;
+    // R23R8: schedules['__proto__'] = … sets the prototype instead
+    // of an own key — that teacher's imported schedule vanished
+    // (and the result object's prototype was replaced).
+    Object.defineProperty(schedules, teacherId, {
+      value: normDaySched, enumerable: true, writable: true, configurable: true,
+    });
   });
   return { schedules, dropped };
 }

@@ -214,6 +214,7 @@ export const GREETING_AND_POLITE_TERMS_LIST: string[] = [
 ];
 
 export function isGermanNumberWord(raw: string): boolean {
+  if (typeof raw !== 'string') return false;
   const clean = raw
     .toLowerCase()
     .replace(/^(der|die|das)\s+/i, '')
@@ -222,13 +223,20 @@ export function isGermanNumberWord(raw: string): boolean {
   if (!clean) return false;
   if (/^\d+$/.test(clean)) return true;
   if (GERMAN_NUMBER_WORDS_SET.has(clean)) return true;
-  if (/(zwanzig|dreißig|dreissig|vierzig|fünfzig|sechzig|siebzig|achtzig|neunzig|hundert|tausend|zehn)$/.test(clean)) {
+  // R23 R9: bare suffix matching classified 'Jahrhundert'/'Jahrtausend'
+  // (century/millennium nouns) as number words. Compounds only count
+  // with a numeric stem: einundzwanzig, zweihundert, dreitausend …
+  if (/^(ein|zwei|drei|vier|fünf|sechs|sieben|acht|neun)und(zwanzig|dreißig|dreissig|vierzig|fünfzig|sechzig|siebzig|achtzig|neunzig)$/.test(clean)) {
+    return true;
+  }
+  if (/^(ein|zwei|drei|vier|fünf|sechs|sieben|acht|neun)(hundert|tausend)$/.test(clean)) {
     return true;
   }
   return false;
 }
 
 export function isGreetingOrPoliteTerm(raw: string): boolean {
+  if (typeof raw !== 'string') return false;
   const clean = raw
     .toLowerCase()
     .replace(/[.?!,;:"']/g, '')

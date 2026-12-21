@@ -1,10 +1,114 @@
 import { Group, GradeLevel, Lesson, LessonReport, PaymentRecord, Student, StudentSessionPerformance } from '../types';
-import { formatLocalDate, normalizeDateToISO } from './timeUtils';
-import { isDateMatchingGroupRecurrence, lessonCarriesTeacherData } from './scheduleUtils';
+import { formatLocalDate, normalizeDateToISO, parseHumanNumber } from './timeUtils';
+import { isDateMatchingGroupRecurrence, lessonCarriesTeacherData, normalizeScheduleRecurrence } from './scheduleUtils';
 // Cross-fix P2-1: ONE stale-tombstone predicate + schedule-stamp
 // helper, defined in scheduleUtils (the projector's home) so
 // generation and projection can never disagree again.
 export { isReplaceableStaleAutoLesson, groupScheduleChangedAt, lessonCarriesTeacherData } from './scheduleUtils';
+
+// Round12: a session number / package total recorded as a string
+// ("3", legacy import/sync — paymentUtils already reads
+// Number(l.sessionNumber), sweep protection Number(total)===1) is
+// the same recorded count; typeof-number guards displayed it as
+// session 1, duplicated numbers, and rewrote a 1/1 makeup to x/4.
+// Booleans/objects are not counts. Returns floored >=1 value or 0.
+const recordedCount = (v: unknown): number => {
+  if (typeof v !== 'number' && typeof v !== 'string') return 0;
+  // R30: Arabic-digit counts ('٤') read as 0 through Number().
+  const n = Math.floor(parseHumanNumber(v));
+  return Number.isFinite(n) && n >= 1 ? n : 0;
+};
+
+// Review23 round14: stored status/type values arrive capitalised or
+// padded from sync/import ("Cancelled", " Paid ", "Offline").
+// isPendingStatus/stripAbsent already normalise them; the cycle,
+// duplicate, effective-paid and report surfaces below compared raw,
+// so a cancelled lesson kept its session number, a paid stamp
+// re-billed, and an offline lesson never auto-paid.
+// R33: Arabic recorded tokens are the same state (مدفوع paid,
+// معفي exempted, مكتملة completed, ملغاة cancelled — a مدفوع record
+// re-billed and a ملغاة lesson kept owing), and space/hyphen
+// spellings equal the underscored canonical (advance payment,
+// custom bundle, per-lesson, not yet).
+const AR_TOKEN33: Record<string, string> = {
+  'مدفوع': 'paid', 'مدفوعة': 'paid', 'تم_الدفع': 'paid',
+  'غير_مدفوع': 'not_paid', 'معفي': 'exempted', 'معفى': 'exempted', 'معفية': 'exempted',
+  'إعفاء': 'exemption', 'اعفاء': 'exemption', 'مقدم': 'advance_payment', 'دفع_مقدم': 'advance_payment',
+  'جزئي': 'partial', 'جزئيا': 'partial', 'معلق': 'pending', 'قيد_الانتظار': 'pending',
+  'لم_يحن_بعد': 'not_yet', 'ليس_بعد': 'not_yet',
+  'مكتملة': 'completed', 'مكتمل': 'completed', 'تمت': 'completed',
+  'ملغاة': 'cancelled', 'ملغية': 'cancelled', 'ملغي': 'cancelled',
+  'مجدولة': 'scheduled', 'مجدول': 'scheduled', 'قيد_التنفيذ': 'in_progress',
+  'حاضر': 'present', 'حاضرة': 'present', 'غائب': 'absent', 'غائبة': 'absent',
+  'متأخر': 'late', 'متأخرة': 'late', 'مؤرشف': 'archived', 'محذوف': 'deleted',
+  'نشط': 'active', 'نشطة': 'active',
+};
+const normToken = (v: unknown): string => {
+  if (typeof v !== 'string') return '';
+  const t = v.trim().toLowerCase().replace(/[\s-]+/g, '_');
+  return AR_TOKEN33[t] || t;
+};
+
+// R30: recorded-form readers for the dedupe / payment-collection /
+// effective-paid / grades-nudge surfaces below — grouped/Arabic
+// money read as 0 and boolean true as an invented 1 through
+// Number(), deleted:'false' (truthy) made a live lesson vanish /
+// never auto-pay, and padded/numeric ids duplicated rows.
+const recordedMoney = (v: unknown): number => {
+  const n = parseHumanNumber(v);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+};
+const flagTrue = (v: unknown): boolean =>
+  v === true || v === 1
+  || (typeof v === 'string' && ['true', 'yes', 'on', 'y', '1', 'نعم'].includes(v.trim().toLowerCase())); // R33 نعم
+const goneStamp = (v: unknown): boolean =>
+  (typeof v === 'number' && Number.isFinite(v) && v > 0)
+  || (typeof v === 'string' && v.trim() !== ''
+    && !['0', 'false', 'null', 'no', 'لا'].includes(v.trim().toLowerCase())); // R33 'no' stamp is no stamp
+// R31: the ONE gone-row predicate for every lesson surface below —
+// cycle numbering, overlap, scope, resequence, attendance, retain,
+// slots and billable filters still read raw .deleted, so a live
+// deleted:'false' lesson lost its number/conflict/attendance while
+// isDeleted/deletedAt/archived-flag tombstones kept theirs.
+export const isGoneLessonRow = (l: any): boolean => !!l && (
+  flagTrue(l.deleted) || flagTrue(l.isDeleted)
+  || flagTrue(l.archived) || flagTrue(l.isArchived)
+  || ['deleted', 'archived', 'محذوف', 'مؤرشف'].includes(normToken(l.status))
+  || goneStamp(l.deletedAt) || goneStamp(l.archivedAt));
+// Same recorded forms for groups/students/payments (archived =
+// does not exist; deleted:'false' is live).
+export const isGoneEntityRow = (e: any): boolean => isGoneLessonRow(e);
+// Recorded timestamp: ms number, numeric/Arabic-digit string,
+// seconds-epoch, Firestore {seconds}, or ISO string. Small values
+// (< 1e9) stay as-is (legacy/test stamps); booleans are no stamp.
+export const recordedStamp = (v: unknown): number => {
+  let n = NaN;
+  if (typeof v === 'number') n = v;
+  else if (typeof v === 'string' && v.trim()) {
+    const parsed = parseHumanNumber(v);
+    n = Number.isFinite(parsed) && /^[\d\s.,+\-٠-٩۰-۹]+$/.test(v.trim()) ? parsed : Date.parse(v);
+  } else if (v && typeof v === 'object') {
+    const sec = (v as any).seconds ?? (v as any)._seconds;
+    if (typeof sec === 'number' || typeof sec === 'string') n = parseHumanNumber(sec);
+    if (!Number.isFinite(n)) return 0;
+    n = n >= 1e9 && n < 1e11 ? n * 1000 : Math.max(0, n);
+  }
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  const ms = n >= 1e9 && n < 1e11 ? n * 1000 : n;
+  // R33: a far-future stamp (clock poison / year-2999 sync echo) won
+  // every dedupe forever and propagated as survivor.updatedAt, so a
+  // real correction could never land. Beyond a day of clock skew it
+  // is untrusted — no stamp. Small legacy stamps stay as-is.
+  return ms > Date.now() + 86400000 ? 0 : ms;
+};
+const trimId = (v: unknown): string => typeof v === 'string' ? v.trim()
+  : (typeof v === 'number' && Number.isFinite(v) ? String(v) : '');
+const entryForStudent = (map: any, studentId: string): any => {
+  if (!map || typeof map !== 'object') return undefined;
+  if (map[studentId] !== undefined) return map[studentId];
+  const key = Object.keys(map).find((k) => k.trim() === trimId(studentId));
+  return key ? map[key] : undefined;
+};
 
 export interface GroupCycleInfo {
   sessionCount: number;
@@ -71,9 +175,16 @@ export function withDefaultSkillScores(
   perf: StudentSessionPerformance
 ): StudentSessionPerformance {
   const filled: StudentSessionPerformance = { ...perf };
-  const defaultScore = LEVEL_DEFAULT_SKILL_SCORE[String(perf.level || '')] ?? 10;
+  // Review23 round13: a capitalised level missed its band (flat 10),
+  // a NaN score counted as rated, and an empty legacy value blocked
+  // the default — the skill stayed unrated in the parent report.
+  const defaultScore = LEVEL_DEFAULT_SKILL_SCORE[String(perf.level || '').trim().toLowerCase()] ?? 10;
   for (const [key, scoreKey] of SKILL_SCORE_PAIRS) {
-    if (typeof (filled as any)[scoreKey] !== 'number' && typeof (filled as any)[key] !== 'string') {
+    const score = (filled as any)[scoreKey];
+    const legacy = (filled as any)[key];
+    const hasScore = typeof score === 'number' && Number.isFinite(score);
+    const hasLegacy = typeof legacy === 'string' && legacy.trim() !== '';
+    if (!hasScore && !hasLegacy) {
       (filled as any)[scoreKey] = defaultScore;
     }
   }
@@ -91,7 +202,7 @@ export function withLevelSkillScores(
   perf: StudentSessionPerformance
 ): StudentSessionPerformance {
   const filled: StudentSessionPerformance = { ...perf };
-  const score = LEVEL_DEFAULT_SKILL_SCORE[String(perf.level || '')] ?? 10;
+  const score = LEVEL_DEFAULT_SKILL_SCORE[String(perf.level || '').trim().toLowerCase()] ?? 10;
   for (const [key, scoreKey] of SKILL_SCORE_PAIRS) {
     (filled as any)[scoreKey] = score;
     delete (filled as any)[key];
@@ -104,13 +215,13 @@ export function withLevelSkillScores(
  */
 export function isGroupPerLesson(group?: Partial<Group> | null): boolean {
   if (!group) return false;
-  const gName = (group.name || '').toLowerCase();
-  const gNotes = ((group as any).notes || '').toLowerCase();
-  const pCycle = String(group.paymentCycle || '').toLowerCase();
-  const pModel = String(group.paymentModel || '').toLowerCase();
-  const pType = String((group as any).paymentType || (group as any).payment_type || '').toLowerCase();
-  const bType = String((group as any).billingType || (group as any).billingModel || '').toLowerCase();
-  const pPlan = String((group as any).paymentPlan || (group as any).payment_plan || '').toLowerCase();
+  const gName = (group.name || '').trim().toLowerCase(); // round19
+  const gNotes = ((group as any).notes || '').trim().toLowerCase();
+  const pCycle = String(group.paymentCycle || '').trim().toLowerCase();
+  const pModel = String(group.paymentModel || '').trim().toLowerCase();
+  const pType = String((group as any).paymentType || (group as any).payment_type || '').trim().toLowerCase();
+  const bType = String((group as any).billingType || (group as any).billingModel || '').trim().toLowerCase();
+  const pPlan = String((group as any).paymentPlan || (group as any).payment_plan || '').trim().toLowerCase();
   // paymentCycle is the primary field the group form edits; paymentModel
   // is a derived mirror that can be stale/inherited ('package' left over
   // after switching to per-lesson). An explicit per-lesson paymentCycle
@@ -167,11 +278,17 @@ export function resolveDefaultGrade(
   groups: Array<{ grade?: GradeLevel | string } | null | undefined>,
   profileDefaultGrade?: GradeLevel | string | null
 ): GradeLevel {
-  if (profileDefaultGrade) return profileDefaultGrade as GradeLevel;
+  // Review23 round13: a blank profile grade and archived/deleted
+  // groups (classes that no longer exist) set the default grade
+  // over the teacher's live classes.
+  const profileGrade = typeof profileDefaultGrade === 'string'
+    ? profileDefaultGrade.trim() : profileDefaultGrade;
+  if (profileGrade) return profileGrade as GradeLevel;
   const counts = new Map<string, number>();
   let firstGrade: string | null = null;
   for (const g of groups || []) {
-    const grade = g?.grade;
+    if (!g || isGoneEntityRow(g)) continue; // R31 variant tombstone/archived
+    const grade = typeof g.grade === 'string' ? g.grade.trim() : g.grade;
     if (!grade) continue;
     if (!firstGrade) firstGrade = grade;
     counts.set(grade, (counts.get(grade) || 0) + 1);
@@ -218,23 +335,21 @@ export const compareLessonsChronologically = (
 ): number => {
   // Fix165-L: stored dates may be DD.MM.YYYY / zoned ISO — normalize
   // before comparing (raw string order put 02.01 after 10.12 etc.).
-  const dateA = normalizeDateToISO((a.date || '').trim()) || (a.date || '').trim();
-  const dateB = normalizeDateToISO((b.date || '').trim()) || (b.date || '').trim();
+  const dateA = normalizeDateToISO(String(a.date || '').trim()) || String(a.date || '').trim();
+  const dateB = normalizeDateToISO(String(b.date || '').trim()) || String(b.date || '').trim();
   const timeA = `${dateA}T${normalizeTime(a.time) || '00:00'}`;
   const timeB = `${dateB}T${normalizeTime(b.time) || '00:00'}`;
   if (timeA !== timeB) {
     return timeA.localeCompare(timeB);
   }
 
-  const rawCreatedA = (a as any).createdAt;
-  const rawCreatedB = (b as any).createdAt;
-  const createdA = typeof rawCreatedA === 'number' ? rawCreatedA : (rawCreatedA ? Date.parse(String(rawCreatedA)) : NaN);
-  const createdB = typeof rawCreatedB === 'number' ? rawCreatedB : (rawCreatedB ? Date.parse(String(rawCreatedB)) : NaN);
-  if (!Number.isNaN(createdA) && !Number.isNaN(createdB) && createdA !== createdB) {
+  const createdA = recordedStamp((a as any).createdAt);
+  const createdB = recordedStamp((b as any).createdAt);
+  if (createdA > 0 && createdB > 0 && createdA !== createdB) {
     return createdA - createdB;
   }
 
-  return String(a.id || '').localeCompare(String(b.id || ''));
+  return trimId(a.id).localeCompare(trimId(b.id));
 };
 
 export const doesLessonMatchScope = (
@@ -242,40 +357,40 @@ export const doesLessonMatchScope = (
   targetLesson: Partial<Lesson>,
   options?: LessonCycleOptions
 ): boolean => {
-  const targetGroupId = (targetLesson.groupId || options?.group?.id || '').trim();
-  const targetGroupName = (options?.group?.name || targetLesson.groupName || '').trim().toLowerCase();
-  const targetStudentId = (targetLesson.studentId || options?.student?.id || '').trim();
+  const targetGroupId = trimId(targetLesson.groupId) || trimId(options?.group?.id);
+  const targetGroupName = String(options?.group?.name || targetLesson.groupName || '').trim().toLowerCase();
+  const targetStudentId = trimId(targetLesson.studentId) || trimId(options?.student?.id);
   const rawTargetStudentName = targetLesson.studentName || (targetLesson as any).quickStudentName || options?.student?.name;
   const targetStudentName = rawTargetStudentName ? normalizeName(rawTargetStudentName) : '';
 
   if (targetGroupId) {
-    if ((candidate.groupId || '').trim() === targetGroupId) return true;
-    if (!candidate.groupId && targetGroupName) {
-      const cGroupName = (candidate.groupName || '').trim().toLowerCase();
+    if (trimId(candidate.groupId) === targetGroupId) return true;
+    if (!trimId(candidate.groupId) && targetGroupName) {
+      const cGroupName = String(candidate.groupName || '').trim().toLowerCase();
       if (cGroupName && cGroupName === targetGroupName) return true;
     }
     return false;
   }
 
   if (targetGroupName) {
-    const cGroupName = (candidate.groupName || '').trim().toLowerCase();
+    const cGroupName = String(candidate.groupName || '').trim().toLowerCase();
     if (cGroupName && cGroupName === targetGroupName) return true;
   }
 
   // Individual / private student scope (no group)
   if (targetStudentId) {
-    if (!candidate.groupId && (candidate.studentId || '').trim() === targetStudentId) {
+    if (!trimId(candidate.groupId) && trimId(candidate.studentId) === targetStudentId) {
       return true;
     }
-    if (options?.students && candidate.groupId) {
-      const st = options.students.find(s => s.id === targetStudentId);
-      if (st?.groupId && st.groupId === candidate.groupId) {
+    if (options?.students && trimId(candidate.groupId)) {
+      const st = options.students.find(s => trimId(s.id) === targetStudentId);
+      if (st?.groupId && trimId(st.groupId) === trimId(candidate.groupId)) {
         return true;
       }
     }
   }
 
-  if (targetStudentName && !candidate.groupId) {
+  if (targetStudentName && !trimId(candidate.groupId)) {
     const cName = normalizeName(candidate.studentName || (candidate as any).quickStudentName);
     if (cName && (cName === targetStudentName || cName.includes(targetStudentName) || targetStudentName.includes(cName))) {
       return true;
@@ -298,18 +413,18 @@ export const resolveLessonCycleNumber = (
 ): LessonCycleResolution => {
   const isPerLesson = Boolean(
     isGroupPerLesson(options?.group) ||
-    (!options?.group && options?.student && (options.student.paymentPlan === 'per_lesson' || options.student.bundleSize === 1)) ||
-    (!options?.group && !options?.student && lesson?.totalSessionsInPackage === 1)
+    (!options?.group && options?.student && (normToken(options.student.paymentPlan) === 'per_lesson' /* round19 */ || recordedCount(options.student.bundleSize) === 1)) ||
+    (!options?.group && !options?.student && recordedCount(lesson?.totalSessionsInPackage) === 1)
   );
 
   const totalCycleSessions = isPerLesson
     ? 1
-    : (options?.group?.sessionCount && options.group.sessionCount > 1)
-      ? options.group.sessionCount
-      : (options?.student?.bundleSize && options.student.bundleSize > 1)
-        ? options.student.bundleSize
-        : (lesson?.totalSessionsInPackage && lesson.totalSessionsInPackage > 1)
-          ? lesson.totalSessionsInPackage
+    : recordedCount(options?.group?.sessionCount) > 1
+      ? recordedCount(options?.group?.sessionCount)
+      : recordedCount(options?.student?.bundleSize) > 1
+        ? recordedCount(options?.student?.bundleSize)
+        : recordedCount(lesson?.totalSessionsInPackage) > 1
+          ? recordedCount(lesson?.totalSessionsInPackage)
           : 4;
 
   if (!lesson) {
@@ -323,7 +438,7 @@ export const resolveLessonCycleNumber = (
     };
   }
 
-  const isExcluded = Boolean(lesson.deleted || lesson.status === 'cancelled');
+  const isExcluded = Boolean(isGoneLessonRow(lesson) || normToken(lesson.status) === 'cancelled'); // R31
 
   if (isPerLesson) {
     return {
@@ -349,7 +464,7 @@ export const resolveLessonCycleNumber = (
 
   const startingSessionNumber = Math.min(
     totalCycleSessions,
-    Math.max(1, options?.group?.startingSessionNumber || 1)
+    Math.max(1, recordedCount(options?.group?.startingSessionNumber) || 1)
   );
 
   const safeAllLessons = Array.isArray(allLessons) ? allLessons : [];
@@ -357,8 +472,8 @@ export const resolveLessonCycleNumber = (
 
   // Fallback only when no lesson collection was supplied at all (e.g. isolated preview with empty array)
   if (scopeLessons.length === 0 && safeAllLessons.length === 0) {
-    const fallbackNum = (typeof lesson.sessionNumber === 'number' && lesson.sessionNumber >= 1)
-      ? (((lesson.sessionNumber - 1) % totalCycleSessions) + 1)
+    const fallbackNum = recordedCount(lesson.sessionNumber) >= 1
+      ? (((recordedCount(lesson.sessionNumber) - 1) % totalCycleSessions) + 1)
       : startingSessionNumber;
     return {
       sessionNumber: fallbackNum,
@@ -370,11 +485,11 @@ export const resolveLessonCycleNumber = (
     };
   }
 
-  const activeScopeLessons = scopeLessons.filter(l => !l.deleted && l.status !== 'cancelled');
+  const activeScopeLessons = scopeLessons.filter(l => !isGoneLessonRow(l) && normToken(l.status) !== 'cancelled'); // R31
 
   // Ensure the target lesson is represented in the chronological list even if it's an unsaved draft/probe
   const hasTargetInList = Boolean(
-    lesson.id && activeScopeLessons.some(l => l.id === lesson.id)
+    trimId(lesson.id) && activeScopeLessons.some(l => trimId(l.id) === trimId(lesson.id))
   );
   const chronologicalList: Array<Partial<Lesson>> = hasTargetInList
     ? [...activeScopeLessons]
@@ -383,8 +498,8 @@ export const resolveLessonCycleNumber = (
   chronologicalList.sort(compareLessonsChronologically);
 
   let sequenceIndex = -1;
-  if (lesson.id) {
-    sequenceIndex = chronologicalList.findIndex(l => l.id === lesson.id);
+  if (trimId(lesson.id)) {
+    sequenceIndex = chronologicalList.findIndex(l => trimId(l.id) === trimId(lesson.id));
   }
   if (sequenceIndex === -1) {
     sequenceIndex = chronologicalList.findIndex(l => l === lesson);
@@ -394,9 +509,8 @@ export const resolveLessonCycleNumber = (
   }
 
   const hasValidAnchor = Boolean(
-    options?.group?.cycleAnchorSessionNumber &&
-    options.group.cycleAnchorSessionNumber >= 1 &&
-    (options.group.cycleAnchorLessonId || options.group.cycleAnchorDate)
+    recordedCount(options?.group?.cycleAnchorSessionNumber) >= 1 &&
+    (options?.group?.cycleAnchorLessonId || options?.group?.cycleAnchorDate)
   );
 
   let sessionNumber: number;
@@ -405,7 +519,7 @@ export const resolveLessonCycleNumber = (
   if (hasValidAnchor && options?.group) {
     const anchorSessionNum = Math.min(
       totalCycleSessions,
-      Math.max(1, Math.floor(options.group.cycleAnchorSessionNumber!))
+      Math.max(1, recordedCount(options.group.cycleAnchorSessionNumber))
     );
     let anchorIndex = -1;
     if (options.group.cycleAnchorLessonId) {
@@ -541,20 +655,20 @@ export const buildPreservedAnchorFieldsForBareStartingChange = (args: {
   students?: LessonCycleOptions['students'];
 }): ReturnType<typeof buildGroupCycleAnchorFields> | null => {
   const { group, lessons, todayStr, students } = args;
-  if (!group?.id || isGroupPerLesson(group) || (group.sessionCount ?? 0) <= 1) {
+  if (!group?.id || isGroupPerLesson(group) || recordedCount(group.sessionCount) <= 1) { // round21: string count reads, boolean is no cycle
     return null;
   }
 
   const groupName = (group.name || '').trim().toLowerCase();
   const nearestUpcomingLesson = (lessons || [])
     .filter((lesson) => {
-      if (!lesson || lesson.deleted || lesson.status !== 'scheduled') return false;
-      const belongsToGroup = lesson.groupId === group.id ||
-        (!lesson.groupId && Boolean(groupName) &&
-          (lesson.groupName || '').trim().toLowerCase() === groupName);
+      if (!lesson || isGoneLessonRow(lesson) || normToken(lesson.status) !== 'scheduled') return false; // R31
+      const belongsToGroup = trimId(lesson.groupId) === trimId(group.id) ||
+        (!trimId(lesson.groupId) && Boolean(groupName) &&
+          String(lesson.groupName || '').trim().toLowerCase() === groupName);
       if (!belongsToGroup) return false;
       const lessonDate = normalizeDateToISO(lesson.date) || lesson.date || '';
-      return lessonDate >= todayStr;
+      return lessonDate >= (normalizeDateToISO(todayStr) || todayStr); // round21 variant today
     })
     .sort(compareLessonsChronologically)[0];
 
@@ -603,7 +717,7 @@ export const getGroupCycleInfo = (
       : language === 'de' 
         ? 'Pro Sitzung' 
         : 'Per Session';
-    const totalCompleted = (lessons || []).filter(l => l.groupId === group.id && !l.deleted && l.status === 'completed').length;
+    const totalCompleted = (lessons || []).filter(l => l && trimId(l.groupId) === trimId(group.id) && !isGoneLessonRow(l) && normToken(l.status) === 'completed').length; // R31
     return {
       sessionCount: 1,
       currentSessionNumber: 1,
@@ -616,19 +730,19 @@ export const getGroupCycleInfo = (
     };
   }
 
-  const sessionCount = (group.sessionCount && group.sessionCount > 1) ? group.sessionCount : 4;
+  const sessionCount = recordedCount(group.sessionCount) > 1 ? recordedCount(group.sessionCount) : 4;
   const startingSessionNumber = Math.min(
     sessionCount,
-    Math.max(1, group.startingSessionNumber || 1)
+    Math.max(1, recordedCount(group.startingSessionNumber) || 1)
   );
 
   const groupLessons = (lessons || [])
-    .filter(l => (l.groupId === group.id || (!l.groupId && group.name && l.groupName && l.groupName.trim().toLowerCase() === group.name.trim().toLowerCase())) && !l.deleted && l.status !== 'cancelled')
+    .filter(l => l && (trimId(l.groupId) === trimId(group.id) || (!trimId(l.groupId) && group.name && typeof l.groupName === 'string' && l.groupName.trim().toLowerCase() === group.name.trim().toLowerCase())) && !isGoneLessonRow(l) && normToken(l.status) !== 'cancelled') // R31
     .sort(compareLessonsChronologically);
 
-  const completedLessons = groupLessons.filter(l => l.status === 'completed');
-  const inProgressLesson = groupLessons.find(l => l.status === 'in_progress');
-  const upcomingScheduled = groupLessons.filter(l => l.status === 'scheduled');
+  const completedLessons = groupLessons.filter(l => normToken(l.status) === 'completed');
+  const inProgressLesson = groupLessons.find(l => normToken(l.status) === 'in_progress');
+  const upcomingScheduled = groupLessons.filter(l => normToken(l.status) === 'scheduled');
 
   // UNIFIED numbering (2026-12-11): the header shows the STORED number of the
   // relevant lesson, not a recomputation — so it can never disagree with the
@@ -638,8 +752,8 @@ export const getGroupCycleInfo = (
   // current one; the cycle number comes from the anchor-aware
   // resolution of the relevant lesson, not a completed-count formula
   // that ignores a manual re-anchor.
-  let currentSessionNumber = (group.cycleAnchorSessionNumber && group.cycleAnchorSessionNumber >= 1)
-    ? Math.min(sessionCount, Math.floor(group.cycleAnchorSessionNumber))
+  let currentSessionNumber = recordedCount(group.cycleAnchorSessionNumber) >= 1
+    ? Math.min(sessionCount, recordedCount(group.cycleAnchorSessionNumber))
     : startingSessionNumber;
   let cycleNumber = Math.floor(((startingSessionNumber - 1) + completedLessons.length) / sessionCount) + 1;
   const relevantLesson = inProgressLesson || upcomingScheduled[0]
@@ -684,7 +798,11 @@ export const getGroupCycleInfo = (
 };
 
 export const isPendingStatus = (status: string) => {
-  return status !== 'completed' && status !== 'cancelled';
+  // Review23 round13: "Completed" / " cancelled " (sync/import
+  // variants) counted as remaining forever. A missing status stays
+  // pending (legacy rows carry none).
+  const normalized = String(status || '').trim().toLowerCase();
+  return normalized !== 'completed' && normalized !== 'cancelled';
 };
 
 /**
@@ -731,15 +849,13 @@ export const getLessonSessionNumber = (
     ? resolveLessonCycleNumber(lesson, allLessons, options)
     : null;
   const totalCycleSessions = resolution?.totalCycleSessions
-    ?? (options?.group?.sessionCount && options.group.sessionCount > 1
-      ? options.group.sessionCount
-      : (lesson.totalSessionsInPackage && lesson.totalSessionsInPackage > 1
-        ? lesson.totalSessionsInPackage
+    ?? (recordedCount(options?.group?.sessionCount) > 1
+      ? recordedCount(options?.group?.sessionCount)
+      : (recordedCount(lesson.totalSessionsInPackage) > 1
+        ? recordedCount(lesson.totalSessionsInPackage)
         : 4));
   if (resolution?.isPerLesson) return 1;
-  const stored = typeof lesson.sessionNumber === 'number' && Number.isFinite(lesson.sessionNumber)
-    ? Math.floor(lesson.sessionNumber)
-    : 0;
+  const stored = recordedCount(lesson.sessionNumber);
   if (stored >= 1) {
     // Clamp into range (e.g. the bundle size changed after the number was stored).
     return (((stored - 1) % totalCycleSessions) + totalCycleSessions) % totalCycleSessions + 1;
@@ -780,11 +896,10 @@ export const assignSessionNumberForNewLesson = (
   const totalCycleSessions = probe.totalCycleSessions;
   const safeAll = Array.isArray(allLessons) ? allLessons : [];
   const scope = safeAll
-    .filter(l => l && !l.deleted && l.status !== 'cancelled' && doesLessonMatchScope(l, newLesson, options))
+    .filter(l => l && !isGoneLessonRow(l) && normToken(l.status) !== 'cancelled' && doesLessonMatchScope(l, newLesson, options)) // R31
     .sort(compareLessonsChronologically);
   const storedNum = (l: Partial<Lesson>): number => {
-    if (typeof l.sessionNumber !== 'number' || !Number.isFinite(l.sessionNumber)) return 0;
-    const n = Math.floor(l.sessionNumber);
+    const n = recordedCount(l.sessionNumber);
     return n >= 1 ? (((n - 1) % totalCycleSessions) + totalCycleSessions) % totalCycleSessions + 1 : 0;
   };
   const successor = (n: number) => (n % totalCycleSessions) + 1;
@@ -792,19 +907,19 @@ export const assignSessionNumberForNewLesson = (
 
   // Insertion point in the chronological scope list.
   let insertIdx = scope.findIndex(
-    l => l.id !== newLesson.id && compareLessonsChronologically(l, newLesson as Lesson) >= 0
+    l => trimId(l.id) !== trimId(newLesson.id) && compareLessonsChronologically(l, newLesson as Lesson) >= 0
   );
   if (insertIdx === -1) insertIdx = scope.length;
 
   // Chronologically previous / next active lessons with a stored number.
   let prevIdx = -1;
   for (let i = insertIdx - 1; i >= 0; i--) {
-    if (scope[i].id === newLesson.id) continue;
+    if (trimId(scope[i].id) === trimId(newLesson.id)) continue;
     if (storedNum(scope[i]) >= 1) { prevIdx = i; break; }
   }
   let nextIdx = -1;
   for (let i = insertIdx; i < scope.length; i++) {
-    if (scope[i].id === newLesson.id) continue;
+    if (trimId(scope[i].id) === trimId(newLesson.id)) continue;
     if (storedNum(scope[i]) >= 1) { nextIdx = i; break; }
   }
   const prevStored = prevIdx >= 0 ? storedNum(scope[prevIdx]) : null;
@@ -817,7 +932,7 @@ export const assignSessionNumberForNewLesson = (
   if (prevIdx >= 0) {
     let expected = prevStored!;
     for (let i = prevIdx; i >= 0; i--) {
-      if (scope[i].id === newLesson.id) continue;
+      if (trimId(scope[i].id) === trimId(newLesson.id)) continue;
       const n = storedNum(scope[i]);
       if (n !== expected || windowUsed.has(n)) break;
       windowUsed.add(n);
@@ -828,7 +943,7 @@ export const assignSessionNumberForNewLesson = (
   if (nextIdx >= 0) {
     let expected = storedNum(scope[nextIdx]);
     for (let i = nextIdx; i < scope.length; i++) {
-      if (scope[i].id === newLesson.id) continue;
+      if (trimId(scope[i].id) === trimId(newLesson.id)) continue;
       const n = storedNum(scope[i]);
       if (n !== expected || windowUsed.has(n)) break;
       windowUsed.add(n);
@@ -881,6 +996,14 @@ export const resequenceScheduledLessonsAfterChange = (
     // restore of a soft-deleted lesson never passes this (delete never
     // shifted anything, so there is nothing to shift back).
     uncancelShiftUp?: boolean;
+    // Team10 replacement 2026-12-21: the pivot was ALREADY cancelled
+    // before this update (reschedule/re-cancel/group-move of a
+    // cancelled lesson, or cancel+group-move seen from the NEW
+    // group) — its number was freed at the original cancel, so
+    // compaction must not run again from the new slot. Caller-known
+    // fact only; resequence cannot distinguish it from a fresh
+    // cancel by shape alone.
+    suppressCancelCompaction?: boolean;
     // Review20 pass10 core #1: a group edit must not rewrite a manual
     // makeup's package size / session number (the sync map already
     // exempts manual lessons; resequence right after it undid that
@@ -911,7 +1034,7 @@ export const resequenceScheduledLessonsAfterChange = (
 
   for (let idx = 0; idx < allLessons.length; idx++) {
     const l = allLessons[idx];
-    if (!l || l.deleted || l.status === 'cancelled') continue;
+    if (!l || isGoneLessonRow(l) || normToken(l.status) === 'cancelled') continue; // R31
     if (doesLessonMatchScope(l, changedLesson, { group: grp, student: st, students: options?.students })) {
       scopeIndices.push(idx);
     }
@@ -924,18 +1047,18 @@ export const resequenceScheduledLessonsAfterChange = (
   const sampleLesson = allLessons[scopeIndices[0]] || changedLesson;
   const isPerLesson = Boolean(
     isGroupPerLesson(grp) ||
-    (!grp && st && (st.paymentPlan === 'per_lesson' || st.bundleSize === 1)) ||
-    (!grp && !st && sampleLesson?.totalSessionsInPackage === 1)
+    (!grp && st && (normToken(st.paymentPlan) === 'per_lesson' /* round19 */ || recordedCount(st.bundleSize) === 1)) ||
+    (!grp && !st && recordedCount(sampleLesson?.totalSessionsInPackage) === 1)
   );
 
   const totalCycleSessions = isPerLesson
     ? 1
-    : (grp?.sessionCount && grp.sessionCount > 1)
-      ? grp.sessionCount
-      : (st?.bundleSize && st.bundleSize > 1)
-        ? st.bundleSize
-        : (sampleLesson?.totalSessionsInPackage && sampleLesson.totalSessionsInPackage > 1)
-          ? sampleLesson.totalSessionsInPackage
+    : recordedCount(grp?.sessionCount) > 1
+      ? recordedCount(grp?.sessionCount)
+      : recordedCount(st?.bundleSize) > 1
+        ? recordedCount(st?.bundleSize)
+        : recordedCount(sampleLesson?.totalSessionsInPackage) > 1
+          ? recordedCount(sampleLesson?.totalSessionsInPackage)
           : 4;
 
   // UNIFIED numbering (2026-12-11): STICKY resequence. A lesson that already
@@ -982,8 +1105,8 @@ export const resequenceScheduledLessonsAfterChange = (
   const advanceNum = (n: number, steps: number) => (((n - 1 + steps) % totalCycleSessions) + totalCycleSessions) % totalCycleSessions + 1;
   const clampNum = (n: number) => (((n - 1) % totalCycleSessions) + totalCycleSessions) % totalCycleSessions + 1;
   const validStoredNum = (l: Partial<Lesson> | null | undefined): number => {
-    if (!l || typeof l.sessionNumber !== 'number' || !Number.isFinite(l.sessionNumber)) return 0;
-    const n = Math.floor(l.sessionNumber);
+    if (!l) return 0;
+    const n = recordedCount(l.sessionNumber);
     return n >= 1 ? clampNum(n) : 0;
   };
 
@@ -998,36 +1121,116 @@ export const resequenceScheduledLessonsAfterChange = (
   // the freed number and shifted the real tail one short.
   const isOutsideCycle = (l: Partial<Lesson> | null | undefined): boolean => {
     if (!l) return false;
-    const total = typeof l.totalSessionsInPackage === 'number' ? Math.floor(l.totalSessionsInPackage) : 0;
+    const total = recordedCount(l.totalSessionsInPackage);
     if (total === 1) return true;
     return l.isAutoGenerated === false && total > 1 && total !== totalCycleSessions;
   };
   if (!rederive && !isPerLesson && !isOutsideCycle(changedLesson as Partial<Lesson>)) {
-    const isCancel = !changedLesson.deleted && changedLesson.status === 'cancelled';
-    const isUncancel = Boolean(options?.uncancelShiftUp) && changedLesson.status !== 'cancelled' && !changedLesson.deleted;
+    const isCancel = !options?.suppressCancelCompaction && !isGoneLessonRow(changedLesson) && normToken(changedLesson.status) === 'cancelled'; // R31
+    const isUncancel = Boolean(options?.uncancelShiftUp) && normToken(changedLesson.status) !== 'cancelled' && !isGoneLessonRow(changedLesson); // R31
     if (isCancel || isUncancel) {
-      const pivotNum = validStoredNum(changedLesson as Partial<Lesson>);
-      if (pivotNum >= 1) {
-        // Scope list WITH cancelled/deleted lessons (they still held
-        // numbers in the cycle, so the backward chain below must see them).
-        const scopeAllSorted: Lesson[] = allLessons
-          .filter(l => l && doesLessonMatchScope(l, changedLesson, { group: grp, student: st, students: options?.students }))
-          .sort(compareLessonsChronologically);
-        const pivotId = (changedLesson as Partial<Lesson>).id;
-        let pivotIdx = pivotId ? scopeAllSorted.findIndex(l => l.id === pivotId) : -1;
-        // Not in the list (e.g. a twin-prepended cancel): the pivot sits
-        // just BEFORE the first lesson at-or-after its slot.
-        if (pivotIdx === -1) {
-          const insertion = scopeAllSorted.findIndex(l => compareLessonsChronologically(l, changedLesson as Lesson) >= 0);
-          pivotIdx = insertion === -1 ? scopeAllSorted.length - 1 : insertion - 1;
+      // Scope list WITH cancelled/deleted lessons (they still held
+      // numbers in the cycle, so the backward chain below must see them).
+      const scopeAllSorted: Lesson[] = allLessons
+        .filter(l => l && doesLessonMatchScope(l, changedLesson, { group: grp, student: st, students: options?.students }))
+        .sort(compareLessonsChronologically);
+      const pivotId = (changedLesson as Partial<Lesson>).id;
+      const storedPivotIdx = pivotId ? scopeAllSorted.findIndex(l => trimId(l.id) === trimId(pivotId)) : -1;
+      // Team10 2026-12-21: cancel+move in one update — updateLesson
+      // passes the pivot at its ORIGINAL slot while the stored row
+      // already sits at the new date. Compaction must run from the
+      // original position (the freed number is there), so a pivot
+      // whose date/time differ from its stored row is positioned
+      // virtually and the stored row itself is skipped everywhere.
+      const storedPivot = storedPivotIdx >= 0 ? scopeAllSorted[storedPivotIdx] : undefined;
+      const pivotMoved = Boolean(storedPivot && (
+        (normalizeDateToISO(changedLesson.date || '') || changedLesson.date || '')
+          !== (normalizeDateToISO(storedPivot.date || '') || storedPivot.date || '')
+        || normalizeTime(changedLesson.time) !== normalizeTime(storedPivot.time)
+      ));
+      let pivotIdx = storedPivotIdx;
+      if (pivotIdx === -1 || pivotMoved) {
+        // Not in the list (e.g. a twin-prepended cancel) or virtual
+        // original-slot pivot: it sits just BEFORE the first lesson
+        // at-or-after its slot.
+        const insertion = scopeAllSorted.findIndex(
+          l => trimId(l.id) !== trimId(pivotId) && compareLessonsChronologically(l, changedLesson as Lesson) >= 0
+        );
+        pivotIdx = insertion === -1 ? scopeAllSorted.length - 1 : insertion - 1;
+      }
+      const predNum = (n: number) => (((n - 2) % totalCycleSessions) + totalCycleSessions) % totalCycleSessions + 1;
+      const succNum = (n: number) => advanceNum(n, 1);
+      // Immediate in-cycle neighbours (cancelled/outside-cycle rows
+      // and the pivot's own stored row never decide the guard).
+      const neighbour = (dir: -1 | 1): Lesson | undefined => {
+        for (let j = pivotIdx + dir; j >= 0 && j < scopeAllSorted.length; j += dir) {
+          const l = scopeAllSorted[j];
+          if (!l || l.id === pivotId || normToken(l.status) === 'cancelled' || isOutsideCycle(l)) continue; // round19
+          return l;
         }
-        const predNum = (n: number) => (((n - 2) % totalCycleSessions) + totalCycleSessions) % totalCycleSessions + 1;
+        return undefined;
+      };
+      const prevRow = neighbour(-1);
+      const nextRow = neighbour(1);
+      const prevStored = validStoredNum(prevRow);
+      const nextStored = validStoredNum(nextRow);
+      const nextIsActiveStored = Boolean(nextRow && !isGoneLessonRow(nextRow) && nextStored >= 1); // R31
+      let pivotNum = validStoredNum(changedLesson as Partial<Lesson>);
+      // Team10: un-cancel+move reactivates the lesson at a NEW slot —
+      // its old number belongs to the old position. When the tail has
+      // not already compacted into that number (next !== pivot), the
+      // pivot takes the number its new neighbours imply and the tail
+      // shifts after it, instead of duplicating the old number.
+      if (isUncancel && pivotNum >= 1
+        && (!nextRow || (nextIsActiveStored && nextStored !== pivotNum))) {
+        if (prevStored >= 1 && pivotNum !== succNum(prevStored)) pivotNum = succNum(prevStored);
+        else if (!prevRow && pivotNum !== predNum(nextStored)) pivotNum = predNum(nextStored);
+      }
+      // Legacy pivot with no stored number: derive it from its
+      // neighbours so the freed/retaken number still shifts the tail
+      // (previously compaction silently skipped and left a gap).
+      if (pivotNum < 1) {
+        pivotNum = prevStored >= 1 ? succNum(prevStored) : nextStored >= 1 ? predNum(nextStored) : 0;
+      }
+      // Team10 guard: a re-cancel / restore-of-cancelled / double
+      // un-cancel, or a tail the teacher manually re-anchored after
+      // the original transition, must not be re-derived — the old
+      // code shifted it again and wiped the manual anchor. Evidence
+      // the transition already happened (or the tail was re-anchored
+      // around it): the next active lesson already holds the number
+      // compaction would give it (cancel) / the successor an
+      // un-cancel would restore, or the consecutive tail chain
+      // already contains the pivot's number under another lesson.
+      // A mere gap in stored numbers (pruned history, Fix11 shape:
+      // 1, [2 cancelled], 4 in an 8-cycle) contains no such evidence
+      // and still compacts. Inconclusive neighbours (deleted /
+      // numberless next row) keep the previous behaviour.
+      let tailChainContainsPivot = false;
+      if (nextIsActiveStored && pivotNum >= 1) {
+        let expected = nextStored;
+        for (let j = pivotIdx + 1; j < scopeAllSorted.length; j++) {
+          const l = scopeAllSorted[j];
+          if (!l || l.id === pivotId || normToken(l.status) === 'cancelled' || isOutsideCycle(l)) continue; // round19
+          const stored = validStoredNum(l);
+          if (!stored || stored !== expected) break;
+          if (stored === pivotNum) { tailChainContainsPivot = true; break; }
+          expected = succNum(stored);
+        }
+      }
+      const shiftApplies = !nextIsActiveStored || (isCancel
+        ? nextStored !== pivotNum && (nextStored === succNum(pivotNum) || !tailChainContainsPivot)
+        : nextStored === pivotNum || (nextStored !== succNum(pivotNum) && !tailChainContainsPivot));
+      if (pivotNum >= 1 && shiftApplies) {
+        if (isUncancel && storedPivot && validStoredNum(storedPivot) !== pivotNum) {
+          const idx = allLessons.indexOf(storedPivot);
+          if (idx >= 0) shiftOverrides.set(idx, pivotNum);
+        }
         let cycleStartNum = pivotNum;
         let activeBefore = 0;
         for (let j = pivotIdx - 1; j >= 0; j--) {
-          // Outside-cycle makeups hold numbers from their own package:
-          // skip them without counting and without breaking the chain.
-          if (isOutsideCycle(scopeAllSorted[j])) continue;
+          // The pivot's own stored row (virtual original-slot pivot)
+          // and outside-cycle makeups never break/count in the chain.
+          if (trimId(scopeAllSorted[j]?.id) === trimId(pivotId) || isOutsideCycle(scopeAllSorted[j])) continue;
           const stored = validStoredNum(scopeAllSorted[j]);
           if (!stored || stored !== predNum(cycleStartNum)) break;
           cycleStartNum = stored;
@@ -1036,18 +1239,18 @@ export const resequenceScheduledLessonsAfterChange = (
           // stored number (delete never renumbered the tail), so it
           // counts here — excluding it shifted the tail by two and
           // duplicated a session number. Only cancelled frees a number.
-          if (prev && prev.status !== 'cancelled') activeBefore++;
+          if (prev && normToken(prev.status) !== 'cancelled') activeBefore++; // round19
         }
         // The pivot itself counts as an active lesson only on un-cancel
         // (it is re-activated); on cancel it is excluded from the count.
         let activeSeen = activeBefore + (isUncancel ? 1 : 0);
         for (let j = pivotIdx + 1; j < scopeAllSorted.length; j++) {
           const l = scopeAllSorted[j];
-          if (!l || l.status === 'cancelled') continue;
+          if (!l || l.id === pivotId || normToken(l.status) === 'cancelled') continue; // round19
           // Outside-cycle makeup: not counted, never renumbered.
           if (isOutsideCycle(l)) continue;
           activeSeen++;
-          if (l.deleted) continue; // occupies its number, never rewritten (P1-7)
+          if (isGoneLessonRow(l)) continue; // occupies its number, never rewritten (P1-7) R31
           const stored = validStoredNum(l);
           if (!stored) continue;
           const next = advanceNum(cycleStartNum, activeSeen - 1);
@@ -1088,16 +1291,14 @@ export const resequenceScheduledLessonsAfterChange = (
     // (date < today, incl. still-'scheduled' held lessons) by
     // default via effectiveTodayStr. Today/future auto lessons
     // still normalize to the current cycle below.
-    const preserveHistorical = l.status === 'completed'
+    const preserveHistorical = normToken(l.status) === 'completed' // round19
       || (normalizeDateToISO(l.date) || l.date || '') < effectiveTodayStr;
     const storedValid = !isPerLesson
-      && typeof l.sessionNumber === 'number'
-      && Number.isFinite(l.sessionNumber)
-      && Math.floor(l.sessionNumber) >= 1
-      && (preserveNonAuto || preserveHistorical || Math.floor(l.sessionNumber) <= totalCycleSessions);
+      && recordedCount(l.sessionNumber) >= 1
+      && (preserveNonAuto || preserveHistorical || recordedCount(l.sessionNumber) <= totalCycleSessions);
     const sessionNumber = isPerLesson
-      ? ((preserveNonAuto || preserveHistorical) && typeof l.sessionNumber === 'number' && Math.floor(l.sessionNumber) >= 1
-        ? Math.floor(l.sessionNumber)
+      ? ((preserveNonAuto || preserveHistorical) && recordedCount(l.sessionNumber) >= 1
+        ? recordedCount(l.sessionNumber)
         : 1)
       : shiftOverrides.has(idx)
         ? shiftOverrides.get(idx)!
@@ -1108,15 +1309,15 @@ export const resequenceScheduledLessonsAfterChange = (
             students: options?.students
           })
           : storedValid
-            ? Math.floor(l.sessionNumber)
+            ? recordedCount(l.sessionNumber)
             : assignSessionNumberForNewLesson(l, working, {
               group: grp,
               student: st,
               students: options?.students
             });
 
-    const effectiveTotal = (preserveNonAuto || preserveHistorical) && typeof l.totalSessionsInPackage === 'number' && l.totalSessionsInPackage >= 1
-      ? l.totalSessionsInPackage
+    const effectiveTotal = (preserveNonAuto || preserveHistorical) && recordedCount(l.totalSessionsInPackage) >= 1
+      ? recordedCount(l.totalSessionsInPackage)
       : totalCycleSessions;
     if (
       l.sessionNumber !== sessionNumber ||
@@ -1149,11 +1350,20 @@ export const normalizeTime = (t?: string): string => {
     .replace(/：/g, ':')
     .replace(/\s*(صباحاً|صباحا|صباح)\s*$/i, ' am')
     .replace(/\s*(مساءً|مساءا|مساء)\s*$/i, ' pm');
-  const ampmMatch = clean.match(/^(\d{1,2}):(\d{1,2})(?::\d{1,2})?\s*(a\.?m\.?|p\.?m\.?|ص|م)$/i);
+  // Review23 round3: hour-only forms ("5 PM", "٥ م") returned raw, so
+  // slot keys/sorts disagreed with the same slot written "17:00"
+  // (parseTime already honoured them; normalizeTime did not).
+  const ampmMatch = clean.match(/^(\d{1,2})(?::(\d{1,2}))?(?::\d{1,2})?\s*(a\.?m\.?|p\.?m\.?|ص|م)$/i);
   if (ampmMatch) {
     let h = parseInt(ampmMatch[1], 10);
-    const m = ampmMatch[2].padStart(2, '0');
+    // DiscoveryA: an out-of-range 12-hour time ('13:00 PM', '5:99 PM')
+    // is not a time — returning it normalized let an invisible lesson
+    // save at a slot no calendar can show.
     const period = ampmMatch[3].toLowerCase().replace(/\./g, '');
+    // "0:30 AM" is 00:30 (imports write it); "0:30 PM" is not a time.
+    if (h > 12 || (h < 1 && period !== 'am' && period !== 'ص')
+      || parseInt(ampmMatch[2] || '0', 10) > 59) return '';
+    const m = (ampmMatch[2] || '0').padStart(2, '0');
     if ((period === 'pm' || period === 'م') && h < 12) h += 12;
     if ((period === 'am' || period === 'ص') && h === 12) h = 0;
     return `${String(h).padStart(2, '0')}:${m}`;
@@ -1164,9 +1374,20 @@ export const normalizeTime = (t?: string): string => {
   if ((parts.length === 2 || parts.length === 3)
     && /^\d{1,2}$/.test(parts[0].trim()) && /^\d{1,2}$/.test(parts[1].trim())
     && (parts.length === 2 || /^\d{1,2}$/.test(parts[2].trim()))) {
+    // DiscoveryA: '25:00' / '17:99' must not normalize into a slot.
+    if (parseInt(parts[0], 10) > 23 || parseInt(parts[1], 10) > 59
+      || (parts.length === 3 && parseInt(parts[2], 10) > 59)) return '';
     return `${parts[0].trim().padStart(2, '0')}:${parts[1].trim().padStart(2, '0')}`;
   }
-  return clean;
+  // Review23 round3: bare hour ("17" / "9") is that hour on the hour.
+  if (/^\d{1,2}$/.test(clean)) {
+    const h = parseInt(clean, 10);
+    return h <= 23 ? `${String(h).padStart(2, '0')}:00` : '';
+  }
+  // Review23 round4: unrecognised junk ("abc") passed through raw, so
+  // it sorted AFTER 23:00 in chronological compares while every other
+  // corrupt time ("25:00") reads ''/first. Not a time is not a time.
+  return '';
 };
 
 export const normalizeName = (name?: string): string => {
@@ -1184,7 +1405,8 @@ export const normalizeName = (name?: string): string => {
 export function isSelectableGroup(
   group: { status?: string; deleted?: boolean } | null | undefined
 ): boolean {
-  return Boolean(group) && !group!.deleted && group!.status !== 'archived';
+  // Review23 round15: capitalised "Archived" was selectable.
+  return Boolean(group) && !isGoneEntityRow(group); // R31 variant flags
 }
 
 export function filterSelectableGroups<T extends { status?: string; deleted?: boolean }>(
@@ -1197,18 +1419,35 @@ const checkOverlapInternal = (l1: any, l2: any, includeSameGroup: boolean) => {
   if (!l1 || !l2) return false;
   // Review18 #13: a soft-deleted lesson never conflicts — it blocked
   // saving a real lesson in its old slot with a phantom conflict.
-  if (l1.deleted || l2.deleted) return false;
-  if (l1.id === l2.id) return false;
+  if (isGoneLessonRow(l1) || isGoneLessonRow(l2)) return false; // R31
+  // Review23 round6: two distinct id-less lessons both had
+  // id === undefined and read as "the same lesson" — a real
+  // double-booking passed with no conflict warning.
+  if (trimId(l1.id) && trimId(l1.id) === trimId(l2.id)) return false; // R31 padded id
   // Review21: same calendar day in different stored formats
   // (19.12.2026 vs 2026-12-19, zoned ISO) is the same day — raw
   // string equality hid real double-bookings.
   const overlapDate1 = normalizeDateToISO(String(l1.date || '')) || l1.date;
   const overlapDate2 = normalizeDateToISO(String(l2.date || '')) || l2.date;
-  if (overlapDate1 !== overlapDate2) return false;
+  // Team09: adjacent days can still collide past midnight
+  // (23:30+60m vs next-day 00:15) — only a >1 day gap is safe.
+  const dayNumOf = (iso: any) => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ''));
+    return m ? Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) / 86400000 : NaN;
+  };
+  const day1 = dayNumOf(overlapDate1);
+  const day2 = dayNumOf(overlapDate2);
+  if (Number.isFinite(day1) && Number.isFinite(day2)) {
+    if (Math.abs(day1 - day2) > 1) return false;
+  } else if (overlapDate1 !== overlapDate2) return false;
   
   // Completed and cancelled sessions have already concluded or been voided; they must NEVER trigger active schedule conflicts
-  const isL1Done = l1.status === 'completed' || l1.status === 'cancelled' || (l1.report && l1.report.attendanceStatus === 'completed');
-  const isL2Done = l2.status === 'completed' || l2.status === 'cancelled' || (l2.report && l2.report.attendanceStatus === 'completed');
+  // Review23 round15: capitalised Completed/Cancelled raised a
+  // phantom double-booking conflict.
+  const isDone = (l: any) => normToken(l.status) === 'completed' || normToken(l.status) === 'cancelled'
+    || normToken(l.report?.attendanceStatus) === 'completed';
+  const isL1Done = isDone(l1);
+  const isL2Done = isDone(l2);
   if (isL1Done || isL2Done) {
     return false;
   }
@@ -1219,7 +1458,7 @@ const checkOverlapInternal = (l1: any, l2: any, includeSameGroup: boolean) => {
   // SAME group surviving at a different time is a real second session
   // the teacher would double-book. Only the exact same slot (same
   // date+time duplicate record) stays exempt there.
-  if (l1.groupId && l2.groupId && l1.groupId !== 'quick_group' && l1.groupId === l2.groupId) {
+  if (trimId(l1.groupId) && trimId(l2.groupId) && trimId(l1.groupId) !== 'quick_group' && trimId(l1.groupId) === trimId(l2.groupId)) {
     if (!includeSameGroup) return false;
     if (normalizeTime(l1.time) === normalizeTime(l2.time)) return false;
   }
@@ -1230,20 +1469,30 @@ const checkOverlapInternal = (l1: any, l2: any, includeSameGroup: boolean) => {
   // B-tagged makeup lesson at the same date+time really do collide —
   // the old exemption silenced exactly that warning.
 
-  const getMins = (t: string) => {
-    if (!t) return 0;
+  const getMins = (t: string): number | null => {
+    if (!t) return null;
     // 12h / Arabic-digit times go through normalizeTime first —
     // splitting raw "3:00 PM" read it as 03:00.
     const parts = normalizeTime(t).split(':').map(Number);
-    const h = parts[0] || 0;
-    const m = parts[1] || 0;
+    const h = parts[0];
+    const m = parts[1];
+    // Discovery 2026-12-21: an unparseable/out-of-range time used to read
+    // as 00:00, inventing a midnight conflict (and hiding the real one).
+    if (!Number.isFinite(h) || !Number.isFinite(m) || h < 0 || h > 23 || m < 0 || m > 59) return null;
     return h * 60 + m;
   };
   const s1 = getMins(l1.time);
-  const e1 = s1 + (l1.durationMinutes || 60);
   const s2 = getMins(l2.time);
-  const e2 = s2 + (l2.durationMinutes || 60);
-  return s1 < e2 && s2 < e1;
+  if (s1 === null || s2 === null) return false;
+  // A corrupt non-positive duration must not shrink the lesson to nothing
+  // and hide a real double-booking; fall back to the standard hour.
+  const durationOf = (l: any) => {
+    const d = parseHumanNumber(l.durationMinutes); // R31 boolean/Arabic duration
+    return Number.isFinite(d) && d > 0 ? Math.min(720, d) : 60; // Team09 cap
+  };
+  const abs1 = (Number.isFinite(day1) ? day1 * 1440 : 0) + s1;
+  const abs2 = (Number.isFinite(day2) ? day2 * 1440 : 0) + s2;
+  return abs1 < abs2 + durationOf(l2) && abs2 < abs1 + durationOf(l1);
 };
 
 export const checkOverlap = (l1: any, l2: any) => checkOverlapInternal(l1, l2, false);
@@ -1269,10 +1518,14 @@ export function isHistoricalOrLockedLesson(
   todayStr: string
 ): boolean {
   if (!lesson) return true;
-  if (lesson.deleted) return true;
+  if (isGoneLessonRow(lesson)) return true; // R31
   const date = normalizeDateToISO(lesson.date) || lesson.date || '';
-  if (date && date < todayStr) return true;
-  if (lesson.status !== 'scheduled') return true;
+  // Review23 round3: a variant todayStr ("21.12.2026") made EVERY
+  // ISO date compare "before today" — future standing lessons read
+  // historical/locked and sweeps/regeneration skipped them.
+  const todayIso = normalizeDateToISO(String(todayStr || '')) || todayStr;
+  if (date && todayIso && date < todayIso) return true;
+  if (normToken(lesson.status) !== 'scheduled') return true; // round16
   // Pass11-restored: an explicitly restored / pull-refresh-healed
   // lesson is teacher intent, like a manual makeup — every sweep
   // sharing this lock (refresh purge, archiveGroup, updateGroup,
@@ -1302,7 +1555,7 @@ export function isSurvivingSameGroupLesson(
   todayStr: string,
   matchesCurrentSlot: boolean
 ): boolean {
-  if (!lesson || lesson.deleted) return false;
+  if (!lesson || isGoneLessonRow(lesson)) return false; // R31
   if (matchesCurrentSlot) return true;
   if (!lesson.isAutoGenerated) return true;
   return isHistoricalOrLockedLesson(lesson, todayStr);
@@ -1323,12 +1576,16 @@ export function isHandledLessonForSlotTimes(
   groupId: string,
   dateStr: string
 ): boolean {
-  if (!lesson || lesson.deleted) return false;
-  const handled = lesson.status === 'completed' || lesson.status === 'cancelled'
-    || lesson.status === 'in_progress' || Boolean(lesson.report?.attendanceStatus);
+  if (!lesson || isGoneLessonRow(lesson)) return false; // R31
+  // Review23 round15: capitalised Completed was not "handled", so
+  // the generator could re-create the slot.
+  const handled = normToken(lesson.status) === 'completed' || normToken(lesson.status) === 'cancelled'
+    || normToken(lesson.status) === 'in_progress' || Boolean(lesson.report?.attendanceStatus);
   if (!handled) return false;
   if (slotTimes.has(normalizeTime(lesson.time) || lesson.time)) return true;
-  const autoPrefix = `l_auto_${groupId}_${dateStr}_`;
+  // Review23 round3: deterministic ids embed the ISO date — a
+  // variant dateStr argument never matched the moved-lesson prefix.
+  const autoPrefix = `l_auto_${trimId(groupId)}_${normalizeDateToISO(String(dateStr || '')) || dateStr}_`;
   if (typeof lesson.id === 'string' && lesson.id.startsWith(autoPrefix)) {
     const hhmm = lesson.id.slice(autoPrefix.length);
     if (/^\d{3,4}$/.test(hhmm)) {
@@ -1342,22 +1599,23 @@ export function isHandledLessonForSlotTimes(
 export const isSameLessonTarget = (l1: any, l2: any, students?: any[], studentsById?: Map<string, any>): boolean => {
   if (!l1 || !l2) return false;
   // If both belong to the exact same group
-  if (l1.groupId && l2.groupId && l1.groupId !== 'quick_group' && l1.groupId === l2.groupId) {
+  if (trimId(l1.groupId) && trimId(l2.groupId) && trimId(l1.groupId) !== 'quick_group' && trimId(l1.groupId) === trimId(l2.groupId)) {
     return true;
   }
-  if (l1.groupId && l2.groupId && l1.groupId !== 'quick_group' && l2.groupId !== 'quick_group' && l1.groupId !== l2.groupId) {
+  if (trimId(l1.groupId) && trimId(l2.groupId) && trimId(l1.groupId) !== 'quick_group' && trimId(l2.groupId) !== 'quick_group' && trimId(l1.groupId) !== trimId(l2.groupId)) {
     return false;
   }
   // If both belong to the exact same student ID (never merge by student name!)
-  if (l1.studentId && l2.studentId) {
-    return l1.studentId === l2.studentId;
+  if (trimId(l1.studentId) && trimId(l2.studentId)) {
+    return trimId(l1.studentId) === trimId(l2.studentId);
   }
   // Cross check if student belongs to the group
-  const stId = l1.studentId || l2.studentId;
-  const grpId = l1.groupId || l2.groupId;
+  const stId = trimId(l1.studentId) || trimId(l2.studentId);
+  const grpId = trimId(l1.groupId) || trimId(l2.groupId);
   if (stId && grpId && grpId !== 'quick_group') {
-    const st = studentsById ? studentsById.get(stId) : (Array.isArray(students) ? students.find(s => s.id === stId) : undefined);
-    if (st && st.groupId === grpId) {
+    const st = studentsById ? (studentsById.get(stId) || [...studentsById.values()].find((x: any) => trimId(x?.id) === stId))
+      : (Array.isArray(students) ? students.find(s => trimId(s.id) === stId) : undefined);
+    if (st && trimId(st.groupId) === grpId) {
       return true;
     }
   }
@@ -1377,18 +1635,18 @@ export const isSameLessonTarget = (l1: any, l2: any, students?: any[], studentsB
 export const isEffectivelyOnlineLesson = (lesson: any, targetGroup?: any): boolean => {
   if (!lesson) return false;
   const isUntargetedGroupLesson = Boolean(lesson.groupId && !lesson.studentId);
-  return lesson.type === 'online' && !(isUntargetedGroupLesson && targetGroup?.type === 'offline');
+  return normToken(lesson.type) === 'online' && !(isUntargetedGroupLesson && normToken(targetGroup?.type) === 'offline');
 };
 
 export const areDuplicateLessons = (l1: any, l2: any, students?: any[], studentsById?: Map<string, any>): boolean => {
-  if (!l1 || !l2 || l1.id === l2.id) return false;
-  if (l1.deleted || l2.deleted) return false;
+  if (!l1 || !l2 || (trimId(l1.id) && trimId(l1.id) === trimId(l2.id))) return false; // R31
+  if (isGoneLessonRow(l1) || isGoneLessonRow(l2)) return false; // R31
   // N6 (third pass): a cancelled lesson must never be the authoritative twin
   // of a live lesson. A lesson re-created at a slot occupied by a cancelled
   // lesson is a new lesson, not a duplicate of the cancelled one — otherwise
   // the creation write's own dedupe keeps the cancelled record and destroys
   // the new lesson. Two cancelled lessons at one slot still dedupe.
-  if ((l1.status === 'cancelled') !== (l2.status === 'cancelled')) return false;
+  if ((normToken(l1.status) === 'cancelled') !== (normToken(l2.status) === 'cancelled')) return false;
   // Review21: see checkOverlapInternal — format-variant same day.
   const dupDate1 = normalizeDateToISO(String(l1.date || '')) || l1.date;
   const dupDate2 = normalizeDateToISO(String(l2.date || '')) || l2.date;
@@ -1402,7 +1660,7 @@ export const areDuplicateLessons = (l1: any, l2: any, students?: any[], students
   // Distinct non-overlapping times on the same date are separate lessons (e.g. 16:00 and 19:00),
   // even when both share sessionNumber === 1 (per-lesson groups or pre-resequencing).
   if (t1 && t2 && t1 !== t2) {
-    if (l1.status === 'completed' && l2.status === 'completed') {
+    if (normToken(l1.status) === 'completed' && normToken(l2.status) === 'completed') {
       return false;
     }
     return checkOverlap(l1, l2);
@@ -1416,7 +1674,7 @@ export const areDuplicateLessons = (l1: any, l2: any, students?: any[], students
   // Both lack a valid start time
   if (!t1 && !t2) {
     const sameSession = Boolean(l1.sessionNumber && l2.sessionNumber && l1.sessionNumber === l2.sessionNumber);
-    if (l1.status === 'completed' && l2.status === 'completed' && !sameSession) {
+    if (normToken(l1.status) === 'completed' && normToken(l2.status) === 'completed' && !sameSession) { // round19
       return false;
     }
     return true;
@@ -1424,10 +1682,10 @@ export const areDuplicateLessons = (l1: any, l2: any, students?: any[], students
 
   // One has a start time and one does not: never merge two distinct completed/cancelled lessons
   const hasEngagement = (l: any) =>
-    l.status === 'completed' ||
-    l.status === 'cancelled' ||
+    normToken(l.status) === 'completed' ||
+    normToken(l.status) === 'cancelled' ||
     Boolean(l.report?.attendanceStatus || l.report?.teacherNotes) ||
-    (l.amountPaid || 0) > 0;
+    (Number(l.amountPaid) || 0) > 0;
   if (hasEngagement(l1) && hasEngagement(l2)) {
     return false;
   }
@@ -1466,47 +1724,44 @@ function paymentEntryTimestamp(
   lessonTs: number
 ): number {
   const raw = (entry as any)?.paidAt ?? (entry as any)?.updatedAt;
-  let ts = 0;
-  if (typeof raw === 'number' && Number.isFinite(raw)) ts = raw;
-  else if (typeof raw === 'string' && raw.trim()) {
-    const parsed = Date.parse(raw);
-    if (Number.isFinite(parsed)) ts = parsed;
-  }
-  return Math.max(ts, lessonTs);
+  return Math.max(recordedStamp(raw), lessonTs); // R31 stamp shapes
 }
 
 export const pickAuthoritativeLesson = (l1: any, l2: any): { survivor: any; duplicate: any } => {
   const statusScore = (s: string) => {
-    if (s === 'completed') return 100;
-    if (s === 'cancelled') return 80;
-    if (s === 'in_progress') return 60;
-    if (s === 'pending_action') return 40;
-    if (s === 'scheduled') return 20;
+    const t = normToken(s); // round19: variant status scores like canonical
+    if (t === 'completed') return 100;
+    if (t === 'cancelled') return 80;
+    if (t === 'in_progress') return 60;
+    if (t === 'pending_action') return 40;
+    if (t === 'scheduled') return 20;
     return 0;
   };
 
   const hasPaidSP = (l: any) => {
     if (!l.studentPayments || typeof l.studentPayments !== 'object') return false;
-    return Object.values(l.studentPayments).some((sp: any) => sp?.paymentStatus === 'paid' || sp?.status === 'paid');
+    return Object.values(l.studentPayments).some((sp: any) => normToken(sp?.paymentStatus) === 'paid' || normToken(sp?.status) === 'paid'); // round19
   };
 
-  const isL1Paid = l1.paymentStatus === 'paid' || l1.report?.paymentStatus === 'paid' || hasPaidSP(l1);
-  const isL2Paid = l2.paymentStatus === 'paid' || l2.report?.paymentStatus === 'paid' || hasPaidSP(l2);
+  const isL1Paid = normToken(l1.paymentStatus) === 'paid' || normToken(l1.report?.paymentStatus) === 'paid' || hasPaidSP(l1); // round19
+  const isL2Paid = normToken(l2.paymentStatus) === 'paid' || normToken(l2.report?.paymentStatus) === 'paid' || hasPaidSP(l2); // round19
 
-  const score1 = statusScore(l1.status) + (l1.report ? 50 : 0) + ((l1.amountPaid || 0) > 0 ? 30 : 0) + (isL1Paid ? 80 : 0);
-  const score2 = statusScore(l2.status) + (l2.report ? 50 : 0) + ((l2.amountPaid || 0) > 0 ? 30 : 0) + (isL2Paid ? 80 : 0);
+  // R31: grouped/Arabic amountPaid scored 0, boolean invented paid
+  // points; numeric-string/seconds updatedAt read as epoch 0.
+  const score1 = statusScore(l1.status) + (l1.report ? 50 : 0) + (recordedMoney(l1.amountPaid) > 0 ? 30 : 0) + (isL1Paid ? 80 : 0);
+  const score2 = statusScore(l2.status) + (l2.report ? 50 : 0) + (recordedMoney(l2.amountPaid) > 0 ? 30 : 0) + (isL2Paid ? 80 : 0);
 
-  const t1 = typeof l1.updatedAt === 'number' ? l1.updatedAt : 0;
-  const t2 = typeof l2.updatedAt === 'number' ? l2.updatedAt : 0;
+  const t1 = recordedStamp(l1.updatedAt);
+  const t2 = recordedStamp(l2.updatedAt);
   // 2026-12-19: a live explicitly-restored / pull-refresh-healed
   // row must never lose dedupe to a deleted twin (same id or same
   // slot) — the deleted copy's report/paid score or newer stamp
   // silently re-deleted the healed standing lesson on the next
   // storage write, with no audit entry.
-  const l1RestoredLive = !l1.deleted && Boolean((l1 as any).restoredAt);
-  const l2RestoredLive = !l2.deleted && Boolean((l2 as any).restoredAt);
-  const l1Wins = (l1RestoredLive && l2.deleted) ? true
-    : (l2RestoredLive && l1.deleted) ? false
+  const l1RestoredLive = !isGoneLessonRow(l1) && goneStamp((l1 as any).restoredAt);
+  const l2RestoredLive = !isGoneLessonRow(l2) && goneStamp((l2 as any).restoredAt);
+  const l1Wins = (l1RestoredLive && isGoneLessonRow(l2)) ? true
+    : (l2RestoredLive && isGoneLessonRow(l1)) ? false
     : score1 > score2 || (score1 === score2 && t1 >= t2);
 
   let survivor = l1Wins ? { ...l1 } : { ...l2 };
@@ -1526,26 +1781,42 @@ export const pickAuthoritativeLesson = (l1: any, l2: any): { survivor: any; dupl
   const allStIds = new Set([
     ...Object.keys(duplicate.studentPayments || {}),
     ...Object.keys(survivor.studentPayments || {})
-  ]);
+  ].map((k) => trimId(k)).filter(Boolean)); // R31 padded entry keys
   allStIds.forEach(stId => {
-    const spSurv = survivor.studentPayments?.[stId];
-    const spDupe = duplicate.studentPayments?.[stId];
+    const spSurv = entryForStudent(survivor.studentPayments, stId);
+    const spDupe = entryForStudent(duplicate.studentPayments, stId);
     if (spSurv && spDupe) {
-      const isPaid = spSurv.paymentStatus === 'paid' || spSurv.status === 'paid' ||
-                     spDupe.paymentStatus === 'paid' || spDupe.status === 'paid';
+      const isPaid = normToken(spSurv.paymentStatus) === 'paid' || normToken(spSurv.status) === 'paid' || // round19
+                     normToken(spDupe.paymentStatus) === 'paid' || normToken(spDupe.status) === 'paid';
+      // Review23 round3: an exempted entry lost to a stale pending
+      // twin and the student was re-billed. Exempted survives unless
+      // the non-exempted entry is strictly newer (deliberate un-exempt).
+      const survExempt = normToken(spSurv.paymentStatus) === 'exempted' || normToken(spSurv.status) === 'exempted'; // round19
+      const dupeExempt = normToken(spDupe.paymentStatus) === 'exempted' || normToken(spDupe.status) === 'exempted'; // round19
+      const survTs = paymentEntryTimestamp(spSurv, survivorTs);
+      const dupeTs = paymentEntryTimestamp(spDupe, duplicateTs);
+      const isExempted = !isPaid && (survExempt || dupeExempt)
+        && !(survExempt && !dupeExempt && dupeTs > survTs)
+        && !(dupeExempt && !survExempt && survTs > dupeTs);
+      const mergedStatus = isPaid ? 'paid' : isExempted ? 'exempted'
+        : (spSurv.paymentStatus || spDupe.paymentStatus || 'pending');
       mergedStudentPayments[stId] = {
         ...spDupe,
         ...spSurv,
-        paymentStatus: isPaid ? 'paid' : (spSurv.paymentStatus || spDupe.paymentStatus || 'pending'),
-        status: isPaid ? 'paid' : (spSurv.status || spDupe.status || 'pending'),
+        paymentStatus: mergedStatus,
+        status: isPaid || isExempted ? mergedStatus : (spSurv.status || spDupe.status || 'pending'),
+        // Review23 round3: survivor amountDue 0 (no-price sentinel)
+        // overwrote the duplicate's recorded due via spread.
+        amountDue: newerPaymentAmountWins(
+          recordedMoney(spSurv.amountDue), recordedMoney(spDupe.amountDue), survTs, dupeTs), // R31
         // P20 (fifth-pass): N38's newer-wins rule, not an unconditional
         // max — a deliberate downward correction on the newer copy must
         // not be reverted by the stale copy's larger amount. Per-entry
         // timestamps (paidAt/updatedAt, floored by each lesson's
         // updatedAt), same as mergeLessonStudentPaymentsPreservingPaid.
         amountPaid: newerPaymentAmountWins(
-          spSurv.amountPaid || spSurv.amount || 0,
-          spDupe.amountPaid || spDupe.amount || 0,
+          recordedMoney(spSurv.amountPaid ?? spSurv.amount),
+          recordedMoney(spDupe.amountPaid ?? spDupe.amount), // R31
           paymentEntryTimestamp(spSurv, survivorTs),
           paymentEntryTimestamp(spDupe, duplicateTs)
         )
@@ -1558,46 +1829,89 @@ export const pickAuthoritativeLesson = (l1: any, l2: any): { survivor: any; dupl
     survivor.studentPayments = mergedStudentPayments;
   }
 
+  // Review23 round3: report.studentPayments were dropped whole when
+  // the survivor already had a report — paid/exempted entries that
+  // lived only in the duplicate's report vanished from Finance.
+  const dupeReportSP = duplicate.report?.studentPayments;
+  if (survivor.report && dupeReportSP && typeof dupeReportSP === 'object') {
+    const survReportSP = (survivor.report.studentPayments && typeof survivor.report.studentPayments === 'object')
+      ? survivor.report.studentPayments : {};
+    const mergedReportSP: Record<string, any> = { ...survReportSP };
+    for (const [rawStId, spDupe] of Object.entries<any>(dupeReportSP)) {
+      const stId = trimId(rawStId) || rawStId; // R31 padded entry key
+      const spSurv = entryForStudent(mergedReportSP, stId);
+      if (!spSurv) { mergedReportSP[stId] = spDupe; continue; }
+      const paid = [spSurv, spDupe].some((sp: any) => normToken(sp?.paymentStatus) === 'paid' || normToken(sp?.status) === 'paid'); // round19
+      const exempt = !paid && [spSurv, spDupe].some((sp: any) => normToken(sp?.paymentStatus) === 'exempted' || normToken(sp?.status) === 'exempted'); // round19
+      mergedReportSP[stId] = {
+        ...spDupe, ...spSurv,
+        ...(paid ? { paymentStatus: 'paid', status: 'paid' } : exempt ? { paymentStatus: 'exempted', status: 'exempted' } : {}),
+        amountDue: newerPaymentAmountWins(recordedMoney(spSurv.amountDue), recordedMoney(spDupe.amountDue), survivorTs, duplicateTs),
+        amountPaid: newerPaymentAmountWins(recordedMoney(spSurv.amountPaid), recordedMoney(spDupe.amountPaid), survivorTs, duplicateTs), // R31
+      };
+    }
+    survivor.report = { ...survivor.report, studentPayments: mergedReportSP };
+  }
+
   // Preserve paid status if either record was marked paid
-  if (duplicate.paymentStatus === 'paid' || isL1Paid || isL2Paid) {
+  if (normToken(duplicate.paymentStatus) === 'paid' || isL1Paid || isL2Paid) { // round19
     survivor.paymentStatus = 'paid';
     if (survivor.report) {
       survivor.report = { ...survivor.report, paymentStatus: 'paid' };
     }
+  } else if (normToken(duplicate.paymentStatus) === 'exempted' && normToken(survivor.paymentStatus) !== 'exempted' // round19
+    && !(survivorTs > duplicateTs)) {
+    // Review23 round3: top-level exempted lost to a stale pending twin.
+    survivor.paymentStatus = 'exempted';
+  }
+  // Review23 round3: lesson amountDue 0 sentinel overwrote recorded due.
+  const mergedAmountDue = newerPaymentAmountWins(
+    recordedMoney(survivor.amountDue), recordedMoney(duplicate.amountDue), survivorTs, duplicateTs);
+  if (mergedAmountDue !== survivor.amountDue && (mergedAmountDue > 0 || survivor.amountDue !== undefined)) { // R31 normalize recorded form
+    survivor.amountDue = mergedAmountDue;
   }
 
   // P20 (fifth-pass): same newer-wins rule as the per-student merge above
   // — the stale copy's larger amount must not revert a downward
   // correction on the newer copy.
   const mergedAmountPaid = newerPaymentAmountWins(
-    survivor.amountPaid || 0,
-    duplicate.amountPaid || 0,
+    recordedMoney(survivor.amountPaid),
+    recordedMoney(duplicate.amountPaid),
     survivorTs,
     duplicateTs
   );
-  if (mergedAmountPaid !== (survivor.amountPaid || 0)) {
+  if (mergedAmountPaid !== survivor.amountPaid && (mergedAmountPaid > 0 || survivor.amountPaid !== undefined)) { // R31 normalize recorded form
     survivor.amountPaid = mergedAmountPaid;
     if (survivor.report) {
       survivor.report.amountPaid = mergedAmountPaid;
     }
   }
-  if (duplicate.status === 'completed' && survivor.status !== 'completed') {
+  if (normToken(duplicate.status) === 'completed' && normToken(survivor.status) !== 'completed') { // round19
     survivor.status = 'completed';
   } else if (
-    (duplicate.status === 'cancelled' || duplicate.status === 'in_progress' || duplicate.status === 'pending_action') &&
-    (!survivor.status || survivor.status === 'scheduled')
+    (normToken(duplicate.status) === 'cancelled' || normToken(duplicate.status) === 'in_progress' || normToken(duplicate.status) === 'pending_action') &&
+    (!survivor.status || normToken(survivor.status) === 'scheduled')
   ) {
-    survivor.status = duplicate.status;
+    survivor.status = normToken(duplicate.status);
+  }
+  // R33: the survivor itself may carry the Arabic/variant spelling
+  // (مكتملة/مدفوع) — canonicalise so raw-status readers downstream
+  // see the same state the merge just scored.
+  if (['completed', 'cancelled', 'scheduled', 'in_progress', 'pending_action'].includes(normToken(survivor.status))) {
+    survivor.status = normToken(survivor.status);
+  }
+  if (['paid', 'exempted', 'pending', 'partial', 'not_paid'].includes(normToken(survivor.paymentStatus))) {
+    survivor.paymentStatus = normToken(survivor.paymentStatus);
   }
 
   if (Math.max(t1, t2) > 0) {
     survivor.updatedAt = Math.max(t1, t2);
   }
-  const maxVer = Math.max(Number(l1.version) || 0, Number(l2.version) || 0);
+  const maxVer = Math.max(recordedCount(l1.version), recordedCount(l2.version)); // R31
   if (maxVer > 0) {
     survivor.version = maxVer;
   }
-  const maxRev = Math.max(Number(l1.originRevision) || 0, Number(l2.originRevision) || 0);
+  const maxRev = Math.max(recordedCount(l1.originRevision), recordedCount(l2.originRevision)); // R31
   if (maxRev > 0) {
     survivor.originRevision = maxRev;
   }
@@ -1620,14 +1934,17 @@ export const deduplicateLessonsById = <T extends { id?: string }>(lessons: T[]):
   const byId = new Map<string, T>();
   const order: string[] = [];
   for (const item of lessons) {
-    if (!item || !item.id) continue;
-    if (byId.has(item.id)) {
-      const { survivor } = pickAuthoritativeLesson(byId.get(item.id), item);
-      byId.set(item.id, survivor);
+    // R30: padded/numeric id (' l1 ', 123 vs '123') survived as a
+    // second lesson row — double report/billing for one lesson.
+    const id = trimId((item as any)?.id);
+    if (!item || !id) continue;
+    if (byId.has(id)) {
+      const { survivor } = pickAuthoritativeLesson(byId.get(id), item);
+      byId.set(id, survivor);
       continue;
     }
-    byId.set(item.id, item);
-    order.push(item.id);
+    byId.set(id, item);
+    order.push(id);
   }
   return order.map((id) => byId.get(id) as T);
 };
@@ -1640,10 +1957,10 @@ export const deduplicateLessonsById = <T extends { id?: string }>(lessons: T[]):
  * in AppContext (and tests) can share the exact check.
  */
 export const detectLostLessonSave = (fullLessons: any[], lessonId: string): string[] => {
-  const saved = (Array.isArray(fullLessons) ? fullLessons : []).find((l) => l && l.id === lessonId);
+  const saved = (Array.isArray(fullLessons) ? fullLessons : []).find((l) => l && trimId(l.id) === trimId(lessonId)); // R30 padded id read as lost save
   if (!saved) return ['lesson-missing'];
   const lost: string[] = [];
-  if (saved.status !== 'completed') lost.push(`status:${saved.status || 'missing'}`);
+  if (normToken(saved.status) !== 'completed') lost.push(`status:${saved.status || 'missing'}`);
   if (!saved.report) lost.push('report-missing');
   return lost;
 };
@@ -1673,19 +1990,22 @@ export const deduplicateLessonList = (
   let sameIdCollapsed = false;
 
   for (const l of lessons) {
-    if (!l || !l.id) continue;
-    if (byId.has(l.id)) {
-      const { survivor } = pickAuthoritativeLesson(byId.get(l.id), l);
-      byId.set(l.id, survivor);
+    const id = trimId(l?.id); // R30: padded/numeric duplicate id
+    if (!l || !id) continue;
+    if (byId.has(id)) {
+      const { survivor } = pickAuthoritativeLesson(byId.get(id), l);
+      byId.set(id, survivor);
       sameIdCollapsed = true;
       continue;
     }
-    byId.set(l.id, l);
-    idOrder.push(l.id);
+    byId.set(id, l);
+    idOrder.push(id);
   }
   for (const id of idOrder) {
     const l = byId.get(id);
-    if (l.deleted) {
+    // R30: deleted:'false' (truthy) parked a live lesson in the
+    // deleted list; isDeleted/deletedAt tombstones stayed active.
+    if (isGoneLessonRow(l)) {
       deletedList.push(l);
     } else {
       activeList.push(l);
@@ -1695,7 +2015,7 @@ export const deduplicateLessonList = (
   const studentsById = new Map<string, any>();
   if (Array.isArray(students)) {
     for (const st of students) {
-      if (st && st.id) studentsById.set(st.id, st);
+      if (st && trimId(st.id)) studentsById.set(trimId(st.id), st);
     }
   }
 
@@ -1704,9 +2024,12 @@ export const deduplicateLessonList = (
   const survivorIndicesByDate = new Map<string, number[]>();
 
   for (const candidate of activeList) {
-    if (removedIds.has(candidate.id)) continue;
+    if (removedIds.has(trimId(candidate.id))) continue;
 
-    const dateKey = String(candidate.date || '');
+    // Discovery 2026-12-21: bucket by NORMALIZED date — areDuplicateLessons
+    // treats "19.12.2026" and "2026-12-19" as the same day, but raw-date
+    // buckets never compared the pair, so the duplicate survived dedupe.
+    const dateKey = normalizeDateToISO(String(candidate.date || '')) || String(candidate.date || '');
     const bucket = survivorIndicesByDate.get(dateKey);
     let existingIndex = -1;
 
@@ -1725,8 +2048,8 @@ export const deduplicateLessonList = (
       const { survivor, duplicate } = pickAuthoritativeLesson(existingSurvivor, candidate);
 
       survivors[existingIndex] = survivor;
-      removedIds.add(duplicate.id);
-      idMap.set(duplicate.id, survivor.id);
+      removedIds.add(trimId(duplicate.id));
+      idMap.set(trimId(duplicate.id), trimId(survivor.id));
     } else {
       const newIdx = survivors.length;
       survivors.push(candidate);
@@ -1742,37 +2065,38 @@ export const deduplicateLessonList = (
   // removedIds anymore (the survivor keeps its id) — it is still a change
   // the startup healing effect must persist (AppContext :1654).
   const hasChanges = removedIds.size > 0 || sameIdCollapsed;
-  const deduplicated = [...survivors, ...deletedList.filter(d => !removedIds.has(d.id))];
+  const deduplicated = [...survivors, ...deletedList.filter(d => !removedIds.has(trimId(d.id)))];
 
   return { deduplicated, removedIds, idMap, hasChanges };
 };
 
 const extractNonVirtualLessonIds = (payment: any): string[] => {
+  // R31: padded/numeric lesson ids never matched the same lesson, so
+  // a paid record failed to cover its pending twin (double bill).
   const ids: string[] = [];
   if (Array.isArray(payment?.lessonIds)) {
     for (const id of payment.lessonIds) {
-      if (typeof id === 'string' && id && !id.startsWith('virtual_')) {
-        ids.push(id);
-      }
+      const t = trimId(id);
+      if (t && !t.startsWith('virtual_')) ids.push(t);
     }
   }
-  if (typeof payment?.lessonId === 'string' && payment.lessonId && !payment.lessonId.startsWith('virtual_')) {
-    if (!ids.includes(payment.lessonId)) {
-      ids.push(payment.lessonId);
-    }
-  }
+  const single = trimId(payment?.lessonId);
+  if (single && !single.startsWith('virtual_') && !ids.includes(single)) ids.push(single);
   return Array.from(new Set(ids)).sort();
 };
+const normPayType = (v: unknown): string => normToken(v).replace(/[\s-]+/g, '_');
 
 const buildInvoiceDedupeKey = (payment: any): string => {
-  const studentId = String(payment?.studentId || '');
+  // R31: variant type / grouped amountDue / string bundleSize made
+  // the same invoice two keys — billed twice.
+  const studentId = trimId(payment?.studentId);
   const realIds = extractNonVirtualLessonIds(payment);
   const lessonSetOrCycleKey = realIds.length > 0
     ? `lessons:${realIds.join(',')}`
-    : `cycle:${payment?.cycleId || payment?.id || ''}`;
+    : `cycle:${trimId(payment?.cycleId) || trimId(payment?.id)}`;
   // paymentType is part of identity: an advance/exemption record is
   // never the same billing as an ordinary record for the same lessons.
-  return `${studentId}|${payment?.paymentType || ''}|${payment?.dueDate || ''}|${payment?.bundleSize || ''}|${payment?.amountDue ?? ''}|${lessonSetOrCycleKey}`;
+  return `${studentId}|${normPayType(payment?.paymentType)}|${String(payment?.dueDate || '').trim()}|${recordedCount(payment?.bundleSize)}|${recordedMoney(payment?.amountDue)}|${lessonSetOrCycleKey}`;
 };
 
 export const deduplicatePaymentsList = (
@@ -1788,10 +2112,10 @@ export const deduplicatePaymentsList = (
 
   // 1. Remap lesson IDs if needed
   const mappedPayments = payments.map(p => {
-    if (!p || !p.id) return p;
+    if (!p || !trimId(p.id)) return p;
     if (lessonIdMap && lessonIdMap.size > 0 && Array.isArray(p.lessonIds)) {
-      const nextIds = p.lessonIds.map((lid: string) => lessonIdMap.get(lid) || lid);
-      const uniqueIds = Array.from(new Set(nextIds));
+      const nextIds = p.lessonIds.map((lid: any) => lessonIdMap.get(trimId(lid)) || trimId(lid));
+      const uniqueIds = Array.from(new Set(nextIds.filter(Boolean)));
       if (uniqueIds.length !== p.lessonIds.length || nextIds.some((id: string, idx: number) => id !== p.lessonIds[idx])) {
         modified = true;
         return { ...p, lessonIds: uniqueIds };
@@ -1809,12 +2133,17 @@ export const deduplicatePaymentsList = (
   const tombstoneById = new Map<string, any>();
 
   for (const p of mappedPayments) {
-    if (!p || !p.id) continue;
-    if (p.deleted) {
-      if (!tombstoneById.has(p.id)) tombstoneById.set(p.id, p);
+    if (!p || !trimId(p.id)) continue;
+    // R31: deleted:'false' paid record was parked as a tombstone and
+    // deleted its live twin; isDeleted/deletedAt tombstones stayed
+    // live and resurrected the billing.
+    if (isGoneEntityRow(p)) {
+      if (!tombstoneById.has(trimId(p.id))) tombstoneById.set(trimId(p.id), p);
       continue;
     }
-    if (p.status === 'paid' || p.status === 'exempted' || p.paymentType === 'exemption') {
+    // Review23 round15: capitalised Paid/Exemption duplicates both
+    // survived as pending and billed the cycle twice.
+    if (normToken(p.status) === 'paid' || normToken(p.status) === 'exempted' || normPayType(p.paymentType) === 'exemption') {
       paidPayments.push(p);
     } else {
       pendingPayments.push(p);
@@ -1829,10 +2158,10 @@ export const deduplicatePaymentsList = (
 
   for (const p of paidPayments) {
     const realIds = extractNonVirtualLessonIds(p);
-    const lessonSetKey = realIds.length > 0 ? `${p.studentId || ''}::${p.paymentType || ''}::${realIds.join(',')}` : '';
+    const lessonSetKey = realIds.length > 0 ? `${trimId(p.studentId)}::${normPayType(p.paymentType)}::${realIds.join(',')}` : '';
     const fullKey = buildInvoiceDedupeKey(p);
 
-    let existingIdx = paidIndexById.get(p.id) ?? -1;
+    let existingIdx = paidIndexById.get(trimId(p.id)) ?? -1;
     if (existingIdx === -1 && lessonSetKey && paidIndexByLessonSet.has(lessonSetKey)) {
       existingIdx = paidIndexByLessonSet.get(lessonSetKey)!;
     }
@@ -1842,20 +2171,20 @@ export const deduplicatePaymentsList = (
 
     if (existingIdx >= 0) {
       const existing = dedupedPaid[existingIdx];
-      const winner = (p.amountPaid || 0) >= (existing.amountPaid || 0) ? p : existing;
+      const winner = recordedMoney(p.amountPaid) > recordedMoney(existing.amountPaid) ? p : existing; // R31
       const loser = winner === p ? existing : p;
       dedupedPaid[existingIdx] = winner;
-      if (loser.id !== winner.id) {
-        removedIds.add(loser.id);
+      if (trimId(loser.id) !== trimId(winner.id)) {
+        removedIds.add(trimId(loser.id));
       }
-      paidIndexById.set(winner.id, existingIdx);
+      paidIndexById.set(trimId(winner.id), existingIdx);
       if (lessonSetKey) paidIndexByLessonSet.set(lessonSetKey, existingIdx);
       paidIndexByFullKey.set(fullKey, existingIdx);
       modified = true;
     } else {
       const newIdx = dedupedPaid.length;
       dedupedPaid.push(p);
-      paidIndexById.set(p.id, newIdx);
+      paidIndexById.set(trimId(p.id), newIdx);
       if (lessonSetKey) paidIndexByLessonSet.set(lessonSetKey, newIdx);
       paidIndexByFullKey.set(fullKey, newIdx);
     }
@@ -1865,11 +2194,11 @@ export const deduplicatePaymentsList = (
   const paidLessonIdsByStudent = new Map<string, Set<string>>();
 
   for (const p of dedupedPaid) {
-    const stId = p.studentId;
+    const stId = trimId(p.studentId);
     if (!stId) continue;
     // Advance credit is not a billing: it must not make a pending
     // record for its linked lessons vanish in dedupe.
-    if (p.paymentType === 'advance_payment') continue;
+    if (normPayType(p.paymentType) === 'advance_payment') continue; // R31 variant advance
 
     let stIdsSet = paidLessonIdsByStudent.get(stId);
     if (!stIdsSet) {
@@ -1890,8 +2219,8 @@ export const deduplicatePaymentsList = (
     // Review 2026-12-15 P2-21: a pending copy sharing the ID of a
     // paid record is the same record — both used to survive when it
     // carried no lesson ids for the coverage check below to catch.
-    if (paidIndexById.has(p.id)) { modified = true; continue; }
-    const stId = p.studentId;
+    if (paidIndexById.has(trimId(p.id))) { modified = true; continue; }
+    const stId = trimId(p.studentId);
     const studentPaidLessonIds = stId ? paidLessonIdsByStudent.get(stId) : undefined;
     const realLessonIds = extractNonVirtualLessonIds(p);
 
@@ -1904,65 +2233,130 @@ export const deduplicatePaymentsList = (
     );
 
     if (isIdsCoveredByPaid) {
-      removedIds.add(p.id);
+      removedIds.add(trimId(p.id));
       modified = true;
       continue;
     }
 
-    const lessonSetKey = realLessonIds.length > 0 ? `${stId || ''}::${p.paymentType || ''}::${realLessonIds.join(',')}` : '';
-    let existingPendingIdx = pendingIndexById.get(p.id) ?? -1;
+    const lessonSetKey = realLessonIds.length > 0 ? `${stId}::${normPayType(p.paymentType)}::${realLessonIds.join(',')}` : '';
+    let existingPendingIdx = pendingIndexById.get(trimId(p.id)) ?? -1;
     if (existingPendingIdx === -1 && lessonSetKey && pendingIndexByLessonSet.has(lessonSetKey)) {
       existingPendingIdx = pendingIndexByLessonSet.get(lessonSetKey)!;
     }
 
     if (existingPendingIdx >= 0) {
       const existing = dedupedPending[existingPendingIdx];
-      const winner = (p.amountPaid || 0) > (existing.amountPaid || 0) ? p : existing;
+      const winner = recordedMoney(p.amountPaid) > recordedMoney(existing.amountPaid) ? p : existing; // R31
       const loser = winner === p ? existing : p;
       dedupedPending[existingPendingIdx] = winner;
-      if (loser.id !== winner.id) {
-        removedIds.add(loser.id);
+      if (trimId(loser.id) !== trimId(winner.id)) {
+        removedIds.add(trimId(loser.id));
       }
-      pendingIndexById.set(winner.id, existingPendingIdx);
+      pendingIndexById.set(trimId(winner.id), existingPendingIdx);
       if (lessonSetKey) pendingIndexByLessonSet.set(lessonSetKey, existingPendingIdx);
       modified = true;
     } else {
       const newIdx = dedupedPending.length;
       dedupedPending.push(p);
-      pendingIndexById.set(p.id, newIdx);
+      pendingIndexById.set(trimId(p.id), newIdx);
       if (lessonSetKey) pendingIndexByLessonSet.set(lessonSetKey, newIdx);
     }
   }
 
   const cleaned = [...dedupedPaid, ...dedupedPending]
     .filter(p => {
-      if (tombstoneById.has(p.id)) { modified = true; return false; }
+      if (tombstoneById.has(trimId(p.id))) { modified = true; return false; }
       return true;
     });
   const deduplicated = [...cleaned, ...tombstoneById.values()];
   return { deduplicated, removedIds, hasChanges: modified || removedIds.size > 0 };
 };
 
+// R31: Arabic attendance words are the same recorded state.
+const attendanceTokenOf = (v: unknown): string => {
+  const t = normToken(v);
+  if (['present', 'حاضر', 'حاضرة', 'حضور'].includes(t)) return 'present';
+  if (['late', 'متأخر', 'متأخرة', 'تأخير'].includes(t)) return 'late';
+  if (['absent', 'غائب', 'غائبة', 'غياب'].includes(t)) return 'absent';
+  return t;
+};
+
 export const calculateOverallAttendance = (lessons: any[], students: any[]) => {
   let presentCount = 0;
   let lateCount = 0;
   let absentCount = 0;
+  const bump = (status: unknown) => {
+    // Review23 round15: capitalised Present/Late/Absent counted nobody.
+    const s = attendanceTokenOf(status);
+    if (s === 'present') presentCount++;
+    else if (s === 'late') lateCount++;
+    else if (s === 'absent') absentCount++;
+    // Unrecorded/unknown is NOT present — never invent attendance.
+  };
+  const seenLessonIds = new Set<string>();
+  const seenLessonSlots = new Set<string>();
 
-  lessons.forEach(l => {
-    if (l.status !== 'completed' || !l.report) return;
-    if (l.groupId) {
-      const groupStudents = students.filter(s => s.groupId === l.groupId);
+  (lessons || []).forEach(l => {
+    // Team12: deleted lessons and duplicate rows counted attendance;
+    // archived/deleted students (archived = does not exist) counted too;
+    // a 1:1 lesson carrying a groupId counted every classmate.
+    if (!l || isGoneLessonRow(l) || normToken(l.status) !== 'completed' || !l.report) return; // R31
+    if (trimId(l.id)) {
+      if (seenLessonIds.has(trimId(l.id))) return;
+      seenLessonIds.add(trimId(l.id));
+    }
+    // Round11: an id-less duplicate row (or id-less twin of an id row)
+    // at the same group/student slot counted attendance twice — the
+    // seen-set keyed by id only. Different time/student stays distinct.
+    const slotDate = normalizeDateToISO(String(l.date || ''));
+    if (slotDate) {
+      const slotKey = `${trimId(l.groupId)}|${trimId(l.studentId)}|${String(l.studentName || '').trim()}|${slotDate}|${normalizeTime(l.time) || String(l.time || '')}`;
+      if (seenLessonSlots.has(slotKey)) return;
+      seenLessonSlots.add(slotKey);
+    }
+    const map = l.report?.studentAttendance || {};
+    const hasMap = Object.keys(map).length > 0;
+    if (trimId(l.studentId)) {
+      // Review23 round6: an archived/deleted 1:1 student still
+      // counted (the group path filtered them, this path did not).
+      const owner = (students || []).find(s => s && trimId(s.id) === trimId(l.studentId));
+      if (owner && isGoneEntityRow(owner)) return; // R31
+      bump(entryForStudent(map, trimId(l.studentId)) ?? map['single'] ?? l.report.attendanceStatus);
+      return;
+    }
+    if (trimId(l.groupId)) {
+      // Review23 round6: duplicate student rows counted attendance twice.
+      const seenStudentIds = new Set<string>();
+      const groupStudents = (students || []).filter(s => {
+        if (!s || isGoneEntityRow(s) || trimId(s.groupId) !== trimId(l.groupId)) return false; // R31
+        if (trimId(s.id)) {
+          if (seenStudentIds.has(trimId(s.id))) return false;
+          seenStudentIds.add(trimId(s.id));
+        }
+        return true;
+      });
+      if (groupStudents.length === 0) {
+        // Review23 round15: a roster that exists but is all
+        // archived/deleted counts nobody (archived = does not
+        // exist); only a group with NO roster rows at all falls
+        // back to the recorded map as the only evidence left.
+        const hasRosterRows = (students || []).some(s => s && trimId(s.groupId) === trimId(l.groupId));
+        if (!hasRosterRows) Object.values(map).forEach(bump);
+        return;
+      }
       groupStudents.forEach(st => {
-        const status = l.report?.studentAttendance?.[st.id] || l.report?.attendanceStatus || 'present';
-        if (status === 'present') presentCount++;
-        if (status === 'late') lateCount++;
-        if (status === 'absent') absentCount++;
+        // With a map, membership names who was in the lesson — a
+        // student missing from it (joined later) was not present.
+        // The overall status is only the old-format (no map) fallback.
+        if (hasMap) {
+          const v = entryForStudent(map, trimId(st.id));
+          if (v !== undefined) bump(v);
+        } else {
+          bump(l.report?.attendanceStatus);
+        }
       });
     } else {
-      const status = l.report.attendanceStatus || 'present';
-      if (status === 'present') presentCount++;
-      if (status === 'late') lateCount++;
-      if (status === 'absent') absentCount++;
+      bump(map['single'] ?? l.report.attendanceStatus);
     }
   });
 
@@ -1984,78 +2378,104 @@ export const shouldRetainLessonInActiveWindow = (
   students: Student[] = [],
   groups: Group[] = []
 ): boolean => {
-  if (!lesson || lesson.deleted) return false;
+  if (!lesson || isGoneLessonRow(lesson)) return false; // R31
   if (!lesson.date || typeof lesson.date !== 'string') return true;
-  if (lesson.date >= cutoffStr) return true;
+  // Discovery 2026-12-21: normalized compare — a paid 2019 lesson stored as
+  // "31.12.2019" sorted after every ISO cutoff and was retained forever.
+  const lessonDateIso = normalizeDateToISO(lesson.date) || lesson.date;
+  // Review23 round3: variant cutoffs compared raw against the ISO
+  // lesson date and evicted/retained the wrong side of the window.
+  const cutoffIso = normalizeDateToISO(String(cutoffStr || '')) || cutoffStr;
+  const maxCutoffIso = normalizeDateToISO(String(maxCutoffStr || '')) || maxCutoffStr;
+  if (lessonDateIso >= cutoffIso) return true;
   // Never evict a group's cycle anchor lesson from the active RAM window
   if (lesson.groupId && Array.isArray(groups) && groups.length > 0) {
-    const anchorGrp = groups.find(g => g && !g.deleted && g.id === lesson.groupId);
-    if (anchorGrp?.cycleAnchorLessonId && anchorGrp.cycleAnchorLessonId === lesson.id) {
+    const anchorGrp = groups.find(g => g && !isGoneEntityRow(g) && trimId(g.id) === trimId(lesson.groupId));
+    if (anchorGrp?.cycleAnchorLessonId && trimId(anchorGrp.cycleAnchorLessonId) === trimId(lesson.id)) {
       return true;
     }
   }
-  if (lesson.status === 'scheduled' || isPendingStatus(lesson.status)) return true;
+  if (normToken(lesson.status) === 'scheduled' || isPendingStatus(lesson.status)) return true; // round16
 
-  if (lesson.status !== 'completed') return false;
-  if (lesson.date < maxCutoffStr) return false;
+  if (normToken(lesson.status) !== 'completed') return false;
+  if (lessonDateIso < maxCutoffIso) return false;
 
-  const lessonPayStatus = String(lesson.paymentStatus || '');
-  const reportPayStatus = String(lesson.report?.paymentStatus || '');
+  const lessonPayStatus = normToken(lesson.paymentStatus); // round16
+  const reportPayStatus = normToken(lesson.report?.paymentStatus);
+  // Review23 round3: a groupless paid-on-0 stamp settles nothing
+  // (0 is never paid) — evicting the lesson hid a real due from
+  // every RAM-window surface. Group report-card paid may carry no
+  // per-lesson amount and still evicts, as before.
+  const paidStamp = lessonPayStatus === 'paid' || reportPayStatus === 'paid';
+  const moneyBehind = recordedMoney(lesson.amountPaid) > 0
+    || recordedMoney(lesson.report?.amountPaid) > 0; // R31 grouped/Arabic/boolean
   if (
-    lessonPayStatus === 'paid' ||
     lessonPayStatus === 'exempted' ||
-    reportPayStatus === 'paid' ||
-    reportPayStatus === 'exempted'
+    reportPayStatus === 'exempted' ||
+    (paidStamp && (moneyBehind || Boolean(lesson.groupId && lesson.groupId !== 'quick_group')))
   ) {
     return false;
   }
 
   const grp = (groups || []).find(
-    g => !g.deleted && g.status !== 'archived' && g.id === lesson.groupId
+    g => !isGoneEntityRow(g) && trimId(g.id) === trimId(lesson.groupId) // R31
   );
 
   const matchedStudents = (students || []).filter(s => {
-    if (!s || s.deleted || s.status === 'archived') return false;
-    if (lesson.studentId && s.id === lesson.studentId) return true;
-    if (!lesson.studentId && lesson.studentName && s.name === lesson.studentName) return true;
-    if (lesson.groupId && lesson.groupId !== 'quick_group' && s.groupId === lesson.groupId) return true;
+    if (!s || isGoneEntityRow(s)) return false; // R31
+    if (trimId(lesson.studentId) && trimId(s.id) === trimId(lesson.studentId)) return true;
+    if (!trimId(lesson.studentId) && lesson.studentName && s.name === lesson.studentName) return true;
+    if (trimId(lesson.groupId) && trimId(lesson.groupId) !== 'quick_group' && trimId(s.groupId) === trimId(lesson.groupId)) return true;
     return false;
   });
 
   if (matchedStudents.length > 0) {
     return matchedStudents.some(st => {
       // 1. Exclude exempted students
-      if (String(st.paymentStatus || '') === 'exempted' || Boolean((st as any).isExempt)) {
+      if (normToken(st.paymentStatus) === 'exempted' || flagTrue((st as any).isExempt)) { // R31 'false' exempt
         return false;
       }
 
       // 2. Exclude students/groups with zero payment obligation
-      const hasCustomZero = st.customBundlePrice !== undefined && st.customBundlePrice !== null && st.customBundlePrice <= 0;
-      const hasPerLessonZero = st.pricePerLesson !== undefined && st.pricePerLesson !== null && st.pricePerLesson <= 0;
-      const hasMonthlyZero = st.monthlyFee !== undefined && st.monthlyFee !== null && st.monthlyFee <= 0;
+      // R31: recorded zero in any form ('0'/'٠') is zero-fee; a
+      // boolean/string price is not a price at all.
+      const isRecordedZero = (v: unknown) =>
+        (typeof v === 'number' || typeof v === 'string')
+        && Number.isFinite(parseHumanNumber(v)) && parseHumanNumber(v) <= 0;
+      const hasCustomZero = isRecordedZero(st.customBundlePrice);
+      const hasPerLessonZero = isRecordedZero(st.pricePerLesson);
+      const hasMonthlyZero = isRecordedZero(st.monthlyFee);
       if (hasCustomZero || (!grp && (hasPerLessonZero || hasMonthlyZero))) {
         return false;
       }
       if (grp) {
-        const grpPkg = grp.monthlyPackagePrice ?? 0;
-        const grpSess = grp.pricePerSession ?? 0;
-        const stCustomPos = (st.customBundlePrice ?? 0) > 0;
+        const grpPkg = recordedMoney(grp.monthlyPackagePrice);
+        const grpSess = recordedMoney(grp.pricePerSession);
+        const stCustomPos = recordedMoney(st.customBundlePrice) > 0;
         if (grpPkg <= 0 && grpSess <= 0 && !stCustomPos) {
           return false;
         }
       }
 
       // 3. Exclude if student was absent in this lesson
-      const att = lesson.report?.studentAttendance?.[st.id] || lesson.report?.attendanceStatus || 'present';
-      if (att === 'absent') return false;
+      const att = entryForStudent(lesson.report?.studentAttendance, trimId(st.id)) || lesson.report?.attendanceStatus || 'present';
+      if (attendanceTokenOf(att) === 'absent') return false; // R31
 
       // 4. Exclude if student already paid or was exempted for this specific lesson
-      const spObj = lesson.studentPayments?.[st.id] as any;
-      const repSpObj = lesson.report?.studentPayments?.[st.id] as any;
-      const stLessonPayStatus = String(
+      const spObj = entryForStudent(lesson.studentPayments, trimId(st.id)) as any;
+      const repSpObj = entryForStudent(lesson.report?.studentPayments, trimId(st.id)) as any;
+      const stLessonPayStatus = normToken( // round16
         spObj?.paymentStatus || spObj?.status || repSpObj?.paymentStatus || repSpObj?.status || ''
       );
-      if (stLessonPayStatus === 'paid' || stLessonPayStatus === 'exempted') {
+      // Paid-on-0 per-student stamp on a groupless lesson: not settled.
+      const entryMoney = Math.max(
+        recordedMoney(spObj?.amountPaid ?? spObj?.amount),
+        recordedMoney(repSpObj?.amountPaid ?? repSpObj?.amount)
+      ); // R31
+      if (stLessonPayStatus === 'exempted'
+        || (stLessonPayStatus === 'paid'
+          && (entryMoney > 0 || moneyBehind
+            || Boolean(lesson.groupId && lesson.groupId !== 'quick_group')))) {
         return false;
       }
 
@@ -2064,21 +2484,21 @@ export const shouldRetainLessonInActiveWindow = (
   }
 
   // Fallback when no student record is linked: require a positive unpaid lesson amountDue
-  const due = lesson.amountDue ?? 0;
-  const paid = lesson.amountPaid ?? 0;
-  return due > 0 && paid < due;
+  const due = recordedMoney(lesson.amountDue);
+  const paid = recordedMoney(lesson.amountPaid);
+  return due > 0 && paid < due; // R31
 };
 
 /**
  * O(1) slot key builder for 365-day lesson generation loops (#27)
  */
 export const makeLessonSlotKey = (groupId: string, date: string, time: string): string =>
-  `${groupId}_${normalizeDateToISO(date) || date}_${normalizeTime(time) || time}`;
+  `${trimId(groupId)}_${normalizeDateToISO(date) || date}_${normalizeTime(time) || time}`; // R31 padded group
 
 export const buildLessonSlotSet = (lessons: Lesson[]): Set<string> => {
   const slotSet = new Set<string>();
   for (const l of lessons) {
-    if (!l || l.deleted || !l.groupId || !l.date || !l.time) continue;
+    if (!l || isGoneLessonRow(l) || !trimId(l.groupId) || !l.date || !l.time) continue; // R31
     slotSet.add(makeLessonSlotKey(l.groupId, l.date, l.time));
   }
   return slotSet;
@@ -2120,30 +2540,38 @@ export const findInvalidBiweeklyAutoLessons = (
 ): Lesson[] => {
   const groupsMap = new Map<string, Group>();
   for (const g of groups || []) {
-    if (g && g.id) groupsMap.set(g.id, g);
+    if (g && trimId(g.id)) groupsMap.set(trimId(g.id), g);
   }
 
   return (lessons || []).filter(l => {
-    if (!l || l.deleted) return false;
+    if (!l || isGoneLessonRow(l)) return false; // R31
     // Pass11-restored: never flag an explicitly restored lesson as
     // invalid biweekly bloat (also locked via isHistoricalOrLockedLesson).
     if ((l as any).restoredAt) return false;
-    if (!String(l.id || '').startsWith('l_auto_')) return false;
-    if (l.status !== 'scheduled') return false;
+    if (!trimId(l.id).startsWith('l_auto_')) return false;
+    if (normToken(l.status) !== 'scheduled') return false;
     if (!l.date) return false;
-    if (fromDateStr && l.date < fromDateStr) return false;
+    const lessonDateIso = normalizeDateToISO(l.date) || l.date;
+    if (fromDateStr && lessonDateIso < (normalizeDateToISO(fromDateStr) || fromDateStr)) return false;
 
-    const grp = l.groupId ? groupsMap.get(l.groupId) : undefined;
+    const grp = trimId(l.groupId) ? groupsMap.get(trimId(l.groupId)) : undefined;
+    // Discovery 2026-12-21: an archived/deleted group's lessons are never
+    // cleanup fodder — archived means nonexistent now, and unarchiving must
+    // find its lessons intact. (A wrong-week standing-slot lesson of an
+    // ACTIVE group stays flaggable: that is this manual cleanup's purpose;
+    // automatic sweeps protect it elsewhere.)
+    if (grp && isGoneEntityRow(grp)) return false; // R31
+    const grpRecurrence = normalizeScheduleRecurrence(grp?.scheduleRecurrence);
     const effectiveRecurrence =
-      grp?.scheduleRecurrence && grp.scheduleRecurrence !== 'weekly'
-        ? grp.scheduleRecurrence
-        : l.scheduleRecurrence || 'weekly';
+      grpRecurrence && grpRecurrence !== 'weekly'
+        ? grpRecurrence
+        : normalizeScheduleRecurrence(l.scheduleRecurrence) || 'weekly';
 
     if (effectiveRecurrence !== 'biweekly_a' && effectiveRecurrence !== 'biweekly_b') {
       return false;
     }
 
-    if (isDateMatchingGroupRecurrence(effectiveRecurrence, l.date)) {
+    if (isDateMatchingGroupRecurrence(effectiveRecurrence, lessonDateIso)) {
       return false;
     }
 
@@ -2161,11 +2589,11 @@ export const findInvalidBiweeklyAutoLessons = (
 const isStudentExempt = (s?: Student | null): boolean => {
   if (!s) return false;
   return Boolean(
-    s.paymentStatus === 'exempted' ||
-    (s as any).isExempted ||
-    (s as any).isExemptFromPayment ||
-    (s.paymentPlan as string) === 'exempt'
-  );
+    normToken(s.paymentStatus) === 'exempted' ||
+    flagTrue((s as any).isExempted) ||
+    flagTrue((s as any).isExemptFromPayment) ||
+    normToken(s.paymentPlan) === 'exempt'
+  ); // R31 isExempted:'false' billed nobody
 };
 
 export const filterBillableReportLessons = (
@@ -2174,14 +2602,14 @@ export const filterBillableReportLessons = (
 ): Lesson[] => {
   const exemptStudentIds = new Set<string>(
     (students || [])
-      .filter(s => s && !s.deleted && isStudentExempt(s))
-      .map(s => s.id)
+      .filter(s => s && !isGoneEntityRow(s) && isStudentExempt(s))
+      .map(s => trimId(s.id)).filter(Boolean)
   );
 
   return (lessons || []).filter(l => {
-    if (!l || l.deleted) return false;
-    if ((l as any).isExempted || l.paymentStatus === 'exempted' || l.report?.paymentStatus === 'exempted') return false;
-    if (l.studentId && exemptStudentIds.has(l.studentId)) return false;
+    if (!l || isGoneLessonRow(l)) return false; // R31
+    if (flagTrue((l as any).isExempted) || normToken(l.paymentStatus) === 'exempted' || normToken(l.report?.paymentStatus) === 'exempted') return false;
+    if (trimId(l.studentId) && exemptStudentIds.has(trimId(l.studentId))) return false;
     return true;
   });
 };
@@ -2196,14 +2624,16 @@ export const filterBillableReportPayments = (
 ): PaymentRecord[] => {
   const exemptStudentIds = new Set<string>(
     (students || [])
-      .filter(s => s && !s.deleted && isStudentExempt(s))
-      .map(s => s.id)
+      .filter(s => s && !isGoneEntityRow(s) && isStudentExempt(s))
+      .map(s => trimId(s.id)).filter(Boolean)
   );
 
   return (payments || []).filter(p => {
-    if (!p || p.deleted) return false;
-    if ((p as any).isExempted || p.status === 'exempted') return false;
-    if (p.studentId && exemptStudentIds.has(p.studentId)) return false;
+    if (!p || isGoneEntityRow(p)) return false; // R31
+    // Review23 round13: an exemption record (status paid,
+    // paymentType exemption) counted as billable report revenue.
+    if (flagTrue((p as any).isExempted) || normToken(p.status) === 'exempted' || normPayType(p.paymentType) === 'exemption') return false;
+    if (trimId(p.studentId) && exemptStudentIds.has(trimId(p.studentId))) return false;
     return true;
   });
 };
@@ -2218,9 +2648,13 @@ export const resolveTaughtTodayTopic = (
   lesson: Partial<Lesson> | null | undefined,
   localReport?: Partial<LessonReport> | null
 ): { text: string; isMissing: boolean } => {
-  const fromLocalReport = (localReport?.arabicTopicsExplained || '').trim();
-  const fromLessonReport = (lesson?.report?.arabicTopicsExplained || '').trim();
-  const fromLessonTopic = ((lesson as any)?.topic || '').trim();
+  // Review23 round13: junk-typed stored fields (object topic from a
+  // corrupt sync row) crashed the report resolver on .trim().
+  const textOf = (v: unknown): string =>
+    typeof v === 'string' ? v.trim() : typeof v === 'number' && Number.isFinite(v) ? String(v) : '';
+  const fromLocalReport = textOf(localReport?.arabicTopicsExplained);
+  const fromLessonReport = textOf(lesson?.report?.arabicTopicsExplained);
+  const fromLessonTopic = textOf((lesson as any)?.topic);
   const text = fromLocalReport || fromLessonReport || fromLessonTopic;
   return {
     text,
@@ -2281,8 +2715,9 @@ const COMMON_SINGLE_WORD_TOPICS = new Set([
 export const isLessonTopicLeakedFromTeacherNotes = (
   lesson: Partial<Lesson> | null | undefined
 ): boolean => {
-  const topic = ((lesson as any)?.topic || '').trim();
-  const notes = ((lesson as any)?.report?.teacherNotes || '').trim();
+  const textOf = (v: unknown): string => typeof v === 'string' ? v.trim() : '';
+  const topic = textOf((lesson as any)?.topic);
+  const notes = textOf((lesson as any)?.report?.teacherNotes);
   if (!topic || !notes) return false;
   const norm = (s: string) => s.replace(/\s+/g, ' ').trim();
   const t = norm(topic);
@@ -2320,17 +2755,21 @@ export const isLessonTopicLeakedFromTeacherNotes = (
 export function stripAbsentStudentGradesFromReport(report: LessonReport): LessonReport {
   if (!report) return report;
   const attendance = report.studentAttendance || {};
+  // Review23 round13: "Absent" / " absent " kept the absent
+  // student's grades in the saved report.
   const absentIds = new Set(
-    Object.keys(attendance).filter((id) => attendance[id] === 'absent')
-  );
+    Object.keys(attendance)
+      .filter((id) => attendanceTokenOf(attendance[id]) === 'absent')
+      .map((id) => trimId(id)).filter(Boolean)
+  ); // R31 Arabic absent + padded keys
   if (absentIds.size === 0) return report;
   const stripMap = <T>(m?: Record<string, T>): Record<string, T> | undefined => {
     if (!m) return m;
     let changed = false;
     const copy = { ...m };
-    for (const id of absentIds) {
-      if (id in copy) {
-        delete copy[id];
+    for (const key of Object.keys(copy)) {
+      if (absentIds.has(trimId(key))) {
+        delete copy[key];
         changed = true;
       }
     }
@@ -2343,6 +2782,9 @@ export function stripAbsentStudentGradesFromReport(report: LessonReport): Lesson
     studentExamGrade: stripMap(report.studentExamGrade),
     studentHomeworkGrade: stripMap(report.studentHomeworkGrade),
     studentPerformance: stripMap(report.studentPerformance),
+    // Team12: legacy per-student scores are grades too — an absent
+    // student kept them (and payment inclusion reads this map).
+    studentScores: stripMap(report.studentScores),
   };
 }
 
@@ -2358,26 +2800,28 @@ export const resolveStudentReportAttendance = (
   isGroupLesson?: boolean
 ): StudentReportAttendanceStatus => {
   const checkVal = (val: unknown): 'present' | 'absent' | 'late' | undefined => {
-    if (val === 'present' || val === 'absent' || val === 'late') return val;
+    const v = attendanceTokenOf(val); // R31 Arabic words
+    if (v === 'present' || v === 'absent' || v === 'late') return v;
     return undefined;
   };
 
-  if (studentId) {
-    const fromLocal = checkVal(localAttendance?.[studentId]);
+  if (trimId(studentId)) {
+    const fromLocal = checkVal(entryForStudent(localAttendance, trimId(studentId)));
     if (fromLocal) return fromLocal;
-    const fromLocalReport = checkVal(localReport?.studentAttendance?.[studentId]);
+    const fromLocalReport = checkVal(entryForStudent(localReport?.studentAttendance, trimId(studentId)));
     if (fromLocalReport) return fromLocalReport;
-    const fromLessonReport = checkVal(lesson?.report?.studentAttendance?.[studentId]);
+    const fromLessonReport = checkVal(entryForStudent(lesson?.report?.studentAttendance, trimId(studentId)));
     if (fromLessonReport) return fromLessonReport;
   }
 
   if (!isGroupLesson) {
-    const fallbackStId = lesson?.studentId;
+    const fallbackStId = trimId(lesson?.studentId);
     if (fallbackStId) {
-      const fromLessonStLocal = checkVal(localAttendance?.[fallbackStId]);
+      const fromLessonStLocal = checkVal(entryForStudent(localAttendance, fallbackStId));
       if (fromLessonStLocal) return fromLessonStLocal;
       const fromLessonStReport = checkVal(
-        localReport?.studentAttendance?.[fallbackStId] ?? lesson?.report?.studentAttendance?.[fallbackStId]
+        entryForStudent(localReport?.studentAttendance, fallbackStId)
+        ?? entryForStudent(lesson?.report?.studentAttendance, fallbackStId)
       );
       if (fromLessonStReport) return fromLessonStReport;
     }
@@ -2403,32 +2847,36 @@ export const resolveReportHomework = (
   localReport?: Partial<LessonReport> | null,
   lang: 'ar' | 'en' | 'de' = 'ar'
 ): { text: string; isExplicitNone: boolean; isMissing: boolean } => {
-  const raw = (
-    localReport?.arabicHomeworkRequired ??
-    report?.arabicHomeworkRequired ??
-    localReport?.homeworkDescription ??
-    report?.homeworkDescription ??
-    localReport?.homeworkTitle ??
-    report?.homeworkTitle ??
-    ''
-  ).trim();
+  // Review23 round13: junk-typed stored homework fields crashed
+  // .trim(); only string/number values are homework text.
+  const textOf = (v: unknown): string =>
+    typeof v === 'string' ? v.trim() : typeof v === 'number' && Number.isFinite(v) ? String(v) : '';
+  const raw = textOf(localReport?.arabicHomeworkRequired)
+    || textOf(report?.arabicHomeworkRequired)
+    || textOf(localReport?.homeworkDescription)
+    || textOf(report?.homeworkDescription)
+    || textOf(localReport?.homeworkTitle)
+    || textOf(report?.homeworkTitle);
 
   const hwStatus = (localReport?.homeworkStatus ?? report?.homeworkStatus) as string | undefined;
-  const hwOpt = (localReport?.arabicHomeworkOption ?? report?.arabicHomeworkOption ?? '').trim();
+  const hwOpt = textOf(localReport?.arabicHomeworkOption) || textOf(report?.arabicHomeworkOption);
 
   const explicitNoneLabels = ['لا يوجد واجب', 'لا يوجد', 'none', 'none assigned', 'keine', 'keine hausaufgabe'];
+  // Team12: "لا يوجد واجب." / "None." (trailing punctuation) slipped
+  // past the exact-label check and printed as homework text.
+  const bareLabel = (s: string) => s.trim().toLowerCase().replace(/[.!؟?،,؛;]+$/u, '').trim();
   const isExplicitNone =
     hwStatus === 'none' ||
     hwOpt === 'none' ||
-    explicitNoneLabels.includes(raw.toLowerCase()) ||
-    explicitNoneLabels.includes(hwOpt.toLowerCase());
+    explicitNoneLabels.includes(bareLabel(raw)) ||
+    explicitNoneLabels.includes(bareLabel(hwOpt));
 
   if (isExplicitNone) {
     const noneText = lang === 'ar' ? 'لا يوجد واجب' : lang === 'de' ? 'Keine Hausaufgabe' : 'None assigned';
     return { text: noneText, isExplicitNone: true, isMissing: false };
   }
 
-  if (!raw || raw === 'غير محدد') {
+  if (!raw || bareLabel(raw) === 'غير محدد') {
     return { text: '', isExplicitNone: false, isMissing: true };
   }
 
@@ -2444,13 +2892,14 @@ export const resolvePreviousHomeworkStatusText = (
   hwDone: 'yes' | 'no' | 'none' | string | undefined,
   lang: 'ar' | 'en' | 'de' = 'ar'
 ): string => {
-  if (hwDone === 'yes') {
+  const hw = normToken(hwDone);
+  if (hw === 'yes') {
     return lang === 'ar' ? 'تم الحل بالكامل 👍' : lang === 'de' ? 'Vollständig erledigt 👍' : 'Completed fully 👍';
   }
-  if (hwDone === 'no') {
+  if (hw === 'no') {
     return lang === 'ar' ? 'لم يتم الحل 👎' : lang === 'de' ? 'Nicht erledigt 👎' : 'Not completed 👎';
   }
-  if (hwDone === 'none') {
+  if (hw === 'none') {
     return lang === 'ar' ? 'لا يوجد واجب سابق' : lang === 'de' ? 'Keine Hausaufgabe' : 'None assigned';
   }
   return '';
@@ -2474,11 +2923,18 @@ export function shouldShowLessonPaymentCollection(params: {
   // would call it "session 1 of 4". LessonControlModal also marks quick
   // lessons per-lesson (isPerLessonGroup), so this is a second safety net
   // for any other caller. Encoded by lessonCycleNumbering TEST Q.
-  if (params.isQuick) return true;
-  if (params.isPerLessonGroup) return true;
-  const total = params.cycleTotalSessions || 0;
-  const current = params.currentSessionNumber || 0;
-  return total <= 1 || current >= total;
+  // R30: isQuick/isPerLessonGroup:'false' (truthy) showed payment
+  // collection mid-cycle; a boolean total read as a 1-lesson cycle;
+  // Arabic-digit counts compared as strings. Cycle status belongs
+  // on the LAST lesson only — variant flags/counts read canonical.
+  if (flagTrue(params.isQuick)) return true;
+  if (flagTrue(params.isPerLessonGroup)) return true;
+  const total = recordedCount(params.cycleTotalSessions);
+  const current = recordedCount(params.currentSessionNumber);
+  // A missing/corrupt total with session >= 2 is mid-cycle evidence,
+  // not a 1-lesson cycle; no info at all keeps the legacy show.
+  if (total === 0) return current <= 1;
+  return total === 1 || current >= total;
 }
 
 /**
@@ -2501,14 +2957,33 @@ export function findStudentsMissingGrades(
   performance: Record<string, { level?: string } | undefined>
 ): ReportGradesGap[] {
   const gaps: ReportGradesGap[] = [];
+  // Review23 round13: null grade maps crashed the nudge; duplicate
+  // student rows listed the same gap twice.
+  const safeAttendance = attendance || {};
+  const safeDictation = dictationGrades || {};
+  const safeExam = examGrades || {};
+  const safePerformance = performance || {};
+  const seenStudentIds = new Set<string>();
   for (const st of students || []) {
-    if (!st || !st.id) continue;
-    if (attendance[st.id] === 'absent') continue;
+    const sid = trimId((st as any)?.id); // R30: padded duplicate row
+    if (!st || !sid || seenStudentIds.has(sid)) continue;
+    seenStudentIds.add(sid);
+    const attendanceToken = String(entryForStudent(safeAttendance, sid) || '').trim().toLowerCase();
+    if (attendanceToken === 'absent' || attendanceToken === 'غائب' || attendanceToken === 'غياب') continue;
     // N9-L7: -1 is the "no dictation / no exam" sentinel, not a grade —
     // counting it hid the missing-grades nudge exactly when it should fire.
-    const hasDictation = typeof dictationGrades[st.id] === 'number' && dictationGrades[st.id] !== -1;
-    const hasExam = typeof examGrades[st.id] === 'number' && examGrades[st.id] !== -1;
-    const hasRating = Boolean(performance[st.id]?.level);
+    // Team12: NaN / out-of-range grades counted as recorded and hid
+    // the nudge; a whitespace-only level counted as a rating.
+    // R30: a recorded grade stored as a string/Arabic digits ('8',
+    // '٨') read as missing and re-nudged; boolean is not a grade.
+    const isGrade = (v: unknown) => {
+      if (typeof v !== 'number' && typeof v !== 'string') return false;
+      const n = parseHumanNumber(v);
+      return Number.isFinite(n) && n >= 0 && n <= 10;
+    };
+    const hasDictation = isGrade(entryForStudent(safeDictation, sid));
+    const hasExam = isGrade(entryForStudent(safeExam, sid));
+    const hasRating = Boolean(String(entryForStudent(safePerformance, sid)?.level || '').trim());
     if (!hasDictation && !hasExam && !hasRating) {
       gaps.push({ studentId: st.id, studentName: st.name || '' });
     }
@@ -2546,8 +3021,8 @@ export function findStudentsMissingGrades(
  */
 export function isEffectivelyOfflineLesson(lesson: any, targetGroup?: any): boolean {
   if (!lesson) return false;
-  if (lesson.type === 'offline') return true;
-  return Boolean(lesson.groupId && !lesson.studentId && targetGroup?.type === 'offline');
+  if (normToken(lesson.type) === 'offline') return true;
+  return Boolean(trimId(lesson.groupId) && !trimId(lesson.studentId) && normToken(targetGroup?.type) === 'offline');
 }
 
 /**
@@ -2564,21 +3039,34 @@ export function isLessonEffectivelyPaidForStudent(
   studentId: string,
   opts?: { group?: any; hasPrice?: boolean }
 ): boolean {
-  if (!lesson || lesson.deleted || lesson.status === 'cancelled') return false;
+  // R30: deleted:'false' never auto-paid (offline lesson re-billed);
+  // a padded studentPayments key hid the explicit entry.
+  if (!lesson || isGoneLessonRow(lesson) || normToken(lesson.status) === 'cancelled') return false;
   const entry =
-    (lesson.studentPayments as any)?.[studentId] ??
-    (lesson.report?.studentPayments as any)?.[studentId];
-  const entryStatus = entry ? entry.status || entry.paymentStatus : undefined;
-  if (entryStatus === 'paid' || entryStatus === 'exempted') return true;
+    entryForStudent(lesson.studentPayments, studentId) ??
+    entryForStudent(lesson.report?.studentPayments, studentId);
+  const entryStatus = entry ? normToken(entry.status) || normToken(entry.paymentStatus) : '';
+  // Review23 round3: paid-on-0 parity with resolveEffectiveLessonPaid
+  // — a groupless paid stamp/entry with no money behind it settles
+  // nothing. This per-student rule returned true, so Finance/portal
+  // hid the single lesson while the aggregate rule billed it.
+  const groupless = !trimId(lesson.groupId);
+  // R30: grouped amountPaid read as paid-on-0; boolean as 1 EGP.
+  const moneyBehind = recordedMoney(lesson.amountPaid) > 0
+    || recordedMoney(lesson.report?.amountPaid) > 0
+    || recordedMoney(entry?.amountPaid ?? entry?.amount) > 0;
+  const paidOnZero = groupless && !moneyBehind;
+  if (entryStatus === 'exempted') return true;
+  if (entryStatus === 'paid') return !paidOnZero;
   // Review 2026-12-15 P2-20: an explicit per-student pending/unpaid
   // entry beats a stale top-level 'exempted' — the old order settled
   // a student Abdo had explicitly marked unpaid.
   if (entryStatus) return false;
-  if (lesson.paymentStatus === 'exempted' || lesson.report?.paymentStatus === 'exempted') return true;
-  if (lesson.paymentStatus === 'paid' || lesson.report?.paymentStatus === 'paid') return true;
+  if (normToken(lesson.paymentStatus) === 'exempted' || normToken(lesson.report?.paymentStatus) === 'exempted') return true;
+  if (normToken(lesson.paymentStatus) === 'paid' || normToken(lesson.report?.paymentStatus) === 'paid') return !paidOnZero;
   const hasPrice =
     opts?.hasPrice ??
-    (Number(lesson.amountDue) > 0 || Number(entry?.amountDue) > 0);
+    (recordedMoney(lesson.amountDue) > 0 || recordedMoney(entry?.amountDue) > 0);
   return hasPrice && isEffectivelyOfflineLesson(lesson, opts?.group);
 }
 
@@ -2586,10 +3074,14 @@ export function resolveEffectiveLessonPaid(
   lesson: {
     type?: string;
     status?: string;
+    deleted?: boolean;
+    groupId?: string;
+    amountPaid?: number;
     paymentStatus?: string;
     studentPayments?: Record<string, any> | null;
     report?: {
       paymentStatus?: string;
+      amountPaid?: number;
       studentPayments?: Record<string, any> | null;
     } | null;
   } | null | undefined,
@@ -2597,22 +3089,41 @@ export function resolveEffectiveLessonPaid(
   hasPricedStudent?: boolean,
   targetGroup?: any
 ): boolean {
-  if (!lesson) return false;
-  if (lesson.paymentStatus === 'paid' || lesson.report?.paymentStatus === 'paid') return true;
-  const explicit: string[] = [];
-  for (const stId of studentIds || []) {
-    if (!stId) continue;
-    const entry =
-      (lesson.studentPayments as any)?.[stId] ??
-      (lesson.report?.studentPayments as any)?.[stId];
-    if (!entry) continue;
-    const s = entry.status || entry.paymentStatus;
-    if (typeof s === 'string') explicit.push(s);
-  }
-  // N9-L5: an 'exempted' entry is settled (S8-99) — it must not make a
-  // fully exempted lesson read pending.
-  if (explicit.length > 0) return explicit.every((s) => s === 'paid' || s === 'exempted');
-  if (hasPricedStudent === false) return false;
-  return isEffectivelyOfflineLesson(lesson, targetGroup) && lesson.status !== 'cancelled';
+  if (!lesson || isGoneLessonRow(lesson) || normToken(lesson.status) === 'cancelled') return false;
+  const ids = [...new Set((studentIds || []).map(trimId).filter(Boolean))];
+  const topSettled = normToken(lesson.paymentStatus) === 'paid' || normToken(lesson.report?.paymentStatus) === 'paid'
+    || normToken(lesson.paymentStatus) === 'exempted' || normToken(lesson.report?.paymentStatus) === 'exempted';
+  if (ids.length === 0) return topSettled;
+  // Aggregate of the per-student rule (isLessonEffectivelyPaidForStudent):
+  // EVERY listed student must be settled. The old order returned true on
+  // a stale top-level 'paid' stamp even when a student carried an
+  // explicit unpaid entry (Abdo's mark must stick — P2-20 parity), read
+  // a top-level 'exempted' online lesson as pending, and called a lesson
+  // paid when only one of its students had a paid entry.
+  const groupless = !lesson.groupId && !targetGroup?.id;
+  return ids.every((stId) => {
+    const entries = [
+      entryForStudent(lesson.studentPayments, stId),
+      entryForStudent(lesson.report?.studentPayments, stId),
+    ];
+    const entry = entries[0] ?? entries[1];
+    const s = entry ? normToken(entry.status) || normToken(entry.paymentStatus) : '';
+    if (s === 'exempted') return true;
+    // Paid-on-0: a groupless paid stamp/entry with no money behind it
+    // settles nothing (0 is never paid); group report-card paid may
+    // carry no per-lesson amount and stays settled.
+    const paidOnZero = groupless
+      && (normToken(lesson.paymentStatus) === 'paid' || normToken(lesson.report?.paymentStatus) === 'paid'
+        || entries.some((e) => (normToken(e?.status) || normToken(e?.paymentStatus)) === 'paid'))
+      && !(recordedMoney(lesson.amountPaid) > 0
+        || recordedMoney(lesson.report?.amountPaid) > 0
+        || entries.some((e) => (normToken(e?.status) || normToken(e?.paymentStatus)) === 'paid'
+          && recordedMoney(e?.amountPaid ?? e?.amount) > 0));
+    if (s === 'paid') return !paidOnZero;
+    if (s) return false;
+    if (topSettled) return !paidOnZero;
+    if (hasPricedStudent === false) return false;
+    return isEffectivelyOfflineLesson(lesson, targetGroup);
+  });
 }
 

@@ -51,15 +51,31 @@ export function isQrImageFileSizeValid(size: unknown): boolean {
 /** Approximate decoded byte size of a base64 data URL (0 if not one). */
 export function dataUrlApproxBytes(dataUrl: string | undefined | null): number {
   if (!dataUrl || typeof dataUrl !== 'string') return 0;
+  // R23R16: URL parsing strips leading whitespace/control chars, so
+  // ' data:…' still loads as an image — it must still be measured.
+  dataUrl = dataUrl.replace(/^[\s\u0000-\u0020]+/, '');
   const comma = dataUrl.indexOf(',');
-  if (!dataUrl.startsWith('data:') || comma < 0) return 0;
-  const base64 = dataUrl.slice(comma + 1);
-  const padding = base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0;
-  return Math.max(0, Math.floor((base64.length * 3) / 4) - padding);
+  // R23R8: the data: scheme is case-insensitive — DATA:... used to
+  // read as "not a data URL" and skip every stored-size cap.
+  if (!/^data:/i.test(dataUrl) || comma < 0) return 0;
+  const header = dataUrl.slice(0, comma);
+  const body = dataUrl.slice(comma + 1);
+  if (!/;base64$/i.test(header.trim())) {
+    // R23R8: plain/percent-encoded payloads (SVG text) are ~1 byte
+    // per char, not 3/4 — the base64 formula undercounted by 25%.
+    try {
+      return new TextEncoder().encode(decodeURIComponent(body)).length;
+    } catch {
+      return body.length;
+    }
+  }
+  const padding = body.endsWith('==') ? 2 : body.endsWith('=') ? 1 : 0;
+  return Math.max(0, Math.floor((body.length * 3) / 4) - padding);
 }
 
 export function isCertificateBackgroundStoredSizeValid(dataUrl: string | undefined | null): boolean {
-  if (!dataUrl || !dataUrl.startsWith('data:')) return true; // remote/preset URL: nothing stored locally
+  // R23R16: leading whitespace hid a data: URL from this gate too.
+  if (!dataUrl || !/^[\s\u0000-\u0020]*data:/i.test(dataUrl)) return true; // remote/preset URL: nothing stored locally
   return dataUrlApproxBytes(dataUrl) <= CERTIFICATE_BACKGROUND_MAX_STORED_BYTES;
 }
 
@@ -69,8 +85,9 @@ export function scaledDimensions(
   height: number,
   maxDimensionPx: number
 ): { width: number; height: number; scaled: boolean } {
-  const w = Math.max(0, Math.floor(width) || 0);
-  const h = Math.max(0, Math.floor(height) || 0);
+  // R23R8: Infinity passed Math.floor and produced NaN canvas dims.
+  const w = Number.isFinite(width) ? Math.max(0, Math.floor(width) || 0) : 0;
+  const h = Number.isFinite(height) ? Math.max(0, Math.floor(height) || 0) : 0;
   if (!w || !h || !Number.isFinite(maxDimensionPx) || maxDimensionPx <= 0) {
     return { width: w, height: h, scaled: false };
   }
@@ -131,7 +148,8 @@ const ascii = (b: Uint8Array, o: number, len: number) =>
 
 /**
  * Parse pixel dimensions from image header bytes WITHOUT decoding.
- * PNG (IHDR), JPEG (SOF0-15 scan), WebP (VP8/VP8L/VP8X), GIF.
+ * PNG (IHDR), JPEG (SOF0-15 scan), WebP (VP8/VP8L/VP8X), GIF,
+ * BMP, SVG (attrs/viewBox), TIFF (IFD), AVIF/HEIF (ispe).
  * Returns null when the format/header is not recognized (caller
  * falls back to the bounded decode path — an unrecognized file
  * fails decode on its own).
@@ -150,6 +168,12 @@ export function probeImageDimensions(bytes: Uint8Array): ImageDimensions | null 
   // negative for top-down bitmaps).
   if (bytes.length >= 26 && ascii(bytes, 0, 2) === 'BM') {
     const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    // R23R8: BITMAPCOREHEADER (DIB size 12) stores u16 width/height
+    // at 18/20; the int32 read merged height into width and read
+    // planes/bitcount as height, under-reporting the decode size.
+    if (dv.getUint32(14, true) === 12) {
+      return { width: dv.getUint16(18, true), height: dv.getUint16(20, true) };
+    }
     return { width: Math.abs(dv.getInt32(18, true)), height: Math.abs(dv.getInt32(22, true)) };
   }
   // GIF: logical screen size little-endian at 6/8.
@@ -169,6 +193,122 @@ export function probeImageDimensions(bytes: Uint8Array): ImageDimensions | null 
     }
     if (chunk === 'VP8 ' && bytes[23] === 0x9d && bytes[24] === 0x01 && bytes[25] === 0x2a) {
       return { width: u16le(bytes, 26) & 0x3fff, height: u16le(bytes, 28) & 0x3fff };
+    }
+    return null;
+  }
+  // R23R15: SVG / TIFF / AVIF were unprobeable (null = within cap),
+  // so a 20000x20000 logo (accept="image/*") full-decoded past the
+  // cap. SVG: width/height attrs, else viewBox. TIFF: IFD tags
+  // 256/257. AVIF: the ispe box in the header bytes.
+  {
+    // R23R17: a BOM (UTF-8, or UTF-16LE/BE XML) hid the <svg>
+    // prolog from the probe — decode/strip it before matching.
+    let headBytes = bytes;
+    if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+      headBytes = bytes.subarray(3);
+    } else if (bytes.length >= 2
+      && ((bytes[0] === 0xff && bytes[1] === 0xfe) || (bytes[0] === 0xfe && bytes[1] === 0xff))) {
+      const le = bytes[0] === 0xff;
+      const chars: string[] = [];
+      for (let i = 2; i + 1 < Math.min(bytes.length, 8192); i += 2) {
+        chars.push(String.fromCharCode(le
+          ? bytes[i] | (bytes[i + 1] << 8)
+          : (bytes[i] << 8) | bytes[i + 1]));
+      }
+      headBytes = new TextEncoder().encode(chars.join(''));
+    }
+    // R23R21: a >4 KB prolog comment pushed the root past the
+    // 4096-char head (null = within cap). Scan 64 KB, decoded
+    // chunk-safely (ascii() spreads its bytes as call arguments).
+    const head = new TextDecoder('iso-8859-1')
+      .decode(headBytes.subarray(0, Math.min(headBytes.length, 65536)));
+    // R23R16: a DOCTYPE prolog, style="width:…px" sizing, CSS units
+    // (mm/cm/in/pt/pc) and a width-only/%-height SVG all bypassed
+    // the probe (null or the small viewBox size) and full-decoded.
+    // R23R17: DOCTYPE internal subset ([ <!ENTITY …> ]) ended the
+    // prolog match early.
+    // R23R20: a prolog comment containing '>', a processing
+    // instruction, or a namespace-prefixed <svg:svg> root hid the
+    // SVG from the probe (null = within cap) at any size.
+    if (/^\s*(?:<\?[\s\S]*?\?>\s*|<!--[\s\S]*?-->\s*|<!DOCTYPE(?:[^>\[]|\[[^\]]*\])*>){0,4}<(?:[A-Za-z_][\w.-]*:)?svg[\s>]/i.test(head)) {
+      // R23R21: a '>' inside an attribute value truncated the tag
+      // before width/height — match quoted values whole.
+      // R23R22: numeric character references (width="&#50;0000" =
+      // 20000, decoded by the XML parser) were unprobeable — decode
+      // them in the tag before matching attrs/viewBox.
+      const tag = (head.match(/<(?:[A-Za-z_][\w.-]*:)?svg(?:[^>"']|"[^"]*"|'[^']*')*>/i)?.[0] || '')
+        .replace(/&#(x[0-9a-f]+|\d+);/gi, (_m, ref: string) => {
+          const cp = ref[0].toLowerCase() === 'x'
+            ? parseInt(ref.slice(1), 16) : parseInt(ref, 10);
+          return cp >= 0 && cp <= 0x10FFFF ? String.fromCodePoint(cp) : '';
+        });
+      const unitPx: Record<string, number> = {
+        px: 1, in: 96, cm: 96 / 2.54, mm: 96 / 25.4, pt: 96 / 72, pc: 16, em: 16, rem: 16,
+      };
+      const toPx = (num: string, unit?: string): number =>
+        Math.round(Number(num) * (unitPx[(unit || 'px').toLowerCase()] ?? 1));
+      const attr = (name: string): number => {
+        // R23R17: unquoted attrs (width=20000) and scientific
+        // notation (width="2e4") bypassed the probe.
+        const m = tag.match(new RegExp(
+          // R23R21: a signed width="+20000" was unprobeable.
+          // R23R22: leading-dot decimals (width=".5e5") too.
+          `(?:^|\\s)${name}\\s*=\\s*["']?\\s*\\+?((?:[0-9]+(?:\\.[0-9]+)?|\\.[0-9]+)(?:e[+-]?[0-9]+)?)(px|in|cm|mm|pt|pc|em|rem)?\\s*(?:["'\\s>]|$)`, 'i'));
+        if (m) return toPx(m[1], m[2]);
+        const style = tag.match(/style\s*=\s*["']([^"']*)["']/i)?.[1] || '';
+        const s = style.match(new RegExp(
+          `(?:^|;)\\s*${name}\\s*:\\s*((?:[0-9]+(?:\\.[0-9]+)?|\\.[0-9]+)(?:e[+-]?[0-9]+)?)(px|in|cm|mm|pt|pc|em|rem)?\\b`, 'i'));
+        return s ? toPx(s[1], s[2]) : 0;
+      };
+      const w = attr('width');
+      const h = attr('height');
+      if (w > 0 && h > 0) return { width: w, height: h };
+      // R23R20: viewBox scientific notation (2e4) was unprobeable.
+      // R23R21: tab/newline-separated viewBox numbers too.
+      const vb = tag.match(/viewBox\s*=\s*["']\s*[-0-9.eE+]+[\s,]+[-0-9.eE+]+[\s,]+([0-9.]+(?:e[+-]?[0-9]+)?)[\s,]+([0-9.]+(?:e[+-]?[0-9]+)?)\s*["']/i);
+      if (vb) {
+        const vbW = Number(vb[1]);
+        const vbH = Number(vb[2]);
+        // One explicit edge + viewBox aspect determines the other.
+        if (w > 0 && vbW > 0) return { width: w, height: Math.round(w * vbH / vbW) };
+        if (h > 0 && vbH > 0) return { width: Math.round(h * vbW / vbH), height: h };
+        return { width: Math.round(vbW), height: Math.round(vbH) };
+      }
+      if (w > 0 || h > 0) return { width: w || h, height: h || w };
+      return null;
+    }
+  }
+  if (bytes.length >= 8
+    && ((bytes[0] === 0x49 && bytes[1] === 0x49 && bytes[2] === 42 && bytes[3] === 0)
+      || (bytes[0] === 0x4d && bytes[1] === 0x4d && bytes[2] === 0 && bytes[3] === 42))) {
+    const le = bytes[0] === 0x49;
+    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const ifd = dv.getUint32(4, le);
+    if (ifd + 2 <= bytes.length) {
+      const count = Math.min(dv.getUint16(ifd, le), 512);
+      let width = 0;
+      let height = 0;
+      for (let i = 0; i < count; i++) {
+        const o = ifd + 2 + i * 12;
+        if (o + 12 > bytes.length) break;
+        const tag = dv.getUint16(o, le);
+        if (tag !== 256 && tag !== 257) continue;
+        const type = dv.getUint16(o + 2, le);
+        const val = type === 3 ? dv.getUint16(o + 8, le)
+          : type === 4 ? dv.getUint32(o + 8, le) : 0;
+        if (tag === 256) width = val; else height = val;
+      }
+      if (width > 0 && height > 0) return { width, height };
+    }
+    return null;
+  }
+  if (bytes.length >= 12 && ascii(bytes, 4, 4) === 'ftyp'
+    && /^(avif|avis|mif1|mif2|heic|heix|hevc|heim|heis)$/.test(ascii(bytes, 8, 4))) {
+    // Scan the header slice for the ispe box: size|type|ver/flags|w|h.
+    for (let o = 0; o + 20 <= bytes.length; o++) {
+      if (ascii(bytes, o + 4, 4) === 'ispe') {
+        return { width: u32be(bytes, o + 12), height: u32be(bytes, o + 16) };
+      }
     }
     return null;
   }

@@ -69,7 +69,10 @@ function diagFlipWho(lesson: any): string {
 
 /** Core logger: one `[diag-flip] +Nms <msg>` line to console + ring buffer. */
 export function diagFlipLog(msg: string): void {
-  const line = `${DIAG_FLIP_PREFIX} +${diagFlipNowMs()}ms ${msg}`;
+  // Round18: one call = one physical line — a group name/status with
+  // a newline forged extra [diag-flip] lines in the exported log.
+  const flat = String(msg ?? '').replace(/[\r\n\u2028\u2029]+/g, ' ');
+  const line = `${DIAG_FLIP_PREFIX} +${diagFlipNowMs()}ms ${flat}`;
   diagFlipBuffer.push(line);
   if (diagFlipBuffer.length > DIAG_FLIP_MAX_LINES) {
     diagFlipBuffer.splice(0, diagFlipBuffer.length - DIAG_FLIP_MAX_LINES);
@@ -105,7 +108,17 @@ export function diagFlipRefAssign(site: string, list: any[]): void {
     (l) => l && l.id && l.date && String(l.date).slice(0, 10) === today
   );
   const now = new Map<string, string>();
-  for (const l of todays) now.set(String(l.id), String(l.status));
+  for (const l of todays) {
+    // Round18: duplicate-id twins — a completed/cancelled copy must
+    // not be hidden by a scheduled copy seen first (that twin loss is
+    // exactly what this log exists to catch).
+    const id = String(l.id);
+    const status = String(l.status);
+    const prev = now.get(id);
+    if (!prev || ((status === 'completed' || status === 'cancelled') && prev !== 'completed' && prev !== 'cancelled')) {
+      now.set(id, status);
+    }
+  }
   for (const [id, prevStatus] of diagFlipPrevToday) {
     const cur = now.get(id);
     if (

@@ -3,6 +3,20 @@ import { getReportSchoolLogoHtml, getReportSchoolNameHtml } from './alsunLogoDat
 import { generateObservationReportContentHtml } from './printObservationUtils';
 import { escapeHtml } from './securityUtils';
 import { wirePrintWindow } from './printWindow';
+import { normalizeDateToISO, parseLocalDate } from './timeUtils';
+
+/** R23R8: new Date('06.10.2026') is 10 June in JS (US m.d.y) and
+ * '21.12.2026' is Invalid Date — variant complaint dates printed
+ * swapped or as "Invalid Date". Normalize first; junk prints '—'. */
+function formatComplaintDate(value: unknown, withWeekday = false): string {
+  const iso = normalizeDateToISO(String(value || ''));
+  if (!iso) return '—';
+  const d = parseLocalDate(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleDateString('ar-EG', withWeekday
+    ? { weekday: 'short', year: 'numeric', month: 'short', day: 'numeric' }
+    : undefined);
+}
 
 /** Arabic label for an English complaint month name (Review20 #1). */
 export function complaintMonthLabelAr(month: string): string {
@@ -11,7 +25,17 @@ export function complaintMonthLabelAr(month: string): string {
     May: 'مايو', June: 'يونيو', July: 'يوليو', August: 'أغسطس',
     September: 'سبتمبر', October: 'أكتوبر', November: 'نوفمبر', December: 'ديسمبر',
   };
-  return map[month] || month;
+  // R23R8: lowercase/abbreviated/numeric month spellings printed raw.
+  const key = String(month || '').trim();
+  const byName = Object.keys(map).find(
+    (name) => name.toLowerCase() === key.toLowerCase()
+      || name.slice(0, 3).toLowerCase() === key.toLowerCase());
+  if (byName) return map[byName];
+  const num = Number(key);
+  if (Number.isInteger(num) && num >= 1 && num <= 12) {
+    return map[Object.keys(map)[num - 1]];
+  }
+  return map[key] || month;
 }
 
 export interface StageManagerReportData {
@@ -63,15 +87,10 @@ export const generateStageManagerReportPrint = (data: StageManagerReportData) =>
       ? `<span style="background-color: #fee2e2; color: #991b1b; padding: 2px 8px; border-radius: 4px; font-weight: bold; font-size: 8pt; border: 1px solid #fca5a5;">👨‍🏫 معلم ضد طالب</span>`
       : `<span style="background-color: #e0e7ff; color: #3730a3; padding: 2px 8px; border-radius: 4px; font-weight: bold; font-size: 8pt; border: 1px solid #a5b4fc;">👦 طالب/ولي أمر ضد معلم</span>`;
 
-    const formattedDate = new Date(c.timestamp).toLocaleDateString('ar-EG', {
-      weekday: 'short',
-      year: 'numeric',
-      month: 'short',
-      day: 'numeric'
-    });
+    const formattedDate = formatComplaintDate(c.timestamp, true);
 
     const statusBadge = c.weeklyReportSent
-      ? `<span style="color: #2563eb; font-weight: bold;">📑 تم الإرسال (${c.weeklyReportDate ? new Date(c.weeklyReportDate).toLocaleDateString('ar-EG') : 'سابقاً'})</span>`
+      ? `<span style="color: #2563eb; font-weight: bold;">📑 تم الإرسال (${c.weeklyReportDate ? formatComplaintDate(c.weeklyReportDate) : 'سابقاً'})</span>`
       : `<span style="color: #d97706; font-weight: bold;">🆕 بانتظار التقرير الأسبوعي</span>`;
 
     return `

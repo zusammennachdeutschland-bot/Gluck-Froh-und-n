@@ -13,6 +13,10 @@ export const RECORDING_LINK_HOSTS: readonly string[] = [
   'grain.co',
   'grain.com',
   'zoom.us',
+  // Round23: zoom.com parity with the Zoom canonicalizer — its
+  // /rec/ recordings were unharvestable and its join links were
+  // not recognised as joins by the guards below.
+  'zoom.com',
   'youtube.com',
   'youtu.be',
   'loom.com',
@@ -20,17 +24,62 @@ export const RECORDING_LINK_HOSTS: readonly string[] = [
 ];
 
 /** True when the URL's hostname is a recording host (or a subdomain of one). */
-export function isRecordingLinkUrl(url: string): boolean {
-  if (!url || typeof url !== 'string') return false;
-  let hostname = '';
+function parseHttpUrl(url: unknown): URL | null {
+  if (!url || typeof url !== 'string') return null;
   try {
-    hostname = new URL(url).hostname.toLowerCase();
+    const u = new URL(url.trim());
+    // Round16: javascript:/ftp: URLs can carry a recording hostname —
+    // only http(s) links may ever be harvested/published as recordings.
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
+    return u;
   } catch {
-    return false;
+    return null;
   }
+}
+
+function hostOf(u: URL): string {
+  // Trailing-dot FQDN (youtube.com.) is the same host.
+  return u.hostname.toLowerCase().replace(/\.$/, '');
+}
+
+export function isRecordingLinkUrl(url: string): boolean {
+  const u = parseHttpUrl(url);
+  if (!u) return false;
+  const hostname = hostOf(u);
   return RECORDING_LINK_HOSTS.some(
     (host) => hostname === host || hostname.endsWith(`.${host}`)
   );
+}
+
+/**
+ * Round16: a recording HOST is not a recording — channel pages,
+ * homepages and pricing pages printed in a report footer were harvested
+ * as "the lesson recording". Only recording-shaped paths qualify.
+ */
+function isRecordingShapedUrl(url: string): boolean {
+  const u = parseHttpUrl(url);
+  if (!u) return false;
+  const host = hostOf(u);
+  const path = u.pathname;
+  const seg = path.split('/').filter(Boolean);
+  if (host === 'grain.co' || host.endsWith('.grain.co') || host === 'grain.com' || host.endsWith('.grain.com')) {
+    return seg.length >= 1;
+  }
+  if (host === 'zoom.us' || host.endsWith('.zoom.us') || host === 'zoom.com' || host.endsWith('.zoom.com')) {
+    return path.toLowerCase().startsWith('/rec/') && seg.length >= 2;
+  }
+  if (host === 'youtu.be') return seg.length >= 1;
+  if (host === 'youtube.com' || host.endsWith('.youtube.com')) {
+    if (path === '/watch') return Boolean(u.searchParams.get('v'));
+    return ['shorts', 'live', 'embed', 'v'].includes(seg[0] || '') && seg.length >= 2;
+  }
+  if (host === 'loom.com' || host.endsWith('.loom.com')) {
+    return ['share', 'embed'].includes(seg[0] || '') && seg.length >= 2;
+  }
+  if (host === 'vimeo.com' || host.endsWith('.vimeo.com')) {
+    return /^\d+$/.test(seg[0] || '') || (seg[0] === 'video' && /^\d+$/.test(seg[1] || ''));
+  }
+  return false;
 }
 
 /**
@@ -40,15 +89,12 @@ export function isRecordingLinkUrl(url: string): boolean {
  * a join link as "the recording" sends parents into the meeting room.
  */
 export function isZoomJoinLinkUrl(url: string): boolean {
-  if (!url || typeof url !== 'string') return false;
-  try {
-    const u = new URL(url.trim());
-    const host = u.hostname.toLowerCase();
-    if (host !== 'zoom.us' && !host.endsWith('.zoom.us')) return false;
-    return !u.pathname.toLowerCase().startsWith('/rec/');
-  } catch {
-    return false;
-  }
+  const u = parseHttpUrl(url);
+  if (!u) return false;
+  const host = hostOf(u);
+  if (host !== 'zoom.us' && !host.endsWith('.zoom.us')
+    && host !== 'zoom.com' && !host.endsWith('.zoom.com')) return false;
+  return !u.pathname.toLowerCase().startsWith('/rec/');
 }
 
 /**
@@ -57,15 +103,11 @@ export function isZoomJoinLinkUrl(url: string): boolean {
  * playlist printed in a report footer — not this lesson's recording.
  */
 export function isPlaylistLinkUrl(url: string): boolean {
-  if (!url || typeof url !== 'string') return false;
-  try {
-    const u = new URL(url.trim());
-    const host = u.hostname.toLowerCase();
-    if (host !== 'youtube.com' && !host.endsWith('.youtube.com') && host !== 'youtu.be') return false;
-    return u.pathname.toLowerCase().startsWith('/playlist') || u.searchParams.has('list');
-  } catch {
-    return false;
-  }
+  const u = parseHttpUrl(url);
+  if (!u) return false;
+  const host = hostOf(u);
+  if (host !== 'youtube.com' && !host.endsWith('.youtube.com') && host !== 'youtu.be') return false;
+  return u.pathname.toLowerCase().startsWith('/playlist') || u.searchParams.has('list');
 }
 
 /**
@@ -83,16 +125,24 @@ export function pickRecordingLinkFromMessageText(
   text: string | undefined | null,
   excludeUrls: Array<string | undefined | null> = []
 ): string | undefined {
-  if (!text) return undefined;
-  const excluded = new Set(excludeUrls.map((u) => String(u || '').trim()).filter(Boolean));
-  const urls: string[] = (text.match(/https?:\/\/[^\s\n\r"']+/g) || []).map((u) =>
-    u.replace(/[).,;]+$/, '')
+  if (!text || typeof text !== 'string') return undefined;
+  // Round16: Arabic punctuation and angle/markdown brackets stuck to the
+  // harvested URL; an excluded part-2 link differing only by a trailing
+  // slash/punctuation was harvested into the part-1 slot.
+  const stripTail = (u: string) => u.replace(/[).,;:!?\u060C\u061B\u061F>\]}]+$/, '');
+  const normalizeForExclude = (u: string) => stripTail(u.trim()).replace(/\/+$/, '');
+  const excluded = new Set(
+    (Array.isArray(excludeUrls) ? excludeUrls : [])
+      .map((u) => normalizeForExclude(String(u || '')))
+      .filter(Boolean)
   );
+  const urls: string[] = (text.match(/https?:\/\/[^\s\n\r"'<>]+/g) || []).map(stripTail);
   return urls.find(
     (u) =>
       isRecordingLinkUrl(u) &&
+      isRecordingShapedUrl(u) &&
       !isZoomJoinLinkUrl(u) &&
       !isPlaylistLinkUrl(u) &&
-      !excluded.has(u)
+      !excluded.has(normalizeForExclude(u))
   );
 }

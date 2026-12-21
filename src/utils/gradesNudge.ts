@@ -132,16 +132,29 @@ export function createPendingPersistQueue(): PendingPersistQueue {
   const byKind = new Map<PendingPersistKind, PendingPersistEntry>();
   return {
     defer(entry, seq) {
-      byKind.set(entry.kind, { ...entry, deferredSeq: seq });
+      // R29: kind/seq variants ('Recordings', '5') drained recordings
+      // FIRST (replaying stale links over the attendance save).
+      const kind = String(entry.kind || '').trim().toLowerCase() as PendingPersistKind;
+      const seqNum = typeof seq === 'string' ? Number(seq) : seq;
+      // R23 R12: delete first so a re-deferred kind takes its LATEST
+      // position — Map.set on an existing key kept the old slot, so
+      // drain replayed a newer explanation before an older attendance.
+      byKind.delete(kind);
+      byKind.set(kind, {
+        ...entry,
+        kind,
+        deferredSeq: Number.isFinite(seqNum) ? seqNum : 0,
+      });
     },
     drain(lastSuccessfulSaveSeq) {
       const entries = [...byKind.values()];
       byKind.clear();
       const direct = entries.filter((e) => e.kind !== 'recordings');
       const recordings = entries.filter((e) => e.kind === 'recordings');
-      return [...direct, ...recordings].filter(
-        (e) => e.deferredSeq >= lastSuccessfulSaveSeq
-      );
+      const floorRaw = typeof lastSuccessfulSaveSeq === 'string'
+        ? Number(lastSuccessfulSaveSeq) : lastSuccessfulSaveSeq;
+      const floor = Number.isFinite(floorRaw) ? floorRaw : 0;
+      return [...direct, ...recordings].filter((e) => e.deferredSeq >= floor);
     },
     clear() {
       byKind.clear();
@@ -161,16 +174,43 @@ export function createPendingPersistQueue(): PendingPersistQueue {
  * save from another device) and stamp the save sequence.
  */
 export function stableStringify(value: unknown): string {
-  if (value === null || typeof value !== 'object') {
-    const raw = JSON.stringify(value);
-    return raw === undefined ? 'null' : raw;
-  }
-  if (Array.isArray(value)) {
-    return `[${value.map(stableStringify).join(',')}]`;
-  }
-  const obj = value as Record<string, unknown>;
-  return `{${Object.keys(obj)
-    .sort()
-    .map((k) => `${JSON.stringify(k)}:${stableStringify(obj[k])}`)
-    .join(',')}}`;
+  // R23 R7: Dates fingerprinted as {} (every date equal — a changed
+  // report read as unchanged), {a:undefined} differed from {} (the
+  // JSON round-trip drops the key, so the same report read as NEW),
+  // and a circular/BigInt value crashed the save path outright.
+  const seen = new WeakSet<object>();
+  const walk = (v: unknown): string => {
+    if (v instanceof Date) {
+      return Number.isFinite(v.getTime()) ? JSON.stringify(v.toISOString()) : 'null';
+    }
+    // R29: NaN/Infinity fingerprinted as null and Map/Set as {} —
+    // a real report change read as unchanged and was never saved.
+    if (typeof v === 'number' && !Number.isFinite(v)) return JSON.stringify(String(v));
+    if (v instanceof Map) {
+      return `Map{${[...v.entries()].map(([k, val]) => `${walk(k)}:${walk(val)}`).sort().join(',')}}`;
+    }
+    if (v instanceof Set) {
+      return `Set{${[...v.values()].map(walk).sort().join(',')}}`;
+    }
+    if (typeof v === 'bigint') return JSON.stringify(`${v}n`);
+    if (v === null || typeof v !== 'object') {
+      const raw = JSON.stringify(v);
+      return raw === undefined ? 'null' : raw;
+    }
+    if (seen.has(v)) return '"[Circular]"';
+    seen.add(v);
+    try {
+      if (Array.isArray(v)) return `[${v.map(walk).join(',')}]`;
+      const obj = v as Record<string, unknown>;
+      return `{${Object.keys(obj)
+        .filter((k) => obj[k] !== undefined && typeof obj[k] !== 'function'
+          && typeof obj[k] !== 'symbol')
+        .sort()
+        .map((k) => `${JSON.stringify(k)}:${walk(obj[k])}`)
+        .join(',')}}`;
+    } finally {
+      seen.delete(v);
+    }
+  };
+  return walk(value);
 }

@@ -4,11 +4,13 @@ import { Capacitor } from '@capacitor/core';
 import { escapeHtml } from './securityUtils';
 import { Filesystem, Directory } from '@capacitor/filesystem';
 import { renderWithHtml2Canvas, sanitizeClonedDocumentForHtml2Canvas } from './html2canvasColorSanitize';
+import { captureElementToCanvas } from './domCapture';
 import { getReportSchoolLogoHtml, getEffectiveSchoolName, getReportSchoolNameHtml } from './alsunLogoData';
 import { formatLocalDate } from './timeUtils';
 import { saveToPhoneSubfolderAndRegister, shareFileNative } from '../services/downloadedFilesService';
 import { pdfImageSliceOffsets } from './schoolUtils';
 import { wirePrintWindow } from './printWindow';
+import { localizeOverallCategory } from './overallCategory';
 import { buildWhatsAppUrl, openWhatsAppUrl } from './phoneUtils';
 
 export function getVisitsForStageReport(
@@ -74,13 +76,13 @@ export function generateStageFollowUpFirstPageContentHtml(
       td.customNotes ? `<b>ملاحظات:</b> ${escapeHtml(td.customNotes)}` : ''
     ].filter(Boolean).join('<br/>');
 
-    const visitsInfo = td.visitsCount > 0 ? `${td.visitsCount} زيارة (متوسط ${td.visitsAvgScore}/75)` : 'لا توجد زيارات جديدة';
-    const complaintsInfo = td.complaintsCount > 0 ? `${td.complaintsCount} شكوى` : 'لا توجد شكاوى';
+    const visitsInfo = td.visitsCount > 0 ? `${escapeHtml(td.visitsCount)} زيارة (متوسط ${escapeHtml(td.visitsAvgScore)}/75)` : 'لا توجد زيارات جديدة';
+    const complaintsInfo = td.complaintsCount > 0 ? `${escapeHtml(td.complaintsCount)} شكوى` : 'لا توجد شكاوى';
 
     return '<tr>' +
       `<td style="text-align: center; font-weight: bold; vertical-align: middle;">${index + 1}</td>` +
       `<td style="text-align: right; font-weight: bold; padding: 5px 6px; vertical-align: middle;">${escapeHtml(td.teacherName)}</td>` +
-      `<td style="text-align: center; vertical-align: middle; padding: 5px;">${escapeHtml((td.assignedClasses || []).join(', ') || '-')}<br/><small style="color: #475569;">(${td.totalSessions || 0} حصة/أسبوع)</small></td>` +
+      `<td style="text-align: center; vertical-align: middle; padding: 5px;">${escapeHtml((Array.isArray(td.assignedClasses) ? td.assignedClasses : []).join(', ') || '-')}<br/><small style="color: #475569;">(${escapeHtml(td.totalSessions || 0)} حصة/أسبوع)</small></td>` +
       `<td style="text-align: center; font-size: 8.5pt; vertical-align: middle; padding: 5px;"><div style="margin-bottom: 2px;">${visitsInfo}</div><div style="color: ${td.complaintsCount > 0 ? '#dc2626' : '#16a34a'}; font-weight: bold;">${complaintsInfo}</div></td>` +
       `<td style="text-align: right; font-size: 8.5pt; line-height: 1.35; padding: 5px 6px; vertical-align: middle;">${evals || 'لا توجد تقييمات مسجلة.'}</td>` +
     '</tr>';
@@ -144,7 +146,8 @@ export function generateStageFollowUpFirstPageContentHtml(
                 const topic = escapeHtml(v.lessonTopic || v.topic || v.focusAreas || 'زيارة صفية دورية');
                 const scoreVal = v.overallScore ?? v.totalScore ?? v.score;
                 const scoreText = (scoreVal !== undefined && scoreVal !== null) ? `${escapeHtml(scoreVal)}/75` : '-';
-                const catText = v.overallCategory ? ` (${escapeHtml(v.overallCategory)})` : '';
+                const catLabel = localizeOverallCategory(v.overallCategory, scoreVal, 'ar');
+                const catText = catLabel ? ` (${escapeHtml(catLabel)})` : '';
                 return '<tr>' +
                   `<td style="text-align: center; font-weight: bold;">${i + 1}</td>` +
                   `<td style="text-align: right; font-weight: bold;">${teacherName}</td>` +
@@ -202,7 +205,7 @@ export function generateStageFollowUpFirstPageContentHtml(
                 return '<tr>' +
                   `<td style="text-align: center; font-weight: bold;">${i + 1}</td>` +
                   `<td style="text-align: right; font-weight: bold;">${escapeHtml(plan.studentNameAr || plan.studentNameEn)} (${escapeHtml(plan.gradeClass)})</td>` +
-                  `<td style="text-align: right;">أ/ ${escapeHtml(plan.teacherName)} — ${escapeHtml((plan.weaknessAreas || []).join('، '))}</td>` +
+                  `<td style="text-align: right;">أ/ ${escapeHtml(plan.teacherName)} — ${escapeHtml((Array.isArray(plan.weaknessAreas) ? plan.weaknessAreas : []).join('، '))}</td>` +
                   `<td style="text-align: center; font-weight: bold;">${isResolved ? 'مغلقة' : 'نشطة'}</td>` +
                 '</tr>';
               }).join('') +
@@ -242,11 +245,11 @@ export function generateStageFollowUpFirstPageContentHtml(
                     return '<tr>' +
                       `<td style="text-align: center; font-weight: bold;">${i + 1}</td>` +
                       `<td style="text-align: right; font-weight: bold; padding: 4px 6px;">${escapeHtml(td.teacherName)}</td>` +
-                      `<td style="text-align: center; color: ${absences > 0 ? '#dc2626' : '#16a34a'}; font-weight: bold;">${absences}</td>` +
-                      `<td style="text-align: center; color: ${late > 0 ? '#d97706' : '#16a34a'}; font-weight: bold;">${late}</td>` +
-                      `<td style="text-align: center; color: ${early > 0 ? '#ea580c' : '#16a34a'}; font-weight: bold;">${early}</td>` +
-                      `<td style="text-align: center; font-weight: bold;">${delayMins}m</td>` +
-                      `<td style="text-align: center; font-weight: bold; color: ${score >= 90 ? '#16a34a' : score >= 75 ? '#d97706' : '#dc2626'};">${score}%</td>` +
+                      `<td style="text-align: center; color: ${absences > 0 ? '#dc2626' : '#16a34a'}; font-weight: bold;">${escapeHtml(absences)}</td>` +
+                      `<td style="text-align: center; color: ${late > 0 ? '#d97706' : '#16a34a'}; font-weight: bold;">${escapeHtml(late)}</td>` +
+                      `<td style="text-align: center; color: ${early > 0 ? '#ea580c' : '#16a34a'}; font-weight: bold;">${escapeHtml(early)}</td>` +
+                      `<td style="text-align: center; font-weight: bold;">${escapeHtml(delayMins)}m</td>` +
+                      `<td style="text-align: center; font-weight: bold; color: ${score >= 90 ? '#16a34a' : score >= 75 ? '#d97706' : '#dc2626'};">${escapeHtml(score)}%</td>` +
                     '</tr>';
                   }).join('') +
               '</tbody>' +
@@ -267,11 +270,11 @@ export function generateStageFollowUpFirstPageContentHtml(
               '</thead>' +
               '<tbody>' +
                 '<tr>' +
-                  `<td style="text-align: center; font-weight: bold; font-size: 10pt; color: #dc2626;">${record.attendanceSummary?.totalAbsences || 0}</td>` +
-                  `<td style="text-align: center; font-weight: bold; font-size: 10pt; color: #d97706;">${record.attendanceSummary?.totalLateArrivals || 0}</td>` +
-                  `<td style="text-align: center; font-weight: bold; font-size: 10pt; color: #ea580c;">${record.attendanceSummary?.totalEarlyLeaves || 0}</td>` +
-                  `<td style="text-align: center; font-weight: bold; font-size: 10pt; color: #2563eb;">${record.attendanceSummary?.totalDelayMinutes || 0}m</td>` +
-                  `<td style="text-align: center; font-weight: bold; font-size: 10pt; color: #4f46e5;">${record.attendanceSummary?.totalLostHours || 0}h</td>` +
+                  `<td style="text-align: center; font-weight: bold; font-size: 10pt; color: #dc2626;">${escapeHtml(record.attendanceSummary?.totalAbsences || 0)}</td>` +
+                  `<td style="text-align: center; font-weight: bold; font-size: 10pt; color: #d97706;">${escapeHtml(record.attendanceSummary?.totalLateArrivals || 0)}</td>` +
+                  `<td style="text-align: center; font-weight: bold; font-size: 10pt; color: #ea580c;">${escapeHtml(record.attendanceSummary?.totalEarlyLeaves || 0)}</td>` +
+                  `<td style="text-align: center; font-weight: bold; font-size: 10pt; color: #2563eb;">${escapeHtml(record.attendanceSummary?.totalDelayMinutes || 0)}m</td>` +
+                  `<td style="text-align: center; font-weight: bold; font-size: 10pt; color: #4f46e5;">${escapeHtml(record.attendanceSummary?.totalLostHours || 0)}h</td>` +
                 '</tr>' +
               '</tbody>' +
             '</table>' +
@@ -279,19 +282,19 @@ export function generateStageFollowUpFirstPageContentHtml(
               '<div style="flex: 1; border: 1px solid #000; padding: 4px; background: #fafafa; font-size: 7.5pt;">' +
                 '<b style="color: #dc2626;">المعلمون الأكثر غياباً (Most Absent):</b><br/>' +
                 ((record.attendanceSummary?.mostAbsentTeachers && record.attendanceSummary.mostAbsentTeachers.length > 0)
-                  ? record.attendanceSummary.mostAbsentTeachers.map(t => `${escapeHtml(t.name)} (${t.count} أيام)`).join('، ')
+                  ? record.attendanceSummary.mostAbsentTeachers.map(t => `${escapeHtml(t.name)} (${escapeHtml(t.count)} أيام)`).join('، ')
                   : 'لا توجد حالات غياب') +
               '</div>' +
               '<div style="flex: 1; border: 1px solid #000; padding: 4px; background: #fafafa; font-size: 7.5pt;">' +
                 '<b style="color: #d97706;">الأكثر تأخيراً (Most Late):</b><br/>' +
                 ((record.attendanceSummary?.mostLateTeachers && record.attendanceSummary.mostLateTeachers.length > 0)
-                  ? record.attendanceSummary.mostLateTeachers.map(t => `${escapeHtml(t.name)} (${t.minutes}m)`).join('، ')
+                  ? record.attendanceSummary.mostLateTeachers.map(t => `${escapeHtml(t.name)} (${escapeHtml(t.minutes)}m)`).join('، ')
                   : 'لا توجد تأخيرات') +
               '</div>' +
               '<div style="flex: 1; border: 1px solid #000; padding: 4px; background: #fafafa; font-size: 7.5pt;">' +
                 '<b style="color: #ea580c;">الأكثر انصرافاً مبكراً (Early Leave):</b><br/>' +
                 ((record.attendanceSummary?.mostEarlyLeaveTeachers && record.attendanceSummary.mostEarlyLeaveTeachers.length > 0)
-                  ? record.attendanceSummary.mostEarlyLeaveTeachers.map(t => `${escapeHtml(t.name)} (${t.minutes}m)`).join('، ')
+                  ? record.attendanceSummary.mostEarlyLeaveTeachers.map(t => `${escapeHtml(t.name)} (${escapeHtml(t.minutes)}m)`).join('، ')
                   : 'لا توجد حالات') +
               '</div>' +
             '</div>' +
@@ -475,6 +478,14 @@ export async function renderContainerToCanvas(
   const width = options?.width || 794;
   const height = options?.height || 1123;
 
+  // Primary: modern-screenshot; any failure falls back to the
+  // html2canvas path below, unchanged — see domCapture.ts.
+  return captureElementToCanvas(container, {
+    scale: 2,
+    width,
+    height,
+    backgroundColor: '#ffffff',
+    fallback: async () => {
   try {
     return await renderWithHtml2Canvas(container, {
       scale: 2,
@@ -513,6 +524,8 @@ export async function renderContainerToCanvas(
       }
     });
   }
+    }
+  });
 }
 
 export async function generateStageFollowUpPdfInstance(
@@ -831,7 +844,7 @@ export function generateObservationReportContentHtml(
     categoriesHtml +
     '<div class="overall-box">' +
       '<span>' + t('Total Score', 'النتيجة الكلية') + ': <b>' + escapeHtml(String(visit.overallScore || '-')) + '/75</b></span>' +
-      '<span>' + t('Category', 'التقييم العام') + ': <b>' + escapeHtml(visit.overallCategory || '-') + '</b></span>' +
+      '<span>' + t('Category', 'التقييم العام') + ': <b>' + escapeHtml(localizeOverallCategory(visit.overallCategory, visit.overallScore, isRtl ? 'ar' : 'en') || '-') + '</b></span>' +
     '</div>' +
     '<div class="feedback-section">' +
       '<div class="feedback-title">' + t('Supervisor Notes & Recommendations', 'ملاحظات وتوصيات المشرف') + '</div>' +
@@ -1340,7 +1353,7 @@ export async function shareObservationReportViaWhatsApp(
     `🏫 *الفصل:* ${visit.className}\n` +
     `📅 *التاريخ:* ${visit.visitedDate || '-'}\n` +
     `⏰ *الحصة:* ${visit.periodNumber || '-'}\n` +
-    `📊 *النتيجة الكلية:* ${visit.overallScore || '-'}/75 (${visit.overallCategory || '-'})\n\n` +
+    `📊 *النتيجة الكلية:* ${visit.overallScore || '-'}/75 (${localizeOverallCategory(visit.overallCategory, visit.overallScore, 'ar') || '-'})\n\n` +
     `✍️ *ملاحظات وتوصيات المشرف:*\n${visit.consolidatedNotes || 'لا توجد ملاحظات.'}` +
     (settings.hodName ? `\n\n👨‍🏫 *المشرف:* ${settings.hodName}` : '');
 
@@ -1546,8 +1559,8 @@ export function generateActionPlansReportHtml(
   const tableRowsHtml = filteredPlans.length === 0
     ? '<tr><td colspan="7" style="text-align:center; padding: 12px; color: #64748b; font-style: italic;">لا توجد خطط دعم مسجلة تطابق محددات التصفية المختارة.</td></tr>'
     : filteredPlans.map((p, idx) => {
-        const weaknessStr = p.weaknessAreas && p.weaknessAreas.length > 0 ? escapeHtml(p.weaknessAreas.join(' • ')) : '-';
-        const actionStr = p.actionSteps && p.actionSteps.length > 0 ? escapeHtml(p.actionSteps.join(' • ')) : '-';
+        const weaknessStr = Array.isArray(p.weaknessAreas) && p.weaknessAreas.length > 0 ? escapeHtml(p.weaknessAreas.join(' • ')) : '-';
+        const actionStr = Array.isArray(p.actionSteps) && p.actionSteps.length > 0 ? escapeHtml(p.actionSteps.join(' • ')) : '-';
         const statusBadge = p.status === 'ACTIVE'
           ? '<span style="background-color: #fef3c7; color: #92400e; padding: 2px 8px; border-radius: 4px; border: 1px solid #fcd34d; font-size: 8pt; font-weight: bold;">🟡 قيد المتابعة</span>'
           : '<span style="background-color: #d1fae5; color: #065f46; padding: 2px 8px; border-radius: 4px; border: 1px solid #6ee7b7; font-size: 8pt; font-weight: bold;">🟢 تم الإغلاق</span>';

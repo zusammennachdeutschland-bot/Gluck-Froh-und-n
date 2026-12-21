@@ -1,7 +1,8 @@
 import { Group, Student } from '../types';
-import { getGroupScheduleSlots, isDateMatchingGroupRecurrence } from './scheduleUtils';
-import { parseTime } from './timeUtils';
-import { normalizeDigits } from './phoneUtils';
+import { getDayNumber, getGroupScheduleSlots, isDateMatchingGroupRecurrence } from './scheduleUtils';
+import { isValidTimeString, parseTime, parseHumanNumber } from './timeUtils';
+import { isGoneEntityRow } from './lessonUtils'; // R34 one gone reading
+const trimId34 = (v: unknown): string => typeof v === 'string' ? v.trim() : (typeof v === 'number' && Number.isFinite(v) ? String(v) : '');
 
 export interface GroupScheduleMatchResult {
   group: Group | null;
@@ -10,12 +11,15 @@ export interface GroupScheduleMatchResult {
 }
 
 const DAY_NAME_MAP: Record<string, string[]> = {
-  sunday: ['sunday', 'أحد', 'الأحد', 'sun', 'so', 'sonntag'],
-  monday: ['monday', 'إثنين', 'الإثنين', 'mon', 'mo', 'montag'],
-  tuesday: ['tuesday', 'ثلاثاء', 'الثلاثاء', 'tue', 'di', 'dienstag'],
-  wednesday: ['wednesday', 'أربعاء', 'الأربعاء', 'wed', 'mi', 'mittwoch'],
-  thursday: ['thursday', 'خميس', 'الخميس', 'thu', 'do', 'donnerstag'],
-  friday: ['friday', 'جمعة', 'الجمعة', 'fri', 'fr', 'freitag'],
+  // Review23 round15: mirror scheduleUtils DAY_NAME_TO_NUM aliases
+  // (الاحد/الاثنين/الاربعاء/الجمعه, Tues/Thurs) — those stored days
+  // never matched their weekday here.
+  sunday: ['sunday', 'أحد', 'الأحد', 'الاحد', 'sun', 'so', 'sonntag'],
+  monday: ['monday', 'إثنين', 'الإثنين', 'الاثنين', 'الاتنين', 'الأتنين', 'mon', 'mo', 'montag'],
+  tuesday: ['tuesday', 'ثلاثاء', 'الثلاثاء', 'tue', 'tues', 'di', 'dienstag'],
+  wednesday: ['wednesday', 'أربعاء', 'الأربعاء', 'الاربعاء', 'wed', 'mi', 'mittwoch'],
+  thursday: ['thursday', 'خميس', 'الخميس', 'thu', 'thur', 'thurs', 'do', 'donnerstag'],
+  friday: ['friday', 'جمعة', 'الجمعة', 'الجمعه', 'fri', 'fr', 'freitag'],
   saturday: ['saturday', 'سبت', 'السبت', 'sat', 'sa', 'samstag']
 };
 
@@ -40,7 +44,10 @@ export function dayValueMatchesDayKey(dayValue: string | undefined, dayKey: stri
 
 export function getDayKeyFromDate(date: Date = new Date()): string {
   const days = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
-  return days[date.getDay()];
+  // Review23 round6: an invalid Date returned undefined into
+  // day-key comparisons; fall back to today.
+  const safe = date instanceof Date && Number.isFinite(date.getTime()) ? date : new Date();
+  return days[safe.getDay()];
 }
 
 function timeToMinutes(timeStr?: string): number {
@@ -48,7 +55,10 @@ function timeToMinutes(timeStr?: string): number {
   // R17-12: 12-hour / Arabic-numeral group times ("5:00 PM", "٥:٠٠ م")
   // must read as 17:00 — the raw split parse read them as 05:00 / NaN,
   // so the current-group detection missed the evening group entirely.
-  if (!/^\d/.test(normalizeDigits(timeStr.trim()))) return -1;
+  // Review23 round3: corrupt digit times ("25:00"/"17:99") clamped to
+  // 23:00/17:59 — the group read as "current" late at night and
+  // passed the evening filter.
+  if (!isValidTimeString(timeStr)) return -1;
   return parseTime(timeStr);
 }
 
@@ -67,25 +77,37 @@ function canonicalSlots(group: Group): Array<{ day: string; time: string }> {
   // exists when the group actually stores one (slot, dayTimes, or
   // scheduleTime). A scheduleDayTimes-only legacy group (no
   // scheduleDays) must still yield its slots.
-  const rawSchedules = (group.schedules && group.schedules.length > 0)
-    ? group.schedules
-    : (Array.isArray((group as any).scheduleSlots) && (group as any).scheduleSlots.length > 0)
-      ? (group as any).scheduleSlots
+  // Team09: clean corrupt entries the same way getGroupScheduleSlots
+  // does, or index mapping shifts a surviving slot onto a dead
+  // entry's time (and non-array schedules crashed here).
+  // R2-B: mirror getGroupScheduleSlots' known-weekday cleaning, or
+  // the index mapping shifts again on an unknown-day entry.
+  const usableSlot = (s: any) => Boolean(s && typeof s === 'object'
+    && (typeof s.day === 'string' || typeof s.day === 'number')
+    && getDayNumber(s.day as any) >= 0);
+  const rawSchedules = (Array.isArray(group.schedules) && group.schedules.some(usableSlot))
+    ? group.schedules.filter(usableSlot)
+    : (Array.isArray((group as any).scheduleSlots) && (group as any).scheduleSlots.some(usableSlot))
+      ? (group as any).scheduleSlots.filter(usableSlot)
       : null;
   if (rawSchedules) {
-    const slots = getGroupScheduleSlots(group as any);
+    const slots = getGroupScheduleSlots({ ...group, schedules: rawSchedules } as any);
     return slots.map((slot, idx) => ({
       day: slot.day,
       time: String(rawSchedules[idx]?.time || group.scheduleTime || ''),
     }));
   }
-  const dayTimes = group.scheduleDayTimes || {};
-  if (group.scheduleDays && group.scheduleDays.length > 0) {
-    const slots = getGroupScheduleSlots(group as any);
+  const dayTimes = (group.scheduleDayTimes && typeof group.scheduleDayTimes === 'object')
+    ? group.scheduleDayTimes : {};
+  const cleanDays = (Array.isArray(group.scheduleDays) ? group.scheduleDays : [])
+    .filter((d: any) => (typeof d === 'string' || typeof d === 'number')
+      && getDayNumber(d as any) >= 0);
+  if (cleanDays.length > 0) {
+    const slots = getGroupScheduleSlots({ ...group, schedules: undefined, scheduleDays: cleanDays } as any);
     return slots.map((slot, idx) => ({
       day: slot.day,
       time: String(dayTimes[slot.day as keyof typeof dayTimes]
-        || dayTimes[group.scheduleDays![idx] as keyof typeof dayTimes]
+        || dayTimes[cleanDays[idx] as keyof typeof dayTimes]
         || group.scheduleTime || ''),
     }));
   }
@@ -95,7 +117,7 @@ function canonicalSlots(group: Group): Array<{ day: string; time: string }> {
 }
 
 function groupHasDay(group: Group, dayKey: string): boolean {
-  if (!group || group.deleted || group.status === 'archived') return false;
+  if (!group || isGoneEntityRow(group)) return false; // R34 gone variants, deleted:'false' live
   return canonicalSlots(group).some((s) => dayValueMatchesDayKey(s.day, dayKey));
 }
 
@@ -120,8 +142,8 @@ export function detectCurrentScheduledGroup(
 ): GroupScheduleMatchResult {
   // S8-137: deleted groups and off-week (biweekly) groups are not
   // "current" — only archived was filtered before.
-  const activeGroups = groups.filter(
-    (g) => !g.deleted && g.status !== 'archived' && isDateMatchingGroupRecurrence(g.scheduleRecurrence, nowDate)
+  const activeGroups = (groups || []).filter(
+    (g) => g && !isGoneEntityRow(g) && isDateMatchingGroupRecurrence(g.scheduleRecurrence, nowDate) // R34
   );
   if (activeGroups.length === 0) {
     return { group: null, reason: 'no_groups', isExactTime: false };
@@ -138,7 +160,11 @@ export function detectCurrentScheduledGroup(
     for (const timeMins of getGroupDayTimesMinutes(group, currentDayKey)) {
       // If current time is between timeMins - 20 and timeMins + 75
       const startWindow = timeMins - 20;
-      const endWindow = timeMins + (group.lessonDurationMinutes || 60) + 15;
+      // Review23 round3: a corrupt duration ("x"/negative/huge) made
+      // the window NaN (never current) or days long (always current).
+      const durRaw = parseHumanNumber(group.lessonDurationMinutes); // R34 Arabic/boolean duration
+      const duration = Number.isFinite(durRaw) && durRaw > 0 ? Math.min(720, durRaw) : 60;
+      const endWindow = timeMins + duration + 15;
 
       if (currentMinutes >= startWindow && currentMinutes <= endWindow) {
         return {
@@ -180,11 +206,19 @@ function getAllGroupTimesMinutes(group: Group): number[] {
 
 export function filterGroupsByDayAndTime(
   groups: Group[] = [],
-  filterDay: string = 'all',
-  filterTime: string = 'all'
+  filterDayRaw: string = 'all',
+  filterTimeRaw: string = 'all'
 ): Group[] {
-  return groups.filter((g) => {
-    if (g.deleted || g.status === 'archived') return false;
+  // Review23 round13: variant filter keys ("Monday" / "Mo" /
+  // "الإثنين" / "Evening") matched no group at all — only the exact
+  // lowercase English day key worked.
+  const dayNum = getDayNumber(String(filterDayRaw || ''));
+  const filterDay = String(filterDayRaw || '').trim().toLowerCase() === 'all' || dayNum < 0
+    ? (String(filterDayRaw || '').trim().toLowerCase() === 'all' ? 'all' : String(filterDayRaw || ''))
+    : ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'][dayNum];
+  const filterTime = String(filterTimeRaw || 'all').trim().toLowerCase() || 'all';
+  return (groups || []).filter((g) => {
+    if (!g || isGoneEntityRow(g)) return false; // R34 gone variants
 
     // Day filter
     if (filterDay !== 'all') {
@@ -219,7 +253,15 @@ export function filterGroupsByDayAndTime(
 
 export function getStudentsForGroup(students: Student[] = [], groupId?: string): Student[] {
   if (!groupId) return [];
-  return students.filter(
-    (s) => s.groupId === groupId && !s.deleted && s.status !== 'archived'
-  );
+  // Review23 round6: null rows crashed; duplicate rows listed twice.
+  const seen = new Set<string>();
+  return (students || []).filter((s) => {
+    if (!s || trimId34(s.groupId) !== trimId34(groupId) || isGoneEntityRow(s)) return false; // R34 padded/gone
+    const sid = trimId34(s.id);
+    if (sid) {
+      if (seen.has(sid)) return false; // R34 padded dup listed twice
+      seen.add(sid);
+    }
+    return true;
+  });
 }

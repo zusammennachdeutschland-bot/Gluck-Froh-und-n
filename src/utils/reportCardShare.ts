@@ -19,11 +19,12 @@ import { Capacitor, registerPlugin } from '@capacitor/core';
 import { formatWhatsAppPhone, isWhatsAppUsername, resolveGroupInviteLink as resolveGroupInviteLinkCanonical } from './phoneUtils';
 import type { Group, Lesson, LessonReport, Student } from '../types';
 import {
+  isGoneEntityRow,
   resolveReportHomework,
   resolveStudentReportAttendance,
   resolveTaughtTodayTopic
 } from './lessonUtils';
-import { formatLocalTimeCompact, parseLocalDate } from './timeUtils';
+import { formatLocalTimeCompact, normalizeDateToISO, parseHumanNumber, parseLocalDate } from './timeUtils';
 import {
   buildReportCardData,
   renderReportCardPng,
@@ -76,8 +77,13 @@ export function reportCardDateLabel(lesson: Partial<Lesson>): string {
       if (idx >= 0 && idx < 7) day = ARABIC_DAYS[idx];
     } catch { /* date label stays numeric */ }
   }
-  const parts = dateStr.split('-');
-  const numeric = parts.length === 3 ? `${parts[2]}/${parts[1]}/${parts[0]}` : dateStr;
+  // Team12: legacy "21.12.2026" dates printed raw (and unpadded);
+  // normalize first so every stored format labels the same.
+  const iso = normalizeDateToISO(dateStr) || dateStr;
+  const parts = iso.split('-');
+  const numeric = parts.length === 3
+    ? `${parts[2].padStart(2, '0')}/${parts[1].padStart(2, '0')}/${parts[0]}`
+    : dateStr;
   return [day, numeric].filter(Boolean).join(' ');
 }
 
@@ -106,38 +112,77 @@ export function buildLessonReportCardData(input: {
 }): ReportCardData {
   const { lesson, group, mode } = input;
   const localReport = input.localReport || null;
-  const isGroup = mode === 'group';
+  const isGroup = String(mode || '').trim().toLowerCase() === 'group';
+  // Team12: archived/deleted students inflated the group card's
+  // present/total denominator (archived = does not exist).
+  // R31: variant flags (deleted:'false' live, archived:'true' gone,
+  // status ' Archived ') and padded duplicate rows inflated it too.
+  const seenStudentIds = new Set<string>();
+  const liveStudents = (input.students || []).filter((st) => {
+    if (!st || isGoneEntityRow(st)) return false;
+    const id = String((st as any).id || '').trim();
+    if (id) {
+      if (seenStudentIds.has(id)) return false;
+      seenStudentIds.add(id);
+    }
+    return true;
+  });
+  const entryOf = (map: any, id: unknown): any => {
+    if (!map || typeof map !== 'object') return undefined;
+    const key = String(id || '').trim();
+    if (map[key] !== undefined) return map[key];
+    const found = Object.keys(map).find((k) => k.trim() === key);
+    return found ? map[found] : undefined;
+  };
   const studentsForCard = isGroup
-    ? input.students
+    ? liveStudents
     : input.student
       ? [input.student]
-      : input.students.slice(0, 1);
+      : liveStudents.slice(0, 1);
+  const attendanceOf = (st: Student) =>
+    resolveStudentReportAttendance(st.id, lesson, input.localAttendance, localReport, isGroup);
   const present = studentsForCard.filter((st) =>
-    ['present', 'late'].includes(
-      resolveStudentReportAttendance(st.id, lesson, input.localAttendance, localReport, isGroup)
-    )
+    ['present', 'late'].includes(attendanceOf(st))
   ).length;
-  const hwMap = (localReport?.studentHomeworkDone
-    || lesson.report?.studentHomeworkDone || {}) as Record<string, string>;
+  // Team12: a partial localReport ({} maps) shadowed the saved maps
+  // wholesale — merge per student, local entry wins.
+  const hwMap = {
+    ...(lesson.report?.studentHomeworkDone || {}),
+    ...(localReport?.studentHomeworkDone || {}),
+  } as Record<string, string>;
+  // Team12: an absent student still got homework % and stars from
+  // stale local entries — absent means no evaluation on the card.
   const hwEntries = isGroup
     ? []
-    : studentsForCard.map((st) => hwMap[st.id]).filter((v) => v === 'yes' || v === 'no');
-  const perfMap = (localReport?.studentPerformance
-    || lesson.report?.studentPerformance || {}) as Record<string, any>;
+    : studentsForCard
+        .filter((st) => attendanceOf(st) !== 'absent')
+        .map((st) => String(entryOf(hwMap, st.id) || '').trim().toLowerCase())
+        .filter((v) => v === 'yes' || v === 'no'); // R31 padded key/' Yes '
+  const perfMap = {
+    ...(lesson.report?.studentPerformance || {}),
+    ...(localReport?.studentPerformance || {}),
+  } as Record<string, any>;
   const scores: number[] = [];
   if (!isGroup) {
     for (const st of studentsForCard) {
-      const perf = perfMap[st.id];
+      if (attendanceOf(st) === 'absent') continue;
+      const perf = entryOf(perfMap, st.id);
       if (!perf) continue;
       for (const k of SKILL_KEYS) {
-        if (typeof perf[k] === 'number') scores.push(perf[k]);
+        // Team12: NaN poisoned the average; out-of-range scores
+        // (15/10, -3) skewed the stars. R31: string/Arabic scores
+        // are recorded grades; boolean invents none.
+        const score = parseHumanNumber(perf[k]);
+        if (Number.isFinite(score) && score >= 0 && score <= 10) scores.push(score);
       }
     }
   }
   // Abdo 2026-12-11: NO new words on the card — the Grain words were
   // wrong anyway and their pills overflowed the card edge. Grain
   // vocabulary is no longer read here at all.
-  const isOffline = lesson.type === 'offline' || (!lesson.type && group?.type === 'offline');
+  const normType = (v: unknown) => String(v || '').trim().toLowerCase();
+  const isOffline = normType(lesson.type) === 'offline'
+    || (!normType(lesson.type) && normType(group?.type) === 'offline'); // R31
   return buildReportCardData({
     title: isGroup
       ? group?.name || lesson.groupName || lesson.title

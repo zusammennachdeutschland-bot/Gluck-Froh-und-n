@@ -30,7 +30,12 @@ export interface WeeklyPlanRecord {
 
 export function cleanSecretaryName(name?: string): string {
   if (!name) return '';
-  return name.replace(/^(أستاذة|أ\/|سكرتيرة|السكرتيرة|Frau|Herr)\s*/gi, '').trim();
+  // R23 R13: title must be a whole word — 'Herrmann'/'Frauke' lost
+  // their first syllable to the Herr/Frau prefix strip.
+  return name
+    .replace(/^(?:أستاذة|السكرتيرة|سكرتيرة|Frau|Herr)(?=\s|$)\s*/i, '')
+    .replace(/^أ\/\s*/, '')
+    .trim();
 }
 
 /**
@@ -99,7 +104,12 @@ export function getSecretaryForGradeBand(
 
 export function cleanHodName(name?: string, fallback: string = ''): string {
   if (!name) return fallback;
-  const cleaned = name.replace(/^(أستاذ|أ\/|Herr|Dr\.|Mr\.)\s*/gi, '').trim();
+  // R23 R13: whole-word titles only ('Herrmann' is a name, not Herr+mann);
+  // أستاذة before أستاذ so a female HOD keeps no stray ة.
+  const cleaned = name
+    .replace(/^(?:أستاذة|أستاذ|Herr)(?=\s|$)\s*/i, '')
+    .replace(/^(?:أ\/|Dr\.|Mr\.)\s*/i, '')
+    .trim();
   return cleaned || fallback;
 }
 

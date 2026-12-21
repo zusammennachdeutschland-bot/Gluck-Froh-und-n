@@ -1470,6 +1470,8 @@ export interface BackupData {
   // whatsappQueueUtils.collectDispatchedSentState). A restore merges
   // them back so already-sent reports are not re-offered as unsent.
   dispatchedSentState?: Record<string, string>;
+  /** Worship + Boody soul/memory/tasks raw local state (backup-only). */
+  localState?: Record<string, string>;
 }
 
 export type InspirationFrequency = 'disabled' | 'daily' | 'before_first_lesson' | 'random_daily';

@@ -1,16 +1,45 @@
 import { Lesson, Student, TeacherProfile, Group } from '../types';
 import { getTeacherArabicName, getTeacherEnglishName } from './teacherUtils';
-import { formatTimeDisplay, parseLocalDate, getLocalDateStr, formatLocalDate } from './timeUtils';
+import { formatTimeDisplay, parseLocalDate, getLocalDateStr, formatLocalDate, normalizeDateToISO, isValidTimeString, getCairoDateStr, parseHumanNumber } from './timeUtils';
 import { isLikelyFemaleStudent } from './genderUtils';
 import { resolveTaughtTodayTopic, resolveReportHomework, resolvePreviousHomeworkStatusText, resolveStudentReportAttendance, isEffectivelyOnlineLesson, normalizeTime } from './lessonUtils';
 import { getCairoHour, getTimeBasedGreeting } from './greetingUtils';
 import { resolveStudentWhatsAppContact, isWhatsAppUsername, cleanWhatsAppUsername } from './phoneUtils';
 import { DuePaymentCycle } from './paymentUtils';
+import { buildPaymentMethodLines } from './paymentMethodsUtils';
 import { appendParentPortalLinkLine, buildParentPortalLink, buildParentPortalLinkForStudent, insertParentPortalLinkLineAtStudentData, refreshLocalParentPortalTokensFromFirestore } from '../shared/parentPortalService';
 import { getVercelPublicDomain } from '../shared/firebaseCloudSync';
 import { isValidParentPortalTokenFormat } from '../shared/parentPortalToken';
 import { storage } from '../services/storageService';
 import { isStudentMatchingLessonWeek } from './scheduleUtils';
+
+// Review23 round20: stored tokens arrive capitalised/padded from
+// import/sync — variant must equal canonical on morning/dispatch too.
+// R34: Arabic tokens (ملغاة/مكتملة/مجدولة/مؤرشف/محذوف/قيد التنفيذ)
+// are the same state on the morning/dispatch surfaces too.
+const AR34: Record<string, string> = {
+  'ملغاة': 'cancelled', 'ملغية': 'cancelled', 'مكتملة': 'completed',
+  'مكتمل': 'completed', 'مجدولة': 'scheduled', 'قيد_التنفيذ': 'in_progress',
+  'مؤرشف': 'archived', 'محذوف': 'deleted', 'معلق': 'pending',
+};
+const normToken20 = (v: unknown): string => {
+  const t = String(v ?? '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+  return AR34[t] || t;
+};
+const boolish20 = (v: unknown): boolean => v === true || v === 1
+  || (typeof v === 'string' && ['true', 'yes', 'on', 'y', '1', 'نعم'].includes(v.trim().toLowerCase()));
+const stamp20 = (v: unknown): boolean =>
+  (typeof v === 'number' && Number.isFinite(v) && v > 0)
+  || (typeof v === 'string' && v.trim() !== ''
+    && !['0', 'false', 'null', 'no', 'لا'].includes(v.trim().toLowerCase()));
+// R23R23: archived:'true'/isArchived morning students still counted.
+const isArchivedStudent20 = (s: any): boolean => !!s
+  && (normToken20(s.status) === 'archived' || boolish20(s.archived) || boolish20(s.isArchived) || stamp20(s.archivedAt));
+const isDeletedStudent20 = (s: any): boolean => !!s
+  && (boolish20(s.deleted) || boolish20(s.isDeleted) || normToken20(s.status) === 'deleted'
+    || stamp20(s.deletedAt));
+// R34: Arabic/grouped money read NaN through Number(); boolean NaN.
+const money20 = (v: unknown): number => parseHumanNumber(v);
 
 // Review 13 #61: placeholder "no homework" texts must never be sent
 // as homework to solve/prepare.
@@ -58,11 +87,13 @@ export function getArabicDayFromDate(dateStr?: string, fallbackDay?: string): st
 
 export function formatArabicDateDisplay(dateStr?: string): string {
   if (!dateStr) return '';
-  const parts = dateStr.split('-');
-  if (parts.length === 3) {
-    return `${parts[2]}/${parts[1]}/${parts[0]}`; // DD/MM/YYYY
-  }
-  return dateStr;
+  // Review23 round5: split('-') assumed ISO — a stored "21-12-2026"
+  // printed "2026/12/21" to parents and "21.12.2026" stayed raw.
+  // Normalize first; an unparseable date stays verbatim (never invent).
+  const iso = normalizeDateToISO(dateStr);
+  if (!iso) return dateStr;
+  const parts = iso.split('-');
+  return `${parts[2]}/${parts[1]}/${parts[0]}`; // DD/MM/YYYY
 }
 
 const ARABIC_MONTHS = ['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'];
@@ -77,8 +108,11 @@ const ARABIC_MONTHS = ['يناير', 'فبراير', 'مارس', 'أبريل', '
  */
 export function formatArabicDayMonth(dateStr?: string, fallbackDay?: string): string {
   if (!dateStr) return getArabicDayFromDate(undefined, fallbackDay);
-  const parts = dateStr.split('-');
-  if (parts.length !== 3) return getArabicDayFromDate(dateStr, fallbackDay);
+  // Review23 round5: "21-12-2026" printed "الإثنين 2026 ديسمبر" (the
+  // year read as the day) and "21.12.2026" lost day+month entirely.
+  const iso = normalizeDateToISO(dateStr);
+  if (!iso) return getArabicDayFromDate(dateStr, fallbackDay);
+  const parts = iso.split('-');
   const dayNum = parseInt(parts[2], 10);
   const monthName = ARABIC_MONTHS[parseInt(parts[1], 10) - 1] || '';
   const dayName = getArabicDayFromDate(dateStr, fallbackDay);
@@ -87,7 +121,12 @@ export function formatArabicDayMonth(dateStr?: string, fallbackDay?: string): st
 
 export function formatArabicTimeDisplay(timeStr?: string): string {
   if (!timeStr) return '';
-  if (timeStr.includes('م') || timeStr.includes('ص')) return timeStr;
+  // Review23 round5: the ص/م passthrough printed a corrupt stored
+  // "٢٥:٠٠ م" verbatim to parents; formatTimeDisplay now blanks
+  // corrupt times, so only a VALID Arabic form passes through raw.
+  if (timeStr.includes('م') || timeStr.includes('ص')) {
+    return isValidTimeString(timeStr) ? timeStr : '';
+  }
   if (timeStr.includes('-')) {
     const parts = timeStr.split('-').map(s => s.trim());
     return parts.map(p => formatTimeDisplay(p, 'ar')).join(' - ');
@@ -196,10 +235,15 @@ export function buildMorningReminderMessage(
   const countWord = sorted.length === 1 ? 'حصة' : sorted.length === 2 ? 'حصتين' : `${sorted.length} حصص`;
   // N9-L9: the header used to hardcode "النهاردة" even for lessons booked
   // tomorrow or later (ScheduleView → future lesson → reminder template).
-  const lessonDate = first.lesson.date || '';
-  const tomorrowDate = new Date();
+  // Review23 round5: raw equality + device-local day — a variant
+  // stored date ("21.12.2026") or a phone abroad said "يوم" for
+  // today's lesson (and "النهاردة" for tomorrow's). Cairo day,
+  // normalized lesson date, like every other lesson surface.
+  const lessonDate = normalizeDateToISO(first.lesson.date || '') || '';
+  const cairoToday = getCairoDateStr();
+  const tomorrowDate = parseLocalDate(cairoToday);
   tomorrowDate.setDate(tomorrowDate.getDate() + 1);
-  const dayWord = lessonDate === getLocalDateStr()
+  const dayWord = lessonDate === cairoToday
     ? 'النهاردة'
     : lessonDate === formatLocalDate(tomorrowDate)
       ? 'بكرة'
@@ -408,7 +452,10 @@ function buildQueueMessageBodyForStudent(
   } = options;
 
   const isMorning = getCairoHour() < 12;
-  const isLessonToday = Boolean(lesson.date && lesson.date === getLocalDateStr());
+  // Review23 round5: same Cairo/normalized rule as the morning
+  // day-word above — variant dates and foreign device zones read
+  // today's report as another day's.
+  const isLessonToday = Boolean(lesson.date && normalizeDateToISO(lesson.date) === getCairoDateStr());
   const dayName = getArabicDayFromDate(lesson.date, (lesson as any).dayOfWeek);
   const dateFormatted = formatArabicDateDisplay(lesson.date);
   const timeFormatted = formatArabicTimeDisplay(lesson.time);
@@ -432,7 +479,11 @@ function buildQueueMessageBodyForStudent(
   const taughtTodayInfo = resolveTaughtTodayTopic(lesson, lesson.report);
   const taughtToday = taughtTodayInfo.text || rawReport?.topicCovered || rawReport?.topicsExplained || (lesson as any)?.topicCovered || '';
   const homeworkInfo = resolveReportHomework(lesson.report, lesson.report, language === 'en' || language === 'de' ? language : 'ar');
-  const baseNextHomework = homeworkInfo.text || rawReport?.homeworkRequired || rawReport?.homeworkDescription || rawReport?.homeworkTitle || '';
+  // Team12: the raw fallback resurrected "غير محدد" as homework text
+  // after resolveReportHomework had (correctly) called it missing.
+  const rawHwFallback = rawReport?.homeworkRequired || rawReport?.homeworkDescription || rawReport?.homeworkTitle || '';
+  const baseNextHomework = homeworkInfo.text ||
+    (String(rawHwFallback).trim().replace(/[.!؟?،,؛;]+$/u, '').trim() === 'غير محدد' ? '' : rawHwFallback);
   const onlineHwPart = onlineHomeworkShareUrl
     ? `🎯 واجب أونلاين${onlineHomeworkTitle ? `: ${onlineHomeworkTitle}` : ''}\n🔗 رابط الواجب: ${onlineHomeworkShareUrl}`
     : '';
@@ -450,11 +501,19 @@ function buildQueueMessageBodyForStudent(
   const isAbsent = attStatus === 'absent';
   const isLate = attStatus === 'late';
 
-  const hwDone = lesson.report?.studentHomeworkDone?.[student.id];
-  const dictationGrade = lesson.report?.studentDictationGrade?.[student.id];
-  const examGrade = lesson.report?.studentExamGrade?.[student.id];
+  const hwDoneRaw = lesson.report?.studentHomeworkDone?.[student.id];
+  // Team12: an invalid hwDone printed an empty status line; invalid
+  // grades printed "NaN/10" / "15/10"; performance feedback was shown
+  // for an ABSENT student (grades were hidden, feedback was not).
+  const hwDone = hwDoneRaw === 'yes' || hwDoneRaw === 'no' || hwDoneRaw === 'none' ? hwDoneRaw : undefined;
+  const validGrade = (v: unknown) =>
+    typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 10 ? v : undefined;
+  const dictationGrade = validGrade(lesson.report?.studentDictationGrade?.[student.id]);
+  const examGrade = validGrade(lesson.report?.studentExamGrade?.[student.id]);
   const studentNote = lesson.report?.studentNotes?.[student.id]?.trim();
-  const perfFeedback = lesson.report?.studentPerformance?.[student.id]?.generatedFeedback?.parent?.trim();
+  const perfFeedback = isAbsent
+    ? ''
+    : lesson.report?.studentPerformance?.[student.id]?.generatedFeedback?.parent?.trim();
 
   // 1. STREAMLINED REPORT (المنقح: اليوم والتاريخ + اللي اتشرح + الهومورك الجاي فقط)
   if (templateType === 'streamlined') {
@@ -520,7 +579,8 @@ function buildQueueMessageBodyForStudent(
       'الساعة': timeFormatted || '',
       'الشرح': taughtToday || '—',
       'الواجب': nextHomework || '—',
-      'الحالة': isAbsent ? 'غائب ❌' : isLate ? 'متأخر ⚠️' : 'حاضر ✅',
+      // Team12: unrecorded attendance rendered as حاضر in custom templates.
+      'الحالة': isAbsent ? 'غائب ❌' : isLate ? 'متأخر ⚠️' : attStatus === 'present' ? 'حاضر ✅' : 'غير مسجل',
     };
     return customTemplate.replace(
       /\{(اسم_الطالب|اسم_ولي_الأمر|المجموعة|اسم_المعلم|التاريخ|اليوم|الساعة|الشرح|الواجب|الحالة)\}/g,
@@ -735,8 +795,14 @@ export function resolveDispatchQueueStudentIds(
   snapshotIds: string[],
   currentMemberIds: string[]
 ): string[] {
-  const snapshot = [...new Set((snapshotIds || []).filter(id => id && id !== 'single'))];
-  const current = [...new Set((currentMemberIds || []).filter(Boolean))];
+  // R23R23: padded/duplicate snapshot ids inflated a partial
+  // snapshot into trusted-full and hid a current member; ' Single '
+  // counted as a student. Normalise ids before comparing sizes.
+  const normIds = (ids: unknown[]): string[] => [...new Set((ids || [])
+    .map((id) => (typeof id === 'string' || typeof id === 'number' ? String(id).trim() : ''))
+    .filter((id) => id && id.toLowerCase() !== 'single'))];
+  const snapshot = normIds(snapshotIds || []);
+  const current = normIds(currentMemberIds || []);
   if (snapshot.length === 0) return current;
   if (snapshot.length >= current.length) return snapshot;
   return [...current, ...snapshot.filter(id => !current.includes(id))];
@@ -800,11 +866,11 @@ function isValidPendingDispatch(m: unknown): m is PendingDispatchMessage {
   if (!m || typeof m !== 'object' || Array.isArray(m)) return false;
   const r = m as Record<string, unknown>;
   return typeof r.id === 'string' && r.id.length > 0 &&
-    (r.kind === 'parent_report' || r.kind === 'payment_reminder') &&
+    (normToken20(r.kind) === 'parent_report' || normToken20(r.kind) === 'payment_reminder') &&
     typeof r.studentId === 'string' && r.studentId.length > 0 &&
     typeof r.dateStr === 'string' &&
     typeof r.message === 'string' &&
-    (r.status === 'pending' || r.status === 'sent' || r.status === 'dismissed');
+    ['pending', 'sent', 'dismissed'].includes(normToken20(r.status));
 }
 
 function readPendingDispatchRaw(): PendingDispatchMessage[] {
@@ -844,13 +910,25 @@ export const PENDING_DISPATCH_MAX_AGE_DAYS = 7;
 function pruneExpiredPending(list: PendingDispatchMessage[], now = new Date()): PendingDispatchMessage[] {
   const cutoff = new Date(now.getTime() - PENDING_DISPATCH_MAX_AGE_DAYS * 24 * 60 * 60 * 1000);
   const cutoffStr = formatLocalDate(cutoff);
-  return (list || []).filter(isValidPendingDispatch).filter((m) => {
+  const seenIds = new Set<string>();
+  return (list || []).filter(isValidPendingDispatch)
+    // Round20: normalise variant kind/status/date on the copy (inputs
+    // untouched) or the queued message was silently dropped / never
+    // matched its date; duplicate ids were both sendable.
+    .map((m) => ({ ...m, kind: normToken20(m.kind) as PendingDispatchKind,
+      status: normToken20(m.status) as PendingDispatchMessage['status'],
+      dateStr: normalizeDateToISO(m.dateStr) || m.dateStr }))
+    .filter((m) => {
+    if (seenIds.has(m.id)) return false;
+    seenIds.add(m.id);
     if (m.status !== 'pending') return false;
     // Review20 pass2 #5: expiry counts from CREATION, not the lesson
     // date — preparing reports for a day 10 days ago must queue them
     // for a week from now, not delete them on first read.
     const created = Date.parse(m.createdAt || '');
-    if (!Number.isNaN(created)) return created >= cutoff.getTime();
+    // Round20: a far-future createdAt (corrupt clock/import) kept a
+    // stale amount sendable for a year; >1 day skew is corrupt.
+    if (!Number.isNaN(created)) return created >= cutoff.getTime() && created <= now.getTime() + 24 * 60 * 60 * 1000;
     const d = typeof m.dateStr === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(m.dateStr) ? m.dateStr : '';
     return !d || d >= cutoffStr;
   });
@@ -877,7 +955,7 @@ export function enqueuePendingDispatchMessage(
   }
   // Review20 #8 (queue side): a report already confirmed sent must
   // never be re-queued by re-running the MCP command.
-  if (entry.kind === 'parent_report' && entry.lessonId &&
+  if (normToken20(entry.kind) === 'parent_report' && entry.lessonId &&
       isStudentReportDispatched(entry.studentId, { lessonId: entry.lessonId, dateStr: entry.dateStr, target: 'parent' }).isSent) {
     return { ...record, status: 'dismissed' };
   }
@@ -885,9 +963,9 @@ export function enqueuePendingDispatchMessage(
   // the same report / same student+group payment reminder (changed
   // amount) instead of leaving both sendable.
   const kept = pruneExpiredPending(readPendingDispatchRaw()).filter((m) => !(
-    m.status === 'pending' && m.kind === entry.kind && m.studentId === entry.studentId &&
-    m.dateStr === entry.dateStr &&
-    (entry.kind === 'parent_report' ? m.lessonId === entry.lessonId : (m.groupId || '') === (entry.groupId || ''))
+    m.status === 'pending' && m.kind === normToken20(entry.kind) && m.studentId === entry.studentId &&
+    m.dateStr === (normalizeDateToISO(entry.dateStr) || entry.dateStr) &&
+    (normToken20(entry.kind) === 'parent_report' ? m.lessonId === entry.lessonId : (m.groupId || '') === (entry.groupId || ''))
   ));
   if (!writePendingDispatchRaw([...kept, record])) {
     return { ...record, status: 'dismissed', persistFailed: true };
@@ -917,7 +995,7 @@ export function getVisiblePendingDispatchMessages(
   return pruneExpiredPending(entries || []).filter(
     (m) =>
       m.status === 'pending' &&
-      (options.dateStr === 'all' || m.dateStr === options.dateStr)
+      (options.dateStr === 'all' || m.dateStr === (normalizeDateToISO(options.dateStr) || options.dateStr))
   );
 }
 
@@ -935,7 +1013,7 @@ export function applyPendingDispatchConfirmed(
 ): void {
   if (!isValidPendingDispatch(entry)) return;
   clearPendingDispatchMessage(entry.id);
-  if (entry.kind === 'parent_report') {
+  if (normToken20(entry.kind) === 'parent_report') {
     recordStudentReportDispatched(
       entry.lessonId,
       entry.studentId,
@@ -1650,7 +1728,18 @@ export function getLessonStartMs(lesson: Pick<Lesson, 'date' | 'time'>): number 
     const d = parseLocalDate(lesson.date);
     if (Number.isNaN(d.getTime())) return null;
     // S7-6: normalize first so '5:00 م' / '5:00 PM' read as 17:00, not 05:00.
-    const timeToken = normalizeTime((lesson.time || '').split('-')[0].trim());
+    // Review23 round13: a range carrying the period only at the end
+    // ("5:00-6:00 PM") read the start as 05:00 — the lesson dropped
+    // out of the morning queue hours before it starts. Carry the
+    // trailing period onto a bare start time.
+    const rawTime = String(lesson.time || '').trim();
+    const rangeParts = rawTime.split('-').map((part) => part.trim());
+    let startPart = rangeParts[0] || '';
+    if (rangeParts.length > 1 && !/(am|pm|ص|م)\.?$/i.test(startPart)) {
+      const period = rangeParts[rangeParts.length - 1].match(/(am|pm|صباحاً|صباحا|صباح|مساءً|مساءا|مساء|ص|م)\.?$/i);
+      if (period) startPart = `${startPart} ${period[1]}`;
+    }
+    const timeToken = normalizeTime(startPart);
     const m = timeToken.match(/(\d{1,2}):(\d{2})/);
     if (!m) return null;
     d.setHours(parseInt(m[1], 10), parseInt(m[2], 10), 0, 0);
@@ -1670,7 +1759,7 @@ export function getLessonStartMs(lesson: Pick<Lesson, 'date' | 'time'>): number 
  */
 const MORNING_QUEUE_GRACE_MS = 60 * 60 * 1000;
 export function isLessonUpcoming(lesson: Lesson, nowMs: number = Date.now()): boolean {
-  if (lesson.status === 'in_progress') return true;
+  if (normToken20(lesson.status) === 'in_progress') return true;
   const startMs = getLessonStartMs(lesson);
   if (startMs === null) return true;
   return startMs + MORNING_QUEUE_GRACE_MS >= nowMs;
@@ -1683,8 +1772,9 @@ export function isLessonUpcoming(lesson: Lesson, nowMs: number = Date.now()): bo
  * queue, which previously listed cancelled lessons for the day.)
  */
 export function filterMorningLessons(lessons: Lesson[], nowMs: number = Date.now()): Lesson[] {
+  // Review23 round13: a null lesson row crashed the morning filter.
   return (lessons || []).filter(
-    (l) => !l.deleted && l.status !== 'cancelled' && l.status !== 'completed' && isLessonUpcoming(l, nowMs)
+    (l) => l && !isDeletedStudent20(l) && !isArchivedStudent20(l) && normToken20(l.status) !== 'cancelled' && normToken20(l.status) !== 'completed' && isLessonUpcoming(l, nowMs) // R34 gone variants
   );
 }
 
@@ -1969,23 +2059,42 @@ export function buildPaymentReminderBody(
 
   const studentName = cycle.studentName || 'الطالب';
   const groupName = cycle.groupName || 'مجموعة الألماني';
-  const amount = cycle.amountDue;
+  // Review23 round13: a non-finite/negative recorded amount printed
+  // "Infinity جنيه" to the parent; never invent a figure instead.
+  const amountRaw = money20(cycle.amountDue);
+  const amount = Number.isFinite(amountRaw) && amountRaw > 0
+    ? Math.round(amountRaw * 100) / 100 : '—';
   // Finance review #9: only call it a full package when the due
   // amount really covers the whole cycle. A prorated/half-cycle or
   // partial remainder names the actual lessons it is for.
-  const actualLessons = (cycle.completedLessonDates?.length || cycle.lessonIds?.length || 0);
-  const isFullPackage = cycle.cycleLength > 1 && actualLessons >= cycle.cycleLength && !(cycle.amountPaid && cycle.amountPaid > 0);
+  // Round20: duplicate lesson ids/dates inflated a 1-lesson remainder
+  // into a "full package"; Infinity/boolean cycleLength printed as-is.
+  const uniqCount = (v: unknown) => Array.isArray(v) ? new Set(v.filter(Boolean).map(String)).size : 0;
+  const actualLessons = uniqCount(cycle.completedLessonDates) || uniqCount(cycle.lessonIds);
+  const cycleLenRaw = money20(cycle.cycleLength);
+  const cycleLength = Number.isInteger(cycleLenRaw) && cycleLenRaw > 1 ? cycleLenRaw : 0;
+  const paidRaw = money20(cycle.amountPaid);
+  const isFullPackage = cycleLength > 1 && actualLessons >= cycleLength && !(Number.isFinite(paidRaw) && paidRaw > 0);
   const basisDe = isFullPackage
-    ? ` (Paket mit ${cycle.cycleLength} Sitzungen)`
-    : actualLessons > 0 && cycle.cycleLength > 1 ? ` (für ${actualLessons} ${actualLessons === 1 ? 'Sitzung' : 'Sitzungen'})` : '';
+    ? ` (Paket mit ${cycleLength} Sitzungen)`
+    : actualLessons > 0 && cycleLength > 1 ? ` (für ${actualLessons} ${actualLessons === 1 ? 'Sitzung' : 'Sitzungen'})` : '';
   const basisEn = isFullPackage
-    ? ` (${cycle.cycleLength}-session package)`
-    : actualLessons > 0 && cycle.cycleLength > 1 ? ` (for ${actualLessons} ${actualLessons === 1 ? 'session' : 'sessions'})` : '';
+    ? ` (${cycleLength}-session package)`
+    : actualLessons > 0 && cycleLength > 1 ? ` (for ${actualLessons} ${actualLessons === 1 ? 'session' : 'sessions'})` : '';
   const basisAr = isFullPackage
-    ? ` (باقة ${cycle.cycleLength} حصص)`
-    : actualLessons > 0 && cycle.cycleLength > 1
+    ? ` (باقة ${cycleLength} حصص)`
+    : actualLessons > 0 && cycleLength > 1
       ? ` (عن ${actualLessons === 1 ? 'حصة واحدة' : actualLessons === 2 ? 'حصتين' : `${actualLessons} حصص`})`
       : '';
+
+  // Team15: a reminder that names the amount but no destination
+  // leaves the parent unable to pay. List the CONFIGURED payment
+  // methods only (never placeholders); none configured = no block.
+  const methodLines = buildPaymentMethodLines(profile, language);
+  const methodsBlock = methodLines.length === 0 ? null
+    : language === 'de' ? `💳 Zahlungsdetails:\n${methodLines.join('\n')}`
+    : language === 'en' ? `💳 Payment details:\n${methodLines.join('\n')}`
+    : `💳 بيانات التحويل:\n${methodLines.join('\n')}`;
 
   if (language === 'de') {
     const greeting = isMorning
@@ -1996,6 +2105,7 @@ export function buildPaymentReminderBody(
       `💰 Erinnerung an die fällige Zahlung für den Deutschunterricht von *${studentName}* 🇩🇪`,
       `👥 Gruppe: ${groupName}`,
       `💰 Fälliger Betrag: ${amount} EGP${basisDe}`,
+      ...(methodsBlock ? [methodsBlock] : []),
       `Bitte begleichen Sie den Betrag sobald wie möglich. Vielen Dank! 🙏`,
       `Mit freundlichen Grüßen\n*${teacherEnName}* 🇩🇪`
     ].join('\n\n');
@@ -2010,6 +2120,7 @@ export function buildPaymentReminderBody(
       `💰 Payment reminder for the German lessons of *${studentName}* 🇩🇪`,
       `👥 Group: ${groupName}`,
       `💰 Amount due: ${amount} EGP${basisEn}`,
+      ...(methodsBlock ? [methodsBlock] : []),
       `Kindly settle the amount as soon as possible. Thank you! 🙏`,
       `Best regards\n*${teacherEnName}* 🇩🇪`
     ].join('\n\n');
@@ -2023,6 +2134,7 @@ export function buildPaymentReminderBody(
     `💰 تذكير بالمبلغ المستحق لحصة الألماني لـ الطالب *${studentName}* 🇩🇪`,
     `👥 المجموعة: ${groupName}`,
     `💰 المبلغ المستحق: ${amount} جنيه${basisAr}`,
+    ...(methodsBlock ? [methodsBlock] : []),
     `برجاء سداد المبلغ في أقرب وقت، وشكراً لحضرتك 🙏`,
     `مع تحيات: *${teacherSig}* 🇩🇪`
   ].join('\n\n');
@@ -2130,7 +2242,7 @@ function collectMorningParentKeys(
       // Review #26 (2026-12-06): an archived student does not exist right
       // now — a 1:1 lesson must not count them as a parent to confirm.
       // (The group branch above already filters archived students.)
-      const st = (students || []).find((s) => s.id === ls.studentId && !s.deleted && s.status !== 'archived');
+      const st = (students || []).find((s) => s && s.id === ls.studentId && !isDeletedStudent20(s) && !isArchivedStudent20(s)); // R23R23
       if (st) lessonStudents = [st];
     } else if (ls.groupId) {
       // Mirror dispatch expansion: biweekly off-week members get no
@@ -2141,12 +2253,12 @@ function collectMorningParentKeys(
         ...Object.keys((ls as any).attendance || {})
       ]);
       lessonStudents = (students || []).filter(
-        (s) => !s.deleted && s.status !== 'archived' && s.groupId === ls.groupId
+        (s) => s && !isDeletedStudent20(s) && !isArchivedStudent20(s) && s.groupId === ls.groupId // R23R23
           && (snapshotIds.has(s.id) || !ls.date || isStudentMatchingLessonWeek(s.scheduleRecurrence, ls.date))
       );
     } else if (ls.studentName) {
       const st = (students || []).find(
-        (s) => !s.deleted && s.status !== 'archived' && typeof s.name === 'string' && s.name.trim().toLowerCase() === ls.studentName!.trim().toLowerCase()
+        (s) => s && !isDeletedStudent20(s) && !isArchivedStudent20(s) && typeof s.name === 'string' // R23R23 && s.name.trim().toLowerCase() === ls.studentName!.trim().toLowerCase()
       );
       if (st) lessonStudents = [st];
     }

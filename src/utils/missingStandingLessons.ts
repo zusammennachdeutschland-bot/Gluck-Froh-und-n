@@ -1,10 +1,15 @@
 import { getGroupScheduleSlots, getDayNumber, isDateMatchingGroupRecurrence } from './scheduleUtils';
-import { formatLocalDate, normalizeDateToISO, parseLocalDate } from './timeUtils';
-import { normalizeTime } from './lessonUtils';
+import { formatLocalDate, normalizeDateToISO, parseHumanNumber, parseLocalDate } from './timeUtils';
+import { isGoneEntityRow, isGoneLessonRow, normalizeTime } from './lessonUtils';
 
 // Review21: the old local regex read "5:00 PM" / Arabic-digit times as
 // 05:00, so the heal looked at (and regenerated) the wrong slot.
 const normTime = (t?: string) => normalizeTime(t) || String(t || '').trim();
+// R31 recorded forms: deleted:'false' live, variant tombstones gone,
+// padded ids, Arabic/string horizon.
+const trimId = (v: unknown): string => typeof v === 'string' ? v.trim()
+  : (typeof v === 'number' && Number.isFinite(v) ? String(v) : '');
+const trimSet = (set?: Set<string>) => new Set([...(set || [])].map(trimId).filter(Boolean));
 
 export interface MissingStandingLesson {
   group: any; date: string; time: string;
@@ -45,19 +50,27 @@ export function findMissingStandingLessons(
   } = {}
 ): MissingStandingLesson[] {
   const today = normalizeDateToISO(opts.today || '') || formatLocalDate();
-  const horizon = Math.max(0, Math.floor(opts.horizonDays ?? 14) || 0);
-  const purged = opts.purgedLessonIds || new Set<string>();
-  const autoDeleted = opts.automaticDeletedIds || new Set<string>();
-  const teacherDeleted = opts.teacherDeletedIds || new Set<string>();
+  // Team09: cap the heal horizon — an unbounded value looped forever.
+  const horizonRaw = parseHumanNumber(opts.horizonDays ?? 14);
+  const horizon = Math.min(366, Math.max(0, Number.isFinite(horizonRaw) ? Math.floor(horizonRaw) : 0));
+  const purged = trimSet(opts.purgedLessonIds);
+  const autoDeleted = trimSet(opts.automaticDeletedIds);
+  const teacherDeleted = trimSet(opts.teacherDeletedIds);
   const out: MissingStandingLesson[] = [];
   const bySlot = new Map<string, any[]>();
   for (const l of lessons || []) {
-    if (!l?.groupId || !l.date || !l.time) continue;
-    const key = `${l.groupId}_${normalizeDateToISO(l.date) || l.date}_${normTime(l.time)}`;
+    if (!trimId(l?.groupId) || !l.date || !l.time) continue;
+    const key = `${trimId(l.groupId)}_${normalizeDateToISO(l.date) || l.date}_${normTime(l.time)}`;
     bySlot.set(key, [...(bySlot.get(key) || []), l]);
   }
+  const seenGroupIds = new Set<string>();
   for (const group of groups || []) {
-    if (!group || group.deleted || group.status === 'archived') continue;
+    if (!group || isGoneEntityRow(group)) continue; // R31
+    // Duplicate group rows (same id twice) must heal each slot once.
+    if (trimId(group.id)) {
+      if (seenGroupIds.has(trimId(group.id))) continue;
+      seenGroupIds.add(trimId(group.id));
+    }
     const slots = getGroupScheduleSlots(group);
     if (!slots.length) continue;
     for (let offset = 0; offset <= horizon; offset++) {
@@ -67,38 +80,56 @@ export function findMissingStandingLessons(
       const seenSlotTimes = new Set<string>();
       for (const slot of slots.filter(s => getDayNumber(s.day) === d.getDay())) {
         const time = normTime(slot.time || group.scheduleTime || '17:00');
+        // Team09: a corrupt slot time heals nothing (it regenerated a
+        // lesson at time '' / '25:00' on audit evidence for that id).
+        if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) continue;
         // Review21: duplicate standing slots (same day+time listed
         // twice) must heal once, not report/restore the slot twice.
         if (seenSlotTimes.has(time)) continue;
         seenSlotTimes.add(time);
-        const rows = bySlot.get(`${group.id}_${date}_${time}`) || [];
-        if (rows.some(l => !l.deleted)) continue; // live incl. cancelled/completed: present/handled
-        const lessonId = `l_auto_${group.id}_${date}_${time.replace(':', '')}`;
+        const rows = bySlot.get(`${trimId(group.id)}_${date}_${time}`) || [];
+        if (rows.some(l => !isGoneLessonRow(l))) continue; // live incl. cancelled/completed: present/handled R31
+        const lessonId = `l_auto_${trimId(group.id)}_${date}_${time.replace(':', '')}`;
         // Review22 P1: a slot tombstone means the teacher moved this
         // occurrence off the slot (updateLesson/Boody reschedule) —
         // the slot is deliberately empty. The tombstone row itself,
         // or its purge record, blocks every heal action here.
-        if (rows.some(l => String(l.id || '').endsWith('__slot_tombstone'))) continue;
+        if (rows.some(l => trimId(l.id).endsWith('__slot_tombstone'))) continue;
         if (purged.has(`${lessonId}__slot_tombstone`)) continue;
+        // Team40: a purged row whose id encodes THIS slot under a
+        // different id (moved lesson / slot-tombstone variant) also
+        // blocks regeneration — the deterministic-id check alone
+        // let it come back.
+        const purgedEncodesSlot = [...purged].some((pid) => {
+          const base = String(pid).replace(/__slot_tombstone$/, '');
+          const m = base.match(/^l_auto_(.+)_(\d{4}-\d{2}-\d{2})_(\d{3,4})$/);
+          if (!m) return false;
+          const t = m[3].padStart(4, '0');
+          return m[1] === trimId(group.id) && m[2] === date && `${t.slice(0, 2)}:${t.slice(2)}` === time;
+        });
+        if (purgedEncodesSlot) continue;
         // Permanent purge is final — never restore or regenerate,
         // even with automatic-deletion audit evidence.
         if (purged.has(lessonId)) continue;
         // Any row at this slot carrying a purge tombstone or a
         // teacher-delete audit entry makes the whole slot deliberate
         // — an older duplicate row must not heal around it.
-        if (rows.some(l => purged.has(String(l.id)) || teacherDeleted.has(String(l.id)))) continue;
+        if (rows.some(l => purged.has(trimId(l.id)) || teacherDeleted.has(trimId(l.id)))) continue;
+        // Team40: a deleted CANCELLED row at the slot means the slot
+        // was handled — a deleted-scheduled duplicate beside it must
+        // not restore around the cancellation.
+        if (rows.some(l => isGoneLessonRow(l) && String(l.status || '').trim().toLowerCase() === 'cancelled')) continue; // R31
         // Review21: a deleted CANCELLED row is a handled slot, not a
-        // missing scheduled lesson. Prefer a non-cancelled deleted
-        // row when both exist; tombstone rows never qualify.
-        const deletedRow = rows.find(l => l.deleted && l.status !== 'cancelled'
-          && !String(l.id || '').endsWith('__slot_tombstone')
-          && !purged.has(String(l.id))
-          && !teacherDeleted.has(String(l.id)));
+        // missing scheduled lesson. Tombstone rows never qualify.
+        const deletedRow = rows.find(l => isGoneLessonRow(l) && String(l.status || '').trim().toLowerCase() !== 'cancelled'
+          && !trimId(l.id).endsWith('__slot_tombstone')
+          && !purged.has(trimId(l.id))
+          && !teacherDeleted.has(trimId(l.id))); // R31
         if (!deletedRow) {
           // Only cancelled / teacher-deleted / purged rows: handled
           // or deliberate — stay deleted. (A teacher-deleted row
           // also blocks regeneration under the deterministic id.)
-          if (rows.some(l => l.deleted)) continue;
+          if (rows.some(l => isGoneLessonRow(l))) continue; // R31
           // No row at all: regenerate ONLY on automatic-deletion
           // audit evidence for this exact slot id, and never when
           // the latest audit word on it is a teacher delete.
@@ -110,7 +141,7 @@ export function findMissingStandingLessons(
         // Restore: automatic-deletion evidence, or pre-audit (the
         // row has no audit entry either way — Judy). Teacher-delete
         // evidence was filtered out above.
-        const reason = autoDeleted.has(String(deletedRow.id)) || autoDeleted.has(lessonId)
+        const reason = autoDeleted.has(trimId(deletedRow.id)) || autoDeleted.has(lessonId)
           ? 'automatic-deletion-evidence'
           : 'pre-audit-standing-slot-missing';
         out.push({ group, date, time, action: 'restore', lessonId: deletedRow.id, existing: deletedRow, reason });
