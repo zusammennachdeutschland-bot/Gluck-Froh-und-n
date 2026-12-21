@@ -24,10 +24,22 @@ import {
 import type { LectureStudentEvaluation } from '../services/grainSummaryComposer';
 import { parseTime, normalizeDateToISO } from '../utils/timeUtils';
 import { normalizeDigits } from '../utils/phoneUtils';
+import { normalizeModeToken } from '../services/zoomSessionStandardizer';
+import { parseRecordingStartMs } from '../shared/recordingStartTime';
 import {
   combineLectureTitleSelection,
   combineLectureHomeworkSelection
 } from '../services/grainSummaryComposer';
+
+// Round31: padded ids / slot spellings / match-status variants and
+// raw start shapes broke trust + pairing while canonical rows worked.
+const trimId = (v: unknown): string =>
+  typeof v === 'string' ? v.trim() : typeof v === 'number' && Number.isFinite(v) ? String(v) : '';
+const normTok = (v: unknown): string =>
+  typeof v === 'string' ? v.trim().toLowerCase().replace(/[\s-]+/g, '_') : '';
+const normSlot = (v: unknown): string => normTok(v).replace(/_/g, '');
+const matchIs = (r: GrainDiscoveredRecording, ...want: string[]): boolean =>
+  want.includes(normTok(r.matchStatus));
 
 /**
  * Trusted-match lookup for the report picker (2026-12-10): besides an
@@ -48,10 +60,10 @@ export function findTrustedGrainRecordingForLesson(
   // drop part 3 (same 'part2' slot).
   const preferPrimary = (list: GrainDiscoveredRecording[]) =>
     [...list].sort((a, b) => {
-      const slotRank = (r: GrainDiscoveredRecording) => (r.detectedPartSlot === 'part2' ? 1 : 0);
+      const slotRank = (r: GrainDiscoveredRecording) => (normSlot(r.detectedPartSlot) === 'part2' ? 1 : 0);
       return (
         slotRank(a) - slotRank(b) ||
-        String(a.startDatetime || '').localeCompare(String(b.startDatetime || ''))
+        parseRecordingStartMs(a.startDatetime) - parseRecordingStartMs(b.startDatetime)
       );
     })[0];
   const direct =
@@ -61,19 +73,17 @@ export function findTrustedGrainRecordingForLesson(
     preferPrimary(
       recs.filter(
         (r) =>
-          r.confirmedLessonId === lesson.id &&
+          trimId(r.confirmedLessonId) === trimId(lesson.id) &&
           !r.cancelledLessonId &&
-          (r.matchStatus === 'already_linked' ||
-            r.matchStatus === 'automatically_matched' ||
-            r.matchStatus === 'strong_match')
+          matchIs(r, 'already_linked', 'automatically_matched', 'strong_match')
       )
     ) ||
     preferPrimary(
       recs.filter(
         (r) =>
-          r.suggestedLessonId === lesson.id &&
+          trimId(r.suggestedLessonId) === trimId(lesson.id) &&
           !r.cancelledLessonId &&
-          (r.matchStatus === 'automatically_matched' || r.matchStatus === 'strong_match')
+          matchIs(r, 'automatically_matched', 'strong_match')
       )
     );
   if (direct) return direct;
@@ -98,11 +108,11 @@ export function isStandardizedSessionRecordingForLesson(
   // R17-12: 12-hour/Arabic lesson times ("5:00 PM", "٥:٠٠ م") — the raw
   // split parse read 05:00 / NaN, so the trusted recording never matched.
   if (!/^\d/.test(normalizeDigits(lesson.time.trim()))) return false;
-  if (r.matchStatus !== 'automatically_matched') return false;
+  if (!matchIs(r, 'automatically_matched')) return false;
   if (r.suggestedLessonId || r.confirmedLessonId) return false;
-  if (r.matchedGroupId !== lesson.groupId || !r.matchedSessionId) return false;
-  const startMs = Date.parse(r.startDatetime || '');
-  if (!Number.isFinite(startMs)) return false;
+  if (trimId(r.matchedGroupId) !== trimId(lesson.groupId) || !trimId(r.matchedSessionId)) return false;
+  const startMs = parseRecordingStartMs(r.startDatetime);
+  if (!startMs) return false;
   const start = new Date(startMs);
   const ymd = `${start.getFullYear()}-${String(start.getMonth() + 1).padStart(2, '0')}-${String(
     start.getDate()
@@ -147,7 +157,7 @@ export function findAllPairedGrainRecordings(
   // cancelled lesson — it must not leak into this lesson's report.
   const belongsElsewhere = (r: GrainDiscoveredRecording): boolean =>
     Boolean(r.cancelledLessonId) ||
-    Boolean(r.confirmedLessonId && r.confirmedLessonId !== lesson.id) ||
+    Boolean(trimId(r.confirmedLessonId) && trimId(r.confirmedLessonId) !== trimId(lesson.id)) ||
     Boolean(
       r.suggestedLessonId &&
         r.suggestedLessonId !== lesson.id &&
@@ -157,7 +167,7 @@ export function findAllPairedGrainRecordings(
   // 'part2' slot — slot inequality vs the matched recording dropped
   // it. Identity (confirmed/suggested/standardized/pair-link) decides
   // membership; duplicates are removed by start-time proximity below.
-  const includedIds = new Set<string>([matched.id]);
+  const includedIds = new Set<string>([trimId(matched.id)]);
   const parts: GrainDiscoveredRecording[] = [];
   // Repeat passes so a pair chain (part1<->part2, part2<->part3) is
   // fully collected even when part 3 links only to part 2.
@@ -165,10 +175,10 @@ export function findAllPairedGrainRecordings(
   while (grew) {
     grew = false;
     for (const r of recs) {
-      if (includedIds.has(r.id) || belongsElsewhere(r)) continue;
+      if (includedIds.has(trimId(r.id)) || belongsElsewhere(r)) continue;
       const pairLinked =
-        (r.pairedRecordingId && includedIds.has(r.pairedRecordingId)) ||
-        recs.some((o) => includedIds.has(o.id) && o.pairedRecordingId === r.id);
+        (trimId(r.pairedRecordingId) && includedIds.has(trimId(r.pairedRecordingId))) ||
+        recs.some((o) => includedIds.has(trimId(o.id)) && trimId(o.pairedRecordingId) === trimId(r.id));
       // Review21: a stale pair link alone must not pull another
       // day's recording into this report — parts start within
       // 120 min of an included part.
@@ -176,25 +186,23 @@ export function findAllPairedGrainRecordings(
       // stale link through; pair-link-only membership now needs both
       // starts to parse and fit the window (same-lesson identity
       // below is unaffected).
-      const rStartMs = Date.parse(r.startDatetime || '');
+      const rStartMs = parseRecordingStartMs(r.startDatetime);
       const pairPlausible =
-        Number.isFinite(rStartMs) &&
+        rStartMs > 0 &&
         recs.some((o) => {
-          if (!includedIds.has(o.id)) return false;
-          const oMs = Date.parse(o.startDatetime || '');
-          return Number.isFinite(oMs) && Math.abs(rStartMs - oMs) <= 120 * 60000;
+          if (!includedIds.has(trimId(o.id))) return false;
+          const oMs = parseRecordingStartMs(o.startDatetime);
+          return oMs > 0 && Math.abs(rStartMs - oMs) <= 120 * 60000;
         });
       const linkedToIncluded = pairLinked && pairPlausible;
       const sameLesson =
-        ((r.confirmedLessonId === lesson.id &&
-          (r.matchStatus === 'already_linked' ||
-            r.matchStatus === 'automatically_matched' ||
-            r.matchStatus === 'strong_match')) ||
-          (r.suggestedLessonId === lesson.id &&
-            (r.matchStatus === 'automatically_matched' || r.matchStatus === 'strong_match')) ||
+        ((trimId(r.confirmedLessonId) === trimId(lesson.id) &&
+          matchIs(r, 'already_linked', 'automatically_matched', 'strong_match')) ||
+          (trimId(r.suggestedLessonId) === trimId(lesson.id) &&
+            matchIs(r, 'automatically_matched', 'strong_match')) ||
           isStandardizedSessionRecordingForLesson(r, lesson));
       if (!linkedToIncluded && !sameLesson) continue;
-      includedIds.add(r.id);
+      includedIds.add(trimId(r.id));
       parts.push(r);
       grew = true;
     }
@@ -205,14 +213,14 @@ export function findAllPairedGrainRecordings(
   const kept: GrainDiscoveredRecording[] = [matched];
   const out: GrainDiscoveredRecording[] = [];
   for (const r of parts.sort((a, b) =>
-    String(a.startDatetime || '').localeCompare(String(b.startDatetime || ''))
+    parseRecordingStartMs(a.startDatetime) - parseRecordingStartMs(b.startDatetime)
   )) {
-    const startMs = Date.parse(r.startDatetime || '');
+    const startMs = parseRecordingStartMs(r.startDatetime);
     const isDuplicate = kept.some((k) => {
-      const keptMs = Date.parse(k.startDatetime || '');
-      if (!Number.isFinite(startMs) || !Number.isFinite(keptMs)) return false;
+      const keptMs = parseRecordingStartMs(k.startDatetime);
+      if (!startMs || !keptMs) return false;
       const diffMin = Math.abs(startMs - keptMs) / 60000;
-      return diffMin === 0 || (r.detectedPartSlot && r.detectedPartSlot === k.detectedPartSlot && diffMin <= 5);
+      return diffMin === 0 || (normSlot(r.detectedPartSlot) && normSlot(r.detectedPartSlot) === normSlot(k.detectedPartSlot) && diffMin <= 5);
     });
     if (isDuplicate) continue;
     kept.push(r);
@@ -247,11 +255,11 @@ export function resolveGrainPartLinkUrls(input: {
     (paired && paired.detectedPartSlot !== 'part2' ? clean(paired.recordingUrl) : undefined);
   const part2Url =
     clean(patch?.recordingLink2) ||
-    (matched.detectedPartSlot === 'part2' ? clean(matched.recordingUrl) : undefined) ||
+    (normSlot(matched.detectedPartSlot) === 'part2' ? clean(matched.recordingUrl) : undefined) ||
     // Review21: unknown-slot paired is part 2 only when matched is
     // not already part 2 — else the same URL filled both slots.
     (paired &&
-    (paired.detectedPartSlot === 'part2' ||
+    (normSlot(paired.detectedPartSlot) === 'part2' ||
       (!paired.detectedPartSlot && matched.detectedPartSlot !== 'part2'))
       ? clean(paired.recordingUrl)
       : undefined) ||
@@ -609,7 +617,7 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
   // P3-50 (2026-12-15): depend on the cancelled flag, not just the id —
   // un-cancelling the lesson in place (same id, report still open) must
   // re-run the fetch instead of leaving the picker stuck on 'loading'.
-  const isCancelledLesson = selectedLesson.status === 'cancelled';
+  const isCancelledLesson = normalizeModeToken(selectedLesson.status) === 'cancelled'; // Round30
   useEffect(() => {
     // Cancelled lessons never happened: never search Grain for a recording.
     if (isCancelledLesson) {
@@ -747,7 +755,7 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
           recordingDurationMinutes: matched.durationMinutes,
           part2Known,
           lessonStartMs: grainLessonStartMs(selectedLesson),
-          recordingStartMs: Date.parse(matched.startDatetime || '') || null
+          recordingStartMs: parseRecordingStartMs(matched.startDatetime) || null
         });
         // Card cache (Abdo 2026-12-17): a COMPLETE cached card for this
         // exact lesson + recording set is served as-is — no Grain
@@ -1132,7 +1140,7 @@ export const GrainTitlePicker: React.FC<GrainTitlePickerProps> = ({
             recordingDurationMinutes: matched.durationMinutes,
             part2Known: false,
             lessonStartMs: grainLessonStartMs(selectedLesson),
-            recordingStartMs: Date.parse(matched.startDatetime || '') || null
+            recordingStartMs: parseRecordingStartMs(matched.startDatetime) || null
           });
         }
       });

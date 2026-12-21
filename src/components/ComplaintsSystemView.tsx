@@ -11,6 +11,7 @@ import { Complaint, HodGermanStudent, SchoolSettings, Teacher, VisitRecord } fro
 import { storage } from '../services/storageService';
 import { generateStageManagerReportPrint } from '../utils/printComplaintUtils';
 import { normalizeClassCode, compareClassCodes } from '../utils/classNormalizer';
+import { mergeComplaintSources } from '../utils/complaintMerge';
 
 // Reason categories and quick options
 export const TEACHER_TO_STUDENT_REASONS = [
@@ -206,17 +207,16 @@ export const ComplaintsSystemView: React.FC<ComplaintsSystemViewProps> = ({
           setGermanStudents(storedStudents);
         }
 
-        // Load Complaints
+        // Load Complaints: merge BOTH stores (Team35) — stage-view
+        // dispatch marks sent in profile only; storage-only loading
+        // resurrected dispatched complaints as unsent.
         const storedComplaints = await storage.getItem<Complaint[]>('hod_complaints');
-        if (storedComplaints && Array.isArray(storedComplaints)) {
-          setComplaints(storedComplaints);
-          if (onUpdateComplaintsCount) onUpdateComplaintsCount(storedComplaints.length);
-        } else if (schoolSettings.complaints && Array.isArray(schoolSettings.complaints)) {
-          setComplaints(schoolSettings.complaints);
-          if (onUpdateComplaintsCount) onUpdateComplaintsCount(schoolSettings.complaints.length);
-        } else {
-          setComplaints([]);
-        }
+        const mergedComplaints = mergeComplaintSources(
+          Array.isArray(storedComplaints) ? storedComplaints : [],
+          schoolSettings.complaints || []
+        );
+        setComplaints(mergedComplaints);
+        if (onUpdateComplaintsCount) onUpdateComplaintsCount(mergedComplaints.length);
       } catch (err) {
         console.error('Error loading complaints system data:', err);
       } finally {
@@ -557,7 +557,16 @@ export const ComplaintsSystemView: React.FC<ComplaintsSystemViewProps> = ({
     if (assigned.some((g: string) => g.trim().toLowerCase() === cls.toLowerCase())) return true;
     const num = cls.match(/\d+/)?.[0];
     if (num) {
-      if (assigned.some((g: string) => ((g.match(/\d+/g) || []) as string[]).includes(num))) return true;
+      // Team35: expand ranges in assigned groups too — "Grades 1-3"
+      // contains digits 1 and 3, so grade 2 was excluded from dispatch.
+      const inRangeOrList = (g: string): boolean => {
+        for (const m of String(g).matchAll(/(\d{1,2})\s*[–—-]\s*(\d{1,2})/g)) {
+          const lo = Number(m[1]); const hi = Number(m[2]);
+          if (lo >= 1 && hi <= 12 && Number(num) >= lo && Number(num) <= hi) return true;
+        }
+        return ((g.match(/\d+/g) || []) as string[]).includes(num);
+      };
+      if (assigned.some(inRangeOrList)) return true;
       const bandNums: string[] = bandStr.match(/\d+/g) || [];
       if (bandNums.length >= 2) {
         const lo = Math.min(...bandNums.map(Number));

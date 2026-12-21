@@ -18,14 +18,23 @@ if (!process.env.VERCEL && !process.env.GITHUB_ACTIONS && !process.env.OTA_FORCE
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dist = path.join(root, 'dist');
-const version =
+const version = (
   process.env.OTA_VERSION ||
   process.env.VERCEL_GIT_COMMIT_SHA ||
   process.env.GITHUB_SHA ||
-  'bundled';
+  ''
+).trim();
+// Team23: never publish a 'bundled'/empty version. A Vercel deploy
+// without a git SHA used to stamp manifest version 'bundled', which
+// clients downloaded, applied, and then read as up-to-date forever.
+// Failing the build keeps the previous good manifest live.
+if (version.length > 128 || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(version) || version.toLowerCase() === 'bundled') {
+  console.error(`[ota] refusing to publish: bad OTA version "${version}" (set OTA_VERSION to the commit SHA)`);
+  process.exit(1);
+}
 
 const SKIP = (rel) =>
-  rel.startsWith('ota/') || rel === 'server.cjs' || rel.startsWith('server.cjs.') || rel.endsWith('.map') ||
+  rel.startsWith('ota/') || rel === 'server.cjs' || rel.startsWith('server.cjs.') || rel.toLowerCase().endsWith('.map') ||
   // Unused on Android (pruned from the APK too) — smaller OTA = fewer
   // dropouts. pwa-192x192.png is KEPT: MediaSession artwork references it.
   rel === 'logo.svg' || rel === 'logo.png' || rel === 'alsunLogo.svg' ||
@@ -39,7 +48,19 @@ function walk(dir, base = '') {
   const out = [];
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const rel = base ? `${base}/${entry.name}` : entry.name;
+    // Team23: a symlink in dist would be followed by readFileSync and
+    // could pull a file from outside dist into the public bundle.
+    if (entry.isSymbolicLink()) {
+      console.error(`[ota] refusing to publish: symlink in dist: ${rel}`);
+      process.exit(1);
+    }
     if (entry.isDirectory()) out.push(...walk(path.join(dir, entry.name), rel));
+    // Round16: a FIFO/socket/device in dist is not a regular file —
+    // readFileSync on it could block the build forever.
+    else if (!entry.isFile()) {
+      console.error(`[ota] refusing to publish: not a regular file in dist: ${rel}`);
+      process.exit(1);
+    }
     else if (!SKIP(rel)) out.push(rel);
   }
   return out;
@@ -58,11 +79,45 @@ function crc32(buf) {
 }
 
 const files = walk(dist).sort();
+// Team23: completeness gate. Zipping whatever dist happens to hold
+// (partial/stale build, OTA_FORCE before vite) published a bundle
+// with no index.html or with index.html pointing at assets that are
+// not in the zip — clients downloaded it and rolled back / looped.
+// The manifest flip must only ever name a bootable bundle.
+if (!files.includes('index.html')) {
+  console.error('[ota] refusing to publish: dist/index.html missing (run vite build first)');
+  process.exit(1);
+}
+if (files.length > 65535) {
+  console.error(`[ota] refusing to publish: ${files.length} files exceeds the zip32 limit`);
+  process.exit(1);
+}
+{
+  const indexHtml = fs.readFileSync(path.join(dist, 'index.html'), 'utf8');
+  if (!indexHtml.includes('id="root"')) {
+    console.error('[ota] refusing to publish: dist/index.html has no #root');
+    process.exit(1);
+  }
+  const fileSet = new Set(files);
+  // Round16: single-quoted refs and cache-busting ?query/#hash still
+  // name the same bundled asset file.
+  const refs = [...indexHtml.matchAll(/(?:src|href)=["'](\.?\/?assets\/[^"']+)["']/g)]
+    .map((m) => m[1].replace(/^\.?\//, '').split(/[?#]/)[0]);
+  const missing = refs.filter((r) => !fileSet.has(r));
+  if (!refs.length || missing.length) {
+    console.error(`[ota] refusing to publish: index.html asset refs missing from bundle: ${missing.join(', ') || '(none found)'}`);
+    process.exit(1);
+  }
+}
 const chunks = [];
 const central = [];
 let offset = 0;
 for (const rel of files) {
   const data = fs.readFileSync(path.join(dist, rel));
+  if (data.length > 0xffffffff) {
+    console.error(`[ota] refusing to publish: ${rel} exceeds the zip32 size limit`);
+    process.exit(1);
+  }
   const compressed = zlib.deflateRawSync(data, { level: 9 });
   const name = Buffer.from(rel, 'utf8');
   const crc = crc32(data);

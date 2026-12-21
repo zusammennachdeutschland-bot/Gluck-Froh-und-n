@@ -40,13 +40,42 @@ interface GroupFormProps {
   className?: string;
 }
 
+// Round22: variant stored tokens seed canonical form state (an
+// ' Offline ' group kept its address/link fields straight); boolean
+// money/count is never 1, grouped-string money/count reads.
+const TOK35: Record<string, string> = { 'مدفوع': 'paid', 'معلق': 'pending', 'جزئي': 'partial', 'معفي': 'exempted', 'معفى': 'exempted', 'إعفاء': 'exemption', 'غير مدفوع': 'not_paid', 'مكتملة': 'completed', 'مكتمل': 'completed', 'ملغاة': 'cancelled', 'ملغية': 'cancelled', 'مجدولة': 'scheduled', 'جارية': 'in_progress', 'حاضر': 'present', 'غائب': 'absent', 'متأخر': 'late', 'أونلاين': 'online', 'اونلاين': 'online', 'حضوري': 'offline', 'محذوف': 'deleted', 'مؤرشف': 'archived', 'مصروف': 'expense', 'مصروفات': 'expense', 'دخل': 'income', 'تحويل': 'transfer', 'نقدي': 'cash', 'كاش': 'cash', 'بنك': 'bank', 'محفظة': 'wallet', 'استثمار': 'investment', 'شهري': 'monthly', 'أسبوعي': 'weekly', 'سنوي': 'yearly', 'يومي': 'daily', 'باقة': 'package', 'بالحصة': 'per_lesson', canceled: 'cancelled' };
+const normTok22 = (v: unknown): string => { const t = typeof v === 'string' ? v.trim().toLowerCase() : ''; return TOK35[t] || t; }; // R35 Arabic/synonym tokens
+const money22 = (v: unknown): number => {
+  // R32: Arabic-Indic/grouped/currency money is real; boolean is 0.
+  if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+  if (typeof v !== 'string') return 0;
+  const t = v.replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+    .replace(/٬/g, ',').replace(/٫/g, '.').replace(/[\s\u00a0\u202f]/g, '')
+    .replace(/(EGP|LE|جنيه|ج\.?م\.?)/gi, '');
+  if (!t) return 0;
+  const norm = /^[-+]?\d{1,3}(,\d{3})+(\.\d+)?$/.test(t) ? t.replace(/,/g, '')
+    : /^[-+]?\d+,\d{1,2}$/.test(t) ? t.replace(',', '.') : t.replace(/,/g, '');
+  const n = Number(norm);
+  return Number.isFinite(n) ? n : 0;
+};
+const boolish22 = (v: unknown): boolean => v === true || v === 1
+  || (typeof v === 'string' && ['true', 'yes', 'on', 'y', '1', 'نعم'].includes(v.trim().toLowerCase()));
+const stamp22 = (v: unknown): boolean => (typeof v === 'number' && Number.isFinite(v) && v > 0)
+  || (typeof v === 'string' && v.trim() !== '' && !['0', 'false', 'null', 'no', 'لا'].includes(v.trim().toLowerCase()));
+// R32: raw .deleted hid live deleted:'false' rows, missed variants.
+const isGone22 = (x: any): boolean => !!x
+  && (boolish22(x.deleted) || boolish22(x.isDeleted) || stamp22(x.deletedAt) || stamp22(x.archivedAt)
+    || ['deleted', 'archived', 'محذوف', 'مؤرشف'].includes(normTok22(x.status))
+    || boolish22(x.archived) || boolish22(x.isArchived));
+
 export const GroupForm: React.FC<GroupFormProps> = ({ initialData, onSubmit, isEdit, children, className }) => {
   const { profile, language, t, _t, groups } = useApp();
 
   
   const [name, setName] = useState(initialData?.name || '');
   const [grade, setGrade] = useState<GradeLevel>(initialData?.grade || resolveDefaultGrade(groups, profile.defaultGrade));
-  const [type, setType] = useState<LessonType>(initialData?.type || 'online');
+  const [type, setType] = useState<LessonType>(normTok22(initialData?.type) === 'offline' ? 'offline' : 'online');
   const isInitialPerLesson = isGroupPerLesson(initialData);
   // Review19 #28: a group stored with paymentCycle '4_lessons' /
   // '8_lessons' / '12_lessons' fell into the per-session branch (the
@@ -57,29 +86,29 @@ export const GroupForm: React.FC<GroupFormProps> = ({ initialData, onSubmit, isE
   // carries the cycle length and the package price stays visible
   // and editable.
   const [paymentCycle, setPaymentCycle] = useState<PaymentCycle>(isInitialPerLesson ? 'per_lesson' : 'monthly');
-  const [monthlyPackagePrice, setMonthlyPackagePrice] = useState(initialData?.monthlyPackagePrice || 0);
+  const [monthlyPackagePrice, setMonthlyPackagePrice] = useState(Math.max(0, money22(initialData?.monthlyPackagePrice)));
   const initialSessionCount = isInitialPerLesson
     ? 1
-    : ((initialData?.sessionCount && initialData.sessionCount > 1)
-        ? initialData.sessionCount
+    : ((Math.floor(money22(initialData?.sessionCount)) > 1)
+        ? Math.floor(money22(initialData?.sessionCount))
         // Review19 #28: cycle length may live only in paymentCycle.
-        : initialData?.paymentCycle === '8_lessons' ? 8
-        : initialData?.paymentCycle === '12_lessons' ? 12
+        : normTok22(initialData?.paymentCycle) === '8_lessons' ? 8
+        : normTok22(initialData?.paymentCycle) === '12_lessons' ? 12
         : 4);
-  const [pricePerSession, setPricePerSession] = useState(initialData?.pricePerSession || (initialData?.monthlyPackagePrice ? Math.round(initialData.monthlyPackagePrice / Math.max(1, initialSessionCount)) : 0));
+  const [pricePerSession, setPricePerSession] = useState(money22(initialData?.pricePerSession) > 0 ? money22(initialData?.pricePerSession) : (money22(initialData?.monthlyPackagePrice) > 0 ? Math.round(money22(initialData?.monthlyPackagePrice) / Math.max(1, initialSessionCount)) : 0));
   const [sessionCount, setSessionCount] = useState<number>(initialSessionCount);
-  const [startingSessionNumber, setStartingSessionNumber] = useState(initialData?.startingSessionNumber || 1);
+  const [startingSessionNumber, setStartingSessionNumber] = useState(Math.floor(money22(initialData?.startingSessionNumber)) > 0 ? Math.floor(money22(initialData?.startingSessionNumber)) : 1);
   const { financeAccounts } = useApp();
   // Review20 money F1: a suspended account cannot be a group's
   // default receiving account — seed only a live one (payment
   // surfaces resolve a suspended default away silently otherwise).
   const [defaultFinanceAccountId, setDefaultFinanceAccountId] = useState(
     (initialData?.defaultFinanceAccountId
-      && financeAccounts?.some(a => a.id === initialData.defaultFinanceAccountId && !a.deleted && a.isActive !== false))
+      && financeAccounts?.some(a => a.id === initialData.defaultFinanceAccountId && !isGone22(a) && !(a.isActive === false || (a.isActive as any) === 0 || ['false','no','off','n','0'].includes(normTok22(a.isActive)))))
       ? initialData.defaultFinanceAccountId
-      : (financeAccounts?.find(a => !a.deleted && a.isActive !== false)?.id || '')
+      : (financeAccounts?.find(a => !isGone22(a) && !(a.isActive === false || (a.isActive as any) === 0 || ['false','no','off','n','0'].includes(normTok22(a.isActive))))?.id || '')
   );
-  const [scheduleRecurrence, setScheduleRecurrence] = useState<ScheduleRecurrence>(initialData?.scheduleRecurrence || 'weekly');
+  const [scheduleRecurrence, setScheduleRecurrence] = useState<ScheduleRecurrence>((['weekly', 'biweekly_a', 'biweekly_b'].includes(normTok22(initialData?.scheduleRecurrence)) ? normTok22(initialData?.scheduleRecurrence) : 'weekly') as ScheduleRecurrence);
   const [scheduleDays, setScheduleDays] = useState<string[]>(initialData?.scheduleDays || []);
   const [scheduleTime, setScheduleTime] = useState(initialData?.scheduleTime || '17:00');
   const [dayTimes, setDayTimes] = useState<Record<string, string>>(initialData?.scheduleDayTimes || {});
@@ -102,7 +131,7 @@ export const GroupForm: React.FC<GroupFormProps> = ({ initialData, onSubmit, isE
   const [noDaysAck, setNoDaysAck] = useState(false);
   const [address, setAddress] = useState(initialData?.address || '');
   const [color, setColor] = useState(initialData?.color || '#3B82F6');
-  const [lessonDurationMinutes, setLessonDurationMinutes] = useState(initialData?.lessonDurationMinutes || 60);
+  const [lessonDurationMinutes, setLessonDurationMinutes] = useState(money22(initialData?.lessonDurationMinutes) > 0 ? money22(initialData?.lessonDurationMinutes) : 60);
   const [whatsAppGroupLink, setWhatsAppGroupLink] = useState(initialData?.whatsAppGroupLink || '');
 
   const toggleScheduleDay = (day: string) => {
@@ -163,7 +192,10 @@ export const GroupForm: React.FC<GroupFormProps> = ({ initialData, onSubmit, isE
     setFormError(null);
 
     const isPerLesson = paymentCycle === 'per_lesson';
-    const effectiveSessionCount = isPerLesson ? 1 : Math.max(2, Number(sessionCount) || 4);
+    // DiscoveryA: fractional/huge counts (2.5 sessions, 9999) saved
+    // as-is and broke cycle numbering/due math downstream.
+    const effectiveSessionCount = isPerLesson ? 1
+      : Math.min(100, Math.max(2, Math.floor(Number(sessionCount)) || 4));
     // Review21: store each permanent link in its own platform field
     // and prune day-times of deselected days (stale entries generated
     // lessons on days the teacher had removed).
@@ -199,7 +231,7 @@ export const GroupForm: React.FC<GroupFormProps> = ({ initialData, onSubmit, isE
       // silently reset it (the adjuster card owns next-lesson numbering).
       startingSessionNumber: isPerLesson
         ? 1
-        : Math.max(1, Number(isEdit ? (initialData?.startingSessionNumber ?? startingSessionNumber) : startingSessionNumber) || 1),
+        : Math.min(effectiveSessionCount, Math.max(1, Math.floor(Number(isEdit ? (initialData?.startingSessionNumber ?? startingSessionNumber) : startingSessionNumber)) || 1)),
       defaultFinanceAccountId,
       scheduleRecurrence,
       scheduleDays,
@@ -211,7 +243,7 @@ export const GroupForm: React.FC<GroupFormProps> = ({ initialData, onSubmit, isE
       onlinePlatform: effectivePlatform,
       address,
       color,
-      lessonDurationMinutes: Number(lessonDurationMinutes),
+      lessonDurationMinutes: Math.min(600, Math.max(1, Math.round(Number(lessonDurationMinutes)))),
       whatsAppGroupLink: resolveGroupInviteLink(whatsAppGroupLink)
     });
   };
@@ -425,7 +457,7 @@ export const GroupForm: React.FC<GroupFormProps> = ({ initialData, onSubmit, isE
                 className="min-h-[44px] w-full px-3 py-1.5 bg-surface border border-surface-border dark:border-surface-border-soft rounded-xl text-xs font-semibold"
               >
                 <option value="">{_t('اختر...', 'Choose...', 'Wählen...')}</option>
-                {financeAccounts.filter(a => !a.deleted && a.isActive !== false).map(acc => (
+                {financeAccounts.filter(a => !isGone22(a) && !(a.isActive === false || (a.isActive as any) === 0 || ['false','no','off','n','0'].includes(normTok22(a.isActive)))).map(acc => (
                   <option key={acc.id} value={acc.id}>{acc.name}</option>
                 ))}
               </select>
@@ -443,7 +475,7 @@ export const GroupForm: React.FC<GroupFormProps> = ({ initialData, onSubmit, isE
                 className="min-h-[44px] w-full px-3 py-1.5 bg-surface border border-surface-border dark:border-surface-border-soft rounded-xl text-xs font-semibold"
               >
                 <option value="">{_t('اختر...', 'Choose...', 'Wählen...')}</option>
-                {financeAccounts.filter(a => !a.deleted && a.isActive !== false).map(acc => (
+                {financeAccounts.filter(a => !isGone22(a) && !(a.isActive === false || (a.isActive as any) === 0 || ['false','no','off','n','0'].includes(normTok22(a.isActive)))).map(acc => (
                   <option key={acc.id} value={acc.id}>{acc.name}</option>
                 ))}
               </select>

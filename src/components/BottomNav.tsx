@@ -234,7 +234,10 @@ export const BottomNav: React.FC = () => {
     () => calculateDuePaymentCycles(students, groups, lessons, payments),
     [students, groups, lessons, payments]
   );
-  const dueIdsKey = dueCycles.map((c) => c.id).join('|');
+  // Review23 round9: a 0-amount cycle (unresolved price) is not
+  // collectable — DesktopSidebar/FinanceView filter it, the dock
+  // badged it forever.
+  const dueIdsKey = dueCycles.filter((c) => (Number(c.amountDue) || 0) > 0).map((c) => c.id).join('|');
 
   useEffect(() => {
     const ids = dueIdsKey ? dueIdsKey.split('|') : [];
@@ -256,7 +259,7 @@ export const BottomNav: React.FC = () => {
 
   const unreadDueCount = (activeTab === 'payments' || activeTab === 'finance')
     ? 0
-    : dueCycles.filter((c) => !seenDueIds.has(c.id)).length;
+    : dueCycles.filter((c) => (Number(c.amountDue) || 0) > 0 && !seenDueIds.has(c.id)).length;
 
   // Tab definitions dictionary with clean dynamic translation according to active language
   const allTabDefs: Record<string, { label: string; icon: any; badge?: number | null }> = {

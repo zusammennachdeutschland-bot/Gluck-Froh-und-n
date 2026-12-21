@@ -3209,5 +3209,56 @@ class Review21TelegramTests(unittest.TestCase):
         self.assertLessEqual(len(tm.slugify_group_key(base + " one")), 64)
 
 
+class Team27TelegramTests(unittest.TestCase):
+    def test_sanitize_strips_grain_token_and_access_links(self):
+        dirty = (
+            "tok grain_pat_abc123SECRET Bearer xyzSECRET "
+            "https://telegram.me/+inviteSECRET https://grain.com/share/abc "
+            "https://zoom.us/s/123?zak=HOSTSECRET"
+        )
+        clean = tm.sanitize_log_text(dirty)
+        for leak in ("abc123SECRET", "xyzSECRET", "inviteSECRET", "grain.com/share", "HOSTSECRET"):
+            self.assertNotIn(leak, clean)
+
+    def test_slot_matches_cross_midnight_and_rejects_bad_time(self):
+        self.assertTrue(tm.slot_matches("Saturday", "00:05", {("Friday", "23:55")}))
+        self.assertTrue(tm.slot_matches("Friday", "23:55", {("Saturday", "00:05")}))
+        self.assertFalse(tm.slot_matches("Friday", "23:55", {("Saturday", "01:00")}))
+        self.assertIsNone(tm._minutes_since_midnight("25:99"))
+
+    def test_standardized_title_rejects_punctuation_group(self):
+        self.assertFalse(tm.is_standardized_title("Friday - 07:30 - -"))
+        self.assertTrue(tm.is_standardized_title("Friday - 07:30 - Group A"))
+
+    def test_session_ended_seeded_no_duration_and_bad_end(self):
+        from datetime import datetime, timedelta, timezone
+        now = datetime(2026, 12, 21, 12, 0, tzinfo=timezone.utc)
+        seeded = tm.Recording(id="a", title="Friday - 07:30 - G",
+                              start_datetime="2026-12-21T09:00:00+00:00")
+        self.assertTrue(tm.session_ended(seeded, now))
+        bad_end = tm.Recording(id="b", title="Friday - 07:30 - G",
+                               start_datetime="2026-12-21T09:00:00+00:00",
+                               end_datetime="garbage", duration_seconds=2400)
+        self.assertTrue(tm.session_ended(bad_end, now))
+        live = tm.Recording(id="c", title="Friday - 07:30 - G",
+                            start_datetime="2026-12-21T11:30:00+00:00")
+        self.assertFalse(tm.session_ended(live, now))
+
+    def test_safe_duration_and_normalize_scalars(self):
+        self.assertEqual(tm._safe_duration_seconds("abc"), 0)
+        self.assertEqual(tm._safe_duration_seconds(float("nan")), 0)
+        self.assertEqual(tm._safe_duration_seconds("2400"), 2400)
+        rec = tm.normalize_recording({"id": {"x": 1}, "title": {"y": 2},
+                                      "duration_seconds": 10**12})
+        self.assertEqual(rec.id, "")
+        self.assertEqual(rec.title, "")
+        self.assertEqual(rec.duration_seconds, 48 * 3600)
+
+    def test_cluster_dedupes_duplicate_ids(self):
+        a = tm.Recording(id="a", title="Friday - 07:30 - G", start_datetime="2026-12-18T05:30:00+00:00")
+        b = tm.Recording(id="b", title="Friday - 07:30 - G", start_datetime="2026-12-18T06:15:00+00:00")
+        self.assertEqual(tm.detect_part(b, [a, a, b]), 2)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

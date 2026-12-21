@@ -144,8 +144,15 @@ def sanitize_log_text(text) -> str:
     never appear in a public Actions log. Channel ids are stripped too.
     """
     out = str(text or "")
-    out = re.sub(r"https?://t\.me/[^\s\"']+", "[telegram-link]", out)
-    out = re.sub(r"t\.me/[^\s\"']+", "[telegram-link]", out)
+    # Team27: Grain token / bearer / telegram.me / Grain+Zoom access
+    # links leaked (only t.me was stripped) into public Actions logs.
+    out = re.sub(r"grain_pat_[A-Za-z0-9._~+/=-]+", "grain_pat_[REDACTED]", out, flags=re.I)
+    out = re.sub(r"\bBearer\s+[A-Za-z0-9._~+/=-]+", "Bearer [REDACTED]", out, flags=re.I)
+    out = re.sub(r"https?://(?:t\.me|telegram\.me|telegram\.dog)/[^\s\"']+", "[telegram-link]", out, flags=re.I)
+    out = re.sub(r"\b(?:t\.me|telegram\.me|telegram\.dog)/[^\s\"']+", "[telegram-link]", out, flags=re.I)
+    out = re.sub(r"\b[^\s\"']*grain\.(?:com|co)/[^\s\"']*", "[grain-url]", out, flags=re.I)
+    out = re.sub(r"\b[^\s\"']*zoom(?:gov)?\.us/(?:j|my|w|s|rec|wc)/[^\s\"']*", "[zoom-url]", out, flags=re.I)
+    out = re.sub(r"\b(zak|pwd|access_token)=[^\s&\"']+", r"\1=[redacted]", out, flags=re.I)
     # Credential-shaped values must never reach a public Actions log if a
     # Telethon/Firestore exception echoes its inputs. Redact labelled
     # secrets first, then very long token/session-shaped strings.
@@ -161,26 +168,137 @@ def sanitize_log_text(text) -> str:
     return out
 
 
-def cairo_date_string(iso_datetime: str) -> str:
-    """YYYY-MM-DD in Africa/Cairo for an ISO datetime (lessons run on Cairo time)."""
+
+# Round31: ONE recording-start parser, parity with
+# src/shared/recordingStartTime.ts / grainMirrorCommon.mjs. Raw
+# fromisoformat read epoch s/ms, numeric/Arabic strings and Firestore
+# shapes as unparsable (pairing/sort/seed/ended broke) and let
+# far-future poison sort newest. 0 = unknown. Naive = Cairo wall.
+_MIN_START_MS = datetime(2000, 1, 1, tzinfo=timezone.utc).timestamp() * 1000
+_START_ISO_RE = re.compile(
+    r"^(\d{4})-(\d{2})-(\d{2})"
+    r"(?:[Tt ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?\s*"
+    r"(Z|z|[+-]\d{2}(?::?\d{2})?)?)?$"
+)
+
+
+def _fold_start_digits(text: str) -> str:
+    out = []
+    for ch in text:
+        code = ord(ch)
+        if 0x0660 <= code <= 0x0669:
+            out.append(str(code - 0x0660))
+        elif 0x06F0 <= code <= 0x06F9:
+            out.append(str(code - 0x06F0))
+        elif 0xFF10 <= code <= 0xFF19:
+            out.append(str(code - 0xFF10))
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def _epoch_start_ms(n, now_ms: float) -> float:
     try:
-        d = datetime.fromisoformat(str(iso_datetime).replace("Z", "+00:00"))
+        value = float(n)
+    except (TypeError, ValueError):
+        return 0.0
+    if value != value or value in (float("inf"), float("-inf")) or value <= 0:
+        return 0.0
+    ms = round(value * 1000) if 1e9 <= value <= 4.2e9 else round(value)
+    if ms < _MIN_START_MS or ms > now_ms + 30 * 24 * 3600_000:
+        return 0.0
+    return float(ms)
+
+
+def _start_numeric_value(v):
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, (int, float)):
+        return float(v) if v == v and abs(v) != float("inf") else None
+    if isinstance(v, str) and v.strip():
+        t = _fold_start_digits(v.strip())
+        if re.fullmatch(r"\d+(\.\d+)?", t):
+            return float(t)
+    return None
+
+
+def parse_recording_start_ms(raw, now_ms: float | None = None) -> float:
+    if now_ms is None:
+        now_ms = datetime.now(timezone.utc).timestamp() * 1000
+    if isinstance(raw, bool):
+        return 0.0
+    if isinstance(raw, (int, float)):
+        return _epoch_start_ms(raw, now_ms)
+    if isinstance(raw, datetime):
+        return _epoch_start_ms(raw.timestamp() * 1000, now_ms)
+    if isinstance(raw, dict):
+        seconds = _start_numeric_value(raw.get("seconds"))
+        if seconds is None:
+            seconds = _start_numeric_value(raw.get("_seconds"))
+        if seconds is not None and seconds > 0:
+            nanos = _start_numeric_value(raw.get("nanoseconds"))
+            if nanos is None:
+                nanos = _start_numeric_value(raw.get("_nanoseconds")) or 0
+            return _epoch_start_ms(seconds * 1000 + nanos / 1e6, now_ms)
+        return 0.0
+    if not isinstance(raw, str) or not raw.strip():
+        return 0.0
+    trimmed = _fold_start_digits(raw.strip())
+    if re.fullmatch(r"\d+(\.\d+)?", trimmed):
+        return _epoch_start_ms(float(trimmed), now_ms)
+    m = _START_ISO_RE.match(trimmed)
+    if not m:
+        return 0.0
+    year, month, day = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    hour = int(m.group(4)) if m.group(4) else 0
+    minute = int(m.group(5)) if m.group(5) else 0
+    second = int(m.group(6)) if m.group(6) else 0
+    frac_ms = int((m.group(7) + "000")[:3]) if m.group(7) else 0
+    zone = m.group(8)
+    try:
+        wall = datetime(year, month, day, hour, minute, second, frac_ms * 1000)
     except ValueError:
+        return 0.0
+    if zone in ("Z", "z"):
+        aware = wall.replace(tzinfo=timezone.utc)
+    elif zone:
+        sign = -1 if zone[0] == "-" else 1
+        digits = zone[1:].replace(":", "")
+        off_h = int(digits[:2])
+        off_m = int(digits[2:4]) if len(digits) > 2 else 0
+        if off_h > 14 or off_m > 59:
+            return 0.0
+        aware = wall.replace(
+            tzinfo=timezone(sign * timedelta(hours=off_h, minutes=off_m))
+        )
+    else:
+        aware = wall.replace(tzinfo=CAIRO_TZ)
+    return _epoch_start_ms(aware.timestamp() * 1000, now_ms)
+
+
+def normalize_recording_start_datetime(raw) -> str:
+    ms = parse_recording_start_ms(raw)
+    if not ms:
         return ""
-    if d.tzinfo is None:
-        d = d.replace(tzinfo=timezone.utc)
-    return d.astimezone(CAIRO_TZ).strftime("%Y-%m-%d")
+    return datetime.fromtimestamp(ms / 1000, timezone.utc).strftime(
+        "%Y-%m-%dT%H:%M:%S."
+    ) + f"{int(ms) % 1000:03d}Z"
 
 
-def cairo_weekday_time(iso_datetime: str) -> tuple[str, str]:
-    """(English weekday name, HH:mm) in Africa/Cairo for an ISO datetime."""
-    try:
-        d = datetime.fromisoformat(str(iso_datetime).replace("Z", "+00:00"))
-    except ValueError:
+def cairo_date_string(iso_datetime) -> str:
+    """YYYY-MM-DD in Africa/Cairo for a recording start (any shape)."""
+    ms = parse_recording_start_ms(iso_datetime)
+    if not ms:
+        return ""
+    return datetime.fromtimestamp(ms / 1000, CAIRO_TZ).strftime("%Y-%m-%d")
+
+
+def cairo_weekday_time(iso_datetime) -> tuple[str, str]:
+    """(English weekday name, HH:mm) in Africa/Cairo for a recording start."""
+    ms = parse_recording_start_ms(iso_datetime)
+    if not ms:
         return ("", "")
-    if d.tzinfo is None:
-        d = d.replace(tzinfo=timezone.utc)
-    d = d.astimezone(CAIRO_TZ)
+    d = datetime.fromtimestamp(ms / 1000, CAIRO_TZ)
     return (d.strftime("%A"), d.strftime("%H:%M"))
 
 
@@ -188,9 +306,13 @@ def _minutes_since_midnight(hhmm: str) -> int | None:
     """'HH:MM' -> minutes since midnight, or None when unparsable."""
     try:
         hours, minutes = str(hhmm or "").split(":")
-        return int(hours) * 60 + int(minutes)
+        h, m = int(hours), int(minutes)
     except (ValueError, AttributeError):
         return None
+    # Team27: "25:99" read as 1599 and could slot-match by accident.
+    if not (0 <= h <= 23 and 0 <= m <= 59):
+        return None
+    return h * 60 + m
 
 
 def slot_matches(weekday: str, hhmm: str, slots: set) -> bool:
@@ -207,14 +329,23 @@ def slot_matches(weekday: str, hhmm: str, slots: set) -> bool:
     start_min = _minutes_since_midnight(hhmm)
     if start_min is None:
         return False
+    _WEEK = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
     for slot_weekday, slot_hhmm in slots:
-        if slot_weekday != weekday:
-            continue
         slot_min = _minutes_since_midnight(slot_hhmm)
         if slot_min is None:
             continue
-        if abs(start_min - slot_min) <= SLOT_TOLERANCE_MINUTES:
-            return True
+        if slot_weekday == weekday:
+            if abs(start_min - slot_min) <= SLOT_TOLERANCE_MINUTES:
+                return True
+        elif slot_weekday in _WEEK and weekday in _WEEK:
+            # Team27: a 23:55 slot starting 00:05 next weekday (or a
+            # 00:05 slot started 23:55 the night before) is within
+            # tolerance across midnight — weekday equality held it.
+            day_delta = (_WEEK.index(weekday) - _WEEK.index(slot_weekday)) % 7
+            if day_delta == 1 and (start_min + 1440) - slot_min <= SLOT_TOLERANCE_MINUTES:
+                return True
+            if day_delta == 6 and (slot_min + 1440) - start_min <= SLOT_TOLERANCE_MINUTES:
+                return True
     return False
 
 
@@ -367,6 +498,10 @@ def parse_standardized_title(title: str) -> tuple[str, str, str] | None:
     group = match.group(4).strip()
     if hour > 23 or minute > 59 or not group:
         return None
+    # Team27 parity: punctuation-only / control-char group is junk,
+    # never a real group (phantom channel named "-").
+    if not any(ch.isalnum() for ch in group) or any(ord(ch) < 32 or ord(ch) == 127 for ch in group):
+        return None
     # FIX165-G (30 P3): parity with JS/client parsers — a group
     # segment ending in "(Part N)" is nonstandard and terminally
     # ignored; accepting it uploaded to a phantom "G1 (Part 2)"
@@ -431,28 +566,21 @@ def _is_phantom_channel_signature(key: str, group_name: str) -> bool:
     return _is_bad_group_name(key) or _is_bad_group_name(group_name)
 
 
-def _cairo_minutes_of_day(iso_datetime: str) -> int:
-    """Minutes since midnight in Africa/Cairo for an ISO datetime, or -1
-    when unparsable."""
-    try:
-        d = datetime.fromisoformat(str(iso_datetime).replace("Z", "+00:00"))
-    except ValueError:
+def _cairo_minutes_of_day(iso_datetime) -> int:
+    """Minutes since midnight in Africa/Cairo for a recording start, or -1."""
+    ms = parse_recording_start_ms(iso_datetime)
+    if not ms:
         return -1
-    if d.tzinfo is None:
-        d = d.replace(tzinfo=timezone.utc)
-    d = d.astimezone(CAIRO_TZ)
+    d = datetime.fromtimestamp(ms / 1000, CAIRO_TZ)
     return d.hour * 60 + d.minute
 
 
-def _start_datetime_or_none(iso_datetime: str):
-    """Aware datetime for an ISO start, or None when unparsable."""
-    try:
-        d = datetime.fromisoformat(str(iso_datetime).replace("Z", "+00:00"))
-    except ValueError:
+def _start_datetime_or_none(iso_datetime):
+    """Aware datetime for a recording start (any shape), or None."""
+    ms = parse_recording_start_ms(iso_datetime)
+    if not ms:
         return None
-    if d.tzinfo is None:
-        d = d.replace(tzinfo=timezone.utc)
-    return d
+    return datetime.fromtimestamp(ms / 1000, timezone.utc)
 
 
 def part_by_marker_or_offset(recording: Recording) -> int:
@@ -768,39 +896,104 @@ class Recording:
     zoom_meeting_url: str = ""
 
 
+def _num_shape(value) -> float | None:
+    """Round32: numeric/Arabic-digit string shapes (seeded/imported
+    mirror docs); bool is never a number. Parity: grainMirrorCommon
+    numShape / recordingMirrorCore."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        num = float(value)
+        return num if num == num and num not in (float("inf"), float("-inf")) else None
+    if not isinstance(value, str) or not value.strip():
+        return None
+    folded = "".join(
+        str(ord(ch) - (0xFF10 if ord(ch) >= 0xFF10 else 0x06F0 if ord(ch) >= 0x06F0 else 0x0660))
+        if ("٠" <= ch <= "٩" or "۰" <= ch <= "۹" or "０" <= ch <= "９") else ch
+        for ch in value.strip()
+    )
+    if not re.fullmatch(r"-?\d+(\.\d+)?", folded):
+        return None
+    return float(folded)
+
+
+def _mirror_removed(doc) -> bool:
+    """Round32: `removed` tombstone variants — truthy read deleted a
+    LIVE recording's artifacts on removed:'false'; 'true'/1/'yes'
+    must retract. Parity: TS/JS isRemovedFlag."""
+    if not isinstance(doc, dict):
+        return False
+    value = doc.get("removed")
+    return value is True or (value == 1 and not isinstance(value, bool)) or (
+        isinstance(value, str) and value.strip().lower() in ("true", "yes", "1")
+    )
+
+
+def _status_token(entry) -> str:
+    """Round32: stored tg status spellings (' Complete ') classify
+    canonically (JS normStatusToken parity) — exact read re-uploaded
+    a complete mirror / ignored a held/blocked one."""
+    value = entry.get("status") if isinstance(entry, dict) else None
+    return value.strip().lower() if isinstance(value, str) else ""
+
+
+def _safe_duration_seconds(value) -> int:
+    """Team27: seeded mirror docs are untrusted — int("abc")/int(NaN)
+    crashed the whole run during candidate building, before the
+    per-recording guard. Unknown duration is 0, never invented."""
+    num = _num_shape(value)
+    if num is None or num <= 0:
+        return 0
+    return min(int(num), 48 * 3600)
+
 def normalize_recording(raw: dict) -> Recording:
     """Same precedence as grainMirrorCommon.normalizeRecording
     (duration_ms -> duration_seconds -> duration -> 0; a missing duration
     is NEVER invented), plus the Zoom evidence fields the trigger needs."""
     raw = raw if isinstance(raw, dict) else {}
-    if isinstance(raw.get("duration_ms"), (int, float)):
-        duration = round(raw["duration_ms"] / 1000)
-    elif isinstance(raw.get("duration_seconds"), (int, float)):
-        duration = int(raw["duration_seconds"])
-    elif isinstance(raw.get("duration"), (int, float)):
-        duration = int(raw["duration"])
-    else:
-        duration = 0
-    title = str(raw.get("title") or "").strip()
+    # Team E1 2026-12-21: first USABLE value wins (JS common parity) —
+    # NaN duration_ms crashed round(), negative/bool/zero shadowed a
+    # valid duration_seconds. bool is an int subclass: exclude it.
+    def _usable(value) -> float | None:
+        # Round32: numeric/Arabic-digit string durations (JS parity).
+        num = _num_shape(value)
+        return num if num is not None and num > 0 else None
+
+    duration = 0
+    for candidate in (
+        round((_usable(raw.get("duration_ms")) or 0) / 1000),
+        int(_usable(raw.get("duration_seconds")) or 0),
+        int(_usable(raw.get("duration")) or 0),
+    ):
+        if candidate > 0:
+            # Team27: cap poisoned huge durations (JS parity, 48h).
+            duration = min(candidate, 48 * 3600)
+            break
+    # Team27: non-scalar fields stringified to "{...}" dict reprs and
+    # entered queues; only str/int/float scalars are real values.
+    def _scalar(value) -> str:
+        return str(value).strip() if isinstance(value, (str, int, float)) and not isinstance(value, bool) else ""
+
+    title = _scalar(raw.get("title"))
     return Recording(
-        id=str(raw.get("id") or "").strip(),
+        id=_scalar(raw.get("id")),
         title=title,
         group_name=parse_group_name_from_title(title),
-        start_datetime=str(
-            raw.get("start_datetime") or raw.get("startDatetime")
-            or raw.get("created_at") or ""
-        ).strip(),
-        end_datetime=str(
-            raw.get("end_datetime") or raw.get("endDatetime") or ""
-        ).strip(),
+        start_datetime=(
+            normalize_recording_start_datetime(
+                raw.get("start_datetime") if raw.get("start_datetime") is not None
+                else raw.get("startDatetime")
+            )
+            or normalize_recording_start_datetime(raw.get("created_at"))
+        ),
+        end_datetime=normalize_recording_start_datetime(
+            raw.get("end_datetime") if raw.get("end_datetime") is not None
+            else raw.get("endDatetime")
+        ),
         duration_seconds=duration,
-        media_type=str(raw.get("media_type") or raw.get("mediaType") or "").strip().lower(),
-        share_url=str(
-            raw.get("share_url") or raw.get("public_url") or raw.get("url") or ""
-        ).strip(),
-        zoom_meeting_id=str(
-            raw.get("zoomMeetingId") or raw.get("zoom_meeting_id") or ""
-        ).strip(),
+        media_type=_scalar(raw.get("media_type") or raw.get("mediaType")).lower(),
+        share_url=_scalar(raw.get("share_url") or raw.get("public_url") or raw.get("url")),
+        zoom_meeting_id=_scalar(raw.get("zoomMeetingId") or raw.get("zoom_meeting_id")),
         zoom_meeting_url=str(
             raw.get("zoomMeetingUrl") or raw.get("zoom_meeting_url") or ""
         ).strip(),
@@ -811,12 +1004,7 @@ SIBLING_MAX_GAP_MINUTES = 120
 
 
 def _recording_start_ms(r: Recording) -> float:
-    try:
-        return datetime.fromisoformat(
-            r.start_datetime.replace("Z", "+00:00")
-        ).timestamp() * 1000
-    except (ValueError, AttributeError):
-        return 0.0
+    return parse_recording_start_ms(getattr(r, "start_datetime", ""))
 
 
 def cluster_siblings(recording: Recording, candidates: list[Recording]) -> list[Recording]:
@@ -825,9 +1013,19 @@ def cluster_siblings(recording: Recording, candidates: list[Recording]) -> list[
     lesson start within SIBLING_MAX_GAP_MINUTES of each other; a far
     same-title recording is a separate lesson, and the cluster may
     cross Cairo midnight when the gap fits."""
-    group = [r for r in [recording, *(candidates or [])] if r]
+    # Team27: duplicate ids counted as extra segments (JS parity).
+    _seen: set[str] = set()
+    group = []
+    for r in [recording, *(candidates or [])]:
+        rid = str(getattr(r, "id", "") or "").strip()
+        if r and rid and rid not in _seen:
+            _seen.add(rid)
+            group.append(r)
     ordered = sorted(group, key=_recording_start_ms)
-    idx = next((i for i, r in enumerate(ordered) if r.id == recording.id), -1)
+    idx = next(
+        (i for i, r in enumerate(ordered)
+         if str(r.id).strip() == str(recording.id).strip()), -1
+    )
     if idx < 0:
         return []
     max_gap_ms = SIBLING_MAX_GAP_MINUTES * 60 * 1000
@@ -846,7 +1044,7 @@ def cluster_siblings(recording: Recording, candidates: list[Recording]) -> list[
     hi = idx
     while hi < len(ordered) - 1 and linked(ordered[hi], ordered[hi + 1]):
         hi += 1
-    return [r for r in ordered[lo:hi + 1] if r.id != recording.id]
+    return [r for r in ordered[lo:hi + 1] if str(r.id).strip() != str(recording.id).strip()]
 
 
 def detect_part(recording: Recording, siblings: list[Recording]) -> int:
@@ -871,14 +1069,9 @@ def detect_part(recording: Recording, siblings: list[Recording]) -> int:
         return marker
     if len(group) >= 2:
         def start_ms(r: Recording) -> float:
-            try:
-                return datetime.fromisoformat(
-                    r.start_datetime.replace("Z", "+00:00")
-                ).timestamp()
-            except ValueError:
-                return 0.0
+            return parse_recording_start_ms(r.start_datetime)
         ordered = sorted(group, key=start_ms)
-        return next(i + 1 for i, r in enumerate(ordered) if r.id == recording.id)
+        return next(i + 1 for i, r in enumerate(ordered) if str(r.id).strip() == str(recording.id).strip())
     return part_by_marker_or_offset(recording)
 
 
@@ -893,7 +1086,8 @@ def find_siblings(recording: Recording, all_recordings: list[Recording]) -> list
     title = recording.title.strip().lower()
     same_title = [
         r for r in (all_recordings or [])
-        if r.id != recording.id and r.title.strip().lower() == title
+        if str(r.id).strip() != str(recording.id).strip()
+        and r.title.strip().lower() == title
     ]
     return cluster_siblings(recording, same_title)
 
@@ -1009,22 +1203,16 @@ def session_ended(recording: Recording, now: datetime) -> bool:
     has finalized the file. A recording with no end yet is a live meeting
     (or a stalled upload) — never mirrored mid-session."""
     grace = timedelta(minutes=SESSION_GRACE_MINUTES)
-    if recording.end_datetime:
-        try:
-            end = datetime.fromisoformat(recording.end_datetime.replace("Z", "+00:00"))
-        except ValueError:
-            return False
-        if end.tzinfo is None:
-            end = end.replace(tzinfo=timezone.utc)
+    end_ms = parse_recording_start_ms(recording.end_datetime)
+    if end_ms:
+        end = datetime.fromtimestamp(end_ms / 1000, timezone.utc)
         return now - end >= grace
-    if recording.duration_seconds > 0 and recording.start_datetime:
-        try:
-            start = datetime.fromisoformat(recording.start_datetime.replace("Z", "+00:00"))
-        except ValueError:
-            return False
-        if start.tzinfo is None:
-            start = start.replace(tzinfo=timezone.utc)
-        return now - (start + timedelta(seconds=recording.duration_seconds)) >= grace
+    start_ms = parse_recording_start_ms(recording.start_datetime)
+    if start_ms:
+        start = datetime.fromtimestamp(start_ms / 1000, timezone.utc)
+        if recording.duration_seconds > 0:
+            return now - (start + timedelta(seconds=min(recording.duration_seconds, 48 * 3600))) >= grace
+        return now - start > timedelta(hours=2)
     return False
 
 
@@ -1115,6 +1303,11 @@ class GrainClient:
         import urllib.request
 
         out: list[Recording] = []
+        # Team E1 2026-12-21: repeat-cursor + duplicate-id guards
+        # (JS listGrainRecordings parity); sort by instant below, not
+        # ISO string (offsets broke oldest-first ordering).
+        seen_ids: set[str] = set()
+        seen_cursors: set[str] = set()
         cursor = ""
         for _page in range(50):
             body: dict = {"filter": {"after_datetime": after_datetime}}
@@ -1133,16 +1326,27 @@ class GrainClient:
             )
             with urllib.request.urlopen(req, timeout=60) as res:
                 data = json.loads(res.read().decode("utf-8"))
-            items = data.get("recordings") or data.get("data") or []
-            for raw in items if isinstance(items, list) else []:
+            # Team27: non-dict body crashed; missing arrays silently
+            # read as an empty queue. Fail loudly (JS parity).
+            if not isinstance(data, dict) or not (
+                isinstance(data.get("recordings"), list) or isinstance(data.get("data"), list)
+            ):
+                raise ValueError("Grain API list response had an unexpected shape")
+            items = data.get("recordings") if isinstance(data.get("recordings"), list) else data.get("data")
+            for raw in items:
                 rec = normalize_recording(raw)
-                if rec.id:
+                if rec.id and rec.id not in seen_ids:
+                    seen_ids.add(rec.id)
                     out.append(rec)
-            nxt = (data.get("cursor") or data.get("next_cursor") or "").strip()
-            if not nxt:
+            raw_cursor = data.get("cursor") if data.get("cursor") is not None else data.get("next_cursor")
+            if raw_cursor is not None and raw_cursor != "" and not isinstance(raw_cursor, (str, int, float)):
+                raise ValueError("Grain API list response carried an unusable cursor")
+            nxt = str(raw_cursor or "").strip()
+            if not nxt or nxt in seen_cursors:
                 break
+            seen_cursors.add(nxt)
             cursor = nxt
-        out.sort(key=lambda r: r.start_datetime or "")
+        out.sort(key=_recording_start_ms)
         return out
 
 
@@ -1303,7 +1507,7 @@ def _tg_video_already_sent(tg: dict | None) -> bool:
     recording must only be FINALIZED (export link + complete write),
     never re-uploaded."""
     tg = tg or {}
-    if tg.get("status") == "complete" and is_telegram_message_link(
+    if _status_token(tg) == "complete" and is_telegram_message_link(
         str(tg.get("url") or "")
     ):
         return True
@@ -1760,7 +1964,7 @@ class TelegramMirrorRunner:
                     title=str(mirror.get("title") or ""),
                     group_name=parse_group_name_from_title(str(mirror.get("title") or "")),
                     start_datetime=str(mirror.get("startDatetime") or ""),
-                    duration_seconds=int(mirror.get("durationSeconds") or 0),
+                    duration_seconds=_safe_duration_seconds(mirror.get("durationSeconds") or 0),
                 )]
             else:
                 # Single-recording mode resolves through the Grain list.
@@ -1789,10 +1993,10 @@ class TelegramMirrorRunner:
                 gid = str(doc.get("_id") or doc.get("grainRecordingId") or "")
                 if not gid or gid in seen:
                     continue
-                providers = doc.get("providers") or {}
-                tg = providers.get("telegram") or {}
+                providers = doc.get("providers") if isinstance(doc.get("providers"), dict) else {}
+                tg = providers.get("telegram") if isinstance(providers.get("telegram"), dict) else {}
                 start = str(doc.get("startDatetime") or "")
-                if doc.get("removed"):
+                if _mirror_removed(doc):
                     # P9 (fifth-pass review 2026-12-07): a retracted doc
                     # re-enters ONLY while it still holds a Telegram
                     # message to delete — the retraction branch clears
@@ -1809,30 +2013,27 @@ class TelegramMirrorRunner:
                     ):
                         continue
                 else:
-                    if tg.get("status") == "complete" and is_telegram_message_link(
+                    if _status_token(tg) == "complete" and is_telegram_message_link(
                         str(tg.get("url") or "")
                     ):
                         continue
-                    if tg.get("status") == "ignored":
+                    if _status_token(tg) == "ignored":
                         # Terminal nonstandard title — never re-seed/retry.
                         continue
-                    try:
-                        start_dt = datetime.fromisoformat(start.replace("Z", "+00:00"))
-                    except ValueError:
-                        continue
-                    if start_dt.tzinfo is None:
-                        start_dt = start_dt.replace(tzinfo=timezone.utc)
-                    if start_dt < cutoff:
+                    start_dt = _start_datetime_or_none(doc.get("startDatetime"))
+                    if start_dt is None or start_dt < cutoff:
                         continue
                 title = str(doc.get("title") or "")
                 candidates.append(Recording(
                     id=gid, title=title,
                     group_name=parse_group_name_from_title(title),
-                    start_datetime=start,
-                    duration_seconds=int(doc.get("durationSeconds") or 0),
+                    start_datetime=normalize_recording_start_datetime(doc.get("startDatetime")),
+                    duration_seconds=_safe_duration_seconds(doc.get("durationSeconds") or 0),
                 ))
                 seen.add(gid)
-        candidates.sort(key=lambda r: r.start_datetime or "")
+        # Team27: sort by instant, not ISO string — mixed offsets
+        # broke oldest-first queue order (limit starved real lessons).
+        candidates.sort(key=_recording_start_ms)
         self.counts["listed"] = len(candidates)
         log(f"Queue: {len(candidates)} recording(s) to consider")
 
@@ -1859,7 +2060,7 @@ class TelegramMirrorRunner:
                         mirror = self.store.get_mirror(rec.id) or {}
                         providers = dict(mirror.get("providers") or {})
                         old_tg = providers.get("telegram") or {}
-                        if old_tg.get("status") == "complete" and (
+                        if _status_token(old_tg) == "complete" and (
                             is_telegram_message_link(str(old_tg.get("url") or ""))
                         ):
                             pass  # already complete — never clobber it
@@ -2304,7 +2505,7 @@ class TelegramMirrorRunner:
                     continue
             except (TypeError, ValueError):
                 continue
-            if tg.get("status") != "complete":
+            if _status_token(tg) != "complete":
                 continue
             start = str(doc.get("startDatetime") or "")
             weekday, _ = cairo_weekday_time(start)
@@ -2422,11 +2623,11 @@ class TelegramMirrorRunner:
             if not gid:
                 continue
             # P9: never post a lesson summary for a removed recording.
-            if doc.get("removed"):
+            if _mirror_removed(doc):
                 continue
             providers = doc.get("providers") or {}
             tg = providers.get("telegram") or {}
-            if tg.get("status") != "complete" or not is_telegram_message_link(
+            if _status_token(tg) != "complete" or not is_telegram_message_link(
                 str(tg.get("url") or "")
             ):
                 continue
@@ -2440,7 +2641,7 @@ class TelegramMirrorRunner:
                 id=gid, title=title,
                 group_name=parse_group_name_from_title(title),
                 start_datetime=str(doc.get("startDatetime") or ""),
-                duration_seconds=int(doc.get("durationSeconds") or 0),
+                duration_seconds=_safe_duration_seconds(doc.get("durationSeconds") or 0),
             )
             if schedule_view is not None:
                 # The summary goes to an adopted channel: resolve its
@@ -2579,7 +2780,7 @@ class TelegramMirrorRunner:
         the summary while the other part remains in the channel."""
         for doc in self.store.list_recent_mirrors(limit=1000):
             gid = str(doc.get("_id") or doc.get("grainRecordingId") or "")
-            if not gid or gid == rec_id or doc.get("removed"):
+            if not gid or gid == rec_id or _mirror_removed(doc):
                 continue
             tg = (doc.get("providers") or {}).get("telegram") or {}
             try:
@@ -2590,7 +2791,7 @@ class TelegramMirrorRunner:
                 )
             except (TypeError, ValueError):
                 continue
-            if same_summary and tg.get("status") == "complete" and (
+            if same_summary and _status_token(tg) == "complete" and (
                 is_telegram_message_link(str(tg.get("url") or ""))
             ):
                 return True
@@ -2736,10 +2937,10 @@ class TelegramMirrorRunner:
         # message instead of (re-)uploading it. Runs BEFORE the
         # complete/blocked/uploading skips: a removed recording with a
         # complete mirror must still be deleted from the channel.
-        if mirror.get("removed"):
+        if _mirror_removed(mirror):
             await self._retract_one(rec, mirror, schedule_view)
             return
-        if tg.get("status") == "complete" and is_telegram_message_link(str(tg.get("url") or "")):
+        if _status_token(tg) == "complete" and is_telegram_message_link(str(tg.get("url") or "")):
             log(f"Skip {rec.id} — Telegram mirror already complete")
             self.counts["skipped"] += 1
             return
@@ -2770,11 +2971,11 @@ class TelegramMirrorRunner:
                     log(f"Finalized {rec.id} — already uploaded, no re-upload")
                     await self._post_lesson_summary(rec, channel_id, report_view)
                 return
-        if tg.get("status") == "ignored":
+        if _status_token(tg) == "ignored":
             log(f"Skip {rec.id} — nonstandard title already terminally ignored")
             self.counts["ignored"] += 1
             return
-        if tg.get("status") == "blocked" and tg.get("blockedUntil"):
+        if _status_token(tg) == "blocked" and tg.get("blockedUntil"):
             try:
                 until = datetime.fromisoformat(str(tg["blockedUntil"]).replace("Z", "+00:00"))
                 if until.tzinfo is None:
@@ -2785,7 +2986,7 @@ class TelegramMirrorRunner:
                     return
             except ValueError:
                 pass
-        if tg.get("status") == "uploading" and tg.get("updatedAt"):
+        if _status_token(tg) == "uploading" and tg.get("updatedAt"):
             # A crash between upload and Firestore write leaves 'uploading'.
             # < 30 min old: probably still uploading — skip this run.
             # Older: retry (a duplicate post in the channel is possible but

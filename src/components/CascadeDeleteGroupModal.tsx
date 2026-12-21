@@ -1,6 +1,61 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { AlertTriangle, Trash2, X, Check } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { isDeletedRecord, isArchivedRecord, isLiveActiveRecord } from '../utils/studentGroupGuards';
+
+
+// R23R25: the destructive-wipe warning counts — archived-variant
+// members (and their payments, which H12 says are NOT wiped) were
+// counted as wiped, deleted:'false' live rows omitted, isDeleted
+// rows counted, and duplicate sync rows double-counted every total.
+export function computeCascadeDeleteCounts(
+  students: any[] | null | undefined,
+  lessons: any[] | null | undefined,
+  payments: any[] | null | undefined,
+  groupId: string,
+): { studentsCount: number; lessonsCount: number; paymentsCount: number;
+     attendanceCount: number; homeworkCount: number; examCount: number } {
+  const trim35 = (v: unknown): string => (typeof v === 'string' ? v.trim() : v == null ? '' : String(v).trim());
+  const dedupe = (rows: any[]): any[] => {
+    const seen = new Set<string>(); const out: any[] = [];
+    for (const r of rows || []) {
+      const id = trim35(r?.id); // R35 padded dup double-counted the wipe warning
+      if (id) { if (seen.has(id)) continue; seen.add(id); }
+      if (r) out.push(r);
+    }
+    return out;
+  };
+  const gid35 = trim35(groupId);
+  const groupStudents = dedupe((students || []).filter(
+    (s: any) => trim35(s?.groupId) === gid35 && isLiveActiveRecord(s)));
+  const groupStudentIds = new Set(groupStudents.map((s: any) => trim35(s.id)));
+  const groupLessons = dedupe((lessons || []).filter(
+    (l: any) => trim35(l?.groupId) === gid35 && !isDeletedRecord(l) && !isArchivedRecord(l))); // R35 archived counted as wiped
+  const groupPayments = dedupe((payments || []).filter((p: any) =>
+    !isDeletedRecord(p) && !isArchivedRecord(p)
+    && ((trim35(p.studentId) && groupStudentIds.has(trim35(p.studentId)))
+      || (trim35(p.groupId) === gid35 && !trim35(p.studentId)))));
+  let attendanceCount = 0; let homeworkCount = 0; let examCount = 0;
+  groupLessons.forEach((l: any) => {
+    const attEntries = l.report?.studentAttendance ? Object.keys(l.report.studentAttendance).length : 0;
+    attendanceCount += attEntries || (l.report?.attendanceStatus ? 1 : 0);
+    const hwEntries = l.report?.studentHomeworkDone ? Object.keys(l.report.studentHomeworkDone).length : 0;
+    homeworkCount += hwEntries || (l.report?.homeworkStatus ? 1 : 0);
+    if (l.report?.examScore !== undefined) examCount++;
+    if (l.report?.studentScores) {
+      Object.values(l.report.studentScores).forEach((score: any) => {
+        if (!hwEntries && !l.report?.homeworkStatus && score.homework) homeworkCount++;
+        if (l.report?.examScore === undefined && score.exam !== undefined) examCount++;
+      });
+    }
+  });
+  return {
+    studentsCount: groupStudents.length,
+    lessonsCount: groupLessons.length,
+    paymentsCount: groupPayments.length,
+    attendanceCount, homeworkCount, examCount,
+  };
+}
 
 interface CascadeDeleteGroupModalProps {
   isOpen: boolean;
@@ -27,43 +82,13 @@ export const CascadeDeleteGroupModal: React.FC<CascadeDeleteGroupModalProps> = (
 
   if (!isOpen) return null;
 
-  // Calculate stats dynamically based on current context arrays
-  const groupStudents = students.filter(s => s.groupId === groupId && !s.deleted && s.status !== 'archived');
-  const groupStudentIds = new Set(groupStudents.map(s => s.id));
-  // Review20 pass11 P2-4: count from FULL storage (the wipe's scope),
-  // not the windowed `lessons` list; already-deleted lessons excluded.
-  const groupLessons = getFullLessonsSnapshot().filter(l => l.groupId === groupId && !l.deleted);
-  // H12 (2026-12-06): the count must match the cascade's narrowed wipe —
-  // current members' payments + unattributed group payments only.
-  // Archived ex-members' payments (groupId === groupId but the student is
-  // no longer a member) are NOT wiped, so they are not counted here.
-  const groupPayments = payments.filter(p => !p.deleted && ((p.studentId && groupStudentIds.has(p.studentId)) || (p.groupId === groupId && !p.studentId)));
-
-  let attendanceCount = 0;
-  let homeworkCount = 0;
-  let examCount = 0;
-
-  groupLessons.forEach(l => {
-    // Review21: per-student entries OR the whole-lesson status, not
-    // both — the old count double-counted every reported lesson.
-    const attEntries = l.report?.studentAttendance ? Object.keys(l.report.studentAttendance).length : 0;
-    attendanceCount += attEntries || (l.report?.attendanceStatus ? 1 : 0);
-    const hwEntries = l.report?.studentHomeworkDone ? Object.keys(l.report.studentHomeworkDone).length : 0;
-    homeworkCount += hwEntries || (l.report?.homeworkStatus ? 1 : 0);
-    // CrossB: whole-lesson homework/exam status OR per-student score
-    // entries, not both (the score path re-added the same records).
-    if (l.report?.examScore !== undefined) examCount++;
-    if (l.report?.studentScores) {
-      Object.values(l.report.studentScores).forEach((score: any) => {
-        if (!hwEntries && !l.report?.homeworkStatus && score.homework) homeworkCount++;
-        if (l.report?.examScore === undefined && score.exam !== undefined) examCount++;
-      });
-    }
-  });
-
-  const studentsCount = groupStudents.length;
-  const lessonsCount = groupLessons.length;
-  const paymentsCount = groupPayments.length;
+  // Calculate stats dynamically based on current context arrays.
+  // Review20 pass11 P2-4: lessons counted from FULL storage (the
+  // wipe's scope), not the windowed `lessons` list. H12: current
+  // members' payments + unattributed group payments only.
+  const { studentsCount, lessonsCount, paymentsCount,
+    attendanceCount, homeworkCount, examCount } =
+    computeCascadeDeleteCounts(students, getFullLessonsSnapshot(), payments, groupId);
 
   const isConfirmed = confirmText.trim() === groupName.trim();
 

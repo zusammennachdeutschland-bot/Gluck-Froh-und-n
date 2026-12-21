@@ -10,106 +10,137 @@ interface GroupAnalyticsModalProps {
   onClose: () => void;
 }
 
+// Review23 round22: variant stored tokens equal canonical, archived
+// (any spelling) = doesn't exist, boolean money is 0, duplicate
+// lesson/payment rows count once, exempted is not revenue.
+const TOK35: Record<string, string> = { 'مدفوع': 'paid', 'معلق': 'pending', 'جزئي': 'partial', 'معفي': 'exempted', 'معفى': 'exempted', 'إعفاء': 'exemption', 'مكتملة': 'completed', 'ملغاة': 'cancelled', 'ملغية': 'cancelled', 'مجدولة': 'scheduled', 'جارية': 'in_progress', 'حاضر': 'present', 'غائب': 'absent', 'متأخر': 'late', 'أونلاين': 'online', 'اونلاين': 'online', 'حضوري': 'offline', 'محذوف': 'deleted', 'مؤرشف': 'archived', canceled: 'cancelled' };
+const normTok22 = (v: unknown): string => { const t = typeof v === 'string' ? v.trim().toLowerCase() : ''; return TOK35[t] || t; }; // R35 Arabic/synonym tokens
+const boolish22 = (v: unknown): boolean => v === true || v === 1
+  || (typeof v === 'string' && ['true', 'yes', 'on', 'y', '1', 'نعم'].includes(v.trim().toLowerCase()));
+const money22 = (v: unknown): number => {
+  // R32: Arabic-Indic/grouped/currency money is real; boolean is 0.
+  if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+  if (typeof v !== 'string') return 0;
+  const t = v.replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+    .replace(/٬/g, ',').replace(/٫/g, '.').replace(/[\s\u00a0\u202f]/g, '')
+    .replace(/(EGP|LE|جنيه|ج\.?م\.?)/gi, '');
+  if (!t) return 0;
+  const norm = /^[-+]?\d{1,3}(,\d{3})+(\.\d+)?$/.test(t) ? t.replace(/,/g, '')
+    : /^[-+]?\d+,\d{1,2}$/.test(t) ? t.replace(',', '.') : t.replace(/,/g, '');
+  const n = Number(norm);
+  return Number.isFinite(n) ? n : 0;
+};
+const stamp22 = (v: unknown): boolean => (typeof v === 'number' && Number.isFinite(v) && v > 0)
+  || (typeof v === 'string' && v.trim() !== '' && !['0', 'false', 'null', 'no', 'لا'].includes(v.trim().toLowerCase()));
+// R32: isDeleted/deletedAt/archivedAt/Arabic-status tombstones were
+// live here; deleted:'false' stays live (boolish, never truthiness).
+const isGone22 = (x: any): boolean => !!x
+  && (boolish22(x.deleted) || boolish22(x.isDeleted) || stamp22(x.deletedAt) || stamp22(x.archivedAt)
+    || ['deleted', 'archived', 'محذوف', 'مؤرشف'].includes(normTok22(x.status))
+    || boolish22(x.archived) || boolish22(x.isArchived));
+
+export function computeGroupAnalyticsStats(students: any[], groups: any[], lessons: any[], payments: any[]) {
+  const trimId22 = (v: unknown): string => (typeof v === 'string' ? v.trim() : v == null ? '' : String(v).trim());
+  const dedupe22 = (rows: any[]): any[] => { // R32 padded duplicate rows count once
+    const seen = new Set<string>(); const out: any[] = [];
+    for (const r of rows || []) {
+      const id = trimId22(r?.id);
+      if (id) { if (seen.has(id)) continue; seen.add(id); }
+      out.push(r);
+    }
+    return out;
+  };
+  const activeStudents = dedupe22((students || []).filter(s => s && !isGone22(s)));
+  const activeGroups = dedupe22((groups || []).filter(g => g && !isGone22(g)));
+  const goneStudentIds = new Set((students || []).filter(s => s && isGone22(s)).map(s => trimId22(s.id)));
+  const modeOf = (s: any) => {
+    const g = activeGroups.find(group => trimId22(group.id) === trimId22(s.groupId));
+    return normTok22(g?.type) || normTok22(g?.mode);
+  };
+  const onlineCount = activeStudents.filter(s => modeOf(s) === 'online').length;
+  const offlineCount = activeStudents.filter(s => modeOf(s) === 'offline').length;
+
+  const groupStats = activeGroups.map(group => {
+    const groupStudents = activeStudents.filter(s => trimId22(s.groupId) === trimId22(group.id));
+    const seenLessonIds = new Set<string>();
+    const groupLessons = (lessons || []).filter(l => {
+      if (!l || isGone22(l) || trimId22(l.groupId) !== trimId22(group.id) || normTok22(l.status) !== 'completed') return false;
+      const lid = trimId22(l.id);
+      if (lid) { if (seenLessonIds.has(lid)) return false; seenLessonIds.add(lid); }
+      return true;
+    });
+    let totalPresent = 0;
+    let totalExpected = 0;
+    const countAtt = (raw: any) => {
+      const status = normTok22(typeof raw === 'string' ? raw : raw?.status);
+      if (!status) return;
+      totalExpected++;
+      if (status === 'present' || status === 'late') totalPresent++;
+    };
+    groupLessons.forEach(lesson => {
+      const perStudent = lesson.report?.studentAttendance;
+      if (perStudent && Object.keys(perStudent).length > 0) {
+        Object.entries(perStudent).forEach(([stId, status]) => {
+          if (!goneStudentIds.has(trimId22(stId))) countAtt(status);
+        });
+      } else if (lesson.report?.attendanceStatus) {
+        countAtt(lesson.report.attendanceStatus);
+      } else if (lesson.attendance) {
+        Object.entries(lesson.attendance).forEach(([stId, record]) => {
+          if (!goneStudentIds.has(trimId22(stId))) countAtt(record);
+        });
+      }
+    });
+    const hasAttendanceData = totalExpected > 0;
+    const attendanceRate = hasAttendanceData ? Math.round((totalPresent / totalExpected) * 100) : 0;
+    const seenPaymentIds = new Set<string>();
+    const totalPaidAmount = (payments || []).reduce((sum, pay) => {
+      if (!pay || isGone22(pay)) return sum;
+      const pid = trimId22(pay.id);
+      if (pid) { if (seenPaymentIds.has(pid)) return sum; seenPaymentIds.add(pid); }
+      const student = activeStudents.find(s => trimId22(s.id) === trimId22(pay.studentId));
+      if (!student || trimId22(student.groupId) !== trimId22(group.id)) return sum;
+      if (normTok22(pay.status) === 'exempted' || normTok22(pay.paymentType) === 'exemption') return sum;
+      // Canonical collected amount is amountPaid (amount is legacy
+      // fallback only when amountPaid was never recorded).
+      const collected = pay.amountPaid !== undefined && pay.amountPaid !== null
+        ? money22(pay.amountPaid) : money22(pay.amount);
+      return sum + Math.max(0, collected);
+    }, 0);
+    return {
+      group,
+      studentCount: groupStudents.length,
+      completedLessonsCount: groupLessons.length,
+      attendanceRate,
+      hasAttendanceData,
+      totalPaidAmount,
+    };
+  }).sort((a, b) => b.studentCount - a.studentCount);
+  return { activeStudents, activeGroups, onlineCount, offlineCount, groupStats };
+}
+
 export const GroupAnalyticsModal: React.FC<GroupAnalyticsModalProps> = ({ onClose }) => {
   const { students, groups, lessons, payments, _t } = useApp();
 
   const [selectedGroupId, setSelectedGroupId] = useState<string>('all');
 
-  // Active non-archived, non-deleted students/groups (S8-94)
-  const activeStudents = useMemo(() => {
-    return students.filter(s => !s.deleted && s.status !== 'archived');
-  }, [students]);
-  const activeGroups = useMemo(() => {
-    return groups.filter(g => !g.deleted && g.status !== 'archived');
-  }, [groups]);
+  const { activeStudents, activeGroups, onlineCount, offlineCount, groupStats } = useMemo(
+    () => computeGroupAnalyticsStats(students as any, groups as any, lessons as any, payments as any),
+    [students, groups, lessons, payments]);
 
   // Overall metrics
   const totalStudentsCount = activeStudents.length;
   const totalGroupsCount = activeGroups.length;
 
-  // Gender stats
+  // Gender stats (variant spellings read as canonical)
   const maleCount = useMemo(() => {
-    return activeStudents.filter(s => s.gender === 'male' || (s.gender !== 'female' && !isLikelyFemaleStudent(s.name))).length;
+    return activeStudents.filter(s => normTok22((s as any).gender) === 'male' || (normTok22((s as any).gender) !== 'female' && !isLikelyFemaleStudent(s.name))).length;
   }, [activeStudents]);
 
   const femaleCount = useMemo(() => {
-    return activeStudents.filter(s => s.gender === 'female' || (s.gender !== 'male' && isLikelyFemaleStudent(s.name))).length;
+    return activeStudents.filter(s => normTok22((s as any).gender) === 'female' || (normTok22((s as any).gender) !== 'male' && isLikelyFemaleStudent(s.name))).length;
   }, [activeStudents]);
-
-  // Mode stats — canonical field is group.type (mode is legacy fallback)
-  const onlineCount = useMemo(() => {
-    return activeStudents.filter(s => {
-      const g = activeGroups.find(group => group.id === s.groupId);
-      return (g?.type || g?.mode) === 'online';
-    }).length;
-  }, [activeStudents, activeGroups]);
-
-  const offlineCount = useMemo(() => {
-    return activeStudents.filter(s => {
-      const g = activeGroups.find(group => group.id === s.groupId);
-      return (g?.type || g?.mode) === 'offline';
-    }).length;
-  }, [activeStudents, activeGroups]);
-
-  // Detailed group stats list
-  const groupStats = useMemo(() => {
-    return activeGroups.map(group => {
-      const groupStudents = activeStudents.filter(s => s.groupId === group.id);
-      const studentCount = groupStudents.length;
-
-      // Lessons for this group
-      const groupLessons = lessons.filter(l => !l.deleted && l.groupId === group.id && l.status === 'completed');
-      
-      // Calculate attendance rate
-      let totalPresent = 0;
-      let totalExpected = 0;
-
-      groupLessons.forEach(lesson => {
-        // Canonical attendance: report.studentAttendance (per student),
-        // else report.attendanceStatus (whole lesson); legacy
-        // lesson.attendance only as a last fallback (S8-94).
-        const perStudent = lesson.report?.studentAttendance;
-        if (perStudent && Object.keys(perStudent).length > 0) {
-          Object.values(perStudent).forEach((status: any) => {
-            totalExpected++;
-            if (status === 'present' || status === 'late') totalPresent++;
-          });
-        } else if (lesson.report?.attendanceStatus) {
-          totalExpected++;
-          if (lesson.report.attendanceStatus === 'present' || lesson.report.attendanceStatus === 'late') totalPresent++;
-        } else if (lesson.attendance) {
-          Object.values(lesson.attendance).forEach((record: any) => {
-            totalExpected++;
-            const status = typeof record === 'string' ? record : record?.status;
-            if (status === 'present' || status === 'late') totalPresent++;
-          });
-        }
-      });
-
-      const hasAttendanceData = totalExpected > 0;
-      const attendanceRate = hasAttendanceData ? Math.round((totalPresent / totalExpected) * 100) : 0;
-
-      // Group revenue / expected payments
-      const groupPayments = payments.filter(p => {
-        if (p.deleted) return false;
-        const student = activeStudents.find(s => s.id === p.studentId);
-        return student && student.groupId === group.id;
-      });
-
-      // Canonical collected amount is amountPaid (amount is legacy).
-      const totalPaidAmount = groupPayments.reduce(
-        (sum, p) => sum + (typeof p.amountPaid === 'number' ? p.amountPaid : (p.amount || 0)), 0);
-
-      return {
-        group,
-        studentCount,
-        completedLessonsCount: groupLessons.length,
-        attendanceRate,
-        hasAttendanceData,
-        totalPaidAmount
-      };
-    }).sort((a, b) => b.studentCount - a.studentCount);
-  }, [activeGroups, activeStudents, lessons, payments]);
 
   // Filtered stats if a specific group is chosen
   const filteredGroupStats = useMemo(() => {
@@ -239,11 +270,11 @@ export const GroupAnalyticsModal: React.FC<GroupAnalyticsModalProps> = ({ onClos
                         <h5 className="text-xs font-black text-text-main flex items-center gap-1.5">
                           <span>{group.name}</span>
                           <span className={`px-1.5 py-0.2 text-[9.5px] font-bold rounded-md ${
-                            (group.type || group.mode) === 'online' 
+                            (normTok22(group.type) || normTok22((group as any).mode)) === 'online' 
                               ? 'bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20'
                               : 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20'
                           }`}>
-                            {(group.type || group.mode) === 'online' ? _t('أونلاين', 'Online', 'Online') : _t('سنتر', 'Center', 'Präsenz')}
+                            {(normTok22(group.type) || normTok22((group as any).mode)) === 'online' ? _t('أونلاين', 'Online', 'Online') : _t('سنتر', 'Center', 'Präsenz')}
                           </span>
                         </h5>
                         <p className="text-[11px] text-text-muted mt-0.5">

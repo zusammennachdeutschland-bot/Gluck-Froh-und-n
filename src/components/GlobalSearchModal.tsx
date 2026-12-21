@@ -5,6 +5,7 @@ import { normalizeSearchText, matchesSearchTokens } from '../utils/nameUtils';
 import { normalizeDateToISO } from '../utils/timeUtils';
 import { compareLessonsChronologically } from '../utils/lessonUtils';
 import { deferUntilPagesClosed } from '../shared/deferredTabSwitch';
+import { isDeletedRecord, isArchivedRecord, isLiveActiveRecord } from '../utils/studentGroupGuards';
 import { overlayInHiddenBranch } from '../shared/backNavigation';
 
 /**
@@ -22,8 +23,65 @@ export function sortSearchLessonsNewestFirst<T extends { date?: string; time?: s
 export function sortSearchPaymentsNewestFirst<
   T extends { paidDate?: string; dueDate?: string; createdAt?: string }
 >(payments: T[]): T[] {
-  const key = (p: T) => normalizeDateToISO(String(p.paidDate || p.dueDate || p.createdAt || '').slice(0, 10)) || String(p.createdAt || '');
+  // R23R25: variant dates ('21/12/2026', Arabic digits) and numeric
+  // epoch createdAt sorted as junk text, burying the newest payment.
+  const key = (p: T) => {
+    const raw: any = p.paidDate || p.dueDate || p.createdAt || '';
+    if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+      const d = new Date(raw);
+      return Number.isFinite(d.getTime()) ? formatLocalDateKey25(d) : '';
+    }
+    return normalizeDateToISO(String(raw)) || '';
+  };
   return [...(payments || [])].sort((a, b) => key(b).localeCompare(key(a)));
+}
+const formatLocalDateKey25 = (d: Date): string =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+// R23R25: archived/deleted spelling variants were still found
+// (archived = doesn't exist), deleted:'false' live rows were hidden,
+// and duplicate sync rows took the five result slots. Variant
+// paid/type labels and boolean amounts (invented 1 EGP) likewise.
+const TOK35: Record<string, string> = { 'مدفوع': 'paid', 'معلق': 'pending', 'جزئي': 'partial', 'معفي': 'exempted', 'معفى': 'exempted', 'إعفاء': 'exemption', 'مكتملة': 'completed', 'ملغاة': 'cancelled', 'ملغية': 'cancelled', 'مجدولة': 'scheduled', 'جارية': 'in_progress', 'حاضر': 'present', 'غائب': 'absent', 'متأخر': 'late', 'أونلاين': 'online', 'اونلاين': 'online', 'حضوري': 'offline', 'محذوف': 'deleted', 'مؤرشف': 'archived', canceled: 'cancelled' };
+const normTok25 = (v: unknown): string => { const t = typeof v === 'string' ? v.trim().toLowerCase() : ''; return TOK35[t] || t; }; // R35 Arabic/synonym tokens
+export const searchPaymentIsPaid = (p: any): boolean => normTok25(p?.status) === 'paid';
+export const searchGroupIsOnline = (g: any): boolean => normTok25(g?.type) === 'online';
+export const searchPaymentAmount = (v: unknown): number => {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+  if (typeof v !== 'string') return 0;
+  const latin = v.replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[\u06F0-\u06F9]/g, (d) => String(d.charCodeAt(0) - 0x06F0))
+    .replace(/,/g, '').trim();
+  const n = Number(latin);
+  return latin && Number.isFinite(n) ? n : 0;
+};
+const dedupeById25 = <T extends { id?: string }>(rows: T[]): T[] => {
+  const seen = new Set<string>(); const out: T[] = [];
+  for (const r of rows || []) {
+    const id35 = typeof r?.id === 'string' ? r.id.trim() : ''; // R35 padded dup took result slots
+    if (id35) { if (seen.has(id35)) continue; seen.add(id35); }
+    out.push(r);
+  }
+  return out;
+};
+export function selectGlobalSearchMatches(
+  data: { students?: any[]; groups?: any[]; lessons?: any[]; payments?: any[] },
+  query: string,
+): { students: any[]; groups: any[]; lessons: any[]; payments: any[] } {
+  if (!normalizeSearchText(query || '')) return { students: [], groups: [], lessons: [], payments: [] };
+  return {
+    students: dedupeById25((data.students || []).filter((s: any) =>
+      isLiveActiveRecord(s)
+      && matchesSearchTokens([s.name, s.certificateName, s.parentName, s.studentPhone, s.parentPhone, s.grade], query))).slice(0, 5),
+    groups: dedupeById25((data.groups || []).filter((g: any) =>
+      isLiveActiveRecord(g) && matchesSearchTokens([g.name, g.grade], query))).slice(0, 5),
+    lessons: dedupeById25(sortSearchLessonsNewestFirst((data.lessons || []).filter((l: any) =>
+      !isDeletedRecord(l) && !isArchivedRecord(l) // R35 archived = doesn't exist
+      && matchesSearchTokens([l.title, l.groupName, l.studentName, l.date], query)))).slice(0, 5),
+    payments: dedupeById25(sortSearchPaymentsNewestFirst((data.payments || []).filter((p: any) =>
+      !isDeletedRecord(p) && !isArchivedRecord(p) // R35 archived = doesn't exist
+      && matchesSearchTokens([p.studentName, p.groupName, p.notes], query)))).slice(0, 5),
+  };
 }
 
 export const GlobalSearchModal: React.FC = () => {
@@ -73,25 +131,11 @@ export const GlobalSearchModal: React.FC = () => {
 
   // Fix165-L: tokenised (every word, any field/order) + phone digit
   // equivalence, instead of whole-phrase substring of one field.
-  const matchedStudents = q ? students.filter(s =>
-    !s.deleted && s.status !== 'archived' &&
-    matchesSearchTokens([s.name, s.certificateName, s.parentName, s.studentPhone, s.parentPhone, s.grade], query)
-  ).slice(0, 5) : [];
-
-  const matchedGroups = q ? groups.filter(g =>
-    !g.deleted && g.status !== 'archived' &&
-    matchesSearchTokens([g.name, g.grade], query)
-  ).slice(0, 5) : [];
-
-  const matchedLessons = q ? sortSearchLessonsNewestFirst(lessons.filter(l =>
-    !l.deleted &&
-    matchesSearchTokens([l.title, l.groupName, l.studentName, l.date], query)
-  )).slice(0, 5) : [];
-
-  const matchedPayments = q ? sortSearchPaymentsNewestFirst(payments.filter(p =>
-    !p.deleted &&
-    matchesSearchTokens([p.studentName, p.groupName, p.notes], query)
-  )).slice(0, 5) : [];
+  const matched = selectGlobalSearchMatches({ students, groups, lessons, payments }, query);
+  const matchedStudents = matched.students;
+  const matchedGroups = matched.groups;
+  const matchedLessons = matched.lessons;
+  const matchedPayments = matched.payments;
 
   const totalResults = matchedStudents.length + matchedGroups.length + matchedLessons.length + matchedPayments.length;
 
@@ -237,7 +281,7 @@ export const GlobalSearchModal: React.FC = () => {
                               {group.name}
                             </p>
                             <p className="text-xs text-text-muted">
-                              {group.grade} • {group.type === 'online' ? `🌐 ${_t('أونلاين', 'Online', 'Online')}` : `📍 ${_t('حضوري', 'In person', 'Präsenz')}`}
+                              {group.grade} • {searchGroupIsOnline(group) ? `🌐 ${_t('أونلاين', 'Online', 'Online')}` : `📍 ${_t('حضوري', 'In person', 'Präsenz')}`}
                             </p>
                           </div>
                         </div>
@@ -310,14 +354,14 @@ export const GlobalSearchModal: React.FC = () => {
                       >
                         <div className="flex items-center gap-3">
                           <div className="w-9 h-9 rounded-xl bg-primary-soft dark:bg-primary-soft text-primary dark:text-primary flex items-center justify-center font-bold text-xs">
-                            {payment.amountDue} {profile.currency || 'EGP'}
+                            {searchPaymentAmount(payment.amountDue)} {profile.currency || 'EGP'}
                           </div>
                           <div>
                             <p className="text-sm font-semibold text-text-main group-hover:text-primary dark:group-hover:text-primary">
                               {payment.studentName} ({payment.groupName})
                             </p>
                             <p className="text-xs text-text-muted">
-                              {_t('المدفوع', 'Paid', 'Bezahlt')}: {payment.amountPaid} {profile.currency || 'EGP'} • {_t('الحالة', 'Status', 'Status')}: {payment.status === 'paid' ? _t('مدفوع', 'Paid', 'Bezahlt') : _t('مفتوح', 'Open', 'Offen')}
+                              {_t('المدفوع', 'Paid', 'Bezahlt')}: {searchPaymentAmount(payment.amountPaid)} {profile.currency || 'EGP'} • {_t('الحالة', 'Status', 'Status')}: {searchPaymentIsPaid(payment) ? _t('مدفوع', 'Paid', 'Bezahlt') : _t('مفتوح', 'Open', 'Offen')}
                             </p>
                           </div>
                         </div>

@@ -126,7 +126,7 @@ service cloud.firestore {
       // OPTIONAL family list (one link for siblings): when present it must
       // be a list of 1-8 student ids and contain studentId.
       return data.keys().hasAll(['token', 'studentId', 'ownerUid', 'createdAt', 'revoked'])
-        && data.keys().hasOnly(['token', 'studentId', 'ownerUid', 'createdAt', 'revoked', 'lastSnapshotAt', 'studentIds'])
+        && data.keys().hasOnly(['token', 'studentId', 'ownerUid', 'createdAt', 'revoked', 'lastSnapshotAt', 'studentIds', 'lastSnapshotAtByStudent'])
         && data.token is string && data.token.size() == 12 && data.token.matches('^[A-Za-z0-9]+$')
         && data.studentId is string && data.studentId.size() >= 1 && data.studentId.size() <= 128
         && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
@@ -134,7 +134,44 @@ service cloud.firestore {
         && data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 64
         && data.revoked is bool
         && (!('lastSnapshotAt' in data) || data.lastSnapshotAt == null || (data.lastSnapshotAt is string && data.lastSnapshotAt.size() >= 1 && data.lastSnapshotAt.size() <= 64))
-        && (!('studentIds' in data) || data.studentIds == null || (data.studentIds is list && data.studentIds.size() >= 1 && data.studentIds.size() <= 8 && data.studentId in data.studentIds));
+        && (!('lastSnapshotAtByStudent' in data) || data.lastSnapshotAtByStudent == null || (data.lastSnapshotAtByStudent is map && data.lastSnapshotAtByStudent.size() <= 8))
+        // Team30 #20: studentIds elements are validated (type/length
+        // per position — rules have no loop) and duplicates rejected.
+        && (!('studentIds' in data) || data.studentIds == null || (data.studentIds is list && data.studentIds.size() >= 1 && data.studentIds.size() <= 8 && data.studentId in data.studentIds
+          && data.studentIds.toSet().size() == data.studentIds.size()
+          && (data.studentIds.size() < 1 || (data.studentIds[0] is string && data.studentIds[0].size() >= 1 && data.studentIds[0].size() <= 128))
+          && (data.studentIds.size() < 2 || (data.studentIds[1] is string && data.studentIds[1].size() >= 1 && data.studentIds[1].size() <= 128))
+          && (data.studentIds.size() < 3 || (data.studentIds[2] is string && data.studentIds[2].size() >= 1 && data.studentIds[2].size() <= 128))
+          && (data.studentIds.size() < 4 || (data.studentIds[3] is string && data.studentIds[3].size() >= 1 && data.studentIds[3].size() <= 128))
+          && (data.studentIds.size() < 5 || (data.studentIds[4] is string && data.studentIds[4].size() >= 1 && data.studentIds[4].size() <= 128))
+          && (data.studentIds.size() < 6 || (data.studentIds[5] is string && data.studentIds[5].size() >= 1 && data.studentIds[5].size() <= 128))
+          && (data.studentIds.size() < 7 || (data.studentIds[6] is string && data.studentIds[6].size() >= 1 && data.studentIds[6].size() <= 128))
+          && (data.studentIds.size() < 8 || (data.studentIds[7] is string && data.studentIds[7].size() >= 1 && data.studentIds[7].size() <= 128))));
+    }
+
+    // Team30 #20: token update transitions — createdAt/token/owner
+    // immutable, revoked only false->true (never un-revoke a dead
+    // link), a revoked doc is immutable except a no-op rewrite, and
+    // the primary studentId may only move in a family shape.
+    // Round2: "studentIds changed" alone still allowed a solo token
+    // to be silently reassigned to any student (change studentId,
+    // drop studentIds to null). A primary move now needs one of the
+    // two real shapes: detach (new primary was already in the
+    // existing family list) or merge (incoming family list contains
+    // BOTH the old and the new primary).
+    function isValidParentPortalTokenTransition(existingData, incomingData) {
+      return incomingData.token == existingData.token
+        && incomingData.ownerUid == existingData.ownerUid
+        && incomingData.createdAt == existingData.createdAt
+        && (incomingData.revoked == existingData.revoked
+          || (existingData.revoked == false && incomingData.revoked == true))
+        && (existingData.revoked == false || incomingData == existingData)
+        && (incomingData.studentId == existingData.studentId
+          || (existingData.get('studentIds', null) is list
+            && incomingData.studentId in existingData.get('studentIds', []))
+          || (incomingData.get('studentIds', null) is list
+            && existingData.studentId in incomingData.get('studentIds', [])
+            && incomingData.studentId in incomingData.get('studentIds', [])));
     }
 
     function isValidParentPortalSnapshot(data) {
@@ -407,6 +444,7 @@ service cloud.firestore {
         && isValidId(token)
         && isValidParentPortalToken(incoming())
         && incoming().token == token
+        && incoming().revoked == false
         && incoming().ownerUid == request.auth.uid;
 
       allow update: if isTeacher()
@@ -414,7 +452,8 @@ service cloud.firestore {
         && isValidParentPortalToken(incoming())
         && incoming().token == token
         && existing().ownerUid == request.auth.uid
-        && incoming().ownerUid == existing().ownerUid;
+        && incoming().ownerUid == existing().ownerUid
+        && isValidParentPortalTokenTransition(existing(), incoming());
 
       allow delete: if isTeacher()
         && isValidId(token)
@@ -433,8 +472,11 @@ service cloud.firestore {
     // covers this student (solo studentId or family studentIds).
     // PUBLISH ORDER: the publisher (parentPortalService) must send
     // portalToken in the snapshot doc BEFORE these rules are published,
-    // or first-publish for a new student is denied. Updates of an
-    // existing own snapshot do not need the proof.
+    // or publishing is denied. Team30 #2: UPDATE needs the proof too —
+    // owner-only update let a stale device keep refreshing an
+    // archived/revoked/removed-from-family student's snapshot forever.
+    // The publisher always stamps portalToken now, so live publishes
+    // carry the proof; a revoked token can no longer update at all.
     function hasPortalTokenProof(studentId, data) {
       let tokenDoc = 'portalToken' in data && data.portalToken is string && data.portalToken.size() == 12
         ? get(/databases/$(database)/documents/parent_portal_tokens/$(data.portalToken)).data
@@ -466,19 +508,29 @@ service cloud.firestore {
         && incoming().ownerUid == request.auth.uid
         && hasPortalTokenProof(studentId, incoming());
 
+      // Team30 #2: token proof on update too (see above). This also
+      // covers squat recovery: the token owner may overwrite a
+      // snapshot pre-created by another account.
       allow update: if isTeacher()
         && isValidId(studentId)
         && isValidParentPortalSnapshot(incoming())
         && incoming().studentId == studentId
         && incoming().ownerUid == request.auth.uid
-        && (existing().ownerUid == request.auth.uid
-          // Squat recovery: the token owner may overwrite a snapshot
-          // pre-created by another account (see #20 above).
-          || hasPortalTokenProof(studentId, incoming()));
+        && hasPortalTokenProof(studentId, incoming());
 
+      // Team30 #20: delete by the snapshot owner, or by the owner of
+      // the portal token stamped on the snapshot (a foreign-owned
+      // snapshot carrying this teacher's token stamp can be cleaned
+      // up instead of retrying forever). A delete carries no payload,
+      // so the stamp on the existing doc is the only proof available.
       allow delete: if isTeacher()
         && isValidId(studentId)
-        && existing().ownerUid == request.auth.uid;
+        && (existing().ownerUid == request.auth.uid
+          || ('portalToken' in existing()
+            && existing().portalToken is string
+            && existing().portalToken.size() == 12
+            && exists(/databases/$(database)/documents/parent_portal_tokens/$(existing().portalToken))
+            && get(/databases/$(database)/documents/parent_portal_tokens/$(existing().portalToken)).data.ownerUid == request.auth.uid));
     }
 
     // Teacher command inbox (MCP write path) — see

@@ -190,6 +190,9 @@ import {
   deleteMirror,
   deleteYoutubeProviderEntry,
   isRemovedMirrorDoc,
+  numShape,
+  positivePartShape,
+  durationShape,
   hasMirrorProviderArtifact,
   listRecentMirrorDocs,
   listPendingYoutubeUploadRequests,
@@ -204,12 +207,15 @@ import {
   nextProcessingFailureState,
   isTerminalProcessingFailure,
   timestampToMs,
+  parseRecordingStartMs,
+  normalizeRecordingStartDatetime,
   SESSION_GRACE_MINUTES,
   MAX_PROCESSING_ATTEMPTS,
   MAX_UPLOAD_REQUEST_ATTEMPTS,
   UPLOADING_STALE_MS,
   markYoutubeUploadRequestTerminal,
-  recordYoutubeUploadRequestAttempt
+  recordYoutubeUploadRequestAttempt,
+  normStatusToken
 } from './grainMirrorCommon.mjs';
 
 // Dailymotion provider (plain fetch; no heavy deps at import time).
@@ -272,6 +278,7 @@ export {
   deleteMirror,
   deleteYoutubeProviderEntry,
   isRemovedMirrorDoc,
+  numShape,
   hasMirrorProviderArtifact,
   listRecentMirrorDocs,
   listPendingYoutubeUploadRequests,
@@ -350,30 +357,32 @@ function log(...args) {
 export function buildMirrorDoc({ ownerUid, recording, youtubeVideoId, part, playlistTitle, playlistId = undefined, status = 'complete', timestamps = undefined, processingAttempts = undefined }) {
   const now = new Date().toISOString();
   const url = `https://www.youtube.com/watch?v=${youtubeVideoId}`;
+  const cleanPart = positivePartShape(part) ?? positivePartShape(recording.part) ?? 1;
+  const cleanStatus = normStatusToken(status) || 'complete';
   return {
     ownerUid,
     grainRecordingId: recording.id,
     youtubeVideoId,
     youtubeUrl: url,
-    title: buildVideoTitle(recording, part),
+    title: buildVideoTitle(recording, cleanPart),
     // S7-7: raw Grain title stored separately so the seed never has to
     // re-parse the decorated title above.
     grainTitle: stripMirrorTitleSuffix(recording.grainTitle || recording.title || ''),
-    part,
+    part: cleanPart,
     playlistTitle: playlistTitle || '',
     ...(playlistId ? { playlistId } : {}),
-    startDatetime: recording.startDatetime || '',
-    durationSeconds: recording.durationSeconds || 0,
+    startDatetime: normalizeRecordingStartDatetime(recording.startDatetime),
+    durationSeconds: durationShape(recording.durationSeconds),
     mediaType: recording.mediaType || 'video',
-    status,
+    status: cleanStatus,
     providers: {
       youtube: {
         videoId: youtubeVideoId,
         url,
         playlistTitle: playlistTitle || '',
         ...(playlistId ? { playlistId } : {}),
-        status,
-        ...(typeof processingAttempts === 'number' ? { processingAttempts } : {}),
+        status: cleanStatus,
+        ...(numShape(processingAttempts) !== undefined ? { processingAttempts: Math.max(0, Math.floor(numShape(processingAttempts))) } : {}),
         createdAt: timestamps?.createdAt ?? now,
         updatedAt: timestamps?.updatedAt ?? now
       }
@@ -415,12 +424,12 @@ export function buildYoutubeUploadingMarker(recording, nowIso = new Date().toISO
     grainRecordingId: recording.id,
     youtubeVideoId: '',
     youtubeUrl: '',
-    title: buildVideoTitle(recording, recording.part || 1),
+    title: buildVideoTitle(recording, positivePartShape(recording.part) ?? 1),
     grainTitle: stripMirrorTitleSuffix(recording.grainTitle || recording.title || ''),
-    part: recording.part || 1,
-    startDatetime: recording.startDatetime || '',
-    endDatetime: recording.endDatetime || '',
-    durationSeconds: recording.durationSeconds || 0,
+    part: positivePartShape(recording.part) ?? 1,
+    startDatetime: normalizeRecordingStartDatetime(recording.startDatetime),
+    endDatetime: normalizeRecordingStartDatetime(recording.endDatetime),
+    durationSeconds: durationShape(recording.durationSeconds),
     mediaType: recording.mediaType || 'video',
     status: 'uploading',
     providers: {
@@ -445,17 +454,17 @@ export function buildYoutubeUploadingMarker(recording, nowIso = new Date().toISO
 export function isCompleteMirror(doc) {
   if (!doc) return false;
   const nested = doc.providers?.youtube;
-  if (nested?.status === 'complete' && typeof nested.videoId === 'string' && nested.videoId.length > 0) return true;
-  if (nested?.status === 'complete' && typeof nested.url === 'string' && nested.url.length > 0) return true;
+  if (normStatusToken(nested?.status) === 'complete' && typeof nested.videoId === 'string' && nested.videoId.length > 0) return true;
+  if (normStatusToken(nested?.status) === 'complete' && typeof nested.url === 'string' && nested.url.length > 0) return true;
   return (
-    doc.status === 'complete' &&
+    normStatusToken(doc.status) === 'complete' &&
     typeof doc.youtubeVideoId === 'string' &&
     doc.youtubeVideoId.length > 0
   );
 }
 
 export function isIgnoredMirrorProvider(entry) {
-  return entry?.status === 'ignored';
+  return normStatusToken(entry?.status) === 'ignored';
 }
 
 function mirrorProviderHasArtifact(provider, entry, doc) {
@@ -502,13 +511,13 @@ export function buildNonstandardIgnoredMirrorUpdate({ recording, existing = null
     grainRecordingId: recording.id,
     title: existing?.title || recording.title || '',
     grainTitle: stripMirrorTitleSuffix(recording.grainTitle || recording.title || ''),
-    ...(Number.isInteger(recording.part) && recording.part >= 1
-      ? { part: recording.part }
-      : Number.isInteger(existing?.part) && existing.part >= 1
-        ? { part: existing.part }
+    ...(positivePartShape(recording.part) !== undefined
+      ? { part: positivePartShape(recording.part) }
+      : positivePartShape(existing?.part) !== undefined
+        ? { part: positivePartShape(existing.part) }
         : {}),
-    startDatetime: recording.startDatetime || existing?.startDatetime || '',
-    durationSeconds: recording.durationSeconds || existing?.durationSeconds || 0,
+    startDatetime: normalizeRecordingStartDatetime(recording.startDatetime) || normalizeRecordingStartDatetime(existing?.startDatetime),
+    durationSeconds: durationShape(recording.durationSeconds) || durationShape(existing?.durationSeconds),
     mediaType: recording.mediaType || existing?.mediaType || 'video',
     ...(youtubeHasArtifact
       ? {}
@@ -526,7 +535,7 @@ function nonstandardIgnoredAlreadyRecorded(existing) {
     if (!isIgnoredMirrorProvider(entry) || entry.reason !== 'nonstandard-title') return false;
   }
   return mirrorProviderHasArtifact('youtube', existing.providers?.youtube, existing) ||
-    existing.status === 'ignored';
+    normStatusToken(existing.status) === 'ignored';
 }
 
 /**
@@ -647,12 +656,14 @@ export function selectSeededRecordings(
 ) {
   const cutoffMs = nowMs - MIRROR_SEED_WINDOW_DAYS * 24 * 3600_000;
   const out = [];
+  const seenSeedIds = new Set();
   for (const entry of mirrorDocs || []) {
     const id = String(entry?.id || '').trim();
-    if (!id || alreadyQueuedIds.has(id)) continue;
+    // Team E1 2026-12-21: duplicate docs for one id queued twice.
+    if (!id || alreadyQueuedIds.has(id) || seenSeedIds.has(id)) continue;
     const data = entry?.data && typeof entry.data === 'object' ? entry.data : null;
     if (!data) continue;
-    const startMs = Date.parse(String(data.startDatetime || ''));
+    const startMs = parseRecordingStartMs(data.startDatetime, nowMs);
     // A removed doc with a YouTube/Dailymotion artifact re-enters
     // regardless of age: retraction deletes the provider video and
     // needs nothing from Grain, so the 30-day retention cutoff must
@@ -660,7 +671,7 @@ export function selectSeededRecordings(
     const removedWithYtDmArtifact =
       isRemovedMirrorDoc(data) &&
       Boolean(resolveYoutubeVideoIdFromMirror(data) || resolveDmVideoIdFromMirror(data));
-    if (!removedWithYtDmArtifact && (!Number.isFinite(startMs) || startMs < cutoffMs)) continue;
+    if (!removedWithYtDmArtifact && (!startMs || startMs < cutoffMs)) continue;
     if (isRemovedMirrorDoc(data)) {
       if (!hasMirrorProviderArtifact(data)) continue;
     } else if (
@@ -673,16 +684,17 @@ export function selectSeededRecordings(
       // title) on both providers — never re-seed or clog the queue.
       continue;
     }
-    const part = Number.isInteger(data.part) && data.part >= 1 ? data.part : undefined;
+    const part = positivePartShape(data.part); // Round33 string/Arabic part
+    seenSeedIds.add(id);
     out.push({
       id,
       // S7-7: prefer the stored raw Grain title; strip the decorated
       // suffix from legacy docs that only carry the decorated title.
       title: stripMirrorTitleSuffix(String(data.grainTitle || data.title || '')),
       grainTitle: stripMirrorTitleSuffix(String(data.grainTitle || data.title || '')),
-      endDatetime: String(data.endDatetime || '').trim(),
-      startDatetime: String(data.startDatetime || '').trim(),
-      durationSeconds: typeof data.durationSeconds === 'number' ? data.durationSeconds : 0,
+      endDatetime: normalizeRecordingStartDatetime(data.endDatetime, nowMs),
+      startDatetime: normalizeRecordingStartDatetime(data.startDatetime, nowMs),
+      durationSeconds: durationShape(data.durationSeconds), // Round33: string duration was 0 = defer forever
       mediaType:
         typeof data.mediaType === 'string' && data.mediaType ? data.mediaType : 'video',
       ...(part !== undefined ? { part } : {}),
@@ -749,11 +761,11 @@ export function partitionYoutubeUploadRequests(requestDocs, { ownerUid = OWNER_U
     if (!id || seen.has(id)) continue;
     const data = entry?.data && typeof entry.data === 'object' ? entry.data : null;
     if (!data) continue;
-    if (data.status !== 'pending' || data.provider !== 'youtube') continue;
+    if (normStatusToken(data.status) !== 'pending' || normStatusToken(data.provider) !== 'youtube') continue;
     if (data.ownerUid !== ownerUid) continue;
     if (String(data.grainRecordingId || '').trim() !== id) continue;
     seen.add(id);
-    const startMs = Date.parse(String(data.startDatetime || ''));
+    const startMs = parseRecordingStartMs(data.startDatetime, nowMs);
     // S8-52: a re-tap after a recorded failure refreshes requestedAt
     // past lastAttemptAt — that is a NEW request generation, so the
     // old attempt count must not instantly expire it. (The client
@@ -761,14 +773,15 @@ export function partitionYoutubeUploadRequests(requestDocs, { ownerUid = OWNER_U
     const requestedMs = timestampToMs(data.requestedAt);
     const lastAttemptMs = timestampToMs(data.lastAttemptAt);
     const attempts =
-      typeof data.attempts === 'number' &&
+      numShape(data.attempts) !== undefined &&
+      numShape(data.attempts) > 0 &&
       !(Number.isFinite(requestedMs) && Number.isFinite(lastAttemptMs) && requestedMs > lastAttemptMs)
-        ? data.attempts
-        : 0;
+        ? Math.floor(numShape(data.attempts))
+        : 0; // Round33: string/Arabic attempts reset = retry forever
     // S7-8: a request whose recording aged past Grain's 30-day
     // retention, or that genuinely failed MAX times, is terminal —
     // the runner marks it 'expired' so it stops poisoning every run.
-    if (Number.isFinite(startMs) && nowMs - startMs > MIRROR_SEED_WINDOW_DAYS * 24 * 3600_000) {
+    if (startMs && nowMs - startMs > MIRROR_SEED_WINDOW_DAYS * 24 * 3600_000) {
       expired.push({ id, reason: 'grain-retention-expired' });
       continue;
     }
@@ -780,9 +793,9 @@ export function partitionYoutubeUploadRequests(requestDocs, { ownerUid = OWNER_U
       id,
       title: stripMirrorTitleSuffix(String(data.grainTitle || data.title || '')),
       grainTitle: stripMirrorTitleSuffix(String(data.grainTitle || data.title || '')),
-      endDatetime: String(data.endDatetime || '').trim(),
-      startDatetime: String(data.startDatetime || '').trim(),
-      durationSeconds: typeof data.durationSeconds === 'number' ? data.durationSeconds : 0,
+      endDatetime: normalizeRecordingStartDatetime(data.endDatetime, nowMs),
+      startDatetime: normalizeRecordingStartDatetime(data.startDatetime, nowMs),
+      durationSeconds: durationShape(data.durationSeconds), // Round33: string duration was 0 = defer forever
       mediaType: 'video',
       attempts,
       requestedAtMs: timestampToMs(data.requestedAt)
@@ -794,7 +807,7 @@ export function partitionYoutubeUploadRequests(requestDocs, { ownerUid = OWNER_U
     const ra = Number.isFinite(a.requestedAtMs) ? a.requestedAtMs : Number.MAX_SAFE_INTEGER;
     const rb = Number.isFinite(b.requestedAtMs) ? b.requestedAtMs : Number.MAX_SAFE_INTEGER;
     if (ra !== rb) return ra - rb;
-    return Date.parse(a.startDatetime || '') - Date.parse(b.startDatetime || '');
+    return parseRecordingStartMs(a.startDatetime) - parseRecordingStartMs(b.startDatetime);
   });
   return { live, expired };
 }
@@ -834,10 +847,7 @@ export function applyYoutubeUploadRequests(withParts, requestedRecordings) {
   const merged = [...explicit, ...rest];
   return merged.map((rec) => ({
     ...rec,
-    part:
-      Number.isInteger(rec.part) && rec.part >= 1
-        ? rec.part
-        : detectPart(rec, findSiblings(rec, merged)),
+    part: positivePartShape(rec.part) ?? detectPart(rec, findSiblings(rec, merged)),
     groupName: rec.groupName || parseGroupNameFromTitle(rec.title)
   }));
 }
@@ -1576,7 +1586,7 @@ async function runYoutubeFlow({ db, FieldValue, token, withParts, budget, proces
       }
 
       let videoId = null;
-      if (mirror?.status === 'uploaded' && typeof mirror.youtubeVideoId === 'string' && mirror.youtubeVideoId) {
+      if (normStatusToken(mirror?.status) === 'uploaded' && typeof mirror.youtubeVideoId === 'string' && mirror.youtubeVideoId) {
         // Resume: video exists, no re-upload (protects the daily cap).
         const state = await checkVideoProcessingOnce(youtube, mirror.youtubeVideoId);
         if (state === 'processed') {
@@ -1608,7 +1618,7 @@ async function runYoutubeFlow({ db, FieldValue, token, withParts, budget, proces
           }
           rec.processingAttempts = failure.processingAttempts;
         }
-      } else if (mirror?.providers?.youtube?.status === 'uploaded' && typeof mirror.providers.youtube.videoId === 'string' && mirror.providers.youtube.videoId) {
+      } else if (normStatusToken(mirror?.providers?.youtube?.status) === 'uploaded' && typeof mirror.providers.youtube.videoId === 'string' && mirror.providers.youtube.videoId) {
         // Resume (nested doc v2 shape): same rule as the legacy flat shape.
         const state = await checkVideoProcessingOnce(youtube, mirror.providers.youtube.videoId);
         if (state === 'processed') {
@@ -1896,10 +1906,7 @@ async function main() {
         // A seeded recording keeps the part stored on its mirror doc
         // (computed at write time with sibling context); only a doc
         // without a stored part is re-detected against the merged queue.
-        part:
-          Number.isInteger(rec.part) && rec.part >= 1
-            ? rec.part
-            : detectPart(rec, findSiblings(rec, merged)),
+        part: positivePartShape(rec.part) ?? detectPart(rec, findSiblings(rec, merged)),
         groupName: rec.groupName || parseGroupNameFromTitle(rec.title)
       }));
       log(`Mirror-doc seed: ${seeded.length} recording(s) re-queued from mirror docs (older than 48h, incomplete or retracted-with-artifact)`);

@@ -27,6 +27,9 @@ async function startServer() {
     res.setHeader('X-Frame-Options', 'SAMEORIGIN');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    // Review23: only the app itself may use camera/mic (QR pairing,
+    // Boody voice/photo); everything else powerful stays off.
+    res.setHeader('Permissions-Policy', 'camera=(self), microphone=(self), geolocation=(), payment=(), usb=(), bluetooth=(), serial=()');
     if (isProduction) {
       res.setHeader('Strict-Transport-Security', 'max-age=63072000; includeSubDomains; preload');
       // Mirror of vercel.json CSP (review20: this copy had drifted —

@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 import { Group, GroupWeeklySession, ZoomMeetingRecord, ZoomMeetingHistory } from '../types';
 import { useApp } from '../context/AppContext';
-import { isApprovedSyncedZoomSession } from '../services/zoomSessionStandardizer';
+import { isApprovedSyncedZoomSession, isOfflineWeeklySession, normalizeModeToken } from '../services/zoomSessionStandardizer';
 import { isMeetGroup } from '../utils/groupPlatformUtils';
 import { normalizeTime } from '../utils/lessonUtils';
 import {
@@ -37,6 +37,18 @@ import {
   requestGoogleCalendarAccessToken,
   syncSessionsToGoogleCalendar
 } from '../services/calendarSyncService';
+
+// R32: raw .deleted hid live deleted:'false' sessions and let
+// isDeleted/deletedAt/archived variants render/reconcile as live.
+const flag32 = (v: unknown): boolean => v === true || v === 1
+  || (typeof v === 'string' && ['true', 'yes', 'on', 'y', '1', 'نعم'].includes(v.trim().toLowerCase()));
+const stamp32 = (v: unknown): boolean => (typeof v === 'number' && Number.isFinite(v) && v > 0)
+  || (typeof v === 'string' && v.trim() !== '' && !['0', 'false', 'null', 'no', 'لا'].includes(v.trim().toLowerCase()));
+const isGone32 = (x: any): boolean => !!x && (flag32(x.deleted) || flag32(x.isDeleted)
+  || stamp32(x.deletedAt) || stamp32(x.archivedAt)
+  || ['deleted', 'archived', 'محذوف', 'مؤرشف'].includes(typeof x.status === 'string' ? x.status.trim().toLowerCase() : '')
+  || flag32(x.archived) || flag32(x.isArchived));
+const trimId32 = (v: unknown): string => (typeof v === 'string' ? v.trim() : v == null ? '' : String(v).trim());
 
 interface GroupWeeklySessionsPanelProps {
   group: Group;
@@ -90,7 +102,7 @@ export const GroupWeeklySessionsPanel: React.FC<GroupWeeklySessionsPanelProps> =
   const groupSessions = useMemo(
     () =>
       (groupWeeklySessions || [])
-        .filter((s) => s && !s.deleted && s.groupId === group.id)
+        .filter((s) => s && !isGone32(s) && trimId32(s.groupId) === trimId32(group.id))
         .sort((a, b) => a.weekday - b.weekday || (normalizeTime(a.startTime) || a.startTime).localeCompare(normalizeTime(b.startTime) || b.startTime)),
     [groupWeeklySessions, group.id]
   );
@@ -98,7 +110,7 @@ export const GroupWeeklySessionsPanel: React.FC<GroupWeeklySessionsPanelProps> =
   const groupSessionsWithDeletedOrphans = useMemo(
     () =>
       (groupWeeklySessions || []).filter(
-        (s) => s && s.groupId === group.id && (!s.deleted || Boolean(s.googleCalendarEventId))
+        (s) => s && trimId32(s.groupId) === trimId32(group.id) && (!isGone32(s) || Boolean(s.googleCalendarEventId)) // R32: variant tombstone still enters calendar cleanup
       ),
     [groupWeeklySessions, group.id]
   );
@@ -106,12 +118,12 @@ export const GroupWeeklySessionsPanel: React.FC<GroupWeeklySessionsPanelProps> =
   const groupHistory = useMemo(
     () =>
       (zoomMeetingHistory || [])
-        .filter((h) => h && !h.deleted && h.groupId === group.id)
+        .filter((h) => h && !isGone32(h) && trimId32(h.groupId) === trimId32(group.id))
         .slice(0, 15),
     [zoomMeetingHistory, group.id]
   );
 
-  const isOfflineGroup = group.type !== 'online';
+  const isOfflineGroup = normalizeModeToken(group.type) !== 'online';
 
   useEffect(() => {
     setZoomMeta(loadZoomUiMeta());
@@ -148,7 +160,7 @@ export const GroupWeeklySessionsPanel: React.FC<GroupWeeklySessionsPanelProps> =
     [groupSessions, groupSessionsWithDeletedOrphans, calendarTargetSession, forceResyncAllCalendar]
   );
 
-  if (group.deleted || group.status === 'archived') {
+  if (isGone32(group)) { // R32 gone group = doesn't exist
     return null;
   }
 
@@ -215,6 +227,10 @@ export const GroupWeeklySessionsPanel: React.FC<GroupWeeklySessionsPanelProps> =
         history: zoomMeetingHistory,
         reason: 'Teacher selected existing Zoom meeting from group panel'
       });
+      if (!linked.ok) {
+        triggerToast(linked.error || _t('رابط الاجتماع غير صالح', 'Invalid Zoom meeting link'));
+        return;
+      }
       const persistRes = await applyZoomWorkspaceSnapshot({
         sessions: linked.sessions,
         records: linked.records,
@@ -248,7 +264,7 @@ export const GroupWeeklySessionsPanel: React.FC<GroupWeeklySessionsPanelProps> =
       return;
     }
     // Offline (in-person) sessions have no recording — never create or recover a Zoom meeting for them.
-    if (isOfflineGroup || session.sessionMode === 'offline') {
+    if (isOfflineGroup || isOfflineWeeklySession(session)) {
       triggerToast(_t('المجموعة دي أوفلاين (حضور) — مفيش اجتماع Zoom ليها.', 'This group is offline (in-person) — no Zoom meeting applies.', 'Diese Gruppe ist offline — kein Zoom-Meeting.'));
       return;
     }
@@ -771,7 +787,7 @@ export const GroupWeeklySessionsPanel: React.FC<GroupWeeklySessionsPanelProps> =
             const calSynced = Boolean(session.googleCalendarEventId && session.calendarSyncStatus === 'synced');
             const calNeedsUpdate = Boolean(session.googleCalendarEventId && session.calendarSyncStatus === 'needs_update');
 
-            const isOfflineSlot = isOfflineGroup || session.sessionMode === 'offline';
+            const isOfflineSlot = isOfflineGroup || isOfflineWeeklySession(session);
             const slotAddress = (session.locationAddress || group.address || '').trim();
 
             return (

@@ -58,7 +58,43 @@ import { CreateCertificateModal, buildOneTapCertificatePrefill } from './certifi
 import type { OneTapCertificatePrefill } from './certificates/CreateCertificateModal';
 import { shareCertificate } from '../utils/certificateExportUtils';
 import { inAppConfirm } from '../shared/inAppDialog';
-import { countStudentAttendanceForCertificate } from '../utils/certificateUtils';
+import { countStudentAttendanceForCertificate, pickLatestStudentCertificate } from '../utils/certificateUtils';
+
+// Review23 round21: variant stored tokens / flag spellings / boolean
+// money must read as canonical (boolean is not 1 EGP).
+const TOK35: Record<string, string> = { 'مدفوع': 'paid', 'معلق': 'pending', 'جزئي': 'partial', 'معفي': 'exempted', 'معفى': 'exempted', 'إعفاء': 'exemption', 'غير مدفوع': 'not_paid', 'مكتملة': 'completed', 'مكتمل': 'completed', 'ملغاة': 'cancelled', 'ملغية': 'cancelled', 'مجدولة': 'scheduled', 'جارية': 'in_progress', 'حاضر': 'present', 'غائب': 'absent', 'متأخر': 'late', 'أونلاين': 'online', 'اونلاين': 'online', 'حضوري': 'offline', 'محذوف': 'deleted', 'مؤرشف': 'archived', 'مصروف': 'expense', 'مصروفات': 'expense', 'دخل': 'income', 'تحويل': 'transfer', 'نقدي': 'cash', 'كاش': 'cash', 'بنك': 'bank', 'محفظة': 'wallet', 'استثمار': 'investment', 'شهري': 'monthly', 'أسبوعي': 'weekly', 'سنوي': 'yearly', 'يومي': 'daily', 'باقة': 'package', 'بالحصة': 'per_lesson', canceled: 'cancelled' };
+const normTok21 = (v: unknown): string => { const t = typeof v === 'string' ? v.trim().toLowerCase() : ''; return TOK35[t] || t; }; // R35 Arabic/synonym tokens
+const boolish21 = (v: unknown): boolean => v === true || v === 1
+  || (typeof v === 'string' && ['true', 'yes', 'on', 'y', '1', 'نعم'].includes(v.trim().toLowerCase()));
+const stamp21 = (v: unknown): boolean => (typeof v === 'number' && Number.isFinite(v) && v > 0)
+  || (typeof v === 'string' && v.trim() !== '' && !['0', 'false', 'null', 'no', 'لا'].includes(v.trim().toLowerCase()));
+// R32: ONE gone-row reading — raw/boolish .deleted alone hid live
+// deleted:'false' rows and let isDeleted/deletedAt/archivedAt/
+// Arabic-status tombstones bill, count and export.
+const isGone21 = (x: any): boolean => !!x && (boolish21(x.deleted) || boolish21(x.isDeleted)
+  || stamp21(x.deletedAt) || stamp21(x.archivedAt)
+  || ['deleted', 'archived', 'محذوف', 'مؤرشف'].includes(normTok21(x.status))
+  || boolish21(x.archived) || boolish21(x.isArchived));
+const isArchived21 = (x: any): boolean => !!x
+  && (['archived', 'مؤرشف'].includes(normTok21(x.status)) || boolish21(x.archived) || boolish21(x.isArchived) || stamp21(x.archivedAt));
+const isActive21 = (v: unknown): boolean =>
+  !(v === false || v === 0
+    || (typeof v === 'string' && ['false', 'no', 'off', 'n', '0'].includes(v.trim().toLowerCase())));
+const money21 = (v: unknown): number => {
+  // R32: Arabic-Indic/grouped/currency money is real; boolean is 0.
+  if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+  if (typeof v !== 'string') return 0;
+  const t = v.replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+    .replace(/٬/g, ',').replace(/٫/g, '.').replace(/[\s\u00a0\u202f]/g, '')
+    .replace(/(EGP|LE|جنيه|ج\.?م\.?)/gi, '');
+  if (!t) return 0;
+  const norm = /^[-+]?\d{1,3}(,\d{3})+(\.\d+)?$/.test(t) ? t.replace(/,/g, '')
+    : /^[-+]?\d+,\d{1,2}$/.test(t) ? t.replace(',', '.') : t.replace(/,/g, '');
+  const n = Number(norm);
+  return Number.isFinite(n) ? n : 0;
+};
+
 
 export { isLikelyFemaleStudent } from '../utils/genderUtils';
 export { resolveTaughtTodayTopic, resolveStudentReportAttendance, resolveReportHomework, resolvePreviousHomeworkStatusText } from '../utils/lessonUtils';
@@ -84,17 +120,18 @@ export function findArabicReportPreviousHomework(
   studentName: string | undefined
 ): string {
   const nameKey = (studentName || '').trim().toLowerCase();
+  const trimId21 = (v: unknown): string => (typeof v === 'string' ? v.trim() : v == null ? '' : String(v).trim());
   const candidates = (lessons || []).filter(l => {
-    if (!l || l.id === currentLesson.id) return false;
-    if (l.deleted) return false;
-    if (l.status === 'cancelled') return false;
+    if (!l || trimId21(l.id) === trimId21(currentLesson.id)) return false; // R32 padded dup id
+    if (isGone21(l)) return false; // R32
+    if (normTok21(l.status) === 'cancelled') return false;
     // Review21: a classmate's PRIVATE lesson shares the groupId — its
     // homework is not this student's previous homework.
-    const matchGroup = groupId && l.groupId === groupId && (!l.studentId || l.studentId === studentId);
-    const matchStudent = (studentId && (l.studentId === studentId || l.report?.studentAttendance?.[studentId] !== undefined)) ||
+    const matchGroup = groupId && trimId21(l.groupId) === trimId21(groupId) && (!trimId21(l.studentId) || trimId21(l.studentId) === trimId21(studentId));
+    const matchStudent = (studentId && (trimId21(l.studentId) === trimId21(studentId) || Object.keys(l.report?.studentAttendance || {}).some((k) => trimId21(k) === trimId21(studentId)))) ||
       // CrossB: name match only for legacy lessons with no studentId
       // — a same-named classmate's private lesson is not this child's.
-      (nameKey && l.studentName && l.studentName.trim().toLowerCase() === nameKey && (!l.studentId || l.studentId === studentId));
+      (nameKey && l.studentName && l.studentName.trim().toLowerCase() === nameKey && (!trimId21(l.studentId) || trimId21(l.studentId) === trimId21(studentId)));
     return Boolean(matchGroup || matchStudent);
   });
   if (candidates.length === 0) return '';
@@ -126,19 +163,23 @@ export function findArabicReportPreviousHomework(
   const currentDateMs = lessonDateMs(currentLesson);
   const isPriorLesson = (l: Lesson): boolean => {
     const lMs = lessonStartMs(l);
-    if (lMs !== null && currentMs !== null) return lMs <= currentMs;
+    // Team12: same start time is not "previous" (a parallel/duplicate
+    // lesson's homework was carried over as الواجب السابق).
+    if (lMs !== null && currentMs !== null) return lMs < currentMs;
     const lDateMs = lessonDateMs(l);
     if (lDateMs !== null && currentDateMs !== null) return lDateMs < currentDateMs;
     return false;
   };
-  const homeworkOf = (l: Lesson): string => (
-    l.report?.arabicHomeworkRequired ||
-    l.report?.homeworkDescription ||
-    l.report?.homeworkTitle ||
-    l.homeworkDescription ||
-    l.homeworkTitle ||
-    ''
-  ).trim();
+  const homeworkOf = (l: Lesson): string => {
+    const hwRaw = l.report?.arabicHomeworkRequired || l.report?.homeworkDescription
+      || l.report?.homeworkTitle || l.homeworkDescription || l.homeworkTitle || '';
+    const hw = (typeof hwRaw === 'string' ? hwRaw : '').trim(); // round21 junk-typed homework
+    // Team12: explicit "لا يوجد واجب" / "غير محدد" is not homework
+    // text — carrying it over printed "الواجب السابق كان: لا يوجد واجب".
+    const bare = hw.toLowerCase().replace(/[.!؟?،,؛;]+$/u, '').trim();
+    if (!hw || bare === 'غير محدد' || bare === 'لا يوجد واجب' || bare === 'لا يوجد' || bare === 'none' || bare === 'none assigned' || bare === 'keine hausaufgabe' || bare === 'keine') return '';
+    return hw;
+  };
 
   candidates.sort((a, b) => {
     const timeA = lessonStartMs(a);
@@ -146,7 +187,7 @@ export function findArabicReportPreviousHomework(
     if (timeA !== null && timeB !== null && timeA !== timeB) return timeB - timeA;
     if (timeA !== null && timeB === null) return -1;
     if (timeA === null && timeB !== null) return 1;
-    return (b.sessionNumber || 0) - (a.sessionNumber || 0);
+    return money21(b.sessionNumber) - money21(a.sessionNumber);
   });
 
   const earlier = candidates.find(l => isPriorLesson(l) && Boolean(homeworkOf(l)));
@@ -313,7 +354,7 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
   // Offline (in-person) lesson: lesson.type wins, group type is the
   // fallback for legacy lessons without a type (same rule as
   // aiMeetingExportService). Offline lessons have no recording.
-  const isOfflineLesson = lesson.type === 'offline' || (!lesson.type && associatedGroup?.type === 'offline');
+  const isOfflineLesson = normTok21(lesson.type) === 'offline' || (!lesson.type && normTok21(associatedGroup?.type) === 'offline');
 
   // Check if the lesson/group operates on a cycle package (not per-lesson / single session)
   // If the group has sessionCount > 1 (e.g. 4, 8, 12 sessions), it is strictly a cycle package!
@@ -337,9 +378,9 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
     // groupId, and the whole group became report tabs / group-send
     // recipients for a private lesson.
     if (lesson.studentId) {
-      return students.filter(s => !s.deleted && s.status !== 'archived' && s.id === lesson.studentId);
+      return students.filter(s => !isGone21(s) && !isArchived21(s) && s.id === lesson.studentId);
     }
-    return lesson.groupId ? students.filter(s => !s.deleted && s.status !== 'archived' && s.groupId === lesson.groupId) : [];
+    return lesson.groupId ? students.filter(s => !isGone21(s) && !isArchived21(s) && s.groupId === lesson.groupId) : [];
   }, [lesson.groupId, lesson.studentId, students]);
 
   // Scheduled students for this lesson based on alternating week schedule (or students who have explicit recorded attendance)
@@ -392,12 +433,11 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
   const [isSharingCertPdf, setIsSharingCertPdf] = useState(false);
   const [certCreatePrefill, setCertCreatePrefill] = useState<OneTapCertificatePrefill | null>(null);
 
-  const latestStudentCertificate = useMemo(() => {
-    if (!activeStudent?.id) return undefined;
-    const mine = (certificates || []).filter(c => c.studentId === activeStudent.id);
-    if (mine.length === 0) return undefined;
-    return [...mine].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))[0];
-  }, [certificates, activeStudent?.id]);
+  const latestStudentCertificate = useMemo(
+    // F2: deleted (tombstoned) certificates are never shared.
+    () => pickLatestStudentCertificate(certificates, activeStudent?.id),
+    [certificates, activeStudent?.id]
+  );
 
   // P2-2 (review 2026-12-02): the Award button shares the latest
   // certificate as-is — show its issue date in the button title, so an
@@ -423,7 +463,7 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
   // report said "no link" although his token + snapshot exist on the
   // server) — never say "no link" while a server doc exists. The loaded
   // docs win; the local map stays as the fallback.
-  const { tokens: portalTokenDocs } = useParentPortalTokens();
+  const { tokens: portalTokenDocs, docsLoaded: portalDocsLoaded, error: portalDocsError } = useParentPortalTokens();
   const portalTokensByStudent = useMemo(() => {
     // Review20 fix3 (army18 P2-2): family-first canonical pick, not
     // last-doc-wins over the unordered Firestore list.
@@ -442,14 +482,19 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
       // all resolve through here.
       const known = students.find(s => s.id === studentId)
         || (activeStudent?.id === studentId ? activeStudent : undefined);
-      if (known && (known.deleted || known.status === 'archived')) return null;
+      if (known && isGone21(known)) return null; // R32
       // Local-map fallback must return the TOKEN, not a built link — the
       // link builder below (and the send-time insert) wrap it as a token,
       // so returning a link double-wrapped it into a broken URL whenever
       // the server token docs had not loaded yet.
-      return portalTokensByStudent.get(studentId)?.token || getLocalParentPortalToken(studentId);
+      const serverToken = portalTokensByStudent.get(studentId)?.token;
+      if (serverToken) return serverToken;
+      // Team30 #11: local fallback only before docs load / on load
+      // failure — never over loaded server truth (revoked link).
+      if (portalDocsLoaded && !portalDocsError) return null;
+      return getLocalParentPortalToken(studentId);
     },
-    [portalTokensByStudent, students, activeStudent]
+    [portalTokensByStudent, students, activeStudent, portalDocsLoaded, portalDocsError]
   );
   const portalLinkForStudent = useCallback(
     (studentId: string): string | null => {
@@ -507,7 +552,7 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
     // Review20 pass2 #2: an archived student must never get a fresh
     // portal link from the report (archived = does not exist; the
     // archive sweep revoked their link on purpose).
-    if ((activeStudent as { status?: string }).status === 'archived' || activeStudent.deleted) {
+    if (isArchived21(activeStudent) || isGone21(activeStudent)) {
       setPortalLinkError(
         _t('الطالب مؤرشف — رابط البوابة متوقف ولا يمكن إنشاء رابط جديد له.', 'This student is archived — the portal link is stopped and no new link can be created.', 'Dieser Schüler ist archiviert – der Portal-Link ist gestoppt.')
       );
@@ -516,7 +561,7 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
     setIsCreatingPortalLink(true);
     setPortalLinkError(null);
     try {
-      await createParentPortalToken(activeStudent.id, { studentStatus: (activeStudent as { status?: string }).status });
+      await createParentPortalToken(activeStudent.id, { studentStatus: (activeStudent as { status?: string }).status, studentDeleted: isGone21(activeStudent), studentArchived: isArchived21(activeStudent) });
       // New link = no snapshot yet; publish so the parent sees data, not
       // an empty portal (createParentPortalToken also requests this —
       // the debounced pass collapses both into one).
@@ -603,6 +648,15 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
       setPreviousHomework(detectedPreviousHomework);
     }
   }, [detectedPreviousHomework]);
+  // Team12: switching the report student kept the PREVIOUS student's
+  // auto-filled previous-homework (only an empty field refilled).
+  const prevHwStudentRef = React.useRef<string | undefined>(activeStudent?.id);
+  useEffect(() => {
+    if (prevHwStudentRef.current !== activeStudent?.id) {
+      prevHwStudentRef.current = activeStudent?.id;
+      setPreviousHomework(detectedPreviousHomework || '');
+    }
+  }, [activeStudent?.id, detectedPreviousHomework]);
 
   const parentName = activeStudent?.parentName || lesson.quickParentName || activeStudent?.name || lesson.studentName || 'ولي الأمر المحترم';
   
@@ -861,7 +915,7 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
     const allList = lessons || [];
     const filtered = allList.filter((l) => {
       if (l.id === lesson.id) return true;
-      if (l.deleted || l.status === 'cancelled') return false; // CrossB: deleted/cancelled recordings are not candidates
+      if (isGone21(l) || normTok21(l.status) === 'cancelled') return false; // CrossB+R32: gone/cancelled recordings are not candidates
       // Review21: private lessons of classmates (same groupId) are not
       // candidates for this report's multi-lesson/recording pick.
       if (!l.studentId && !lesson.studentId && lesson.groupId && l.groupId === lesson.groupId) return true;
@@ -1389,7 +1443,7 @@ export const ArabicParentReportModal: React.FC<ArabicParentReportModalProps> = (
 
   const prevStudentOnlineResult = useMemo(() => {
     if (!prevOnlineHwInfo?.assignment || !activeStudent) return null;
-    if (prevOnlineHwInfo.status === 'unauthorized') return null;
+    if (normTok21(prevOnlineHwInfo.status) === 'unauthorized') return null;
     return resolveStudentPersonalOnlineHomeworkResult(
       prevOnlineHwInfo.assignment,
       syncedSubmissions,
@@ -1616,6 +1670,18 @@ ${topicBlock}${hwBlock}${prevHwBlock}${recordingSection}
   // Streamlined Student Report (اليوم والتاريخ + اللي اتشرح + الهومورك اللي جاي بس)
   const getStudentCleanReportText = () => {
     const taughtToday = taughtTodayInfo.text;
+    // Team12: the clean/student report omitted absence entirely —
+    // an absent student's parent read it as attended (same fix the
+    // queue streamlined template already got).
+    const cleanAtt = resolveStudentReportAttendance(
+      activeStudent?.id, lesson, localAttendance, localReport, isGroupLesson
+    );
+    const cleanAttLine = (lang: 'ar' | 'en' | 'de'): string =>
+      cleanAtt === 'absent'
+        ? lang === 'en' ? '❌ Absent from this session.' : lang === 'de' ? '❌ Abwesend in dieser Stunde.' : '❌ تنبيه: غياب عن الحصة.'
+        : cleanAtt === 'late'
+          ? lang === 'en' ? '⚠️ Arrived late.' : lang === 'de' ? '⚠️ Verspätet angekommen.' : '⚠️ ملاحظة: حضور متأخر.'
+          : '';
     const studentLang: 'ar' | 'en' | 'de' = reportLanguage === 'en' ? 'en' : reportLanguage === 'de' ? 'de' : 'ar';
     const nextHomework = formatCurrentHomeworkWithOnline(homeworkInfo.text, studentLang);
     const dayName = getLessonArabicDay(lesson.date, lesson.dayOfWeek);
@@ -1624,6 +1690,7 @@ ${topicBlock}${hwBlock}${prevHwBlock}${recordingSection}
     if (reportLanguage === 'en') {
       const parts: string[] = [];
       if (dateFormatted) parts.push(`📅 Date: ${dateFormatted}`);
+      if (cleanAttLine('en')) parts.push(cleanAttLine('en'));
       if (taughtToday) parts.push(`📖 Covered in Class:\n${taughtToday}`);
       if (nextHomework) parts.push(`📝 Next Homework:\n${nextHomework}`);
       // Clean style had no recording line — the parent report must carry
@@ -1643,6 +1710,7 @@ ${topicBlock}${hwBlock}${prevHwBlock}${recordingSection}
     if (reportLanguage === 'de') {
       const parts: string[] = [];
       if (dateFormatted) parts.push(`📅 Datum: ${dateFormatted}`);
+      if (cleanAttLine('de')) parts.push(cleanAttLine('de'));
       if (taughtToday) parts.push(`📖 Im Unterricht behandelt:\n${taughtToday}`);
       if (nextHomework) parts.push(`📝 Hausaufgabe:\n${nextHomework}`);
       const recordingSection = formatRecordingsByLang(
@@ -1667,6 +1735,7 @@ ${topicBlock}${hwBlock}${prevHwBlock}${recordingSection}
 
     const parts: string[] = [];
     if (dayDateLine) parts.push(dayDateLine);
+    if (cleanAttLine('ar')) parts.push(cleanAttLine('ar'));
     if (taughtToday) parts.push(`📖 اللي اتشرح:\n${taughtToday}`);
     if (nextHomework) parts.push(`📝 الهومورك الجاي:\n${nextHomework}`);
     const recordingSection = formatRecordingsByLang(
@@ -1743,7 +1812,7 @@ ${topicBlock}${hwBlock}${prevHwBlock}${recordingSection}
     const hwDone = activeStudentId 
       ? (localReport?.studentHomeworkDone?.[activeStudentId] ?? lesson.report?.studentHomeworkDone?.[activeStudentId]) 
       : (lesson.report?.studentHomeworkDone?.[lesson.studentId || ''] ?? lesson.report?.studentHomeworkDone?.['single']);
-    const hasHwStatus = !isAbsent && (hwDone === 'yes' || hwDone === 'no' || hwDone === 'none');
+    const hasHwStatus = !isAbsent && (normTok21(hwDone) === 'yes' || normTok21(hwDone) === 'no' || normTok21(hwDone) === 'none');
 
     const dictationGrade = activeStudentId 
       ? (localReport?.studentDictationGrade?.[activeStudentId] ?? lesson.report?.studentDictationGrade?.[activeStudentId]) 
@@ -1761,12 +1830,22 @@ ${topicBlock}${hwBlock}${prevHwBlock}${recordingSection}
     let hwCompletion: { done: number; total: number } | null = null;
     if (!isAbsent && activeStudentId) {
       const sid = activeStudentId;
+      // Team12: future/cancelled lessons with prefilled homework
+      // status counted in "last 10" — only lessons up to this one.
+      const seenHwLessonIds = new Set<string>();
       const sorted = (lessons || [])
         .filter(
-          (l) =>
-            !l.deleted &&
-            l.report &&
-            (l.groupId === lesson.groupId || l.studentId === sid)
+          (l) => {
+            if (!l || isGone21(l) || normTok21(l.status) === 'cancelled' || !l.report) return false; // R32
+            if (!(l.groupId === lesson.groupId || l.studentId === sid)) return false;
+            if (l.id && l.id !== lesson.id) {
+              if (seenHwLessonIds.has(l.id)) return false;
+              seenHwLessonIds.add(l.id);
+            }
+            const lk = `${l.date || ''}T${(l.time || '00:00').split('-')[0]}`;
+            const ck = `${lesson.date || ''}T${(lesson.time || '00:00').split('-')[0]}`;
+            return lk <= ck;
+          }
         )
         .sort((a, b) => {
           const ka = `${a.date || ''}T${a.time || '00:00'}`;
@@ -1872,7 +1951,8 @@ ${topicBlock}${hwBlock}${prevHwBlock}${recordingSection}
 
     // ENGLISH REPORT FORMULA
     if (reportLanguage === 'en') {
-      const attendanceStr = isAbsent ? '❌ Absent' : isLate ? '⚠️ Late' : '✅ Present';
+      // Team12: unrecorded attendance printed as Present.
+      const attendanceStr = isAbsent ? '❌ Absent' : isLate ? '⚠️ Late' : resolvedAtt === 'present' ? '✅ Present' : '';
       const hwStr = resolvePreviousHomeworkStatusText(hwDone, 'en');
       const greeting = getTimeBasedGreeting('en');
       const enTimeFormatted = formatReportTime(lesson.time, 'en');
@@ -1881,10 +1961,10 @@ ${topicBlock}${hwBlock}${prevHwBlock}${recordingSection}
       const cyclePart = hasCycle ? `🔢 Session: Session ${currentSessionNumber} of ${totalCycleSessions}` : '';
       const headerText = [greeting, `📊 Session Report for: *${studentDisplayName}* 🇩🇪`, datePart, timePart, cyclePart].filter(Boolean).join('\n');
       
-      let body = `${headerText}\n\n• Attendance: ${attendanceStr}`;
+      let body = attendanceStr ? `${headerText}\n\n• Attendance: ${attendanceStr}` : headerText;
       if (!isAbsent) {
         if (hasHwStatus) {
-          if (hwDone === 'none') {
+          if (normTok21(hwDone) === 'none') {
             body += `\n• Previous Homework: None assigned`;
           } else {
             const prevHwEn = previousHomework.trim() ? `${previousHomework.trim()} (${hwStr})` : hwStr;
@@ -1913,7 +1993,7 @@ ${topicBlock}${hwBlock}${prevHwBlock}${recordingSection}
 
     // GERMAN REPORT FORMULA
     if (reportLanguage === 'de') {
-      const attendanceStr = isAbsent ? '❌ Abwesend' : isLate ? '⚠️ Verspätet' : '✅ Anwesend';
+      const attendanceStr = isAbsent ? '❌ Abwesend' : isLate ? '⚠️ Verspätet' : resolvedAtt === 'present' ? '✅ Anwesend' : '';
       const hwStr = resolvePreviousHomeworkStatusText(hwDone, 'de');
       const greeting = getTimeBasedGreeting('de');
       const deTimeFormatted = formatReportTime(lesson.time, 'de');
@@ -1922,10 +2002,10 @@ ${topicBlock}${hwBlock}${prevHwBlock}${recordingSection}
       const cyclePart = hasCycle ? `🔢 Unterrichtsstunde: Sitzung ${currentSessionNumber} von ${totalCycleSessions}` : '';
       const headerText = [greeting, `📊 Unterrichtsbericht für: *${studentDisplayName}* 🇩🇪`, datePart, timePart, cyclePart].filter(Boolean).join('\n');
 
-      let body = `${headerText}\n\n• Anwesenheit: ${attendanceStr}`;
+      let body = attendanceStr ? `${headerText}\n\n• Anwesenheit: ${attendanceStr}` : headerText;
       if (!isAbsent) {
         if (hasHwStatus) {
-          if (hwDone === 'none') {
+          if (normTok21(hwDone) === 'none') {
             body += `\n• Vorherige Hausaufgabe: Keine Hausaufgabe`;
           } else {
             const prevHwDe = previousHomework.trim() ? `${previousHomework.trim()} (${hwStr})` : hwStr;
@@ -2017,7 +2097,7 @@ ${selectedOutro}`;
 
       let prevHwSection = '';
       if (hasHwStatus || personalOnlinePrevLines.length > 0) {
-        if (hwDone === 'none' && personalOnlinePrevLines.length === 0) {
+        if (normTok21(hwDone) === 'none' && personalOnlinePrevLines.length === 0) {
           prevHwSection = `\n\n📋 الواجب السابق:\n• لا يوجد واجب سابق`;
         } else {
           const manualPart = hasHwStatus
@@ -2072,7 +2152,7 @@ ${dayDateLine} ${timeLine ? `• ${timeLine}` : ''}
 
       const evalLines: string[] = [];
       if (hasHwStatus) {
-        if (hwDone === 'none') {
+        if (normTok21(hwDone) === 'none') {
           evalLines.push(`• الواجب السابق: لا يوجد`);
         } else {
           const prevHwConcise = previousHomework.trim()
@@ -2150,7 +2230,7 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
 
     let prevHwSection = '';
     if (hasHwStatus || personalOnlinePrevLines.length > 0) {
-      if (hwDone === 'none' && personalOnlinePrevLines.length === 0) {
+      if (normTok21(hwDone) === 'none' && personalOnlinePrevLines.length === 0) {
         prevHwSection = `\n\n📋 الواجب السابق:\n• لا يوجد واجب سابق`;
       } else {
         const manualPart = hasHwStatus
@@ -3095,22 +3175,22 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
                     className={`w-3 h-3 rounded-full shrink-0 ${
                       prevStudentOnlineResult.wasAbsent
                         ? 'bg-slate-300 dark:bg-slate-600'
-                        : prevStudentOnlineResult.status === 'completed'
+                        : normTok21(prevStudentOnlineResult.status) === 'completed'
                         ? 'bg-emerald-500 shadow-[0_0_0_3px_rgba(16,185,129,0.2)]'
-                        : prevStudentOnlineResult.status === 'in_progress'
+                        : normTok21(prevStudentOnlineResult.status) === 'in_progress'
                         ? 'bg-amber-500 shadow-[0_0_0_3px_rgba(245,158,11,0.2)]'
                         : 'bg-red-500 shadow-[0_0_0_3px_rgba(239,68,68,0.2)]'
                     }`}
                     title={
                       prevStudentOnlineResult.wasAbsent
                         ? _t('كان غائباً عن الحصة السابقة', 'Absent in previous lesson', 'Abwesend')
-                        : prevStudentOnlineResult.status === 'completed'
+                        : normTok21(prevStudentOnlineResult.status) === 'completed'
                         ? _t(
                             `تم الحل (${prevStudentOnlineResult.bestAccuracy}%) • ${prevStudentOnlineResult.attemptsCount} محاولة`,
                             `Solved (${prevStudentOnlineResult.bestAccuracy}%) • ${prevStudentOnlineResult.attemptsCount} attempt(s)`,
                             `Erledigt (${prevStudentOnlineResult.bestAccuracy}%)`
                           )
-                        : prevStudentOnlineResult.status === 'in_progress'
+                        : normTok21(prevStudentOnlineResult.status) === 'in_progress'
                         ? _t('بدأ الحل ولم يكمله بعد', 'In progress', 'Begonnen')
                         : _t('لم يحل الواجب بعد', 'Not solved yet', 'Noch nicht erledigt')
                     }
@@ -3607,7 +3687,7 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
                 wa.me URL at send time. This row shows what will actually
                 happen, so the teacher can verify it before sending. */}
             {activeTab === 'individual' ? (
-              (activeStudent?.deleted || activeStudent?.status === 'archived') ? (
+              (isGone21(activeStudent)) ? (
                 <div className="mt-2 bg-amber-50 dark:bg-amber-950/40 border border-amber-400/60 rounded-xl px-2.5 py-2">
                   <p className="text-[11px] font-bold text-amber-800 dark:text-amber-200">
                     {_t('الطالب مؤرشف — رابط متابعة ولي الأمر ملغى ولن يُضاف للتقرير.', 'This student is archived — the parent portal link is revoked and will not be added to the report.', 'Dieser Schüler ist archiviert — der Elternportal-Link ist widerrufen und wird dem Bericht nicht angehängt.')}
@@ -3637,7 +3717,7 @@ ${topicBlock}${hwBlock}${recordingSection}${evalSection}${perfSection}${cleanStu
                   </p>
                   <button
                     type="button"
-                    disabled={(activeStudent as { status?: string } | undefined)?.status === 'archived'}
+                    disabled={isArchived21(activeStudent)}
                     aria-disabled={isCreatingPortalLink}
                     onClick={(e) => {
                       e.stopPropagation();

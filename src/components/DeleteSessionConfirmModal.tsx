@@ -4,6 +4,34 @@ import { Lesson } from '../types';
 import { Trash2, AlertTriangle, CalendarX, FastForward, X, Check, ShieldAlert } from 'lucide-react';
 import { formatTimeDisplay } from '../utils/timeUtils';
 
+
+// R23R25: variant stored tokens/money — ' Completed ' and a ' Paid '
+// entry with grouped/Arabic-digit money were deletable alone
+// (orphaning the payment record), while boolean amountPaid invented
+// 1 EGP and blocked deleting a never-paid lesson. Boolean/missing
+// money is 0, never paid.
+const TOK35: Record<string, string> = { 'مدفوع': 'paid', 'معلق': 'pending', 'جزئي': 'partial', 'معفي': 'exempted', 'معفى': 'exempted', 'إعفاء': 'exemption', 'غير مدفوع': 'not_paid', 'مكتملة': 'completed', 'مكتمل': 'completed', 'ملغاة': 'cancelled', 'ملغية': 'cancelled', 'مجدولة': 'scheduled', 'جارية': 'in_progress', 'حاضر': 'present', 'غائب': 'absent', 'متأخر': 'late', 'أونلاين': 'online', 'اونلاين': 'online', 'حضوري': 'offline', 'محذوف': 'deleted', 'مؤرشف': 'archived', 'مصروف': 'expense', 'مصروفات': 'expense', 'دخل': 'income', 'تحويل': 'transfer', 'نقدي': 'cash', 'كاش': 'cash', 'بنك': 'bank', 'محفظة': 'wallet', 'استثمار': 'investment', 'شهري': 'monthly', 'أسبوعي': 'weekly', 'سنوي': 'yearly', 'يومي': 'daily', 'باقة': 'package', 'بالحصة': 'per_lesson', canceled: 'cancelled' };
+const normTok25 = (v: unknown): string => { const t = typeof v === 'string' ? v.trim().toLowerCase() : ''; return TOK35[t] || t; }; // R35 Arabic/synonym tokens
+const money25 = (v: unknown): number => {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+  if (typeof v !== 'string') return 0;
+  const latin = v.replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[\u06F0-\u06F9]/g, (d) => String(d.charCodeAt(0) - 0x06F0))
+    .replace(/,/g, '').trim();
+  const n = Number(latin);
+  return latin && Number.isFinite(n) ? n : 0;
+};
+export function isPaidOrCompletedLesson(lesson: any): boolean {
+  if (!lesson) return false;
+  if (normTok25(lesson.status) === 'completed') return true;
+  if (money25(lesson.amountPaid) > 0) return true;
+  const entries = lesson.studentPayments && typeof lesson.studentPayments === 'object'
+    ? Object.values(lesson.studentPayments) : [];
+  return entries.some((e: any) => e && typeof e === 'object'
+    && (normTok25(e.paymentStatus) === 'paid' || normTok25(e.status) === 'paid')
+    && money25(e.amountPaid ?? e.amount) > 0);
+}
+
 interface DeleteSessionConfirmModalProps {
   lesson: Lesson;
   onClose: () => void;
@@ -25,11 +53,7 @@ export const DeleteSessionConfirmModal: React.FC<DeleteSessionConfirmModalProps>
 
   // S7-5: paid/completed lessons are never deleted (their money lives in
   // payment records + Finance); cancel reverses payment instead.
-  const isPaidOrCompleted = lesson.status === 'completed'
-    || (Number(lesson.amountPaid) || 0) > 0
-    || Object.values(lesson.studentPayments || {}).some((e: any) =>
-      e && (e.paymentStatus === 'paid' || e.status === 'paid')
-      && (Number(e.amountPaid ?? e.amount ?? 0) || 0) > 0);
+  const isPaidOrCompleted = isPaidOrCompletedLesson(lesson);
 
   const handleConfirm = async () => {
     if (!selectedOption) return;

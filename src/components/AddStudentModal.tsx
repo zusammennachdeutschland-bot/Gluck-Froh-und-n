@@ -10,6 +10,7 @@ import { isWhatsAppUsername, cleanWhatsAppUsername } from '../utils/phoneUtils';
 import { isLikelyFemaleStudent } from '../utils/genderUtils';
 import { transliterateArabicNameToEnglish, ensureTwoPartName } from '../utils/nameUtils';
 import { normalizeEgyptianPhone, isPlausiblePhoneNumber } from '../utils/contactsStandardizer';
+import { findDuplicateNameInGroup, isStrictWhatsAppUsernameInput } from '../utils/studentGroupGuards';
 
 interface AddStudentModalProps {
   onClose: () => void;
@@ -94,16 +95,68 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
     setStudentContactType('phone');
     setNotes('');
     setPaymentDueTiming(DEFAULT_PAYMENT_DUE_TIMING);
+    // Round-4: "clear everything and start over" also resets the
+    // group/grade/rhythm the draft (or a manual pick) had set, and
+    // the stale form error — they used to survive the clear, so the
+    // "fresh" form silently targeted the cleared draft's group.
+    setGroupId(initialSelectableGroup?.id || '');
+    setGrade(initialSelectableGroup?.grade || resolveDefaultGrade(groups, profile.defaultGrade));
+    setScheduleRecurrence(
+      initialSelectableGroup?.scheduleRecurrence && initialSelectableGroup.scheduleRecurrence !== 'weekly'
+        ? initialSelectableGroup.scheduleRecurrence
+        : 'weekly'
+    );
+    setFormError(null);
+    // Round-3: clearing before the async draft load lands must win —
+    // loadDraft may already hold the stored draft and would re-apply
+    // it over the cleared form.
+    draftTouchedRef.current = true;
     await storage.removeItem('dl_draft_add_student');
   };
+
+  // Draft load/save coordination: typing before the async draft load
+  // lands must not be overwritten by it, and clearing every field
+  // must clear the stored draft too (it used to resurrect on reopen).
+  const draftLoadedRef = useRef(false);
+  const draftTouchedRef = useRef(false);
+  // Round-3: first-render values of the non-text fields, so a change
+  // to ONLY gender/group/grade/timing before the draft loads also
+  // counts as touched (it used to be overwritten by the draft).
+  const initialDraftFieldsRef = useRef({ groupId, grade, scheduleRecurrence });
+  const [draftReady, setDraftReady] = useState(false);
 
   // Load draft on mount
   useEffect(() => {
     async function loadDraft() {
-      const draft = await storage.getItem<any>('dl_draft_add_student');
-      if (draft) {
+      let draft: any = null;
+      try {
+        draft = await storage.getItem<any>('dl_draft_add_student');
+      } catch {
+        draft = null; // unreadable draft: start fresh, saving still works
+      }
+      draftLoadedRef.current = true;
+      setDraftReady(true);
+      if (draft && !draftTouchedRef.current) {
         if (draft.name) setName(draft.name);
-        if (draft.certificateName) setCertificateName(draft.certificateName);
+        // Gender rides the draft (manual pick included); a legacy
+        // draft without it re-derives from the name like typing does
+        // — a girl's draft used to reopen as 'male'.
+        if (draft.gender === 'male' || draft.gender === 'female') {
+          setGender(draft.gender);
+          setHasManualGender(draft.hasManualGender === true);
+        } else if (draft.name) {
+          setGender(isLikelyFemaleStudent(draft.name) ? 'female' : 'male');
+        }
+        if (draft.certificateName) {
+          setCertificateName(draft.certificateName);
+          // Discovery A3: a restored AUTO suggestion must stay
+          // auto — without this, editing the Arabic name after
+          // reopening left the certificate name stale (old name).
+          // A manual correction (≠ transliteration) stays manual.
+          if (draft.name && draft.certificateName === transliterateArabicNameToEnglish(draft.name)) {
+            lastAutoCertNameRef.current = draft.certificateName;
+          }
+        }
         // S8-158: the group this modal was opened for wins over a stale
         // draft's group; also ignore a draft group that no longer exists.
         if (!initialGroupId && draft.groupId && isSelectableGroup(groups.find(g => g.id === draft.groupId))) setGroupId(draft.groupId);
@@ -134,23 +187,57 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
 
   // Save draft on state changes
   useEffect(() => {
+    // Round-2: never write before the stored draft has loaded —
+    // typing one character first used to overwrite the stored draft
+    // with defaults for every other field (parent phone, group,
+    // gender…) before loadDraft even read it. draftReady in deps
+    // re-runs this once loading lands, persisting what was typed
+    // (or clearing a draft the teacher already erased by hand).
+    if (!draftLoadedRef.current) {
+      const init = initialDraftFieldsRef.current;
+      if (
+        name || certificateName || parentName || parentPhone || studentPhone || notes ||
+        gender !== 'male' || hasManualGender || parentRelation !== 'mother' ||
+        parentContactType !== 'phone' || studentContactType !== 'phone' ||
+        paymentDueTiming !== DEFAULT_PAYMENT_DUE_TIMING ||
+        groupId !== init.groupId || grade !== init.grade ||
+        scheduleRecurrence !== init.scheduleRecurrence
+      ) {
+        draftTouchedRef.current = true;
+      }
+      return;
+    }
     if (name || certificateName || parentName || parentPhone || studentPhone || notes) {
       storage.setItem('dl_draft_add_student', {
-        name, certificateName, groupId, scheduleRecurrence, paymentDueTiming, grade, parentName, parentRelation, parentContactType, parentPhone, studentContactType, studentPhone, notes
+        name, certificateName, gender, hasManualGender, groupId, scheduleRecurrence, paymentDueTiming, grade, parentName, parentRelation, parentContactType, parentPhone, studentContactType, studentPhone, notes
       });
+    } else {
+      // Every field cleared by hand — the stored draft goes too, or
+      // reopening resurrects what the teacher just erased. (Guarded
+      // by draftLoadedRef so the empty first render cannot delete a
+      // draft that has not loaded yet.)
+      void storage.removeItem('dl_draft_add_student');
     }
-  }, [name, certificateName, groupId, scheduleRecurrence, paymentDueTiming, grade, parentName, parentRelation, parentContactType, parentPhone, studentContactType, studentPhone, notes]);
+  }, [draftReady, name, certificateName, gender, hasManualGender, groupId, scheduleRecurrence, paymentDueTiming, grade, parentName, parentRelation, parentContactType, parentPhone, studentContactType, studentPhone, notes]);
 
+  // Discovery A3: the username auto-switch was one-way — typing a
+  // username, clearing it and typing a real mobile left the toggle on
+  // 'username' and the number saved as "@01…" (a fake username, every
+  // WhatsApp send broken). A plausible mobile switches back to phone.
   const handleParentPhoneChange = (val: string) => {
     setParentPhone(val);
-    if (val.startsWith('@') || (val.length > 2 && /[a-zA-Z]/.test(val))) {
+    if (isPlausiblePhoneNumber(val)) {
+      setParentContactType('phone');
+    } else if (val.startsWith('@') || (val.length > 2 && /[a-zA-Z]/.test(val))) {
       setParentContactType('username');
     }
   };
 
   const handleStudentPhoneChange = (val: string) => {
     setStudentPhone(val);
-    if (val.startsWith('@') || (val.length > 2 && /[a-zA-Z]/.test(val))) {
+    if (isPlausiblePhoneNumber(val)) {
+      setStudentContactType('phone');
+    } else if (val.startsWith('@') || (val.length > 2 && /[a-zA-Z]/.test(val))) {
       setStudentContactType('username');
     }
   };
@@ -177,8 +264,10 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
       ));
       return;
     }
-    const normalizedName = (name || '').trim().toLowerCase();
-    const isDuplicate = students.some(s => !s.deleted && s.status !== 'archived' && (s.groupId || '') === (groupId || '') && (s.name || '').trim().toLowerCase() === normalizedName); // S8-80 + Review21: archived = doesn't exist, never blocks
+    // S8-80 + Review21: archived = doesn't exist, never blocks.
+    // Discovery A3: shared guard — Arabic respellings / double spaces
+    // of the same full name in this group are duplicates too.
+    const isDuplicate = !!findDuplicateNameInGroup(students, name, groupId || '');
     if (isDuplicate) {
       setFormError(_t(
         'يوجد طالب بنفس الاسم بالفعل! لا يمكن إضافة اسم مكرر.',
@@ -189,14 +278,20 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
     }
     // Review21: real mobile or real username only — "@" alone and
     // "123" used to save as the parent's contact.
-    const parentIsUserCheck = parentContactType === 'username' || isWhatsAppUsername(parentPhone);
-    if (parentIsUserCheck ? !cleanWhatsAppUsername(parentPhone) : !isPlausiblePhoneNumber(parentPhone)) {
+    // Discovery A3: a plausible mobile is a PHONE even if the toggle
+    // is stale on 'username' (never saved as "@01…"), and a username
+    // must be valid exactly as typed — never silently cleaned into a
+    // different username.
+    const parentIsUserCheck = !isPlausiblePhoneNumber(parentPhone)
+      && (parentContactType === 'username' || isWhatsAppUsername(parentPhone));
+    if (parentIsUserCheck ? !isStrictWhatsAppUsernameInput(parentPhone) : !isPlausiblePhoneNumber(parentPhone)) {
       setFormError(_t('رقم هاتف ولي الأمر غير صالح — اكتب رقم موبايل صحيح أو يوزر نيم.', 'Parent phone is invalid — enter a real mobile number or username.', 'Ungültige Eltern-Telefonnummer.'));
       return;
     }
     if (studentPhone.trim()) {
-      const studentIsUserCheck = studentContactType === 'username' || isWhatsAppUsername(studentPhone);
-      if (studentIsUserCheck ? !cleanWhatsAppUsername(studentPhone) : !isPlausiblePhoneNumber(studentPhone)) {
+      const studentIsUserCheck = !isPlausiblePhoneNumber(studentPhone)
+        && (studentContactType === 'username' || isWhatsAppUsername(studentPhone));
+      if (studentIsUserCheck ? !isStrictWhatsAppUsernameInput(studentPhone) : !isPlausiblePhoneNumber(studentPhone)) {
         setFormError(_t('رقم هاتف الطالب غير صالح.', 'Student phone is invalid.', 'Ungültige Schüler-Telefonnummer.'));
         return;
       }
@@ -205,12 +300,13 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, initi
     submittingRef.current = true;
     setFormError(null);
 
-    const isParentUser = parentContactType === 'username' || isWhatsAppUsername(parentPhone);
+    const isParentUser = parentIsUserCheck;
     const cleanParentUser = cleanWhatsAppUsername(parentPhone);
     const finalParentPhone = isParentUser ? `@${cleanParentUser}` : normalizeEgyptianPhone(parentPhone);
 
     const hasStudentVal = !!studentPhone.trim();
-    const isStudentUser = hasStudentVal && (studentContactType === 'username' || isWhatsAppUsername(studentPhone));
+    const isStudentUser = hasStudentVal && !isPlausiblePhoneNumber(studentPhone)
+      && (studentContactType === 'username' || isWhatsAppUsername(studentPhone));
     const cleanStudentUser = hasStudentVal ? cleanWhatsAppUsername(studentPhone) : '';
     const finalStudentPhone = hasStudentVal ? (isStudentUser ? `@${cleanStudentUser}` : normalizeEgyptianPhone(studentPhone)) : '';
 

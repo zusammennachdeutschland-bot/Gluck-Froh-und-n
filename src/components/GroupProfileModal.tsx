@@ -14,7 +14,8 @@ import { LessonReminderModal } from './LessonReminderModal';
 import { GroupForm, GroupFormData } from './GroupForm';
 import { AddStudentModal } from './AddStudentModal';
 import { StudentProfileModal } from './StudentProfileModal';
-import { getGroupCycleInfo, isGroupPerLesson, getLessonSessionNumber, compareLessonsChronologically, computeStartingSessionNumberForTargetLesson } from '../utils/lessonUtils';
+import { getGroupCycleInfo, isGroupPerLesson, getLessonSessionNumber, computeStartingSessionNumberForTargetLesson, normalizeTime } from '../utils/lessonUtils';
+import { normalizeDateToISO, parseHumanNumber } from '../utils/timeUtils';
 import { buildWhatsAppUrl, whatsAppLinkTarget, openWhatsAppUrl, buildWhatsAppGroupUrl, copyTextThenOpenWhatsApp, isWhatsAppUsername, cleanWhatsAppUsername } from '../utils/phoneUtils';
 import { resolveGroupInviteLink } from '../utils/reportCardShare';
 import { isLikelyFemaleStudent } from '../utils/genderUtils';
@@ -23,6 +24,95 @@ import { GroupWeeklySessionsPanel } from './GroupWeeklySessionsPanel';
 import { inAppConfirm, inAppToast } from '../shared/inAppDialog';
 import { normalizeEgyptianPhone, isPlausiblePhoneNumber } from '../utils/contactsStandardizer';
 import { useLocalToast } from '../shared/useLocalToast';
+
+// Review23 round26: stored tokens arrive padded/capitalised and
+// deleted/archived have several spellings — group-profile reads go
+// through these so a variant equals canonical and archived/deleted
+// = doesn't exist.
+const TOK35: Record<string, string> = { 'مدفوع': 'paid', 'معلق': 'pending', 'جزئي': 'partial', 'معفي': 'exempted', 'معفى': 'exempted', 'إعفاء': 'exemption', 'مكتملة': 'completed', 'ملغاة': 'cancelled', 'ملغية': 'cancelled', 'مجدولة': 'scheduled', 'جارية': 'in_progress', 'حاضر': 'present', 'غائب': 'absent', 'متأخر': 'late', 'أونلاين': 'online', 'اونلاين': 'online', 'حضوري': 'offline', 'محذوف': 'deleted', 'مؤرشف': 'archived', canceled: 'cancelled' };
+const normTok26 = (v: unknown): string => { const t = typeof v === 'string' ? v.trim().toLowerCase() : ''; return TOK35[t] || t; }; // R35 Arabic/synonym tokens
+// R32: 'on'/'y'/'1'/نعم flags + archivedAt/Arabic-status tombstones.
+const flag26 = (v: unknown): boolean => v === true || v === 1 || ['true', 'yes', 'on', 'y', '1', 'نعم'].includes(normTok26(v));
+const trimId26 = (v: unknown): string => (typeof v === 'string' ? v.trim() : v == null ? '' : String(v).trim());
+const text26 = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
+const isGone26 = (e: any): boolean => Boolean(e) && (
+  flag26(e.deleted) || flag26(e.isDeleted)
+  || (typeof e.deletedAt === 'string' && e.deletedAt.trim() !== '' && !['false', 'no', '0'].includes(normTok26(e.deletedAt)))
+  || (typeof e.deletedAt === 'number' && e.deletedAt > 0)
+  || ['deleted', 'archived', 'محذوف', 'مؤرشف'].includes(normTok26(e.status))
+  || (typeof e.archivedAt === 'string' && e.archivedAt.trim() !== '' && !['false', 'no', '0'].includes(normTok26(e.archivedAt)))
+  || (typeof e.archivedAt === 'number' && e.archivedAt > 0)
+  || flag26(e.archived) || flag26(e.isArchived));
+const isLive26 = (e: any): boolean => Boolean(e) && !isGone26(e);
+export const groupProfileRecordedPrice = (v: unknown): number => {
+  const n = parseHumanNumber(v);
+  return Number.isFinite(n) ? Math.max(0, n) : 0;
+};
+const dedupe26 = <T,>(rows: T[]): T[] => {
+  const seen = new Set<string>(); const out: T[] = [];
+  for (const r of rows || []) {
+    const id = trimId26((r as any)?.id);
+    if (id) { if (seen.has(id)) continue; seen.add(id); }
+    out.push(r);
+  }
+  return out;
+};
+const chrono26 = (a: any, b: any): number => {
+  const ka = `${normalizeDateToISO(text26(a?.date)) || text26(a?.date)}T${normalizeTime(text26(a?.time)) || '00:00'}`;
+  const kb = `${normalizeDateToISO(text26(b?.date)) || text26(b?.date)}T${normalizeTime(text26(b?.time)) || '00:00'}`;
+  return ka.localeCompare(kb) || trimId26(a?.id).localeCompare(trimId26(b?.id));
+};
+
+export function selectGroupProfileMembers(students: any[], groupId: unknown): any[] {
+  return dedupe26((students || []).filter(s =>
+    isLive26(s) && trimId26(s.groupId) === trimId26(groupId)));
+}
+
+export function selectAvailableExistingStudents(students: any[], groupId: unknown): any[] {
+  return dedupe26((students || []).filter(s =>
+    isLive26(s) && trimId26(s.groupId) !== trimId26(groupId)));
+}
+
+export function groupHasLiveStudentNamed(students: any[], groupId: unknown, name: unknown): boolean {
+  const want = normTok26(name);
+  return Boolean(want) && selectGroupProfileMembers(students, groupId)
+    .some(s => normTok26(s.name) === want);
+}
+
+export function selectGroupProfileLessons(lessons: any[], groupId: unknown): any[] {
+  // CrossB: members' PRIVATE lessons carry the groupId — their
+  // recordings must never list/share as group recordings.
+  return dedupe26((lessons || []).filter(l =>
+    isLive26(l) && trimId26(l.groupId) === trimId26(groupId)
+    && !trimId26(l.studentId) && normTok26(l.status) !== 'cancelled'))
+    .sort((a, b) => chrono26(b, a));
+}
+
+export function selectGroupUpcomingLessons(lessons: any[], groupId: unknown): any[] {
+  return dedupe26((lessons || []).filter(l =>
+    isLive26(l) && trimId26(l.groupId) === trimId26(groupId)
+    && !trimId26(l.studentId) && normTok26(l.status) === 'scheduled'))
+    .sort(chrono26);
+}
+
+export const isGroupProfileArchivedOrDeleted = (group: any): boolean => isGone26(group);
+export const isGroupProfileOnline = (group: any): boolean =>
+  normTok26(group?.type) === 'online' || normTok26(group?.mode) === 'online';
+
+export function computeGroupProfileRecordsSummary(
+  lessons: any[], payments: any[], groupId: unknown, studentsCount: number,
+) {
+  const gid = trimId26(groupId);
+  const liveLessons = dedupe26((lessons || []).filter(l =>
+    isLive26(l) && trimId26(l.groupId) === gid));
+  return {
+    studentsCount,
+    lessonsCount: liveLessons.length,
+    paymentsCount: dedupe26((payments || []).filter(p =>
+      isLive26(p) && trimId26(p.groupId) === gid)).length,
+    attendanceCount: liveLessons.filter(l => text26(l.report?.attendanceStatus)).length,
+  };
+}
 
 interface GroupProfileModalProps {
   group: Group;
@@ -83,19 +173,15 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
     };
   }, [onClose, selectedStudentForProfile]);
 
-  const groupStudents = students.filter(s => s.groupId === group.id && !s.deleted && s.status !== 'archived');
+  const groupStudents = selectGroupProfileMembers(students, group.id);
   const fullLessonsForNumbering = getFullLessonsSnapshot();
   const cycleInfo = getGroupCycleInfo(group, fullLessonsForNumbering, language);
 
-  const groupLessons = lessons
-    // CrossB: members' PRIVATE lessons carry the groupId — their
-    // recordings must never list/share as group recordings.
-    .filter(l => l.groupId === group.id && !l.studentId && !l.deleted && l.status !== 'cancelled') // Review21: deleted lessons/recordings never shown or shared
-    .sort((a, b) => compareLessonsChronologically(b, a)); // Fix165-L
+  const groupLessons = selectGroupProfileLessons(lessons, group.id);
 
   const groupLessonsWithRecordings = groupLessons.filter(l => {
-    const r1 = l.recordingLink?.trim() || l.report?.recordingLink?.trim();
-    const r2 = l.recordingLink2?.trim() || l.report?.recordingLink2?.trim();
+    const r1 = text26(l.recordingLink) || text26(l.report?.recordingLink);
+    const r2 = text26(l.recordingLink2) || text26(l.report?.recordingLink2);
     return Boolean(r1 || r2);
   });
 
@@ -109,8 +195,8 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
   };
 
   const handleShareRecordingWhatsApp = async (lesson: Lesson) => {
-    const r1 = lesson.recordingLink?.trim() || lesson.report?.recordingLink?.trim();
-    const r2 = lesson.recordingLink2?.trim() || lesson.report?.recordingLink2?.trim();
+    const r1 = text26(lesson.recordingLink) || text26(lesson.report?.recordingLink);
+    const r2 = text26(lesson.recordingLink2) || text26(lesson.report?.recordingLink2);
     
     let msg = _t(
       `🎥 *تسجيل حصة ${group.name}*\n📅 التاريخ: ${lesson.date} (${lesson.time || ''})\n`,
@@ -120,7 +206,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
     if (lesson.sessionNumber) {
       msg += _t(`🔢 الحصة رقم: ${lesson.sessionNumber}\n`, `🔢 Session No: ${lesson.sessionNumber}\n`, `🔢 Lektionsnummer: ${lesson.sessionNumber}\n`);
     }
-    const topic = (lesson.report?.homeworkTitle || lesson.title || '').trim();
+    const topic = text26(lesson.report?.homeworkTitle) || text26(lesson.title);
     if (topic) {
       msg += _t(`📖 موضوع الحصة: ${topic}\n`, `📖 Topic: ${topic}\n`, `📖 Thema: ${topic}\n`);
     }
@@ -175,20 +261,18 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
   };
 
   const isPerLessonGroup = isGroupPerLesson(group);
-  const cycleTotalSessions = isPerLessonGroup ? 1 : ((group.sessionCount && group.sessionCount > 1) ? group.sessionCount : 4);
+  const cycleTotalSessions = isPerLessonGroup ? 1 : (groupProfileRecordedPrice(group.sessionCount) > 1 ? Math.floor(groupProfileRecordedPrice(group.sessionCount)) : 4);
   
   // Find upcoming scheduled lessons for this group
-  const upcomingScheduledLessons = useMemo(() => {
-    return (lessons || [])
-      .filter(l => l.groupId === group.id && !l.studentId && !l.deleted && l.status === 'scheduled') // CrossB: private slot is not the group's next lesson
-      .sort(compareLessonsChronologically);
-  }, [lessons, group.id]);
+  const upcomingScheduledLessons = useMemo(
+    () => selectGroupUpcomingLessons(lessons || [], group.id),
+    [lessons, group.id]);
 
   const nearestUpcomingLesson = upcomingScheduledLessons[0];
   // UNIFIED numbering (2026-12-11): the adjuster card shows the STORED number.
   const detectedNextSessionNum = nearestUpcomingLesson
     ? (getLessonSessionNumber(nearestUpcomingLesson, fullLessonsForNumbering, { group }) || 1)
-    : (group.startingSessionNumber || 1);
+    : (Math.floor(groupProfileRecordedPrice(group.startingSessionNumber)) || 1);
 
   const [selectedUpcomingCycleNumber, setSelectedUpcomingCycleNumber] = useState<number>(detectedNextSessionNum);
   const { toastMsg: cycleUpdateSuccessMsg, showToast: showCycleUpdateSuccess } = useLocalToast(4000);
@@ -220,7 +304,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
   // Review21: an archived/deleted group does not exist for enrolment
   // — adding/moving students into it made them vanish from active
   // views, and editing it regenerated future lessons.
-  const groupArchivedOrDeleted = group.status === 'archived' || !!group.deleted;
+  const groupArchivedOrDeleted = isGroupProfileArchivedOrDeleted(group);
   const refuseArchivedGroup = (): boolean => {
     if (!groupArchivedOrDeleted) return false;
     inAppToast(_t('المجموعة مؤرشفة — استعدها أولاً قبل تعديلها أو إضافة طلاب.', 'Group is archived — restore it first before editing or adding students.', 'Gruppe ist archiviert — zuerst wiederherstellen.'));
@@ -238,7 +322,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
     }
 
     const trimmedName = newStudentName.trim();
-    if (students.some(s => !s.deleted && s.status !== 'archived' && s.groupId === group.id && (s.name || '').trim().toLowerCase() === trimmedName.toLowerCase())) { // S8-80 + Review21 archived never blocks
+    if (groupHasLiveStudentNamed(students, group.id, trimmedName)) { // S8-80 + Review21 archived never blocks
       inAppToast(_t(
         'يوجد طالب بنفس الاسم بالفعل! لا يمكن إضافة اسم مكرر.',
         'A student with the same name already exists! Duplicate names are blocked.',
@@ -291,7 +375,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
 
   const handleAddExistingStudentToGroup = (studentId: string) => {
     if (refuseArchivedGroup()) return;
-    const student = students.find(s => s.id === studentId);
+    const student = students.find(s => trimId26(s.id) === trimId26(studentId) && isLive26(s));
     if (!student) return;
 
     // P2-3: moveStudent refuses a duplicate name in this group —
@@ -313,7 +397,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
     }
   };
 
-  const availableExistingStudents = students.filter(s => s.groupId !== group.id && !s.deleted && s.status !== 'archived');
+  const availableExistingStudents = selectAvailableExistingStudents(students, group.id);
   const filteredExistingStudents = availableExistingStudents.filter(s => {
     if (!existingStudentSearch.trim()) return true;
     const query = normalizeSearchText(existingStudentSearch);
@@ -417,7 +501,7 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
                 <p className="text-[11px] text-text-muted font-medium truncate mt-0.5 flex items-center gap-1.5">
                   <span>{group.grade || _t('بدون مرحلة', 'No Grade', 'Keine Stufe')}</span>
                   <span>•</span>
-                  <span>{group.type === 'online' ? _t('أونلاين (Zoom / Meet)', 'Online', 'Online') : _t('حضوري', 'In-Person', 'Präsenz')}</span>
+                  <span>{isGroupProfileOnline(group) ? _t('أونلاين (Zoom / Meet)', 'Online', 'Online') : _t('حضوري', 'In-Person', 'Präsenz')}</span>
                 </p>
               </div>
             </div>
@@ -461,8 +545,8 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
             {/* Lesson Type */}
             <span className="text-text-muted/40">•</span>
             <span className="inline-flex items-center gap-1">
-              {group.type === 'online' ? <Video className="w-3.5 h-3.5 text-primary shrink-0" /> : <MapPin className="w-3.5 h-3.5 text-primary shrink-0" />}
-              <span>{group.type === 'online' ? _t('أونلاين', 'Online', 'Online') : (group.address || _t('حضوري', 'In-Person', 'Präsenz'))}</span>
+              {isGroupProfileOnline(group) ? <Video className="w-3.5 h-3.5 text-primary shrink-0" /> : <MapPin className="w-3.5 h-3.5 text-primary shrink-0" />}
+              <span>{isGroupProfileOnline(group) ? _t('أونلاين', 'Online', 'Online') : (group.address || _t('حضوري', 'In-Person', 'Präsenz'))}</span>
             </span>
 
             {/* Payment Model & Price */}
@@ -471,8 +555,8 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
               <CreditCard className="w-3.5 h-3.5 text-primary shrink-0" />
               <span>
                 {isPerLessonGroup
-                  ? `${group.pricePerSession ? `${group.pricePerSession} EGP / ` : ''}${_t('محاسبة بالحصة', 'Per Session', 'Pro Stunde')}`
-                  : `${group.monthlyPackagePrice ? `${group.monthlyPackagePrice} EGP • ` : ''}${!cycleInfo.isPerLesson ? cycleInfo.label : _t('باقة حصص', 'Package', 'Paket')}`}
+                  ? `${groupProfileRecordedPrice(group.pricePerSession) > 0 ? `${groupProfileRecordedPrice(group.pricePerSession)} EGP / ` : ''}${_t('محاسبة بالحصة', 'Per Session', 'Pro Stunde')}`
+                  : `${groupProfileRecordedPrice(group.monthlyPackagePrice) > 0 ? `${groupProfileRecordedPrice(group.monthlyPackagePrice)} EGP • ` : ''}${!cycleInfo.isPerLesson ? cycleInfo.label : _t('باقة حصص', 'Package', 'Paket')}`}
               </span>
             </span>
 
@@ -1010,8 +1094,8 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
                   </div>
                 ) : (
                   groupLessons.map((lesson) => {
-                    const r1 = lesson.recordingLink?.trim() || lesson.report?.recordingLink?.trim();
-                    const r2 = lesson.recordingLink2?.trim() || lesson.report?.recordingLink2?.trim();
+                    const r1 = text26(lesson.recordingLink) || text26(lesson.report?.recordingLink);
+                    const r2 = text26(lesson.recordingLink2) || text26(lesson.report?.recordingLink2);
                     const hasRecordings = Boolean(r1 || r2);
                     const isEditingThis = editingLessonRecordingId === lesson.id;
 
@@ -1259,13 +1343,8 @@ export const GroupProfileModal: React.FC<GroupProfileModalProps> = ({ group, onC
         isOpen={isConfirmingDelete}
         itemType="group"
         itemName={group.name}
-        alreadyArchived={group.status === 'archived'}
-        recordsSummary={{
-          studentsCount: groupStudents.length,
-          lessonsCount: lessons.filter(l => l.groupId === group.id).length,
-          paymentsCount: payments.filter(p => p.groupId === group.id).length,
-          attendanceCount: lessons.filter(l => l.groupId === group.id && l.report?.attendanceStatus).length,
-        }}
+        alreadyArchived={isGroupProfileArchivedOrDeleted(group)}
+        recordsSummary={computeGroupProfileRecordsSummary(lessons, payments, group.id, groupStudents.length)}
         onConfirmDelete={() => {
           deleteGroup(group.id);
           setIsConfirmingDelete(false);

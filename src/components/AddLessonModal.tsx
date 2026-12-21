@@ -13,6 +13,46 @@ interface AddLessonModalProps {
   onClose: () => void;
 }
 
+// Round22: variant tokens equal canonical; boolean money/count is
+// never 1 (EGP or session), grouped-string money/count reads;
+// archived (any spelling) = doesn't exist.
+const TOK35: Record<string, string> = { 'مدفوع': 'paid', 'معلق': 'pending', 'جزئي': 'partial', 'معفي': 'exempted', 'معفى': 'exempted', 'إعفاء': 'exemption', 'غير مدفوع': 'not_paid', 'مكتملة': 'completed', 'مكتمل': 'completed', 'ملغاة': 'cancelled', 'ملغية': 'cancelled', 'مجدولة': 'scheduled', 'جارية': 'in_progress', 'حاضر': 'present', 'غائب': 'absent', 'متأخر': 'late', 'أونلاين': 'online', 'اونلاين': 'online', 'حضوري': 'offline', 'محذوف': 'deleted', 'مؤرشف': 'archived', 'مصروف': 'expense', 'مصروفات': 'expense', 'دخل': 'income', 'تحويل': 'transfer', 'نقدي': 'cash', 'كاش': 'cash', 'بنك': 'bank', 'محفظة': 'wallet', 'استثمار': 'investment', 'شهري': 'monthly', 'أسبوعي': 'weekly', 'سنوي': 'yearly', 'يومي': 'daily', 'باقة': 'package', 'بالحصة': 'per_lesson', canceled: 'cancelled' };
+const normTok22 = (v: unknown): string => { const t = typeof v === 'string' ? v.trim().toLowerCase() : ''; return TOK35[t] || t; }; // R35 Arabic/synonym tokens
+const boolish22 = (v: unknown): boolean => v === true || v === 1
+  || (typeof v === 'string' && ['true', 'yes', 'on', 'y', '1', 'نعم'].includes(v.trim().toLowerCase()));
+const money22 = (v: unknown): number => {
+  // R32: Arabic-Indic/grouped/currency money is real; boolean is 0.
+  if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+  if (typeof v !== 'string') return 0;
+  const t = v.replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+    .replace(/٬/g, ',').replace(/٫/g, '.').replace(/[\s\u00a0\u202f]/g, '')
+    .replace(/(EGP|LE|جنيه|ج\.?م\.?)/gi, '');
+  if (!t) return 0;
+  const norm = /^[-+]?\d{1,3}(,\d{3})+(\.\d+)?$/.test(t) ? t.replace(/,/g, '')
+    : /^[-+]?\d+,\d{1,2}$/.test(t) ? t.replace(',', '.') : t.replace(/,/g, '');
+  const n = Number(norm);
+  return Number.isFinite(n) ? n : 0;
+};
+const stamp22 = (v: unknown): boolean => (typeof v === 'number' && Number.isFinite(v) && v > 0)
+  || (typeof v === 'string' && v.trim() !== '' && !['0', 'false', 'null', 'no', 'لا'].includes(v.trim().toLowerCase()));
+// R32: isDeleted/deletedAt/archivedAt/Arabic-status tombstones were
+// live here; deleted:'false' stays live (boolish, never truthiness).
+const isGone22 = (x: any): boolean => !!x
+  && (boolish22(x.deleted) || boolish22(x.isDeleted) || stamp22(x.deletedAt) || stamp22(x.archivedAt)
+    || ['deleted', 'archived', 'محذوف', 'مؤرشف'].includes(normTok22(x.status))
+    || boolish22(x.archived) || boolish22(x.isArchived));
+export function resolveAddLessonAmountDue(group: any): number {
+  if (!group) return 0;
+  const cycleTok = (v: unknown): string => normTok22(v).replace(/[\s-]+/g, '_'); // R32 'Per-Lesson'
+  const perLesson = ['per_lesson', 'per_session'].includes(cycleTok(group.paymentCycle))
+    || ['per_lesson', 'per_session'].includes(cycleTok(group.paymentModel));
+  if (perLesson) return Math.max(0, money22(group.pricePerSession));
+  const countRaw = Math.floor(money22(group.sessionCount));
+  const count = countRaw > 0 ? countRaw : 4;
+  return Math.round(Math.max(0, money22(group.monthlyPackagePrice)) / count);
+}
+
 export const AddLessonModal: React.FC<AddLessonModalProps> = ({ onClose }) => {
   const { groups, students, lessons, profile, addLesson, t, _t, groupWeeklySessions, getFullLessonsSnapshot } = useApp();
 
@@ -37,7 +77,7 @@ export const AddLessonModal: React.FC<AddLessonModalProps> = ({ onClose }) => {
   const [repeatWeeks, setRepeatWeeks] = useState(4);
 
   const selectedGroup = selectableGroups.find(g => g.id === groupId);
-  const groupStudents = students.filter(s => s.groupId === groupId && !s.deleted && s.status !== 'archived');
+  const groupStudents = students.filter(s => s.groupId === groupId && !isGone22(s));
 
   // CONFLICT DETECTION ALGORITHM:
   // Check if chosen date + time overlaps with any existing lesson.
@@ -55,7 +95,7 @@ export const AddLessonModal: React.FC<AddLessonModalProps> = ({ onClose }) => {
         // CROSS165-X1: phantom lessons must not block the slot.
         students,
       });
-    const rec = selectedGroup?.scheduleRecurrence || 'weekly';
+    const rec = normTok22(selectedGroup?.scheduleRecurrence) || 'weekly';
     const weekStep = rec === 'weekly' ? 1 : 2;
     if (isWeeklyRecurring) {
       for (let i = 0; i < repeatWeeks; i++) {
@@ -72,7 +112,7 @@ export const AddLessonModal: React.FC<AddLessonModalProps> = ({ onClose }) => {
           groupId,
           scheduleRecurrence: rec
         };
-        const found = lessonsOn(dateStr).find(l => l.status !== 'cancelled' && !l.deleted && checkOverlapIncludingSameGroup(dummyLesson, l));
+        const found = lessonsOn(dateStr).find(l => normTok22(l.status) !== 'cancelled' && !isGone22(l) && checkOverlapIncludingSameGroup(dummyLesson, l));
         if (found) return { conflictingLesson: found, conflictDate: dateStr };
       }
       return null;
@@ -85,7 +125,7 @@ export const AddLessonModal: React.FC<AddLessonModalProps> = ({ onClose }) => {
         groupId,
         scheduleRecurrence: rec
       };
-      const found = lessonsOn(date).find(l => l.status !== 'cancelled' && !l.deleted && checkOverlapIncludingSameGroup(dummyLesson, l));
+      const found = lessonsOn(date).find(l => normTok22(l.status) !== 'cancelled' && !isGone22(l) && checkOverlapIncludingSameGroup(dummyLesson, l));
       return found ? { conflictingLesson: found, conflictDate: date } : null;
     }
   };
@@ -136,7 +176,7 @@ export const AddLessonModal: React.FC<AddLessonModalProps> = ({ onClose }) => {
           const effectiveDraftGroupId = draftGroupSelectable ? draft.groupId : groupId;
           // Review21: an archived/deleted student does not exist —
           // a stale draft must not re-attach them to a new lesson.
-          if (draftStudent && !draftStudent.deleted && draftStudent.status !== 'archived'
+          if (draftStudent && !isGone22(draftStudent)
             && draftStudent.groupId === effectiveDraftGroupId) {
             setStudentId(draft.studentId);
           }
@@ -180,7 +220,7 @@ export const AddLessonModal: React.FC<AddLessonModalProps> = ({ onClose }) => {
 
     // Review16 #19: never attach a student from another group.
     const targetStudent = students.find(s => s.id === studentId && s.groupId === groupId
-      && !s.deleted && s.status !== 'archived');
+      && !isGone22(s));
 
     addLesson({
       groupId,
@@ -195,11 +235,7 @@ export const AddLessonModal: React.FC<AddLessonModalProps> = ({ onClose }) => {
       grade: selectedGroup?.grade || grade,
       status: 'scheduled',
       paymentStatus: type === 'offline' ? undefined : 'pending',
-      amountDue: selectedGroup 
-        ? (selectedGroup.paymentCycle === 'per_lesson' || selectedGroup.paymentModel === 'per_session'
-            ? (selectedGroup.pricePerSession || 0)
-            : Math.round((selectedGroup.monthlyPackagePrice || 0) / (selectedGroup.sessionCount || 4)))
-        : 0,
+      amountDue: resolveAddLessonAmountDue(selectedGroup),
       amountPaid: 0,
       recordingLink: recordingLink.trim() || undefined,
       recordingLink2: recordingLink2.trim() || undefined,

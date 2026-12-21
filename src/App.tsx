@@ -15,7 +15,7 @@ import { QuickTodoWidget } from './components/QuickTodoWidget';
 import { InspirationCardWidget } from './components/InspirationCardWidget';
 import { SchoolTodayCard } from './components/SchoolTodayCard';
 import { PrayerHomeCard } from './components/PrayerHomeCard';
-import { initWorshipSync, setWorshipMasterEnabled } from './services/worship/worshipSync';
+import { initWorshipSync, isWorshipMasterEnabled, setWorshipMasterEnabled } from './services/worship/worshipSync';
 import { ScheduleView } from './components/ScheduleView';
 import { StudentsView } from './components/StudentsView';
 import { DesktopSidebar } from './components/desktop/DesktopSidebar';
@@ -352,9 +352,12 @@ function MainApp() {
   useEffect(() => { initWorshipSync(); }, []);
 
   // Master notification switch governs worship too: give worshipSync the
-  // immediate, storage-independent signal on every toggle.
+  // immediate, storage-independent signal on every toggle. R23 R30: pass
+  // the RAW value — `!== false` coerced a persisted/synced 'false'/'off'/0
+  // to true before worshipSync's parser ever saw it, resurrecting adhan/
+  // azkar alerts; undefined becomes null so the stored value decides.
   useEffect(() => {
-    setWorshipMasterEnabled(notificationSettings?.masterEnabled !== false);
+    setWorshipMasterEnabled(notificationSettings?.masterEnabled ?? null);
   }, [notificationSettings?.masterEnabled]);
 
   // Ensure notification channels and system permissions are properly configured for outside-the-app alerts
@@ -364,7 +367,9 @@ function MainApp() {
         try {
           await initNotificationChannels(notificationSettings);
           const perm = await getNotificationPermission();
-          if (notificationSettings?.masterEnabled !== false && (perm === 'prompt' || perm === 'default')) {
+          // R23 R31: `!== false` read a persisted 'false'/'off'/0
+          // master switch as ON and requested permission anyway.
+          if (isWorshipMasterEnabled() && (perm === 'prompt' || perm === 'default')) {
             await requestNotificationPermission();
           }
         } catch (err) {
@@ -1414,7 +1419,10 @@ export default function App() {
           <button
             onClick={async () => {
               if (await inAppConfirm('هل تريد تصفير البيانات القديمة التالفة والبدء من جديد مع الاحتفاظ بنسخة طوارئ احتياطية؟')) {
-                clearAllLocalDataAndReset();
+                const wipeRes = await clearAllLocalDataAndReset();
+                if (!wipeRes.wiped) {
+                  setErrorDetails('تعذّر حفظ نسخة الطوارئ الاحتياطية — تم إيقاف التصفير حتى لا تضيع البيانات. حرّر مساحة ثم حاول مرة أخرى.');
+                }
               }
             }}
             className="w-full py-2.5 px-4 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-rose-300 font-medium text-xs flex items-center justify-center gap-2 cursor-pointer active:scale-95 transition-all"

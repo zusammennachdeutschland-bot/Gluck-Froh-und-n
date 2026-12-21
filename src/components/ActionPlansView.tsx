@@ -11,6 +11,7 @@ import { storage } from '../services/storageService';
 import { printActionPlansReport, downloadActionPlansPdf } from '../utils/printObservationUtils';
 import { normalizeClassCode, compareClassCodes } from '../utils/classNormalizer';
 import { formatLocalDate } from '../utils/timeUtils';
+import { isHodRecordDeleted } from '../utils/hodRecordUtils';
 
 // Arabic Selector Preset Options
 export const WEAKNESS_AREAS_PRESETS = [
@@ -147,9 +148,11 @@ export const ActionPlansView: React.FC<ActionPlansViewProps> = ({
         (schoolSettings.actionPlans || []).forEach((p: any) => p?.id && map.set(p.id, p));
         (storedPlans || []).forEach((p: any) => p?.id && map.set(p.id, p));
         (hodActionPlans || []).forEach((p: any) => p?.id && map.set(p.id, p));
-        const merged = Array.from(map.values()).filter((p: any) => !p.deleted);
+        // R23R34: raw flag — deleted:'false' hid a live plan,
+        // isDeleted/deletedAt/status spellings resurrected one.
+        const merged = Array.from(map.values()).filter((p: any) => !isHodRecordDeleted(p));
         setActionPlans(merged);
-        if (merged.length !== (hodActionPlans || []).filter((p: any) => !p.deleted).length) {
+        if (merged.length !== (hodActionPlans || []).filter((p: any) => !isHodRecordDeleted(p)).length) {
           setHodActionPlans(merged);
         }
 
@@ -357,7 +360,10 @@ export const ActionPlansView: React.FC<ActionPlansViewProps> = ({
       if (p.id === plan.id) {
         return {
           ...p,
-          status: nextStatus
+          status: nextStatus,
+          // Team35: reopening must clear reportedAsResolved, or the
+          // plan's SECOND resolution is excluded from stage reports.
+          ...(nextStatus === 'ACTIVE' ? { reportedAsResolved: false } : {})
         };
       }
       return p;

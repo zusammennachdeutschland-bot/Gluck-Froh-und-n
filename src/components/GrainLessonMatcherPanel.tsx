@@ -32,7 +32,9 @@ import {
 import { storage } from '../services/storageService';
 import { findPairedGrainRecording } from './GrainTitlePicker';
 import { detectMeetingLinkPlatform } from '../utils/groupPlatformUtils';
+import { normalizeModeToken } from '../services/zoomSessionStandardizer';
 import { useLocalToast } from '../shared/useLocalToast';
+import { parseRecordingStartMs } from '../shared/recordingStartTime';
 
 interface GrainLessonMatcherPanelProps {
   selectedLesson: Lesson;
@@ -230,7 +232,15 @@ export const GrainLessonMatcherPanel: React.FC<GrainLessonMatcherPanelProps> = (
       if (rec.suggestedLessonId === selectedLesson.id) return true;
       if (rec.confirmedLessonId === selectedLesson.id) return true;
       if (rec.evidence?.recordingDateLocal === selectedLesson.date) return true;
-      if (rec.startDatetime?.startsWith(selectedLesson.date)) return true;
+      // Round31: startsWith matched the UTC date inside the ISO string
+      // (and nothing at all for epoch/Firestore shapes) — compare the
+      // LOCAL calendar date of the parsed instant.
+      const startMs = parseRecordingStartMs(rec.startDatetime);
+      if (startMs) {
+        const d = new Date(startMs);
+        const ymd = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        if (ymd === selectedLesson.date) return true;
+      }
       if (rec.candidates.some((c) => c.lessonId === selectedLesson.id)) return true;
       return false;
     });
@@ -653,10 +663,10 @@ export const GrainLessonMatcherPanel: React.FC<GrainLessonMatcherPanelProps> = (
 
   // Offline (in-person) lessons have no recording: never show the Zoom-link
   // input or attempt any Grain linking/sync for them.
-  if (selectedLesson.type === 'offline') return null;
+  if (normalizeModeToken(selectedLesson.type) === 'offline') return null; // Round25/30 variant spellings
 
   // Cancelled lessons have no recording either: never search Grain for one.
-  if (selectedLesson.status === 'cancelled') return null;
+  if (normalizeModeToken(selectedLesson.status) === 'cancelled') return null; // Round30: 'canceled' too
 
   return (
     <div className="pt-2.5 border-t border-surface-border space-y-2.5">
@@ -1132,9 +1142,9 @@ export const GrainLessonMatcherPanel: React.FC<GrainLessonMatcherPanelProps> = (
                           )}
                         </div>
                         <div className="flex items-center gap-1.5 text-[11px] text-text-muted mt-0.5 flex-wrap tabular-nums">
-                          <span>{rec.evidence?.recordingDateLocal || rec.startDatetime?.slice(0, 10) || '—'}</span>
+                          <span>{rec.evidence?.recordingDateLocal || (() => { const ms = parseRecordingStartMs(rec.startDatetime); if (!ms) return '—'; const d = new Date(ms); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; })()}</span>
                           <span aria-hidden="true">·</span>
-                          <span>{rec.evidence?.recordingStartTimeLocal || rec.startDatetime?.slice(11, 16) || '—'}</span>
+                          <span>{rec.evidence?.recordingStartTimeLocal || (() => { const ms = parseRecordingStartMs(rec.startDatetime); if (!ms) return '—'; const d = new Date(ms); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; })()}</span>
                           <span aria-hidden="true">·</span>
                           <span>{rec.durationMinutes ? `${rec.durationMinutes} min` : '—'}</span>
                           {typeof rec.part2StartGapMinutes === 'number' && (

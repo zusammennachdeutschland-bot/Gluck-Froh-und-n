@@ -84,7 +84,8 @@ function tokensEqual(presented: string, expected: string): boolean {
 export function isMcpAuthConfigured(): boolean {
   return MCP_CLIENT_TOKENS.some(({ envVar }) => {
     const value = process.env[envVar];
-    return typeof value === 'string' && value.length > 0;
+    // R23R8: a whitespace-only env value is not a configured token.
+    return typeof value === 'string' && value.trim().length > 0;
   });
 }
 
@@ -97,17 +98,29 @@ export function isMcpAuthConfigured(): boolean {
 export function authenticateMcpRequest(req: any): McpClientId | null {
   const header = req?.headers?.authorization;
   if (typeof header !== 'string') return null;
-  const match = /^Bearer\s+(.+)$/.exec(header.trim());
+  // Team38: auth scheme is case-insensitive (RFC 9110); presented token
+  // is length-capped before hashing.
+  const match = /^Bearer\s+(.+)$/i.exec(header.trim());
   if (!match) return null;
   const presented = match[1].trim();
-  if (!presented) return null;
+  if (!presented || presented.length > 1024) return null;
+  // Team38: compare against EVERY configured token without early exit
+  // (timing must not reveal which client matched / its position), and
+  // fail closed when the same token value is configured for two
+  // clients — createdBy attribution would otherwise be a guess.
+  let matched: McpClientId | null = null;
+  let ambiguous = false;
   for (const { envVar, clientId } of MCP_CLIENT_TOKENS) {
-    const expected = process.env[envVar];
+    // R23R8: env values pasted into Vercel often carry a trailing
+    // newline/space; the presented token is trimmed, so trim the
+    // expected side too or that client can never authenticate.
+    const expected = process.env[envVar]?.trim();
     if (typeof expected === 'string' && expected.length > 0 && tokensEqual(presented, expected)) {
-      return clientId;
+      if (matched !== null && matched !== clientId) ambiguous = true;
+      matched = clientId;
     }
   }
-  return null;
+  return ambiguous ? null : matched;
 }
 
 // ============================================================================
@@ -179,8 +192,15 @@ function checkMcpRateLimit(bucketKey: string): { allowed: boolean; retryAfterSec
   const now = Date.now();
   const cutoff = now - mcpRateLimitWindowMs;
   // F21: evict stale buckets before inserting, so the map stays bounded.
-  evictStaleMcpRateLimitBuckets(cutoff);
+  // R23R9: only a NEW key grows the map. Evicting for an existing key
+  // could evict the caller's own (oldest-inserted, at-limit) bucket and
+  // reset its counter — a limit bypass under map pressure.
+  if (!mcpRateLimitBuckets.has(bucketKey)) evictStaleMcpRateLimitBuckets(cutoff);
   const existing = (mcpRateLimitBuckets.get(bucketKey) || []).filter((ts) => ts > cutoff);
+  // R23R9: touch — Map.set on an existing key keeps its insertion
+  // position, so eviction dropped active oldest-inserted clients
+  // instead of cold ones. Re-insert so eviction is least-recently-used.
+  mcpRateLimitBuckets.delete(bucketKey);
   if (existing.length >= mcpRateLimitMaxRequests) {
     const oldest = existing[0] || now;
     const retryAfterSeconds = Math.max(1, Math.ceil((oldest + mcpRateLimitWindowMs - now) / 1000));
@@ -501,21 +521,28 @@ const PENDING_TEACHER_COMMAND_SCAN_LIMIT = 200;
  * writing, with a clear error the AI client can act on.
  */
 export function teacherCommandPayloadWithinDeviceCaps(payload: unknown): boolean {
+  // Team38: mirror the device caps exactly, including object-key
+  // lengths and the depth bound (see payloadWithinSizeCaps).
   let total = 0;
-  const stack: unknown[] = [payload];
+  const stack: Array<{ v: unknown; depth: number }> = [{ v: payload, depth: 0 }];
   let nodes = 0;
   while (stack.length > 0) {
-    const v = stack.pop();
-    if (++nodes > 5000) return false;
+    const { v, depth } = stack.pop() as { v: unknown; depth: number };
+    if (++nodes > 5000 || depth > 20) return false;
     if (typeof v === 'string') {
       if (v.length > TEACHER_COMMAND_MAX_STRING_CHARS) return false;
       total += v.length;
       if (total > TEACHER_COMMAND_MAX_PAYLOAD_CHARS) return false;
     } else if (Array.isArray(v)) {
       if (v.length > 500) return false;
-      stack.push(...v);
+      for (const item of v) stack.push({ v: item, depth: depth + 1 });
     } else if (v && typeof v === 'object') {
-      stack.push(...Object.values(v as Record<string, unknown>));
+      for (const [key, val] of Object.entries(v as Record<string, unknown>)) {
+        if (key.length > TEACHER_COMMAND_MAX_STRING_CHARS) return false;
+        total += key.length;
+        if (total > TEACHER_COMMAND_MAX_PAYLOAD_CHARS) return false;
+        stack.push({ v: val, depth: depth + 1 });
+      }
     }
   }
   return true;
@@ -1327,7 +1354,31 @@ const EXPORT_CREDENTIAL_STRIPPED_KEYS = new Set([
   'whatsappGroupLink',
   'whatsAppInviteLink',
   'whatsappInviteLink',
-  'groupInviteLink'
+  'groupInviteLink',
+  // R23R20: the app's own live-link key names — recordingUrl /
+  // recordingLink2 / grainRecordingUrl (grainMeta + report), the
+  // Zoom/Meet join spellings (zoomJoinUrl, meetingLink,
+  // zoomMeetingLink/Url, defaultZoomLink/defaultMeetLink,
+  // resolvedZoomLink), the homework shareUrl, the Telegram invite
+  // link and the Dailymotion embed URL survived the strip (only
+  // recordingLink/zoomLink/meetLink were listed). avatarUrl /
+  // imageUrl / schoolLogoUrl / baseUrl / signatureUrl stay.
+  'recordingUrl',
+  'recordingUrlPart2',
+  'recordingLink2',
+  'grainRecordingUrl',
+  'lessonRecordingLink',
+  'lessonRecordingLink2',
+  'zoomJoinUrl',
+  'meetingLink',
+  'zoomMeetingLink',
+  'zoomMeetingUrl',
+  'defaultZoomLink',
+  'defaultMeetLink',
+  'resolvedZoomLink',
+  'dailymotionEmbedUrl',
+  'shareUrl',
+  'telegramInviteLink'
 ]);
 
 /** True for a credential/answer-key field name (exact match, any
@@ -1343,14 +1394,393 @@ function isCredentialExportKey(key: string): boolean {
   if (key === 'tokens') return false;
   if (EXPORT_CREDENTIAL_STRIPPED_KEYS.has(key)) return true;
   if (key.toLowerCase().startsWith('explanation')) return true;
-  if (/token|secret|password|passwd|api[-_]?key|private[-_]?key|credential|bearer/i.test(key)) return true;
+  if (/token|secret|password|passwd|passcode|passphrase|api[-_]?key|private[-_]?key|credential|bearer/i.test(key)) return true;
+  // R23R3: pwd / *Code credential spellings (pwd, verificationCode,
+  // recoveryCode, accessCode, securityCode, loginCode) survived both
+  // the key strip and the free-text label redactor below.
+  if (/(^|[_-])pwd([_-]|$)|pwd(value|hash)$/i.test(key)) return true;
+  if (/(verification|recovery|access|security|login|confirmation|reset)[-_]?code$/i.test(key)) return true;
   // CROSS165-X10: auth/cookie/session/otp/pin and *Key variants
   // (authorization, cookie, sessionId, authKey, encryptionKey,
   // signingKey, accessKey, pinCode, otpCode) survived the substring
   // list above. Anchored so author/keyboard/categoryKey stay.
   if (/(^|[_-])(auth|authorization|cookie|session|otp|pin)([_-]|$)/i.test(key)) return true;
   if (/(auth|authorization|cookie|session|otp|pin)(key|code|id|value)$/i.test(key)) return true;
-  return /(?:api|private|secret|access|encryption|signing|master|ssh|auth|session)[-_]?key(?:id|value)?$/i.test(key);
+  // R23R7: jwt/hmac and *Pass spellings (userPass, dbPass, loginPass)
+  // survived the key strip and leaked in export/pending details.
+  if (/(^|[_-])(jwt|hmac|pass)([_-]|$)/i.test(key)) return true;
+  if (/(jwt|hmac)(value|token|signature)?$/i.test(key)) return true;
+  if (/(user|db|admin|login|account|wifi|mail)[-_]?pass(word)?$/i.test(key)) return true;
+  // R23R8: userPin / totp / connectionString / databaseUrl /
+  // seedPhrase spellings survived the strip.
+  if (/(^|[_-])(totp|mnemonic)([_-]|$)|totp(code|secret|value)?$/i.test(key)) return true;
+  if (/pin$/i.test(key) && !/^(spin|twin|join|main|domain|origin|login|admin|margin|padding|begin)$/i.test(key)) return true;
+  if (/^(connectionstring|databaseurl|redisurl|mongouri|dsn|seedphrase)$/i.test(key.replace(/[-_]/g, ''))) return true;
+  // R23R9: a webhook URL's path is the credential (Discord/Slack).
+  if (/webhook[-_]?(url|link|uri)?$/i.test(key)) return true;
+  // R23R12: cookie as SUFFIX (sessionCookie/authCookie), backupCodes,
+  // recoveryPhrase and oneTimeCode survived the anchored patterns.
+  if (/(session|auth|login)[-_]?(cookie|cookies)$/i.test(key)) return true;
+  if (/^(backup[-_]?codes?|recovery[-_]?(phrase|codes?)|one[-_]?time[-_]?code)$/i.test(key)) return true;
+  // R23R13: pairing/invite codes (pairing IS the P2P credential),
+  // totp/auth/mfa seeds, account/license/activation/service-account
+  // keys and encryptionSalt survived. Anchored so categoryKey /
+  // monkey / keyboard stay.
+  if (/(pairing|invite)[-_]?code$/i.test(key)) return true;
+  if (/(totp|auth|mfa|two[-_]?factor)[-_]?(seed|salt)$/i.test(key)) return true;
+  if (/^encryption[-_]?salt$/i.test(key)) return true;
+  // R23R14: TOTP enrolment URIs embed the seed (otpauthUrl/totpUri),
+  // magic/reset/invite/login links are live credentials, join/room
+  // codes admit to meetings, and a webhook signature authenticates
+  // payloads. Anchored so teacherSignature/roomName/inviteCount stay.
+  if (/^(otpauth|totp)[-_]?(url|uri|link)$/i.test(key)) return true;
+  if (/^(magic|reset|invite|login|signin|sign[-_]?in)[-_]?(link|url)$/i.test(key)) return true;
+  if (/^(join|room|meeting|class)[-_]?(code|pin)$/i.test(key)) return true;
+  if (/^(webhook|request|payload)[-_]?(signature|sig)$/i.test(key)) return true;
+  // R23R15: sentryDsn (the DSN embeds the ingest key; only bare
+  // `dsn` was stripped) and push/subscription endpoints (the URL
+  // itself is the push credential). apiEndpoint/vapidPublicKey stay.
+  if (/dsn$/i.test(key)) return true;
+  if (/^(push|subscription)[-_]?endpoint$/i.test(key)) return true;
+  // R23R16: auth/authorization/cookie *Header values are the
+  // credential itself (the anchored auth/cookie patterns demanded a
+  // separator or key/code/id suffix), service-role/consumer and
+  // provider *Key spellings (groq/zoom/grain/gemini…) survived, as
+  // did a keystore blob and the payment destinations
+  // (bankAccount/instaPayId/vodafoneCashNumber — shared with parents
+  // in reports, but not export/pending-command material).
+  // Anchored so categoryKey/dayKey/vapidPublicKey/publishableKey stay.
+  if (/^(auth|authorization|cookie|session)[-_]?headers?$/i.test(key)) return true;
+  if (/^keystore$/i.test(key)) return true;
+  if (/^(bank[-_]?account|instapay[-_]?id|vodafone[-_]?cash[-_]?number)$/i.test(key)) return true;
+  // R23R17: the IBAN itself, card number/CVV, national-id/passport/
+  // tax-id and recovery-key values survived (bankAccount was R16).
+  // Suffix-matched on the separator-stripped key so teacherIbanNumber
+  // / studentNationalId go too; cardName/nationalGrade stay.
+  if (/(iban(number)?|card(number|no|num)|cvv|cvc|nationalid|passport(number|no|num)?|taxid|recoverykey)$/i
+    .test(key.replace(/[-_]/g, ''))) return true;
+  // R23R18: sender wallet number (auto-payment transfers), the other
+  // Egyptian cash wallets, ownerUid and model/expected answer keys
+  // survived (R16 stripped instaPay/vodafoneCash only). Anchored so
+  // walletName stays.
+  if (/^(wallet[-_]?number|orange[-_]?cash[-_]?number|etisalat[-_]?cash[-_]?number|owner[-_]?uid|(model|expected|sample)[-_]?answer)$/i.test(key)) return true;
+  // R23R19: server/service/admin/host/vapid/push *Key spellings
+  // (fcmServerKey, Zoom hostKey, zoomSdkKey), a service-account
+  // blob and plural answer-key fields (correctAnswers/markScheme/
+  // solution) survived. Anchored so correctAnswersCount/hostName/
+  // serviceName/solutionCount/vapidPublicKey stay.
+  if (/^(correct[-_]?answers|mark[-_]?scheme|solutions?)$/i.test(key)) return true;
+  if (/service[-_]?account(json|key|file)?$/i.test(key)) return true;
+  // R23R20: answer-key plurals (expectedAnswers/modelAnswers —
+  // R18/R19 singular/plural correct only), answerExplanation
+  // (explanation* was prefix-only), correctOption, credential
+  // hashes (authHash/pinHash), a Grain meet code, mnemonicPhrase
+  // (mnemonic needed a separator) and recoverySeed survived.
+  if (/(model|expected|sample)[-_]?answers?$/i.test(key)) return true;
+  if (/explanation(text|ar|de|en)?$/i.test(key)) return true;
+  if (/^correct[-_]?(option|choice|index)/i.test(key)) return true;
+  if (/(auth|pin|otp|session|credential)[-_]?hash$/i.test(key)) return true;
+  if (/meet[-_]?code$/i.test(key)) return true;
+  if (/mnemonic/i.test(key)) return true;
+  if (/(recovery|backup|wallet|master)[-_]?seed$/i.test(key)) return true;
+  // R23R21: the rest of the app's live-link field family survived
+  // (hangoutLink/conferenceJoinUrls Calendar Meet joins, meetUrl,
+  // groupLink, newJoinUrl/previousZoomUrl/recordingUrls/
+  // storedGrainUrl/onlineHomeworkShareUrl/telegramInviteLinks/
+  // activeStudentPortalLink …), as did embedUrl (recording embed),
+  // whatsappUrl (wa.me/<phone>) and paymentLink (payment
+  // destination). Boolean flags (hasZoomJoinUrl/includePortalLinks)
+  // and innocent urls (avatar/image/maps/audio/photo/logo/
+  // download) stay.
+  if (/^(hangout[-_]?link|meet[-_]?url|group[-_]?link|embed[-_]?url|whatsapp[-_]?url|payment[-_]?link)$/i.test(key)) return true;
+  if (!/^(has|is|include|no|valid|expected)/i.test(key)
+    && /(recording|zoom|meet|meeting|grain|portal|homework|youtube|dailymotion|telegram|whatsapp|join|share|invite)[a-z0-9]*[-_]?(url|link)s?$/i.test(key)) return true;
+  // R23R22: onlineHomeworkShortId IS the homework shortId under a
+  // longer name (only exact 'shortId' was stripped), recording-link
+  // digit suffixes (existingRecordingLink2/recordingLink3 — the
+  // pattern above demands url/link at the very end), WhatsApp
+  // usernames (a contact handle, phone-equivalent), a full
+  // accountNumber, Zoom host/account emails (ownerEmail was exact
+  // only) and Zoom meeting ids (meetCode's sibling) survived.
+  // Anchored so financeAccountId/matchedGroupId/avatarUrl stay.
+  if (/short[-_]?id$/i.test(key)) return true;
+  if (/(recording|zoom|meet|meeting|grain|portal|homework|youtube|dailymotion|telegram|whatsapp|join|share|invite)[a-z0-9]*[-_]?(url|link)\d+$/i.test(key)) return true;
+  if (/^(parent|student|whatsapp)[-_]?username$/i.test(key)) return true;
+  if (/(bank[-_]?)?account[-_]?(number|no|num)$/i.test(key)) return true;
+  if (/^(host|account|owner)[-_]?email$/i.test(key)) return true;
+  if (/zoom[a-z]*[-_]?id$/i.test(key)) return true;
+  // R23R23: contact channels that do not contain 'phone' survived —
+  // the app's own whatsappNumber (profile/settings), mobile/contact/
+  // telephone numbers, telegram/instagram handles (R22 stripped
+  // parent/student/whatsapp usernames only) and parent/student/
+  // teacher/contact/guardian emails (R22 host/account/owner only).
+  // Anchored so contactName/whatsappEnabled/emailVerified stay.
+  if (/^(whatsapp|mobile|contact|telephone|cell)[-_]?number$/i.test(key)) return true;
+  if (/^(telegram|instagram|signal|viber)[-_]?(username|handle)$/i.test(key)) return true;
+  if (/^(parent|student|teacher|contact|guardian|mother|father)[-_]?email$/i.test(key)) return true;
+  // R23R24: prefixed contact channels (fatherMobile,
+  // motherWhatsappNumber, parentEmailAddress, emergencyNumber), the
+  // app's own bare meetingId (R22 stripped zoom*Id only), payment
+  // destinations (instapayNumber/fawryCode), answer-key variants
+  // (correctAnswerText/modelResponse) and singular private notes
+  // (teacherNote; teacherNotes was exact-only) survived. Anchored so
+  // meetingTitle/answerCount/noteText/contactName stay.
+  if (/^(parent|student|teacher|contact|guardian|mother|father|emergency)[-_]?(mobile|whatsapp([-_]?number)?|email[-_]?address|number)$/i.test(key)) return true;
+  if (/^email[-_]?address$/i.test(key)) return true;
+  if (/^(meeting|conference|webinar)[-_]?id$/i.test(key)) return true;
+  if (/^(instapay|fawry|aman|meeza|vodafone[-_]?cash|orange[-_]?cash|etisalat[-_]?cash)[-_]?(number|code|id)$/i.test(key)) return true;
+  if (/^(correct[-_]?answer[-_]?text|(model|expected|sample)[-_]?response)$/i.test(key)) return true;
+  if (/^(teacher|private|internal|admin|supervisor)[-_]?note$/i.test(key)) return true;
+  // R23R25: prefixed mobile/telephone spellings
+  // (parentMobileNumber/guardianTelephone/emergencyContactNumber),
+  // home/work/office numbers, messenger ids, work/personal/recovery/
+  // login emails, portal/homework/session codes, payment
+  // destinations under address/handle/swift/routing names,
+  // answer-key variants, plural/confidential notes and the
+  // anyone-with-link family beyond R21 (classroom/course/lesson/
+  // session/calendar/drive/document/file/report/invoice/certificate
+  // links, attachmentUrl) survived. Anchored so sessionNumber/
+  // courseName/reportTitle/answerCount/noteText stay.
+  if (/^(parent|student|teacher|contact|guardian|mother|father|emergency)[-_]?(mobile[-_]?number|telephone([-_]?number)?|contact[-_]?number)$/i.test(key)) return true;
+  if (/^(home|work|office|school)[-_]?number$/i.test(key)) return true;
+  if (/^(telegram|whatsapp|messenger|signal|viber)[-_]?(id|number)$/i.test(key)) return true;
+  if (/^(work|personal|school|backup|recovery|login|user|admin)[-_]?email$/i.test(key)) return true;
+  if (/^(portal|homework|session|group|course|student)[-_]?code$/i.test(key)) return true;
+  if (/^(instapay|wallet)[-_]?(address|handle)$/i.test(key)) return true;
+  if (/^(swift[-_]?code|routing[-_]?number)$/i.test(key)) return true;
+  if (/^(answer[-_]?text|(model|expected|sample)[-_]?solution|marking[-_]?scheme|solution[-_]?text|worked[-_]?solution)$/i.test(key)) return true;
+  if (/^(confidential|sensitive)[-_]?notes?$/i.test(key)) return true;
+  if (/^(teacher|private|internal|admin|supervisor)[-_]?notes$/i.test(key)) return true;
+  if (/^(classroom|course|lesson|session|calendar|drive|document|file|report|invoice|certificate)[-_]?links?$/i.test(key)) return true;
+  if (/^(attachment|document|report|invoice|certificate)[-_]?url$/i.test(key)) return true;
+  // R23R26: phone/cell spellings without the R23-R25 shapes
+  // (emergencyPhoneNumber, parentCell, home/work/office/schoolPhone),
+  // emergencyEmail, answer-text variants (expected/modelAnswerText,
+  // markingGuide), the comment family of private notes, the
+  // anyone-with-link *Url family beyond R25 plus download/attachment/
+  // folder/guest/access/student/teacher/parent links, messenger/
+  // payment usernames+handles, and ibanValue/nationalIdNumber/
+  // passportId survived. Anchored so phoneEnabled/cellName/
+  // commentCount/downloadCount/avatarUrl stay.
+  if (/^(emergency[-_]?phone[-_]?number|(home|work|office|school)[-_]?phone)$/i.test(key)) return true;
+  if (/^(parent|student|teacher|contact|guardian|mother|father|emergency)[-_]?(cell([-_]?number)?|phone[-_]?number)$/i.test(key)) return true;
+  if (/^emergency[-_]?email$/i.test(key)) return true;
+  if (/^((model|expected|sample)[-_]?answer[-_]?text|marking[-_]?guide)$/i.test(key)) return true;
+  if (/^(teacher|private|internal|admin|supervisor|confidential|sensitive)[-_]?comments?$/i.test(key)) return true;
+  if (/^(classroom|course|lesson|session|calendar|drive|folder|group|student|teacher|guest|access|open|file|download)[-_]?url$/i.test(key)) return true;
+  if (/^(download|attachment|folder|guest|access|open|student|teacher|parent|guardian)[-_]?links?$/i.test(key)) return true;
+  if (/^(messenger|instapay|wallet|payment)[-_]?username$/i.test(key)) return true;
+  if (/^(payment|bank|cash|instapay|wallet)[-_]?handle$/i.test(key)) return true;
+  if (/^(payment[-_]?address|iban[-_]?value|national[-_]?id[-_]?number|passport[-_]?id)$/i.test(key)) return true;
+  // R23R27: bare contact channels (mobile/telephone/cell/email/
+  // username/handle), relative-prefixed channels (siblingPhone,
+  // grandmotherEmail, auntMobile), answer-guide/rubric/response
+  // variants, hidden/personal/staff/manager notes, *Uri and the
+  // worksheet/exam/booking/schedule/result/attendance/payment/
+  // checkout link family, and ssn/driver-license/card-holder/
+  // card-expiry survived. Anchored so headphone/microphone/
+  // emailVerified/phoneEnabled/avatarUrl/websiteUrl/helpUrl stay.
+  if (/^(mobile|telephone|cell|email|username|handle)$/i.test(key)) return true;
+  if (/^(sibling|brother|sister|uncle|aunt|grandmother|grandfather|grandparent|relative|family|friend|neighbor|driver|bus)[-_]?(phone|mobile|telephone|cell|email|whatsapp([-_]?number)?)$/i.test(key)) return true;
+  if (/^(answer|solution)[-_]?(guide|rubric|sheet|key)$/i.test(key)) return true;
+  if (/^marking[-_]?key$/i.test(key)) return true;
+  if (/^(correct|expected|model|sample)[-_]?responses$/i.test(key)) return true;
+  if (/^(hidden|personal|staff|manager|director|counselor)[-_]?(notes?|comments?)$/i.test(key)) return true;
+  if (/^(classroom|course|lesson|session|calendar|drive|folder|group|student|teacher|guest|access|open|file|download|portal|homework|meeting|zoom|grain|share|invite|join)[-_]?(uri|href)$/i.test(key)) return true;
+  if (/^(worksheet|exam|quiz|form|survey|booking|schedule|timetable|result|attendance|payment|checkout|receipt|contract|agreement|consent|registration|enrollment|application)[-_]?(links?|url)$/i.test(key)) return true;
+  if (/^(ssn|social[-_]?security[-_]?(number|no|num)?|driver[-_]?licen[cs]e([-_]?(number|no|num))?|card[-_]?(holder|expiry|expiration))$/i.test(key)) return true;
+  // R23R28: bare social/contact channels (whatsapp/telegram/signal/
+  // discord/facebook/instagram/… — R27 stripped bare mobile/email/
+  // username only), guardian/emergency contact channels, account-
+  // holder/security-question/mother-maiden-name and device
+  // identifiers survived. Anchored so whatsappEnabled/deviceName/
+  // youtubeTitle stay. Address/DOB/medical stay (product call).
+  if (/^(whatsapp|telegram|signal|viber|skype|discord|facebook|instagram|twitter|linkedin|youtube|tiktok|snapchat|messenger)$/i.test(key)) return true;
+  if (/^(guardian|emergency)[-_]?(phone|mobile|telephone|cell|email|contact|number)$/i.test(key)) return true;
+  if (/^(emergency[-_]?contact|next[-_]?of[-_]?kin|account[-_]?holder|security[-_]?question|mother[-_]?maiden[-_]?name)$/i.test(key)) return true;
+  if (/^(device[-_]?id|imei|mac[-_]?address|ip[-_]?address|fingerprint|face[-_]?id|voice[-_]?print)$/i.test(key)) return true;
+  // R23R29: bare phone/tel (R27 stripped bare mobile/email only)
+  // and prefixed tel, the Zoom host credential family (zak/
+  // hostStartUrl/start_url/join_url), uid/userId/firebaseUid
+  // (ownerUid was R18), walletId, cardLast4/cvvCode, private-note/
+  // comment text, answer-key rubric/steps/example spellings,
+  // facebookUrl/youtubeChannel, device installation/advertising/
+  // serial/bluetooth/wifi identifiers, payment routing/swift/bic/
+  // branch codes and the national-id family beyond R17/R27
+  // survived. Anchored so phoneEnabled/startTime/userName/
+  // walletName/solutionCount/facebookEnabled/serialCount stay.
+  // Address/DOB/medical/salary stay (product call).
+  if (/^(phone|tel|contact[-_]?phone|(parent|student|teacher|contact|guardian|mother|father|emergency)[-_]?(tel|telephone))$/i.test(key)) return true;
+  if (/^(zak|zoom[-_]?zak|host[-_]?start[-_]?url|start[-_]?url|join[-_]?url)$/i.test(key)) return true;
+  if (/^(uid|user[-_]?id|firebase[-_]?uid|wallet[-_]?id)$/i.test(key)) return true;
+  if (/^(card[-_]?last[-_]?4|cvv[-_]?code|cvc[-_]?code)$/i.test(key)) return true;
+  if (/^(private|teacher|internal|admin|supervisor|confidential|sensitive|hidden|personal|staff|manager)[-_]?(note|comment)[-_]?text$/i.test(key)) return true;
+  if (/^(grading[-_]?rubric|solution[-_]?steps|worked[-_]?example|(model|expected|sample)[-_]?(answer[-_]?steps|example|steps))$/i.test(key)) return true;
+  if (/^(facebook|youtube|instagram|twitter|linkedin|tiktok|snapchat|discord|telegram|whatsapp)[-_]?(url|link|channel)$/i.test(key)) return true;
+  if (/^(installation[-_]?id|advertising[-_]?id|serial[-_]?number|bluetooth[-_]?address|wifi[-_]?ssid|ssid|bssid)$/i.test(key)) return true;
+  if (/^(routing[-_]?code|swift[-_]?bic|bic|branch[-_]?code)$/i.test(key)) return true;
+  if (/^(passport[-_]?expiry|visa[-_]?number|emirates[-_]?id|civil[-_]?id|iqama[-_]?number|residence[-_]?permit|work[-_]?permit)$/i.test(key)) return true;
+  // R23R30: bare parentPhone/studentPhone/phoneNumber (only the
+  // phoneNumber-suffixed prefixed forms were known), security
+  // answer / mother-maiden, carrier wallet numbers, whatsapp/
+  // telegram phone, home/office email, social/chat ids, answer-
+  // index/right-answer keys, private remarks, host email address,
+  // calendar ids, wifi/network keys, SIM/device identifiers,
+  // swift/bic/sort codes, holder names, national-id/passport
+  // values, tax/vat numbers and parent/teacher/share/guest/entry
+  // codes survived. Anchored so bankName/phoneCount/taxRate/
+  // sortOrder/chatTitle/calendarName/wifiEnabled stay.
+  // Address/DOB/medical/salary/lat-long stay (product call).
+  if (/^(parent|student|teacher|father|mother|guardian|emergency|contact|whatsapp|telegram)[-_]?(phone|tel)$/i.test(key)) return true;
+  if (/^(phone[-_]?number|msisdn|(phone|mobile|contact)[-_]?no)$/i.test(key)) return true;
+  if (/^(security[-_]?answer|mother[-_]?maiden)$/i.test(key)) return true;
+  if (/^(vodafone|orange|etisalat|we)[-_]?number$/i.test(key)) return true;
+  if (/^((home|office)[-_]?email([-_]?address)?|gmail[-_]?address)$/i.test(key)) return true;
+  if (/^(facebook|instagram|telegram|whatsapp|messenger|discord)[-_]?id$/i.test(key)) return true;
+  if (/^(telegram|whatsapp|messenger|group)?[-_]?chat[-_]?id$/i.test(key)) return true;
+  if (/^(correct[-_]?answer[-_]?index|answer[-_]?index|right[-_]?answer|key[-_]?answer|answers[-_]?key)$/i.test(key)) return true;
+  if (/^(private|internal|teacher|confidential|sensitive|hidden|personal|staff|manager)[-_]?remarks$/i.test(key)) return true;
+  if (/^(host|account|owner|zoom[-_]?host)[-_]?email([-_]?address)?$/i.test(key)) return true;
+  if (/^(google[-_]?calendar|calendar)[-_]?id$/i.test(key)) return true;
+  if (/^(wifi|network|router)[-_]?key$/i.test(key)) return true;
+  if (/^(sim[-_]?number|iccid|imsi|android[-_]?id|idfa|idfv|gaid)$/i.test(key)) return true;
+  if (/^(swift|bic[-_]?code|sort[-_]?code)$/i.test(key)) return true;
+  if (/^(account|card)[-_]?holder[-_]?name$/i.test(key)) return true;
+  if (/^(national[-_]?id[-_]?value|passport[-_]?value|tax[-_]?number|vat[-_]?number)$/i.test(key)) return true;
+  if (/^(parent|teacher|share|guest|entry)[-_]?code$/i.test(key)) return true;
+  // R23R31: alternate/personal/landline/cell/mobile phone
+  // spellings, social handles beyond R23, zoomCode, bare
+  // creditCard/debitCard, the identity-number family,
+  // teacherOnlyNotes, anyone-with-link host link keys
+  // (dropbox/mega/icloud/notion/canva/loom), private/conference/
+  // webinar urls, streamKey, host/google/auth ids and payment
+  // destinations (crypto/paypal/beneficiary/recipient/payout)
+  // survived. Anchored so landlineEnabled/cellName/mobileCount/
+  // handleCount/zoomTitle/cardName/identityVerified/noteText/
+  // linkCount/streamTitle/hostName/userName/cryptoName/
+  // paypalEnabled/accountName stay.
+  // Address/DOB/medical/salary/family/lat-long stay (product call).
+  if (/^(emergency[-_]?contact[-_]?phone|(alternate|secondary|personal|cell|mobile)[-_]?phone|landline|whatsapp[-_]?mobile)$/i.test(key)) return true;
+  if (/^(tiktok|snapchat|discord|twitter|linkedin|youtube|facebook|instagram|telegram|signal|viber|messenger)[-_]?handle$/i.test(key)) return true;
+  if (/^zoom[-_]?code$/i.test(key)) return true;
+  if (/^(credit|debit)[-_]?card$/i.test(key)) return true;
+  if (/^(national|identity|license)[-_]?number$/i.test(key)) return true;
+  if (/^id[-_]?number$/i.test(key)) return true;
+  if (/^(teacher|staff|admin|supervisor)[-_]?only[-_]?notes?$/i.test(key)) return true;
+  if (/^(dropbox|mega|icloud|notion|canva|loom|box|wetransfer|mediafire|gofile|sharepoint|onedrive|vimeo|streamable|figma|miro)[-_]?(link|url)$/i.test(key)) return true;
+  if (/^(private|conference|webinar|livestream|stream)[-_]?(url|link)$/i.test(key)) return true;
+  if (/^stream[-_]?key$/i.test(key)) return true;
+  if (/^(host|google[-_]?user)[-_]?id$/i.test(key)) return true;
+  if (/^auth[-_]?uid$/i.test(key)) return true;
+  if (/^(crypto|bitcoin|usdt|ethereum)[-_]?address$/i.test(key)) return true;
+  if (/^paypal[-_]?(email|handle|address)$/i.test(key)) return true;
+  if (/^(beneficiary|recipient|payout)[-_]?account$/i.test(key)) return true;
+  if (/^private[-_]?email$/i.test(key)) return true;
+  // R23R32: cryptoWallet (R31 stripped cryptoAddress only), social
+  // profile/username/tag spellings beyond R23/R31, the Zoom
+  // personal-meeting-id family and referral/promo/gift-card/voucher
+  // codes survived. Anchored so walletName/promoCount/profileName
+  // stay. Address/DOB/medical/salary/family/lat-long stay (product
+  // call).
+  if (/^crypto[-_]?wallet$/i.test(key)) return true;
+  if (/^(facebook|instagram|twitter|linkedin|youtube|tiktok|snapchat|discord|telegram|whatsapp|messenger|signal|viber)[-_]?(profile|username|tag)$/i.test(key)) return true;
+  if (/^(personal[-_]?meeting[-_]?id|pmi)$/i.test(key)) return true;
+  if (/^(referral|promo|gift[-_]?card|voucher)[-_]?code$/i.test(key)) return true;
+  // R23R33: payment handles (venmo/cashapp/paypal-username/wise/
+  // binance/cliq), social handles beyond R32 (threads/bluesky/
+  // mastodon/reddit/twitch/spotify/github), meeting ids (teams/
+  // webex/jitsi room), discount/coupon/activation/license/product/
+  // registration/unlock/door/gate/alarm codes+keys, principal/hod/
+  // observer notes, teams/webex/jitsi/discord/calendly/padlet/
+  // kahoot links, employee/staff/civil/military ids, fawry
+  // reference, beneficiary/iban holder, webinar code, crypto seed/
+  // seed+recovery words, private-notes/mark-scheme text, contact
+  // spellings (parentWhatsapp/motherPhoneNumber/fatherEmailAddress/
+  // emergencyContactEmail/studentEmailAddress/guardianMobileNumber/
+  // homeTelephone/workMobile/personalNumber/secondary+alternate+
+  // backup email/login+account username/calendarEmail), drive-
+  // folder/folder/share/invite ids, the join-code family, school
+  // code, ibanNo/bankIban/accountIban/cardPan/panNumber/cardCvv2
+  // and mfa/two-factor/authenticator codes survived. Anchored so
+  // walletName/linkCount/noteText/hostName/cardName/avatarUrl/
+  // courseName/sessionNumber/taxRate/bankName stay. Address/DOB/
+  // medical/salary/family/lat-long stay (product call).
+  if (/^(venmo|cash[-_]?app|paypal|wise|binance|cliq)[-_]?(handle|tag|username|id|alias)$/i.test(key)) return true;
+  if (/^(cashtag|cliq[-_]?alias)$/i.test(key)) return true;
+  if (/^(threads|bluesky|mastodon|reddit|twitch|spotify|github)[-_]?(handle|username)$/i.test(key)) return true;
+  if (/^(teams|webex)[-_]?meeting[-_]?(id|number)$/i.test(key)) return true;
+  if (/^jitsi[-_]?room$/i.test(key)) return true;
+  if (/^(discount|coupon|activation|license|registration|unlock|door|gate|alarm|webinar|school)[-_]?code$/i.test(key)) return true;
+  if (/^(product|registration)[-_]?key$/i.test(key)) return true;
+  if (/^(principal|hod|observer)[-_]?notes?$/i.test(key)) return true;
+  if (/^(teams|webex|jitsi|calendly|padlet|kahoot)[-_]?link$/i.test(key)) return true;
+  if (/^discord[-_]?invite$/i.test(key)) return true;
+  if (/^(employee|staff)[-_]?id$/i.test(key)) return true;
+  if (/^(civil|military)[-_]?(number|id)$/i.test(key)) return true;
+  if (/^fawry[-_]?reference$/i.test(key)) return true;
+  if (/^(beneficiary[-_]?name|iban[-_]?holder)$/i.test(key)) return true;
+  if (/^(crypto[-_]?seed|seed[-_]?words|recovery[-_]?words)$/i.test(key)) return true;
+  if (/^(private[-_]?notes[-_]?text|mark[-_]?scheme[-_]?text)$/i.test(key)) return true;
+  if (/^parent[-_]?whatsapp$/i.test(key)) return true;
+  if (/^(mother|father|guardian)[-_]?(phone[-_]?number|email[-_]?address|mobile[-_]?number)$/i.test(key)) return true;
+  if (/^(emergency[-_]?contact|student)[-_]?(email[-_]?address|email)$/i.test(key)) return true;
+  if (/^(home[-_]?telephone|work[-_]?mobile|personal[-_]?number)$/i.test(key)) return true;
+  if (/^(secondary|alternate|backup)[-_]?email([-_]?address)?$/i.test(key)) return true;
+  if (/^(login|account)[-_]?username$/i.test(key)) return true;
+  if (/^calendar[-_]?email$/i.test(key)) return true;
+  if (/^(drive[-_]?folder|folder|share|invite)[-_]?id$/i.test(key)) return true;
+  if (/^(class|course|group|student)[-_]?join[-_]?code$/i.test(key)) return true;
+  if (/^(iban[-_]?no|bank[-_]?iban|account[-_]?iban|card[-_]?pan|pan[-_]?number|card[-_]?cvv2)$/i.test(key)) return true;
+  if (/^(mfa|two[-_]?factor|authenticator)[-_]?code$/i.test(key)) return true;
+  // R23R34: wallet providers beyond R33 (payeer/skrill/neteller/
+  // perfectMoney/webmoney/advcash/orangeMoney/wePay/valu),
+  // pinterest/x handles, zoomPmi, classroom/teams/webex/exam/test/
+  // quiz/assignment/submission codes, scratchCodes, national-
+  // insurance/tax-id/driving-licence, bankAccountHolder, cvvNumber,
+  // transitNumber, publicKeyFingerprint/gpgKey/decryptionKey,
+  // drive-file/dropbox-path/s3/storage/file/local paths,
+  // deviceSerial/imeiNumber/ipv4+ipv6, group-invite/workspace
+  // links and paymentQrCode/qrCodeData/barcodeData/nfc+rfid tag
+  // ids survived. Anchored so examTitle/fileName/storageUsed/
+  // qrEnabled/taxRate stay. Address/DOB/medical/salary/family/
+  // lat-long stay (product call).
+  if (/^(payeer|skrill|neteller|perfect[-_]?money|webmoney|advcash|orange[-_]?money|we[-_]?pay|valu)[-_]?(id|email|purse|wallet|number|account)?$/i.test(key)) return true;
+  if (/^(pinterest[-_]?(username|handle)|x[-_]?handle)$/i.test(key)) return true;
+  if (/^zoom[-_]?pmi$/i.test(key)) return true;
+  if (/^(classroom|teams|webex|exam|test|quiz|assignment|submission)[-_]?code$/i.test(key)) return true;
+  if (/^scratch[-_]?codes?$/i.test(key)) return true;
+  if (/^(national[-_]?insurance|tax[-_]?id|driving[-_]?(licence|license))[-_]?(number)?$/i.test(key)) return true;
+  if (/^bank[-_]?account[-_]?holder$/i.test(key)) return true;
+  if (/^(cvv[-_]?number|transit[-_]?number)$/i.test(key)) return true;
+  if (/^(public[-_]?key[-_]?fingerprint|gpg[-_]?key|decryption[-_]?key)$/i.test(key)) return true;
+  if (/^((google[-_]?)?drive[-_]?file([-_]?id)?|dropbox[-_]?path|s3[-_]?(bucket|key)|storage[-_]?path|file[-_]?path|local[-_]?path)$/i.test(key)) return true;
+  if (/^(device[-_]?serial|imei[-_]?number|ipv[46][-_]?address)$/i.test(key)) return true;
+  if (/^(whatsapp[-_]?group[-_]?invite|discord[-_]?server[-_]?invite|slack[-_]?workspace|signal[-_]?group[-_]?link)$/i.test(key)) return true;
+  if (/^(payment[-_]?qr[-_]?code|qr[-_]?code[-_]?data|barcode[-_]?data|(nfc|rfid)[-_]?tag[-_]?id)$/i.test(key)) return true;
+  // R23R35: payment handles beyond R34 (revolut/zelle/monzo/bunq/
+  // n26/chime/apple+google+samsung pay, metamask/trust wallet),
+  // social profiles, pickup/dismissal/locker/safe/vault/wifi
+  // codes, beneficiary/recipient/payout/refund destinations,
+  // device serials, esim/bluetooth/wifi-mac, filesystem paths
+  // and teams/webex/jitsi/slack/signal/calendly/padlet/kahoot/
+  // schoology/seesaw/classdojo urls survived. Anchored so
+  // pickupTime/lockerNumber/teamsName/pathName stay. Address/
+  // DOB/medical/salary/family/lat-long stay (product call).
+  if (/^(revolut[-_]?(tag|username)|zelle[-_]?(email|number)|monzo[-_]?me|(bunq|n26|chime)[-_]?account|(apple|google|samsung)[-_]?pay[-_]?id|(metamask|trust[-_]?wallet)[-_]?address)$/i.test(key)) return true;
+  if (/^(threads|bluesky|mastodon|reddit|twitch|spotify|github)[-_]?profile$/i.test(key)) return true;
+  if (/^(gitlab|behance|medium)[-_]?username$/i.test(key)) return true;
+  if (/^(substack|patreon)[-_]?url$/i.test(key)) return true;
+  if (/^(pickup|dismissal|vault|wifi|hotspot)[-_]?code$/i.test(key)) return true;
+  if (/^(locker|safe)[-_]?combination$/i.test(key)) return true;
+  if (/^(beneficiary|recipient|payout)[-_]?email$/i.test(key)) return true;
+  if (/^refund[-_]?account$/i.test(key)) return true;
+  if (/^(watch|tablet|laptop|phone|sim)[-_]?serial$/i.test(key)) return true;
+  if (/^(esim[-_]?id|bluetooth[-_]?id|(wifi|ethernet)[-_]?mac)$/i.test(key)) return true;
+  if (/^(backup|download|documents|appdata|cache|temp|absolute|full|real)[-_]?path$/i.test(key)) return true;
+  if (/^home[-_]?directory$/i.test(key)) return true;
+  if (/^(teams|webex|jitsi|slack|signal|calendly|padlet|kahoot)[-_]?url$/i.test(key)) return true;
+  if (/^(schoology|seesaw|classdojo)[-_]?link$/i.test(key)) return true;
+  return /(?:api|private|secret|access|encryption|signing|master|ssh|auth|session|account|service[-_]?account|service[-_]?role|consumer|license|activation|vault|device|shared|client|server|service|admin|host|vapid|push|sdk|grading|pairing|invite|join|room|meeting|class|groq|gemini|openai|anthropic|zoom|grain|perplexity|cerebras|fireworks|stripe|twilio|sendgrid|mailgun)[-_]?key(?:id|value)?$/i.test(key);
 }
 
 /**
@@ -1361,6 +1791,20 @@ function isCredentialExportKey(key: string): boolean {
  */
 function redactLiveLinksFromText(value: string): string {
   return value
+    // R23R9: a PEM private-key block pasted into a note leaked whole
+    // (the label pattern needs `privateKey:` — PEM has spaces/dashes),
+    // as did URL userinfo credentials (postgres://user:pass@host) and
+    // Discord/Slack webhook URLs, whose path IS the credential.
+    .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, '[token-redacted]')
+    // R23R15: empty-user userinfo (redis://:pass@host) — the
+    // username group demanded a character, so the password leaked.
+    .replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@\"']*:[^\s/@\"']+@/gi, '[token-redacted]@')
+    // R23R18: token-only userinfo (Sentry DSN https://<key>@host,
+    // git https://<token>@github.com) has no colon, so it leaked;
+    // Zapier/IFTTT/Make webhook paths are credentials like Discord's.
+    .replace(/\b([a-z][a-z0-9+.-]*:\/\/)[A-Za-z0-9._~%+-]{8,}@/gi, '$1[token-redacted]@')
+    .replace(/(?:https?:\/\/)?(?:hooks\.zapier\.com\/hooks\/catch|maker\.ifttt\.com\/trigger|hook\.[a-z0-9-]+\.make\.com)\/[^\s\"']*/gi, '[link-redacted]')
+    .replace(/(?:https?:\/\/)?(?:discord(?:app)?\.com\/api\/webhooks|hooks\.slack\.com\/services)\/[^\s\"']*/gi, '[link-redacted]')
     // Tenth review: YouTube (unlisted recording links), Telegram invite/
     // channel links, Dailymotion, parent-portal token links and
     // homework short links hid in free text under innocent keys.
@@ -1390,8 +1834,192 @@ function redactLiveLinksFromText(value: string): string {
     // Review14 #39: bare credentials in free text (no link, no key):
     // Grain PATs, Bearer headers, JWTs, and labelled token/secret pairs.
     .replace(/\bgrain_pat_[A-Za-z0-9._~+/=-]+/gi, '[token-redacted]')
+    // R23R8: bare provider API keys pasted into a note with no label
+    // (GitHub/Google/Groq/Slack/AWS/OpenAI shapes) survived.
+    .replace(/\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/g, '[token-redacted]')
+    .replace(/\bgithub_pat_[A-Za-z0-9_]{20,}\b/g, '[token-redacted]')
+    .replace(/\bAIza[A-Za-z0-9_-]{30,}\b/g, '[token-redacted]')
+    .replace(/\bgsk_[A-Za-z0-9]{30,}\b/g, '[token-redacted]')
+    .replace(/\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g, '[token-redacted]')
+    .replace(/\bAKIA[A-Z0-9]{16}\b/g, '[token-redacted]')
+    .replace(/\bsk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{24,}\b/g, '[token-redacted]')
+    // R23R10: more bare provider secrets (Google OAuth/client-secret,
+    // GitLab, HuggingFace, xAI, SendGrid, Telegram bot, AWS session
+    // key, DigitalOcean, Shopify, npm) leaked whole from notes.
+    .replace(/\bGOCSPX-[A-Za-z0-9_-]{20,}\b/g, '[token-redacted]')
+    .replace(/\bya29\.[A-Za-z0-9_-]{20,}/g, '[token-redacted]')
+    .replace(/\bglpat-[A-Za-z0-9_-]{20,}\b/g, '[token-redacted]')
+    .replace(/\bhf_[A-Za-z0-9]{30,}\b/g, '[token-redacted]')
+    .replace(/\bxai-[A-Za-z0-9_-]{30,}\b/g, '[token-redacted]')
+    .replace(/\bSG\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{40,}\b/g, '[token-redacted]')
+    .replace(/\b\d{8,10}:AA[A-Za-z0-9_-]{32,}\b/g, '[token-redacted]')
+    .replace(/\bASIA[A-Z0-9]{16}\b/g, '[token-redacted]')
+    .replace(/\bdop_v1_[a-f0-9]{60,}\b/g, '[token-redacted]')
+    .replace(/\bshp(?:at|ca|pa|ss)_[a-f0-9]{30,}\b/g, '[token-redacted]')
+    .replace(/\bnpm_[A-Za-z0-9]{30,}\b/g, '[token-redacted]')
+    // R23R11: Stripe webhook/restricted keys, Linear, Notion and
+    // Supabase service keys pasted bare into a note leaked whole.
+    .replace(/\bwhsec_[A-Za-z0-9]{20,}\b/g, '[token-redacted]')
+    .replace(/\brk_(?:live|test)_[A-Za-z0-9]{20,}\b/g, '[token-redacted]')
+    .replace(/\blin_api_[A-Za-z0-9]{20,}\b/g, '[token-redacted]')
+    .replace(/\bntn_[A-Za-z0-9]{20,}\b/g, '[token-redacted]')
+    .replace(/\bsbp_[A-Za-z0-9]{20,}\b/g, '[token-redacted]')
+    // R23R12: Stripe secret keys use underscores (sk_live_… — the
+    // sk- dash pattern above missed them), HTTP Basic credentials,
+    // Google refresh tokens (1//0…) and Facebook access tokens
+    // (EAA…) leaked whole from notes.
+    .replace(/\bsk_(?:live|test)_[A-Za-z0-9]{16,}\b/g, '[token-redacted]')
+    .replace(/\bBasic\s+[A-Za-z0-9+/]{8,}={0,2}/gi, 'Basic [token-redacted]')
+    .replace(/\b1\/\/[0-9A-Za-z_-]{20,}/g, '[token-redacted]')
+    .replace(/\bEAA[A-Za-z0-9]{20,}\b/g, '[token-redacted]')
+    // R23R14: an otpauth:// enrolment URI embeds the TOTP seed,
+    // generic credential query params (?secret=/?api_key=/
+    // ?signature=) leaked, and bare Replicate/Resend/Tavily/
+    // Firecrawl/PlanetScale/Sentry/PostHog/Pinecone/Doppler/Vault
+    // keys pasted into a note leaked whole.
+    .replace(/otpauth:\/\/[^\s"']*/gi, '[token-redacted]')
+    .replace(/([?&](?:secret|api[-_]?key|apikey|auth|signature|sig|password|passwd)=)[^&\s"']+/gi, '$1[token-redacted]')
+    .replace(/\br8_[A-Za-z0-9]{20,}\b/g, '[token-redacted]')
+    .replace(/\bre_[A-Za-z0-9_]{20,}\b/g, '[token-redacted]')
+    .replace(/\btvly-[A-Za-z0-9_-]{16,}\b/g, '[token-redacted]')
+    .replace(/\bfc-[a-f0-9]{24,}\b/gi, '[token-redacted]')
+    .replace(/\bpscale_(?:tkn|pw|oauth)_[A-Za-z0-9_-]{16,}\b/g, '[token-redacted]')
+    .replace(/\bsntrys_[A-Za-z0-9._-]{16,}/g, '[token-redacted]')
+    .replace(/\bphx_[A-Za-z0-9]{24,}\b/g, '[token-redacted]')
+    .replace(/\bpcsk_[A-Za-z0-9_-]{24,}\b/g, '[token-redacted]')
+    .replace(/\bdp\.(?:st|pt|sa|ct)\.[A-Za-z0-9._-]{16,}/g, '[token-redacted]')
+    .replace(/\bhv[sb]\.[A-Za-z0-9_-]{16,}\b/g, '[token-redacted]')
+    // R23R15: Slack app tokens (xapp-, xox* was covered), Twilio
+    // SK+hex, Mailgun key-+hex and FCM server keys (AAAA…:APA91b…)
+    // pasted bare into a note leaked whole.
+    .replace(/\bxapp-[A-Za-z0-9-]{10,}\b/g, '[token-redacted]')
+    .replace(/\bSK[0-9a-f]{32}\b/g, '[token-redacted]')
+    .replace(/\bkey-[0-9a-f]{32}\b/g, '[token-redacted]')
+    .replace(/\bAAAA[A-Za-z0-9_-]{20,}:APA91b[A-Za-z0-9_-]{20,}/g, '[token-redacted]')
+    // R23R16: Perplexity/Cerebras/Fireworks keys, a PayPal access
+    // token (A21AA…) and Discord bot/mfa tokens pasted bare into a
+    // note leaked whole.
+    .replace(/\bpplx-[A-Za-z0-9_-]{20,}\b/g, '[token-redacted]')
+    .replace(/\bcsk-[A-Za-z0-9_-]{20,}\b/g, '[token-redacted]')
+    .replace(/\bfw_[A-Za-z0-9_-]{20,}\b/g, '[token-redacted]')
+    .replace(/\bA21AA[A-Za-z0-9_-]{40,}/g, '[token-redacted]')
+    .replace(/\bmfa\.[A-Za-z0-9_-]{40,}/g, '[token-redacted]')
+    // R23R18: Supabase secret keys (sb_secret_, the service-role
+    // successor), Paddle and Polar API keys pasted bare leaked.
+    .replace(/\bsb_secret_[A-Za-z0-9_-]{16,}\b/g, '[token-redacted]')
+    .replace(/\bpdl_(?:live|test)_apikey_[A-Za-z0-9_-]{16,}\b/g, '[token-redacted]')
+    .replace(/\bpolar_oat_[A-Za-z0-9_-]{16,}\b/g, '[token-redacted]')
+    .replace(/\b[A-Za-z0-9_-]{24,}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{27,}\b/g, '[token-redacted]')
+    // R23R19: signed-URL signatures (X-Amz-/X-Goog-Signature — the
+    // generic param pattern demanded ?& immediately before the name)
+    // and anyone-with-link sharing URLs (Drive/Docs/Dropbox/
+    // OneDrive/MEGA, Calendar private iCal) leaked whole.
+    .replace(/([?&](?:[A-Za-z0-9_-]*signature|[A-Za-z0-9_-]*credential|awsaccesskeyid)=)[^&\s"']+/gi, '$1[token-redacted]')
+    // R23R21: scheme-less spellings of the R19/R20 anyone-with-link
+    // hosts leaked whole (only https:// forms were redacted), as
+    // did Notion/Canva/Miro/Google-Chat share links.
+    .replace(/(?:https?:\/\/)?(?:drive|docs)\.google\.com\/(?:file\/d|document\/d|spreadsheets\/d|presentation\/d|drive\/folders)\/[^\s"']*/gi, '[link-redacted]')
+    .replace(/(?:https?:\/\/)?(?:www\.)?dropbox\.com\/(?:s|scl\/fi)\/[^\s"']*/gi, '[link-redacted]')
+    .replace(/(?:https?:\/\/)?(?:1drv\.ms|mega\.nz\/(?:file|folder))\/[^\s"']*/gi, '[link-redacted]')
+    .replace(/(?:https?:\/\/)?calendar\.google\.com\/calendar\/ical\/[^\s"']*\/private-[^\s"']*/gi, '[link-redacted]')
+    .replace(/(?:https?:\/\/)?(?:www\.)?(?:notion\.so|notion\.site|canva\.com\/design|miro\.com\/app\/board|chat\.google\.com\/(?:room|dm))\/[^\s"']*/gi, '[link-redacted]')
+    // R23R20: other meeting/invite anyone-with-link URLs leaked
+    // whole (Teams meetup-join, Webex, Jitsi/Whereby room names,
+    // Discord/Slack/Signal invites, Figma file links), as did the
+    // Telegram bot API URL (bot token in the path) and generic
+    // webhook paths (Airtable genericWebhook, n8n /webhook/…),
+    // whose path IS the credential like Discord/Slack webhooks.
+    .replace(/(?:https?:\/\/)?(?:[a-z0-9-]+\.)?(?:teams\.microsoft\.com\/l\/meetup-join|webex\.com|meet\.jit\.si|whereby\.com)\/[^\s"']*/gi, '[link-redacted]')
+    .replace(/(?:https?:\/\/)?(?:discord\.gg|discord\.com\/invite|join\.slack\.com\/[^\s"']*shared_invite|signal\.group)\/[^\s"']*/gi, '[link-redacted]')
+    .replace(/(?:https?:\/\/)?(?:www\.)?figma\.com\/(?:file|design|proto)\/[^\s"']*/gi, '[link-redacted]')
+    .replace(/(?:https?:\/\/)?api\.telegram\.org\/bot[^\s"']*/gi, '[link-redacted]')
+    .replace(/https?:\/\/[^\s"']*webhook[^\s"']*/gi, '[link-redacted]')
+    // R23R22: anyone-with-link share hosts beyond Drive/Dropbox
+    // (Box/Loom/WeTransfer/MediaFire/Gofile/SharePoint/Airtable/
+    // iCloud), recording hosts (Vimeo/Streamable) and link
+    // shorteners (which can hide any of the above) leaked whole,
+    // scheme and scheme-less.
+    .replace(/(?:https?:\/\/)?(?:[a-z0-9-]+\.)?(?:box\.com\/s|loom\.com\/share|we\.tl\/t-|mediafire\.com\/file|gofile\.io\/d|sharepoint\.com\/:[a-z]:|airtable\.com\/shr|icloud\.com\/iclouddrive)[^\s"']*/gi, '[link-redacted]')
+    .replace(/(?:https?:\/\/)?(?:[a-z0-9-]+\.)?(?:vimeo\.com|streamable\.com|bit\.ly|tinyurl\.com|t\.co|rb\.gy|shorturl\.at)\/[^\s"']+/gi, '[link-redacted]')
+    // R23R33: booking/classroom/form/file-share anyone-with-link
+    // hosts (calendly/padlet/kahoot/quizizz/forms.gle/typeform/
+    // doodle/trello-invite/file.io/tmpfiles/swisstransfer/
+    // pcloud.link/calendar-cid/classroom/discord-channels/
+    // wetransfer-downloads/sendspace/filebin/transfer.sh) and
+    // shorteners (cutt.ly/is.gd/ow.ly/buff.ly/rebrand.ly/s.id)
+    // leaked scheme-less.
+    .replace(/(?:https?:\/\/)?(?:[a-z0-9-]+\.)?(?:calendly\.com|padlet\.com|kahoot\.it|quizizz\.com|forms\.gle|typeform\.com|doodle\.com|trello\.com\/invite|file\.io|tmpfiles\.org|swisstransfer\.com|pcloud\.link|classroom\.google\.com|discord\.com\/channels|wetransfer\.com\/downloads|sendspace\.com|filebin\.net|transfer\.sh|cutt\.ly|is\.gd|ow\.ly|buff\.ly|rebrand\.ly|s\.id)\/[^\s"']*/gi, '[link-redacted]')
+    .replace(/(?:https?:\/\/)?calendar\.google\.com\/calendar\/u\/\d+\/r\?[^\s"']*cid=[^\s"']*/gi, '[link-redacted]')
+    // R23R34: social profile hosts (tiktok/snapchat/linkedin/x/
+    // twitter), sheets.google.com (drive/docs were known), the
+    // goo.gl shortener and payment hosts (paymob/fawry/
+    // instapay.eg) leaked scheme-less.
+    .replace(/(?:https?:\/\/)?(?:www\.)?(?:tiktok\.com|snapchat\.com|linkedin\.com|x\.com|twitter\.com|sheets\.google\.com|goo\.gl|paymob\.com|fawry\.com|instapay\.eg)\/[^\s"']*/gi, '[link-redacted]')
+    // R23R35: profile/payment hosts (threads/bsky/reddit/twitch/
+    // github, revolut.me/paypal.me/cash.app/venmo/monzo.me)
+    // leaked scheme-less.
+    .replace(/(?:https?:\/\/)?(?:www\.)?(?:threads\.net|bsky\.app|reddit\.com|twitch\.tv|github\.com|revolut\.me|paypal\.me|cash\.app|venmo\.com|monzo\.me)\/[^\s"']*/gi, '[link-redacted]')
+    // R23R23: anyone-with-link share/invite/join/reset paths on a
+    // generic host (token-shaped segment: 8+ chars carrying a digit,
+    // so /join/class stays), Drive open?id=, OneDrive resid, Google
+    // Photos / iCloud share links and a bare contact email in a note
+    // leaked whole.
+    .replace(/(?:https?:\/\/)?(?:[a-z0-9-]+\.)+[a-z]{2,}\/(?:share|invite|join|reset|verify|download|files|private|view|watch|embed|portal|homework|assignment|recording|meet|room|session|auth|login|activate|confirm|magic|classroom|course|lesson|report|certificate|invoice|document|folder|group|student|teacher|open|access|guest|student-portal|parent-portal|homework-assignment|share-link|invite-link|join-meeting|calendar|drive|file|worksheet|exam|quiz|form|survey|booking|schedule|timetable|result|attendance|payment|checkout|receipt|contract|agreement|consent|registration|enrollment|application|meeting|class|guardian|family|invitation|shared|submission|grade|grades|score|enroll|register|signup|webinar|channel|chat|call|video|transcript|assignments|submissions|recordings|lessons|students|groups|parents|certificates|reports|invoices|payments|tokens|keys|secrets|credentials|accounts|users|profiles|admin|dashboard|export|backup|restore|verify-email|password-reset|forgot-password|two-factor|mfa|otp|pin)\/(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{8,}[^\s"']*/gi, '[link-redacted]') // R23R24/R25/R27/R28/R29 more token paths (plurals + auth/admin)
+    // R23R24: credential query params (?file=/?download=/?share=/
+    // ?invite=/?access=) leaked the same anyone-with-link value.
+    .replace(/([?&](?:file|download|share|invite|access|room|meeting|portal|homework|assignment|recording|session|student|parent|guest|classroom|course|lesson|report|certificate|document|folder|group|teacher|open|calendar|drive|login|verify|confirm|activate|reset|magic|worksheet|exam|quiz|form|survey|booking|schedule|timetable|result|attendance|payment|checkout|receipt|contract|agreement|consent|registration|enrollment|application|join|meet|class|hash|checksum|sid|st|se|sp|sv|sr|sk|spr|srt|ss|sip|expires|exp)=)(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{8,}/gi, '$1[token-redacted]') // R23R25/R27/R28/R29 more params (Azure SAS)
+    .replace(/(?:https?:\/\/)?(?:drive|docs)\.google\.com\/open\?[^\s"']*/gi, '[link-redacted]')
+    .replace(/(?:https?:\/\/)?(?:[a-z0-9-]+\.)?onedrive\.live\.com\/[^\s"']*/gi, '[link-redacted]')
+    .replace(/(?:https?:\/\/)?(?:photos\.app\.goo\.gl|photos\.google\.com\/share|share\.icloud\.com)\/[^\s"']*/gi, '[link-redacted]')
+    .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, '[email-redacted]')
+    // R23R22: bare Razorpay/Brevo/Flutterwave secret keys.
+    .replace(/\brzp_(?:live|test)_[A-Za-z0-9]{10,}\b/g, '[token-redacted]')
+    .replace(/\bxkeysib-[A-Za-z0-9_-]{16,}\b/g, '[token-redacted]')
+    .replace(/\bFLWSECK(?:_TEST)?-[A-Za-z0-9_-]{10,}\b/g, '[token-redacted]')
+    // R23R19: an IBAN / payment card typed into a note leaked whole
+    // (R17 stripped the keys only). Mod-97 / Luhn validated so
+    // ordinary digit runs and ids stay.
+    // R23R22: a lowercase IBAN and Amex (4-6-5) / dotted card
+    // groupings leaked — only uppercase IBAN + 4-4-4-4 cards matched.
+    .replace(/\b[A-Za-z]{2}\d{2}(?: ?[A-Za-z0-9]{4}){2,7}(?: ?[A-Za-z0-9]{1,3})?\b/g, (m) => {
+      const compact = m.replace(/ /g, '').toUpperCase();
+      if (compact.length < 15 || compact.length > 34) return m;
+      const rearranged = compact.slice(4) + compact.slice(0, 4);
+      let rem = 0;
+      for (const ch of rearranged) {
+        const v = ch >= 'A' && ch <= 'Z' ? String(ch.charCodeAt(0) - 55) : ch;
+        for (const d of v) rem = (rem * 10 + Number(d)) % 97;
+      }
+      return rem === 1 ? '[token-redacted]' : m;
+    })
+    .replace(/\b(?:\d{4}(?:[ .-]\d{4}){2,3}(?:[ .-]\d{1,4})?|\d{4}[ -]\d{6}[ -]\d{5})\b/g, (m) => {
+      const digits = m.replace(/\D/g, '');
+      if (digits.length < 13 || digits.length > 19) return m;
+      let sum = 0;
+      for (let i = 0; i < digits.length; i++) {
+        let d = Number(digits[digits.length - 1 - i]);
+        if (i % 2 === 1) { d *= 2; if (d > 9) d -= 9; }
+        sum += d;
+      }
+      return sum % 10 === 0 ? '[token-redacted]' : m;
+    })
+    // R23R8: quoted labelled values may contain spaces
+    // ("password": "my secret phrase") — the unquoted pattern below
+    // stopped at the first space and leaked the rest.
+    .replace(
+      /\b([A-Za-z0-9_-]*(?:token|secret|password|passwd|passcode|passphrase|pwd|api[_-]?key|private[_-]?key|credential|authorization|cookie|bearer|session|jwt|hmac)[A-Za-z0-9_-]*)["']?\s*[:=]\s*(["'])[^"']*\2/gi,
+      '$1=[token-redacted]'
+    )
     .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, 'Bearer [token-redacted]')
     .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, '[token-redacted]')
+    // R23R12: OAuth callback params (access_token/refresh_token/
+    // id_token/client_secret, and Google's code=4/0…) leaked in URLs.
+    // R23R17: fragment params and generic credential query
+    // params too — before the label pattern below, whose value
+    // class would otherwise eat the following &state= param.
+    .replace(/([?&](?:token|shareToken|portalToken|access_token|refresh_token|id_token|client_secret)=)[^&\s"']+/gi, '$1[token-redacted]')
+    .replace(/([?&#](?:access_token|refresh_token|id_token|auth_token|session_id|sessionid|key|code|otp)=)[^&\s"']+/gi, '$1[token-redacted]')
+    .replace(/([?&]code=)4\/[^&\s"']+/g, '$1[token-redacted]')
     // FIX165-J (team15 P3): camelCase/compound labels (accessToken: …,
     // clientSecret=…, "refreshToken": "…") evaded the \b-anchored
     // exact-label pattern. Any label containing a credential word,
@@ -1399,10 +2027,374 @@ function redactLiveLinksFromText(value: string): string {
     .replace(
       // CROSS165-X10: authorization/cookie/bearer/session/auth-key
       // labels too (bearer: <value> evaded the Bearer<space> pattern).
-      /\b([A-Za-z0-9_-]*(?:token|secret|password|passwd|api[_-]?key|private[_-]?key|credential|authorization|cookie|bearer|session|(?:auth|encryption|signing|access|master|ssh)[_-]?key)[A-Za-z0-9_-]*)["']?\s*[:=]\s*["']?[^\s"',}]+/gi,
+      /\b([A-Za-z0-9_-]*(?:token|secret|password|passwd|passcode|passphrase|pwd|verification[_-]?code|recovery[_-]?code|access[_-]?code|security[_-]?code|login[_-]?code|api[_-]?key|private[_-]?key|credential|authorization|cookie|bearer|session|jwt|hmac|(?:auth|encryption|signing|access|master|ssh)[_-]?key)[A-Za-z0-9_-]*)["']?\s*[:=]\s*["']?(?:\[token-redacted\]|[^\s"',}]+)/gi,
       '$1=[token-redacted]'
     )
-    .replace(/([?&](?:token|shareToken|portalToken)=)[^&\s"']+/gi, '$1[token-redacted]');
+    // R23R13: pin/otp/totp/pass/userPass/pairingCode/seedPhrase/
+    // AccountKey labels leaked their values whole (the key strip knew
+    // pin/totp since R7/R8; the label redactor never learned them).
+    // Whole-label anchored so compass:/passing: ordinary text stays.
+    .replace(
+      /\b(pin|otp|totp|pass|user[-_]?pass|db[-_]?pass|admin[-_]?pass|login[-_]?pass|account[-_]?pass|wifi[-_]?pass|mail[-_]?pass|pairing[-_]?code|invite[-_]?code|seed[-_]?phrase|account[-_]?key|license[-_]?key|activation[-_]?key)["']?\s*[:=]\s*(["'])[^"']*\2/gi,
+      '$1=[token-redacted]'
+    )
+    .replace(
+      /\b(pin|otp|totp|pass|user[-_]?pass|db[-_]?pass|admin[-_]?pass|login[-_]?pass|account[-_]?pass|wifi[-_]?pass|mail[-_]?pass|pairing[-_]?code|invite[-_]?code|seed[-_]?phrase|account[-_]?key|license[-_]?key|activation[-_]?key)["']?\s*[:=]\s*["']?[^\s"',}]+/gi,
+      '$1=[token-redacted]'
+    )
+    // R23R17: Arabic/German credential labels (كلمة السر / كلمة
+    // المرور / الرقم السري / كود التحقق / Passwort / Kennwort)
+    // leaked whole — the label redactor was English-only.
+    // R23R22: the Egyptian loanword الباسورد, رمز التحقق / كود
+    // الدخول and German 'Passwort lautet' leaked the same way.
+    .replace(
+      /(^|[\s,;])(كلمة\s+(?:السر|المرور)|الرقم\s+السري|كود\s+التحقق|رمز\s+التحقق|كود\s+الدخول|رمز\s+الدخول|الباسوورد|الباسورد|باسورد|passwort|kennwort)(\s*[:=]\s*)(["'])[^"']*\4/gi,
+      '$1$2$3[token-redacted]'
+    )
+    .replace(
+      /(^|[\s,;])(كلمة\s+(?:السر|المرور)|الرقم\s+السري|كود\s+التحقق|رمز\s+التحقق|كود\s+الدخول|رمز\s+الدخول|الباسوورد|الباسورد|باسورد|passwort|kennwort)(\s*[:=]\s*)["']?[^\s"',}]+/gi,
+      '$1$2$3[token-redacted]'
+    )
+    // R23R19: "password is X" (no colon/equals) leaked in English,
+    // Arabic (هي/هو) and German (ist). Descriptive/status values
+    // (required/expired/…) stay.
+    .replace(
+      /\b(password|passwd|passcode|passphrase|pwd|otp|pin|totp|secret|token|api[-_ ]?key|access[-_ ]?code|verification[-_ ]?code|one[-_ ]?time[-_ ]?code)(\s+is\s+)("[^"]*"|'[^']*'|[^\s"',}]+)/gi,
+      (m, label, sep, value) => /^(required|expired|invalid|missing|correct|incorrect|wrong|empty|set|changed|reset|the|a|an|not|now|still|already|being|used|stored|saved|hashed|encrypted)$/i
+        .test(String(value).replace(/^["']|["'.,]$/g, '')) ? m : `${label}${sep}[token-redacted]`
+    )
+    .replace(
+      /(كلمة\s+(?:السر|المرور)|الرقم\s+السري|كود\s+التحقق|رمز\s+التحقق|كود\s+الدخول|رمز\s+الدخول|الباسوورد|الباسورد|باسورد)(\s+(?:هي|هو)\s+)("[^"]*"|'[^']*'|[^\s"',}]+)/g,
+      '$1$2[token-redacted]'
+    )
+    .replace(
+      /\b(passwort|kennwort)(\s+(?:ist|lautet)\s+)("[^"]*"|'[^']*'|[^\s"',}]+)/gi,
+      (m, label, sep, value) => /^(erforderlich|falsch|abgelaufen|ungueltig|ungültig|leer|gesetzt)$/i
+        .test(String(value).replace(/^["']|["'.,]$/g, '')) ? m : `${label}${sep}[token-redacted]`
+    )
+    // R23R23: qualified/possessive label forms leaked whole —
+    // Egyptian الباسورد بتاعي / كلمة السر بتاعتي, German compounds
+    // and qualifiers (Zoom-Passwort:, Passwort für Zoom:,
+    // Meeting-Kennwort:) and English 'password for zoom is'.
+    .replace(
+      /(كلمة\s+(?:السر|المرور)|الرقم\s+السري|كود\s+التحقق|رمز\s+التحقق|كود\s+الدخول|رمز\s+الدخول|الباسوورد|الباسورد|باسورد)(\s+(?:بتاعي|بتاعتي|بتاعه|بتاعها|بتاعنا)\s+)("[^"]*"|'[^']*'|[^\s"',}]+)/g,
+      '$1$2[token-redacted]'
+    )
+    .replace(
+      /\b([A-Za-z]+[-_])?(passwort|kennwort)(\s+(?:für|fuer)\s+[A-Za-z]+)?(\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s"',}]+)/gi,
+      '$1$2$3$4[token-redacted]'
+    )
+    .replace(
+      /\b(password|passwd|passcode|passphrase|pwd)(\s+for\s+[A-Za-z]+\s+is\s+)("[^"]*"|'[^']*'|[^\s"',}]+)/gi,
+      '$1$2[token-redacted]'
+    )
+    // R23R31: qualifier/is-eaten labels — كلمة سر الحصة ate الحصة
+    // as the value, username/PIN code/reset password ate is/link,
+    // Kennwort für meinen Zoom-Account / password for my account
+    // ate the qualifier — and بيانات الدخول/الحساب, اسم المستخدم,
+    // محفظتي, رابط تسجيل الدخول/إعادة تعيين/خاص/سري/الدعوة,
+    // magic/private/secret link, رمز دخول الحصة, الرقم السري
+    // للحساب, /secret/ + /reset-password/ token paths and bare
+    // pypi-/vercel_ keys leaked whole. Descriptive values stay.
+    // R23R32: join code / host key / swift-BIC labels and Arabic
+    // كود الانضمام / كلمة مرور الزوم (الزوم eaten as the value)
+    // leaked whole. Descriptive values stay.
+    .replace(
+      /\b(join\s+code|host\s+key|swift|bic)(\s+(?:is|ist|lautet)\s+|\s*[:=]\s*|\s+)("[^"]*"|'[^']*'|[^\s"',}]+)/gi,
+      (m, label, sep, value) => /^(required|expired|invalid|missing|correct|incorrect|wrong|empty|set|changed|reset|is|was|the|a|an|not|now)$/i
+        .test(String(value).replace(/^["']|["'.,]$/g, ''))
+        ? m : `${label}${sep}[token-redacted]`
+    )
+    .replace(
+      /((?:كود|رمز)\s+الانضمام|كلمة\s+مرور\s+(?:الزوم|الاجتماع|الحصة))(\s*[:=]\s*|\s+)("[^"]*"|'[^']*'|[^\s"',}]+)/g,
+      (m, label, sep, value) => /^(مطلوب|منتهي|غلط|صح|هي|هو)$/.test(String(value))
+        ? m : `${label}${sep}[token-redacted]`
+    )
+    // R23R33: meeting-number / teams / door / alarm / safe /
+    // locker / gate / discount / coupon / referral / gift-card /
+    // voucher labels (EN+AR) and instapay-handle leaked whole.
+    // Descriptive values stay.
+    .replace(
+      /\b(meeting\s+number|teams\s+code|door\s+code|alarm\s+code|safe\s+code|locker\s+code|gate\s+code|discount\s+code|coupon\s+code|referral\s+code|gift\s+card|voucher|instapay\s+handle)(\s+(?:is|ist|lautet)\s+|\s*[:=]\s*|\s+)("[^"]*"|'[^']*'|[^\s"',}]+)/gi,
+      (m, label, sep, value) => /^(required|expired|invalid|missing|correct|incorrect|wrong|empty|set|changed|reset|is|was|the|a|an|not|now)$/i
+        .test(String(value).replace(/^["']|["'.,]$/g, ''))
+        ? m : `${label}${sep}[token-redacted]`
+    )
+    .replace(
+      /(رقم\s+الاجتماع|كود\s+التيمز|كود\s+الباب|كود\s+الخزنة|كود\s+البوابة|كود\s+الخصم)(\s*[:=]\s*|\s+)("[^"]*"|'[^']*'|[^\s"',}]+)/g,
+      (m, label, sep, value) => /^(مطلوب|منتهي|غلط|صح|هي|هو)$/.test(String(value))
+        ? m : `${label}${sep}[token-redacted]`
+    )
+    // R23R34: exam/quiz/meet code, zoom pmi / personal meeting
+    // id and mother-maiden-name labels (EN+AR), bare رقم سري
+    // (الرقم السري was known) and رقم الكارت leaked whole.
+    // Descriptive values stay.
+    .replace(
+      /\b(exam\s+code|quiz\s+code|meet\s+code|zoom\s+pmi|personal\s+meeting\s+id|mother\s+maiden\s+name)(\s+(?:is|ist|lautet)\s+|\s*[:=]\s*|\s+)("[^"]*"|'[^']*'|[^\s"',}]+)/gi,
+      (m, label, sep, value) => /^(required|expired|invalid|missing|correct|incorrect|wrong|empty|set|changed|reset|is|was|the|a|an|not|now)$/i
+        .test(String(value).replace(/^["']|["'.,]$/g, ''))
+        ? m : `${label}${sep}[token-redacted]`
+    )
+    .replace(
+      /(كود\s+الامتحان|كود\s+الكويز|رقم\s+سري|رقم\s+الكارت|اسم\s+الأم\s+قبل\s+الزواج)(\s*[:=]\s*|\s+)("[^"]*"|'[^']*'|[^\s"',}]+)/g,
+      (m, label, sep, value) => /^(مطلوب|منتهي|غلط|صح|هي|هو)$/.test(String(value))
+        ? m : `${label}${sep}[token-redacted]`
+    )
+    // R23R35: pickup/dismissal/wifi/hotspot code, safe
+    // combination, security answer, account number and Arabic
+    // كود الاستلام/الخزانة/الواي فاي, رقم الحساب, إجابة سؤال
+    // الأمان labels leaked whole. Descriptive values stay.
+    .replace(
+      /\b(pickup\s+code|dismissal\s+code|wifi\s+code|hotspot\s+code|safe\s+combination|security\s+answer|account\s+number)(\s+(?:is|ist|lautet)\s+|\s*[:=]\s*|\s+)("[^"]*"|'[^']*'|[^\s"',}]+)/gi,
+      (m, label, sep, value) => /^(required|expired|invalid|missing|correct|incorrect|wrong|empty|set|changed|reset|is|was|the|a|an|not|now)$/i
+        .test(String(value).replace(/^["']|["'.,]$/g, ''))
+        ? m : `${label}${sep}[token-redacted]`
+    )
+    .replace(
+      /(كود\s+الاستلام|كود\s+الخزانة|كود\s+الواي\s+فاي|رقم\s+الحساب(?:\s+(?:البنكي|البنك))?|إجابة\s+سؤال\s+الأمان)(\s*[:=]\s*|\s+)("[^"]*"|'[^']*'|[^\s"',}]+)/g,
+      (m, label, sep, value) => /^(مطلوب|منتهي|غلط|صح|هي|هو)$/.test(String(value))
+        ? m : `${label}${sep}[token-redacted]`
+    )
+    .replace(/\bpypi-[A-Za-z0-9_-]{20,}\b/g, '[token-redacted]')
+    .replace(/\bvercel_[A-Za-z0-9_-]{16,}\b/g, '[token-redacted]')
+    .replace(/(?:https?:\/\/)?(?:[a-z0-9-]+\.)+[a-z]{2,}\/(?:secret|reset-password)\/(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{8,}[^\s"']*/gi, '[link-redacted]')
+    .replace(
+      /(كلمة\s+سر\s+(?:الحصة|حساب\s+الزوم|الدرس|الفصل|المحاضرة)|باسورد\s+(?:الحصة|الدرس|الفصل)|بيانات\s+(?:الدخول|الحساب)|اسم\s+المستخدم|رقم\s+محفظتي|محفظتي|رابط\s+(?:تسجيل\s+الدخول|إعادة\s+تعيين|خاص|سري|الدعوة|المشاركة)|رمز\s+دخول\s+الحصة|الرقم\s+السري\s+للحساب)(\s*[:=]\s*|\s+)("[^"]*"|'[^']*'|[^\s"',}]+)/g,
+      (m, label, sep, value) => /^(مطلوب|منتهي|غلط|صح|هي|هو)$/.test(String(value))
+        ? m : `${label}${sep}[token-redacted]`
+    )
+    .replace(
+      /\b(username|user\s+name|benutzername|nutzername|pin\s+code|reset\s+password\s+link|magic\s+link|private\s+link|secret\s+link)(\s+(?:is|ist|lautet)\s+|\s*[:=]\s*|\s+)("[^"]*"|'[^']*'|[^\s"',}]+)/gi,
+      (m, label, sep, value) => /^(required|expired|invalid|missing|correct|incorrect|wrong|empty|set|changed|reset|is|was|the|a|an|not|now|erforderlich|falsch|abgelaufen|ungültig|leer|gesetzt)$/i
+        .test(String(value).replace(/^["']|["'.,]$/g, ''))
+        ? m : `${label}${sep}[token-redacted]`
+    )
+    .replace(
+      /\b(passwort|kennwort)(\s+(?:für|fuer)\s+(?:meinen|meine|meinem|das|den|die|dem)?\s*[A-Za-zÄÖÜäöüß-]+)(\s*[:=]\s*|\s+)("[^"]*"|'[^']*'|[^\s"',}]+)/gi,
+      (m, label, qual, sep, value) => /^(erforderlich|falsch|abgelaufen|ungueltig|ungültig|leer|gesetzt)$/i
+        .test(String(value).replace(/^["']|["'.,]$/g, ''))
+        ? m : `${label}${qual}${sep}[token-redacted]`
+    )
+    .replace(
+      /\b(password|passwd|passcode|passphrase|pwd)(\s+for\s+(?:my|the|your)\s+[A-Za-z]+(?:\s+[A-Za-z]+)?)(\s+(?:is\s+)?|\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s"',}]+)/gi,
+      (m, label, qual, sep, value) => /^(required|expired|invalid|missing|correct|incorrect|wrong|empty|set|changed|reset|is|was)$/i
+        .test(String(value).replace(/^["']|["'.,]$/g, ''))
+        ? m : `${label}${qual}${sep}[token-redacted]`
+    )
+    // R23R26: كلمة سر الاجتماع — must run before the R24 pattern
+    // below, which eats الاجتماع as the value and leaks the real one.
+    .replace(
+      /(كلمة\s+سر\s+الاجتماع)(\s*[:=]\s*|\s+)("[^"]*"|'[^']*'|[^\s"',}]+)/g,
+      '$1$2[token-redacted]'
+    )
+    // R23R30: multi-word qualifiers were eaten as the value and
+    // the real secret leaked after it — كلمة سر الواي فاي (الواي
+    // eaten), Kennwort für Zoom (für eaten), Passwort des
+    // Meetings, رقم حسابي البنكي (البنكي eaten), الرقم القومي
+    // بتاعي (possessive eaten). Must run before the R24/R28/R29
+    // label patterns below.
+    .replace(
+      /(كلمة\s+سر\s+الواي\s+فاي|رمز\s+الواي\s+فاي|كود\s+الواي\s+فاي|باسورد\s+الواي\s+فاي|كلمة\s+سر\s+الوايفاي)(\s*[:=]\s*|\s+)("[^"]*"|'[^']*'|[^\s"',}]+)/g,
+      '$1$2[token-redacted]'
+    )
+    .replace(
+      /\b(passwort|kennwort)(\s+(?:für|fuer)(?:\s+(?:das|den|die|dem))?\s+[A-Za-zÄÖÜäöüß-]+|\s+(?:des|der|dem)\s+[A-Za-zÄÖÜäöüß-]+)(\s*[:=]\s*|\s+)("[^"]*"|'[^']*'|[^\s"',}]+)/gi,
+      (m, label, qual, sep, value) => /^(erforderlich|falsch|abgelaufen|ungueltig|ungültig|leer|gesetzt)$/i
+        .test(String(value).replace(/^["']|["'.,]$/g, ''))
+        ? m : `${label}${qual}${sep}[token-redacted]`
+    )
+    .replace(
+      /(رقم\s+حسابي\s+البنكي|حسابي\s+البنكي|رقم\s+الحساب\s+البنكي|رقم\s+الحساب|رقم\s+بطاقتي|الرقم\s+القومي\s+(?:بتاعي|بتاعتي|بتاعه|بتاعها|بتاعنا))(\s*[:=]\s*|\s+)("[^"]*"|'[^']*'|[^\s"',}]+)/g,
+      '$1$2[token-redacted]'
+    )
+    // R23R24: الرمز السري / رمز الدخول / كود التأكيد / رمز التأكيد,
+    // qualified Arabic labels (باسورد الزوم, كلمة سر الزوم:) and
+    // possessive + هي (هي was eaten as the value, leaking the real
+    // one) leaked whole.
+    .replace(
+      /(الرمز\s+السري|رمز\s+الدخول|كود\s+التأكيد|رمز\s+التأكيد|كلمة\s+سر)(\s+(?:بتاعي|بتاعتي|بتاعه|بتاعها|بتاعنا))?(\s+(?:هي|هو))?((?:\s+[^\s"',}:]+)?\s*[:=]\s*|\s+(?:لل[^\s"',}:]+\s+)?)("[^"]*"|'[^']*'|[^\s"',}]+)/g, // R23R25 للزوم qualifier was eaten as value
+      '$1$2$3$4[token-redacted]'
+    )
+    .replace(
+      /(الباسوورد|الباسورد|باسورد|كلمة\s+(?:السر|المرور))(\s+[^\s"',}:]+){1,3}(\s*[:=]\s*|\s+)("[^"]*"|'[^']*'|[^\s"',}]+)/g,
+      (m, label, _qual, sep, value) => /^(هي|هو)$/.test(String(value)) ? m
+        : `${label}${_qual}${sep}[token-redacted]`
+    )
+    // R23R24: English/German label + dash (password - X, Passwort — X),
+    // bare qualified label (Zoom/wifi password X) and
+    // verification/OTP code X leaked whole. Descriptive values stay.
+    .replace(
+      /\b(password|passwd|passcode|passphrase|pwd|passwort|kennwort)(\s*[-—–]\s*)("[^"]*"|'[^']*'|[^\s"',}]+)/gi,
+      '$1$2[token-redacted]'
+    )
+    .replace(
+      /\b((?:zoom|wifi|wi-fi|meeting|grain)\s+)?(password|passwd|passcode|passphrase)(\s+)("[^"]*"|'[^']*'|[^\s"',}]+)/gi,
+      (m, qual, label, sep, value) => !qual
+        ? m
+        : /^(required|expired|invalid|missing|correct|incorrect|wrong|empty|set|changed|reset|the|a|an|not|now|still|already|being|used|stored|saved|hashed|encrypted|is)$/i
+          .test(String(value).replace(/^["']|["'.,]$/g, ''))
+          ? m : `${qual || ''}${label}${sep}[token-redacted]`
+    )
+    .replace(
+      /\b(verification|otp|one[- ]?time|access|login|security)\s+code(\s+)("[^"]*"|'[^']*'|[^\s"',}]+)/gi,
+      (m, label, sep, value) => /^(required|expired|invalid|missing|correct|incorrect|wrong|empty|set|changed|reset|is|was)$/i
+        .test(String(value).replace(/^["']|["'.,]$/g, ''))
+        ? m : `${label} code${sep}[token-redacted]`
+    )
+    // R23R25: رمز الزوم / كود الزوم / رمز الدخول للزوم, English
+    // Zoom/meeting/room/class code X, 'password for the zoom
+    // meeting is X' and German 'Passwort für das Zoom-Meeting:'
+    // leaked whole. Descriptive values stay.
+    .replace(
+      // R23R29: possessive بتاعي was eaten as the value, leaking
+      // the real code after it.
+      /(رمز|كود)(\s+(?:الزوم|الدخول\s+للزوم|الاجتماع|الحصة))(\s+(?:بتاعي|بتاعتي|بتاعه|بتاعها|بتاعنا))?(\s*[:=]\s*|\s+)("[^"]*"|'[^']*'|[^\s"',}]+)/g,
+      (m, label, qual, poss, sep, value) => /^(مطلوب|منتهي|غلط|صح)$/.test(String(value))
+        ? m : `${label}${qual}${poss || ''}${sep}[token-redacted]`
+    )
+    .replace(
+      /\b(zoom|meeting|room|class)\s+code(\s+(?:is\s+)?)("[^"]*"|'[^']*'|[^\s"',}]+)/gi,
+      (m, label, sep, value) => /^(required|expired|invalid|missing|correct|incorrect|wrong|empty|set|changed|reset|is|was)$/i
+        .test(String(value).replace(/^["']|["'.,]$/g, ''))
+        ? m : `${label} code${sep}[token-redacted]`
+    )
+    .replace(
+      /\b(password|passwd|passcode|passphrase|pwd)(\s+for\s+(?:the\s+)?[A-Za-z]+(?:\s+[A-Za-z]+)?\s+is\s+)("[^"]*"|'[^']*'|[^\s"',}]+)/gi,
+      '$1$2[token-redacted]'
+    )
+    .replace(
+      /\b(passwort|kennwort)(\s+(?:für|fuer)\s+(?:das\s+|den\s+|die\s+)?[A-Za-z]+(?:-[A-Za-z]+)?)(\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s"',}]+)/gi,
+      '$1$2$3[token-redacted]'
+    )
+    // R23R26: كود الدرس / رمز الغرفة / رمز الكلاس, German
+    // Zugangscode / Meeting-Code / Zoom-Code / Raumcode, payment
+    // destinations (رقم المحفظة / رقم انستاباي / حساب انستاباي /
+    // رقم فودافون كاش), كلمة سر الاجتماع (the qualifier was eaten
+    // as the value, leaking the real one) and رمز دخول الاجتماع
+    // leaked whole. Descriptive values stay.
+    .replace(
+      /(رمز|كود)(\s+(?:الدرس|الغرفة|الكلاس|دخول\s+الاجتماع))(\s*[:=]\s*|\s+)("[^"]*"|'[^']*'|[^\s"',}]+)/g,
+      (m, label, qual, sep, value) => /^(مطلوب|منتهي|غلط|صح)$/.test(String(value))
+        ? m : `${label}${qual}${sep}[token-redacted]`
+    )
+    .replace(
+      /\b(Zugangscode|Meeting-Code|Zoom-Code|Raumcode|Klassencode)(\s*[:=]\s*|\s+)("[^"]*"|'[^']*'|[^\s"',}]+)/gi,
+      (m, label, sep, value) => /^(erforderlich|falsch|abgelaufen|ungueltig|ungültig|leer|gesetzt)$/i
+        .test(String(value).replace(/^["']|["'.,]$/g, ''))
+        ? m : `${label}${sep}[token-redacted]`
+    )
+    .replace(
+      // R23R29: possessive بتاعي eaten as the value here too.
+      /(رقم\s+(?:المحفظة|انستاباي|إنستاباي|فودافون\s+كاش|أورانج\s+كاش|اتصالات\s+كاش)|حساب\s+(?:انستاباي|إنستاباي))(\s+(?:بتاعي|بتاعتي|بتاعه|بتاعها|بتاعنا))?(\s*[:=]\s*|\s+)("[^"]*"|'[^']*'|[^\s"',}]+)/g,
+      '$1$2$3[token-redacted]'
+    )
+    .replace(
+      /(كلمة\s+سر\s+الاجتماع)(\s*[:=]\s*|\s+)("[^"]*"|'[^']*'|[^\s"',}]+)/g,
+      '$1$2[token-redacted]'
+    )
+    // R23R26: spaced key labels (secret key is / access key: /
+    // private key: / api key is) — the label patterns demanded
+    // api[-_]?key with no space.
+    .replace(
+      /\b(secret|access|private|api|encryption|signing|master)\s+key(\s+is\s+|\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s"',}]+)/gi,
+      (m, label, sep, value) => /^(required|expired|invalid|missing|correct|incorrect|wrong|empty|set|changed|reset|the|a|an|not|now|still|already|being|used|stored|saved|hashed|encrypted)$/i
+        .test(String(value).replace(/^["']|["'.,]$/g, ''))
+        ? m : `${label} key${sep}[token-redacted]`
+    )
+    // R23R27: كود المحاضرة / كود الفصل / رمز الفصل / كود الطالب,
+    // payment/identity destinations (رقم الحساب البنكي / رقم البطاقة /
+    // الرقم القومي / رقم جواز السفر), German Zugangslink/
+    // Einladungslink/Beitrittslink and English classroom/course/
+    // lesson/student/portal/homework/session/group code leaked whole.
+    // Descriptive values stay.
+    .replace(
+      /(رمز|كود)(\s+(?:المحاضرة|الفصل|الطالب))(\s*[:=]\s*|\s+)("[^"]*"|'[^']*'|[^\s"',}]+)/g,
+      (m, label, qual, sep, value) => /^(مطلوب|منتهي|غلط|صح)$/.test(String(value))
+        ? m : `${label}${qual}${sep}[token-redacted]`
+    )
+    .replace(
+      /(رقم\s+(?:الحساب\s+البنكي|البطاقة|جواز\s+السفر)|الرقم\s+القومي)(\s*[:=]\s*|\s+)("[^"]*"|'[^']*'|[^\s"',}]+)/g,
+      '$1$2[token-redacted]'
+    )
+    .replace(
+      /\b(Zugangslink|Einladungslink|Beitrittslink|classroom\s+code|course\s+code|lesson\s+code|student\s+code|portal\s+code|homework\s+code|session\s+code|group\s+code)(\s*[:=]\s*|\s+)("[^"]*"|'[^']*'|[^\s"',}]+)/gi,
+      (m, label, sep, value) => /^(required|expired|invalid|missing|correct|incorrect|wrong|empty|set|changed|reset|is|was|erforderlich|falsch|abgelaufen|ungültig|leer|gesetzt)$/i
+        .test(String(value).replace(/^["']|["'.,]$/g, ''))
+        ? m : `${label}${sep}[token-redacted]`
+    )
+    // R23R28: bare credential labels with no colon/is (password X,
+    // كلمة السر X, Passwort X), spaced token phrases (secret key X,
+    // access token X — R26 needed is/colon), Arabic link labels
+    // (رابط الاجتماع/الحصة/الدرس/ولي الأمر) and German
+    // Einladungscode/Sitzungslink/Besprechungslink leaked whole.
+    // Descriptive values stay.
+    .replace(
+      /\b(password|passwd|passcode|passphrase|pwd|otp|pin|totp|passwort|kennwort|einladungscode|sitzungslink|besprechungslink)(\s+)("[^"]*"|'[^']*'|[^\s"',}]+)/gi,
+      (m, label, sep, value) => /^(required|expired|invalid|missing|correct|incorrect|wrong|empty|set|changed|reset|is|was|the|a|an|not|now|erforderlich|falsch|abgelaufen|ungültig|leer|gesetzt)$/i
+        .test(String(value).replace(/^["']|["'.,]$/g, ''))
+        ? m : `${label}${sep}[token-redacted]`
+    )
+    .replace(
+      /\b((?:secret|private|api)\s+(?:key|secret)|(?:auth|access|refresh|session)\s+token)(\s+)("[^"]*"|'[^']*'|[^\s"',}]+)/gi,
+      (m, label, sep, value) => /^(required|expired|invalid|missing|correct|incorrect|wrong|empty|set|changed|reset|is|was|the|a|an|not|now)$/i
+        .test(String(value).replace(/^["']|["'.,]$/g, ''))
+        ? m : `${label}${sep}[token-redacted]`
+    )
+    .replace(
+      /(كلمة\s+(?:السر|المرور)|رمز\s+التحقق|كود\s+التحقق|رابط\s+(?:الاجتماع|الحصة|الدرس|ولي\s+الأمر|الزوم|البوابة))(\s+)("[^"]*"|'[^']*'|[^\s"',}]+)/g,
+      (m, label, sep, value) => /^(مطلوب|منتهي|غلط|صح|هي|هو)$/.test(String(value))
+        ? m : `${label}${sep}[token-redacted]`
+    )
+    // R23R29: Arabic link labels beyond R28 (رابط الواجب/التسجيل/
+    // الفيديو/المحاضرة/الفصل/الطالب/المجموعة/الكورس/الشهادة/
+    // التقرير), possessive كود/رمز/رقم المحفظة بتاعي (the possessive
+    // was eaten as the value), حساب بنكي/رقم حسابي/الآيبان, German
+    // Zugangsdaten/Anmeldedaten/Benutzername and English username/
+    // login/credentials/pass phrase/recovery phrase/seed phrase/
+    // ssh key labels leaked whole. Descriptive values stay.
+    .replace(
+      /(رابط\s+(?:الواجب|التسجيل|الفيديو|المحاضرة|الفصل|الطالب|المجموعة|الكورس|الشهادة|التقرير|الدفع|المشاركة))(\s+)("[^"]*"|'[^']*'|[^\s"',}]+)/g,
+      (m, label, sep, value) => /^(مطلوب|منتهي|غلط|صح|هي|هو)$/.test(String(value))
+        ? m : `${label}${sep}[token-redacted]`
+    )
+    .replace(
+      /((?:كود|رمز)\s+(?:الزوم|الاجتماع|الحصة|الدرس)|رقم\s+المحفظة)(\s+(?:بتاعي|بتاعتي|بتاعه|بتاعها|بتاعنا)\s+)("[^"]*"|'[^']*'|[^\s"',}]+)/g,
+      '$1$2[token-redacted]'
+    )
+    .replace(
+      /(حساب\s+بنكي|رقم\s+حسابي|الآيبان|ايبان|آيبان)(\s*[:=]\s*|\s+)("[^"]*"|'[^']*'|[^\s"',}]+)/g,
+      (m, label, sep, value) => /^(مطلوب|منتهي|غلط|صح|هي|هو)$/.test(String(value))
+        ? m : `${label}${sep}[token-redacted]`
+    )
+    .replace(
+      /\b(Zugangsdaten|Anmeldedaten|Benutzername|Nutzername|username|user\s+name|login|credentials|pass\s+phrase|recovery\s+phrase|seed\s+phrase|ssh\s+key)(\s*[:=]\s*|\s+)("[^"]*"|'[^']*'|[^\s"',}]+)/gi,
+      (m, label, sep, value) => /^(required|expired|invalid|missing|correct|incorrect|wrong|empty|set|changed|reset|is|was|the|a|an|not|now|erforderlich|falsch|abgelaufen|ungültig|leer|gesetzt)$/i
+        .test(String(value).replace(/^["']|["'.,]$/g, ''))
+        ? m : `${label}${sep}[token-redacted]`
+    )
+    // R23R30: parent/teacher/share codes, wallet-account labels,
+    // join/meeting/invite link labels, Arabic دخول/انضمام link
+    // labels, *_code query params, short /p/ /s/ /go/ token paths,
+    // cvv/national-id/passport labels, api.whatsapp.com phone
+    // links and Facebook profile-id links leaked whole.
+    .replace(
+      /(كود\s+ولي\s+الأمر|رمز\s+ولي\s+الأمر|كود\s+المعلم|رمز\s+المعلم|حساب\s+(?:فودافون|أورانج|اتصالات)\s+كاش|محفظة\s+(?:فودافون|أورانج|اتصالات)|رابط\s+(?:الدخول|الانضمام))(\s*[:=]\s*|\s+)("[^"]*"|'[^']*'|[^\s"',}]+)/g,
+      '$1$2[token-redacted]'
+    )
+    .replace(
+      /\b(parent\s+code|teacher\s+code|share\s+code|join\s+link|meeting\s+link|invite\s+link)(\s*[:=]\s*|\s+)("[^"]*"|'[^']*'|[^\s"',}]+)/gi,
+      (m, label, sep, value) => /^(required|expired|invalid|missing|correct|incorrect|wrong|empty|set|changed|reset|is|was)$/i
+        .test(String(value).replace(/^["']|["'.,]$/g, ''))
+        ? m : `${label}${sep}[token-redacted]`
+    )
+    .replace(/([?&](?:share|join|room|class|auth|parent|teacher|guest|entry)[-_]?code=)[^&\s"']+/gi, '$1[token-redacted]')
+    .replace(/(?:https?:\/\/)?(?:[a-z0-9-]+\.)+[a-z]{2,}\/(?:p|s|go)\/(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{8,}[^\s"']*/gi, '[link-redacted]')
+    .replace(
+      /\b(cvv|cvc|national\s+id|passport\s+(?:number|no|num))(\s*[:=]\s*|\s+)("[^"]*"|'[^']*'|[^\s"',}]+)/gi,
+      '$1$2[token-redacted]'
+    )
+    .replace(/(?:https?:\/\/)?api\.whatsapp\.com\/[^\s"']*/gi, '[phone-redacted]')
+    .replace(/(?:https?:\/\/)?(?:www\.)?facebook\.com\/profile\.php\?[^\s"']*/gi, '[link-redacted]');
 }
 
 /**
@@ -1420,14 +2412,53 @@ function redactLiveLinksFromText(value: string): string {
  * contain a phone-shaped substring from being mangled.
  */
 function redactPhonesFromText(value: string): string {
-  const sep = '[\\s.\\-()]*';
+  const sep = '[\\s.\\-()/]*'; // R23R7: slash-grouped numbers too
   const digit = '[0-9\\u0660-\\u0669\\u06F0-\\u06F9]';
   const phonePattern = new RegExp(
-    `(?<![0-9\\u0660-\\u0669\\u06F0-\\u06F9])(?:\\+?(?:20|\\u0662\\u0660|\\u06F2\\u06F0)|(?:0020|\\u0660\\u0660\\u0662\\u0660|\\u06F0\\u06F0\\u06F2\\u06F0)|[0\\u0660\\u06F0])?${sep}[1\\u0661\\u06F1]${digit}(?:${sep}${digit}){8}(?![0-9\\u0660-\\u0669\\u06F0-\\u06F9])`,
+    // R23R23: country code + trunk zero typed bare without '+'
+    // (2001001234567, 20 0100 … — the wa.me spelling) survived; the
+    // +-prefixed twin was caught by the international pattern below.
+    `(?<![0-9\\u0660-\\u0669\\u06F0-\\u06F9])(?:(?:\\+?(?:20|\\u0662\\u0660|\\u06F2\\u06F0)|(?:0020|\\u0660\\u0660\\u0662\\u0660|\\u06F0\\u06F0\\u06F2\\u06F0))(?:${sep}[0\\u0660\\u06F0])?|[0\\u0660\\u06F0])?${sep}[1\\u0661\\u06F1]${sep}${digit}(?:${sep}${digit}){8}(?![0-9\\u0660-\\u0669\\u06F0-\\u06F9])`,
     'g'
   );
+  // R23R22: a zero-width joiner inside a number and fullwidth
+  // digits (０１００…) hid it from every pattern below.
+  value = value
+    .replace(/(?<=[0-9\u0660-\u0669\u06F0-\u06F9\uFF10-\uFF19])[\u200B-\u200D\u2060\uFEFF]+(?=[0-9\u0660-\u0669\u06F0-\u06F9\uFF10-\uFF19])/g, '')
+    .replace(/[\uFF10-\uFF19]/g, (d) => String(d.charCodeAt(0) - 0xFF10));
   return value
     .replace(/(?:https?:\/\/)?wa\.me\/[^\s"']+/gi, '[phone-redacted]')
+    // R23R15: international numbers — a German parent number was
+    // half-redacted by the Egyptian pattern below (leaving +49) and
+    // a US number survived whole. +CC / 00CC with 8-15 digits
+    // redact whole first; short amounts (+1500) stay.
+    // R23R16: the same international number in Arabic-Indic/Persian
+    // digits (+٤٩…) was half-redacted by the Egyptian pattern below.
+    .replace(new RegExp(
+      `(?<![0-9\\u0660-\\u0669\\u06F0-\\u06F9])(?:\\+|00|\\u0660\\u0660|\\u06F0\\u06F0)${digit}(?:[\\s.()/-]*${digit}){7,14}(?![0-9\\u0660-\\u0669\\u06F0-\\u06F9])`,
+      'g'),
+      (m) => {
+        const digits = m.replace(/[^0-9\u0660-\u0669\u06F0-\u06F9]/g, '');
+        return digits.length >= 8 && digits.length <= 15 ? '[phone-redacted]' : m;
+      })
+    // R23R18: Egyptian landlines (Cairo 02 + 8 digits, Alexandria
+    // 03 + 7) typed into a note survived — only mobiles redacted.
+    // R23R22: other-governorate landlines (Tanta 040, Mansoura 050,
+    // Ismailia 064, Assiut 088, Qalyubia 013…) survived too — only
+    // 02/03 areas matched. Validate the national shape in the
+    // callback so mobiles (01x) and dates stay for their patterns.
+    .replace(new RegExp(
+      `(?<![0-9\\u0660-\\u0669\\u06F0-\\u06F9])(?:(?:\\+|00)?${digit}${digit}${sep})?[0\\u0660\\u06F0](?:[23\\u0662\\u0663\\u06F2\\u06F3]|[4-9\\u0664-\\u0669\\u06F4-\\u06F9]${digit}|[1\\u0661\\u06F1][3\\u0663\\u06F3])(?:${sep}${digit}){6,8}(?![0-9\\u0660-\\u0669\\u06F0-\\u06F9])`,
+      'g'),
+      (m) => {
+        const ascii = m.replace(/[^0-9\u0660-\u0669\u06F0-\u06F9]/g, '')
+          .replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x660))
+          .replace(/[\u06F0-\u06F9]/g, (d) => String(d.charCodeAt(0) - 0x6F0));
+        const national = ascii.startsWith('0020') ? `0${ascii.slice(4)}`
+          : (ascii.startsWith('20') && ascii.length >= 10 ? `0${ascii.slice(2)}` : ascii);
+        return /^0(?:2\d{8}|3\d{7,8}|[4-9]\d\d{6,7}|13\d{6,7})$/.test(national)
+          ? '[phone-redacted]' : m;
+      })
     .replace(phonePattern, '[phone-redacted]');
 }
 
@@ -1446,10 +2477,21 @@ function collectCredentialValues(value: unknown, out: Set<string>, depth = 0): v
       // CROSS165-X10: credential values nested in arrays/objects
       // (refreshTokens: ['…']) were stripped with their key but never
       // collected, so a bare copy in a note survived redaction.
+      // R23R11: a numeric PIN (987654) or short password ('a1b2')
+      // was stripped with its key but never collected, so a bare
+      // copy typed into a note leaked. PIN/password/code keys get
+      // the shorter floor; other credentials keep >= 6 so common
+      // words under e.g. a token label are not redacted everywhere.
+      const minLen = /pass|pin|otp|code/i.test(key) ? 4 : 6;
       const collectStrings = (v: unknown, d: number): void => {
         if (d > 30 || out.size >= 5000) return;
         if (typeof v === 'string') {
-          if (v.trim().length >= 6) out.add(v.trim());
+          if (v.trim().length >= minLen) out.add(v.trim());
+          return;
+        }
+        if (typeof v === 'number' && Number.isFinite(v)) {
+          const asText = String(v);
+          if (asText.length >= minLen) out.add(asText);
           return;
         }
         if (Array.isArray(v)) v.forEach((item) => collectStrings(item, d + 1));
@@ -1487,7 +2529,17 @@ function stripCredentialKeys(value: unknown, knownSecrets: string[] = []): unkno
       const out: Record<string, unknown> = {};
       for (const [key, val] of Object.entries(v as Record<string, unknown>)) {
         if (isCredentialExportKey(key)) continue;
-        out[key] = walk(val);
+        // Team38: the key itself can be the secret (phone/link-shaped
+        // map key) — same guard as redactPendingCommandDetails.
+        const safeKey =
+          redactPhonesFromText(key) !== key || redactLiveLinksFromText(key) !== key
+            ? '[redacted-key]'
+            : key;
+        // R23R11: '__proto__' assigned normally vanishes into the
+        // prototype — the export silently lost that section.
+        if (safeKey === '__proto__') {
+          Object.defineProperty(out, safeKey, { value: walk(val), enumerable: true, writable: true, configurable: true });
+        } else out[safeKey] = walk(val);
       }
       return out;
     }
@@ -1504,7 +2556,9 @@ function summarizeExportValue(value: unknown): unknown {
     const out: Record<string, unknown> = {};
     for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
       if (EXPORT_SUMMARY_STRIPPED_KEYS.has(key)) continue;
-      out[key] = summarizeExportValue(val);
+      if (key === '__proto__') {
+        Object.defineProperty(out, key, { value: summarizeExportValue(val), enumerable: true, writable: true, configurable: true });
+      } else out[key] = summarizeExportValue(val);
     }
     return out;
   }
@@ -1554,15 +2608,26 @@ export function redactPendingCommandDetails(value: unknown, depth = 0): unknown 
     if (depth > 3) return '[…]';
     const out: Record<string, unknown> = {};
     for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
+      // Team38: the KEY itself can be the secret (a phone number or a
+      // live link used as a map key) — redact secret-shaped keys.
+      const safeKey =
+        redactPhonesFromText(key) !== key || redactLiveLinksFromText(key) !== key
+          ? '[redacted-key]'
+          : key;
       // Review18 #24: answer-key/credential keys (correctAnswer,
       // acceptedAnswers, shortId, recordings, explanation*, ...) are
       // redacted too — a pending create-set/create-homework command
       // must not hand its answer key to another MCP client.
+      const assignPending = (value: unknown) => {
+        if (safeKey === '__proto__') {
+          Object.defineProperty(out, safeKey, { value, enumerable: true, writable: true, configurable: true });
+        } else out[safeKey] = value;
+      };
       if (/phone|link|url|token|secret|password|pwd/i.test(key) || isCredentialExportKey(key)) {
-        out[key] = '[redacted]';
+        assignPending('[redacted]');
         continue;
       }
-      out[key] = redactPendingCommandDetails(val, depth + 1);
+      assignPending(redactPendingCommandDetails(val, depth + 1));
     }
     return out;
   }
@@ -2806,6 +3871,7 @@ export function createMcpServer(clientId: McpClientId): McpServer {
           commands.push({
             commandId: doc.id,
             type: doc.type,
+            createdBy: typeof doc.createdBy === 'string' ? doc.createdBy : null,
             student: await resolveStudent(payload),
             // Review18 #24: stripCredentialKeys first so credential
             // VALUES copied bare into a note are redacted too, then
@@ -2884,6 +3950,20 @@ export function createMcpServer(clientId: McpClientId): McpServer {
     return queueTeacherCommand(clientId, 'cancel_pending_command', { ...args, targetSummary });
   }
 
+  // Team38: destructive write tools must SAY so — MCP clients use
+  // destructiveHint for auto-approval decisions, and claiming false
+  // for deletes/cancels/link-regeneration invited silent queueing.
+  const DESTRUCTIVE_COMMAND_TYPES = new Set<TeacherCommandType>([
+    'promote_students',
+    'cancel_lesson',
+    'delete_lesson',
+    'delete_payment_record',
+    'delete_set_word',
+    'regenerate_portal_link',
+    'cancel_pending_command',
+    'update_payment_record',
+    'move_student_to_group'
+  ]);
   for (const def of WRITE_TOOL_DEFS) {
     server.registerTool(
       def.type,
@@ -2891,7 +3971,12 @@ export function createMcpServer(clientId: McpClientId): McpServer {
         title: def.title,
         description: def.description,
         inputSchema: def.inputSchema,
-        annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false }
+        annotations: {
+          readOnlyHint: false,
+          destructiveHint: DESTRUCTIVE_COMMAND_TYPES.has(def.type),
+          idempotentHint: false,
+          openWorldHint: false
+        }
       },
       async (args) =>
         def.type === 'cancel_pending_command'
@@ -2910,6 +3995,13 @@ export function createMcpServer(clientId: McpClientId): McpServer {
 
 export async function handleMcpRequest(req: any, res: any): Promise<void> {
   try {
+    // Team38: exact path only. app.use('/api/mcp') also matches
+    // /api/mcp/<anything>; those subpaths are not MCP endpoints.
+    const rawPath = String(req.originalUrl || req.url || '/api/mcp').split('?')[0];
+    if (rawPath !== '/api/mcp' && rawPath !== '/api/mcp/') {
+      res.status(404).json({ error: 'Not found.' });
+      return;
+    }
     // POST only — the Streamable HTTP endpoint has no GET/DELETE semantics.
     if (req.method !== 'POST') {
       res.setHeader('Allow', 'POST');

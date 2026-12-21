@@ -1,24 +1,26 @@
 import React,{useEffect,useId,useMemo,useRef,useState} from 'react';
-import {Send,Check,X,Lightbulb,Copy,Undo2,Plus,Camera,Image,Trash2,ChevronDown,Mic,Square,Volume2,VolumeX} from 'lucide-react';
+import {Send,Check,X,Lightbulb,Copy,Undo2,Plus,Camera,Image,Trash2,ChevronDown,Mic,Square,Volume2,VolumeX,Ear} from 'lucide-react';
 import {useApp} from '../context/AppContext';
 import {extractLernstudioSetFromImages} from '../services/aiLogicService';
 import {generateAssistantText} from '../services/groqService';
 import {transcribeBoodyAudio,speakBoodyText,stopBoodySpeech} from '../services/boodyVoice';
+import {speakMorningBriefing,matchWakePhrase,EnergyVad} from '../services/boodyWakeBriefing';
 import {preparePageImagesForExtraction} from '../shared/components/LernstudioAiModal';
 import {buildGroupTimeChangeSlots,executeTeacherCommand,validateSetWordsInput,findLearningSetDenylistHit} from '../services/teacherCommandExecutors';
 import {resolveActiveWeeklySessionForLesson} from '../services/zoomSessionStandardizer';
 import {patchZoomMeetingForLessonReschedule} from '../services/zoomService';
 import {isEffectivelyOnlineLesson} from '../utils/lessonUtils';
 import {isMeetGroup} from '../utils/groupPlatformUtils';
-import {buildAssistantSnapshot,buildAssistantPrompt,parseAssistantReply,proactiveBriefing,boodyBadgeCount,normalizeMemory,applyMemory,learnFromUserText,localInstantAnswer,localReportDraft,cachedReplyStale,correctWeekdays,assistantCacheKey,isPaymentMessagesQuestion,looksLikePastedTransfer,summarizeDetectedTransfers,DEFAULT_BOODY_SOUL,localDate,parseLocalCommand,isMutationRequest,isQuestionOnlyRequest,isNavigateRequest,scrubPhones,scrubPortalUrls,sanitizeAssistantText,summarizeGrainFetch,normalizeBoodyTasks,parseBoodyTaskRequest,isBoodyTaskListRequest,parseBoodyTaskCancel,addBoodyTask,cancelBoodyTask,completeBoodyTask,formatBoodyTasks,boodyBackgroundCheck,shouldRunBoodyBackgroundCheck,isBoodyQuietTime,BOODY_TASKS_KEY,BOODY_BG_STATE_KEY,ALL_ACTION_TYPES,type BoodyTask,type PendingCommand,type AssistantAction,type MemoryEntry,type ActionLogEntry} from '../utils/aiAssistant';
-import { executeParityAction,isDangerousBoodyAction } from '../utils/boodyParity';
+import {buildAssistantSnapshot,buildAssistantPrompt,parseAssistantReply,proactiveBriefing,boodyBadgeCount,normalizeMemory,applyMemory,learnFromUserText,normalizeBoodySoul,BOODY_MEMORY_MAX_CHARS,localInstantAnswer,localReportDraft,cachedReplyStale,correctWeekdays,assistantCacheKey,isPaymentMessagesQuestion,looksLikePastedTransfer,summarizeDetectedTransfers,DEFAULT_BOODY_SOUL,localDate,parseLocalCommand,isSameBoodyRequest,isMutationRequest,isQuestionOnlyRequest,isNavigateRequest,scrubPhones,scrubPortalUrls,normalizeEgyptianText,sanitizeAssistantText,summarizeGrainFetch,normalizeBoodyTasks,parseBoodyTaskRequest,isBoodyTaskListRequest,parseBoodyTaskCancel,addBoodyTask,cancelBoodyTask,completeBoodyTask,formatBoodyTasks,boodyBackgroundCheck,shouldRunBoodyBackgroundCheck,isBoodyQuietTime,BOODY_TASKS_KEY,BOODY_BG_STATE_KEY,ALL_ACTION_TYPES,addGroupMissingPricing,addGroupPricingPending,ADD_GROUP_PRICING_QUESTION,type BoodyTask,type PendingCommand,type AssistantAction,type MemoryEntry,type ActionLogEntry} from '../utils/aiAssistant';
+import { executeParityAction,isDangerousBoodyAction,boodyDeleteBlocker,boodySplitHeldNavigation } from '../utils/boodyParity';
 import {toEnglishGroupName} from '../utils/nameUtils';
+import {selectGroupArchiveRestoreBatch,normalizeStudentNameForGuard,isDeletedRecord,isArchivedRecord} from '../utils/studentGroupGuards'; // round-34 variant spellings
 import {capacitorSmsReader,localDetectionStore,scanTransferMessages,parsePastedSmsTextWithAi,ingestParsedTransfers,learnSenderMapping,markDetectedConfirmed,markDetectedDismissed,recordTransferAllocation,remainingTransferAllocations,confirmRemainderBlock,splitAmountAcrossCycles,suggestTransferAccountId,familyStudentsFor,transferChannelLabel,type DetectedTransfer} from '../services/autoPaymentDetectionService';
 import {calculateDuePaymentCycles,freshShareBundleSize,getStudentCyclePricing} from '../utils/paymentUtils';
 import {isStudentMatchingLessonWeek} from '../utils/scheduleUtils';
 import {goToTabWhenPagesClosed} from '../shared/deferredTabSwitch';
 import {auth,getVercelPublicDomain} from '../shared/firebaseCloudSync';
-import {listParentPortalTokens,createParentPortalToken,regenerateParentPortalToken,revokeParentPortalToken,mergeParentPortalTokensIntoFamily,isParentPortalPartialError} from '../shared/parentPortalService';
+import {listParentPortalTokens,createParentPortalToken,regenerateParentPortalToken,revokeParentPortalToken,revokePortalAccessForArchivedStudent,mergeParentPortalTokensIntoFamily,isParentPortalPartialError} from '../shared/parentPortalService';
 import {pickReusableParentPortalToken,isLivePortalTokenDocForStudent,getFamilyStudentIds,findSiblingGroups,buildParentPortalLink} from '../shared/parentPortalToken';
 import {publishParentPortalSnapshotForStudentNow} from '../services/parentPortalSnapshotPublisher';
 import {requestPortalRepublish} from '../shared/portalPublishEvents';
@@ -204,7 +206,11 @@ export const AiAssistantView:React.FC=()=>{
  const app:any=useApp();const [open,setOpen]=useState(false);
  const [msgs,setMsgs]=useState<any[]>(()=>{const h=load(HIST,[]);return (Array.isArray(h)?h:[]).filter((m:any)=>m&&typeof m==='object').map((m:any)=>({...m,text:scrubMsgText(m.text||'')}));});const [input,setInput]=useState('');const [busy,setBusy]=useState(false);const [pending,setPending]=useState<AssistantAction[]|null>(null);const [pendingCmd,setPendingCmd]=useState<PendingCommand|null>(()=>{const v=load(PEND,null);return v&&Date.now()-(v.at||0)<10*60*1000?v:null});const savePendingCmd=(v:PendingCommand|null)=>{const stamped=v?{...v,at:Date.now()}:null;setPendingCmd(stamped);try{if(stamped){const {parentPhone,...slots}=stamped.slots||{};if(slots.originalQuestion)slots.originalQuestion=scrubMsgText(String(slots.originalQuestion));localStorage.setItem(PEND,JSON.stringify({...stamped,slots}));}else localStorage.removeItem(PEND)}catch{}};
  const [portalNotes,setPortalNotes]=useState<Record<number,string>>({});const pendingAtRef=useRef(0);const lastQuestionRef=useRef('');
- const setPendingBoth=(v:AssistantAction[]|null)=>{pendingAtRef.current=v?Date.now():0;setPending(v);
+ // Full original batch behind the waiting card (safe parts already
+ // executed + dangerous parts on the card): repeating a MIXED request
+ // must match this, or its safe parts re-execute (round-2).
+ const pendingBatchRef=useRef<any[]|null>(null);
+ const setPendingBoth=(v:AssistantAction[]|null)=>{pendingAtRef.current=v?Date.now():0;if(!v)pendingBatchRef.current=null;setPending(v);
   // Portal card subtitle from server truth (names/consequences only —
   // the token itself never enters state, chat, history or logs).
   if(v&&v.some((a:any)=>a.type==='portal_link')){const uid=auth?.currentUser?.uid;
@@ -218,11 +224,17 @@ export const AiAssistantView:React.FC=()=>{
      notes[i]=ids.length>1?`حالة الرابط دلوقتي: رابط عائلة شغال بيغطي ${names}.`:'حالة الرابط دلوقتي: رابط فردي شغال.';
     });setPortalNotes(notes);}).catch(()=>setPortalNotes({}));
   } else setPortalNotes({});};const [log,setLog]=useState<ActionLogEntry[]>(()=>{const l=load(LOG,[]);return Array.isArray(l)?l.filter((x:any)=>x&&typeof x==='object'):[];});const [memory,setMemory]=useState<MemoryEntry[]>(()=>normalizeMemory(load(MEM,[])));
+ // Team 18: one memory writer. The ref keeps batch actions
+ // (remember+remember, remember+forget) from overwriting each other
+ // through the stale `memory` closure, and state only moves after
+ // the write actually persisted on his full localStorage.
+ const memoryRef=useRef<MemoryEntry[]>(memory);
+ const saveMemory=(m:MemoryEntry[]):boolean=>{try{localStorage.setItem(MEM,JSON.stringify(m))}catch{return false}memoryRef.current=m;setMemory(m);return true;};
  const busyRef=useRef(false);const setBusyBoth=(v:boolean)=>{busyRef.current=v;setBusy(v);};
  const scrollRef=useRef<HTMLDivElement>(null);const fileRef=useRef<HTMLInputElement>(null);const cameraRef=useRef<HTMLInputElement>(null);const [attachOpen,setAttachOpen]=useState(false);
  const videoRef=useRef<HTMLVideoElement>(null);const streamRef=useRef<MediaStream|null>(null);const [camOpen,setCamOpen]=useState(false);const [camError,setCamError]=useState('');
- const [recording,setRecording]=useState(false);const [transcribing,setTranscribing]=useState(false);const [voiceReply,setVoiceReply]=useState(()=>{try{return localStorage.getItem('gluck_assistant_voice_reply')==='1'}catch{return false}});const recRef=useRef<any>(null);const recStartingRef=useRef(false);const recDiscardRef=useRef(false);const camStartingRef=useRef(false);const tapTimerRef=useRef<any>(null);const msgsRef=useRef<any[]>(msgs);const micStreamRef=useRef<MediaStream|null>(null);const recTimerRef=useRef<any>(null);const speakNextRef=useRef(false);
- const [images,setImages]=useState<any[]>([]);const [pendingSet,setPendingSet]=useState<any>(null);const [transfers,setTransfers]=useState<DetectedTransfer[]>([]);const [soul,setSoul]=useState<string>(()=>{try{return localStorage.getItem(SOUL)||DEFAULT_BOODY_SOUL}catch{return DEFAULT_BOODY_SOUL}});const [briefOpen,setBriefOpen]=useState(()=>{const h=load(HIST,[]);return !Array.isArray(h)||h.length===0;});const [briefKept,setBriefKept]=useState(false);const [briefDay,setBriefDay]=useState<string>(()=>{try{return localStorage.getItem('gluck_assistant_brief_day')||''}catch{return ''}});const [clearAsk,setClearAsk]=useState(false);const [dayTick,setDayTick]=useState(0);const [soulOpen,setSoulOpen]=useState(false);const [sem,setSem]=useState<SemanticState>(()=>semanticState());const [semDeleteAsk,setSemDeleteAsk]=useState(false);useEffect(()=>onSemanticState(setSem),[]);const [soulDraft,setSoulDraft]=useState('');const [memDraft,setMemDraft]=useState('');
+ const [recording,setRecording]=useState(false);const [transcribing,setTranscribing]=useState(false);const [voiceReply,setVoiceReply]=useState(()=>{try{return localStorage.getItem('gluck_assistant_voice_reply')==='1'}catch{return false}});const recRef=useRef<any>(null);const recStartingRef=useRef(false);const recDiscardRef=useRef(false);const recGenRef=useRef(0);const camStartingRef=useRef(false);const tapTimerRef=useRef<any>(null);const msgsRef=useRef<any[]>(msgs);const micStreamRef=useRef<MediaStream|null>(null);const recTimerRef=useRef<any>(null);const speakNextRef=useRef(false);
+ const [images,setImages]=useState<any[]>([]);const [pendingSet,setPendingSet]=useState<any>(null);const [transfers,setTransfers]=useState<DetectedTransfer[]>([]);const [soul,setSoul]=useState<string>(()=>{try{return normalizeBoodySoul(localStorage.getItem(SOUL))}catch{return DEFAULT_BOODY_SOUL}});const [briefOpen,setBriefOpen]=useState(()=>{const h=load(HIST,[]);return !Array.isArray(h)||h.length===0;});const [briefKept,setBriefKept]=useState(false);const [briefDay,setBriefDay]=useState<string>(()=>{try{return localStorage.getItem('gluck_assistant_brief_day')||''}catch{return ''}});const [clearAsk,setClearAsk]=useState(false);const [dayTick,setDayTick]=useState(0);const [soulOpen,setSoulOpen]=useState(false);const [sem,setSem]=useState<SemanticState>(()=>semanticState());const [semDeleteAsk,setSemDeleteAsk]=useState(false);useEffect(()=>onSemanticState(setSem),[]);const [soulDraft,setSoulDraft]=useState('');const [memDraft,setMemDraft]=useState('');
  const dueCycles=useMemo(()=>{try{return calculateDuePaymentCycles(app.students||[],app.groups||[],app.lessons||[],app.payments||[])}catch{return[]}},[app.students,app.groups,app.lessons,app.payments]);
  const reloadTransfers=async()=>{try{const list=await localDetectionStore.loadDetected();const pend=list.filter((d:any)=>d.status==='pending');setTransfers(pend);return pend;}catch{return[];}};
  useEffect(()=>{reloadTransfers();if(open)setDayTick(t=>t+1);},[open]);
@@ -233,17 +245,32 @@ export const AiAssistantView:React.FC=()=>{
  // the briefing/badge; nothing ever executes without Abdo's tap.
  const [bgTasks,setBgTasks]=useState<BoodyTask[]>(()=>normalizeBoodyTasks(load(BOODY_TASKS_KEY,[])));
  const [bgAlerts,setBgAlerts]=useState<string[]>([]);
+ // Read ≠ erased (team 19): opening Boody used to clear bgAlerts
+ // before he could read them, so a task-finding alert that lit the
+ // badge vanished from the brief on open. Badge counts unread only;
+ // the brief keeps the text until he dismisses it with X.
+ const [bgAlertsRead,setBgAlertsRead]=useState(false);
+ const bgSeenRef=useRef<string[]>([]);const bgLastRunRef=useRef(0);
  const bgTasksRef=useRef(bgTasks);bgTasksRef.current=bgTasks;
  const snapshotRef=useRef(snapshot);snapshotRef.current=snapshot;
  const transfersRef=useRef(transfers);transfersRef.current=transfers;
- const saveBgTasks=(t:BoodyTask[])=>{setBgTasks(t);bgTasksRef.current=t;try{localStorage.setItem(BOODY_TASKS_KEY,JSON.stringify(t))}catch{}};
+ const saveBgTasks=(t:BoodyTask[]):boolean=>{setBgTasks(t);bgTasksRef.current=t;try{localStorage.setItem(BOODY_TASKS_KEY,JSON.stringify(t));return true}catch{return false}};
  const runBgCheck=(force=false)=>{
   try{
+  // visibility+focus+online fire together on return: one check per
+  // minute max, not three full localStorage writes (team 19).
+  if(force&&Date.now()-bgLastRunRef.current<60000)return;
   const st=load(BOODY_BG_STATE_KEY,{at:0,keys:[]});
   if(!force&&!shouldRunBoodyBackgroundCheck(Number(st.at||0)))return;
-  const r=boodyBackgroundCheck(snapshotRef.current,bgTasksRef.current,{seenKeys:Array.isArray(st.keys)?st.keys:[],pendingConfirmations:transfersRef.current.length});
-  saveBgTasks(r.tasks);
-  if(r.fresh.length)setBgAlerts(prev=>[...new Set([...r.fresh.map(a=>a.text),...prev])].slice(0,6));
+  bgLastRunRef.current=Date.now();
+  // In-memory seen keys merged in: on his full localStorage the
+  // state write fails silently and the same alert re-lit the badge
+  // on every focus, forever (team 19).
+  const seenKeys=[...new Set([...(Array.isArray(st.keys)?st.keys:[]),...bgSeenRef.current])];
+  const r=boodyBackgroundCheck(snapshotRef.current,bgTasksRef.current,{seenKeys,pendingConfirmations:transfersRef.current.length});
+  bgSeenRef.current=r.seenKeys;
+  if(JSON.stringify(r.tasks)!==JSON.stringify(bgTasksRef.current))saveBgTasks(r.tasks);
+  if(r.fresh.length){setBgAlertsRead(false);setBgAlerts(prev=>[...new Set([...r.fresh.map(a=>a.text),...prev])].slice(0,6));}
   try{localStorage.setItem(BOODY_BG_STATE_KEY,JSON.stringify({at:Date.now(),keys:r.seenKeys}))}catch{}
   }catch(e){console.error('[boody bg check]',e);}};
  const runBgCheckRef=useRef(runBgCheck);runBgCheckRef.current=runBgCheck;
@@ -259,8 +286,11 @@ export const AiAssistantView:React.FC=()=>{
   return [...new Set([...head,...b])].slice(0,6);},[snapshot,transfers.length,bgAlerts,bgTasks.length]);
  // Fresh background alerts re-light the badge even after today's
  // briefing was dismissed — something changed since he last looked.
- const markBriefRead=()=>{setBriefDay(snapshot.today);try{localStorage.setItem('gluck_assistant_brief_day',snapshot.today);}catch{}};
- const badgeCount=briefDay===snapshot.today?bgAlerts.length+transfers.length:boodyBadgeCount(brief.length,briefDay,snapshot.today);
+ const markBriefRead=()=>{setBgAlertsRead(true);setBriefDay(snapshot.today);try{localStorage.setItem('gluck_assistant_brief_day',snapshot.today);}catch{}};
+ // Badge is a proactive surface: quiet hours (06:30–21:30 Cairo
+ // rule) suppress it too, not just fresh alerts (team 19). The
+ // brief itself still shows when he opens Boody himself.
+ const badgeCount=isBoodyQuietTime()?0:briefDay===snapshot.today?(bgAlertsRead?0:bgAlerts.length)+transfers.length:boodyBadgeCount(brief.length,briefDay,snapshot.today);
  useEffect(()=>{const el=scrollRef.current;if(!el)return;const go=()=>{el.scrollTop=el.scrollHeight;};requestAnimationFrame(go);const id=setTimeout(go,80);return ()=>clearTimeout(id);},[msgs,busy,open,pending,briefOpen]);
  // --- Boody mood system (28 animations) ---
  const [eventMood,setEventMood]=useState<BoodyMood|null>(null);
@@ -322,7 +352,7 @@ export const AiAssistantView:React.FC=()=>{
   const hijri=getHijriDate(now);
   const lessonSoon=(app.lessons||[]).some((l:any)=>l.date===snapshot.today&&!['completed','cancelled'].includes(l.status)
    &&(()=>{const [h,m]=String(l.time||'').split(':').map(Number);const start=(h||0)*60+(m||0);return start-mins>=0&&start-mins<=15;})());
-  const unread=(app.notifications||[]).filter((n:any)=>n&&!n.read&&!n.deletedAt).length;
+  const unread=(app.notifications||[]).filter((n:any)=>n&&!n.read&&!isDeletedRecord(n)).length;
   const idleMs=Date.now()-lastActRef.current;
   if(idleMs>=5*60*1000)wasSleepRef.current=true;
   return boodyAmbientMood({hour:Math.floor(mins/60),weekday:new Date(snapshot.today+'T12:00:00Z').getUTCDay(),
@@ -374,17 +404,34 @@ export const AiAssistantView:React.FC=()=>{
   if(recording){try{recRef.current?.stop()}catch{} return;}
   if(busyRef.current||transcribing||recStartingRef.current)return;
   recStartingRef.current=true;recDiscardRef.current=false;
+  // Team20: generation token — closing/unmounting during the
+  // getUserMedia await (or during transcription) must cancel this
+  // recording instead of starting/running it behind a closed chat.
+  const recGen=recGenRef.current;
   stopBoodySpeech();speakNextRef.current=false;
   if(!navigator.mediaDevices?.getUserMedia||typeof MediaRecorder==='undefined'){recStartingRef.current=false;
    save([...msgsRef.current,{role:'assistant',text:'المايك مش متاح هنا — اكتبلي بدل الصوت.'}]);return;}
   let stream:MediaStream;
   try{stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}});}
   catch{recStartingRef.current=false;save([...msgsRef.current,{role:'assistant',text:'معرفتش أوصل للمايك — اتأكد إن إذن المايك مفعّل للبرنامج وجرب تاني.'}]);return;}
+  if(recGen!==recGenRef.current){stream.getTracks().forEach(t=>t.stop());recStartingRef.current=false;return;}
   micStreamRef.current=stream;
   const mime=['audio/webm;codecs=opus','audio/webm','audio/mp4','audio/ogg;codecs=opus'].find(m=>{try{return MediaRecorder.isTypeSupported(m)}catch{return false}});
-  const rec=new MediaRecorder(stream,mime?{mimeType:mime}:undefined);
+  // Team20: 32kbps is plenty for speech and keeps even the full 60s
+  // (~240KB) far under the proxy's ~1.1MB cap — a default-bitrate
+  // mp4 could exceed it and 413 after a minute of talking. A
+  // constructor/start throw (mic revoked mid-start) must release
+  // the stream and the starting flag, not wedge the mic button.
+  let rec:MediaRecorder;
+  try{try{rec=new MediaRecorder(stream,{...(mime?{mimeType:mime}:{}),audioBitsPerSecond:32000});}
+   catch{rec=new MediaRecorder(stream,mime?{mimeType:mime}:undefined);}}
+  catch{stream.getTracks().forEach(t=>t.stop());micStreamRef.current=null;recStartingRef.current=false;
+   save([...msgsRef.current,{role:'assistant',text:'معرفتش أبدأ التسجيل — جرب تاني أو اكتبلي.'}]);return;}
   const chunks:Blob[]=[];
   rec.ondataavailable=(e:any)=>{if(e.data?.size)chunks.push(e.data);};
+  rec.onerror=()=>{if(recDiscardRef.current)return;recDiscardRef.current=true;
+   save([...msgsRef.current,{role:'assistant',text:'التسجيل وقف بخطأ — جرب تاني أو اكتبلي.'}]);
+   try{rec.stop()}catch{micStreamRef.current?.getTracks().forEach(t=>t.stop());micStreamRef.current=null;recRef.current=null;setRecording(false);}};
   rec.onstop=async()=>{
    if(recTimerRef.current)clearTimeout(recTimerRef.current);
    if(recDiscardRef.current){recDiscardRef.current=false;micStreamRef.current?.getTracks().forEach(t=>t.stop());micStreamRef.current=null;recRef.current=null;setRecording(false);return;}
@@ -392,13 +439,107 @@ export const AiAssistantView:React.FC=()=>{
    const blob=new Blob(chunks,{type:rec.mimeType||mime||'audio/webm'});
    if(blob.size<1000){save([...msgsRef.current,{role:'assistant',text:'الصوت كان قصير أوي، دوس المايك واتكلم على طول.'}]);return;}
    setTranscribing(true);
-   try{const text=await transcribeBoodyAudio(blob);setTranscribing(false);if(busyRef.current){setInput(text);save([...msgsRef.current,{role:'assistant',text:'سمعتك وكتبتها في خانة الكتابة — ابعتها لما أخلص اللي في إيدي.'}]);}else await ask(text,true);}
-   catch(e:any){setTranscribing(false);save([...msgsRef.current,{role:'assistant',text:e?.status===503?'لسه مفتاح Groq ما اتحطش في Vercel، فالصوت مش شغال دلوقتي — اكتبلي لحد ما يتحط.':e?.status===429?'حصة الصوت المجانية خلصت دلوقتي، جرب بعد شوية أو اكتبلي.':'معرفتش أفهم الصوت، اتأكد من النت وجرب تاني أو اكتبلي.'}]);}
+   try{const text=await transcribeBoodyAudio(blob);setTranscribing(false);if(recGen!==recGenRef.current)return;if(busyRef.current){setInput(text);save([...msgsRef.current,{role:'assistant',text:'سمعتك وكتبتها في خانة الكتابة — ابعتها لما أخلص اللي في إيدي.'}]);}else await ask(text,true);}
+   catch(e:any){setTranscribing(false);if(recGen!==recGenRef.current)return;save([...msgsRef.current,{role:'assistant',text:e?.status===503?'لسه مفتاح Groq ما اتحطش في Vercel، فالصوت مش شغال دلوقتي — اكتبلي لحد ما يتحط.':e?.status===429?'حصة الصوت المجانية خلصت دلوقتي، جرب بعد شوية أو اكتبلي.':'معرفتش أفهم الصوت، اتأكد من النت وجرب تاني أو اكتبلي.'}]);}
   };
-  recRef.current=rec;rec.start();recStartingRef.current=false;setRecording(true);
+  recRef.current=rec;
+  try{rec.start();}catch{stream.getTracks().forEach(t=>t.stop());micStreamRef.current=null;recRef.current=null;recStartingRef.current=false;
+   save([...msgsRef.current,{role:'assistant',text:'معرفتش أبدأ التسجيل — جرب تاني أو اكتبلي.'}]);return;}
+  recStartingRef.current=false;setRecording(true);
   recTimerRef.current=setTimeout(()=>{try{recRef.current?.stop()}catch{}},60000);
  };
- useEffect(()=>()=>{if(recTimerRef.current)clearTimeout(recTimerRef.current);clearTimeout(moodTimer.current);if(tapTimerRef.current)clearTimeout(tapTimerRef.current);recDiscardRef.current=true;try{recRef.current?.stop()}catch{} micStreamRef.current?.getTracks().forEach(t=>t.stop());stopBoodySpeech();},[]);
+
+ // --- Wake listening «يا بودي» (2026-12-21): EXPLICIT opt-in only,
+ // never default, never persisted — every app start begins OFF.
+ // While on (app open + visible), VAD segments of speech are sent to
+ // the existing Groq Whisper proxy and checked LOCALLY for «يا بودي»;
+ // non-wake transcripts are discarded, never saved. Quota/privacy
+ // warning is shown on every enable; caps: 30 min + 60 segments.
+ const [wakeOn,setWakeOn]=useState(false);const wakeRef=useRef<any>(null);const askRef=useRef<any>(null);const wakeGenRef=useRef(0);const wakeStartingRef=useRef(false);
+ const speakBriefingNow=()=>{
+  const snap=snapshotRef.current;const live=snap?.live;
+  const r=speakMorningBriefing({lines:proactiveBriefing(snap),manual:true,
+   nextPrayer:live?.prayer?{labelAr:live.prayer.nextLabelAr,minutesUntil:live.prayer.minutesUntil,isTomorrow:live.prayer.isTomorrow}:null,
+   weather:live?.weather?{labelAr:live.weather.labelAr,temperature:live.weather.temperature,todayMax:live.weather.todayMax,todayMin:live.weather.todayMin}:null});
+  if(!r.spoken)save([...msgsRef.current,{role:'assistant',text:'معرفتش أنطق الملخص — مفيش صوت عربي متاح على الجهاز دلوقتي. الملخص مكتوب فوق.'}]);
+  return r;};
+ const stopWake=(note?:string)=>{
+  wakeGenRef.current++; // Team20: also cancels a still-starting wake
+  const w=wakeRef.current;wakeRef.current=null;setWakeOn(false);
+  if(w){clearTimeout(w.capTimer);try{w.proc?.disconnect()}catch{} try{w.source?.disconnect()}catch{}
+   try{w.ctx?.close()}catch{} w.stream?.getTracks().forEach((t:any)=>t.stop());}
+  if(note)save([...msgsRef.current,{role:'assistant',text:note}]);};
+ const encodeWav=(chunks:{at:number,data:Float32Array}[],fromMs:number,toMs:number,rate:number)=>{
+  const parts=chunks.filter(c=>c.at+ (c.data.length/rate)*1000>=fromMs && c.at<=toMs);
+  const total=parts.reduce((n,c)=>n+c.data.length,0);if(!total)return null;
+  // Team20: downsample to 16kHz (Whisper's native rate). At the
+  // device rate (44.1/48kHz) a max-length 15s VAD segment encoded
+  // to ~1.5MB — over the proxy's ~1.1MB cap — so long wake
+  // commands silently 413'd and were dropped. 16kHz: ~0.5MB.
+  const outRate=16000;const flat=new Float32Array(total);let fo=0;
+  for(const c of parts){flat.set(c.data,fo);fo+=c.data.length;}
+  const ratio=rate/outRate;const outLen=Math.max(1,Math.floor(total/ratio));
+  const buf=new ArrayBuffer(44+outLen*2);const v=new DataView(buf);
+  const wstr=(o:number,t:string)=>{for(let i=0;i<t.length;i++)v.setUint8(o+i,t.charCodeAt(i));};
+  wstr(0,'RIFF');v.setUint32(4,36+outLen*2,true);wstr(8,'WAVEfmt ');v.setUint32(16,16,true);
+  v.setUint16(20,1,true);v.setUint16(22,1,true);v.setUint32(24,outRate,true);v.setUint32(28,outRate*2,true);
+  v.setUint16(32,2,true);v.setUint16(34,16,true);wstr(36,'data');v.setUint32(40,outLen*2,true);
+  let o=44;for(let i=0;i<outLen;i++){const a=Math.floor(i*ratio),b=Math.min(total,Math.max(a+1,Math.floor((i+1)*ratio)));
+   let sum=0;for(let j=a;j<b;j++)sum+=flat[j];const x=Math.max(-1,Math.min(1,sum/(b-a)));
+   v.setInt16(o,x<0?x*0x8000:x*0x7fff,true);o+=2;}
+  return new Blob([buf],{type:'audio/wav'});};
+ const startWake=async()=>{
+  if(wakeRef.current||wakeStartingRef.current)return;
+  wakeStartingRef.current=true;const wakeGen=wakeGenRef.current;
+  if(!navigator.mediaDevices?.getUserMedia||typeof AudioContext==='undefined'){wakeStartingRef.current=false;
+   save([...msgsRef.current,{role:'assistant',text:'الاستماع لـ«يا بودي» مش متاح هنا — المايك أو الصوت مش مدعوم في المتصفح ده.'}]);return;}
+  let stream:MediaStream;
+  try{stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}});}
+  catch{wakeStartingRef.current=false;save([...msgsRef.current,{role:'assistant',text:'معرفتش أوصل للمايك — اتأكد إن إذن المايك مفعّل للبرنامج وجرب تاني.'}]);return;}
+  // Team20: toggled off / tab hidden while the mic prompt was open —
+  // do not turn the mic on behind the user's back.
+  if(wakeGen!==wakeGenRef.current){stream.getTracks().forEach(t=>t.stop());wakeStartingRef.current=false;return;}
+  let ctx:AudioContext,source:MediaStreamAudioSourceNode,proc:ScriptProcessorNode;
+  try{ctx=new AudioContext();source=ctx.createMediaStreamSource(stream);proc=ctx.createScriptProcessor(4096,1,1);
+   if(ctx.state==='suspended')await ctx.resume();}
+  catch{stream.getTracks().forEach(t=>t.stop());wakeStartingRef.current=false;
+   save([...msgsRef.current,{role:'assistant',text:'الاستماع لـ«يا بودي» مش متاح هنا — المايك أو الصوت مش مدعوم في المتصفح ده.'}]);return;}
+  if(wakeGen!==wakeGenRef.current){stream.getTracks().forEach(t=>t.stop());try{ctx.close()}catch{} wakeStartingRef.current=false;return;}
+  const w:any={stream,ctx,source,proc,vad:new EnergyVad(),chunks:[] as any[],segStart:0,segments:0,busySeg:false,
+   capTimer:setTimeout(()=>stopWake('قفلت الاستماع لـ«يا بودي» لوحده بعد 30 دقيقة. شغّله تاني من زرار الأذن لو عايز.'),30*60*1000)};
+  wakeRef.current=w;wakeStartingRef.current=false;setWakeOn(true);
+  save([...msgsRef.current,{role:'assistant',text:'شغّلت الاستماع لـ«يا بودي» والبرنامج مفتوح بس. تنبيه مهم: كل مقطع كلام هيتبعت لـ Groq Whisper عشان يتحول لنص ويتفحص هنا على الجهاز — ده بيستهلك من الكوتا المجانية، وكلام أي حد حواليك (طلبة مثلًا) ممكن يتبعت للسحابة. اللي مش بيبدأ بـ«يا بودي» بيترمي ومش بيتحفظ. هيقفل لوحده بعد 30 دقيقة أو 60 مقطع، أو دوس زرار الأذن تقفله دلوقتي.'}]);
+  proc.onaudioprocess=(e:any)=>{
+   if(wakeRef.current!==w)return;
+   const now=Date.now();const data=new Float32Array(e.inputBuffer.getChannelData(0));
+   w.chunks.push({at:now,data});
+   while(w.chunks.length&&now-w.chunks[0].at>20000)w.chunks.shift();
+   // Never listen to Boody's own voice or while a request runs.
+   if(busyRef.current||w.busySeg||(typeof speechSynthesis!=='undefined'&&speechSynthesis.speaking)){w.vad.reset();return;}
+   for(const ev of w.vad.push(data,now)){
+    if(ev.type==='speech-start')w.segStart=ev.atMs;
+    else{
+     const blob=encodeWav(w.chunks,w.segStart-500,now,ctx.sampleRate);
+     w.chunks=[];if(!blob||blob.size<4000)continue;
+     if(++w.segments>60){stopWake('قفلت الاستماع لـ«يا بودي» بعد 60 مقطع كلام عشان الكوتا. شغّله تاني من زرار الأذن لو عايز.');return;}
+     w.busySeg=true;
+     transcribeBoodyAudio(blob).then(async(text:string)=>{
+      if(wakeRef.current!==w)return; // Team20: stopped while transcribing — discard
+      const m=matchWakePhrase(text||'');
+      if(m.matched&&m.command){setOpen(true);await askRef.current?.(m.command,true);}
+      else if(m.matched){setOpen(true);save([...msgsRef.current,{role:'assistant',text:'أيوه يا بودي، أنا سامعك. عايز إيه؟'}]);speakBoodyText('أيوه يا بودي، أنا سامعك. عايز إيه؟');}
+      // Not addressed to Boody: transcript discarded, nothing saved.
+     }).catch(()=>{/* quota/offline segment: stay silent, keep listening */})
+      .finally(()=>{w.busySeg=false;});
+    }
+   }};
+  source.connect(proc);proc.connect(ctx.destination);
+ };
+ const toggleWake=()=>{if(wakeRef.current||wakeStartingRef.current)stopWake('قفلت الاستماع لـ«يا بودي».');else void startWake();};
+ useEffect(()=>{const vis=()=>{if(document.hidden&&(wakeRef.current||wakeStartingRef.current))stopWake(wakeRef.current?'قفلت الاستماع لـ«يا بودي» عشان البرنامج مبقاش باين قدامك.':undefined);};
+  document.addEventListener('visibilitychange',vis);return ()=>document.removeEventListener('visibilitychange',vis);},[]);
+ useEffect(()=>()=>{wakeGenRef.current++;const w=wakeRef.current;if(w){clearTimeout(w.capTimer);try{w.proc?.disconnect()}catch{} try{w.ctx?.close()}catch{} w.stream?.getTracks().forEach((t:any)=>t.stop());}},[]);
+ useEffect(()=>()=>{recGenRef.current++;if(recTimerRef.current)clearTimeout(recTimerRef.current);clearTimeout(moodTimer.current);if(tapTimerRef.current)clearTimeout(tapTimerRef.current);recDiscardRef.current=true;try{recRef.current?.stop()}catch{} micStreamRef.current?.getTracks().forEach(t=>t.stop());stopBoodySpeech();},[]);
  const pickImages=async(e:any)=>{const files=Array.from(e.target.files||[]).slice(0,6-images.length);e.target.value='';if(!files.length)return;try{const {inputs,errors}=await preparePageImagesForExtraction(files as File[],images.length+1);setImages([...images,...inputs].slice(0,6));if(errors.length)save([...msgsRef.current,{role:'assistant',text:errors.join(' ')}]);}catch{save([...msgsRef.current,{role:'assistant',text:'تعذرت قراءة الصور.'}]);}};
  // Native capture: Android WebView ignores <input capture> and opens the
  // gallery, so the camera button opens an in-app camera (getUserMedia, same
@@ -407,7 +548,7 @@ export const AiAssistantView:React.FC=()=>{
  const stopCamera=()=>{streamRef.current?.getTracks().forEach(t=>t.stop());streamRef.current=null;setCamOpen(false);};
  // Closing the chat must not leave the mic recording (transcript
  // would run + speak while closed) or speech playing.
- const closeChat=()=>{stopCamera();speakNextRef.current=false;stopBoodySpeech();
+ const closeChat=()=>{stopCamera();speakNextRef.current=false;stopBoodySpeech();recGenRef.current++; // Team20: cancel pending mic start/transcription
   if(recRef.current){recDiscardRef.current=true;try{recRef.current.stop()}catch{}} setOpen(false);};
  useEffect(()=>()=>{streamRef.current?.getTracks().forEach(t=>t.stop());},[]);
  const openCamera=async()=>{if(camStartingRef.current||streamRef.current)return;camStartingRef.current=true;setAttachOpen(false);setCamError('');
@@ -432,19 +573,25 @@ export const AiAssistantView:React.FC=()=>{
   const text=q.trim()||'اعمل مجموعة تعليمية من الصور دي';
   // Keep the ORIGINAL request for card revalidation: overwriting it
   // with «تأكيد الحصة» would un-ground the lesson date/time.
-  if(!/^(تأكيد الحصة|تاكيد الحصه|اكد|أكد|اكدها|نفذ|نفذها|نفذ الكارت|تمام نفذ|تمام نفذها|ايوه نفذ|اه نفذ|ايوه اعملها|اه اعملها|ايوه نفذها|تمام اعملها|خلاص نفذ|ايوه|اه|تمام)$/.test(text.trim())&&!(pending?.length&&isQuestionOnlyRequest(text)))lastQuestionRef.current=q;
+  const prevQuestion=lastQuestionRef.current;
+  if(!/^(تأكيد الحصة|تاكيد الحصه|اكد|أكد|اكدها|نفذ|نفذها|نفذ الكارت|نفذ يا بودي|يلا نفذ|يالا نفذ|ماشي نفذ|تمام نفذ|تمام نفذها|ايوه نفذ|ايوا نفذ|اه نفذ|ايوه اعملها|ايوا اعملها|اه اعملها|ايوه نفذها|تمام اعملها|خلاص نفذ|اعملها|ايوه|ايوا|أيوه|أيوا|اه|تمام)$/.test(text.trim())&&!(pending?.length&&isQuestionOnlyRequest(text)))lastQuestionRef.current=q;
   const next=[...msgsRef.current,{role:'user',text:images.length?`${text} (📷 ${images.length})`:text}];save(next);setInput('');
   // A pending confirmation card survives follow-up questions
   // («مظهرتش ليه؟» must not silently destroy the unconfirmed lesson,
   // 2026-12-20). «تأكيد الحصة» executes THAT card once — it never
   // re-runs the request as a new command.
-  if(pending?.length&&/^(تأكيد الحصة|تاكيد الحصه|اكد|أكد|اكدها|نفذ|نفذها|نفذ الكارت|تمام نفذ|تمام نفذها|ايوه نفذ|اه نفذ|ايوه اعملها|اه اعملها|ايوه نفذها|تمام اعملها|خلاص نفذ|ايوه|اه|تمام)$/.test(text.trim())){
+  if(pending?.length&&/^(تأكيد الحصة|تاكيد الحصه|اكد|أكد|اكدها|نفذ|نفذها|نفذ الكارت|نفذ يا بودي|يلا نفذ|يالا نفذ|ماشي نفذ|تمام نفذ|تمام نفذها|ايوه نفذ|ايوا نفذ|اه نفذ|ايوه اعملها|ايوا اعملها|اه اعملها|ايوه نفذها|تمام اعملها|خلاص نفذ|اعملها|ايوه|ايوا|أيوه|أيوا|اه|تمام)$/.test(text.trim())){
    // Weak «تمام/ايوه» never executes a destructive card (it may
    // just mean «understood» after a follow-up question, audit P1).
-   const destructive=pending.some((a:any)=>/^delete_|^archive_|^cancel_|^clear_/.test(a.type)||['cascade_delete_group','bulk_delete_students','permanent_delete','clear_trash','delete_future_group_lessons'].includes(a.op));
-   if(destructive&&/^(ايوه|اه|تمام)$/.test(text.trim())){save([...next,{role:'assistant',text:`الكارت ده فيه حذف: ${pending.map((a:any)=>a.label).join('، ')}. لو قصدك أنفذه قولي «نفذ» صراحة، ولو لا قولي «الغي الكارت».`}]);return;}
+   const destructive=pending.some((a:any)=>isDangerousBoodyAction(a));
+   if(destructive&&/^(ايوه|ايوا|أيوه|أيوا|اه|تمام)$/.test(text.trim())){save([...next,{role:'assistant',text:`الكارت ده محتاج تأكيد صريح: ${pending.map((a:any)=>a.label).join('، ')}. لو قصدك أنفذه قولي «نفذ» صراحة، ولو لا قولي «الغي الكارت».`}]);return;}
    await execute(undefined,next);return;}
-  if(pending?.length&&/^(لا|الغاء|إلغاء|كنسل|كنسلها|الغي الكارت|مش عايز|مش عايزها|لا متعملش|متعملش|بلاش|لا بلاش|سيبها|سيبه)$/.test(text.trim())){setPendingBoth(null);save([...next,{role:'assistant',text:'تمام، لغيت كارت التأكيد ومش هنفذ حاجة.'}]);return;}
+  // Repeating the SAME request while its card is still waiting must
+  // not re-parse/re-execute safe parts or replace the card with a
+  // duplicate (named partial) — point at the waiting card instead.
+  if(pending?.length&&prevQuestion&&normalizeEgyptianText(text)===normalizeEgyptianText(prevQuestion)){
+   save([...next,{role:'assistant',text:`الطلب ده عندي أصلًا وكارت التأكيد مستني تحت: ${pending.map((a:any)=>a.label||a.type).join('، ')}. دوس «نفذ» على الكارت أو قولي «نفذ»، ولو مش عايزه قولي «الغي الكارت».`}]);return;}
+  if(pending?.length&&/^(لا|لأ|الغاء|إلغاء|كنسل|كنسلها|الغي الكارت|مش عايز|مش عايزها|مش عايز انفذ|مش عايز أنفذ|لا متعملش|متعملش|بلاش|لا بلاش|لأ بلاش|سيبها|سيبه|وقف)$/.test(text.trim())){setPendingBoth(null);save([...next,{role:'assistant',text:'تمام، لغيت كارت التأكيد ومش هنفذ حاجة.'}]);return;}
   if(images.length){const pages=images.slice(0,6).map((p:any)=>({mimeType:p.mimeType||'image/jpeg',base64Data:p.dataUrl.slice(p.dataUrl.indexOf(',')+1)}));setBusyBoth(true);
    try{const {draft,warnings}=await extractLernstudioSetFromImages(pages,text,{});
     const words=(draft.items||[]).slice(0,12).map((i:any)=>`${i.german||i.word||''}${i.arabic?' = '+i.arabic:''}`).filter(Boolean).join('، ');
@@ -456,15 +603,20 @@ export const AiAssistantView:React.FC=()=>{
   // is only stored here — execution later still needs a confirm tap.
   if(isBoodyTaskListRequest(q)){save([...next,{role:'assistant',text:formatBoodyTasks(bgTasksRef.current)}]);return;}
   const cancelTask=parseBoodyTaskCancel(q,bgTasksRef.current);
-  if(cancelTask){saveBgTasks(cancelBoodyTask(bgTasksRef.current,cancelTask.id));
-   save([...next,{role:'assistant',text:`تمام، وقفت متابعة «${cancelTask.text}».`}]);return;}
+  if(cancelTask){const saved=saveBgTasks(cancelBoodyTask(bgTasksRef.current,cancelTask.id));
+   save([...next,{role:'assistant',text:saved?`تمام، وقفت متابعة «${cancelTask.text}».`:'مساحة التخزين مليانة فمعرفتش أوقف المتابعة على الجهاز — المهمة لسه شغالة.'}]);return;}
   const taskReq=parseBoodyTaskRequest(q);
-  if(taskReq){const r=addBoodyTask(bgTasksRef.current,taskReq);saveBgTasks(r.tasks);
+  if(taskReq){const r=addBoodyTask(bgTasksRef.current,taskReq);if(!saveBgTasks(r.tasks)){save([...next,{role:'assistant',text:'مساحة التخزين مليانة فمعرفتش أحفظ المهمة على الجهاز — مش هقول خدتها وهي هتضيع لما البرنامج يقفل.'}]);return;}
    save([...next,{role:'assistant',text:r.duplicate?`دي عندي أصلًا وبنتابعها: «${r.task.text}».`
     :`تمام، خدتها مهمة عندي: «${r.task.text}»${r.task.dueAt?` — هفكرك ${new Date(r.task.dueAt).toLocaleString('ar-EG',{weekday:'long',hour:'numeric',minute:'2-digit'})}`:' — هتابعها في الخلفية وأقولك لو حصل جديد'}. اسألني «إيه مهامك؟» في أي وقت.`}]);return;}
   const learn=learnFromUserText(q);
-  if(learn){const m=applyMemory(memory,learn.kind,scrubMsgText(learn.text));setMemory(m);dropCache();try{localStorage.setItem(MEM,JSON.stringify(m))}catch{}
-   save([...next,{role:'assistant',text:learn.kind==='remember'?`حاضر، افتكرت: ${learn.text}`:`تمام، نسيت: ${learn.text}`}]);return;}
+  if(learn){const m=applyMemory(memoryRef.current,learn.kind,scrubMsgText(learn.text));
+   // No-change (duplicate remember / forget with no match) must not
+   // be claimed as done — «انسى جودي» used to answer «نسيت» while
+   // every memory about her stayed (team 18, 2026-12-21).
+   if(m===memoryRef.current){save([...next,{role:'assistant',text:learn.kind==='remember'?`دي عندي أصلًا في الذاكرة: ${learn.text}`:`مش لاقي ذكرى زي دي عندي أصلًا فممسحتش حاجة: ${learn.text} — قولي نصها بالظبط أو امسحها من ملف الذاكرة.`}]);return;}
+   const persisted=saveMemory(m);if(persisted)dropCache();
+   save([...next,{role:'assistant',text:persisted?(learn.kind==='remember'?`حاضر، افتكرت: ${learn.text}`:`تمام، نسيت: ${learn.text}`):'مساحة التخزين مليانة فمعرفتش أحفظ الذاكرة دي على الجهاز — مش هقول افتكرت وهي هتضيع لما البرنامج يقفل.'}]);return;}
   if(isPaymentMessagesQuestion(q)){await scanPayments(next);return;}
   if(looksLikePastedTransfer(q)){setBusyBoth(true);try{const r=await parsePastedSmsTextWithAi(q.trim(),{enabled:true});if(r.ok){await ingestParsedTransfers(localDetectionStore,[r.transfer],app.students||[],dueCycles);const pend=await reloadTransfers();reportTransfers(next,pend,'قريت الرسالة. ');}else save([...next,{role:'assistant',text:'النص ده مش باين إنه رسالة تحويل واردة — انسخ الرسالة كاملة وجرب تاني.'}]);}catch{save([...next,{role:'assistant',text:'تعذرت قراءة رسالة التحويل، جرب تاني.'}]);}setBusyBoth(false);return;}
   const livePending=pendingCmd&&Date.now()-((pendingCmd as any).at||0)<10*60*1000?pendingCmd:null;
@@ -477,17 +629,27 @@ export const AiAssistantView:React.FC=()=>{
     if(localCmd.actions.length){
       // Name-only slot-fill follow-up: re-parse against the ORIGINAL
       // request + answer, or verb binding drops the portal action.
-      const effectiveQ=pendingOriginal?`${pendingOriginal} ${q}`:q;
+      // Pricing answer («800 و8 حصص») needs its question context or
+      // the price-grounding guard drops the resumed add_group.
+      const effectiveQ=pendingOriginal?(livePending?.kind==='add_group_pricing'?`${pendingOriginal} سعر الباقة ${q}`:`${pendingOriginal} ${q}`):q;
       lastQuestionRef.current=effectiveQ;
       const parsed=parseAssistantReply(JSON.stringify({reply:localCmd.reply,actions:localCmd.actions}),snap,effectiveQ,{local:true,history:msgsRef.current});
       if(!parsed.actions?.length){save([...next,{role:'assistant',text:'معرفتش أنفذ الطلب ده، قولي البيانات الناقصة وأنا أكمل.'}]);return;}
+      // add_group pricing follow-up: ask once, never invent a price.
+      if(parsed.actions.length===1&&livePending?.kind!=='add_group_pricing'&&addGroupMissingPricing(parsed.actions[0],effectiveQ).length){
+       savePendingCmd(addGroupPricingPending(parsed.actions[0],effectiveQ));
+       save([...next,{role:'assistant',text:ADD_GROUP_PRICING_QUESTION}]);return;}
+      if(pending?.length&&isSameBoodyRequest(parsed.actions,pendingBatchRef.current||pending)){save([...next,{role:'assistant',text:`الطلب ده عندي أصلًا وكارت التأكيد مستني تحت: ${pending.map((a:any)=>a.label||a.type).join('، ')}. دوس «نفذ» على الكارت أو قولي «نفذ»، ولو مش عايزه قولي «الغي الكارت».`}]);return;}
       // Navigate/open-only local batch: safe + Arabic labels, so it
       // executes immediately without a confirmation card.
       const safeLocal=parsed.actions.filter((a:any)=>!isDangerousBoodyAction(a));
       const dangerLocal=parsed.actions.filter((a:any)=>isDangerousBoodyAction(a));
-      save([...next,{role:'assistant',text:parsed.reply}]);
-      if(safeLocal.length)await execute(safeLocal,next);
-      if(dangerLocal.length)setPendingBoth(dangerLocal);
+      const replacedLocal=pending?.length&&dangerLocal.length?` (الكارت القديم «${pending.map((a:any)=>a.label||a.type).join('، ')}» اتشال وحل محله الكارت الجديد تحت.)`:'';
+      save([...next,{role:'assistant',text:parsed.reply+replacedLocal}]);
+      const [runLocal,heldLocal]=boodySplitHeldNavigation(safeLocal,!!dangerLocal.length);
+      if(runLocal.length)await execute(runLocal,next);
+      if(dangerLocal.length){pendingBatchRef.current=parsed.actions;setPendingBoth(dangerLocal);
+       if(heldLocal.length)save([...msgsRef.current,{role:'assistant',text:'فتح الصفحة اتأجل لحد ما تأكد كارت التأكيد اللي تحت، عشان الكارت ما يضيعش منك.'}]);}
       return;}
     save([...next,{role:'assistant',text:localCmd.reply}]);return;}
   const reportDraft=localReportDraft(q,snap);
@@ -500,15 +662,24 @@ export const AiAssistantView:React.FC=()=>{
   if(!followUp&&hit&&Date.now()-hit.at<6*3600*1000&&!cachedReplyStale(hit.reply,snap)){save([...next,{role:'assistant',text:correctWeekdays(hit.reply,snap),followUps:hit.followUps,draft:hit.draft}]);return;}
   if(typeof navigator!=='undefined'&&navigator.onLine===false){save([...next,{role:'assistant',text:'إنت أوفلاين دلوقتي — الأسئلة المحلية شغالة، وجرب تاني لما النت يرجع.'}]);return;}
   setBusyBoth(true);
-  try{const semMem=await semanticMemoryTexts(memory,q).catch(()=>null);const raw=(await generateAssistantText(buildAssistantPrompt(q,snap,memory,next,soul,semMem))).text;const r=parseAssistantReply(raw,snap,q,{history:msgsRef.current});
-   save([...next,{role:'assistant',text:r.reply,followUps:r.followUps,draft:r.draft}]);
-   if(r.actions?.length){const safe=r.actions.filter((a:any)=>!isDangerousBoodyAction(a));
+  try{const semMem=await semanticMemoryTexts(memoryRef.current,q).catch(()=>null);const raw=(await generateAssistantText(buildAssistantPrompt(q,snap,memoryRef.current,next,soul,semMem))).text;const r=parseAssistantReply(raw,snap,q,{history:msgsRef.current});
+   if(r.actions?.length===1&&addGroupMissingPricing(r.actions[0],q).length){
+    savePendingCmd(addGroupPricingPending(r.actions[0],q));
+    save([...next,{role:'assistant',text:ADD_GROUP_PRICING_QUESTION}]);
+    setBusyBoth(false);return;}
+   const dupCard=!!(pending?.length&&r.actions?.length&&isSameBoodyRequest(r.actions,pendingBatchRef.current||pending));
+   const replacedCard=!dupCard&&pending?.length&&r.actions?.some((a:any)=>isDangerousBoodyAction(a))?` (الكارت القديم «${pending.map((a:any)=>a.label||a.type).join('، ')}» اتشال وحل محله الكارت الجديد تحت.)`:'';
+   save([...next,{role:'assistant',text:dupCard?`الطلب ده عندي أصلًا وكارت التأكيد مستني تحت: ${pending!.map((a:any)=>a.label||a.type).join('، ')}. دوس «نفذ» على الكارت أو قولي «نفذ»، ولو مش عايزه قولي «الغي الكارت».`:r.reply+replacedCard,followUps:dupCard?undefined:r.followUps,draft:dupCard?undefined:r.draft}]);
+   if(r.actions?.length&&!dupCard){const safe=r.actions.filter((a:any)=>!isDangerousBoodyAction(a));
     const danger=r.actions.filter((a:any)=>isDangerousBoodyAction(a));
-    if(safe.length){setBusyBoth(false);await execute(safe,next);}
-    if(danger.length)setPendingBoth(danger);}
+    const [runSafe,heldNav]=boodySplitHeldNavigation(safe,!!danger.length);
+    if(runSafe.length){setBusyBoth(false);await execute(runSafe,next);}
+    if(danger.length){pendingBatchRef.current=r.actions;setPendingBoth(danger);
+     if(heldNav.length)save([...msgsRef.current,{role:'assistant',text:'فتح الصفحة اتأجل لحد ما تأكد كارت التأكيد اللي تحت، عشان الكارت ما يضيعش منك.'}]);}}
    if(!followUp&&!r.actions?.length&&!isMutationRequest(q)&&!isNavigateRequest(q)){try{cache[key]={at:Date.now(),reply:r.reply,followUps:r.followUps,draft:r.draft};localStorage.setItem(CACHE,JSON.stringify(Object.fromEntries(Object.entries(cache).slice(-30))))}catch{}}
   }catch(e:any){playMood('dizzy');save([...next,{role:'assistant',text:e?.message?.includes('quota')||e?.name?.includes('Quota')?'حصة جيميناي المجانية خلصت دلوقتي — بتتجدد يوميًا، جرب بعدين أو اسألني سؤال محلي زي «عندي إيه النهاردة؟».':'معرفتش أوصل لجيميناي، اتأكد من النت وتسجيل الدخول وجرب تاني.'}]);}
   setBusyBoth(false);};
+ askRef.current=ask;
  const pushLog=(e:ActionLogEntry)=>{setLog(prev=>{
    // Only the latest log entry keeps its undo prev payload (sets can
    // be 50KB each); older entries keep label/kind only.
@@ -520,7 +691,7 @@ export const AiAssistantView:React.FC=()=>{
   if(!student)throw new Error('student gone');
   // Executor-layer archived guard (stale cards included): only
   // revoke may touch an archived student's portal link.
-  if((student.archived===true||student.status==='archived')&&a.op!=='revoke')
+  if((student.archived===true||student.status==='archived'||isDeletedRecord(student)===true)&&a.op!=='revoke')
    throw new Error(`${student.nameAr||student.name} مؤرشف — رابط البوابة مش هيتفتح ولا يتبعت ولا يتعمل له جديد`);
   const uid=auth?.currentUser?.uid||'';
   if(!uid)throw new Error('محتاج تسجيل دخول عشان أتعامل مع روابط البوابة');
@@ -528,15 +699,20 @@ export const AiAssistantView:React.FC=()=>{
   const publish=async(token:string)=>{
    const ok=await publishParentPortalSnapshotForStudentNow(student,(app.groups||[]).find((g:any)=>g.id===student.groupId),
     app.getFullLessonsSnapshot?app.getFullLessonsSnapshot():(app.lessons||[]),app.groups||[],app.groupWeeklySessions||[],uid,app.payments||[],undefined,token,app.certificates||[]);
-   if(!ok){requestPortalRepublish();notes.push(`رابط ${name} جاهز، بس نشر البيانات اتأجل وهيتعاد تلقائيًا`);}};
+   if(!ok)requestPortalRepublish();
+   return ok;};
   if(a.op==='create'||a.op==='regenerate'){
    let token='';let partial='';
    try{token=a.op==='create'
-     ?await createParentPortalToken(student.id,{studentStatus:student.status})
-     :await regenerateParentPortalToken(student.id,{studentStatus:student.status});}
+     ?await createParentPortalToken(student.id,{studentStatus:student.status,studentDeleted:isDeletedRecord(student),studentArchived:isArchivedRecord(student)})
+     :await regenerateParentPortalToken(student.id,{studentStatus:student.status,studentDeleted:isDeletedRecord(student),studentArchived:isArchivedRecord(student)});}
    catch(e:any){if(isParentPortalPartialError(e)){token=e.token;partial=e.message;}else throw e;}
-   await publish(token);
-   notes.push(partial||(a.op==='create'?`رابط بوابة ${name} جاهز وبياناته اتنشرت`:`اتجدد رابط بوابة ${name} والقديم وقف`));
+   const published=await publish(token);
+   // Round-4: a deferred publish must not sit beside a "data
+   // published" claim — one honest note covering both facts.
+   notes.push([partial,a.op==='create'
+     ?(published?`رابط بوابة ${name} جاهز وبياناته اتنشرت`:`رابط بوابة ${name} جاهز، بس نشر البيانات اتأجل وهيتعاد تلقائيًا`)
+     :(published?`اتجدد رابط بوابة ${name} والقديم وقف`:`اتجدد رابط بوابة ${name} والقديم وقف، بس نشر البيانات اتأجل وهيتعاد تلقائيًا`)].filter(Boolean).join(' — '));
    return;}
   if(a.op==='revoke'){
    const ok=await revokeParentPortalToken(student.id);
@@ -546,18 +722,31 @@ export const AiAssistantView:React.FC=()=>{
    const fam=findSiblingGroups(app.students||[]).find((g:any)=>g.students.some((x:any)=>x.id===student.id));
    if(!fam)throw new Error(`مفيش إخوات لـ ${name} على نفس رقم ولي الأمر عشان أدمجهم`);
    const ids=fam.students.map((x:any)=>x.id);
-   const tokens=new Map<string,string>();
+   // Round-3: the 8-student family cap BEFORE creating tokens for
+   // everyone (management page already pre-checks; Boody created/
+   // revoked duplicate links first, then died on the cap).
+   if(ids.length>8)throw new Error(`رابط العائلة الواحد بيغطي 8 طلاب بالكتير، ودول ${ids.length} طالب على نفس رقم ولي الأمر — لو الرقم غلط عند حد فيهم عدّله الأول، أو قسّمهم على رابطين.`);
+   const tokens=new Map<string,string>();const mergeWarnings:string[]=[];
    for(const id of ids){const st=(app.students||[]).find((x:any)=>x.id===id);
-    try{tokens.set(id,await createParentPortalToken(id,{studentStatus:st?.status}));}
-    catch(e:any){if(isParentPortalPartialError(e)){tokens.set(id,e.token);notes.push(e.message);}else throw e;}}
-   const keep=tokens.get(student.id)||tokens.get(ids[0])||'';
+    try{tokens.set(id,await createParentPortalToken(id,{studentStatus:st?.status,studentDeleted:isDeletedRecord(st),studentArchived:isArchivedRecord(st)}));}
+    catch(e:any){if(isParentPortalPartialError(e)){tokens.set(id,e.token);notes.push(e.message);}else mergeWarnings.push(e?.message||'تعذر إنشاء رابط لأحد الإخوات.');}}
+   // Round-5: fall back to ANY sibling's token (management page got
+   // this in round-4) — student+ids[0] both failing threw although a
+   // later sibling's token could carry the merge.
+   const keep=tokens.get(student.id)||ids.map((id:string)=>tokens.get(id)).find(Boolean)||'';
+   if(!keep)throw new Error(mergeWarnings[0]||'تعذر إنشاء الرابط العائلي — حاول مرة أخرى.');
+   // One landed merge writes the FULL id list onto the kept doc, so
+   // a later sibling's failure is a partial (old link still live),
+   // never a whole-action failure claiming nothing merged.
+   let mergeLanded=ids.every((id:string)=>tokens.get(id)===keep);
    for(const id of ids){const tok=tokens.get(id);if(!tok||tok===keep)continue;
-    try{await mergeParentPortalTokensIntoFamily(keep,tok,ids);}
-    catch(e:any){if(isParentPortalPartialError(e))notes.push(e.message);else throw e;}}
+    try{await mergeParentPortalTokensIntoFamily(keep,tok,ids);mergeLanded=true;}
+    catch(e:any){if(isParentPortalPartialError(e)){mergeLanded=true;notes.push(e.message);}else mergeWarnings.push(e?.message||'تعذر دمج أحد الإخوات.');}}
+   if(!mergeLanded)throw new Error(mergeWarnings[0]||'تعذر دمج الإخوات — حاول مرة أخرى.');
    requestPortalRepublish();
-   notes.push(`بقوا على رابط عائلة واحد: ${fam.students.map((x:any)=>x.name).join('، ')}`);return;}
+   notes.push(mergeWarnings.length?`الدمج تم جزئياً — ${mergeWarnings.join(' ')}`:`بقوا على رابط عائلة واحد: ${fam.students.map((x:any)=>x.name).join('، ')}`);return;}
   // status/copy/whatsapp/open: verify against the server first.
-  const docs=await listParentPortalTokens(uid);
+  const docs=await listParentPortalTokens(uid,{activeOnly:true});
   const pick=pickReusableParentPortalToken(docs,student.id);
   const doc=pick?.reuse&&isLivePortalTokenDocForStudent(pick.reuse,student.id)?pick.reuse:null;
   if(a.op==='status'){
@@ -582,7 +771,12 @@ export const AiAssistantView:React.FC=()=>{
  const execute=async(todoArg?:AssistantAction[],baseMsgs?:any[])=>{
   const initial=todoArg||pending; if(!initial?.length||busyRef.current)return;
   const cardAt=pendingAtRef.current; // capture before clearing (clearing zeroes it)
-  setBusyBoth(true);const labels:string[]=[];const notes:string[]=[];setPendingBoth(null);
+  const batchAt=pendingBatchRef.current;
+  setBusyBoth(true);const labels:string[]=[];const notes:string[]=[];
+  // Only executing the CARD clears it. Executing a safe subset of a
+  // new request must not silently destroy a waiting danger card
+  // (round-2: any safe action wiped the unconfirmed card).
+  if(!todoArg)setPendingBoth(null);
   // Confirmation expiry + revalidation against FRESH data, fail-CLOSED:
   // a stale card never executes on old targets/consequences. Expired
   // (>10min) or materially changed labels -> show the fresh card and
@@ -606,7 +800,7 @@ export const AiAssistantView:React.FC=()=>{
      ||freshActions.some((a:any,i:number)=>canon(a)!==canon(todo[i])||String(a.label||'')!==String(todo[i]?.label||''));
    if(expired||labelsChanged){
     if(freshActions.length){
-     setPendingBoth(freshActions);
+     setPendingBoth(freshActions);pendingBatchRef.current=batchAt||freshActions;
      save([...(baseMsgs||msgsRef.current),{role:'assistant',text:expired
        ?'كارت التأكيد ده قديم (أكتر من ١٠ دقايق)، فراجعته على البيانات الحالية — راجع الكارت الجديد وأكد تاني لو تمام:'
        :'البيانات اتغيرت من وقت ما الكارت ظهر، فالتنفيذ أو عواقبه اختلفت — راجع الكارت الجديد وأكد تاني لو تمام:'}]);
@@ -623,51 +817,114 @@ export const AiAssistantView:React.FC=()=>{
    if(!r?.ok)throw new Error(r?.message||'تعذر التنفيذ');
    return r;};
   const KNOWN_ACTIONS=new Set<string>(ALL_ACTION_TYPES as unknown as string[]);
+  // Batch-internal stale closures (team-17 partial): app.* is the
+  // pre-batch snapshot for every step, so delete-then-archive the
+  // same student (or cancel-then-delete the same lesson, or paying
+  // one due twice past its remainder) claimed the second step.
+  // Track what THIS batch already removed/paid and refuse honestly.
+  const batchGone=new Set<string>();const batchPaid=new Map<string,number>();
   for(const a of todo as any[]){try{
    if(!KNOWN_ACTIONS.has(a.type))throw new Error('خطوة مش معروفة في النسخة دي — حدّث البرنامج');
+   // Round-6: portal revoke after archive/delete in the same batch
+   // must run — it is the step that kills the archived link.
+   if(!['restore_item','unarchive_student','unarchive_group','save_lesson_report','exempt_lesson'].includes(a.type)&&!(a.type==='portal_link'&&a.op==='revoke')){
+    const targets=[a.studentId,a.groupId,a.lessonId,a.setId,a.todoId,a.certificateId,a.noteId,a.transactionId,a.recurringId,a.installmentId,a.notificationId,...(Array.isArray(a.studentIds)?a.studentIds:[])].filter(Boolean);
+    if(targets.some((id:string)=>batchGone.has(id)))
+     throw new Error('الخطوة دي بتستهدف حاجة اتحذفت/اتأرشفت/اتلغت في نفس الطلب — ما اتنفذتش');
+   }
    let undo:ActionLogEntry['undo'];
    if(a.type==='navigate'){
     // Re-stamp the pending sub when the tab actually lands: a deferred
     // tab switch (drill-in page open) can outlive the 30s intent.
     const land=(tab:string)=>{if(a.sub){try{sessionStorage.setItem('gluck_pending_sub',JSON.stringify({tab:a.tab,sub:a.sub,at:Date.now()}))}catch{} if(a.tab==='settings')(window as any).__glueckPendingSettingsCategory=a.sub; if(a.tab==='worship')requestWorshipSection(a.sub); window.dispatchEvent(new CustomEvent('gluck-pending-sub',{detail:{tab:a.tab,sub:a.sub}}));} app.setActiveTab(tab);};
     goToTabWhenPagesClosed(a.tab,land);closeChat();}
-   if(a.type==='open_student'){goToTabWhenPagesClosed('students',app.setActiveTab);app.setGlobalSearchTarget?.({kind:'student',id:a.studentId,nonce:Date.now()});closeChat();}
-   if(a.type==='open_group'){goToTabWhenPagesClosed('students',app.setActiveTab);app.setGlobalSearchTarget?.({kind:'group',id:a.groupId,nonce:Date.now()});closeChat();}
+   if(a.type==='open_student'){const st=(app.students||[]).find((x:any)=>x.id===a.studentId&&!isDeletedRecord(x));if(!st)throw new Error('الطالب ده مش موجود دلوقتي — ما فتحتش ملفه');goToTabWhenPagesClosed('students',app.setActiveTab);app.setGlobalSearchTarget?.({kind:'student',id:a.studentId,nonce:Date.now()});closeChat();}
+   if(a.type==='open_group'){const g=(app.groups||[]).find((x:any)=>x.id===a.groupId&&!isDeletedRecord(x));if(!g)throw new Error('المجموعة دي مش موجودة دلوقتي — ما فتحتهاش');goToTabWhenPagesClosed('students',app.setActiveTab);app.setGlobalSearchTarget?.({kind:'group',id:a.groupId,nonce:Date.now()});closeChat();}
    if(a.type==='open_modal'){const m:any={add_student:()=>app.setIsAddStudentModalOpen(true),add_group:()=>app.setIsAddGroupModalOpen(true),add_lesson:()=>app.setIsAddLessonModalOpen(true),add_quick_lesson:()=>app.setIsAddQuickLessonModalOpen(true),start_lesson:()=>app.setIsStartLessonNowModalOpen(true),backup:()=>app.setIsBackupModalOpen(true),search:()=>app.setIsGlobalSearchOpen(true),trash:()=>app.setIsRecentlyDeletedModalOpen(true),notifications:()=>window.dispatchEvent(new CustomEvent('gluck-open-notifications')),sync:()=>{try{sessionStorage.setItem('gluck_pending_sub',JSON.stringify({tab:'settings',sub:'sync',at:Date.now()}))}catch{} (window as any).__glueckPendingSettingsCategory='sync';window.dispatchEvent(new CustomEvent('gluck-pending-sub',{detail:{tab:'settings',sub:'sync'}}));goToTabWhenPagesClosed('settings',app.setActiveTab);},reorder_nav:()=>app.setIsReorderBottomNavOpen(true)}; if(!m[a.modal])throw new Error('modal'); m[a.modal](); closeChat();}
-   if(a.type==='unarchive_student'){mustOk(app.updateStudent(a.studentId,{status:'active',archived:false}));notes.push('رابط البوابة القديم مش هيرجع يشتغل — اعمل رابط جديد لو محتاجه');}
-   if(a.type==='unarchive_group')mustOk(app.updateGroup(a.groupId,{status:'active',archived:false}));
-   if(a.type==='add_todo'){const t=app.addTodo(a.text,{dueDate:a.dueDate});if(t?.id)undo={kind:'delete_todo',id:t.id};}
-   if(a.type==='cancel_lesson')mustOk(app.cancelLesson(a.lessonId));
-   if(a.type==='reschedule_lesson'){const before=app.lessons.find((l:any)=>l.id===a.lessonId);await app.updateLesson(a.lessonId,{date:a.date,time:a.time},before);
+   if(a.type==='open_dictation_practice'){const set=(app.lernstudioSets||[]).find((x:any)=>x.id===a.setId);if(!set)throw new Error('المجموعة التعليمية دي مش موجودة دلوقتي');
+    try{sessionStorage.setItem('gluck_pending_dictation',JSON.stringify({setId:a.setId,at:Date.now()}))}catch{}
+    goToTabWhenPagesClosed('lernstudio',app.setActiveTab);
+    setTimeout(()=>window.dispatchEvent(new CustomEvent('gluck-open-dictation')),350);closeChat();}
+   if(a.type==='speak_briefing'){const r=speakBriefingNow();if(!r.spoken)throw new Error('معرفتش أنطق الملخص بصوت الجهاز دلوقتي');notes.push('سمعتك ملخص النهاردة');}
+   if(a.type==='unarchive_student'){const st=(app.students||[]).find((x:any)=>x.id===a.studentId);
+    if(!st||isDeletedRecord(st))throw new Error('الطالب ده مش موجود دلوقتي — ما اتفكش أرشفته');
+    if(st.status!=='archived'&&st.archived!==true)throw new Error('الطالب ده مش مؤرشف أصلًا — ما اتغيرش حاجة');
+    const formerId=st.archivedGroupId||st.groupId||'';const former=formerId&&(app.groups||[]).find((x:any)=>x.id===formerId&&!isDeletedRecord(x)&&x.status!=='archived'&&x.archived!==true);
+    mustOk(app.updateStudent(a.studentId,{status:'active',archived:false,groupId:former?formerId:''}));
+    void revokePortalAccessForArchivedStudent(a.studentId).then(()=>requestPortalRepublish());
+    notes.push('رابط البوابة القديم مش هيرجع يشتغل — اعمل رابط جديد لو محتاجه');}
+   if(a.type==='unarchive_group'){const g=(app.groups||[]).find((x:any)=>x.id===a.groupId);
+    if(!g||isDeletedRecord(g))throw new Error('المجموعة دي مش موجودة دلوقتي — ما اتفكش أرشفتها');
+    if(g.status!=='archived'&&g.archived!==true)throw new Error('المجموعة دي مش مؤرشفة أصلًا — ما اتغيرش حاجة');
+    mustOk(app.updateGroup(a.groupId,{status:'active',archived:false,archivedBatchAt:undefined}));
+    const batch=selectGroupArchiveRestoreBatch(app.students||[],g);const batchNames=new Set<string>();
+    for(const s of batch){const key=normalizeStudentNameForGuard(s.name);
+     const collides=key&&(batchNames.has(key)||(app.students||[]).some((o:any)=>o.id!==s.id&&!isDeletedRecord(o)&&o.status!=='archived'&&o.archived!==true&&o.groupId===g.id&&normalizeStudentNameForGuard(o.name)===key));
+     if(collides)continue;if(key)batchNames.add(key);
+     if(app.updateStudent(s.id,{status:'active',archived:false,groupId:g.id,archivedGroupId:''}))void revokePortalAccessForArchivedStudent(s.id).then(()=>requestPortalRepublish());}}
+   if(a.type==='add_todo'){const t=app.addTodo(a.text,{dueDate:a.dueDate});if(!t?.id)throw new Error('المهمة ما اتسجلتش');undo={kind:'delete_todo',id:t.id};}
+   if(a.type==='cancel_lesson'){const les=(app.lessons||[]).find((l:any)=>l.id===a.lessonId);
+    if(!les||isDeletedRecord(les))throw new Error('الحصة دي مش موجودة دلوقتي — ما اتلغتش');
+    if(les.status==='cancelled')throw new Error('الحصة دي ملغية أصلًا — ما اتلغتش تاني');
+    if(les.status==='completed')throw new Error('الحصة دي مكتملة فما اتلغتش — إلغاؤها كان هيمسح تقريرها ويعكس دفعها');
+    mustOk(app.cancelLesson(a.lessonId));}
+   if(a.type==='reschedule_lesson'){const before=(app.lessons||[]).find((l:any)=>l.id===a.lessonId&&!isDeletedRecord(l));if(!before)throw new Error('الحصة دي مش موجودة دلوقتي — ما اتنقلتش');if(['completed','cancelled'].includes(before.status))throw new Error('الحصة دي مكتملة/ملغية — ما اتنقلتش');mustOk(await app.updateLesson(a.lessonId,{date:a.date,time:a.time,...(a.durationMinutes?{durationMinutes:a.durationMinutes}:{})},before)); // round-17: duration change writes through
     const g=before&&app.groups.find((x:any)=>x.id===before.groupId);
     if(before&&g&&isEffectivelyOnlineLesson(before,g)&&!isMeetGroup(g)){
      const session=resolveActiveWeeklySessionForLesson({group:g,lesson:before,groupWeeklySessions:app.groupWeeklySessions||[]});
-     if(session){const z=await patchZoomMeetingForLessonReschedule({session,newDate:a.date,newTime:a.time,durationMinutes:before.durationMinutes||g.lessonDurationMinutes||60,timezone:session.timezone,originalDate:before.date,originalTime:before.time});
+     if(session){const z=await patchZoomMeetingForLessonReschedule({session,newDate:a.date,newTime:a.time,durationMinutes:a.durationMinutes||before.durationMinutes||g.lessonDurationMinutes||60,timezone:session.timezone,originalDate:before.date,originalTime:before.time});
       if(!z.ok&&!z.skipped)notes.push('تعذّر نقل اجتماع Zoom — الرابط لسه على الميعاد القديم');}else notes.push('معرفتش أتأكد إن اجتماع Zoom اتنقل — راجع الرابط');}
     app.refreshCalendarAndDashboard?.();}
-   if(a.type==='change_group_time'){const g=app.groups.find((x:any)=>x.id===a.groupId);if(!g)throw new Error('group gone');
-    undo={kind:'restore_group_slots',id:g.id,prev:{scheduleDays:g.scheduleDays,scheduleTime:g.scheduleTime,scheduleDayTimes:g.scheduleDayTimes,schedules:g.schedules}};
+   if(a.type==='change_group_time'){const g=(app.groups||[]).find((x:any)=>x.id===a.groupId&&!isDeletedRecord(x));if(!g||g.status==='archived'||g.archived===true)throw new Error('المجموعة دي مش نشطة دلوقتي — الميعاد ما اتغيرش');
+    undo={kind:'restore_group_slots',id:g.id,prev:{scheduleDays:g.scheduleDays,scheduleTime:g.scheduleTime,scheduleDayTimes:g.scheduleDayTimes,schedules:g.schedules,scheduleRecurrence:g.scheduleRecurrence}};
     mustOk(app.updateGroup(g.id,buildGroupTimeChangeSlots(g,a.weekday,a.time,a.moveFromWeekday??null)));app.refreshCalendarAndDashboard?.();}
    if(a.type==='add_student'){const before=new Set((app.students||[]).map((x:any)=>x.id));const st=app.addStudent({name:a.name,certificateName:a.name,groupId:a.groupId||'',grade:a.grade,schoolGrade:a.grade,notes:a.notes,parentPhone:a.parentPhone?('+20'+String(a.parentPhone).replace(/\D/g,'').replace(/^20/,'').replace(/^0/,'')):undefined});if(!st?.id||before.has(st.id))throw new Error('student not created');if(a.groupId&&st.groupId!==a.groupId)notes.push('الطالب اتسجل بس مش باين في الجروب المطلوب — راجع ملفه');undo={kind:'delete_student',id:st.id};}
-   if(a.type==='add_group'){const EN=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];const days=a.days.map((d:number)=>EN[d]);const per=a.sessionCount===1;const g=app.addGroup({name:a.name,grade:a.grade||'',type:a.groupType||'online',color:'#b91c1c',sessionCount:a.sessionCount||4,monthlyPackagePrice:a.price||0,pricePerSession:per?(a.price||0):undefined,paymentCycle:per?'per_lesson':'monthly',lessonDurationMinutes:60,scheduleDays:days,scheduleTime:a.time,scheduleDayTimes:Object.fromEntries(days.map((d:string)=>[d,a.time])),schedules:days.map((d:string)=>({day:d,time:a.time}))});if(!g?.id)throw new Error('group not created');undo={kind:'delete_group',id:g.id};try{app.generateGroupScheduleLessons?.(g.id,days,a.time,52,Object.fromEntries(days.map((d:string)=>[d,a.time])),g);}catch{}}
+   if(a.type==='add_group'){const EN=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];const days=a.days.map((d:number)=>EN[d]);const per=a.sessionCount===1;const g=app.addGroup({name:a.name,grade:a.grade||'',type:a.groupType||'online',color:'#b91c1c',sessionCount:a.sessionCount||4,monthlyPackagePrice:a.price||0,pricePerSession:per?(a.price||0):undefined,paymentCycle:per?'per_lesson':'monthly',lessonDurationMinutes:60,scheduleDays:days,scheduleTime:a.time,scheduleDayTimes:Object.fromEntries(days.map((d:string)=>[d,a.time])),schedules:days.map((d:string)=>({day:d,time:a.time}))});if(!g?.id)throw new Error('group not created');undo={kind:'delete_group',id:g.id};try{const gen=app.generateGroupScheduleLessons?.(g.id,days,a.time,52,Object.fromEntries(days.map((d:string)=>[d,a.time])),g);if(gen===false)notes.push('الجروب اتعمل بس حصصه ما اتولدتش — ولدها من صفحة الجروب');}catch{notes.push('الجروب اتعمل بس حصصه ما اتولدتش — ولدها من صفحة الجروب');}}
    if(a.type==='add_lesson'){const g=app.groups.find((x:any)=>x.id===a.groupId);if(!g)throw new Error('group gone');
     const fee=g.pricePerSession||(g.monthlyPackagePrice&&g.sessionCount?Math.round(g.monthlyPackagePrice/g.sessionCount):0);
     const beforeIds=new Set((app.lessons||[]).map((x:any)=>x.id));
-    const created=app.addLesson({groupId:g.id,groupName:g.name,title:g.name,date:a.date,time:a.time,durationMinutes:g.durationMinutes||60,type:g.type,grade:g.grade,status:'scheduled',paymentStatus:'pending',amountDue:fee,amountPaid:0});const id=Array.isArray(created)?created[0]?.id:created?.id;
+    const created=app.addLesson({groupId:g.id,groupName:g.name,title:g.name,date:a.date,time:a.time,durationMinutes:a.durationMinutes||g.durationMinutes||60,type:g.type,grade:g.grade,status:'scheduled',paymentStatus:'pending',amountDue:fee,amountPaid:0});const id=Array.isArray(created)?created[0]?.id:created?.id;
     // Verify the effect before claiming success: no created lesson =
     // honest failure; a pre-existing id = duplicate, said out loud.
     if(!id)throw new Error('الحصة ما اتسجلتش في الكالندر — راجع الجروب والميعاد');
     if(beforeIds.has(id))notes.push(`حصة ${g.name} ${a.date} ${a.time} موجودة أصلًا في الكالندر، فما سجلتهاش تاني`);
     else{undo={kind:'delete_lesson',id};app.refreshCalendarAndDashboard?.();notes.push(`بانت في الكالندر${a.date===localDate(new Date())?' وفي حصص النهاردة في الهومسكرين':''}: ${g.name} ${a.date} الساعة ${a.time}`);}}
-   if(a.type==='record_payment')mustOk(app.recordPayment(a.paymentId,a.amount,a.method||'cash'));
-   if(a.type==='update_student')mustOk(app.updateStudent(a.studentId,{...(a.name?{name:a.name}:{}) ,...(a.grade?{grade:a.grade,schoolGrade:a.grade}:{}) ,...(a.notes!==undefined?{notes:a.notes}:{}) ,...(a.level?{level:a.level}:{}) ,...(a.certificateName?{certificateName:a.certificateName}:{})}));
+   if(a.type==='record_payment'){const pay=(app.payments||[]).find((x:any)=>x&&x.id===a.paymentId&&!isDeletedRecord(x)&&!isDeletedRecord(x));if(!pay)throw new Error('الدفعة دي مش موجودة دلوقتي — ما اتسجلش دفع');const rem=Math.max(0,(pay.amountDue||0)-(pay.amountPaid||0)-(batchPaid.get(a.paymentId)||0));if(!(a.amount>0)||a.amount>rem)throw new Error(`المبلغ ${a.amount} أكبر من الباقي على الدفعة دي وهو ${rem} جنيه — ما اتسجلش دفع`);mustOk(app.recordPayment(a.paymentId,a.amount,a.method||'cash'));}
+   if(a.type==='update_student')mustOk(app.updateStudent(a.studentId,{...(a.name?{name:a.name}:{}) ,...(a.grade?{grade:a.grade,schoolGrade:a.grade}:{}) ,...(a.notes!==undefined?{notes:a.notes}:{}) ,...(a.level?{level:a.level}:{}) ,...(a.certificateName?{certificateName:a.certificateName}:{}) ,...(a.parentPhone!==undefined?{parentPhone:a.parentPhone}:{}),...(a.scheduleRecurrence?{scheduleRecurrence:a.scheduleRecurrence}:{})})); // round-24/25 '' clears; round-30 student recurrence
    if(a.type==='move_student')mustOk(app.moveStudent(a.studentId,a.groupId));
-   if(a.type==='archive_student'){mustOk(app.archiveStudent(a.studentId));undo={kind:'unarchive_student',id:a.studentId};}
-   if(a.type==='delete_student'){mustOk(app.deleteStudent(a.studentId));undo={kind:'restore_student',id:a.studentId};}
-   if(a.type==='update_group')mustOk(app.updateGroup(a.groupId,{...(a.name?{name:a.name}:{}) ,...(a.price!==undefined?{monthlyPackagePrice:a.price}:{}) ,...(a.pricePerSession!==undefined?{pricePerSession:a.pricePerSession,monthlyPackagePrice:a.pricePerSession*((app.groups.find((g:any)=>g.id===a.groupId)?.sessionCount)||1)}:{}) ,...(a.sessionCount?{sessionCount:a.sessionCount}:{}) ,...(a.grade?{grade:a.grade}:{}) ,...(a.groupType?{type:a.groupType}:{}) ,...(a.durationMinutes?{lessonDurationMinutes:a.durationMinutes}:{}) ,...(a.color?{color:a.color}:{})}));
-   if(a.type==='archive_group'){mustOk(app.archiveGroup(a.groupId));undo={kind:'unarchive_group',id:a.groupId};}
-   if(a.type==='delete_group'){mustOk(await app.deleteGroup(a.groupId));undo={kind:'restore_group',id:a.groupId};}
-   if(a.type==='delete_lesson'){const dl=await app.deleteLesson(a.lessonId);if(dl===false)throw new Error('الحصة دي ما اتمسحتش — ممكن تكون مدفوعة أو مكتملة');undo={kind:'restore_lesson',id:a.lessonId};}
+   if(a.type==='archive_student'){const st=(app.students||[]).find((x:any)=>x.id===a.studentId);
+    if(!st||isDeletedRecord(st))throw new Error('الطالب ده مش موجود دلوقتي — ما اتأرشفش');
+    if(st.status==='archived'||st.archived===true)throw new Error('الطالب ده مؤرشف أصلًا — ما اتأرشفش تاني');
+    mustOk(app.archiveStudent(a.studentId));undo={kind:'unarchive_student',id:a.studentId};}
+   if(a.type==='delete_student'){const blocker=boodyDeleteBlocker('student',(app.students||[]).find((x:any)=>x.id===a.studentId));
+    if(blocker)throw new Error(blocker);
+    mustOk(app.deleteStudent(a.studentId));undo={kind:'restore_student',id:a.studentId};}
+   if(a.type==='update_group'){const g=(app.groups||[]).find((x:any)=>x.id===a.groupId&&!isDeletedRecord(x));if(!g||g.status==='archived'||g.archived===true)throw new Error('المجموعة دي مش نشطة دلوقتي — ما اتعدلتش');
+    // Round-29: recurrence / remove standing day (dangerous card
+    // already confirmed); undo restores slots + recurrence.
+    let slots29:any=null;
+    if(a.removeWeekday!==undefined){
+     const WD29:Record<string,number>={sunday:0,sun:0,monday:1,mon:1,tuesday:2,tue:2,wednesday:3,wed:3,thursday:4,thu:4,friday:5,fri:5,saturday:6,sat:6,'الأحد':0,'الاحد':0,'الاثنين':1,'الإثنين':1,'الثلاثاء':2,'الأربعاء':3,'الاربعاء':3,'الخميس':4,'الجمعة':5,'السبت':6};
+     const wdOf29=(day:any)=>WD29[String(day||'').trim().toLowerCase()]??-1;
+     const cur29=(Array.isArray(g.schedules)&&g.schedules.length?g.schedules.filter((x:any)=>x&&typeof x==='object'):(Array.isArray(g.scheduleDays)?g.scheduleDays:[]).map((day:string)=>({day,time:g.scheduleDayTimes?.[day]||g.scheduleTime}))).filter((x:any)=>wdOf29(x.day)>=0);
+     const next29=cur29.filter((x:any)=>wdOf29(x.day)!==a.removeWeekday);
+     if(!next29.length)throw new Error('مش هشيل آخر يوم في مواعيد المجموعة واسيبها من غير ميعاد — ما اتعدلتش');
+     if(next29.length===cur29.length)throw new Error('اليوم ده مش في مواعيد المجموعة أصلًا — ما اتعدلتش');
+     slots29={schedules:next29,scheduleDays:next29.map((x:any)=>x.day),scheduleDayTimes:Object.fromEntries(next29.map((x:any)=>[x.day,x.time])),...(next29.length===1?{scheduleTime:next29[0].time}:{})};
+     undo={kind:'restore_group_slots',id:g.id,prev:{scheduleDays:g.scheduleDays,scheduleTime:g.scheduleTime,scheduleDayTimes:g.scheduleDayTimes,schedules:g.schedules,scheduleRecurrence:g.scheduleRecurrence}};}
+    else if(a.scheduleRecurrence)undo={kind:'restore_group_slots',id:g.id,prev:{scheduleDays:g.scheduleDays,scheduleTime:g.scheduleTime,scheduleDayTimes:g.scheduleDayTimes,schedules:g.schedules,scheduleRecurrence:g.scheduleRecurrence}};
+    mustOk(app.updateGroup(a.groupId,{...(a.name?{name:a.name}:{}) ,...(a.price!==undefined?{monthlyPackagePrice:a.price}:{}) ,...(a.pricePerSession!==undefined?{pricePerSession:a.pricePerSession,monthlyPackagePrice:a.pricePerSession*((app.groups.find((g:any)=>g.id===a.groupId)?.sessionCount)||1)}:{}) ,...(a.sessionCount?{sessionCount:a.sessionCount}:{}) ,...(a.grade?{grade:a.grade}:{}) ,...(a.groupType?{type:a.groupType}:{}) ,...(a.durationMinutes?{lessonDurationMinutes:a.durationMinutes}:{}) ,...(a.color?{color:a.color}:{}) ,...(a.scheduleRecurrence?{scheduleRecurrence:a.scheduleRecurrence}:{}) ,...(slots29||{})}));
+    if(a.scheduleRecurrence||slots29)app.refreshCalendarAndDashboard?.();}
+   if(a.type==='archive_group'){const g=(app.groups||[]).find((x:any)=>x.id===a.groupId);
+    if(!g||isDeletedRecord(g))throw new Error('المجموعة دي مش موجودة دلوقتي — ما اتأرشفتش');
+    if(g.status==='archived'||g.archived===true)throw new Error('المجموعة دي مؤرشفة أصلًا — ما اتأرشفتش تاني');
+    mustOk(app.archiveGroup(a.groupId));undo={kind:'unarchive_group',id:a.groupId};}
+   if(a.type==='delete_group'){const blocker=boodyDeleteBlocker('group',(app.groups||[]).find((x:any)=>x.id===a.groupId));
+    if(blocker)throw new Error(blocker);
+    mustOk(await app.deleteGroup(a.groupId));undo={kind:'restore_group',id:a.groupId};}
+   if(a.type==='delete_lesson'){const blocker=boodyDeleteBlocker('lesson',(app.lessons||[]).find((l:any)=>l.id===a.lessonId));
+    if(blocker)throw new Error(blocker);
+    const dl=await app.deleteLesson(a.lessonId);if(dl===false)throw new Error('الحصة دي ما اتمسحتش');undo={kind:'restore_lesson',id:a.lessonId};}
    if(a.type==='complete_lesson'||a.type==='save_lesson_report'){
     const les=(app.lessons||[]).find((l:any)=>l.id===a.lessonId);
     const lesGroup=les&&(app.groups||[]).find((g:any)=>g.id===les.groupId);
@@ -713,17 +970,22 @@ export const AiAssistantView:React.FC=()=>{
      const ids:string[]=[];for(const rec of result.recordings||[]){const linkedId=(rec as any).confirmedLessonId||(rec as any).suggestedLessonId;
       if(linkedId&&matchedIds.includes(linkedId)&&(rec as any).id)ids.push((rec as any).id);}
      if(ids.length&&await hasAnyRecordingMirror(ids))requestPortalRepublish();}catch{}})();}
-   if(a.type==='toggle_todo')mustOk(app.toggleTodo(a.todoId));
-   if(a.type==='delete_todo')mustOk(app.deleteTodo(a.todoId));
-   if(a.type==='add_finance')app.addFinanceTransaction({type:a.kind,amount:a.amount,accountId:(app.financeAccounts||[]).find((x:any)=>!x.deletedAt&&(x.currency||'EGP')==='EGP'&&x.type!=='credit')?.id||app.financeAccounts?.[0]?.id||'',date:localDate(new Date()),note:a.note||'بودي'});
+   if(a.type==='toggle_todo'){if(!(app.todos||[]).some((x:any)=>x.id===a.todoId&&!isDeletedRecord(x)))throw new Error('المهمة دي مش موجودة دلوقتي — ما اتغيرتش');mustOk(app.toggleTodo(a.todoId));}
+   if(a.type==='delete_todo'){if(!(app.todos||[]).some((x:any)=>x.id===a.todoId&&!isDeletedRecord(x)))throw new Error('المهمة دي مش موجودة دلوقتي — ما اتمسحتش');mustOk(app.deleteTodo(a.todoId));}
+   if(a.type==='add_finance'){const accountId=(app.financeAccounts||[]).find((x:any)=>!isDeletedRecord(x)&&(x.currency||'EGP')==='EGP'&&x.type!=='credit')?.id;if(!accountId)throw new Error('مفيش حساب مالي مصري متاح أسجل عليه — اعمل حساب الأول');const tx=app.addFinanceTransaction({type:a.kind,amount:a.amount,accountId,date:localDate(new Date()),note:a.note||'بودي'});if(!tx?.id)throw new Error('الحركة المالية ما اتسجلتش');}
    if(a.type==='set_appearance'){if(a.theme)app.setTheme(a.theme);if(a.language)app.setLanguage(a.language);if(a.accent)app.setAccentColor(a.accent);if(a.reportLanguage)app.setReportLanguage(a.reportLanguage);if(a.showAbsentNames!==undefined)app.setShowAbsentNamesInGroupReport(a.showAbsentNames);}
    if(a.type==='refresh_data')app.refreshCalendarAndDashboard?.();
    if(a.type==='sync_now'){const r=await app.syncAllPeers?.();if(!r?.syncedCount)throw new Error('المزامنة ما وصلتش لأي جهاز — اتأكد إن الجهاز التاني مفتوح ومقترن');}
-   if(a.type==='backup_now'){const r=await app.performBackup?.();if(r===false)notes.push('النسخة الاحتياطية ما اتعملتش');}
+   if(a.type==='backup_now'){const r=await app.performBackup?.();if(r===false||r==null)throw new Error('النسخة الاحتياطية ما اتعملتش');}
    if(a.type==='export_backup'){if(!app.exportBackupFile)throw new Error('تصدير النسخة مش متاح');await app.exportBackupFile();}
-   if(a.type==='mark_notifications_read')app.markAllNotificationsRead?.();
-   if(a.type==='restore_item')mustOk(app.restoreItem(a.itemType,a.itemId));
-   if(a.type==='delete_set')mustOk(app.deleteLernstudioSet(a.setId));
+   if(a.type==='mark_notifications_read'){if(!(app.notifications||[]).some((x:any)=>x&&!x.read))throw new Error('مفيش إشعارات غير مقروءة أصلًا — ما اتغيرش حاجة');if(!app.markAllNotificationsRead)throw new Error('تعليم الإشعارات مش متاح دلوقتي');app.markAllNotificationsRead();}
+   if(a.type==='restore_item'){const trash=app.recentlyDeleted||{};
+    const bucket={student:trash.students,group:trash.groups,lesson:trash.lessons,payment:trash.payments,set:trash.sets}[a.itemType as string]||[];
+    if(!bucket.some((x:any)=>(x?.item?.id||x?.id)===a.itemId))throw new Error('العنصر ده مش في السلة دلوقتي — ما اتسترجعش');
+    mustOk(app.restoreItem(a.itemType,a.itemId));}
+   if(a.type==='delete_set'){const blocker=boodyDeleteBlocker('set',(app.lernstudioSets||[]).find((x:any)=>x.id===a.setId));
+    if(blocker)throw new Error(blocker);
+    mustOk(app.deleteLernstudioSet(a.setId));undo={kind:'restore_set_item',id:a.setId};}
    if(a.type==='duplicate_group'){const g=app.groups.find((x:any)=>x.id===a.groupId);if(!g)throw new Error('group gone');
     // Allowlist only — never copy links/ids/students into the duplicate.
     const ng=app.addGroup({name:toEnglishGroupName(g.name,(app.students||[]).filter((x:any)=>x.groupId===g.id))+' (Copy)',grade:g.grade,type:g.type,color:g.color,sessionCount:g.sessionCount,
@@ -732,18 +994,20 @@ export const AiAssistantView:React.FC=()=>{
      scheduleDayTimes:g.scheduleDayTimes,schedules:g.schedules,students:[],archived:false});
     if(!ng?.id)throw new Error('group not created');undo={kind:'delete_group',id:ng.id};
     notes.push('النسخة من غير طلاب ولا روابط زوم/واتساب — ضيف الطلاب واعمل رابط جديد');}
-   if(a.type==='add_certificate'){const st=app.students.find((x:any)=>x.id===a.studentId);if(!st)throw new Error('student gone');app.addCertificate({studentId:st.id,studentName:st.name,recipientName:st.certificateName||st.nameEn||st.name,groupId:st.groupId,certificateType:'achievement',language:'ar',template:'classic',title:a.title,description:a.title,issueDate:localDate(new Date())});}
-   if(a.type==='add_school_note')app.addSchoolNote({text:a.text,title:a.text.slice(0,60)});
-   if(a.type==='advance_payment'){const st=app.students.find((x:any)=>x.id===a.studentId);const g=st&&app.groups.find((x:any)=>x.id===st.groupId);if(!st)throw new Error('student gone');app.recordAdvancePayment({studentId:st.id,studentName:st.name,groupId:st.groupId||'',groupName:g?.name||'',numberOfLessons:a.lessons,amount:a.amount,accountId:(app.financeAccounts||[]).find((x:any)=>!x.deletedAt&&(x.currency||'EGP')==='EGP')?.id});}
-   if(a.type==='exempt_lesson')mustOk(app.exemptSingleLesson(a.lessonId));
-   if(a.type==='update_payment_plan')mustOk(app.updateStudentPaymentPlan(a.studentId,a.plan,a.price,a.bundleSize,a.price));
+   if(a.type==='add_certificate'){const st=(app.students||[]).find((x:any)=>x.id===a.studentId&&!isDeletedRecord(x));if(!st||st.status==='archived'||st.archived===true)throw new Error('الطالب ده مش نشط دلوقتي — الشهادة ما اتعملتش');const cert=app.addCertificate({studentId:st.id,studentName:st.name,recipientName:st.certificateName||st.nameEn||st.name,groupId:st.groupId,certificateType:'achievement',language:'ar',template:'classic',title:a.title,description:a.title,issueDate:localDate(new Date())});if(!cert?.id)throw new Error('الشهادة ما اتسجلتش');}
+   if(a.type==='add_school_note'){const note=app.addSchoolNote({text:a.text,title:a.text.slice(0,60)});if(!note?.id)throw new Error('ملاحظة المدرسة ما اتسجلتش');}
+   if(a.type==='advance_payment'){const st=(app.students||[]).find((x:any)=>x.id===a.studentId&&!isDeletedRecord(x));const g=st&&(app.groups||[]).find((x:any)=>x.id===st.groupId);if(!st||st.status==='archived'||st.archived===true)throw new Error('الطالب ده مش نشط دلوقتي — الدفع المقدم ما اتسجلش');const advAccountId=(app.financeAccounts||[]).find((x:any)=>!isDeletedRecord(x)&&(x.currency||'EGP')==='EGP')?.id;if(!advAccountId)throw new Error('مفيش حساب مالي مصري متاح أسجل عليه الدفع المقدم');mustOk(app.recordAdvancePayment({studentId:st.id,studentName:st.name,groupId:st.groupId||'',groupName:g?.name||'',numberOfLessons:a.lessons,amount:a.amount,accountId:advAccountId}));}
+   if(a.type==='exempt_lesson'){const les=(app.lessons||[]).find((l:any)=>l.id===a.lessonId&&!isDeletedRecord(l));
+    if(!les)throw new Error('الحصة دي مش موجودة دلوقتي — ما اتعفتش');
+    mustOk(app.exemptSingleLesson(a.lessonId));}
+   if(a.type==='update_payment_plan'){const st=(app.students||[]).find((x:any)=>x.id===a.studentId&&!isDeletedRecord(x));if(!st||st.status==='archived'||st.archived===true)throw new Error('الطالب ده مش نشط دلوقتي — خطة الدفع ما اتغيرتش');mustOk(app.updateStudentPaymentPlan(a.studentId,a.plan,a.price,a.bundleSize,a.price));}
    if(a.type==='open_lesson'){const l=app.lessons.find((x:any)=>x.id===a.lessonId);if(!l)throw new Error('lesson gone');app.openLessonControl(l);closeChat();}
-   if(a.type==='add_finance_account')app.addFinanceAccount({name:a.name,initialBalance:0,currentBalance:0,currency:'EGP'});
-   if(a.type==='update_todo')mustOk(app.updateTodo(a.todoId,{...(a.text?{text:a.text}:{}),...(a.dueDate?{dueDate:a.dueDate}:{})}));
-   if(a.type==='add_finance_category')app.addFinanceCategory({name:a.name,type:a.kind,isActive:true});
+   if(a.type==='add_finance_account'){const acc=app.addFinanceAccount({name:a.name,initialBalance:0,currentBalance:0,currency:'EGP'});if(!acc?.id)throw new Error('الحساب المالي ما اتعملش');}
+   if(a.type==='update_todo'){if(!(app.todos||[]).some((x:any)=>x.id===a.todoId&&!isDeletedRecord(x)))throw new Error('المهمة دي مش موجودة دلوقتي — ما اتعدلتش');mustOk(app.updateTodo(a.todoId,{...(a.text?{text:a.text}:{}),...(a.dueDate?{dueDate:a.dueDate}:{})}));}
+   if(a.type==='add_finance_category'){const cat=app.addFinanceCategory({name:a.name,type:a.kind,isActive:true});if(!cat?.id)throw new Error('التصنيف المالي ما اتعملش');}
    if(a.type==='add_finance_recurring'||a.type==='add_finance_installment'){
-    const accountId=a.accountId||(app.financeAccounts||[]).find((x:any)=>!x.deletedAt&&!x.deleted&&(x.currency||'EGP')==='EGP'&&x.type!=='credit')?.id||app.financeAccounts?.[0]?.id||'';
-    const categoryId=a.categoryId||(app.financeCategories||[]).find((c:any)=>!c.deleted&&c.isActive!==false&&c.type===(a.type==='add_finance_recurring'?a.kind:'expense'))?.id||'';
+    const accountId=a.accountId||(app.financeAccounts||[]).find((x:any)=>!isDeletedRecord(x)&&!isDeletedRecord(x)&&(x.currency||'EGP')==='EGP'&&x.type!=='credit')?.id||app.financeAccounts?.[0]?.id||'';
+    const categoryId=a.categoryId||(app.financeCategories||[]).find((c:any)=>!isDeletedRecord(c)&&c.isActive!==false&&c.type===(a.type==='add_finance_recurring'?a.kind:'expense'))?.id||'';
     if(a.type==='add_finance_recurring'){
      const todayD=new Date();const next=new Date(todayD);
      if(a.frequency==='daily')next.setDate(next.getDate()+1);
@@ -762,15 +1026,15 @@ export const AiAssistantView:React.FC=()=>{
       status:remaining<=0?'completed':'active',notificationsEnabled:true});
      if(down>0)app.addFinanceTransaction({type:'expense',amount:down,accountId,categoryId,date:localDate(new Date()),
       relatedInstallmentId:created?.id,note:`${a.name} - مقدم قسط`});}}
-   if(a.type==='delete_finance_recurring')mustOk(app.deleteFinanceRecurring(a.recurringId));
-   if(a.type==='delete_finance_installment')mustOk(app.deleteFinanceInstallment(a.installmentId));
-   if(a.type==='delete_finance_transaction')mustOk(app.deleteFinanceTransaction(a.transactionId));
-   if(a.type==='update_finance_account')mustOk(app.updateFinanceAccount(a.accountId,{name:a.name}));
-   if(a.type==='delete_certificate')mustOk(app.deleteCertificate(a.certificateId));
-   if(a.type==='update_school_note')mustOk(app.updateSchoolNote(a.noteId,{text:a.text}));
-   if(a.type==='delete_school_note')mustOk(app.deleteSchoolNote(a.noteId));
-   if(a.type==='mark_notification_read')mustOk(app.markNotificationRead(a.notificationId));
-   if(a.type==='clear_notifications')mustOk(app.clearAllNotifications());
+   if(a.type==='delete_finance_recurring'){if(!(app.financeRecurring||[]).some((x:any)=>x.id===a.recurringId&&!isDeletedRecord(x)))throw new Error('المعاملة المتكررة دي مش موجودة دلوقتي — ما اتمسحتش');mustOk(app.deleteFinanceRecurring(a.recurringId));}
+   if(a.type==='delete_finance_installment'){if(!(app.financeInstallments||[]).some((x:any)=>x.id===a.installmentId&&!isDeletedRecord(x)))throw new Error('القسط ده مش موجود دلوقتي — ما اتمسحش');mustOk(app.deleteFinanceInstallment(a.installmentId));}
+   if(a.type==='delete_finance_transaction'){if(!(app.financeTransactions||[]).some((x:any)=>x.id===a.transactionId&&!isDeletedRecord(x)))throw new Error('المعاملة المالية دي مش موجودة دلوقتي — ما اتمسحتش');mustOk(app.deleteFinanceTransaction(a.transactionId));}
+   if(a.type==='update_finance_account'){if(!(app.financeAccounts||[]).some((x:any)=>x.id===a.accountId&&!isDeletedRecord(x)&&!isDeletedRecord(x)))throw new Error('الحساب المالي ده مش موجود دلوقتي — ما اتعدلش');mustOk(app.updateFinanceAccount(a.accountId,{name:a.name}));}
+   if(a.type==='delete_certificate'){if(!(app.certificates||[]).some((x:any)=>x.id===a.certificateId&&!isDeletedRecord(x)))throw new Error('الشهادة دي مش موجودة دلوقتي — ما اتمسحتش');mustOk(app.deleteCertificate(a.certificateId));}
+   if(a.type==='update_school_note'){if(!(app.schoolNotes||[]).some((x:any)=>x.id===a.noteId&&!isDeletedRecord(x)))throw new Error('ملاحظة المدرسة دي مش موجودة دلوقتي — ما اتعدلتش');mustOk(app.updateSchoolNote(a.noteId,{text:a.text}));}
+   if(a.type==='delete_school_note'){if(!(app.schoolNotes||[]).some((x:any)=>x.id===a.noteId&&!isDeletedRecord(x)))throw new Error('ملاحظة المدرسة دي مش موجودة دلوقتي — ما اتمسحتش');mustOk(app.deleteSchoolNote(a.noteId));}
+   if(a.type==='mark_notification_read'){const n=(app.notifications||[]).find((x:any)=>x.id===a.notificationId);if(!n)throw new Error('الإشعار ده مش موجود دلوقتي — ما اتعلمش');if(n.read)throw new Error('الإشعار ده مقروء أصلًا — ما اتغيرش حاجة');mustOk(app.markNotificationRead(a.notificationId));}
+   if(a.type==='clear_notifications'){if(!(app.notifications||[]).length)throw new Error('مفيش إشعارات أصلًا — ما اتمسحش حاجة');mustOk(app.clearAllNotifications());}
    if(a.type==='rebuild_notifications'){const r=await app.rebuildNotificationSchedules?.();
     notes.push(r?`اتجدولت تنبيهات ${r.count} حصة${r.nextScheduledTime?'، وأقرب تنبيه '+new Date(r.nextScheduledTime).toLocaleString('ar-EG',{weekday:'long',hour:'numeric',minute:'2-digit'}):''}`:'معرفتش أعيد جدولة التنبيهات');}
    if(a.type==='verify_backup'){const r=app.verifyBackupIntegrity?.();
@@ -780,14 +1044,15 @@ export const AiAssistantView:React.FC=()=>{
    if(a.type==='lesson_timer'){if(!app.activeLessonSession)throw new Error('مفيش مؤقت حصة شغال دلوقتي');
     if(a.op==='pause')app.pauseActiveLessonTimer();else if(a.op==='resume')app.resumeActiveLessonTimer();
     else if(a.op==='end')app.endActiveLessonTimer();else app.cancelActiveLessonTimer();}
-   if(a.type==='add_inspiration')app.addInspirationMessage(a.text);
+   if(a.type==='add_inspiration'){const msg=app.addInspirationMessage(a.text);if(!msg?.id)throw new Error('رسالة الإلهام ما اتسجلتش');}
    if(a.type==='set_auto_sync')app.setAutoSyncEnabled(a.enabled);
    if(a.type==='add_task'){const dueAt=a.dueDate?new Date(`${a.dueDate}T09:00:00`).getTime():undefined;
-    const r=addBoodyTask(bgTasksRef.current,{text:a.text,kind:a.kind,...(dueAt?{dueAt}:{})});saveBgTasks(r.tasks);
+    const r=addBoodyTask(bgTasksRef.current,{text:a.text,kind:a.kind,...(dueAt?{dueAt}:{})});if(!saveBgTasks(r.tasks))throw new Error('مساحة التخزين مليانة، المهمة ما اتحفظتش على الجهاز');
     if(r.duplicate)notes.push('المهمة دي عندي أصلًا وبنتابعها');else undo={kind:'cancel_task',id:r.task.id};}
    if(a.type==='cancel_task'||a.type==='complete_task'){
     if(!bgTasksRef.current.some((t:any)=>t.id===a.taskId))throw new Error('المهمة دي مش موجودة دلوقتي');
-    saveBgTasks(a.type==='cancel_task'?cancelBoodyTask(bgTasksRef.current,a.taskId):completeBoodyTask(bgTasksRef.current,a.taskId));}
+    if(!saveBgTasks(a.type==='cancel_task'?cancelBoodyTask(bgTasksRef.current,a.taskId):completeBoodyTask(bgTasksRef.current,a.taskId)))
+     throw new Error('مساحة التخزين مليانة، حالة المهمة ما اتحفظتش على الجهاز');}
    if(a.type==='duplicate_set'||a.type==='archive_set'){
     const prev=(app.lernstudioSets||[]).find((x:any)=>x.id===a.setId);if(!prev)throw new Error('المجموعة دي مش موجودة دلوقتي');
     if(a.type==='archive_set'){const prevJson=JSON.stringify(prev);
@@ -798,47 +1063,108 @@ export const AiAssistantView:React.FC=()=>{
      copy.id=`set_${stamp}_${Math.random().toString(36).slice(2,7)}`;copy.title=`${prev.title} (نسخة)`;
      copy.items=(copy.items||[]).map((it:any,i:number)=>({...it,id:`${copy.id}_w${i}`}));
      delete copy.createdByCommandId;delete copy.assignedGroupId;delete copy.published;delete copy.publishedAt;
-     delete copy.isArchived;delete copy.deleted;delete copy.originDeviceId;delete copy.originRevision;delete copy.lastSyncedAt;
+     delete copy.isArchived;delete copy.deleted;delete copy.isDeleted;delete copy.deletedAt;delete copy.archivedAt;delete copy.archived;if(copy.status==='archived'||copy.status==='deleted')delete copy.status;delete copy.originDeviceId;delete copy.originRevision; // round-34 variant gone markersdelete copy.lastSyncedAt;
      copy.contentOrigin='teacher_created';copy.createdAt=new Date().toISOString();copy.updatedAt=stamp;copy.version=1;
      app.saveLernstudioSet(copy,{silent:true});undo={kind:'delete_set',id:copy.id};}}
    if(a.type==='create_homework'){const {label:_lh,type:_th,...payload}=a;
     const r=await teacherCmd('create_homework',{...payload,inApp:true});
     if(r.message)notes.push(sanitizeAssistantText(r.message));}
    if(a.type==='app_command')await executeParityAction(a,app,teacherCmd,notes,localDate(new Date()));
-   if(a.type==='remember'||a.type==='forget'){const m=applyMemory(memory,a.type,scrubMsgText(a.text));setMemory(m);dropCache();try{localStorage.setItem(MEM,JSON.stringify(m))}catch{}}
+   if(a.type==='remember'||a.type==='forget'){const m=applyMemory(memoryRef.current,a.type,scrubMsgText(a.text));
+    if(m===memoryRef.current)throw new Error(a.type==='remember'?'الذكرى دي موجودة أصلًا أو فاضية، ما ضفتش حاجة':'مش لاقي ذكرى زي دي في الذاكرة، ما مسحتش حاجة');
+    if(!saveMemory(m))throw new Error('مساحة التخزين مليانة، الذاكرة ما اتحفظتش على الجهاز');dropCache();}
+   if(['delete_student','archive_student'].includes(a.type)&&a.studentId)batchGone.add(a.studentId);
+   if(['delete_group','archive_group'].includes(a.type)&&a.groupId)batchGone.add(a.groupId);
+   if(['delete_lesson','cancel_lesson','complete_lesson'].includes(a.type)&&a.lessonId)batchGone.add(a.lessonId);
+   if(['delete_set','archive_set'].includes(a.type)&&a.setId)batchGone.add(a.setId);
+   if(a.type==='delete_todo'&&a.todoId)batchGone.add(a.todoId);
+   if(a.type==='delete_certificate'&&a.certificateId)batchGone.add(a.certificateId);
+   if(a.type==='delete_school_note'&&a.noteId)batchGone.add(a.noteId);
+   if(a.type==='delete_finance_transaction'&&a.transactionId)batchGone.add(a.transactionId);
+   if(a.type==='delete_finance_recurring'&&a.recurringId)batchGone.add(a.recurringId);
+   if(a.type==='delete_finance_installment'&&a.installmentId)batchGone.add(a.installmentId);
+   if(a.type==='app_command'&&['cascade_delete_group','delete_future_group_lessons'].includes(a.op)&&a.groupId)batchGone.add(a.groupId);
+   if(a.type==='app_command'&&a.op==='bulk_delete_students')(a.studentIds||[]).forEach((id:string)=>batchGone.add(id));
+   if(a.type==='record_payment'&&a.paymentId)batchPaid.set(a.paymentId,(batchPaid.get(a.paymentId)||0)+(a.amount||0));
    labels.push((a.label||a.type).split('\n')[0]);pushLog({at:Date.now(),label:(a.label||a.type).split('\n')[0],type:a.type,undo});}
   catch(e:any){notes.push('تعذر تنفيذ: '+((a.label||a.type).split('\n')[0])+(e?.message&&!/^(student|group|lesson) gone$|^modal$|^rejected$|^grain fetch failed$/.test(e.message)?' — '+sanitizeAssistantText(e.message):''));}
   }
   if(labels.length)playMood('wink');else playMood('dizzy');
+  // Round-5: navigation held behind the danger card («اتأجل لحد ما
+  // تأكد») was never executed after confirming — the card holds only
+  // the danger subset, so the held open/navigate silently vanished.
+  // Run it now, only when every card step succeeded; on failure say
+  // it did not run instead of burying the failure behind a page open.
+  const heldNav=!todoArg&&batchAt?batchAt.filter((a:any)=>['navigate','open_modal','open_student','open_group','open_lesson','open_dictation_practice'].includes(a.type)):[];
+  if(heldNav.length&&labels.length<todo.length)notes.push('فتح الصفحة اللي كان متأجل ما اتنفذش عشان خطوة في الكارت فشلت');
   const summary=labels.length?`تمام، نفذت: ${labels.join('، ')}${notes.length?' — '+notes.join('، '):''}`:(notes.join('، ')||'معرفتش أنفذ.');
   // Navigation closes the chat — the summary must still be visible.
   if(todo.some((a:any)=>['navigate','open_modal','open_student','open_group','open_lesson'].includes(a.type)))
    try{app.triggerToast?.(summary.slice(0,180));}catch{}
-  save([...(baseMsgs||msgsRef.current),{role:'assistant',text:summary}]);setBusyBoth(false);};
- const undoLast=()=>{if(busyRef.current)return;const e=log[0];if(!e?.undo){save([...msgsRef.current,{role:'assistant',text:'آخر تنفيذ مفيهوش تراجع مباشر — استخدم سلة المحذوفات لو كان حذف.'}]);return;}
-  if(e.undo.kind==='delete_todo')app.deleteTodo(e.undo.id);
-  if(e.undo.kind==='delete_set')app.deleteLernstudioSet(e.undo.id);
-  if(e.undo.kind==='cancel_task')saveBgTasks(cancelBoodyTask(bgTasksRef.current,e.undo.id));
-  if(e.undo.kind==='delete_lesson')app.deleteLesson(e.undo.id);
-  if(e.undo.kind==='delete_student')app.deleteStudent(e.undo.id);
-  if(e.undo.kind==='delete_group')app.deleteGroup(e.undo.id);
-  if(e.undo.kind==='restore_lesson')app.restoreItem('lesson',e.undo.id);
-  if(e.undo.kind==='restore_student')app.restoreItem('student',e.undo.id);
-  if(e.undo.kind==='restore_group')app.restoreItem('group',e.undo.id);
-  if(e.undo.kind==='restore_set'&&e.undo.prev){
-   const cur=(app.lernstudioSets||[]).find((x:any)=>x.id===e.undo!.id);
-   const post=(e.undo as any).post;
-   const freshOk=!post||(cur&&cur.title===post.title&&(cur.topic||'')===(post.topic||'')
-     &&(cur.items||[]).length===post.count
-     &&post.ids.every((id:string)=>(cur.items||[]).some((it:any)=>it.id===id))
-     &&(!post.word||(()=>{const it=(cur.items||[]).find((x:any)=>x.id===post.word.id);
-        return it&&it.german===post.word.german&&(post.word.arabic===undefined||it.arabic===post.word.arabic);})()));
-   if(!cur||!freshOk){save([...msgsRef.current,{role:'assistant',text:'المجموعة اتغيرت بعد تنفيذي، فالتراجع المباشر ممكن يمسح تعديلات أحدث — مش هرجعها، عدّلها يدويًا من مجموعات التعلم.'}]);return;}
-   app.saveLernstudioSet(e.undo.prev as any,{silent:true});}
-  if(e.undo.kind==='unarchive_student')app.updateStudent(e.undo.id,{status:'active',archived:false});
-  if(e.undo.kind==='unarchive_group')app.updateGroup(e.undo.id,{status:'active',archived:false});
-  if(e.undo.kind==='restore_group_slots'&&e.undo.prev){app.updateGroup(e.undo.id,e.undo.prev);app.refreshCalendarAndDashboard?.();}
+  save([...(baseMsgs||msgsRef.current),{role:'assistant',text:summary}]);setBusyBoth(false);
+  if(heldNav.length&&labels.length===todo.length)await execute(heldNav);};
+ const undoLast=async()=>{if(busyRef.current)return;const e=log[0];if(!e?.undo){save([...msgsRef.current,{role:'assistant',text:'آخر تنفيذ مفيهوش تراجع مباشر — استخدم سلة المحذوفات لو كان حذف.'}]);return;}
+  // Team17: undo used to claim «رجعت في» unconditionally — async
+  // deletes were not awaited, silent no-ops (paid lesson, purged
+  // trash item, stripped prev payload) still removed the log entry.
+  // Now: busy-guarded (no double-tap), awaited, pre-checked, and the
+  // entry survives a failed undo so it can be retried honestly.
+  setBusyBoth(true);
+  const fail=(msg:string)=>{setBusyBoth(false);save([...msgsRef.current,{role:'assistant',text:msg}]);};
+  try{
+   const mustOk=(v:any)=>{if(v===false)throw new Error('rejected');};
+   const u=e.undo;
+   if((u.kind==='restore_set'||u.kind==='restore_group_slots')&&!u.prev){
+    const n=log.filter(x=>x!==e);setLog(n);try{localStorage.setItem(LOG,JSON.stringify(n))}catch{}
+    fail(`التراجع المباشر عن «${e.label}» مش متاح دلوقتي (بيانات الاسترجاع مش محفوظة) — ما رجعتش في حاجة، عدّلها يدويًا لو محتاج.`);return;}
+   if(u.kind==='delete_todo')mustOk(app.deleteTodo(u.id));
+   else if(u.kind==='delete_set')mustOk(app.deleteLernstudioSet(u.id));
+   else if(u.kind==='cancel_task'){if(!saveBgTasks(cancelBoodyTask(bgTasksRef.current,u.id)))throw new Error('مساحة التخزين مليانة، إلغاء المهمة ما اتحفظش');}
+   else if(u.kind==='delete_lesson'){const blocker=boodyDeleteBlocker('lesson',(app.lessons||[]).find((l:any)=>l.id===u.id));
+    if(blocker)throw new Error(blocker);mustOk(await app.deleteLesson(u.id));}
+   else if(u.kind==='delete_student'){const blocker=boodyDeleteBlocker('student',(app.students||[]).find((x:any)=>x.id===u.id));
+    if(blocker)throw new Error(blocker);mustOk(app.deleteStudent(u.id));}
+   else if(u.kind==='delete_group'){const blocker=boodyDeleteBlocker('group',(app.groups||[]).find((x:any)=>x.id===u.id));
+    if(blocker)throw new Error(blocker);mustOk(await app.deleteGroup(u.id));}
+   else if(u.kind==='restore_lesson'||u.kind==='restore_student'||u.kind==='restore_group'||u.kind==='restore_set_item'){
+    const itemType=u.kind==='restore_lesson'?'lesson':u.kind==='restore_student'?'student':u.kind==='restore_group'?'group':'set';
+    const trash=app.recentlyDeleted||{};
+    const bucket={student:trash.students,group:trash.groups,lesson:trash.lessons,set:trash.sets}[itemType]||[];
+    if(!bucket.some((x:any)=>(x?.item?.id||x?.id)===u.id))
+     throw new Error('العنصر ده مش في السلة دلوقتي (ممكن يكون اتحذف نهائيًا أو اتسترجع قبل كدة) — ما رجعتش في حاجة');
+    mustOk(app.restoreItem(itemType,u.id));}
+   else if(u.kind==='restore_set'&&u.prev){
+    const cur=(app.lernstudioSets||[]).find((x:any)=>x.id===u.id);
+    const post=(u as any).post;
+    const freshOk=!post||(cur&&cur.title===post.title&&(cur.topic||'')===(post.topic||'')
+      &&(cur.items||[]).length===post.count
+      &&post.ids.every((id:string)=>(cur.items||[]).some((it:any)=>it.id===id))
+      &&(!post.word||(()=>{const it=(cur.items||[]).find((x:any)=>x.id===post.word.id);
+         return it&&it.german===post.word.german&&(post.word.arabic===undefined||it.arabic===post.word.arabic);})()));
+    if(!cur||!freshOk){fail('المجموعة اتغيرت بعد تنفيذي، فالتراجع المباشر ممكن يمسح تعديلات أحدث — مش هرجعها، عدّلها يدويًا من مجموعات التعلم.');return;}
+    mustOk(app.saveLernstudioSet(u.prev as any,{silent:true}));}
+   else if(u.kind==='unarchive_student'){const st=(app.students||[]).find((x:any)=>x.id===u.id);
+    if(!st||isDeletedRecord(st))throw new Error('الطالب ده مش موجود دلوقتي — ما رجعتش في حاجة');
+    if(st.status!=='archived'&&st.archived!==true)throw new Error('الطالب ده مش مؤرشف أصلًا — ما رجعتش في حاجة');
+    const formerId=st.archivedGroupId||st.groupId||'';const former=formerId&&(app.groups||[]).find((x:any)=>x.id===formerId&&!isDeletedRecord(x)&&x.status!=='archived'&&x.archived!==true);
+    mustOk(app.updateStudent(u.id,{status:'active',archived:false,groupId:former?formerId:''}));
+    void revokePortalAccessForArchivedStudent(u.id).then(()=>requestPortalRepublish());}
+   else if(u.kind==='unarchive_group'){const g=(app.groups||[]).find((x:any)=>x.id===u.id);
+    if(!g||isDeletedRecord(g))throw new Error('المجموعة دي مش موجودة دلوقتي — ما رجعتش في حاجة');
+    if(g.status!=='archived'&&g.archived!==true)throw new Error('المجموعة دي مش مؤرشفة أصلًا — ما رجعتش في حاجة');
+    mustOk(app.updateGroup(u.id,{status:'active',archived:false,archivedBatchAt:undefined}));
+    const batch=selectGroupArchiveRestoreBatch(app.students||[],g);const batchNames=new Set<string>();
+    for(const s of batch){const key=normalizeStudentNameForGuard(s.name);
+     const collides=key&&(batchNames.has(key)||(app.students||[]).some((o:any)=>o.id!==s.id&&!isDeletedRecord(o)&&o.status!=='archived'&&o.archived!==true&&o.groupId===g.id&&normalizeStudentNameForGuard(o.name)===key));
+     if(collides)continue;if(key)batchNames.add(key);
+     if(app.updateStudent(s.id,{status:'active',archived:false,groupId:g.id,archivedGroupId:''}))void revokePortalAccessForArchivedStudent(s.id).then(()=>requestPortalRepublish());}}
+   else if(u.kind==='restore_group_slots'&&u.prev){const g=(app.groups||[]).find((x:any)=>x.id===u.id);
+    if(!g||isDeletedRecord(g))throw new Error('المجموعة دي مش موجودة دلوقتي — ما رجعتش في حاجة');
+    mustOk(app.updateGroup(u.id,u.prev));app.refreshCalendarAndDashboard?.();}
+   else throw new Error('نوع التراجع ده مش معروف في النسخة دي — ما رجعتش في حاجة');
+  }catch(err:any){fail(`معرفتش أرجع في «${e.label}»${err?.message&&err.message!=='rejected'?' — '+sanitizeAssistantText(err.message):''}. التنفيذ لسه زي ما هو، وكارت التراجع لسه موجود لو عايز تجرب تاني.`);return;}
   const n=log.filter(x=>x!==e);setLog(n);try{localStorage.setItem(LOG,JSON.stringify(n))}catch{}
+  setBusyBoth(false);
   save([...msgsRef.current,{role:'assistant',text:`رجعت في: ${e.label}`}]);};
  const clearChat=()=>{if(busyRef.current)return;msgsRef.current=[];setMsgs([]);setPendingBoth(null);savePendingCmd(null);setPendingSet(null);setClearAsk(false);try{localStorage.removeItem(HIST);localStorage.removeItem(CACHE);}catch{}};
  const chips=['إيه أهم حاجة النهاردة؟','مين دفع؟ اقرأ الرسائل','مين عليه فلوس؟','حضرلي حصة بكرة','إيه مهامك؟','تابع التسجيلات الناقصة'];
@@ -860,11 +1186,12 @@ export const AiAssistantView:React.FC=()=>{
       over Boody's whole body as a solid theme-colour arch with the
       count in its centre (device screenshot 2026-12-20). Character
       already carries w-full h-full itself. */}
-  <button onClick={()=>{playMood('tap');if(tapTimerRef.current)clearTimeout(tapTimerRef.current);tapTimerRef.current=setTimeout(()=>{setBriefOpen(true);setBriefKept(true);markBriefRead();setBgAlerts([]);setOpen(true);},260);}} aria-label={badgeCount>0?`بودي، ${badgeCount} تنبيه`:'بودي'} title="بودي"
+  <button onClick={()=>{playMood('tap');if(tapTimerRef.current)clearTimeout(tapTimerRef.current);tapTimerRef.current=setTimeout(()=>{setBriefOpen(true);setBriefKept(true);markBriefRead();setOpen(true);},260);}} aria-label={badgeCount>0?`بودي، ${badgeCount} تنبيه`:'بودي'} title="بودي"
     className="fixed z-[35] bottom-[calc(62px+env(safe-area-inset-bottom,0px))] w-[52px] h-[76px] md:bottom-24 md:w-16 md:h-16 bg-transparent border-0 shadow-none flex items-center justify-center"
     style={{insetInlineEnd:'max(calc(4% + 26px), calc(50% - 218px))',transform:'translate(var(--gluck-dock-edge-x,0px), var(--gluck-dock-top-offset,0px))'}}>
     <Character busy={busy} peek float mood={mood} nonce={moodNonce}/>
     <Character busy={busy} float mood={mood} nonce={moodNonce}/>
+    {wakeOn&&<span aria-hidden="true" className="absolute top-3 -end-1 md:-top-0.5 w-3.5 h-3.5 rounded-full bg-red-500 border-2 border-surface animate-pulse"/>}
     {badgeCount>0&&<span className="boody-badge-pulse absolute top-3 -start-1 md:-top-0.5 min-w-5 h-5 px-1 rounded-full bg-primary text-[var(--primary-fg,#fff)] text-[11px] font-black flex items-center justify-center">{badgeCount>9?'9+':badgeCount}</span>}
   </button>
   {/* Hands in FRONT of the dock edge (z-41) so he reads as gripping
@@ -907,33 +1234,34 @@ export const AiAssistantView:React.FC=()=>{
     {soulOpen&&<div className="shrink-0 max-h-[45dvh] overflow-y-auto border-b border-surface-border bg-surface px-3 py-2 space-y-2">
      <p className="text-xs font-black">ملف روح بودي — شخصيته، عدّلها واحفظ</p>
      <textarea maxLength={2000} value={soulDraft} onChange={e=>setSoulDraft(e.target.value)} rows={5} className="w-full rounded-xl bg-background border border-surface-border p-2 text-[13px] outline-none"/>
-     <div className="flex gap-1"><button onClick={()=>{const v=soulDraft.trim()||DEFAULT_BOODY_SOUL;setSoul(v);dropCache();let ok=true;try{localStorage.setItem(SOUL,v)}catch{ok=false}save([...msgsRef.current,{role:'assistant',text:ok?'تمام، حفظت ملف روحي الجديد وهشتغل بيه من دلوقتي.':'معرفتش أحفظ ملف الروح — مساحة التخزين مليانة.'}]);}} className="flex-1 min-h-11 rounded-xl bg-primary text-[var(--primary-fg,#fff)] text-sm font-bold">احفظ الروح</button><button onClick={()=>setSoulDraft(DEFAULT_BOODY_SOUL)} className="flex-1 min-h-11 rounded-xl border border-surface-border text-sm font-bold">رجع الافتراضي</button></div>
+     <div className="flex gap-1"><button onClick={()=>{const v=normalizeBoodySoul(soulDraft);let ok=true;try{localStorage.setItem(SOUL,v)}catch{ok=false}if(ok){setSoul(v);dropCache();}save([...msgsRef.current,{role:'assistant',text:ok?'تمام، حفظت ملف روحي الجديد وهشتغل بيه من دلوقتي.':'معرفتش أحفظ ملف الروح — مساحة التخزين مليانة، ولسه شغال بالروح القديمة.'}]);}} className="flex-1 min-h-11 rounded-xl bg-primary text-[var(--primary-fg,#fff)] text-sm font-bold">احفظ الروح</button><button onClick={()=>setSoulDraft(DEFAULT_BOODY_SOUL)} className="flex-1 min-h-11 rounded-xl border border-surface-border text-sm font-bold">رجع الافتراضي</button></div>
      <p className="text-xs font-black">ملف ذاكرة بودي ({memory.length})</p>
      {memory.length===0&&<p className="text-[12px] text-text-muted">لسه مفيش ذكريات — قولي «افتكر إن…» أو ضيف من هنا.</p>}
-     {memory.map((m,i)=><div key={i} className="flex items-center gap-1 text-[13px]"><span className="flex-1 min-w-0">{scrubMsgText(m.text)}</span><button aria-label="امسح الذكرى" onClick={()=>{const n=memory.filter((_,j)=>j!==i);setMemory(n);dropCache();try{localStorage.setItem(MEM,JSON.stringify(n))}catch{}}} className="w-11 h-11 shrink-0 rounded-full border border-surface-border flex items-center justify-center"><X className="w-4 h-4"/></button></div>)}
+     {memory.map((m,i)=><div key={i} className="flex items-center gap-1 text-[13px]"><span className="flex-1 min-w-0">{scrubMsgText(m.text)}</span><button aria-label="امسح الذكرى" onClick={()=>{const n=memoryRef.current.filter((_,j)=>j!==i);if(saveMemory(n))dropCache();else save([...msgsRef.current,{role:'assistant',text:'معرفتش أمسح الذكرى من الجهاز — مساحة التخزين مليانة، وهي لسه موجودة.'}]);}} className="w-11 h-11 shrink-0 rounded-full border border-surface-border flex items-center justify-center"><X className="w-4 h-4"/></button></div>)}
      <p className="text-xs font-black">ذاكرة بودي الذكية — يفتكر بالمعنى مش بالكلمة</p>
-     {sem.status==='ready'?<div className="flex items-center gap-1 text-[13px]"><span className="flex-1">شغالة على الجهاز ({SEMANTIC_MODELS.find(m=>m.id===sem.model)?.label||''})، من غير نت ولا كوتا.</span><button onClick={()=>{if(!semDeleteAsk){setSemDeleteAsk(true);return;}setSemDeleteAsk(false);void removeSemanticModel();}} className={`min-h-11 px-3 rounded-xl border text-sm font-bold shrink-0 ${semDeleteAsk?'border-red-500 text-red-500':'border-surface-border'}`}>{semDeleteAsk?'متأكد؟ امسح':'امسح النموذج'}</button></div>
+     {sem.status==='ready'?<div className="flex items-center gap-1 text-[13px]"><span className="flex-1">شغالة على الجهاز ({SEMANTIC_MODELS.find(m=>m.id===sem.model)?.label||''})، من غير كوتا.{sem.error==='flag-not-saved'?' بس معرفتش أحفظ اختيار النموذج على الجهاز — لو قفلت البرنامج ممكن تحتاج تدوس تنزيل تاني (الملفات نفسها موجودة).':''}</span><button onClick={()=>{if(!semDeleteAsk){setSemDeleteAsk(true);return;}setSemDeleteAsk(false);void removeSemanticModel();}} className={`min-h-11 px-3 rounded-xl border text-sm font-bold shrink-0 ${semDeleteAsk?'border-red-500 text-red-500':'border-surface-border'}`}>{semDeleteAsk?'متأكد؟ امسح':'امسح النموذج'}</button></div>
      :sem.status==='downloading'?<div className="space-y-1"><p className="text-[13px]">بينزّل النموذج على التليفون… {Math.min(100,Math.max(0,Math.round(sem.progress)))}%</p><div role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100,Math.max(0,Math.round(sem.progress)))} aria-label="تقدم تنزيل النموذج" className="h-2 rounded-full bg-background overflow-hidden"><div className="h-full bg-primary transition-all" style={{width:`${Math.min(100,Math.max(0,sem.progress))}%`}}/></div></div>
-     :<><p className="text-[12px] text-text-muted">النموذج بيتنزّل مرة واحدة من جوه البرنامج ويتحفظ على التليفون، ومش بيزوّد حجم البرنامج. نزّله على الواي فاي.</p>{sem.status==='error'&&<p className="text-[12px] text-red-500">التنزيل مكملش — اتأكد من النت وحاول تاني.</p>}<div className="flex gap-1">{SEMANTIC_MODELS.map(m=><button key={m.id} onClick={()=>{void downloadSemanticModel(m.id);}} className="flex-1 min-w-0 min-h-11 px-2 rounded-xl bg-primary text-[var(--primary-fg,#fff)] text-sm font-bold leading-tight">نزّل {m.label} ({m.sizeMb} ميجا)</button>)}</div></>}
+     :<><p className="text-[12px] text-text-muted">النموذج بيتنزّل مرة واحدة من جوه البرنامج ويتحفظ على التليفون، ومش بيزوّد حجم البرنامج. نزّله على الواي فاي.</p>{sem.status==='error'&&<p className="text-[12px] text-red-500">{sem.error==='model-cache-missing'?'ملفات النموذج اتمسحت من الجهاز (غالبًا عشان المساحة) فمش هنزّل حاجة لوحدي — دوس تنزيل على الواي فاي لما تحب.':'التنزيل مكملش — اتأكد من النت وحاول تاني.'}</p>}<div className="flex gap-1">{SEMANTIC_MODELS.map(m=><button key={m.id} onClick={()=>{void downloadSemanticModel(m.id);}} className="flex-1 min-w-0 min-h-11 px-2 rounded-xl bg-primary text-[var(--primary-fg,#fff)] text-sm font-bold leading-tight">نزّل {m.label} ({m.sizeMb} ميجا)</button>)}</div></>}
      <p className="text-xs font-black">عقل بودي التقيل — Groq</p><p className="text-[12px] text-text-muted">بودي بيفكر بـ Groq الأول عن طريق السيرفر، ولو الكوتا خلصت أو السيرفر مش جاهز يرجع Gemini لوحده. مفيش مفتاح على التليفون.</p>
-     <div className="flex gap-1"><input value={memDraft} onChange={e=>setMemDraft(e.target.value)} placeholder="ضيف ذكرى…" className="flex-1 min-w-0 h-11 rounded-xl bg-background border border-surface-border px-2 text-sm outline-none"/><button onClick={()=>{if(!memDraft.trim())return;const n=applyMemory(memory,'remember',scrubMsgText(memDraft.trim()));setMemory(n);dropCache();try{localStorage.setItem(MEM,JSON.stringify(n))}catch{}setMemDraft('');}} className="min-h-11 px-3 rounded-xl bg-primary text-[var(--primary-fg,#fff)] text-sm font-bold">ضيف</button></div>
+     <div className="flex gap-1"><input value={memDraft} maxLength={BOODY_MEMORY_MAX_CHARS} onChange={e=>setMemDraft(e.target.value)} placeholder="ضيف ذكرى…" className="flex-1 min-w-0 h-11 rounded-xl bg-background border border-surface-border px-2 text-sm outline-none"/><button onClick={()=>{if(!memDraft.trim())return;const n=applyMemory(memoryRef.current,'remember',scrubMsgText(memDraft.trim()));if(n===memoryRef.current){save([...msgsRef.current,{role:'assistant',text:'الذكرى دي موجودة أصلًا في ذاكرتي.'}]);return;}if(!saveMemory(n)){save([...msgsRef.current,{role:'assistant',text:'معرفتش أحفظ الذكرى على الجهاز — مساحة التخزين مليانة.'}]);return;}dropCache();setMemDraft('');}} className="min-h-11 px-3 rounded-xl bg-primary text-[var(--primary-fg,#fff)] text-sm font-bold">ضيف</button></div>
     </div>}
     <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto px-3 py-2 space-y-2">
      {brief.length>0&&(briefDay!==snapshot.today||bgAlerts.length>0||transfers.length>0||briefKept)&&<div className="rounded-2xl bg-primary/10 px-2.5 py-1.5">
       <div className="flex items-center gap-1">
-       <button onClick={()=>{const next=!briefOpen;setBriefOpen(next);if(next){setBriefKept(true);markBriefRead();setBgAlerts([]);}}} aria-expanded={briefOpen} className="flex-1 min-w-0 min-h-11 flex items-center gap-1 text-[13px] font-bold text-start"><Lightbulb className="w-4 h-4 shrink-0 text-primary"/><span className="truncate">ملخص النهاردة ({brief.length})</span><ChevronDown className={`w-4 h-4 shrink-0 transition-transform ${briefOpen?'rotate-180':''}`}/></button>
+       <button onClick={()=>{const next=!briefOpen;setBriefOpen(next);if(next){setBriefKept(true);markBriefRead();}}} aria-expanded={briefOpen} className="flex-1 min-w-0 min-h-11 flex items-center gap-1 text-[13px] font-bold text-start"><Lightbulb className="w-4 h-4 shrink-0 text-primary"/><span className="truncate">ملخص النهاردة ({brief.length})</span><ChevronDown className={`w-4 h-4 shrink-0 transition-transform ${briefOpen?'rotate-180':''}`}/></button>
+       <button onClick={speakBriefingNow} aria-label="اسمع ملخص النهاردة" title="اسمع ملخص النهاردة بصوت بودي" className="w-11 h-11 shrink-0 rounded-full flex items-center justify-center text-primary"><Volume2 className="w-4 h-4"/></button>
        <button onClick={()=>{setBriefKept(false);setBriefOpen(false);markBriefRead();setBgAlerts([]);}} aria-label="اخفي الملخص النهاردة" className="w-11 h-11 shrink-0 rounded-full flex items-center justify-center"><X className="w-4 h-4"/></button>
       </div>
       {briefOpen&&<div className="space-y-1 pb-1">{brief.map((b,i)=><p key={i} className="text-[13px] flex gap-1"><Lightbulb className="w-4 h-4 shrink-0 text-primary"/>{b}</p>)}</div>}
      </div>}
-     {log.length>0&&<div className="flex items-center gap-2 text-[11px] text-text-muted"><span>آخر تنفيذ: {log[0].label}</span>{log[0]&&<button onClick={undoLast} className="inline-flex min-h-11 px-2 items-center gap-1 text-primary font-bold"><Undo2 className="w-3.5 h-3.5"/>تراجع</button>}</div>}
+     {log.length>0&&<div className="flex items-center gap-2 text-[11px] text-text-muted"><span>آخر تنفيذ: {log[0].label}</span>{log[0]?.undo&&<button onClick={undoLast} className="inline-flex min-h-11 px-2 items-center gap-1 text-primary font-bold"><Undo2 className="w-3.5 h-3.5"/>تراجع</button>}</div>}
      {msgs.length<3&&<div className="flex flex-wrap gap-1">{chips.map(c=><button key={c} onClick={()=>ask(c)} className="min-h-11 text-xs px-3 py-1 rounded-full bg-surface border border-surface-border">{c}</button>)}</div>}
      {msgs.map((m,i)=><div dir="auto" key={i} className={m.role==='user'?'flex justify-start':'flex justify-end'}><div className={`max-w-[88%] rounded-2xl px-3 py-2 text-sm leading-7 break-words whitespace-pre-wrap [unicode-bidi:plaintext] ${m.role==='user'?'bg-primary text-[var(--primary-fg,#fff)]':'bg-surface border border-surface-border'}`}>{m.text}{m.draft&&<span className="block mt-2 rounded-xl bg-background border border-surface-border p-2"><b className="block text-xs mb-1">{m.draft.title}</b><span className="whitespace-pre-wrap text-[13px]">{m.draft.text}</span><button onClick={()=>navigator.clipboard?.writeText(m.draft.text)} className="mt-2 min-h-11 px-3 rounded-lg bg-primary text-[var(--primary-fg,#fff)] text-xs font-bold inline-flex items-center gap-1"><Copy className="w-3.5 h-3.5"/>انسخ المسودة</button></span>}{m.followUps?.map((f:string)=><button key={f} onClick={()=>ask(f)} className="flex min-h-11 items-center mt-1 text-xs text-primary underline text-start">{f}</button>)}</div></div>)}
      {busy&&<p className="text-sm text-text-muted animate-pulse">بيفكر…</p>}
      {transfers.length>0&&<div className="space-y-1">{summarizeDetectedTransfers(transfers,app.students||[]).map((l,i)=>{const t=transfers[i];return <div key={l.id} className="rounded-2xl border-2 border-primary p-3 bg-surface"><p className="text-sm">{l.text}</p><div className="flex gap-1 mt-2">{l.canConfirm&&<button disabled={busy} onClick={()=>confirmTransfer(t)} className="flex-1 min-h-11 rounded-xl bg-primary text-[var(--primary-fg,#fff)] font-bold flex items-center justify-center gap-1 disabled:opacity-50"><Check className="w-4 h-4"/>سجل الدفع</button>}<button disabled={busy} onClick={()=>dismissTransfer(t)} className="flex-1 min-h-11 rounded-xl border border-surface-border font-bold flex items-center justify-center gap-1 disabled:opacity-50"><X className="w-4 h-4"/>تجاهل</button></div>{!l.canConfirm&&<p className="text-[11px] text-text-muted mt-1">اختيار الطالب أو مراجعة الباقي من كارت كشف الدفع في المالية.</p>}</div>;})}</div>}
      {pendingSet&&<div className="rounded-2xl border-2 border-primary p-3 bg-surface"><p className="font-bold text-sm">أحفظ مجموعة «{pendingSet.title||'من الصور'}»؟</p><div className="flex gap-1 mt-2"><button disabled={busy} onClick={()=>{if(busyRef.current)return;setBusyBoth(true);app.saveLernstudioSet(pendingSet);setBusyBoth(false);save([...msgsRef.current,{role:'assistant',text:`تمام، حفظت مجموعة «${pendingSet.title||''}» في مجموعاتك.`}]);setPendingSet(null);}} className="flex-1 min-h-11 rounded-xl bg-primary text-[var(--primary-fg,#fff)] font-bold flex items-center justify-center gap-1"><Check className="w-4 h-4"/>احفظ</button><button onClick={()=>setPendingSet(null)} className="flex-1 min-h-11 rounded-xl border border-surface-border font-bold flex items-center justify-center gap-1"><X className="w-4 h-4"/>لأ</button></div></div>}
      {dueBgTasks.map(t=><div key={t.id} className="rounded-2xl border-2 border-primary p-3 bg-surface"><p className="font-bold text-sm break-words">{t.kind==='remind'?'تذكيرك جه':'جه ميعاد مهمة'}: {t.text}</p><div className="flex gap-1 mt-2">{t.kind!=='remind'&&<button disabled={busy} onClick={()=>{saveBgTasks(completeBoodyTask(bgTasksRef.current,t.id));ask(t.text);}} className="flex-1 min-h-11 rounded-xl bg-primary text-[var(--primary-fg,#fff)] font-bold flex items-center justify-center gap-1 disabled:opacity-50"><Check className="w-4 h-4"/>اشتغل عليها</button>}<button disabled={busy} onClick={()=>saveBgTasks(completeBoodyTask(bgTasksRef.current,t.id))} className="flex-1 min-h-11 rounded-xl border border-surface-border font-bold flex items-center justify-center gap-1 disabled:opacity-50"><X className="w-4 h-4"/>{t.kind==='remind'?'تمام':'خلاص، شيلها'}</button></div></div>)}
-     {pending&&<div className="rounded-2xl border-2 border-primary p-3 bg-surface"><p className="font-bold text-sm">أنفذ دول؟</p>{pending.map((a:any,i:number)=><div key={i}><p className="text-sm whitespace-pre-wrap break-words">{i+1}. {a.label||a.type}</p>{portalNotes[i]&&<p className="text-xs text-text-muted whitespace-pre-wrap">{portalNotes[i]}</p>}</div>)}<div className="flex gap-1 mt-2"><button disabled={busy} onClick={()=>execute()} className="flex-1 min-h-11 rounded-xl bg-primary text-[var(--primary-fg,#fff)] font-bold flex items-center justify-center gap-1 disabled:opacity-50"><Check className="w-4 h-4"/>نفذ</button><button disabled={busy} onClick={()=>setPendingBoth(null)} className="flex-1 min-h-11 rounded-xl border border-surface-border font-bold flex items-center justify-center gap-1 disabled:opacity-50"><X className="w-4 h-4"/>لأ</button></div></div>}
+     {pending&&<div className="rounded-2xl border-2 border-red-500 p-3 bg-red-500/10"><p className="font-bold text-sm text-red-600 dark:text-red-400">⚠ كارت تأكيد — خطوات خطرة/فلوس/حذف، مش هتتنفذ غير بتأكيدك:</p>{pending.map((a:any,i:number)=><div key={i}><p className="text-sm whitespace-pre-wrap break-words">{i+1}. {a.label||a.type}</p>{portalNotes[i]&&<p className="text-xs text-text-muted whitespace-pre-wrap">{portalNotes[i]}</p>}</div>)}<div className="flex gap-1 mt-2"><button disabled={busy} onClick={()=>execute()} className="flex-1 min-h-11 rounded-xl bg-red-600 text-white font-bold flex items-center justify-center gap-1 disabled:opacity-50"><Check className="w-4 h-4"/>نفذ</button><button disabled={busy} onClick={()=>setPendingBoth(null)} className="flex-1 min-h-11 rounded-xl border border-surface-border font-bold flex items-center justify-center gap-1 disabled:opacity-50"><X className="w-4 h-4"/>لأ</button></div></div>}
     </div>
     {images.length>0&&<div className="shrink-0 flex gap-1 px-2 pt-2 bg-surface">{images.map((im:any,i:number)=><span key={i} className="relative"><img src={im.dataUrl} alt="" className="w-12 h-12 rounded-lg object-cover border border-surface-border"/><button onClick={()=>setImages(images.filter((_:any,j:number)=>j!==i))} aria-label="شيل الصورة" className="absolute -top-3 -start-3 w-11 h-11 flex items-center justify-center"><span className="w-6 h-6 rounded-full bg-primary text-[var(--primary-fg,#fff)] flex items-center justify-center shadow"><X className="w-3.5 h-3.5"/></span></button></span>)}</div>}
     <div className="shrink-0 flex gap-1 p-2 pb-[calc(0.5rem+env(safe-area-inset-bottom,0px))] border-t border-surface-border bg-surface">
@@ -948,6 +1276,7 @@ export const AiAssistantView:React.FC=()=>{
      </span>
      <input value={input} onChange={e=>setInput(e.target.value)} onKeyDown={e=>e.key==='Enter'&&ask(input)} placeholder={recording?'بيسمعك… دوس المايك تاني لما تخلص':transcribing?'بيفهم صوتك…':images.length?'اكتب عنوان المجموعة أو ابعت على طول…':'اسأل أو اطلب أي حاجة…'} className="flex-1 min-w-0 h-11 rounded-2xl bg-background border border-surface-border px-3 text-sm outline-none"/>
      <button onClick={toggleVoiceReply} aria-label={voiceReply?'اقفل الرد الصوتي':'شغل الرد الصوتي'} aria-pressed={voiceReply} title={voiceReply?'بودي بيرد بصوت — دوس تقفله':'خلي بودي يرد بصوت'} className={`w-11 h-11 shrink-0 rounded-2xl border flex items-center justify-center ${voiceReply?'border-primary text-primary':'border-surface-border'}`}>{voiceReply?<Volume2 className="w-5 h-5"/>:<VolumeX className="w-5 h-5"/>}</button>
+     <button onClick={toggleWake} aria-label={wakeOn?'اقفل الاستماع ليا بودي':'شغل الاستماع ليا بودي والبرنامج مفتوح'} aria-pressed={wakeOn} title={wakeOn?'بيسمع «يا بودي» دلوقتي — دوس تقفله':'اسمع «يا بودي» وأنا فاتح البرنامج (اختياري، بيستهلك كوتا صوت)'} className={`w-11 h-11 shrink-0 rounded-2xl border flex items-center justify-center ${wakeOn?'bg-red-500 text-white border-red-500 animate-pulse':'border-surface-border'}`}><Ear className="w-5 h-5"/></button>
      <button onClick={toggleRecord} disabled={(busy||transcribing)&&!recording} aria-label={recording?'وقف التسجيل وابعت':'اتكلم مع بودي'} aria-pressed={recording} title={recording?'بيسمعك — دوس تاني لما تخلص':'دوس واتكلم مصري، بودي هيفهم ويرد بصوت'} className={`w-11 h-11 shrink-0 rounded-2xl flex items-center justify-center disabled:opacity-50 ${recording?'bg-red-500 text-white animate-pulse':'border border-surface-border'}`}>{recording?<Square className="w-5 h-5"/>:<Mic className="w-5 h-5"/>}</button>
      <button onClick={()=>ask(input)} disabled={busy} aria-label="إرسال" className="w-11 h-11 shrink-0 rounded-2xl bg-primary text-[var(--primary-fg,#fff)] flex items-center justify-center disabled:opacity-50"><Send className="w-5 h-5 -scale-x-100"/></button>
     </div>

@@ -115,6 +115,18 @@ export function evaluateEraseDeviceBackupGate(
   }
   // Same validator the restore flow (importBackupFile) uses: a cloud copy
   // only counts as a backup if the app could actually restore it.
+  // Team25: a cloud copy the restore path would refuse for size,
+  // or one carrying no core collections (theme-only / settings-only
+  // payload), is not protection against erasing the device.
+  if (backupJsonStr.length > 25 * 1024 * 1024) {
+    return {
+      ok: false,
+      reason: 'cloud-copy-invalid',
+      backupTimeIso: null,
+      checkedAtIso,
+      detail: 'Cloud copy exceeds the 25MB restore limit.'
+    };
+  }
   const validation = validateAndSanitizeBackupPayload(parsed);
   if (!validation.isValid) {
     return {
@@ -136,6 +148,18 @@ export function evaluateEraseDeviceBackupGate(
       detail: 'Cloud copy has no usable date.'
     };
   }
+  // Team25: small clock skew is tolerated (EG-13), but a copy dated
+  // far in the future is not provably recent — it unlocked erase
+  // forever.
+  if (tsMs - nowMs > ERASE_DEVICE_MAX_BACKUP_AGE_MS) {
+    return {
+      ok: false,
+      reason: 'cloud-copy-stale',
+      backupTimeIso: new Date(tsMs).toISOString(),
+      checkedAtIso,
+      detail: 'Cloud copy date is implausibly far in the future.'
+    };
+  }
   if (nowMs - tsMs > ERASE_DEVICE_MAX_BACKUP_AGE_MS) {
     return {
       ok: false,
@@ -143,6 +167,17 @@ export function evaluateEraseDeviceBackupGate(
       backupTimeIso: new Date(tsMs).toISOString(),
       checkedAtIso,
       detail: 'Cloud copy is older than 7 days.'
+    };
+  }
+  const gateRoot = parsed?.data && typeof parsed.data === 'object' && !Array.isArray(parsed.data)
+    ? parsed.data : parsed;
+  if (!['students', 'groups', 'lessons'].every((key) => Array.isArray(gateRoot?.[key]))) {
+    return {
+      ok: false,
+      reason: 'cloud-copy-invalid',
+      backupTimeIso: null,
+      checkedAtIso,
+      detail: 'Cloud copy does not contain the core student/group/lesson collections.'
     };
   }
   return { ok: true, reason: 'ok', backupTimeIso: new Date(tsMs).toISOString(), checkedAtIso };

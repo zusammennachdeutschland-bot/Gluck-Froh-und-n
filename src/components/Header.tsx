@@ -134,7 +134,9 @@ export const Header: React.FC = () => {
   };
 
   const onPair = async (targetDeviceId: string, pairingPin: string) => {
-    if (!syncState) return;
+    // Team21: a silent return resolved as success — the wizard
+    // showed "paired" and closed with nothing paired.
+    if (!syncState) throw new Error('Sync is not initialized yet. Reopen the app and try pairing again.');
     const localDevice = { deviceId: syncState.localDeviceId, deviceName: syncState.localDeviceName };
     const res = await pairWithPeer(targetDeviceId, pairingPin, localDevice);
     if (!res.ok || !res.peer) {

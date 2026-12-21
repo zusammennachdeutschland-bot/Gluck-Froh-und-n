@@ -19,15 +19,43 @@ interface AddQuickLessonModalProps {
  * partial carries the teacher-entered amount and is only valid
  * strictly between 0 and the amount due (never an invented figure).
  */
+// Round22: variant status equals canonical; boolean money is 0
+// (never an invented 1 EGP), grouped-string money reads.
+const TOK35: Record<string, string> = { 'مدفوع': 'paid', 'معلق': 'pending', 'جزئي': 'partial', 'معفي': 'exempted', 'معفى': 'exempted', 'إعفاء': 'exemption', 'غير مدفوع': 'not_paid', 'مكتملة': 'completed', 'مكتمل': 'completed', 'ملغاة': 'cancelled', 'ملغية': 'cancelled', 'مجدولة': 'scheduled', 'جارية': 'in_progress', 'حاضر': 'present', 'غائب': 'absent', 'متأخر': 'late', 'أونلاين': 'online', 'اونلاين': 'online', 'حضوري': 'offline', 'محذوف': 'deleted', 'مؤرشف': 'archived', 'مصروف': 'expense', 'مصروفات': 'expense', 'دخل': 'income', 'تحويل': 'transfer', 'نقدي': 'cash', 'كاش': 'cash', 'بنك': 'bank', 'محفظة': 'wallet', 'استثمار': 'investment', 'شهري': 'monthly', 'أسبوعي': 'weekly', 'سنوي': 'yearly', 'يومي': 'daily', 'باقة': 'package', 'بالحصة': 'per_lesson', canceled: 'cancelled' };
+const normTok22 = (v: unknown): string => { const t = typeof v === 'string' ? v.trim().toLowerCase() : ''; return TOK35[t] || t; }; // R35 Arabic/synonym tokens
+const money22 = (v: unknown): number => {
+  // R32: Arabic-Indic/grouped/currency money is real; boolean is 0.
+  if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+  if (typeof v !== 'string') return 0;
+  const t = v.replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+    .replace(/٬/g, ',').replace(/٫/g, '.').replace(/[\s\u00a0\u202f]/g, '')
+    .replace(/(EGP|LE|جنيه|ج\.?م\.?)/gi, '');
+  if (!t) return 0;
+  const norm = /^[-+]?\d{1,3}(,\d{3})+(\.\d+)?$/.test(t) ? t.replace(/,/g, '')
+    : /^[-+]?\d+,\d{1,2}$/.test(t) ? t.replace(',', '.') : t.replace(/,/g, '');
+  const n = Number(norm);
+  return Number.isFinite(n) ? n : 0;
+};
+const boolish22 = (v: unknown): boolean => v === true || v === 1
+  || (typeof v === 'string' && ['true', 'yes', 'on', 'y', '1', 'نعم'].includes(v.trim().toLowerCase()));
+const stamp22 = (v: unknown): boolean => (typeof v === 'number' && Number.isFinite(v) && v > 0)
+  || (typeof v === 'string' && v.trim() !== '' && !['0', 'false', 'null', 'no', 'لا'].includes(v.trim().toLowerCase()));
+// R32: raw .deleted hid live deleted:'false' rows, missed variants.
+const isGone22 = (x: any): boolean => !!x
+  && (boolish22(x.deleted) || boolish22(x.isDeleted) || stamp22(x.deletedAt) || stamp22(x.archivedAt)
+    || ['deleted', 'archived', 'محذوف', 'مؤرشف'].includes(normTok22(x.status))
+    || boolish22(x.archived) || boolish22(x.isArchived));
 export function resolveQuickLessonPayment(
   status: PaymentStatus,
   amountDue: number,
   amountPaid: number
 ): { amountPaid: number; valid: boolean } {
-  const due = Math.max(0, Number(amountDue) || 0);
-  const paid = Math.max(0, Number(amountPaid) || 0);
-  if (status === 'paid') return { amountPaid: due, valid: true };
-  if (status === 'partial') {
+  const due = Math.max(0, money22(amountDue));
+  const paid = Math.max(0, money22(amountPaid));
+  const st = normTok22(status);
+  if (st === 'paid') return { amountPaid: due, valid: true };
+  if (st === 'partial') {
     return { amountPaid: paid, valid: paid > 0 && paid < due };
   }
   return { amountPaid: 0, valid: true };
@@ -74,7 +102,7 @@ export const AddQuickLessonModal: React.FC<AddQuickLessonModalProps> = ({ onClos
       // CROSS165-X1: phantom lessons must not block the slot.
       students,
     });
-    return lessonsOnDate.find(l => l.status !== 'cancelled' && !l.deleted && checkOverlap(dummyLesson, l));
+    return lessonsOnDate.find(l => normTok22(l.status) !== 'cancelled' && !isGone22(l) && checkOverlap(dummyLesson, l)); // R32
   };
   const conflictingLesson = findConflict(time);
   const hasConflict = !!conflictingLesson;
@@ -93,7 +121,7 @@ export const AddQuickLessonModal: React.FC<AddQuickLessonModalProps> = ({ onClos
       time,
       type,
       grade,
-      amountDue: Number(amountDue),
+      amountDue: Math.max(0, money22(amountDue)),
       amountPaid: resolvedPayment.amountPaid,
       paymentStatus,
       durationMinutes: 60,

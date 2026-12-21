@@ -66,7 +66,7 @@ export class ErrorBoundary extends React.Component<Props, State> {
       ? eb('هل تود تفريغ البيانات القديمة التالفة وإعادة تشغيل التطبيق بحالة نظيفة؟ (تم حفظ نسخة طوارئ — يمكن استعادتها من مركز النسخ الاحتياطي)', 'Clear the old damaged data and restart clean? (An emergency backup was saved — restore it from the Backup Center)', 'Alte beschädigte Daten löschen und sauber neu starten? (Notfall-Backup gespeichert — im Backup-Center wiederherstellbar)')
       : eb('هل تود تفريغ البيانات القديمة التالفة وإعادة تشغيل التطبيق بحالة نظيفة؟ (تعذّر حفظ نسخة الطوارئ — سيتم مسح البيانات نهائياً بلا نسخة)', 'Clear the old damaged data and restart clean? (The emergency backup could NOT be saved — data will be erased with no copy)', 'Alte beschädigte Daten löschen und sauber neu starten? (Notfall-Backup konnte NICHT gespeichert werden — Daten werden ohne Kopie gelöscht)');
     if (await inAppConfirm(message)) {
-      clearAllLocalDataAndReset();
+      clearAllLocalDataAndReset({ allowWithoutBackup: true }); // user was told if no backup could be saved
     }
   };
 

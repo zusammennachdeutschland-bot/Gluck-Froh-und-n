@@ -46,8 +46,11 @@ const PRUNABLE_FILES = [
 const PRUNABLE_DIRS = ['icons'];
 
 function getPathBytes(targetPath) {
-  if (!fs.existsSync(targetPath)) return 0;
-  const stat = fs.statSync(targetPath);
+  // Round18: lstat — never follow symlinks (a loop inside icons/
+  // recursed until stack overflow; a linked file outside counted
+  // bytes that were never in the APK).
+  let stat;
+  try { stat = fs.lstatSync(targetPath); } catch { return 0; }
   if (stat.isFile()) return stat.size;
   if (stat.isDirectory()) {
     return fs.readdirSync(targetPath).reduce(
@@ -59,17 +62,19 @@ function getPathBytes(targetPath) {
 }
 
 function pruneAndroidWebAssets(baseDir = ANDROID_PUBLIC_DIR) {
-  if (!fs.existsSync(baseDir)) {
-    return { removedCount: 0, savedBytes: 0 };
-  }
+  let baseStat;
+  try { baseStat = fs.lstatSync(baseDir); } catch { return { removedCount: 0, savedBytes: 0 }; }
+  if (!baseStat.isDirectory()) return { removedCount: 0, savedBytes: 0 };
 
   let removedCount = 0;
   let savedBytes = 0;
 
   for (const relFile of PRUNABLE_FILES) {
     const full = path.join(baseDir, relFile);
-    if (fs.existsSync(full) && fs.statSync(full).isFile()) {
-      savedBytes += fs.statSync(full).size;
+    let fileStat = null;
+    try { fileStat = fs.lstatSync(full); } catch { fileStat = null; }
+    if (fileStat && (fileStat.isFile() || fileStat.isSymbolicLink())) {
+      savedBytes += fileStat.isFile() ? fileStat.size : 0;
       fs.unlinkSync(full);
       removedCount += 1;
     }
@@ -77,7 +82,9 @@ function pruneAndroidWebAssets(baseDir = ANDROID_PUBLIC_DIR) {
 
   for (const relDir of PRUNABLE_DIRS) {
     const full = path.join(baseDir, relDir);
-    if (fs.existsSync(full) && fs.statSync(full).isDirectory()) {
+    let dirStat = null;
+    try { dirStat = fs.lstatSync(full); } catch { dirStat = null; }
+    if (dirStat && (dirStat.isDirectory() || dirStat.isSymbolicLink())) {
       savedBytes += getPathBytes(full);
       fs.rmSync(full, { recursive: true, force: true });
       removedCount += 1;

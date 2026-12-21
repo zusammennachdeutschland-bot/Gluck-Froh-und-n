@@ -8,8 +8,16 @@
  * Android always shows its own install confirmation and, on first use, the
  * "allow installs from this app" system screen — a fully silent update is
  * impossible for a sideloaded app, and the card says so in Arabic right
- * under the button. Rendered only on native Android (on the web version
- * there is nothing to install).
+ * under the button.
+ *
+ * Review21 partial closed: on the Vercel web/PC version the card used
+ * to render NOTHING (About had no update surface at all there). Web
+ * now gets the same card shell with the running build and one honest
+ * action — reload the page to pick up the latest deployment (the
+ * service worker caches no fetch responses, so a reload really does
+ * fetch the fresh index/assets). No APK/OTA buttons on web: there is
+ * nothing to install, and claiming an in-page update check we cannot
+ * verify (no running-bundle sha on web) would be a fake verdict.
  */
 import React, { useEffect, useRef, useState } from 'react';
 import {
@@ -63,7 +71,9 @@ type Phase =
 
 export default function AppUpdateCard() {
   const { _t } = useApp();
-  const [isNative, setIsNative] = useState(false);
+  // Tri-state: null = platform not resolved yet. Defaulting to false
+  // flashed the web card on Android before getRuntimeAppInfo landed.
+  const [isNative, setIsNative] = useState<boolean | null>(null);
   const [build, setBuild] = useState(APP_BUILD_NUMBER);
   const [phase, setPhase] = useState<Phase>('idle');
   const [latest, setLatest] = useState<ApkReleaseInfo | null>(null);
@@ -237,8 +247,43 @@ export default function AppUpdateCard() {
     try { await handleOtaCheckInner(); } finally { otaActionRef.current = false; }
   };
 
-  // On the web version there is no APK to install.
-  if (!isNative) return null;
+  // Platform unresolved: render nothing rather than flashing the
+  // wrong card (web card on Android / native card on PC).
+  if (isNative === null) return null;
+
+  // Vercel web / PC: no APK to install and no OTA bundle to apply —
+  // the deployment IS the update. Show the running build and the one
+  // real action (reload), compact, same shell as the native card.
+  if (!isNative) {
+    return (
+      <div className="bg-surface-hover/40 border border-surface-border rounded-2xl p-4 space-y-3">
+        <div>
+          <p className="text-sm font-black text-text-main flex items-center gap-2" dir="auto">
+            <span className="w-2.5 h-2.5 rounded-full shrink-0 bg-emerald-500" />
+            <span dir="ltr">Web · Build #{build}</span>
+            <span className="text-text-muted font-bold">
+              · {_t('نسخة الكمبيوتر (Vercel)', 'PC version (Vercel)', 'PC-Version (Vercel)')}
+            </span>
+          </p>
+          <p className="text-[11px] font-medium text-text-muted mt-1" dir="auto">
+            {_t(
+              'نسخة الويب بتتحدث مع كل نشر جديد — دوس «تحديث الصفحة» عشان تجيب أحدث نسخة دلوقتي. تحديث APK والأونلاين دول للموبايل بس.',
+              'The web version updates with every new deployment — tap “Reload page” to get the latest now. APK and online updates are phone-only.',
+              'Die Web-Version aktualisiert sich mit jeder neuen Bereitstellung — „Seite neu laden“ holt die neueste. APK- und Online-Updates sind nur fürs Handy.'
+            )}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => window.location.reload()}
+          className="w-full min-h-[52px] py-3 px-3 bg-primary hover:bg-primary-hover text-primary-fg rounded-2xl font-black text-sm transition-all flex items-center justify-center gap-2 cursor-pointer"
+        >
+          <RefreshCw className="w-4 h-4 shrink-0" />
+          <span>{_t('تحديث الصفحة', 'Reload page', 'Seite neu laden')}</span>
+        </button>
+      </div>
+    );
+  }
 
   const currentBuildNumber = Number.parseInt(build, 10);
   const downloadSizeLabel = formatDownloadSize(downloadSizeBytes);

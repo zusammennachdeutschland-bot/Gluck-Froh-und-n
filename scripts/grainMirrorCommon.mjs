@@ -66,8 +66,10 @@ export const PART_SUFFIX = { 1: ' — الجزء الأول', 2: ' — الجز�
 /** S8-129: suffix for ANY positive part (4+ numeric — the old map
  * silently relabelled part 4 as part 1). Invalid part keeps part 1. */
 export function partSuffix(part) {
-  if (PART_SUFFIX[part]) return PART_SUFFIX[part];
-  return Number.isInteger(part) && part > 3 ? ` — الجزء ${part}` : PART_SUFFIX[1];
+  // Round33: string/Arabic part ('٢') fell through to the part-1 suffix.
+  const n = positivePartShape(part);
+  if (n && PART_SUFFIX[n]) return PART_SUFFIX[n];
+  return n && n > 3 ? ` — الجزء ${n}` : PART_SUFFIX[1];
 }
 /** S8-131: every Grain/DM API call gets a deadline (download has its own). */
 export const GRAIN_API_TIMEOUT_MS = 60_000;
@@ -99,16 +101,91 @@ export const UPLOADING_STALE_MS = 30 * 60_000;
  * / `[playlist-id]` markers this function itself writes contain no digit
  * so a second pass never mangles them.
  */
+// Round26: stored mirror-status spellings (' Uploaded ', ' Ignored ')
+// classify canonically so an uploaded/ignored mirror never re-uploads.
+export function normStatusToken(value) {
+  return typeof value === 'string' ? value.trim().toLowerCase() : '';
+}
+
+// Round32: mirror numeric fields round-trip as numeric/Arabic-digit
+// strings in seeded/imported docs; typeof-number dropped them
+// (duration 0 = ended-check deferred, attempts reset = re-upload
+// forever). Boolean is never a number. Parity: recordingMirrorCore.
+export function numShape(value) {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : undefined;
+  if (typeof value !== 'string' || !value.trim()) return undefined;
+  const t = value.trim().replace(/[٠-٩۰-۹０-９]/g, (d) => {
+    const c = d.charCodeAt(0);
+    return String(c - (c >= 0xff10 ? 0xff10 : c >= 0x06f0 ? 0x06f0 : 0x0660));
+  });
+  if (!/^-?\d+(\.\d+)?$/.test(t)) return undefined;
+  const n = Number(t);
+  return Number.isFinite(n) ? n : undefined;
+}
+
+// Round33: writer-side parity for the R32 reader shapes — builders
+// wrote part/duration raw ('٢', true, -50, 999999) into mirror docs.
+export function positivePartShape(value) {
+  const n = numShape(value);
+  return n !== undefined && Number.isInteger(n) && n >= 1 && n <= 99 ? n : undefined;
+}
+export function durationShape(value) {
+  const n = numShape(value);
+  return n === undefined ? 0 : Math.min(Math.max(0, n), 48 * 3600);
+}
+
+// Round32: `removed` tombstone variants ('true'/1/'yes' retracted,
+// 'false'/0 live) — ===true re-uploaded retracted recordings.
+export function isRemovedFlag(value) {
+  return value === true || value === 1 ||
+    (typeof value === 'string' && ['true', 'yes', '1'].includes(value.trim().toLowerCase()));
+}
+
 export function sanitizeLogText(text) {
   return String(text ?? '')
+    // Review23 round20: newlines/control chars survived, so a crafted
+    // error/title/id could forge extra log lines in public Actions
+    // logs. One sanitize call = one physical line.
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    // Team27: the Grain token itself / bearer / labelled secrets leaked
+    // into public Actions logs (only access LINKS were stripped).
+    .replace(/grain_pat_[A-Za-z0-9._~+/=-]+/gi, 'grain_pat_[REDACTED]')
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [REDACTED]')
+    .replace(/\b(access_token|api[_-]?key|client_secret|refresh_token)=[^\s&"']+/gi, '$1=[redacted]')
+    // Team E1 2026-12-21: access-token links beyond YT/DM leaked into
+    // public Actions logs — Telegram invite/message links (the invite
+    // IS the channel key), Grain share URLs, Zoom join URLs (pwd=).
+    .replace(/https?:\/\/(?:t\.me|telegram\.me|telegram\.dog)\/[^\s"']+/gi, '[telegram-link]')
+    .replace(/\b(?:t\.me|telegram\.me|telegram\.dog)\/[^\s"']+/gi, '[telegram-link]')
+    .replace(/https?:\/\/[^\s]*grain\.(?:com|co)\/[^\s"']*/gi, '[grain-url]')
+    // Review23 round2: scheme-less copies of the same access links
+    // (error text often drops https://) leaked share/join tokens.
+    .replace(/\b[^\s"']*grain\.(?:com|co)\/[^\s"']*/gi, '[grain-url]')
+    // Review23 round3: /s/ is the HOST start link (zak= is the host
+    // token) and /rec/ is a recording share link — both leaked, as
+    // did scheme-less YouTube/Dailymotion copies and bare zak=/pwd=
+    // params left behind when a URL was already partly stripped.
+    // Round24: zoom.com is a real Zoom host (round23) — its join/rec
+    // links leaked meeting ids + share tokens; Meet codes are the
+    // lesson join identifier and leaked the same way.
+    .replace(/https?:\/\/[^\s]*zoom(?:gov)?\.(?:us|com)\/(?:j|my|w|s|rec|wc)\/[^\s"']*/gi, '[zoom-url]')
+    .replace(/\b[^\s"']*zoom(?:gov)?\.(?:us|com)\/(?:j|my|w|s|rec|wc)\/[^\s"']*/gi, '[zoom-url]')
+    .replace(/https?:\/\/meet\.google\.com\/[^\s"']*/gi, '[meet-url]')
+    .replace(/\bmeet\.google\.com\/[^\s"']*/gi, '[meet-url]')
+    .replace(/\b(zak|pwd)=[^\s&"']+/gi, '$1=[redacted]')
     .replace(/https?:\/\/[^\s]*youtube\.com\/watch\?v=[\w-]+/gi, '[youtube-url]')
     // CrossC: nocookie embeds and /v/ /clip/ shapes leaked the id too.
     .replace(/https?:\/\/[^\s]*youtube(?:-nocookie)?\.com\/(?:shorts|live|embed|v|clip)\/[\w-]+/gi, '[youtube-url]')
+    .replace(/\b[^\s"']*youtube(?:-nocookie)?\.com\/(?:watch\?v=|shorts\/|live\/|embed\/|v\/|clip\/)[\w-]+/gi, '[youtube-url]')
     .replace(/https?:\/\/dai\.ly\/[\w-]+/gi, '[dailymotion-url]')
+    .replace(/\bdai\.ly\/[\w-]+/gi, '[dailymotion-url]')
     .replace(/https?:\/\/youtu\.be\/[\w-]+/gi, '[youtube-url]')
+    .replace(/\byoutu\.be\/[\w-]+/gi, '[youtube-url]')
     .replace(/([?&]v=)[\w-]{11}/g, '$1[video-id]')
     .replace(/https?:\/\/[^\s]*dailymotion\.com\/(?:video|embed\/video)\/[\w-]+/gi, '[dailymotion-url]')
+    .replace(/\b[^\s"']*dailymotion\.com\/(?:video|embed\/video)\/[\w-]+/gi, '[dailymotion-url]')
     .replace(/https?:\/\/[^\s]*dailymotion\.com\/player\/[^\s]*/gi, '[dailymotion-url]')
+    .replace(/\b[^\s"']*dailymotion\.com\/player\/[^\s]*/gi, '[dailymotion-url]')
     .replace(/([?&]video=)k[0-9a-z]+/gi, '$1[k-id]')
     .replace(/\bk(?=[0-9a-z]*\d)[0-9a-z]{5,}\b/gi, '[dm-video-id]')
     .replace(/\b(?:PL|UU)[A-Za-z0-9_-]{10,}\b/g, '[playlist-id]')
@@ -121,20 +198,111 @@ export function sanitizeLogText(text) {
 // Pure helpers — dates
 // ---------------------------------------------------------------------------
 
+
+// Round31: ONE recording-start parser, parity with
+// src/shared/recordingStartTime.ts. Raw Date.parse read epoch s/ms,
+// numeric/Arabic strings and Firestore shapes as NaN (pairing/sort/
+// floor/ended all broke), rolled impossible dates over, and let
+// far-future poison sort newest / fill the seed window. 0 = unknown.
+const MIN_START_MS = Date.UTC(2000, 0, 1);
+const MAX_FUTURE_MS = 30 * 24 * 3600_000;
+function foldStartDigits(str) {
+  return str.replace(/[٠-٩۰-۹０-９]/g, (d) => {
+    const c = d.charCodeAt(0);
+    return String(c - (c >= 0xff10 ? 0xff10 : c >= 0x06f0 ? 0x06f0 : 0x0660));
+  });
+}
+function epochStartMs(n, now) {
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  const ms = n >= 1e9 && n <= 4.2e9 ? Math.round(n * 1000) : Math.round(n);
+  return ms < MIN_START_MS || ms > now + MAX_FUTURE_MS ? 0 : ms;
+}
+function startNumericValue(v) {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+  if (typeof v === 'string' && v.trim()) {
+    const t = foldStartDigits(v.trim());
+    if (/^\d+(\.\d+)?$/.test(t)) return Number(t);
+  }
+  return null;
+}
+const START_ISO_RE =
+  /^(\d{4})-(\d{2})-(\d{2})(?:[Tt ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?\s*(Z|z|[+-]\d{2}(?::?\d{2})?)?)?$/;
+export function parseRecordingStartMs(raw, nowMs = Date.now()) {
+  const now = Number.isFinite(nowMs) && nowMs > 0 ? nowMs : Date.now();
+  if (typeof raw === 'number') return epochStartMs(raw, now);
+  if (raw instanceof Date) return epochStartMs(raw.getTime(), now);
+  if (raw && typeof raw === 'object') {
+    const seconds = startNumericValue(raw.seconds) ?? startNumericValue(raw._seconds);
+    if (seconds !== null && seconds > 0) {
+      const nanos = startNumericValue(raw.nanoseconds) ?? startNumericValue(raw._nanoseconds) ?? 0;
+      return epochStartMs(seconds * 1000 + (Number.isFinite(nanos) ? nanos / 1e6 : 0), now);
+    }
+    try {
+      if (typeof raw.toMillis === 'function') return epochStartMs(raw.toMillis(), now);
+      if (typeof raw.toDate === 'function') return epochStartMs(raw.toDate()?.getTime(), now);
+    } catch { return 0; }
+    return 0;
+  }
+  if (typeof raw !== 'string' || !raw.trim()) return 0;
+  const trimmed = foldStartDigits(raw.trim());
+  if (/^\d+(\.\d+)?$/.test(trimmed)) return epochStartMs(Number(trimmed), now);
+  const m = START_ISO_RE.exec(trimmed);
+  if (!m) return 0;
+  const [, y, mo, d, hh, mm, ss, frac, zone] = m;
+  const year = Number(y), month = Number(mo), day = Number(d);
+  const hour = hh === undefined ? 0 : Number(hh);
+  const minute = mm === undefined ? 0 : Number(mm);
+  const second = ss === undefined ? 0 : Number(ss);
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) return 0;
+  const wall = new Date(Date.UTC(year, month - 1, day));
+  if (wall.getUTCFullYear() !== year || wall.getUTCMonth() !== month - 1 || wall.getUTCDate() !== day) return 0;
+  const fracMs = frac ? Number((frac + '000').slice(0, 3)) : 0;
+  let ms;
+  if (hh === undefined || !zone) {
+    // Naive ISO / date-only from the app is Cairo wall time (runner
+    // TZ is UTC); derive the offset (DST-aware) via Intl.
+    const wallAsUtc = Date.UTC(year, month - 1, day, hour, minute, second, fracMs);
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'
+    }).formatToParts(new Date(wallAsUtc));
+    const get = (t) => Number(parts.find((x) => x.type === t)?.value || 0);
+    const offset = Date.UTC(get('year'), get('month') - 1, get('day'), get('hour'), get('minute'), get('second')) -
+      Math.floor(wallAsUtc / 1000) * 1000;
+    ms = wallAsUtc - offset;
+  } else if (zone === 'Z' || zone === 'z') {
+    ms = Date.UTC(year, month - 1, day, hour, minute, second, fracMs);
+  } else {
+    const sign = zone[0] === '-' ? -1 : 1;
+    const digits = zone.slice(1).replace(':', '');
+    const offH = Number(digits.slice(0, 2));
+    const offM = digits.length > 2 ? Number(digits.slice(2, 4)) : 0;
+    if (offH > 14 || offM > 59) return 0;
+    ms = Date.UTC(year, month - 1, day, hour, minute, second, fracMs) - sign * (offH * 60 + offM) * 60000;
+  }
+  return Number.isFinite(ms) && ms >= MIN_START_MS && ms <= now + MAX_FUTURE_MS ? ms : 0;
+}
+export function normalizeRecordingStartDatetime(raw, nowMs = Date.now()) {
+  const ms = parseRecordingStartMs(raw, nowMs);
+  return ms > 0 ? new Date(ms).toISOString() : '';
+}
+
 /** YYYY-MM-DD in Africa/Cairo for an ISO datetime (lessons run on Cairo time). */
 export function cairoDateString(isoDatetime) {
-  const d = new Date(isoDatetime);
-  if (Number.isNaN(d.getTime())) return '';
+  const ms = parseRecordingStartMs(isoDatetime);
+  if (!ms) return '';
   return new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Africa/Cairo',
     year: 'numeric',
     month: '2-digit',
     day: '2-digit'
-  }).format(d);
+  }).format(new Date(ms));
 }
 
 /** YYYY-MM-DD in America/Los_Angeles (YouTube quota resets midnight PT). */
 export function ptDateString(date = new Date()) {
+  // Team27: an invalid Date made Intl throw RangeError and killed the run.
+  if (!(date instanceof Date) || Number.isNaN(date.getTime())) return '';
   return new Intl.DateTimeFormat('en-CA', {
     timeZone: 'America/Los_Angeles',
     year: 'numeric',
@@ -156,7 +324,7 @@ export function rolloverDailyBudget({ budgetDay, used, today, storedDay = '', st
   if (!today || today === budgetDay) {
     return {
       budgetDay,
-      used: Number.isFinite(used) ? Math.max(0, Math.floor(used)) : 0,
+      used: numShape(used) !== undefined ? Math.max(0, Math.floor(numShape(used))) : 0, // Round33 string/Arabic used
       rolledOver: false
     };
   }
@@ -164,7 +332,7 @@ export function rolloverDailyBudget({ budgetDay, used, today, storedDay = '', st
     budgetDay: today,
     // Review21: NaN/negative stored count made the budget check
     // pass forever (NaN comparisons) — sanitize to a real count.
-    used: storedDay === today && Number.isFinite(storedUsed) ? Math.max(0, Math.floor(storedUsed)) : 0,
+    used: storedDay === today && numShape(storedUsed) !== undefined ? Math.max(0, Math.floor(numShape(storedUsed))) : 0, // Round33: '٥' stored reset budget
     rolledOver: true
   };
 }
@@ -183,26 +351,32 @@ export function normalizeRecording(raw) {
   // CrossC: a NaN/negative duration_ms used to shadow a valid
   // duration_seconds — take the first usable value in precedence order.
   const candidates = [
-    typeof r.duration_ms === 'number' ? Math.round(r.duration_ms / 1000) : NaN,
-    typeof r.duration_seconds === 'number' ? r.duration_seconds : NaN,
-    typeof r.duration === 'number' ? r.duration : NaN
+    numShape(r.duration_ms) !== undefined ? Math.round(numShape(r.duration_ms) / 1000) : NaN,
+    numShape(r.duration_seconds) ?? NaN,
+    numShape(r.duration) ?? NaN
   ];
   // Review21: NaN/negative duration poisoned budget/part math.
-  const durationSeconds = candidates.find((d) => Number.isFinite(d) && d > 0) || 0;
+  // Team27: cap at 48h — a poisoned 1e308 duration overflowed
+  // start+duration to Infinity, so isRecordingEnded never fired.
+  const durationSeconds = Math.min(48 * 3600, candidates.find((d) => Number.isFinite(d) && d > 0) || 0);
+  // Team27: non-scalar fields stringified to "[object Object]" and
+  // entered queues/titles; only string/number scalars are real values.
+  const scalar = (v) => (typeof v === 'string' || typeof v === 'number' ? String(v).trim() : '');
   return {
-    id: String(r.id ?? '').trim(),
-    title: String(r.title ?? '').trim(),
-    startDatetime: String(r.start_datetime ?? r.startDatetime ?? r.created_at ?? '').trim(),
-    endDatetime: String(r.end_datetime ?? r.endDatetime ?? '').trim(),
+    id: scalar(r.id),
+    title: scalar(r.title),
+    startDatetime:
+      normalizeRecordingStartDatetime(r.start_datetime ?? r.startDatetime) ||
+      normalizeRecordingStartDatetime(r.created_at),
+    endDatetime: normalizeRecordingStartDatetime(r.end_datetime ?? r.endDatetime),
     durationSeconds,
-    mediaType: String(r.media_type ?? r.mediaType ?? '').trim().toLowerCase(),
-    shareUrl: String(r.share_url ?? r.public_url ?? r.url ?? '').trim()
+    mediaType: scalar(r.media_type ?? r.mediaType).toLowerCase(),
+    shareUrl: scalar(r.share_url ?? r.public_url ?? r.url)
   };
 }
 
 function startMs(rec) {
-  const t = Date.parse(rec.startDatetime || '');
-  return Number.isNaN(t) ? 0 : t;
+  return parseRecordingStartMs(rec?.startDatetime);
 }
 
 /** Oldest recording first — the earliest lessons upload first on a capped day. */
@@ -225,9 +399,17 @@ export const SIBLING_MAX_GAP_MINUTES = 120;
  * cross Cairo midnight when the gap fits.
  */
 export function clusterSiblings(recording, candidates) {
-  const group = [recording, ...(candidates || [])].filter(Boolean);
+  // Team27: duplicate ids (overlapping pages / seed+list) counted as
+  // extra segments, numbering part 2 as part 3. First occurrence wins.
+  const seenIds = new Set();
+  const group = [recording, ...(candidates || [])].filter((r) => {
+    const id = typeof r?.id === 'string' || typeof r?.id === 'number' ? String(r.id).trim() : '';
+    if (!id || seenIds.has(id)) return false;
+    seenIds.add(id);
+    return true;
+  });
   const sorted = sortOldestFirst(group);
-  const idx = sorted.findIndex((r) => r.id === recording.id);
+  const idx = sorted.findIndex((r) => String(r.id).trim() === String(recording.id).trim());
   if (idx < 0) return [];
   const maxGapMs = SIBLING_MAX_GAP_MINUTES * 60 * 1000;
   const linked = (a, b) => {
@@ -239,13 +421,18 @@ export function clusterSiblings(recording, candidates) {
   while (lo > 0 && linked(sorted[lo - 1], sorted[lo])) lo--;
   let hi = idx;
   while (hi < sorted.length - 1 && linked(sorted[hi], sorted[hi + 1])) hi++;
-  return sorted.slice(lo, hi + 1).filter((r) => r.id !== recording.id);
+  return sorted.slice(lo, hi + 1).filter((r) => String(r.id).trim() !== String(recording.id).trim());
 }
 
 export function findSiblings(recording, all) {
-  const title = recording.title.trim().toLowerCase();
+  // Round23: seeded/merged rows can carry a missing or non-string
+  // title — .trim() on it crashed the whole mirror run instead of
+  // simply finding no siblings for that row.
+  const titleOf = (r) => (typeof r?.title === 'string' ? r.title.trim().toLowerCase() : '');
+  const title = titleOf(recording);
+  if (!title) return [];
   const sameTitle = (all || []).filter(
-    (r) => r.id !== recording.id && r.title.trim().toLowerCase() === title
+    (r) => r && String(r.id ?? '').trim() !== String(recording.id ?? '').trim() && titleOf(r) === title
   );
   return clusterSiblings(recording, sameTitle);
 }
@@ -268,8 +455,9 @@ export const PART_2_START_OFFSET_MINUTES = 25;
 
 /** Cairo wall-clock minutes-of-day for an ISO datetime (-1 when unparseable). */
 export function cairoMinutesOfDay(isoDatetime) {
-  const d = new Date(isoDatetime);
-  if (Number.isNaN(d.getTime())) return -1;
+  const ms = parseRecordingStartMs(isoDatetime);
+  if (!ms) return -1;
+  const d = new Date(ms);
   const parts = new Intl.DateTimeFormat('en-GB', {
     timeZone: 'Africa/Cairo',
     hour: '2-digit',
@@ -287,10 +475,13 @@ export function cairoMinutesOfDay(isoDatetime) {
  * title, else 1.
  */
 export function loneRecordingPart(recording) {
-  const title = String(recording?.title || '');
-  const m = title.match(/ - (\d{1,2}):(\d{2}) - /);
-  if (!m) return 1;
-  const scheduled = Number(m[1]) * 60 + Number(m[2]);
+  // Team27: the loose regex accepted "24:99" (scheduled=1539, wrapped
+  // offset labelled part 2) and any mid-title time in a nonstandard
+  // title. Only the standardized title's validated slot counts.
+  const parsed = parseStandardizedMirrorTitle(recording?.title || '');
+  if (!parsed) return 1;
+  const [hh, mm] = parsed.time.split(':').map(Number);
+  const scheduled = hh * 60 + mm;
   const actual = cairoMinutesOfDay(recording?.startDatetime || '');
   if (actual < 0 || !Number.isFinite(scheduled)) return 1;
   let offset = actual - scheduled;
@@ -311,7 +502,7 @@ export function detectPart(recording, siblings = []) {
     // order. The old code labelled every non-earliest sibling "part 2",
     // so a 3-segment lesson got two videos both titled "— الجزء الثاني".
     const sorted = sortOldestFirst(group);
-    return sorted.findIndex((r) => r.id === recording.id) + 1;
+    return sorted.findIndex((r) => String(r.id).trim() === String(recording.id).trim()) + 1;
   }
   return loneRecordingPart(recording);
 }
@@ -366,6 +557,10 @@ export function parseStandardizedMirrorTitle(title) {
   const minute = Number(match[3]);
   const groupName = match[4].trim();
   if (hour > 23 || minute > 59 || !groupName) return null;
+  // Team27: punctuation-only ("-") or control-char/newline group
+  // segments are parser-shaped junk, never a real group — they created
+  // phantom playlists/channels named "-" and multiline video titles.
+  if (!/[\p{L}\p{N}]/u.test(groupName) || /[\u0000-\u001f\u007f]/.test(groupName)) return null;
   // A date/part fragment inside the group segment is a parser-shaped
   // nonstandard title, never a real app group name.
   if (/الجزء/.test(groupName) || /\(Part \d+\)\s*$/i.test(groupName) || /\d{4}-\d{2}-\d{2}|\d{2}\.\d{2}\.\d{4}/.test(groupName)) {
@@ -400,7 +595,7 @@ export function partitionStandardizedMirrorQueue(recordings) {
 
 /** The playlist title IS the group name, exactly as in the Grain title. */
 export function buildPlaylistTitle(groupName) {
-  return String(groupName ?? '').trim();
+  return String(groupName ?? '').replace(/\s+/g, ' ').trim();
 }
 
 // ---------------------------------------------------------------------------
@@ -413,7 +608,9 @@ export function buildVideoTitle(recording, part) {
   const suffix = partSuffix(part);
   // S7-7: idempotent — a seeded decorated title must not gain a second
   // date/part suffix (and keeps its ORIGINAL date via startDatetime).
-  const baseTitle = stripMirrorTitleSuffix(recording.grainTitle || recording.title || '') || 'Grain recording';
+  const baseTitle =
+    stripMirrorTitleSuffix(recording.grainTitle || recording.title || '').replace(/\s+/g, ' ').trim() ||
+    'Grain recording';
   const base = date ? `${baseTitle} — ${date}` : baseTitle;
   const maxBase = 100 - [...suffix].length;
   const truncated = [...base].slice(0, Math.max(0, maxBase)).join('');
@@ -436,20 +633,23 @@ export function buildVideoDescription(videoTitle, dateStr) {
  */
 export function isRecordingEnded(recording, nowMs = Date.now()) {
   const graceMs = SESSION_GRACE_MINUTES * 60_000;
-  const endMs = Date.parse(String(recording?.endDatetime || ''));
-  if (Number.isFinite(endMs)) return nowMs - endMs >= graceMs;
-  const startMs = Date.parse(String(recording?.startDatetime || ''));
-  if (!Number.isFinite(startMs)) return false;
-  const dur = typeof recording?.durationSeconds === 'number' ? recording.durationSeconds : 0;
+  const endMs = parseRecordingStartMs(recording?.endDatetime, nowMs);
+  if (endMs) return nowMs - endMs >= graceMs;
+  const startMs = parseRecordingStartMs(recording?.startDatetime, nowMs);
+  if (!startMs) return false;
+  const durRaw = numShape(recording?.durationSeconds);
+  const dur = durRaw !== undefined ? Math.min(durRaw, 48 * 3600) : 0;
   if (dur > 0) return nowMs - (startMs + dur * 1000) >= graceMs;
   return nowMs - startMs >= 2 * 3600_000;
 }
 
 /** S7-17: fresh 'uploading' marker = another run may still own the upload. */
 export function isFreshUploadingMarker(entry, nowMs = Date.now()) {
-  if (!entry || entry.status !== 'uploading') return false;
-  const startedMs = Date.parse(String(entry.uploadStartedAt || ''));
-  if (!Number.isFinite(startedMs)) return false;
+  if (!entry || normStatusToken(entry.status) !== 'uploading') return false;
+  // Round32: epoch/Firestore/Arabic marker stamps read NaN via
+  // Date.parse — a live upload looked stale and double-uploaded.
+  const startedMs = parseRecordingStartMs(entry.uploadStartedAt, nowMs);
+  if (!startedMs) return false;
   const age = nowMs - startedMs;
   // Review21: a future-dated marker (clock skew) is still fresh —
   // treating it as stale let a concurrent run double-upload.
@@ -468,7 +668,8 @@ export function isFreshUploadingMarker(entry, nowMs = Date.now()) {
  */
 export function nextProcessingFailureState(entry, nowIso = new Date().toISOString()) {
   // Review21: NaN attempts never reached the terminal cap.
-  const prev = Number.isFinite(entry?.processingAttempts) ? Math.max(0, Math.floor(entry.processingAttempts)) : 0;
+  const prevRaw = numShape(entry?.processingAttempts);
+  const prev = prevRaw !== undefined ? Math.max(0, Math.floor(prevRaw)) : 0;
   return {
     status: 'failed',
     processingAttempts: prev + 1,
@@ -479,23 +680,17 @@ export function nextProcessingFailureState(entry, nowIso = new Date().toISOStrin
 export function isTerminalProcessingFailure(entry) {
   return (
     !!entry &&
-    entry.status === 'failed' &&
-    typeof entry.processingAttempts === 'number' &&
-    entry.processingAttempts >= MAX_PROCESSING_ATTEMPTS
+    normStatusToken(entry.status) === 'failed' &&
+    (numShape(entry.processingAttempts) ?? -1) >= MAX_PROCESSING_ATTEMPTS
   );
 }
 
 /** Parse a Firestore Timestamp-like / ISO / epoch-ms value to ms (NaN if none). */
 export function timestampToMs(value) {
-  if (typeof value === 'number') return value;
-  if (typeof value === 'string') return Date.parse(value);
-  if (value && typeof value === 'object') {
-    if (typeof value.toMillis === 'function') return value.toMillis();
-    if (typeof value.toDate === 'function') return value.toDate().getTime();
-    if (typeof value.seconds === 'number') return value.seconds * 1000;
-    if (typeof value._seconds === 'number') return value._seconds * 1000;
-  }
-  return NaN;
+  // Round31: epoch-s / numeric-string / Arabic-digit / Firestore
+  // string-seconds stamps read NaN (fresh-marker + request-age checks).
+  const ms = parseRecordingStartMs(value);
+  return ms > 0 ? ms : NaN;
 }
 
 // ---------------------------------------------------------------------------
@@ -554,8 +749,14 @@ async function grainFetchJson(url, { token, method = 'POST', body, fetchImpl = g
  * Response shape (as the app reads it): data.recordings (fallback data.data),
  * next page in data.cursor (fallback data.next_cursor).
  */
-export async function listGrainRecordings(token, { afterDatetime, fetchImpl, timeoutMs }) {
+export async function listGrainRecordings(token, { afterDatetime, fetchImpl = undefined, timeoutMs = undefined }) {
   const all = [];
+  // Team E1 2026-12-21: same guards the app sync already has — a
+  // repeating cursor paged 50x pushing duplicates into the queue
+  // (double title-gate marks, inflated defer counts), and overlapping
+  // pages duplicated recordings. First occurrence wins.
+  const seenIds = new Set();
+  const seenCursors = new Set();
   let cursor = '';
   for (let page = 0; page < 50; page++) {
     const body = { filter: { after_datetime: afterDatetime } };
@@ -567,22 +768,30 @@ export async function listGrainRecordings(token, { afterDatetime, fetchImpl, tim
       ...(fetchImpl ? { fetchImpl } : {}),
       ...(timeoutMs ? { timeoutMs } : {})
     });
-    const items = Array.isArray(data.recordings)
-      ? data.recordings
-      : Array.isArray(data.data)
-        ? data.data
-        : [];
+    // Team27: a null/non-object body crashed on data.recordings; a
+    // shape with neither array silently read as an empty queue and the
+    // run reported success over unfetched recordings. Fail loudly.
+    if (!data || typeof data !== 'object' || (!Array.isArray(data.recordings) && !Array.isArray(data.data))) {
+      throw new Error('Grain API list response had an unexpected shape');
+    }
+    const items = Array.isArray(data.recordings) ? data.recordings : data.data;
     for (const raw of items) {
       const rec = normalizeRecording(raw);
-      if (rec.id) all.push(rec);
+      if (rec.id && !seenIds.has(rec.id)) {
+        seenIds.add(rec.id);
+        all.push(rec);
+      }
     }
-    const next =
-      typeof data.cursor === 'string' && data.cursor.trim()
-        ? data.cursor.trim()
-        : typeof data.next_cursor === 'string' && data.next_cursor.trim()
-          ? data.next_cursor.trim()
-          : '';
-    if (!next) break;
+    // Team27: a numeric cursor is still a live cursor — treating it
+    // as end-of-list silently dropped every later page. A non-scalar
+    // cursor is a broken response, not the end either.
+    const rawCursor = data.cursor ?? data.next_cursor;
+    if (rawCursor != null && rawCursor !== '' && typeof rawCursor !== 'string' && typeof rawCursor !== 'number') {
+      throw new Error('Grain API list response carried an unusable cursor');
+    }
+    const next = rawCursor == null ? '' : String(rawCursor).trim();
+    if (!next || seenCursors.has(next)) break;
+    seenCursors.add(next);
     cursor = next;
   }
   return sortOldestFirst(all);
@@ -696,7 +905,7 @@ export async function getMirror(db, grainId) {
  * next run re-upload the recording from the Grain list.
  */
 export function isRemovedMirrorDoc(doc) {
-  return !!doc && typeof doc === 'object' && doc.removed === true;
+  return !!doc && typeof doc === 'object' && isRemovedFlag(doc.removed);
 }
 
 /** P9: does the doc still hold a provider artifact to retract — a
@@ -857,7 +1066,7 @@ export async function readDailyUploadState(db) {
   const d = snap.data() || {};
   return {
     ptDate: typeof d.ptDate === 'string' ? d.ptDate : '',
-    uploadedCount: Number.isFinite(d.uploadedCount) ? Math.max(0, Math.floor(d.uploadedCount)) : 0
+    uploadedCount: numShape(d.uploadedCount) !== undefined ? Math.max(0, Math.floor(numShape(d.uploadedCount))) : 0 // Round33
   };
 }
 
@@ -868,9 +1077,9 @@ export async function incrementDailyUploadCount(db, FieldValue, todayPt) {
     const snap = await tx.get(ref);
     const data = snap.exists ? snap.data() : {};
     const count =
-      data?.ptDate === todayPt && Number.isFinite(data?.uploadedCount)
-        ? Math.max(0, Math.floor(data.uploadedCount)) + 1
-        : 1;
+      data?.ptDate === todayPt && numShape(data?.uploadedCount) !== undefined
+        ? Math.max(0, Math.floor(numShape(data.uploadedCount))) + 1
+        : 1; // Round33: string/Arabic prev count reset the budget
     tx.set(ref, { ptDate: todayPt, uploadedCount: count, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
   });
 }

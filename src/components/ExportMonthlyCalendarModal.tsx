@@ -1,6 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { useApp } from '../context/AppContext';
-import { formatLocalDate, parseTime, icsDateTimeRange } from '../utils/timeUtils';
+import { formatLocalDate, parseTime, icsDateTimeRange, normalizeDateToISO } from '../utils/timeUtils';
 import { getProjectedLessonsForRange, isPhantomLesson } from '../utils/scheduleUtils';
 import { 
   X, Calendar as CalendarIcon, Download, Share2, CheckCircle2, ArrowRight, 
@@ -15,6 +15,39 @@ import { escapeIcsText, foldIcsLine, ICS_TIMEZONE } from '../utils/exportUtils';
 
 interface ExportMonthlyCalendarModalProps {
   onClose: () => void;
+}
+
+// Round22: variant tokens equal canonical; boolean money/duration
+// is never 1, grouped-string money reads; archived = doesn't exist.
+const TOK35: Record<string, string> = { 'مدفوع': 'paid', 'معلق': 'pending', 'جزئي': 'partial', 'معفي': 'exempted', 'معفى': 'exempted', 'إعفاء': 'exemption', 'غير مدفوع': 'not_paid', 'مكتملة': 'completed', 'مكتمل': 'completed', 'ملغاة': 'cancelled', 'ملغية': 'cancelled', 'مجدولة': 'scheduled', 'جارية': 'in_progress', 'حاضر': 'present', 'غائب': 'absent', 'متأخر': 'late', 'أونلاين': 'online', 'اونلاين': 'online', 'حضوري': 'offline', 'محذوف': 'deleted', 'مؤرشف': 'archived', 'مصروف': 'expense', 'مصروفات': 'expense', 'دخل': 'income', 'تحويل': 'transfer', 'نقدي': 'cash', 'كاش': 'cash', 'بنك': 'bank', 'محفظة': 'wallet', 'استثمار': 'investment', 'شهري': 'monthly', 'أسبوعي': 'weekly', 'سنوي': 'yearly', 'يومي': 'daily', 'باقة': 'package', 'بالحصة': 'per_lesson', canceled: 'cancelled' };
+const normTok22 = (v: unknown): string => { const t = typeof v === 'string' ? v.trim().toLowerCase() : ''; return TOK35[t] || t; }; // R35 Arabic/synonym tokens
+const boolish22 = (v: unknown): boolean => v === true || v === 1
+  || (typeof v === 'string' && ['true', 'yes', 'on', 'y', '1', 'نعم'].includes(v.trim().toLowerCase()));
+const money22 = (v: unknown): number => {
+  // R32: Arabic-Indic/grouped/currency money is real; boolean is 0.
+  if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+  if (typeof v !== 'string') return 0;
+  const t = v.replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+    .replace(/٬/g, ',').replace(/٫/g, '.').replace(/[\s\u00a0\u202f]/g, '')
+    .replace(/(EGP|LE|جنيه|ج\.?م\.?)/gi, '');
+  if (!t) return 0;
+  const norm = /^[-+]?\d{1,3}(,\d{3})+(\.\d+)?$/.test(t) ? t.replace(/,/g, '')
+    : /^[-+]?\d+,\d{1,2}$/.test(t) ? t.replace(',', '.') : t.replace(/,/g, '');
+  const n = Number(norm);
+  return Number.isFinite(n) ? n : 0;
+};
+const stamp22 = (v: unknown): boolean => (typeof v === 'number' && Number.isFinite(v) && v > 0)
+  || (typeof v === 'string' && v.trim() !== '' && !['0', 'false', 'null', 'no', 'لا'].includes(v.trim().toLowerCase()));
+// R32: isDeleted/deletedAt/archivedAt/Arabic-status tombstones were
+// live here; deleted:'false' stays live (boolish, never truthiness).
+const isGone22 = (x: any): boolean => !!x
+  && (boolish22(x.deleted) || boolish22(x.isDeleted) || stamp22(x.deletedAt) || stamp22(x.archivedAt)
+    || ['deleted', 'archived', 'محذوف', 'مؤرشف'].includes(normTok22(x.status))
+    || boolish22(x.archived) || boolish22(x.isArchived));
+export function resolveExportLessonPrice(lesson: any, group: any): number {
+  const lessonPrice = Math.max(0, money22(lesson?.amountDue));
+  return lessonPrice > 0 ? lessonPrice : Math.max(0, money22(group?.monthlyPackagePrice));
 }
 
 const MONTH_NAMES_EN = [
@@ -86,7 +119,7 @@ export const ExportMonthlyCalendarModal: React.FC<ExportMonthlyCalendarModalProp
 
   const handleExecuteExport = () => {
     // 1. Filter active groups (non-archived)
-    const activeGroupIds = new Set(groups.filter(g => !g.deleted && g.status !== 'archived').map(g => g.id));
+    const activeGroupIds = new Set(groups.filter(g => !isGone22(g)).map(g => g.id));
 
     // 2. Filter lessons for selected month & year (including indefinitely projected active group schedules)
     const monthStr = String(selectedMonth + 1).padStart(2, '0');
@@ -100,7 +133,7 @@ export const ExportMonthlyCalendarModal: React.FC<ExportMonthlyCalendarModalProp
     const isCurrentMonthSelection = (selectedYear === currentYear && selectedMonth === currentMonthIndex);
 
     const filteredLessons = monthAllLessons.filter(l => {
-      if (l.deleted || l.status === 'cancelled') return false; // S8-98
+      if (isGone22(l) || normTok22(l.status) === 'cancelled') return false; // S8-98 + round22 variant
       // CROSS165-X1: phantom lessons never export to ICS either.
       if (isPhantomLesson(l, students, groups)) return false;
       if (!l.date || !l.date.startsWith(yearMonthPrefix)) return false;
@@ -116,7 +149,7 @@ export const ExportMonthlyCalendarModal: React.FC<ExportMonthlyCalendarModalProp
           // ':' read "5:00 PM" as 05:00, so today's afternoon lessons
           // were dropped as "already ended" every morning.
           const lessonStartMins = parseTime(l.time || '00:00');
-          const duration = l.durationMinutes || 60;
+          const duration = money22(l.durationMinutes) > 0 ? money22(l.durationMinutes) : 60;
           const lessonEndMins = lessonStartMins + duration;
           if (currentMinutes >= lessonEndMins) {
             return false; // Lesson already ended today
@@ -142,16 +175,20 @@ export const ExportMonthlyCalendarModal: React.FC<ExportMonthlyCalendarModalProp
     const includedStudentIds = new Set<string>();
 
     filteredLessons.forEach(l => {
+      // Review23 round3: parity with ScheduleView's export — a
+      // dateless/impossible lesson emitted an empty DTSTART that
+      // corrupts the whole .ics import; skip it instead.
+      if (!normalizeDateToISO(l.date || '')) return;
       if (l.groupId && l.groupId !== 'quick_group') exportedGroupIds.add(l.groupId);
       if (l.studentId) includedStudentIds.add(l.studentId);
-      const groupStudents = students.filter(s => !s.deleted && s.status !== 'archived' && s.groupId === l.groupId);
+      const groupStudents = students.filter(s => !isGone22(s) && s.groupId === l.groupId);
       groupStudents.forEach(s => includedStudentIds.add(s.id));
 
       const targetGroup = groups.find(g => g.id === l.groupId);
       const groupName = l.groupName || targetGroup?.name || 'Group';
       const grade = l.grade || targetGroup?.grade || 'General';
-      const duration = l.durationMinutes || targetGroup?.lessonDurationMinutes || 60;
-      const lessonType = l.type || targetGroup?.type || 'offline';
+      const duration = money22(l.durationMinutes) > 0 ? money22(l.durationMinutes) : (money22(targetGroup?.lessonDurationMinutes) > 0 ? money22(targetGroup?.lessonDurationMinutes) : 60);
+      const lessonType = normTok22(l.type) || normTok22(targetGroup?.type) || 'offline';
       const zoomLink = lessonType === 'online'
         ? resolveActiveMeetingLinkForLesson({
             group: targetGroup,
@@ -161,7 +198,7 @@ export const ExportMonthlyCalendarModal: React.FC<ExportMonthlyCalendarModalProp
           })
         : '';
       const address = l.locationAddress || targetGroup?.address || '';
-      const price = l.amountDue || targetGroup?.monthlyPackagePrice || 0;
+      const price = resolveExportLessonPrice(l, targetGroup);
       const paymentCycle = targetGroup?.paymentCycle || 'Per Lesson';
 
       const studentListText = groupStudents.length > 0 
@@ -171,6 +208,9 @@ export const ExportMonthlyCalendarModal: React.FC<ExportMonthlyCalendarModalProp
       const cleanDate = l.date.replace(/-/g, '');
       // Review16 #17: 12-hour stored times export as 24-hour, DTEND never NaN.
       const { startDT, endDT } = icsDateTimeRange(l.date, l.time, duration);
+      // Review23 round5: corrupt/missing time -> empty pair; skip
+      // instead of an invented 17:00 event corrupting the import.
+      if (!startDT || !endDT) return;
 
       // Review20 #20: UID from the stable lesson id only, so a
       // rescheduled lesson updates its event on re-import instead of
