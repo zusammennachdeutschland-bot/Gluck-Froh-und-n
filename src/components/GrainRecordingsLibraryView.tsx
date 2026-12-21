@@ -44,6 +44,7 @@ import {
   generateEducationalDraftForRecording,
   buildLernstudioDraftFromGrainEducationalDraft,
   loadGrainIntegrationMeta,
+  GRAIN_LIBRARY_CHANGED_EVENT,
   classifyGrainRecordingShareAccess,
   extractStructuredLessonContentForLesson,
   applyExtractedLessonContentToLesson,
@@ -1027,7 +1028,13 @@ export const GrainRecordingsLibraryView: React.FC = () => {
     refreshLocalLibrary();
     const onFocus = () => refreshLocalLibrary();
     window.addEventListener('focus', onFocus);
-    return () => window.removeEventListener('focus', onFocus);
+    // Dexie hydration (2026-12-21) can land after first paint when the
+    // legacy localStorage copy was already freed; refresh then too.
+    window.addEventListener(GRAIN_LIBRARY_CHANGED_EVENT, refreshLocalLibrary);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      window.removeEventListener(GRAIN_LIBRARY_CHANGED_EVENT, refreshLocalLibrary);
+    };
   }, [refreshLocalLibrary]);
 
   // Automatic recognition using standardized Zoom sessions & immutable Zoom history (preserving historical compatibility)

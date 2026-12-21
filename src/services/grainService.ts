@@ -55,6 +55,7 @@ import {
   type LectureSummaryGenerateText
 } from './grainSummaryComposer';
 import { clearGrainCardCache } from './grainCardCache';
+import { dexieCacheAvailable, dexieCacheDelete, dexieCacheGet, dexieCachePut } from './dexieCacheDb';
 import { auth } from '../shared/firebaseCloudSync';
 import { isAndroidNativePlatform } from '../shared/googleCredentialAuthPlugin';
 import {
@@ -637,49 +638,77 @@ export function restoreRemovedGrainLibraryEntries(): GrainDiscoveredRecording[] 
   return existing.filter((r) => removedSet.has(r.id));
 }
 
-export function loadDiscoveredGrainRecordings(options?: { includeRemoved?: boolean }): GrainDiscoveredRecording[] {
-  const removedSet = new Set(loadRemovedGrainLibraryIds());
-  if (typeof window === 'undefined' || typeof localStorage === 'undefined') {
-    const validMem = inMemoryDiscoveredRecordingsFallback
-      .filter((r) => r && typeof r.id === 'string' && typeof r.recordingUrl === 'string')
-      .map((r) => ({
-        ...r,
-        removedFromLibrary: Boolean(r.removedFromLibrary || removedSet.has(r.id))
-      }));
-    return options?.includeRemoved ? validMem : validMem.filter((r) => !r.removedFromLibrary);
-  }
+/**
+ * Discovered-recordings store (2026-12-21, Abdo screenshot 06:24 Cairo:
+ * red banner «تعذر حفظ التسجيلات على الجهاز (مساحة التخزين ممتلئة)»,
+ * Alle 81, last sync frozen 2026-12-19 21:48). Reconciled counts:
+ * fetched = unknown (sync died at save), persisted = old localStorage
+ * list, displayed = 81 sessions, newest 2026-12-19 21:06. First drop
+ * was fetched -> persisted: the Dexie batch moved only the AI CARD
+ * cache to IndexedDB; this recordings list still wrote to his
+ * essentially-full localStorage, so every sync failed at save and the
+ * watermark never advanced. Root fix: Dexie/IndexedDB is now the
+ * primary home (same pattern as grainCardCache), localStorage is only
+ * the legacy source + fallback when IndexedDB is unavailable/fails,
+ * and the legacy copy is freed ONLY after a Dexie write is read back
+ * and verified (count + newest id + newest timestamp). Transcripts
+ * are NOT persisted here or anywhere (Rule 3, ephemeral cache above);
+ * this store holds recording metadata/match state only.
+ */
+interface GrainDiscoveredStoreEnvelope {
+  version: 1;
+  savedAtMs: number;
+  recordings: GrainDiscoveredRecording[];
+}
+export interface GrainDiscoveredStoreAdapter {
+  available: () => boolean;
+  get: (key: string) => Promise<unknown>;
+  put: (key: string, value: unknown) => Promise<boolean>;
+  delete: (key: string) => Promise<boolean>;
+}
+let discoveredStoreAdapterOverride: GrainDiscoveredStoreAdapter | null = null;
+function discoveredStore(): GrainDiscoveredStoreAdapter {
+  if (discoveredStoreAdapterOverride) return discoveredStoreAdapterOverride;
+  return {
+    available: dexieCacheAvailable,
+    get: (key) => dexieCacheGet(key),
+    put: (key, value) => dexieCachePut(key, value),
+    delete: (key) => dexieCacheDelete(key)
+  };
+}
+let discoveredMemoryInitialized = false;
+let discoveredMemorySavedAtMs = 0;
+let discoveredClearedAtMs = 0;
+let discoveredHydrationPromise: Promise<void> | null = null;
+let discoveredHydrationSettled = false;
+let discoveredPersistChain: Promise<boolean> = Promise.resolve(true);
+
+function validDiscoveredList(raw: unknown): GrainDiscoveredRecording[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(
+    (r) => r && typeof r.id === 'string' && typeof r.recordingUrl === 'string'
+  ) as GrainDiscoveredRecording[];
+}
+function readLegacyDiscoveredFromLocalStorage(): GrainDiscoveredRecording[] {
   try {
+    if (typeof localStorage === 'undefined') return [];
     const raw = localStorage.getItem(GRAIN_LOCAL_DISCOVERED_KEY);
     if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    const valid = parsed
-      .filter((r) => r && typeof r.id === 'string' && typeof r.recordingUrl === 'string')
-      .map((r) => ({
-        ...r,
-        removedFromLibrary: Boolean(r.removedFromLibrary || removedSet.has(r.id))
-      }));
-    return options?.includeRemoved ? valid : valid.filter((r) => !r.removedFromLibrary);
+    return validDiscoveredList(JSON.parse(raw));
   } catch {
     return [];
   }
 }
-
-export function saveDiscoveredGrainRecordings(recordings: GrainDiscoveredRecording[]): boolean {
-  // L4 (2026-12-06): the 200 cap used to drop the OLDEST entries — which
-  // included recordings never linked to a lesson. The 12h-overlap
-  // incremental sync never re-fetches anything older than its cutoff, so
-  // a dropped unlinked recording vanished from the library for good.
-  // Unlinked recordings are the review queue: they always survive the
-  // trim (appended after the newest 200, input order preserved); the cap
-  // applies to linked ones only.
+function trimDiscoveredRecordings(
+  recordings: GrainDiscoveredRecording[]
+): GrainDiscoveredRecording[] {
+  // L4 (2026-12-06): unlinked recordings are the review queue and
+  // always survive the 200 cap; the cap applies to linked ones only.
+  // Newest first BEFORE the cap so slicing never drops today.
   const isUnlinked = (r: GrainDiscoveredRecording): boolean =>
     !r.confirmedLessonId &&
     r.matchStatus !== 'automatically_matched' &&
     r.matchStatus !== 'already_linked';
-  // Newest first BEFORE the cap: callers do not all pass sorted input, and
-  // slicing unsorted input could drop today's recording while keeping old
-  // ones (library top stuck on an old date, Abdo 2026-12-10).
   const sortedNewestFirst = [...recordings].sort(
     (a, b) => (Date.parse(b.startDatetime || '') || 0) - (Date.parse(a.startDatetime || '') || 0)
   );
@@ -688,25 +717,132 @@ export function saveDiscoveredGrainRecordings(recordings: GrainDiscoveredRecordi
   const extraUnlinked = sortedNewestFirst
     .slice(200)
     .filter((r) => isUnlinked(r) && !keptIds.has(r.id));
-  const trimmed = [...first200, ...extraUnlinked].map((r) => ({
+  return [...first200, ...extraUnlinked].map((r) => ({
     ...r,
     aiSummaryExcerpt: r.aiSummaryExcerpt ? r.aiSummaryExcerpt.slice(0, 450) : undefined
   }));
-  inMemoryDiscoveredRecordingsFallback = trimmed;
-  if (typeof window === 'undefined' || typeof localStorage === 'undefined') {
-    return true;
+}
+function newestDiscoveredStamp(list: GrainDiscoveredRecording[]): string {
+  let newest = '';
+  for (const r of list) {
+    if ((r.startDatetime || '') > newest) newest = r.startDatetime || '';
   }
-  // Round 2 (2026-12-12, Abdo screenshot 09:28 EET): the sync fetched
-  // 34 new sessions (141 total) yet the library stayed frozen at the
-  // old 118 sessions / 81 cards with Dec 6 on top. The fetch worked;
-  // the SAVE silently failed — this catch used to swallow the
-  // localStorage quota error, so the store kept the old list while
-  // the toast reported the in-memory merged list ("141 → 81 cards,
-  // 60 merged" was arithmetic on two different sets). Never swallow
-  // it again: slim the payload in steps (candidates/evidence/AI
-  // excerpt are re-derived on the next sync + library evaluation)
-  // and verify by readback; only report success when the newest
-  // recording actually landed in the store.
+  return newest;
+}
+async function persistDiscoveredToDexie(
+  list: GrainDiscoveredRecording[],
+  savedAtMs: number
+): Promise<boolean> {
+  const store = discoveredStore();
+  if (!store.available()) return false;
+  const envelope: GrainDiscoveredStoreEnvelope = { version: 1, savedAtMs, recordings: list };
+  try {
+    if (!(await store.put(GRAIN_LOCAL_DISCOVERED_KEY, envelope))) return false;
+    // Read-back verify: count + newest timestamp must match what we
+    // wrote before anyone claims the sync persisted (live_fix rule).
+    const back = (await store.get(GRAIN_LOCAL_DISCOVERED_KEY)) as GrainDiscoveredStoreEnvelope | null;
+    const backList = validDiscoveredList(back?.recordings);
+    if (!back || back.savedAtMs !== savedAtMs) return false;
+    if (backList.length !== list.length) return false;
+    if (newestDiscoveredStamp(backList) !== newestDiscoveredStamp(list)) return false;
+    if (list.length > 0 && !backList.some((r) => r.id === list[0].id)) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+function freeLegacyDiscoveredLocalStorage(): void {
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.removeItem(GRAIN_LOCAL_DISCOVERED_KEY);
+  } catch {
+    // Space stays taken; Dexie copy is authoritative.
+  }
+}
+function ensureDiscoveredHydration(): void {
+  if (discoveredHydrationPromise) return;
+  if (!discoveredMemoryInitialized) {
+    // Synchronous legacy seed so first paint matches the old store.
+    inMemoryDiscoveredRecordingsFallback = readLegacyDiscoveredFromLocalStorage();
+    discoveredMemoryInitialized = true;
+  }
+  if (!discoveredStore().available()) {
+    discoveredHydrationSettled = true;
+    discoveredHydrationPromise = Promise.resolve();
+    return;
+  }
+  discoveredHydrationPromise = (async () => {
+    const raw = await discoveredStore().get(GRAIN_LOCAL_DISCOVERED_KEY).catch(() => null);
+    const envelope = raw as GrainDiscoveredStoreEnvelope | null;
+    const dexieList = validDiscoveredList(envelope?.recordings);
+    const dexieSavedAtMs = Number(envelope?.savedAtMs) || 0;
+    // Tombstone: a disconnect/clear during hydration must not be
+    // undone by the in-flight Dexie read resurrecting the old list.
+    if (dexieSavedAtMs > discoveredClearedAtMs && dexieList.length > 0) {
+      if (discoveredMemorySavedAtMs > dexieSavedAtMs) {
+        // A save landed during hydration and is newer: keep memory,
+        // write it through (chained persist already queued).
+        return;
+      }
+      // Union by id (Dexie wins ties) so migration never loses a
+      // recording that only exists in the legacy localStorage copy.
+      const byId = new Map<string, GrainDiscoveredRecording>();
+      for (const r of inMemoryDiscoveredRecordingsFallback) byId.set(r.id, r);
+      for (const r of dexieList) byId.set(r.id, r);
+      const merged = trimDiscoveredRecordings([...byId.values()]);
+      const changed =
+        merged.length !== inMemoryDiscoveredRecordingsFallback.length ||
+        merged.some((r, i) => r.id !== inMemoryDiscoveredRecordingsFallback[i]?.id);
+      inMemoryDiscoveredRecordingsFallback = merged;
+      discoveredMemorySavedAtMs = Math.max(discoveredMemorySavedAtMs, dexieSavedAtMs);
+      if (merged.length > dexieList.length) {
+        // Legacy held extras: migrate the union, verify, then free.
+        if (await persistDiscoveredToDexie(merged, Date.now())) {
+          freeLegacyDiscoveredLocalStorage();
+        }
+      } else {
+        freeLegacyDiscoveredLocalStorage();
+      }
+      if (changed) dispatchGrainLibraryChanged();
+      return;
+    }
+    // No Dexie copy yet: migrate the legacy list once, verify the
+    // read-back, and only then hand the localStorage space back.
+    if (inMemoryDiscoveredRecordingsFallback.length > 0 && discoveredClearedAtMs === 0) {
+      const list = trimDiscoveredRecordings(inMemoryDiscoveredRecordingsFallback);
+      inMemoryDiscoveredRecordingsFallback = list;
+      if (await persistDiscoveredToDexie(list, Date.now())) {
+        freeLegacyDiscoveredLocalStorage();
+      }
+    }
+  })().catch(() => {
+    // Best-effort migration; legacy/memory copy keeps serving.
+  });
+  void discoveredHydrationPromise.then(() => {
+    discoveredHydrationSettled = true;
+  });
+}
+
+export function loadDiscoveredGrainRecordings(options?: { includeRemoved?: boolean }): GrainDiscoveredRecording[] {
+  ensureDiscoveredHydration();
+  const removedSet = new Set(loadRemovedGrainLibraryIds());
+  const valid = inMemoryDiscoveredRecordingsFallback
+    .filter((r) => r && typeof r.id === 'string' && typeof r.recordingUrl === 'string')
+    .map((r) => ({
+      ...r,
+      removedFromLibrary: Boolean(r.removedFromLibrary || removedSet.has(r.id))
+    }));
+  return options?.includeRemoved ? valid : valid.filter((r) => !r.removedFromLibrary);
+}
+
+/** Legacy localStorage ladder, now ONLY the fallback when IndexedDB
+ * is unavailable or its verified write failed. Slims in steps and
+ * read-back verifies; never evicts dl_lernstudio_sets (P2-35). */
+function persistDiscoveredToLocalStorage(trimmed: GrainDiscoveredRecording[]): boolean {
+  if (typeof window === 'undefined' || typeof localStorage === 'undefined') return true;
+  const isUnlinked = (r: GrainDiscoveredRecording): boolean =>
+    !r.confirmedLessonId &&
+    r.matchStatus !== 'automatically_matched' &&
+    r.matchStatus !== 'already_linked';
   const slimLevels: Array<(r: GrainDiscoveredRecording) => GrainDiscoveredRecording> = [
     (r) => r,
     (r) => ({
@@ -719,10 +855,7 @@ export function saveDiscoveredGrainRecordings(recordings: GrainDiscoveredRecordi
       ...r,
       candidates: [],
       evidence: r.evidence
-        ? {
-            ...r.evidence,
-            reasons: (r.evidence.reasons || []).slice(0, 2)
-          }
+        ? { ...r.evidence, reasons: (r.evidence.reasons || []).slice(0, 2) }
         : undefined,
       matchReasons: (r.matchReasons || []).slice(0, 2),
       aiSummaryExcerpt: r.aiSummaryExcerpt ? r.aiSummaryExcerpt.slice(0, 120) : undefined,
@@ -744,8 +877,6 @@ export function saveDiscoveredGrainRecordings(recordings: GrainDiscoveredRecordi
     } catch {
       return false;
     }
-    // Readback verification: a quota-throwing setItem leaves the old
-    // value in place, which is exactly how the library froze.
     try {
       const raw = localStorage.getItem(GRAIN_LOCAL_DISCOVERED_KEY);
       if (!raw) return list.length === 0;
@@ -763,13 +894,6 @@ export function saveDiscoveredGrainRecordings(recordings: GrainDiscoveredRecordi
       inMemoryDiscoveredRecordingsFallback = candidate;
       return true;
     }
-    // Free the heavy evictable mirrors (safe in IndexedDB) once,
-    // mirroring storageService's quota eviction, then retry slimming.
-    // P2-35 (2026-12-15): dl_lernstudio_sets is NOT evictable here —
-    // this path cannot confirm an IndexedDB copy exists, and the
-    // homework URL fallback reads the sets mirror; deleting it under
-    // Grain quota pressure broke that fallback. The slimming /
-    // last-resort trimming below frees the space instead.
     for (const evictKey of [
       'dl_auto_backup_history_snapshots',
       'dl_local_backup_data',
@@ -782,9 +906,6 @@ export function saveDiscoveredGrainRecordings(recordings: GrainDiscoveredRecordi
       }
     }
   }
-  // Last resort: keep the newest recordings (Thu/Fri must land) and
-  // drop the oldest LINKED ones progressively; unlinked review-queue
-  // recordings survive longest.
   const slimmest = trimmed.map(slimLevels[slimLevels.length - 1]);
   for (const keep of [140, 120, 100, 80, 60, 40]) {
     if (slimmest.length <= keep) continue;
@@ -798,6 +919,84 @@ export function saveDiscoveredGrainRecordings(recordings: GrainDiscoveredRecordi
     }
   }
   return false;
+}
+
+/**
+ * Async save: resolves true ONLY after the Dexie write is read back
+ * verified (or the localStorage fallback ladder verified). The sync
+ * flow awaits this before advancing lastSuccessfulSyncAt, so a
+ * storage failure can never again freeze the library behind a
+ * success claim. Writes are serialized on one chain so overlapping
+ * syncs cannot overwrite each other out of order.
+ */
+export function saveDiscoveredGrainRecordingsAsync(
+  recordings: GrainDiscoveredRecording[]
+): Promise<boolean> {
+  ensureDiscoveredHydration();
+  const trimmed = trimDiscoveredRecordings(recordings);
+  const savedAtMs = Date.now();
+  inMemoryDiscoveredRecordingsFallback = trimmed;
+  discoveredMemoryInitialized = true;
+  discoveredMemorySavedAtMs = savedAtMs;
+  const run = async (): Promise<boolean> => {
+    if (discoveredHydrationPromise && !discoveredHydrationSettled) {
+      await discoveredHydrationPromise;
+      // Hydration may have merged a newer union into memory; never
+      // overwrite it with this older snapshot.
+      if (discoveredMemorySavedAtMs > savedAtMs) {
+        return persistDiscoveredToDexie(
+          inMemoryDiscoveredRecordingsFallback,
+          discoveredMemorySavedAtMs
+        );
+      }
+    }
+    if (await persistDiscoveredToDexie(trimmed, savedAtMs)) {
+      freeLegacyDiscoveredLocalStorage();
+      return true;
+    }
+    return persistDiscoveredToLocalStorage(trimmed);
+  };
+  discoveredPersistChain = discoveredPersistChain.then(run, run);
+  return discoveredPersistChain;
+}
+
+export function saveDiscoveredGrainRecordings(recordings: GrainDiscoveredRecording[]): boolean {
+  ensureDiscoveredHydration();
+  const trimmed = trimDiscoveredRecordings(recordings);
+  inMemoryDiscoveredRecordingsFallback = trimmed;
+  discoveredMemoryInitialized = true;
+  discoveredMemorySavedAtMs = Date.now();
+  if (!discoveredStore().available()) {
+    // No IndexedDB (tests/old webview): synchronous verified ladder,
+    // exactly the pre-Dexie behaviour and return value.
+    return persistDiscoveredToLocalStorage(trimmed);
+  }
+  // Dexie path is async; memory already serves every reader and the
+  // serialized write lands behind it. Callers that must know the
+  // write landed (the sync flow) use the Async variant above.
+  void saveDiscoveredGrainRecordingsAsync(trimmed);
+  return true;
+}
+
+/** Test hooks: fake IndexedDB + simulated restart (memory forgotten,
+ * persisted Dexie/localStorage copies kept). */
+export function __setGrainDiscoveredStoreForTesting(
+  adapter: GrainDiscoveredStoreAdapter | null
+): void {
+  discoveredStoreAdapterOverride = adapter;
+}
+export function __resetGrainDiscoveredMemoryForTesting(): void {
+  inMemoryDiscoveredRecordingsFallback = [];
+  discoveredMemoryInitialized = false;
+  discoveredMemorySavedAtMs = 0;
+  discoveredClearedAtMs = 0;
+  discoveredHydrationPromise = null;
+  discoveredHydrationSettled = false;
+  discoveredPersistChain = Promise.resolve(true);
+}
+export async function __flushGrainDiscoveredPersistForTesting(): Promise<boolean> {
+  if (discoveredHydrationPromise) await discoveredHydrationPromise;
+  return discoveredPersistChain;
 }
 
 async function buildWebProxyAuthHeaders(): Promise<Record<string, string>> {
@@ -1136,6 +1335,10 @@ export async function disconnectGrainAccount(): Promise<GrainIntegrationMetaStat
   // disconnecting wipes them with the discovered list below.
   clearGrainCardCache();
   inMemoryDiscoveredRecordingsFallback = [];
+  discoveredMemoryInitialized = true;
+  discoveredClearedAtMs = Date.now();
+  discoveredMemorySavedAtMs = discoveredClearedAtMs;
+  void discoveredStore().delete(GRAIN_LOCAL_DISCOVERED_KEY).catch(() => false);
   if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
     try {
       localStorage.removeItem(GRAIN_LOCAL_DISCOVERED_KEY);
@@ -6933,7 +7136,7 @@ async function syncGrainRecordingsIncrementallyInner(options: {
   const mergedList = [...autoApplied.recordings].sort(
     (a, b) => (Date.parse(b.startDatetime || '') || 0) - (Date.parse(a.startDatetime || '') || 0)
   );
-  const persisted = saveDiscoveredGrainRecordings(mergedList);
+  const persisted = await saveDiscoveredGrainRecordingsAsync(mergedList);
   if (!persisted) {
     // Round 2 (2026-12-12): a quota-failed save used to be swallowed,
     // so the sync reported success + 34 new while the library kept
@@ -6941,14 +7144,14 @@ async function syncGrainRecordingsIncrementallyInner(options: {
     // the missing recordings. Fail loudly and do NOT advance the
     // watermark — the next sync retries the same window.
     saveGrainIntegrationMeta({
-      lastError: 'تعذر حفظ التسجيلات على الجهاز (مساحة التخزين ممتلئة).',
+      lastError: 'تعذر حفظ التسجيلات على الجهاز. دوس Sync تاني، ولو فضلت كدة اقفل البرنامج وافتحه — تسجيلاتك على Grain مش هتضيع.',
       lastErrorCode: 'STORAGE_QUOTA'
     });
     return {
       success: false,
       recordings: existingRecordings.filter((r) => !r.removedFromLibrary),
       newCount: 0,
-      error: 'تعذر حفظ التسجيلات على الجهاز (مساحة التخزين ممتلئة).',
+      error: 'تعذر حفظ التسجيلات على الجهاز. دوس Sync تاني، ولو فضلت كدة اقفل البرنامج وافتحه — تسجيلاتك على Grain مش هتضيع.',
       errorCode: 'STORAGE_QUOTA'
     };
   }

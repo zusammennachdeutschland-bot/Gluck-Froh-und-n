@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import {
   __setGrainServiceTestAdapter,
   loadDiscoveredGrainRecordings,
+  __resetGrainDiscoveredMemoryForTesting,
   saveDiscoveredGrainRecordings,
   syncGrainRecordingsIncrementally
 } from '../services/grainService';
@@ -152,7 +153,7 @@ async function main(): Promise<void> {
     'utf8'
   );
   check('store save precedes extraction loop in sync', () => {
-    const saveIdx = serviceSource.indexOf('saveDiscoveredGrainRecordings(mergedList)');
+    const saveIdx = serviceSource.indexOf('await saveDiscoveredGrainRecordingsAsync(mergedList)');
     const extractIdx = serviceSource.indexOf('extractStructuredLessonContentForLesson({', saveIdx);
     assert.ok(saveIdx > 0 && extractIdx > saveIdx);
   });
@@ -228,6 +229,8 @@ async function main(): Promise<void> {
         : { httpStatus: 404, bodyText: JSON.stringify({ error: 'not_found' }) }
   } as any);
 
+  // Restart simulation: seeded localStorage is the pre-sync store.
+  __resetGrainDiscoveredMemoryForTesting();
   const beforeLib = loadDiscoveredGrainRecordings();
   const beforeEntries = buildGrainLibraryEntries({ recordings: beforeLib, lessons: [], groups: [] });
   check('pre-sync library is the frozen screenshot state (118 / 81 / Dec 6 top)', () => {
