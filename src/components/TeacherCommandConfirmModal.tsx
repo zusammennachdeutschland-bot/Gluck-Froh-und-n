@@ -24,6 +24,7 @@ import {
   type TeacherCommandDoc,
 } from '../shared/teacherCommands';
 import { getDuePaymentRemindersUi } from '../utils/moneyUi20261215';
+import { toEnglishGroupName } from '../utils/nameUtils';
 import { listLocalParentPortalTokens } from '../shared/parentPortalService';
 
 export interface TeacherCommandConfirmModalProps {
@@ -889,7 +890,7 @@ export function buildTeacherCommandDetailLines(
       const lines: CommandDetailLine[] = [{ label: 'المجموعة', value: group?.name || groupName(ctx, p.groupId) }];
       const oldNew = (label: string, oldV: string, newV: string, note?: string) =>
         lines.push({ label, value: `من ${oldV} إلى ${newV}${note ? ` — ${note}` : ''}` });
-      if (typeof p.name === 'string') oldNew('الاسم', group?.name ?? '—', p.name);
+      if (typeof p.name === 'string') oldNew('الاسم', group?.name ?? '—', toEnglishGroupName(p.name, (ctx?.students || []).filter((st: any) => st.groupId === p.groupId)));
       if (typeof p.sessionCount === 'number') {
         const oldCount = group?.sessionCount ?? 4;
         oldNew(

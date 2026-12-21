@@ -106,7 +106,7 @@ const modal = (
 export const BOODY_TAB_COVERAGE: readonly BoodyFeatureCoverage[] = [
   tab('home', 'الرئيسية', ['navigate', 'add_todo', 'toggle_todo', 'delete_todo', 'add_task', 'cancel_task', 'complete_task', 'refresh_data']),
   tab('schedule', 'الجدول', ['navigate', 'add_lesson', 'reschedule_lesson', 'cancel_lesson', 'delete_lesson', 'complete_lesson', 'open_lesson', 'change_group_time', 'start_lesson_timer', 'lesson_timer']),
-  tab('students', 'الطلاب والمجموعات', ['navigate', 'open_student', 'open_group', 'add_student', 'update_student', 'move_student', 'archive_student', 'delete_student', 'unarchive_student', 'add_group', 'update_group', 'archive_group', 'delete_group', 'unarchive_group', 'duplicate_group']),
+  tab('students', 'الطلاب والمجموعات', ['navigate', 'open_student', 'open_group', 'add_student', 'update_student', 'move_student', 'archive_student', 'delete_student', 'unarchive_student', 'add_group', 'update_group', 'archive_group', 'delete_group', 'unarchive_group', 'duplicate_group', 'app_command']),
   tab('parentPortal', 'بوابة أولياء الأمور', ['navigate', 'portal_link']),
   tab('payments', 'المالية', ['navigate', 'record_payment', 'advance_payment', 'exempt_lesson', 'update_payment_plan', 'add_finance', 'add_finance_account', 'update_finance_account', 'add_finance_category', 'add_finance_recurring', 'delete_finance_recurring', 'add_finance_installment', 'delete_finance_installment', 'delete_finance_transaction']),
   tab('reports', 'التقارير', ['navigate', 'save_lesson_report', 'fetch_grain_recordings', 'portal_link']),
@@ -131,7 +131,7 @@ export const BOODY_SUB_COVERAGE: readonly BoodyFeatureCoverage[] = [
   sub('payments:installments', 'الأقساط', ['navigate', 'add_finance_installment', 'delete_finance_installment']),
   sub('students:summary', 'ملخص الطلاب', ['navigate', 'open_student', 'add_student', 'update_student']),
   sub('students:students', 'الطلاب', ['navigate', 'add_student', 'update_student', 'archive_student', 'delete_student']),
-  sub('students:groups', 'المجموعات', ['navigate', 'add_group', 'update_group', 'archive_group', 'delete_group', 'duplicate_group']),
+  sub('students:groups', 'المجموعات وتحويل أسمائها للإنجليزي', ['navigate', 'add_group', 'update_group', 'archive_group', 'delete_group', 'duplicate_group', 'app_command']),
   sub('students:archive', 'الأرشيف', ['navigate', 'unarchive_student', 'unarchive_group', 'restore_item']),
   sub('hod:overview', 'نظرة عامة على الإشراف', ['navigate'], 'read', 'ملخص إشراف للقراءة.'),
   sub('hod:timetables', 'جداول الإشراف', ['navigate'], 'open', 'عرض جداول؛ تعديلها الجديد لازم يضيف فعل بودي.'),

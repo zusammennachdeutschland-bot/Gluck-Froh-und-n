@@ -76,6 +76,7 @@ import { getDayNumber, NUM_TO_SHORT_DAY, weekdayMoveDeltaDays, isDateMatchingGro
 import { isStudentMatchingLessonWeek } from '../utils/scheduleUtils';
 import { resolveActiveWeeklySessionForLesson } from '../services/zoomSessionStandardizer';
 import { isMeetGroup } from '../utils/groupPlatformUtils';
+import { toEnglishGroupName, hasArabicText } from '../utils/nameUtils';
 import type { LessonCycleOptions, LessonCycleResolution } from '../utils/lessonUtils';
 import { countStudentAttendanceForCertificate } from '../utils/certificateUtils';
 import type { CertificateRecord } from '../types';
@@ -4619,7 +4620,15 @@ async function execEditGroup(
   if (!group) return fail('المجموعة غير موجودة.');
   if (group.status === 'archived') return fail('لا يمكن تعديل مجموعة مؤرشفة.');
   const updates: Partial<Group> = {};
-  if (payload.name !== undefined) updates.name = payload.name.trim();
+  if (payload.name !== undefined) {
+    // Group names are always English: convert an Arabic rename here
+    // (ctx.updateGroup also converts centrally) so the result message
+    // names the English name that was actually saved.
+    const rawName = payload.name.trim();
+    updates.name = hasArabicText(rawName)
+      ? toEnglishGroupName(rawName, (ctx.students || []).filter((s) => s.groupId === group.id))
+      : rawName;
+  }
   if (payload.sessionCount !== undefined) updates.sessionCount = payload.sessionCount;
   if (payload.monthlyPackagePrice !== undefined) updates.monthlyPackagePrice = payload.monthlyPackagePrice;
   if (payload.pricePerSession !== undefined) updates.pricePerSession = payload.pricePerSession;

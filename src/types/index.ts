@@ -1021,6 +1021,11 @@ export interface GroupScheduleSlot {
 
 export interface Group extends SyncableRecord {
   name: string;
+  /** Standing rule: group names are English. When a group was created,
+   *  renamed, imported or synced with an Arabic name, the converted
+   *  English name lands in `name` and the Arabic original is kept here
+   *  for undo/backup. Absent for groups that were always English. */
+  originalArabicName?: string;
   grade: GradeLevel;
   type: LessonType;
   monthlyPackagePrice: number;

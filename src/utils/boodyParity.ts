@@ -20,11 +20,12 @@ import { saveGrainIntegrationMeta, testAndProbeGrainConnection } from '../servic
 import { saveMirrorProvider } from '../shared/mirrorSettings';
 import { writeWifiOnlyUpdateSetting, cancelApkDownload } from '../shared/appUpdateInstallerPlugin';
 import { initOtaUpdates } from '../shared/otaUpdate';
+import { englishizeGroupNames } from './nameUtils';
 
 export const PARITY_OPS = [
   'create_homework','extend_homework','create_set','create_learning_set','promote_students','block_date',
   'update_payment_record','delete_payment_record','publish_portal_snapshot','prepare_parent_reports','generate_certificate',
-  'bulk_move_students','bulk_delete_students','cascade_delete_group','delete_future_group_lessons','permanent_delete','clear_trash',
+  'bulk_move_students','bulk_delete_students','englishize_group_names','cascade_delete_group','delete_future_group_lessons','permanent_delete','clear_trash',
   'add_quick_lesson','convert_quick_lesson','toggle_student_payment','update_lesson_payment','cycle_payment','set_session_anchor',
   'update_lesson','generate_group_lessons',
   'update_finance_transaction','delete_finance_account','update_finance_category','delete_finance_category',
@@ -48,7 +49,7 @@ export const PARITY_OPS = [
 ] as const;
 export type ParityOp = typeof PARITY_OPS[number];
 
-export const PARITY_CATALOG_AR = `صلاحية كاملة زي المعلم نفسه: أي حاجة تانية في البرنامج اعملها بـ app_command{op,...} والـop من: create_homework{groupId أو studentIds,setId من sets,dueDate,title} لواجب أونلاين، extend_homework{assignmentId من homework,newDueDate}، create_set{name,grade,lesson} لمجموعة تعليمية جديدة، create_learning_set{name,type vocab|verbs|grammar|mixed,level A1|A2,words[{german,arabic,article}]}، promote_students{exceptStudentIds اختياري} لترقية كل الطلاب صف، block_date{date,reason} لحظر يوم، update_payment_record{recordId من paymentRecords,amount,date}، delete_payment_record{recordId}، publish_portal_snapshot{studentId أو all true}، prepare_parent_reports{groupId,date}، generate_certificate{studentId,language ar|de|en} لشهادة PDF، bulk_move_students{studentIds,groupId}، bulk_delete_students{studentIds}، cascade_delete_group{groupId} لحذف مجموعة بكل حصصها وطلابها، delete_future_group_lessons{groupId,date}، permanent_delete{itemType,itemId من trash} لحذف نهائي من السلة، clear_trash لتفريغ السلة نهائيًا، add_quick_lesson{name,date,time,amount,grade} لحصة سريعة لطالب مش مسجل، convert_quick_lesson{lessonId}، toggle_student_payment{studentId}، update_lesson_payment{lessonId,status paid|unpaid|partial|exempted,amount}، cycle_payment{op paid|not_yet|exempt,studentId,amount} لدفع/تأجيل/إعفاء دورة مستحقة، set_session_anchor{lessonId,sessionNumber} لتصحيح رقم الحصة في الدورة، update_lesson{lessonId,title,durationMinutes,type online|offline}، generate_group_lessons{groupId,weeks} لتوليد حصص المجموعة الجاية، update_finance_transaction{transactionId,amount,note,date,categoryId,accountId}، delete_finance_account{accountId}، update_finance_category{categoryId,name,kind}، delete_finance_category{categoryId}، update_finance_recurring{recurringId,name,amount,frequency,active}، update_finance_installment{installmentId,amount,date,status active|completed|paused}، finance_notifications_read{notificationId اختياري}، delete_finance_notification{notificationId}، update_certificate{certificateId,title}، bulk_certificates{studentIds,title}، set_certificate_name{studentId,name}، update_profile{name,nameAr,nameEn,location,currency,weeklyIncomeGoal,monthlyIncomeGoal}، set_notification_settings{enabled,reminderMinutes,dailySummaryTime,alarmEnabled}، set_inspiration_settings{frequency disabled|daily|before_first_lesson|random_daily,displayMethod notification|in_app|both,source all|favorites_only}، update_inspiration{messageId,text}، delete_inspiration{messageId}، favorite_inspiration{messageId}، restore_inspiration_defaults، set_auto_backup{daily,weekly,monthly,retention}، set_bottom_nav{order أسماء تبويبات,count 4-8}، reset_bottom_nav، set_sidebar_nav{order}، set_worship_settings{adhanEnabled,beforePrayerEnabled,beforePrayerMinutes,azkarEnabled,azkarIntervalMinutes,sahoorEnabled,fullAdhanEnabled,weatherAnimationEnabled,asrMethod shafi|hanafi}، worship_quiet{minutes} لكتم الأذكار مؤقتًا (0 للإلغاء)، hod_add_complaint{name,gradeClass,reason,actionTaken,direction}، hod_update_complaint{complaintId,reason,actionTaken,notes}، hod_delete_complaint{complaintId}، hod_add_action_plan{name,gradeClass,weakness,steps}، hod_update_action_plan{planId,status ACTIVE|RESOLVED,weakness,steps}، hod_delete_action_plan{planId}، hod_add_visit{teacherName,className,date,topic,notes}، hod_update_visit{visitId,topic,notes,progress}، hod_delete_visit{visitId}، hod_add_student{name,gradeClass,gender Boy|Girl}، hod_update_student{hodStudentId,name,gradeClass,status}، hod_delete_student{hodStudentId}، rediscover_peers، clear_sync_history، dismiss_lesson{lessonId}، snooze_alarm{lessonId,minutes}، dismiss_alarm. الحذف النهائي والجماعي والترقية وضّح عواقبهم في الوصف. اللي بره صلاحيتك: مسح كل البيانات، استيراد نسخة من ملف، مستندات الطلاب، إرسال واتساب مباشر — دول المعلم يعملهم بنفسه، قول كده بصراحة وافتح الصفحة المناسبة لو طلب. أفعال كمان: worship_mark{item fajr|dhuhr|asr|maghrib|isha|azkar_morning|azkar_evening|quran|tasbih|kahf|fasting,date اختياري لآخر 8 أيام,state on|off|late} لتعليم صلاة/عبادة، tasbih{tasbihOp tap|phrase|target|reset,phraseId,target 33|100|0,count}، set_school_settings{schoolName,departmentName,academicYear,currentTerm,hodName}، set_parent_template{templateKey homework|attendance|absence|payment|exam|summary,text}، set_payment_destination{field phone|instapay|vodafone|bank|paymentLink|whatsapp,value زي ما قاله بالظبط}، set_zapfast{enabled} لفتح واتساب في ZapFast، set_grain_settings{enabled}، test_grain لاختبار Grain، set_mirror_provider{provider youtube|dailymotion|both}، set_zoom_settings{timezone,includeOffline}، sync_op{syncOp force|hosting|regenerate_pin|unpair|homework_flush,peerId من peers}، update_op{updateOp wifi_only|check_online|cancel_apk|setup_wizard,enabled}، cancel_scheduled_notifications{notificationId اختياري من scheduledNotifications، من غيره الكل}، trigger_inspiration، cleanup_biweekly لتنضيف حصص أسبوعية غلط، update_student_full{studentId,level,parentPhone,certificateName}، update_group_full{groupId,groupType,durationMinutes,color}، update_lesson_grades{lessonId,studentId,dictation,exam,homeworkGrade,homeworkDone}، adjust_finance_balance{accountId,amount} لضبط رصيد حساب، set_accent_preset{preset} للون جاهز بالاسم.`;
+export const PARITY_CATALOG_AR = `صلاحية كاملة زي المعلم نفسه: أي حاجة تانية في البرنامج اعملها بـ app_command{op,...} والـop من: create_homework{groupId أو studentIds,setId من sets,dueDate,title} لواجب أونلاين، extend_homework{assignmentId من homework,newDueDate}، create_set{name,grade,lesson} لمجموعة تعليمية جديدة، create_learning_set{name,type vocab|verbs|grammar|mixed,level A1|A2,words[{german,arabic,article}]}، promote_students{exceptStudentIds اختياري} لترقية كل الطلاب صف، block_date{date,reason} لحظر يوم، update_payment_record{recordId من paymentRecords,amount,date}، delete_payment_record{recordId}، publish_portal_snapshot{studentId أو all true}، prepare_parent_reports{groupId,date}، generate_certificate{studentId,language ar|de|en} لشهادة PDF، bulk_move_students{studentIds,groupId}، englishize_group_names لتحويل أسماء كل المجموعات اللي بالعربي للإنجليزي مرة واحدة (أسماء المجموعات دايمًا إنجليزي)، bulk_delete_students{studentIds}، cascade_delete_group{groupId} لحذف مجموعة بكل حصصها وطلابها، delete_future_group_lessons{groupId,date}، permanent_delete{itemType,itemId من trash} لحذف نهائي من السلة، clear_trash لتفريغ السلة نهائيًا، add_quick_lesson{name,date,time,amount,grade} لحصة سريعة لطالب مش مسجل، convert_quick_lesson{lessonId}، toggle_student_payment{studentId}، update_lesson_payment{lessonId,status paid|unpaid|partial|exempted,amount}، cycle_payment{op paid|not_yet|exempt,studentId,amount} لدفع/تأجيل/إعفاء دورة مستحقة، set_session_anchor{lessonId,sessionNumber} لتصحيح رقم الحصة في الدورة، update_lesson{lessonId,title,durationMinutes,type online|offline}، generate_group_lessons{groupId,weeks} لتوليد حصص المجموعة الجاية، update_finance_transaction{transactionId,amount,note,date,categoryId,accountId}، delete_finance_account{accountId}، update_finance_category{categoryId,name,kind}، delete_finance_category{categoryId}، update_finance_recurring{recurringId,name,amount,frequency,active}، update_finance_installment{installmentId,amount,date,status active|completed|paused}، finance_notifications_read{notificationId اختياري}، delete_finance_notification{notificationId}، update_certificate{certificateId,title}، bulk_certificates{studentIds,title}، set_certificate_name{studentId,name}، update_profile{name,nameAr,nameEn,location,currency,weeklyIncomeGoal,monthlyIncomeGoal}، set_notification_settings{enabled,reminderMinutes,dailySummaryTime,alarmEnabled}، set_inspiration_settings{frequency disabled|daily|before_first_lesson|random_daily,displayMethod notification|in_app|both,source all|favorites_only}، update_inspiration{messageId,text}، delete_inspiration{messageId}، favorite_inspiration{messageId}، restore_inspiration_defaults، set_auto_backup{daily,weekly,monthly,retention}، set_bottom_nav{order أسماء تبويبات,count 4-8}، reset_bottom_nav، set_sidebar_nav{order}، set_worship_settings{adhanEnabled,beforePrayerEnabled,beforePrayerMinutes,azkarEnabled,azkarIntervalMinutes,sahoorEnabled,fullAdhanEnabled,weatherAnimationEnabled,asrMethod shafi|hanafi}، worship_quiet{minutes} لكتم الأذكار مؤقتًا (0 للإلغاء)، hod_add_complaint{name,gradeClass,reason,actionTaken,direction}، hod_update_complaint{complaintId,reason,actionTaken,notes}، hod_delete_complaint{complaintId}، hod_add_action_plan{name,gradeClass,weakness,steps}، hod_update_action_plan{planId,status ACTIVE|RESOLVED,weakness,steps}، hod_delete_action_plan{planId}، hod_add_visit{teacherName,className,date,topic,notes}، hod_update_visit{visitId,topic,notes,progress}، hod_delete_visit{visitId}، hod_add_student{name,gradeClass,gender Boy|Girl}، hod_update_student{hodStudentId,name,gradeClass,status}، hod_delete_student{hodStudentId}، rediscover_peers، clear_sync_history، dismiss_lesson{lessonId}، snooze_alarm{lessonId,minutes}، dismiss_alarm. الحذف النهائي والجماعي والترقية وضّح عواقبهم في الوصف. اللي بره صلاحيتك: مسح كل البيانات، استيراد نسخة من ملف، مستندات الطلاب، إرسال واتساب مباشر — دول المعلم يعملهم بنفسه، قول كده بصراحة وافتح الصفحة المناسبة لو طلب. أفعال كمان: worship_mark{item fajr|dhuhr|asr|maghrib|isha|azkar_morning|azkar_evening|quran|tasbih|kahf|fasting,date اختياري لآخر 8 أيام,state on|off|late} لتعليم صلاة/عبادة، tasbih{tasbihOp tap|phrase|target|reset,phraseId,target 33|100|0,count}، set_school_settings{schoolName,departmentName,academicYear,currentTerm,hodName}، set_parent_template{templateKey homework|attendance|absence|payment|exam|summary,text}، set_payment_destination{field phone|instapay|vodafone|bank|paymentLink|whatsapp,value زي ما قاله بالظبط}، set_zapfast{enabled} لفتح واتساب في ZapFast، set_grain_settings{enabled}، test_grain لاختبار Grain، set_mirror_provider{provider youtube|dailymotion|both}، set_zoom_settings{timezone,includeOffline}، sync_op{syncOp force|hosting|regenerate_pin|unpair|homework_flush,peerId من peers}، update_op{updateOp wifi_only|check_online|cancel_apk|setup_wizard,enabled}، cancel_scheduled_notifications{notificationId اختياري من scheduledNotifications، من غيره الكل}، trigger_inspiration، cleanup_biweekly لتنضيف حصص أسبوعية غلط، update_student_full{studentId,level,parentPhone,certificateName}، update_group_full{groupId,groupType,durationMinutes,color}، update_lesson_grades{lessonId,studentId,dictation,exam,homeworkGrade,homeworkDone}، adjust_finance_balance{accountId,amount} لضبط رصيد حساب، set_accent_preset{preset} للون جاهز بالاسم.`;
 
 const norm = (t: any) => String(t || '').toLowerCase()
   .replace(/[ً-ٰٟ]/g, '').replace(/[أإآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').trim();
@@ -84,6 +85,8 @@ export function isDangerousBoodyAction(a: any): boolean {
     if (a.op === 'update_op') return a.updateOp === 'cancel_apk';
     if (a.op === 'sync_op') return ['unpair','regenerate_pin'].includes(a.syncOp);
     if (a.op === 'cancel_scheduled_notifications') return a.notificationId === undefined;
+    // Bulk rename of every Arabic-named group: card, like other bulk ops.
+    if (a.op === 'englishize_group_names') return true;
     return !SAFE_PARITY_OPS.has(a.op);
   }
   return !SAFE_ACTION_TYPES.has(a.type);
@@ -156,6 +159,10 @@ export function validateParityAction(a: any, s: any, question = ''): any | null 
     case 'generate_certificate':
       if (!has(students, a.studentId)) return null;
       keep('studentId'); if (['ar','de','en'].includes(a.language)) out.language = a.language; return out;
+    case 'englishize_group_names':
+      // No payload: targets are recomputed from live data at label and
+      // execution time; zero Arabic names is said on the card, not dropped.
+      return out;
     case 'bulk_move_students':
       if (!idsOk(students, a.studentIds) || !has(groups, a.groupId)) return null;
       keep('studentIds', 'groupId'); return out;
@@ -511,6 +518,15 @@ export function parityLabel(a: any, s: any): string {
     prepare_parent_reports: 'تجهيز تقارير أولياء الأمور',
     generate_certificate: `إصدار شهادة PDF لـ${st(a.studentId)}`,
     bulk_move_students: `نقل ${n(a.studentIds)} طالب لمجموعة ${gr(a.groupId)}`,
+    englishize_group_names: (() => {
+      // Same englishizeGroupNames the executor runs (collision «(2)»
+      // suffixes included), so the card names exactly what will save.
+      const live = (s.groups || []).filter((g: any) => !g.archived);
+      const { changes } = englishizeGroupNames(live, (s.students || []).filter((st: any) => !st.archived));
+      if (!changes.length) return 'تحويل أسماء المجموعات للإنجليزي (مفيش أسماء عربية أصلًا — كلها إنجليزي)';
+      const examples = changes.slice(0, 6).map((c: any) => `${c.from} ← ${c.to}`);
+      return `تحويل أسماء ${changes.length} مجموعة من العربي للإنجليزي: ${examples.join('، ')}${changes.length > 6 ? ` و${changes.length - 6} كمان` : ''}`;
+    })(),
     bulk_delete_students: `حذف ${(a.studentIds||[]).map((id:string)=>st(id)).join('، ')} (يروحوا السلة)`,
     cascade_delete_group: `حذف مجموعة ${gr(a.groupId)} بكل حصصها وطلابها نهائيًا من مكانها`,
     delete_future_group_lessons: `حذف حصص مجموعة ${gr(a.groupId)} من ${a.date} وطالع`,
@@ -620,6 +636,21 @@ export async function executeParityAction(a: any, app: any, teacherCmd: (type: s
     case 'publish_portal_snapshot': { const r = await teacherCmd('publish_portal_snapshot', { studentId: a.studentId, all: a.all }); if (r.message) notes.push(r.message); return; }
     case 'prepare_parent_reports': { const r = await teacherCmd('prepare_parent_reports', { groupId: a.groupId, date: a.date }); if (r.message) notes.push(r.message); return; }
     case 'generate_certificate': { const r = await teacherCmd('generate_certificate', { studentId: a.studentId, language: a.language }); if (r.message) notes.push(r.message); return; }
+    case 'englishize_group_names': {
+      const live = (app.groups || []).filter((g: any) =>
+        g && !g.deleted && !g.archived && g.status !== 'archived');
+      const { changes } = englishizeGroupNames(live,
+        (app.students || []).filter((st: any) => st && !st.deleted));
+      const done: string[] = [];
+      for (const c of changes) {
+        mustOk(await app.updateGroup(c.id, { name: c.to }));
+        done.push(`${c.from} ← ${c.to}`);
+      }
+      notes.push(done.length
+        ? `اتحولت أسماء ${done.length} مجموعة للإنجليزي: ${done.join('، ')}`
+        : 'مفيش أسماء مجموعات بالعربي أصلًا — كلها إنجليزي، ما اتغيرش حاجة');
+      return;
+    }
     case 'bulk_move_students': mustOk(app.moveStudentsBulk(a.studentIds, a.groupId)); return;
     case 'bulk_delete_students': app.deleteStudentsBulk(a.studentIds); return;
     case 'cascade_delete_group': app.cascadeDeleteGroup(a.groupId); return;

@@ -3,6 +3,7 @@ import { getCityById, getNextPrayer, getPrayerTimesForDate, formatPrayerTime24, 
 import { getWorshipSettings } from '../services/worship/worshipSettings';
 import { fetchWeather, readCachedWeather, weatherIsStale, WEATHER_LABELS } from '../services/worship/weather';
 import { PARITY_OPS, PARITY_CATALOG_AR, validateParityAction, parityLabel } from './boodyParity';
+import { toEnglishGroupName, hasArabicText } from './nameUtils';
 // Boody — smart autonomous assistant core.
 // Design: deterministic local computation for every number/date (the model
 // never counts or calculates weekdays), intent-focused context (less noise,
@@ -1399,6 +1400,7 @@ export function buildAssistantPrompt(question: string, snapshot: any, memory: an
 - متخترعش أسعار أو أسماء أو مواعيد أو معلومات مش في البيانات؛ لو مش عارف قول مش باين عندي واسأل.
 - البيانات الحية في live (جو/صلاة/مزامنة/نت) لحد dataAsOf؛ لو الجو stale قول آخر تحديث من كام دقيقة ومتقدموش كأنه لحظي. إنت مش موصول ببحث ويب مباشر: أخبار وأسعار ونتائج اليوم متخترعهاش، قول إنها مش عندك واقترح اللي تقدر تجاوبه من البرنامج.
 - لو قال الاسم الكامل أو اسم يميّز طالب واحد (زي «جودي حسام» أو «كارما أمير») فهو معروف بالظبط: جاوب ونفّذ على طول ومتسألش يقصد مين. اسأل بس لو قال الاسم الأول لوحده وفيه أكتر من طالب بنفس الاسم ومش واضح من السياق، وقبل أي تنفيذ.
+- أسماء المجموعات دايمًا بالإنجليزي في البرنامج: لو قال اسم مجموعة بالعربي حوّله إنجليزي تلقائيًا ومتسألوش عن الاسم الإنجليزي — البرنامج بيحوّله وبيعرض الاسم الإنجليزي على كارت التأكيد قبل التنفيذ. ولو طلب تحويل أسماء كل المجموعات اللي بالعربي للإنجليزي استخدم app_command بالـop englishize_group_names.
 - رد بالمصري في جملة أو جملتين قصيرين بالكتير. ممنوع تبدأ بـ«يا أستاذ عبدالرحمن» أو تكرر اسم المعلم أو تعيد شرح طلبه أو تعدد بدائل ما طلبهاش. كارت التأكيد هيعرض التنفيذ، فمتسألش «أكد؟» في النص.
 - آخر تصحيح من المعلم يلغي اللي قبله فورًا: «9 الصبح» يعني 09:00 و«9 مساءً/بالليل» يعني 21:00، ومتخلطش بينهم أبدًا. «امسح حصة» يعني حصة واحدة بس مش مجموعة، و«امسح الجروب» بس هو حذف مجموعة. الهدف لازم يطابق الاسم الكامل اللي قاله بالظبط، مش مجموعة تانية فيها نفس الاسم الأول.
 - ممنوع تمامًا تكتب أي معرف داخلي أو كود طويل في الرد.
@@ -1670,6 +1672,26 @@ const nameInQuestion = (name: any, question: string) => {
   const qt = questionTokenSet(question);
   return toks.every(t => qt.has(t));
 };
+/** Group names are ALWAYS English in the program (Abdo rule): an
+ * Arabic name Abdo said is converted before the confirmation card,
+ * and a model that already converted it («جودي حسام» -> Judy Hossam)
+ * is grounded through the named students' English names instead of
+ * being dropped for not matching the Arabic question verbatim. */
+const groupNameGrounded = (name: any, question: string, snapshot: any) => {
+  if (!question || nameInQuestion(name, question)) return true;
+  if (hasArabicText(String(name || ''))) return false;
+  const known = new Set<string>(['group', 'klasse', 'grade', 'class', 'und', 'and', 'copy']);
+  for (const st of snapshot.students || []) {
+    if (!st.archived && studentNamedInQuestion(st, question))
+      nameTokens(String(st.nameEn || '')).forEach((t: string) => known.add(t));
+  }
+  const toks = nameTokens(String(name || '')).filter(t => t.length > 1);
+  return toks.length > 0 && toks.every(t => known.has(t) || /^\d+$/.test(t));
+};
+const englishGroupName = (name: any, students: any[]) => {
+  const raw = String(name || '').trim();
+  return hasArabicText(raw) ? toEnglishGroupName(raw, students || []) : raw;
+};
 /** A group is identified when its name is said, or a student of that
  * group is named («جروب مالك فوزان» = Malek's group). */
 const groupNamedInQuestion = (gr: any, snapshot: any, question: string) => {
@@ -1866,15 +1888,16 @@ export function parseAssistantReply(raw: string, snapshot: any, question = '', o
       if (action && action.type === 'add_group') {
         const name = String(action.name || '').trim();
         const days = Array.isArray(action.days) ? [...new Set(action.days.filter((d: any) => Number.isInteger(d) && d >= 0 && d <= 6))] : [];
-        if (!isPlausibleName(name, { allowDigits: true }) || (question && !nameInQuestion(name, question)) || !days.length || !validTime(action.time)
+        const englishName = englishGroupName(name, snapshot.students || []);
+        if (!isPlausibleName(name, { allowDigits: true }) || (question && !groupNameGrounded(name, question, snapshot)) || !days.length || !validTime(action.time)
           || (question && parseWeekdayClock(question).time === undefined)
-          || snapshot.groups.some((g: any) => !g.archived && norm(g.name) === norm(name))
+          || snapshot.groups.some((g: any) => !g.archived && (norm(g.name) === norm(name) || norm(g.name) === norm(englishName)))
           || (action.sessionCount !== undefined && ![1, 4, 8, 12].includes(action.sessionCount))
           || (action.price !== undefined && !(Number.isFinite(Number(action.price)) && Number(action.price) >= 0))
           || (action.price !== undefined && question && !priceInContext(question, action.price))
           || (action.price === 0 && question && !explicitZero(question))
           || (action.groupType !== undefined && !['online', 'offline'].includes(action.groupType))) action = null;
-        else { action.name = name.slice(0, 80); action.days = days;
+        else { action.name = englishName.slice(0, 80); action.days = days; // card shows the English name
           if (action.grade) action.grade = normalizeGrade(action.grade);
           if (question) {
             // Invented type/grade stripped — the card then discloses
@@ -1896,9 +1919,18 @@ export function parseAssistantReply(raw: string, snapshot: any, question = '', o
         || (action.sessionCount !== undefined && ![1, 4, 8, 12].includes(action.sessionCount))
         || (action.pricePerSession !== undefined && !(Number.isFinite(Number(action.pricePerSession)) && Number(action.pricePerSession) >= 0))
         || (question && ((action.price !== undefined && !priceInContext(question, action.price)) || (action.pricePerSession !== undefined && !priceInContext(question, action.pricePerSession))))
-        || (action.name !== undefined && (!isPlausibleName(action.name, { allowDigits: true }) || (question && !nameInQuestion(action.name, question))))
+        || (action.name !== undefined && (!isPlausibleName(action.name, { allowDigits: true }) || (question && !groupNameGrounded(action.name, question, snapshot))))
         || (question && (action.price === 0 || action.pricePerSession === 0) && !explicitZero(question))
         || !(action.name || action.price !== undefined || action.pricePerSession !== undefined || action.sessionCount || action.grade || action.groupType || action.durationMinutes || action.color))) action = null;
+      if (action && action.type === 'update_group' && action.name !== undefined) {
+        // Convert BEFORE the label bits below, so the card reads
+        // «الاسم: Old ← NewEnglishName», never the Arabic he said.
+        const gr0 = snapshot.groups.find((g: any) => g.id === action.groupId);
+        action.name = englishGroupName(action.name,
+          (snapshot.students || []).filter((st: any) => !st.archived && gr0 && st.group === gr0.name)).slice(0, 80);
+        if (gr0 && norm(action.name) === norm(gr0.name)) delete action.name;
+        if (!(action.name || action.price !== undefined || action.pricePerSession !== undefined || action.sessionCount || action.grade || action.groupType || action.durationMinutes || action.color)) action = null;
+      }
       if (action && action.type === 'update_group' && question) {
         const qt = norm(question);
         // باقة semantics: «سعر باقة 800» is the bundle price, never
@@ -2222,6 +2254,7 @@ export function parseAssistantReply(raw: string, snapshot: any, question = '', o
             generate_certificate: /شهاده/, bulk_certificates: /شهاده|شهادات/,
             cycle_payment: /دفع|سدد|اعفي|اجل/, toggle_student_payment: /دفع|سدد/,
             update_lesson_payment: /دفع|سدد|اعفي/, create_homework: /واجب|هومورك/,
+            englishize_group_names: /انجليزي|english|حول|ترجم/,
           };
           const re = PARITY_VERB[action.op];
           if (re && !re.test(norm(question))) action = null;
@@ -2382,6 +2415,7 @@ export function parseAssistantReply(raw: string, snapshot: any, question = '', o
         const METHOD_AR:any={cash:'كاش',vodafone_cash:'فودافون كاش',instapay:'إنستاباي',bank_transfer:'تحويل بنكي'};
         if(action.type==='record_payment')label+=` (${METHOD_AR[action.method]||action.method})`;
         if(action.type==='move_student'&&gr)label+=` إلى مجموعة ${gr.name}`;
+        if(action.type==='duplicate_group'&&gr)label+=` — النسخة الجديدة: ${englishGroupName(gr.name,(snapshot.students||[]).filter((x:any)=>!x.archived&&x.group===gr.name))} (Copy)`;
         if(action.type==='add_student'){if(action.grade)label+=` — ${action.grade}`; if(gr)label+=` — إلى مجموعة ${gr.name}`;}
         if(action.type==='navigate')label+=` ${TAB_LABELS_AR[action.tab]||action.tab}${action.sub?' — '+(SUB_LABELS_AR[action.sub]||action.sub):''}`;
         if(action.type==='open_modal')label+=` ${{add_student:'إضافة طالب',add_group:'إضافة مجموعة',add_lesson:'إضافة حصة',add_quick_lesson:'حصة سريعة',start_lesson:'بدء حصة',backup:'النسخة الاحتياطية',search:'البحث',trash:'سلة المحذوفات',notifications:'الإشعارات',sync:'المزامنة',reorder_nav:'ترتيب الشريط'}[action.modal]||action.modal}`;
@@ -2945,6 +2979,10 @@ export function parseLocalCommand(question:string, snapshot:any, pendingIn?:Pend
       .sort((a:any,b:any)=>(b.date+b.time).localeCompare(a.date+a.time));
     if(pool[0]) return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',actions:[{type:'complete_lesson',lessonId:pool[0].id,label:'إكمال حصة'} as any]};
   }
+  // Bulk English group names: «حوّل أسماء كل المجموعات للإنجليزي» —
+  // deterministic app_command card, never a single-group rename.
+  if(/(حول|خلي|ترجم|غير)/.test(t)&&/(كل|جميع)/.test(t)&&/(المجموعات|الجروبات|مجموعاتي|جروباتي)/.test(t)&&/(انجليزي|english)/.test(t)&&!isQuestionOnlyRequest(q))
+    return {kind:'actions',reply:'تمام، راجع كارت التأكيد:',actions:[{type:'app_command',op:'englishize_group_names',label:'تحويل أسماء المجموعات للإنجليزي'} as any]};
   // Group price
   // «سعر الجروب كان 200 خليه 150»: the NEW price follows خليه/يبقى
   // (or من X لـ Y) — never grab the old price after سعر.

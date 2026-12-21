@@ -12,6 +12,7 @@ import {isEffectivelyOnlineLesson} from '../utils/lessonUtils';
 import {isMeetGroup} from '../utils/groupPlatformUtils';
 import {buildAssistantSnapshot,buildAssistantPrompt,parseAssistantReply,proactiveBriefing,boodyBadgeCount,normalizeMemory,applyMemory,learnFromUserText,localInstantAnswer,localReportDraft,cachedReplyStale,correctWeekdays,assistantCacheKey,isPaymentMessagesQuestion,looksLikePastedTransfer,summarizeDetectedTransfers,DEFAULT_BOODY_SOUL,localDate,parseLocalCommand,isMutationRequest,isQuestionOnlyRequest,isNavigateRequest,scrubPhones,scrubPortalUrls,sanitizeAssistantText,summarizeGrainFetch,normalizeBoodyTasks,parseBoodyTaskRequest,isBoodyTaskListRequest,parseBoodyTaskCancel,addBoodyTask,cancelBoodyTask,completeBoodyTask,formatBoodyTasks,boodyBackgroundCheck,shouldRunBoodyBackgroundCheck,isBoodyQuietTime,BOODY_TASKS_KEY,BOODY_BG_STATE_KEY,ALL_ACTION_TYPES,type BoodyTask,type PendingCommand,type AssistantAction,type MemoryEntry,type ActionLogEntry} from '../utils/aiAssistant';
 import { executeParityAction,isDangerousBoodyAction } from '../utils/boodyParity';
+import {toEnglishGroupName} from '../utils/nameUtils';
 import {capacitorSmsReader,localDetectionStore,scanTransferMessages,parsePastedSmsTextWithAi,ingestParsedTransfers,learnSenderMapping,markDetectedConfirmed,markDetectedDismissed,recordTransferAllocation,remainingTransferAllocations,confirmRemainderBlock,splitAmountAcrossCycles,suggestTransferAccountId,familyStudentsFor,transferChannelLabel,type DetectedTransfer} from '../services/autoPaymentDetectionService';
 import {calculateDuePaymentCycles,freshShareBundleSize,getStudentCyclePricing} from '../utils/paymentUtils';
 import {isStudentMatchingLessonWeek} from '../utils/scheduleUtils';
@@ -725,7 +726,7 @@ export const AiAssistantView:React.FC=()=>{
    if(a.type==='delete_set')mustOk(app.deleteLernstudioSet(a.setId));
    if(a.type==='duplicate_group'){const g=app.groups.find((x:any)=>x.id===a.groupId);if(!g)throw new Error('group gone');
     // Allowlist only — never copy links/ids/students into the duplicate.
-    const ng=app.addGroup({name:g.name+' (نسخة)',grade:g.grade,type:g.type,color:g.color,sessionCount:g.sessionCount,
+    const ng=app.addGroup({name:toEnglishGroupName(g.name,(app.students||[]).filter((x:any)=>x.groupId===g.id))+' (Copy)',grade:g.grade,type:g.type,color:g.color,sessionCount:g.sessionCount,
      monthlyPackagePrice:g.monthlyPackagePrice,pricePerSession:g.pricePerSession,paymentCycle:g.paymentCycle,
      lessonDurationMinutes:g.lessonDurationMinutes,scheduleDays:g.scheduleDays,scheduleTime:g.scheduleTime,
      scheduleDayTimes:g.scheduleDayTimes,schedules:g.schedules,students:[],archived:false});

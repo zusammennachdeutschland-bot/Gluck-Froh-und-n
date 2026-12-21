@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
 import { isRedundantScreenHidden } from '../utils/boodyFeatureRegistry';
+import { englishizeGroupNames } from '../utils/nameUtils';
 import { 
   Student, Group, Lesson, PaymentRecord, CertificateRecord, NotificationItem,
   FinanceAccount, FinanceCategory, FinanceTransaction, FinanceRecurring, FinanceInstallment,
@@ -1899,8 +1900,9 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
             await storage.setItem('dl_students', finalStudents);
           }
         if (selectedRestoreCategories.includes('groups') && data.groups) {
-          setGroups(finalGroups);
-          await storage.setItem('dl_groups', finalGroups);
+          const englishFinalGroups = englishizeGroupNames(finalGroups, finalStudents || []).groups;
+          setGroups(englishFinalGroups);
+          await storage.setItem('dl_groups', englishFinalGroups);
         }
         if (selectedRestoreCategories.includes('schedule') && data.lessons) {
           if (restoreMode === 'replace') {
@@ -2219,7 +2221,7 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
             // surface it in the error instead.
             const tracker = createRollbackFailureTracker();
             if (currentSnapshot.students) { setStudents(currentSnapshot.students); await tracker.attempt('students', () => storage.setItem('dl_students', currentSnapshot.students)); }
-            if (currentSnapshot.groups) { setGroups(currentSnapshot.groups); await tracker.attempt('groups', () => storage.setItem('dl_groups', currentSnapshot.groups)); }
+            if (currentSnapshot.groups) { const eg = englishizeGroupNames(currentSnapshot.groups, currentSnapshot.students || []).groups; setGroups(eg); await tracker.attempt('groups', () => storage.setItem('dl_groups', eg)); }
             if (currentSnapshot.lessons) { await tracker.attempt('lessons', () => updateFullLessonsStorage(() => currentSnapshot.lessons)); }
             if (currentSnapshot.payments) { await tracker.attempt('payments', () => updateFullPaymentsStorage(() => currentSnapshot.payments)); }
             if (currentSnapshot.profile) { setProfile(currentSnapshot.profile); await tracker.attempt('profile', () => storage.setItem('dl_profile', currentSnapshot.profile)); }
@@ -2352,8 +2354,9 @@ export const SmartBackupCenter: React.FC<SmartBackupCenterProps> = ({ onBack }) 
           await tracker.attempt('students', () => storage.setItem('dl_students', rp.students));
         }
         if (rp.groups) {
-          setGroups(rp.groups);
-          await tracker.attempt('groups', () => storage.setItem('dl_groups', rp.groups));
+          const eg = englishizeGroupNames(rp.groups, rp.students || []).groups;
+          setGroups(eg);
+          await tracker.attempt('groups', () => storage.setItem('dl_groups', eg));
         }
         if (rp.lessons) {
           await tracker.attempt('lessons', () => updateFullLessonsStorage(() => rp.lessons));

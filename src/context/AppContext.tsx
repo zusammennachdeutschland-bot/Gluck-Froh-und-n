@@ -127,6 +127,63 @@ import { loadZoomUiMeta, sanitizeZoomRecordForStorage, persistZoomWorkspaceDurab
 import { isMeetGroup } from '../utils/groupPlatformUtils';
 import { DEFAULT_ZOOM_TIMEZONE, reconcileGroupWeeklySessions, resolveActiveMeetingLinkForLesson } from '../services/zoomSessionStandardizer';
 import { syncSessionsToGoogleCalendar, verifyOrSilentlyReauthorizeGoogleCalendar, getGoogleCalendarConnectionState } from '../services/calendarSyncService';
+import { hasArabicText, toEnglishGroupName, englishizeGroupNames, normalizeSearchText } from '../utils/nameUtils';
+
+// Standing rule (2026-12-21): every group name is English. This wraps
+// englishizeGroupNames for every groups ingress in this file: Arabic
+// names convert (known students via certificateName/nameEn), distinct
+// ids are never merged (a conversion landing on a live group's name
+// gets a " (2)" suffix from englishizeGroupNames), pre-existing
+// English names are left exactly as they are, and each converted
+// group keeps its Arabic name in originalArabicName for undo/backup.
+// candidateId marks a single incoming/renamed group whose FINAL name
+// is already English (duplicate "(Kopie)", a converted rename): if it
+// collides with another live group it suffixes here, because
+// englishizeGroupNames only suffixes Arabic conversions. Returns the
+// input array unchanged (same identity) when nothing converted.
+const englishizeGroupsPreservingOriginal = (
+  groups: Group[],
+  students: Student[],
+  candidateId?: string
+): { groups: Group[]; changedIds: Set<string>; changes: Array<{ id: string; from: string; to: string }> } => {
+  if (!Array.isArray(groups) || groups.length === 0) {
+    return { groups, changedIds: new Set<string>(), changes: [] };
+  }
+  const { groups: converted, changes } = englishizeGroupNames(groups, students);
+  let finalGroups = converted;
+  const allChanges = [...changes];
+  if (candidateId) {
+    const candidate = converted.find(g => g.id === candidateId);
+    const candidateInactive = !candidate || candidate.deleted === true || candidate.status === 'archived';
+    if (candidate && !candidateInactive && !hasArabicText(candidate.name)) {
+      const nameKey = (n: string) => normalizeSearchText(n).replace(/\s+/g, ' ').trim();
+      const taken = new Set(
+        converted
+          .filter(g => g.id !== candidateId && !g.deleted && g.status !== 'archived')
+          .map(g => nameKey(g.name))
+      );
+      if (taken.has(nameKey(candidate.name))) {
+        let n = 2;
+        while (taken.has(nameKey(`${candidate.name} (${n})`))) n++;
+        const suffixedName = `${candidate.name} (${n})`;
+        finalGroups = converted.map(g => (g.id === candidateId ? { ...g, name: suffixedName } : g));
+        const existingChange = allChanges.find(c => c.id === candidateId);
+        if (existingChange) existingChange.to = suffixedName;
+        else allChanges.push({ id: candidateId, from: candidate.name, to: suffixedName });
+      }
+    }
+  }
+  if (allChanges.length === 0) {
+    return { groups, changedIds: new Set<string>(), changes: [] };
+  }
+  const changeById = new Map(allChanges.map(c => [c.id, c]));
+  const withOriginal = finalGroups.map(g => {
+    const change = changeById.get(g.id);
+    if (!change || !hasArabicText(change.from)) return g;
+    return { ...g, originalArabicName: change.from };
+  });
+  return { groups: withOriginal, changedIds: new Set(allChanges.map(c => c.id)), changes: allChanges };
+};
 
 export const DEFAULT_BOTTOM_NAV_ORDER = [
   'home',
@@ -1823,12 +1880,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   }, [bumpSettingsTimestamp, bumpSyncRevision]);
 
   
-  // Initial state for fresh start with duplicate ID sanitization
-  const [groups, setGroups] = useState<Group[]>(() => {
+  // Initial state for fresh start with duplicate ID sanitization.
+  // Standing rule: group names are English — englishize the loaded
+  // groups against the loaded students (dl_students, the students
+  // state does not exist yet) before they ever render. Ids, lessons
+  // and portal links are untouched; converted groups keep
+  // originalArabicName and are wrapMutation-stamped by the one-time
+  // effect after boot healing below, so the English name is a real
+  // local mutation that syncs instead of reverting from a peer.
+  const [initialGroupsState] = useState(() => {
     const saved = initialData['dl_groups'];
     const raw: Group[] = Array.isArray(saved) ? saved : [];
     const seen = new Set<string>();
-    return raw
+    const deduped = raw
       .filter((item): item is Group => !!item && typeof item === 'object')
       .map((item, idx) => {
         const id = String(item.id || `grp_${idx}`);
@@ -1839,7 +1903,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         seen.add(id);
         return { ...item, id };
       });
+    const initialStudents: Student[] = Array.isArray(initialData['dl_students']) ? initialData['dl_students'] : [];
+    return englishizeGroupsPreservingOriginal(deduped, initialStudents);
   });
+  const [groups, setGroups] = useState<Group[]>(initialGroupsState.groups);
   // Review20 pass8 core #3: synchronous mirror of `groups` for
   // create-then-enrol flows (AddGroupModal create-student-with-group,
   // AiImportModal): addGroup + addStudent run in the SAME handler, so
@@ -2246,6 +2313,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     }, 'boot-healing', { fromBoot: true }); // R20P2-1
   }, []);
 
+  // Standing rule, boot half: groups englishized at initial load get
+  // a real wrapMutation stamp + persist exactly once, after boot
+  // healing (functional update, so healing's queued list is kept).
+  // Without the stamp a peer still holding the Arabic name could
+  // merge it back over the conversion.
+  const initialGroupEnglishizeWrappedRef = useRef(false);
+  useEffect(() => {
+    if (initialGroupEnglishizeWrappedRef.current) return;
+    initialGroupEnglishizeWrappedRef.current = true;
+    if (initialGroupsState.changedIds.size === 0) return;
+    setGroups(prev => {
+      const next = prev.map(g => (initialGroupsState.changedIds.has(g.id) ? wrapMutation(g) : g));
+      persistUnlessCorrupt('dl_groups', next);
+      return next;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // Authoritative full-history lessons snapshot for cycle numbering (immune to 60-day RAM window pruning)
   const getFullLessonsSnapshot = useCallback((): Lesson[] => {
     return (fullLessonsRef.current && fullLessonsRef.current.length > 0) ? fullLessonsRef.current : lessons;
@@ -2376,6 +2461,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
   useEffect(() => {
     fullStudentsRef.current = students;
   }, [students]);
+  // Standing rule: the setGroups exposed through context (Backup
+  // Center snapshot/restore-point/undo restores call it with whole
+  // lists) englishizes before the list reaches state, so a restored
+  // Arabic group name never renders. Internal callers keep the raw
+  // setter — they convert at their own ingress or derive from state
+  // that is already English. Known-student mapping uses the freshest
+  // students ref; a restore that also replaces students in the same
+  // handler may englishize against the pre-restore roster for names
+  // only the incoming roster knows (transliteration still applies).
+  const setGroupsEnglishized = useCallback<React.Dispatch<React.SetStateAction<Group[]>>>((action) => {
+    setGroups(prev => {
+      const nextRaw = typeof action === 'function'
+        ? (action as (prev: Group[]) => Group[])(prev)
+        : action;
+      if (!Array.isArray(nextRaw)) return nextRaw;
+      const { groups: englishized } = englishizeGroupsPreservingOriginal(nextRaw, fullStudentsRef.current || []);
+      groupsRef.current = englishized;
+      return englishized;
+    });
+  }, []);
   const updateFullStudentsStorage = useCallback(async (updater: (allStudents: Student[]) => Student[], opts?: { fromBoot?: boolean }): Promise<Student[]> => {
     return new Promise<Student[]>((resolve, reject) => {
       studentSyncQueue = studentSyncQueue.then(async () => {
@@ -5273,6 +5378,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
   // Group operations
   const addGroup = useCallback((groupData: Omit<Group, 'id'>, opts?: { silent?: boolean }): Group => {
+    // Standing rule: group names are English — convert an Arabic name
+    // up front (known students via the students state) and keep the
+    // Arabic original on the record; the toast below names both.
+    const arabicGroupName = typeof groupData.name === 'string' && hasArabicText(groupData.name) ? groupData.name : null;
+    const englishGroupName = arabicGroupName ? toEnglishGroupName(arabicGroupName, students) : groupData.name;
     const isPerLesson = groupData.paymentCycle === 'per_lesson' || groupData.paymentModel === 'per_session';
     const effectivePrice = isPerLesson
       ? (groupData.pricePerSession ?? groupData.monthlyPackagePrice ?? 0)
@@ -5280,6 +5390,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
 
     const sanitizedGroupData = {
       ...groupData,
+      name: englishGroupName,
+      ...(arabicGroupName ? { originalArabicName: arabicGroupName } : {}),
       paymentCycle: isPerLesson ? 'per_lesson' : (groupData.paymentCycle || 'monthly'),
       paymentModel: isPerLesson ? 'per_session' : (groupData.paymentModel || 'package'),
       sessionCount: isPerLesson ? 1 : (groupData.sessionCount || 4),
@@ -5326,29 +5438,92 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
             `⚠️ ihr Termin ${deferredExternalSlots.map(s => `${normalizeDayToDisplay(s.day, 'de')} ${s.time} überschneidet sich mit ${s.occupantName}`).join(', ')}; die Zoom-/Kalenderserie für den kollidierenden Termin wurde noch nicht erstellt${getGroupScheduleSlots(newGroup).length > deferredExternalSlots.length ? ' — die übrigen Termine und Lektionen werden normal erstellt' : ''} — bitte eine Gruppe verlegen und die Gruppe erneut bearbeiten`
           )}`
         : '';
-      triggerToast(`${createdMsg}${deferredNote}`);
+      const englishNameNote = arabicGroupName
+        ? ` — ${_t(
+            `الاسم بقى بالإنجليزي (الأصلي: "${arabicGroupName}")`,
+            `name converted to English (original: "${arabicGroupName}")`,
+            `Name ins Englische übertragen (Original: "${arabicGroupName}")`
+          )}`
+        : '';
+      triggerToast(`${createdMsg}${englishNameNote}${deferredNote}`);
     }
     return newGroup;
-  }, [_t, groups, lessons, computeDeferredExternalSlots, reconcileGroupSessionsState, triggerAutoZoomSync, triggerAutoCalendarSync, triggerToast, wrapMutation]);
+  }, [_t, groups, lessons, students, computeDeferredExternalSlots, reconcileGroupSessionsState, triggerAutoZoomSync, triggerAutoCalendarSync, triggerToast, wrapMutation]);
 
   const duplicateGroup = useCallback((groupId: string): Group => {
     const targetGroup = groups.find(g => g.id === groupId);
     if (!targetGroup) throw new Error('Group not found');
 
-    const duplicatedGroup: Group = wrapMutation({
+    // Standing rule: the copy's name is English too. An Arabic source
+    // goes through englishizeGroupNames as "<arabic> (Kopie)" against
+    // the existing groups, so conversion AND the collision suffix
+    // ("Judy (Kopie)", then "Judy (Kopie) (2)") come from the same
+    // pass; an English source keeps "<name> (Kopie)" and the helper's
+    // candidate guard suffixes a repeat copy. The Arabic original is
+    // kept on the copy.
+    const arabicGroupName = hasArabicText(targetGroup.name) ? targetGroup.name : null;
+    const candidateId = `g_${Date.now()}_${Math.random().toString(36).substring(2, 5)}`;
+    const candidate: Group = {
       ...targetGroup,
-      id: `g_${Date.now()}_${Math.random().toString(36).substring(2, 5)}`,
+      id: candidateId,
       name: `${targetGroup.name} (Kopie)`,
+      ...(arabicGroupName ? { originalArabicName: arabicGroupName } : {}),
+    } as Group;
+    const { groups: englishized } = englishizeGroupsPreservingOriginal([...groups, candidate], students, candidateId);
+    const finalCandidate = englishized.find(g => g.id === candidateId) || candidate;
+    const duplicatedGroup: Group = wrapMutation({
+      ...finalCandidate,
+      ...(arabicGroupName ? { originalArabicName: arabicGroupName } : {}),
     } as Group);
+    groupsRef.current = [...groupsRef.current.filter(g => g.id !== duplicatedGroup.id), duplicatedGroup];
     setGroups(prev => [...prev, duplicatedGroup]);
     autoSyncEngine.notifyMutation('groups', duplicatedGroup.id);
+    if (arabicGroupName || duplicatedGroup.name !== candidate.name) {
+      triggerToast(_t(
+        `تم نسخ المجموعة باسم "${duplicatedGroup.name}"${arabicGroupName ? ` — الاسم بقى بالإنجليزي (الأصلي: "${arabicGroupName}")` : ''}`,
+        `Duplicated group as "${duplicatedGroup.name}"${arabicGroupName ? ` — name converted to English (original: "${arabicGroupName}")` : ''}`,
+        `Gruppe als "${duplicatedGroup.name}" dupliziert${arabicGroupName ? ` – Name ins Englische übertragen (Original: "${arabicGroupName}")` : ''}`
+      ));
+    }
     /* confetti removed */
     return duplicatedGroup;
-  }, [groups, wrapMutation]);
+  }, [_t, groups, students, triggerToast, wrapMutation]);
 
   const updateGroup = useCallback((id: string, updates: Partial<Group>) => {
     const existingGroup = groups.find(g => g.id === id);
     if (!existingGroup) return;
+    // Standing rule: group names are English — an Arabic rename is
+    // converted BEFORE every downstream check (archived guard, slot
+    // diff, lesson sync, Zoom/Calendar titles all see the English
+    // name). The candidate runs through englishizeGroupNames against
+    // the OTHER groups, so a conversion landing on a live group's
+    // name suffixes (" (2)") instead of merging two distinct groups;
+    // the Arabic original is kept and the conversion is surfaced in
+    // the update warnings toast at the end, never silent.
+    let englishizedNameNote: string | null = null;
+    if (typeof updates.name === 'string' && hasArabicText(updates.name)) {
+      const arabicGroupName = updates.name;
+      const candidate: Group = {
+        ...existingGroup,
+        ...updates,
+        id,
+        name: arabicGroupName,
+        deleted: false,
+        status: updates.status ?? existingGroup.status,
+      } as Group;
+      const { groups: englishized } = englishizeGroupsPreservingOriginal(
+        [...groups.filter(g => g.id !== id), candidate],
+        students,
+        id
+      );
+      const finalName = englishized.find(g => g.id === id)?.name || toEnglishGroupName(arabicGroupName, students);
+      updates = { ...updates, name: finalName, originalArabicName: arabicGroupName };
+      englishizedNameNote = _t(
+        `اسم المجموعة بقى بالإنجليزي: "${finalName}" (الأصلي: "${arabicGroupName}")`,
+        `Group name converted to English: "${finalName}" (original: "${arabicGroupName}")`,
+        `Gruppenname ins Englische übertragen: "${finalName}" (Original: "${arabicGroupName}")`
+      );
+    }
     // Review22 P3: archived = doesn't exist. Editing an archived (or
     // deleted) group regenerated its lessons and re-created the
     // Zoom/Calendar series archive had just torn down. The ONLY
@@ -5464,6 +5639,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
     // naming the first collision. MCP edit_group refuses atomically
     // before reaching here.
     const updateGroupWarnings: string[] = [];
+    if (englishizedNameNote) updateGroupWarnings.push(englishizedNameNote);
     const oldDurationMinutes = existingGroup.lessonDurationMinutes || 60;
     let effectiveUpdates = updates;
     if (
@@ -7834,11 +8010,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       const target = recentlyDeleted.groups.find(d => d.item.id === targetId);
       if (target) {
         setGroups(prev => {
+          // Standing rule: a trashed group may still carry its Arabic
+          // name (deleted before the rule, or trashed on a peer) —
+          // englishize the restored candidate against the live groups
+          // (conversion + collision suffix) before it re-enters state.
+          const restoredCandidate = { ...target.item, deleted: false } as Group;
+          const { groups: englishized } = englishizeGroupsPreservingOriginal(
+            [...prev.filter(g => g.id !== targetId), restoredCandidate],
+            students,
+            targetId
+          );
+          const finalRestored = englishized.find(g => g.id === targetId) || restoredCandidate;
+          const wrappedRestored = wrapMutation(finalRestored as any);
           const exists = prev.some(g => g.id === targetId);
           if (exists) {
-            return prev.map(g => g.id === targetId ? wrapMutation({ ...target.item, deleted: false } as any) : g);
+            return prev.map(g => g.id === targetId ? wrappedRestored : g);
           }
-          return [...prev, wrapMutation({ ...target.item, deleted: false } as any)];
+          return [...prev, wrappedRestored];
         });
 
         // Review20 pass11 P2-2: restore only the batch this delete
@@ -13551,14 +13739,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       }
       let finalGroupsForTrashReconcile = groups;
       if (hasGroups && data.groups) {
-        const mergedGroups = mergeEntities(groups, data.groups, { entityTypeName: 'group', purgedRecords: activePurged }).merged;
+        const mergedRawGroups = mergeEntities(groups, data.groups, { entityTypeName: 'group', purgedRecords: activePurged }).merged;
+        // Standing rule: an imported backup may carry Arabic group
+        // names — englishize the merged list before state/persist,
+        // mapping known students from the current roster plus the
+        // incoming one (students merge after groups below).
+        const studentsForGroupNames: Student[] = [
+          ...students,
+          ...(Array.isArray(data.students) ? data.students : []),
+        ];
+        const mergedGroups = englishizeGroupsPreservingOriginal(mergedRawGroups, studentsForGroupNames).groups;
         finalGroupsForTrashReconcile = mergedGroups;
         setGroups(mergedGroups);
         await writeAndTrack('dl_groups', mergedGroups);
       } else if (activePurged.length > 0 && groups.length > 0) {
-        const sweptGroups = mergeEntities(groups, [], { entityTypeName: 'group', purgedRecords: activePurged }).merged;
+        const sweptRawGroups = mergeEntities(groups, [], { entityTypeName: 'group', purgedRecords: activePurged }).merged;
+        const sweptEnglishized = englishizeGroupsPreservingOriginal(sweptRawGroups, students);
+        const sweptGroups = sweptEnglishized.groups;
         finalGroupsForTrashReconcile = sweptGroups;
-        if (sweptGroups.length !== groups.length) {
+        if (sweptGroups.length !== groups.length || sweptEnglishized.changedIds.size > 0) {
           setGroups(sweptGroups);
           await writeAndTrack('dl_groups', sweptGroups);
         }
@@ -15219,8 +15418,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
       }
       switch (key) {
         case 'groups': {
-          setGroups(data);
-          await storage.setItem('dl_groups', data);
+          // Standing rule: inbound sync may carry Arabic group names
+          // (a peer that has not converted yet) — englishize before
+          // state/persist, mapping known students from the freshest
+          // roster ref (this data source instance can outlive the
+          // render closure). Ids are never merged; originals are kept.
+          const incomingGroups: Group[] = Array.isArray(data) ? data : [];
+          const englishizedGroups = englishizeGroupsPreservingOriginal(
+            incomingGroups,
+            fullStudentsRef.current || students
+          ).groups;
+          groupsRef.current = englishizedGroups;
+          setGroups(englishizedGroups);
+          await storage.setItem('dl_groups', englishizedGroups);
           break;
         }
         case 'students': {
@@ -16124,7 +16334,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode, initialData: any
         setSidebarNavOrder,
         resetBottomNavOrder,
         setStudents,
-        setGroups,
+        // Englishizing wrapper (see setGroupsEnglishized): whole-list
+        // restores through context can never reintroduce Arabic names.
+        setGroups: setGroupsEnglishized,
         setLessons,
         setPayments,
         setNotifications,

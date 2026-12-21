@@ -77,7 +77,72 @@ const COMMON_ARABIC_NAME_MAP: Record<string, string> = {
   'وفاء': 'Wafaa',
   'ولاء': 'Walaa',
   'حنين': 'Haneen',
-  'ريماس': 'Remas'
+  'ريماس': 'Remas',
+  // Group-name Englishization (2026-12-21): common student names that the
+  // letter-by-letter fallback mangled (كندا -> Knda, حسام -> Hsam, ...).
+  // NOTE: 'جودي' intentionally stays 'Joudy' here — certificates keep the
+  // established spelling; only group names override it to 'Judy' below.
+  'حسام': 'Hossam',
+  'عبد العزيز': 'Abdelaziz',
+  'كندا': 'Kinda',
+  'جوليا': 'Julia',
+  'لارا': 'Lara',
+  'مليكة': 'Malika',
+  'ماليكا': 'Malika',
+  'آسر': 'Asser',
+  'اسر': 'Asser',
+  'ياسمين': 'Yasmin',
+  'ليان': 'Layan',
+  'بانا': 'Bana',
+  'أروى': 'Arwa',
+  'اروى': 'Arwa',
+  'لجين': 'Lojain',
+  'فيروز': 'Fairoz',
+  'تالين': 'Taleen',
+  'تالا': 'Tala',
+  'تيم': 'Tim',
+  'تاليا': 'Talia',
+  'بسملة': 'Basmala',
+  'زينة': 'Zeina',
+  'ريم': 'Reem',
+  'هانا': 'Hannah',
+  'ليندا': 'Linda',
+  'سيلا': 'Sila',
+  'فؤاد': 'Fouad',
+  'عثمان': 'Osman',
+  'إسلام': 'Islam',
+  'اسلام': 'Islam',
+  'سيد': 'Sayed',
+  'السيد': 'El-Sayed',
+  'الشريف': 'El-Sherif',
+  'النجار': 'El-Naggar',
+  'عادل': 'Adel',
+  'سامي': 'Samy',
+  'هاني': 'Hany',
+  'رامي': 'Ramy',
+  'شريف': 'Sherif',
+  'نادر': 'Nader',
+  'باسم': 'Basem',
+  'تامر': 'Tamer',
+  'عماد': 'Emad',
+  'جهاد': 'Gehad',
+  'فارس': 'Fares',
+  'سليم': 'Selim',
+  'نبيل': 'Nabil',
+  'يمنى': 'Yomna',
+  // و-initial names, so the group converter's attached-و ("und") split
+  // never eats a real name (وليد is Waleed, not "und Leed").
+  'وليد': 'Waleed',
+  'وائل': 'Wael',
+  'وسام': 'Wessam',
+  'وسيم': 'Waseem',
+  'وحيد': 'Wahid',
+  'وجيه': 'Wagih',
+  'وداد': 'Wedad',
+  'وردة': 'Warda',
+  'ورد': 'Ward',
+  'وعد': 'Waad',
+  'وصال': 'Wesal'
 };
 
 const ARABIC_CHAR_MAP: Record<string, string> = {
@@ -183,6 +248,255 @@ export function transliterateArabicNameToEnglish(fullName: string): string {
   const englishTrans = parts.filter(Boolean).join(' ');
 
   return ensureTwoPartName(englishTrans);
+}
+
+/* ------------------------------------------------------------------ */
+/* Group names in English (2026-12-21)                                 */
+/*                                                                     */
+/* Group names must read in Latin letters ("Judy Hossam El-Din",      */
+/* "Kinda und Judy", "Grade 5 ... (Kopie)"). Unlike certificate       */
+/* names there is NO two-part truncation here: every token and every  */
+/* separator (commas, hyphens, parentheses, Latin words, digits) is   */
+/* preserved, only Arabic words/phrases are replaced.                 */
+/* ------------------------------------------------------------------ */
+
+// Arabic letters only — Arabic-Indic digits and Arabic punctuation
+// (، ؟) alone do not make a name "Arabic".
+const ARABIC_LETTER_RE = /[\u0621-\u064A\u066E-\u06D3\u06FA-\u06FC\u06FF\uFB50-\uFDCF\uFDF0-\uFFFD\uFE70-\uFEFC]/;
+
+export function hasArabicText(s?: string | null): boolean {
+  return typeof s === 'string' && ARABIC_LETTER_RE.test(s);
+}
+
+type GroupNameStudent = { name?: string; nameAr?: string; certificateName?: string; nameEn?: string };
+
+/** Group-only word overrides/keywords. 'جودي' -> 'Judy' here only; the
+ * certificate map above keeps 'Joudy', so student certificate names are
+ * never changed by group conversion. */
+const GROUP_WORD_MAP: Record<string, string> = {
+  'جودي': 'Judy',
+  'الدين': 'El-Din',
+  'و': 'und',
+  'مجموعة': 'Group',
+  'مجموعه': 'Group',
+  'المجموعة': 'Group',
+  'جروب': 'Group',
+  'الجروب': 'Group',
+  'الصف': 'Grade',
+  'برايفت': 'Private',
+  'برايفيت': 'Private',
+  'خاص': 'Private',
+  'الخاص': 'Private',
+  'أونلاين': 'Online',
+  'اونلاين': 'Online',
+  'الأونلاين': 'Online',
+  'أوفلاين': 'Offline',
+  'اوفلاين': 'Offline',
+  'حضوري': 'Offline',
+  'الحضوري': 'Offline'
+};
+
+/** Built-in multi-word phrases, longest first at match time. The exact
+ * 'جودي حسام الدين' -> 'Judy Hossam El-Din' holds even with no student
+ * record; a known student's own Latin name wins on an equal-length match. */
+const GROUP_PHRASE_MAP: Record<string, string> = {
+  'جودي حسام الدين': 'Judy Hossam El-Din',
+  'حسام الدين': 'Hossam El-Din',
+  'أون لاين': 'Online',
+  'اون لاين': 'Online',
+  'أوف لاين': 'Offline',
+  'اوف لاين': 'Offline'
+};
+
+interface GroupPhraseMapping {
+  phrase: string;
+  target: string;
+  pattern: RegExp; // sticky, anchored via lastIndex
+  words: number;
+  fromStudent: boolean;
+}
+
+const ARABIC_BOUNDARY = '[\\u0621-\\u064A\\u066E-\\u06D3\\u06FA-\\u06FC\\u06FF]';
+const ARABIC_MARKS = '[\\u064B-\\u0652\\u0670\\u0640]*'; // tashkeel / tatweel
+
+/** Pattern for an Arabic phrase tolerant of hamza/ة/ى spelling variants
+ * and optional diacritics, words separated by any whitespace run, and
+ * never matching into a longer Arabic word. */
+function arabicPhrasePattern(phrase: string): RegExp {
+  const charClass = (ch: string): string => {
+    if ('اأإآٱ'.includes(ch)) return '[اأإآٱ]';
+    if ('ةه'.includes(ch)) return '[ةه]';
+    if ('ىيئ'.includes(ch)) return '[ىيئ]';
+    if ('ؤو'.includes(ch)) return '[ؤو]';
+    return ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  };
+  const body = phrase.trim().split(/\s+/)
+    .map(word => [...word].map(ch => charClass(ch) + ARABIC_MARKS).join(''))
+    .join('\\s+');
+  return new RegExp(`${body}(?!${ARABIC_BOUNDARY})`, 'y');
+}
+
+function isLatinName(value?: string): value is string {
+  return typeof value === 'string' && /\p{L}/u.test(value) && !hasArabicText(value);
+}
+
+/** Known-student mappings (Arabic name/nameAr -> certificateName, else
+ * nameEn, when Latin) merged with the built-in phrases, sorted so the
+ * longest match wins and a student mapping beats a built-in of the
+ * same length. Pure: students are only read, never mutated. */
+function buildGroupPhraseMappings(students?: GroupNameStudent[]): GroupPhraseMapping[] {
+  const mappings: GroupPhraseMapping[] = [];
+  const seenStudentPhrases = new Set<string>();
+  for (const student of students || []) {
+    if (!student) continue;
+    const target = isLatinName(student.certificateName)
+      ? student.certificateName.trim()
+      : isLatinName(student.nameEn)
+        ? student.nameEn.trim()
+        : '';
+    if (!target) continue;
+    for (const arabic of [student.name, student.nameAr]) {
+      const phrase = typeof arabic === 'string' ? arabic.trim().replace(/\s+/g, ' ') : '';
+      if (!phrase || !hasArabicText(phrase) || seenStudentPhrases.has(phrase)) continue;
+      seenStudentPhrases.add(phrase);
+      mappings.push({
+        phrase, target, pattern: arabicPhrasePattern(phrase),
+        words: phrase.split(' ').length, fromStudent: true
+      });
+    }
+  }
+  const phrases: Record<string, string> = { ...GROUP_PHRASE_MAP };
+  // Multi-word entries of the common name map (عبد الرحمن, عبد الله, ...).
+  for (const [phrase, target] of Object.entries(COMMON_ARABIC_NAME_MAP)) {
+    if (phrase.includes(' ') && !(phrase in phrases)) phrases[phrase] = target;
+  }
+  for (const [phrase, target] of Object.entries(phrases)) {
+    mappings.push({
+      phrase, target, pattern: arabicPhrasePattern(phrase),
+      words: phrase.split(' ').length, fromStudent: false
+    });
+  }
+  return mappings.sort((a, b) =>
+    b.words - a.words ||
+    b.phrase.length - a.phrase.length ||
+    Number(b.fromStudent) - Number(a.fromStudent));
+}
+
+const ARABIC_WORD_RE = /[\u0621-\u064A\u066E-\u06D3\u06FA-\u06FC\u06FF\u064B-\u0652\u0670]+/y;
+
+function convertArabicGroupName(name: string, mappings: GroupPhraseMapping[]): string {
+  let out = '';
+  let i = 0;
+  while (i < name.length) {
+    const ch = name[i];
+    // Arabic-Indic / Persian digits become ASCII digits (الصف ٥ -> Grade 5).
+    const code = ch.charCodeAt(0);
+    if (code >= 0x0660 && code <= 0x0669) { out += String(code - 0x0660); i++; continue; }
+    if (code >= 0x06F0 && code <= 0x06F9) { out += String(code - 0x06F0); i++; continue; }
+    if (!ARABIC_LETTER_RE.test(ch)) { out += ch; i++; continue; }
+
+    // Longest known phrase first (student name, جودي حسام الدين, ...).
+    let matched = false;
+    for (const mapping of mappings) {
+      mapping.pattern.lastIndex = i;
+      const m = mapping.pattern.exec(name);
+      if (m) { out += mapping.target; i += m[0].length; matched = true; break; }
+    }
+    if (matched) continue;
+
+    ARABIC_WORD_RE.lastIndex = i;
+    const wordMatch = ARABIC_WORD_RE.exec(name);
+    if (!wordMatch) { out += ch; i++; continue; }
+    const rawWord = wordMatch[0];
+    const word = rawWord.replace(/[\u064B-\u0652\u0670\u0640]/g, '');
+
+    const mapped = GROUP_WORD_MAP[word] || COMMON_ARABIC_NAME_MAP[word];
+    if (mapped) { out += mapped; i += rawWord.length; continue; }
+
+    // Attached conjunction: وجودي / وكارما -> "und Judy" / "und Karma".
+    // Real و-initial names are in the common map above and never split;
+    // a remainder that starts a known phrase is handled by re-scanning.
+    if (word.startsWith('و') && word.length >= 3) {
+      out += 'und ';
+      i += 1; // consume only the و; the rest converts normally
+      continue;
+    }
+
+    out += transliterateArabicWord(word);
+    i += rawWord.length;
+  }
+  return out.trim();
+}
+
+/**
+ * English (Latin) form of a group name. Names without Arabic are
+ * returned trimmed and otherwise untouched ("Grade 5, Karma und Judy
+ * (Kopie)" stays exactly that). Arabic names keep every token and
+ * separator; known students use their certificateName/nameEn.
+ */
+export function toEnglishGroupName(
+  name: string,
+  students?: Array<{ name?: string; nameAr?: string; certificateName?: string; nameEn?: string }>
+): string {
+  if (!name || !name.trim()) return '';
+  const trimmed = name.trim();
+  if (!hasArabicText(trimmed)) return trimmed;
+  return convertArabicGroupName(trimmed, buildGroupPhraseMappings(students));
+}
+
+/**
+ * Converts every Arabic group name to English in place in the list
+ * order — groups are never merged, dropped or reordered, and ids and
+ * all other fields are preserved. Pure: inputs are not mutated;
+ * unchanged groups keep their object identity.
+ *
+ * Collision guard: if a conversion would land on the name of a
+ * distinct live group, it gets a " (2)", " (3)", ... suffix (first
+ * free number). Live English names are reserved up front, so an
+ * Arabic group earlier in the list still suffixes against an English
+ * group later in the list. Pre-existing identical English duplicates
+ * are left exactly as they are — only conversions suffix.
+ *
+ * Deleted/archived groups (deleted, or status 'archived'/'deleted')
+ * are converted too, so a restore shows the English name, but they
+ * neither reserve a name nor receive a suffix: a deleted group never
+ * forces a live group to " (2)", and a deleted conversion colliding
+ * with a live name stays unsuffixed (it is invisible until restored,
+ * when the guard can run again).
+ */
+export function englishizeGroupNames<T extends { id: string; name: string; deleted?: boolean; status?: string }>(
+  groups: T[],
+  students?: Array<{ name?: string; nameAr?: string; certificateName?: string; nameEn?: string }>
+): { groups: T[]; changes: Array<{ id: string; from: string; to: string }> } {
+  const list = groups || [];
+  const mappings = buildGroupPhraseMappings(students);
+  const isInactive = (g: T) => g.deleted === true || g.status === 'archived' || g.status === 'deleted';
+  const nameKey = (n: string) => normalizeSearchText(n).replace(/\s+/g, ' ').trim();
+
+  const taken = new Set<string>();
+  for (const g of list) {
+    if (g && !isInactive(g) && !hasArabicText(g.name)) taken.add(nameKey(g.name));
+  }
+
+  const changes: Array<{ id: string; from: string; to: string }> = [];
+  const outGroups = list.map(g => {
+    if (!g || !hasArabicText(g.name)) return g;
+    const converted = convertArabicGroupName(g.name.trim(), mappings);
+    if (!converted || converted === g.name) return g;
+    let finalName = converted;
+    if (!isInactive(g)) {
+      if (taken.has(nameKey(finalName))) {
+        let n = 2;
+        while (taken.has(nameKey(`${converted} (${n})`))) n++;
+        finalName = `${converted} (${n})`;
+      }
+      taken.add(nameKey(finalName));
+    }
+    changes.push({ id: g.id, from: g.name, to: finalName });
+    return { ...g, name: finalName };
+  });
+
+  return { groups: outGroups, changes };
 }
 
 /**
